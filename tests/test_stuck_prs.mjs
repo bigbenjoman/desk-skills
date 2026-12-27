@@ -4,7 +4,11 @@ import {
   decidePrStatus,
   statusOfView,
 } from '../desk/bin/pass/pr-status.mjs';
+import { addAsk, readAsks } from '../desk/bin/asks.mjs';
+import { addPutOff, expiredUnsurfaced, putOffEntry, readRegister } from '../desk/bin/not-now.mjs';
+import { scratch } from './scratch.mjs';
 import {
+  dropMergedAsks,
   noteCleanAt,
   stuckPrItems,
   withRedSince,
@@ -171,6 +175,35 @@ t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park in confl
   const noted = (n) => run([tk(`N-${n}`, DS1640)], { [n]: status(n) }, [listed(n, `fix/N-${n}-x`)]).of('adopt').length;
   t('DS-1783 with no cleanAt given, the pass\'s own read of the PR\'s reviews decides', [noted(2811), noted(2812), noted(2813)], [1, 0, 0]);
   t('DS-1783 AC3 one at an older head, one not clean, or another account\'s, is not', [cleanAtHead([review(OLD)], 'me', HEAD, ROW), cleanAtHead([review(HEAD, 1)], 'me', HEAD, ROW), cleanAtHead([review(HEAD, 0, 'alice')], 'me', HEAD, ROW)], [false, false, false]);
+}
+
+// ---- a park's question kept on needs-you goes once its PR merges ------------------------------------
+{
+  const adoptOf = (fields, pr) => run([tk('K-1', fields)], { [pr]: red(pr) }, [listed(pr, 'fix/K-1-x')]).of('adopt')[0];
+  const parked = adoptOf({ state: 'parked', stage: '7/9', park: { question: 'which "wording"?' } }, 733);
+  const requeued = adoptOf({ state: 'triaged', prev_park: { question: 'which copy?' } }, 734);
+  // Each kept question as the pass records it now, with its PR, and as it did before, in its text alone.
+  const seed = (marked) => {
+    const dir = scratch('kept-asks-');
+    for (const a of [parked, requeued]) addAsk(dir, a.ask, NOW, { on: a.key, ...(marked ? { pr: a.pr } : {}) });
+    addAsk(dir, 'check the banner on PR #733 by hand', NOW, { on: 'K-1' });
+    return dir;
+  };
+  const ids = (dir) => readAsks(dir).map((a) => a.id);
+  for (const marked of [true, false]) {
+    const ac = marked ? 'AC1' : 'AC3', how = marked ? 'marked with its PR' : 'naming its PR only in its text';
+    const dir = seed(marked);
+    const states = { 733: 'OPEN', 734: 'CLOSED' };
+    t(`DS-1999 AC4 AC5 a kept question ${how} stays while the PR is open, closed unmerged or unread`, [dropMergedAsks(dir, (n) => states[n]), dropMergedAsks(dir, () => null), ids(dir)], [[], [], [1, 2, 3]]);
+    states[733] = 'MERGED';
+    t(`DS-1999 ${ac} one ${how} is dropped once the PR merges, the report saying why`, dropMergedAsks(dir, (n) => states[n]), [`needs-you: ask 1 dropped, as PR #733, which its park was cleared for, has merged: "${parked.ask}"`]);
+    states[734] = 'MERGED';
+    t(`DS-1999 ${ac} so is a requeued ticket's, and an ask recorded by hand naming the PR stays`, [dropMergedAsks(dir, (n) => states[n]).length, ids(dir)], [1, [3]]);
+  }
+  const dir = seed(true);
+  for (const id of [1, 3]) addPutOff(putOffEntry({ ticket: `ask:${id}`, cause: 'ask', subject: '', question: `ask:${id} ask`, at: PASS_AT }), dir);
+  dropMergedAsks(dir, (n) => (n === 733 ? 'MERGED' : 'OPEN'));
+  t('DS-1999 AC6 its put-off goes with it, so nothing comes back at its date, and another ask\'s stands', expiredUnsurfaced(readRegister(dir, { now: NOW }), NOW + 30 * 86400000).map((e) => e.ticket), ['ask:3']);
 }
 
 // ---- needs-you: a P1 ticket's PR stuck for two hours ------------------------------------------------

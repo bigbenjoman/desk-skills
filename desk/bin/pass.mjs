@@ -1105,6 +1105,7 @@ import {
   reviewOf,
   startPick,
 } from './pass/start-login.mjs';
+import { dropMergedAsks } from './pass/stuck-prs.mjs';
 import * as SH from './pass/sync-hold-run.mjs';
 import {
   claimCause,
@@ -8525,7 +8526,7 @@ runSteps({
     },
     // A ticket whose PR is not its own parks, and the steps after this one in the pass see it parked.
     park: (a) => { q('park', a.key, ...kindArgs(a), a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
-    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
+    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key, pr: a.pr }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
       const lost = (why) => UNREADS.note(a, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost, failed: lost });
@@ -9252,7 +9253,7 @@ function addWaiverLabel(t, n, head, checks) {
 
 PASS_CLOCK.mark('what a session handed the person, rechecked'); // -----------------------------
 // An ask recorded for the person (needs-you.mjs ask, on the standing batch) that names tickets, every one
-// of them merged or done with no PR, waits on nothing any more: it is dropped, and the report says so.
+// of them merged or done with no PR, waits on nothing any more, nor does a cleared park's once its PR merged: it is dropped, and the report says so.
 if (!DRY && E.batchName() == null) {
   try {
     // Its archived tickets too: a merged one is archived, often by this very pass.
@@ -9274,9 +9275,8 @@ if (!DRY && E.batchName() == null) {
       })], STATE);
       markLogged(STATE, a.id);
     }
-    for (const a of pruneAsks(STATE, { known: (k) => tickets[k] != null, finished: (k) => holdThrough(tickets, k) })) {
-      out.push(`needs-you: ask ${a.id} dropped, as every ticket it names (${a.keys.join(', ')}) is merged or done: "${a.text}"`);
-    }
+    for (const a of pruneAsks(STATE, { known: (k) => tickets[k] != null, finished: (k) => holdThrough(tickets, k) })) out.push(`needs-you: ask ${a.id} dropped, as every ticket it names (${a.keys.join(', ')}) is merged or done: "${a.text}"`);
+    out.push(...dropMergedAsks(STATE, (n) => FACTS.state(n, { proven: true })));
     // A config-drift ask (drift-asks.mjs) whose rows the config now has: nothing is missing.
     if (readAsks(STATE).some((a) => a.settles === 'drift')) {
       const missing = new Set(E.configDrift({ config: E.configPathOrNull() }).missing.map((m) => `§${m.section} ${m.label}`));
