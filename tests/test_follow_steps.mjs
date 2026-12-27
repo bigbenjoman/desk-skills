@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDueSince, followFound, followRunning, followWaited, foundText, owedSteps, checkOf, noVerdict, readFollow, harvestFollow, reportFault, reportLate, reportOf, startReport, stopReport, uncheckedReport, uncheckedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_REPORT_MS, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
 import { noteRefused, refusedSince } from '../desk/bin/health.mjs';
+import { forgetParsed } from '../desk/bin/parse-cache.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
@@ -390,7 +391,8 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
   // The refusal holds the login until a health check's real call made after it answers.
   const state = join(T, 'batches', 'b1'); mkdirSync(state, { recursive: true });
   const own = { dir: '/l/own', configDir: null, name: 'default' }, b = { dir: '/l/b', configDir: '/l/b', name: 'b' };
-  const health = (calls, more = {}) => writeFileSync(join(state, 'health.json'), j({ results: { claude: { ok: true } }, logins: { b: { ok: true } }, calls, stamp: j(calls), ...more }));
+  // Read afresh after each write: two of one size within a clock tick look the same to the parse cache.
+  const health = (calls, more = {}) => { writeFileSync(join(state, 'health.json'), j({ results: { claude: { ok: true } }, logins: { b: { ok: true } }, calls, ...more })); forgetParsed(); };
   noteRefused(state, b.dir, { at: '2026-11-20T12:00:00.000Z', why: r.refused });
   health({ 'login:b': { at: '2026-11-20T11:58:00.000Z' }, claude: { at: '2026-11-20T12:05:00.000Z' } });
   t('DS-2024 AC3 a login refused since its health check last passed is held, another is not', j([refusedSince(state, b, own)?.why === r.refused, refusedSince(state, null, own)]), '[true,null]');
