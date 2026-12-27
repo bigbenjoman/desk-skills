@@ -166,7 +166,8 @@ and no cooldown. A red `approval` check is recorded as `merge_blocked` `approval
 from a human reviewer`, which desk-q and needs-you put to the person, unless its run started before
 the head's newest APPROVED review or clean verdict (from any account): that run read the PR before the
 approval, so its job is rerun once per head, and only a second red goes to the person. One whose error
-line says no verdict or review is at the head failed its verdict step, so it is read as a `verdict`
+line says no verdict or review is at the head, or counts that review's outstanding findings or open
+requirement gaps, failed its verdict step, so it is read as a `verdict`
 check; a `verdict` check is rerun the same way once per head for a newer clean verdict. A red `verdict` check with no
 unclean review at the head (a review missing, for an older head, or in a form the gate rejects) goes
 to a review worker that reviews the head and posts it, two review tries at each head outside the fix
@@ -331,6 +332,15 @@ judged, two at most per PR, outside the fix tries. A file still in the diff afte
 person's to approve. A line saying the gate reads no verdict at the head (none, a stale one, an old
 format) gets a review try there first, under the review tries. A file count or a title alone is the
 person's.
+
+An `approval` check on a ready PR whose error line counts findings or gaps (`1 outstanding finding(s) at
+<sha> (P0=0 P1=0 P2=1)`, `2 open requirement gap(s)`) waits on no approval (`counted-gate.mjs`). The
+review at the head it counts, whichever account posted it (one of §4 Gate reviewers' where that row
+names any), goes to one review fix with its P2s beside its P0s and P1s, and its gaps go the way a
+desk-review's do. Where desk's own verdict at the head is clean and the check reads another account's
+review alone, no try is sent: the PR is stuck saying whose review is missing. A line desk does not
+recognise leaves the check the kind §4 gives it. A `merge_blocked` note naming a commit that is not
+the PR's head is left out by desk-q and needs-you until the driver looks again.
 
 A PR in conflict goes to a fix worker only where §3 `pr-conflict-unreviewed` (no one but the user's
 handle, and no bot, has reviewed or commented on it) or `pr-conflict-reviewed` (someone has) is

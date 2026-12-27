@@ -2686,7 +2686,8 @@ EOF_RESOLVE
       log "#$n red at ${sha:0:9}: $(printf '%s' "$g" | jq -r '.gate.reasons[:3] | join("; ")')"
       # A red §4 State check of kind approval reads a person's approval at the head: only a person
       # clears it, so the queue asks them, and rerun leaves it alone. One whose error line says no verdict
-      # is at the head took kind verdict (gate.mjs stateFailing): the pass sends that to a review try.
+      # is at the head, or counts that verdict's findings or gaps, took kind verdict (gate.mjs
+      # stateFailing): the pass sends the first to a review try and the second to a fix worker.
       # One whose run started before the head's newest approval is rerun once instead (stale_approval).
       STALE=""; [ -n "$review_required" ] || stale_approval "$n" "$sha" "$g"
       awaiting=$(printf '%s' "$g" | jq -r --arg s "$STALE" '[.gate.stateFailing[]? | select(.kind == "approval" and (.name as $x | $s | split("\n") | index($x) | not)) | "\"\(.name)\""] | join(", ")')

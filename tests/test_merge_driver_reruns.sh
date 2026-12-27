@@ -311,6 +311,22 @@ check "DS-583 AC5: a clean verdict another account posted at the head after the 
 vsloop
 check "DS-583 AC6: red again after its one rerun at that head, it is not rerun a second time" '! grep -q "run rerun" "$T/gh.log" && echo "$out" | grep -qF "#1583 \"🔐 Review gate\" was rerun once at d58300000 for the review its run started before, and is red again — not rerunning it a second time" && [ "$(qf T-583 .merge_blocked)" = null ]'
 
+# ---- DS-2011: a gate listed as approval whose line counts findings or gaps waits on no approval ----
+SHA586=d586000000000000000000000000000000000000; SHA587=d587000000000000000000000000000000000000; SHA588=d588000000000000000000000000000000000000; SHA589=d589000000000000000000000000000000000000
+for n in 586 587 588 589; do eval "ap 1$n \"tester|COMMENTED|2026-11-10T22:01:00Z|\$SHA$n\""; done
+printf '{ %s, %s, %s, %s }\n' "$(gate_pr 1586 "$SHA586" '🔐 Review gate' 9586 58601)" "$(gate_pr 1587 "$SHA587" '🔐 Review gate' 9587 58701)" \
+  "$(gate_pr 1588 "$SHA588" '🔐 Review gate' 9588 58801)" "$(gate_pr 1589 "$SHA589" '🔐 Review gate' 9589 58901)" > "$T/prs.json"
+echo '{ "58601": "1 outstanding finding(s) at d58600000 (P0=0 P1=0 P2=1).", "58701": "2 open requirement gap(s).", "58801": "Approval required — 1 protected file(s): `db/schema.sql`.", "58901": "The gate failed: see the log" }' > "$T/annotations.json"
+q init merge-counted
+for k in T-586 T-587 T-588 T-589; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
+q set T-586 'merge_blocked=approval: "🔐 Review gate" needs approval from a human reviewer at d58600000: a person approves it before desk merges it'
+: > "$T/gh.log"
+out=$(DESK_CONFIG="$T/config-stale.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-586 T-587 T-588 T-589" 2>&1)
+check "DS-2011 AC1: a line counting findings records no approval note, clears the one there was, and reruns nothing" '[ "$(qf T-586 .merge_blocked)" = null ] && echo "$out" | grep -qF "#1586 \"🔐 Review gate\" failed (verdict state): 1 outstanding finding(s)" && ! grep -q "run rerun" "$T/gh.log"'
+check "DS-2011 AC2: nor does one counting requirement gaps" '[ "$(qf T-587 .merge_blocked)" = null ] && ! echo "$out" | grep -q "#1587 at d58700000 waits on an approval"'
+check "DS-2011 AC4: one asking an approval for protected files is still a person to approve" 'qf T-588 .merge_blocked | grep -q "needs approval from a human reviewer at d58800000"'
+check "DS-2011 AC6: so is one whose line desk does not recognise, as §4 lists it" 'qf T-589 .merge_blocked | grep -q "needs approval from a human reviewer at d58900000"'
+
 # ---- DS-1934: a red no rerun can change is not rerun ------------------------------------------------
 # The jobs are those of PR #2982's failed run (51587452330), as GitHub gave them on 24 December 2026, less the steps
 # that say nothing here; the workflow and the list of steps are this repo's own, the list read at origin/main.

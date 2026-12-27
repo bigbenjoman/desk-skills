@@ -7,7 +7,7 @@
 import * as E from './desk-env.mjs';
 import { prStatusOf } from './batch-state.mjs';
 import { NOBODY, prNeed } from './desk-q-model.mjs';
-import { RED_NOTE, noteOf } from './desk-q-merge-holds.mjs';
+import { RED_NOTE, mergeNote, noteOf } from './desk-q-merge-holds.mjs';
 import { approvalOnly } from './feedback-options.mjs';
 import { epicReviewItems, ownerItems, promotionItems } from './needs-you-promotion.mjs';
 import { stallOf } from './pass/merge-stall.mjs';
@@ -103,7 +103,7 @@ function ticketWaits(b, t, label) {
   }
   // A review round no try is due for until the PR changes: nothing of desk's moves it.
   if (m.k === 'waiting') return person({ action: `change or review ${label}, as no review try is due until it changes`, ...stepAct('change') });
-  if (unconfirmed(t.merge_blocked)) return desk(label, UNCONFIRMED);
+  if (unconfirmed(mergeNote(t)))return desk(label, UNCONFIRMED);
   return t.tree_check?.head && t.tree_check.head === ps.head ? desk(label, 'merged-tree check') : null;
 }
 

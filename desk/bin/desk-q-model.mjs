@@ -252,6 +252,7 @@ import {
   heldCheckWords,
   heldChecks,
   holdText,
+  mergeNote,
   nowNeedsText,
   ownHolds,
   parseHoldNote,
@@ -1006,7 +1007,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const checks = ps.checks ?? [];
   const gate = evaluateGate(checks, { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps.untriggered ?? {} });
   const red = [...new Set(gate.failing.map((f) => f.name))];
-  const hold = parseHoldNote(t.merge_blocked);
+  const note = mergeNote(t), hold = parseHoldNote(note);
   const held = hold && { ...hold, checks: heldChecks(gate) };
   if (held && !(held.checks.state === 'failing' && triesLeft)) {
     const tail = held.checks.state === 'green' ? null : [`, checks ${heldCheckWords(held.checks)}`, held.checks.state === 'running' ? WARN : FAIL];
@@ -1016,16 +1017,16 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   }
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
   // first: the pass sends that to a fix worker (feedbackFix) while a try is left.
-  const fb = /^review feedback: (.+)$/.exec(String(t.merge_blocked ?? ''));
+  const fb = /^review feedback: (.+)$/.exec(String(note ?? ''));
   if (fb && triesLeft) return { ...merging([fb[1], WARN], [` · the next pass sends it to a worker, ${tryOf(t, ctx)}`, null]), on: 'feedback' };
   if (fb) return needs({ code: 'feedback', text: fb[1] }, [fb[1], WARN], [' · resolve or answer it', null]);
   // One GitHub's review decision says needs an approving review, or with a red §4 State check of kind
   // approval, waits on a person's approval before the driver merges it.
-  const approval = /^approval: (.+)$/.exec(String(t.merge_blocked ?? ''));
+  const approval = /^approval: (.+)$/.exec(String(note ?? ''));
   if (approval) return needs({ code: 'approval', text: approval[1] }, [approval[1], WARN], [' · approve it', null]);
   // One GitHub has had no mergeability answer for at its head long past usual: its merge ref looks
   // wedged, and only a new commit (or a new PR) gives it a fresh one (merge-driver.sh unknown_age).
-  const ref = /^merge ref: (.+)$/.exec(String(t.merge_blocked ?? ''));
+  const ref = /^merge ref: (.+)$/.exec(String(note ?? ''));
   if (ref) return needs({ code: 'merge-ref', text: ref[1] }, [ref[1], WARN], [' · push a new commit', null]);
   if (prInConflict(ps)) {
     // A conflict has its own tries (fix-tries.mjs conflictTriesMade), whatever other kinds have used.
@@ -1051,7 +1052,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   }
   // Any other note the merge driver left (stale checks, design files, or one written since): it holds the
   // merge until a person acts, so the row never promises one. A red PR's repair comes first (above).
-  const blocked = blockedNote(t.merge_blocked, { behind: ['BEHIND', 'UNKNOWN'].includes(ps.mergeState ?? 'UNKNOWN'), pending: gate.state === 'pending' });
+  const blocked = blockedNote(note, { behind: ['BEHIND', 'UNKNOWN'].includes(ps.mergeState ?? 'UNKNOWN'), pending: gate.state === 'pending' });
   if (blocked) return needs({ code: 'blocked', ...blocked }, [blocked.text, WARN], [` · ${blocked.step}`, null]);
   // Not red and nothing running, yet not green: a required check that never reported or was skipped.
   // Nothing reruns or repairs that, so the merge driver never merges it. One the base's own workflow

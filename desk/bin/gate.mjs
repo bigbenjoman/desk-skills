@@ -82,7 +82,7 @@
 //   notesIn(checks)          (failing check) -> the error_notes the pass kept on its runs, or undefined
 //   parseStateChecks(items)  §4 State checks items `<check>[: verdict|approval]` -> { checks: [{ name, kind }], errors }
 //   stateFailing(failing, stateChecks[, lineOf]) -> the failing checks that are state checks, each with its
-//                            kind (an approval one whose error line is staleVerdict's takes verdict)
+//                            kind (an approval one whose error line is staleVerdict's or countedIn's takes verdict)
 //   failureLines(notes)      a job's annotations -> every error its run gave, in order
 //   jobAnnotations(repo, jobId) -> a job's annotations read from GitHub; undefined when they cannot be read
 //   failureMessages(repo, jobId) -> failureLines read from GitHub; undefined when they cannot be read
@@ -90,6 +90,8 @@
 //   failureMessage(repo, jobId) -> the first of them; undefined when they cannot be read
 //   approvalFiles(line)      an error line asking for an approval for protected files -> { files, more }, or null
 //   staleVerdict(line)       an error line saying the review verdict is missing, stale or in a form it cannot read
+//   countedIn(line)          the findings and gaps an error line counts as open -> { findings, gaps, p0?, p1?, p2? }, or null
+//   reviewFrom(line)         the account an error line says a review is missing from, or null
 //   skippedOnly(checks)      every check finished, at least one was skipped, and the rest passed
 //   isBot(author)            a PR author, reviewer or commenter ({ login, __typename? }) that is a bot
 //   isHuman(author, self)    one that is neither a bot nor `self` (a login or a list of them)
@@ -1011,12 +1013,14 @@ export function unreported(gate, checks, { required = [], stateChecks = [] } = {
   return required.some((n) => !not.has(n));
 }
 // The gate's failing checks that are state checks, each with its kind. lineOf(f) is the run's error
-// line, where it was read: one listed as approval whose line says no verdict it accepts is at the head
-// failed its verdict step, so it takes kind verdict, with `listed` the kind §4 gives it.
+// line, where it was read: one listed as approval whose line says no verdict it accepts is at the head,
+// or counts the findings or gaps of the one there (countedIn), failed its verdict step, so it takes kind
+// verdict, with `listed` the kind §4 gives it.
 export const stateFailing = (failing, stateChecks, lineOf = () => null) => (failing ?? []).flatMap((f) => {
   const s = (stateChecks ?? []).find((x) => x.name === f.name);
   if (!s) return [];
-  return [s.kind === 'approval' && staleVerdict(lineOf(f)) ? { ...f, kind: 'verdict', listed: s.kind } : { ...f, kind: s.kind, ...(s.login ? { login: s.login } : {}) }];
+  const line = s.kind === 'approval' ? lineOf(f) : null;
+  return [staleVerdict(line) || countedIn(line) ? { ...f, kind: 'verdict', listed: s.kind } : { ...f, kind: s.kind, ...(s.login ? { login: s.login } : {}) }];
 });
 
 // Whether a red head may merge past its failures because each is a §4 Known flaky check. null when
@@ -1228,6 +1232,20 @@ export const staleVerdict = (line) => {
     && /\bno\b[^.]*\bverdict\b|\bnot (?:at )?the head\b|\bstale\b|\bold(?:-|\s+)format\b|\bolder (?:head|commit)\b|\boutdated\b|\blegacy\b|\b(?:cannot|could not|can't|does not|doesn't) (?:be )?(?:parse|read)|\bunparse|\bunrecogni[sz]/i.test(s);
   return verdict || /\bno (?:[\w.-]+ ){0,2}review (?:from \S+ )?(?:at|for|on) |\breview\b[^.]*\bnot (?:at |for )?the head\b/i.test(s);
 };
+// What an error line counts as left open by the review at the head (`1 outstanding finding(s) at <sha>
+// (P0=0 P1=0 P2=1).`, `2 open requirement gap(s)`): { findings, gaps, p0?, p1?, p2? }, the severities where
+// it gives them. null where it counts none, or asks an approval, which is a person's whatever it counts.
+export function countedIn(line) {
+  const s = String(line ?? '');
+  if (/approv/i.test(s)) return null;
+  const n = (what) => Number(new RegExp(`\\b(\\d+) (?:outstanding|open) ${what}(?:\\(s\\)|s)?(?![\\w-])`, 'i').exec(s)?.[1] ?? 0);
+  const findings = n('(?:review )?finding'), gaps = n('(?:requirement )?gap');
+  if (!findings && !gaps) return null;
+  return { findings, gaps, ...(findings ? Object.fromEntries([...s.matchAll(/\b(P[0-2])\s*=\s*(\d+)/gi)].map(([, k, v]) => [k.toLowerCase(), Number(v)])) : {}) };
+}
+// The account whose review an error line says is missing (`No PullBot review from agent-pullbot at <sha>
+// yet`), or null where it names none.
+export const reviewFrom = (line) => /\breview from @?([\w-]+(?:\[bot\])?) (?:at|for|on) /i.exec(String(line ?? ''))?.[1] ?? null;
 export const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 const gitRun = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 // The workflow runs on a commit, in the shape evaluateGate reads. Throws when gh cannot list them.

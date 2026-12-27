@@ -1935,11 +1935,13 @@ const acceptedCall = (gaps) => ({ call: 'accepted', gaps, why: `review gaps the 
 // null when they could not be read, so only the body counts).
 // `opts.accepted`: the gaps the person accepted on the PR since this review (acceptedGaps), or a function
 // returning them, called only where the review has gaps a try would count.
+// `opts.allP2`: its P2s go beside its P0s and P1s, for a review gate that blocks on them (counted-gate.mjs).
 export function reviewFix(t, review, opts = {}) {
   const v = review.verdict;
   const p2s = !reviewCounts(v) && Number(v?.p2) > 0 && !(Number(v?.deferred) > 0) ? Number(v.p2) : 0;
-  const counts = reviewCounts(v) || (p2s ? `${p2s} P2` : '');
-  const sevs = p2s ? ['P2'] : undefined;
+  const beside = opts.allP2 && !p2s && Number(v?.p2) > 0 && !(Number(v?.deferred) > 0) ? Number(v.p2) : 0;
+  const counts = p2s ? `${p2s} P2` : `${reviewCounts(v)}${beside ? `, ${beside} P2` : ''}`;
+  const sevs = p2s ? ['P2'] : beside ? ['P0', 'P1', 'P2'] : undefined;
   const { open: gapsOpen, gaps: allGaps, accepted } = openGaps(review, opts);
   // A gap the person accepted gets no try, which may post no review and so could never record it
   // (DS-1674). Where no try goes for anything else, the pass sends it to acceptedFix's worker, which does.

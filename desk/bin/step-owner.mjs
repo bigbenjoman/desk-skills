@@ -21,7 +21,7 @@ import {
   repoPermission,
   repoVerdictLogins,
 } from './desk-env.mjs';
-import { parseHoldNote, samePr } from './desk-q-merge-holds.mjs';
+import { mergeNote, parseHoldNote, samePr } from './desk-q-merge-holds.mjs';
 import { ENV_OWNERS, lackedEnv } from './env-access.mjs';
 import {
   approvalHand,
@@ -135,13 +135,13 @@ export function holdApproval(note) {
   return holdWantsApproval(why) ? why : null;
 }
 // The merge holds read on ticket t's PR, as notes: the merge driver's, which names one hold and counts the rest,
-// and the one the pass chose over every hold but those a desk check clears (new-holds.mjs hold_read). The driver
-// tries no draft, so on one its note is from before and is left out. The pass's is left out where the driver has
+// and the one the pass chose over every hold but those a desk check clears (new-holds.mjs hold_read). The driver's
+// is left out where it names a commit that is not the head (mergeNote). The driver tries no draft, so on one its note is from before and is left out. The pass's is left out where the driver has
 // since recorded, at the same commit, that every hold wants only an approval: §4 Merge holds changed between them.
 // The pass's write clears merge_blocked_head, and the driver sets it only while the config is as its loop began,
 // so one that is set was read under the config of the driver's write, no older than the pass's.
 function holdsOn(t) {
-  const driver = t.pr_status?.isDraft === true ? null : t.merge_blocked, read = samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read : null;
+  const driver = t.pr_status?.isDraft === true ? null : mergeNote(t), read = samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read : null;
   const outdated = parseHoldNote(driver) && t.merge_blocked_approval === true && !!read?.head && t.merge_blocked_head === read.head;
   return [driver, outdated ? null : read?.hold].filter((n) => parseHoldNote(n));
 }
@@ -190,7 +190,7 @@ const mayAsk = (slug) => { try { return repoPermission(slug, 'pr-request-review'
 const askedOf = (t) => (samePr(t.approval_asked?.pr, t.result?.pr) ? t.approval_asked : null);
 // Whether a PR's approval is asked for: by a red check's error line, else the merge driver's note, GitHub's
 // review decision or, with no check failing (`red`), merge holds that want the PR approved and nothing else.
-const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(c.error)) || /^approval: /.test(String(t.merge_blocked ?? '')) || (!red && !!approvalHold(t));
+const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(c.error)) || /^approval: /.test(String(mergeNote(t) ?? '')) || (!red && !!approvalHold(t));
 
 // The record of a review of ticket t's PR the person's hand requested from `login` at `at`, as the pass keeps its
 // own (approval_asked), with those already asked who have not answered: what they answer is then read the same way.
@@ -542,8 +542,8 @@ export function batchPr(q) {
 // null where the approval is not what it waits on: another hold, another author, or approved, its merge theirs.
 export function batchPrStep(slug, q) {
   const t = batchPr(q);
-  if (!t?.merge_blocked) return null;
-  const note = t.merge_blocked;
+  const note = mergeNote(t);
+  if (!note) return null;
   if (!ownApproval(slug, t, /^approval: /.test(note) ? { code: 'approval', text: note } : { code: 'hold' })) return null;
   const who = reviewersOf(slug), { asked, end, stands, due } = requestOf(slug, t);
   const own = 'Your account opened it, so its approval is not yours to give';

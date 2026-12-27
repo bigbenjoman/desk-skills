@@ -1155,9 +1155,9 @@ t('DS-378 it is no longer held', N.collect({ word: 'iota' }).items.find((i) => i
 
 // ---- DS-347 AC3: a green PR the merge driver has held on two loops for an unresolved thread, with no
 // fix try left (DS-419), is the person's, naming the thread; a green PR it merges is not, and nor is
-// one held for a thread a fix try is still left for.
+// one held for a thread a fix try is still left for. Its head is the commit its merge note names, where it names one.
 const greenPr = (pr, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, ...more,
-  pr_status: { pr, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: `h${pr}`, checks: passed, at: minsAgo(1) } });
+  pr_status: { pr, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: /\bat ([0-9a-f]{9})\b/.exec(more.merge_blocked ?? '')?.[1] ?? `h${pr}`, checks: passed, at: minsAgo(1) } });
 const held347 = 'review feedback: 1 unresolved thread on a green PR, first desk/bin/pass.mjs:970 "Why does this hold not show in desk-q?"';
 const spentTries = [{ try: 1, head: 'h0', kind: 'feedback' }, { try: 2, head: 'h1', kind: 'feedback' }];
 put('xi', { port: 4300, beat: 1, supervised: true, merge: 'yes', tickets: {
@@ -1445,7 +1445,7 @@ const gateTickets = {
   'V-4': gateStuck(124, deskLine),
   'V-5': gateStuck(125, otherLine),
   'V-6': stuckPr(126, [lintRed, gateRed(protectedLine), ...passed], why375([{ name: LINT, step: 'Run eslint' }, { name: GATE, step: GATE_STEP }])),
-  'V-7': { ...greenPr(127), merge_blocked: `approval: "${GATE}" needs approval from a human reviewer at abc123456: a person approves it before desk merges it`, pr_status: { ...greenPr(127).pr_status, head: 'h127', checks: [gateRed(protectedLine), ...passed] } },
+  'V-7': { ...greenPr(127), merge_blocked: `approval: "${GATE}" needs approval from a human reviewer at abc123456: a person approves it before desk merges it`, pr_status: { ...greenPr(127).pr_status, head: 'abc123456127', checks: [gateRed(protectedLine), ...passed] } },
   'V-8': gateStuck(128, protectedLine),
 };
 put('phi', { port: 4620, beat: 1, supervised: true, merge: 'yes', people: { 'Code reviewer': 'Chris Anthony (@mousedown)', 'Product owner': 'Sam' }, tickets: gateTickets });
