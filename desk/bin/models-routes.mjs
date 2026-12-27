@@ -4,8 +4,10 @@
 // account. It spends no model turn, chooses nothing for a worker, and touches no score.
 //
 //   node models-routes.mjs build    build them now; exit 1 where a list could not be read
-//   node models-routes.mjs run      the same once a local day on this computer, for the supervisor; prints nothing
-//                                   once the day's has gone, or while this computer holds no Models data
+//   node models-routes.mjs run      the day's reads for the supervisor, once a local day on this computer: the build, then
+//                                   Artificial Analysis's free feed (models-general.mjs), each whatever came of the other.
+//                                   It says what came of both, a failure included, and prints nothing once the day's
+//                                   have gone, or while this computer holds no Models data
 //
 // A Claude login is asked by the CLI's initialize request (model-list.mjs), a Codex one by the catalog codex keeps in
 // its folder (codex-catalog.mjs), and OpenCode Go by its public list (logins.mjs readGoList), for a subscription
@@ -32,8 +34,9 @@ import { GO, KIND_LABEL, PROVIDER_OF, checkLogin, loginEnv, loginUnusable, numbe
 import { localDay } from './machine.mjs';
 import { modelRows } from './model-list.mjs';
 import { idFrom } from './models-benchmarks.mjs';
-import { MAX_BYTES } from './models-catalogue.mjs';
+import { MAX_BYTES, refresh } from './models-catalogue.mjs';
 import { isFable, iso, over } from './models-common.mjs';
+import { GENERAL } from './models-general.mjs';
 import { ownersHere, routesDue, routesStamp, sessionOwner } from './models-owner.mjs';
 import { BUILT_SOURCE, accountHash, amend, keyOf } from './models-store.mjs';
 import { same } from './queue-store.mjs';
@@ -214,16 +217,32 @@ export async function buildRoutes({ env = process.env, now = Date.now() } = {}) 
 }
 
 // ---- once a day ----------------------------------------------------------------------------------------------
-// The day is taken before the build, so a build cut off or refused waits for the next day instead of being tried on
-// every tick: the routes in force outlast one missed day.  -> the build's result, or null where there was nothing to do
-export async function buildOnce({ day = localDay(), ...opts } = {}) {
+// What a read of the free feed came to, in one line.
+function feedLine({ status, coverage, added, why, code, retry_at }) {
+  if (coverage) return `Artificial Analysis: ${coverage.kept} models read, ${added} new${coverage.quarantined ? `, ${coverage.quarantined} left out as not sound` : ''}`;
+  if (status === 'superseded') return 'Artificial Analysis: another read finished first, and its copy is in force';
+  if (status === 'waiting') return `Artificial Analysis: not read, as it takes no more requests before ${retry_at}`;
+  return `Artificial Analysis: not read: ${why ?? code}. The last good copy stays in force${retry_at ? `, and nothing is sent before ${retry_at}` : ''}`;
+}
+// Reads the feed for the owner this computer reads for.  -> [line], none where that is not known
+async function readFeed(opts) {
+  const { owner } = sessionOwner();
+  if (!owner || !ownersHere().includes(owner)) return [];
+  try { return [feedLine(await refresh(owner, GENERAL, opts))]; } catch (e) { return [`Artificial Analysis: not read: ${e.message}`]; }
+}
+
+// The day is taken before the reads, so ones cut off or refused wait for the next day instead of being tried on every
+// tick: the routes in force outlast one missed day.
+//   -> { rev, lines }, `rev` null where the build was refused, or null where there was nothing to do
+export async function buildOnce({ day = localDay(), feed = {}, ...opts } = {}) {
   if (!routesDue(day)) return null;
   const lock = `${routesStamp()}.lock`;
   if (tryLockFile(lock) !== true) return null;
   try {
     if (!routesDue(day)) return null;
     writeJsonAtomic(routesStamp(), { day, at: new Date().toISOString() });
-    return await buildRoutes(opts);
+    const built = await buildRoutes(opts).catch((e) => ({ rev: null, lines: [`failed: the routes were not built: ${e.message}`] }));
+    return { rev: built.rev, lines: [...built.lines, ...await readFeed(feed)] };
   } finally { unlockFile(lock); }
 }
 

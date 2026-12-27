@@ -536,6 +536,8 @@ function feedStatus({ state, failed, held = [] }) {
   }
   return state === 'absent' ? as('missing') : held.length ? as('stale', held[0]) : as('ok');
 }
+// What each source has listed for `owner`, less those this screen has no design for.
+const shownFeeds = (owner, now) => (owner ? readCatalogue(owner, { now }).filter((f) => !FEEDS[f.id]?.offScreen) : []);
 const SOURCE = { code: null, good_at: null, until: null, retry_at: null, attribution: null, licence: null, site: null };
 // A copy put back was read when it says it was: the pointer's `checked_at` is still that of the one it replaced.
 const feedItem = (f) => ({ ...SOURCE, id: f.id, kind: (FEEDS[f.id] ? !FEEDS[f.id].read : f.rows.some((r) => r.currency)) ? 'tariffs' : 'models', ...feedStatus(f),
@@ -564,8 +566,8 @@ function sources(s, cw, owner, now) {
   if (!owner && s.state === 'owner_unset') return { items: [], from: { rev: null, asOf: null, state: s.state, stale: true } };
   const broken = s.state === 'unreadable', none = (kind) => ({ ...SOURCE, id: kind, kind, status: broken ? 'failed' : 'missing', code: broken ? 'unreadable' : null });
   const some = (items, kind) => (items.length ? items : [none(kind)]);
-  const tried = owner ? readCatalogue(owner, { now }) : [];
-  const feeds = [...tried, ...Object.keys(FEEDS).filter((id) => !tried.some((f) => f.id === id)).map((id) => ({ id, state: 'absent', failed: null, rows: [] }))].sort((a, b) => byText(a.id, b.id));
+  const tried = shownFeeds(owner, now);
+  const feeds = [...tried, ...Object.keys(FEEDS).filter((id) => !FEEDS[id].offScreen && !tried.some((f) => f.id === id)).map((id) => ({ id, state: 'absent', failed: null, rows: [] }))].sort((a, b) => byText(a.id, b.id));
   const items = [...some(figureItems(s, 'scores', Object.values(FIGURES).map(([metric]) => metric), now), 'scores'), ...figureItems(s, 'speeds', ['local_total_speed'], now), ...feeds.map(feedItem),
     ...some(quotaItems(s, now), 'quota'), { ...SOURCE, id: 'outcomes', kind: 'outcomes', status: cw.state === 'applied' ? 'ok' : cw.state === 'unreadable' ? 'failed' : 'missing', good_at: cw.state === 'applied' ? cw.pin.at : null }];
   return { items, from: { rev: hash(items), asOf: newest(items.map((i) => i.good_at)), state: 'current', stale: false } };
@@ -606,13 +608,13 @@ export async function modelsRead(path, query, now = Date.now()) {
     if (read === 'models') { const c = catalogue(s, params, now); return { body: page(read, params, c.items, from, now, c.more) }; }
     // As the catalogue does, so the window keeps the model or comparison it has rather than hearing that it is gone.
     const untold = s.state === 'unreadable' ? { body: page(read, params, [], from, now) } : null;
-    if (read === 'model') return untold ?? { body: page(read, params, [await oneModel(s, id, owner ? readCatalogue(owner, { now }) : [], owner ? readCrosswalk(owner) : { state }, now)], from, now) };
+    if (read === 'model') return untold ?? { body: page(read, params, [await oneModel(s, id, shownFeeds(owner, now), owner ? readCrosswalk(owner) : { state }, now)], from, now) };
     if (read === 'compare') {
       if (!params.ids) throw new Refused(400, 'filter', `ids names 1 to ${MAX_COMPARE} routes or models.`);
       const ids = params.ids.split(',');
       if (params.basis && !ids.every(variantOf)) throw new Refused(400, 'filter', 'Desk’s own results are of models at an effort, never of a route.');
       if (untold) return untold;
-      const c = compared(s, ids, params, owner ? readCatalogue(owner, { now }) : [], now);
+      const c = compared(s, ids, params, shownFeeds(owner, now), now);
       if (!params.basis) return { body: page(read, params, c.items, from, now, c.more) };
       const own = await deskResults(s, readCrosswalk(owner), ids, now);
       return { body: page(read, params, own.items, from, now, own.more) };
