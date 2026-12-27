@@ -1183,7 +1183,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2011 AC1 a review with no verdict marker is read by what it lists', callOf(run([FINDING], [mine, plainBody]))?.fix?.findings?.length, 1);
   t('DS-2011 AC1 the review whose counts the line gives is the one worked', callOf(run([FINDING], [theirs, review('other-bot', { p1: 1 }, ['### P1 (1)', '- `src/z.ts:1` x'], { at: 3 })]))?.fix?.findings?.[0]?.text.includes('src/a.ts:4'), true);
   const strict = run([FINDING], [mine, review('mallory', { p2: 1 }, P2, { at: 3 })], { more: { gateReviewers: BOT } });
-  t('DS-2011 AC1 with §4 Gate reviewers naming accounts, no other account\'s review is worked', j([callOf(strict)?.call, callOf(strict)?.why.startsWith(`its "${GATE}" check says: ${FINDING}`)]), j(['stuck', true]));
+  t('DS-2011 AC1 with §4 Gate reviewers naming accounts, no other account\'s review is worked', j([callOf(strict)?.call, callOf(strict)?.why.includes(`what is missing is ${BOT}'s review of that head`)]), j(['stuck', true]));
   t('DS-2011 AC1 nor is one of an older head, or dismissed', j([run([FINDING], [mine, review(BOT, { p2: 1 }, P2, { sha: OLD })]), run([FINDING], [mine, { ...theirs, state: 'DISMISSED' }])].map((as) => callOf(as)?.call)), j(['stuck', 'stuck']));
 
   const gapReview = review(BOT, { gaps: 2 }, TWO_GAPS, { at: 2 });
