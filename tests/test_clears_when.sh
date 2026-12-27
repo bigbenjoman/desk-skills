@@ -3,8 +3,8 @@
 # layer: L3
 # budget: 280 DS-1418 (232 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # A worker's AUTOPILOT_PARK_CLEARS_WHEN is stored on its park, and queue.mjs clears-when sets one. Each
-# pass checks every recorded condition: a lane C or D park stays for a person, one whose own PR merged
-# is recorded done, any other is requeued, and a check that cannot run leaves the park as it is. The
+# pass checks every recorded condition: one whose own PR merged is recorded done, a lane C or D park
+# stays for a person, any other is requeued, and a check that cannot run leaves the park as it is. The
 # decider may record one, and gets an answer to a park it was never handed. Runs the real pass.mjs
 # with stub claude, gh and desk-jira. Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
@@ -41,6 +41,7 @@ cat > "$T/config.md" <<EOF
 | \`autopilot-workers\` | Run detached headless workers | \`yes\` | \`yes\` |
 | \`git-push\` | Push the ticket's branch | \`yes\` | \`yes\` |
 | \`git-force-with-lease\` | Force-push with a lease | \`ask\` | \`ask\` |
+| \`jira-comment\` | Comment on your own ticket | \`yes\` | \`yes\` |
 
 ## 4. Tooling
 | Field | Value |
@@ -84,6 +85,7 @@ EOF
 # desk-jira get <KEY> --json: $T/jira/<KEY>.json, or unreachable.
 cat > "$T/stub/desk-jira" <<EOF
 #!/bin/sh
+echo "\$*" >> "$T/jira-calls"
 [ -f "$T/jira/\$2.json" ] && { cat "$T/jira/\$2.json"; exit 0; }; echo "desk-jira: unreachable" >&2; exit 1
 EOF
 chmod +x "$T/stub/claude" "$T/stub/gh" "$T/stub/desk-jira"
@@ -139,6 +141,15 @@ parked R-1 A "waiting on e2e run 41048026730" "run 41048026730 completed"; run 4
 parked R-2 A "waiting on e2e run 41048026731" "run 41048026731 completed"; run 41048026731 in_progress ""
 parked R-3 A "waiting on e2e run 41048026732" "run 41048026732 completed"
 parked W-1 B "waiting on review of #706" "pr 706 ready"; pr 706 OPEN false; echo '{"number":707,"author":{"login":"me"}}' > "$T/gh/merged-feat_W-1"; pr 707 MERGED false
+# Tickets whose own PR merged: parked on a step routed to someone else, held for capacity, with
+# another PR of its own open, and with a PR that cannot be read.
+STEP="Only the code reviewer can post the --full round: lane C"
+parked M-1 A "$STEP" "run 41048026730 completed"; q set M-1 result.pr=7001; pr 7001 MERGED false; jira M-1 "In Review" indeterminate
+q set M-1 'park.routed={"to":"Joni Park","role":"code-reviewer","account":"acc-joni","at":"2026-12-12T00:00:00.000Z","ask":"post it"}'
+q add M-2 Story A; q set M-2 state=triaged branch=feat/M-2 result.pr=7002; pr 7002 MERGED false; q hold M-2 --for "the release goes first"
+parked M-3 A "$STEP" "run 41048026730 completed"; q set M-3 result.pr=7003 draft_pr=7004; pr 7003 MERGED false; pr 7004 OPEN true
+parked M-4 A "$STEP" "run 41048026730 completed"; q set M-4 result.pr=7005
+q add M-5 Story A; q set M-5 state=triaged branch=feat/M-5 result.pr=7005; q hold M-5 --for "the release goes first"
 # DS-496: a park on a refused push. A real origin, whose pre-receive hook prints $T/gh/refuse-<branch
 # with / as _> and refuses, so git reports it as a worker's push would see it.
 git init -q --bare "$T/origin.git"; git -C "$T/repo" remote add origin "$T/origin.git"
@@ -671,6 +682,14 @@ check "DS-269 AC6 a failed Jira check leaves the park and is named" '[ "$(field 
 check "DS-269 AC6 a park with none is left alone and not reported" '[ "$(field E-2 state)" = "\"parked\"" ] && ! grep -q "E-2: \"\|E-2: could not" <<< "$out"'
 check "DS-269 AC7 a variable set and its own PR merged: recorded done, no person" '[ "$(field V-1 state)" = "\"done\"" ] && [ "$(field V-1 result.pr)" = 699 ] && [ "$(field V-1 park)" = null ] && grep -q "V-1: \"repo variable DESK_DEPLOY_ON set\" holds and its PR #699 merged: recorded done" <<< "$out"'
 check "DS-269 AC3 an own PR found merged from the branch closes it out" '[ "$(field W-1 state)" = "\"done\"" ] && [ "$(field W-1 result.pr)" = 707 ] && grep -q "W-1: \"PR #706 out of draft\" holds and its PR #707 merged: recorded done" <<< "$out"'
+check "DS-2017 AC1 AC2 a merged ticket parked on someone else's step is recorded done, assigned back, and they are told once" \
+  '[ "$(field M-1 state)" = "\"done\"" ] && [ "$(field M-1 park)" = null ] && [ "$(field M-1 result.pr)" = 7001 ] && grep -q "^assign M-1 " "$T/jira-calls" && [ "$(grep -c "^comment M-1 Joni Park, the step desk asked you for on M-1 is no longer needed: its PR #7001 has merged" "$T/jira-calls")" = 1 ] && grep -qF "M-1: \"Actions run 41048026730 completed, conclusion failure\" holds and its PR #7001 merged: recorded done; Joni Park is told on the ticket" <<< "$out"'
+check "DS-2017 AC4 a ticket held for capacity whose own PR merged is no longer held, and recorded done" \
+  '[ "$(field M-2 state)" = "\"done\"" ] && [ "$(field M-2 park)" = null ] && grep -qF "M-2: its PR #7002 merged while it was held for capacity: hold ended, recorded done" <<< "$out"'
+check "DS-2017 AC5 one with another open PR of its own stays parked, and the report names it" \
+  '[ "$(field M-3 state)" = "\"parked\"" ] && grep -qF "its PR #7003 merged, but its PR #7004 is still open: left parked" <<< "$out"'
+check "DS-2017 AC6 one whose PR cannot be read stays parked or held, and the report says so" \
+  '[ "$(field M-4 state)" = "\"parked\"" ] && [ "$(field M-5 park.kind)" = "\"capacity\"" ] && grep -q "M-4: .*whether its own PR merged could not be read (gh pr view 7005.*): left parked" <<< "$out" && grep -q "M-5: held for capacity, and whether its own PR merged could not be read (.*): left held" <<< "$out"'
 check "DS-349 AC8 a finished run: requeued with no person, and the report names its conclusion" \
   '[ "$(field R-1 state)" = "\"triaged\"" ] && grep -q "R-1: \"Actions run 41048026730 completed, conclusion failure\" holds: requeued" <<< "$out"'
 check "DS-349 AC8 the next worker is told the run's conclusion" \
