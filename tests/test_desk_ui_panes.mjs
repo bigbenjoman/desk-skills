@@ -37,6 +37,7 @@ for (const slug of repos) {
 mkdirSync(join(process.env.HOME, '.desk-autopilot', 'machine'), { recursive: true });
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const { PANE_TTL_MS, TICK_TTL_MS } = await import('../desk/bin/desk-ui-cache.mjs');
+const { readModel } = await import('../desk/bin/desk-ui-events.mjs');
 const port = 4823;
 const origin = `http://127.0.0.1:${port}`;
 const ok = (name) => console.log(`ok   ${name}`);
@@ -191,7 +192,11 @@ const parted = (a, b, at = '') => {
   return `${at}: ${JSON.stringify(a)?.slice(0, 120)} -> ${JSON.stringify(b)?.slice(0, 120)}`;
 };
 const said = (key, held, fresh) => console.log(`FAIL pane cache mismatch ${key} ${held.status}/${fresh.status} ${parted(JSON.parse(held.body), JSON.parse(fresh.body))}`);
-const fuzzed = makeServer({ p: port, log: () => {}, events: { now: () => now, watchState, stale: () => live }, panes: { verify: true, onMismatch: said } });
+// No pane reads the feed's model, so the rebuilds the fuzz's writes schedule answer the model already
+// held, rather than reading every repo again beside the pane reads being checked.
+let fuzzing = false;
+const build = (at, options) => (fuzzing ? fuzzed.feed.held : readModel(at, options));
+const fuzzed = makeServer({ p: port, log: () => {}, events: { now: () => now, watchState, stale: () => live, build }, panes: { verify: true, onMismatch: said } });
 const v = await windowOn(fuzzed);
 try {
   await v.get('/api/workers');
@@ -221,6 +226,7 @@ try {
   // Deterministic writes to the real queue and batch (state folder) files, a machine-wide write now and
   // then, and a POST that changes a queue with no watcher event, each followed by reads of pane routes:
   // verify mode computes every hit afresh beside it and counts each that differs.
+  fuzzing = true;
   let seed = 1726, n = 2, hits = 0;
   const rand = (k) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return (seed >>> 8) % k; };
   const STEPS = 1000, started = performance.now();
