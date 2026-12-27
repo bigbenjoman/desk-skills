@@ -798,7 +798,8 @@ export function cellCall(t, pr, cfg) {
     if (cfg.nonUi === true && !cfg.evidence?.workflow) return { call: 'past', why: said, action: fix, crashed: crash };
     return { ...person(said, fix), crashed: crash };
   }
-  if (t.images_reported === true && t.images_uploaded !== true) {
+  // Reported while the upload row was not yes. Once it is, the pass's own upload below takes them.
+  if (cfg.upload !== 'yes' && t.images_reported === true && t.images_uploaded !== true) {
     return { ...person(`${left}, whose files are saved, but config §3 pr-images leaves their upload to a person`, `approve it with \`DESK_UPLOAD_APPROVED=1 node ~/.claude/desk/bin/upload-images.mjs ${n} <its screenshot directory>\``), unapproved: true };
   }
   // Files desk holds for every cell (cfg.missingShots found none missing) that no upload was tried for:
@@ -952,15 +953,13 @@ export function undraftCall(t, pr, cfg) {
 
 // The standing class (standing.mjs CLASSES) whose §3 row alone leaves a draft's `person` call `c` to the
 // person, kept on the call as `held_by`: the one that, at yes, makes the same call desk's own act of that
-// class. Null where no row would move it. Screenshots saved while the upload row was not yes wait on that row's
-// approval (cellCall `unapproved`), so they are that class's whatever the row says now.
+// class. Null where no row would move it.
 const CLASS_ACTS = {
   undraft: { at: 'perm', calls: ['ready'] },
   'ci-rerun': { at: 'rerun', calls: ['rerun', 'cancel', 'build', 'rebuilt', 'wait'] },
   upload: { at: 'upload', calls: ['upload'] },
 };
 function classHolding(c, t, pr, cfg) {
-  if (c.unapproved) return 'upload';
   return Object.keys(CLASS_ACTS).find((cls) => {
     const { at, calls } = CLASS_ACTS[cls];
     return cfg[at] !== 'yes' && calls.includes(draftCall(t, pr, { ...cfg, [at]: 'yes' })?.call);

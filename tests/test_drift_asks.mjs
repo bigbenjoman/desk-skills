@@ -313,15 +313,15 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
       { perm: 'no', permKey: 'standing-undraft', rerun: 'no', upload: 'no', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], missingShots: () => [], shotDir: '/shots', ...cfg });
     return [`N-${pr}`, { key: `N-${pr}`, state: 'done', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: true, checks, ...ps }, undraft: u, ...more }];
   };
-  const cell = '_drag a.png_';
+  const shot = '_drag a.png_';
   const drafts = [
     draft(281),
-    draft(282, { body: cell, more: { images_reported: true } }),
+    draft(282, { body: shot, more: { images_reported: true } }),
     draft(283, { checks: [check('tests', 'success', '1'), check('Image', 'failure', '2')], cfg: { builds: [{ name: 'Image', command: 'make it' }] } }),
     draft(284, { checks: [check('tests', 'skipped')] }),
-    draft(285, { body: cell, more: { images_uploaded: true } }),
-    draft(286, { body: cell, ps: { state: 'MERGED' } }),
-    draft(287, { body: cell }),
+    draft(285, { body: shot, more: { images_uploaded: true } }),
+    draft(286, { body: shot, ps: { state: 'MERGED' } }),
+    draft(287, { body: shot }),
     draft(288, { checks: [check('tests', 'cancelled', '11')] }),
     draft(289, { checks: [check('tests', 'cancelled')] }),
     // A cancelled check beside a red §4 State check: no rerun moves it, whatever the row says.
@@ -329,7 +329,7 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
     // Two cancelled checks, one with no run: desk re-runs the one that has it.
     draft(291, { checks: [check('tests', 'cancelled', '14'), check('lint', 'cancelled')] }),
     // Cells an evidence run left, whose files desk holds.
-    draft(292, { body: `${cell}\n\n\`\`\`evidence\n{}\n\`\`\``, cfg: { evidence: { workflow: 'pr-evidence.yml' }, evidenceRun: () => ({ state: 'done', conclusion: 'success', runId: '7', url: null, cells: 2 }) } }),
+    draft(292, { body: `${shot}\n\n\`\`\`evidence\n{}\n\`\`\``, cfg: { evidence: { workflow: 'pr-evidence.yml' }, evidenceRun: () => ({ state: 'done', conclusion: 'success', runId: '7', url: null, cells: 2 }) } }),
   ];
   t('DS-2013 every one of those drafts is left to the person', drafts.map(([, x]) => x.undraft.call).join(), drafts.map(() => 'person').join());
   t('DS-2013 each record names the class whose row alone holds it, or none', drafts.map(([, x]) => `${x.result.pr}:${x.undraft.held_by ?? '-'}`).join(' '),

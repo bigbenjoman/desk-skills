@@ -735,7 +735,12 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   const noted = withQueuedNote('Body.\n', { why: WHY, files: ['/s/a.png'] });
   t('#1982 AC2 the body note names each file by path', noted, `Body.\n\n${QUEUED_MARK}\n**Screenshots queued: upload broken** (${WHY}). desk's upload queue holds these files and puts each in its cell once its uploader works again:\n- \`/s/a.png\`\n`);
   t('#1982 AC2 and is added once', withQueuedNote(noted, { why: WHY, files: ['/s/b.png'] }), noted);
-  t('KAN-629 held for approval, the approval stays the person\'s', shotDraft({ images_reported: true }, two, { evidence: null, ...have(['a.png', 'b.png']), ...up })?.unapproved, true);
+  const reported = (upload, more = {}, cfg = {}) => shotDraft({ images_reported: true, ...more }, two, { evidence: null, ...have(['a.png', 'b.png']), ...up, upload, ...cfg });
+  t('KAN-629 held for approval while §3 pr-images is not yes, the approval stays the person\'s', `${reported('ask')?.call} ${reported('ask')?.unapproved}`, 'person true');
+  t('DS-2013 its record names the upload row as what holds it', reported('ask')?.held_by, 'upload');
+  t('DS-2013 and once that row is yes the pass uploads them', `${reported('yes')?.call} ${reported('yes')?.dir}`, 'upload /s/images/T-1');
+  t('DS-2013 screenshots already partly uploaded name no row, as yes would not move them', `${reported('ask', { images_uploaded: 'partial' })?.call} ${reported('ask', { images_uploaded: 'partial' })?.held_by}`, 'person undefined');
+  t('DS-2013 nor do ones with no screenshot directory to upload from', reported('ask', {}, { shotDir: null })?.held_by, undefined);
   t('KAN-629 cells an evidence run left with their files held are uploaded, not put to the person', shotDraft({}, EVB, { ...ranSome, ...have(['a-before.png', 'a-after.png']), ...up })?.call, 'upload');
   t('KAN-629 and done says desk uploads them', plan({}, two, { evidence: null, ...have(['a.png', 'b.png']), ...up }), 'a.png: desk holds its file and uploads it at the next pass; b.png: desk holds its file and uploads it at the next pass');
   const ranAll = shotDraft(part, EVB, { ...ranSome, ...have(['a-before.png', 'a-after.png']) });
