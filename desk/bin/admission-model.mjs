@@ -53,7 +53,7 @@ export function admissionMode() {
 }
 
 export function recordPair({ slug, ticket, kind, configured, codex, now = new Date() }) {
-  const pair = { type: 'pair', id: randomUUID().slice(0, 8), at: now.toISOString(), ticket, kind, prompt: promptId(kind), configured, codex };
+  const pair = { type: 'pair', id: randomUUID().slice(0, 8), at: now.toISOString(), ticket, kind, prompt: promptId(kind), configured, codex }; // cut-ok: a random id
   appendRows(pairsPath(slug), [pair]);
   return pair;
 }
