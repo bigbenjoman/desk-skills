@@ -977,7 +977,8 @@ export function undraftCall(t, pr, cfg) {
   const v = gapsCarried ? verdictAt(found, pr.head, clean) : atHead.v;
   const carried = gapsCarried ? null : atHead.carried;
   const withCarried = (c) => (carried ? { ...c, carried, ...(range ? { range } : {}) } : c);
-  // One counting a P2 or a gap it lists nowhere desk can read goes there once too, to be posted again (relistFix).
+  // One counting a P2, deferred or not, or a gap it lists nowhere desk can read goes there once too, to be
+  // posted again (relistFix).
   const relist = !!v.settle && !!found && relistFix(t, { pr: n, head: pr.head, verdict: found, body: review?.body }) != null;
   if (v.settle && found && (Number(found.p0) > 0 || Number(found.p1) > 0 || p2s || gaps || relist)) {
     return { ...person('settle', v.why, `settle the ${gaps ? 'findings or gaps' : 'findings'} on #${n}`), call: 'findings', verdict: found, review: review.body, reviewId: review.id };

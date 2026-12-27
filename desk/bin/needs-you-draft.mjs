@@ -21,27 +21,33 @@ export function draftReviewOf(r, t, reads) {
   return verdictReviewAt(v?.reviews, logins, at);
 }
 
-// A review's own page on GitHub, or its PR's where that could not be read.
-const linkOf = (r, t, reads, review) => (review?.id && reads?.reviewUrl?.(r, review.id)) || `https://github.com/${ghRepoOf(r)}/pull/${t.result.pr}`;
+// A review's own page on GitHub, which the mirror's copy of it holds, or its PR's where that could not be read.
+const linkOf = (r, t, reads, review) => review?.url || (review?.id && reads?.reviewUrl?.(r, review.id)) || `https://github.com/${ghRepoOf(r)}/pull/${t.result.pr}`;
 
 // The need for a review desk still cannot read in full after a review worker posted it again (fix-tries.mjs
 // relistFix), `unlisted` being what it lists nowhere. `lead` names the PR and what the review found.
 const unreadableNeed = (lead, unlisted, link, listed = []) => `${lead}. The review lists nothing desk can read for ${unlisted}, even after a review worker posted it again: ${link}.${listed.length ? ` What it does list: ${listed.join('; ')}.` : ''} Read it there and say how to settle what it found; a worker on the PR carries out your call.`;
 
 // Ticket t's draft, whose review (`review`, as draftReviewOf reads it) counts what desk cannot read in it:
-// { need, again }, `again` where the next pass sends the review worker that posts it again, so nothing is
-// asked yet. null for a review not fetched, or listing all it counts. Its inline comments are not read
-// here, so a P0 or P1 only they hold is said to go to a worker either way. `gaps`: the gaps it does list.
+// { need, desk, comments }. `need`: null for a review not fetched, or listing all it counts. `desk`: the
+// need asks nothing of the person yet, as the next pass sends the review worker that posts it again, or
+// reads GitHub again for the inline comments it did not give. `comments`: the inline comments, read only
+// where the body does not list each P0 and P1; reads that ask GitHub for none (the mirror's) say what
+// becomes of a finding only they hold. `gaps`: the gaps the review does list.
 export function unreadableDraft(r, t, reads, review, lead, gaps = []) {
   const v = review && parseVerdict(review.body);
-  if (!v) return null;
-  const at = { pr: t.result.pr, head: t.undraft?.sha ?? v.sha, verdict: v, body: review.body, comments: [] };
+  if (!v) return { need: null };
+  let comments;
+  const at = { pr: t.result.pr, head: t.undraft?.sha ?? v.sha, verdict: v, body: review.body,
+    comments: () => (comments ??= reads?.reviewComments ? reads.reviewComments(r, review.id) : []) };
   const unlisted = unlistedIn(at);
-  if (!unlisted) return null;
-  if (relistedAt(t, at.head)) return { again: false, need: unreadableNeed(lead, unlisted, linkOf(r, t, reads, review), gaps) };
-  if (!relistFix(t, at)) return null;
-  const inline = Number(v.p0) > 0 || Number(v.p1) > 0 ? ' If its inline comments list them, they go to a fix worker instead.' : '';
-  return { again: true, need: `${lead}, but the review does not list with a file:line, or under a gaps heading, ${unlisted} its verdict counts: ${linkOf(r, t, reads, review)}. Nothing is needed from you yet: the next pass sends one review worker to post it again with each one listed.${inline}` };
+  const link = () => linkOf(r, t, reads, review);
+  if (comments === null) return { desk: true, need: `${lead}. The review's inline comments could not be fetched from GitHub, so desk sends no worker for what only they may list: read it on the PR, ${link()}, or wait for the next pass, which tries GitHub again.` };
+  if (!unlisted) return { need: null, comments };
+  if (relistedAt(t, at.head)) return { need: unreadableNeed(lead, unlisted, link(), gaps), comments };
+  if (!relistFix(t, at)) return { need: null, comments };
+  const inline = comments && !reads?.reviewComments ? ' If its inline comments list them, they go to a fix worker instead.' : '';
+  return { desk: true, comments, need: `${lead}, but the review does not list with a file:line, or under a gaps heading, ${unlisted} its verdict counts: ${link()}. Nothing is needed from you yet: the next pass sends one review worker to post it again with each one listed.${inline}` };
 }
 
 // A ready PR's need where its stuck reason `why` is that (fix-tries.mjs unreadableCall), else null.

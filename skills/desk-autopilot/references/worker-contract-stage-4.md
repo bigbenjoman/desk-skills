@@ -215,7 +215,7 @@ command defines markers, its first line is exactly the command's local-review ma
 the verdict marker it emits (the full `headRefOid`, the counts, the vendor and the round count). A
 later fix-up reply opens with the command's reply marker and carries no verdict. **Never post a
 second verdict at a commit that already has one with different counts**, nor edit one: a gate
-reads the last, so a wrong count needs a new run. After a fix (desk-review `phase-7-post.md`):
+reads the last, so a wrong count needs a new run (a relist try's brief says otherwise). After a fix (desk-review `phase-7-post.md`):
 
 <!-- facts: push-nothing -->
 If you pushed nothing, post no review: the head is unchanged, so a review of it would only repeat the last one. The one exception is a gap the person accepted: post that round's verdict again at the same head, from its results file, with only the accepted gaps moved from `gaps` into `accepted`, or park naming the file where there is none.
@@ -228,8 +228,8 @@ node ~/.claude/desk/bin/review-post.mjs <n> --repo <repo> --body-file <report>
 **Post it with that command, never `gh pr review` or a `GH_TOKEN=…`/`GH_CONFIG_DIR=…` prefix.** It
 posts as §4 Review account (`desk-env get review-account`), the login a repo's review gate may count
 alone, and as §1 GitHub handle where that row is `none`. A `VAR=value` prefix is refused before it
-runs, leaving a draft with **no** review while `AUTOPILOT_DONE` reports one. Its refusal (a missing
-config directory, a malformed row) or a gh failure is a park naming its message.
+runs, leaving a draft with **no** review while `AUTOPILOT_DONE` reports one. Its refusal or
+a gh failure is a park naming its message.
 
 A clean run posts too: absence of a
 review has to mean *not reviewed*. **Never `--approve` or `--request-changes`**, and never post a P0

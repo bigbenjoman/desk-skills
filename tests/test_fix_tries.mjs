@@ -433,7 +433,7 @@ t('DS-299 AC2 a finding in the body and inline is quoted once, and the rest each
 const routeBody = reviewBody('p0=0 p1=1 p2=0', ['- **P1** `app/[id]/(shop)/page.tsx:12` cart total unrounded']);
 t('DS-299 AC2 a path holding brackets or parentheses is quoted once too', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: routeBody, comments: [{ path: 'app/[id]/(shop)/page.tsx', line: 12, body: '**P1** cart total unrounded' }] })?.fix.findings.length, 1);
 t('DS-299 AC3 inline comments that could not be read leave an inline-only review for the person', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: inlineBody, comments: null }), null);
-t('DS-299 AC4 inline comments holding only P2s are not requeued', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: inlineBody, comments: [{ path: 'src/a.ts', line: 3, body: '**P2** naming' }, { path: 'src/b.ts', line: 4, body: 'a reply, no severity' }] }), null);
+t('DS-299 AC4 inline comments holding only P2s are no finding to fix, so the review is posted again (DS-2016)', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: inlineBody, comments: [{ path: 'src/a.ts', line: 3, body: '**P2** naming' }, { path: 'src/b.ts', line: 4, body: 'a reply, no severity' }] })?.fix.unlisted, '1 P1');
 t('DS-299 inline comments are read only once a try is left', reviewFix(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'review' }] }), { pr: 702, head: HEAD, verdict: { p1: '1' }, comments: () => { throw new Error('read'); } })?.call, 'stuck');
 t('DS-299 and read when one is', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: inlineBody, comments: () => [inlineP1] })?.fix.findings.length, 1);
 
@@ -488,7 +488,12 @@ t('DS-2016 AC3 a second it cannot read is the person\'s, with no other try', `${
 t('DS-2016 AC3 out of draft it is stuck, saying so', FIX_TRIES_MOD.unreadableCall(tk({ fix_tries: relisted }), unreadAt())?.why, 'its review was posted again and still lists nothing desk can read for 4 P2, 1 gap');
 t('DS-2016 AC3 a try given back unrun does not count, and a new head gets its own', `${reviewFix(tk({ fix_tries: [{ ...relisted[0], refunded: true }] }), unreadAt())?.fix.relist} ${reviewFix(tk({ fix_tries: relisted }), unreadAt({ head: 'b'.repeat(40) }))?.fix.relist}`, 'true true');
 t('DS-2016 AC4 inline comments GitHub did not give send no worker', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: 'none here', comments: () => null }), null);
+t('DS-2016 AC1 a deferred P2 it lists nowhere has the review posted again too', `${reviewFix(tk(), unreadAt({ verdict: { p2: '4', deferred: '1' } }))?.fix.unlisted} ${undraftCall(tk(), draft(unreadBody.replace('deferred=0 gaps=1', 'deferred=1 gaps=0')), ucfg)?.call}`, '4 P2 findings');
+t('DS-2016 AC1 and P2s beside a P1 it lists', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1', p2: '3' }, body: p1Body })?.fix.unlisted, '2 of 3 P2');
+t('DS-2016 a relist try the person withdrew is not sent again, nor read as made', `${reviewFix(tk({ fix_tries: [{ ...relisted[0], withdrawn: true }] }), unreadAt(), { judgement: 'yes' })} ${FIX_TRIES_MOD.relistedAt(tk({ fix_tries: [{ ...relisted[0], withdrawn: true }] }), HEAD)}`, 'null false');
 const relistBrief = fixBrief(tk({ fix: relist?.fix }));
+t('DS-2016 an accepted gap\'s worker takes the relisted copy of a round, never parking on the two', [relistBrief, fixBrief(tk({ fix: gapsFix({ pr: 702, head: HEAD, ready: false, answer: 'accept AC4' }) }))].every((b) => b.includes('where both print that marker, take the `-relisted` one')), true);
+t('DS-2016 its brief lifts the contract\'s rules against the post it is for', relistBrief.includes('do not hold for this post'), true);
 t('DS-2016 AC1 its brief asks for the same round again, in the layout desk reads', ['`--reverdict`', 'run no finder or refuter', '### Requirement gaps', 'Never a table row'].every((x) => relistBrief.includes(x)), true);
 t('DS-2016 AC5 and moves a gap marked for after the merge to post_merge', relistBrief.includes('lower `gaps` by one and add it to `post_merge`'), true);
 t('DS-2016 AC5 a verdict so posted, with nothing else open, leaves draft and keeps the step', JSON.stringify([undraftCall(tk(), draft(gapBody('p0=0 p1=0 p2=0', 0, ['clean']).replace('**desk-review', '<!-- desk-review:post-merge v=1 gaps=1 items=[{"gap":"AC4","needs":"device","step":"play it on a phone"}] -->\n**desk-review')), judge)?.call]), '["ready"]');
@@ -577,7 +582,7 @@ const recBeside = gapFix(personBody(2, REC_GAP, CODE_GAP), 2);
 t('DS-585 AC1 only a review that leaves nothing else open: beside a code gap the recommended gap stays the person\'s', `${JSON.stringify(recBeside?.fix.gaps)} ${recBeside?.fix.taken} ${JSON.stringify(recBeside?.fix.person_gaps)}`, `${JSON.stringify([CODE_GAP.slice(2)])} undefined ${JSON.stringify([REC_GAP.slice(2)])}`);
 const recBesideP1 = gapFix(`${p1Body}\n\n### Requirement gaps\n${REC_GAP}`, 1, [], { p0: '0', p1: '1' });
 t('DS-585 AC1 nor beside a P1', `${recBesideP1?.fix.taken} ${recBesideP1?.fix.person_gaps?.length}`, 'undefined 1');
-t('DS-585 AC1 nor beside a deferred P2', gapFix(personBody(1, REC_GAP), 1, [], { p2: '1', deferred: '1' }), null);
+t('DS-585 AC1 nor beside a deferred P2', gapFix(`${personBody(1, REC_GAP)}\n\n### P2 (1)\n- **P2** src/a.ts:3 unused, deferred`, 1, [], { p2: '1', deferred: '1' }), null);
 const noRec = personBody(2, REC_GAP, PERSON_GAP);
 t('DS-585 AC2 one gap with no recommendation: no try', gapFix(noRec, 2), null);
 t('DS-585 AC2 and the ready PR goes to the person with every gap named', JSON.stringify(gapsCall(noRec, { gaps: '2' })?.why), JSON.stringify(`review gaps only you can settle: ${REC_GAP.slice(2)}; ${PERSON_GAP.slice(2)}`));
@@ -1521,7 +1526,8 @@ t('#989 the brief says a carried finding keeps the outside reviewer\'s check red
   const ucfgPb = { ...ucfg, clean: PULLBOT_CLEAN_COUNTS };
   t('issue-1730 undraftCall: a PullBot body whose only P2 is an open item goes to a fix worker', undraftCall(tk(), draft(openOnly), ucfgPb)?.call, 'findings');
   const refutedOnly = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '> **P2 · Codex:** `src/a.ts:3` drops the row', '> **Refuted by Claude:** it does not'].join('\n');
-  t('issue-1730 undraftCall: one whose only P2 is refuted lists it nowhere, so it is the person\'s', undraftCall(tk(), draft(refutedOnly), ucfgPb)?.call !== 'findings', true);
+  t('issue-1730 undraftCall: one whose only P2 is refuted lists it nowhere, so once its review was posted again it is the person\'s', undraftCall(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), draft(refutedOnly), ucfgPb)?.call !== 'findings', true);
+  t('DS-2016 AC1 before that, it is posted again', undraftCall(tk(), draft(refutedOnly), ucfgPb)?.call, 'findings');
   t('issue-1730 AC1 a draft review fix from a PullBot body quotes only its open item', JSON.stringify(rf?.fix.findings.map((x) => x.text)), JSON.stringify(['**P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)']));
 }
 // #1249: a clean outside review that lists findings it refuted is no feedback, so no fix try goes.

@@ -722,8 +722,8 @@ check "DS-281 AC3 with one comment saying its review on that head was clean, quo
 # R-4, stuck on its P1 at H2, was fixed by hand at H3, whose review has only a P2; R-5 is still at H1.
 frx 724 "$H3" "$H3" 'p0=0 p1=0 p2=1'
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-386 AC1 a review-stuck draft fixed by hand at a new head is no longer stuck, and says what holds it there" \
-  '[ "$(field R-4 stuck)" = null ] && [ "$(field R-4 undraft.call)" = "\"person\"" ] && ! echo "$out" | grep -q "R-4: STUCK" && echo "$out" | grep -q "R-4: DRAFT — PR #724 stays draft: its review verdict at 333333333 is not clean (p2=1)"'
+check "DS-386 AC1 a review-stuck draft fixed by hand at a new head is no longer stuck, and says what holds it there: a P2 listed nowhere, so its review is posted again (DS-2016)" \
+  '[ "$(field R-4 stuck)" = null ] && [ "$(field R-4 fix.relist)" = true ] && [ "$(field R-4 fix.head)" = "\"$H3\"" ] && ! echo "$out" | grep -q "R-4: STUCK" && field R-4 undraft.why | grep -q "its review verdict at 333333333 is not clean (p2=1)"'
 check "DS-386 AC2 a review-stuck draft still at the head of its findings stays stuck" \
   '[ "$(field R-5 stuck.head)" = "\"$H1\"" ] && echo "$out" | grep -qF "R-5: STUCK — PR #725: review not clean after 1 fix try"'
 

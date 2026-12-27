@@ -28,6 +28,7 @@ import { raiseLine } from './raise-holds.mjs';
 import { prsNaming } from './recoveries.mjs';
 import {
   THREADS_QUERY,
+  readInline,
   readThreads,
 } from './review-threads.mjs';
 import { execFileSync } from 'node:child_process';
@@ -55,6 +56,8 @@ export const READS = {
     const g = READS.gh(['api', 'graphql', '-f', 'query=query($id: ID!) { node(id: $id) { ... on PullRequestReview { url } } }', '-f', `id=${id}`, '--jq', '.data.node.url']);
     return g.ok && /^https:\/\/\S+$/.test(g.out) ? g.out : null;
   },
+  // That review's inline comments, as fix-tries.mjs inlineFindings reads them, or null where unread.
+  reviewComments: (r, id) => (id ? readInline(READS.gh, id).comments : null),
   // A gh command the person's choice carries out (a reply, a resolve, a PR comment, a review request): { ok, out }.
   gh: (args) => {
     try { return { ok: true, out: execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim() }; }

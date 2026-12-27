@@ -54,6 +54,8 @@ writeFileSync(join(T, 'bin', 'gh-pr-view'), fakeScript(prView, JSON.stringify(GH
 writeFileSync(join(T, 'bin', 'gh'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(GH_LOG)}\n` +
   `if [ "$1 $2" = "pr view" ]; then exec "$(dirname "$0")/gh-pr-view" "$3"; fi\n` +
   `if [ "$1 $2 $5" = "pr list --state" ]; then f=${JSON.stringify(GH_PRS)}/list-"$6".json; [ -f "$f" ] && cat "$f"; fi\n` +
+  // A review's inline comments: none, but for the review PRR_unread, whose read fails.
+  `if [ "$1 $2" = "api graphql" ]; then case "$*" in *"comments(first: 100)"*PRR_unread*) echo "HTTP 502" >&2; exit 1;; *"comments(first: 100)"*) echo "[]";; esac; fi\n` +
   `if [ "$1 $2" = "pr create" ]; then echo "https://github.com/$4/pull/931"; fi\nexit 0\n`, { mode: 0o755 });
 const onGitHub = (pr, v) => writeFileSync(join(GH_PRS, `${pr}.json`), JSON.stringify(v));
 const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
@@ -784,7 +786,7 @@ put('r1233', { handle: 'me', port: 4233, beat: 1, supervised: true, tickets: {
 onGitHub(1944, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9 }] });
 onGitHub(1945, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9 }] });
 // The same verdict with its findings' lines cut to prose: no finding line carries a file:line.
-onGitHub(1946, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9.split('\n').slice(0, 3).join('\n') }] });
+onGitHub(1946, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ id: 'PRR_1946', author: { login: 'me' }, body: R9.split('\n').slice(0, 3).join('\n') }] });
 const r1233 = Object.fromEntries(N.collect({ word: 'r1233' }).items.map((i) => [i.t.key, i]));
 const NO_LINE = /does not list with a file:line/;
 t('DS-1233 AC1 with a repair left, the draft is not said to lack a file:line, and the next pass sends a worker', r1233['R-1']?.need,
@@ -806,13 +808,20 @@ const relisted2016 = [{ try: 1, head: HEAD2016, kind: 'rereview', relist: true }
 const stuck2016 = draft2016(4754, { undraft: null, fix_tries: relisted2016, stuck: { why: 'its review was posted again and still lists nothing desk can read for 4 P2, 1 gap', act: 'settle', pr: 4754, head: HEAD2016, at: minsAgo(1) } });
 put('u2016', { handle: 'me', port: 4216, beat: 1, supervised: true, tickets: {
   'U-1': draft2016(4752), 'U-2': draft2016(4753, { fix_tries: relisted2016 }), 'U-3': { ...stuck2016, pr_status: { ...stuck2016.pr_status, isDraft: false, head: HEAD2016 } },
+  'U-4': draft2016(4755, { undraft: { ...draft2016(4755).undraft, why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p1=1)` } }), 'U-5': draft2016(4756, { fix_tries: relisted2016 }),
 } });
+// U-4's P1 is in neither the body nor, as GitHub did not give them, its inline comments. U-5's one gap is listed, and only the person accepts it.
+onGitHub(4755, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD2016, reviews: [{ ...unread2016, id: 'PRR_unread', body: unread2016.body.replace('p1=0 p2=4 deferred=0 gaps=1', 'p1=1 p2=0 deferred=0 gaps=0') }] });
+onGitHub(4756, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD2016, reviews: [{ ...unread2016, body: unread2016.body.replace(/### Gaps and[\s\S]*$/, '### Requirement gaps\n- PERSON\'S CALL · AC4: "plays on a phone" — only a phone shows it. Recommended: accept AC4 as built\n') }] });
 for (const n of [4752, 4753, 4754]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: n !== 4754, headRefOid: HEAD2016, reviews: [unread2016] });
 const u2016 = Object.fromEntries(N.collect({ word: 'u2016' }).items.map((i) => [i.t.key, i.need]));
 t('DS-2016 AC1 before the review is posted again, nothing is asked of the person', /does not list .*4 P2, 1 gap its verdict counts: https:\/\/github\.com\/\S+\/pull\/4752\. Nothing is needed from you yet: the next pass sends one review worker to post it again/.test(u2016['U-1'] ?? ''), true);
 t('DS-2016 AC3 after it, the item links the review and says it lists nothing desk can read', /^PR #4753 is a draft, .*The review lists nothing desk can read for 4 P2, 1 gap, even after a review worker posted it again: https:\/\/github\.com\/\S+\/pull\/4753\./.test(u2016['U-2'] ?? ''), true);
 t('DS-2016 AC3 so does a ready PR\'s', /^PR #4754's code review is not clean\. The review lists nothing desk can read for 4 P2, 1 gap, .*\/pull\/4754\./.test(u2016['U-3'] ?? ''), true);
 t('DS-2016 AC3 the link is the review\'s own page where GitHub gives it', DR2016.unreadableDraft({ slug: 'acme__widgets' }, draft2016(4753, { fix_tries: relisted2016 }), { reviewUrl: (_, id) => `https://github.com/acme/widgets/pull/4753#${id}` }, unread2016, 'x')?.need.includes('/pull/4753#PRR_x'), true);
+t('DS-2016 AC3 or where the mirror\'s copy of it holds it', DR2016.unreadableDraft({ slug: 'acme__widgets' }, draft2016(4753, { fix_tries: relisted2016 }), { reviewUrl: null }, { ...unread2016, url: 'https://github.com/acme/widgets/pull/4753#pullrequestreview-9' }, 'x')?.need.includes('#pullrequestreview-9'), true);
+t('DS-2016 AC4 inline comments GitHub did not give are said to be unfetched, with no worker sent', /The review's inline comments could not be fetched from GitHub, so desk sends no worker for what only they may list: .*\/pull\/4755/.test(u2016['U-4'] ?? '') && !/sends one review worker/.test(u2016['U-4'] ?? ''), true);
+t('DS-2016 AC3 beside a gap only the person accepts, the item still says what could not be read, and how to accept it', /lists nothing desk can read for 4 P2, even after .*\/pull\/4756\..*The gap only you can accept: /.test((u2016['U-5'] ?? '').replace(/\n/g, ' ')), true);
 
 // ---- DS-1782: a draft recorded as held on a verdict off its head is read again. PR #2810 on 19 Dec: the
 // record said the verdict was off the head, while round 3's verdict at the head 782aeae had p0=1, and the

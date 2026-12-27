@@ -1912,37 +1912,42 @@ function openGaps(review, opts) {
 // them to the worker that posts the verdict again with them accepted (pass.mjs settleAcceptance).
 const acceptedCall = (gaps) => ({ call: 'accepted', gaps, why: `review gaps the person accepted on the PR, which the verdict at its head still lists: ${gaps.map(gapName).join(', ')}` });
 
-// What a review's verdict counts that its body and inline comments list nowhere desk can read, of what a
-// worker would be sent for: its P0s and P1s, or with none its P2s (none where one is deferred), and its
-// requirement gaps, as `4 P2, 1 gap`, or `1 of 2 P0 and P1` where the rest are listed. null where all are
-// listed, and where the review was not read: its body, or, for a P0 or P1 the body does not list, its
-// inline comments (`review.comments`, as reviewFix takes it), which may hold it.
+// A review's inline comments, as inlineFindings reads them: `review.comments`, or what it returns.
+const commentsOf = (review) => (typeof review.comments === 'function' ? review.comments() : review.comments);
+// The findings a review's body lists (`body`), then each P0 or P1 among its inline comments that the body
+// does not list at its file:line, as { sev, text }.
+const withInline = (body, comments) => [...body, ...inlineFindings(comments).filter((x) => !body.some((b) => owns(b.text, x.at))).map(({ sev, text }) => ({ sev, text }))];
+// What a review's verdict counts that its body and inline comments list nowhere desk can read: its P0s
+// and P1s, its P2s, deferred ones included, and its requirement gaps, as `4 P2, 1 gap`, or
+// `1 of 2 P0 and P1` where the rest are listed. null where all are listed, and where the review was not
+// read: its body, or, for a P0 or P1 the body does not list, its inline comments (`review.comments`, as
+// reviewFix takes it), which may hold it.
 export function unlistedIn(review) {
   const v = review?.verdict, body = review?.body;
   if (!v || body == null) return null;
-  const p01 = reviewCounts(v), short = [];
+  const short = [], count = (k) => Number(v[k]) || 0;
   const add = (want, have, all, name) => { if (want > have) short.push(have ? `${want - have} of ${want} ${name}` : all); };
-  if (p01) {
-    const want = (Number(v.p0) || 0) + (Number(v.p1) || 0), listed = openFindings(body);
-    if (want > listed.length) {
-      const comments = typeof review.comments === 'function' ? review.comments() : review.comments;
-      if (!comments) return null;
-      const inline = inlineFindings(comments).filter((x) => !listed.some((b) => owns(b.text, x.at)));
-      add(want, listed.length + inline.length, p01, 'P0 and P1');
-    }
-  } else if (Number(v.p2) > 0 && !(Number(v.deferred) > 0)) add(Number(v.p2), openFindings(body, ['P2']).length, `${Number(v.p2)} P2`, 'P2');
-  const gaps = Number(v.gaps) || 0;
-  add(gaps, reviewGaps(body).length, gapCount(gaps), 'gaps');
+  const worse = count('p0') + count('p1');
+  let listed = openFindings(body);
+  if (worse > listed.length) {
+    const comments = commentsOf(review);
+    if (!comments) return null;
+    listed = withInline(listed, comments);
+  }
+  add(worse, listed.length, reviewCounts(v), 'P0 and P1');
+  add(count('p2'), openFindings(body, ['P2']).length, `${count('p2')} P2`, 'P2');
+  add(count('gaps'), reviewGaps(body).length, gapCount(count('gaps')), 'gaps');
   return short.length ? short.join(', ') : null;
 }
 // Whether a relist try (relistFix) was made at `head`: there is one per head.
 export const relistedAt = (t, head) => !!head && (t?.fix_tries ?? []).some((x) => x.relist && x.head === head && !x.refunded && !x.withdrawn);
 // The one review-only try that posts a head's review again with each finding and gap its verdict counts
 // listed as desk reads them, before anything goes to a fix worker or the person. null where all are
-// listed or the review was not read (unlistedIn), once one was made at the head, and where the review
-// fix try there was withdrawn, since it was settled outside a worker. `fresh`, as the head has a verdict.
+// listed or the review was not read (unlistedIn), once one was made at the head, and where that try or the
+// review fix try there was withdrawn, since it was settled outside a worker. `fresh`, as the head has a verdict.
 export function relistFix(t, review) {
-  if (!review?.head || relistedAt(t, review.head) || withdrawnAt(t?.fix_tries, review.head)) return null;
+  const pulled = (t?.fix_tries ?? []).some((x) => x.relist && x.withdrawn && x.head === review?.head);
+  if (!review?.head || pulled || relistedAt(t, review.head) || withdrawnAt(t?.fix_tries, review.head)) return null;
   const unlisted = unlistedIn(review);
   return unlisted && { call: 'requeue', fix: { try: 1, of: 1, pr: review.pr, head: review.head, kind: 'rereview', fresh: true, relist: true, unlisted,
     what: `review its head: its verdict there counts ${unlisted} that the review lists nowhere desk can read` } };
@@ -2022,9 +2027,7 @@ export function reviewFix(t, review, opts = {}) {
   const readFindings = () => {
     const body = counts ? openFindings(review.body, sevs) : [];
     // A P2 is never posted inline.
-    const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
-    const inline = inlineFindings(comments).filter((x) => !body.some((b) => owns(b.text, x.at)));
-    return [...body, ...inline.map(({ sev, text }) => ({ sev, text }))];
+    return withInline(body, !counts || p2s ? null : commentsOf(review));
   };
   if ((!budget && room <= 0) || blind || pulled) {
     // The review at this head is the last try's own, so its findings and gaps say what is still open.
@@ -3683,7 +3686,9 @@ function escalationLines(f) {
     ...rebuildSteps(f, `Build the ticket's change anew there from its acceptance criteria (desk-jira get, or its ticket file). Keep the tests: copy the PR's test files over from its branch (\`git checkout @{-1} -- <test files>\`) and make them pass. Read the earlier tries first (\`git log ${f.base ? `origin/${f.base}` : 'origin/HEAD'}..@{-1}\`, and the PR's reviews and checks) and write what they learned, and why each fell short, into the rebuild's commit message and your AUTOPILOT_DONE line.`)];
 }
 
-const resultsFile = (key) => `Read the round's results file, the \`desk-review-results-<run>.json\` whose \`sha\` is that head: at your worktree root, or kept under \`$DESK_STATE/reviews/${key ?? '<TICKET>'}/\` (desk-env paths prints DESK_STATE). `;
+const resultsFile = (key) => `Read the round's results file, the \`desk-review-results-<run>.json\` whose \`sha\` is that head: at your worktree root, or kept under \`$DESK_STATE/reviews/${key ?? '<TICKET>'}/\` (desk-env paths prints DESK_STATE). ` +
+  "A file of the same name in both places is one round. The round is the one whose verdict.mjs output is the newest verdict marker posted at the head, even where only one file has that `sha`: where none is, treat it as missing (below), and where more than one is, park naming them. " +
+  'A `-relisted` file is the same round as the file it was copied from: where both print that marker, take the `-relisted` one. ';
 // A gaps call that accepts a gap and changes no code leaves the head the review read, so the one review
 // posted there is that round's verdict again with the gap moved to `accepted` (desk-review
 // phase-7-post.md, *one exception*). It is read from the round's own results file, which the pass keeps
@@ -3694,7 +3699,6 @@ function acceptedReverdict(f, key) {
   return ['### A gap the call accepts, with no code change', '',
     `Push nothing for it: post that round's verdict again at the same head${head}, with each accepted gap moved from \`gaps\` into \`accepted\` (desk-review's references/phase-7-post.md, "The one exception", and phase-5-requirements.md, "A gap the person accepted"). ` +
       resultsFile(key) +
-      "A file of the same name in both places is one round. The round is the one whose verdict.mjs output is the newest verdict marker posted at the head, even where only one file has that `sha`: where none is, treat it as missing (below), and where more than one is, park naming them. " +
       "Run verdict.mjs with `--reverdict` on the saved round and on your copy: a round saved before desk-codex named its subscription renders only that way. " +
       "Copy it to your worktree root as `desk-review-results-<run>-accepted.json` (`<run>` its own), never over the original, and in the copy, for each gap the call accepts, and only those, lower its `gaps` count by one and add an `accepted` entry (`gap`, `by`, `at`, `url`): who accepted it, the date and the link to the person's comment on the PR. Keep its `round` and `since`, run desk-review's verdict.mjs on it, and post that verdict at the same head with its `--accepted` section, as desk-review Phase 7 posts a review. " +
       "The head then carries two verdict markers, the newer one yours: confirm it landed by Phase 7's count before and after, one higher, not by finding exactly one marker.", '',
@@ -3711,8 +3715,8 @@ function relistBrief(f, key, own) {
     `- List every finding and gap the verdict counts, in the words of the posted review (gh pr view ${f.pr} --json reviews).`, '',
     'This is the one try to list them. What desk still cannot read after it goes to the person; what it can read goes to a fix worker at the next pass.', ''];
   return [`## Review try ${f.try} of ${f.of}: PR #${f.pr}`, '',
-    `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch. The ${reviewName(own)} posted at its head ${String(f.head).slice(0, 12)} counts ${f.unlisted} in its verdict that desk cannot read in the review, so no fix worker can be sent for them. Post the review of that same head again with each one listed. Change no code and push nothing.`, '',
-    ...(own ? [`${cap(reviewStep(own, 'that head'))}, though the head has a review already.`, '']
+    `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch. The ${reviewName(own)} posted at its head ${String(f.head).slice(0, 12)} counts ${f.unlisted} in its verdict that desk cannot read in the review, so no fix worker can be sent for them. Post the review of that same head again with each one listed. Change no code and push nothing. Your contract's rules against a review where nothing was pushed, and against a second verdict at one head, do not hold for this post: it is what this try is for.`, '',
+    ...(own ? [`${cap(reviewStep(own, 'that head'))}, though the head has a review already. In a body with a \`pullbot:verdict\` marker, desk reads a finding only as an unchecked checklist item, \`- [ ] **P2** src/a.ts:12 <what is wrong>\`, so write each as one there.`, '']
       : [`${resultsFile(key)}Copy it to your worktree root as \`desk-review-results-<run>-relisted.json\`, never over the original, run desk-review's verdict.mjs on the copy with \`--reverdict\`, and post that verdict as desk-review Phase 7 posts a review (references/phase-7-post.md, "A review desk cannot read"). It is the same round: run no finder or refuter, and change no count but the one below.`, '',
         '**A gap the review marks as a check for after the merge** is not a gap. In the copy, lower `gaps` by one and add it to `post_merge` (`gap`, `needs`, `step`), and put the `--post-merge` section in the body: it becomes a step for after the merge and does not hold the PR. ' +
           'Only a gap desk-review\'s references/phase-5-requirements.md allows there ("A criterion only a live system can check") moves: a high-risk one, or one a test can check before the merge, stays a gap.', '',

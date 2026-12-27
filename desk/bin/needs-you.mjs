@@ -1089,11 +1089,11 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
     const accepts = t?.result?.pr ? (gapLines ?? []).filter(acceptOnly) : [];
     const review = found.length || gaps ? DR.draftReviewOf(r, t, reads) : null;
     const unreadable = DR.unreadableDraft(r, t, reads, review, `${n} is a draft, and its code review left ${what}`, (gapLines ?? []).map((g) => one(g).replace(/[.;]$/, '')));
-    if (unreadable?.again || (unreadable && gaps && !accepts.length)) return unreadable.need;
+    if (unreadable.desk || (unreadable.need && gaps && !accepts.length)) return unreadable.need;
     if (gaps && accepts.length) {
       const rest = gapLines.filter((g) => !accepts.includes(g)).map((g) => one(g).replace(/[.;]$/, ''));
       const toAccept = `${accepts.length === 1 ? 'The gap' : 'Gaps'} only you can accept: ${acceptNeed(t.result.pr, ghRepoOf(r), accepts.map(one), prEvidence(r, t, reads, accepts))}`;
-      return `${n} is a draft, and its code review left ${what}${rest.length ? `: ${rest.join('; ')}. ${settle}` : '.'} ${toAccept}`;
+      return `${unreadable.need ?? `${n} is a draft, and its code review left ${what}${rest.length ? `: ${rest.join('; ')}. ${settle}` : '.'}`} ${toAccept}`;
     }
     // Gaps all answered already in the ticket's Decisions ask nothing: a worker posts the verdict again.
     const answered = gapLines?.length && gapLines.every((g) => g.endsWith(ANSWERED_ITEM));
@@ -1104,14 +1104,14 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
     // none left they are stuck (stuckPlain). Only a review read and found to list none at a file:line
     // is said to.
     const it = found.length === 1 && found[0].startsWith('1 ') ? 'it' : 'them';
-    const rf = review ? reviewFix(t, { pr: t.result.pr, head: parseVerdict(review.body)?.sha ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: null }) : null;
+    const rf = review ? reviewFix(t, { pr: t.result.pr, head: parseVerdict(review.body)?.sha ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: unreadable.comments ?? null }) : null;
     if (rf?.call === 'stuck') return stuckPlain(r, n, { why: rf.why }, t, reads);
     if (rf?.call === 'requeue') {
       const named = rf.fix.findings.map((f) => `${f.sev} ${one(f.text)}`).join('; ');
       const left = rf.fix.of ? `${rf.fix.of - rf.fix.try + 1} of its ${rf.fix.of} repairs` : 'a repair';
       return `${n} is a draft, and its code review found ${what}, which it lists with a file:line: ${named}. Desk still has ${left} left for ${it}, so nothing is needed from you yet; the next pass sends ${it} to a worker on its branch, and the review of its new head says whether ${it === 'it' ? 'it is' : 'they are'} gone.`;
     }
-    if (unreadable) return unreadable.need;
+    if (unreadable.need) return unreadable.need;
     const p01 = found.some((f) => /P[01]$/.test(f));
     const unsent = kv.some(([k]) => k === 'deferred') && !p01 ? `which it marks deferred, so desk sends no worker to ${it}`
       : review ? `which it does not list with a file:line a worker can fix, so desk sends no worker to ${it}`
