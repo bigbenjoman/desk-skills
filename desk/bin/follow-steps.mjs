@@ -71,9 +71,10 @@ export const FOLLOW_RUNS_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
 
 // What a checker may read: GitHub CI runs and checks, and desk's own logs and state files.
 const YML = String.raw`[\w./-]+\.ya?ml\b\x60?`;
+const PLAIN_CI = /\b(?:ci|github actions?|actions runs?|workflows?|workflow runs?|check runs?|status checks?|required checks?|pr checks|pr #?\d+'?s? checks|tests? (?:runs?|checks?|jobs?|shards?)|shards?|gh run|gh pr checks|run url)\b/i;
 const CI = new RegExp([
-  String.raw`\b(?:ci|github actions?|actions runs?|workflows?|workflow runs?|check runs?|status checks?|required checks?|pr checks|pr #?\d+'?s? checks|tests? (?:runs?|checks?|jobs?|shards?)|shards?|gh run|gh pr checks|run url)\b`,
-  // An E2E run, and a run named by its workflow's file.
+  PLAIN_CI.source,
+  // An E2E run, and a run named by its workflow's file (readsPlainly leaves these out).
   String.raw`\b(?:e2e|end-to-end)(?: tests?)? runs?\b`,
   String.raw`\bruns? (?:of|from|in) (?:the )?\x60?${YML}`,
   String.raw`\b${YML}(?:['’]s)? (?:(?:[\w-]+ ){0,2}runs?|pass\w*|succeed\w*|fail\w*|finish\w*|conclude\w*|is green)\b`,
@@ -84,15 +85,15 @@ const DESK = /(?:\b[\w.-]+\.jsonl\b|\baudit log\b|\bdesk(?:'s)? logs?\b|\bworker
 const ELSEWHERE = /\b(?:staging|production|prod|preview|deploy\w*|vercel|aws|stripe|browser|screenshots?|pages?|portal|ui|screens?|log ?in|sign(?:ed)?[ -]?in|e-?mails?|slack|jira|customers?|users?|database|db|psql|sql|docker|dashboards?|manual(?:ly)?|by hand|ask|tell|approve|revert|re-?run|dispatch|push|force[ -]?push|edit|post|comment|move|close|label|add|put|create|delete|remove|install|provision\w*|start|stop|restart|call|send|curl|npm|pnpm|npx|node|python|script|roadmap|confluence)\b|\b(?:workflow|repository)_dispatch\b(?!\s+(?:runs?|jobs?|events?)\b)|\.(?:ts|mjs|js|py|sh)\b|(?:^|\s)--\w|(?<![\w.-])(?!(?:[\w-]+\.)*github\.com\b)(?:[\w-]+\.)+(?:com|io|dev|app|net|org|co|ai|uk)\b/i;
 // desk's read-only report commands a checker may run (followSettings), named with or without `node`, a
 // path or `.mjs`. A step naming one reads desk's data, and any --flag in it is that report's.
-export const FOLLOW_REPORTS = ['phase0-report', 'cache-report', 'control-plane-report', 'allowance-runs', 'no-progress-report', 'gate-report', 'cohort-score'];
+const PLAIN_REPORTS = ['phase0-report', 'cache-report'];
+export const FOLLOW_REPORTS = [...PLAIN_REPORTS, 'control-plane-report', 'allowance-runs', 'no-progress-report', 'gate-report', 'cohort-score'];
 // The ones that print the usage ledger's figures, which stay on this computer (usage-ledger.mjs):
 // followComment leaves out what a checker found in them.
 const LEDGER_REPORTS = ['allowance-runs', 'cohort-score'];
 const reportNamed = (names) => `(?:\\bnode\\s+)?(?:[\\w~$./-]*/)?\\b(?:${names.join('|')})(?:\\.mjs)?\\b`;
-const REPORT = reportNamed(FOLLOW_REPORTS);
 const FLAG = /(?:^|(?<=[\s(]))--[\w-]+(?:=\S+)?/g;
-const namesReport = (text) => new RegExp(REPORT, 'i').test(text);
-const withoutReports = (text) => (namesReport(text) ? text.replace(new RegExp(REPORT, 'gi'), ' desk-report ').replace(FLAG, ' ') : text);
+const namesReport = (text, names = FOLLOW_REPORTS) => new RegExp(reportNamed(names), 'i').test(text);
+const withoutReports = (text, names = FOLLOW_REPORTS) => (namesReport(text, names) ? text.replace(new RegExp(reportNamed(names), 'gi'), ' desk-report ').replace(FLAG, ' ') : text);
 // Words that only name the CI run or the suite a step reads, which ELSEWHERE would take for an act: a
 // test suite's file, and, in the same clause after a run, check or job, the push that started it and the
 // system it ran against. A push or a system named any other way stays, and so refuses the step. A suite's
@@ -171,9 +172,10 @@ export const deployStep = (text) => DEPLOY.test(String(text ?? '').replace(/[`*]
 // reads CI, desk's logs, desk's state or desk's reports; 'person' where a review criterion typed it
 // person (undraft.mjs postMergeSteps), it carries one of `labels` (the repo's §4 Person-step labels), or
 // it is typed ops and is not runnable; and 'unknown' otherwise, a deploy, a step naming a §3 row or one
-// gated on production included. An ops step, or one naming a push, a live system or a suite's file only
-// to say which run it reads, is runnable only where the whole of it is a read's sentence forms
-// (follow-forms.mjs readsThroughout).
+// gated on production included. An ops step is runnable only where the whole of it is a read's sentence
+// forms (follow-forms.mjs readsThroughout). So is an untyped one, unless the word lists take it for a read
+// on their own (readsPlainly): one naming a push, a live system or a suite's file only to say which run it
+// reads, an E2E run, a workflow's file or a report outside PLAIN_REPORTS has to be all read.
 export function followKind(s, labels = []) {
   const text = String(s?.step ?? '');
   if ((s?.type && s.type !== 'ops') || labels.some((l) => l && carries(text, l))) return 'person';
@@ -183,8 +185,13 @@ function onlyReads(s, text) {
   if (deployStep(text) || s?.row || (s?.after ?? 'merge') === 'production') return false;
   const rest = wordsOf(text);
   if (ELSEWHERE.test(rest)) return false;
-  if ((s?.type || rest !== withoutReports(text)) && !readsThroughout(rest)) return false;
+  if ((s?.type || rest !== withoutReports(text) || !readsPlainly(text)) && !readsThroughout(rest)) return false;
   return namesReport(text) || CI.test(rest) || DESK.test(rest);
+}
+// Whether `text` is a read by the word lists alone, with nothing taken out of it but PLAIN_REPORTS.
+function readsPlainly(text) {
+  const plain = withoutReports(text, PLAIN_REPORTS);
+  return !ELSEWHERE.test(plain) && (namesReport(text, PLAIN_REPORTS) || PLAIN_CI.test(plain) || DESK.test(plain));
 }
 
 // What only a person can do: a live sign-in, a look at a page or screen, a judgement, a word with
@@ -219,10 +226,11 @@ export function followWho(steps, labels = []) {
     if (s?.row || deployStep(text)) return false;
     const kind = followKind(s, labels);
     if (kind === 'person') return false;
-    const rest = wordsOf(text).replace(DESK_OWN, ' ');
+    // What only names a run is taken out of a runnable step alone: any other is read as it is worded.
+    const rest = (kind === 'runnable' ? wordsOf(text) : withoutReports(text, PLAIN_REPORTS)).replace(DESK_OWN, ' ');
     // A runnable step too: followKind's ELSEWHERE leaves out some writes (a merge, an update).
     if (HUMAN.test(rest) || WRITE.test(rest)) return false;
-    return kind === 'runnable' || COMMAND.test(text) || CI.test(rest) || DESK.test(rest);
+    return kind === 'runnable' || COMMAND.test(text) || PLAIN_CI.test(rest) || DESK.test(rest);
   };
   return steps.length && steps.every(agent) ? 'agent' : 'person';
 }
