@@ -21,8 +21,10 @@
 // Nothing outside the spans is never proof the shorter range is safe: a finding's line does not show what a
 // finder read elsewhere to raise it. It reads only: a commit the checkout lacks is fetched by its SHA, and no
 // checkout, ref or branch moves.
+import { spawnSync } from 'node:child_process';
 import { basename, posix } from 'node:path';
 import { isMain } from './is-main.mjs';
+import { cleanMerge, isBaseMerge } from './base-merge.mjs';
 import { allBatches } from './batches.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { configuredRepos, repoDirs } from './desk-env.mjs';
@@ -30,9 +32,8 @@ import { classify, recordedRounds } from './duplicate-rounds.mjs';
 import { readLogFile } from './harvest.mjs';
 import { outcomes } from './log-tool-calls.mjs';
 import { columns } from './machine.mjs';
-import { reviewModule, verdictModule } from './review-verdict.mjs';
+import { verdictModule } from './review-verdict.mjs';
 
-const { gitIn, mergeFault } = await reviewModule('review-range.mjs');
 const { tally, savedRound } = verdictModule;
 
 const DAYS = 21;
@@ -41,22 +42,36 @@ const short = (sha) => sha.slice(0, 7); // cut-ok: a sha
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ---- the history ---------------------------------------------------------------------------------
+// Git in checkout `cwd`: `git(args)` is { ok, out }, as base-merge.mjs takes it, and `must` its output, which
+// throws `what` and git's own message where it failed.
+function gitIn(cwd) {
+  const git = (args) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    return { ok: !r.error && r.status === 0, out: r.stdout ?? '', err: r.error?.message ?? r.stderr.trim() };
+  };
+  const must = (args, what) => {
+    const r = git(args);
+    if (!r.ok) throw new Error(`${what}: ${r.err}`);
+    return r.out;
+  };
+  return { git, must };
+}
 // The fix spans between `previous`, the head reviewed before, and `head`: { spans: [{ from, to, commits,
 // files }], spanned } in order, `spanned` every file they change, or { whole: why } where the round needs
 // the whole branch. `since` is the merge base the round read from. It stands for the base as it was then,
 // which holds every base commit the branch has merged, so a base that has moved on changes nothing.
 export function fixSpans({ previous, head, since, base = 'the base', partial = false, cwd, fetch = true }) {
   if (partial) return { whole: `the previous round at ${short(previous)} was partial` };
-  const g = gitIn(cwd);
-  const held = (sha) => g.ok(['cat-file', '-e', `${sha}^{commit}`]);
+  const { git, must } = gitIn(cwd);
+  const held = (sha) => git(['cat-file', '-e', `${sha}^{commit}`]).ok;
   for (const sha of [previous, head, since]) {
-    if (!held(sha) && fetch) g.git(['fetch', '-q', '--no-write-fetch-head', 'origin', sha]);
+    if (!held(sha) && fetch) git(['fetch', '-q', '--no-write-fetch-head', 'origin', sha]);
     if (!held(sha)) return { whole: `the commit ${short(sha)} cannot be found` };
   }
-  const changed = (from, to) => g.out(['diff', '--name-only', '--no-renames', '-z', from, to], 'cannot list the changed files').split('\0').filter(Boolean);
+  const changed = (from, to) => must(['diff', '--name-only', '--no-renames', '-z', from, to], 'cannot list the changed files').split('\0').filter(Boolean);
   try {
-    if (!g.ok(['merge-base', '--is-ancestor', previous, head])) return { whole: `the branch was rebased since ${short(previous)}` };
-    const chain = g.out(['rev-list', '--first-parent', '--reverse', '--parents', `${previous}..${head}`], 'cannot list commits').split('\n').filter(Boolean).map((l) => l.split(' '));
+    if (!git(['merge-base', '--is-ancestor', previous, head]).ok) return { whole: `the branch was rebased since ${short(previous)}` };
+    const chain = must(['rev-list', '--first-parent', '--reverse', '--parents', `${previous}..${head}`], 'cannot list commits').split('\n').filter(Boolean).map((l) => l.split(' '));
     const spans = [];
     const byBase = new Set();
     let open = null;
@@ -68,9 +83,12 @@ export function fixSpans({ previous, head, since, base = 'the base', partial = f
         continue;
       }
       open = null;
-      const fault = mergeFault(g, line, { base, baseTip: since });
-      if (fault) return { whole: fault };
-      for (const f of changed(g.out(['merge-base', first, second], 'cannot find a merge base'), second)) byBase.add(f);
+      if (!isBaseMerge(line, since, git)) return { whole: `${short(sha)} merges something other than ${base}` };
+      if (!cleanMerge(line, git)) return { whole: `the base merge ${short(sha)} resolved conflicts or changed files of its own` };
+      // What the base changed, and what the merge changed on the branch: git carries a base edit of a file
+      // the branch renamed to its new name, which only the second lists.
+      for (const f of changed(must(['merge-base', first, second], 'cannot find a merge base').trim(), second)) byBase.add(f);
+      for (const f of changed(first, sha)) byBase.add(f);
     }
     for (const s of spans) s.files = changed(s.from, s.to);
     const spanned = new Set(spans.flatMap((s) => s.files));
@@ -88,13 +106,13 @@ export function fixSpans({ previous, head, since, base = 'the base', partial = f
 export function placeOf(where, { spans, spanned }, { head, cwd }) {
   const m = /^([^\s:]+):(\d+)(?:-(\d+))?$/.exec(String(where ?? '').trim());
   if (!m) return null;
-  const { git, out } = gitIn(cwd);
+  const { git, must } = gitIn(cwd);
   const file = posix.normalize(m[1]), first = Number(m[2]), last = Number(m[3] ?? m[2]);
   const blob = git(['cat-file', 'blob', `${head}:${file}`]);
-  const lines = blob.status === 0 ? blob.stdout.split('\n').length - (blob.stdout.endsWith('\n') ? 1 : 0) : 0;
+  const lines = blob.ok ? blob.out.split('\n').length - (blob.out.endsWith('\n') ? 1 : 0) : 0;
   if (first < 1 || last < first || last > lines) return null;
   if (!spanned.has(file)) return 'outside';
-  const shown = (from) => [...out(['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U3', from, head, '--', file], 'cannot read a diff')
+  const shown = (from) => [...must(['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U3', from, head, '--', file], 'cannot read a diff')
     .matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)].some(([, at, n = '1']) => first < Number(at) + Number(n) && last >= Number(at));
   return spans.some((s) => shown(s.from)) ? 'inside' : 'outside';
 }
@@ -224,8 +242,8 @@ if (isMain(import.meta.url, process.argv[1])) {
     console.error('usage: review-range-replay.mjs [--days <n>]');
     process.exit(2);
   }
-  if (!gitIn || !tally) {
-    console.error('review-range-replay.mjs: desk-review\'s scripts could not be loaded: run install.sh');
+  if (!tally) {
+    console.error('review-range-replay.mjs: desk-review\'s verdict.mjs could not be loaded: run install.sh');
     process.exit(1);
   }
   const now = Date.now();

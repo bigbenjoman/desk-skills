@@ -57,10 +57,9 @@ function stream(cwd, args, stdin = 'ignore') {
   return { child, done }
 }
 
-// Git calls in `cwd` read whole: `git` the call itself, `ok` whether it exited 0, and `out` its trimmed
-// output, which throws `what` and the cause where it failed. maxBuffer bounds each (SHAs, commit lists, a
-// merge's tree), none of which grows with the size of the branch's patches.
-export function gitIn(cwd, maxBuffer = 256 * 1024 * 1024) {
+// maxBuffer bounds each git call read whole (SHAs, commit lists, a merge's tree), none of which
+// grows with the size of the branch's patches.
+export async function reviewRange({ previous, base, partial = false, cwd = process.cwd(), fetch = true, maxBuffer = 256 * 1024 * 1024 }) {
   const git = (args) => spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer })
   const ok = (args) => git(args).status === 0
   const out = (args, what) => {
@@ -68,24 +67,6 @@ export function gitIn(cwd, maxBuffer = 256 * 1024 * 1024) {
     if (failed(r)) no(`${what}: ${cause(r)}`)
     return r.stdout.trim()
   }
-  return { git, ok, out }
-}
-
-// Why the merge commit `line` (its SHA, then its parents) is not a clean merge of the base, whose tip is
-// `baseTip` and name `base`, or null where it is one: git's own merge of its parents gives its tree.
-export function mergeFault({ git, ok, out }, line, { base, baseTip }) {
-  const [sha, , second] = line
-  if (line.length > 3 || !ok(['merge-base', '--is-ancestor', second, baseTip])) return `${short(sha)} merges something other than ${base}`
-  const auto = git(['merge-tree', '--write-tree', `${sha}^1`, `${sha}^2`])
-  if (auto.status !== 0 || auto.stdout.split('\n')[0] !== out(['rev-parse', `${sha}^{tree}`], 'cannot read a merge tree')) {
-    return `the base merge ${short(sha)} resolved conflicts or changed files of its own`
-  }
-  return null
-}
-
-export async function reviewRange({ previous, base, partial = false, cwd = process.cwd(), fetch = true, maxBuffer }) {
-  const g = gitIn(cwd, maxBuffer)
-  const { git, ok, out } = g
   const commit = (ref) => out(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], `${ref} is not a commit here`)
   const list = (args) => out(['rev-list', ...args], 'cannot list commits').split('\n').filter(Boolean)
 
@@ -109,10 +90,13 @@ export async function reviewRange({ previous, base, partial = false, cwd = proce
     // Only a run of base merges straight after the previous head can be stepped over: a fix before
     // one would sit outside the range, and a merge that resolved anything is the branch's own change.
     let last = -1
-    for (const [i, line] of chain.entries()) {
-      if (line.length <= 2) break
-      const fault = mergeFault(g, line, { base, baseTip })
-      if (fault) return whole(fault)
+    for (const [i, [sha, , second]] of chain.entries()) {
+      if (chain[i].length <= 2) break
+      if (chain[i].length > 3 || !ok(['merge-base', '--is-ancestor', second, baseTip])) return whole(`${short(sha)} merges something other than ${base}`)
+      const auto = git(['merge-tree', '--write-tree', `${sha}^1`, `${sha}^2`])
+      if (auto.status !== 0 || auto.stdout.split('\n')[0] !== out(['rev-parse', `${sha}^{tree}`], 'cannot read a merge tree')) {
+        return whole(`the base merge ${short(sha)} resolved conflicts or changed files of its own`)
+      }
       last = i
     }
     if (merges.length > last + 1) return whole(`a fix sits between ${short(previous)} and the base merge ${short(merges.at(-1)[0])}`)

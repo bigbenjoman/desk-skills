@@ -379,6 +379,23 @@ for (const side of ['before', 'after']) {
   t(`DS-2039 AC2: a file changed by both the base and a fix ${side} the merge needs the whole branch`, spansOf(r, A).whole, 'both.txt changed in both a fix and main')
 }
 
+// AC2: the base edits a file under the name it had before the branch renamed it, and git carries that edit to
+// the new name a fix also changed.
+{
+  const r = repo()
+  r.onMain('old.txt', numbered(30))
+  r.git('merge', '-q', '--ff-only', 'main')
+  r.git('mv', 'old.txt', 'new.txt')
+  r.git('commit', '-q', '-m', 'rename')
+  const A = r.head()
+  r.commit('new.txt', numbered(30, { 2: 'fixed' }), 'fix')
+  r.onMain('old.txt', numbered(30, { 28: 'base' }))
+  r.git('merge', '-q', '--no-edit', 'main')
+  r.commit('fix.txt', 'fix\n')
+  t('DS-2039 AC2: the merge carried the base edit to the new name', r.git('show', 'HEAD:new.txt').split('\n')[27], 'base')
+  t('DS-2039 AC2: a renamed file changed by both a fix and the base needs the whole branch', spansOf(r, A).whole, 'new.txt changed in both a fix and main')
+}
+
 // A rebased branch has no spans to read.
 {
   const r = repo()
