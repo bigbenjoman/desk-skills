@@ -155,6 +155,14 @@ t('AC5 with the evidence there codex is set', [levers('decide', 'widgets', LEVER
   t('AC4 its own model cannot rule on it', cli('rule', alone.id, '--judge', 'astra', '--verdict', 'fail', '--why', 'x').status, 2);
   cli('rule', alone.id, '--judge', 'gemini-3-pro', '--verdict', 'fail', '--why', 'the file is gone');
   t('AC4 a blocker confirmed on it is refused, naming the case, and admission runs as paired', [/Codex passed W-95 on scope/.test(refusal() ?? ''), /^admission-model: paired/.test(runsAt())], [true, true]);
+  configure('gpt-6.1-sol');
+  t('AC4 it still counts once the finder model has changed', /no longer stands: Codex passed W-95 on scope/.test(runsAt()), true);
+  configure('gpt-6.2-astra');
+  const file = A.pairsPath(SLUG);
+  const now = readFileSync(file, 'utf8');
+  writeFileSync(file, now.replaceAll(promptId('scope'), 'old-prompt'));
+  t('AC4 and once the question has been reworded', /Codex passed W-95 on scope/.test(refusal() ?? ''), true);
+  writeFileSync(file, now);
   cli('rule', alone.id, '--judge', 'gemini-3-pro', '--verdict', 'pass', '--why', 'it was moved');
 }
 {

@@ -75,8 +75,9 @@ export const differs = (p) => complete(p) && p.configured.verdict !== p.codex.ve
 const ranOn = (side) => `${side.model}${side.effort ? ` at ${side.effort}` : ''}`;
 
 // What stands between `pairs` (readPairs) and Codex answering alone on `codex` (codexModel) with today's
-// prompts. The pairs counted are those on the configured model the newest pair ran on; a difference or a
-// missed blocker counts whichever configured model it was found beside, and a missed one with none.
+// prompts. The pairs counted are those on the configured model the newest pair ran on; a difference counts
+// whichever configured model it was found beside. A missed blocker always counts, on any prompt or Codex
+// model and with no configured answer beside it, until a later ruling on its pair overturns it.
 //   -> { counts: { <kind>: { n, on } }, unread: [pair], missed: [pair] }
 export function evidence(pairs, codex) {
   const counts = {};
@@ -88,7 +89,7 @@ export function evidence(pairs, codex) {
     counts[kind] = { n: of.filter((p) => ranOn(p.configured) === on).length, on };
     mine.push(...answered);
   }
-  return { counts, unread: mine.filter((p) => differs(p) && !p.ruling), missed: mine.filter((p) => p.codex.verdict === 'pass' && p.ruling?.verdict === 'fail') };
+  return { counts, unread: mine.filter((p) => differs(p) && !p.ruling), missed: pairs.filter((p) => p.codex?.verdict === 'pass' && p.ruling?.verdict === 'fail') };
 }
 
 // Everything `codex` still needs, one line each; none when it may be set.
