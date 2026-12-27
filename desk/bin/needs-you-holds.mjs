@@ -22,7 +22,27 @@ import {
   readRegister,
 } from './not-now.mjs';
 
-const FOLLOW = 'follow:';
+const FOLLOW = 'follow:', ASK = 'ask:';
+
+// Whether item `i` is a session's to take, listed under For a session and never counted as the person's: a
+// follow item every check of which a session can run or read (needs-you.mjs followWho), unless a claim on it
+// lapsed unrun (withLapsed), or an ask saying one of desk's own flows stopped (stoppedFlow).
+export const forSession = (i) => ['follow', 'ask'].includes(i.kind) && i.who === 'agent' && !i.lapsed;
+// Item `item` of ask `a` in repo row `r`, a session's where the promises check raised it (asks.mjs `settles:
+// 'promise'`): a fault in desk, which the person cannot answer. It carries `claim` while a session has a
+// live one on it. Any other ask's item is returned as it is.
+export function stoppedFlow(r, a, item, now = Date.now()) {
+  if (a.settles !== 'promise') return item;
+  const claim = liveClaim(r, `${ASK}${a.id}`, readRegister(r.stateDir), now);
+  return { ...item, who: 'agent', ...(claim ? { claim } : {}),
+    actions: [['done', null, 'it leaves the list by itself once the flow runs again; done takes it off now, and it is not raised again until the flow has run and stopped again'], ['not-now']] };
+}
+// The line heading the items `c` a session can take.
+export function sessionText(c) {
+  const flows = c.filter((i) => i.kind === 'ask').length, checks = c.length - flows;
+  const what = [checks && `${checks} check${checks === 1 ? '' : 's'} after merge a session can run or read`, flows && `${flows} stopped flow${flows === 1 ? '' : 's'} of desk's own to look into`];
+  return `For a session: ${what.filter(Boolean).join(' and ')}; claim one (claim <item> --by <session>)${checks ? ', or say done once it has run' : ''}.`;
+}
 
 // A session's claim on follow item `key` (needs-you.mjs claim), { item, session, at }, while it is live:
 // the session's transcript has changed within the repo's §3b "Release idle claims after (hours)", counted
@@ -30,10 +50,11 @@ const FOLLOW = 'follow:';
 // transcript is there; with none the claim has lapsed, and the item needs the person again. Null where
 // none is live. A claim for a person (claim --for) has no transcript, so it lapses that many hours after
 // it was made, and with 0 never. A claim on a check something waits on (holdingOf) lapses once it has
-// held that wait past those hours, however active its session is (heldPast).
+// held that wait past those hours, however active its session is (heldPast). A claim on an ask ends after
+// CLAIM_MAX_DAYS here, as the pass lapses only a check's.
 export function liveClaim(r, key, register = readRegister(r.stateDir), now = Date.now()) {
   const c = claimOf(register, key);
-  if (!c) return null;
+  if (!c || (key.startsWith(ASK) && claimExpired(c, now))) return null;
   const { hours } = claimHoursOf(r.slug);
   if (heldPast(c, holdingOf(r.q, key), hours, now)) return null;
   if (c.person) return !(hours > 0) || now - (Date.parse(c.at) || 0) <= hours * 3600e3 ? c : null;
@@ -66,15 +87,15 @@ export function withLapsed(f, register) {
   const line = ` ${lapsed.session ? `Session ${lapsed.session}` : who} claimed it on ${String(lapsed.at).slice(0, 10)}, and the claim lapsed unrun after ${CLAIM_MAX_DAYS} days.`;
   return { ...f, item: { ...f.item, lapsed, rawNeed: need, need: need.endsWith(end) ? `${need.slice(0, -end.length)}${line}${end}` : `${need}${line}` } };
 }
-// Every check after merge under a live claim, put off or not, oldest claim first: those of the batches
-// `scope` holds where `named`, else of every configured repo, a quiet one's included, and only the one
-// keyed `only` where given. `followItems` is needs-you.mjs's own read of a batch's checks, as (r, reads,
-// register). `list --item`, `list --json` and `claimed` read a claimed check through this.
-export function claimedChecks({ named, scope, repos, only = null }, followItems, now) {
-  return (named ? scope : repos).filter((x) => !x.error && x.q).flatMap((r) => {
+// Every check after merge or stopped flow under a live claim, put off or not, oldest claim first: those of
+// the batches `scope` holds where `named`, else of every configured repo, a quiet one's included, and only
+// the one keyed `only` where given. `sessionItems` is needs-you.mjs's own read of a batch's, as (r, reads,
+// register). `list --item`, `list --json` and `claimed` read a claimed item through this.
+export function claimedChecks({ named, scope, repos, only = null }, sessionItems, now) {
+  return (named ? scope : repos).filter((x) => !x.error && (x.q || x.asks?.length)).flatMap((r) => {
     const register = readRegister(r.stateDir);
-    if (!claimsIn(register).some((c) => (only ? c.item === only : c.item.startsWith(FOLLOW)))) return [];
-    return followItems(r, null, register).map((f) => ({ ...f, ...f.item, claim: liveClaim(r, f.t.key, register, now), holding: holdingOf(r.q, f.t.key) }));
+    if (!claimsIn(register).some((c) => (only ? c.item === only : c.item.startsWith(FOLLOW) || c.item.startsWith(ASK)))) return [];
+    return sessionItems(r, null, register).map((f) => ({ ...f, ...f.item, claim: liveClaim(r, f.t.key, register, now), holding: holdingOf(r.q, f.t.key) }));
   }).filter((i) => i.claim && (!only || i.t.key === only)).sort((a, b) => Date.parse(a.claim.at) - Date.parse(b.claim.at));
 }
 // The words for claim `c` holding `holding` at `now`: "holding batch X's archive for 2d".
@@ -87,7 +108,7 @@ export const heldByText = (i, now) => [`Claimed by you, holding ${i.holding.flow
 // where something waits on it, what and for how long.
 export const claimedText = (i, now) => `${i.r.word} ${i.t.key} (${i.r.repo}) claimed by ${claimerText(i.claim)} ${since(now - Date.parse(i.claim.at))} ago, at ${i.claim.at} | ${i.need}${i.holding ? ` | ${holdingText(i.holding, now)}` : ''}`;
 // The same as data, for list --json's `checking`.
-export const claimedJson = (i) => ({ repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket: i.ticket, question: i.need,
+export const claimedJson = (i) => ({ repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket: i.ticket ?? null, question: i.need,
   session: i.claim.session ?? null, person: i.claim.person ?? null, claimed_at: i.claim.at, holding: i.holding?.flow ?? null });
 
 // A session's live claim on parked ticket `t` (claim <KEY> --by <session>), made since it last parked:

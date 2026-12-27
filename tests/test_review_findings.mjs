@@ -224,6 +224,51 @@ t('DS-1438 a round whose only open findings are in shadow reads clean', render(s
 t('DS-1438 the recorder keeps a round\'s shadow counts', JSON.stringify(parseFindings(JSON.stringify(ml)).line).includes('"shadow_confirmed":2,"shadow_missed":1'), true)
 t('DS-1438 the recorder refuses more misses than confirmed findings', parseFindings(JSON.stringify({ ...ml, shadow_missed: 3 })).why, 'shadow_confirmed and shadow_missed must be whole numbers, missed no more than confirmed')
 
+// ---- what a smaller panel would have missed, on a round where the whole panel ran
+{
+  const panel = { kept: ['correctness', 'codex'], left_out: ['api', 'simplicity'] }
+  const ROUND = { round: 2, since: PREV, seats: [seat('correctness'), seat('codex', 'codex'), seat('api'), seat('simplicity')] }
+  const cround = (findings, o = {}) => base({ ...ROUND, comparison: panel, findings, ...o })
+  const af = (o = {}) => f({ id: 'A1', seat: 'api', where: 'src/api.ts:40', ...o })
+  const cmp = (...a) => line(cround(...a), 'self').comparison
+  const missed = (...a) => cmp(...a).misses.map((m) => `${m.id}:${m.seats.join('+')}`).join()
+
+  const alone = [af({ title: 'drops the\ntenant filter' })]
+  t('AC4 a confirmed P1 only a left-out seat raised is recorded with its finding and seat', JSON.stringify(cmp(alone)),
+    JSON.stringify({ left_out: ['api', 'simplicity'], misses: [{ id: 'A1', seats: ['api'], severity: 'P1', where: 'src/api.ts:40', title: 'drops the tenant filter' }], incomplete: [] }))
+  t('AC3 the verdict and report are the same with or without the comparison', render(cround(alone)), render(base({ ...ROUND, findings: alone })))
+  t('AC3 and the left-out seat\'s P1 still blocks', /p0=0 p1=1 /.test(render(cround(alone))), true)
+  t('AC4 a P2, a rejected P1 and a kept seat\'s P1 are no miss', missed([af({ severity: 'P2' }), af({ id: 'A2', result: 'REJECTED' }), f()]), '')
+  t('AC4 one finding two left-out seats raised is one miss naming both', missed([af(), f({ id: 'S1', seat: 'simplicity', result: 'DUPLICATE', duplicate_of: 'A1' })]), 'A1:api+simplicity')
+  t('AC5 merged into a kept seat\'s finding', missed([f(), af({ result: 'DUPLICATE', duplicate_of: 'F1' })]), '')
+  t('AC5 or a kept seat\'s merged into it', missed([af(), f({ result: 'DUPLICATE', duplicate_of: 'A1' })]), '')
+  t('AC5 or left unmerged on the same line', missed([af(), f({ where: 'src/api.ts:40' })]), '')
+  t('AC5 another finding a line away is its own, so still a miss', missed([af(), f({ where: 'src/api.ts:41' })]), 'A1:api')
+  t('AC5 one the refuter rejected from the kept seat would not have stood, so still a miss', missed([af(), f({ where: 'src/api.ts:40', result: 'REJECTED' })]), 'A1:api')
+  t('AC4 a kept seat\'s P2 does not cover a left-out seat\'s P1, on its line or merged either way', [
+    missed([af(), f({ where: 'src/api.ts:40', severity: 'P2' })]),
+    missed([af(), f({ severity: 'P2', result: 'DUPLICATE', duplicate_of: 'A1' })]),
+    missed([f({ severity: 'P2' }), af({ result: 'DUPLICATE', duplicate_of: 'F1' })]),
+  ].join(), 'A1:api,A1:api,A1:api')
+  const withReqs = { ...panel, kept: [...panel.kept, 'requirements'] }
+  t('AC6 a targeted round, which dispatches no requirements seat, is complete without it, and any other round is not', [
+    cmp([], { comparison: withReqs, targeted: { from: PREV, range: 'aaaaaaa..bbbbbbb', files: ['src/a.ts'], users: [] } }).incomplete.join(),
+    cmp([], { comparison: withReqs }).incomplete.join(),
+  ].join('|'), '|requirements did not run')
+  const died = { seats: [seat('correctness'), { ...seat('codex', 'codex'), status: 'died' }, seat('api')] }
+  t('AC6 a seat that died, or that never ran, makes it incomplete', cmp([], died).incomplete.join(), 'codex died,simplicity did not run')
+  t('AC6 so does a finding never refuted, a P2 included, and one merged into it', cmp([af({ severity: 'P2', result: 'UNREFUTED', refuted_by: undefined }), f({ result: 'DUPLICATE', duplicate_of: 'A1' })]).incomplete.join(), 'A1 was not refuted,F1 was not refuted')
+  t('AC6 an unproven premise and a missing anchor do not', cmp([af({ severity: 'PREMISE', result: undefined, refuted_by: undefined }), f(noAnchor())]).incomplete.length, 0)
+  t('a round with no comparison records none', 'comparison' in line(base(), 'self'), false)
+  t('a comparison on round 1 is refused', refused(() => line(base({ comparison: panel }), 'self')), 'comparison is for round 2 on, as desk-env seats prints it')
+  t('a seat in neither list is refused', /^seat security is in neither/.test(refused(() => line(cround([], { seats: [...ROUND.seats, seat('security')] }), 'self'))), true)
+  t('a seat in shadow is refused', /^seat api ran in shadow/.test(refused(() => line(cround([], { seats: [seat('correctness'), { ...seat('api'), status: 'shadow' }] }), 'self'))), true)
+  harvest('DS-2040', findingsLine(cround(alone), 'self'))
+  t('the pass records it', JSON.stringify(jsonl(findingsPath(dir, 'DS-2040'))[0]?.comparison), JSON.stringify(cmp(alone)))
+  const garbled = parseFindings(marker({ round: 2, comparison: { left_out: ['api'], misses: 'none', incomplete: [] } }).replace(/^AUTOPILOT_FINDINGS: /, ''))
+  t('a garbled comparison is left out, and the round keeps its line', [garbled.ok, 'comparison' in garbled.line].join(), 'true,false')
+}
+
 // ---- the CLI
 const results = join(dir, 'results.json')
 writeFileSync(results, JSON.stringify(ac1))
@@ -260,12 +305,16 @@ t('CLI default mode is unchanged', spawnSync(process.execPath, [SCRIPT, results]
   writeFileSync(path, log)
   recordFindings(dir, 'DS-1835', path, 'sess-1')
   const rec = jsonl(findingsPath(dir, 'DS-1835'))
-  t('DS-1835 AC1 the recorded line gives each seat its input and output tokens from the log, each message once',
-    JSON.stringify(rec[0]?.seats), JSON.stringify([{ role: 'correctness', surviving: 1, read: 2, outside: 1, input: 3112, output: 100 }, { role: 'codex', surviving: 1, input: 52000, output: 3100 }]))
+  // A Codex call prints only its input and output, so its other figures are null.
+  const notPrinted = { cache_write: null, cache_write_1h: null, cache_read: null, tool_calls: null, model: null }
+  t('DS-1835 AC1 the recorded line gives each seat its tokens and cache figures from the log, each message once',
+    JSON.stringify(rec[0]?.seats), JSON.stringify([
+      { role: 'correctness', surviving: 1, read: 2, outside: 1, input: 3112, output: 100, cache_write: 100, cache_write_1h: 100, cache_read: 3000, tool_calls: 0, model: null },
+      { role: 'codex', surviving: 1, input: 52000, output: 3100, ...notPrinted }]))
   writeFileSync(path, said(findingsLine(seatsRound, 'pr', { run: 'zzz0000-other1' })) + '\n')
   recordFindings(dir, 'DS-1835b', path, 'sess-2')
   t('DS-1835 a seat whose calls the log does not hold has null tokens, never 0',
-    JSON.stringify(jsonl(findingsPath(dir, 'DS-1835b'))[0]?.seats[1]), JSON.stringify({ role: 'codex', surviving: 1, input: null, output: null }))
+    JSON.stringify(jsonl(findingsPath(dir, 'DS-1835b'))[0]?.seats[1]), JSON.stringify({ role: 'codex', surviving: 1, input: null, output: null, ...notPrinted }))
   t('DS-1835 malformed seat figures are refused', parseFindings(marker({ seats: [{ role: 'correctness', surviving: 1, read: 1, outside: 2 }] }).replace(/^AUTOPILOT_FINDINGS: /, '')).ok, false)
 }
 
