@@ -21,7 +21,7 @@
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
 import { fixedExec, FIXED_MODEL, HOLD, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
 import { SILENT, START_LIMIT_MS, slowWhy, startReported, startSilent, takeStart } from './codex-holds.mjs';
-import { claudeModel, fixedClaude } from './claude-policy.mjs';
+import { fixedClaude, otherModel, withoutCompeting } from './claude-policy.mjs';
 import { noteReviewCall, refusal } from './codex-refusals.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -73,7 +73,7 @@ export function execArgs({ sandbox, cd = null, model = null, effort, last, promp
 }
 
 const BLOCKED = { policy: 'codex-holds.mjs', blocked: true, why: 'a call on this login reported another model or provider, so the login is blocked until a person clears it' };
-const NOT_CODEX = { policy: 'codex-exec.mjs', why: "the repo's reviews subscription is not a Codex one, and desk has qualified no other for reviews", fix: 'Give the repo a Codex reviews subscription' };
+const NOT_CODEX = { policy: 'codex-exec.mjs', why: "the repo's reviews subscription is not a Codex one, and with the codex lever off a review runs on Codex alone", fix: 'Turn the codex lever on, or give the repo a Codex reviews subscription' };
 
 // Runs codex with `args` (whose --output-last-message is `last`).
 //   -> Promise<{ code, timedOut, message, tail, error }>: `tail` is the end of codex's stderr, `error`
@@ -260,8 +260,10 @@ export function claudeArgs({ prompt, model = null, effort = null, deny = [] }) {
 // `go` ({ keyFile, model }), through worker-endpoint.mjs on that OpenCode Go subscription's key and
 // model (claude is given the model after its `opencode-go/`, as a Go worker is), its spend on that
 // subscription's ledger lines. `message` is the result's text; `limit` is true where the account
-// answered HTTP 429, and `refused` names why worker-endpoint or its proxy started nothing.
-//   -> Promise<{ code, timedOut, message, tail, error, limit, refused }>
+// answered HTTP 429, and `refused` names why nothing started: worker-endpoint or its proxy, or the account
+// answering 401 or 403. `ran` is the models the call reported; where they are not the one asked for
+// (claude-policy.mjs otherModel) the call has failed, code 77, its answer dropped, and `mismatch` says so.
+//   -> Promise<{ code, timedOut, message, tail, error, limit, refused, ran, mismatch }>
 const ENDPOINT = fileURLToPath(new URL('./worker-endpoint.mjs', import.meta.url));
 const REFUSED = /(?:worker-endpoint: )?(refusing to start [^\n]*|could not start the endpoint proxy[^\n]*|could not run [^\n]*)/;
 export async function claudeReviewCall({ prompt, cd = null, model = null, effort = null, deny = [], env = process.env, timeout, go = null, bin = 'claude', node = process.execPath }) {
@@ -274,15 +276,22 @@ export async function claudeReviewCall({ prompt, cd = null, model = null, effort
     ? { bin: node, args: [ENDPOINT, 'run', '--ticket', 'review', '--session', randomUUID(), '--model', go.model, '--config-dir', join(dir, 'config'), '--key-file', go.keyFile, '--', bin, ...args] }
     : { bin, args: fixed.args };
   try {
-    const r = await groupExec({ ...call, env: fixed?.env ?? env, cwd: cd ?? undefined, timeout, out: true });
-    const refused = go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] ?? null : null;
+    const r = await groupExec({ ...call, env: fixed?.env ?? withoutCompeting(env), cwd: cd ?? undefined, timeout, out: true });
     let j = null;
     try { j = JSON.parse(r.stdout.trim().split('\n').at(-1)); } catch { /* not a result */ }
-    const drift = !go && Object.keys(j?.modelUsage ?? {}).some((m) => m !== '<synthetic>' && !fixed.models.includes(claudeModel(m)));
-    if (drift) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD, limit: false, refused: HOLD };
+    const status = j?.api_error_status;
+    const refused = (go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] : null) ?? ([401, 403].includes(status) ? `the account refused the call (HTTP ${status})` : null);
     const failed = j?.is_error === true;
-    return { code: r.code === 0 && failed ? 1 : r.code, timedOut: r.timedOut, message: failed ? '' : String(j?.result ?? ''),
-      tail: failed ? `${r.tail}\n${String(j.result ?? '')}` : r.tail, error: r.error, limit: j?.api_error_status === 429, refused };
+    const message = failed ? '' : String(j?.result ?? '');
+    const ran = Object.keys(j?.modelUsage ?? {}).filter((m) => m !== '<synthetic>');
+    const want = go ? splitModel(go.model).model : fixed.model;
+    const answered = r.code === 0 && !r.timedOut && !!message.trim();
+    if (otherModel(ran, want, { exact: !!go, answered })) {
+      const mismatch = `ran ${ran.join(' and ') || 'a model claude did not report'}, not ${want}`;
+      return { code: 77, timedOut: false, message: '', tail: `claude ${mismatch}`, error: null, limit: false, refused: null, ran, mismatch };
+    }
+    return { code: r.code === 0 && failed ? 1 : r.code, timedOut: r.timedOut, message,
+      tail: failed ? `${r.tail}\n${String(j.result ?? '')}` : r.tail, error: r.error, limit: status === 429, refused, ran, mismatch: null };
   } finally {
     if (dir) rmSync(dir, { recursive: true, force: true });
   }

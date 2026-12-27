@@ -71,7 +71,9 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   call also prints `desk-codex: vendor <claude|opencode-go>` (`settings` adds ` vendor=<v>`). Record
   that vendor for the `codex` seat and as `refuted_by` for its refutations: the run reads
   `same-vendor` under the core's rule, which is what it is, and needs no **proceed**. A call that
-  cannot start there exits 76, as below.
+  cannot start there, or whose model is Fable or one desk cannot fix, exits 76, as below. A finished call prints
+  `desk-codex: model confirmed: <the models claude reported>`, which goes nowhere in the results file
+  (`codex.ran` is for calls on Codex); one that ran another model exits 77, as a Codex call does.
 - **Exit 76 means the review waits**: the repo's reviews subscription is at its limit, signed out
   or held after slow starts, and desk reviews the PR on no other subscription, same-vendor included. Do not fall back: stop the
   review and post nothing. Interactively, tell the user what it printed and when to run it again. A

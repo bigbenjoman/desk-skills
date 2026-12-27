@@ -19,7 +19,8 @@ import { ledgerPath, readLedger } from './bench-quota.mjs';
 import { stillWaiting } from './retry-wait.mjs';
 import { fullWindow, newestReading } from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
-import { HOLD, routeGuard } from './worker-policy.mjs';
+import { HOLD, isFixedEndpointModel, routeGuard } from './worker-policy.mjs';
+import { claudeModel } from './claude-policy.mjs';
 
 // codexReading lives in codex-usage.mjs (see the note there); kept importable here.
 export { codexReading };
@@ -130,18 +131,26 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   return { ...keep, runner: sub.tool === 'codex' ? 'codex' : 'claude', login: sub, env: loginEnv(sub, callEnv) };
 }
 
+// The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
+export const CLAUDE_REVIEW_MODEL = 'opus';
+// The model a Claude or Go reviewer is asked for, and whether desk can fix a call to it, never Fable.
+export const askedModel = (pick) => (pick.sub.tool === GO ? pick.sub.model : CLAUDE_REVIEW_MODEL);
+const fixedReviewModel = (pick) => (pick.sub.tool === GO ? isFixedEndpointModel(askedModel(pick)) : !!claudeModel(askedModel(pick)));
+
 // Why no review call may start on `pick` (codexCallLogin's answer), or null, the first that holds: no login
 // can take it (`dead`), this host's codex lacks a flag desk passes (`fault`), or the review waits (`wait`,
-// `until` when it lifts, in epoch seconds, where known) for its subscription, for a login that is not Codex
-// or is blocked, or for a hold after slow starts to lift.
+// `until` when it lifts, in epoch seconds, where known) for a Claude or Go reviewer's model desk cannot fix,
+// for its subscription, for a Codex login that is blocked, or for a hold after slow starts to lift.
 //   -> { kind: 'dead' | 'fault' | 'wait', why, until }
 export function reviewHold(pick) {
   const held = (kind, why, until = null) => ({ kind, why, until });
   if (pick.dead) return held('dead', pick.dead);
   const fault = pick.runner === 'codex' ? codexCliFault({ env: pick.env }) : null;
   if (fault) return held('fault', fault.why);
+  if (pick.runner === 'claude' && !fixedReviewModel(pick)) return held('wait', `${pick.label}, is set to review on ${askedModel(pick)}: ${HOLD}`);
   if (pick.wait) return held('wait', pick.wait.why, pick.wait.until);
-  if (pick.runner !== 'codex' || !routeGuard(pick.env)) return held('wait', HOLD);
+  if (pick.runner === 'claude') return null;
+  if (!routeGuard(pick.env)) return held('wait', HOLD);
   const until = slowHold(codexHome(pick.env));
   return until ? held('wait', `this Codex login ${slowWhy(until)}`, until / 1000) : null;
 }

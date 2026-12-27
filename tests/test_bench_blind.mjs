@@ -256,10 +256,11 @@ const at = (f) => a[a.indexOf(f) + 1];
 const prompt = a[a.length - 1];
 const cd = process.cwd();
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ cd, files: fs.readdirSync(cd), settings: a.includes('--settings') ? at('--settings') : null, sources: at('--setting-sources'), tools: at('--tools'), prompt }) + '\\n');
-if (prompt.includes('CLAUDE_OK')) { console.log(JSON.stringify({ result: process.env.STUB_MODE === 'signed-out' ? 'Please run /login' : 'CLAUDE_OK' })); process.exit(0); }
+const modelUsage = { 'claude-opus-9-1': {} };
+if (prompt.includes('CLAUDE_OK')) { console.log(JSON.stringify({ modelUsage, result: process.env.STUB_MODE === 'signed-out' ? 'Please run /login' : 'CLAUDE_OK' })); process.exit(0); }
 const task = prompt.match(/for task (.+)\\.\\n/)[1];
 const letters = prompt.match(/the letters ([A-Z, ]+)\\./)[1].split(', ');
-console.log(JSON.stringify({ result: 'task,letter,score\\n' + letters.map((l) => task + ',' + l + ',5').join('\\n') }));
+console.log(JSON.stringify({ modelUsage, result: 'task,letter,score\\n' + letters.map((l) => task + ',' + l + ',5').join('\\n') }));
 `, { mode: 0o755 });
 const two = exportTo('two');
 judgeRun('two', {});
