@@ -46,7 +46,7 @@ import { listBatches } from './batches.mjs';
 import { clipText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { collect, forInfo } from './needs-you.mjs';
+import { collect, forInfo, forSession } from './needs-you.mjs';
 import { itemTicket } from './needs-you-shared.mjs';
 import { UNKNOWN_OWNER } from './page-words.mjs';
 import { runningSince } from './pass-metrics.mjs';
@@ -222,13 +222,13 @@ const waitStart = (i) => {
 const held = (i) => (i.holdsAll ? Infinity : i.behind ?? 0);
 
 // Of `items` (collect's, already ranked) in repo `slug` waiting UNBLOCK_AFTER_MS by `now`, the first
-// holding the most tickets, or null. An item queued for an interactive session (a browser read), or
-// listed for information only (forInfo), is never pushed.
+// holding the most tickets, or null. An item queued for an interactive session (a browser read), one a
+// session can take (forSession), or one listed for information only (forInfo), is never pushed.
 export function pickUnblock(items, slug, now) {
   let best = null;
   for (const i of items) {
     const since = waitStart(i);
-    if (i.queued || forInfo(i) || i.r?.slug !== slug || !Number.isFinite(since) || now - since < UNBLOCK_AFTER_MS) continue;
+    if (i.queued || forSession(i) || forInfo(i) ||i.r?.slug !== slug || !Number.isFinite(since) || now - since < UNBLOCK_AFTER_MS) continue;
     if (!best || held(i) > held(best)) best = i;
   }
   return best;

@@ -194,8 +194,8 @@ computer and repo, each flow's last evidence and whether it is inside its window
 `BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
 repo whose batches a session runs, a pass while the batch is idle, a free slot no pass had, an upload of screenshots already uploaded or of a ticket whose upload the pass already settled, a handoff whose ticket the pass then recorded done on its own PR, or a flow that needs a spawn while a hold set on purpose kept each ticket it was called for from starting: the ticket held in its batch, a usage limit or the maintenance window, or a machine worker cap set by hand that refused it a slot on this computer; or where the passes since its call held it, by a timed spawn hold, a worker cap, the memory budget, a usage limit or no login, and were free to start it for no longer than the flow's window). A broken flow with an open ticket names it, and one whose ticket Jira reads done is uncovered again; `desk-env promises
 --findings` adds a finding for each of the others. The supervisor checks them once an hour on its
-own: each flow that stops gets one item on `/desk-needs-you`, saying why the flow was due, and, where no open ticket covers it, one
-serious desk finding naming the flow, its promise, the evidence missing, whether desk's home repo or another repo raised it, and the PR and time of each call left unanswered.
+own: each flow that stops gets one item on `/desk-needs-you`, listed for a session to look into and never counted as yours, saying why the flow was due, and, where no open ticket covers it, one
+serious desk finding (the item says so where config §3 `desk-file-findings` is not `yes`, as nothing then files it) naming the flow, its promise, the evidence missing, whether desk's home repo or another repo raised it, and the PR and time of each call left unanswered.
 The ticket filed for it names the repo that raised it (as a hash where it is filed on GitHub), and
 intake admits it only in that repo. Neither the item nor the finding is added again while it stays
 broken, a batch going idle included. A flow of the whole computer or of desk's home
