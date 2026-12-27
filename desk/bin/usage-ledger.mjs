@@ -38,7 +38,8 @@
 //   attempt        the pass's launch attempt it started as (model-router-evidence.mjs), null where its start
 //                  names none
 //   actual_model   the model its init event named, null with none: `model` may be only the one asked for
-//   seats          its desk-review finder seats' tokens (seat-usage.mjs seatRows), absent with none
+//   seats          its desk-review finder seats' tokens (seat-usage.mjs seatRows), absent with none; a line
+//                  written before a seat's cache figures, tool calls and model were recorded lacks those fields
 //   escalated, escalation   the escalation step a fix try started as (fix-tries.mjs escalationStep)
 //   stopped_mid    the session ended part way through a stage: it said neither done nor parked
 //   allowance      for a Codex review or start, the reading of the Codex login it ran on (every Codex
