@@ -153,8 +153,8 @@ printf "import { appendFileSync } from 'node:fs';\nappendFileSync('%s/digest.cal
 echo "console.log(JSON.stringify({ hold: false, lines: [] }));" > "$T/bin/maintenance.mjs"
 # The unblock map's refresh each tick runs: nothing to build (test_supervisor_batches.sh runs the real one).
 echo "console.log(JSON.stringify({ ran: false, why: 'up_to_date' }));" > "$T/bin/unblock-refresh.mjs"
-# Nor its other steps beside intake and the pass, which no case here reads and test_supervisor_batches.sh
-# covers: about 1.3 CPU seconds a tick when run for real.
+# Nor its other steps beside intake and the pass, which no case here reads: about 1.3 CPU seconds a tick
+# when run for real. test_supervisor_batches.sh runs levers-refresh; each of the rest has its own suite.
 echo "console.log(JSON.stringify({ ran: false }));" > "$T/bin/levers-refresh.mjs"
 echo "console.log(JSON.stringify({ driver: false, lines: [] }));" > "$T/bin/unblock-pass.mjs"
 for f in spend-check quota-snapshot roadmap-sync; do : > "$T/bin/$f.mjs"; done

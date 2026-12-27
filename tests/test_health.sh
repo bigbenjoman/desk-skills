@@ -194,7 +194,8 @@ pj(){ stale; json=$(node "$B/pass.mjs" --json 2>/dev/null); out=$(jq -r .message
 # The same checks without the pass around them, at about a fifth of its CPU: health() as pass.mjs calls it,
 # $out its line and stalls. For a run that only moves the checks' state on, or whose checks read only that
 # line, those stalls and the pushes. A case that reads a ticket, a dry run or a worktree setup takes pj.
-checks(){ node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health(); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs"; }
+# checks prints them as JSON, with the reviewer item's key (or null).
+checks(){ node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health(); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push, reviewer: h.reviewer?.key ?? null }))' "$B/health.mjs"; }
 hj(){ stale; json=$(checks 2>/dev/null); out=$(jq -r .message <<< "$json"); }
 calls(){ if [ -f "$T/calls.$1" ]; then wc -l < "$T/calls.$1" | tr -d ' '; else echo 0; fi; }
 
@@ -922,7 +923,7 @@ GATE_ROWS='| Gate reviewers | `agent-pullbot` |
 # One fresh run of the health checks alone: $json, $out and $rv (the reviewer item's key, or null).
 hl(){ rm -f "$T/state/health.json"; hlkeep; }
 # The same, over the last run's record.
-hlkeep(){ json=$(node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health(); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push, reviewer: h.reviewer?.key ?? null }))' "$B/health.mjs"); out=$(node -e 'const v = JSON.parse(process.argv[1]); console.log([v.message, ...v.push.map((p) => p.text)].join("\n"))' "$json"); rv=$(node -e 'console.log(JSON.parse(process.argv[1]).reviewer)' "$json"); }
+hlkeep(){ json=$(checks); out=$(node -e 'const v = JSON.parse(process.argv[1]); console.log([v.message, ...v.push.map((p) => p.text)].join("\n"))' "$json"); rv=$(node -e 'console.log(JSON.parse(process.argv[1]).reviewer)' "$json"); }
 lastdir(){ tail -n 1 "$T/calls.ghuser"; }
 
 config yes yes; : > "$T/calls.ghuser"
@@ -1033,7 +1034,7 @@ runners(){
   else printf '{"runners":[{"name":"ci-1","status":"%s","labels":[{"name":"self-hosted"},{"name":"Linux"},{"name":"ARM64"}]}]}\n' "$1" > "$T/actions.runners.json"; fi
 }
 # One health run: $out its line, stalls and push texts, $keys its push keys, $hj the health.json record.
-ha(){ json=$(node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health(); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs"); out=$(node -e 'const v = JSON.parse(process.argv[1]); console.log([v.message, ...v.push.map((p) => p.text)].join("\n"))' "$json"); keys=$(pushes); }
+ha(){ json=$(checks); out=$(node -e 'const v = JSON.parse(process.argv[1]); console.log([v.message, ...v.push.map((p) => p.text)].join("\n"))' "$json"); keys=$(pushes); }
 runner_ok(){ jq -r '.runner.ok' "$T/state/health.json"; }
 # The repo-wide record every batch's merge driver reads.
 runner_rec(){ jq -r '.ok' "$T/state/runner.json"; }
