@@ -858,7 +858,10 @@ import {
   syncWaits,
 } from './pass/merge-stall.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
-import { ownMerge } from './pass/own-merge.mjs';
+import {
+  mergedOf,
+  ownMerge,
+} from './pass/own-merge.mjs';
 import {
   decideClaimRelease,
   decideClears,
@@ -3328,17 +3331,9 @@ const clearsRead = {
   reviews: (n) => cached(`reviews:${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,reviews']))),
   queued: (ticket, repo) => queuedIn(ticket, repo, cached('queues', () => otherQueues({ self: QUEUE_FILE })), (o) => queueLive(o)),
 };
-// The ticket's own PR, if it merged: the one it recorded, else a merged PR from its branch.
-function ownMergedPr(t) {
-  const known = [...new Set([t.result?.pr, t.draft_pr].filter((n) => n != null).map(Number))];
-  for (const n of known) if (clearsRead.pr(n).state === 'MERGED') return n;
-  if (known.length || !t.branch) return null;
-  // One found on its branch is its own only when desk's account opened it (shared.mjs notOwnPr): a
-  // collaborator's on the same branch is another's PR, which the clears step settles as done by it.
-  const found = JSON.parse(readOrThrow(`gh pr list --head ${t.branch}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'merged', '--json', 'number,author', '-q', '.[0]']) || 'null');
-  if (!/^\d+$/.test(String(found?.number ?? ''))) return null;
-  return notOwnPr(t, { pr: found.number, branch: t.branch, author: found.author?.login ?? null }, conflictHandle) ? null : Number(found.number);
-}
+// The ticket's own PR, if it merged (own-merge.mjs mergedOf).
+const ownMergedPr = (t) => mergedOf(t, { view: clearsRead.pr, logins: conflictHandle,
+  onBranch: (b) => JSON.parse(readOrThrow(`gh pr list --head ${b}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', b, '--state', 'merged', '--json', 'number,author', '-q', '.[0]']) || 'null') });
 // PR n as notOwnPr and namesOthers read it. Throws where GitHub cannot be read.
 function prOwner(n) {
   const v = JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefName,author,state,title,body']));

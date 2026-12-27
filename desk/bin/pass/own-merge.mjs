@@ -10,6 +10,21 @@
 import { openPrOf } from '../closeout.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { prNames } from '../recoveries.mjs';
+import { notOwnPr } from './shared.mjs';
+
+// Ticket t's own PR, if it merged: the one it recorded, else a merged PR from its branch, or null. `view` is as
+// above, `onBranch(b)` gives a merged PR from branch b as { number, author } or null, and `logins` are desk's
+// own accounts. Throws where GitHub cannot be read.
+export function mergedOf(t, { view, onBranch, logins }) {
+  const known = [...new Set([t.result?.pr, t.draft_pr].filter((n) => n != null).map(Number))];
+  for (const n of known) if (view(n).state === 'MERGED') return n;
+  if (known.length || !t.branch) return null;
+  // One found on its branch is its own only when desk's account opened it (notOwnPr): a collaborator's on
+  // the same branch is another's PR, which the clears step settles as done by it.
+  const found = onBranch(t.branch);
+  if (!/^\d+$/.test(String(found?.number ?? ''))) return null;
+  return notOwnPr(t, { pr: found.number, branch: t.branch, author: found.author?.login ?? null }, logins) ? null : Number(found.number);
+}
 
 export function ownMerge(t, { mergedPr, view, openList, openOf = openPrOf }) {
   try {
