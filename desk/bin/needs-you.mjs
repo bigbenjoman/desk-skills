@@ -149,7 +149,7 @@
 // on-clean, on-all or keep sets the profile's lease-kinds row and restarts the trial for what stays in shadow. `step:<KEY>` is the repo's too: a step only the person takes, which every ticket
 // it names, in any of the repo's batches, waits on to merge (done records nothing; the pass reads the step from Jira).
 // `promotion:<n>` is a feature batch's: its promotion PR #<n>, still red once its check tries are spent,
-// listed above the follow items waiting on it (done records nothing; the next pass reads its checks again).
+// naming the children's PRs held on them, listed above the follow items waiting on it (done records nothing; the next pass reads its checks again).
 // `epic-review:<n>` is an epic batch's: its draft epic PR #<n>, out of review tries with no clean review,
 // naming the tickets held behind its epic key, or that it holds none (done records nothing; the next pass
 // reads its review and comments again, and it goes once the person's comment accepts its gaps).
@@ -214,7 +214,11 @@ import {
   readAsks,
   removeAsk,
 } from './asks.mjs';
-import { START_TRIES_MAX } from './base-fix.mjs';
+import {
+  START_TRIES_MAX,
+  heldOnBase,
+  promotionHolds,
+} from './base-fix.mjs';
 import { driverHolds } from './base-reads.mjs';
 import {
   MERGES_SHOWN,
@@ -1908,8 +1912,9 @@ function standingGo(i, say) {
 }
 
 // ---- the base red under a batch's PRs (fix-tries.mjs againstBase, kept on each ticket as base_red) ---
-// A check red on the base holds every PR it fails on without a fix try (BASE RED), and no worker repairs
-// the base. While any open PR holds on one, one item says so: the checks, the PRs held and the last merges
+// A check red on the base holds every PR it fails on without a fix try (BASE RED). One the batch's promotion
+// PR has in hand (base-fix.mjs promotionHolds) is its check try's, or named in its own item, unless that try
+// cannot start; no worker repairs any other. While any open PR holds on one, one item says so: the checks, the PRs held and the last merges
 // desk made, which may be what turned it red. `baseState` (READS.baseState) reads each held check on the
 // base as the item is listed, and one that passes there is left out, so no item says a green base is red;
 // null, or a check it cannot read, goes by the record. done records nothing: it reads the base again and
@@ -1921,16 +1926,10 @@ const baseOf = (r) => r.q.base ?? defaultOf(r);
 function baseRedItems(r, baseState = null) {
   // A PR's check the driver holds the base on, by its own name or as a called job (`base tests / tests`).
   const driver = driverHolds((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name), () => workflowCallers(repoWorkflows(r)));
+  const cannot = r.q?.promotion?.repair?.held, inHand = cannot ? [] : promotionHolds(r.q);
   const tickets = Object.values(r.q?.tickets ?? {});
-  // Held now: the last call held it, and its PR is open at the head the hold read, one of those checks
-  // still red there. A record a PR left on going green, closing or taking a fix try is not a hold.
-  // `live` is each held ticket's checks still red on its PR, the only ones the item names.
-  const liveOf = (t) => {
-    const b = t.base_red, st = prStatusOf(t);
-    if (!b?.held || !b.checks?.length || st?.state !== 'OPEN' || st.head !== b.head) return [];
-    // The status's checks are already the latest per workflow and name (readPrStatus), so read as they are.
-    return [...new Set((st.checks ?? []).filter((c) => b.checks.includes(c.name) && !driver(c.name) && FAILED.has(c.conclusion)).map((c) => c.name))];
-  };
+  // `live` is each held ticket's checks still red on its PR (heldOnBase), the only ones the item names.
+  const liveOf = (t) => heldOnBase(t).filter((name) => !driver(name) && !inHand.includes(name));
   let read = null;
   const states = new Map();
   // Whether `name` is still not passing on the base for held ticket `t`, noting what the base shows.
@@ -1951,7 +1950,7 @@ function baseRedItems(r, baseState = null) {
   const merges = tickets.filter((t) => t.merged_at).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)).slice(0, MERGES_SHOWN) // cut-ok: a list
     .map((t) => `${prOf(t)} on ${dayAndTime(t.merged_at)}`);
   const last = merges.length ? `. The last merges desk made: ${andList(merges)}` : '';
-  const needOf = (xs) => `${base} is red on ${andList(checksOf(xs).map((c) => `"${c}"`))}, so ${andList(xs.map((x) => prOf(x.t)))} ${xs.length === 1 ? 'holds' : 'hold'} with no fix try and no worker repairs ${base}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`;
+  const needOf = (xs) => `${base} is red on ${andList(checksOf(xs).map((c) => `"${c}"`))}, so ${andList(xs.map((x) => prOf(x.t)))} ${xs.length === 1 ? 'holds' : 'hold'} with no fix try and ${cannot ? `the worker due to repair ${base} cannot start, since ${cannot}` : `no worker repairs ${base}`}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`;
   // A put-off is keyed on what the record holds (putOffNeed), so the list, which reads the base, and
   // desk-q's count, which does not, find the same one.
   return [{ r, t: { key: `${BASE_RED}${r.q.base ?? 'default'}` }, behind: held.length,

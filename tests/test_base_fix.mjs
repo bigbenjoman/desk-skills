@@ -1,7 +1,8 @@
 // suite: base conflict fix (a batch base in conflict with the default branch goes to a worker, twice)
 // layer: L1
-import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
+import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, promotionTryRed, promotionTicketed, promotionInHand, repairPending, repairRecord, heldByPromotion, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
 import { epicDue, epicCarry } from '../desk/bin/batch-state.mjs';
+import { repairLine } from '../desk/bin/pass/promotion-checks.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -221,6 +222,45 @@ t('DS-786 the check briefing has its section', promotionChecksBrief(pctx).starts
 const ptask = promotionChecksTask(pctx);
 t('DS-786 the check task pushes HEAD to the base from its detached worktree', ptask.includes('push with git push origin HEAD:refs/heads/feat/x.') && ptask.includes('on a detached HEAD at origin/feat/x'), true);
 t('DS-786 the check task parks on a check no change on the base clears, and never undrafts or merges', ptask.includes('push nothing for it and park naming the check') && ptask.includes('Never mark the PR ready, merge it'), true);
+
+// A draft promotion PR with children still to come is repaired only for a check that holds a child.
+{
+  const child = (checks, o = {}) => ({ state: 'done', result: { pr: 31 }, base_red: { head: 'h', checks, held: true }, pr_status: { pr: 31, state: 'OPEN', head: 'h', checks: ['tests', 'lint'].map((name) => ({ name, status: 'completed', conclusion: 'failure' })) }, ...o });
+  const red = (tickets, draft = true) => promotionTryRed(['tests', 'budget'], { draft, tickets })?.join() ?? null;
+  t('DS-2014 AC1 a draft counts the check that holds a child, and no other', red({ A: child(['tests']) }), 'tests');
+  t('DS-2014 AC2 a child held on another check, or on none, counts nothing', `${red({ A: child(['lint']) })} ${red({ A: { state: 'triaged' } })}`, 'null null');
+  t('DS-2014 AC2 nor does a hold from an older head, or one no longer held', `${red({ A: child(['tests'], { base_red: { head: 'old', checks: ['tests'], held: true } }) })} ${red({ A: child(['tests'], { base_red: { head: 'h', checks: ['tests'], held: false } }) })}`, 'null null');
+  t('DS-2014 out of draft, or with every child through, every red check counts', `${red({ A: { state: 'triaged' } }, false)} ${red({ A: { state: 'done', merged_at: 'x' } })}`, 'tests,budget tests,budget');
+  const mine = (draft, tickets) => promotionTryRed(['tests', 'budget'], { draft, tickets, repaired: (n) => n === 'tests' });
+  const both = { A: child(['tests']), B: child(['budget'], { pr_status: { pr: 31, state: 'OPEN', head: 'h', checks: [{ name: 'budget', status: 'completed', conclusion: 'failure' }] } }) };
+  t('DS-2014 nor does a check a repair ticket has, which out of draft counts as before', JSON.stringify([mine(true, { A: both.A }), mine(true, both), mine(false, {})]), '[null,["budget"],["tests","budget"]]');
+  t('DS-2014 AC4 what a repair ticket has is what holds a child and the check try leaves', JSON.stringify([promotionTicketed(['tests', 'budget'], null, { A: both.A }), promotionTicketed(['tests', 'budget'], mine(true, both), both), promotionTicketed(['tests', 'budget'], ['tests', 'budget'], both), promotionTicketed(['tests'], null, {})]), '[["tests"],["tests"],[],[]]');
+  const rec = { pr: 400, checks: ['tests'] };
+  const pr = (...checks) => ({ pr: 400, state: 'OPEN', head: 'n', checks: checks.map(([name, status]) => ({ name, status })) });
+  const at = '2026-12-27T10:00:00.000Z', later = (h) => new Date(Date.parse(at) + h * 3_600_000).toISOString();
+  const stands = (v, o = {}, r = rec) => repairPending(r, v, { at, ...o }) != null;
+  t('DS-2014 AC4 a repair stands while its check has yet to finish, or to report at the head pushed', [pr(['tests', 'queued']), pr(), pr(['lint', 'completed']), pr(['tests', 'completed'], ['lint', 'queued']), { ...pr(['tests', 'queued']), pr: 401 }].map((v) => stands(v)).join(), 'true,true,true,false,false');
+  t('DS-2014 AC4 and while its worker is live', stands(pr(['tests', 'completed']), { live: ['tests'] }), true);
+  // Two repairs at once: `tests` with the repair ticket, `budget` with the check try, which has pushed.
+  const two = { pr: 400, checks: ['budget', 'tests'] }, again = pr(['tests', 'completed'], ['budget', 'in_progress']), over = pr(['tests', 'completed'], ['budget', 'completed']);
+  const kept = (r, v, o) => { const k = repairRecord(r, v, { at, ...o }); return k && `${k.checks.join('+')}${k.waiting ? ` since ${k.waiting.since}` : ''}`; };
+  t('DS-2014 AC4 the try\'s check stands while it runs again, beside the one the repair ticket has', kept(two, again, { now: ['tests'] }), `tests+budget since ${at}`);
+  t('DS-2014 AC4 and while its worker is live', kept(two, over, { now: ['tests'], live: ['budget'] }), 'tests+budget');
+  t('DS-2014 its six hours are counted from the first pass that waits, the ticket\'s check staying', kept(repairRecord(two, again, { now: ['tests'], at }), again, { now: ['tests'], at: later(6) }), 'tests');
+  t('DS-2014 AC4 a check still running stands beside one left to the person', kept(two, again, { red: ['tests'] }), `budget since ${at}`);
+  t('DS-2014 AC5 a finished check nobody is repairing is dropped, beside a live try too', [kept(two, over, { now: ['tests'] }), kept(two, over, { live: ['budget'] }), kept(two, over, {}), kept(null, again, { now: ['tests'] }), kept(null, again, {})].join(), 'tests,budget,,tests,');
+  const both2 = promotionInHand({ pr: 400, red: { pr: 400, checks: ['tests'], waiting: { head: 'n', since: at } }, repair: { pr: 400, checks: ['budget'] } });
+  t('DS-2014 AC5 what was left to the person is pending beside the repair, and another PR\'s record is not', JSON.stringify([kept(both2, pr(), { now: ['lint'] }), promotionInHand({ pr: 400, red: { pr: 399, checks: ['tests'] } }), promotionInHand(null)]), JSON.stringify([`lint+tests+budget since ${at}`, null, null]));
+  const again2 = promotionRedCall({ tries: [{ kind: 'checks', try: 1, pr: 400, head: 'n', at }] }, { pr: 400, head: 'n' }, ['tests'], null, { at });
+  t('DS-2014 AC5 a record kept while its check ran again is written afresh once it fails', [undefined, { head: 'n', since: at }].map((waiting) => promotionRedCall({ tries: [{ kind: 'checks', try: 1, pr: 400, head: 'n', at }] }, { pr: 400, head: 'n' }, ['tests'], { ...again2.red, ...(waiting && { waiting }) }, { at }).recorded).join(), 'true,false');
+  const line = (checks, o) => repairLine({ pr: 400, checks }, { head: 'abcdef0123456789', ticketed: [], ticket: 'base-red-x', live: [], last: { try: 1 }, ...o });
+  t('DS-2014 AC4 the pass says who has each check', line(['tests', 'budget', 'lint', 'types'], { ticketed: ['tests'], live: ['budget'] }), 'promotion PR #400: tests is with repair ticket base-red-x; budget is with check try 1 of 2; lint, types run again at abcdef012345');
+  const waits = repairPending({ ...rec, held: 'x' }, pr(), { at });
+  t('DS-2014 what it waits on is kept from the first pass that waits, and no longer says it cannot start', JSON.stringify([waits, repairPending(waits, pr(), { at: later(5) })]), JSON.stringify(Array(2).fill({ ...rec, waiting: { head: 'n', since: at } })));
+  t('DS-2014 a check that never reports or finishes holds it six hours at one head, not for good', [stands(pr(), { at: later(6) }, waits), stands(pr(['tests', 'queued']), { at: later(6) }, waits), stands({ ...pr(), head: 'm' }, { at: later(6) }, waits)].join(), 'false,false,true');
+  const by = (promotion, names = ['tests']) => heldByPromotion({ promotion: { pr: 400, ...promotion } }, child(['tests']), names);
+  t('DS-2014 AC4 AC5 a child red only on what the promotion PR has in hand is held by it', [by({ repair: rec }), by({ red: rec }), by({ repair: rec }, ['tests', 'lint']), by({}), by({ repair: { ...rec, pr: 399 } }), by({ red: { pr: 400, checks: ['lint'] }, repair: rec })].join(), 'true,true,false,false,false,true');
+}
 
 // DS-1034: a merge try that is due and does not start spends no try; START_TRIES_MAX failed starts are the person's.
 {
