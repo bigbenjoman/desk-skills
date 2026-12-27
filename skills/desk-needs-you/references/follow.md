@@ -5,6 +5,10 @@ every step of which a session can run or read: they are not the user's, and neve
 stand. Run each as below, claim first, and `record` it `done` when every step ran clean. Only one
 whose step failed, or that you could not run, is asked, saying what you saw.
 
+An `ask:<n>` item under that line is one of desk's own flows that stopped: a fault in desk for a
+session to look into, never asked of the user. Claim it as below, find why the flow left no evidence,
+and file or fix that. Leave it listed: the hourly check clears it once the flow runs again.
+
 A `follow` item's need gives one `Check:` per step a merged PR left, naming the §3 row a step needs
 and that row's value; a step with none names no row. Settle each step yourself where you can, before it reaches the user. This is the one
 read beyond the script:

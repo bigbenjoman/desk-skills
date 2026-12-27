@@ -12,8 +12,9 @@
 // batch-state.mjs. With --json, stdout is one object: status (go_on | show_person | error), code,
 // message (the plan), needs_person ({ticket, why, detail}; why is question, lint,
 // challenge_inconclusive, challenge_not_run, parked or feature_plan) and notify.
-import { readFileSync, existsSync, renameSync } from 'node:fs';
+import { existsSync, renameSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
+import { readSettled } from './moved-out.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, triageAsidePath, unfinishedParkText, inheritedBlockers, containerSubtasks, ticketFinished, capacityHold, HELD_PREFIX } from './batch-state.mjs';
@@ -505,7 +506,7 @@ const moveWhy = {};    // ticket -> what takes it there, for the plan
 const stayWhy = {};    // ticket -> why a ticket with a blocker in a sibling batch stays
 const liveNow = new Set(admitted.map((r) => r.ticket));
 // Its row here already, as queue.mjs transfer reads it: one it would refuse to move stays.
-const rowNow = (() => { try { return JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } catch { return {}; } })();
+const rowNow = (() => { try { return readSettled(queueFile()).tickets ?? {}; } catch { return {}; } })();
 // `toMain`: a move to the standing batch (Feature main first), which a child of a feature batch may make.
 const cannotMove = (r, toMain = false) => (onCycle.has(r.ticket) ? `it is on a dependency cycle (${onCycle.get(r.ticket)})`
   : ownPark(r) ? `it is parked (${ownPark(r)})`
@@ -830,7 +831,7 @@ const featureBatch = feature?.on ? { spine: feature.spine, owners: feature.plan?
 // The effort lever is read per ticket: from the pin of one already in the queue (an epic's child,
 // seeded before its plan), else from the row, which `queue.mjs add` pins it with.
 let pinned = {};
-try { pinned = JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } catch { /* no queue yet: every ticket reads the row */ }
+try { pinned = readSettled(queueFile()).tickets ?? {}; } catch { /* no queue yet: every ticket reads the row */ }
 const rowLevers = levers();
 const effortFor = (k) => { try { return location === 'cloud' && leverOnFor('effort', pinned[k], rowLevers); } catch (e) { return refuse(e.message); } };
 const designFetch = designFetchSetting(location);
@@ -1076,7 +1077,7 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
   // An epic's children are in this queue before its plan is seeded (epic-plan.mjs startEpic): one that
   // runs in another repo is taken out, or its dependants here would wait on it as an in-batch blocker.
   let queued = {};
-  try { queued = JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } catch { /* no queue to take it out of */ }
+  try { queued = readSettled(queueFile()).tickets ?? {}; } catch { /* no queue to take it out of */ }
   const takenOut = [];
   const movedOut = [];  // tickets moved into a sibling epic's batch
   if (Object.values(moves).some((to) => to !== STANDING)) say('\nSIBLING EPICS — joining the batch their blocker is in (config §3b "Epic sibling sync" yes):');
