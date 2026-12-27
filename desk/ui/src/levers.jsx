@@ -25,12 +25,13 @@ export const RANGE_KEY = 'desk-levers-range';
 const TABS = [['overview', '/levers', 'Overview'], ['levers', '/levers/levers', 'Levers', '2ch'], ['trends', '/levers/trends', 'Trends'], ['changes', '/levers/changes', 'Changes', '6ch']];
 const MINUTE = 60_000;
 
-// The page GET /api/levers/<page> names for a Desk path: /levers, /levers/levers, /levers/trends,
+// The page GET /api/levers/<page> names for a Desk path: /levers, /levers/levers, /levers/trends[/<repo>],
 // /levers/changes[/<n>] or /levers/<lever>.
 export function leversPage(path) {
   const [first = '', second = ''] = path.replace(/^\/levers\/?/, '').split('/').map(decoded);
   if (!first) return 'overview';
-  if (first === 'levers' || first === 'trends') return first;
+  if (first === 'levers') return first;
+  if (first === 'trends') return second ? `trends-${second}` : first;
   if (first === 'changes') return /^[1-9]\d*$/.test(second) && second !== '1' ? `changes-${second}` : 'changes';
   return `lever-${first}`;
 }
@@ -41,7 +42,7 @@ export function linkTo(href) {
   if (/^https?:\/\//.test(href)) return { external: href };
   const [file, hash = ''] = href.split('#');
   const to = file === 'index.html' ? '/levers' : file === 'levers.html' ? '/levers/levers' : file === 'trends.html' ? '/levers/trends'
-    : file === 'changes.html' ? '/levers/changes' : /^changes-(\d+)\.html$/.test(file) ? `/levers/changes/${file.slice(8, -5)}`
+    : /^trends-(.+)\.html$/.test(file) ? `/levers/trends/${encodeURIComponent(file.slice(7, -5))}` : file === 'changes.html' ? '/levers/changes' : /^changes-(\d+)\.html$/.test(file) ? `/levers/changes/${file.slice(8, -5)}`
       : /^lever-(.+)\.html$/.test(file) ? `/levers/${encodeURIComponent(file.slice(6, -5))}` : null;
   return to ? { to, hash: decoded(hash) } : null;
 }
@@ -248,7 +249,7 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
     return () => root.removeEventListener('change', onChange);
   });
 
-  const tab = p?.tab ?? (page.startsWith('lever-') ? 'levers' : page.startsWith('changes') ? 'changes' : page);
+  const tab = p?.tab ?? (page.startsWith('lever-') ? 'levers' : page.startsWith('changes') ? 'changes' : page.startsWith('trends') ? 'trends' : page);
   const count = p?.counts ?? {};
   // Only a build not yet written is a first build in progress; a page desk doesn't have, or a slice it
   // can't read, says so and is not busy.
@@ -289,7 +290,8 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
           <Unanswered error={read.error} retry={read.code === 'not_found' ? undefined : () => readAgain(read.url)} />
           {read.code === 'not_found' && (tab === 'changes'
             ? <a href="/levers/changes" onClick={(e) => { e.preventDefault(); go('/levers/changes'); }}>See the latest changes</a>
-            : <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>See every lever</a>)}
+            : tab === 'trends' ? <a href="/levers/trends" onClick={(e) => { e.preventDefault(); go('/levers/trends'); }}>See every repo’s trends</a>
+            :<a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>See every lever</a>)}
         </div>
       )}
       {/* The body is the static page's own markup, every value escaped where it is drawn. */}

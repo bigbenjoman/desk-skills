@@ -220,7 +220,7 @@ const emptyFigures = () => ({
 // bytes it read and the model its session named. The batch figures and the per-ticket
 // rows both read a ticket through this; spend without a queue row is counted separately.
 function ticketFacts(state, t, from, records) {
-  const logs = workerLogs(state, t.key, from);
+  const logs = workerLogs(state, t.key, from, t.counted_until);
   const c = logs.length ? ticketCost(state, { ...t, added_at: from }) : null;
   const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, unpriced: 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
     readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
@@ -477,7 +477,7 @@ export function ticketSpend(state, t) {
 // A ticket's queue entry and the names, sizes and times of its worker logs, hashed with `more` where
 // given: what its spend and row are read from.
 export function ticketSig(state, t, more = null) {
-  const h = createHash('sha256').update(JSON.stringify(t)).update(logsPrint(workerLogs(state, t.key, t.added_at)));
+  const h = createHash('sha256').update(JSON.stringify(t)).update(logsPrint(workerLogs(state, t.key, t.added_at, t.counted_until)));
   return (more == null ? h : h.update(JSON.stringify(more))).digest('hex').slice(0, 16);
 }
 // The modules that read a worker log into a row, or class what one says, hashed: a row read by one version
@@ -526,7 +526,8 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
   return { rows, carriedIn };
 }
 
-// One admitted ticket `t` of queue `q` as ticketRows gives it, its batch's spawn records in `records`.
+// One admitted ticket `t` of queue `q` as ticketRows gives it, its batch's spawn records in `records`. A
+// `counted_until` on it (shipments.mjs) leaves out the logs last written from then on.
 export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = null }) {
   const x = admittedFacts(state, t, records);
   const size = sizeOf(state, t.key);

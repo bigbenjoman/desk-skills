@@ -10,6 +10,7 @@ const V = await import('../desk/bin/levers-view.mjs');
 const P = await import('../desk/bin/levers-page.mjs');
 const C = await import('../desk/bin/desk-changes.mjs');
 const { writeSlices } = await import('../desk/bin/levers-slices.mjs');
+const { shippedRows } = await import('../desk/bin/shipments.mjs');
 const { writeJsonAtomic, writeTextAtomic } = await import('../desk/bin/dir-lock.mjs');
 
 const MIN = 60_000;
@@ -110,8 +111,8 @@ for (const r of REPOS) {
   batchesOf[r.slug] = [{ name: null, queue: join(state, 'queue.json'), state }];
 }
 
-// AC1: everything a refresh does in under 30 seconds: every merged ticket's spend read from its worker
-// logs on a build with no cache yet, the change log's figures from that spend, the view, the page, and
+// AC1: everything a refresh does in under 30 seconds: every merged ticket's spend, and its row for the
+// trends, read from its worker logs on a build with no cache yet, the change log's figures from that spend, the view, the page, and
 // writing view.json, its slices, the Changes slices and the page. The change log's git read is the
 // fixture's (`changeLogs`), so the spend and figures are worked out here as readChangeLog does.
 {
@@ -123,7 +124,9 @@ for (const r of REPOS) {
   const figured = Object.fromEntries(REPOS.map((r) => [r.slug, withFigures(logs[r.slug], spent[r.slug])]));
   const t1 = Date.now();
   const changeLogs = (r) => ({ log: { window_days: 7, entries: figured[r.slug] ?? [] }, error: null });
-  const view = V.buildView({ root, configRoot, now: NOW, tz: 'Europe/London', generatedAt: NOW, changeLogs });
+  const rowMemo = V.spendMemo(join(out, 'measured-rows.json'));
+  const view = V.buildView({ root, configRoot, now: NOW, tz: 'Europe/London', generatedAt: NOW, changeLogs, shippedInputs: (r) => shippedRows(r.slug, batchesOf[r.slug], NOW, rowMemo) });
+  rowMemo.save();
   const t2 = Date.now();
   const pages = P.renderPages(view);
   writeJsonAtomic(join(out, 'view.json'), view);
@@ -165,7 +168,7 @@ for (const r of REPOS) {
   t('DS-1067 a log that changed is read again', build()[0]?.cost, 5.5);
 }
 
-// DS-1493: the measured figures read every ticket merged in the window, however long ago it was admitted,
+// DS-1493: the trends read every ticket merged in the window, however long ago it was admitted,
 // and keep no row for a cloud ticket whose usage is not collected yet, so a later build reads it again.
 {
   const state = join(base, 'batch-1493');
@@ -177,10 +180,10 @@ for (const r of REPOS) {
   } }));
   const memoFile = join(base, 'memo', 'measured-rows.json');
   const memo = V.spendMemo(memoFile);
-  const rows = V.measuredRows('o__r', [{ name: null, queue, state }], NOW, memo);
+  const { rows } = shippedRows('o__r', [{ name: null, queue, state }], NOW, memo);
   memo.save();
-  t('DS-1493 measured: by merge time, admitted before the window or not', rows.map((r) => r.key).sort().join(), 'M-1,M-3');
-  t('DS-1493 measured: a cloud ticket with no usage yet is not kept', Object.keys(JSON.parse(readFileSync(memoFile, 'utf8')).tickets).sort().join(), 'o__r||M-1');
+  t('DS-1493 shipped: by merge time, admitted before the window or not', rows.map((r) => r.key).sort().join(), 'M-1,M-3');
+  t('DS-1493 shipped: a cloud ticket with no usage yet is not kept', Object.keys(JSON.parse(readFileSync(memoFile, 'utf8')).tickets).sort().join(), 'o__r||M-1|');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');

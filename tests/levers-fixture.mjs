@@ -73,6 +73,13 @@ const LOGS = {
   ],
 };
 const changeLogs = (r) => ({ log: { window_days: 7, entries: LOGS[r.name] ?? [] }, error: null });
+// What each repo shipped: desk-skills' rows above with a red base's repair and a merge desk can't place, nine
+// tickets in ai-agents, one with its cost not read whole, and none in studia-web.
+const shipped = (r) => ({
+  [DS]: { rows: [...rows, { ...rows[50], key: 'DS-900', cost: 3.25, base_red_repair: true }], admissions: 55, errors: [],
+    gaps: [{ key: 'DS-12', pr: 340, merged_at: null, why: 'the queue kept its PR but no merge date' }] },
+  'acme__ai-agents': { rows: rows.slice(40, 49).map((x, i) => ({ ...x, slug: 'acme__ai-agents', key: `AA-${i + 1}`, cost: 24 + i, ...(i === 3 ? { cost_complete: false } : {}) })), admissions: 9, errors: [], gaps: [] },
+}[r.slug] ?? { rows: [], admissions: 0, errors: [], gaps: [] });
 
 // The view, on a fresh scratch machine each call. `levers` is every repo's levers row: `none` is board 2's
 // empty state (F), no repo enrolled.
@@ -90,7 +97,7 @@ export function sixWeeks({ levers = 'auto' } = {}) {
   w(join(root, DS, 'lever-evals.jsonl'), jsonl(evals));
   w(join(root, DS, 'levers.jsonl'), jsonl(log));
   w(join(root, DS, 'levers-evidence/evl_1.jsonl'), jsonl(rows));
-  const view = V.buildView({ root, configRoot, now: NOW, tz: 'UTC', generatedAt: NOW, changeLogs });
+  const view = V.buildView({ root, configRoot, now: NOW, tz: 'UTC', generatedAt: NOW, changeLogs, shippedInputs: shipped });
   view.panels.merge_stages = { repos: [
     { name: 'ai-agents', prs: 1, stages: { desk: { n: 1, median: 40, p75: 40 }, merge: { n: 1, median: 30, p75: 30 } } },
     { name: 'desk-skills', prs: 66, stages: { desk: { n: 66, median: 138, p75: 330 }, undraft: { n: 60, median: 8, p75: 11 }, merge: { n: 66, median: 5, p75: 19 } }, outage: 0 }] };
@@ -128,7 +135,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
   const dir = join(out, 'levers');
   writeBuild(dir, view);
   for (const [file, html] of Object.entries(renderPages(view))) w(join(out, 'pages', file), html);
-  const names = ['overview', 'levers', 'trends', 'changes', 'ops', ...view.panels.board.levers.map((l) => `lever-${l.lever}`)];
+  const names = ['overview', 'levers', 'trends', 'trends-ai-agents', 'changes', 'ops', ...view.panels.board.levers.map((l) => `lever-${l.lever}`)];
   for (const [suffix, after] of [['', 3 * MIN], ['@stale', 3 * HOUR], ['@old', 30 * HOUR]]) {
     const L = makeLevers({ dir: () => dir, now: () => NOW + after });
     for (const n of names) w(join(out, 'api', `${n}${suffix}.json`), JSON.stringify(n === 'ops' ? L.ops() : L.page(n)));

@@ -1,7 +1,7 @@
 // The Levers pages: a short set of self-contained HTML files rendered from the Levers view model, each
 // from its own slice (levers-slices.mjs, changes-slices.mjs), that open from file:// with the network
 // off. index.html is the Overview, levers.html every lever, lever-<name>.html one lever, trends.html the
-// trend charts and changes.html (with changes-<n>.html for older pages) the change log. They word
+// trend charts over every repo, trends-<repo>.html one repo's, and changes.html (with changes-<n>.html for older pages) the change log. They word
 // nothing the view does not: every figure is the view's, and a page only lays it out. Each page inlines
 // a small head (build time, time zone, supervisor heartbeats) as JSON, and a small script ages the page
 // when it is opened, switches the charts' range and keeps that choice for the next visit.
@@ -13,7 +13,7 @@ import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, isValued 
 import { DAY_MS, addDays } from './day-keys.mjs';
 import { money } from './bench-report.mjs';
 import { tilde } from './costs.mjs';
-import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
+import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, repoId, repoNames, trendsSlice } from './levers-slices.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { fmtHours as hrs } from './stuck-time.mjs';
 import { ageWords, cap, esc, plural } from './page-words.mjs';
@@ -135,6 +135,23 @@ function missingWords(key, reason) {
   return ['No number yet', r ? `${cap(r)}.` : 'desk has no figure for this yet.'];
 }
 
+// Why a metric leaves tickets out, by the reason the view counts them under: what follows "3 tickets".
+const CLOUD_UNREAD = 'that ran in the cloud with no usage captured';
+const LEFT_OUT = Object.freeze({
+  cost: { cost_incomplete: 'whose cost desk couldn’t read in full', cloud_no_cost: 'that ran in the cloud, which reports no cost', 'cloud usage missing': CLOUD_UNREAD, cost_not_recorded: 'with no cost recorded' },
+  tokens: { cost_incomplete: 'whose runs desk couldn’t read in full', 'cloud usage missing': CLOUD_UNREAD, cost_not_recorded: 'with no runs recorded' },
+  time: { no_start: 'with no recorded start' },
+  prompts: { no_start: 'with no recorded start' },
+  fixes: { fix_tries_not_recorded: 'whose fix tries weren’t kept' },
+});
+// "3 of 40 tickets: 2 with no cost recorded; 1 that ran…", or null where a metric counts every ticket.
+function leftOutWords(key, metric) {
+  const x = metric?.excluded;
+  if (!x?.total) return null;
+  const by = Object.entries(x.by_reason).sort((a, b) => b[1] - a[1]).map(([why, n]) => `${n} ${LEFT_OUT[key]?.[why] ?? 'with no figure recorded'}`);
+  return `${x.total} of ${plural(x.of, 'ticket')}: ${by.join('; ')}`;
+}
+
 // ---- notes for a slice's read errors --------------------------------------------------------------------
 function errorNote(e) {
   const what = e.line ? `Couldn’t read line ${esc(e.line)} of <span class="mono">${esc(basename(e.file))}</span>` : `Couldn’t read <span class="mono">${esc(basename(e.file))}</span>`;
@@ -208,8 +225,8 @@ function panel(o, { pts, labels, x0, x1, y, every, sofar, marks }) {
 }
 
 // The chart of `metric` (a trends slice metric) in `range` ('days' or 'wbr'), `w` wide: one panel of
-// the 30 days, or the 6 weeks beside the 12 months.
-function chartSvg(key, metric, range, { w = 968, h = 220, id = key } = {}) {
+// the 30 days, or the 6 weeks beside the 12 months. `repo` is the one repo it covers, null for every one.
+function chartSvg(key, metric, range, { w = 968, h = 220, id = key, repo = null } = {}) {
   const m = MET[key];
   const top = 36;
   const bot = h - (range === 'wbr' ? 44 : 28);
@@ -242,7 +259,7 @@ function chartSvg(key, metric, range, { w = 968, h = 220, id = key } = {}) {
   const grid = [];
   for (let v = r.lo; v <= r.hi + 1e-9; v += r.st) grid.push(v);
   const pid = `hatch-${idPart(id)}-${range}`;
-  const aria = `${m.title}: ${range === 'days' ? 'each of the last 30 days' : 'the last 6 weeks on the left, the last 12 months on the right'}${base == null ? '' : `, against ${m.v(base)} before levers`}${limit == null ? '' : `, with a limit of ${m.v(limit)}`}.${o.marks.length ? ` ${plural(o.marks.length, 'marker')} for changes.` : ''}`;
+  const aria = `${m.title}${repo ? ` in ${repo}` : ''}: ${range === 'days' ? 'each of the last 30 days' : 'the last 6 weeks on the left, the last 12 months on the right'}${base == null ? '' : `, against ${m.v(base)} before levers`}${limit == null ? '' : `, with a limit of ${m.v(limit)}`}.${o.marks.length ? ` ${plural(o.marks.length, 'marker')} for changes.` : ''}`;
   const svg = [`<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${esc(aria)}" class="csvg">`,
     `<defs><pattern id="${pid}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="6" class="hatch-line"></rect></pattern></defs>`,
     ...o.hatch.map((b) => `<rect x="${f1(b.x)}" y="${top}" width="${f1(b.w)}" height="${f1(bot - top)}" fill="url(#${pid})" class="hatch"></rect>`),
@@ -278,6 +295,11 @@ function markList(marks, range, tz) {
 // The range control every chart on a page follows.
 const RANGES = [['days', 'Last 30 days'], ['wbr', '6 weeks · 12 months']];
 const rangeControl = (lg) => `<div class="rng${lg ? ' lg' : ''}" role="radiogroup" aria-label="Time range">${RANGES.map(([k, l], i) => `<button type="button" role="radio" data-range="${k}" aria-checked="${i === 0}">${l}</button>`).join('')}</div>`;
+// The repo control beside it: every repo, or one alone, each on its own page. Links rather than the range's
+// radio buttons, as each opens a page. None where there is only one repo to show.
+const trendsFile = (repo) => (repo ? `trends-${repoId(repo)}.html` : 'trends.html');
+const repoControl = (repos, repo) => (repos.length < 2 ? '' : `<nav class="rng lg repos" aria-label="Repo">${[null, ...repos]
+  .map((r) => `<a href="${esc(trendsFile(r))}" data-place="repo-${esc(r ?? 'all')}"${r === repo ? ' aria-current="page"' : ''}>${esc(r ?? 'All repos')}</a>`).join('')}</nav>`);
 const rangeView = (k, html) => `<div data-range-view="${k}"${k === 'days' ? '' : ' hidden'}>${html}</div>`;
 
 // ---- the overview ---------------------------------------------------------------------------------------
@@ -394,16 +416,14 @@ function startCard(s, repos) {
 
 const INFO_ICON = '<svg class="ic muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>';
 // What the figures read with no trial running: every merged ticket desk has, any lever pinned by hand
-// on for all of them, and the cloud tickets each figure could not count.
-function measuredNote(m) {
+// on for all of them, and the tickets cost and tokens each leave out.
+function measuredNote(m, tiles) {
   if (!m) return '';
   const by = new Map();
   for (const p of m.pinned ?? []) by.set(p.lever, [...(by.get(p.lever) ?? []), p.repo]);
   const pinned = [...by].map(([lever, repos]) => `${lever} on by hand in ${andList(repos)}`);
   const words = [`Not a trial: these figures are every ticket merged in the last ${m.days} days${pinned.length ? `, with ${andList(pinned)}` : ''}.`,
-    ...(m.cloud_counted ? [`${plural(m.cloud_counted, 'cloud ticket')} ${m.cloud_counted === 1 ? 'counts' : 'count'} in every figure but cost: a cloud session reports no cost.`] : []),
-    ...(m.cloud_unknown ? [`${plural(m.cloud_unknown, 'cloud ticket')} ${m.cloud_unknown === 1 ? 'is' : 'are'} left out of every figure: ${m.cloud_unknown === 1 ? 'its' : 'their'} usage is unknown.`] : []),
-    ...(m.left_out ? [`${plural(m.left_out, 'other ticket')} ${m.left_out === 1 ? 'is' : 'are'} left out of every figure: desk couldn’t read ${m.left_out === 1 ? 'its' : 'their'} full cost, or ${m.left_out === 1 ? 'it' : 'they'} ran with other levers than desk set.`] : [])];
+    ...['cost', 'tokens'].map((k) => [k, leftOutWords(k, tiles?.[k])]).filter(([, w]) => w).map(([k, w]) => `${MET[k].title} leaves out ${w}.`)];
   return `<div class="inote">${INFO_ICON}<span>${esc(words.join(' '))}</span></div>`;
 }
 
@@ -419,7 +439,7 @@ function tileHtml(key, metric) {
   const s = standing(key, metric);
   const base = metric.baseline?.value;
   const parts = [`Before levers ${figure(key, base)}`, ...(c.last_week == null ? [] : [`last week ${figure(key, c.last_week)}`]),
-    key === 'time' ? m.sub : metric.counts?.to_date != null && metric.first_recorded ? `${plural(metric.counts.to_date, 'ticket')} since ${dayLabel(metric.first_recorded)}` : null].filter(Boolean);
+    key === 'time' ? m.sub : metric.counts?.to_date != null && metric.first_recorded ? `${plural(metric.counts.to_date, 'ticket')} since ${dayLabel(metric.first_recorded)}${metric.excluded?.total ? `, ${metric.excluded.total} left out` : ''}` : null].filter(Boolean);
   return `<a class="card tile${s.over ? ' bad' : ''}" href="trends.html" data-place="tile-${key}"><span class="lb">${esc(m.title)}</span><span class="v${s.over ? ' s-fail' : ''}">${esc(figure(key, c.to_date))}</span>${statusHtml(s)}<span class="cmp">${esc(parts.join(' · '))}</span></a>`;
 }
 
@@ -473,7 +493,7 @@ function overviewBody(s, changes, view, nowMs) {
   }
   // With no repo on auto the setting that starts a trial is the first line, above any note.
   const lead = start ? `${startCard(s, repos)}${notes(s.status, s.trends, s.change_log)}` : `${notes(s.status, s.trends, s.change_log)}${verdictCard(s)}`;
-  return `${lead}${measuredNote(s.trends?.measured)}${tiles}${chart}${lastChanges(changes, tz, nowMs)}${howDesk()}`;
+  return `${lead}${measuredNote(s.trends?.measured, s.tiles)}${tiles}${chart}${lastChanges(changes, tz, nowMs)}${howDesk()}`;
 }
 
 // ---- the levers table -----------------------------------------------------------------------------------
@@ -936,31 +956,50 @@ function leverBody(s, view) {
 }
 
 // ---- trends -----------------------------------------------------------------------------------------------
-function trendCard(key, metric, tz, marksOut) {
+function trendCard(key, metric, repo, marksOut) {
   const m = MET[key];
   const s = standing(key, metric);
   const c = metric.callouts ?? {};
+  const left = leftOutWords(key, metric);
   const views = RANGES.map(([k]) => {
-    const ch = chartSvg(key, metric, k, { w: 460, h: 230 });
+    const ch = chartSvg(key, metric, k, { w: 460, h: 230, repo });
     if (key === 'cost') marksOut[k] = ch.marks;
     return rangeView(k, ch.svg);
   }).join('');
   const cell = (lbl, v, grey) => `<div class="cell"><span class="lb">${lbl}</span><span class="cv${grey ? ' muted' : s.over ? ' s-fail' : ''}">${esc(figure(key, v))}</span></div>`;
-  return `<section class="card tcard${s.over ? ' bad' : ''}" aria-labelledby="t-${key}"><div class="ch"><h3 id="t-${key}">${esc(m.title)}</h3>${statusHtml(s)}${m.sub ? `<span class="sub end">${esc(m.sub)}</span>` : ''}</div>${views}`
-    + `<div class="cells">${cell('Yesterday', c.yesterday)}${cell('Last week', c.last_week)}${cell('This month', c.mtd)}${cell('Before levers', metric.baseline?.value, true)}</div></section>`;
+  return `<section class="card tcard${s.over ? ' bad' : ''}" aria-labelledby="t-${key}"><div class="ch"><h3 id="t-${key}">${esc(m.title)}</h3>${repo ? `<span class="sub">${esc(repo)}</span>` : ''}${statusHtml(s)}${m.sub ? `<span class="sub end">${esc(m.sub)}</span>` : ''}</div>${views}`
+    + `${left ? `<p class="note">Leaves out ${esc(left)}.</p>` : ''}<div class="cells">${cell('Yesterday', c.yesterday)}${cell('Last week', c.last_week)}${cell('This month', c.mtd)}${cell('Before levers', metric.baseline?.value, true)}</div></section>`;
+}
+
+// What the charts count: the merges, each once, and the admissions behind them; the red bases' repairs, whose
+// spend no chart holds; and each merge desk could not count, with why.
+const GAPS_SHOWN = 50;
+function countsCard(c, repo, tz) {
+  const by = `<span class="sub">${esc(repo ?? 'All repos')}</span>`;
+  const head = `<section class="card tcard reading" aria-labelledby="t-counts"><div class="ch"><h3 id="t-counts">What these charts count</h3>${by}</div>`;
+  const r = c.repairs;
+  const repairs = r ? `Red-base repairs: ${usd(r.usd)} on ${plural(r.tickets, 'merged repair')}${r.unknown ? `, ${r.unknown} of them with a cost desk couldn’t read in full` : ''}. They are in no chart.`
+    : 'Red-base repairs: none merged.';
+  const gapWords = (g) => `${g.key}${repo ? '' : ` (${g.repo})`}${g.pr == null ? '' : `, PR #${g.pr}`}${g.merged_at ? `, merged ${dayMonth(g.merged_at, tz)}` : ''}: ${g.why}`;
+  const gaps = c.gaps ?? [];
+  const list = gaps.slice(0, GAPS_SHOWN); // cut-ok: a list
+  const more = gaps.length > list.length ? `<li>and ${plural(gaps.length - list.length, 'more merge')}</li>` : '';
+  return `${head}<p>${plural(c.shipments, 'merged PR')} from ${plural(c.admissions, 'admission')}, over the last ${c.days} days. A PR counts once, however often its ticket was admitted.</p><p>${esc(repairs)}</p>`
+    + `<p>${gaps.length ? `Not counted: ${plural(gaps.length, 'merge')} desk’s records can’t place.` : 'Every merge on record is counted.'}</p>${gaps.length ? `<ul class="gaps">${list.map((g) => `<li>${esc(gapWords(g))}</li>`).join('')}${more}</ul>` : ''}</section>`;
 }
 
 function trendsBody(s) {
   const tz = s.tz;
   const ms = s.metrics ?? {};
   const first = s.first_recorded;
+  const repo = s.repo ?? null;
   const marks = {};
-  const cards = TREND_ORDER.filter((k) => ms[k]).map((k) => trendCard(k, ms[k], tz, marks)).join('');
+  const cards = TREND_ORDER.filter((k) => ms[k]).map((k) => trendCard(k, ms[k], repo, marks)).join('');
   const explain = `<section class="card tcard reading" aria-labelledby="t-read"><h3 id="t-read">Reading 6 weeks · 12 months</h3><p>Each chart is two charts side by side. On the left, one point for each of the last 6 weeks, Monday to Sunday. On the right, one point for each of the last 12 months. A hollow point is a month that hasn’t finished.</p><p>Only lever changes are marked there, one marker per week or month. A marker like 2 +1 means change 2 and one more in that week. Claude Code updates, PRs and settings are marked in Last 30 days and listed on Changes.</p><p>${first ? `Weeks and months before ${esc(dayLabel(first))} are hatched: desk has no tickets from then` : 'Weeks and months before desk started recording are hatched: desk has no tickets from then'}, so they are left empty, never drawn as 0.</p></section>`;
-  const head = `<div class="thead">${rangeControl(true)}<span class="note">One choice drives every chart.${first ? ` desk started recording on ${esc(dayLabel(first))}, so earlier weeks and months are empty.` : ' desk hasn’t recorded a ticket yet, so every chart is empty.'}</span></div>`
+  const head = `<div class="thead">${rangeControl(true)}${repoControl(s.repos ?? [], repo)}<span class="note">One choice drives every chart.${repo ? ` Every figure covers ${esc(repo)} alone.` : ''}${first ? ` desk started recording on ${esc(dayLabel(first))}, so earlier weeks and months are empty.` : ' desk hasn’t recorded a ticket yet, so every chart is empty.'}</span></div>`
     + '<div class="legend lrow"><span><i class="sw"></i>Now</span><span><i class="sw before"></i>Before levers</span><span><span class="mk lev">1</span>A lever changed</span><span><span class="mk">1</span>Another change</span><span><span class="mk lev">2 +1</span>Several in one week or month</span><span><i class="sw sofar"></i>So far</span><span><i class="sw nodata"></i>No data</span></div>';
   const list = RANGES.map(([k]) => rangeView(k, marks[k]?.length ? `<section class="card mlist">${markList(marks[k], k, tz)}</section>` : '')).join('');
-  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.idle_work ? idleCard(s.idle_work) : ''}${s.hold_hours ? holdCards(s.hold_hours) : ''}${s.quota ? quotaCards(s.quota) : ''}`;
+  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.coverage ? countsCard(s.coverage, repo, tz) : ''}${s.idle_work ? idleCard(s.idle_work, repo) : ''}${s.hold_hours ? holdCards(s.hold_hours, repo) : ''}${s.quota ? quotaCards(s.quota, repo) : ''}`;
 }
 
 // ---- hold hours, your minutes and other subscriptions' allowance (hold-hours.mjs), on this computer only ----
@@ -970,18 +1009,20 @@ const pts = (p) => `${p < 10 ? p.toFixed(1) : Math.round(p)} points`;
 const noData = (why) => `<span class="muted">${NO_DATA}</span><span class="note"> · ${esc(why)}</span>`;
 const cardTable = (id, title, sub, cols, rows, foot = '') => `<section class="card tcard" aria-labelledby="${id}"><div class="ch"><h3 id="${id}">${esc(title)}</h3><span class="sub end">${esc(sub)}</span></div>`
   + `<div class="tbox"><table class="dtable"><thead><tr>${cols.map((c, i) => `<th scope="col"${i ? ' class="n"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr><th scope="row">${r[0]}</th>${r.length === 2 ? `<td colspan="${cols.length - 1}">${r[1]}</td>` : r.slice(1).map((v) => `<td class="n">${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${foot}</section>`;
+// What a section's line says it covers: `repo` alone where one is picked, else `every`.
+const covers = (repo, every) => (repo ? `${repo} alone` : every);
 // Each repo's weekly hours with no worker running while a ticket was stuck (idle-hours.mjs), the hours
 // counted under each figure.
-function idleCard(d) {
+function idleCard(d, repo = null) {
   const weeks = d.repos[0]?.weeks ?? [];
   const cell = (w) => (w.idle_hours == null ? `<span class="muted">${NO_DATA}</span>` : `${hrs(w.idle_hours)}<br><span class="note">of ${hrs(w.counted_hours)}</span>`);
   const rows = d.repos.length ? d.repos.map((r) => [esc(r.name), ...r.weeks.map(cell)]) : [['Repos', noData('no repo is set up for desk')]];
   const foot = '<p class="note">Counted in half hours from the passes on this computer. The smaller figure is the hours counted: a half hour with no pass, or whose cloud sessions were not recorded, is left out. No data: no half hour of that week could be counted, or no stuck ticket had been recorded by then.</p>';
   const table = cardTable('t-idle', 'Hours with no worker running while a ticket was stuck', 'Weeks start on Monday', ['Repo', ...weeks.map((w) => `${dayLabel(w.week)}${w.so_far ? ', so far' : ''}`)], rows, foot);
-  return `<section aria-labelledby="iw"><div class="sec-h"><h2 id="iw">Idle with work queued</h2><span class="sub">Each repo, week by week</span></div>${table}</section>`;
+  return `<section aria-labelledby="iw"><div class="sec-h"><h2 id="iw">Idle with work queued</h2><span class="sub">${esc(covers(repo, 'Each repo'))}, week by week</span></div>${table}</section>`;
 }
 const TOP_HELD = 10;
-function holdCards(h) {
+function holdCards(h, repo = null) {
   if (h.state === 'error') return notes(h);
   const window = `Tickets shipped in the last ${h.window_days} days: ${h.shipped ?? 0}`;
   const causeRows = [...(h.causes ?? []), ...(h.unsplit ? [h.unsplit] : [])].map((c) => (c.hours == null ? [esc(c.label), noData(c.reason)]
@@ -998,7 +1039,7 @@ function holdCards(h) {
   const allowRow = (f) => (f.per_ticket == null ? [esc(f.label), noData(f.reason ?? NO_DATA)] : [esc(f.label), pts(f.per_ticket), String(f.measured), String(f.unknown)]);
   const allowance = cardTable('t-allow', 'Allowance per shipped ticket', 'Rise in each subscription’s own 7-day reading', ['Subscription', 'Per ticket', 'Measured', 'No earlier reading'],
     Object.values(a).map(allowRow));
-  return `<section aria-labelledby="hh"><div class="sec-h"><h2 id="hh">Held and your time</h2><span class="sub">On this computer only, never in a shared page</span></div><div class="tgrid">${holds}${person}${allowance}</div></section>`;
+  return `<section aria-labelledby="hh"><div class="sec-h"><h2 id="hh">Held and your time</h2><span class="sub">${esc(covers(repo, 'All repos'))}. On this computer only, never in a shared page</span></div><div class="tgrid">${holds}${person}${allowance}</div></section>`;
 }
 
 // ---- use of the usage limits per shipped ticket, at calibrated weights (quota-per-ticket.mjs), on this computer only ----
@@ -1009,7 +1050,9 @@ const QUOTA_TICKETS = 15;
 const QUOTA_DAYS = 7;
 const p1 = (v) => (v == null ? '' : v < 10 ? v.toFixed(1) : String(Math.round(v)));
 const range = (f) => `${p1(f.points)} <span class="note">(${p1(f.lo)} to ${p1(f.hi)})</span>`;
-function quotaCards(q) {
+// With `repo`, that repo's tickets alone: the calibration and the use this computer doesn't explain are the
+// whole machine's, so they are drawn only for every repo.
+function quotaCards(q, repo = null) {
   if (q.state === 'error') return notes(q);
   const label = (a) => esc(q.labels?.[a] ?? a);
   const trend = q.trend ?? { mix: {}, weeks: [] };
@@ -1030,6 +1073,9 @@ function quotaCards(q) {
       `${t.sessions}${sessionNotes(t).length ? ` <span class="note">(${esc(sessionNotes(t).join('; '))})</span>` : ''}`]));
   const ticketCard = cardTable('t-qticket', 'Limits used per shipped ticket', 'Every session counted: escalations, failed tries and cloud sessions too',
     ['Ticket', 'Size', 'Weekly points (90%)', '5-hour points (90%)', 'Sessions'], ticketRows.length ? ticketRows : [['Tickets', noData('no ticket has shipped since the usage ledger started')]]);
+  const head = q.note ? `<p class="note">${esc(q.note)}</p>` : '';
+  const section = (cards) => `<section aria-labelledby="qt"><div class="sec-h"><h2 id="qt">Usage limits per ticket</h2><span class="sub">${esc(covers(repo, 'All repos'))}. On this computer only, never in a shared page</span></div>${head}<div class="tgrid">${cards}</div></section>`;
+  if (repo) return section(`${trendCard}${ticketCard}`);
   const calRows = Object.entries(q.calibration ?? {}).flatMap(([a, c]) => ['headless', 'interactive'].flatMap((m) => ['seven_day', 'five_hour'].map((w) => {
     const f = c[m]?.[w] ?? {};
     const name = `${label(a)}, ${MODE_LABELS[m]}, ${WIN_LABELS[w]}`;
@@ -1046,8 +1092,7 @@ function quotaCards(q) {
     w.cloud ? `Outside ${range(w.unexplained)}, captured cloud ${range(w.cloud)}: ${w.match ? 'they match' : 'they do not match'}` : noData(w.reason)]);
   const outsideCard = cardTable('t-qout', 'Not explained by this computer', 'The rise in each account’s weekly reading that local use does not explain: the outside or cloud share',
     ['Day, account', 'Rise', 'Local use', 'Outside or cloud', 'Share'], dayRows.length ? [...dayRows, ...weekRows] : [['Days', noData(`no two readings of a weekly limit in the last ${QUOTA_DAYS} days`)]]);
-  const head = q.note ? `<p class="note">${esc(q.note)}</p>` : '';
-  return `<section aria-labelledby="qt"><div class="sec-h"><h2 id="qt">Usage limits per ticket</h2><span class="sub">On this computer only, never in a shared page</span></div>${head}<div class="tgrid">${trendCard}${ticketCard}${calCard}${outsideCard}</div></section>`;
+  return section(`${trendCard}${ticketCard}${calCard}${outsideCard}`);
 }
 
 // ---- changes --------------------------------------------------------------------------------------------------
@@ -1299,6 +1344,11 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .rng button+button{border-left:1px solid var(--border)}
 .rng button[aria-checked="true"]{background:var(--muted);color:var(--foreground)}
 .rng.lg{height:32px}.rng.lg button{padding:0 12px;font-size:13px}
+.rng.repos{flex:0 1 auto;max-width:100%;overflow-x:auto}
+.rng.repos a{display:inline-flex;align-items:center;flex:none;padding:0 12px;background:var(--background);font:500 13px/1 var(--font-sans);color:var(--muted-fg);text-decoration:none;white-space:nowrap}
+.rng.repos a+a{border-left:1px solid var(--border)}
+.rng.repos a[aria-current="page"]{background:var(--muted);color:var(--foreground)}
+.rng.repos a:focus-visible{outline-offset:-2px}
 .list{display:flex;flex-direction:column}
 .li{display:grid;grid-template-columns:96px 96px minmax(0,1fr) auto;align-items:center;gap:12px;min-height:44px;padding:8px 16px;border-bottom:1px solid var(--border);font-size:13px;text-decoration:none}
 .li:last-child{border-bottom:0}
@@ -1367,6 +1417,7 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .cv{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
 .reading{padding:16px;gap:10px}.reading p{font-size:13px;line-height:20px;color:var(--muted-fg)}
 .reading h3{font-size:14px;font-weight:600}
+.gaps{margin:0;padding-left:18px;font-size:13px;line-height:20px;color:var(--muted-fg)}
 .mlist{padding:0 16px 10px}.mlist .mkl{border-top:0;margin-top:0}
 .seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;box-shadow:var(--sh-sm)}
 .seg button{border:0;background:var(--background);height:32px;padding:0 12px;font:500 13px/1 var(--font-sans);color:var(--muted-fg);cursor:pointer;white-space:nowrap}
@@ -1602,8 +1653,8 @@ ${body}
 }
 
 // Every page for a view model, aged as of `now` (the build's own time unless given), by file name:
-// index.html, levers.html, lever-<name>.html for each lever, trends.html, changes.html and
-// changes-<n>.html for each older page. Each page is rendered from its own slice.
+// index.html, levers.html, lever-<name>.html for each lever, trends.html, trends-<repo>.html for each repo,
+// changes.html and changes-<n>.html for each older page. Each page is rendered from its own slice.
 // The build's time in ms, which the pages age a change's after side by: `now` where it has none.
 const builtMs = (view, now) => (Number.isNaN(Date.parse(view.generated_at)) ? now : Date.parse(view.generated_at));
 
@@ -1619,7 +1670,7 @@ export function pageParts(page, s, { view, changes = [], now = Date.parse(view.g
     const needs = leverItems(view.panels.waiting?.items).some((w) => w.lever === s.lever);
     return { tab: 'levers', title: s.lever, crumb: { name: s.lever, badges: modeBadges(s.cells ?? [], needs, view.tz ?? 'UTC') }, body: leverBody(s, view) };
   }
-  if (page === 'trends') return { tab: 'trends', title: 'Trends', crumb: null, body: trendsBody(s) };
+  if (page === 'trends') return { tab: 'trends', title: s.repo ? `Trends, ${s.repo}` : 'Trends', crumb: null, body: trendsBody(s) };
   if (page === 'changes') return { tab: 'changes', title: s.page === 1 ? 'Changes' : `Changes, page ${s.page}`, crumb: null, body: changesBody(s, changes, built) };
   throw new Error(`no Levers page ${page}`);
 }
@@ -1632,13 +1683,13 @@ export function renderPages(view, { now = Date.parse(view.generated_at) } = {}) 
   out['index.html'] = shell(view, { page: 'overview', ...parts('overview', overviewSlice(view)), now, extraHead: { line: { state: view.line?.state ?? null }, moved: movedAnchors(view), changes: ch.map((p) => p.days.flatMap((d) => d.entries.map((e) => e.id))) } });
   out['levers.html'] = shell(view, { page: 'levers', ...parts('levers', leversSlice(view)), now });
   for (const l of view.panels.board?.levers ?? []) out[leverFile(l.lever)] = shell(view, { page: 'lever', ...parts('lever', leverSlice(view, l.lever)), now });
-  out['trends.html'] = shell(view, { page: 'trends', ...parts('trends', trendsSlice(view)), now });
+  for (const repo of [null, ...repoNames(view)]) out[trendsFile(repo)] = shell(view, { page: 'trends', ...parts('trends', trendsSlice(view, repo)), now });
   for (const p of ch) out[changesFile(p.page)] = shell(view, { page: 'changes', ...parts('changes', p), now });
   return out;
 }
 
 // Whether a file name is one of the Levers pages.
-export const isPageFile = (f) => /^(index|levers|trends|changes(-\d+)?|lever-[A-Za-z0-9_-]+)\.html$/.test(f);
+export const isPageFile = (f) => /^(index|levers|trends(-[A-Za-z0-9._-]+)?|changes(-\d+)?|lever-[A-Za-z0-9_-]+)\.html$/.test(f);
 
 // A failed build as the banner words it: { at, ts, why }, `at` its time in `tz` and `ts` as ISO.
 // `failed` is build.json's: { at, reason, limit_ms, error, where }, `reason` 'timeout' or 'error'; a
