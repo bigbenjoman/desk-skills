@@ -498,7 +498,6 @@ import {
   macosWaitHeld,
   macosWaitText,
 } from './maintenance.mjs';
-import * as NR from './narrowed-rows.mjs';
 import * as CP from './needs-you-checkpoint.mjs';
 import {
   CONTRACT_KEYS,
@@ -2460,10 +2459,9 @@ function askShape(a, now = new Date()) {
   if (!(a.options?.length >= 2)) return { need: `${a.text}${told}`, actions: [ANSWER, ['done', null, DONE_WORD], ['not-now']] };
   const when = deadlineText(a, now);
   const ordered = a.recommended ? [a.recommended, ...a.options.filter((o) => o !== a.recommended)] : a.options;
-  const next = (o) => a.settles === 'standing' ? NR.OPTION_SAYS[o] : `picking it records "${o}" as your choice, which the session that asked reads and acts on, and it is off your list`;
+  const next = (o) => a.settles === 'standing' ? OH.OPTION_SAYS[o] : `picking it records "${o}" as your choice, which the session that asked reads and acts on, and it is off your list`;
   return { need: `${when ? `${a.text} (${when})` : a.text}${told}`, choice: true,
-    // No answer here: the session that asked reads `chose` as one of its options, so free text would
-    // read as a choice nobody made (asks.mjs answerAsk refuses it too).
+    // No answer here: free text would read to the session that asked as a choice nobody made (asks.mjs answerAsk refuses it too).
     actions: [...ordered.map((o) => (o === a.recommended ? [o, `${when ?? 'the session that asked recommends it'}: ${next(o)}`] : a.settles === 'standing' ? [o, null, next(o)] : [o])), ...(a.settles === 'standing' ? [] : [['done', null, `it is settled some other way: no option is recorded, and ${DONE_WORD}`]]), ['not-now']] };
 }
 
@@ -4398,7 +4396,7 @@ function answerRepoItem(i, { ticket, verb, text, by, now, reads }) {
   }
   if (i.kind === 'ask' && i.choice && verb !== 'done') {
     let a, wrote = null;
-    try { if (i.settles === 'standing') wrote = NR.answerNarrowed({ slug: i.r.slug, state: i.r.stateDir, id: i.id, chose: verb, by, now }); a = answerAsk(i.r.stateDir, i.id, { chose: verb, by: 'person', at: now }); } catch (e) { return say(false, `the choice could not be recorded (${one(e.message)}).`); }
+    try { if (i.settles === 'standing') wrote = OH.answerNarrowed({ slug: i.r.slug, state: i.r.stateDir, id: i.id, chose: verb, by, now }); a = answerAsk(i.r.stateDir, i.id, { chose: verb, by: 'person', at: now }); } catch (e) { return say(false, `the choice could not be recorded (${one(e.message)}).`); }
     return a && wrote ? say(true, `${verb}: ${wrote}, so it is off your list.`) : a ? say(true, `${verb}, recorded as your choice; the session that asked reads it (needs-you.mjs ask-status), and it is off your list.`) : say(false, 'it is no longer open: it was answered or applied already.');
   }
   if (i.kind === 'ask') {

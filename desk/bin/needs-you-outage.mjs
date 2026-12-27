@@ -9,6 +9,9 @@ import { prNeed } from './desk-q-model.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { standingDir } from './needs-you-shared.mjs';
 
+// The ask that settles that row (narrowed-rows.mjs), as needs-you.mjs words and answers it.
+export { OPTION_SAYS, answerNarrowed } from './narrowed-rows.mjs';
+
 export const OUTAGE_HOLD = 'outage-hold';
 
 // What the hold keeps ticket `t` of batch `b`'s open PR on, as prNeed gives it, or null where it holds none of it.
