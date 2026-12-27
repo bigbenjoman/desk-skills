@@ -7,7 +7,7 @@
 //                                              and logged as desk's decision, and put the rest, which need
 //                                              the person, on its needs-you list as one ask
 // The ask carries the rows (`rows`, settles 'drift'), so the next install replaces it and a pass drops
-// it once the config has them all (pass.mjs, settleDrift). Answered, it settles its rows (asks.mjs,
+// it once the config has them all (pass.mjs, dropSettledDrift). Answered, it settles its rows (asks.mjs,
 // settledRows): one still missing is asked again only once the template's text for it changes.
 import {
   addAsk,
@@ -272,6 +272,14 @@ function askFor(missing, short, { texts, settled }) {
     if_silent: `nothing changes: ${standing.length ? `an unset standing row reads the rows it replaces (or ask, for a production class)${other.length ? ', and ' : ''}` : ''}${other.length ? 'an unset row reads as it did before this release' : ''}`,
   };
   return { text, rows, rowText: Object.fromEntries(rows.map((r) => [r, texts[r]])), changed, contract };
+}
+
+// Drops the open drift ask in `state` whose rows the config at `config` now all has. -> the pass's report lines
+export function dropSettledDrift(state, config) {
+  if (!readAsks(state).some((a) => a.settles === 'drift')) return [];
+  const missing = new Set(E.configDrift({ config }).missing.map(rowRef));
+  return settleDrift(state, (x) => x.rows.every((r) => !missing.has(r)))
+    .map((a) => `needs-you: ask ${a.id} dropped, as the config now has the rows it named (${a.keys.join(', ')})`);
 }
 
 // For each configured repo, replaces its drift ask with the current one (none where nothing is

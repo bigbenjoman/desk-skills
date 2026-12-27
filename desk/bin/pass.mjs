@@ -33,7 +33,6 @@ import {
   pruneAsks,
   readAsks,
   removeAsk,
-  settleDrift,
   unlogged,
 } from './asks.mjs';
 import {
@@ -411,6 +410,7 @@ import { doneWhen } from './done-when.mjs';
 import {
   considered,
   devDirsIn,
+  dropSettledDrift,
   takeRows,
 } from './drift-asks.mjs';
 import {
@@ -9279,13 +9279,7 @@ if (!DRY && E.batchName() == null) {
     for (const a of pruneAsks(STATE, { known: (k) => tickets[k] != null, finished: (k) => holdThrough(tickets, k) })) {
       out.push(`needs-you: ask ${a.id} dropped, as every ticket it names (${a.keys.join(', ')}) is merged or done: "${a.text}"`);
     }
-    // A config-drift ask (drift-asks.mjs) whose rows the config now has: nothing is missing.
-    if (readAsks(STATE).some((a) => a.settles === 'drift')) {
-      const missing = new Set(E.configDrift({ config: E.configPathOrNull() }).missing.map((m) => `§${m.section} ${m.label}`));
-      for (const a of settleDrift(STATE, (x) => x.rows.every((r) => !missing.has(r)))) {
-        out.push(`needs-you: ask ${a.id} dropped, as the config now has the rows it named (${a.keys.join(', ')})`);
-      }
-    }
+    out.push(...dropSettledDrift(STATE, E.configPathOrNull()));
   } catch (e) { out.push(`needs-you: the recorded asks could not be rechecked (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 // The §3 standing rows an earlier release set to no over the person's yes (narrowed-rows.mjs): one ask for the repo.

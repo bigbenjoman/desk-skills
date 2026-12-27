@@ -67,6 +67,7 @@ t('DS-1389 AC2 a row that is not a standing row names its options too, and what 
 t('#1361 it records the rows it waits on', JSON.stringify([asks[0]?.settles, asks[0]?.rows]), JSON.stringify(['drift', ['§4 "Staging"']]));
 t('#1361 a repo with nothing missing gets no ask and no decision', `${readAsks(E.batchPaths('acme__full').state).length} ${decisions('acme__full').length}`, '0 0');
 
+t('DS-2013 a pass keeps the ask while the config lacks its row', `${D.dropSettledDrift(E.batchPaths('acme__lacks').state, cfgPath('acme__lacks')).length} ${readAsks(E.batchPaths('acme__lacks').state).length}`, '0 1');
 D.recordDriftAsks({ short: 'def67890' });
 t('#1361 a later install with the same rows missing keeps the ask as it was, and sets nothing again', `${JSON.stringify(readAsks(E.batchPaths('acme__lacks').state).map((a) => a.id))} ${decisions('acme__lacks').length}`, '[1] 3');
 config('acme__lacks', { rows: [['Dev server', '`npm run dev`'], ['Test sign-in', '`dev@acme.test`'], ['Preview database', '`none`'], ['Staging', '`none`']], perm: [['autopilot-workers', '`yes`'], ['worker-preview-db', '`no`']] });
@@ -81,6 +82,9 @@ const older = D.recordDriftAsks({ short: 'abc12345' }).filter((l) => l.startsWit
 const olderAsks = readAsks(E.batchPaths('acme__older').state);
 t('DS-1135 AC2 the row at its current default is set by desk, not asked', older[0], 'acme__older had 1 config row(s) desk set itself, each noted as desk\'s and in the check-in digest (§4 "Preview database" = none)');
 t('DS-1135 AC2 and the ask that named it is replaced by one naming only the rest', JSON.stringify(olderAsks.map((a) => a.rows)), JSON.stringify([['§4 "Staging"']]));
+
+config('acme__older', { rows: [['Dev server', '`npm run dev`'], ['Test sign-in', '`dev@acme.test`'], ['Preview database', '`none`'], ['Staging', '`none`']], perm: [['autopilot-workers', '`yes`'], ['worker-preview-db', '`no`']] });
+t('DS-2013 and drops it, saying so, once the config has it', `${D.dropSettledDrift(E.batchPaths('acme__older').state, cfgPath('acme__older')).map((l) => l.replace(/ask \d+/, 'ask N')).join()} ${readAsks(E.batchPaths('acme__older').state).length}`, 'needs-you: ask N dropped, as the config now has the rows it named (§4 "Staging") 0');
 
 // A row the config refuses (no table for it to sit in) goes to the person instead.
 mkdirSync(join(T, 'cfg', 'repos', 'acme__notable'), { recursive: true });
