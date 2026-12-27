@@ -193,6 +193,82 @@ describe('the Repos table', () => {
   });
 });
 
+describe('while it loads, nothing drawn is moved', () => {
+  const OPS = { merge: { line: 'merged in 2h', note: 'note', stages: [], rows: [] }, parked: { line: 'parked 3h', weeks: [] } };
+  const FIRST = HOME.repos.map((r) => ({ ...r, ready: 0, workers: { ...r.workers, ready_no_place: 0 } }));
+  const SNAP = { at: ago(0), repos: HOME.repos, needs_you: { count: 25 }, machine: { cap: 30, room: 25 } };
+  // Each read is answered when the test says: answer(url, body), or with no body, none came.
+  function load(first) {
+    const waits = new Map();
+    const get = vi.fn((url) => new Promise((ok, no) => { waits.set(url, { ok, no }); }));
+    const at = (props) => <Repos path="/repos" go={vi.fn()} get={get} {...props} />;
+    const { rerender } = render(at(first));
+    // A read asked for again has gone out by the time `show` ends.
+    return { show: (props) => act(async () => rerender(at(props))),
+      answer: (url, body) => act(async () => { const w = waits.get(url); if (body) w.ok(json(body)); else w.no(new Error('down')); }) };
+  }
+  const search = () => screen.queryByRole('searchbox');
+  const callout = () => document.querySelector('[data-callout-ready]');
+  const table = () => document.querySelector('thead');
+  const folds = () => document.querySelector('[data-fold]');
+  const held = () => document.querySelector('[data-totals] + [data-hold]');
+  const subs = () => [...document.querySelectorAll('[data-totals] dt span')].map((x) => x.textContent);
+
+  it('AC1 AC3 with neither read, the totals and one place are held, and what is under them comes with its size', async () => {
+    const { show, answer } = load({ snapshot: null, sized: false });
+    await answer('/api/levers/ops', OPS);
+    expect([held(), search(), callout(), table(), folds()].map(Boolean)).toEqual([true, false, false, false, false]);
+    // The repos first: the totals' second lines are still to come.
+    await answer('/api/repos', HOME);
+    expect([held(), search(), callout(), table(), folds()].map(Boolean)).toEqual([true, false, false, false, false]);
+    expect(subs()).toEqual([]);
+    await show({ snapshot: SNAP, sized: true });
+    expect([held(), search(), callout(), table(), folds()].map(Boolean)).toEqual([false, true, true, true, true]);
+    expect(subs()).toEqual(['cap 30 · room for 25 more', '15 with no free slot']);
+  });
+
+  it('AC2 with nothing ready, the search waits for the totals too', async () => {
+    const { show } = load({ snapshot: null, sized: false });
+    expect([held(), search()].map(Boolean)).toEqual([true, false]);
+    await show({ snapshot: { ...SNAP, repos: FIRST }, sized: true });
+    expect([held(), search(), callout(), table()].map(Boolean)).toEqual([false, true, false, true]);
+  });
+
+  it("AC3 merge time waits for the repos under a snapshot's table, which is then drawn afresh with the search kept", async () => {
+    const { answer } = load({ snapshot: { ...SNAP, repos: FIRST } });
+    await answer('/api/levers/ops', OPS);
+    expect([search(), table(), folds()].map(Boolean)).toEqual([true, true, false]);
+    const was = { search: search(), table: table() };
+    was.search.focus();
+    fireEvent.change(was.search, { target: { value: 'acme' } });
+    await answer('/api/repos', HOME);
+    expect([callout(), folds()].map(Boolean)).toEqual([true, true]);
+    expect([was.search.isConnected, was.table.isConnected]).toEqual([false, false]);
+    expect([document.activeElement === search(), search().value]).toEqual([true, 'acme']);
+  });
+
+  it('AC4 a read that fails shows its error over the last snapshot, and merge time under them', async () => {
+    const { answer } = load({ snapshot: SNAP });
+    await answer('/api/levers/ops', OPS);
+    const was = search();
+    await answer('/api/repos');
+    expect(screen.getByRole('alert').textContent).toBe("The server didn't answer. The table shows the last snapshot.");
+    expect([was.isConnected, !!rowOf('acme__desk-skills'), !!folds()]).toEqual([false, true, true]);
+  });
+
+  it('a fold left open stays open when a callout that comes or goes draws it afresh', async () => {
+    const { show, answer } = load({ snapshot: SNAP });
+    await answer('/api/levers/ops', OPS);
+    await answer('/api/repos', HOME);
+    const was = folds();
+    was.open = true;
+    await act(async () => { fireEvent(was, new Event('toggle')); });
+    await show({ snapshot: { ...SNAP, repos: [...FIRST] } });
+    await answer('/api/repos', { ...HOME, repos: FIRST });
+    expect([callout(), was.isConnected, folds().open]).toEqual([null, false, true]);
+  });
+});
+
 describe('the Needs-you cell (DS-1044)', () => {
   const home = { ...HOME, repos: HOME.repos.map((r) => (r.name === 'desk-skills' ? { ...r, needs_you: 3 } : r)) };
   const mount = (routes) => {
