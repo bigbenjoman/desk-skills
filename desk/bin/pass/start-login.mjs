@@ -166,16 +166,22 @@ export function recordedPick(ctx, gate, key) {
   return pick && whereStarted(pick, key);
 }
 const whereStarted = (pick, key) => ({ ...pick, recorded: key, line: `${pick.line} (where its ticket started)` });
-// The same on a Claude login, checked as repoLogin checks the repo's.
-function recordedLogin(ctx, { login, label, why }, key) {
-  const refused = (is) => recordedRefused(ctx, key, label, { why: `${label} ${is}`, kind: 'start' });
-  if (why) return refused(why);
-  const check = ctx.checkLogin(login);
-  const no = loginUnusable(login, check);
-  if (no) return refused(`is ${no.kind === 'signed out' ? 'signed out. Sign it in' : `signed in to ${no.live} instead. Sign it back in to ${login.account}`}, in another terminal: ${signInCommand(login)}`);
-  const unhealthy = refusedOf(ctx, login);
-  if (unhealthy) return refused(`failed its health check, ${unhealthy}`);
-  return whereStarted(claudePick(ctx, login, login.account ?? check.email ?? null), key);
+// The same on a Claude login, by its gate (loginGate).
+function recordedLogin(ctx, { login, label, why, email }, key) {
+  if (why) return recordedRefused(ctx, key, label, { why: `${label} ${why}`, kind: 'start' });
+  return whereStarted(claudePick(ctx, login, email), key);
+}
+// Claude login `login`, which a ticket started on, checked once a pass as repoLogin checks the repo's.
+//   -> { why it takes no start, or null, email: the account it is on, where known }
+export function loginGate(ctx, login) {
+  ctx.loginGates ??= new Map();
+  if (!ctx.loginGates.has(login.dir)) {
+    const check = ctx.checkLogin(login), no = loginUnusable(login, check), unhealthy = no ? null : refusedOf(ctx, login);
+    const why = no ? `is ${no.kind === 'signed out' ? 'signed out. Sign it in' : `signed in to ${no.live} instead. Sign it back in to ${login.account}`}, in another terminal: ${signInCommand(login)}`
+      : unhealthy && `failed its health check, ${unhealthy}`;
+    ctx.loginGates.set(login.dir, { why: why || null, email: login.account ?? check.email ?? null });
+  }
+  return ctx.loginGates.get(login.dir);
 }
 // A later session its recorded subscription `label` refuses until a person puts that right.   -> null
 function recordedRefused(ctx, key, label, { why: is, kind }) {

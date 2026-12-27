@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  FIX, GO_LOGIN, GO_MODEL, HANDOFF, RESUME, T, about, add, calls, deskHome, end, env, goKey, later, on, out, own, pass, queue, t, world,
+  FIX, GO_LOGIN, GO_MODEL, HANDOFF, RESUME, T, about, add, calls, deskHome, end, env, goKey, later, on, out, own, pass, queue, stub, t, world,
 } from './token_pass_pin_setup.mjs';
 
 const subs = (codes, { go = true } = {}) => `| Tool | Name | Folder | Rule |
@@ -62,6 +62,21 @@ for (const [to, login, ON, name] of [['go', CLAUDE_LOGIN, onClaude, 'default'], 
 codesOn('claude');
 await later('active', { 'H-1': [CLAUDE_LOGIN, HANDOFF], 'H-2': [CLAUDE_LOGIN, HANDOFF] }, () => { writeFileSync(AT_PREFLIGHT, subs('go')); });
 check('AC1 the default changed as two handoffs start: both start where their tickets did', ['H-1', 'H-2'].map((k) => [row(k), calls(k)]), Array(2).fill([['running', 'default'], onClaude('stage 4b')]), 'H-');
+
+// A ticket with a PR that starts over at Stage 0 is new work on the default, and is put back as it was too.
+const OVER = { result: { pr: 9 } };
+const over = (k) => { const x = queue().tickets[k]; return [x.state, x.result?.pr ?? null, x.session_id, x.login?.name ?? null, x.login?.go ?? null, x.park ?? null, x.failed ?? null, x.spawn_failed ?? null]; };
+codesOn('claude');
+await later('active', { 'S-1': [CLAUDE_LOGIN, OVER] }, () => { writeFileSync(AT_PREFLIGHT, subs('go')); });
+check('AC2 a start over at Stage 0 refused as the default changed is put back, not parked', [over('S-1'), calls('S-1')], [['triaged', 9, 'sid-S-1', 'default', null, null, null, null], onClaude('start').slice(0, 1)], 'S-1');
+await pass();
+check('AC2 and the next pass starts it over on the new default', [row('S-1'), calls('S-1').slice(1)], [['running', 'plus'], onGo('start')], 'S-1');
+// Its old login signed out, it still starts there; a handoff of the same login waits, naming it.
+const claude = join(stub, 'claude'), signedIn = readFileSync(claude, 'utf8');
+await later('active', { 'S-2': [CLAUDE_LOGIN, OVER], 'H-3': [CLAUDE_LOGIN, HANDOFF] }, () => writeFileSync(claude, signedIn.replace('"loggedIn":true', '"loggedIn":false')));
+check('a start over whose old login is signed out starts on the default', [row('S-2'), calls('S-2')], [['running', 'plus'], onGo('start')], 'S-2');
+check('AC4 a handoff whose login is signed out waits, naming it', [queue().tickets['H-3'].state, calls('H-3'), /H-3: its next session runs on Claude default, where it started, which cannot start it: Claude default is signed out/.test(out)], ['triaged', [], true], 'H-3');
+writeFileSync(claude, signedIn);
 
 // The subscription a ticket started on, removed: its next session never moves to the default.
 codesOn('claude', { go: false });

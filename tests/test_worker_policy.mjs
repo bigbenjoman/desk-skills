@@ -265,8 +265,8 @@ echo ok > "$HOME/last"
     // the route the default gives now: a later session stays on the subscription its queue row records.
     {
       const claudeDir = join(dir, 'c1'), other = join(dir, 'c2'), key = go.AUTOPILOT_GO_KEY;
-      const listed = ({ c1 = 'unused', goRule = 'unused', removed = false } = {}) => writeFileSync(process.env.DESK_SUBSCRIPTIONS,
-        `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| claude | c2 | ${other} | default |\n${removed ? '' : `| claude | c1 | ${claudeDir} | ${c1} |\n| opencode-go | plus | ${key} | ${goRule} |\n`}
+      const listed = ({ c1 = 'unused', removed = false } = {}) => writeFileSync(process.env.DESK_SUBSCRIPTIONS,
+        `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| claude | c2 | ${other} | default |\n${removed ? '' : `| claude | c1 | ${claudeDir} | ${c1} |\n| opencode-go | plus | ${key} | unused |\n`}
 ## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n${removed ? '' : `| plus | - | Go Plus | ${go.AUTOPILOT_MODEL} |\n`}`);
       listed();
       config();
@@ -302,6 +302,18 @@ echo ok > "$HOME/last"
       listed({ c1: 'off' });
       saysNow('AC4 Claude off', refusal(onClaude, claudeWas, goNow), 'it asked for Claude c1 for opus', 'expected OpenCode Go plus', 'DS-1 started on Claude c1, which is off');
       listed();
+      // The folder signed in to another account since: a pin to the ticket's own account names no login now.
+      mkdirSync(claudeDir, { recursive: true });
+      const signedIn = (emailAddress) => writeFileSync(join(claudeDir, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress } }));
+      const lost = { source: 'unknown email', email: 'a@x.test', login: null, go: null };
+      signedIn('b@x.test');
+      saysNow('AC3 another account', refusal(onClaude, { ...claudeWas, email: 'a@x.test' }, lost), 'DS-1 started on Claude c1, which is signed in to b@x.test, not a@x.test');
+      signedIn('A@x.test');
+      assert.equal(refusal(onClaude, { ...claudeWas, email: 'a@x.test' }, goNow)[0], null, 'AC1 signed in to its own account');
+      rmSync(claudeDir, { recursive: true });
+      // A cloud session's login is on its cloud record, not the row's.
+      writeFileSync(process.env.DESK_QUEUE, JSON.stringify({ version: 1, tickets: { 'DS-1': { key: 'DS-1', session_id: null, cloud: { login: claudeWas } } } }));
+      assert.equal(held({ ...onClaude, ...later }, 'DS-1', goNow), null, 'DS-2051 AC1 a ticket whose first session was a cloud one');
       config({ models: 'glm-5.3 eu zero-retention' });
       saysNow('AC4 Go not allowed', refusal(go, goWas, claudeNow), 'it asked for OpenCode Go plus', 'expected Claude c1', 'DS-1 started on OpenCode Go plus, which is not allowed for this repo (config §3 opencode-go');
       config();

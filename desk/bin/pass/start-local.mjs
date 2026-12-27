@@ -148,13 +148,12 @@ export function preflightFailed(ctx, key, pre, { later }) {
 }
 // The spawn loop's start of ticket `key` that spawn-worker.sh refused, saying `refused`: a `later` session's
 // refusal parks at `stage` where the start check or its endpoint gave it (parkRefused), and any other fails
-// the ticket. `tried`: it had recorded a fix try as started, which is still unrun, as no worker ran. A new
-// start refused as the coding default changed is queued again as it was (defaultMoved).
-export function spawnFailed(ctx, key, refused, { later, stage, tried }) {
-  if (!later && defaultMoved(ctx, key, refused)) {
-    ctx.q('set', key, 'state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'stage=null', 'login=null');
-    return;
-  }
+// the ticket. `tried`: it had recorded a fix try as started, which is still unrun, as no worker ran. A Stage 0
+// start, one that starts over with a PR behind it included, refused as the coding default changed is queued
+// again as it was (defaultMoved) by `back`, the pairs that put its row back (shared.mjs runningBack), null for
+// any other start.
+export function spawnFailed(ctx, key, refused, { later, stage, tried, back = null }) {
+  if (back && defaultMoved(ctx, key, refused)) { ctx.q('set', key, ...back); return; }
   const sets = ['session_id=null', 'port=null', 'spawn_failed=true', ...(tried ? ['fix.started=null'] : [])];
   if (!later || !parkRefused(ctx, key, 'its next session', refused, { sets, stage })) ctx.markFailed(key, refused, { sets });
 }

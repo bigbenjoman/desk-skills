@@ -9,7 +9,7 @@ import { VERCEL_TOKEN_PASS, isEndpointKind, servesModel, splitModel } from './en
 import { readFallbackState } from './fallback-state.mjs';
 import * as L from './logins.mjs';
 import { vendorKind, vendorWord } from './machine.mjs';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -84,12 +84,20 @@ export function recordedVendor(t, route) {
 
 const REMOVED = "is no longer one of this computer's subscriptions";
 const nameOf = (s) => `${L.KIND_LABEL[s.tool] ?? s.tool} ${s.name}`;
-// The folder of the Claude login queue row `t`'s last session ran on: the row's, else the one spawn-worker.sh
-// recorded for a session whose row names none; undefined where neither does.
-function claudeDirOf(t) {
-  let at = t.login;
-  if (!at && t.session_id) try { at = JSON.parse(readFileSync(E.loginFile(E.stateDir(), t.key), 'utf8')); } catch { /* none recorded */ }
-  return at ? resolve(at.config_dir || join(E.HOME, '.claude')) : undefined;
+// The folder of the Claude login queue row `t`'s last session ran on, `on` the login it records, or undefined
+// where neither the row nor spawn-worker.sh recorded one.
+function claudeDirOf(t, on) {
+  const dir = on || t.session_id ? E.rowLoginDir(E.stateDir(), { key: t.key, login: on }, false) : false;
+  return dir === false ? undefined : resolve(dir || join(E.HOME, '.claude'));
+}
+// Why Claude login `login` takes no session of a ticket recorded on account `email` there, or null. A folder
+// bound to an account takes one only while it is signed in to it (logins.mjs repoSubscription), and any other
+// takes none once it is signed in to another than the ticket's.
+function claudeWhy(login, email) {
+  if (login.rule === 'off') return 'is off';
+  const want = (login.account ?? email)?.toLowerCase(), live = L.claudeAccount(login).email?.toLowerCase();
+  if (!want || live === want || (!live && !login.account)) return null;
+  return live ? `is signed in to ${live}, not ${want}` : `is not signed in to ${want}`;
 }
 // The Claude or endpoint subscription queue row `t` records its last session on, where that is not `route`, the
 // repo's now: its later sessions stay there. The row names only which one: its folder, key file and model are
@@ -105,18 +113,20 @@ export function startedOn(t, route, subs = L.readSubscriptions(E.subscriptionsPa
     const sub = L.numbered(subs).find((s) => isEndpointKind(s.tool) && s.dir === was.key_file);
     if (!sub) return { go: { ...was, dir: was.key_file }, why: REMOVED, label: was.label ?? was.name ?? was.key_file };
     const row = servesModel(sub.tool, sub.model) ? E.endpointModelWhy(sub.tool, sub.model) : null;
-    const why = sub.rule === 'off' ? 'is off' : !servesModel(sub.tool, sub.model) ? 'has no model it can code with' : row && `is not allowed for this repo (${row})`;
+    const why = !servesModel(sub.tool, sub.model) ? 'has no model it can code with' : row && `is not allowed for this repo (${row})`;
     return { go: sub, why, label: nameOf(sub) };
   }
+  // A cloud session's login is kept apart from a local one's (start-cloud.mjs).
+  const on = t.login ?? t.cloud?.login ?? null;
   // With no login on the row, a Codex repo's ticket had its one Claude session by approval (approvedRoute).
-  if (!t.login && route.codex) return null;
-  const dir = claudeDirOf(t);
+  if (!on && route.codex) return null;
+  const dir = claudeDirOf(t, on);
   if (!dir || dir === route.login?.dir) return null;
   const removed = subs.removed?.some((r) => r.tool === 'claude' && r.dir === dir);
   const login = removed ? null : L.toolLogins('claude', subs).find((l) => l.dir === dir);
-  const name = t.login?.name ?? dir;
+  const name = on?.name ?? dir;
   if (!login) return { login: { tool: 'claude', name, dir }, why: REMOVED, label: `Claude ${name}` };
-  return { login, why: login.rule === 'off' ? 'is off' : null, label: nameOf(login) };
+  return { login, why: claudeWhy(login, on?.email), label: nameOf(login) };
 }
 
 // `ticket`'s queue row, or for the batch base's worker one made from the queue's base_fix.

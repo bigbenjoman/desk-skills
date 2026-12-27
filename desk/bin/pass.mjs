@@ -236,7 +236,6 @@ import {
 import {
   loginKey,
   loginOf,
-  workerLoginDir,
 } from './claude-logins.mjs';
 import {
   RESTATE_MS,
@@ -1043,6 +1042,7 @@ import {
   resumeSetting,
   reviewOnlyTry,
   reviewerGated,
+  runningBack,
   runningHere,
   runsInCloud,
   sameLogin,
@@ -1925,9 +1925,7 @@ const putOff = (t) => t.state === 'parked' && !!t.park?.question && !isHeld(t)
 // The probe runs on the login the hold is on, its reading kept as that login's (usage-probe.mjs): a
 // worker's login is the one its session lives in, and a preflight's the one it ran on.
 const OWN_LOGIN = loginOf(process.env.CLAUDE_CONFIG_DIR);
-// The folder a worker's session lives in: its row's, or what spawn-worker.sh recorded for a worker
-// whose row names none.
-const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, t.key, OWN_LOGIN.configDir));
+const loginDirOf = (t) => E.rowLoginDir(STATE, t, OWN_LOGIN.configDir);
 // A new session starts on the repo's subscription: DESK_SUBSCRIPTION, else config §3b Subscription,
 // else this computer's Claude default (logins.mjs repoSubscription), read once a pass, so a default
 // changed since reaches the next new session. A resumed one stays on the login it started on, because
@@ -7638,11 +7636,12 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Every spawn is a fresh session, so the last round's log and park record move aside first:
   // spawn-worker.sh appends to the log, and a kept park file reads as this worker's question.
   const tryStart = fixStarted(t);
+  let ran = [];
   // Recorded running only while no Desk conversation holds its worktree (recordUnlessTalk).
   const recorded = recordUnlessTalk(t.key, wt, () => {
     E.rotateRound(t.key);
     const logBytes = logPreflight(t.key, pre.cost);
-    return recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
+    return recordRunning(t.key, ran = [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
       `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
       'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
       // No tier at `default`: nothing ran on one, so a requeue has nothing to raise.
@@ -7693,7 +7692,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) {
     // A refused spawn ran no worker, so its try is still unrun.
-    spawnFailed(CTX, t.key, refused, { later: kind !== 'fresh', stage: resumed.stage, tried: tryStart.length > 0 });
+    // Put back, a Stage 0 start keeps no last round: its resume file was moved aside, and nothing else rules out resuming it.
+    spawnFailed(CTX, t.key, refused, { later: kind !== 'fresh', stage: resumed.stage, tried: tryStart.length > 0, back: resumed.stage || kind === 'fix' ? null : runningBack({ ...t, last_round: null }, ran) });
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);

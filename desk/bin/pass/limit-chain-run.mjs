@@ -40,7 +40,7 @@ import {
   toHandoff,
   toResume,
 } from './shared.mjs';
-import { freshPick, movedPick, recordedPick } from './start-login.mjs';
+import { freshPick, loginGate, movedPick, recordedPick } from './start-login.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -214,12 +214,13 @@ export function startDecides(ctx, pin, moved, t, worktrees) {
 }
 // The start gate of the subscription ticket `t` started on, where it is not the repo's now: an endpoint
 // provider's of a Token Pass pin in `pin` (pinBefore's `recorded`), else what worker-policy.mjs startedOn
-// names, refusing with its `why` where it is removed, off or not allowed; a Claude login's holds `login`.
+// names, refusing with its `why` where it is removed, off or not allowed; a Claude login's holds `login`, and
+// refuses too where it is signed out, on another account or failing its health check (start-login.mjs loginGate).
 function recordedGate(ctx, pin, t) {
   const onPin = pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
   const was = !onPin && ctx.startGates ? startedOn(t, ctx.repoSub, ctx.subs) : null;
   if (!was) return onPin;
-  if (was.login) return { ...was, kind: was.why ? 'start' : null };
+  if (was.login) { const gate = was.why ? was : { ...was, ...loginGate(ctx, was.login) }; return { ...gate, kind: gate.why ? 'start' : null }; }
   if (was.why) return { sub: was.go, label: was.label, why: `${was.label} ${was.why}`, kind: 'start' };
   return ctx.startGates.get(was.go.dir) ?? { sub: was.go, why: null, kind: null };
 }
