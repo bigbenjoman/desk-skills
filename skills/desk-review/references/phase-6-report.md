@@ -72,7 +72,7 @@ exits 0 once it is fixed>"}`, or `{"file": "<repo path>", "absent": "<text the f
 can settle it, `"semantic": true`; one with neither is read as semantic. A finding a review try
 settled by its saved check (`fix-tries.mjs --verify`, below the review try's briefing) and still
 failing is `"checked": true`, `CONFIRMED` with its `check` and no `refuted_by`. `verdict.mjs` puts
-them on its last line, the checks line, which the autopilot pass saves on the fix try.
+them on the checks line, which the autopilot pass saves on the fix try.
 
 ## The round's findings line
 

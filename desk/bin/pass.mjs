@@ -8982,7 +8982,7 @@ runSteps({
     cfg: {
       perm: E.classPerm('undraft'), permKey: E.classKey('undraft'), approved: qNow.approved?.undraft === true, rerun: E.classPerm('ci-rerun'),
       updateBranch: E.permission('pr-update-branch'),
-      localReview: E.configValue('local-review'), clean: E.configValue('clean-verdict'), judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
+      localReview: E.configValue('local-review'), clean: E.configValue('clean-verdict'), gapPlaces: E.configValue('gap-places')?.toLowerCase() !== 'off', judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
       conflictUnreviewed: E.permission('pr-conflict-unreviewed'), conflictReviewed: E.permission('pr-conflict-reviewed'),
       handle: conflictHandle,
       ...gateLists(), stateChecks: stateRow.checks, builds: buildRow.checks, evidence: evidenceRow?.workflow ? evidenceRow : null,
@@ -9090,7 +9090,7 @@ const cleanNow = new Set();
       clean: E.configValue('clean-verdict'), handle: conflictHandle, gateReviewers: gateHandle(),
       conflictRows: Object.fromEntries(['pr-conflict-reviewed', 'pr-conflict-unreviewed'].map((r) => [r, { perm: E.permission(r), key: E.permissionKey(r) }])),
       feedbackFirst: E.permissionOrUnset('merge-feedback-first') !== 'no',
-      judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
+      judgement: E.permission('autopilot-judgement'), gapPlaces: E.configValue('gap-places')?.toLowerCase() !== 'off', workerMay: (row) => E.permission(row) === 'yes',
       prReply: E.permission('pr-reply'),
       outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
       sweepRedo: RECONCILE_MODES[SWEEP_REDO], push: E.permission('git-push'), at: PASS_AT,

@@ -123,6 +123,7 @@ const {
   reviewFindings,
   reviewFix: reviewFixRaw,
   reviewGaps,
+  reviewPlaces,
   reviewGates,
   reviewOnlyRefusal,
   reviewTry,
@@ -503,6 +504,59 @@ const stuckBeside = gapFix(`${p1Body}\n\n### Requirement gaps\n${PERSON_GAP}`, 1
 const sentBack = personReviewFix(tk(), { pr: 702, head: HEAD, why: stuckBeside?.why });
 t('DS-513 AC3 a try the person sends for the finding is not aimed at the person\'s gap', `${stuckBeside?.why.includes(PERSON_GAP.slice(2))} ${sentBack?.findings.length} ${sentBack?.findings.some((x) => x.text.includes('PERSON'))}`, 'true 1 false');
 t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: onlyPerson }), null);
+// ---- DS-2056: a gap on a criterion about every instance carries its search and places, apart from its text
+{
+  const EVERY = 'AC1: "the pass makes no such call" — src/a.mjs:4 still makes one';
+  const LIST = { gap: 'AC1', search: "git grep -n 'gh api' -- src", places: ['src/a.mjs:4', 'src/b.mjs:9 (in a retry)'] };
+  const line = (items) => `<!-- desk-review:places v=1 gaps=1 items=${typeof items === 'string' ? items : JSON.stringify(items)} -->`;
+  const old = personBody(1, `- ${EVERY}`);
+  const withList = (items, body = old) => body.replace('\n### Requirement gaps', `\n${line(items)}\n\n### Requirement gaps`);
+  const fixOf = (body, o = {}, done = [], verdict = { gaps: '1' }) => reviewFix(tk({ fix_tries: done }), { pr: 702, head: HEAD, verdict, body }, { judgement: 'yes', gapPlaces: true, ...o });
+  const briefOf = (c) => fixBrief(tk({ fix: c.fix }));
+  const LIST_FIRST = '- AC1: the review gave no list. Before you change any code, search for every place the criterion covers and list them, then work through that list.';
+
+  t('DS-2056 AC1 the list is read back apart from the gap\'s text', JSON.stringify([reviewPlaces(withList([LIST])), reviewGaps(withList([LIST]))]), JSON.stringify([[LIST], [EVERY]]));
+  const listed = fixOf(withList([LIST]));
+  const lb = briefOf(listed);
+  t('DS-2056 AC2 the brief quotes the gap, the search and every place', [`- Gap: ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => lb.split('\n').includes(x)), true);
+  t('DS-2056 AC2 the list is a start, not the limit', lb.includes('never its limit: the next review checks each whole criterion again, places outside the list included'), true);
+  const cloud = cloudFixMsg({ pr: 702, branch: 'b', fix: listed.fix });
+  t('DS-2056 AC2 AC5 a cloud session\'s brief does too, and reports in a PR comment', [`- AC1, searched with: ${LIST.search}`, '  - src/b.mjs:9 (in a retry)', 'whether you fixed it or why it does not apply, in a PR comment.'].every((x) => cloud.includes(x)), true);
+  t('DS-2056 AC5 the worker reports on each place in its DONE line', `${lb.includes('whether you fixed it or why it does not apply, in the said= field of your AUTOPILOT_DONE line.')} ${fixTask(tk({ fix: listed.fix })).includes('said=<for each place of each gap, fixed, or why it does not apply>.')}`, 'true true');
+  const spentTries = [1, 2].map((n) => ({ try: n, head: `${n}`.repeat(40), kind: 'review', gaps: [EVERY] }));
+  const undiagnosed = fixOf(withList([LIST]), {}, spentTries);
+  t('DS-2056 AC2 AC5 so do the diagnosis try\'s brief and task', `${undiagnosed?.fix?.kind} ${briefOf(undiagnosed).includes('  - src/b.mjs:9 (in a retry)')} ${fixTask(tk({ fix: undiagnosed.fix })).includes('then each place of each gap, fixed or why it does not apply>')}`, 'diagnosis true true');
+
+  const unread = { 'an older review': old, 'an empty list': withList([]), 'a list with no places': withList([{ ...LIST, places: [] }]), 'a list with no search': withList([{ ...LIST, search: '' }]),
+    'JSON cut short': withList('[{"gap":"AC1"]'), 'entries that are no list': withList([null, 'AC1', { ...LIST, places: 'src/a.mjs:4' }]), 'another criterion\'s list': withList([{ ...LIST, gap: 'AC11' }]), 'two lists for it': withList([LIST, LIST]) };
+  for (const [name, body] of Object.entries(unread)) {
+    const b = briefOf(fixOf(body));
+    t(`DS-2056 AC3 ${name}: the brief quotes the gap and asks for the places first`, `${b.includes(`- Gap: ${EVERY}`)} ${b.includes(LIST_FIRST)}`, 'true true');
+  }
+
+  // AC4: the same call with any list as with none, but for what the brief quotes.
+  const same = (c) => JSON.stringify(c && { ...c, fix: c.fix && { ...c.fix, gap_lists: undefined } });
+  const bodies = [withList([LIST]), ...Object.values(unread), `${old}\n${line([LIST])}`, old.replace(`- ${EVERY}`, `- ${EVERY}\n${line([LIST])}`), old.replace(`- ${EVERY}`, `- ${EVERY}\n  ${line([LIST])}`)];
+  t('DS-2056 AC4 gaps are counted the same with any list, wherever it sits', JSON.stringify([...new Set(bodies.map((b) => JSON.stringify(reviewGaps(b))))]), JSON.stringify([JSON.stringify([EVERY])]));
+  t('DS-2056 AC4 and findings are, a list under a severity heading included', JSON.stringify(reviewFindings(`### P1\n- \`src/c.ts:4\` drops a column\n${line([LIST])}`)), JSON.stringify(reviewFindings('### P1\n- `src/c.ts:4` drops a column')));
+  const cases = { 'a first try': [{}, []], 'a second try': [{}, spentTries.slice(0, 1)], 'spent tries': [{}, spentTries], 'an accepted gap': [{ accepted: [EVERY] }, []],
+    'a widened criterion': [{ outside: () => ['src/a.mjs'] }, [{ try: 1, head: 'b'.repeat(40), kind: 'review', gaps: ['AC1: "the pass makes no such call" — src/z.mjs:1 makes one'] }]] };
+  for (const [name, [o, done]] of Object.entries(cases)) {
+    t(`DS-2056 AC4 ${name} routes the same with any list`, String(new Set(bodies.map((b) => same(fixOf(b, o, done)))).size === 1 && same(fixOf(bodies[0], o, done)) === same(fixOf(old, { ...o, gapPlaces: false }, done))), 'true');
+  }
+  t('DS-2056 AC4 the person\'s gap stays theirs beside a list', fixOf(withList([{ ...LIST, gap: 'AC2' }], onlyPerson)), null);
+  t('DS-2056 no try\'s record keeps the list', JSON.stringify(Object.keys(fixTryQuote(listed.fix))), JSON.stringify(['gaps', 'item_tries']));
+
+  // A place the fix missed: the next review's gap gets its next try, whose brief names it.
+  const missed = fixOf(withList([{ ...LIST, places: ['src/new.mjs:2'] }]), {}, spentTries.slice(0, 1));
+  t('DS-2056 AC6 a place missed by the first try is quoted in the second\'s brief', `${missed?.fix?.item_tries?.[0]?.try} ${briefOf(missed).includes('  - src/new.mjs:2')}`, '2 true');
+
+  const off = fixOf(withList([LIST]), { gapPlaces: false });
+  const today = reviewFix(tk(), { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: old }, { judgement: 'yes' });
+  t('DS-2056 AC7 with the row off the fix, brief and task are as with no list', JSON.stringify([off, briefOf(off), fixTask(tk({ fix: off.fix }))]), JSON.stringify([today, briefOf(today), fixTask(tk({ fix: today.fix }))]));
+  t('DS-2056 AC7 and name no list', /list them|searched with|gap_lists/.test(`${JSON.stringify(off)}${briefOf(off)}`), false);
+}
+
 // ---- a round whose gaps only widen a broad criterion an earlier try worked, past triage's files, asks the scope
 const BROAD1 = 'AC2: "an avatar wherever a person shows" — src/list.tsx:4 shows a name with no avatar';
 const BROAD2 = '- AC2: "an avatar wherever a person shows" — src/card.tsx:9 and src/menu.tsx:3 show a name with no avatar';

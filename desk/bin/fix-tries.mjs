@@ -51,6 +51,7 @@ import {
   deskAccepted,
   evidenceIn,
   gapName,
+  gapParts,
   grantComment,
   nameable,
   personsCall,
@@ -1711,7 +1712,7 @@ export function reviewFindings(body, sevs = ['P0', 'P1']) {
   // whose sibling bullets end it, or -1 when it is no bullet and every bullet under it continues it.
   let sev = null, open = null, depth = null, explaining = false, bare = null, refuted = null;
   const add = (text) => { const f = { sev, text }; found.push(f); bare = plain(text) ? null : f; };
-  for (const line of String(body ?? '').split(/\r?\n/)) {
+  for (const line of withoutPlaces(body).split(/\r?\n/)) {
     const text = line.trim();
     const indent = /^\s*/.exec(line)[0].length;
     const bullet = /^[-*]\s/.test(text);
@@ -1798,7 +1799,7 @@ const owns = (text, at) => {
 export function reviewGaps(body) {
   const gaps = [];
   let inGaps = false;
-  for (const line of String(body ?? '').split(/\r?\n/)) {
+  for (const line of withoutPlaces(body).split(/\r?\n/)) {
     const text = line.trim();
     if (!text) continue;
     if (isHeading(text)) { inGaps = /requirement gaps?\b/i.test(text); continue; }
@@ -1808,6 +1809,32 @@ export function reviewGaps(body) {
     else gaps.push(item);
   }
   return gaps.filter((g) => !/UNVERIFIED CODE CLAIM/.test(g) && !/^none\b/i.test(g));
+}
+// The places line of a desk-review verdict (desk-review's verdict.mjs placesMarker): for a gap on a
+// criterion about every instance of something, the search the review used and each place it found. It is
+// read only into a fix brief: the readers of a body's findings and gaps drop it first, wherever it sits
+// and whatever it holds, so no list changes how a gap is counted, matched or routed.
+const PLACES_LINE = /^<!-- desk-review:places v=1 gaps=\d+ items=(\[.*\]) -->$/m;
+const withoutPlaces = (body) => String(body ?? '').replace(/^[ \t]*<!-- desk-review:places\b.*(?:\r?\n|$)/gm, '');
+// Its readable entries, [{ gap, search, places }]: one with no search, or no place, or a place that is not
+// one line, is left out, and a line that does not parse has none.
+export function reviewPlaces(body) {
+  const m = PLACES_LINE.exec(String(body ?? ''));
+  if (!m) return [];
+  try {
+    return JSON.parse(m[1]).filter((x) => oneLine(x?.gap) && oneLine(x.search) && Array.isArray(x.places) && x.places.length > 0 && x.places.every(oneLine));
+  } catch { return []; }
+}
+// The criterion a gap, or a list, is for: its label (AC3, DoD2), else the criterion it quotes, else its text.
+const criterionOf = (text) => measuredCriterion(text) ?? gapParts(text).criterion ?? String(text).trim();
+// What a fix brief says of the places of these gaps, one entry a criterion: { gap, search, places }, or
+// { gap } alone where the review gave it no list to read, or two.
+function gapLists(body, gaps) {
+  const lists = reviewPlaces(body);
+  return [...new Set(gaps.map(criterionOf))].map((gap) => {
+    const own = lists.filter((x) => criterionOf(x.gap) === gap);
+    return own.length === 1 ? { gap, search: own[0].search, places: own[0].places } : { gap };
+  });
 }
 export { recommendedOf };
 // What a recommendation may need that §3 can deny workers: the row, what it reads like, and the action.
@@ -1965,12 +1992,15 @@ export function reviewFix(t, review, opts = {}) {
   // A review fix try at this head that quoted nothing leaves no finding at it a try of its own.
   const blind = done.some((x) => isReviewTry(x) && !quoted(x) && x.head === review.head);
   const checks = reviewChecks(review.body);
+  // The places of the gaps a try is sent, for its brief alone, with config §3b "Review: gap place lists"
+  // on (opts.gapPlaces): no try's record keeps them (pass/shared.mjs fixTryQuote).
+  const listsOf = (gaps) => (opts.gapPlaces && gaps.length ? gapLists(review.body, gaps) : null);
   // Once the review fix tries are spent, one fresh-context worker diagnoses why before the person gets
   // the PR (diagnosisFix): once per PR, and after it the PR is stuck as before, saying it ran.
   const diagnosed = diagnosedIn(done);
   const stuckAfter = (why, left, found) => (diagnosed
     ? { call: 'stuck', act: 'settle', why: `${why}${diagnosed.head ? ` (after the diagnosis try at ${String(diagnosed.head).slice(0, 12)})` : ' (after the diagnosis try)'}${lastSaid(t, 'diagnosis')}` }
-    : diagnosisFix(review, { why, left, findings: withChecks(found, checks), verdict: v }));
+    : diagnosisFix(review, { why, left, findings: withChecks(found, checks), verdict: v, lists: listsOf(allGaps.filter((g) => !persons(g))) }));
   // Under the progress budget its tries are the budget's, not REVIEW_TRIES_CEILING's or FIX_TRIES_MAX's.
   const budget = budgetOn(t);
   // The review's findings: its body's, then each inline one the body does not list at its file:line.
@@ -2035,7 +2065,8 @@ export function reviewFix(t, review, opts = {}) {
   const itemTriesMade = items.map((x) => ({ item: x.item, try: x.tries + 1 }));
   // Each finding is saved with the check its review gave it, or marked semantic (reviewChecks), so a
   // later review settles it by running that check rather than reading it again (fixTarget).
-  const fix = { pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings: withChecks(findings, checks), ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade };
+  const lists = listsOf([...gaps, ...taken.map((x) => x.gap)]);
+  const fix = { pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings: withChecks(findings, checks), ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(lists ? { gap_lists: lists } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade };
   if (budget) return budgetTry({ call: 'requeue', fix }, done, null, stepNow);
   return { call: 'requeue', fix: { try: made + 1, of: made + room, ...fix } };
 }
@@ -2088,9 +2119,9 @@ export function withChecks(findings, checks) {
 // The diagnosis try: the review fix tries are spent and the last one failed, so one worker with a fresh
 // context reads why the tries did not converge, before the PR goes to the person. Once per PR; it is
 // not one of the fix tries. `why` is the stuck reason it stands in front of, `left` what is still open.
-function diagnosisFix(review, { why, left, findings, verdict, ready }) {
+function diagnosisFix(review, { why, left, findings, verdict, ready, lists = null }) {
   return { call: 'requeue', fix: { try: 1, of: 1, pr: review.pr, head: review.head, kind: 'diagnosis', what: `diagnose why the review fix tries did not converge: ${why}`,
-    verdict: verdictText(verdict), stuck_why: why, left, ...(findings?.length ? { findings } : {}), ...(ready ? { ready: true } : {}) } };
+    verdict: verdictText(verdict), stuck_why: why, left, ...(findings?.length ? { findings } : {}), ...(lists ? { gap_lists: lists } : {}), ...(ready ? { ready: true } : {}) } };
 }
 // The PR's diagnosis try, once made: one withdrawn or given back (refundsFor) leaves it to make.
 const diagnosedIn = (done) => done.find((x) => x.kind === 'diagnosis' && !x.withdrawn && !x.refunded);
@@ -3382,6 +3413,18 @@ export function fixItems(f) {
   };
 }
 
+// What a fix brief says of its gaps' places (`gap_lists`, gapLists), as lines, for a local worker and a cloud
+// session alike; `where` is where that one reports. None for a try with no lists: the row off, or no gap.
+export const gapListLines = (lists, where) => (lists?.length ? [
+  'The places each gap covers, as the review found them. The list is where the fix starts and never its limit: the next review checks each whole criterion again, places outside the list included. ' +
+    'So work through every place listed, then run the search again for any it missed.', '',
+  ...lists.flatMap((x) => (x.places
+    ? [`- ${x.gap}, searched with: ${x.search}`, ...x.places.map((p) => `  - ${p}`)]
+    : [`- ${x.gap}: the review gave no list. Before you change any code, search for every place the criterion covers and list them, then work through that list.`])),
+  '', `When you finish, say for each place, listed or found by you, whether you fixed it or why it does not apply, ${where}.`, '',
+] : []);
+const SAID = 'in the said= field of your AUTOPILOT_DONE line';
+
 // The fix worker's briefing section, while its try is open. `review` as reviewStep reads it.
 export function fixBrief(t, review = null) {
   const f = t.fix;
@@ -3447,6 +3490,7 @@ export function fixBrief(t, review = null) {
       'What the person would be told:', '', `> ${f.stuck_why}`, '',
       ...(!f.findings?.length && f.left?.length ? ['Still open:', '', ...f.left.map((x) => `- ${x}`), ''] : []),
       ...(f.findings?.length ? ['Its findings, each with its saved check:', '', ...f.findings.flatMap((x) => [`- ${x.sev}: ${x.text}`, `  (${checkText(x)})`]), ''] : []),
+      ...gapListLines(f.gap_lists, SAID),
       'Read the tries before yours (git log of the branch, and each try\'s review on the PR: gh pr view --json reviews), and find the cause they missed: a finding re-raised at a new line each round, a fix that moved the fault, a check that cannot pass as written, or a finding that is wrong. ' +
         'Where the cause is in the code, fix it at its root, run each saved check and make it pass, verify (desk-ticket Stage 4) and push. Where a finding is wrong, change nothing for it and say why.', '',
       'This is the PR\'s one diagnosis try, and not one of the fix tries. A PR whose review is still not clean after it goes to the person, with your diagnosis.', ''].join('\n');
@@ -3563,6 +3607,7 @@ export function fixBrief(t, review = null) {
       for (const g of f.taken) lines.push(`- Gap: ${g.gap}`, `  Recommended, and your answer: ${g.answer}`);
       lines.push('');
     }
+    lines.push(...gapListLines(f.gap_lists, SAID));
     if (f.person_gaps?.length) {
       lines.push('The review marks these requirement gaps as only the person\'s call, so they are not part of this try: change nothing for them and do not park on them. ' +
         'Your review of the new head lists each one again with its PERSON\'S CALL tag, and they go to the person with the result:', '');
@@ -3778,7 +3823,7 @@ function fixTaskText(t, review = null) {
     return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
       `Your task is the diagnosis try on PR #${f.pr}, already open on your branch: its review fix tries are spent, and the "Diagnosis try" section of your briefing says what is still open. ` +
       `Find why the tries did not converge and fix that cause, making each saved check pass, or change nothing for a finding that is wrong. ${ciFirst} ` +
-      `Open no new PR, leave the PR ${f.ready ? 'out of' : 'in'} draft, and leave the ticket's Jira as it is. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status> said=<one line: the cause you found and what you changed, or why each finding left stands>.`;
+      `Open no new PR, leave the PR ${f.ready ? 'out of' : 'in'} draft, and leave the ticket's Jira as it is. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status> said=<one line: the cause you found and what you changed, or why each finding left stands${f.gap_lists?.length ? '; then each place of each gap, fixed or why it does not apply' : ''}>.`;
   }
   const gaps = f.kind === 'gaps', instruction = f.kind === 'instruction';
   // A draft's red checks or conflict are fixed in draft and reviewed again, as a review fix is, and so
@@ -3807,7 +3852,8 @@ function fixTaskText(t, review = null) {
   // A conflict try's DONE line is the reason a PR stuck after its last try gives (stillInConflict).
   const said = f.kind === 'conflict' && f.check ? ' said=<one line: what you renumbered, or what still fails the check and why>'
     : f.kind === 'conflict' ? ' said=<one line: what you resolved, or what is still in conflict and why>'
-    : f.kind === 'sync' ? ' said=<one line: what the merge broke and how you fixed it, or what still fails and why>' : '';
+    : f.kind === 'sync' ? ' said=<one line: what the merge broke and how you fixed it, or what still fails and why>'
+    : f.gap_lists?.length ? ' said=<for each place of each gap, fixed, or why it does not apply>' : '';
   const task = gaps
     ? `Your task is to carry out ${f.by === 'decider' ? 'the call desk took for the person' : 'the person\'s call'} on the review gaps of PR #${f.pr}, already open on your branch: the "Your call" section of your briefing quotes it. `
     : instruction ? `Your task is to ${f.from === 'review' ? 'fix the findings posted on' : `carry out ${f.from ? 'the reason given for' : "the person's instruction on"}`} PR #${f.pr}, already open on your branch: the "${instructionHeading(f)}" section of your briefing quotes ${f.from === 'review' ? 'them' : 'it'}. `

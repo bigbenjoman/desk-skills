@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { render, tally, isClean, carriedSection, acceptedSection, postMergeSection, settledSection, settlingEntry, methodLine, savedRound, CLEAN, VerdictError, gateRejects, validateResults, checkAnchors, anchorLine } from '../skills/desk-review/bin/verdict.mjs'
-import { reviewGaps, reviewFix, personGapsCall, personGapsIn, measureOf, personGapLines, ANSWERED_ITEM } from '../desk/bin/fix-tries.mjs'
+import { reviewGaps, reviewPlaces, reviewFix, personGapsCall, personGapsIn, measureOf, personGapLines, ANSWERED_ITEM } from '../desk/bin/fix-tries.mjs'
 import { settledCriteria, answerEntry, ticketDecisions } from '../desk/bin/decisions-change.mjs'
 import { parseVerdict as undraftVerdict, verdictAt, postMergeIn, postMergeSteps } from '../desk/bin/undraft.mjs'
 import { scratch } from './scratch.mjs';
@@ -521,6 +521,21 @@ t('DS-570 CLI with post-merge criteria prints five lines', `${pmCli.status} ${pm
 const pmOut = spawnSync('node', [SCRIPT, '--post-merge', join(T, 'pm.json')], { encoding: 'utf8' })
 t('DS-570 CLI --post-merge prints the section', `${pmOut.status} ${pmOut.stdout.startsWith('### After the merge\n')}`, '0 true')
 const noPm = spawnSync('node', [SCRIPT, '--post-merge', join(T, 'ok.json')], { encoding: 'utf8' })
+// ---- DS-2056: a gap's search and places go on a line of their own, which the pass reads back
+{
+  const list = (o = {}) => ({ gap: 'AC2', search: "git grep -n 'a --> b' -- src", places: ['src/a.mjs:4', 'src/b.mjs:9'], ...o })
+  const lines = render(base({ gaps: 1, places: [list()] })).split('\n')
+  t('DS-2056 AC1 the places line is the last opening line, and closes only at its end', `${lines.at(-1).startsWith('<!-- desk-review:places v=1 gaps=1 items=[')} ${lines.at(-1).indexOf('-->') === lines.at(-1).length - 3}`, 'true true')
+  t('DS-2056 AC1 the pass reads the search and every place back', JSON.stringify(reviewPlaces(lines.join('\r\n'))), JSON.stringify([list()]))
+  t('DS-2056 AC4 every other line is as without it', lines.slice(0, -1).join('\n'), render(base({ gaps: 1 })))
+  t('DS-2056 AC7 no list, or an empty one, prints no line', render(base({ gaps: 1, places: [] })), render(base({ gaps: 1 })))
+  want('DS-2056 refuses a list with no search', base({ gaps: 1, places: [list({ search: '' })] }), 'search is the search that found them')
+  want('DS-2056 refuses a list with no place', base({ gaps: 1, places: [list({ places: [] })] }), 'places lists each place found')
+  want('DS-2056 refuses a place over two lines', base({ gaps: 1, places: [list({ places: ['src/a.mjs:4\nsrc/b.mjs:9'] })] }), 'places lists each place found')
+  want('DS-2056 refuses a criterion listed twice', base({ gaps: 1, places: [list(), list()] }), 'places of AC2 are listed twice')
+  want('DS-2056 refuses a list naming no criterion', base({ gaps: 1, places: [list({ gap: ' ' })] }), "places[0].gap names the gap's criterion")
+}
+
 t('DS-570 CLI --post-merge with none prints nothing', `${noPm.status} ${JSON.stringify(noPm.stdout)}`, '0 ""')
 
 // ---- DS-596: a requirement gap's results file through the CLI, then as the pass reads the posted

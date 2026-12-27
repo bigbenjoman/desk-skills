@@ -136,6 +136,10 @@ t('DS-596 AC4 a gap only the person can close is still person', req.includes('`s
 // A criterion about every instance of something gets one gap listing every site the seat can find, not a sample.
 t('an "every X" criterion\'s gap names every missed site it can find, each as file:line, not a sample', req.includes('gets one gap naming **every site the diff misses that you can find**, each as `file:line`, never a sample'), true);
 t('and says how it searched the reviewed tree', req.includes('search the reviewed tree for the thing itself (`git grep` at `<TIP>`) and say in the gap how you searched'), true);
+// DS-2056: its places are listed apart from its text too, unless the row is off, and never bound a later round.
+t('DS-2056 AC1 the search and every place go in the results file\'s places list', req.includes('`search:` (the one search that found them, on one line) and `places:` (every place, one `file:line` each)') && req.includes('puts them in the results file\'s `places` list'), true);
+t('DS-2056 AC7 with the row off the list is left out', req.includes('unless `desk-env get gap-places` (config §3b "Review: gap place lists") prints `off`: then leave the list out'), true);
+t('DS-2056 AC6 a later round checks the whole criterion again, places outside the list included', req.includes('On every later round Bea measures the whole criterion again at `<TIP>`, with a search of her own: places outside the last round\'s list included'), true);
 
 // DS-834: every finder's brief, codex's too, carries one paragraph sending it to where a
 // server-set value it branches on is set, and to say so rather than guess when that is not here.

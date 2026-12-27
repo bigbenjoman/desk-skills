@@ -27,6 +27,7 @@
 //   conflictRows  { 'pr-conflict-reviewed', 'pr-conflict-unreviewed' }: each { perm, key }, its §3 value and key
 //   feedbackFirst config §3 merge-feedback-first is not `no`
 //   judgement     config §3 autopilot-judgement
+//   gapPlaces     config §3b "Review: gap place lists" is not `off`: a review fix's brief names each gap's places
 //   prReply       config §3 pr-reply: `yes` resolves a thread a fix try's commit answered, else it is only replied on
 //   outage        the outage step's held checks (decideOutage, fix-tries.mjs outagePlan), or null
 //   outageRerun   the PRs that step re-ran as a hold cleared: each waits for that run, with no fix try
@@ -641,7 +642,7 @@ function* findingsFix(t, p, s, fb, reads, gate = false, allP2 = false) {
   // Read once: reviewFix may run twice when a judge upholds a dispute (judgeDisputes' refix).
   let read;
   const comments = () => (read ??= { got: reads.comments(fb.review.id) }).got;
-  const fixFor = (tk) => reviewFix(tk, { pr: p.pr, head: p.head, verdict: fb.review.verdict, body: fb.review.body, comments }, { judgement: s.judgement, workerMay: s.workerMay, outside: reads.outside, title: reads.title, settled: reads.settled, accepted: reads.accepted, allP2 });
+  const fixFor = (tk) => reviewFix(tk, { pr: p.pr, head: p.head, verdict: fb.review.verdict, body: fb.review.body, comments }, { judgement: s.judgement, workerMay: s.workerMay, gapPlaces: s.gapPlaces, outside: reads.outside, title: reads.title, settled: reads.settled, accepted: reads.accepted, allP2 });
   const rf = yield* judgeDisputes(t, fixFor(t), { pr: p.pr, head: p.head, body: fb.review.body, gate, dry: s.dry, refix: fixFor });
   return rf?.call === 'requeue' ? { ...rf, fix: { ...rf.fix, ready: true } } : rf;
 }

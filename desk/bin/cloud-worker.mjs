@@ -28,7 +28,7 @@ import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAG
 import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
-import { disputeLine, fixItems, formatScope, upheldLines } from './fix-tries.mjs';
+import { disputeLine, fixItems, formatScope, gapListLines, upheldLines } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 import { LFS_PULL } from './lfs.mjs';
@@ -932,6 +932,7 @@ function fixAsks(fix) {
     if (f.upheld?.length) lines.push('', ...upheldLines(f.upheld));
     list('Close each requirement gap it lists, or, where the code should stand, say why in a PR comment:', f.gaps ?? []);
     list('Settle each of these as the review recommends:', (f.taken ?? []).map((g) => `${g.gap} Recommended: ${g.answer}`));
+    if (f.gap_lists?.length) lines.push('', ...gapListLines(f.gap_lists, 'in a PR comment').slice(0, -1));
     list('These gaps are only the person\'s call, so they are not part of this try: change nothing for them.', f.person_gaps ?? []);
   } else if (f.kind === 'checks') {
     lines.push(`These checks are red at ${String(f.head ?? '').slice(0, 12)}${f.draft ? ', so it cannot leave draft' : ''}.`);

@@ -79,6 +79,14 @@
 // as JSON, for the autopilot pass to keep as follow-on steps once the PR merges (pass.mjs). Like the
 // accepted line it never decides clean.
 //
+// A gap on a criterion about every instance of something lists its places in "places", apart from the
+// gap's own text: the search the seat used and each place it found the diff misses:
+//
+//   "places": [ { "gap": "AC2", "search": "git grep -n 'gh api' <TIP> -- desk/bin", "places": ["desk/bin/pass.mjs:88"] } ]
+//
+// They go on a marker line of their own, after the checks line, for the autopilot pass to quote in the
+// fix worker's brief (desk/bin/fix-tries.mjs reviewPlaces). They change no count and never decide clean.
+//
 // A finding whose cited file, or line, does not exist at the reviewed head cannot be right, so it is
 // rejected before any refuter call (checkAnchors): "result": "REJECTED", "anchor": "missing" and no
 // refuted_by, the one REJECTED finding without one. The heading counts them, and nothing else does.
@@ -94,8 +102,8 @@
 //   { "command": "<command that exits 0 only once the finding is fixed>" }
 //   { "file": "<repo path>", "absent": "<text the finding's code holds>" }   (or "present": "<text a fix adds>")
 //
-// A finding with neither is read as semantic. They go on a marker line of their own, the opening
-// lines' last, as JSON, for the autopilot pass to save on the fix try's record
+// A finding with neither is read as semantic. They go on a marker line of their own, near the
+// opening lines' end, as JSON, for the autopilot pass to save on the fix try's record
 // (desk/bin/fix-tries.mjs reviewChecks). A later round's finding settled by running its saved check
 // (fix-tries.mjs --verify) and still failing is "checked": true, CONFIRMED by its check with no
 // refuter, so no refuted_by. Like the post-merge line, the checks line never decides clean.
@@ -163,7 +171,7 @@ const ENDPOINTS = await (async () => {
 export const CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'
 // The round from which the finders read only the fix range and a P2 may be carried.
 const FIX_RANGE_ROUND = 2
-const TOP = ['sha', 'round', 'since', 'range', 'gaps', 'accepted', 'post_merge', 'settled', 'skipped_files', 'seats', 'findings', 'rests_on', 'targeted', 'codex', 'comparison']
+const TOP = ['sha', 'round', 'since', 'range', 'gaps', 'accepted', 'post_merge', 'settled', 'places', 'skipped_files', 'seats', 'findings', 'rests_on', 'targeted', 'codex', 'comparison']
 const COMPARISON = ['kept', 'left_out']
 // The longest title a miss carries on the findings line, which a worker repeats.
 const MISS_TITLE_MAX = 160
@@ -192,6 +200,7 @@ const ACCEPT_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#(?:issue
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/
 const POST_MERGE = ['gap', 'needs', 'step']
 const SETTLED = ['gap', 'entry']
+const PLACES = ['gap', 'search', 'places']
 // A ticket's Decisions entry as desk-jira's template writes it, bullet dropped: date, who, then what.
 // A time in parentheses in the who part, as `ben (14:32)`, belongs to it, colon and all.
 const DECISION_ENTRY = /^(\d{4}-\d{2}-\d{2})\s+((?:\([^()\r\n]*\d:\d[^()\r\n]*\)|[^:\r\n])+(?<=\S))\s*:\s*(.+)$/
@@ -367,6 +376,18 @@ export function tally(r) {
     met.add(x.gap)
     if (named.has(x.gap) || later.has(x.gap)) no(`${name} is also ${named.has(x.gap) ? 'accepted' : 'left for after the merge'}: a criterion a Decisions entry settles is met, not open`)
     if (typeof x.entry !== 'string' || /[\r\n]/.test(x.entry) || !settlingEntry(x.entry, x.gap)) no(`${name}: entry quotes, on one line, the ticket's dated Decisions entry that settles it, as "<yyyy-mm-dd> <who>: <what>", naming ${x.gap} and the evidence`)
+  })
+  const places = r.places ?? []
+  if (!Array.isArray(places)) no('places must list the places of each gap on a criterion about every instance of something ([] or left out when there are none)')
+  const placed = new Set()
+  places.forEach((x, i) => {
+    keysOf(x, PLACES, `places[${i}]`)
+    if (!ONE_LINE(x.gap)) no(`places[${i}].gap names the gap's criterion, as AC2`)
+    const name = `places of ${x.gap}`
+    if (placed.has(x.gap)) no(`${name} are listed twice`)
+    placed.add(x.gap)
+    if (!ONE_LINE(x.search)) no(`${name}: search is the search that found them, on one line`)
+    if (!Array.isArray(x.places) || !x.places.length || !x.places.every(ONE_LINE)) no(`${name}: places lists each place found, as file:line, one line each`)
   })
 
   if (!Array.isArray(r.seats) || !r.seats.length) no('seats must list every seat dispatched')
@@ -587,7 +608,7 @@ export function tally(r) {
     return { role: s.role, surviving: confirmed.filter((f) => f.seat === s.role).length,
       ...(read ? { read: read.length, outside: read.filter((p) => !routed.has(p)).length } : {}) }
   })
-  return { sha, round: r.round, codexSeat, finderSeats, since: fixRange ? r.since : null, n, carried, checks, accepted, anchorMissing,
+  return { sha, round: r.round, codexSeat, finderSeats, since: fixRange ? r.since : null, n, carried, checks, accepted, places, anchorMissing,
     postMerge: postMerge.map((p) => ({ gap: p.gap.trim(), needs: p.needs, step: p.step.trim() })),
     settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, range, fixed,
     refuterVendor: refuters.length > 1 ? 'mixed' : refuters[0] ?? null,
@@ -701,6 +722,7 @@ export function render(r) {
   if (t.range) lines.push(`Range read: ${t.range.why.replace(/`/g, "'")}`)
   // Last, so every line a gate or test reads by its place keeps it.
   if (t.checks.length) lines.push(checksMarker(t.checks))
+  if (t.places.length) lines.push(placesMarker(t.places))
   return lines.join('\n')
 }
 
@@ -719,6 +741,9 @@ const postMergeMarker = (items) => `<!-- desk-review:post-merge v=1 gaps=${items
 // The checks line: each counted finding with its check or semantic, as JSON with every ">" escaped.
 // desk/bin/fix-tries.mjs reviewChecks reads it back.
 const checksMarker = (items) => `<!-- desk-review:checks v=1 findings=${items.length} items=${JSON.stringify(items).replace(/>/g, '\\u003e')} -->`
+// The places line: each listed gap's search and places, as JSON with every ">" escaped.
+// desk/bin/fix-tries.mjs reviewPlaces reads it back.
+const placesMarker = (items) => `<!-- desk-review:places v=1 gaps=${items.length} items=${JSON.stringify(items).replace(/>/g, '\\u003e')} -->`
 
 // What a targeted round re-read at this head and what it carried from the clean review it follows.
 const code = (p) => `\`${p.replace(/`/g, "'")}\``
