@@ -237,14 +237,14 @@ export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.tes
 
 // Every Codex review call a log shows, through desk-codex (the codex lever) or codex-exec.mjs review
 // (any path before either), in order: its seat (`finder` or `refuter`; a codex-exec call is a refuter
-// when its prompt asks to refute a finding); the vendor that ran it (desk-codex's `vendor <claude|
+// when its prompt asks to refute a finding); the vendor that ran it (its `vendor <claude|
 // opencode-go>` where a Claude login or a Go subscription reviewed, else `codex`); the Codex login it
 // ran on where its output names one (`on Codex login <name>`), else null; and the number of the
 // subscription it ran on where its output names one (`on subscription #<n> …`, codex-login.mjs
 // reviewerLabel), else null.  -> [{ seat, vendor, login, n }]
-const CODEX_LOGIN = /desk-codex: .*?\bon Codex login (\S+)/;
-const CODEX_VENDOR = /desk-codex: vendor (\S+)/;
-const CODEX_SUB = /desk-codex: .*?\bon subscription #(\d+)\b/;
+const CODEX_LOGIN = /(?:desk-codex|codex-exec): .*?\bon Codex login (\S+)/;
+const CODEX_VENDOR = /(?:desk-codex|codex-exec): vendor (\S+)/;
+const CODEX_SUB = /(?:desk-codex|codex-exec): .*?\bon subscription #(\d+)\b/;
 // The seat (`finder` or `refuter`) Bash command `cmd` runs as a Codex review call, or null for none.
 export const codexSeat = (cmd) => {
   const c = String(cmd ?? '');

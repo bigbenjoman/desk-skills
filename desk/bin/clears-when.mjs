@@ -334,8 +334,9 @@ export function condPath(c, { worktree, state }) {
   return join(dir, c.path);
 }
 
-// Whether a GitHub login is `want`: case aside, and with or without an app's [bot] suffix.
-const sameLogin = (a, want) => String(a ?? '').toLowerCase().replace(/\[bot\]$/, '') === String(want).toLowerCase().replace(/\[bot\]$/, '');
+// The one account a GitHub login names: case aside, and with or without an app's [bot] suffix.
+export const accountOf = (login) => String(login ?? '').toLowerCase().replace(/\[bot\]$/, '');
+const sameLogin = (a, want) => accountOf(a) === accountOf(want);
 // Whether a desk slug (owner__name) is the repo a condition names, as name or owner/name. A GitHub
 // owner holds no underscore, so the slug's first `__` ends the owner and the rest is the whole name:
 // `web` is not the repo `foo__web`, nor `acme/web` the repo `other/acme__web`. A name with no `/` is
