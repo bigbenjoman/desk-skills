@@ -51,7 +51,9 @@ repo has where the branch need not be up to date, so listing them stays the pers
 change it. Only the rest go to the person, as one `config drift: …` ask pointing at `/desk-setup`,
 which puts each as a choice. A pass drops that ask once the config has those rows. Any answer to it
 settles its rows: a later install asks about one still missing only once the template's text for that
-row changes, and says what changed. Before a ticket
+row changes, and says what changed. A `standing-` row an earlier release set to `no` that way over older
+rows at `yes` is narrower than what the person allowed, so a pass puts every such row to them as one ask,
+restore or keep (`narrowed-rows.mjs`); no row changes until they answer. Before a ticket
 that renders spawns, the pass checks §4 Test sign-in the same way: with a seeded user it sets the
 row and spawns; with none, the ticket parks at once (`NEEDS ROW — …`) rather than at its screenshots.
 

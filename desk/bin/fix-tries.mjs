@@ -1272,7 +1272,7 @@ export function fixCall(t, s, ctx) {
     }
     const held = [...aside, ...outageOn(s.pr, mine, ctx)];
     mine = mine.filter((f) => !held.includes(f));
-    notMine = [...notMine, ...outageNotMine(held)];
+    notMine = [...notMine, ...outageNotMine(held, ctx.outage)];
     split = { ...split, mine, notMine };
     // Only the merge driver reruns a red check, and only where §3 ci-rerun lets it: with nothing to rerun
     // it (ctx.rerunsRun false), the try goes now rather than wait on reruns that never come (issue-1747).
@@ -1589,6 +1589,19 @@ export function outagePlan({ prs, lists, was, now, unread: failed = null, reruns
   }
   return { keep, held, rerun, cleared, lifted, owe, owing };
 }
+// The hold as the pass keeps it between passes, in its batch's state folder, by file; {} with none, or one
+// that cannot be read.
+export const OUTAGE_HOLD_FILE = 'outage-hold.json';
+export function outageHoldAt(path) {
+  try { const v = JSON.parse(readFileSync(path, 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
+}
+// Where every check named (`names`) is one that hold keeps PR `pr` on at `head`: { names, since }, since when
+// the first of them was held; else null.
+export function heldByOutage(hold, pr, head, names) {
+  const of = (names ?? []).map((n) => hold?.[n]);
+  if (!of.length || !of.every((h) => h?.seen?.some((x) => x.pr === pr && x.head === head))) return null;
+  return { names: [...names], since: of.map((h) => h.since).filter(Boolean).sort()[0] ?? null };
+}
 // Held as an outage: every check a worker would fix is one ctx.outage (outagePlan's `held`) holds this
 // PR on. A check red on the base too is the base's (againstBase), not the platform's.
 function outageHeld(t, head, pr, mine, ctx) {
@@ -1603,8 +1616,9 @@ function outageHeld(t, head, pr, mine, ctx) {
 // The checks a worker would fix that an outage holds on this PR. Beside any other red check they are
 // left out of its route and of a try it gets, which is told to leave them red (outageNotMine).
 const outageOn = (pr, mine, ctx) => (ctx.outage ? mine.filter((f) => ctx.outage.get(f.name)?.prs.includes(pr)) : []);
-const HELD_COMMAND = 'its platform is failing for every PR: the pass holds it and re-runs it';
-const outageNotMine = (held) => held.map((f) => ({ ...f, held: true, command: HELD_COMMAND }));
+const HELD_COMMAND = 'its platform is failing for every PR: the pass holds it';
+const heldCommand = (o) => `${HELD_COMMAND}${o?.ungranted ? `, and re-runs nothing while ${o.ungranted}` : ' and re-runs it'}`;
+const outageNotMine = (held, outage) => held.map((f) => ({ ...f, held: true, command: heldCommand(outage?.get(f.name)) }));
 // A PR's stuck record with the checks an outage holds on it taken out: undefined where it names none of
 // them (or no checks at all), null where none is left. A record written before the outage began, or by
 // a route beside it, is otherwise left naming a held check as the person's after the real one clears.
@@ -1616,7 +1630,7 @@ const outageNotMine = (held) => held.map((f) => ({ ...f, held: true, command: HE
 // save one still red on the base (`onBase`, the call's base_red_checks), whose entry stands.
 export function stuckLessHeld(stuck, pr, outage, { builds = [], whole = false, onBase = [] } = {}) {
   if (!outage?.size || !Array.isArray(stuck?.checks)) return undefined;
-  const heldHere = (c) => (whole ? !onBase.includes(c.name) : (!c.command || c.command === HELD_COMMAND) && !builds.includes(c.name)) && outage.get(c.name)?.prs.includes(pr);
+  const heldHere = (c) => (whole ? !onBase.includes(c.name) : (!c.command || c.command.startsWith(HELD_COMMAND)) && !builds.includes(c.name)) && outage.get(c.name)?.prs.includes(pr);
   const kept = stuck.checks.filter((c) => !heldHere(c));
   if (kept.length === stuck.checks.length) return undefined;
   return kept.length ? { ...stuck, checks: kept, why: stuckWhy({ lead: stuck.lead ?? null, checks: kept }) } : null;
@@ -1625,7 +1639,10 @@ const outageWhy = (names, outage, pr) => {
   const others = [...new Set(names.flatMap((x) => outage.get(x).prs))].filter((n) => n !== pr).sort((a, b) => a - b);
   const one = names.length === 1;
   const runnable = names.some((x) => outage.get(x).runnable);
-  return `${names.map((x) => `"${x}" ("${outage.get(x).text}")`).join(', ')} ${one ? 'is' : 'are'} red with the same error on ${others.length + 1} open PRs at once (this one and #${others.join(', #')}), which reads as ${one ? 'its' : 'their'} platform failing, not this PR's code, so no fix try is spent on ${one ? 'it' : 'them'}. ${runnable
+  const ungranted = names.map((x) => outage.get(x).ungranted).find(Boolean);
+  return `${names.map((x) => `"${x}" ("${outage.get(x).text}")`).join(', ')} ${one ? 'is' : 'are'} red with the same error on ${others.length + 1} open PRs at once (this one and #${others.join(', #')}), which reads as ${one ? 'its' : 'their'} platform failing, not this PR's code, so no fix try is spent on ${one ? 'it' : 'them'}. ${runnable && ungranted
+    ? `The pass re-runs nothing while ${ungranted}: once the platform is back, re-run ${one ? 'it' : 'them'} yourself or push to the PR`
+    : runnable
     ? `The pass re-runs ${one ? 'it' : 'them'} on one PR at a time, further apart each time, and once one passes the hold clears and the other PRs' runs are re-run`
     : `No Actions run reports ${one ? 'it' : 'them'}, so nothing desk re-runs turns ${one ? 'it' : 'them'} green: once the platform is back, redeploy there or push to the PR, and it goes on as before once ${one ? 'it passes' : 'they pass'} or fewer PRs are red on ${one ? 'it' : 'them'}`}`;
 };
@@ -3222,7 +3239,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   if (outage) return outage;
   const held = [...aside, ...outageOn(pr, mine, ctx)];
   mine = mine.filter((f) => !held.includes(f));
-  notMine = [...notMine, ...outageNotMine(held)];
+  notMine = [...notMine, ...outageNotMine(held, ctx.outage)];
   const base = againstBase(t, head, mine, notMine, ctx);
   if (base?.held) return base.held;
   const limited = rateLimitCall(base?.mine ?? mine, base?.notMine ?? notMine, checks, ctx.classRerun, ctx);

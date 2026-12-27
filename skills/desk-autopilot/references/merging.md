@@ -220,7 +220,9 @@ the error line, and each PR red only on it is held with no fix try or stuck answ
 it on one PR whose run has completed, the driver's 12-minute rerun gap after the hold begins, doubling
 after each re-run that stays red up to 30 minutes. Once one run has been re-run §3b "Outage re-runs per run"
 times at its PR's head (unset: 3; a re-run GitHub refused does not count) and stayed red, it re-runs the check no more until that head moves,
-and its `OUTAGE` line names the check and the run for you. Still held 2 hours after it began, it is
+and its `OUTAGE` line names the check and the run for you. Where the `ci-rerun` class is not `yes` it
+re-runs nothing: the line names the §3 row that says so, and needs-you lists the held PRs as one
+`outage-hold` item on that row rather than one each. Still held 2 hours after it began, it is
 escalated to you once, with a `PLATFORM OUTAGE` line saying how long it has lasted. Once any open PR
 passes it, the hold and the record clear and the other PRs' runs are re-run. A re-run it cannot make yet (the PR's run still going, or the
 preview build taken) is kept as owed, made by a later pass even after the PR that passed has merged,

@@ -205,7 +205,7 @@ function itemFor(m, items) {
     const key = batchItem(m.act), own = pick(here.filter((i) => itemPr(i) === m.pr));
     if (!key) return own ?? pick(here.filter((i) => ownsPr(i, m.pr))) ?? routed();
     // Never its owner's item, which asks for something else. A ticket's PR behind its base asks for the sync itself.
-    return (key === 'base-sync' ? own : null) ?? here.find((i) => i.t.key === key && (key === 'reviewer' || (i.r.batch ?? null) === m.batch)) ?? null;
+    return (key === 'base-sync' ? own : null) ?? here.find((i) => i.t.key === key && (['reviewer', 'outage-hold'].includes(key) || (i.r.batch ?? null) === m.batch)) ?? null;
   }
   return pick(here.filter((i) => i.t.key === m.key)) ?? pick(here.map((i) => unfolded(i, m.key)).filter(Boolean)) ?? pick(here.filter((i) => isStep(i, m.key))) ?? (m.kind === 'ticket' ? routed() : null);
 }

@@ -15,6 +15,7 @@ import {
   recordDispatch,
   writeFixes,
 } from '../evidence.mjs';
+import { outageHoldAt } from '../fix-tries.mjs';
 import { mergeFixRows } from '../config-schema.mjs';
 import { cutText } from '../cut-text.mjs';
 import { MISMATCH_WORDS } from '../health.mjs';
@@ -42,7 +43,6 @@ import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   mkdirSync,
-  readFileSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -105,9 +105,7 @@ export function updateBranch(ctx, t, pr, branch, head = null) {
   if (r.ok) ctx.keepSlot(slot, pr); else ctx.freeSlot(slot);
   return r;
 }
-export function readOutageHold(ctx) {
-  try { const v = JSON.parse(readFileSync(ctx.OUTAGE_FILE, 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
-}
+export const readOutageHold = (ctx) => outageHoldAt(ctx.OUTAGE_FILE);
 export function outageRerunRun(ctx, a) {
   if (ctx.dry) { ctx.out.push(`outage (dry run): would re-run run ${a.run} on PR #${a.pr} (${a.key}) for "${a.name}"`); return { ok: false, why: 'a dry run' }; }
   const perm = ctx.E.classPerm('ci-rerun');

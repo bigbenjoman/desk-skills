@@ -50,6 +50,9 @@ function update(stateDir, change) {
 // login with other text, it takes that text and that call's contract (none: none) under its own id. `settles: 'tmpfs'` marks the one saying what
 // still holds a tmpfs /tmp over its line (tmp-sweep.mjs), of which there is one: asked again with other
 // text, it takes that text under its own id too. settleTmpfs drops it.
+// `settles: 'standing'` with `rows` marks the one asking whether to restore the §3 standing rows a release
+// narrowed (narrowed-rows.mjs), of which there is one: asked again with other text, it takes that text and
+// those rows under its own id. settleStanding drops it.
 // `choice` ({ options, recommended, apply_by, never_default }) makes it a choice between `options` (each
 // one word), its `recommended` one applied by itself at `apply_by` unless `never_default` says why it
 // never is (ask-defaults.mjs; a pass answers it once due, dueAsks); asked again with one, that choice replaces the one kept.
@@ -81,16 +84,18 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
     }
     // A reviewer's ask, or the tmpfs one, kept up to date takes the new text and keeps its id, so a not-now on it holds.
     const kept = settles === 'reviewer' && login ? f.asks.find((a) => a.settles === 'reviewer' && a.login === login)
-      : settles === 'tmpfs' ? f.asks.find((a) => a.settles === 'tmpfs')
+      : settles === 'tmpfs' || settles === 'standing' ? f.asks.find((a) => a.settles === settles)
         : settles === 'promise' && flow ? f.asks.find((a) => a.settles === 'promise' && a.flow === flow && now - Date.parse(a.at) < window) : null;
     if (kept) {
       kept.text = text;
+      if (settles === 'standing') kept.rows = [...rows];
       for (const k of CONTRACT_KEYS) delete kept[k];
       if (told) Object.assign(kept, told);
       return { id: kept.id, added: false, until: [], ask: { ...kept } };
     }
     const id = f.next ?? Math.max(0, ...f.asks.map((a) => a.id)) + 1;
     const drift = settles === 'drift' && rows?.length ? { settles, rows: [...rows], ...(rowText ? { row_text: { ...rowText } } : {}) } : settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles }
+      : settles === 'standing' ? { settles, rows: [...rows] }
       : settles === 'promise' && flow ? { settles, flow } : null;
     const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : drift ?? {}), ...step, ...(pick ?? {}),
       ...(kind ? { kind } : {}), ...(kind && invariant ? { invariant } : {}), ...(told ?? {}) };
@@ -188,6 +193,10 @@ export const settleReviewer = (stateDir, gone) => dropAsks(stateDir, (a) => a.se
 // Drops the tmpfs ask (`settles: 'tmpfs'`): /tmp is under its line again.
 //   -> the asks dropped, each { id, text, keys }
 export const settleTmpfs = (stateDir) => dropAsks(stateDir, (a) => a.settles === 'tmpfs');
+
+// Drops the ask to restore narrowed standing rows (`settles: 'standing'`): the config has none left.
+//   -> the asks dropped, each { id, text, keys } (keys: the rows it named)
+export const settleStanding = (stateDir) => dropAsks(stateDir, (a) => a.settles === 'standing');
 
 // Drops each config-drift ask (`settles: 'drift'`) `gone(ask)` holds for.
 //   -> the asks dropped, each { id, text, keys } (keys: the rows it named)

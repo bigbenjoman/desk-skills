@@ -75,7 +75,7 @@ export function prAsk(label, t, why) {
 
 // The needs-you item of its batch or repo that a PR's ask of code `act` is, by that item's key, where it is not
 // the PR's own, else null.
-const BATCH_ITEM = { 'base-push': 'base-push', sync: 'base-sync', reviewer: 'reviewer' };
+const BATCH_ITEM = { 'base-push': 'base-push', sync: 'base-sync', reviewer: 'reviewer', 'outage-hold': 'outage-hold' };
 export const batchItem = (act) => BATCH_ITEM[String(act ?? '').split(':')[0]] ?? null;
 
 // What open PR `label` of batch `b` waits on that no edge of the graph says, or null where only the merge is
@@ -96,6 +96,7 @@ function ticketWaits(b, t, label) {
   switch (m.on) {
     case 'reviewer': return person({ action: `fix the reviewer check that holds ${label}`, ...stepAct('reviewer') });
     case 'outage': return person({ action: `settle the outage of ${m.login}, whose review ${label} waits on`, ...stepAct('outage', m.login) });
+    case 'outage-hold': return person({ action: `let desk re-run the checks an outage holds ${label} on`, ...stepAct('outage-hold') });
     case 'base-push': return person(allowPush(m.base, label));
     case 'feedback': return desk(label, 'review feedback');
     case 'shadow': return desk(label, 'shadow review');

@@ -417,6 +417,12 @@ export const configRowValues = (text) => {
   });
 };
 
+// The value cell of §<section> <label> in a config file's text as it is written, its note included, or null.
+export function rowCell(text, section, label) {
+  const r = tableLines(String(text)).rows.find((x) => x.declared && x.section === section && norm(x.label) === norm(label));
+  return r ? (r.cells[settingCol(r.header)] ?? '').trim() : null;
+}
+
 // A config file's parse, by path, kept while its inode, size and modification time are unchanged:
 // desk-q reads many rows of every repo's config on each refresh. A missing file is not kept. Past
 // PARSED_MAX files the oldest goes, one at a time: clearing the lot each time it filled made a scan of
@@ -3414,9 +3420,10 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
 // per item, for a list row), checked first against the row's form (checkRow), so a value its reader would
 // refuse or misread is never written. The whole setting cell is replaced, its note with it, and the file's
 // previous copy kept as <config>.bak. A row the config lacks is added from the template (addTemplateRow)
-// after the same check. Read back from the file written.
+// after the same check. `note`, where given, is written after the value, on one already at it too. Read
+// back from the file written.
 // -> { section, label, was: [item] | null, now: [item], backup } | { section, label, was, now: was, unchanged: true }
-export function setConfigRow({ config, row, value, template = templatePath() }) {
+export function setConfigRow({ config, row, value, note = '', template = templatePath() }) {
   const id = norm(String(row ?? '').replace(/^"(.*)"$/, '$1'));
   const e = ROW_ENTRY.get(id) ?? ROWS.find((x) => norm(x.label) === id);
   if (!e) throw new DeskConfigError(`desk-env row set: no config row "${row}": desk-env ids lists them`);
@@ -3437,15 +3444,15 @@ export function setConfigRow({ config, row, value, template = templatePath() }) 
   const text = readFileSync(config, 'utf8');
   const c = find(text);
   const was = itemsOf(c);
-  if (was && was.length === vs.length && was.every((x, i) => x === vs[i])) return { section: e.section, label: e.label, was, now: was, unchanged: true };
+  if (!note && was && was.length === vs.length && was.every((x, i) => x === vs[i])) return { section: e.section, label: e.label, was, now: was, unchanged: true };
   const backup = `${config}.bak`;
   if (c) {
     const lines = text.split('\n');
-    lines[c.i] = withSetting(c, vs.map((x) => `\`${x}\``).join(' '));
+    lines[c.i] = withSetting(c, `${vs.map((x) => `\`${x}\``).join(' ')}${note ? ` (${note.replace(/\n/g, ' ')})` : ''}`);
     writeWithBackup(config, lines.join('\n'));
   } else {
     copyFileSync(config, backup);
-    addTemplateRow({ config, section: e.section, row: e.label, value: vs, template });
+    addTemplateRow({ config, section: e.section, row: e.label, value: vs, note, template });
   }
   snapshot = null;
   return { section: e.section, label: e.label, was, now: itemsOf(find(readFileSync(config, 'utf8'))), backup };

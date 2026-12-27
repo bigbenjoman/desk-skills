@@ -124,7 +124,8 @@ export function* decideBaseRelease(s) {
 // recorded (the queue's `platform_outage`, or null), base (the default branch, a named batch's base),
 // repoDefault (§0 Default branch; unset, base), baseRed (that base is red: the queue's `base_red` for it
 // or base-red.mjs liveBaseRed), rerunsMax (config §3b
-// "Outage re-runs per run", outageRerunsMax), staleOf (t, s, names)
+// "Outage re-runs per run", outageRerunsMax), ciRerun and ciRerunKey (the ci-rerun class's answer and the
+// §3 row that gives it: any but yes, and nothing is re-run), staleOf (t, s, names)
 // -> the names red only as its base was, green on the base since (fix-tries.mjs staleChecks), or absent }.
 // Actions, beside `report` and `out`:
 //   set-batch {fields}                        the batch's outage record (outageRecord)
@@ -181,8 +182,11 @@ export function* decideOutage(s) {
     yield out(`outage: "${c.name}" passes on PR #${c.by} again, so its platform is back and the hold is cleared: ${done.length ? `re-ran it on ${prList(done)}` : owed.length ? 'nothing re-run yet' : 'no other PR had a run to re-run'}${waits.length ? `; ${prList(waits)} ${waits.length === 1 ? 'waits' : 'wait'} on the preview build` : ''}${c.later.length ? `; ${prList(c.later)} ${c.later.length === 1 ? 'has' : 'have'} a run still going` : ''}${owed.length ? `, and a later pass re-runs ${owed.length === 1 ? 'it' : 'them'}` : ''}${refused.length ? `; not re-run on ${refused.join(', ')}, which go on as before` : ''}${c.push.length ? `; ${prList(c.push)} ${c.push.length === 1 ? 'has' : 'have'} no Actions run for it: redeploy there or push to ${c.push.length === 1 ? 'it' : 'them'}` : ''}`);
   }
   for (const l of plan.lifted) yield out(`outage: "${l.name}" is no longer red with one error line on ${OUTAGE_PRS} or more open PRs, so its hold is lifted and each PR goes on as before`);
+  // With re-runs not granted, none is tried, and each held check says which row stops it (`ungranted`).
+  const ungrantedRow = s.ciRerun != null && s.ciRerun !== 'yes' ? `config §3 ${s.ciRerunKey ?? 'ci-rerun'} is "${s.ciRerun}"` : null;
+  if (ungrantedRow) for (const h of plan.held.values()) h.ungranted = ungrantedRow;
   const probed = new Map(), tried = new Set();
-  for (const r of plan.rerun) {
+  for (const r of ungrantedRow ? [] : plan.rerun) {
     const x = yield { type: 'outage-rerun', key: r.key, branch: r.branch, pr: r.pr, head: r.head, run: r.run, name: r.name };
     // Waiting on the preview build another PR holds is no re-run tried, so the back-off does not grow.
     if (x?.wait) { probed.set(r.name, `waits on the preview build before its re-run on PR #${r.pr} (${x.why})`); continue; }
@@ -194,12 +198,11 @@ export function* decideOutage(s) {
     const n = keep[name].reruns.length;
     const next = tried.has(name) ? s.now + outageGap(n) * 1000 : Math.max(h.due, s.now);
     const runs = (h.spent ?? []).map((x) => `run ${x.run} on PR #${x.pr}`).join(', ');
-    // Re-runs §3 ci-rerun refuses are never made, and refused ones are not counted, so they never run out.
-    const ungranted = h.runnable && !h.spent && s.ciRerun != null && s.ciRerun !== 'yes';
+    const ungranted = h.runnable && !h.spent && !!ungrantedRow;
     const how = !h.runnable
       ? 'No Actions run reports it, so nothing desk re-runs turns it green: once the platform is back, redeploy there or push to the PRs'
       : ungranted
-        ? `The pass re-runs nothing while config §3 ci-rerun is "${s.ciRerun}": once the platform is back, re-run a run yourself or push to the PRs`
+        ? `The pass re-runs nothing while ${ungrantedRow}: once the platform is back, re-run a run yourself or push to the PRs`
       : h.spent
         ? `${probed.has(name) ? `It ${probed.get(name)}. ` : ''}It has been re-run ${outageRerunsMax(s.rerunsMax)} times at the same head (${runs}) and stayed red, so the pass re-runs it no more (config §3b "Outage re-runs per run"): check the platform's status, then re-run ${h.spent.length === 1 ? 'that run' : 'one of those runs'} or push to the PR`
       : `${probed.has(name) ? `It ${probed.get(name)}; the` : 'The'} next re-run on one PR whose run has completed is due at ${clock(next)} UTC (${Math.round(outageGap(n) / 60)} minutes after the last, doubling to ${Math.round(OUTAGE_GAP_MAX_S / 60)}); once one passes, the hold clears and the other PRs' runs are re-run`;
@@ -226,7 +229,8 @@ function* outageRecord(s, held, keep) {
   const rec = was ? { ...was, check } : { check, since, deadline: new Date(Date.parse(since) + OUTAGE_MS).toISOString() };
   const runnable = [...held.values()].some((h) => h.runnable && !h.spent);
   const spent = !runnable && [...held.values()].some((h) => h.spent);
-  const { rec: next, line } = outageWait(rec, new Date(s.now).toISOString(), s.base ?? 'the base', { runnable, spent });
+  const ungranted = [...held.values()].find((h) => h.ungranted)?.ungranted ?? null;
+  const { rec: next, line } = outageWait(rec, new Date(s.now).toISOString(), s.base ?? 'the base', { runnable, spent, ungranted });
   if (line) yield waitOn(null, 'step', line);
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) yield { type: 'set-batch', fields: [`platform_outage=${JSON.stringify(next)}`] };
 }
