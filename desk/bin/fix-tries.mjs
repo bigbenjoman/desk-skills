@@ -2063,9 +2063,9 @@ export function reviewFix(t, review, opts = {}) {
   }
   const verdict = verdictText(review.verdict);
   const itemTriesMade = items.map((x) => ({ item: x.item, try: x.tries + 1 }));
+  const lists = listsOf([...gaps, ...taken.map((x) => x.gap)]);
   // Each finding is saved with the check its review gave it, or marked semantic (reviewChecks), so a
   // later review settles it by running that check rather than reading it again (fixTarget).
-  const lists = listsOf([...gaps, ...taken.map((x) => x.gap)]);
   const fix = { pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings: withChecks(findings, checks), ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(lists ? { gap_lists: lists } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade };
   if (budget) return budgetTry({ call: 'requeue', fix }, done, null, stepNow);
   return { call: 'requeue', fix: { try: made + 1, of: made + room, ...fix } };
