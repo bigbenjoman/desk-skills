@@ -156,9 +156,11 @@ export function* decideBaseMoves(s) {
       continue;
     }
     // Read within the interval, the blocker and branch it found stand, if it still waits on exactly the
-    // blockers that read covered, with the same tickets behind it: one added since may sit on another base,
-    // or have a blocker that does, which the read never weighed.
-    const same = sameKeys(kept?.waits, waits) && sameKeys(kept.chain ?? [], behind);
+    // blockers that read covered, with the same tickets behind it on the same blockers: one added since may
+    // sit on another base, or have a blocker that does, and one lifted since landed here, which the read
+    // never weighed.
+    const chain = behind.map((k) => [k, ...blockersOf(s.tickets[k])].join(' '));
+    const same = sameKeys(kept?.waits, waits) && sameKeys(kept.chain ?? [], chain);
     let found = null;
     let split = null;
     let leaves = null;
@@ -205,7 +207,7 @@ export function* decideBaseMoves(s) {
         split = on;
         yield epicLine(`base move: ${t.key}: stays in this batch: ${reachWords(split, s.defaultBranch)}${only?.length ? `; ${only.join(', ')} ${only.length === 1 ? 'is' : 'are'} on ${s.defaultBranch} and not on ${[...elsewhere.keys()][0]}` : ''}`);
       }
-      if (!s.dry) yield set(t.key, `base_move=${JSON.stringify({ read: new Date(s.now).toISOString(), waits, ...(behind.length ? { chain: behind } : {}), ...(found ?? {}), ...(split ? { split } : {}), ...(leaves ? { leaves } : {}) })}`);
+      if (!s.dry) yield set(t.key, `base_move=${JSON.stringify({ read: new Date(s.now).toISOString(), waits, ...(chain.length ? { chain } : {}), ...(found ?? {}), ...(split ? { split } : {}), ...(leaves ? { leaves } : {}) })}`);
     }
     if (!shadow && !person && (split || kept?.split)) yield* nameHold(t, split, s.defaultBranch);
     if (!found) continue;

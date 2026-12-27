@@ -25,6 +25,7 @@ import {
 } from './machine.mjs';
 import {
   movedOut,
+  readSettled,
   settleMoved,
   siblingQueues,
 } from './moved-out.mjs';
@@ -1539,7 +1540,7 @@ export function unreadyWhy(r) {
 export function promotionArmHold(n, files) {
   for (const f of new Set(files)) {
     let q;
-    try { q = JSON.parse(readFileSync(f, 'utf8')); } catch { continue; }
+    try { q = readSettled(f); } catch { continue; }
     const r = promotionReadiness(q);
     if (r && String(r.pr) === String(n) && !r.ready) return `#${n} is ${q.epic ? `${q.epic}'s` : 'its batch\'s'} ${r.kind} PR, and ${unreadyWhy(r)}`;
   }

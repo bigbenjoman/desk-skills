@@ -223,7 +223,14 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   t('DS-1990 and within the interval, with nothing read again', j([again.of('transfer').length, lackLine(again), again.of('on-base').length]), j([0, [true], 0]));
   t('DS-1990 once the other base has it too, the chain moves', tried(feature({ 'P-1': ['feat/E-1', 'feat/DS-691'] })), j(['A-1']));
   t('DS-1990 one that could not be read keeps it too', j(feature({}, {}, chain(), { 'on-base': (a) => (a.key === 'P-1' ? null : false) }).of('epic-line').map((a) => a.line.includes('a blocker of C-1 could not be read'))), j([true]));
-  const joined = { ...chain({ base_move: { read: at(-60000), waits: ['X-1'], chain: ['B-1'], blocker: 'X-1', branch: 'feat/DS-691' } }) };
+  // The move found while P-1 was on neither base, and no batch ran on the other: P-1 then lands here, which lifts it.
+  const waitsP = (more = {}) => ({ ...chain(more), 'C-1': held('C-1', 'B-1|P-1', { held_outside: 'P-1' }) });
+  const early = feature({}, {}, waitsP(), { running: [] });
+  const found = JSON.parse(early.of('set')[0].fields[0].replace(/^base_move=/, ''));
+  t('DS-1990 a kept move is made while nothing behind it changes', tried(feature({}, {}, waitsP({ base_move: { ...found, read: at(-60000) } }))), j(['A-1']));
+  const landed = feature({ 'P-1': ['feat/E-1'] }, {}, chain({ base_move: { ...found, read: at(-60000) } }));
+  t('DS-1990 a blocker behind it that lands here within the interval is weighed', j([landed.of('transfer').length, lackLine(landed)]), j([0, [true]]));
+  const joined = chain({ base_move: { read: at(-60000), waits: ['X-1'], chain: ['B-1 A-1 X-1'], blocker: 'X-1', branch: 'feat/DS-691' } });
   t('DS-1990 a ticket that joined the chain within the interval is read, not the kept move reused', feature({ 'P-1': ['feat/E-1'] }, {}, joined).of('transfer').length, 0);
   const child = run(snap(chain(), { ...triage, 'C-1': { ...rec('B-1'), epic: { key: 'E-1' } } }, { defaultBranch: 'feat/E-1', epic: 'E-1' }));
   t('DS-1990 a child of this batch\'s epic in the chain keeps it here, named', j([child.of('transfer').length, child.of('epic-line')[0]?.line.includes('but C-1 is a child of this batch\'s epic E-1')]), j([0, true]));
