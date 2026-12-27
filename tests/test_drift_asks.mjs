@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -348,9 +349,9 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
     SAME.map((l) => cell('acme__same', l)).join(' '), ['shadow', '2', 'off'].map((v) => `\`${v}\` (set by desk: ${APPLIES})`).join(' '));
 }
 
-// DS-1998: one ask for every repo, and the rows desk sets itself rather than asking about.
+// One ask for every repo, and the rows desk sets itself rather than asking about.
 {
-  const { answerAsk, answeredAsks } = await import('../desk/bin/asks.mjs');
+  const { answerAsk, removeAsk, settledNow } = await import('../desk/bin/asks.mjs');
   const tpl = join(T, 'many-template.md');
   const OWN = '`kimi-k3.1-pro eu zero-retention` (its own form)';
   const template = (perm = [['opencode-go', OWN]], rows = []) => writeFileSync(tpl, `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | TODO |\n\n${perms([['autopilot-workers', 'TODO'], ...perm])}\n${table([['Dev server', 'TODO'], ...rows])}`);
@@ -427,7 +428,31 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
   let refusal = null;
   try { answerAsk(S('tri__api'), id, { chose: 'leave it unset' }); } catch (e) { refusal = e.message; }
   t('DS-1998 AC4 an answer one named repo cannot take is refused, and the item stays', `${refusal?.includes(webAsks)} ${open(['tri__api']).length}`, 'true 1');
+  t('DS-1998 AC4 and it settles the row in none of the others', settledNow(S('tri__ops'))[GO]?.includes('(its own form)'), true);
+
+  // A repo that cannot be read keeps its rows on the item, whoever else leaves it.
+  const all = [...three, 'tri__new'];
+  const named = () => JSON.stringify(open(all).map((a) => [a.on, a.id, Object.keys(a.repos).sort()]));
+  install('rel10012', all);
+  t('DS-1998 an install that cannot read one repo keeps it on the item', named(), JSON.stringify([['tri__api', id, [...all].sort()]]));
+  ['tri__api', 'tri__ops', 'tri__new'].forEach((s) => set(s, has));
+  install('rel10013', all);
+  t('DS-1998 and keeps the item for it alone once the rest have the row', named(), JSON.stringify([['tri__api', id, ['tri__web']]]));
   writeFileSync(webAsks, webWas);
+  set('tri__api');
+  install('rel10014', all);
+  const both = open(all)[0].id;
+  set('tri__api', has);
+  rmSync(cfgPath('tri__web'));
+  mkdirSync(cfgPath('tri__web'));
+  const kept = recheck('tri__api');
+  t('DS-1998 a pass that cannot read one repo\'s config keeps it on the item, says so, and takes the other off', `${named()} ${kept[0]?.startsWith(`needs-you: ask ${both} keeps ${GO} for web, whose config could not be read (`)} ${kept[1]}`,
+    `${JSON.stringify([['tri__api', both, ['tri__web']]])} true needs-you: ask ${both} no longer asks about ${GO} for api: the config now has it`);
+  rmSync(cfgPath('tri__web'), { recursive: true });
+  set('tri__web');
+  removeAsk(S('tri__api'), both);
+  install('rel10015', all);
+  t('DS-1998 AC4 the item marked done settles its row as an answer does', open(all).length, 0);
 
   // Items an earlier release raised, one per repo.
   template();

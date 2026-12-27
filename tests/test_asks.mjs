@@ -5,7 +5,7 @@ import { scratch } from './scratch.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 process.env.HOME = scratch('asks-home-');
-const { addAsk, readAsks, pruneAsks, settleAdmitted, answerAsk, answerOf, dueAsks, isDue, unlogged, markLogged, reviseDrift, settledNow } = await import('../desk/bin/asks.mjs');
+const { addAsk, readAsks, pruneAsks, settleAdmitted, answerAsk, answerOf, dueAsks, isDue, unlogged, markLogged, removeAsk, reviseDrift, settledNow } = await import('../desk/bin/asks.mjs');
 const { batchPaths } = await import('../desk/bin/desk-env.mjs');
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -96,6 +96,8 @@ const ch = scratch('asks-');
   const a = answerAsk(at('ask__one'), id, { chose: 'leave it' });
   t('DS-1998 AC4 the answer settles each named repo\'s rows in its own file', JSON.stringify([a.chose, settledNow(at('ask__one')), settledNow(at('ask__two')), readAsks(at('ask__one')).length]),
     JSON.stringify(['leave it', { '§3 a': 'text a' }, row_text, 0]));
+  const done = addAsk(at('ask__one'), 'config drift: done', Date.now(), { settles: 'drift', rows: ['§3 c'], rowText: { '§3 c': 'text c' }, repos: { ask__one: ['§3 c'], ask__two: ['§3 c'] } });
+  t('DS-1998 AC4 done settles each named repo\'s rows too', JSON.stringify([removeAsk(at('ask__one'), done.id), ...['ask__one', 'ask__two'].map((s) => settledNow(at(s))['§3 c'])]), '[true,"text c","text c"]');
   t('DS-1998 a revised drift ask keeps its id, and one no longer there is not added back', JSON.stringify([reviseDrift(at('ask__one'), id, { text: 'x', rows: ['§3 a'] }), readAsks(at('ask__one')).length]), '[false,0]');
 }
 

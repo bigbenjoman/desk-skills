@@ -151,15 +151,16 @@ export function answerAsk(stateDir, id, { chose, by = 'person', at = Date.now(),
 // it when answered }. Kept apart from `answered`, whose limit drops old ones.
 function settleRows(f, texts) { f.settled_rows = { ...f.settled_rows, ...texts }; }
 // The rows drift ask `a` names, settled in the file of each repo it names: `f`, open at `stateDir`, for that
-// repo itself. One with no `repos` names rows of the repo whose file it is in.
+// repo itself. One with no `repos` names rows of the repo whose file it is in. Every file is read before any
+// is written, so one that cannot be read settles none.
 function settleRepos(f, stateDir, a) {
   if (!a.repos) { settleRows(f, a.row_text); return; }
-  for (const [slug, rows] of Object.entries(a.repos)) {
-    const texts = Object.fromEntries(rows.filter((r) => r in a.row_text).map((r) => [r, a.row_text[r]]));
-    const dir = batchPaths(slug).state;
-    if (resolve(dir) === resolve(stateDir)) settleRows(f, texts);
-    else update(dir, (other) => settleRows(other, texts));
-  }
+  const named = Object.entries(a.repos).map(([slug, rows]) => ({ dir: batchPaths(slug).state,
+    texts: Object.fromEntries(rows.filter((r) => r in a.row_text).map((r) => [r, a.row_text[r]])) }));
+  const others = named.filter(({ dir }) => resolve(dir) !== resolve(stateDir));
+  for (const { dir } of others) fileOf(dir);
+  for (const { dir, texts } of others) update(dir, (other) => settleRows(other, texts));
+  for (const { dir, texts } of named) if (resolve(dir) === resolve(stateDir)) settleRows(f, texts);
 }
 // The rows settled in a repo's file, as they are: { row: text }.
 export const settledNow = (stateDir) => fileOf(stateDir)?.settled_rows ?? {};
@@ -194,13 +195,15 @@ export function answeredAsks(stateDir) {
 }
 
 // Removes ask `id`; whether it was there. With `until`, only while the ask still waits on exactly those,
-// decided under the lock: one asked again meanwhile with another `until` is kept.
+// decided under the lock: one asked again meanwhile with another `until` is kept. A config-drift ask is
+// removed only by the person's done, which settles its rows as an answer does.
 export function removeAsk(stateDir, id, { until = null } = {}) {
   const same = (a) => until == null || [...(a.until ?? [])].map(String).sort().join() === [...until].map(String).sort().join();
   return update(stateDir, (f) => {
-    const n = f.asks.length;
-    f.asks = f.asks.filter((a) => a.id !== id || !same(a));
-    return f.asks.length < n;
+    const gone = f.asks.filter((a) => a.id === id && same(a));
+    for (const a of gone) if (a.settles === 'drift' && a.row_text) settleRepos(f, stateDir, a);
+    f.asks = f.asks.filter((a) => !gone.includes(a));
+    return gone.length > 0;
   });
 }
 
