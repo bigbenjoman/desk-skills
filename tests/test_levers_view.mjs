@@ -411,6 +411,63 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('DS-1069 AC5 the lever page offers counting it on today’s code', [(html['lever-codex.html'] ?? '').includes('Count it on today’s code'), (html['lever-codex.html'] ?? '').includes('It also counts on today’s code every other trial a recount is holding, in every repo')].join(), 'true,true');
 }
 
+// DS-2035: each lever has one card in a repo for everything open on it, with its latest check, and a lever
+// testing more than two arms each arm's; a pair trial keeps a card of its own.
+{
+  const P = await import('../desk/bin/levers-page.mjs');
+  const ask = (id, daysAgo, o) => ({ v: 1, id, at: iso(daysAgo * DAY), repo: DS, kind: 'needs_you', actor: 'levers-evaluate', ...o });
+  const cards = (v) => v.panels.waiting.items.filter((i) => i.kind === 'lever');
+  const text = (h) => h.replace(/<[^>]+>/g, '');
+  const verdict = (pages) => pages['index.html'].split('<section class="verdict"')[1].split('</section>')[0];
+  const build = (levers, log, evals = []) => view(machine({ repos: REPOS.map((r) => (r.slug === DS ? { ...r, levers } : r)), files: { [`${DS}/levers.jsonl`]: jsonl(log), [`${DS}/lever-evals.jsonl`]: jsonl(evals) } }));
+
+  // A trial held for harm, then a recount that would leave it under half its tickets.
+  const two = [
+    ask('h', 2, { lever: 'memory', reason_code: 'held_for_harm', reason: 'memory in desk-skills is held for harm: fix tries read worse' }),
+    ask('r', 1, { lever: 'memory', reason_code: 'recount_review', lever_state: 'trial', reason: 'memory is on trial; count it on today\'s code or turn it off' }),
+  ];
+  const held = { ...evalRow('memory', { on: 45, off: 41 }), reason_code: 'adopt_conditions_unmet', reason: 'cost ratio 0.98× does not rule out 1.05×' };
+  const v = build('`auto`', two, [held]);
+  const [card, ...rest] = cards(v);
+  t('DS-2035 AC1 two open items on one lever are one card', j([card.lever, rest.length, v.panels.waiting.items.filter((i) => i.kind === 'lever').length, v.line.needs_you]), '["memory",0,1,1]');
+  t('DS-2035 AC2 it holds both questions, newest first, since the oldest was asked', j([card.asks.map((a) => a.reason_code), card.since]), j([['recount_review', 'held_for_harm'], iso(2 * DAY)]));
+  t('DS-2035 AC2 and every choice of either, once', j(card.choices.map((c) => c.choice)), '["accept-reset","off","trial"]');
+  t('DS-2035 it carries its latest check', j(card.check), j({ at: held.at, decision: 'hold', reason: held.reason }));
+  const pages = P.renderPages(v);
+  const top = verdict(pages);
+  t('DS-2035 AC1 the overview lists it once, and says one needs you', j([(top.match(/<li><span class="g s-needs">/g) ?? []).length, top.includes('1 needs you')]), '[1,true]');
+  t('DS-2035 the overview card gives the latest check and its reason', text(top).includes('Latest check, 15 Nov: Held. Cost ratio 0.98× does not rule out 1.05×.'), true);
+  const panel = pages['lever-memory.html'].split('id="decide-memory-desk-skills"')[1]?.split('</section>')[0] ?? '';
+  t('DS-2035 AC2 the open card reads both questions', two.every((a) => panel.includes(a.reason.slice(1).replace('\'', '&#39;'))), true);
+  t('DS-2035 AC2 and gives each choice its command', card.choices.every((c) => panel.includes(`data-copy="${c.command}"`)), true);
+  t('DS-2035 AC2 saying which commands answer them all', text(panel).includes('A levers decide command answers all 2 questions, and any other answers only its own.'), true);
+
+  // AC5: both arms past the minimum, and the latest check held it.
+  t('DS-2035 AC5 the overview says the lever was held and why', text(top).includes('memory has enough tickets, 45 with it on and 41 with it off, but the latest check held it: cost ratio 0.98× does not rule out 1.05×.'), true);
+  t('DS-2035 AC5 no page calls it ready', Object.values(pages).some((h) => /Ready to decide|is ready to decide|decides at the next check/.test(h)), false);
+  t('DS-2035 AC5 the Levers table says held too', text(pages['levers.html']).includes('The latest check held it: cost ratio 0.98× does not rule out 1.05×.'), true);
+  const short = P.renderPages(build('`auto`', [], [{ ...held, n: { on: 45, off: 29 } }]));
+  t('DS-2035 AC5 one short of the minimum is still nearest a decision, not held', j([text(verdict(short)).includes('memory is nearest a decision: 29 of 30'), verdict(short).includes('held it')]), '[true,false]');
+
+  // AC4: a worker model lever with an arm held, one stopped for harm and one never weighed.
+  const [a, b] = (await import('../desk/bin/lever-registry.mjs')).REGISTRY['worker-model'].values.filter((x) => x !== 'config');
+  const arm = (decision, reason) => ({ decision, reason_code: 'x', reason });
+  const wm = (o) => ({ ...evalRow('worker-model', { on: 45, off: 41 }), ...o });
+  const stopped = { v: 1, id: 's', at: iso(3 * DAY), repo: DS, lever: 'worker-model', kind: 'arm_stop', arm: b, actor: 'levers-evaluate', reason_code: 'arm_stopped_for_harm', state_id: null, eval_id: 'evl_old', reason: 'stopped. The other arms keep drawing' };
+  const armed = build('`auto` `trial:worker-model`', [stopped, ask('w', 1, { lever: 'worker-model', reason_code: 'held_for_harm', reason: 'worker-model is held for harm' })], [
+    wm({ at: iso(3 * DAY), eval_id: 'evl_old', reason: 'older', values: { [a]: arm('hold', 'older sonnet reason'), [b]: arm('hold', 'acceptance reads worse on the lever\'s arm') } }),
+    wm({ at: iso(2 * HOUR), eval_id: 'evl_new', reason: `${a} against config: cost does not rule out 1.05×`, values: { [a]: arm('hold', 'cost does not rule out 1.05×') } }),
+  ]);
+  t('DS-2035 AC4 each arm has its latest result and reason, a stopped one the check that stopped it', j(cards(armed)[0].arms), j([
+    { arm: 'config', baseline: true }, { arm: a, at: iso(2 * HOUR), decision: 'hold', reason: 'cost does not rule out 1.05×' },
+    { arm: b, at: iso(3 * DAY), decision: 'stopped', reason: 'acceptance reads worse on the lever\'s arm' }]));
+  t('DS-2035 AC4 the overview card reads each arm\'s line, its reason once', j([...verdict(P.renderPages(armed)).split('<ul class="checks">')[1].split('</ul>')[0].matchAll(/<li>(.*?)<\/li>/g)].map((m) => text(m[1]))), j([
+    'Latest check, 15 Nov: Held.', 'config: The baseline the other arms are measured against.', `${a}: Held, 15 Nov. Cost does not rule out 1.05×.`, `${b}: Stopped for harm, 12 Nov. Acceptance reads worse on the lever&#39;s arm.`]));
+  const threshold = cards(build('`auto`', [ask('t', 1, { lever: 'handoff-threshold', reason_code: 'held_for_harm', reason: 'held' })]))[0];
+  t('DS-2035 AC4 an arm no check has weighed says there is no result', j(P.checkLines(threshold, 'UTC').map((l) => `${l.head}: ${l.text}`)), j(['config: The baseline the other arms are measured against.', '20: No result yet.', '30: No result yet.', '45: No result yet.']));
+  t('DS-2035 a trial drawing two arms has no arm lines', cards(build(`\`auto\` \`trial:worker-model=${a}\``, [ask('w', 1, { lever: 'worker-model', reason_code: 'held_for_harm', reason: 'held' })]))[0].arms, undefined);
+}
+
 // An auto repo whose lever log cannot be read as far as the assignment's item is one item saying the
 // repo cannot be assigned trial arms.
 {

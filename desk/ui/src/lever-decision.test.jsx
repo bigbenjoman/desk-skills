@@ -152,6 +152,21 @@ describe('the Inbox lever item', () => {
     expect(screen.queryByRole('button', { name: 'Undo this decision' })).toBeNull();
   });
 
+  it('DS-2035 AC2 a lever with two questions shows both, its latest check, and a command to copy beside the choices', async () => {
+    const RESET = 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset';
+    const card = { ...CODEX, asks: [{ at: new Date(Date.now() - 3_600_000).toISOString(), text: 'counted again' }, { at: CODEX.since, text: 'held for harm' }],
+      checks: [{ head: 'Latest check, 26 Dec', text: 'Held. Too few audits.' }], commands: [{ title: 'Count it on today’s code', does: 'Keeps testing codex.', command: RESET }] };
+    const s = server();
+    s.get.mockImplementation(async () => json({ ...LIST, items: [card] }));
+    await open(s);
+    expect([...document.querySelectorAll('[data-evidence]')].map((e) => e.textContent)).toEqual(['Asked 1h 0m agocounted again', 'Asked 1d 9h agoheld for harm']);
+    expect(document.querySelector('[data-checks]').textContent).toBe('Latest check, 26 Dec: Held. Too few audits.');
+    const commands = document.querySelector('[data-commands]');
+    expect(commands.querySelector('code').textContent).toBe(RESET);
+    expect(within(commands).getByRole('button', { name: `Copy ${RESET}` })).toBeTruthy();
+    expect([...document.querySelectorAll('input[type="radio"]')].map((r) => r.value)).toEqual(['off', 'trial', 'everywhere']);
+  });
+
   it('AC10 Undo this decision runs levers undo and shows its output as written', async () => {
     const s = await open(server({ 'acme__ai-agents': { undo: { exit: 0, stdout: 'levers: ai-agents codex: put back to trial\n', stderr: '' } } }));
     choose('Keep codex off in ai-agents');

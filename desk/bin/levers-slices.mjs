@@ -144,7 +144,7 @@ function problemsOf(view) {
 }
 
 // What the overview leads with: the lever nearest a decision (the largest share of its minimum in the
-// smaller arm), how many levers are being tested, kept, turned off by desk and on by hand, and every
+// smaller arm; `hold` is why the latest evaluation held one past it), how many levers are being tested, kept, turned off by desk and on by hand, and every
 // problem, the first as `problem`. A repo not enrolled is left out, as the levers slice leaves it out.
 export function verdictOf(view) {
   const { testing, kept, reverted, ranked } = leverTally(view.repos, view.panels.board.levers ?? []);
@@ -152,7 +152,7 @@ export function verdictOf(view) {
   const problems = problemsOf(view);
   return {
     state: view.line.state,
-    lead: lead ? { lever: lead.lever, repo: lead.repo, n: lead.sample.n, min: lead.sample.min, on: lead.sample.on, off: lead.sample.off, ready: lead.sample.n >= lead.sample.min, next: lead.next ?? null } : null,
+    lead: lead ? { lever: lead.lever, repo: lead.repo, n: lead.sample.n, min: lead.sample.min, on: lead.sample.on, off: lead.sample.off, ready: lead.sample.n >= lead.sample.min && !lead.hold, hold: lead.hold ?? null, next: lead.next ?? null } : null,
     testing: testing.length, kept: kept.length,
     reverted: reverted.length, reverted_levers: reverted, pinned: (view.panels.status.pinned ?? []).length,
     needs_you: (view.panels.waiting.items ?? []).filter((i) => i.kind === 'lever').length,
@@ -181,7 +181,7 @@ const NOT_COUNTED = 'not recorded by the latest evaluation';
 const COUNTS = ['on', 'off', 'n', 'min'];
 function tableCell(c) {
   const cell = {
-    ...pick(c, ['repo', 'state', 'status', 'why', 'note', 'stale', 'turned_off_at', 'as_of', 'decision', 'reason', 'next', 'guardrail_chip', 'share_only']),
+    ...pick(c, ['repo', 'state', 'status', 'why', 'note', 'stale', 'turned_off_at', 'as_of', 'decision', 'reason', 'hold', 'next', 'guardrail_chip', 'share_only']),
     ...(c.sample ? pick(c.sample, COUNTS) : {}),
     ...(c.effect ? { effect: pick(c.effect, ['metric', 'unit', 'est', 'lo90', 'hi90', 'verdict', 'label']) } : {}),
     ...(c.cost ? { cost: pick(c.cost, ['ratio', 'lo90', 'hi90', 'margin', 'verdict', 'label', 'saving_usd']) } : {}),

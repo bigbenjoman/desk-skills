@@ -349,7 +349,9 @@ function verdictCard(s) {
       : l.state !== 'early' && l.cheaper_pct != null ? 'Last week, tickets cost about what they did before levers.' : 'Too early to tell.';
     head = good && bad ? `${good}. ${cap(bad)}.` : good ? `${good}.` : bad ? `${cap(bad)}.` : none;
     const lead = v.lead;
-    const leadText = !lead ? '' : lead.ready
+    const leadText = !lead ? '' : lead.hold
+      ? `${lead.lever} has enough tickets, ${lead.on} with it on and ${lead.off} with it off, but the latest check held it: ${holdWhy(lead)}`
+      : lead.ready
       ? `${lead.lever} is ready to decide: ${plural(lead.on, 'ticket')} with it on, ${lead.off} with it off. desk decides at the next check.`
       : `${lead.lever} is nearest a decision: ${lead.n} of ${lead.min} merged tickets on its smaller side.`;
     const more = v.testing - (lead ? 1 : 0);
@@ -361,16 +363,40 @@ function verdictCard(s) {
     ];
     body = `${esc(leadText)}${counts.length ? ` ${esc(sentence(cap(andList(counts))))}` : ''}`.trim();
   }
-  return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">${esc(head)}</h2>${body ? `<p>${body}</p>` : ''}${asksList(waiting)}${problemLink(v)}</section>`;
+  return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">${esc(head)}</h2>${body ? `<p>${body}</p>` : ''}${asksList(waiting, s.tz)}${problemLink(v)}</section>`;
 }
+// Why the latest check held a lever whose arms are both past the minimum, as a sentence's end.
+const holdWhy = (x) => sentence(x.hold.reason ?? 'no reason was recorded');
 
-// One line per lever waiting on Ben, with the command that decides it; "Nothing needs you" once.
-function asksList(waiting) {
+// What desk's latest check found for card `a` (levers-view.mjs latestCheck), a line each: the check itself,
+// then each arm of a lever testing more than two. The check's reason is left to the arm it is about, where an
+// arm's line gives it. -> [{ head, text }]
+const RESULT = Object.freeze({ hold: 'Held', adopt: 'Kept', settle: 'Settled', revert: 'Turned off' });
+const ARM_RESULT = Object.freeze({ hold: 'Held', adopt: 'Passed', revert: 'Failed', stopped: 'Stopped for harm' });
+export function checkLines(a, tz) {
+  const arms = a.arms ?? [];
+  const why = (reason) => (reason ? ` ${sentence(cap(reason))}` : '');
+  const c = a.check;
+  return [
+    ...(c ? [{ head: `Latest check, ${dayMonth(c.at, tz)}`, text: `${RESULT[c.decision] ?? 'No decision recorded'}.${why(arms.some((x) => x.reason && c.reason?.includes(x.reason)) ? null : c.reason)}` }] : []),
+    ...arms.map((x) => ({ head: x.arm, text: x.baseline ? 'The baseline the other arms are measured against.'
+      : x.decision ? `${ARM_RESULT[x.decision] ?? cap(x.decision)}, ${dayMonth(x.at, tz)}.${why(x.reason)}` : 'No result yet.' })),
+  ];
+}
+const checksHtml = (a, tz) => {
+  const lines = checkLines(a, tz);
+  return lines.length ? `<ul class="checks">${lines.map((l) => `<li><span class="b5">${esc(l.head)}:</span> ${esc(l.text)}</li>`).join('')}</ul>` : '';
+};
+
+// One card per lever or pair waiting on Ben, with the commands that decide it and its latest check;
+// "Nothing needs you" once.
+function asksList(waiting, tz) {
   return waiting.length
     ? `<ul class="asks">${waiting.map((a) => {
       const page = a.lever ?? a.levers?.[0];
       const cmds = a.choices?.length ? a.choices.map((c) => `<code class="mono">${esc(c.command)}</code>`).join(' or ') : `<code class="mono">${esc(a.command)}</code>`;
-      return `<li><span class="g s-needs">◆</span><span>${esc(askHead(a))} Run ${cmds} to decide.${page ? ` <a class="lnk" href="${leverFile(page)}#${decideId({ lever: page, repo: a.repo })}">See ${esc(a.lever ?? andList(a.levers))}</a>` : ''}</span></li>`;
+      const open = a.asks?.length > 1 ? ` ${a.asks.length} questions are open on it.` : '';
+      return `<li><span class="g s-needs">◆</span><div>${esc(askHead(a))}${open} Run ${cmds} to decide.${page ? ` <a class="lnk" href="${leverFile(page)}#${decideId({ ...a, lever: page })}">See ${esc(a.lever ?? andList(a.levers))}</a>` : ''}${checksHtml(a, tz)}</div></li>`;
     }).join('')}</ul>`
     : '<p class="note">Nothing needs you.</p>';
 }
@@ -389,7 +415,7 @@ function startCard(s, repos) {
   const problem = v.problem ? `<p>${esc(cap(problemWords(v.problem)))}.</p>` : '';
   const broken = v.state === 'broken' ? `<p>${brokenWords(s.line ?? {})}</p>` : '';
   return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">No lever trial is running in ${esc(names)}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${rows}.</h2>`
-    + `${problem}${broken}<p>With auto, desk tests the levers the row doesn’t name on half of new tickets, and any it names stay on for every ticket.</p><ul class="asks">${each}</ul>${asksList(waiting)}${problemLink(v)}</section>`;
+    + `${problem}${broken}<p>With auto, desk tests the levers the row doesn’t name on half of new tickets, and any it names stay on for every ticket.</p><ul class="asks">${each}</ul>${asksList(waiting, s.tz)}${problemLink(v)}</section>`;
 }
 
 const INFO_ICON = '<svg class="ic muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>';
@@ -504,7 +530,8 @@ const sampled = (c) => c.n !== undefined || c.min !== undefined;
 const offDate = (c, tz) => (c.turned_off_at ? dayMonth(c.turned_off_at, tz) : null);
 
 // One lever's standing from its cells (enrolled repos only) and the levers waiting on Ben: its group,
-// its main cell (kept first, then the largest sample) and whether it waits on him.
+// its main cell (kept first, then the largest sample), whether it waits on him, and, with both sides past
+// the minimum, why the latest check held it (`hold`) or that it is ready to decide.
 function leverRow(l, waiting) {
   const cells = l.cells ?? [];
   const evald = cells.filter(sampled);
@@ -515,7 +542,8 @@ function leverRow(l, waiting) {
         : cells.length && cells.every((c) => c.state === 'error') ? 'error' : 'off';
   const pick = group === 'testing' ? evald.filter((c) => TESTING_STATES.includes(c.state)) : evald;
   const main = [...pick].sort((a, b) => (KEPT.includes(b.state) - KEPT.includes(a.state)) || ((b.n ?? -1) - (a.n ?? -1)))[0] ?? null;
-  return { lever: l.lever, layer: l.layer, min: l.min, cells, group, main, needs, ready: group === 'testing' && main?.n != null && main.min != null && main.n >= main.min };
+  const hold = (group === 'testing' && main?.hold) || null;
+  return { lever: l.lever, layer: l.layer, min: l.min, cells, group, main, needs, hold, ready: group === 'testing' && !hold && main?.n != null && main.min != null && main.n >= main.min };
 }
 
 // The cells of the repos where a lever is eligible but draws no ticket, and whether that is all its
@@ -533,7 +561,7 @@ const NEEDS_BADGE = '<span class="badge b-needs"><span class="g">◆</span>Needs
 
 function statusBadges(r, tz) {
   const b = [];
-  if (r.group === 'testing') b.push(r.ready ? '<span class="badge b-out"><span class="dot run"></span>Ready to decide</span>' : badge('testing'));
+  if (r.group === 'testing') b.push(r.ready ? '<span class="badge b-out"><span class="dot run"></span>Ready to decide</span>' : badge('testing', r.hold ? ' · held' : ''));
   else if (r.group === 'kept') b.push(badge('kept', r.main?.as_of ? ` · ${dayMonth(r.main.as_of, tz)}` : ''));
   else if (r.group === 'pinned') b.push(badge('by_hand'));
   else if (r.group === 'error') b.push(badge('error'));
@@ -575,7 +603,7 @@ function seesBase(r) {
   const faster = c?.time?.ratio != null ? Math.round((1 - c.time.ratio) * 100) : null;
   const so = [...(cheaper ? [`${Math.abs(cheaper)}% ${cheaper > 0 ? 'cheaper' : 'dearer'}`] : []), ...(faster ? [`${Math.abs(faster)}% ${faster > 0 ? 'faster' : 'slower'}`] : [])];
   if (r.group === 'testing') {
-    if (r.ready) return `Both sides have enough.${so.length ? ` So far ${so.join(' and ')} with it on.` : ''} desk decides at the next check.`;
+    if (r.ready || r.hold) return `Both sides have enough.${so.length ? ` So far ${so.join(' and ')} with it on.` : ''} ${r.hold ? `The latest check held it: ${holdWhy(r)}` : 'desk decides at the next check.'}`;
     const side = c.on != null && c.off != null ? (c.on <= c.off ? 'with it on' : 'with it off') : 'on the smaller side';
     return c.n == null ? `Too early: the sample isn’t recorded yet, and it needs ${c.min ?? DASH}.` : `Too early: ${c.n} of ${c.min} merged tickets ${side}.`;
   }
@@ -610,7 +638,7 @@ function leversBody(s, view) {
   const waiting = leverItems(view.panels.waiting?.items);
   const rows = (s.levers ?? []).map((l) => leverRow(l, waiting));
   const row = (r) => `<tr${r.ready ? ' class="hot"' : ''} data-lever="${esc(r.lever)}"><td class="lcell"><a class="lname" href="${leverFile(r.lever)}">${esc(r.lever)}</a>${WHAT[r.lever] ? `<div class="note">${esc(WHAT[r.lever])}</div>` : ''}</td>`
-    + `<td><div class="badges">${statusBadges(r, tz)}</div></td><td>${ticketsCell(r)}</td><td class="${r.group === 'testing' && !r.ready ? 'muted' : ''}">${esc(seesWords(r))}</td>`
+    + `<td><div class="badges">${statusBadges(r, tz)}</div></td><td>${ticketsCell(r)}</td><td class="${r.group === 'testing' && !r.ready && !r.hold ? 'muted' : ''}">${esc(seesWords(r))}</td>`
     + `<td class="chev"><a href="${leverFile(r.lever)}" tabindex="-1" aria-hidden="true">${CHEVRON}</a></td></tr>`;
   const groups = GROUPS.map(([g, label, empty]) => {
     const mine = rows.filter((r) => (g === 'off' ? r.group === 'off' || r.group === 'error' : r.group === g));
@@ -645,7 +673,8 @@ const OFF = Object.freeze({
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
   'progress-budget': 'Fix tries stop at their fixed counts, whether or not each made progress',
 });
-const decideId = (a) => `decide-${idPart(a.lever)}-${idPart(a.repo)}`;
+// A pair's panel is on each of its levers' pages, beside any card of the lever's own, so it is named by the pair.
+const decideId = (a) => `decide-${idPart(a.pair ?? a.lever)}-${idPart(a.repo)}`;
 
 function choiceHtml(choice, title, does, command) {
   const label = `Copy the ${title.toLowerCase().replace(/\s+/g, '-')} command`;
@@ -653,36 +682,58 @@ function choiceHtml(choice, title, does, command) {
     + `<div class="choice-cmd"><code class="mono cmd">${esc(command)}</code><button type="button" class="btn out xs copy" data-copy="${esc(command)}" data-label="${esc(label)}" aria-label="${esc(label)}">Copy</button></div></div>`;
 }
 
-// One choice of `a` (a needs-you item), as its title, what it does and its command with a Copy button.
-function choiceCard(lever, a, { choice, command }) {
+// One choice of card `a` on `lever`, in words: its title and what it does.
+export function choiceWords(lever, a, choice) {
   if (a.pair) {
     const levers = andList(a.levers ?? []);
-    return choice === 'trial' ? choiceHtml(choice, 'Test it again', `Starts a new trial of ${levers} together in ${a.repo}.`, command)
-      : choiceHtml(choice, 'Leave it ended', `${cap(levers)} stay on, each alone, in ${a.repo}.`, command);
+    return choice === 'trial' ? { title: 'Test it again', does: `Starts a new trial of ${levers} together in ${a.repo}.` }
+      : { title: 'Leave it ended', does: `${cap(levers)} stay on, each alone, in ${a.repo}.` };
   }
-  if (choice === 'accept-reset') return choiceHtml(choice, 'Count it on today’s code', `Keeps testing ${lever} in ${a.repo}, its tickets counted again on the code each ran on from now. It also counts on today’s code every other trial a recount is holding, in every repo, not only this one.`, command);
-  if (choice === 'off') return choiceHtml(choice, 'Keep it off', `${OFF[lever] ?? `${cap(lever)} stays off`} in ${a.repo}. You can test it again whenever you like.`, command);
+  if (choice === 'accept-reset') return { title: 'Count it on today’s code', does: `Keeps testing ${lever} in ${a.repo}, its tickets counted again on the code each ran on from now. It also counts on today’s code every other trial a recount is holding, in every repo, not only this one.` };
+  if (choice.startsWith('clear ')) {
+    const arm = choice.slice('clear '.length);
+    return { title: `Clear ${arm}`, does: `New tickets in ${a.repo} can run on ${arm} again, its checks counted from now. Any other stopped arm stays stopped.` };
+  }
+  if (choice === 'off') return { title: 'Keep it off', does: `${OFF[lever] ?? `${cap(lever)} stays off`} in ${a.repo}. You can test it again whenever you like.` };
   if (choice === 'trial') {
     const times = a.reverts === 1 ? ' This is the first time desk turned it off.' : a.reverts > 1 ? ` desk has turned it off ${a.reverts} times.` : '';
-    return choiceHtml(choice, 'Test it again', `Starts a new test${a.min ? ` at 0 of ${a.min} tickets` : ''}.${times}${a.freezes_next ? ' If desk turns it off again, it stays off until you turn it back on.' : ''}`, command);
+    return { title: 'Test it again', does: `Starts a new test${a.min ? ` at 0 of ${a.min} tickets` : ''}.${times}${a.freezes_next ? ' If desk turns it off again, it stays off until you turn it back on.' : ''}` };
   }
-  if (choice === a.baseline) return choiceHtml(choice, `Keep it on ${choice}`, `Every ticket in ${a.repo} runs on ${choice}, as it does with no test. You can test it again whenever you like.`, command);
-  return choiceHtml(choice, `Set it to ${choice}`, `Every ticket in ${a.repo} runs on ${choice}.`, command);
+  if (choice === a.baseline) return { title: `Keep it on ${choice}`, does: `Every ticket in ${a.repo} runs on ${choice}, as it does with no test. You can test it again whenever you like.` };
+  return { title: `Set it to ${choice}`, does: `Every ticket in ${a.repo} runs on ${choice}.` };
+}
+// That choice with its command and a Copy button.
+function choiceCard(lever, a, { choice, command }) {
+  const { title, does } = choiceWords(lever, a, choice);
+  return choiceHtml(choice, title, does, command);
 }
 
-// The panel for a needs-you item on a lever: why desk is asking, the evidence, each choice with its
+// Whether `command` is a `levers decide`, which answers every question open on its card at once; any other
+// (a recount accepted, an arm cleared) answers only the question that offers it (lever-log.mjs spendsNeedsYou).
+export const decides = (command) => String(command).startsWith('levers decide ');
+
+// One question of a card: why desk is asking, dated where the card has several, and its evidence.
+function askHtml(q, layer, tz, dated) {
+  const why = q.step && q.ticket
+    ? `On ${esc(q.ticket)} a worker ran a command that included <span class="key">${esc(q.step.step)}</span>, and the command exited ${esc(q.step.exit)}. desk counts that as the lever’s own step failing, so it turned the lever off. Nothing about ${layer === 'quality-risk' ? 'review quality' : 'what it saves'} was measured.`
+    : q.text ? esc(sentence(cap(q.text))) : '';
+  const ev = q.evidence ? `<p class="note">Evidence: <span class="mono">${esc(q.evidence.file)}</span>${q.evidence.line != null ? `, line ${esc(q.evidence.line)}` : ''}</p>` : '';
+  return `${why ? `<p class="decide-why">${dated ? `<span class="b5">Asked ${esc(when(q.at, tz))}:</span> ` : ''}${why}</p>` : ''}${ev}`;
+}
+
+// The panel for a lever's or pair's card: each question open on it, the latest check, each choice with its
 // command, and what holds until Ben chooses.
-function decisionPanel(lever, layer, a) {
+function decisionPanel(lever, layer, a, tz) {
   const head = askHead({ ...a, lever: a.lever ?? lever });
-  const why = a.step && a.ticket
-    ? `On ${esc(a.ticket)} a worker ran a command that included <span class="key">${esc(a.step.step)}</span>, and the command exited ${esc(a.step.exit)}. desk counts that as the lever’s own step failing, so it turned the lever off. Nothing about ${layer === 'quality-risk' ? 'review quality' : 'what it saves'} was measured.`
-    : a.text ? esc(sentence(cap(a.text))) : '';
-  const ev = a.evidence ? `<p class="note">Evidence: <span class="mono">${esc(a.evidence.file)}</span>${a.evidence.line != null ? `, line ${esc(a.evidence.line)}` : ''}</p>` : '';
+  const asks = a.asks ?? [a];
+  const many = asks.length > 1;
   const until = a.turned_off ? `Until you choose, ${esc(lever)} stays ${a.baseline ? `on ${esc(a.baseline)}` : 'off'}. ` : '';
-  const id = decideId({ lever: a.lever ?? lever, repo: a.repo });
-  const choices = a.choices?.length ? `<div class="choices">${a.choices.map((c) => choiceCard(lever, a, c)).join('')}</div><p class="note">${until}Run ${a.choices.length === 2 ? 'either command' : 'one of these commands'} in a terminal, and this page updates on the next build.</p>`
+  const answers = !many ? '' : a.choices?.every((c) => decides(c.command)) ? ` Any of them answers all ${asks.length} questions.`
+    : ` A <span class="mono">levers decide</span> command answers all ${asks.length} questions, and any other answers only its own.`;
+  const id = decideId({ ...a, lever: a.lever ?? lever });
+  const choices = a.choices?.length ? `<div class="choices">${a.choices.map((c) => choiceCard(lever, a, c)).join('')}</div><p class="note">${until}Run ${a.choices.length === 2 ? 'either command' : 'one of these commands'} in a terminal, and this page updates on the next build.${answers}</p>`
     : `<p class="note">Run <code class="mono">${esc(a.command)}</code> to decide.</p>`;
-  return `<section class="decide" id="${id}" aria-labelledby="${id}-h"><h3 id="${id}-h">${esc(head)}</h3>${why ? `<p class="decide-why">${why}</p>` : ''}${ev}${choices}</section>`;
+  return `<section class="decide" id="${id}" aria-labelledby="${id}-h"><h3 id="${id}-h">${esc(head)}</h3>${asks.map((q) => askHtml(q, layer, tz, many)).join('')}${checksHtml(a, tz)}${choices}</section>`;
 }
 
 // A check's name as the lever page lists it.
@@ -839,7 +890,7 @@ function benchTable(lever, p) {
 function leverHeadline(s, r) {
   const c = r.main;
   const keepRule = `keeping ${s.lever} only if tickets with it cost less and nothing got worse`;
-  if (r.group === 'testing') return withEligible(r, r.ready ? `Both sides have enough tickets. desk decides at the next check, ${keepRule}.` : `Too early to tell: ${c?.n ?? 0} of ${c?.min ?? s.min ?? DASH} merged tickets on the smaller side so far.`);
+  if (r.group === 'testing') return withEligible(r, r.hold ? `Both sides have enough tickets, but the latest check held it: ${holdWhy(r)}` : r.ready ? `Both sides have enough tickets. desk decides at the next check, ${keepRule}.` : `Too early to tell: ${c?.n ?? 0} of ${c?.min ?? s.min ?? DASH} merged tickets on the smaller side so far.`);
   if (r.group === 'kept') return withEligible(r, `desk kept ${s.lever}${c?.repo ? ` in ${c.repo}` : ''}.`);
   if (r.group === 'pinned') return withEligible(r, 'On by hand, so desk shows before and after, not a test.');
   return sentence(seesWords(r));
@@ -921,7 +972,7 @@ function leverBody(s, view) {
   const intro = `<section class="verdict" aria-labelledby="vh">${WHAT[s.lever] ? `<p class="lead">${esc(WHAT[s.lever])}</p>` : ''}<h2 id="vh">${esc(holds ? leverHeadline(s, r) : modeSentence(r.cells))}</h2></section>`;
   const stats = leverStats(r.main, REGISTRY[s.lever]?.model === 'text');
   const measured = `<section aria-labelledby="mr"><div class="sec-h"><h2 id="mr">Measured results</h2>${stats && r.main?.repo ? `<span class="sub">in ${esc(r.main.repo)}</span>` : ''}</div>${stats ? `<div class="verdict">${stats}</div>` : '<p class="note">Nothing measured yet.</p>'}</section>`;
-  const decide = waiting.map((a) => decisionPanel(s.lever, s.layer, a)).join('');
+  const decide = waiting.map((a) => decisionPanel(s.lever, s.layer, a, tz)).join('');
   const sampledCells = (s.cells ?? []).filter((c) => c.sample);
   const started = (repo) => (s.changes ?? []).filter((e) => e.repo === repo && e.kind === 'transition' && e.to === 'trial').map((e) => e.at).sort()[0];
   const tickets = sampledCells.length
@@ -1260,6 +1311,8 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .verdict .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
 .asks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .asks li{display:flex;gap:8px;font-size:14px;line-height:21px}
+.checks{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:2px}
+.checks li{display:block;font-size:12.5px;line-height:18px;color:var(--muted-fg);overflow-wrap:anywhere}
 .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
 .tile{padding:16px;display:flex;flex-direction:column;gap:6px;min-height:136px;text-decoration:none;color:inherit}
 .tile:hover{border-color:var(--ring)}

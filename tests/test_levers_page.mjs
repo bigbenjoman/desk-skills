@@ -751,12 +751,22 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   };
   const want = j([`off|Leave it ended|Codex and review-reuse stay on, each alone, in desk-skills.|levers decide desk-skills ${KEY} off`,
     `trial|Test it again|Starts a new trial of codex and review-reuse together in desk-skills.|levers decide desk-skills ${KEY} trial`]);
-  t('DS-1084 the codex page shows the pair\'s two choices, each with its command', j(cardsOn('lever-codex.html', 'codex')), want);
-  t('DS-1084 the review-reuse page shows them too', j(cardsOn('lever-review-reuse.html', 'review-reuse')), want);
+  t('DS-1084 the codex page shows the pair\'s two choices, each with its command', j(cardsOn('lever-codex.html', 'codex-review-reuse')), want);
+  t('DS-1084 the review-reuse page shows them too', j(cardsOn('lever-review-reuse.html', 'codex-review-reuse')), want);
   const ask = mainOf(pages['index.html']).split('<ul class="asks">')[1]?.split('</ul>')[0] ?? '';
   t('DS-1084 AC5 the Overview line gives both commands', [ask.includes(`<code class="mono">levers decide desk-skills ${KEY} off</code> or <code class="mono">levers decide desk-skills ${KEY} trial</code>`), ask.includes('needs-you list')].join(' '), 'true false');
-  t('DS-1084 AC5 and links the codex page\'s decision', ask.includes('href="lever-codex.html#decide-codex-desk-skills"'), true);
+  t('DS-1084 AC5 and links the pair\'s decision on the codex page', ask.includes('href="lever-codex.html#decide-codex-review-reuse-desk-skills"'), true);
+  // DS-2035 AC3: beside each lever's own card the pair keeps its own, each linked to its own panel.
+  const own = ['codex', 'review-reuse'].map((lever) => ({ kind: 'lever', repo: 'desk-skills', lever, text: `${lever} asks`, command: 'needs-you list desk-skills', choices: [{ choice: 'off', command: `levers decide desk-skills ${lever} off` }] }));
+  paired.panels.waiting.items.push(...own);
+  const all = P.renderPages(paired);
+  const links = [...mainOf(all['index.html']).split('<ul class="asks">')[1].split('</ul>')[0].matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+  t('DS-2035 AC3 a pair and its two levers are three cards', j(links), j(['lever-codex.html#decide-codex-review-reuse-desk-skills', 'lever-codex.html#decide-codex-desk-skills', 'lever-review-reuse.html#decide-review-reuse-desk-skills']));
+  t('DS-2035 AC3 and each link lands on one panel', links.every((l) => { const [f, id] = l.split('#'); return count(all[f], new RegExp(`id="${id}"`, 'g')) === 1; }), true);
 }
+// DS-2035 AC2: a stopped arm's choice reads as clearing it, not as a value to set the lever to.
+t('DS-2035 AC2 a clear choice says what it does', j(P.choiceWords('worker-model', { repo: 'desk-skills', baseline: 'config' }, 'clear sonnet')),
+  j({ title: 'Clear sonnet', does: 'New tickets in desk-skills can run on sonnet again, its checks counted from now. Any other stopped arm stays stopped.' }));
 
 // Show more hides only its own summary once open, never a nested fold's.
 {
