@@ -1,19 +1,23 @@
 #!/usr/bin/env node
-// The config rows a desk release added that a repo's config lacks, put on that repo's needs-you list
-// as one ask, so a release installed mid-batch (install.sh, run by hand or by maintenance.mjs's
+// The config rows a desk release added that the configured repos' configs lack, put on needs-you as one
+// ask for them all, so a release installed mid-batch (install.sh, run by hand or by maintenance.mjs's
 // auto-release) does not go unnoticed until a ticket parks on a missing row. install.sh runs it last:
 //   node drift-asks.mjs [<installed commit>]   for each configured repo: write each row `desk-env drift`
 //                                              calls MISSING that desk can set itself (considered), noted
-//                                              and logged as desk's decision, correct one an earlier
-//                                              install set wrongly (wrongFills), and put the rest, which
-//                                              need the person, on its needs-you list as one ask
-// The ask carries the rows (`rows`, settles 'drift'), so the next install replaces it and a pass drops
-// it once the config has them all (pass.mjs, settleDrift). Answered, it settles its rows (asks.mjs,
-// settledRows): one still missing is asked again only once the template's text for it changes.
+//                                              and logged as desk's decision, and correct one an earlier
+//                                              install set wrongly (wrongFills); the rest, which need the
+//                                              person, go on needs-you as one ask, each row with the repos
+//                                              that lack it, in the file of the first repo it names
+// The ask carries its rows and repos (`rows`, `repos`, settles 'drift'). A repo that gets a row leaves the
+// ask, which goes once none is left (recheckDrift, each pass, and the next install); a row or a repo it did
+// not ask about makes a new one. Answered, it settles its rows in every repo it names (asks.mjs answerAsk):
+// one still missing is asked again only once the template's text for it changes.
 import {
   addAsk,
   readAsks,
+  reviseDrift,
   settleDrift,
+  settledNow,
   settledRows,
 } from './asks.mjs';
 import {
@@ -139,6 +143,17 @@ function wrongFills(config) {
     .map((r) => ({ m: { section: r.section, label: `"${r.label}"` }, ...r.whenMissing, was: r.default }));
 }
 
+// The §4 command rows `none` leaves as they read while unset: what desk does without each, and how to turn
+// it on. `related` is the §4 Related lint items to propose (desk-env wholeLintRuns).
+const COMMAND_ROWS = {
+  'related-lint-cmd': (related) => ({ kept: "a worker's self-check runs §4 Lint in full",
+    on: related.length ? `set it to ${related.join(' and ')}, which lints only the changed files` : 'set it to the linter command that takes the files to lint as arguments, e.g. pnpm exec eslint --max-warnings=0' }),
+  'tz-test-cmd': () => ({ kept: 'a worker reports a criterion about a time zone as not verifiable here',
+    on: 'set it to one item for each time zone the tests run under, e.g. America/New_York: pnpm jest' }),
+  'format-cmd': () => ({ kept: 'desk runs no formatter after a base merge',
+    on: "set it to the command that rewrites files to the formatter's style, e.g. pnpm prettier --write ." }),
+};
+
 // The value desk takes for MISSING row `m` itself, as { value, why }, { leave: true } for a row whose
 // absence is right (it falls back to the machine profile), or null where it needs the person:
 // - a §3 standing row whose value restates what desk does while it is unset (desk-env standingKeep):
@@ -147,14 +162,16 @@ function wrongFills(config) {
 //   whenMissing, or an on/off behaviour row this machine's profile or release channel sets): what the
 //   schema gives for it, or left out;
 // - any other §3 permission: `no`, which a row the config lacks already reads as, so nothing is widened;
-// - any other row with a default, which already applies while it is unset: that default;
+// - any other row with a default, which already applies while it is unset: that default, an array where it
+//   holds several values;
+// - §4 Related lint, Timezone tests and Format: `none`, which each reads as while unset, saying how to turn it on;
 // - §4 Test sign-in: a user the repo's seed files create, for its one app (devDirs, the §4 Dev server
 //   items' directories, '.' for the root). An email a seed file creates is read, not guessed.
 // - §4 Stale-check paths: `none`, what desk did before the row existed, in every case; where the branch
 //   need not be up to date (upToDate() is not true) and step 1's candidate files exist, the reason
 //   names them, so turning them on stays the person's choice.
 // A value that widens what workers may do, spends, or names a person is never one of these.
-export function considered(m, { root = null, devDirs = [], upToDate = () => null } = {}) {
+export function considered(m, { root = null, devDirs = [], upToDate = () => null, relatedLint = [] } = {}) {
   const r = schemaOf(m);
   if (!r) return null;
   // A §3 standing row (desk-env standingKeep): the value that restates what its unset row reads, which
@@ -176,8 +193,12 @@ export function considered(m, { root = null, devDirs = [], upToDate = () => null
         fyi: `candidates ${c.join(', ')}: list them with /desk-setup to update a PR when the base changes them` }
       : { value: 'none', why: `${kept}; this repo has none of the files step 1 would propose (${STALE_CANDIDATES.join(', ')})` };
   }
-  const d = r.default == null ? [] : [].concat(r.default);
-  if (d.length === 1) return { value: String(d[0]), why: DEFAULT_APPLIES };
+  if (COMMAND_ROWS[r.id]) {
+    const { kept, on } = COMMAND_ROWS[r.id](relatedLint);
+    return { value: 'none', why: `what the row reads as while unset: ${kept}; to turn it on, ${on}` };
+  }
+  const d = r.default == null ? [] : [].concat(r.default).map(String);
+  if (d.length) return { value: d.length === 1 ? d[0] : d, why: DEFAULT_APPLIES };
   if (r.id === 'test-signin' && devDirs.length <= 1) {
     const u = seededUser(root);
     const dir = devDirs[0] && devDirs[0] !== '.' ? devDirs[0] : null;
@@ -203,17 +224,18 @@ export const devDirsIn = (dev) => (!dev || isNone(dev) ? [] : [...new Set(dev.ma
 export function takeRows(config, taken, { slug, state, short = null, template } = {}) {
   const done = [], failed = [], unlogged = [];
   for (const { m, value, why, fyi, was } of taken) {
+    const said = [].concat(value).join(', ');
     try {
       const row = { config, row: rowName(m), value, note: byDesk(why), ...(template ? { template } : {}) };
       if (was) E.setConfigRow(row); else E.addTemplateRow({ ...row, section: m.section });
     } catch (e) { failed.push({ m, why: String(e?.message ?? e), was }); continue; }
-    done.push(`${rowRef(m)} = ${value}${was ? `, was ${was}` : ''}${fyi ? ` (${fyi})` : ''}`);
+    done.push(`${rowRef(m)} = ${said}${was ? `, was ${was}` : ''}${fyi ? ` (${fyi})` : ''}`);
     const by = short ? `desk ${short}` : 'A desk release';
-    const said = was ? `An earlier desk release set it to ${was}, saying that changed nothing, which was wrong, and ${short ? by : 'a later one'} set it to ${value}` : `${by} added the row, and desk set it`;
+    const how = was ? `An earlier desk release set it to ${was}, saying that changed nothing, which was wrong, and ${short ? by : 'a later one'} set it to ${said}` : `${by} added the row, and desk set it`;
     try {
       appendDecisions([decisionEntry({
-        decision: { question: `What should config ${rowRef(m)} be? ${said} (${why}). To change it, edit the row in ${config} or run /desk-setup.`,
-          options: [value, was ?? 'ask the person'], chose: value, category: 'engineering' },
+        decision: { question: `What should config ${rowRef(m)} be? ${how} (${why}). To change it, edit the row in ${config} or run /desk-setup.`,
+          options: [said, was ?? 'ask the person'], chose: said, category: 'engineering' },
         ticket: 'config', run: short, repo: slug, pr: null, source: 'drift',
       })], state);
     } catch (e) {
@@ -227,10 +249,10 @@ export function takeRows(config, taken, { slug, state, short = null, template } 
 // One repo's drift: the rows desk takes itself (`taken`, each { m, value, why }, wrongFills' first) and the
 // rest (`left`).
 function driftRows(config, { root = null, template, devDirs = [], upToDate } = {}) {
-  const { missing } = E.configDrift({ config, root, ...(template ? { template } : {}) });
+  const { missing, wholeLint } = E.configDrift({ config, root, ...(template ? { template } : {}) });
   const taken = wrongFills(config), left = [];
   for (const m of missing) {
-    const c = considered(m, { root, devDirs, ...(upToDate ? { upToDate } : {}) });
+    const c = considered(m, { root, devDirs, relatedLint: wholeLint.map((w) => w.related), ...(upToDate ? { upToDate } : {}) });
     if (c?.leave) continue;
     if (c) taken.push({ m, ...c }); else left.push(m);
   }
@@ -270,46 +292,136 @@ const standingOptions = (m) => {
 // Any other row's options, each with what taking it changes.
 const otherOptions = (m) => `${rowRef(m)}: set it to /desk-setup's recommendation (recommended): desk reads that value for the row from then on; or leave it: desk keeps reading it as unset, as it did before this release`;
 
-// The ask for MISSING rows that need the person: { text, rows, rowText, changed, contract }, or null with
-// none. `texts` is each row's template text now and `settled` the rows an earlier answer settled: one whose
-// text is as it was answered is left out, and one whose text changed is asked again, naming the change
-// (`changed`, those rows). Its contract (needs-you-contract.mjs) says what each option changes and what desk
-// does while unanswered.
-function askFor(missing, short, { texts, settled }) {
-  const left = missing.filter((m) => settled[rowRef(m)] !== texts[rowRef(m)]);
-  if (!left.length) return null;
-  const rows = left.map(rowRef);
-  const standing = left.filter((m) => m.keep), other = left.filter((m) => !m.keep);
-  const changed = rows.filter((r) => r in settled), added = rows.filter((r) => !(r in settled));
+// `items` ([value, group key] pairs) as [key, [values]], in order of first appearance.
+const grouped = (items) => { const by = new Map(); for (const [v, k] of items) by.set(k, [...(by.get(k) ?? []), v]); return [...by]; };
+
+// The one ask for `repos` ([{ slug, missing, settled }], each with a MISSING row that needs the person):
+// { text, rows, repos, rowText, contract }. `texts` is each row's template text now, and a repo's `settled`
+// the rows an earlier answer settled there: a row in it is asked again, naming the change. `home` is the
+// repo whose list it is on and `names` says each repo's name; every row names the repos that lack it, unless
+// the home repo is the only one. Its contract (needs-you-contract.mjs) says what each option changes and
+// what desk does while unanswered.
+function askFor(repos, { short, texts, home, names }) {
+  const lacks = grouped(repos.flatMap((r) => r.missing.map((m) => [{ r, m }, rowRef(m)])));
+  const rows = lacks.map(([ref]) => ref);
+  const one = repos.length === 1, solo = one && repos[0].slug === home;
+  const nameOf = (ls) => ls.map(({ r }) => names(r.slug)).join(', ');
+  const forRepos = (ls) => (solo ? '' : ` (${nameOf(ls)})`);
+  const config = solo ? "this repo's config" : one ? `${names(repos[0].slug)}'s config` : "these repos' configs";
+  const lack = one ? 'lacks' : 'lack';
+  const added = [], changed = [];
+  for (const [ref, ls] of lacks) {
+    const fresh = ls.filter(({ r }) => !(ref in r.settled));
+    if (fresh.length) added.push(`${ref}${forRepos(fresh)}`);
+    const again = grouped(ls.filter(({ r }) => ref in r.settled).map((l) => [l, changeOf(l.r.settled[ref], texts[ref])]));
+    if (again.length) changed.push(again.map(([change, at]) => `${ref}${forRepos(at)} ${change}`).join('; '));
+  }
   const count = (rs) => (rs.length === 1 ? 'a config row' : `${rs.length} config rows`);
   const did = [
-    ...(added.length ? [`added ${count(added)} this repo's config lacks that need you: ${added.join('; ')}`] : []),
-    ...(changed.length ? [`changed ${count(changed)} you answered before, which this repo's config still lacks: ${changed.map((r) => `${r} ${changeOf(settled[r], texts[r])}`).join('; ')}`] : []),
+    ...(added.length ? [`added ${count(added)} ${config} ${lack} that need you: ${added.join('; ')}`] : []),
+    ...(changed.length ? [`changed ${count(changed)} you answered before, which ${config} still ${lack}: ${changed.join('; ')}`] : []),
   ];
-  const text = `${DRIFT_PREFIX} desk${short ? ` ${short}` : ''} ${did.join('. It also ')}. Run /desk-setup in the repo: it puts each to you as a choice, its recommendation first`;
+  const text = `${DRIFT_PREFIX} desk${short ? ` ${short}` : ''} ${did.join('. It also ')}. Run /desk-setup in ${solo ? 'the repo' : one ? names(repos[0].slug) : 'each repo'}: it puts each to you as a choice, its recommendation first${one ? '' : '; an answer here covers every repo named'}`;
+  const standing = lacks.filter(([, ls]) => ls[0].m.keep), other = lacks.filter(([, ls]) => !ls[0].m.keep);
+  // A row's options, once where they read the same in every repo that lacks it, else per repo.
+  const options = (ls, say) => {
+    const by = grouped(ls.map((l) => [l, say(l.m)]));
+    return by.length === 1 ? by[0][0] : by.map(([words, at]) => `${nameOf(at)}: ${words}`).join('. ');
+  };
   const contract = {
     blocked: `nothing desk does today: ${rows.length === 1 ? 'the row stays' : 'the rows stay'} unset`,
     why_you: standing.length
-      ? `${standing.length === 1 ? 'this standing row changes' : 'these standing rows change'} what desk does on its own once set, so the value is yours${other.length ? `; ${other.map(rowRef).join(', ')} ${other.length === 1 ? 'has' : 'have'} no value desk can read or restate` : ''}`
+      ? `${standing.length === 1 ? 'this standing row changes' : 'these standing rows change'} what desk does on its own once set, so the value is yours${other.length ? `; ${other.map(([ref]) => ref).join(', ')} ${other.length === 1 ? 'has' : 'have'} no value desk can read or restate` : ''}`
       : 'desk cannot read or restate a value for them',
-    recommendation: [...standing.map(standingOptions), ...other.map(otherOptions)].join('. '),
+    recommendation: [...standing.map(([, ls]) => options(ls, standingOptions)), ...other.map(([, ls]) => options(ls, otherOptions))].join('. '),
     if_silent: `nothing changes: ${standing.length ? `an unset standing row reads the rows it replaces (or ask, for a production class)${other.length ? ', and ' : ''}` : ''}${other.length ? 'an unset row reads as it did before this release' : ''}`,
   };
-  return { text, rows, rowText: Object.fromEntries(rows.map((r) => [r, texts[r]])), changed, contract };
+  return { text, rows, repos: Object.fromEntries(repos.map((r) => [r.slug, r.missing.map(rowRef)])), rowText: Object.fromEntries(rows.map((r) => [r, texts[r]])), contract };
 }
 
-// For each configured repo, replaces its drift ask with the current one (none where nothing is
-// missing). -> one line per repo with drift, or one that says none has any.
+const isDrift = (x) => x.settles === 'drift' && Array.isArray(x.rows);
+// The rows drift ask `x` on `slug`'s list names for each repo: one with no `repos` names that repo's own.
+const reposOf = (x, slug) => x.repos ?? { [slug]: x.rows };
+// The release a drift ask's text names, so its text rewritten later still names the one that raised it.
+const releaseOf = (x) => /^config drift: desk (\S+) (?:added|changed) /.exec(x.text)?.[1] ?? null;
+const namesFor = (slugs) => { const shown = E.shownNames(slugs); return (slug) => shown[slugs.indexOf(slug)] ?? E.shortName(slug); };
+
+// Puts the one ask for `found` ([{ slug, state, missing, settled, texts }], each repo checked) on needs-you.
+// An ask already on a list of `homes` ([{ slug, state }]) that covers every row and repo of it, and asked
+// about each changed row as it now reads, takes it under its own id, so the person's not-now holds; else it
+// is new, on the first repo it names. Every other drift ask naming a checked repo goes.   -> its line, or null
+function placeAsk(found, homes, short) {
+  const repos = found.filter((r) => r.missing.length);
+  const texts = Object.assign({}, ...found.map((r) => r.texts));
+  const checked = new Set(found.map((r) => r.slug));
+  const old = homes.flatMap((h) => readAsks(h.state).filter(isDrift).map((ask) => ({ h, ask, named: reposOf(ask, h.slug) })))
+    .filter((o) => Object.keys(o.named).some((s) => checked.has(s)));
+  const covers = (o) => repos.every((r) => r.missing.map(rowRef).every((ref) => o.named[r.slug]?.includes(ref)
+    && (!(ref in r.settled) || o.ask.row_text?.[ref] === texts[ref])));
+  let at = null, a = null;
+  if (repos.length) {
+    const kept = old.find(covers), home = kept?.h ?? repos[0];
+    a = askFor(repos, { short: kept ? releaseOf(kept.ask) : short, texts, home: home.slug, names: namesFor(homes.map((h) => h.slug)) });
+    at = { home, id: kept && reviseDrift(home.state, kept.ask.id, a) ? kept.ask.id
+      : addAsk(home.state, a.text, Date.now(), { rows: a.rows, rowText: a.rowText, repos: a.repos, settles: 'drift', contract: a.contract }).id };
+  }
+  for (const o of old) if (o.h.state !== at?.home.state || o.ask.id !== at.id) settleDrift(o.h.state, (x) => x.id === o.ask.id);
+  if (!a) return null;
+  return repos.length === 1 && at.home.slug === repos[0].slug
+    ? `${at.home.slug} lacks ${a.rows.length} config row(s) this release has that need the person (${a.rows.join(', ')}), now on its needs-you list as ask:${at.id}`
+    : `${repos.length} repo(s) lack ${a.rows.length} config row(s) this release has that need the person (${repos.map((r) => `${r.slug}: ${a.repos[r.slug].join(', ')}`).join('; ')}), now one item on ${at.home.slug}'s needs-you list as ask:${at.id}`;
+}
+
+// The drift asks on repo `slug`'s list (`state`, its `config`), and those on another configured repo's that
+// name it, each reread against the config of every repo it names: a row a config now has, or a repo no
+// longer configured, leaves the ask, and one left naming nothing goes.   -> one line per ask changed
+export function recheckDrift({ slug, state, config, template }) {
+  const configured = E.configuredRepos();
+  const own = { slug: slug ?? '', state, config };
+  const repos = [own, ...configured.filter((r) => r.slug !== slug).map((r) => ({ slug: r.slug, config: r.config, state: E.batchPaths(r.slug).state }))];
+  const names = namesFor(configured.map((r) => r.slug));
+  const missingIn = new Map(), lines = [];
+  // The rows of `rows` repo `s`'s config still lacks.
+  const lacking = (r, rows) => {
+    if (!missingIn.has(r)) missingIn.set(r, E.configDrift({ config: r.config, ...(template ? { template } : {}) }).missing);
+    return missingIn.get(r).filter((m) => rows.includes(rowRef(m)));
+  };
+  for (const h of repos) {
+    for (const ask of readAsks(h.state).filter((x) => isDrift(x) && (h === own || own.slug in reposOf(x, h.slug)))) {
+      const left = [], gone = [];
+      for (const [s, rows] of Object.entries(reposOf(ask, h.slug))) {
+        const r = repos.find((x) => x.slug === s);
+        const missing = r ? lacking(r, rows) : [];
+        if (missing.length) left.push({ slug: s, missing, settled: settledNow(r.state) });
+        const refs = missing.map(rowRef), set = rows.filter((x) => !refs.includes(x));
+        if (set.length) gone.push(`${set.join(', ')} for ${s ? names(s) : 'this repo'}`);
+      }
+      if (!gone.length) continue;
+      const which = `ask ${ask.id}${h === own ? '' : ` on ${names(h.slug)}'s list`}`;
+      if (!left.length) {
+        if (settleDrift(h.state, (x) => x.id === ask.id).length) lines.push(`needs-you: ${which} dropped, as the config now has the rows it named (${ask.rows.join(', ')})`);
+        continue;
+      }
+      const texts = Object.fromEntries(left.flatMap((r) => r.missing.map((m) => [rowRef(m), ask.row_text?.[rowRef(m)] ?? rowText(m, template)])));
+      if (reviseDrift(h.state, ask.id, askFor(left, { short: releaseOf(ask), texts, home: h.slug, names }))) lines.push(`needs-you: ${which} no longer asks about ${gone.join('; ')}: the config now has it`);
+    }
+  }
+  return lines;
+}
+
+// For each configured repo, sets the rows desk can; then replaces the drift asks with the one current ask for
+// them all (none where nothing is missing). -> one line per repo desk set rows in and one for the ask, or
+// one that says none has any drift.
 // `upToDate(ghRepo, slug)` says whether the repo's branch must be up to date (true, false or null),
 // read only for a repo that lacks §4 Stale-check paths: GitHub's protection, else the config's
 // §4 Branch protection row (which /desk-setup wrote from it, so it can be stale).
 const upToDateOf = (cfgRoot) => (ghRepo, slug) => liveUpToDate(ghRepo)
   ?? rowUpToDate((() => { try { return E.repoConfigValue(slug, 'branch-protection', ...(cfgRoot ? [cfgRoot] : [])); } catch { return null; } })());
 export function recordDriftAsks({ short = null, repos = E.configuredRepos(), template, cfgRoot = null, upToDate = upToDateOf(cfgRoot) } = {}) {
-  const lines = [];
+  const lines = [], found = [];
   for (const { slug, config, ghRepo = slug.replace('__', '/') } of repos) {
     if (!existsSync(config)) continue;
-    // Each repo on its own: a config or an asks file one cannot read leaves the others' asks recorded.
+    // Each repo on its own: a config or an asks file one cannot read leaves the others asked about.
     try {
       const root = (() => { try { return E.configFileRoot(config); } catch { return null; } })();
       const state = E.batchPaths(slug).state;
@@ -323,19 +435,14 @@ export function recordDriftAsks({ short = null, repos = E.configuredRepos(), tem
       const rest = [...drift.left, ...failed.filter((x) => !x.was).map((f) => f.m)];
       const texts = Object.fromEntries(rest.map((m) => [rowRef(m), rowText(m, template)]));
       const settled = settledRows(state, texts);
-      const a = askFor(rest, short, { texts, settled });
-      // An earlier install's ask naming other rows goes, and one naming an older change to a row; one naming
-      // these same rows stays as it is, so the person's not-now on it holds.
-      const same = (old) => a != null && old.rows.length === a.rows.length && old.rows.every((r, i) => r === a.rows[i])
-        && a.changed.every((r) => old.row_text?.[r] === texts[r]);
-      settleDrift(state, (old) => !same(old));
-      if (!a) continue;
-      const kept = readAsks(state).find((x) => x.settles === 'drift' && Array.isArray(x.rows) && same(x));
-      // A kept ask takes this one's contract and row texts, so one an earlier release raised has them too.
-      const { id } = addAsk(state, kept?.text ?? a.text, Date.now(), { rows: a.rows, rowText: a.rowText, settles: 'drift', contract: a.contract });
-      lines.push(`${slug} lacks ${a.rows.length} config row(s) this release has that need the person (${a.rows.join(', ')}), now on its needs-you list as ask:${id}`);
+      // A row whose text is as it was answered is settled, and left out.
+      found.push({ slug, state, settled, texts, missing: rest.filter((m) => settled[rowRef(m)] !== texts[rowRef(m)]) });
     } catch (e) { lines.push(`${slug}'s drift could not be checked or recorded (${String(e?.message ?? e).split('\n')[0]})`); }
   }
+  try {
+    const line = placeAsk(found, repos.map(({ slug }) => ({ slug, state: E.batchPaths(slug).state })), short);
+    if (line) lines.push(line);
+  } catch (e) { lines.push(`the config rows that need the person could not be put on needs-you (${String(e?.message ?? e).split('\n')[0]})`); }
   return lines.length ? lines : ['no configured repo lacks a config row this release has that you have not answered'];
 }
 
