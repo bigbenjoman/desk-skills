@@ -72,6 +72,7 @@
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
 import { cutText } from '../cut-text.mjs';
+import { criteriaNamed } from '../decisions-change.mjs';
 import {
   finishedTries,
   personSending,
@@ -225,48 +226,72 @@ export const onThisPr = (o, n, url) => !!o && o.state === 'done' && o.result?.pr
   && (!o.pr_status?.url || repoOfPr(o.pr_status.url) === repoOfPr(url));
 
 // The words of `s` that tell one check from another: common words and possessives left out, plurals as
-// their singular.
+// their singular, `AC 7` as `AC7` and `prod` as `production`.
 const COMMON = new Set('a an and are as at be by for from has have in is it its of on or that the then this to with'.split(' '));
-const wordsOf = (s) => new Set((String(s ?? '').toLowerCase().replace(/['’]s\b/g, '').match(/[a-z0-9]+/g) ?? [])
+const wordsOf = (s) => new Set((String(s ?? '').toLowerCase().replace(/['’]s\b/g, '').replace(/\b(ac|dod)\s(?=\d)/g, '$1')
+  .replace(/\bprod\b/g, 'production').match(/[a-z0-9]+/g) ?? [])
   .filter((w) => !COMMON.has(w)).map((w) => (w.length > 3 ? w.replace(/s$/, '') : w)));
-// The share of the shorter step's words found in the longer, 0 where the shorter has too few to judge by
-// and is not the same words.
+// The words each of two texts has that the other lacks.
+function apart(a, b) {
+  const [p, q] = [wordsOf(a), wordsOf(b)];
+  return [[...p].filter((w) => !q.has(w)), [...q].filter((w) => !p.has(w))];
+}
+// A word naming what a step acts on: an environment, or anything with a number (a PR, a ticket, a limit).
+const PLACES = new Set(['staging', 'production', 'preview', 'dev', 'local', 'main']);
+const isTarget = (w) => PLACES.has(w) || /\d/.test(w);
+// How alike a worker's step and criterion `x` are: the share of the shorter's words found in the longer.
+// 0 where the shorter has too few to judge by and is not the same words, and where they read as one check
+// made on two things: each names a target the other lacks, or they differ only by a word or two swapped.
+// A pair kept apart in error is listed twice; one joined in error loses the criterion.
 const FEW_WORDS = 4;
-function alike(a, b) {
-  const [short, long] = [wordsOf(a), wordsOf(b)].sort((x, y) => x.size - y.size);
+const SWAPPED = 2;
+function alike(step, x) {
+  const text = reviewStep(x.step);
+  const [short, long] = [wordsOf(step), wordsOf(text)].sort((p, q) => p.size - q.size);
   const share = short.size ? [...short].filter((w) => long.has(w)).length / short.size : 0;
-  return short.size >= FEW_WORDS || (share === 1 && short.size === long.size) ? share : 0;
+  if (short.size < FEW_WORDS && !(share === 1 && short.size === long.size)) return 0;
+  const [extra, theirs] = apart(step, text);
+  // The criterion's own label in the worker's text (`AC7: …`) tells nothing apart.
+  const label = wordsOf(x.gap);
+  const sides = [extra.filter((w) => !label.has(w)), theirs];
+  return sides.every((ws) => ws.some(isTarget)) || sides.every((ws) => ws.length && ws.length <= SWAPPED) ? 0 : share;
 }
 // Steps at least this alike are one check: set between real pairs wording one check and real steps that
 // are different checks on one subject (tests/test_pass_pr_status.mjs has both).
 const SAME_CHECK = 0.65;
-// Whether two criterion names are one: the same AC number, else the same words in any order.
-const AC = /\bac\d+\b/i;
-function sameCriterion(a, b) {
-  if (!a || !b) return false;
-  const [x, y] = [a, b].map((s) => AC.exec(s)?.[0].toLowerCase());
-  if (x || y) return x === y;
-  const [p, q] = [wordsOf(a), wordsOf(b)];
-  return p.size > 0 && p.size === q.size && [...p].every((w) => q.has(w));
+// How surely two criterion names are one: 2 as written, 1 for the same words in any order or the same label
+// (`AC7`) where only one of them says more (`AC7 (ops)`), else 0.
+function sameName(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 2;
+  const [p, q] = apart(a, b).map((ws) => ws.length);
+  const [x, y] = [a, b].map((s) => criteriaNamed(s)[0]);
+  return Number(x && x === y ? !(p && q) : !(p || q));
 }
-// Follow-on steps `steps` with each typed criterion of `criteria` joined to the worker's step for the same
-// check: the one naming that criterion (`gap`), else, among those naming none, one worded alike. The
-// closest pair joins first and each side joins once. The joined step keeps the worker's text, gate and
-// wait, which its checks are known by (harvest.mjs sameStep), and takes the criterion's type, name and PR.
-// -> { steps, left }, `left` the criteria no step covers; a step not joined is returned as given.
+// Step `h` as the check criterion `x` asks for: its type, name and PR beside h's own text, gate and wait,
+// which its checks are known by (harvest.mjs sameStep).
+const asCriterion = (h, x) => ({ ...h, type: x.type, ...(x.gap ? { gap: x.gap, pr: x.pr } : {}) });
+// Whether step `h` can still take criterion `x`: a worker's own step, joined to none yet, or to the same
+// criterion as an earlier PR's review left it.
+const canTake = (h, x) => !fromReview(h) && !deskStep(h) && (!h?.type || (!!h.gap && h.gap === x.gap && h.pr !== x.pr));
+// Follow-on steps `steps` with each typed criterion of `criteria` joined (asCriterion) to the worker's step
+// for the same check: the one naming that criterion (`gap`), else, among those naming none, one worded
+// alike. The closest pair joins first and each side joins once.
+// -> { steps, taken }, `taken` the criteria joined; a step not joined is returned as given.
 function joinCriteria(steps, criteria) {
-  const pairs = steps.flatMap((h, i) => (fromReview(h) || deskStep(h) ? [] : criteria.flatMap((x, j) => {
-    if (!x.type) return [];
-    const words = alike(h?.step, reviewStep(x.step));
-    const score = sameCriterion(h?.gap, x.gap) ? 1 + words : h?.gap ? 0 : words;
+  const pairs = steps.flatMap((h, i) => criteria.flatMap((x, j) => {
+    if (!x.type || !canTake(h, x)) return [];
+    const words = alike(h?.step, x);
+    const name = sameName(h?.gap, x.gap);
+    const score = name ? name + words : h?.gap ? 0 : words;
     return score >= SAME_CHECK ? [{ i, j, score }] : [];
-  }))).sort((a, b) => b.score - a.score);
+  })).sort((a, b) => b.score - a.score);
   const took = new Map();
   const joined = new Set();
   for (const { i, j } of pairs) if (!took.has(i) && !joined.has(j)) { took.set(i, criteria[j]); joined.add(j); }
   return {
-    steps: steps.map((h, i) => { const x = took.get(i); return x ? { ...h, type: x.type, ...(x.gap ? { gap: x.gap, pr: x.pr } : {}) } : h; }),
-    left: criteria.filter((_, j) => !joined.has(j)),
+    steps: steps.map((h, i) => (took.has(i) ? asCriterion(h, took.get(i)) : h)),
+    taken: criteria.filter((_, j) => joined.has(j)),
   };
 }
 
@@ -321,11 +346,15 @@ export function* decidePrStatus(s) {
     // it is added beside them, unless one of them is the same check (joinCriteria), which takes its type, criterion and PR.
     const same = (h, x) => reviewStep(h?.step) === x.step && (h?.after ?? null) === (x.after ?? null);
     const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: cutText(reviewStep(x.step), FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}), ...(NEEDS_KEPT.includes(x.needs) ? { needs: x.needs } : {}) }));
-    const typed = have.map((h) => {
-      const x = h?.type ? null : fresh.find((f) => f.type && same(h, f));
-      return x ? { ...h, type: x.type, ...(x.gap ? { gap: x.gap, pr: x.pr } : {}) } : h;
+    // Joined first, so a step naming its criterion takes that one though it is worded as another; then a step
+    // worded as a typed criterion takes its type. A criterion worded as a step kept, gate and all, is that step.
+    const { steps: joined, taken } = joinCriteria(have, fresh.filter((x) => !have.some((h) => (fromReview(h) || h?.type) && same(h, x))));
+    const open = fresh.filter((x) => !taken.includes(x));
+    const kept = joined.map((h) => {
+      const x = h?.type ? null : open.find((f) => f.type && same(h, f));
+      return x ? asCriterion(h, x) : h;
     });
-    const { steps: kept, left: later } = joinCriteria(typed, fresh.filter((x) => !have.some((h) => same(h, x))));
+    const later = open.filter((x) => !have.some((h) => same(h, x)));
     const typedOn = kept.filter((h, i) => h !== have[i]).length;
     const steps = later.length || typedOn ? [`follow_on=${JSON.stringify([...kept, ...later])}`, ...(o.follow_on_done ? ['follow_on_done=null'] : [])] : [];
     // As read, or as this write leaves them, which is what the check under the lock sees when nobody else wrote.
@@ -473,10 +502,10 @@ export function* decidePrStatus(s) {
   for (const t of s.dry ? [] : Object.values(s.tickets)) {
     if (t.state !== 'done' || !followOnPending(t) || t.follow_run || postMergeOwed(t) || postMergeWritten.has(t.key)) continue;
     const criteria = t.follow_on.filter((h) => fromReview(h) && STEP_TYPES.includes(h.type));
-    const { steps, left } = joinCriteria(t.follow_on, criteria);
-    const n = criteria.length - left.length;
+    const { steps, taken } = joinCriteria(t.follow_on, criteria);
+    const n = taken.length;
     if (!n) continue;
-    const follow_on = steps.filter((h) => !criteria.includes(h) || left.includes(h));
+    const follow_on = steps.filter((h) => !taken.includes(h));
     const w = yield { type: 'follow-on', key: t.key, fields: [`follow_on=${JSON.stringify(follow_on)}`], expect: [followState(t), followState({ ...t, follow_on })] };
     if (w?.ok && !w.skipped) yield { type: 'out', line: `follow steps: ${t.key}: ${n} ${n === 1 ? 'check' : 'checks'} both its worker and its review left for after the merge, now listed once` };
   }
