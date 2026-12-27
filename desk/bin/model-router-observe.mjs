@@ -191,7 +191,7 @@ async function observeOne(start, { state, cfg, slug, dir, fetch, now, snapshotOp
 }
 
 // ---- the passes ---------------------------------------------------------------------------------
-const activityLines = (slug, dir) => jsonlRows(auditFile(slug, dir)).filter((l) => l.v === AUDIT_VERSION && l.type === 'activities');
+export const activityLines = (slug, dir = usageDir()) => jsonlRows(auditFile(slug, dir)).filter((l) => l.v === AUDIT_VERSION && l.type === 'activities');
 // The recorded passes not yet observed that the window takes in, oldest first, each with `until`, when the
 // pass after it began (Infinity for the last).
 function newPasses(state, { cfg, slug, dir, cutoff }) {

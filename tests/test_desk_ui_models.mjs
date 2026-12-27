@@ -154,7 +154,7 @@ const files = () => readdirSync(USAGE, { recursive: true, withFileTypes: true })
 const before = files();
 
 // ---- the guards every other route has
-const EVERY = ['/api/models', `/api/models/${id(PRO)}`, `/api/compare?ids=${id(41)}`, '/api/decisions?of=routing', '/api/performance', '/api/policy', '/api/sources'];
+const EVERY = ['/api/models', `/api/models/${id(PRO)}`, `/api/compare?ids=${id(41)}`, '/api/decisions?of=routing', '/api/decisions?of=stages', '/api/performance', '/api/policy', '/api/sources'];
 t('each read needs a session', await Promise.all(EVERY.map(async (p) => (await get(p, {})).status)), EVERY.map(() => 401));
 t('and the app\'s Host and Origin', [(await get(EVERY[0], { ...signed, Host: 'evil.example' })).status, (await get(EVERY[0], { ...signed, Origin: 'http://evil.example' })).status], [403, 403]);
 t('and takes no write', (await callPort(PORT, 'POST', '/api/policy', { headers: { ...signed, Origin: ORIGIN }, body: '{}' })).status, 405);
@@ -225,6 +225,37 @@ t('ones measured on two benchmark versions say they differ', (await read(`/api/c
 const routing = await read('/api/decisions?of=routing');
 t('routing decisions are the owner\'s repos\', newest first, and no dry run', routing.items.map((i) => [i.id, i.repo, i.ticket, i.control.route]), [['a2', 'acme__web', 'WEB-2', 'claude/pro@claude-code:high'], ['a1', 'acme__web', 'WEB-1', 'claude/pro@claude-code:high']]);
 t('they page too', [(await read(`/api/decisions?of=routing&limit=1&cursor=${(await read('/api/decisions?of=routing&limit=1')).next}`)).items.map((i) => i.id)], [['a1']]);
+// DS-1897: a pass's recommendations for every stage, in the router's log beside the starts, each with what ran.
+const HEADS = ['c0ffee12', '0ddba115', 'feedface'].map((h) => h.repeat(5));
+const passLine = (from, at, tickets, more = {}) => JSON.stringify({ v: 1, type: 'activities', at, batch: null, pass: { from, to: from, count: 1 }, status: 'observed', policy_digest: 'p', snapshot: { id: 's', at, timing: 'observational' }, tickets, ...more });
+const judged = (attempt, head, route, verdict = 'started') => ({ ticket: 'WEB-101', stage: '4b', attempt, real: { verdict, reason: verdict === 'started' ? 'started' : 'usage', vendor: 'claude' }, head, sensitivity: 'ordinary',
+  decisions: [{ activity: 'review', route, basis: route ? 'static_order' : 'hold', prior: 'unknown', rejections: [{ route: 'claude/pro@claude-code:high', reasons: ['self_review'], next: { event: 'person-reviews', at: null } }], next_check: null }] });
+const log = (repo, ...more) => appendFileSync(auditFile(repo), `${more.join('\n')}\n`);
+const stages = async () => (await read('/api/decisions?of=stages')).items.map((i) => [i.attempt, i.head?.slice(0, 8) ?? null, i.latest]); // cut-ok: a commit's short name
+log('acme__web', passLine('2026-12-22T08:00:00Z', '2026-12-22T08:01:00Z', [judged('a2', HEADS[0], 'codex/sol@codex:high')]), passLine('2026-12-22T07:30:00Z', '2026-12-22T07:31:00Z', [{ ticket: null, decisions: [] }], { empty: true }));
+log('employer__app', passLine('2026-12-22T08:00:00Z', '2026-12-22T08:01:00Z', [{ ...judged('secret-attempt', HEADS[0], null), ticket: 'EMP-1' }]));
+appendFileSync(ledger, `${[['a1', null, 'glint/pro'], ['a2', 'glint/pro', 'open']].map(([attempt, actual_model, ran]) => JSON.stringify({ v: 1, id: `ran-${attempt}`, repo: 'acme__web', ticket: 'WEB-101', run: `ran-${attempt}`, session: 'session-secret', attempt, runner: 'claude', effort: 'high', model: ran, actual_model,
+  started_at: '2026-12-22T08:00:05Z', ended_at: '2026-12-22T09:00:00Z', usd: 7391.25 })).join('\n')}\n`);
+const staged = (await read('/api/decisions?of=stages')).items;
+t('DS-1897 AC1 a stage\'s recommendation is beside what its attempt\'s session named, not the model that used the most', staged.map((i) => [i.ticket, i.attempt, i.decisions[0].route, i.ran.route, i.ran.asked, i.real.verdict]), [['WEB-101', 'a2', 'codex/sol@codex:high', 'claude/glint/pro@claude-code:high', null, 'started']]);
+const { record } = await import('../desk/ui/src/stages.fixture.js');
+const shape = (i) => [i, i.ran, i.real, i.decisions[0], i.decisions[0].rejections[0]].map((x) => Object.keys(x).sort());
+t('DS-1897 the window\'s fixture has the server\'s own fields', shape(record(AT)), shape(staged[0]));
+t('DS-1897 AC1 a start has its session\'s route only where the session named it, else what it was set to', (await read('/api/decisions?of=routing')).items.map((i) => [i.id, i.ran.route, i.ran.asked]), [['a2', 'claude/glint/pro@claude-code:high', null], ['a1', null, 'claude/glint/pro@claude-code:high']]);
+log('acme__web', passLine('2026-12-22T07:00:00Z', '2026-12-22T08:30:00Z', [judged(null, HEADS[1], null, 'held')]));
+t('DS-1897 AC2 one recorded later, for an older pass on an old commit, is not the latest', await stages(), [['a2', 'c0ffee12', true], [null, '0ddba115', false]]);
+log('acme__web', passLine('2026-12-22T09:00:00Z', '2026-12-22T09:01:00Z', [judged(null, HEADS[2], null, 'held')]), passLine('2026-12-22T09:10:00Z', '2026-12-22T09:11:00Z', [judged(null, HEADS[2], null, 'held')]));
+t('DS-1897 AC2 a newer pass on a new commit is, and passes that judged one start and commit are one', await stages(), [[null, 'feedface', true], ['a2', 'c0ffee12', false], [null, '0ddba115', false]]);
+log('acme__web', decision(0, { attempt: 'late', at: '2026-12-22T10:00:00Z', start_at: '2026-12-19T09:00:00Z' }));
+t('DS-1897 AC2 a start observed late is as old as its start', (await read('/api/decisions?of=routing')).items.map((i) => i.id), ['a2', 'a1', 'late']);
+const settings = readFileSync(join(USAGE, 'model-router.json'), 'utf8'), observing = [];
+for (const observe of [undefined, { activated_at: '2026-12-01T00:00:00Z', retention_days: 30 }, { activated_at: '2026-12-01T00:00:00Z', until: '2026-12-22T00:00:00Z', retention_days: 30 }, { activated_at: 'soon' }]) {
+  writeFileSync(join(USAGE, 'model-router.json'), JSON.stringify({ ...JSON.parse(settings), observe }));
+  const r = await read('/api/decisions?of=stages');
+  observing.push([r.observer, r.items.length, r.asOf]);
+}
+writeFileSync(join(USAGE, 'model-router.json'), settings);
+t('DS-1897 AC3 off, on, past its end or misconfigured, what was recorded is still given, with the day it was', observing, ['off', 'on', 'off', 'invalid'].map((o) => [o, 3, '2026-12-22T09:11:00Z']));
 const screen = await read('/api/decisions');
 t('the Decisions screen\'s own read is as it was', [Object.keys(screen), screen.items], [['status', 'since', 'checkin', 'items'], []]);
 const perf = await read('/api/performance');

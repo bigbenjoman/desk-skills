@@ -12,6 +12,7 @@ import { appendPassDecisions, passRecord } from '../desk/bin/pass-decisions.mjs'
 import { model, modelsAt, open, route } from '../desk/ui/src/models.fixture.js';
 import { CHAIN, incidentPasses } from '../desk/ui/src/pass.fixture.js';
 import { body as performanceBody, SMALL } from '../desk/ui/src/performance.fixture.js';
+import { OLD_HEAD, record, stagesBody } from '../desk/ui/src/stages.fixture.js';
 import { ALPHA, BETA } from '../desk/ui/src/two-queues.fixture.js';
 import { mapBody, VIEW } from '../desk/ui/src/unblock.fixture.js';
 import { scratch } from './scratch.mjs';
@@ -145,6 +146,7 @@ const compared = (ids) => {
 const results = (few) => { const body = performanceBody(few ? SMALL : {}); return { ...body, filters: { ...body.filters, owner: 'acme' }, options: { ...body.options, repo: SLUGS } }; };
 const pick = (path) => ({ status: 'recommended', route: path, reason: 'order', rule: null });
 const SHADOW = { state: 'current', next: null, items: [{ id: 'a1', at: ago(9 * MIN), repo: BETA.slug, ticket: 'B-4', status: 'observed', skip: null, fallback: 'claude/pro-5@claude-code:high', control: pick('codex/astra-6@codex:medium'), jev: pick('codex/astra-6@codex:high'), diverges: null }] };
+const BY_STAGE = stagesBody([record(ago(9 * MIN), { repo: BETA.slug, ticket: 'B-4' }), record(ago(HOUR), { id: 'r0', repo: BETA.slug, ticket: 'B-4', head: OLD_HEAD, latest: false })]);
 
 // The Levers pages, built once for a run.
 let levers = null;
@@ -182,7 +184,7 @@ export function answer(url, state = {}) {
     case '/api/terminals': return { available: true, items: [] };
     case '/api/health': return health();
     case '/api/restart': return { server_mb: 412, turns: 0, refused: null, failed: null };
-    case '/api/decisions': return q.get('of') === 'routing' ? SHADOW : decisions();
+    case '/api/decisions': return { routing: SHADOW, stages: BY_STAGE }[q.get('of')] ?? decisions();
     case '/api/policy': return { state: 'current', rev: '0123456789abcdef', items: [], next: null };
     case '/api/subscriptions': return subscriptions(state.seven ? SEVEN : PLANS);
     case '/api/costs': return costs(Number(q.get('days')));

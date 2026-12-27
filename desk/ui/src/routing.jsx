@@ -1,32 +1,35 @@
 // Routing & capacity (/models/routing, the approved v3 boards "routing", "incident", "corrected", "idle" and "empty"):
-// why each waiting ticket has not started, how each subscription stands, and what the shadow router would have picked.
+// why each waiting ticket has not started, how each subscription stands, and what the shadow router would have picked
+// beside what ran.
 // The holds are the last passes' own (the snapshot, routing.js); the policy and the shadow picks are read from GET
-// /api/policy and /api/decisions?of=routing. It explains and links: nothing here starts a worker, changes an account or
-// turns routing on, and whatever is disputed, proposed or a shadow pick says that it is not a start.
+// /api/policy and /api/decisions, of=routing for the new builds and of=stages for every stage (routing-stages.jsx). It
+// explains and links: nothing here starts a worker, changes an account or turns routing on, and whatever is disputed,
+// proposed or a shadow pick says that it is not a start.
 import { useRead } from './connection.jsx';
 import { useKept } from './kept.js';
 import { readText } from './models-catalogue.js';
 import { BTN, CELL, chosen, GROUP, Notice, Placeholder, Sub, Table, Tag, Th } from './models-parts.jsx';
 import { ticketPath, workerPath } from './routes.js';
-import { eventText, graphText, holdText, lastPass, passedOver, pickText, poolsOf, shadowRoute, shadowsOf, stageText, standing, stateOf, TASKS, taskText, ticketsOf } from './routing.js';
+import { eventText, graphText, holdText, lastPass, passedOver, pickText, poolsOf, shadowsOf, stageText, standing, stateOf, taskPick, TASKS, taskText, ticketsOf } from './routing.js';
+import { DETAILS, Executed, NotAStart, Route, Stages, Stopped } from './routing-stages.jsx';
 import { plural, short } from './words.js';
 
 // The shadow picks listed, newest first.
 const SHADOWS = 10;
 
-// What the page reads while it is `on`, for `owner` (undefined until the window knows): { policy, shadow, urls }, read
-// again as a new pass is recorded, since the router looks at what passes started.
+// What the page reads while it is `on`, for `owner` (undefined until the window knows): { policy, shadow, stages, urls },
+// read again as a new pass is recorded, since the router looks at what passes started.
 export function useRouting(get, on, again, owner, snapshot) {
   const query = owner ? `owner=${encodeURIComponent(owner)}` : '', ready = on && owner !== undefined, key = `${again} ${lastPass(snapshot)}`;
-  const urls = ready ? [`/api/policy${query && `?${query}`}`, `/api/decisions?of=routing&limit=200${query && `&${query}`}`] : [null, null];
+  const of = (what, limit) => `/api/decisions?of=${what}&limit=${limit}${query && `&${query}`}`;
+  const urls = ready ? [`/api/policy${query && `?${query}`}`, of('routing', 200), of('stages', 50)] : [null, null, null];
   const policy = useRead(get, urls[0], key, "desk can't read the shadow router's policy.");
   const shadow = useRead(get, urls[1], key, "desk can't read the shadow router's decisions.");
-  return { policy, shadow, urls };
+  const stages = useRead(get, urls[2], key, "desk can't read the shadow router's decisions by stage.");
+  return { policy, shadow, stages, urls };
 }
 
 const H2 = 'm-0 text-[17px] font-semibold tracking-tight';
-const DETAILS = 'text-[13px] [&>summary]:cursor-pointer [&>summary]:font-medium';
-const NotAStart = () => <Tag word="Not a start" tone="plain" />;
 const Link = ({ to, go, children, className = 'font-medium text-focus underline-offset-2 hover:underline', ...rest }) => <a href={to} onClick={(e) => { e.preventDefault(); go(to); }} className={className} {...rest}>{children}</a>;
 
 const CALL = { none: 'bg-subtle', busy: 'bg-needs-bg text-needs', held: 'bg-needs-bg text-needs', eligible: 'bg-needs-bg text-needs' };
@@ -65,9 +68,14 @@ const FIXED = {
 const Row = ({ name, cells, note = null, children }) => (
   <tr data-task={name}><th scope="row" className={`${CELL} text-left font-normal`}>{name}</th><td className={CELL}>{cells[0]}{note && <Sub>{note}</Sub>}</td><td className={CELL}>{children ?? cells[1]}</td><td className={CELL}>{cells[2]}</td></tr>
 );
-const Route = ({ id }) => <code className="font-mono text-[12px] break-all">{id}</code>;
 
-function Decisions({ tickets, graph, newest }) {
+// The router's own recommendation in a task's row: whose it was, and when once the router is no longer `on`.
+function Picked({ p, on }) {
+  const of = `for ${p.ticket ?? 'a start'}${on ? '' : `, recorded ${readText(p.at)}`}, not a start`;
+  return <>{p.software ? <>Desk’s own software{p.route && <>, then <Route id={p.route} /> if it needs a model</>}</> : p.route ? <Route id={p.route} /> : 'No eligible route'}<Sub>Shadow {p.route || p.software ? 'pick' : 'hold'} {of}</Sub></>;
+}
+
+function Decisions({ tickets, graph, picked, on }) {
   const fixed = (rows) => rows.map(([name, ...cells]) => <Row key={name} name={name} cells={cells} note={name === 'Ready graph' ? graph : null} />);
   return (
     <Table label="Task decisions" min="min-w-[720px]">
@@ -76,7 +84,7 @@ function Decisions({ tickets, graph, newest }) {
         {fixed(FIXED.before)}
         {TASKS.map((k) => (
           <Row key={k.id} name={k.name} cells={[taskText(tickets.filter((a) => a.task === k.id)), k.rule, k.gate]}>
-            {k.id === 'build' && newest ? <>{shadowRoute(newest) ? <Route id={shadowRoute(newest)} /> : 'No eligible route'}<Sub>Shadow pick for {newest.ticket ?? 'a start'}, not a start</Sub></> : null}
+            {picked[k.id] && <Picked p={picked[k.id]} on={on} />}
           </Row>
         ))}
         {fixed(FIXED.after)}
@@ -121,20 +129,22 @@ const NO_SHADOW = {
   absent: 'None recorded: the repos that are yours aren’t matched to your models yet.', owner_unset: 'None shown: Desk doesn’t know whose models these are.',
   reversed: 'None shown: the match between your repos and your models was rolled back.', unreadable: 'None shown: the match between your repos and your models can’t be read.',
 };
+const noneText = (read) => (!read ? 'Reading the shadow router’s decisions…' : read.error ? 'Not read.' : NO_SHADOW[read.body.state] ?? 'None recorded yet.');
 function Shadow({ read, picks }) {
   const cell = `${CELL} align-top`;
-  const none = !read ? 'Reading the shadow router’s decisions…' : read.error ? 'Not read.' : NO_SHADOW[read.body.state] ?? 'None recorded yet.';
   return (
-    <details data-shadow="" className={`${DETAILS} mt-6`}>
-      <summary>Shadow decisions · {picks.length || 'none'}</summary>
-      <p className="mt-2 mb-3 text-muted-fg">{picks.length ? 'Worked out after each worker had already started on its configured route. No worker ran on a pick below because of it.' : none}</p>
+    <details data-shadow="" className={`${DETAILS} mt-3`}>
+      <summary>Shadow decisions for new builds · {picks.length || 'none'}</summary>
+      <Stopped observer={read?.body?.observer} at={read?.body?.asOf} />
+      <p className="mt-2 mb-3 text-muted-fg">{picks.length ? 'Worked out after each worker had already started on its configured route. No worker ran on a pick below because of it.' : noneText(read)}</p>
       {picks.length > 0 && (
-        <Table label="Shadow decisions" min="min-w-[720px]">
-          <thead><tr><Th width="19%">Ticket</Th><Th width="27%" sub="What the start was set to">Configured route</Th><Th width="27%" sub="Not a start">Pick by order</Th><Th width="27%" sub="Not a start">Pick by assessment</Th></tr></thead>
+        <Table label="Shadow decisions" min="min-w-[900px]">
+          <thead><tr><Th width="16%">Ticket</Th><Th width="21%" sub="What the start was set to">Configured route</Th><Th width="21%" sub="What its session ran on">Executed</Th><Th width="21%" sub="Not a start">Pick by order</Th><Th width="21%" sub="Not a start">Pick by assessment</Th></tr></thead>
           <tbody>{picks.slice(0, SHADOWS).map((d) => (
             <tr key={d.id} data-shadow-of={d.id}>
-              <th scope="row" className={`${cell} text-left font-medium`}>{d.ticket ?? 'No ticket'}<Sub>{readText(d.at)}</Sub><NotAStart /></th>
+              <th scope="row" className={`${cell} text-left font-medium`}>{d.ticket ?? 'No ticket'}<Sub>{readText(d.start_at ?? d.at)}</Sub><NotAStart /></th>
               <td className={cell}>{d.fallback ? <Route id={d.fallback} /> : 'Not recorded'}</td>
+              <td className={cell}><Executed of={{ attempt: d.id, ran: d.ran }} /></td>
               {[d.control, d.jev].map((p, i) => <td key={i} className={cell}>{p?.route ? <Route id={p.route} /> : 'No route'}<Sub>{pickText(p)}</Sub></td>)}
             </tr>
           ))}</tbody>
@@ -145,26 +155,30 @@ function Shadow({ read, picks }) {
 }
 
 const PLACES = [['Workers', '/workers'], ['Health', '/health'], ['Decisions', '/decisions'], ['Levers', '/levers'], ['Repos', '/repos'], ['Usage', '/usage']];
-function policyText(read) {
+function policyText(read, on) {
   if (!read) return 'Reading the policy…';
   if (read.error || read.body.state === 'unreadable') return 'Shadow policy can’t be read';
-  return read.body.state === 'current' && read.body.rev ? `Policy ${short(read.body.rev)} · shadow only` : 'No shadow policy set';
+  return read.body.state === 'current' && read.body.rev ? `Policy ${short(read.body.rev)} · shadow ${on ? 'only' : 'router off'}` : 'No shadow policy set';
 }
 
-export function Routing({ snapshot, page: { policy, shadow }, now, go }) {
+export function Routing({ snapshot, page: { policy, shadow, stages, urls }, now, go }) {
   const subs = snapshot.subscriptions;
   if (!subs) return <Placeholder text="Loading the last pass…" bars={[86, 72, 90, 78]} />;
   if (subs.error) return <Notice data-state="unreadable" title="Desk can’t read this Mac’s subscriptions">So it can’t say what holds each ticket. Check the subscriptions file in Usage & costs: {subs.error}</Notice>;
   const at = lastPass(snapshot), tickets = ticketsOf(snapshot), pools = poolsOf(snapshot, now), picks = shadowsOf(shadow?.body);
+  // A server from before `observer` says nothing of it, so only one that says so is off.
+  const on = !['off', 'invalid'].includes((stages?.body ?? shadow?.body)?.observer);
+  const picked = Object.fromEntries(TASKS.map((k) => [k.id, taskPick(k.id, stages?.body?.items ?? [], picks)]));
   return (
     <>
       <h2 className={`${H2} mb-3`}>{at ? `Last pass · ${readText(at)}` : 'No pass recorded yet'}</h2>
       <Standing s={standing(snapshot, now)} />
       {pools.length > 0 && <ul aria-label="Subscriptions" className="m-0 mb-6 grid list-none items-start grid-cols-[repeat(auto-fit,minmax(250px,1fr))] gap-3.5 p-0">{pools.map((p) => <Pool key={p.id} p={p} />)}</ul>}
-      <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5 gap-y-1"><h2 className={H2}>Task decisions</h2><span data-policy="" className="text-[13px] text-muted-fg">{policyText(policy)} · paid overflow off</span></div>
-      <Decisions tickets={tickets} graph={graphText(snapshot)} newest={picks[0]} />
-      <p className="mt-3 mb-0 text-xs leading-[17px] text-muted-fg">The shadow router assesses new builds only; the other recommendations are the policy’s proposed rules. None of them starts a worker.</p>
+      <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5 gap-y-1"><h2 className={H2}>Task decisions</h2><span data-policy="" className="text-[13px] text-muted-fg">{policyText(policy, on)} · paid overflow off</span></div>
+      <Decisions tickets={tickets} graph={graphText(snapshot)} picked={picked} on={on} />
+      <p className="mt-3 mb-0 text-xs leading-[17px] text-muted-fg">A recommendation that names a ticket is the shadow router’s own; the others are the policy’s proposed rules. None of them starts a worker.</p>
       <Waiting tickets={tickets} now={now} go={go} />
+      <Stages read={stages} url={urls[2]} none={noneText(stages)} />
       <Shadow read={shadow} picks={picks} />
       <nav aria-label="Related screens" className="mt-6 flex flex-wrap gap-2.5">{PLACES.map(([label, to]) => <Link key={to} to={to} go={go} className={`${BTN} no-underline`}>{label}</Link>)}</nav>
     </>

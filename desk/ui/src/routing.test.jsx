@@ -11,6 +11,7 @@ import { Models } from './models.jsx';
 import { CHAIN, incidentPasses } from './pass.fixture.js';
 import { client } from './resources.js';
 import { ROUTING } from './routing.js';
+import { HEAD, OLD_HEAD, OPUS, record, SOL, stage as recommended, stagesBody } from './stages.fixture.js';
 import { json } from './test-server.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -50,8 +51,10 @@ const snap = (repos, more = {}) => ({ at: F.at, models: { v: 1, rev: 1, scope: '
 const pick = (route, more = {}) => ({ status: 'recommended', route, reason: 'order', rule: null, ...more });
 const DECISION = { id: 'a1', at: '2026-12-22T07:50:00Z', repo: 'acme__web', ticket: 'B-9', status: 'observed', skip: null, fallback: 'claude/pro@claude-code:high', control: pick('codex/swift@codex:medium'), jev: pick('codex/swift@codex:high', { reason: 'rule', rule: 'hard-builds' }), diverges: { rule: 'hard-builds' } };
 const POLICY = { state: 'current', rev: '0123456789abcdef', items: [], next: null };
-function serve({ policy = POLICY, decisions = { state: 'current', items: [DECISION], next: null } } = {}) {
-  return vi.fn(async (url) => (url.startsWith('/api/policy') ? json(policy) : url.startsWith('/api/decisions?of=routing') ? (decisions instanceof Response ? decisions : json(decisions)) : json({ error: { code: 'not_found' } }, 404)));
+// With no `stages` the server is one from before them, which refuses the read.
+function serve({ policy = POLICY, decisions = { state: 'current', items: [DECISION], next: null }, stages = null } = {}) {
+  return vi.fn(async (url) => (url.startsWith('/api/policy') ? json(policy) : url.startsWith('/api/decisions?of=routing') ? (decisions instanceof Response ? decisions : json(decisions))
+    : url.startsWith('/api/decisions?of=stages') ? (stages ? json(typeof stages === 'function' ? stages() : stages) : json({ error: { code: 'filter', message: 'of is not one this read takes.' } }, 400)) : json({ error: { code: 'not_found' } }, 404)));
 }
 async function show(snapshot, answers) {
   const get = serve(answers), go = vi.fn();
@@ -72,7 +75,7 @@ describe('Routing & capacity', () => {
   it('is a tab of Models that reads the shadow router’s record and none of the catalogue, and writes nothing', async () => {
     const { get } = await show(snap(incident()));
     expect(within(screen.getByRole('navigation', { name: 'Models pages' })).getByRole('link', { current: 'page' }).textContent).toBe('Routing & capacity');
-    expect(get.mock.calls).toEqual([['/api/policy?owner=acme'], ['/api/decisions?of=routing&limit=200&owner=acme']]);
+    expect(get.mock.calls).toEqual([['/api/policy?owner=acme'], ['/api/decisions?of=routing&limit=200&owner=acme'], ['/api/decisions?of=stages&limit=50&owner=acme']]);
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(document.querySelector('[data-feed]').textContent).toMatch(/^Refresh complete\. The shadow router’s record was read on /));
   });
@@ -225,11 +228,97 @@ describe('Routing & capacity', () => {
     fireEvent.click(screen.getByRole('link', { name: 'B-9' }));
     expect(go).toHaveBeenLastCalledWith('/workers/web/B-9');
     expect(task('New build')).toEqual(['New build', '1 running on Claude', 'codex/swift@codex:highShadow pick for B-9, not a start', 'Fresh included pool and safe host']);
-    fireEvent.click(screen.getByText('Shadow decisions · 1'));
+    fireEvent.click(screen.getByText('Shadow decisions for new builds · 1'));
     const row = document.querySelector('[data-shadow-of="a1"]');
-    expect([...row.children].map((c) => c.textContent)).toEqual(['B-922 Dec 2026, 07:50 UTCNot a start', 'claude/pro@claude-code:high', 'codex/swift@codex:mediumfirst eligible in the policy’s order', 'codex/swift@codex:highrule hard-builds']);
+    expect([...row.children].map((c) => c.textContent)).toEqual(['B-922 Dec 2026, 07:50 UTCNot a start', 'claude/pro@claude-code:high', 'Not confirmedNo finished session is recorded for this attempt yet.', 'codex/swift@codex:mediumfirst eligible in the policy’s order', 'codex/swift@codex:highrule hard-builds']);
     expect(within(row).queryByText('Running')).toBeNull();
     expect(document.querySelector('[data-policy]').textContent).toBe('Policy 01234567 · shadow only · paid overflow off');
+  });
+
+  const AT = '2026-12-22T07:50:00Z', EARLIER = '2026-12-22T06:50:00Z';
+  const records = () => [...document.querySelectorAll('[data-stages] > div > [data-record]')].map((r) => r.querySelector('summary').textContent);
+  const stages = async (label) => { fireEvent.click(await screen.findByText(label)); return document.querySelector('[data-stages]'); };
+
+  it('DS-1897 AC1 an opened decision gives what ran and what was recommended a label and evidence each', async () => {
+    await show(snap([repo('web', 'started')]), { stages: stagesBody([record(AT)]) });
+    await stages('Shadow decisions by stage · 1 ticket');
+    fireEvent.click(screen.getByText(/^B-9 · Stage 4b/));
+    const ran = screen.getByRole('region', { name: 'Executed for B-9' }), shadow = screen.getByRole('region', { name: 'Shadow recommendation for B-9' });
+    expect(ran.textContent).toBe(`Executed${OPUS}Named by the session itself as it began.Attempta7a7a7a7Began22 Dec 2026, 07:50 UTCEnded22 Dec 2026, 07:50 UTCRepoacme__web`);
+    expect(ran.textContent).not.toContain(SOL);
+    expect(within(shadow).getByText('Not a start')).toBeTruthy();
+    expect(shadow.querySelector('[data-activity="review"]').textContent).toBe(`Review${SOL}1 route ruled out for Review${OPUS}: its maker wrote some of the work`);
+    expect(shadow.querySelector('[data-activity="refutation"]').textContent).toContain('Check of the reviewHoldWorth another look once a person reviews it.2 routes ruled out');
+    expect(shadow.textContent).toContain('Judged atcommit c0ffee12Facts read22 Dec 2026, 07:50 UTC, after the passPolicy01234567');
+    // The board's row for the stage names it too, as a pick and never a start.
+    expect(task('Review').slice(1, 3)).toEqual(['None', `${SOL}Shadow pick for B-9, not a start`]);
+  });
+
+  it('DS-1897 AC1 a route the session never named, or work that never started, is never shown as one that ran', async () => {
+    const rows = [record(AT, { id: 'held', ticket: 'B-1', attempt: null, ran: null, real: { verdict: 'held', reason: 'usage', vendor: null } }), record(AT, { id: 'quiet', ticket: 'B-2', ran: { route: null, asked: SOL, started_at: AT, ended_at: AT } }),
+      record(AT, { id: 'live', ticket: 'B-3', ran: null, configured: OPUS }), record(AT, { id: 'resumed', ticket: 'B-4', attempt: null, ran: null })];
+    await show(snap([repo('desk', 'empty')]), { stages: stagesBody(rows) });
+    await stages('Shadow decisions by stage · 4 tickets');
+    const said = (key) => screen.getByRole('region', { name: `Executed for ${key}`, hidden: true }).textContent;
+    expect(said('B-1')).toContain('Nothing startedA usage limit held it.');
+    expect(said('B-2')).toContain(`Not confirmedStarted on Claude. The session never named the model it ran. It was set to ${SOL}.`);
+    expect(said('B-3')).toContain(`Not confirmedStarted on Claude. No finished session is recorded for this attempt yet. It was set to ${OPUS}.`);
+    expect(said('B-4')).toContain('Not confirmedStarted on Claude. The pass recorded no attempt to match it to.');
+  });
+
+  it('DS-1897 AC2 a refresh that brings a late decision on an old commit lists it as earlier, under the current one', async () => {
+    const current = record(AT);
+    let items = [current];
+    await show(snap([repo('desk', 'empty')]), { stages: () => stagesBody(items) });
+    await stages('Shadow decisions by stage · 1 ticket');
+    expect(records()).toEqual(['B-9 · Stage 4b · latest, pass of 22 Dec 2026, 07:50 UTC · commit c0ffee12']);
+    // Recorded after the current one, for the pass before it.
+    items = [current, record(EARLIER, { id: 'r0', at: '2026-12-22T07:58:00Z', head: OLD_HEAD, latest: false, decisions: [recommended('review', OPUS)] })];
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Earlier decisions · 1')).toBeTruthy();
+    expect(records()).toEqual(['B-9 · Stage 4b · latest, pass of 22 Dec 2026, 07:50 UTC · commit c0ffee12']);
+    expect(document.querySelector('[data-earlier] [data-record] summary').textContent).toBe('B-9 · Stage 4b · earlier, pass of 22 Dec 2026, 06:50 UTC · commit 0ddba115');
+    expect(task('Review')[2]).toBe(`${SOL}Shadow pick for B-9, not a start`);
+  });
+
+  it('DS-1897 AC3 with the shadow router off, what it recorded is still readable and says it is not new', async () => {
+    const off = { observer: 'off', asOf: AT };
+    await show(snap([repo('desk', 'empty')]), { stages: stagesBody([record(AT)], off), decisions: { state: 'current', items: [DECISION], next: null, ...off } });
+    const list = await stages('Shadow decisions by stage · 1 ticket');
+    expect(list.querySelector('[data-stopped]').textContent).toBe('The shadow router is off, so it is recording nothing new. What is here was recorded before, the last on 22 Dec 2026, 07:50 UTC.');
+    fireEvent.click(screen.getByText(/^B-9 · Stage 4b/));
+    expect(screen.getByRole('region', { name: 'Shadow recommendation for B-9' }).textContent).toContain(SOL);
+    expect(document.querySelector('[data-policy]').textContent).toBe('Policy 01234567 · shadow router off · paid overflow off');
+    expect(task('Review')[2]).toBe(`${SOL}Shadow pick for B-9, recorded 22 Dec 2026, 07:50 UTC, not a start`);
+    expect(document.querySelector('[data-shadow] [data-stopped]')).toBeTruthy();
+  });
+
+  it('DS-1897 with the shadow router off and nothing recorded, it says both', async () => {
+    await show(snap([repo('desk', 'empty')]), { stages: stagesBody([], { observer: 'off' }) });
+    expect((await stages('Shadow decisions by stage · none')).textContent).toContain('The shadow router is off, so it is recording nothing new.None recorded yet.');
+  });
+
+  it('DS-1897 a software stage and a hold say so, more than ten tickets wait to be asked for, and no control changes the router', async () => {
+    const many = Array.from({ length: 12 }, (_, i) => record(AT, { id: `r${i}`, ticket: `B-${i}`, stage: '7', decisions: [recommended('release', 'software'), recommended('recovery', 'software', { escalation: OPUS })] }));
+    await show(snap([repo('desk', 'empty')]), { stages: stagesBody(many, { total: 60 }) });
+    const list = await stages('Shadow decisions by stage · 12 tickets');
+    expect(list.textContent).toContain('The newest 12 of 60 are here.');
+    expect(records()).toHaveLength(10);
+    expect(within(list).getAllByRole('button', { hidden: true }).map((b) => b.textContent)).toEqual(['Show all 12 tickets']);
+    fireEvent.click(within(list).getByText('Show all 12 tickets'));
+    expect(records()).toHaveLength(12);
+    expect(list.querySelector('[data-activity="recovery"]').textContent).toBe(`RecoveryDesk’s own software, then ${OPUS} if it needs a model`);
+    expect(task('Commit / handoff')[2]).toBe('Desk’s own softwareShadow pick for B-0, not a start');
+  });
+
+  it('DS-1897 a refused read by stage gives the server’s reason, guesses no decision, and leaves held work held', async () => {
+    await show(snap(incident()));
+    const list = await stages('Shadow decisions by stage · none');
+    await waitFor(() => expect(list.textContent).toContain('of is not one this read takes.'));
+    expect(records()).toEqual([]);
+    expect(task('Review')[2]).toBe('Independent Codex or wait');
+    expect(said().dataset.standing).toBe('held');
+    expect(Object.values(rows()).every(([, , hold]) => hold.startsWith('Held'))).toBe(true);
   });
 
   it('with no policy and no record it says so, and the holds still show', async () => {

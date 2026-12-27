@@ -212,3 +212,38 @@ export const pickText = (p) => (!p ? 'Not recorded' : p.rule ? `rule ${p.rule}` 
 // The recorded decisions that hold a recommendation: a start it skipped has none.
 export const shadowsOf = (body) => (body?.items ?? []).filter((d) => d.status === 'observed');
 export const shadowRoute = (d) => d.jev?.route ?? d.control?.route ?? null;
+
+// Each stage of work the router judges (model-router.mjs ACTIVITIES), and the tasks of the board's rows it is part of.
+export const ACTIVITY = { intake: 'Intake', research: 'Research', planning: 'Planning', build: 'New build', review: 'Review', refutation: 'Check of the review', tests: 'Tests', repairs: 'Repairs', release: 'Release', recovery: 'Recovery' };
+const OF_TASK = { build: ['build'], review: ['review'], resume: ['repairs', 'recovery'], commit: ['release'] };
+// The newest recommendation for `task`, from the tickets' latest stage `records` and the new builds' `picks`:
+// { ticket, at, route (null for a hold), software }, or null with none.
+export function taskPick(task, records, picks) {
+  const found = records.filter((r) => r.latest).flatMap((r) => r.decisions.filter((d) => OF_TASK[task].includes(d.activity)).slice(0, 1)
+    .map((d) => ({ ticket: r.ticket, at: r.pass_at, route: d.route === 'software' ? d.escalation : d.route, software: d.route === 'software' })));
+  const pick = task === 'build' && picks[0] ? [{ ticket: picks[0].ticket, at: picks[0].start_at ?? picks[0].at, route: shadowRoute(picks[0]), software: false }] : [];
+  return [...pick, ...found].reduce((a, b) => (a && ms(a.at) >= ms(b.at) ? a : b), null);
+}
+
+// What ran for a stage record or a new build's pick: { route, text }, `route` only where the session named its model.
+const heldText = (reason) => (byLimit({ reason }) ? 'A usage limit held it' : REASON[reason] ?? (reason ? `Held by: ${reason.replaceAll('-', ' ')}` : 'The pass recorded no reason'));
+export function executedOf({ real = { verdict: 'started' }, attempt, ran, configured }) {
+  if (real.verdict !== 'started') return { route: null, word: 'Nothing started', text: `${heldText(real.reason)}.` };
+  if (ran?.route) return { route: ran.route, word: null, text: 'Named by the session itself as it began.' };
+  const set = ran?.asked ?? configured, on = VENDOR[real.vendor] ? `Started on ${VENDOR[real.vendor]}. ` : '';
+  return { route: null, word: 'Not confirmed', text: `${on}${!attempt ? 'The pass recorded no attempt to match it to.' : ran ? 'The session never named the model it ran.' : 'No finished session is recorded for this attempt yet.'}${set ? ` It was set to ${set}.` : ''}` };
+}
+
+const RULED_OUT = {
+  not_in_snapshot: 'not read', evidence_missing: 'no approval on record', evidence_unverified: 'its approval had not begun', evidence_expired: 'its approval had expired', bench_unpassed: 'has not passed the bench', endpoint_unusable: 'its provider could not be used',
+  harness_unsupported: 'runs in a tool the policy does not allow', tools_insufficient: 'lacks a tool the work needs', context_unknown: 'its context size is not known', context_insufficient: 'its context is too small', handling_unknown: 'how it handles data is not known',
+  handling_disallowed: 'how it handles data is not allowed', sensitive_disallowed: 'not allowed for sensitive files', model_prohibited: 'never allowed', spend_unapproved: 'paid per use, with no approved budget', login_missing: 'no sign-in for it', allowance_exhausted: 'at its limit',
+  licence_unknown: 'its licence is not known', host_unpinned: 'its host is not fixed', boundary_unknown: 'where it runs is not known', local_inactive: 'local routes are off', role_unapproved: 'not approved for this stage', head_unknown: 'no commit recorded', head_moved: 'the commit moved after the pass',
+  author_unknown: 'who wrote the work is not confirmed', self_review: 'its maker wrote some of the work', reviewer_unknown: 'no review to check', same_reviewer: 'its maker gave the review',
+};
+export const ruledOut = ({ reasons }) => reasons.map((r) => RULED_OUT[r] ?? r.replaceAll('_', ' ')).join(', ');
+const LOOK = {
+  'usage-reset': 'its limit resets', 'evidence-starts': 'an approval begins', 'evidence-renewed': 'an approval is renewed', 'bench-passes': 'a route passes the bench', 'next-reading': 'it is next read', 'person-signs-in': 'you sign in', 'head-recorded': 'a commit is recorded',
+  'next-pass': 'the next pass looks', 'person-reviews': 'a person reviews it', 'policy-changes': 'the policy changes',
+};
+export const lookAgain = (next) => (next && `Worth another look once ${LOOK[next.event] ?? 'something changes'}${next.at ? `, ${readText(next.at)}` : ''}.`);
