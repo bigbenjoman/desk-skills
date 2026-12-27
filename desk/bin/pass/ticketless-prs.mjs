@@ -76,20 +76,25 @@ export function ticketlessPrs(s) {
 }
 
 // A PR's `waiting_on` field: its reviewers other than the person, or, with the requests unread, what
-// was recorded for it, so a failed read neither lists the PR as the person's nor drops a wait. `asked_at`
-// beside it is when a pass first saw each person's request ({ login: ISO }), kept while it stands; a team, a
-// bot and a request with no name have none, as no one person can be reminded.
+// was recorded for it, so a failed read neither lists the PR as the person's nor drops a wait. Beside it,
+// `asked_at` is when a pass first saw each request ({ name: ISO }), kept while it stands, and `no_person` the
+// names no one person can be reminded by: a team's, a bot's and a request's with no name.
 function waitingField(s, p, recorded = s.recorded) {
   const was = (Array.isArray(recorded) ? recorded : []).find((w) => Number(w?.pr) === Number(p.number));
-  if (s.reviewsUnread) return was?.waiting_on?.length ? { waiting_on: was.waiting_on, ...(was.asked_at ? { asked_at: was.asked_at } : {}) } : {};
+  if (s.reviewsUnread) return was?.waiting_on?.length ? { waiting_on: was.waiting_on, ...(was.asked_at ? { asked_at: was.asked_at } : {}), ...(was.no_person ? { no_person: was.no_person } : {}) } : {};
   const names = waitingOn(p, s.handle);
   if (!names.length) return {};
-  const people = s.passAt ? names.filter((n) => p.reviewRequests.some((x) => x?.login === n && x.__typename !== 'Bot')) : [];
-  return { waiting_on: names, ...(people.length ? { asked_at: Object.fromEntries(people.map((n) => [n, was?.asked_at?.[n] ?? s.passAt])) } : {}) };
+  const seen = Object.entries(was?.asked_at ?? {}), since = (n) => seen.find(([x]) => sameReviewer(x, n))?.[1] ?? s.passAt;
+  const others = names.filter((n) => !p.reviewRequests.some((x) => x?.login === n && x.__typename !== 'Bot'));
+  return { waiting_on: names, ...(s.passAt ? { asked_at: Object.fromEntries(names.map((n) => [n, since(n)])) } : {}), ...(others.length ? { no_person: others } : {}) };
 }
+// Whether `a` and `b` (waitingOn's) name one reviewer. A team is `<org>/<slug>` in some reads and its bare slug in
+// others (pr-lists.mjs), so it is told by its slug.
+const bareName = (l) => String(l).split('/').at(-1).toLowerCase();
+export const sameReviewer = (a, b) => bareName(a) === bareName(b);
 
 // The open PRs of this batch's tickets (`own`) with a review requested from someone other than the handle,
-// as the queue's `review_requests`: [{ pr, waiting_on, asked_at }], in PR order.
+// as the queue's `review_requests`: [{ pr, waiting_on, asked_at, no_person }], in PR order.
 export const reviewRequests = (s) => s.prs
   .filter((p) => (s.own ?? []).some((t) => t.result?.pr != null && Number(t.result.pr) === Number(p.number)))
   .map((p) => ({ pr: Number(p.number), ...waitingField(s, p, s.requested) }))

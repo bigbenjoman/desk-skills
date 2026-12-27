@@ -147,6 +147,8 @@ t('AC2 a line on a PR whose ticket is someone else\'s is theirs, stuck or not; t
   t('DS-2020 AC1 a PR with a check of its own red is the person\'s', reviewWaits(SLUG, gated('acme-dev'), { code: 'red', names: ['gate', 'lint'] }, ['mousedown']), false);
   t('DS-2020 AC1 one with only the merge left waits for the review asked for, but not once a reviewer asked for changes',
     [reviewWaits(SLUG, askedOf(), { code: 'green' }, ['mousedown']), reviewWaits(SLUG, askedOf(), { code: 'running' }, ['mousedown']), reviewWaits(SLUG, askedOf({ answers: [{ by: 'mousedown', state: 'CHANGES_REQUESTED', at: later }] }), { code: 'green' }, ['joni-p'])], [true, true, false]);
+  t('DS-2020 AC1 nor while a reviewer asked by hand on GitHub wants changes, or a merge hold the pass read wants a step first',
+    [askedOf({ answers: [{ by: 'joni-p', state: 'CHANGES_REQUESTED', at: later }] }, { approval_asked: null }), askedOf({}, { hold_read: { pr: 1, hold: 'merge hold: apply the migration first — `db/**`' } })].map((x) => reviewWaits(SLUG, x, { code: 'green' }, ['mousedown'])), [false, false]);
   t('DS-2020 AC1 handing the PR to a second reviewer keeps one asked again after an earlier review', handedAsk({ ...askedOf({ answers: [{ by: 'mousedown', state: 'COMMENTED', at: '2026-12-19T00:00:00Z' }] }, { approval_asked: { pr: 1, head: 'h1', to: ['mousedown'], at } }) }, 'joni-p', later).to, ['mousedown', 'joni-p']);
   t('DS-2020 AC4 a login is named as config §4 People names it', [nameOfLogin(SLUG, 'MouseDown'), nameOfLogin(SLUG, 'someone')], ['Chris Anthony', 'someone']);
 }

@@ -12,6 +12,7 @@
 import { HAND_END } from './accept-gaps.mjs';
 import { ownPr } from './batch-state.mjs';
 import { repoConfigValue } from './desk-env.mjs';
+import { ownHolds } from './desk-q-merge-holds.mjs';
 import {
   checkFailed,
   ghRepoOf,
@@ -27,10 +28,14 @@ import {
   one,
   standingDir,
 } from './needs-you-shared.mjs';
-import { waitingOn } from './pass/ticketless-prs.mjs';
+import {
+  sameReviewer,
+  waitingOn,
+} from './pass/ticketless-prs.mjs';
 import { answerOf } from './route-step.mjs';
 import {
   headApprovals,
+  holdNote,
   nameOfLogin,
   reviewAnswers,
   reviewWaits,
@@ -46,17 +51,17 @@ export const REMIND = 'remind';
 const REMINDED_FILE = 'reminders.json';
 
 // ---- the review requests standing on tickets' PRs --------------------------------------------------
-// Who ticket t of batch r's PR waits on for a review, each { login, at }, `at` null where no pass saw it asked.
+// Who ticket t of batch r's PR waits on for a review, each { login, at, person }, `at` null where no pass saw it
+// asked and `person` false for a team or a bot.
 function askedOn(r, t) {
   const pr = ownPr(t), ps = samePr(t.pr_status?.pr, pr) ? t.pr_status : null;
   if (pr == null || t.merged_at || ['MERGED', 'CLOSED'].includes(ps?.state)) return [];
   const rec = (r.q.review_requests ?? []).find((p) => samePr(p?.pr, pr));
-  const all = [...(t.state === 'done' && ps ? stillAsked(t) : []), ...(rec?.waiting_on ?? []).map((login) => ({ login, at: rec.asked_at?.[login] ?? null }))];
-  return all.filter((p, n) => all.findIndex((x) => sameLogin(x.login, p.login)) === n);
+  const all = [...(t.state === 'done' && ps ? stillAsked(t) : []), ...(rec ? recordedAsks(rec) : [])];
+  return all.filter((p, n) => all.findIndex((x) => sameReviewer(x.login, p.login)) === n);
 }
-// A team is `<org>/<slug>` in some reads and its bare slug in others (pass/pr-lists.mjs), so it is told by its slug.
-const bareLogin = (l) => String(l).split('/').at(-1).toLowerCase();
-const sameLogin = (a, b) => bareLogin(a) === bareLogin(b);
+// The same from a pass's record of a PR's requests (pass/ticketless-prs.mjs waitingField).
+const recordedAsks = (p) => (p.waiting_on ?? []).map((login) => ({ login, at: p.asked_at?.[login] ?? null, person: !(p.no_person ?? []).includes(login) }));
 
 // PR `pr` of batch r on GitHub now: { v, logins }, `logins` those still requested, or null where it is unread.
 function onGitHub(reads, r, pr, o) {
@@ -70,14 +75,20 @@ export function freshTicketless(reads, r, p) {
   const now = p.waiting_on?.length ? onGitHub(reads, r, p.pr) : null;
   if (!now) return p;
   if (now.v.state !== 'OPEN') return null;
-  return now.logins ? { ...p, waiting_on: p.waiting_on.filter((l) => now.logins.some((x) => sameLogin(x, l))) } : p;
+  return now.logins ? { ...p, waiting_on: p.waiting_on.filter((l) => now.logins.some((x) => sameReviewer(x, l))) } : p;
 }
 
 // Ticket t with the reviews GitHub shows now, so its item says what a reviewer has answered since the last pass.
 const withReviews = (t, v) => (Array.isArray(v.reviews) ? { ...t, pr_status: { ...t.pr_status, approvals: headApprovals(v.reviews, v.headRefOid), answers: reviewAnswers(v.reviews, v.headRefOid) } } : t);
-// Whether GitHub now counts ticket t's PR approved, so the merge driver's note that it wants an approval is met. One
-// with a failed check keeps the note: a check can ask for an approval of its own.
-const approvalMet = (t, v) => v.reviewDecision === 'APPROVED' && /^approval: /.test(String(t.merge_blocked ?? '')) && !(t.pr_status?.checks ?? []).some(checkFailed);
+// Ticket t with the merge driver's note that its PR wants an approval replaced by the merge hold the pass read on it,
+// if any, as GitHub now counts the open PR approved; else null. The driver writes that note before it reads a hold,
+// so one the pass read files for but no note keeps the approval's. So does one with a failed check, which can ask for
+// an approval of its own, and one since closed or put back to draft, whose next step is the person's.
+function approvalMet(t, v) {
+  if (v.state !== 'OPEN' || v.isDraft || v.reviewDecision !== 'APPROVED' || !/^approval: /.test(String(t.merge_blocked ?? '')) || (t.pr_status?.checks ?? []).some(checkFailed)) return null;
+  const hold = holdNote({ ...t, merge_blocked: null });
+  return hold || !ownHolds(t).length ? { ...t, merge_blocked: hold } : null;
+}
 
 // The requests standing on the tickets' PRs of `batches`:
 //   row(r, x)          x, a ticket row, with its ticket as read now, or null where the approval it waited for has
@@ -92,9 +103,9 @@ export function reviewWaiting(batches, reads = null) {
     for (const t of Object.values(r.q.tickets ?? {})) {
       const by = askedOn(r, t);
       if (!by.length) continue;
-      const now = onGitHub(reads, r, ownPr(t)), met = !!now && approvalMet(t, now.v);
-      const read = now ? { ...withReviews(t, now.v), ...(met ? { merge_blocked: null } : {}) } : t;
-      held.set(id(r, t), { r, t: read, moves: met && !prWhy(r, read), merged: now?.v.state === 'MERGED', by: now?.logins ? by.filter((p) => now.logins.some((l) => sameLogin(l, p.login))) : by, item: null });
+      const now = onGitHub(reads, r, ownPr(t)), met = now ? approvalMet(t, now.v) : null;
+      const read = now ? withReviews(met ?? t, now.v) : t;
+      held.set(id(r, t), { r, t: read, moves: !!met && !prWhy(r, read), merged: now?.v.state === 'MERGED', by: now?.logins ? by.filter((p) => now.logins.some((l) => sameReviewer(l, p.login))) : by, item: null });
     }
   }
   return {
@@ -104,7 +115,7 @@ export function reviewWaiting(batches, reads = null) {
       if (!h) return false;
       const logins = h.by.map((p) => p.login), handed = item.actions.find(([, why]) => why != null)?.[0] ?? '';
       // Handing it to someone already asked is no step either.
-      const waits = h.merged || (logins.length > 0 && (reviewWaits(r.slug, h.t, prWhy(r, h.t), logins) || logins.some((l) => sameLogin(handed, `hand ${l}`))));
+      const waits = h.merged || (logins.length > 0 && (reviewWaits(r.slug, h.t, prWhy(r, h.t), logins) || logins.some((l) => sameReviewer(handed, `hand ${l}`))));
       if (waits) h.item = item;
       return waits;
     },
@@ -121,8 +132,8 @@ const earliest = (ats) => finite(Math.min(...ats.map((at) => Date.parse(at)).fil
 // ---- one reminder per person ------------------------------------------------------------------------
 // One thing asked of one person: { r, id, label, name, at } and `login` and `pr` for a review, or `routed` (the
 // route's record) and `key` for a step. `id` is what the reminder is posted on.
-const reviewRequest = (r, pr, { login, at }, key = null) => ({ r, id: `#${pr}`, pr, login, name: nameOfLogin(r.slug, login), at, label: `a review of PR #${pr}${key ? ` (${key})` : ''}` });
-export const ticketlessRequests = (r, p) => p.waiting_on.map((login) => reviewRequest(r, p.pr, { login, at: p.asked_at?.[login] ?? null }));
+const reviewRequest = (r, pr, { login, at, person = true }, key = null) => ({ r, id: `#${pr}`, pr, login, person, name: nameOfLogin(r.slug, login), at, label: `a review of PR #${pr}${key ? ` (${key})` : ''}` });
+export const ticketlessRequests = (r, p) => recordedAsks(p).map((q) => reviewRequest(r, p.pr, q));
 export const askedSince = (p) => earliest(Object.values(p.asked_at ?? {}));
 // None for a route whose comment is still owed: they have not been asked yet.
 export const routedRequests = (r, key, h) => (h.uncommented ? [] : [{ r, id: key, key, routed: h, name: one(h.to), at: h.at ?? null, label: `the step on ${key} ("${one(h.ask)}")` }]);
@@ -166,7 +177,7 @@ const waitFrom = (q, reminded) => Math.max(Date.parse(q.at), Date.parse(reminded
 // what waits on others: reviewWaiting's entries, and needs-you.mjs's ticketless and routed items.
 export function reminderItems(entries, now = Date.now()) {
   const groups = new Map();
-  for (const q of entries.flatMap((i) => (i.item ?? i).requests ?? []).filter((x) => Number.isFinite(Date.parse(x.at)))) {
+  for (const q of entries.flatMap((i) => (i.item ?? i).requests ?? []).filter((x) => x.person !== false && Number.isFinite(Date.parse(x.at)))) {
     const id = `${q.r.slug}\t${whoKey(q.name)}`;
     groups.set(id, [...(groups.get(id) ?? []), q]);
   }
@@ -205,7 +216,7 @@ function noLonger(q, reads) {
     const now = onGitHub(reads, q.r, q.pr, { fresh: true });
     if (!now?.logins) return { unread: true, why: `PR #${q.pr} could not be read from GitHub` };
     if (now.v.state !== 'OPEN') return { why: `PR #${q.pr} is ${now.v.state.toLowerCase()}` };
-    return now.logins.some((l) => sameLogin(l, q.login)) ? null : { why: `GitHub no longer lists @${q.login} as asked to review PR #${q.pr}` };
+    return now.logins.some((l) => sameReviewer(l, q.login)) ? null : { why: `GitHub no longer lists @${q.login} as asked to review PR #${q.pr}` };
   }
   let comments;
   try { comments = JSON.parse(reads.jira(q.r, ['comments', q.key, '--json'])); } catch (e) { return { unread: true, why: `${q.key}'s comments could not be read (${one(e.stderr || e.message)})` }; }

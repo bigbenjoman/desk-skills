@@ -74,10 +74,12 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   const user = (login) => ({ __typename: 'User', login });
   const lone = (...rr) => pr(20, { reviewRequests: rr });
   const first = ticketlessPrs(snap({ prs: [lone(user('mousedown'), { __typename: 'Team', slug: 'acme/web' }, { __typename: 'Bot', login: 'copilot' })], passAt: T1 }));
-  t('DS-2020 AC4 a person\'s request is kept with when it was first seen; a team\'s and a bot\'s with none', j([first[0].waiting_on, first[0].asked_at]), j([['mousedown', 'acme/web', 'copilot'], { mousedown: T1 }]));
+  const seen = { mousedown: T1, 'acme/web': T1, copilot: T1 };
+  t('DS-2020 AC1 a request is kept with when it was first seen, and AC4 a team\'s and a bot\'s as no one person\'s', j([first[0].waiting_on, first[0].asked_at, first[0].no_person]), j([['mousedown', 'acme/web', 'copilot'], seen, ['acme/web', 'copilot']]));
+  t('DS-2020 AC1 a team keeps that time when a read names it by its bare slug', j(ticketlessPrs(snap({ prs: [lone({ __typename: 'Team', slug: 'web' })], passAt: T2, recorded: first }))[0].asked_at), j({ web: T1 }));
   const next = ticketlessPrs(snap({ prs: [lone(user('mousedown'), user('joni-p'))], passAt: T2, recorded: first }));
   t('DS-2020 AC4 a later pass keeps that time, and gives one newly asked its own', j(next[0].asked_at), j({ mousedown: T1, 'joni-p': T2 }));
-  t('DS-2020 AC4 requests gh could not read keep both', j(ticketlessPrs(snap({ prs: [lone()], passAt: T2, recorded: first, reviewsUnread: true }))[0].asked_at), j({ mousedown: T1 }));
+  t('DS-2020 AC4 requests gh could not read keep all three', j(ticketlessPrs(snap({ prs: [lone()], passAt: T2, recorded: first, reviewsUnread: true })).map((p) => [p.waiting_on, p.asked_at, p.no_person])), j([[first[0].waiting_on, seen, first[0].no_person]]));
   const owned = pr(15, { reviewRequests: [user('mousedown'), user('DeskBot')] });
   const run = (o) => decideTicketless(snap({ prs: [owned], own: TICKETS, passAt: T1, ...o }));
   const kept = [{ pr: 15, waiting_on: ['mousedown'], asked_at: { mousedown: T1 } }];

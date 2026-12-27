@@ -81,14 +81,20 @@ const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW })
   const approval = { reviews: [{ author: { login: 'mousedown' }, state: 'APPROVED', submittedAt: fresh, commit: { oid: 'h401' } }] };
   const on401 = (more) => { openOn(401, null, { ...approval, ...more }); const l = list(READS); return [keys(l.waiting), l.items.find((i) => i.key === 'W-1')?.question.includes('still wants an approval') ?? null]; };
   t('AC7 approved, it is on no list where the approval was all it wanted, and the person\'s where GitHub wants another', [on401({ reviewDecision: 'APPROVED' }), on401({ reviewDecision: 'REVIEW_REQUIRED' })], [['W-3', null], ['W-3', true]]);
+  const listed = (more) => { openOn(401, null, { ...approval, reviewDecision: 'APPROVED', ...more }); return list(READS).items.some((i) => i.key === 'W-1'); };
+  t('AC7 approved and since closed, or put back to draft, it is still the person\'s', [listed({ state: 'CLOSED' }), listed({ isDraft: true })], [true, true]);
+  world({ tickets: { 'W-1': own(401, { ...asked(401, old), hold_read: { pr: 401, head: 'h401', files: ['db/1.sql'], hold: 'merge hold: apply the migration first — `db/**`' } }) } });
+  openOn(401, null, { ...approval, reviewDecision: 'APPROVED' });
+  t('AC7 approved, with a merge hold only the pass has read, it is the person\'s for that hold', list(READS).items.map((i) => [i.key, i.question.includes('apply the migration first')]), [['W-1', true]]);
 }
 
 // ---- AC1 and AC7: a team's request, which one read names by its slug and another with its organisation
 {
-  world({ tickets: { 'W-1': own(401) }, batch: { review_requests: [{ pr: 401, waiting_on: ['web'] }], ticketless_prs: [{ pr: 406, title: 'x', branch: 'feat/x', since: old, waiting_on: ['web'] }] } });
+  world({ tickets: { 'W-1': own(401) }, remind: '3', batch: { review_requests: [{ pr: 401, waiting_on: ['web'], asked_at: { web: old }, no_person: ['web'] }], ticketless_prs: [{ pr: 406, title: 'x', branch: 'feat/x', since: old, waiting_on: ['web'] }] } });
   const team = { reviewRequests: [{ __typename: 'Team', name: 'Web', slug: 'acme/web' }] };
   openOn(401, null, team); openOn(406, null, team);
-  t('AC7 a team\'s request that stands stays in waiting', keys(list(READS).waiting), 'W-1,ticketless:406');
+  const l = list(READS);
+  t('AC7 a team\'s request that stands stays in waiting, with since when, and no one is offered a reminder for it', [keys(l.waiting), l.waiting.find((i) => i.key === 'W-1')?.since, keys(l.items)], ['W-1,ticketless:406', old, '']);
 }
 
 // ---- AC3: other people's PRs are for information, in no count, and never pushed

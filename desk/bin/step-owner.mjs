@@ -260,9 +260,12 @@ export function stillAsked(t) {
 // Whether what ticket t's PR needs (`w`, prWhy's) is an approval alone, of people already asked for it, or only
 // the merge, which waits for their answer, so that nothing on it is the person's yet: `asked` are the logins
 // GitHub lists as requested. A reviewer who answered with no approval leaves the person a step until they are
-// asked again.
+// asked again, as does anyone's request for changes, whoever asked them, and a merge hold that wants more than an
+// approval, which a PR desk may not merge does not name in `w`.
 export function reviewWaits(slug, t, w, asked) {
-  if (!['green', 'running'].includes(w?.code) && (!w || !approvalAlone(slug, t, w) || onlyMine(slug, t, w))) return false;
+  const merge = ['green', 'running'].includes(w?.code) && !beyondApproval(t);
+  if (!merge && (!w || !approvalAlone(slug, t, w) || onlyMine(slug, t, w))) return false;
+  if ((t.pr_status?.answers ?? []).some((a) => a.state === 'CHANGES_REQUESTED' && !asked.some((l) => same(l, a.by)))) return false;
   const end = reviewEnd(t);
   return !end || end.state === 'APPROVED' || end.by.every((b) => asked.some((l) => same(`@${l}`, b)));
 }
