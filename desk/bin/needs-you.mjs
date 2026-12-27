@@ -511,12 +511,7 @@ import {
   savedOnBase,
   uncopied,
 } from './needs-you-copies.mjs';
-import {
-  draftReviewOf,
-  offHeadNeed,
-  offHeadNow,
-  offHeadResume,
-} from './needs-you-draft.mjs';
+import * as DR from './needs-you-draft.mjs';
 import {
   CLAIM_MAX_DAYS,
   claimAfter,
@@ -758,7 +753,7 @@ const digestList = (r) => [{ slug: r.slug, batch: r.batch ?? null, state: r.stat
 // The requirement gaps a draft's review lists (fix-tries.mjs reviewGaps). null when the review, or a
 // gap under its gaps heading, cannot be read.
 function draftGapsOf(r, t, reads) {
-  const review = draftReviewOf(r, t, reads);
+  const review = DR.draftReviewOf(r, t, reads);
   const gaps = review ? reviewGapLines(review.body) : [];
   // A measurement asks for its command's number, and one the ticket file's Decisions settle is not asked again.
   const settled = () => { try { return settledCriteria(readFileSync(join(r.stateDir, 'tickets', `${t.key}.md`), 'utf8')); } catch { return []; } };
@@ -1071,6 +1066,8 @@ function stuckPlain(r, n, s, t, reads = null) {
     const failed = step ? ` Its ${step[1]} check failed its verdict step: "${one(step[2])}".` : '';
     return `${n} has no code review desk can read for its latest commit${ran}.${failed} Post one (run /desk-review on it); the next pass then takes it on.${holds}`;
   }
+  const unreadable = DR.unreadableStuck(r, t, reads, n, why);
+  if (unreadable) return `${unreadable}${holds}`;
   if (/conflict/.test(why)) return conflictPlain(r, t, n, r.ctx?.base, why);
   const red = /^still red[^:]*:\s*(.+)$/.exec(why);
   if (red) return `${n} has failing checks ${REPAIRED}: ${plainWords(red[1])}. Fix them on its branch; ${thenMerge(r)}.`;
@@ -1090,6 +1087,9 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
     const settle = `Say how to settle ${gaps === 1 && !found.length ? 'it' : 'them'}; a worker on the PR carries out your call.`;
     // Gaps only the person's own comment accepts are given the ready comment, not a call to say.
     const accepts = t?.result?.pr ? (gapLines ?? []).filter(acceptOnly) : [];
+    const review = found.length || gaps ? DR.draftReviewOf(r, t, reads) : null;
+    const unreadable = DR.unreadableDraft(r, t, reads, review, `${n} is a draft, and its code review left ${what}`, (gapLines ?? []).map((g) => one(g).replace(/[.;]$/, '')));
+    if (unreadable?.again || (unreadable && gaps && !accepts.length)) return unreadable.need;
     if (gaps && accepts.length) {
       const rest = gapLines.filter((g) => !accepts.includes(g)).map((g) => one(g).replace(/[.;]$/, ''));
       const toAccept = `${accepts.length === 1 ? 'The gap' : 'Gaps'} only you can accept: ${acceptNeed(t.result.pr, ghRepoOf(r), accepts.map(one), prEvidence(r, t, reads, accepts))}`;
@@ -1098,13 +1098,12 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
     // Gaps all answered already in the ticket's Decisions ask nothing: a worker posts the verdict again.
     const answered = gapLines?.length && gapLines.every((g) => g.endsWith(ANSWERED_ITEM));
     if (gaps && gapLines?.length) return `${n} is a draft, and its code review left ${what}: ${gapLines.map((g) => one(g).replace(/[.;]$/, '')).join('; ')}.${answered ? '' : ` ${settle}`}`;
-    if (gaps) return `${n} is a draft, and its code review left ${what}. Desk could not read the review to quote ${gaps === 1 ? 'the gap' : 'the gaps'}, so read ${gaps === 1 ? 'it' : 'them'} on the PR. ${settle}`;
+    if (gaps) return `${n} is a draft, and its code review left ${what}. ${review ? `The review lists nothing desk can read for ${gaps === 1 ? 'the gap' : 'the gaps'}` : `The review could not be fetched from GitHub to quote ${gaps === 1 ? 'the gap' : 'the gaps'}, so desk sends no worker for ${gaps === 1 ? 'it' : 'them'}`}: read ${gaps === 1 ? 'it' : 'them'} on the PR. ${settle}`;
     // No stuck record is on these, so the review's own findings say why: read as the pass reads them
     // (fix-tries.mjs reviewFix, on the review's body), with a try left they go to a fix worker, and with
     // none left they are stuck (stuckPlain). Only a review read and found to list none at a file:line
     // is said to.
     const it = found.length === 1 && found[0].startsWith('1 ') ? 'it' : 'them';
-    const review = found.length ? draftReviewOf(r, t, reads) : null;
     const rf = review ? reviewFix(t, { pr: t.result.pr, head: parseVerdict(review.body)?.sha ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: null }) : null;
     if (rf?.call === 'stuck') return stuckPlain(r, n, { why: rf.why }, t, reads);
     if (rf?.call === 'requeue') {
@@ -1112,10 +1111,11 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
       const left = rf.fix.of ? `${rf.fix.of - rf.fix.try + 1} of its ${rf.fix.of} repairs` : 'a repair';
       return `${n} is a draft, and its code review found ${what}, which it lists with a file:line: ${named}. Desk still has ${left} left for ${it}, so nothing is needed from you yet; the next pass sends ${it} to a worker on its branch, and the review of its new head says whether ${it === 'it' ? 'it is' : 'they are'} gone.`;
     }
+    if (unreadable) return unreadable.need;
     const p01 = found.some((f) => /P[01]$/.test(f));
     const unsent = kv.some(([k]) => k === 'deferred') && !p01 ? `which it marks deferred, so desk sends no worker to ${it}`
       : review ? `which it does not list with a file:line a worker can fix, so desk sends no worker to ${it}`
-        : `but desk could not read the review to see where it lists ${it}, so read ${it} on the PR`;
+        : `but the review could not be fetched from GitHub to see where it lists ${it}, so desk sends no worker to ${it}: read ${it} on the PR`;
     if (what) return `${n} is a draft, and its code review found ${what}, ${unsent}. Fix ${it} on its branch and post a fresh review; the next pass then takes it out of draft.`;
   }
   // A check the runner ended (undraft.mjs rerunCall): no change on its branch clears it.
@@ -1213,7 +1213,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'spine': return `${n} is the feature spine, still a draft. Approve its acceptance specs; desk then takes it out of draft.`;
     case 'skipped': return `${n} is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; ${thenMerge(r)}.`;
     // Held on a verdict off its head: read again, as a later review may be at the head (needs-you-draft.mjs).
-    case 'draft': return offHeadNeed(n, offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
+    case 'draft': return DR.offHeadNeed(n, DR.offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
     case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads));
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
     case 'approval': return `${n} waits on ${own ? SO.approverOf(r.slug, t) : "a person's approval"}: ${SO.approvalReason(plainWords(w.text))}. ${own ? 'Only their approving review on GitHub clears it' : 'Review and approve it on GitHub'}; desk then merges it.`;
@@ -3034,7 +3034,7 @@ function itemFor(r, x, reads, finds) {
     const w = prWhy(r, t);
     if (w?.code === 'hold' && holdConfigGap(w)) return openPr(['done', `the hold needs a check in the config; say done once it has one, and the PR is checked on GitHub there and then${UNCHANGED}`]);
     // A draft whose verdict at its head is not clean goes to a worker on the PR, never to another review.
-    const fixAt = w?.code === 'draft' ? offHeadResume(offHeadNow(r, t, w.undraft, reads)) : null;
+    const fixAt = w?.code === 'draft' ? DR.offHeadResume(DR.offHeadNow(r, t, w.undraft, reads)) : null;
     if (fixAt) return { kind: 'pr', need, note, actions: [[...fixAt, SEND_BACK[2]], ['done', null, PR_DONE], ['not-now']] };
     return openPr(['done', `only a person can do this step; say done once it is done, and the PR is checked on GitHub there and then${UNCHANGED}`]);
   }

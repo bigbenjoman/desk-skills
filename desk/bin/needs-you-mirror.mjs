@@ -44,7 +44,7 @@ export const setMirror = (on) => { mirrorOnly = !!on; };
 // (red-main issues included, as it last listed them), and none of what only gh answers (review threads,
 // a base's checks, PRs found by name).
 export const mirrorReads = (reads) => (reads ? { ...reads, threads: () => ({ threads: null, err: 'not read: the GitHub mirror holds no review threads' }),
-  baseState: null, merged: null, open: null } : reads);
+  baseState: null, merged: null, open: null, reviewUrl: null } : reads);
 
 // The facts read this run: [{ fact, source: 'mirror' | 'live' | 'degraded', as_of }], one per fact.
 const noted = new Map();

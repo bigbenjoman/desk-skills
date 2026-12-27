@@ -369,7 +369,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     ctx.sayWait(stepCause(ctx, now, c), `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
-  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && heldRound(ctx, t, n, status ?? t.pr_status)) return;
+  // A relist try answers the review already at the head, so it waits for no change there.
+  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && !c.fix.relist && heldRound(ctx, t, n, status ?? t.pr_status)) return;
   // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the
   // PR is named in the step's one line, and the next pass with space back decides it afresh.
   const full = ctx.hostFullNow();
@@ -413,7 +414,7 @@ export function sendFixTry(t, f, { at, set, requeue, fields = {} }) {
     set(`fix=${prevFix ? JSON.stringify(prevFix) : 'null'}`, ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
     return no;
   }
-  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh'].filter((k) => f[k]).map((k) => [k, true]));
+  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh', 'relist'].filter((k) => f[k]).map((k) => [k, true]));
   set(`fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...fixTryQuote(f), ...flags, ...(f.class ? { class: f.class } : {}), at }])}`, 'stuck=null');
   return null;
 }

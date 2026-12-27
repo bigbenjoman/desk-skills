@@ -621,7 +621,7 @@ put('iota', { port: 3900, beat: 1, supervised: true, tickets: {
 } });
 const iota = N.collect({ word: 'iota' }).items;
 const i1 = iota.find((i) => i.t.key === 'I-1');
-t('DS-323 AC1 a draft with review gaps offers answer first, then done and not-now', `${i1?.need} | ${i1?.actions.map((a) => a[0]).join()}`, 'PR #71 is a draft, and its code review left 2 requirement gaps. Desk could not read the review to quote the gaps, so read them on the PR. Say how to settle them; a worker on the PR carries out your call. | answer,done,resume,not-now');
+t('DS-323 AC1 a draft with review gaps offers answer first, then done and not-now', `${i1?.need} | ${i1?.actions.map((a) => a[0]).join()}`, 'PR #71 is a draft, and its code review left 2 requirement gaps. The review could not be fetched from GitHub to quote the gaps, so desk sends no worker for them: read them on the PR. Say how to settle them; a worker on the PR carries out your call. | answer,done,resume,not-now');
 t('DS-323 AC1 its listed line recommends the answer', here('list', 'iota').out.split('\n').some((l) => l.startsWith('iota I-1 pr') && l.includes('| 1. answer (recommended:')), true);
 const i2 = iota.find((i) => i.t.key === 'I-2');
 t('DS-323 AC3 a draft an older pass recorded as not green, whose only red checks were skipped, says CI does not run on a draft, and to undraft it', i2?.need, 'PR #72 is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; then merge it on GitHub once its checks are green.');
@@ -764,7 +764,7 @@ t('DS-586 AC1 negative: an older round\'s gaps and another login\'s review are n
 t('DS-586 AC2 a gap\'s recommendation is shown beside it', gq['GQ-1']?.need,
   'PR #301 is a draft, and its code review left 2 requirement gaps: PERSON\'S CALL · AC1: "the export lists every order" — the ticket does not say whether refunded orders count; PERSON\'S CALL · AC2: "totals match the invoice" — rounding differs by a cent on multi-currency orders. Recommended: round per line, as the invoice does. Say how to settle them; a worker on the PR carries out your call.');
 t('DS-586 AC3 a review that cannot be read gives the count and says so', gq['GQ-2']?.need,
-  'PR #302 is a draft, and its code review left 2 requirement gaps. Desk could not read the review to quote the gaps, so read them on the PR. Say how to settle them; a worker on the PR carries out your call.');
+  'PR #302 is a draft, and its code review left 2 requirement gaps. The review could not be fetched from GitHub to quote the gaps, so desk sends no worker for them: read them on the PR. Say how to settle them; a worker on the PR carries out your call.');
 t('DS-586 the item still offers answer first', gq['GQ-1']?.actions.map((a) => a[0]).join(), 'answer,done,resume,not-now');
 
 // ---- DS-1233: a draft whose verdict lists its P0s at a path:line is never said to lack one. The body is
@@ -794,7 +794,25 @@ t('DS-1233 AC2 with no tries left, it says the tries ran out and names both find
 t('DS-1233 AC2 negative: neither says the review lacks a file:line', `${NO_LINE.test(r1233['R-1']?.need ?? '')} ${NO_LINE.test(r1233['R-2']?.need ?? '')}`, 'false false');
 t('DS-1233 AC3 a review read and found to list no finding at a file:line still says so', NO_LINE.test(r1233['R-3']?.need ?? ''), true);
 t('DS-1233 AC3 a review desk could not read is not said to lack one', r1233['R-4']?.need,
-  'PR #1947 is a draft, and its code review found 2 P0 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+  'PR #1947 is a draft, and its code review found 2 P0 findings, but the review could not be fetched from GitHub to see where it lists them, so desk sends no worker to them: read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+
+// ---- DS-2016: a review counting what it lists nowhere desk can read. U-1's relist try is still to come;
+// U-2's and U-3's (out of draft) ran and left it as it was.
+const DR2016 = await import('../desk/bin/needs-you-draft.mjs');
+const HEAD2016 ='475200000a1b2c3d4e5f60718293a4b5c6d7e8f9';
+const unread2016 = { id: 'PRR_x', author: { login: 'me' }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${HEAD2016} p0=0 p1=0 p2=4 deferred=0 gaps=1 unrefuted=0 partial=0 vendor=codex round=2 -->\n\n### Carried P2s\n| # | Where | What |\n| --- | --- | --- |\n| F1 | src/a.ts:12 | first |\n\n### Gaps and unproven premises\n- AC4: "plays on a phone" — a check for after the merge\n` };
+const draft2016 = (pr, extra = {}) => ({ ...draftPr(pr, passed, { call: 'findings', why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p2=4 gaps=1)`, action: `settle the findings or gaps on #${pr}`, sha: HEAD2016 }), ...extra });
+const relisted2016 = [{ try: 1, head: HEAD2016, kind: 'rereview', relist: true }];
+const stuck2016 = draft2016(4754, { undraft: null, fix_tries: relisted2016, stuck: { why: 'its review was posted again and still lists nothing desk can read for 4 P2, 1 gap', act: 'settle', pr: 4754, head: HEAD2016, at: minsAgo(1) } });
+put('u2016', { handle: 'me', port: 4216, beat: 1, supervised: true, tickets: {
+  'U-1': draft2016(4752), 'U-2': draft2016(4753, { fix_tries: relisted2016 }), 'U-3': { ...stuck2016, pr_status: { ...stuck2016.pr_status, isDraft: false, head: HEAD2016 } },
+} });
+for (const n of [4752, 4753, 4754]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: n !== 4754, headRefOid: HEAD2016, reviews: [unread2016] });
+const u2016 = Object.fromEntries(N.collect({ word: 'u2016' }).items.map((i) => [i.t.key, i.need]));
+t('DS-2016 AC1 before the review is posted again, nothing is asked of the person', /does not list .*4 P2, 1 gap its verdict counts: https:\/\/github\.com\/\S+\/pull\/4752\. Nothing is needed from you yet: the next pass sends one review worker to post it again/.test(u2016['U-1'] ?? ''), true);
+t('DS-2016 AC3 after it, the item links the review and says it lists nothing desk can read', /^PR #4753 is a draft, .*The review lists nothing desk can read for 4 P2, 1 gap, even after a review worker posted it again: https:\/\/github\.com\/\S+\/pull\/4753\./.test(u2016['U-2'] ?? ''), true);
+t('DS-2016 AC3 so does a ready PR\'s', /^PR #4754's code review is not clean\. The review lists nothing desk can read for 4 P2, 1 gap, .*\/pull\/4754\./.test(u2016['U-3'] ?? ''), true);
+t('DS-2016 AC3 the link is the review\'s own page where GitHub gives it', DR2016.unreadableDraft({ slug: 'acme__widgets' }, draft2016(4753, { fix_tries: relisted2016 }), { reviewUrl: (_, id) => `https://github.com/acme/widgets/pull/4753#${id}` }, unread2016, 'x')?.need.includes('/pull/4753#PRR_x'), true);
 
 // ---- DS-1782: a draft recorded as held on a verdict off its head is read again. PR #2810 on 19 Dec: the
 // record said the verdict was off the head, while round 3's verdict at the head 782aeae had p0=1, and the
@@ -1859,7 +1877,7 @@ t('DS-583 AC7 a gate listed as approval stuck on its verdict step names that ste
   writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(q)); return need; })(),
   'PR #144 has no code review desk can read for its latest commit: desk\'s review ran on it twice and posted none it can read. Its "🔐 Review gate" check failed its verdict step: "No PullBot review at f93b2f8a0 yet". Post one (run /desk-review on it); the next pass then takes it on. It holds no tickets behind Q-4.');
 t('DS-378 AC4 a draft with findings counts them in words (DS-1233 AC3: its review unread, it is not said to lack a file:line)', p0['Q-5']?.need,
-  'PR #145 is a draft, and its code review found 2 P1 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+  'PR #145 is a draft, and its code review found 2 P1 findings, but the review could not be fetched from GitHub to see where it lists them, so desk sends no worker to them: read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
 t('DS-378 AC4 a conflict names the base', p0['Q-6']?.need,
   'PR #146 is in conflict with main, and desk\'s own repairs did not fix it. Resolve the conflict on its branch; desk then merges it once its checks are green.');
 // ---- DS-435: a conflict says repairs failed only once a conflict try ran, and then what it said.

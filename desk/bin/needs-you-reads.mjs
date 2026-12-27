@@ -50,6 +50,11 @@ export const READS = {
     try { read = readThreads(JSON.parse(g.out), { handle: null, clean: null }); } catch { /* unreadable: said below */ }
     return read ? { threads: [...read.resolve, ...read.left], err: '' } : { threads: null, err: 'GitHub answered with no pull request' };
   },
+  // The page of the review with GraphQL node id `id` (gh pr view gives no link), or null where unread.
+  reviewUrl: (r, id) => {
+    const g = READS.gh(['api', 'graphql', '-f', 'query=query($id: ID!) { node(id: $id) { ... on PullRequestReview { url } } }', '-f', `id=${id}`, '--jq', '.data.node.url']);
+    return g.ok && /^https:\/\/\S+$/.test(g.out) ? g.out : null;
+  },
   // A gh command the person's choice carries out (a reply, a resolve, a PR comment, a review request): { ok, out }.
   gh: (args) => {
     try { return { ok: true, out: execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim() }; }

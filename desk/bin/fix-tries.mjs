@@ -1912,6 +1912,50 @@ function openGaps(review, opts) {
 // them to the worker that posts the verdict again with them accepted (pass.mjs settleAcceptance).
 const acceptedCall = (gaps) => ({ call: 'accepted', gaps, why: `review gaps the person accepted on the PR, which the verdict at its head still lists: ${gaps.map(gapName).join(', ')}` });
 
+// What a review's verdict counts that its body and inline comments list nowhere desk can read, of what a
+// worker would be sent for: its P0s and P1s, or with none its P2s (none where one is deferred), and its
+// requirement gaps, as `4 P2, 1 gap`, or `1 of 2 P0 and P1` where the rest are listed. null where all are
+// listed, and where the review was not read: its body, or, for a P0 or P1 the body does not list, its
+// inline comments (`review.comments`, as reviewFix takes it), which may hold it.
+export function unlistedIn(review) {
+  const v = review?.verdict, body = review?.body;
+  if (!v || body == null) return null;
+  const p01 = reviewCounts(v), short = [];
+  const add = (want, have, all, name) => { if (want > have) short.push(have ? `${want - have} of ${want} ${name}` : all); };
+  if (p01) {
+    const want = (Number(v.p0) || 0) + (Number(v.p1) || 0), listed = openFindings(body);
+    if (want > listed.length) {
+      const comments = typeof review.comments === 'function' ? review.comments() : review.comments;
+      if (!comments) return null;
+      const inline = inlineFindings(comments).filter((x) => !listed.some((b) => owns(b.text, x.at)));
+      add(want, listed.length + inline.length, p01, 'P0 and P1');
+    }
+  } else if (Number(v.p2) > 0 && !(Number(v.deferred) > 0)) add(Number(v.p2), openFindings(body, ['P2']).length, `${Number(v.p2)} P2`, 'P2');
+  const gaps = Number(v.gaps) || 0;
+  add(gaps, reviewGaps(body).length, gapCount(gaps), 'gaps');
+  return short.length ? short.join(', ') : null;
+}
+// Whether a relist try (relistFix) was made at `head`: there is one per head.
+export const relistedAt = (t, head) => !!head && (t?.fix_tries ?? []).some((x) => x.relist && x.head === head && !x.refunded && !x.withdrawn);
+// The one review-only try that posts a head's review again with each finding and gap its verdict counts
+// listed as desk reads them, before anything goes to a fix worker or the person. null where all are
+// listed or the review was not read (unlistedIn), once one was made at the head, and where the review
+// fix try there was withdrawn, since it was settled outside a worker. `fresh`, as the head has a verdict.
+export function relistFix(t, review) {
+  if (!review?.head || relistedAt(t, review.head) || withdrawnAt(t?.fix_tries, review.head)) return null;
+  const unlisted = unlistedIn(review);
+  return unlisted && { call: 'requeue', fix: { try: 1, of: 1, pr: review.pr, head: review.head, kind: 'rereview', fresh: true, relist: true, unlisted,
+    what: `review its head: its verdict there counts ${unlisted} that the review lists nowhere desk can read` } };
+}
+// A ready PR's review desk still cannot read in full after its relist try, as the stuck call that puts it
+// to the person; null for any other. A draft needs none: its undraft record says so.
+const UNREADABLE = 'its review was posted again and still lists nothing desk can read for ';
+export const unreadableIn = (why) => (String(why ?? '').startsWith(UNREADABLE) ? why.slice(UNREADABLE.length) : null);
+export function unreadableCall(t, review) {
+  const unlisted = relistedAt(t, review?.head) ? unlistedIn(review) : null;
+  return unlisted && { call: 'stuck', act: 'settle', why: `${UNREADABLE}${unlisted}` };
+}
+
 // A draft PR whose posted review at its head is not clean goes back to a fix worker when the review
 // found a P0 or a P1: FIX_TRIES_MAX review fix tries per finding (itemTries), and never more than
 // REVIEW_TRIES_CEILING per PR (reviewTriesLeft). A finding or gap still at the head whose tries are
@@ -1927,15 +1971,18 @@ const acceptedCall = (gaps) => ({ call: 'accepted', gaps, why: `review gaps the 
 // section adds no try.
 // A P2 blocks a merge unless carried, so a review with nothing worse sends its P2s the same way, and the
 // fix's next round carries one where fixing it would mean another. One deferred on purpose is the
-// person's. So is a review that counts a finding but lists none with its file:line in its body or its
-// inline comments, or counts only gaps and lists none under its gaps heading (null).
+// person's. A review that counts a finding or gap it lists nowhere desk can read gets one relist try first
+// (relistFix); one still listing none after it is the person's (null).
 // An inline finding the body also lists at the same file:line is quoted once, from the body.
 // review: { pr, head, verdict, body, comments } (comments as inlineFindings reads them, or a function
 // returning them, called only once a try is left, or where the ticket has disputes or rulings to match;
 // null when they could not be read, so only the body counts).
 // `opts.accepted`: the gaps the person accepted on the PR since this review (acceptedGaps), or a function
 // returning them, called only where the review has gaps a try would count.
+// `opts.relist` false: a review desk did not post, which gets no relist try.
 export function reviewFix(t, review, opts = {}) {
+  const relist = opts.relist === false ? null : relistFix(t, review);
+  if (relist) return relist;
   const v = review.verdict;
   const p2s = !reviewCounts(v) && Number(v?.p2) > 0 && !(Number(v?.deferred) > 0) ? Number(v.p2) : 0;
   const counts = reviewCounts(v) || (p2s ? `${p2s} P2` : '');
@@ -3447,6 +3494,7 @@ export function fixBrief(t, review = null) {
         'Where the cause is in the code, fix it at its root, run each saved check and make it pass, verify (desk-ticket Stage 4) and push. Where a finding is wrong, change nothing for it and say why.', '',
       'This is the PR\'s one diagnosis try, and not one of the fix tries. A PR whose review is still not clean after it goes to the person, with your diagnosis.', ''].join('\n');
   }
+  if (f.relist) return relistBrief(f, t.key, ownReview(review));
   if (f.kind === 'rereview') {
     return [`## Review try ${f.try} of ${f.of}: PR #${f.pr}`, '',
       f.fresh
@@ -3635,6 +3683,7 @@ function escalationLines(f) {
     ...rebuildSteps(f, `Build the ticket's change anew there from its acceptance criteria (desk-jira get, or its ticket file). Keep the tests: copy the PR's test files over from its branch (\`git checkout @{-1} -- <test files>\`) and make them pass. Read the earlier tries first (\`git log ${f.base ? `origin/${f.base}` : 'origin/HEAD'}..@{-1}\`, and the PR's reviews and checks) and write what they learned, and why each fell short, into the rebuild's commit message and your AUTOPILOT_DONE line.`)];
 }
 
+const resultsFile = (key) => `Read the round's results file, the \`desk-review-results-<run>.json\` whose \`sha\` is that head: at your worktree root, or kept under \`$DESK_STATE/reviews/${key ?? '<TICKET>'}/\` (desk-env paths prints DESK_STATE). `;
 // A gaps call that accepts a gap and changes no code leaves the head the review read, so the one review
 // posted there is that round's verdict again with the gap moved to `accepted` (desk-review
 // phase-7-post.md, *one exception*). It is read from the round's own results file, which the pass keeps
@@ -3644,13 +3693,31 @@ function acceptedReverdict(f, key) {
   const head = f.head ? ` ${String(f.head).slice(0, 12)}` : '';
   return ['### A gap the call accepts, with no code change', '',
     `Push nothing for it: post that round's verdict again at the same head${head}, with each accepted gap moved from \`gaps\` into \`accepted\` (desk-review's references/phase-7-post.md, "The one exception", and phase-5-requirements.md, "A gap the person accepted"). ` +
-      `Read the round's results file, the \`desk-review-results-<run>.json\` whose \`sha\` is that head: at your worktree root, or kept under \`$DESK_STATE/reviews/${key ?? '<TICKET>'}/\` (desk-env paths prints DESK_STATE). ` +
+      resultsFile(key) +
       "A file of the same name in both places is one round. The round is the one whose verdict.mjs output is the newest verdict marker posted at the head, even where only one file has that `sha`: where none is, treat it as missing (below), and where more than one is, park naming them. " +
       "Run verdict.mjs with `--reverdict` on the saved round and on your copy: a round saved before desk-codex named its subscription renders only that way. " +
       "Copy it to your worktree root as `desk-review-results-<run>-accepted.json` (`<run>` its own), never over the original, and in the copy, for each gap the call accepts, and only those, lower its `gaps` count by one and add an `accepted` entry (`gap`, `by`, `at`, `url`): who accepted it, the date and the link to the person's comment on the PR. Keep its `round` and `since`, run desk-review's verdict.mjs on it, and post that verdict at the same head with its `--accepted` section, as desk-review Phase 7 posts a review. " +
       "The head then carries two verdict markers, the newer one yours: confirm it landed by Phase 7's count before and after, one higher, not by finding exactly one marker.", '',
     "With no results file for that head, post nothing: park (AUTOPILOT_PARK) naming the file you looked for and both places you looked. Never count a verdict by hand, nor post one built from another round's results.", '',
     'Where the call changes code, push it and review the new head as a new round, as any fix does.', ''];
+}
+
+// A relist try's brief (relistFix): the review at the head posted again, from its own results file, in the
+// layout reviewFindings and reviewGaps read. A review other than desk-review (`own`) runs again instead.
+function relistBrief(f, key, own) {
+  const layout = ['### The layout desk reads', '',
+    "- A finding: a list item under its severity's own heading (`### P2 (4)`), opening with its severity and its file:line: `- **P2** src/a.ts:12 <what is wrong>`. Never a table row. One with no line of its own names the line nearest to it.",
+    "- A gap: a list item under the heading `### Requirement gaps`, that wording exactly, opening with its criterion. Keep a `PERSON'S CALL` tag and a `Recommended:` the posted review gave it.",
+    `- List every finding and gap the verdict counts, in the words of the posted review (gh pr view ${f.pr} --json reviews).`, '',
+    'This is the one try to list them. What desk still cannot read after it goes to the person; what it can read goes to a fix worker at the next pass.', ''];
+  return [`## Review try ${f.try} of ${f.of}: PR #${f.pr}`, '',
+    `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch. The ${reviewName(own)} posted at its head ${String(f.head).slice(0, 12)} counts ${f.unlisted} in its verdict that desk cannot read in the review, so no fix worker can be sent for them. Post the review of that same head again with each one listed. Change no code and push nothing.`, '',
+    ...(own ? [`${cap(reviewStep(own, 'that head'))}, though the head has a review already.`, '']
+      : [`${resultsFile(key)}Copy it to your worktree root as \`desk-review-results-<run>-relisted.json\`, never over the original, run desk-review's verdict.mjs on the copy with \`--reverdict\`, and post that verdict as desk-review Phase 7 posts a review (references/phase-7-post.md, "A review desk cannot read"). It is the same round: run no finder or refuter, and change no count but the one below.`, '',
+        '**A gap the review marks as a check for after the merge** is not a gap. In the copy, lower `gaps` by one and add it to `post_merge` (`gap`, `needs`, `step`), and put the `--post-merge` section in the body: it becomes a step for after the merge and does not hold the PR. ' +
+          'Only a gap desk-review\'s references/phase-5-requirements.md allows there ("A criterion only a live system can check") moves: a high-risk one, or one a test can check before the merge, stays a gap.', '',
+        'With no results file for that head, never count a verdict by hand: review the head with desk-review as a new run over the whole change, as round 1 with no `since`, and post it in the layout below.', '']),
+    ...layout].join('\n');
 }
 
 // A review try's narrowing (reviewTry `targeted`): the files the base moved and the PR's code that uses
@@ -3749,7 +3816,7 @@ function fixTaskText(t, review = null) {
   if (f.kind === 'rereview') {
     return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
       `Your task is review try ${f.try} of ${f.of} on PR #${f.pr}, already open on your branch: the "Review try" section of your briefing says why. ` +
-      `${f.adopted ? `Read its CI at the head${f.target?.findings?.length ? ' and run its saved checks' : ''} first, and run no model review once ${f.target?.findings?.length ? 'either fails' : 'it is not green'}, as the briefing's "CI and saved checks first" section says; otherwise ` : ''}${(f.adopted ? (s) => s : cap)(reviewStep(review, 'its head', f.targeted && !ownReview(review) ?', in its targeted round on only what the briefing\'s "Targeted" section names,' : ''))}, and change no code. ` +
+      `${f.relist ? 'Post the review of its head again with each finding and gap listed as that section says' : `${f.adopted ? `Read its CI at the head${f.target?.findings?.length ? ' and run its saved checks' : ''} first, and run no model review once ${f.target?.findings?.length ? 'either fails' : 'it is not green'}, as the briefing's "CI and saved checks first" section says; otherwise ` : ''}${(f.adopted ? (s) => s : cap)(reviewStep(review, 'its head', f.targeted && !ownReview(review) ?', in its targeted round on only what the briefing\'s "Targeted" section names,' : ''))}`}, and change no code. ` +
       `Open no new PR, leave the PR ${f.ready ? 'out of' : 'in'} draft, and leave the ticket's Jira as it is. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status>.`;
   }
   if (f.kind === 'protected') {

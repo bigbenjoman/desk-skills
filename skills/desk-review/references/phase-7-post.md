@@ -37,6 +37,14 @@ the pass under `$DESK_STATE/reviews/<TICKET>/`. So a worker leaves every results
 `git clean`ed: the worktree's git exclude keeps it out of `git status`. A worker that finds none for the head posts nothing
 and parks naming the file: a verdict counted again without it is the re-count this rule forbids.
 
+**A review desk cannot read** is posted again once, by a relist try the pass sends (`desk/bin/fix-tries.mjs`
+`relistFix`), when the verdict counts a finding or gap the body does not list as desk reads them: a
+finding as a list item with its severity and file:line, never a table row, and a gap under
+`### Requirement gaps`. It is the same round from its own results file, run with `--reverdict`, so the
+counts stay as they were. The one count that may move is a gap that is a check for after the merge, which
+goes from `gaps` into `post_merge` (`phase-5-requirements.md`, *A criterion only a live system can
+check*). Only that try posts one; with no results file for the head, it is a new run.
+
 **A fix that pushed nothing** leaves the head the last review read. A fix worker's task states the
 rule, with the exception only where it carries the person's call on the review's gaps:
 

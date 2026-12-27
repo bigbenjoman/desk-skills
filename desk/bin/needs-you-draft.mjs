@@ -5,9 +5,10 @@
 // names what it found and offers a worker to fix it, never another review; still off the head, it names
 // both commits.
 import { repoConfigValue, repoVerdictLogins } from './desk-env.mjs';
-import { verdictReviewAt } from './fix-tries.mjs';
+import { ghRepoOf } from './desk-q-model.mjs';
+import { relistFix, relistedAt, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
 import { andList } from './needs-you-contract.mjs';
-import { DESK_REVIEW_CLEAN, verdictAtHead } from './undraft.mjs';
+import { DESK_REVIEW_CLEAN, parseVerdict, verdictAtHead } from './undraft.mjs';
 
 // A draft's review, read from GitHub: the latest of desk's own reviews whose verdict is the one its
 // undraft record names (`verdict at <sha>`). null when there are no reads, or the PR or that review
@@ -18,6 +19,38 @@ export function draftReviewOf(r, t, reads) {
   if (!reads || t?.result?.pr == null || !at || !logins) return null;
   const { v } = reads.pr(r, t.result.pr, ',reviews');
   return verdictReviewAt(v?.reviews, logins, at);
+}
+
+// A review's own page on GitHub, or its PR's where that could not be read.
+const linkOf = (r, t, reads, review) => (review?.id && reads?.reviewUrl?.(r, review.id)) || `https://github.com/${ghRepoOf(r)}/pull/${t.result.pr}`;
+
+// The need for a review desk still cannot read in full after a review worker posted it again (fix-tries.mjs
+// relistFix), `unlisted` being what it lists nowhere. `lead` names the PR and what the review found.
+const unreadableNeed = (lead, unlisted, link, listed = []) => `${lead}. The review lists nothing desk can read for ${unlisted}, even after a review worker posted it again: ${link}.${listed.length ? ` What it does list: ${listed.join('; ')}.` : ''} Read it there and say how to settle what it found; a worker on the PR carries out your call.`;
+
+// Ticket t's draft, whose review (`review`, as draftReviewOf reads it) counts what desk cannot read in it:
+// { need, again }, `again` where the next pass sends the review worker that posts it again, so nothing is
+// asked yet. null for a review not fetched, or listing all it counts. Its inline comments are not read
+// here, so a P0 or P1 only they hold is said to go to a worker either way. `gaps`: the gaps it does list.
+export function unreadableDraft(r, t, reads, review, lead, gaps = []) {
+  const v = review && parseVerdict(review.body);
+  if (!v) return null;
+  const at = { pr: t.result.pr, head: t.undraft?.sha ?? v.sha, verdict: v, body: review.body, comments: [] };
+  const unlisted = unlistedIn(at);
+  if (!unlisted) return null;
+  if (relistedAt(t, at.head)) return { again: false, need: unreadableNeed(lead, unlisted, linkOf(r, t, reads, review), gaps) };
+  if (!relistFix(t, at)) return null;
+  const inline = Number(v.p0) > 0 || Number(v.p1) > 0 ? ' If its inline comments list them, they go to a fix worker instead.' : '';
+  return { again: true, need: `${lead}, but the review does not list with a file:line, or under a gaps heading, ${unlisted} its verdict counts: ${linkOf(r, t, reads, review)}. Nothing is needed from you yet: the next pass sends one review worker to post it again with each one listed.${inline}` };
+}
+
+// A ready PR's need where its stuck reason `why` is that (fix-tries.mjs unreadableCall), else null.
+export function unreadableStuck(r, t, reads, n, why) {
+  const unlisted = unreadableIn(why);
+  if (!unlisted) return null;
+  let review = null;
+  try { review = verdictReviewAt(reads?.pr(r, t.result.pr, ',reviews')?.v?.reviews, repoVerdictLogins(r.slug), t.stuck?.head); } catch { /* unread: the PR is linked */ }
+  return unreadableNeed(`${n}'s code review is not clean`, unlisted, linkOf(r, t, reads, review));
 }
 
 // The undraft reasons for a review read off the head (undraft.mjs verdictAt and plainVerdictAt): the

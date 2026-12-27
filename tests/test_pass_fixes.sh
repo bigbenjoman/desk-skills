@@ -682,8 +682,8 @@ check "DS-281 AC1 a draft whose review at its head has 1 P1 is requeued once for
 check "DS-414 the review try keeps the findings it quoted, so a later review can tell one that survived it" \
   '[ "$(field R-1 fix_tries | jq -r ".[0].findings[0].text" | cut -c1-15)" = "src/money.ts:12" ]'
 check "DS-281 AC1 and it is not undrafted" '! grep -q "^pr ready 721" "$T/gh-calls"'
-check "DS-281 AC6 a review with only P2s is not requeued and stays draft for the person, as today" \
-  '[ "$(field R-2 state)" = "\"done\"" ] && [ "$(field R-2 fix)" = null ] && [ "$(field R-2 undraft.call)" = "\"person\"" ] && echo "$out" | grep -q "R-2: DRAFT — PR #722 stays draft: its review verdict at 111111111 is not clean (p2=1)"'
+check "DS-2016 AC1 a review counting a P2 it lists nowhere goes to one review worker, which posts it again" \
+  '[ "$(field R-2 state)" = "\"triaged\"" ] && [ "$(field R-2 fix.kind)" = "\"rereview\"" ] && [ "$(field R-2 fix_tries | jq -c "[.[].relist]")" = "[true]" ] && echo "$out" | grep -q "review try 1 of 1: R-2 requeued for PR #722 — review its head: its verdict there counts 1 P2 that the review lists nowhere desk can read"'
 check "DS-384 AC1 a checks try leaves a review fix its own tries: the review try is try 1 of 2" '[ "$(field R-3 fix.try)" = 1 ] && [ "$(field R-3 fix_tries | jq -r ".[1].kind")" = review ]'
 check "DS-281 AC5 after 2 review fix tries and the diagnosis try it is not requeued again, and is recorded stuck, naming the finding (DS-335 AC2)" \
   '[ "$(field R-4 state)" = "\"done\"" ] && [ "$(field R-4 fix_tries | jq length)" = 3 ] && [ "$(field R-4 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12         second currency formatter (after the diagnosis try at 222222222222)" ]'
@@ -692,8 +692,10 @@ check "DS-1133 AC5 after 2 review fix tries with no diagnosis try yet, the diagn
 check "DS-281 AC5 and it is put to the person" 'echo "$out" | grep -qF "R-4: STUCK — PR #724: review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12"'
 check "DS-281 AC4 a try already made for this head is not made again" \
   '[ "$(field R-5 state)" = "\"done\"" ] && [ "$(field R-5 fix_tries | jq length)" = 1 ] && [ "$(field R-5 stuck.why | jq -r .)" = "review not clean after 1 fix try (1 review): 1 P1 — P1: src/money.ts:12         second currency formatter" ]'
-check "DS-281 AC1 a P0 its review body does not list with a file:line is not requeued, and stays draft for the person" \
-  '[ "$(field R-6 state)" = "\"done\"" ] && [ "$(field R-6 fix)" = null ] && echo "$out" | grep -q "R-6: DRAFT — PR #726 stays draft: its review verdict at 111111111 is not clean (p0=1)"'
+check "DS-2016 AC1 so does a P0 its review lists nowhere" '[ "$(field R-6 state)" = "\"triaged\"" ] && [ "$(field R-6 fix.relist)" = true ]'
+q set R-6 state=done session_id=null result.pr=726; q set R-6 "fix.finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2016 AC3 still listing it nowhere after that try, it stays draft for the person" \
+  '[ "$(field R-6 state)" = "\"done\"" ] && [ "$(field R-6 fix_tries | jq length)" = 1 ] && echo "$out" | grep -q "R-6: DRAFT — PR #726 stays draft: its review verdict at 111111111 is not clean (p0=1)"'
 
 # The next pass spawns the fix worker, its briefing quoting the P1 and not the P2.
 out=$(node "$B/pass.mjs" 2>&1)
