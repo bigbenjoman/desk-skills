@@ -36,7 +36,8 @@
 // kind on only by default stays in shadow while a lock wrapper of an older release waits (kindMode).
 //
 // Exit codes: 0 granted (or released, or already gone, or the kind is off), 2 usage, 3 refused,
-// 4 store unreadable, 75 gave up waiting (with-lock.sh's code).
+// 4 store unreadable, or this process's clock disagrees with the computer's (readClock), 75 gave up
+// waiting (with-lock.sh's code).
 //
 // This module imports nothing from desk-env.mjs: desk-env's CLI imports it at run time, and a cycle
 // through desk-env's top-level await never settles (node exits 13). What it needs from desk-env
@@ -142,6 +143,9 @@ const POLL_MS = 250;
 
 export class LeaseUsageError extends Error {}
 export class LeaseStoreError extends Error {}
+// The store may be sound, but this process's clock is not the computer's (readClock), so it takes no part
+// in it: a caller goes on as for a store it cannot read.
+class LeaseClockError extends LeaseStoreError {}
 const usage = (m) => new LeaseUsageError(m);
 
 export const leaseDir = () => expandHome(process.env.DESK_LEASE_DIR || join(HOME, '.desk-autopilot', 'machine'));
@@ -383,7 +387,36 @@ export function readStore(file = storeFile()) {
   return s;
 }
 
+// ---- the process's clock against the computer's --------------------------------------------------
+// How far this process's clock may be from the time the file system gives a file just written: well inside
+// the ages at which the store's lock and its clearing lock (dir-lock.mjs) count as left behind.
+const CLOCK_SLACK_MS = 2_000;
+// The time the file system of `dir` gives a file written there now, and whether this process's clock
+// disagrees with it: { at, now, wrong } in ms. The clock is read on both sides of the write, so a sleep or
+// a correction of the computer's clock between the reads is no disagreement. null where no file can be
+// written there: the lock taken next fails on that itself.
+function readClock(dir) {
+  const probe = join(dir, `leases.clock.${process.pid}.${randomBytes(4).toString('hex')}`);
+  let fd;
+  try {
+    mkdirSync(dir, { recursive: true });
+    const before = Date.now();
+    fd = openSync(probe, 'wx');
+    const at = fstatSync(fd).mtimeMs;
+    const now = Date.now();
+    return { at, now, wrong: at < Math.min(before, now) - CLOCK_SLACK_MS || at > Math.max(before, now) + CLOCK_SLACK_MS };
+  } catch { return null; } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+      try { unlinkSync(probe); } catch { /* gone */ }
+    }
+  }
+}
+// Every change to the store starts here, so a process whose clock is wrong neither lapses nor dates a
+// lease, nor judges the lock's age: it is refused as it is for a store that cannot be read.
 const lockStore = (dir) => {
+  const c = readClock(dir);
+  if (c?.wrong) throw new LeaseClockError(`this process's clock disagrees with the computer's: it reads ${new Date(c.now).toISOString()}, and a file written now is dated ${new Date(c.at).toISOString()}`);
   const lockDir = `${storeFile(dir)}.lock`;
   lock(lockDir, { waitMs: STORE_LOCK_WAIT_MS, maxAgeMs: STORE_LOCK_MAX_AGE_MS,
     timeout: (pid) => new LeaseStoreError(`the lease store lock ${lockDir} is held by pid ${pid ?? '?'} past the ${STORE_LOCK_WAIT_MS / 1000}s wait`) });
@@ -485,11 +518,13 @@ export const waitFields = ({ cls, worktree, waited, queue, sample, caller = null
 
 // Appends one line to the log without the store lock: a lock run's queued, grant or gave-up line
 // where no lease carries it. One short append is atomic, and a lock run must never queue behind the
-// store to say it waited. Never throws: a log that cannot be written loses the line, not the run.
+// store to say it waited. A process whose clock is wrong dates its line by the computer's (readClock).
+// Never throws: a log that cannot be written loses the line, not the run.
 export function logEvent(entry, { dir = leaseDir() } = {}) {
   try {
     mkdirSync(dir, { recursive: true });
-    appendFileSync(logFile(dir), `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+    const c = readClock(dir);
+    appendFileSync(logFile(dir), `${JSON.stringify({ at: new Date(c?.wrong ? c.at : Date.now()).toISOString(), ...entry })}\n`);
     return true;
   } catch { return false; }
 }
@@ -1167,6 +1202,9 @@ export function peek({ env, dir = leaseDir(), now = Date.now, only = () => true 
 export const overdue = (l, t) => l.kind !== 'slot' && t > Date.parse(l.expires);
 export const forceReleaseCommand = (id) => `desk-env lease force-release ${id} --reason <why>`;
 export const RESET_COMMAND = 'desk-env lease reset --reason <why>';
+// What a person does about LeaseStoreError `e`: a wrong clock is no fault of the store, and reset is
+// refused under one too.
+export const storeRemedy = (e) => (e instanceof LeaseClockError ? "the store is left as it is; put that process's clock right" : `a person moves it aside with ${RESET_COMMAND}`);
 
 // The log as the screens read it: when it began (its first entry but a slot line with no lease, a
 // lock run's wait line, which with-lock.sh logs with every kind off, so it never starts the trial),
@@ -1338,7 +1376,7 @@ ahead until its next try takes the unit, or its claim lapses at its TTL.
 A live owner that does not renew loses its lease at twice its TTL, except a slot's.
 Each kind is off, shadow or on from the machine profile's lease-kinds row (desk-env machine set lease-kinds=port=on); unnamed kinds are ${DEFAULT_LEASE_MODE}.
 force-release and reset are for a person clearing a stuck lease or an unreadable store.`;
-const FALL_BACK = `fall back to running without the lease; a person moves the bad store aside with ${RESET_COMMAND}`;
+const fallBack = (e) => `fall back to running without the lease; ${storeRemedy(e)}`;
 
 // Parses `args` into positionals and the options `takes` names (value options; `flags` take none).
 function parseArgs(args, takes, flags = []) {
@@ -1470,7 +1508,7 @@ export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log
     throw usage(sub ? `unknown lease command "${sub}"` : 'which lease command?');
   } catch (e) {
     if (e instanceof LeaseUsageError) { err(`desk-env lease: ${e.message}`); err(LEASE_USAGE); return EXIT_USAGE; }
-    if (e instanceof LeaseStoreError) { err(`desk-env lease: ${e.message}`); err(`desk-env lease: ${FALL_BACK}`); return EXIT_UNREADABLE; }
+    if (e instanceof LeaseStoreError) { err(`desk-env lease: ${e.message}`); err(`desk-env lease: ${fallBack(e)}`); return EXIT_UNREADABLE; }
     throw e;
   }
 }

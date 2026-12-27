@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { advanceRequests, capacities, claudeAncestor, declineOffers, dropRequests, kindMode, leaseCli, listRow, olderWaiters, poolOf, release, releasePreviews, resumableRequests, sampleLoad, slotPools, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
 import { decidePrStatus } from '../desk/bin/pass/pr-status.mjs';
 import { latestPerCheck, normaliseRollup } from '../desk/bin/gate.mjs';
@@ -1382,6 +1382,71 @@ try {
       const d = fresh(); mkdirSync(d, { recursive: true });
       writeFileSync(join(d, 'leases.json'), JSON.stringify({ leases: [], wants: [{ pool: 'slot:light' }] }));
       t('DS-981 wants that do not read make the store unreadable', cli(d, ['list']).code, 4);
+    }
+  }
+
+  // DS-2006: a process whose clock disagrees with the computer's changes nothing in the store.
+  {
+    const DAY = 86_400_000;
+    const off = (ms) => ({ NODE_OPTIONS: `--import=${pathToFileURL(join(root, 'tests/lib/clock_off.mjs')).href}`, DESK_TEST_CLOCK_OFF_MS: String(ms) });
+    const SAYS = "this process's clock disagrees with the computer's";
+    const at = (d, ms, script, args) => {
+      const r = spawnSync(process.execPath, [join(root, 'desk/bin', script), ...args], { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: d, ...off(ms) }) });
+      return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
+    };
+    const PORT = ['acquire', 'port', '4101', '--ttl', '900', '--label', 'worker port'];
+    for (const [name, ms] of [['200 days ahead', 200 * DAY], ['200 days behind', -200 * DAY], ['11 seconds ahead', 11_000]]) {
+      const d = fresh(); const a = owner(); const pid = ['--pid', String(a.pid)];
+      const id = cli(d, [...PORT, ...pid]).out;
+      cli(d, ['acquire', 'mem', 'worker DS-1', '--ttl', '900', ...pid], { DESK_MACHINE: machineWith({ 'lease-kinds': ALL_ON, 'memory-ceiling-gb': '16' }) });
+      const was = [readFileSync(join(d, 'leases.json'), 'utf8'), log(d).length];
+      const runs = [['list'], ['acquire', 'port', '4102', '--ttl', '900', ...pid], ['renew', id, 'port', '4101', '--ttl', '900', ...pid], ['release', id, ...pid],
+        ['force-release', id, '--reason', 'x'], ['reset', '--reason', 'x']].map((args) => at(d, ms, 'leases.mjs', args));
+      t(`DS-2006 AC1 AC2 ${name}: every lease command exits 4, grants nothing and says the clocks disagree, naming no reset`,
+        runs.map((r) => [r.code, r.out, r.err.includes(SAYS), r.err.includes('lease reset')]), runs.map(() => [4, '', true, false]));
+      t(`DS-2006 AC1 ${name}: the port and memory leases stay as they were, nothing is logged and no file is left`,
+        [store(d).leases.map((l) => l.kind), readFileSync(join(d, 'leases.json'), 'utf8') === was[0], log(d).length === was[1], readdirSync(d).sort()],
+        [['port', 'mem'], true, true, ['leases.json', 'leases.log.jsonl']]);
+
+      // AC3: the store's lock, held by a live process.
+      const lockDir = join(d, 'leases.json.lock');
+      mkdirSync(lockDir); writeFileSync(join(lockDir, 'pid'), `${a.pid}\n`);
+      const r = at(d, ms, 'leases.mjs', ['list']);
+      t(`DS-2006 AC3 ${name}: the store's lock a live process holds is not cleared`, [r.code, readFileSync(join(lockDir, 'pid'), 'utf8').trim() === String(a.pid)], [4, true]);
+      rmSync(lockDir, { recursive: true, force: true });
+    }
+
+    // AC4: merges refuse with the kind on, and in shadow go without the lease and say why; a slot falls
+    // back to its lock files, and its line there carries the computer's date.
+    {
+      const d = fresh(); const a = owner();
+      const take = (rows) => {
+        const r = spawnSync(process.execPath, [join(root, 'desk/bin/merge-lease.mjs'), 'take', '501', 'a'.repeat(40), '--repo', 'acme/web', '--base', 'main', '--by', 'test', '--pid', String(a.pid)],
+          { encoding: 'utf8', cwd: root, env: env({ DESK_LEASE_DIR: d, DESK_MACHINE: machineWith(rows), ...off(200 * DAY) }) });
+        return { code: r.status, ...JSON.parse(r.stdout) };
+      };
+      const on = take({ 'lease-kinds': 'merge=on' });
+      t('DS-2006 AC4 with the merge kind on it does not merge, and says why with no reset', [on.code, on.lease, on.lines.length, on.lines[0].includes(SAYS), on.lines[0].includes('lease reset')], [4, null, 1, true, false]);
+      const shadow = take({ 'lease-kinds': 'merge=shadow' });
+      t('DS-2006 AC4 in shadow it merges without the lease and says why', [shadow.code, shadow.lease, shadow.unreadable, shadow.lines[0].startsWith('leases were unreadable') && shadow.lines[0].includes(SAYS)], [0, null, true, true]);
+      const slot = at(d, 200 * DAY, 'slot-lease.mjs', ['take', 'light', '--pid', String(a.pid), '--timeout', '1', '--', 'true']);
+      t('DS-2006 AC4 a slot run is sent to its lock files, as for a store that cannot be read', [slot.code, slot.err.includes(SAYS) && slot.err.includes('takes the light lock instead')], [4, true]);
+      at(d, 200 * DAY, 'slot-lease.mjs', ['note', 'grant', 'light', '--pid', String(a.pid), '--waited', '0']);
+      const lines = log(d);
+      t('DS-2006 AC2 the grant line of its run there carries the computer\'s date', [lines.map((e) => e.event), lines.every((e) => Math.abs(Date.parse(e.at) - Date.now()) < 60_000)], [['grant'], true]);
+    }
+
+    // AC5: a clock within a second agrees, and a lease its live owner has not renewed since before a sleep
+    // is still renewed on waking, and lapses at twice its TTL.
+    {
+      const d = fresh(); const a = owner(); const pid = ['--pid', String(a.pid)];
+      const id = at(d, 1000, 'leases.mjs', [...PORT, ...pid]).out;
+      const age = (secs) => { const s = store(d); s.leases[0].expires = new Date(Date.now() - secs * 1000).toISOString(); writeFileSync(join(d, 'leases.json'), JSON.stringify(s)); };
+      age(600);
+      t('DS-2006 AC5 a lease past its TTL after a sleep is renewed by its live owner', cli(d, ['renew', id, 'port', '4101', '--ttl', '900', ...pid]).code, 0);
+      age(1000);
+      cli(d, ['list']);
+      t('DS-2006 AC5 and still lapses at twice its TTL', log(d).map((e) => [e.event, e.why ?? null]), [['grant', null], ['renew', null], ['lapse', 'hard lapse']]);
     }
   }
 } finally {
