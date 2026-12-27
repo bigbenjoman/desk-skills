@@ -1,6 +1,6 @@
 // suite: follow steps (which follow steps a checker runs, the pass phase that starts and reads it, and what it found)
 // layer: L1
-// covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs desk/bin/follow-waits.mjs desk/bin/pass/follow-waits.mjs desk/bin/follow-tools.mjs desk/bin/follow-read.mjs
+// covers: desk/bin/follow-steps.mjs desk/bin/follow-forms.mjsdesk/bin/pass/follow-steps.mjs desk/bin/follow-waits.mjs desk/bin/pass/follow-waits.mjs desk/bin/follow-tools.mjs desk/bin/follow-read.mjs
 // Pure functions, plus scratch output files under a throwaway directory.
 import { writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -115,13 +115,24 @@ t('DS-1159 a sign-off is the person\'s, typed ops or person',
     // An order made only of reading words, known by where it stands or how its clause opens.
     'lower the required checks count to one on main', 'ticket the failing CI job on main', 'check the CI run is green and ticket the failures', 'shard the tests suite, then check the CI run is green', 'cycle the workers, then check the CI run is green', 'a worker fails the CI job',
     'one more nightly run on main, then check the CI run is green', 'check the CI run is green, then one nightly E2E run against staging', 'after the merge, one nightly run on main', 'base tests required on main once the CI run is green',
+    // The same with no comma after its opening condition.
+    'after the merge one nightly run on main, then check the CI run is green', 'once the CI run is green one more E2E run against production, then check it is green', 'after the merge two nightly E2E runs on main, then check they passed', 'once the CI run is green base tests on the required checks',
+    'after this shard the tests suite, then check the CI run is green', 'after this build release workflow, then check the CI run is green',
+    // An order in a verb that also says what a log holds, a desk-q command that writes, and a noun before a number.
+    'a worker includes base tests in the required checks on main, then check the CI run is green', 'base tests included in the required checks on main once the CI run is green', 'the required checks on main include base tests, then check the CI run is green',
+    'run `desk-q desk workers 2` and check the CI run on main is green', 'run `desk-q --json desk workers 2` and check the CI run on main is green', 'desk-q desk workers 2, then check the CI run on main is green',
+    'check the CI run is green and cycle 2 workers', 'once the CI run is green cycle 2 workers', 'check the CI run is green and ticket 2 failures', 'check the CI run is green, shard 2 suites', 'once the CI run is green action 3 failures',
+    // What no form has: an agent, a modal, another verb, a symbol.
+    'a session reports the CI result on PR 81', 'the CI run must be green on main', 'check the CI run is green (merge PR 82)', 'read the CI run; PR 82 to main', 'count the required checks to one on main', 'run phase0-report spawn-line and check the CI run is green',
   ];
   for (const s of ACTS) t(`DS-2023 AC7 an ops step that acts is the person's: ${s}`, [kind(s, ops), followWho([{ step: s, row: null, ...ops }])].join(), 'person,person');
   for (const s of ['run the E2E tests against staging and check the CI run', 'run tests/test_seed.mjs against staging and read the CI run', 'check the CI run is green, then do the push to main', 'first run tests/test_seed.mjs against staging, then check the CI run is green', 'after this run e2e/checkout.spec.ts against production, then check the CI run is green', 'workflow_dispatch the nightly workflow on main, then check its run is green']) t(`DS-2023 nor is an untyped step that acts let through by the run it names: ${s}`, kind(s), 'unknown');
   for (const s of ['when this PR merges, check the CI run on main is green', "read the CI run on PR #91's merge commit and confirm it is green", 'once PR #81 is merged, check the CI run on main is green', 'after this merge, check the required checks pass on main', 'after merging, confirm the first nightly CI run on main is green',
     'after the merge the CI run on main is green', 'the CI run for the merge commit is green and its log reads 0 failed', 'the build job in the release workflow run on main passed', 'since the merge, every scheduled run of tests.yml has finished green']) t(`DS-2023 a step that only names or times a merge is runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
   for (const s of ['read the first run of nightly.yml after the merge and check it is green', 'check the workflow_dispatch run of nightly.yml on main passed', 'read wait_calls in audit.jsonl and check it is lower than 9', 'look at the CI run on main and see whether every shard passed', 'first check the CI run on main is green, then read its log',
-    'read the cost per ticket in audit.jsonl', 'confirm the CI run on main is green, shard 4/8 included', 'the required checks in PR 81 passed']) t(`DS-2023 a read worded near an order is still runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
+    'read the cost per ticket in audit.jsonl', 'confirm the CI run on main is green, shard 4/8 included', 'the required checks in PR 81 passed',
+    'once the CI run on main finishes the log reads 0 failed', 'after the merge, read the first nightly CI run on main and check its conclusion is success', 'run `gh run view 9` and check the CI run is green', 'check the lint job in the CI run on main passed. Then read its log and check it shows 0 failed.',
+    "check PR #81's required checks all passed", 'compare the cost per ticket in audit.jsonl with the previous week', 'count the failed runs of nightly.yml since the merge', 'the CI run on main is still green after 3 days']) t(`DS-2023 a read worded near an order is still runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
   t('DS-2023 AC8 an ops step carrying a person-step label is the person\'s', kind(`needs-ben: ${OPS[0]}`, ops, ['needs-ben']), 'person');
   t('DS-2023 an ops step naming a §3 row or gated on production is the person\'s', [kind(OPS[0], { ...ops, row: 'staging-write' }), kind(OPS[0], { ...ops, after: 'production' })].join(), 'person,person');
 }

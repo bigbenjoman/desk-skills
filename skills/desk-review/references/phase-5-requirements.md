@@ -203,8 +203,8 @@ the criterion says it. Once the PR merges, the follow-on step it becomes keeps i
 criterion and the PR (`desk-needs-you`, the check-in digest). It is added even where the worker
 declared follow-on steps of its own, which never stand in for an operator's or a person's step. A
 `person` step goes to the person. An `ops` step is judged by its text: one that only reads a CI run,
-desk's logs, its state or its reports goes to a follow-step checker, and one that changes anything
-goes to the person.
+desk's logs, its state or its reports goes to a follow-step checker, where it is worded as a plain read
+("confirm the tests run on main is green"), and any other wording goes to the person.
 
 Two of the refusals above still hold for a typed criterion:
 
