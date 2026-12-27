@@ -246,7 +246,7 @@ function* epicPrStep(s) {
     return;
   }
   if (!merger.driver) yield waiting('step', `EPIC PR: #${n} is out of draft, but no merge driver merges it (${merger.rows}): merge it yourself once it is green, pinned to its head (gh pr merge ${n} --repo ${repo} --match-head-commit <sha>). ${link}`);
-  else if (promotionNote(p)) yield waiting(s.approval ?? 'step', `EPIC PR: #${n} is out of draft, but the merge driver holds it: ${promotionNote(p)}.${s.approval ? `${s.approval.said} ` : ''}${link}`);
+  else if (promotionNote(p)) yield waiting(s.approval ?? 'step', `EPIC PR: #${n} is out of draft, but the merge driver holds it: ${promotionNote(p)}. ${s.approval ? `${s.approval.said} ` : ''}${link}`);
   else if (promotionHolds(Object.values(s.tickets), p.since ?? null).length) { /* said by promotionHoldLine (pass/report.mjs) */ }
   else if (!(yield { type: 'driver-running' })) yield waiting('step', `EPIC PR: #${n} is out of draft, and no merge driver is running to merge it: start one, or merge it yourself once it is green. ${link}`);
   else yield out(`epic PR #${n}: out of draft; the merge driver merges it once it is green`);

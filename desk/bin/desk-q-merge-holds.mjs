@@ -41,7 +41,7 @@ export const RED_NOTE = /^red on required check /;
 // code), by its prefix, on a ticket's PR or the batch's own (promotion.merge_blocked).
 const NOTE_ACTS = [
   [RED_NOTE, 'checks'],
-  [/^merge hold:/, 'hold'], [/^approval:/, 'approve'], [/^review gate:/, 'settle'],[/^review feedback:/, 'feedback'], [/^merge ref:/, 'push'],
+  [/^merge hold:/, 'hold'], [/^approval:/, 'approve'], [/^review gate:/, 'settle'], [/^review feedback:/, 'feedback'], [/^merge ref:/, 'push'],
   [/^(?:stale checks:|behind )/, 'update'], [/^design files:/, 'designs'], [/^merged-tree check:/, 'tree'],
   // The one note that is desk's: a merge call that never returned, which GitHub is read again for.
   [/^merge unconfirmed:/, 'confirm'],

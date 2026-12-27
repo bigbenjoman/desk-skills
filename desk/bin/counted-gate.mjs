@@ -58,7 +58,7 @@ function verdictsAt(reviews, head) {
 function unmarkedAt(reviews, head) {
   return (reviews ?? []).filter((r) => r.author?.login && r.state !== 'DISMISSED' && r.commit?.oid === head && !parseVerdict(r.body)).map((r) => {
     const listed = openFindings(r.body, SEVS), of = (sev) => String(listed.filter((f) => f.sev === sev).length);
-    return { id: r.id ?? null, login: r.author.login, at: r.submittedAt ?? null, body: r.body, verdict: { p0: of('P0'), p1: of('P1'), p2: of('P2'), gaps: String(reviewGaps(r.body).length) } };
+    return { id: r.id ?? null, login: r.author.login, at: r.submittedAt ?? null, body: r.body, verdict: { sha: head, p0: of('P0'), p1: of('P1'), p2: of('P2'), gaps: String(reviewGaps(r.body).length) } };
   });
 }
 // The review at `head` that a gate's `counts` (countedIn) are of: the latest whose own counts are the same,
