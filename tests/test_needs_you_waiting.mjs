@@ -42,7 +42,7 @@ function world({ tickets, batch = {}, remind }) {
 }
 const APPROVE = 'approval: GitHub needs an approving review: a person approves it before desk merges it';
 const own = (pr, more = {}, status = {}) => ({ state: 'done', lane: 'A', result: { pr }, merge_blocked: APPROVE, ...more,
-  pr_status: { pr, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', head: `h${pr}`, author: 'acme-dev', approvals: [], at: ago(60e3), checks: [{ name: 'CI', state: 'pass' }], ...status } });
+  pr_status: { pr, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', head: `h${pr}`, author: 'acme-dev', approvals: [], at: ago(60e3), checks: [{ name: 'build', status: 'completed', conclusion: 'success' }], ...status } });
 const asked = (pr, at) => ({ approval_asked: { pr, head: `h${pr}`, to: ['mousedown'], at } });
 const route = (key, to, at) => ({ state: 'parked', lane: 'A', park: { question: 'Which layout?', since: at, routed: { to, role: 'designer', account: `acc-${key}`, at, ask: 'Which layout?' } } });
 
@@ -54,9 +54,9 @@ const list = (reads = null, now = NOW) => N.listItems({ word: 'wait', reads, now
 const keys = (xs) => xs.map((i) => i.key).sort().join();
 const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW });
 
-// ---- AC1: a request desk made, one made by hand on GitHub that a pass read, one beside a conflict the person settles, and none
+// ---- AC1: a request desk made, one made by hand on GitHub that a pass read, one on a PR held for a step of the person's, and none
 {
-  world({ tickets: { 'W-1': own(401, asked(401, old)), 'W-2': own(402), 'W-3': own(403, asked(403, fresh), { mergeable: 'CONFLICTING' }), 'W-4': own(404) },
+  world({ tickets: { 'W-1': own(401, asked(401, old)), 'W-2': own(402), 'W-3': own(403, { ...asked(403, fresh), merge_blocked: 'merge hold: apply the migration first — `db/**`' }), 'W-4': own(404) },
     batch: { review_requests: [{ pr: 402, waiting_on: ['joni-p'], asked_at: { 'joni-p': fresh } }] } });
   const l = list();
   t('AC1 a ticket\'s PR with a standing review request is in waiting, with who and since when', l.waiting.map((i) => [i.key, i.pr, i.waiting_on.join(), i.since]),
