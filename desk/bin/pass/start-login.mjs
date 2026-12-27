@@ -396,11 +396,14 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null, go = null, 
 // -> { pre, pick, wait, noLogin }: the preflight and the login it ran on, and why the session waits
 // (null unless the usage limit refused it), naming the login that holds it.
 // A login whose shared account another computer owns starts nothing (poolWhy): `pool` true, with no
-// preflight run, and only that session waits, with that as its reason for the why-idle line (turnBack).
+// preflight run, and only that session waits, with that as its reason for the why-idle line (turnBack). So
+// does one on a held route (route-holds-run.mjs routeWhy, through `ctx.routeWhy`): `route` true.
 export function limitPreflight(ctx, key, pick, run) {
   const pool = poolWhy(ctx, pick);
   if (pool) turnBack(ctx, key, pool);
   if (pool) return { pre: NOT_RUN, pick, wait: pool, pool: true };
+  const held = ctx.routeWhy?.(key, pick.vars);
+  if (held) return { pre: NOT_RUN, pick, wait: held, route: true };
   const goWhy = goWaitWhy(ctx, pick);
   if (goWhy) return { pre: NOT_RUN, pick, wait: goWhy };
   const pre = run(pick.vars);
@@ -410,8 +413,8 @@ export function limitPreflight(ctx, key, pick, run) {
   if (pre.limit && pick.go) return { pre, pick, wait: pickWait(ctx, pick, ` for ${pick.go.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'})`, goRefused(ctx, pick.go)) };
   if (pre.limit && pick.codex) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.codex.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); ${waitsOn(ctx, pick)}`,
     codexHold(pick.codex, (ctx.codexReading ?? codexReading)({ dir: pick.codex.folder }))) };
-  const held = heldWait(ctx, pre, pick);
-  if (held) return { pre, pick, wait: held };
+  const resting = heldWait(ctx, pre, pick);
+  if (resting) return { pre, pick, wait: resting };
   // One its preflight found signed out waits for a sign-in, as codexPick's does, the person told.
   if (pre.signedOutWhy && pick.codex) {
     noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`);

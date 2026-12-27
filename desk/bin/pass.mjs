@@ -964,6 +964,7 @@ import {
   parseStatus,
   parseTransitions,
 } from './pass/review-move.mjs';
+import * as RH from './pass/route-holds-run.mjs';
 import { decideRouteSteps } from './pass/route-steps.mjs';
 import {
   runPhase,
@@ -1805,7 +1806,7 @@ const kindArgs = (a) => [...(a.kind ? ['--kind', a.kind] : []), ...(a.act ? ['--
 const recordRunning = (key, pairs, what = 'no worker was started') => {
   // Never over a try withdrawn since this pass read it (queue.mjs withdraw puts it back to done).
   const args = ['set', key, 'state=running', ...pairs, 'progress_at=null', 'progress_sha=null', 'output_at=null', `running_at=${new Date().toISOString()}`, '--unless', 'state=done'];
-  const r = qRun(args);
+  const r = qRun(args); CTX.ranWith = pairs;
   return r.ok || startNotRecorded(CTX, args, what, r.out);
 };
 process.on('exit', () => { try { if (RECORDS && QW.pending()) QW.flush(); } catch { /* nothing more to report to */ } });
@@ -2010,7 +2011,7 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN, modelLimits: queue().model_limits ?? [],
-  poolHeld: (sub) => poolNow(CTX, sub),
+  poolHeld: (sub) => poolNow(CTX, sub), routeWhy: (key, env) => RH.routeWhy(CTX, key, env),
   goStanding: (go, check) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionStanding(a.sub, a.limit, { check }); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin, loginReading,
   get health() { return HEALTH; },
@@ -6949,6 +6950,7 @@ if (ENV_HOLD) {
     report.stalled.push(h.line);
   }
 }
+await RH.openRoutes(CTX);
 // A base conflict fix try this pass starts (pass/start-basefix.mjs).
 const attemptsBeforeBase = attempts;
 if (baseFix && !envStop) await spawnBaseFix(CTX, baseFix);
@@ -7348,6 +7350,7 @@ const SPAWN_HANDLERS = {
     const fields = placeTicket(s.t, { where: a.where, why: a.why, cloudFix: a.cloudFix ?? s.cloudFix, at: PASS_AT, pushed: !!a.pushed });
     if (!DRY) q('set', a.key, ...fields);
   },
+  'route-held': (a, s) => RH.candidateHeld(CTX, s.t, a.pick),
   setup: (a, s) => setUpWorktree(CTX, s.t),
   'remote-hung': (a) => { markRemoteHung(a.why); },
   'db-down': (a) => {
@@ -7506,7 +7509,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || (usageStop && !CHAIN) || envStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
       cloudAttempts: CTX.cloudAttempts, cloudSlots, cloudRunning: cloudRunning + CTX.cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: gap?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
-      rerun: rerunAllowed.has(t.key), resume: toResume(t), pool: toResume(t) ? resumePool(CTX, t) : null, handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
+      rerun: rerunAllowed.has(t.key), resume: toResume(t), pool: toResume(t) ? resumePool(CTX, t) : null, routesHeld: RH.anyHeld(CTX), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),
     decide: decideSpawn,
     handlers: SPAWN_HANDLERS,
@@ -7557,20 +7560,17 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // The branch this ticket's PR must come from: recorded so the merge driver matches the PR by
   // branch, never by a fuzzy key search.
   const branch = [...setup.matchAll(/\[setup-worktree\] branch=(\S+)/g)].pop()?.[1] ?? t.branch;
-  // setup-worktree.sh names the per-ticket database it created, or says `none` (every database
-  // variable blanked). One source, never re-derived here.
+  // setup-worktree.sh names the per-ticket database it created, or says `none` (every database variable blanked). One source, never re-derived here.
   const database = [...setup.matchAll(/\[setup-worktree\] database=(\S+)/g)].pop()?.[1] ?? 'none';
-  // The preflight runs on the worker's own model, so a model the CLI rejects fails it here: one the
-  // worker-model lever drew falls back to the tier's (preflightStart).
+  // The preflight runs on the worker's own model, so a model the CLI rejects fails it here: one the worker-model lever drew falls back to the tier's (preflightStart).
   const tier = tierFor(t);
   const base = models[tier];
   const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: startModel(t, base) };
   let workerEnv = { ...baseEnv, ...pick.vars };
 
   // A fix try keeps its own task (fixTask); any other ticket with a PR whose Decisions changed since its
-  // last review restarts at Stage 3, after the last round's summary where one resumes. A round whose
-  // worktree or resume file is refused starts at Stage 0 with the entries, and its resume file is
-  // moved aside below as for any round not resumed.
+  // last review restarts at Stage 3, after the last round's summary where one resumes. A round whose worktree or resume file is refused
+  // starts at Stage 0 with the entries, and its resume file is moved aside below as for any round not resumed.
   const round = resumeRound(CTX, t, { wt, kept, branch });
   const resumable = kept && resumeCheck({ worktree: wt, key: t.key, branch, stateDir: STATE }).ok;
   const refreshed = refreshTicketFile(CTX, t);
@@ -7596,13 +7596,12 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const at = { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) }, own = LC.stageGate(CTX, CHAIN_IN.pin, t, pick, at);
   pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, at);
   if (!pick) { launch.end(own?.kind === 'limit' ? 'usage_limit' : 'no_login', { preflight: null, pre: null }); if (!own) { CW.pinRefused(CTX, t); loginRefused.push(t.key); } if (own || PIN_MOVED) giveSlotBack(t); continue; }
-  // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
-  // (limitPreflight).
+  // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds (limitPreflight).
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
-  // Held by its account's owner, or by the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.
-  if (started.pool || (started.wait && pick.recorded)) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); if (DEC.launched(t, started.pool ? 'pool_held' : 'own_limit')) giveSlotBack(t); continue; }
+  // Held by its account's owner, its route's hold, or the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.
+  if (started.pool || started.route || (started.wait && pick.recorded)) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); if (DEC.launched(t, started.route ? 'route_held' : started.pool ? 'pool_held' : 'own_limit')) giveSlotBack(t); continue; }
   if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = t.key; break; }
   ({ pick } = started);
   const { pre } = started;
@@ -7611,12 +7610,13 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session, reservation: memLeases.get(t.key) });
   if (pre.failure) {
     ended('preflight_failed');
-    if (preflightFailed(CTX, t.key, pre, { later: kind !== 'fresh' })) { DEC.launched(t, 'env_outage'); break; } // held by the outage, not refused
+    const how = await preflightFailed(CTX, t.key, pre, { later: kind !== 'fresh', stage: resumed.stage, env: workerEnv, pick });
+    if (DEC.launched(t, how)) giveSlotBack(t);
+    if (how === 'env_outage') break; // held by the outage, not refused
     continue;
   }
 
-  // The mem kind on refused its share since the slots were counted: it stays queued, and so does every
-  // ticket after it, since the same share fits no better for them this pass.
+  // The mem kind on refused its share since the slots were counted: it stays queued, and so does every ticket after it, since the same share fits no better for them this pass.
   const memWhy = memHeld(t.key);
   if (memWhy) {
     ended('memory_held');
@@ -7693,7 +7693,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) {
     // A refused spawn ran no worker, so its try is still unrun.
-    spawnFailed(CTX, t.key, refused, { later: kind !== 'fresh', stage: resumed.stage, tried: tryStart.length > 0 });
+    if (DEC.launched(t, await spawnFailed(CTX, t, refused, { later: kind !== 'fresh', stage: resumed.stage, tried: tryStart.length > 0, env: workerEnv, pick }))) giveSlotBack(t);
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);

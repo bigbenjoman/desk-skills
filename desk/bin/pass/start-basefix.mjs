@@ -48,6 +48,7 @@ import {
   machineWait,
   runningHereOf,
 } from './eligibility.mjs';
+import { heldStart } from './route-holds-run.mjs';
 import {
   baseFixWaits,
   sameLogin,
@@ -87,6 +88,7 @@ export function baseConflictDue(ctx, q) {
   return (q.gate?.state === 'failed' && Array.isArray(q.gate.conflict)) || startDue(q.base_fix);
 }
 
+const ROUTE_HELD = 'the subscription it starts on can start no worker (a held route)';
 const MERGE_PR = /^Merge pull request #(\d+)\b|\(#(\d+)\)\s*$/;
 // The PR that fixed the base, from one commit only, so an unrelated merge is never named: with `files`,
 // the newest first-parent commit on the base since the repair began that touched them; without, the
@@ -192,7 +194,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // own. No login to start on: no try is spent, and the next pass looks again.
   const pick = ctx.baseMoved ? movedPick(ctx, ctx.baseMoved) : taskPick(ctx);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
-  const pool = poolWhy(ctx, pick);
+  const pool = poolWhy(ctx, pick) ?? ctx.routeWhy?.(BASE_FIX_KEY, pick.vars);
   if (pool) { ctx.baseOut.push(`base ${tryWhat(fix)}: held, ${pool}`); waited(pool); return; }
   const key = BASE_FIX_KEY;
   // The last merge try's kept merge is where this one starts, while origin's base and source are still
@@ -251,6 +253,8 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // A hold on its Codex login after slow starts: no try is spent, and it starts once the hold lifts.
   const held = heldWait(ctx, pre, pick);
   if (held) { ended('usage_limit'); unstart(); logPreflight(key, pre.cost); waited(held); return; }
+  // Its route is held, whatever ticket starts on it (route-holds-run.mjs): no try is spent, and it starts once the route's check passes.
+  if (pre.failure && await heldStart(ctx, key, pre.failure, workerEnv, { on: pick })) { ended('preflight_failed'); unstart(); logPreflight(key, pre.cost); waited(ROUTE_HELD); return; }
   // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.
   if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); unstart(); logPreflight(key, pre.cost); waited('claude cannot start on this computer (an environment outage)'); return; }
   if (pre.failure) { ended('preflight_failed'); logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
@@ -269,6 +273,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   });
   const refused = spawnRefusal(spawned.out);
   ended(refused ? 'spawn_refused' : 'spawned', sid);
+  if (refused && await heldStart(ctx, key, refused, workerEnv, { on: pick })) { unstart(); waited(ROUTE_HELD); return; }
   if (refused) { failed('could not be spawned', refused); return; }
   leaseToWorker(key, port, spawned.out);
   made[made.length - 1].session = sid;
@@ -345,6 +350,21 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   if (endpointWhy && go) goResumeHeld(ctx, go, goCheck);
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
+  // The start check no longer allows the subscription or model it started on: the next try starts on what is.
+  // The spawn is asked too: a preflight passes on the subscription new work moved to, a resume does not.
+  // Not a Claude try whose next would start on another Claude login, which would carry its work there: that
+  // one fails, for the person.
+  const endsHere = !!go || !!ctx.repoSub?.go || sameLogin(taskLogin(ctx), login);
+  const endIfRefused = (out) => {
+    const by = endsHere ? startRefusal(out) : null;
+    if (by) endUnspent(`${ended}, but its resume was refused (${by}), so it ends`);
+    return !!by;
+  };
+  // Its route held, no resume is tried on it: the try ends where a refused one would, as its wait would hold
+  // the base worktree, and one that may not end waits.
+  const routed = ctx.routeWhy?.(key, workerEnv);
+  if (routed && endsHere) { endUnspent(`${ended}, but ${routed}, so it ends`); return undefined; }
+  if (routed) { sayWait('timer', `${key}: ${routed}; it waits to resume`); return undefined; }
   // One that waited for its credit held no slot, so it takes one now.
   if (baseFixWaits(ctx.bf)) ctx.attempts += 1;
   const pre = preflight(ctx, key, wt, workerEnv);
@@ -366,16 +386,6 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     endUnspent(`${ended}, but its resume was refused at its usage limit on ${go.label} (${pre.limitWhy ?? 'no reason given'}), which new work has moved off, so it ends`);
     return undefined;
   }
-  // The start check no longer allows the subscription or model it started on: the next try starts on what is.
-  // The spawn is asked too: a preflight passes on the subscription new work moved to, a resume does not.
-  // Not a Claude try whose next would start on another Claude login, which would carry its work there: that
-  // one fails, for the person.
-  const endsHere = !!go || !!ctx.repoSub?.go || sameLogin(taskLogin(ctx), login);
-  const endIfRefused = (out) => {
-    const by = endsHere ? startRefusal(out) : null;
-    if (by) endUnspent(`${ended}, but its resume was refused (${by}), so it ends`);
-    return !!by;
-  };
   if (endIfRefused(pre.failure)) { logPreflight(key, pre.cost); return undefined; }
   if (pre.failure && !startRefusal(pre.failure) && ctx.envOutage(key, { pre })) { logPreflight(key, pre.cost); sayWait('slot', `${key}: claude cannot start on this computer (an environment outage); it waits to resume once a probe start succeeds`); return undefined; }
   if (pre.failure) { logPreflight(key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
