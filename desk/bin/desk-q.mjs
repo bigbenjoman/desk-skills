@@ -240,6 +240,7 @@ import {
   usageParts,
   verbOf,
   whatsNewCommand,
+  whatsNewOn,
   whatsNewParts,
   wrap,
   writeHidden,
@@ -292,8 +293,10 @@ import {
   resumeArgs,
   setPair,
 } from './desk-q-ticket-acts.mjs';
+import { VIEW_WORDS } from './desk-q-words.mjs';
 import { schedulerFresh } from './desk-ui-probes.mjs';
 import * as Full from './full-use.mjs';
+import { isMain } from './is-main.mjs';
 import { serveLevers } from './levers-refresh.mjs';
 import {
   CODES_ON,
@@ -318,6 +321,7 @@ import {
   findStalls,
   pushStalls,
 } from './repo-stall.mjs';
+import { pick } from './subcommands.mjs';
 import {
   PROBE_EVERY_MS,
   probe,
@@ -336,7 +340,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
 } from 'node:fs';
 import {
   basename,
@@ -2111,60 +2114,57 @@ async function profileCommand(argv) {
   return profileLines(`desk-q ${view.join(' ') || 'home'}`, p).join('\n');
 }
 
-// desk-q's command line. `early`, once desk-q-launch.mjs has entered the screen and drawn the frame
-// this view last showed (`saved`) or that it is reading, hands the screen over from the launcher
-// (desk-q-start.mjs enterEarly).
-export async function main(argv = process.argv.slice(2), { early = null, saved = early != null } = {}) {
-  // Run under node, a terminal that names its tabs by process would say "node".
-  process.title = 'desk-q';
-  const cmd = argv[0];
+async function runCli(loading, [cmd, ...args]) {
+  try { process.exitCode = (await loading).cli(args); } catch (e) { console.error(`desk-q ${cmd}: ${e.message}`); process.exitCode = 1; }
+}
+function whatsNew(said, args) {
+  try { const { text, code } = said(args); (process.exitCode = code) ? console.error(text) : console.log(text); }
+  catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
+}
+// The subcommands, each given the whole command line.
+export const SUBCOMMANDS = {
+  ...VIEW_WORDS,
   // `desk-q rollback <commit>`: the release watch's rollback, on demand (release-watch.mjs). It reads no queue.
-  if (cmd === 'rollback') {
+  async rollback(argv) {
     try {
       const [m, w] = await Promise.all([import('./maintenance.mjs'), import('./release-watch.mjs')]);
       const r = w.manualRollback(argv.slice(1), { dir: m.maintDir(), src: m.releaseSource() });
       (r.code === 2 ? console.error : console.log)(r.text);
       process.exit(r.code);
     } catch (e) { console.error(`desk-q rollback: ${e.message}`); process.exit(1); }
-  }
+  },
   // `desk-q gate-report`: the Gate 0 to 1 report (gate-report.mjs). It reads no queue.
-  if (cmd === 'gate-report') {
-    try { process.exitCode = (await import('./gate-report.mjs')).cli(argv.slice(1)); } catch (e) { console.error(`desk-q gate-report: ${e.message}`); process.exitCode = 1; }
-    return;
-  }
+  'gate-report': (argv) => runCli(import('./gate-report.mjs'), argv),
   // `desk-q cloud-vs-local`: cloud and local tickets compared per repo (cloud-compare.mjs). It writes nothing.
-  if (cmd === 'cloud-vs-local') {
-    try { process.exitCode = (await import('./cloud-compare.mjs')).cli(argv.slice(1)); } catch (e) { console.error(`desk-q cloud-vs-local: ${e.message}`); process.exitCode = 1; }
-    return;
-  }
-  // `desk-q whats-new`: What's new as plain text, and its opt-in (whatsNewCommand). It reads no queue.
-  if (cmd === 'whats-new') {
+  'cloud-vs-local': (argv) => runCli(import('./cloud-compare.mjs'), argv),
+  'whats-new': (argv) => whatsNew(whatsNewCommand, argv.slice(1)), 'whats-new on': (argv) => whatsNew(whatsNewOn, argv.slice(2)),
+  audit(argv) {
     try {
-      const r = whatsNewCommand(argv.slice(1));
-      (r.code ? console.error : console.log)(r.text);
-      process.exitCode = r.code;
-    } catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
-    return;
-  }
-  if (cmd === 'audit') {
-    try {
-      const r = oneBuild(() => auditCommand(argv, Date.now()));
-      console.log(r.text);
-      process.exitCode = r.code;
+      const { text, code } = oneBuild(() => auditCommand(argv, Date.now()));
+      console.log(text); process.exitCode = code;
     } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
-    return;
-  }
+  },
   // `desk-q delta <repo>`: only what changed since this caller's last call (desk-q-delta.mjs); nothing
   // else is printed, so an unchanged queue prints nothing.
-  if (cmd === 'delta') {
+  async delta(argv) {
     try {
       const d = await import('./desk-q-delta.mjs');
-      const r = oneBuild(() => d.deltaCommand(argv));
-      if (r.text) console.log(r.text);
-      process.exitCode = r.code;
+      const { text, code } = oneBuild(() => d.deltaCommand(argv));
+      if (text) console.log(text); process.exitCode = code;
     } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q delta: ${describeCrash(e)}`); process.exitCode = 2; }
-    return;
-  }
+  },
+};
+
+// desk-q's command line. `early`, once desk-q-launch.mjs has entered the screen and drawn the frame
+// this view last showed (`saved`) or that it is reading, hands the screen over from the launcher
+// (desk-q-start.mjs enterEarly).
+export async function main(argv = process.argv.slice(2), { early = null, saved = early != null } = {}) {
+  // Run under node, a terminal that names its tabs by process would say "node".
+  process.title = 'desk-q';
+  await (pick(SUBCOMMANDS, argv).run ?? showView)(argv, { early, saved });
+}
+
+async function showView(argv, { early, saved }) {
   let ui = null;
   // A screen the launcher entered is left before anything is printed, once.
   let entered = early != null;
@@ -2236,9 +2236,5 @@ export async function main(argv = process.argv.slice(2), { early = null, saved =
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 // Not awaited at the top level: rollback's imports reach back into this module, which must finish loading first.
-if (isMain) main();
+if (isMain(import.meta.url, process.argv[1])) main();

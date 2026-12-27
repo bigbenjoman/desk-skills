@@ -1,8 +1,8 @@
 // suite: desk-env-cli.mjs subcommand list (its switch equals DESK_ENV_COMMANDS; usage from it)
 // layer: L2
-// covers: desk/bin/desk-env.mjs desk/bin/desk-env-cli.mjs
+// covers: desk/bin/desk-env.mjs desk/bin/desk-env-cli.mjs desk/bin/desk-env-cli-commands.mjs
 // Scratch directories only.
-import { DESK_ENV_COMMANDS } from '../desk/bin/desk-env.mjs';
+import { DESK_ENV_COMMANDS } from '../desk/bin/desk-env-cli-commands.mjs';
 import { scratch } from './scratch.mjs';
 import { spawnSync } from 'node:child_process';
 import {

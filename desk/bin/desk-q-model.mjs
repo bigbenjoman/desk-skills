@@ -242,7 +242,6 @@ import {
   usageLines,
 } from './desk-q-home-usage.mjs';
 import {
-  jsonCommand,
   limitJson,
   prRepoOf,
 } from './desk-q-json.mjs';
@@ -297,6 +296,10 @@ import {
   readyWaits,
   roundNeed,
 } from './desk-q-waits.mjs';
+import {
+  jsonCommand,
+  target,
+} from './desk-q-words.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import * as Endpoints from './endpoint-subscriptions.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
@@ -2932,7 +2935,7 @@ function costPlace(repos, costs, name) {
 // The name a repo's costs are listed under, or null with none.
 const costNameOf = (costs, slug) => costs.entries.find((e) => e.repo === slug)?.name ?? null;
 // A cost name, else a repo by its name, for `desk-q costs <word>`.
-function costWord(repos, word) {
+export function costWord(repos, word) {
   const costs = readCosts(costsPath());
   const name = costs.entries.find((e) => e.name.toLowerCase() === word.toLowerCase())?.name;
   if (name) return costPlace(repos, costs, name);
@@ -4214,20 +4217,21 @@ export function whatsNewParts(list, { width = null, since = null, all = null } =
   return { head: [segLine([[news ?? every, null]]), ''], rows, foot: whatsNewKeys(width ?? 104) };
 }
 
+const WHATS_NEW_USAGE = { code: 2, text: 'usage: desk-q whats-new [--plain] | desk-q whats-new on <setting>' };
 // `desk-q whats-new`: the view's table under a What's new heading, as /desk-update shows it, leaving
-// the view's own record alone. `desk-q whats-new on <setting>` turns one on. -> { code, text }
+// the view's own record alone. `args` are the words after it. -> { code, text }
 export function whatsNewCommand(args) {
-  const words = args.filter((a) => a !== '--plain');
-  if (!words.length) {
-    const s = readSeen();
-    const p = whatsNewParts(withValues(newRows(s)), { since: s.opened });
-    return { code: 0, text: ["What's new", '', ...[...p.head, ...p.rows, ...p.foot].map(textOf)].join('\n').replace(/\n+$/, '') };
-  }
-  if (words[0] === 'on' && words.length === 2) {
-    const r = optIn(words[1]);
-    return { code: r.ok ? 0 : 1, text: r.said };
-  }
-  return { code: 2, text: 'usage: desk-q whats-new [--plain] | desk-q whats-new on <setting>' };
+  if (args.some((a) => a !== '--plain')) return WHATS_NEW_USAGE;
+  const s = readSeen();
+  const p = whatsNewParts(withValues(newRows(s)), { since: s.opened });
+  return { code: 0, text: ["What's new", '', ...[...p.head, ...p.rows, ...p.foot].map(textOf)].join('\n').replace(/\n+$/, '') };
+}
+// `desk-q whats-new on <setting>` turns it on. `args` are the words after `on`. -> { code, text }
+export function whatsNewOn(args) {
+  const [name, ...more] = args.filter((a) => a !== '--plain');
+  if (!name || more.length) return WHATS_NEW_USAGE;
+  const r = optIn(name);
+  return { code: r.ok ? 0 : 1, text: r.said };
 }
 
 // With accounts pinned, the lines under the key: that desk's sign-ins are its own, the selected
@@ -6267,9 +6271,7 @@ export function resolveRepo(repos, word) {
   throw new Usage(`No repo "${word}". Set up here: ${repos.map((r) => r.word).join(', ')}.`);
 }
 
-const MOVES = ['up', 'down', 'top', 'bottom', 'move'];
 const SHIPS = ['ships', 'when'];
-const VERBS = ['show', ...MOVES, 'workers', 'supervisor', 'claim', 'set', 'ships', 'days'];
 const isWrite = (v) => v.kind === 'move' || v.kind === 'workers';
 // The changes to this computer, a repo or a follow check that print what they did, read back.
 const LOCAL_KINDS = ['claim', 'machine-set', 'row-set'];
@@ -6285,91 +6287,6 @@ export function quotedWords(words) {
     else out.push(w.length > 1 && w.startsWith('"') && w.endsWith('"') ? w.slice(1, -1) : w);
   }
   return open ? [...out, open.join(' ').replace(/^"/, '')] : out;
-}
-// `--days=<n>`'s whole number of days, PARKS_DAYS without it.
-function daysFlag(words) {
-  const f = words.find((a) => a.startsWith('--days='));
-  if (f == null) return PARKS_DAYS;
-  const n = /^--days=(\d+)$/.exec(f)?.[1];
-  if (!n || Number(n) < 1) throw new Usage(`${f} is not a number of days: give --days=<n>, n from 1.`);
-  return Number(n);
-}
-// The view a ships or days word names.
-const etaView = (word, slug) => ({ kind: word.toLowerCase() === 'days' ? 'days' : 'timeline', slug });
-
-// What the words name: a view, or a move or workers change. The one-shot command line and the
-// screen's ":" prompt read the same words.
-function target(repos, words) {
-  const [repoWord, verb, keyWord, ...extra] = words.filter((a) => !a.startsWith('--'));
-  if (!repoWord) return { kind: 'overview', all: words.includes('--all') };
-  if (repoWord.toLowerCase() === 'costs') {
-    if (keyWord) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q costs [<repo>].`);
-    return verb ? { kind: 'costs', ...costWord(repos, verb) } : { kind: 'costs' };
-  }
-  if (repoWord.toLowerCase() === 'levers') {
-    if (verb) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q levers [--plain].`);
-    return { kind: 'levers' };
-  }
-  if (repoWord.toLowerCase() === 'parks') {
-    if (keyWord) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q parks [<repo>] [--days=<n>].`);
-    return { kind: 'parks', slug: verb ? resolveRepo(repos, verb).slug : null, days: daysFlag(words) };
-  }
-  // `resolve <repo> <id> <option> [<text>]`: a needs-you item answered as /desk-needs-you records it.
-  if (repoWord.toLowerCase() === 'resolve') {
-    const [, , , pick, ...more] = words.filter((a) => !a.startsWith('--'));
-    if (!pick) throw new Usage('Which item, and which option? desk-q resolve <repo> <id> <option> ["<text>"]: the id as the Queue shows it, the option by its number or name.');
-    const r = resolveRepo(repos, verb);
-    return { kind: 'resolve', slug: r.id, word: r.word, key: keyWord, pick, text: more.join(' ').replace(/^"([\s\S]*)"$/, '$1') };
-  }
-  // `machine set <key>=<value>…`: values in this computer's machine profile, through desk-env machine set.
-  if (repoWord.toLowerCase() === 'machine') {
-    const pairs = words.filter((a) => !a.startsWith('--')).slice(2);
-    if (verb?.toLowerCase() !== 'set' || !pairs.length || pairs.some((p) => !/^[^=\s]+=/.test(p))) {
-      throw new Usage('Which value? desk-q machine set <key>=<value>, such as release-channel=early or memory-ceiling=12.');
-    }
-    return { kind: 'machine-set', pairs };
-  }
-  // `ships [<repo>]` and `days [<repo>]` read before a repo name, and `<repo> ships` after one.
-  if ([...SHIPS, 'days'].includes(repoWord.toLowerCase())) {
-    if (keyWord) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q ${repoWord.toLowerCase()} [<repo>].`);
-    return etaView(repoWord, verb ? resolveRepo(repos, verb).id : null);
-  }
-  const r = resolveRepo(repos, repoWord);
-  if (!verb) return { kind: 'repo', slug: r.id };
-  const unknown = () => new Usage(`Unknown command "${[verb, keyWord, ...extra].filter(Boolean).join(' ')}". Verbs: ${VERBS.join(', ')}.`);
-  if ([...SHIPS, 'days'].includes(verb)) { if (keyWord) throw unknown(); return etaView(verb, r.id); }
-  if (!VERBS.includes(verb)) throw unknown();
-  // The supervisor is the repo's, not its batch's, so a repo with no batch has one too.
-  if (verb === 'supervisor') {
-    if (extra.length || (keyWord != null && !['on', 'off', 'install'].includes(keyWord.toLowerCase()))) throw new Usage(`On, off, install or its status? desk-q ${r.repo} supervisor [on|off|install].`);
-    return { kind: 'supervisor', slug: r.slug, op: keyWord?.toLowerCase() ?? 'status' };
-  }
-  // A config row is the repo's, so a repo with no batch has them too.
-  if (verb === 'set') {
-    const values = quotedWords(words.filter((a) => !a.startsWith('--')).slice(3));
-    if (!keyWord || !values.length) throw new Usage(`Which row, and what value? desk-q ${r.repo} set <row> <value>: the row as desk-env ids names it, a value with spaces in double quotes, a list row's items one after another.`);
-    return { kind: 'row-set', slug: r.slug, row: keyWord, values };
-  }
-  if (r.error) throw new Usage(`${r.name}: queue unreadable: ${r.error}`);
-  if (!r.q) throw new Usage(`${r.name} has no batch yet.`);
-  if (verb === 'claim') {
-    if (!keyWord || extra.length !== 1) throw new Usage(`Which check, and for whom? desk-q ${r.word} claim <item> <session id or person>.`);
-    return { kind: 'claim', slug: r.id, word: r.word, item: keyWord, who: extra[0] };
-  }
-  if (verb === 'workers') {
-    if (keyWord == null) throw new Usage(`How many? desk-q ${r.word} workers <n>.`);
-    if (extra.length) throw unknown();
-    return { kind: 'workers', slug: r.id, n: keyWord };
-  }
-  if (!keyWord) throw new Usage(`Which ticket? desk-q ${r.word} ${verb} <KEY>${verb === 'move' ? ' <n>' : ''}.`);
-  const key = [keyWord, keyWord.toUpperCase()].find((k) => r.q.tickets?.[k]);
-  if (!key) throw new Usage(`${keyWord} isn't in ${r.name}'s queue.`);
-  if (verb === 'move') {
-    if (extra.length !== 1) throw new Usage(`Which position? desk-q ${r.word} move ${key} <n>.`);
-    return { kind: 'move', slug: r.id, key, verb, to: extra[0] };
-  }
-  if (extra.length) throw unknown();
-  return verb === 'show' ? { kind: 'ticket', slug: r.id, key } : { kind: 'move', slug: r.id, key, verb };
 }
 
 // ---- changes -----------------------------------------------------------------------------------
@@ -6445,7 +6362,7 @@ function setWorkers(repos, r, word) {
 // One confirmation line, or a Usage refusal that says what to do instead.
 function apply(repos, v) {
   const r = repos.find((x) => x.id === v.slug);
-  if (v.kind === 'supervisor') return v.op === 'install' ? supervisorInstall(r) : supervisor(r, v.op);
+  if (v.kind === 'supervisor') return SUPERVISOR[v.op](r);
   if (v.kind === 'claim') return claimItem(r, v);
   if (v.kind === 'machine-set') return machineSet(v.pairs);
   if (v.kind === 'row-set') return rowSet(r, v);
@@ -6567,22 +6484,28 @@ function supervisorState(r, run = supervisorRunner(r)) {
   return s;
 }
 
-// `on` and `off` say what changed in one line; a refusal or a failure says nothing changed.
-function supervisor(r, op) {
+// The repo's supervisor as it is, and what runs its commands: refused where this computer can have none.
+function supervisorNow(r) {
   const no = noSupervisor();
-  if (no) {
-    if (op === 'status') return `${r.name}: no supervisor. ${no.replace(' Nothing changed.', '')}`;
-    throw new Usage(no);
-  }
+  if (no) throw new Usage(no);
   const run = supervisorRunner(r);
-  const was = supervisorState(r, run);
-  if (op === 'status') {
+  return { run, was: supervisorState(r, run) };
+}
+
+// What each `<repo> supervisor` word runs. `on` and `off` say what changed in one line; a refusal or a
+// failure says nothing changed.
+const SUPERVISOR = {
+  status(r) {
+    const no = noSupervisor();
+    if (no) return `${r.name}: no supervisor. ${no.replace(' Nothing changed.', '')}`;
+    const { was } = supervisorNow(r);
     const state = { loaded: `on: installed and loaded, a pass every ${was.every}s`,
       installed: `installed but not loaded, so no passes run. Turn it on: desk-q ${r.name} supervisor on`,
       none: `off: not installed. Turn it on: desk-q ${r.name} supervisor on` }[was.state];
     return `${r.name}: the supervisor is ${state}.\n${was.last ? `Last log line: ${was.last}` : 'No supervisor log yet.'}`;
-  }
-  if (op === 'on') {
+  },
+  on(r) {
+    const { run, was } = supervisorNow(r);
     if (was.state === 'loaded') return `${r.name}: the supervisor is already on, a pass every ${was.every}s. Nothing changed.`;
     const s = turnOn(was, run);
     if (s.code !== 0) {
@@ -6590,12 +6513,16 @@ function supervisor(r, op) {
     }
     const every = /every (\d+)s/.exec(s.out.join(' '))?.[1];
     return `${r.name}: supervisor on. It runs a pass ${every ? `every ${every}s ` : ''}and at login, for a batch handed over at Stage 4.`;
-  }
-  if (was.state === 'none') return `${r.name}: the supervisor is already off. Nothing changed.`;
-  const s = run('uninstall');
-  if (s.code !== 0) throw new Usage(`${r.name}: the supervisor could not be turned off: ${s.err}. It is still ${was.state === 'loaded' ? 'on' : 'installed'}.`);
-  return `${r.name}: supervisor off. No further passes run, and running workers carry on to their end (so does a merge driver it started).`;
-}
+  },
+  off(r) {
+    const { run, was } = supervisorNow(r);
+    if (was.state === 'none') return `${r.name}: the supervisor is already off. Nothing changed.`;
+    const s = run('uninstall');
+    if (s.code !== 0) throw new Usage(`${r.name}: the supervisor could not be turned off: ${s.err}. It is still ${was.state === 'loaded' ? 'on' : 'installed'}.`);
+    return `${r.name}: supervisor off. No further passes run, and running workers carry on to their end (so does a merge driver it started).`;
+  },
+  install: (r) => supervisorInstall(r),
+};
 
 // ---- a repo's and this computer's own changes ---------------------------------------------------
 const BIN = dirname(fileURLToPath(import.meta.url));

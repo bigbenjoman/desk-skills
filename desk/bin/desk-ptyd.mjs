@@ -33,7 +33,7 @@ import { createRequire } from 'node:module';
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, sep } from 'node:path';
 import { testHome } from './endpoint-subscriptions.mjs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { AGENTS, runningVersion } from './installed.mjs';
 import { isDir, loginEnv, tilde } from './logins.mjs';
@@ -394,14 +394,14 @@ export function uninstall() {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  const [cmd, flag, src] = process.argv.slice(2);
-  if (cmd === 'serve' && flag === undefined) await serve();
-  else if (cmd === 'install' && flag === '--src' && src) process.exit(install(src));
-  else if (cmd === 'uninstall' && flag === undefined) process.exit(uninstall());
-  else { console.error('usage: desk-ptyd.mjs serve | install --src <desk/ptyd> | uninstall'); process.exit(2); }
+const usage = () => { console.error('usage: desk-ptyd.mjs serve | install --src <desk/ptyd> | uninstall'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  async serve(flag) { if (flag !== undefined) usage(); await serve(); },
+  install(flag, src) { if (flag !== '--src' || !src) usage(); process.exit(install(src)); },
+  uninstall(flag) { if (flag !== undefined) usage(); process.exit(uninstall()); },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

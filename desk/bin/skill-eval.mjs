@@ -22,10 +22,10 @@
 // positives after refutation, against the eval file's pass rule.
 import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { claudeHold } from './worker-policy.mjs';
-import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve, basename } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const ARMS = Object.freeze(['skill', 'base']);
 const CHECK_KINDS = Object.freeze(['contains', 'absent', 'matches']);
@@ -234,14 +234,11 @@ export function runEval(opts, log = () => {}) {
   return { ...report, path: join(out, 'report.md') };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
+const asCommand = isMain(import.meta.url, process.argv[1]);
 
-if (isMain && process.argv.includes('--finders')) {
+if (asCommand && process.argv.includes('--finders')) {
   import('./finder-eval.mjs').then((m) => m.main(process.argv.slice(2)));
-} else if (isMain) {
+} else if (asCommand) {
   try {
     const opts = parseArgs(process.argv.slice(2));
     const r = runEval(opts, (m) => console.error(m));

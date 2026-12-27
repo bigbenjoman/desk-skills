@@ -27,8 +27,7 @@
 // A read the gh wrapper held for an empty GitHub budget (exit BUDGET_EXIT) is unread, never a failure:
 // it neither ends the watch at start nor counts as a miss, and the watch reads again next interval.
 // `checks` and `head` also end on a PR that merges or closes, since what they wait on cannot follow.
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { normaliseRollup, latestPerCheck, evaluateGate, readRuns, gh } from './gate.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
 import * as S from './mirror/store.mjs';
@@ -113,18 +112,26 @@ export function mirrorStep(repo, n, cmd, done, { root = S.mirrorRoot(), now = Da
   return line ? { line } : { wait: 'change', seq };
 }
 
+// What ends each subcommand's wait, given the repo and the SHA it was asked about: read a PR, and give
+// the line to print, or null to keep waiting.
+export const SUBCOMMANDS = {
+  checks: (repo) => (pr) => checksDone(pr, repo),
+  head: (repo, sha) => (pr) => headMoved(pr, sha),
+  merged: () => ended,
+};
+
 export async function main(argv, { root = S.mirrorRoot(), log = (l) => console.error(l) } = {}) {
   const opt = (name) => { const i = argv.indexOf(name); if (i < 0) return null; const v = argv[i + 1]; argv.splice(i, 2); return v ?? ''; };
   const repoArg = opt('--repo');
   const iv = opt('--interval');
   const intervalMs = (iv !== null && Number(iv) > 0 ? Number(iv) : 60) * 1000;
   const [cmd, n, sha] = argv;
-  if (!['checks', 'head', 'merged'].includes(cmd) || !/^\d+$/.test(n ?? '') || (cmd === 'head' && !/^[0-9a-f]{7,40}$/i.test(sha ?? ''))) {
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !/^\d+$/.test(n ?? '') || (cmd === 'head' && !/^[0-9a-f]{7,40}$/i.test(sha ?? ''))) {
     console.log(USAGE);
     return 2;
   }
   const repo = repoArg || (await import('./desk-env.mjs')).ghRepo();
-  const done = cmd === 'checks' ? (pr) => checksDone(pr, repo) : cmd === 'head' ? (pr) => headMoved(pr, sha) : ended;
+  const done = SUBCOMMANDS[cmd](repo, sha);
   const slug = S.slugOf(repo);
   const ownMirrorEnv = process.env.DESK_GH_MIRROR;
   let misses = 0, degraded = false, woke = false;
@@ -176,7 +183,4 @@ export async function main(argv, { root = S.mirrorRoot(), log = (l) => console.e
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.log(`pr-watch: ${e.message}`); process.exit(1); });
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.log(`pr-watch: ${e.message}`); process.exit(1); });

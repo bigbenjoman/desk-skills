@@ -11,9 +11,9 @@
 // jira-email and atlassian-token files desk-jira signs in with (beside this repo's config). Without them
 // nothing is written, and
 // the run says what it would have written.
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { addAsk } from './asks.mjs';
 import { isNone } from './config-schema.mjs';
 import { configValue, credsDir, repoStateOf, stateDir } from './desk-env.mjs';
@@ -204,19 +204,18 @@ async function publish({ page, cells, creds, fetch, broken }) {
   }
 }
 
-async function main(argv) {
-  const [cmd] = argv;
-  if (cmd === 'run') { for (const l of await run()) console.log(l); return 0; }
-  if (cmd === 'show') {
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  async run() { for (const l of await run()) console.log(l); },
+  show() {
     const cells = cellsOf(figuresOf(JSON.parse(readFileSync(join(leversDir(), 'view.json'), 'utf8'))));
     for (const k of KEYS) console.log(rowLine(k, cells[k]));
-    return 0;
-  }
-  console.error('usage: roadmap-sync.mjs run | show');
-  return 2;
+  },
+};
+async function main([cmd]) {
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: roadmap-sync.mjs run | show'); return 2; }
+  await SUBCOMMANDS[cmd]();
+  return 0;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`roadmap-sync: ${e.message}`); process.exitCode = 1; });
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`roadmap-sync: ${e.message}`); process.exitCode = 1; });

@@ -36,7 +36,7 @@
 // session ending kills it as before and no lock slot outlives the worker.
 // Exits 0 with one of those, 2 on a usage error or a run it cannot read.
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { lockDir, machineValue, psRows } from './desk-env.mjs';
 import { waitsForever } from './lock-priority.mjs';
 import { fileHolders } from './ps-rows.mjs';
@@ -302,7 +302,4 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) process.exit(main());
+if (isMain(import.meta.url, process.argv[1])) process.exit(main());

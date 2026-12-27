@@ -10,10 +10,10 @@
 // its hidden tests is refused, so no packet carries the answer. A line counts once trimmed it is at
 // least 20 characters with a letter or digit in it, and runs of whitespace match as one space. Every
 // task left out is named on the way in and kept in run.json's left_out, which the report lists.
-import { readFileSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { loadBenchTasks, parseArgs as benchArgs, printBench, readRepo, runBench } from './bench.mjs';
 
 export const ARMS = Object.freeze([
@@ -109,12 +109,7 @@ export function runArm1(opts, log = () => {}) {
   return runBench({ ...opts, taskList: tasks, leftOut, secrets: [packetsDir(opts.tasks)] }, log);
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     printBench(runArm1(parseArgs(process.argv.slice(2)), (m) => console.error(m)));
   } catch (e) {

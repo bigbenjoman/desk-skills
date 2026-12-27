@@ -16,8 +16,8 @@
 // max_tokens output token. After it the reservation is settled at the tokens the response reports at
 // that price, or at its full size where they cannot be read, so the ledger never counts less than was
 // spent. A call refused before it is made settles at nothing.
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { cutText } from './cut-text.mjs';
 import { settle as ledgerSettle, upToUnit } from './desk-spend.mjs';
 
@@ -164,10 +164,7 @@ export async function main(argv, env = process.env, deps = {}) {
   return broker({ model, maxTokens, cents, input: r.input, inputText, key: env.AI_GATEWAY_API_KEY, reservation, fetch: deps.fetch, settle });
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   main(process.argv.slice(2)).then(
     (r) => { process.stdout.write(r.out); process.stderr.write(r.err); process.exitCode = r.code; },
     (e) => { process.stderr.write(`gateway-broker: ${e?.message ?? e}\n`); process.exitCode = 1; },

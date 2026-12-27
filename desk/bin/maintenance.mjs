@@ -24,13 +24,14 @@
 // Tests stand in for the clock and the commands: DESK_MAINT_NOW (ISO), DESK_BOOT_TIME (ISO or epoch
 // seconds), DESK_SOURCE_CHECKOUT (the desk-skills checkout), DESK_REBOOT_CHECK_CMD and DESK_RESTART_CMD
 // (each run with sh -c).
-import { readFileSync, writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { parsedFile } from './parse-cache.mjs';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { uptime } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
 import { readWorkers } from './codex-worker.mjs';
@@ -1178,22 +1179,12 @@ function step(s, { dir, at, running, stop, selfQueue, watch }) {
 }
 
 // ---- CLI -----------------------------------------------------------------------------------------
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 const fail = (e) => { console.error(`maintenance: ${e.message}`); process.exit(1); };
 // Not awaited, here and below: the release watch's imports reach back into this module, which must finish
 // loading first.
-if (isMain && process.argv[2] === 'release-check') releaseCheckRun().catch(fail);
-else if (isMain) {
-  if (process.argv[2] !== 'step') {
-    console.error('usage: maintenance.mjs step | release-check');
-    process.exit(2);
-  }
-  // Outside a pass (an idle batch): this repo's running workers are stopped through the session
-  // registry and queued to resume, as a pass does.
+// Outside a pass (an idle batch): this repo's running workers are stopped through the session
+// registry and queued to resume, as a pass does.
+function stepAlone() {
   const qf = E.queueFile();
   let q = null;
   try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { /* no queue: nothing running */ }
@@ -1209,4 +1200,14 @@ else if (isMain) {
     });
   };
   maintenance({ running, stop, selfQueue: qf }).then((r) => console.log(JSON.stringify(r)), fail);
+}
+// What each subcommand runs.
+export const SUBCOMMANDS = { step: stepAlone, 'release-check': () => { releaseCheckRun().catch(fail); } };
+if (isMain(import.meta.url, process.argv[1])) {
+  const cmd = process.argv[2];
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) {
+    console.error('usage: maintenance.mjs step | release-check');
+    process.exit(2);
+  }
+  SUBCOMMANDS[cmd]();
 }

@@ -25,10 +25,10 @@
 //       after each response the proxy records, and when it ends; endpoint-runs.mjs lists the folder
 //       while it runs. A Token Pass run its credit ended writes its limit to its log once it ends (runEnding).
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { both, keyPaths, secretDenies } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, providersPath, proxyCommand, readAllowance } from './bench-endpoint.mjs';
 import { allowanceWhy, benchStanding, isEndpointModel, readResults, standingLimit } from './bench-gate.mjs';
@@ -301,13 +301,11 @@ function parseRun(argv) {
 }
 
 const USAGE = 'usage: worker-endpoint.mjs deny <settings file> <model> [<key file>] | run --ticket <KEY> --session <id> --model <model> --config-dir <dir> [--key-file <file>] [--resume] -- <command> [args...]';
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'deny' && (rest.length === 2 || rest.length === 3)) {
+const usage = () => { console.error(USAGE); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  deny(rest) {
+    if (rest.length !== 2 && rest.length !== 3) usage();
     // FAIL, so a preflight keeps the reason (start-login.mjs) and a later session parks on it (startRefusal).
     const refuse = (why) => { console.error(`FAIL: worker-endpoint: ${rest[1]}: ${why}`); process.exit(1); };
     const row = endpointRowWhy(rest[1]);
@@ -316,12 +314,14 @@ if (isMain) {
     if (ep.why) refuse(ep.why);
     addDenies(rest[0], ep.endpoint.keyFile);
     console.log(`${ep.endpoint.provider} ${ep.endpoint.baseUrl}`);
-  } else if (cmd === 'run') {
+  },
+  async run(rest) {
     let o;
     try { o = parseRun(rest); } catch (e) { console.error(`${e.message}\n${USAGE}`); process.exit(2); }
     process.exit(await runWorker(o));
-  } else {
-    console.error(USAGE);
-    process.exit(2);
-  }
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
 }

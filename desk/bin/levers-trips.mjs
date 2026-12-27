@@ -44,10 +44,10 @@
 //   import { runTrips, findTrips, recordRun } from './levers-trips.mjs'
 //   node levers-trips.mjs record-skip --state <dir> --ticket <KEY> --worktree <dir> [--probe <cmd>]... [--jira 1] [--codex 1]
 //   node levers-trips.mjs record-step --state <dir> --ticket <KEY> --lever <name> --step <step> --exit <n> [--session <id>] [--error <text>]
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { REGISTRY, KEPT_STATES, AUDIT_P0, armOn } from './lever-registry.mjs';
 import { appendWith, isStateChange, read, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, inTrialRun } from './levers-auto.mjs';
@@ -471,22 +471,22 @@ function opts(argv) {
   }
   return o;
 }
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+const yes = (v) => v === '1' || v === 'yes' || v === 'true';
+// What each subcommand records, given its options. -> the line written, or none
+export const SUBCOMMANDS = {
+  'record-skip': (o) => recordRun(o.state, o.ticket, { preflight: 'skipped', worktree: o.worktree ?? null, probes: o.probe.filter(Boolean), jira: yes(o.jira), codex: yes(o.codex), ...(o.cross ? { cross_ticket: o.cross } : {}) }),
+  'record-step'(o) {
+    if (!Object.hasOwn(REGISTRY, o.lever) || !o.step || !/^\d+$/.test(String(o.exit))) throw new Error('--lever <registry lever> --step <step> --exit <n> are required');
+    return recordRun(o.state, o.ticket, { ...(o.session ? { session: o.session } : {}), lever_step: { lever: o.lever, step: o.step, exit: Number(o.exit), ...(o.error ? { error: o.error } : {}) } });
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
     const o = opts(rest);
     if (!o.state || !o.ticket || !existsSync(o.state)) throw new Error('--state <existing dir> and --ticket <KEY> are required');
-    const yes = (v) => v === '1' || v === 'yes' || v === 'true';
-    let line;
-    if (cmd === 'record-skip') {
-      line = recordRun(o.state, o.ticket, { preflight: 'skipped', worktree: o.worktree ?? null, probes: o.probe.filter(Boolean), jira: yes(o.jira), codex: yes(o.codex), ...(o.cross ? { cross_ticket: o.cross } : {}) });
-    } else if (cmd === 'record-step') {
-      if (!Object.hasOwn(REGISTRY, o.lever) || !o.step || !/^\d+$/.test(String(o.exit))) throw new Error('--lever <registry lever> --step <step> --exit <n> are required');
-      line = recordRun(o.state, o.ticket, { ...(o.session ? { session: o.session } : {}), lever_step: { lever: o.lever, step: o.step, exit: Number(o.exit), ...(o.error ? { error: o.error } : {}) } });
-    } else throw new Error(`unknown command ${cmd ?? '(none)'}`);
+    if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new Error(`unknown command ${cmd ?? '(none)'}`);
+    const line = SUBCOMMANDS[cmd](o);
     if (!line) throw new Error('the run record could not be written');
   } catch (e) {
     console.error(`levers-trips: ${e.message}\nusage: levers-trips.mjs record-skip|record-step --state <dir> --ticket <KEY> …`);

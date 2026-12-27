@@ -28,8 +28,8 @@
 //   node models-store.mjs cost <costs.json>                          what { usage, fees, tariffs, fx } costs in GBP, as measured and at 0%,
 //                                                                    50% and 95% cache reads (costs.mjs cacheScenarios), as JSON; a tariff with
 //                                                                    no `prices` takes desk's list prices for its route; exit 1 with any unknown
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { EFFORTS } from './config-schema.mjs';
 import { cacheScenarios } from './costs.mjs';
 import * as E from './desk-env.mjs';
@@ -474,9 +474,29 @@ function cost(file) {
   return Object.values(runs).some((r) => r.unknown.length) ? 1 : 0;
 }
 
-function main(argv) {
-  const [cmd, ...rest] = argv;
-  if (cmd === 'cost' && rest.length === 1) return cost(rest[0]);
+function snapshotSaid({ rev, problems }) {
+  for (const p of problems) console.log(problemLine(p));
+  console.log(problems.length ? `refused: ${problems.length} problem${problems.length > 1 ? 's' : ''}, nothing written` : rev ? `revision ${rev} is in force` : 'no problem found');
+  return problems.length ? 1 : 0;
+}
+const legacySaid = (got) => { console.log(JSON.stringify(got)); return got.history_intact === false ? 1 : 0; };
+const readSnapshot = (file) => JSON.parse(readFileSync(file, 'utf8'));
+// Each subcommand: `takes` 'file' (one, a snapshot, or cost's own with no owner) or 'repos' beside its
+// --owner, and what it runs given { owner, file, repos }. -> exit code
+export const SUBCOMMANDS = {
+  check: { takes: 'file', run: ({ owner, file }) => snapshotSaid({ rev: null, problems: nextProblems(owner, readSnapshot(file)).problems }) },
+  publish: { takes: 'file', run: ({ owner, file }) => snapshotSaid(publish(owner, readSnapshot(file))) },
+  show: { run({ owner }) {
+    const { state, why, body, unresolved } = readCrosswalk(owner);
+    console.log(JSON.stringify({ ...readModels(owner), crosswalk: { state, ...(why ? { why } : {}), counts: body?.counts ?? null, unresolved } }, null, 2));
+    return 0;
+  } },
+  migrate: { takes: 'repos', run: ({ owner, repos }) => legacySaid(migrateLegacy(owner, { repos })) },
+  reverse: { run: ({ owner }) => legacySaid(reverseLegacy(owner)) },
+  cost: { takes: 'file', ownerless: true, run: ({ file }) => cost(file) },
+};
+
+function main([cmd, ...rest]) {
   const words = [], repos = [];
   let owner = null;
   for (let i = 0; i < rest.length; i++) {
@@ -484,28 +504,11 @@ function main(argv) {
     else if (rest[i] === '--repo') repos.push(rest[++i]);
     else words.push(rest[i]);
   }
-  const files = ['check', 'publish'].includes(cmd) ? 1 : 0;
-  if (!['check', 'publish', 'show', 'migrate', 'reverse'].includes(cmd) || !owner || words.length !== files || repos.includes(undefined) || (cmd === 'migrate') !== repos.length > 0) { console.error(USAGE); return 2; }
-  if (files) {
-    const snapshot = JSON.parse(readFileSync(words[0], 'utf8'));
-    const { rev, problems } = cmd === 'publish' ? publish(owner, snapshot) : { rev: null, problems: nextProblems(owner, snapshot).problems };
-    for (const p of problems) console.log(problemLine(p));
-    console.log(problems.length ? `refused: ${problems.length} problem${problems.length > 1 ? 's' : ''}, nothing written` : rev ? `revision ${rev} is in force` : 'no problem found');
-    return problems.length ? 1 : 0;
-  }
-  if (cmd === 'show') {
-    const { state, why, body, unresolved } = readCrosswalk(owner);
-    console.log(JSON.stringify({ ...readModels(owner), crosswalk: { state, ...(why ? { why } : {}), counts: body?.counts ?? null, unresolved } }, null, 2));
-    return 0;
-  }
-  const got = cmd === 'migrate' ? migrateLegacy(owner, { repos }) : reverseLegacy(owner);
-  console.log(JSON.stringify(got));
-  return got.history_intact === false ? 1 : 0;
+  const sub = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : null;
+  if (!sub || !owner !== !!sub.ownerless || words.length !== (sub.takes === 'file' ? 1 : 0) || repos.includes(undefined) || (sub.takes === 'repos') !== repos.length > 0) { console.error(USAGE); return 2; }
+  return sub.run({ owner, file: words[0], repos });
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error(`models-store: ${e.message}`); process.exitCode = 1; }
 }

@@ -70,8 +70,7 @@
 // (reads.mjs textRead). Each repo cycled, and each issues hint, also lists its open ci-main-red issues
 // assigned to the person's configured login (listIssues), which needs-you reads (reads.mjs issuesRead).
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from '../is-main.mjs';
 import * as E from '../desk-env.mjs';
 import { ghCallPath, httpHeader, identityOf, readCalls, splitHttp } from '../gh-calls.mjs';
 import { belowReserve, figure, headersOf, readBudget, readingOf, record as recordBudget, reserveShare } from '../gh-budget.mjs';
@@ -1067,49 +1066,53 @@ function handleOf(slug) {
   try { return E.repoConfigValue(slug, 'github-handle'); } catch { return null; }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+const usage = () => {
+  console.error('usage: mirror.mjs run | read <repo> <pr> [--timeout <s>] | touch <repo> <pr> | refresh <repo> <pr> [--timeout <s>] [--display] | status | wait <repo> --since <n> [--timeout <s>] | install | shadow [--hours <n>]');
+  return 2;
+};
+const isPr = (repo, pr) => repo && /^\d+$/.test(pr ?? '');
+const printed = (r) => { console.log(JSON.stringify(r)); return r; };
+// What each subcommand runs, given its arguments, a reader of its flags and its --timeout. -> exit code
+export const SUBCOMMANDS = {
+  run: () => daemon({ auth: appAuth({ root: S.mirrorRoot(), log: say }) }),
+  async read([repo, pr], { timeoutMs }) {
+    if (!isPr(repo, pr)) return usage();
+    return printed(await C.read(S.slugOf(repo), Number(pr), { timeoutMs })).value ? 0 : 1;
+  },
+  touch([repo, pr]) {
+    if (!isPr(repo, pr)) return usage();
+    printed(C.touch(S.slugOf(repo), Number(pr)));
+    return 0;
+  },
+  async refresh(rest, { timeoutMs }) {
+    const [repo, pr] = rest;
+    if (!isPr(repo, pr)) return usage();
+    return printed(await C.refresh(S.slugOf(repo), Number(pr), { timeoutMs, display: rest.includes('--display') })).refreshed ? 0 : 1;
+  },
+  status: () => (printed(C.status()).running ? 0 : 1),
+  async wait([repo], { flag, timeoutMs }) {
+    if (!isPr(repo, flag('--since'))) return usage();
+    return printed(await S.waitChange(S.slugOf(repo), Number(flag('--since')), { timeoutMs })).changed ? 0 : 1;
+  },
+  install: () => (printed(install()).ok ? 0 : 1),
+  async shadow(rest, { flag }) {
+    if (!/^\d+(\.\d+)?$/.test(flag('--hours') ?? '24')) return usage();
+    const SH = await import('./shadow.mjs');
+    const to = new Date(), from = new Date(to.getTime() - Number(flag('--hours') ?? 24) * 3600000);
+    const dir = SH.logDir();
+    for (const l of SH.reportLines(readCalls(dir, from, to), { from, to, dir })) console.log(l);
+    return 0;
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   const flag = (f) => { const i = rest.indexOf(f); return i < 0 ? null : rest[i + 1]; };
   // --timeout in seconds, 60 when absent; anything but a number of seconds is a usage error.
   const timeoutMs = rest.includes('--timeout') && !/^\d+(\.\d+)?$/.test(flag('--timeout') ?? '') ? NaN : Number(flag('--timeout') ?? 60) * 1000;
   try {
-    if (cmd === 'run') process.exitCode = await daemon({ auth: appAuth({ root: S.mirrorRoot(), log: say }) });
-    else if (Number.isNaN(timeoutMs)) {
+    if (Number.isNaN(timeoutMs) && cmd !== 'run') {
       console.error('mirror: --timeout takes a number of seconds');
       process.exitCode = 2;
-    } else if (cmd === 'read' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      const r = await C.read(S.slugOf(rest[0]), Number(rest[1]), { timeoutMs });
-      console.log(JSON.stringify(r));
-      process.exitCode = r.value ? 0 : 1;
-    } else if (cmd === 'touch' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      console.log(JSON.stringify(C.touch(S.slugOf(rest[0]), Number(rest[1]))));
-    } else if (cmd === 'refresh' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      const r = await C.refresh(S.slugOf(rest[0]), Number(rest[1]), { timeoutMs, display: rest.includes('--display') });
-      console.log(JSON.stringify(r));
-      process.exitCode = r.refreshed ? 0 : 1;
-    } else if (cmd === 'status') {
-      const r = C.status();
-      console.log(JSON.stringify(r));
-      process.exitCode = r.running ? 0 : 1;
-    } else if (cmd === 'wait' && rest[0] && /^\d+$/.test(flag('--since') ?? '')) {
-      const r = await S.waitChange(S.slugOf(rest[0]), Number(flag('--since')), { timeoutMs });
-      console.log(JSON.stringify(r));
-      process.exitCode = r.changed ? 0 : 1;
-    } else if (cmd === 'install') {
-      const r = install();
-      console.log(JSON.stringify(r));
-      process.exitCode = r.ok ? 0 : 1;
-    } else if (cmd === 'shadow' && /^\d+(\.\d+)?$/.test(flag('--hours') ?? '24')) {
-      const SH = await import('./shadow.mjs');
-      const to = new Date(), from = new Date(to.getTime() - Number(flag('--hours') ?? 24) * 3600000);
-      const dir = SH.logDir();
-      for (const l of SH.reportLines(readCalls(dir, from, to), { from, to, dir })) console.log(l);
-    } else {
-      console.error('usage: mirror.mjs run | read <repo> <pr> [--timeout <s>] | touch <repo> <pr> | refresh <repo> <pr> [--timeout <s>] [--display] | status | wait <repo> --since <n> [--timeout <s>] | install | shadow [--hours <n>]');
-      process.exitCode = 2;
-    }
+    } else process.exitCode = await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest, { flag, timeoutMs });
   } catch (e) { console.error(`mirror: ${e.message}`); process.exitCode = 1; }
 }

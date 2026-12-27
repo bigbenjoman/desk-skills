@@ -13,8 +13,7 @@
 //
 // It speaks newline-delimited JSON-RPC 2.0 on stdin and stdout, and imports nothing but node's own.
 import { connect } from 'node:net';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const TOOL = 'approve';
 const MAX_LINE = 1 << 20;
@@ -103,9 +102,6 @@ export function serve({ stdin = process.stdin, stdout = process.stdout, relay })
   stdin.on('end', () => { for (const h of calls.values()) h.cancel(); calls.clear(); });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   serve({ relay: { socket: process.env.DESK_UI_APPROVE_SOCKET, id: process.env.DESK_UI_APPROVE_ID, token: process.env.DESK_UI_APPROVE_TOKEN } });
 }

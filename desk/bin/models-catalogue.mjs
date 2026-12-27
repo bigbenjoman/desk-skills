@@ -20,9 +20,9 @@
 //   node models-catalogue.mjs rollback <source> --owner <owner>    puts the revision before back, its rows held until
 //                                                                  the source is next confirmed
 //   node models-catalogue.mjs show --owner <owner>                 every source as readers take it, as JSON
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { FetchRefused, boundedFetch } from './bounded-fetch.mjs';
 import { catalogPath, readCatalog } from './codex-catalog.mjs';
 import { GATEWAY_URL, PRICE_FIELDS, catalogueRows } from './gateway-broker.mjs';
@@ -384,22 +384,27 @@ const USAGE = `usage: models-catalogue.mjs refresh <${Object.keys(FEEDS).join('|
        models-catalogue.mjs rollback <source> --owner <owner>
        models-catalogue.mjs show --owner <owner>`;
 
+const taken = (got) => { console.log(JSON.stringify(got)); return ['published', 'unchanged'].includes(got.status) ? 0 : 1; };
+// Whether each subcommand takes the words after it, and what it runs given the owner and those words.
+// -> exit code
+export const SUBCOMMANDS = {
+  refresh: { fits: (words) => words.length === 1 && Object.hasOwn(FEEDS, words[0]), run: async (owner, [feed]) => taken(await refresh(owner, feed)) },
+  import: { fits: (words) => words.length === 1, run(owner, [file]) {
+    if (statSync(file).size > MAX_BYTES) throw new Error(`${file} is over ${MAX_BYTES} bytes`);
+    return taken(importDocument(owner, readFileSync(file, 'utf8')));
+  } },
+  rollback: { fits: (words) => words.length === 1, run(owner, [source]) { console.log(`revision ${rollback(owner, source).rev} of ${source} is in force, held until it is next confirmed`); return 0; } },
+  show: { fits: (words) => !words.length, run(owner) { console.log(JSON.stringify(readCatalogue(owner), null, 2)); return 0; } },
+};
+
 async function main(argv) {
   const at = argv.indexOf('--owner');
   const owner = at < 0 ? null : argv[at + 1];
   const [cmd, ...words] = argv.filter((_, i) => at < 0 || (i !== at && i !== at + 1));
-  if (!owner || !['refresh', 'import', 'rollback', 'show'].includes(cmd) || words.length !== (cmd === 'show' ? 0 : 1) || (cmd === 'refresh' && !Object.hasOwn(FEEDS, words[0]))) { console.error(USAGE); return 2; }
-  if (cmd === 'show') { console.log(JSON.stringify(readCatalogue(owner), null, 2)); return 0; }
-  if (cmd === 'rollback') { console.log(`revision ${rollback(owner, words[0]).rev} of ${words[0]} is in force, held until it is next confirmed`); return 0; }
-  if (cmd === 'import' && statSync(words[0]).size > MAX_BYTES) throw new Error(`${words[0]} is over ${MAX_BYTES} bytes`);
-  const got = cmd === 'refresh' ? await refresh(owner, words[0]) : importDocument(owner, readFileSync(words[0], 'utf8'));
-  console.log(JSON.stringify(got));
-  return ['published', 'unchanged'].includes(got.status) ? 0 : 1;
+  if (!owner || !Object.hasOwn(SUBCOMMANDS, cmd) || !SUBCOMMANDS[cmd].fits(words)) { console.error(USAGE); return 2; }
+  return SUBCOMMANDS[cmd].run(owner, words);
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`models-catalogue: ${e.message}`); process.exitCode = 1; });
 }

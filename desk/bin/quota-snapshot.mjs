@@ -21,9 +21,9 @@
 //   | claude | work | 2026-12 | 200 | 12.50 |
 // Tool and name are the subscription's as `desk-env subscription list` gives them. A blank, `-` or `none`
 // cell is not entered, so it prints unknown; no overage is entered as 0.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { SAME_WINDOW_S } from './bench-quota.mjs';
 import { inUse } from './claude-logins.mjs';
 import { CODEX_WINDOWS, noCodexWindowWhy, readCodexUsage } from './codex-usage.mjs';
@@ -368,21 +368,21 @@ export function reportLines({ subs, snapshots, billing, now = Date.now(), file =
 }
 
 // ---- CLI -----------------------------------------------------------------------------------------
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  async run() {
+    const { day, rows, busy } = await takeSnapshot();
+    if (busy) { console.log('quota snapshot: another run is taking it'); return; }
+    if (rows.length) console.log(`quota snapshot ${day}: ${rows.length} subscription(s) recorded`);
+    for (const r of rows.filter((x) => x.why)) console.log(`  ${keyOf(r)} has no reading: ${r.why}`);
+  },
+  report() { for (const l of reportLines({ subs: quotaSubscriptions(), snapshots: readSnapshots(), billing: readBilling() })) console.log(l); },
+};
 async function main(args) {
   const [cmd] = args;
-  if (args.length !== 1 || !['run', 'report'].includes(cmd)) { console.error('usage: quota-snapshot.mjs run | report'); return 2; }
-  if (cmd === 'report') {
-    for (const l of reportLines({ subs: quotaSubscriptions(), snapshots: readSnapshots(), billing: readBilling() })) console.log(l);
-    return 0;
-  }
-  const { day, rows, busy } = await takeSnapshot();
-  if (busy) { console.log('quota snapshot: another run is taking it'); return 0; }
-  if (rows.length) console.log(`quota snapshot ${day}: ${rows.length} subscription(s) recorded`);
-  for (const r of rows.filter((x) => x.why)) console.log(`  ${keyOf(r)} has no reading: ${r.why}`);
+  if (args.length !== 1 || !Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: quota-snapshot.mjs run | report'); return 2; }
+  await SUBCOMMANDS[cmd]();
   return 0;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`quota-snapshot: ${firstLine(e)}`); process.exitCode = 1; });
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`quota-snapshot: ${firstLine(e)}`); process.exitCode = 1; });

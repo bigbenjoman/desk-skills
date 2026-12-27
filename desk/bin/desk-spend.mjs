@@ -26,11 +26,11 @@
 // a day's ledger total against provider usage, freezing the repo for the rest of the check's day when they
 // differ by more than DRIFT_CENTS. Days and months are UTC, as provider usage is. Budgets are never raised
 // by desk.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { withDirLock } from './dir-lock.mjs';
 import { SPEND_CEILING_KEY, benchSettingError } from './machine.mjs';
 
@@ -287,37 +287,34 @@ export function digestLines(events, now = Date.now(), rows = SPEND_ROWS) {
   return [...lines, ...checks.map(checkLine)];
 }
 
-async function main(argv) {
-  const [cmd, ...rest] = argv;
-  const usage = () => { console.error('usage: desk-spend.mjs reserve <repo> <ticket> <cents> | settle <id> <cents> | status [<repo>]'); return 2; };
-  if (cmd === 'reserve') {
+const usage = () => { console.error('usage: desk-spend.mjs reserve <repo> <ticket> <cents> | settle <id> <cents> | status [<repo>]'); return 2; };
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  async reserve(rest) {
     if (rest.length !== 3) return usage();
     const [repo, ticket, raw] = rest;
     const r = reserve({ repo, ticket, cents: /^\d+$/.test(raw) ? Number(raw) : raw, ceiling: await ceilingNow() });
     if (r.refused) { console.error(`${REFUSED_PREFIX}${r.refused}`); return REFUSED_EXIT; }
     console.log(JSON.stringify(r));
     return 0;
-  }
-  if (cmd === 'settle') {
+  },
+  settle(rest) {
     if (rest.length !== 2) return usage();
     const [id, raw] = rest;
     const r = settle({ id, cents: /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : raw });
     if (r.error) { console.error(`desk-spend: ${r.error}`); return 1; }
     console.log(JSON.stringify(r));
     return 0;
-  }
-  if (cmd === 'status') {
+  },
+  status(rest) {
     if (rest.length > 1) return usage();
     const lines = digestLines(readLedger()).filter((l) => !rest[0] || l.startsWith(`${repoName(rest[0])}:`));
     console.log(lines.length ? lines.join('\n') : 'no paid test calls in the ledger this month');
     return 0;
-  }
-  return usage();
-}
-
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  },
 };
+const main = async ([cmd, ...rest]) => (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
+
 // Not a top-level await: desk-env.mjs reaches this module again (config-schema.mjs, host-actions.mjs),
 // and a module still evaluating there never settles.
-if (isMain()) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });

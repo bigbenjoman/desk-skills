@@ -20,9 +20,9 @@
 // read at most once a day, unread or not. No check runs before CHECK_FROM_HOUR UTC: a read just after
 // midnight gets the day's usage before the provider has reported all of it, and that partial figure
 // would stand for the day.
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
 import { expandHome } from './desk-env.mjs';
 import { checkLine, checksToday, dayCents, ledgerFile, readLedger, readSources, recordCheck, repoName, sourcesFile, spendDir, utcDay } from './desk-spend.mjs';
@@ -124,15 +124,18 @@ export async function runChecks({ dir = spendDir(), now = () => Date.now(), read
   } finally { unlock(lock); }
 }
 
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  async run() {
+    const r = await runChecks();
+    if (r.busy) { console.log('spend check: another check is running'); return; }
+    for (const c of r.checks.filter((x) => x.recorded)) console.log(checkLine(c));
+  },
+};
 async function main(argv) {
-  if (argv[0] !== 'run' || argv.length !== 1) { console.error('usage: spend-check.mjs run'); return 2; }
-  const r = await runChecks();
-  if (r.busy) { console.log('spend check: another check is running'); return 0; }
-  for (const c of r.checks.filter((x) => x.recorded)) console.log(checkLine(c));
+  if (!Object.hasOwn(SUBCOMMANDS, argv[0]) || argv.length !== 1) { console.error('usage: spend-check.mjs run'); return 2; }
+  await SUBCOMMANDS[argv[0]]();
   return 0;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`spend-check: ${e.message}`); process.exitCode = 1; });
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`spend-check: ${e.message}`); process.exitCode = 1; });
