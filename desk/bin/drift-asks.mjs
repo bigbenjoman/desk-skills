@@ -344,7 +344,6 @@ const isDrift = (x) => x.settles === 'drift' && Array.isArray(x.rows);
 const reposOf = (x, slug) => x.repos ?? { [slug]: x.rows };
 // The release a drift ask's text names, so its text rewritten later still names the one that raised it.
 const releaseOf = (x) => /^config drift: desk (\S+) (?:added|changed) /.exec(x.text)?.[1] ?? null;
-const namesFor = (slugs) => { const shown = E.shownNames(slugs); return (slug) => shown[slugs.indexOf(slug)] ?? E.shortName(slug); };
 
 // The rows settled in a repo's file, none where it cannot be read: a row is then worded as added, not changed.
 const settledOrNone = (state) => { try { return settledNow(state); } catch { return {}; } };
@@ -370,7 +369,7 @@ function placeAsk(found, unread, homes, { short, template }) {
   let at = null, a = null;
   if (repos.length) {
     const kept = old.find(covers), home = kept?.h ?? repos[0];
-    a = askFor(repos, { short: kept ? releaseOf(kept.ask) : short, texts, home: home.slug, names: namesFor(homes.map((h) => h.slug)) });
+    a = askFor(repos, { short: kept ? releaseOf(kept.ask) : short, texts, home: home.slug, names: E.namesAmong(homes.map((h) => h.slug)) });
     at = { home, id: kept && reviseDrift(home.state, kept.ask.id, a) ? kept.ask.id
       : addAsk(home.state, a.text, Date.now(), { rows: a.rows, rowText: a.rowText, repos: a.repos, settles: 'drift', contract: a.contract }).id };
   }
@@ -389,7 +388,7 @@ export function recheckDrift({ slug, state, config, template }) {
   const configured = E.configuredRepos();
   const own = { slug: slug ?? '', state, config };
   const repos = [own, ...configured.filter((r) => r.slug !== slug).map((r) => ({ slug: r.slug, config: r.config, state: E.batchPaths(r.slug).state }))];
-  const names = namesFor(configured.map((r) => r.slug));
+  const names = E.namesAmong(configured.map((r) => r.slug));
   const missingIn = new Map(), lines = [];
   // The rows of `rows` repo `s`'s config still lacks.
   const lacking = (r, rows) => {
