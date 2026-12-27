@@ -167,6 +167,19 @@ describe('the Inbox lever item', () => {
     expect([...document.querySelectorAll('input[type="radio"]')].map((r) => r.value)).toEqual(['off', 'trial', 'everywhere']);
   });
 
+  it('DS-2035 a question asked after the card was marked read makes it New again', async () => {
+    const first = { at: CODEX.since, text: 'held for harm' };
+    const card = { ...CODEX, asks: [first] };
+    const s = server();
+    s.get.mockImplementation(async () => json({ ...LIST, items: [card] }));
+    await open(s);
+    fireEvent.click(screen.getByRole('button', { name: 'Mark as read: codex' }));
+    expect(screen.getByRole('button', { name: 'Mark as unread: codex' })).toBeTruthy();
+    const more = { ...card, asks: [{ at: new Date().toISOString(), text: 'counted again' }, first] };
+    await act(async () => { client.setQueryData(['/api/inbox'], (held) => ({ ...held, body: { ...LIST, items: [more] } })); });
+    expect(screen.getByRole('button', { name: 'Mark as read: codex' })).toBeTruthy();
+  });
+
   it('AC10 Undo this decision runs levers undo and shows its output as written', async () => {
     const s = await open(server({ 'acme__ai-agents': { undo: { exit: 0, stdout: 'levers: ai-agents codex: put back to trial\n', stderr: '' } } }));
     choose('Keep codex off in ai-agents');

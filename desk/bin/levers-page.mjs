@@ -369,18 +369,19 @@ function verdictCard(s) {
 const holdWhy = (x) => sentence(x.hold.reason ?? 'no reason was recorded');
 
 // What desk's latest check found for card `a` (levers-view.mjs latestCheck), a line each: the check itself,
-// then each arm of a lever testing more than two. The check's reason is left to the arm it is about, where an
-// arm's line gives it. -> [{ head, text }]
+// then each arm of a lever testing more than two. The check's reason is left to the arm it is about only where
+// it is that arm's own and nothing more: a hold can quote an arm's reason inside its own. -> [{ head, text }]
 const RESULT = Object.freeze({ hold: 'Held', adopt: 'Kept', settle: 'Settled', revert: 'Turned off' });
-const ARM_RESULT = Object.freeze({ hold: 'Held', adopt: 'Passed', revert: 'Failed', stopped: 'Stopped for harm' });
 export function checkLines(a, tz) {
   const arms = a.arms ?? [];
   const why = (reason) => (reason ? ` ${sentence(cap(reason))}` : '');
   const c = a.check;
+  const baseline = arms.find((x) => x.baseline)?.arm;
+  const armsOwn = c && arms.some((x) => x.reason && c.reason === `${x.arm} against ${baseline}: ${x.reason}`);
   return [
-    ...(c ? [{ head: `Latest check, ${dayMonth(c.at, tz)}`, text: `${RESULT[c.decision] ?? 'No decision recorded'}.${why(arms.some((x) => x.reason && c.reason?.includes(x.reason)) ? null : c.reason)}` }] : []),
+    ...(c ? [{ head: `Latest check, ${dayMonth(c.at, tz)}`, text: `${RESULT[c.decision] ?? 'No decision recorded'}.${why(armsOwn ? null : c.reason)}` }] : []),
     ...arms.map((x) => ({ head: x.arm, text: x.baseline ? 'The baseline the other arms are measured against.'
-      : x.decision ? `${ARM_RESULT[x.decision] ?? cap(x.decision)}, ${dayMonth(x.at, tz)}.${why(x.reason)}` : 'No result yet.' })),
+      : x.decision ? `${DECISION[x.decision] ?? cap(x.decision)}, ${dayMonth(x.at, tz)}.${why(x.reason)}` : 'No result yet.' })),
   ];
 }
 const checksHtml = (a, tz) => {
@@ -800,7 +801,8 @@ const pctVs = (x, b) => (x == null || b == null || !b ? DASH : `${x >= b ? '+' :
 const share = (x) => (x == null ? DASH : `${Math.round(x * 100)}%`);
 const latency = (sec) => (sec == null ? DASH : sec >= 3600 ? `${(sec / 3600).toFixed(1)}h` : `${Math.round(sec / 60)}m`);
 const tokenCount = (x) => (x == null ? DASH : Math.round(x).toLocaleString('en-US'));
-const DECISION = Object.freeze({ adopt: 'Keep it', revert: 'Turn it off', hold: 'Still testing' });
+// What a check decided for one arm, in words; `stopped` is an arm stopped for harm.
+const DECISION = Object.freeze({ adopt: 'Keep it', revert: 'Turn it off', hold: 'Still testing', stopped: 'Stopped for harm' });
 
 function dataTable(title, intro, cols, groups, id = null) {
   const head = `<tr>${cols.map((c) => `<th scope="col"${c.num ? ' class="n"' : ''}>${esc(c.label)}</th>`).join('')}</tr>`;

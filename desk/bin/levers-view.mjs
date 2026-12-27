@@ -836,8 +836,9 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
         const chip = {};
         for (const g of guardrails) chip[g.status] = (chip[g.status] ?? 0) + 1;
         const state = words ? eligible.state : onTrial;
-        // Both arms are past the minimum and the evaluation that read them kept testing: held, and why.
-        const hold = TESTING_STATES.includes(state) && n != null && n >= minN && e.decision === 'hold' ? { hold: { reason: e.reason ?? reasonWording(e.reason_code) } } : {};
+        // Both arms are past the minimum and the evaluation that weighed them kept testing: held, and why. A row
+        // that weighed nothing carries an earlier sample, so it held nothing.
+        const hold = TESTING_STATES.includes(state) && n != null && n >= minN && e.decision === 'hold' && evaluatedIn([e], lever) ? { hold: { reason: e.reason ?? reasonWording(e.reason_code) } } : {};
         // The time it went off is its latest change into an off state, never the evaluation that read it later.
         // An undo that restored an off state carries the time that state began (leverStatesIn reads it the same way).
         const offAt = OFF_STATES.includes(state) && OFF_STATES.includes(last?.to) ? (last.kind === 'override' && last.restores?.at) || last.at : null;

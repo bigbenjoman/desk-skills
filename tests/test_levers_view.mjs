@@ -448,6 +448,8 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('DS-2035 AC5 the Levers table says held too', text(pages['levers.html']).includes('The latest check held it: cost ratio 0.98× does not rule out 1.05×.'), true);
   const short = P.renderPages(build('`auto`', [], [{ ...held, n: { on: 45, off: 29 } }]));
   t('DS-2035 AC5 one short of the minimum is still nearest a decision, not held', j([text(verdict(short)).includes('memory is nearest a decision: 29 of 30'), verdict(short).includes('held it')]), '[true,false]');
+  const unweighed = P.renderPages(build('`auto`', [], [{ ...held, reason_code: 'not_evaluated', reason: 'memory is not enrolled in desk-skills\'s trials' }]));
+  t('DS-2035 AC5 a row that weighed nothing held nothing', j([text(verdict(unweighed)).includes('memory is ready to decide'), Object.values(unweighed).some((h) => h.includes('held it'))]), '[true,false]');
 
   // AC4: a worker model lever with an arm held, one stopped for harm and one never weighed.
   const [a, b] = (await import('../desk/bin/lever-registry.mjs')).REGISTRY['worker-model'].values.filter((x) => x !== 'config');
@@ -462,7 +464,10 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
     { arm: 'config', baseline: true }, { arm: a, at: iso(2 * HOUR), decision: 'hold', reason: 'cost does not rule out 1.05×' },
     { arm: b, at: iso(3 * DAY), decision: 'stopped', reason: 'acceptance reads worse on the lever\'s arm' }]));
   t('DS-2035 AC4 the overview card reads each arm\'s line, its reason once', j([...verdict(P.renderPages(armed)).split('<ul class="checks">')[1].split('</ul>')[0].matchAll(/<li>(.*?)<\/li>/g)].map((m) => text(m[1]))), j([
-    'Latest check, 15 Nov: Held.', 'config: The baseline the other arms are measured against.', `${a}: Held, 15 Nov. Cost does not rule out 1.05×.`, `${b}: Stopped for harm, 12 Nov. Acceptance reads worse on the lever&#39;s arm.`]));
+    'Latest check, 15 Nov: Held.', 'config: The baseline the other arms are measured against.', `${a}: Still testing, 15 Nov. Cost does not rule out 1.05×.`, `${b}: Stopped for harm, 12 Nov. Acceptance reads worse on the lever&#39;s arm.`]));
+  const wrapped = `would adopt (${a} against config: cost fell), but a trip held for your call is open on it`;
+  const trip = cards(build('`auto` `trial:worker-model`', [ask('w', 1, { lever: 'worker-model', reason_code: 'trip_held', reason: 'a trip is held' })], [wm({ reason_code: 'trip_held', reason: wrapped, values: { [a]: arm('adopt', 'cost fell') } })]))[0];
+  t('DS-2035 AC4 a hold that quotes an arm\'s reason still says why the lever was held', j(P.checkLines(trip, 'UTC').filter((l) => l.head !== 'config' && l.head !== b).map((l) => l.text)), j([`Held. W${wrapped.slice(1)}.`, 'Keep it, 15 Nov. Cost fell.']));
   const threshold = cards(build('`auto`', [ask('t', 1, { lever: 'handoff-threshold', reason_code: 'held_for_harm', reason: 'held' })]))[0];
   t('DS-2035 AC4 an arm no check has weighed says there is no result', j(P.checkLines(threshold, 'UTC').map((l) => `${l.head}: ${l.text}`)), j(['config: The baseline the other arms are measured against.', '20: No result yet.', '30: No result yet.', '45: No result yet.']));
   t('DS-2035 a trial drawing two arms has no arm lines', cards(build(`\`auto\` \`trial:worker-model=${a}\``, [ask('w', 1, { lever: 'worker-model', reason_code: 'held_for_harm', reason: 'held' })]))[0].arms, undefined);
