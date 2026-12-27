@@ -21,6 +21,7 @@ import {
 import { cacheDir, repoStateOf, stateDir } from './desk-env.mjs';
 import { ownerRows, staleCall, workerChecks } from './fix-tries.mjs';
 import { readWorkflows, workflowsCache } from './gate.mjs';
+import { readSettled } from './moved-out.mjs';
 
 const [repo, branch, key, head] = process.argv.slice(2);
 if (!repo || !branch || !key || !/^[0-9a-f]{40}$/.test(head ?? '')) {
@@ -34,7 +35,7 @@ try {
   names = [...new Map(rows.map((f) => [f.name, f])).values()];
 } catch { /* none */ }
 let t = { key };
-try { t = JSON.parse(readFileSync(process.env.DESK_QUEUE ?? '', 'utf8')).tickets?.[key] ?? t; } catch { /* no hold to read */ }
+try { t = readSettled(process.env.DESK_QUEUE ?? '').tickets?.[key] ?? t; } catch { /* no hold to read */ }
 const gh = (args) => {
   try { return { ok: true, out: execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() }; }
   catch (e) { return { ok: false, code: e.status, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() }; }
