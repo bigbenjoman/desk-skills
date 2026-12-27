@@ -48,8 +48,15 @@
 // last, and never from a call older than the evidence log's first line read. A `log` trigger naming
 // its PR with `green` calls for a merge: an open PR GitHub reads as a draft, blocked (a required check
 // or review not passed, a review gate waiting on its approval among them), in conflict, or behind its base
-// where §3 pr-update-branch is not yes (the driver then leaves it for a person) is not green,
-// so its call waits on that and reads n/a naming it, never a flow that stopped (notGreen).
+// where §3 pr-update-branch is not yes (the driver then leaves it for a person), or red on a check that
+// holds a merge (an approval gate named as such), is not green, and one the driver has paused merges for
+// waits on the driver's hold, so its call reads n/a naming it, never a flow that stopped (mergeWaits).
+// A `log` trigger naming its PR with `draft` calls for an undraft: a PR out of draft is settled, and a red
+// one is owed none until its checks pass (undraftWaits).
+// A `file` trigger with `crossed` reads the handoff hook's state of each session (hooks/desk-handoff.py):
+// a session of this repo that passed its handoff threshold calls for the file the hook named for it,
+// and is owed from the first such call since the last handoff written that its own file does not answer
+// (crossings). `file` evidence with `written` leaves out the placeholder that only reserves a handoff's name.
 // A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
 // folder (upload-batches.mjs) records with an uploaded URL, or as skipped by a finished upload, is
 // delivered, and calls for nothing; so is any shot of a ticket a queue records images_uploaded for,
@@ -103,8 +110,16 @@ import {
   readRuns,
   refLabel,
 } from './findings-log.mjs';
+import {
+  evaluateGate,
+  normaliseRollup,
+  parseStateChecks,
+  stateFailing,
+} from './gate.mjs';
 import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
+import { driverPause, driverSaid } from './pass/driver-said.mjs';
+import { STALL_MS } from './pass/merge-stall.mjs';
 import {
   EVERY_SPAWN,
   passesHeld,
@@ -116,6 +131,7 @@ import {
 } from './queue-store.mjs';
 import { archiveGaps } from './models-owner.mjs';
 import { prNames } from './recoveries.mjs';
+import { approvalCause } from './step-owner.mjs';
 import {
   fileSha,
   linkedShas,
@@ -129,6 +145,7 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -250,18 +267,20 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base drift: \\S+ is \\d+ behind' }, when: { ...SUPERVISED, perm: 'batch-base-push' } },
   { id: 'run-requeue', what: 'the first pass after a worker\'s workflow run finishes requeues it', source: 'skills/desk-autopilot/SKILL.md "the first pass after the run finishes requeues it"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed.*: requeued' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed' }, when: { ...SUPERVISED, perm: 'worker-workflow-dispatch' } },
+    // A park on a lane only a session takes stays with the person, its run finished or not (pass/parks.mjs settleClear).
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed(?![^|]*: left parked for a person)' }, when: { ...SUPERVISED, perm: 'worker-workflow-dispatch' } },
   { id: 'pr-images', what: 'the pass uploads the screenshots a worker captured into its PR', source: 'skills/desk-autopilot/SKILL.md "| `pr-images` | `pass.mjs` uploads automatically"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: IMAGES_PLACED },
     trigger: { kind: 'file', path: '<state>/images/*/*', uploaded: true }, when: { ...SUPERVISED, perm: 'pr-images' } },
   { id: 'pr-ready', what: 'the pass undrafts a PR once the checks in Stage 7 hold', source: 'skills/desk-autopilot/SKILL.md "`pass.mjs` undrafts once the checks in Stage 7 hold"',
     window: '3d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undraft: PR #\\d+ .*stays draft for now: checks still running' }, when: { ...SUPERVISED, perm: 'pr-ready' } },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undraft: PR #(?<pr>\\d+) .*stays draft for now: checks still running', draft: true }, when: { ...SUPERVISED, perm: 'pr-ready' } },
   { id: 'merge-on-green', what: 'the merge driver merges an undrafted PR once it is green', source: 'skills/desk-autopilot/SKILL.md "the merge driver merges on green, pinned to the head"',
     window: '2d', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #(?<pr>\\d+)', green: true }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
   { id: 'handoff-file', what: 'the handoff hook writes .handoffs/<date>.md once a session\'s context passes its threshold', source: 'docs/guide/install.md "write `.handoffs/<date>.md` once its context passes"',
-    window: '14d', evidence: { kind: 'file', path: HANDOFFS } },
+    window: '14d', evidence: { kind: 'file', path: HANDOFFS, written: true, words: 'handoff file written' },
+    trigger: { kind: 'file', path: '<desk>/handoff/*.json', crossed: true, words: 'a session here passed its handoff threshold' } },
   // supervisor.mjs install --reload rewrites the agent's unit or plist, after the record step wrote installed.json.
   { id: 'install-reload', what: 'an install rewrites and reloads each loaded supervisor agent on the current node', source: 'docs/guide/autopilot.md "reloads each loaded supervisor agent with the current node"',
     window: '1h', evidence: { kind: 'file', path: ['<home>/.config/systemd/user/com.desk-skills.supervisor.*.service', '<home>/Library/LaunchAgents/com.desk-skills.supervisor.*.plist'] },
@@ -399,7 +418,9 @@ export function rowErrors(f) {
     else pathErrors(f.trigger, 'trigger');
     if (f.trigger.repeats && f.trigger.kind !== 'log') out.push(`${f?.id}: only a log trigger repeats`);
     if (f.trigger.uploaded && f.trigger.kind !== 'file') out.push(`${f?.id}: only a file trigger is uploaded`);
+    if (f.trigger.crossed && f.trigger.kind !== 'file') out.push(`${f?.id}: only a file trigger is crossed`);
     if (f.trigger.green && !perPr(f.trigger)) out.push(`${f?.id}: only a log trigger naming its PR waits for it to be green`);
+    if (f.trigger.draft && !perPr(f.trigger)) out.push(`${f?.id}: only a log trigger naming its PR waits on its draft`);
     if (f.trigger.settled != null) {
       const by = perPr(f.trigger) ? '(?<pr>' : f.spawns ? '(?<key>' : null;
       if (!by || !String(f.trigger.settled).includes(by)) out.push(`${f?.id}: only a log trigger naming its PR, or a spawn's naming its ticket, is settled, by a pattern naming the same`);
@@ -538,6 +559,32 @@ function owedShots(ev, ctx) {
   return filesOf(expand(ev.path, ctx.dirs)).filter((p) => SCREENSHOT_FILE.test(p) && isFile(p) && !settled.has(basename(dirname(p))) && !uploaded(p));
 }
 
+// The first words of the file the handoff hook reserves a handoff's name with (hooks/desk-handoff.py PLACEHOLDER).
+const HANDOFF_PLACEHOLDER = '<!-- desk handoff placeholder';
+const isWritten = (p) => { try { return !readFileSync(p, 'utf8').startsWith(HANDOFF_PLACEHOLDER); } catch { return false; } };
+
+// Each session of this repo the handoff hook's state files (`ev`, a `crossed` file trigger) record past its
+// threshold, oldest first, as { at, file, answered }: when the hook last asked it for its handoff (a
+// compaction keeps the handoff as `kept`), the file it named, and whether that was written since. One no longer there
+// is answered where a /clear took it (the hook then drops the state's `pid`) or its checkout has gone,
+// which leaves nothing to tell by. A worker's state names no `.handoffs` file: it hands off by a briefing.
+function crossings(ev, ctx) {
+  const { checkout, worktrees } = ctx.dirs;
+  const real = (p) => { try { return realpathSync(p); } catch { return p; } };
+  const either = (p) => (p ? [p, real(p)] : []);
+  const main = either(checkout), folders = [...either(worktrees), ...main.map((p) => join(p, '.claude', 'worktrees'))];
+  return filesOf(expand(ev.path, ctx.dirs)).flatMap((p) => {
+    let s;
+    try { s = JSON.parse(readFileSync(p, 'utf8')); } catch { return []; }
+    const file = s?.handoff ?? s?.kept, at = Number(s?.handoff ? s.fired_at : s?.kept_at) * 1000;
+    if (typeof file !== 'string' || !(at > 0)) return [];
+    const root = dirname(dirname(file));
+    if (!main.includes(root) && !folders.includes(dirname(root))) return [];
+    const answered = existsSync(file) ? isWritten(file) && (!s.handoff || mtime(file) >= at - 1000) : s.pid == null || !existsSync(root);
+    return [{ at, file, answered }];
+  }).sort((a, b) => a.at - b.at);
+}
+
 // The most open PRs read: every one a repo holds open at once.
 const OPEN_PRS = 1000;
 
@@ -658,8 +705,8 @@ function callsBy(t, ctx, since, by) {
 const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
 
 // The newest call after `since` whose PR is still open, whose try the pass did not end unrun, and which
-// `held` does not excuse (spawnRefused: a hold's words for a call it kept from starting; notGreen: a
-// PR not green yet), as { at, open }: `open` each such call, newest first, as { pr, at }, and an older
+// `held` does not excuse (spawnRefused: a hold's words for a call it kept from starting; mergeWaits: a
+// PR not green yet, or merges held; undraftWaits: a red draft), as { at, open }: `open` each such call, newest first, as { pr, at }, and an older
 // call GitHub did not answer for as { pr, at, unread: true }. Where `held` excuses every open one, the
 // newest of them with those words, { at, held }. With none open, { at: null, ended } (`ended` the count
 // the pass ended), or { error } when GitHub did not say before an open one was found. `held` gets the
@@ -670,11 +717,11 @@ function openCall(t, ctx, since, held = () => null) {
   let excused = null;
   const open = [];
   for (const c of calls) {
-    const pr = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', t.green ? 'state,isDraft,mergeStateStatus' : 'state']);
+    const pr = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', t.green ? 'state,isDraft,mergeStateStatus,headRefOid,statusCheckRollup' : t.draft ? 'state,isDraft,headRefOid,statusCheckRollup' : 'state']);
     const state = pr?.state;
     if (!state && open.length) { open.push({ pr: c.pr, at: c.at, unread: true }); continue; }
     if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
-    if (state !== 'OPEN') continue;
+    if (state !== 'OPEN' || (t.draft && pr.isDraft === false)) continue;
     const why = held(c, pr);
     if (!why) open.push({ pr: c.pr, at: c.at });
     else excused ??= { at: c.at, held: why };
@@ -692,13 +739,43 @@ const NOT_GREEN = {
   BEHIND: 'it is behind its base and §3 pr-update-branch is not yes, so the merge driver leaves it for a person to update',
 };
 
-// The words for why call `c`'s open PR `pr` ({ isDraft, mergeStateStatus }) is not green, else null.
-// `perm` reads a §3 key, as ctx.perm does.
-export function notGreen(c, pr, perm) {
+// The failed checks that hold open PR `pr` (gate.mjs evaluateGate, so an advisory one is none), in words,
+// else null: those that ask a person's approval said so, by §4 State checks, or by the error line the
+// queue keeps of the check where it was read at this head.
+function redWords(c, pr, ctx) {
+  const list = (id) => ctx.list?.(id) ?? [];
+  const { failing } = evaluateGate(normaliseRollup(pr?.statusCheckRollup), { required: list('required-checks'), advisory: list('advisory-checks'), extra: list('merge-extra-checks') });
+  if (!failing.length) return null;
+  const kept = [...queuedTickets(ctx.dirs?.queue).values()].map((t) => t?.pr_status).find((s) => Number(s?.pr) === Number(c.pr) && s.head === pr.headRefOid);
+  const lineOf = (f) => kept?.checks?.find((x) => x.name === f.name)?.error ?? null;
+  const asks = new Set(stateFailing(failing, parseStateChecks(ctx.list?.('state-checks') ?? null).checks, lineOf).filter((f) => f.kind === 'approval').map((f) => f.name));
+  for (const f of failing) if (approvalCause(lineOf(f))) asks.add(f.name);
+  const named = (names) => names.map((n) => `"${n}"`).join(', ');
+  const other = [...new Set(failing.map((f) => f.name))].filter((n) => !asks.has(n));
+  return [...(asks.size ? [`${named([...asks])} waits on a person's approval`] : []), ...(other.length ? [`${named(other)} failed`] : [])].join(', and ');
+}
+
+// The words for why a merge of call `c`'s open PR `pr` is not owed yet, else null: it is not green, or the
+// merge driver holds every merge (driverPause), read where the batch whose log holds the call keeps its
+// driver's record, and in the repo's own.
+function mergeWaits(c, pr, ctx, now) {
   if (pr?.isDraft) return `PR #${c.pr} is a draft again`;
-  if (pr?.mergeStateStatus === 'BEHIND' && perm('pr-update-branch') === 'yes') return null;
-  const why = NOT_GREEN[pr?.mergeStateStatus];
-  return why ? `PR #${c.pr} is not green: ${why}` : null;
+  const red = redWords(c, pr, ctx);
+  if (red) return `PR #${c.pr} is not green: ${red}`;
+  const behindOwed = pr?.mergeStateStatus === 'BEHIND' && ctx.perm('pr-update-branch') === 'yes';
+  const why = behindOwed ? null : NOT_GREEN[pr?.mergeStateStatus];
+  if (why) return `PR #${c.pr} is not green: ${why}`;
+  for (const dir of new Set([dirname(c.p), ctx.dirs.state])) {
+    const pause = driverPause(c.pr, driverSaid(join(dir, 'merge-driver')), now, STALL_MS);
+    if (pause) return `PR #${c.pr} waits on the merge driver: ${pause}`;
+  }
+  return null;
+}
+
+// The words for why an undraft of call `c`'s draft PR `pr` is not owed yet, else null: a check is red.
+function undraftWaits(c, pr, ctx) {
+  const red = redWords(c, pr, ctx);
+  return red ? `PR #${c.pr} is red: ${red}` : null;
 }
 
 // A named batch's own log: its name is the first group.
@@ -764,7 +841,8 @@ function evidenceTime(f, ctx) {
   if (ev.kind === 'workflow' && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
   switch (ev.kind) {
     case 'file': {
-      return { at: newest((ev.uploaded ? owedShots(ev, ctx) : filesOf(expand(ev.path, ctx.dirs))).map(mtime)) };
+      if (ev.crossed) return { at: crossings(ev, ctx).at(-1)?.at ?? null };
+      return { at: newest((ev.uploaded ? owedShots(ev, ctx) : filesOf(expand(ev.path, ctx.dirs)).filter((p) => !ev.written || isWritten(p))).map(mtime)) };
     }
     case 'log': return { at: lastMatch(ev, ctx) };
     case 'live': {
@@ -868,12 +946,18 @@ function rowsOf(flows, ctx, now) {
         called = firstCall(f.trigger, ctx, Number.isFinite(from) ? from : null);
         if (called == null) return { ...base, ...seen, state: 'n/a', why: `nothing has called for it since ${new Date(from).toISOString()}, where its evidence read starts` };
       }
+      let unwritten = null;
+      if (f.trigger.crossed) {
+        unwritten = crossings(f.trigger, ctx).filter((c) => !c.answered && (e.at == null || c.at > e.at));
+        if (!unwritten.length) return { ...base, ...seen, state: 'n/a', why: 'each session it was called for since wrote its handoff, or its checkout has gone' };
+        called = unwritten[0].at;
+      }
       const dueYet = (at) => { const within = Math.max(0, now - at); return within <= parseSpan(f.window) ? `called for ${spanWords(within)} ago, due within ${f.window}` : null; };
       const notYet = dueYet(called);
       if (notYet) return { ...base, ...seen, state: 'ok', why: notYet };
       // A flow that needs a spawn, while a hold set on purpose kept every call still owed from starting,
-      // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow. So is a merge whose
-      // every open PR is not green yet (notGreen).
+      // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow. So is a merge or an
+      // undraft whose every open PR waits on something else (mergeWaits, undraftWaits).
       // `onPurpose` keeps the words spawnRefused gave: only those are a hold set on purpose. A pass that held
       // the ticket (passesHeld: a signed-out login, the memory budget, a slot) excuses the call, not as one.
       let hold = null, unanswered = null;
@@ -881,11 +965,12 @@ function rowsOf(flows, ctx, now) {
       const refused = (c) => { const w = spawnRefused(ctx, c); if (w) onPurpose.add(w); return w; };
       const spawnWait = (c) => refused(c) ?? passesHeld(logLines(c.p, ctx), c, now, parseSpan(f.window), spanWords);
       if (perPr(f.trigger)) {
-        const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : f.trigger.green ? (c, pr) => notGreen(c, pr, ctx.perm) : undefined);
+        const prWait = f.trigger.green ? mergeWaits : f.trigger.draft ? undraftWaits : null;
+        const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : prWait ? (c, pr) => prWait(c, pr, ctx, now) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) {
           const why = open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
-            : f.trigger.green ? 'each PR it was called for merged or closed since' : 'the PR of each try it was called for merged or closed before the try started';
+            : f.trigger.green ? 'each PR it was called for merged or closed since' : f.trigger.draft ? 'each PR it was called for merged, closed or left draft since' : 'the PR of each try it was called for merged or closed before the try started';
           return { ...base, ...seen, state: 'n/a', why };
         }
         called = open.at;
@@ -913,8 +998,9 @@ function rowsOf(flows, ctx, now) {
       }
       const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
       // A spawn held on purpose names its hold as `held` too, so the report says each hold once (heldNotices).
-      if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}`, ...(f.spawns && onPurpose.has(hold) ? { held: hold } : {}) };
-      const calls = (shotCalls ?? unanswered ?? [{ at: called }]).map((c) => ({ ...(c.key ? { key: c.key } : {}), ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}), ...(c.why ? { why: c.why } : {}) }));
+      if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : f.trigger.draft ? 'no undraft is owed yet' : 'nothing has started for it'}: ${why}`, ...(f.spawns && onPurpose.has(hold) ? { held: hold } : {}) };
+      const unwrittenCalls = unwritten?.filter((c) => !dueYet(c.at)).map((c) => ({ at: c.at, why: `${c.file} was not written` }));
+      const calls = (shotCalls ?? unanswered ?? unwrittenCalls ?? [{ at: called }]).map((c) => ({ ...(c.key ? { key: c.key } : {}), ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}), ...(c.why ? { why: c.why } : {}) }));
       const owedBy = shotCalls?.length ? `: ${shotCalls.map((c) => `${c.key}'s ${c.pr != null ? `for PR #${c.pr}` : 'with no PR'} (${c.why})`).join('; ')}` : '';
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}${owedBy}`, calls };
     }
@@ -951,7 +1037,7 @@ function evidenceWords(f) {
   if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}${ev.event ? `${ev.event} ` : ''}run of ${ev.workflow}${ev.branch ? ` on ${ev.branch}` : ''}${ev.repo ? ` in ${ev.repo}` : ''}`;
   if (ev.kind === 'live') return ev.words;
   const paths = [ev.path].flat().join(' or ');
-  if (ev.kind === 'file') return ev.uploaded ? `${paths} not yet uploaded` : paths;
+  if (ev.kind === 'file') return ev.uploaded ? `${paths} not yet uploaded` : ev.crossed ? `${paths} of a session here past its handoff threshold` : paths;
   return `${paths} /${ev.pattern}/`;
 }
 
@@ -1371,6 +1457,7 @@ export function liveContext(E) {
       return done.get(key);
     },
     row: (id) => quiet(() => E.rowValue(id).value, null),
+    list: (id) => quiet(() => E.configValues(id), null),
     machine: (k) => quiet(() => E.machineValue(k), null),
     perm: (k) => quiet(() => E.permission(k), 'no'),
     lever: (k) => quiet(() => E.leverOn(k), false),
