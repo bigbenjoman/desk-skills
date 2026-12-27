@@ -237,7 +237,9 @@ function shareOf(events, levers, now) {
 // ---- acceptance --------------------------------------------------------------------------------------
 // Every ticket is scored at the same age: accepted if it merged within this many days of its admission.
 export const ACCEPT_DAYS = 7;
-const acceptBy = (r) => Date.parse(r.admitted_at ?? '') + ACCEPT_DAYS * DAY_MS;
+// A ticket moved between batches is admitted again there under the same arm: its age counts from the first.
+const acceptFrom = (r) => Date.parse(r.first_admitted_at ?? r.admitted_at ?? '');
+const acceptBy = (r) => acceptFrom(r) + ACCEPT_DAYS * DAY_MS;
 // A row's acceptance at `now`: `pending` until it was admitted ACCEPT_DAYS ago, merged or not, then
 // `accepted` or `not_accepted` for good; null with no admission to count from.
 export function acceptanceOf(r, now) {
@@ -257,18 +259,17 @@ export function acceptanceCounts(rows) {
   return { on: arm(rows.filter((r) => r.on)), off: arm(rows.filter((r) => !r.on)) };
 }
 // Each row with `failed_early`, whether its ticket failed within ACCEPT_DAYS of its admission. A requeue
-// clears a ticket's failure from its queue entry, so its failures are read from the repo's ticket ledger
-// (found as withAsks finds it); the entry's own (`failed_at`) stands where the ledger holds none.
+// clears a ticket's failure from its queue entry, so its failures are read from the repo's ticket ledger;
+// the entry's own (`failed_at`) stands where the ledger holds none.
 export function withFailures(rows, batches) {
-  const queue = batches.find((b) => b.queue && !b.archived)?.queue;
   let events = [];
-  try { if (queue) events = readLedger(ledgerTarget(queue).repoDir).events; } catch { /* the entries' own */ }
+  try { const dir = ledgerDir(batches); if (dir) events = readLedger(dir).events; } catch { /* the entries' own */ }
   // A failure before a worker ran is no `failed` event: the ledger holds it as the field alone.
   const failed = events.map((e) => ({ key: e.key, at: Date.parse(e.data?.fields?.failed?.at ?? (e.type === 'failed' ? e.at : '')) })).filter((e) => Number.isFinite(e.at));
   const byKey = groupBy(failed, (e) => e.key);
   return rows.map((r) => {
     const ats = [Date.parse(r.failed_at ?? ''), ...(byKey.get(r.key) ?? []).map((e) => e.at)];
-    return { ...r, failed_early: ats.some((at) => at >= Date.parse(r.admitted_at ?? '') && at < acceptBy(r)) };
+    return { ...r, failed_early: ats.some((at) => at >= acceptFrom(r) && at < acceptBy(r)) };
   });
 }
 
@@ -349,7 +350,7 @@ function guardSprt(rows, g, boundary) {
   return sequentialTest(rows, {
     value: (r) => { const v = g.value(r); return v == null ? null : 1 - v; },
     ratio: (s) => { const p = (s.kOff + 0.5) / (s.nOff + 1); return Math.min(p + drop, 1) / p; },
-    overdispersion: false, boundary, time: (r) => Date.parse(r.admitted_at),
+    overdispersion: false, boundary, time: acceptFrom,
   });
 }
 
@@ -444,13 +445,18 @@ function askFigures(asks) {
   };
 }
 
-// Each row with its ticket's asks from the repo's ticket ledger (beside the queue of `batches`' first
-// live batch): every ask of its key raised since it was admitted. A ledger that cannot be read leaves
+// The folder of the repo's ticket ledger, beside the queue of `batches`' first live batch; null with none.
+function ledgerDir(batches) {
+  const queue = batches.find((b) => b.queue && !b.archived)?.queue;
+  return queue ? ledgerTarget(queue).repoDir : null;
+}
+
+// Each row with its ticket's asks from the repo's ticket ledger: every ask of its key raised since it was
+// admitted. A ledger that cannot be read leaves
 // every row's `asks` null, so none counts as an asking ticket.
 function withAsks(rows, batches) {
-  const queue = batches.find((b) => b.queue && !b.archived)?.queue;
   let all = null;
-  try { if (queue) all = readAsks(fold(ledgerTarget(queue).repoDir)); } catch { all = null; }
+  try { const dir = ledgerDir(batches); if (dir) all = readAsks(fold(dir)); } catch { all = null; }
   if (!all) return rows.map((r) => ({ ...r, asks: null }));
   const byKey = groupBy(all, (a) => a.key);
   return rows.map((r) => {
@@ -1587,10 +1593,11 @@ function raisePairVoided(r, at, written, registry) {
   });
 }
 
-// Writes an evaluation's evidence rows to its file in the repo's state folder.
+// Writes an evaluation's evidence rows to its file in the repo's state folder, `open` on each whose outcome
+// is not in: acceptance alone reads those.
 //   -> { eval_id, evidence_file, evidence_sha256 }
 function writeEvidence(state, evalId, rows) {
-  const body = rows.map(({ on, excluded, rated, accepts, ...row }) => `${JSON.stringify(excluded ? { ...row, excluded } : row)}\n`).join('');
+  const body = rows.map(({ on, excluded, rated, accepts, ...row }) => `${JSON.stringify({ ...row, ...(excluded ? { excluded } : {}), ...(outcomeIn(row) ? {} : { open: true }) })}\n`).join('');
   const evidenceFile = `levers-evidence/${evalId}.jsonl`;
   mkdirSync(evidenceDir(state), { recursive: true });
   writeFileSync(join(state, evidenceFile), body);
@@ -1890,7 +1897,7 @@ function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, n
       if (!fingerprints[lever]) { lines.push(`${r.name} ${lever}: not counted again, as its code installed now has no fingerprint`); continue; }
       // A trial's or a reverted lever's evidence holds the pooled rows of every repo it is weighed with.
       // Its open tickets are there for acceptance alone, so no count takes them.
-      const all = readJsonl(join(r.state, last.evidence_file)).rows.filter((x) => outcomeIn(x) && weighable(registry[lever])(x));
+      const all = readJsonl(join(r.state, last.evidence_file)).rows.filter((x) => !x.open && weighable(registry[lever])(x));
       const rows = all.filter((x) => (x.slug ?? r.slug) === r.slug);
       const splitIn = last.from ?? last.state;
       const split = (rs) => [arms(rs.filter((x) => !x.excluded), lever, splitIn), arms(rs.filter((x) => !excludedWhy(x, lever, fingerprints[lever] ?? null, map)), lever, splitIn)];

@@ -2059,6 +2059,9 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     t(`DS-2031 AC2, AC3 merged on day 7 is accepted; still running, parked, failed or merged on day 9 is not (${arm} arm)`, [n.mine, n.other], [{ accepted: 31, not_accepted: 4, pending: 0, failures: 1 }, plain]);
     t(`DS-2031 AC3 the open ticket counts in acceptance alone (${arm} arm)`, [Math.round(n.ac.est * 1e4) / 1e4, n.x.n.outcomes[arm], n.x.n[arm]], [arm === 'on' ? -0.1143 : 0.1143, 34, 32]);
     t(`DS-2031 AC4 the printed line gives the count of failures (${arm} arm)`, leverLine(n.x, 'aged').includes(`${arm} 31 of 35 (0 pending, 1 failed)`), true);
+    // Moved to another batch on day 3 or 15, so admitted there afresh: the age is from the first admission.
+    const m = scored('moved', [{ first_admitted_at: at(-20), admitted_at: at(-17), merged_at: at(-11) }, { first_admitted_at: at(-20), admitted_at: at(-5), failed_at: at(-18), ...open('running') }]);
+    t(`DS-2031 AC3, AC4 a ticket moved between batches is scored from its first admission (${arm} arm)`, m.mine, { ...plain, not_accepted: 2, failures: 1 });
     const c = scored('cloud', [open('running', { location: 'cloud', tokens: { input: null } })]);
     t(`DS-2031 AC3 an open cloud ticket, whose usage is not captured yet, is not accepted (${arm} arm)`, c.mine, { ...plain, not_accepted: 1 });
 
@@ -2095,6 +2098,11 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-2031 AC1 with 29 of 30 tickets old enough on an arm, acceptance is too early and the lever holds', [acceptance(w).status, acceptance(w).tickets.on, w.decision, w.reason_code],
     ['too_early', { accepted: 29, not_accepted: 0, pending: 1, failures: 0 }, 'hold', 'adopt_conditions_unmet']);
   t('DS-2031 AC1 the view reads the same sample, whatever the arms\' merged tickets', guardrailStatus(acceptance(w), 500, 30), 'too_early');
+  const WO = 'acme__aged-waiting-off';
+  run([repo(WO, arms(WO, initial(WO), 30, better.on, (i) => ({ denials: 1, ...(i ? {} : { admitted_at: at(-6) }) })))]);
+  const wo = wrappersRow(WO);
+  t('DS-2031 AC1 and so with the 29 on the off arm', [acceptance(wo).status, acceptance(wo).tickets.off, wo.decision, wo.reason_code, guardrailStatus(acceptance(wo), 500, 30)],
+    ['too_early', { accepted: 29, not_accepted: 0, pending: 1, failures: 0 }, 'hold', 'adopt_conditions_unmet', 'too_early']);
   const none = 'acme__aged-none';
   run([repo(none, arms(none, initial(none), 3, () => young, () => young))]);
   t('DS-2031 AC1 with every ticket pending, acceptance has no figure yet', [acceptance(wrappersRow(none)).est, acceptance(wrappersRow(none)).status], [null, 'too_early']);
@@ -2110,7 +2118,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-2031 AC3 a lever that leaves its tickets open is held for harm, on its scored tickets', [h.reason_code, h.reason.endsWith('(60 vs 30 tickets admitted 7 or more days ago)'), h.n.outcomes], ['held_for_harm', true, { on: 30, off: 30 }]);
   // The evidence keeps the open tickets acceptance read, and a recount counts none of them.
   const got = recount({ repos: [{ slug: H, name: 'h', state: stateOf(H) }], checkout: null, dryRun: true, root: join(T, 'pooled-recount'), fingerprints: FP, now: NOW, history: () => ({ levers: {}, notes: [] }) }).repos[0].counts.wrappers;
-  t('DS-2031 the evidence file holds the open tickets, and a recount leaves them out', [jsonl(join(stateOf(H), h.evidence_file)).filter((r) => r.state === 'running').length, got.before, got.after], [30, { on: 30, off: 30 }, { on: 30, off: 30 }]);
+  t('DS-2031 the evidence file holds the open tickets, and a recount leaves them out', [jsonl(join(stateOf(H), h.evidence_file)).filter((r) => r.open && r.state === 'running').length, got.before, got.after], [30, { on: 30, off: 30 }, { on: 30, off: 30 }]);
 }
 
 rmSync(T, { recursive: true, force: true });

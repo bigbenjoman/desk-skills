@@ -300,6 +300,8 @@ function ticketRows(repos, tz) {
   for (const f of files.reverse()) for (let i = f.rows.length - 1; i >= 0; i--) {
     const row = logSpend(f.rows[i]);
     if (!row.key || !row.admitted_at || Number.isNaN(Date.parse(row.admitted_at))) continue;
+    // An open ticket is in the evidence for acceptance alone, its spend so far no ticket's cost.
+    if (row.open) continue;
     const k = `${row.slug ?? f.repo.slug}|${row.batch ?? ''}|${row.key}`;
     if (byTicket.has(k)) continue;
     byTicket.set(k, viewRow(Object.fromEntries(Object.entries(row).filter(([key]) => !LEVER_FIELDS.includes(key))), f.repo, tz));

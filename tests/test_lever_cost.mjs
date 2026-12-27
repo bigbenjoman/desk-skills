@@ -183,6 +183,8 @@ const oneCall = (admitted_at, { over = {}, bs = [], ...call } = {}) => {
 t('AC4 a call made in an admission since dropped, before or after this one, is in no ticket\'s cost', [ownAdmission, dropped19, '2026-11-20T20:00:00.000Z'].map((a) => oneCall(a)), [5, 3, 3]);
 const moved = { moved_from: { batch: 'b', at: ownAdmission, admitted: ['2026-11-18T08:00:00.000Z', '2026-11-19T12:00:00.000Z'] } };
 t('AC4 one made before its ticket was moved, once or twice, is the moved ticket\'s, and one of an admission dropped before that is not', ['2026-11-18T08:00:00.000Z', '2026-11-19T12:00:00.000Z', dropped19].map((a) => oneCall(a, { over: moved })), [5, 5, 3]);
+const movedRow = (over) => { oneCall(null, { over }); return row('LC-2', rowsWith({ batches: [{ ...batches[0], queue: join(T, 'q', 'one-call.json') }] })); };
+t('DS-2031 AC3 a moved ticket\'s row says when it was first admitted, and one never moved does not', [movedRow(moved), movedRow({})].map((r) => [r.admitted_at, r.first_admitted_at]), [[ownAdmission, '2026-11-18T08:00:00.000Z'], [ownAdmission, undefined]]);
 // An admission from before the evidence window, in a batch of its own.
 const old = { name: 'old', queue: join(T, 'q', 'old.json'), state: join(T, 'old') };
 writeFileSync(old.queue, JSON.stringify({ version: 1, tickets: { 'LC-2': { key: 'LC-2', state: 'done', added_at: '2026-01-05T08:00:00.000Z' } } }));
