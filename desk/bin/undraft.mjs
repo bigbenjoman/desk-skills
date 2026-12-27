@@ -335,9 +335,9 @@ export function postMergeIn(body) {
 // staging and a deploy on the default branch, anything else on the merge. Each keeps the criterion's
 // own step as written, marked `from: 'review'` so the pass tells it from a step the worker declared,
 // and its `gap` (the criterion's label, `AC7`), so the person's list names the criterion it checks.
-// A criterion the ticket typed ops or person keeps that `type`: only an operator or a person takes
-// the step, so no checker runs it (follow-steps.mjs followKind) and a worker's own steps never
-// stand in for it (pass/pr-status.mjs readPostMerge).
+// A criterion the ticket typed ops or person keeps that `type`: a worker's own steps never stand in
+// for it (pass/pr-status.mjs readPostMerge), and a checker runs an ops step only where its text just
+// reads, and a person step never (follow-steps.mjs followKind).
 // POST_MERGE_STEP opens a step an older pass recorded with the criterion's name and needs before it,
 // which reviewStep drops.
 const POST_MERGE_STEP = 'Check after the merge: ';

@@ -44,8 +44,58 @@ t('AC4 a step naming a §3 row is not runnable, however it reads', kind('read au
 t('AC4 a step gated on production is not runnable (DS-785 owns those)', kind('the CI run on production is green', { after: 'production' }), 'unknown');
 t('a step gated on the default branch can be', kind('the CI run on main is green', { after: 'main' }), 'runnable');
 t('AC3 a step carrying a person-step label is the person\'s', kind('needs-ben: read audit.jsonl for the cost', {}, ['needs-ben']), 'person');
-t('DS-1159 a step from a criterion typed ops or person is the person\'s, however it reads',
+t('DS-1159 a sign-off is the person\'s, typed ops or person',
   ['ops', 'person'].map((type) => kind('the release manager reviews the GitHub Actions run on main and signs off', { type })).join(), 'person,person');
+// DS-2023: an ops step is judged by its text, and words that only name a CI run are no act.
+{
+  const ops = { type: 'ops' };
+  const BRANCH = 'feat/DS-1762-token-pass-subscriptions';
+  // The steps PRs 2937, 2956, 2844 and 2848 left, as their reviews' post-merge lines hold them.
+  const UNTYPED = [
+    `read the base tests run that the merge's push to ${BRANCH} starts, and confirm its check base tests / tests concluded success`,
+    `once merged, read the base tests run on GitHub for the push to ${BRANCH} and check that base tests / tests passed`,
+  ];
+  const OPS = [
+    `confirm the base tests run on the push of this merge to ${BRANCH} concludes green on every shard, shard 1/8 included`,
+    `confirm the base tests run on the push of this merge to ${BRANCH} concludes green on every shard, shard 4/8 included`,
+  ];
+  for (const s of [...UNTYPED, 'read the base tests run that the merge push to <branch> starts, and confirm its check concluded success']) t(`DS-2023 AC1 runnable: ${s}`, [kind(s), followWho([{ step: s, row: null }])].join(), 'runnable,agent');
+  for (const s of [...OPS, 'the release workflow run on main is green']) t(`DS-2023 AC2 an ops step that reads a run is runnable: ${s}`, [kind(s, ops), followWho([{ step: s, row: null, ...ops }])[0]].join(), 'runnable,' + (/release/.test(s) ? 'p' : 'a'));
+  const SUITES = [
+    'read the first tests run on main after the merge: every shard reports 0 failed and no failed suites: line names tests/test_bench_arm3.mjs',
+    'the CI run on main shows e2e/admin-10.spec.ts passed',
+  ];
+  for (const s of SUITES) t(`DS-2023 AC3 a suite's file beside its CI run is runnable: ${s}`, kind(s), 'runnable');
+  // PRs 4678 and 4746 ask for two scheduled Journeys E2E runs in a row, against staging.
+  const E2E = [
+    'after the merge, ADMIN-8 passes on two scheduled Journeys E2E runs in a row',
+    'read the next two scheduled E2E runs against staging and check ADMIN-10 passes in both',
+    'read two scheduled runs of `journeys-e2e.yml` against staging and confirm ADMIN-10 passed in each',
+    'journeys-e2e.yml passes ADMIN-10 twice in a row on main',
+  ];
+  for (const s of E2E) t(`DS-2023 AC4 scheduled E2E runs are runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
+  t('DS-2023 AC4 but not where the step also reads a site', kind('ADMIN-10 passes on two scheduled Journeys E2E runs, and journeys.studia.io shows it Passed'), 'unknown');
+  t('DS-2023 a GitHub run\'s URL is no other site', kind('the CI run https://github.com/acme/w/actions/runs/9 is green'), 'runnable');
+  const REPORTS = [
+    'run control-plane-report --since 2026-12-20 and check the triage row reads reconciled', 'allowance-runs --days 14 gives a figure for fix runs',
+    'run `node ~/.claude/desk/bin/no-progress-report.mjs --days 14` and check a cohort has a flagged session', 'gate-report --current 2026-12-20..2026-12-27 reads a repair p90 under one cycle',
+    'run the cohort-score report and check the week of 2026-12-06 has a score',
+  ];
+  for (const s of REPORTS) t(`DS-2023 AC5 a step reading a report is runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
+  for (const s of ['run cohort-score and put its figures into the roadmap', 'run allowance-runs and add its figures to the plan']) t(`DS-2023 a step moving a report's figures elsewhere is not: ${s}`, kind(s), 'unknown');
+  t('DS-2023 AC6 a step typed person stays the person\'s, however it reads', [...UNTYPED, ...OPS, ...E2E, ...REPORTS].every((s) => kind(s, { type: 'person' }) === 'person'), true);
+  const ACTS = [
+    'deploy the worker stack and check the CI run is green', 'run the deploy workflow on main',
+    'push the branch and check its tests run', `push to ${BRANCH} and confirm the base tests run is green`, 'check the CI run is green, then do the push to main', 'an operator pushes the release branch and its tests run passes',
+    'add `base tests` to the required checks', 'an operator adds base tests to the required checks', 'turn on the nightly workflow', 'the required checks must be changed to name base tests', 'set the workflow\'s schedule to hourly', 'enable journeys-e2e.yml runs on main',
+    'run the journeys-e2e.yml workflow against staging', 'run the E2E tests against staging and check the CI run', 'an operator starts the nightly workflow', 'trigger the tests workflow on main', 'run `gh workflow run tests.yml`',
+    'once the required checks pass, merge the promotion PR', 'apply the migration, then check the CI run', 'write the flag to the live table and check the workflow run', 'run tests/test_seed.mjs against staging and read the CI run',
+    'delete the Slack DM', 'check the staging page after the CI run',
+  ];
+  for (const s of ACTS) t(`DS-2023 AC7 an ops step that acts is the person's: ${s}`, [kind(s, ops), followWho([{ step: s, row: null, ...ops }]), kind(s)].join(), 'person,person,unknown');
+  t('DS-2023 AC8 an ops step carrying a person-step label is the person\'s', kind(`needs-ben: ${OPS[0]}`, ops, ['needs-ben']), 'person');
+  t('DS-2023 an ops step naming a §3 row or gated on production is the person\'s', [kind(OPS[0], { ...ops, row: 'staging-write' }), kind(OPS[0], { ...ops, after: 'production' })].join(), 'person,person');
+}
 t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for the cost', {}, ['needs-ben']), 'runnable');
 // DS-1816 AC5: a deploy is only ever the person's, so no checker or session is handed one.
 {
@@ -302,6 +352,14 @@ const STEPS = [CI, { step: 'read audit.jsonl for the cost', row: null }];
     j(readFollow(p, STEPS).results.map((x) => [x.result, x.source, x.issue])), j([['broken', 'E2E (advisory) › a11y scan', 812], ['broken', 'the step that makes its evidence', null]]));
   t('only a broken step carries them', 'source' in readFollow(output('two-b', `${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'fail', source: 'x', issue: 3 }] })}`), STEPS).results[0], false);
 }
+{
+  const short = (n, result, read, more = {}) => ({ n, result, found: 'run 9 passed', evidence: 'u', runs: { asked: 2, read }, ...more });
+  const of = (name, ...steps) => readFollow(output(name, `${FOLLOW_RESULT_MARK} ${j({ steps })}`), STEPS).results.map((x) => [x.result, x.found]);
+  t('DS-2023 AC9 fewer finished runs than the step asks for is pending, whatever the checker said', j(of('runs-short', short(0, 'pass', 1), short(1, 'fail', 0))),
+    j([['pending', '1 of the 2 finished runs it asks for: run 9 passed'], ['pending', '0 of the 2 finished runs it asks for: run 9 passed']]));
+  t('DS-2023 AC9 and a green suite total does not pass it', of('runs-total', short(0, 'pass', 1, { absent: { line: 'ok AC1', conclusion: 'success', total: '9 passed, 0 failed' } }))[0][0], 'pending');
+  t('DS-2023 AC9 enough runs, or a source it could not read, keep the checker\'s result', j(of('runs-enough', short(0, 'pass', 2), short(1, 'unchecked', 0)).map((x) => x[0])), '["pass","unchecked"]');
+}
 // CI logs each suite's total, never its checks, so a named per-check line is decided by the run and the total.
 {
   const absent = (n, conclusion, total, result = 'fail') => ({ n, result, found: 'no ok DS-763 AC4 line', evidence: 'https://x/runs/46010533952', absent: { line: 'ok DS-763 AC4', conclusion, total } });
@@ -365,6 +423,8 @@ t('an error fails every step of the run, naming why and where', j(failedRun({ ou
     /- \*\*evidence broken\*\*: the CI run on main is green\. E2E › a11y ran and produced nothing to judge: 0 pages\. Evidence: u\. Tracked in #812; checked again later\n\nEach failed or broken step is listed in needs-you\./.test(followComment('DS-1', [{ ...CI, result: 'broken', found: '0 pages', evidence: 'u', source: 'E2E › a11y', issue: 812 }])), true);
   t('#1318 a comment whose posted steps passed, with other steps still open, does not say nothing is left',
     /Its other follow steps are still open: needs-you lists each one a person has to take\.\n/.test(followComment('DS-1', [{ ...CI, result: 'pass', found: 'ok', evidence: 'u' }], { left: true })), true);
+  const ledger = ['pass', 'fail', 'broken', 'unchecked'].map((result) => followComment('DS-1', [{ step: 'run allowance-runs --days 14', result, found: '4.2 points', evidence: '4.2 points', tried: '4.2 points', source: '4.2 points', issue: null }]));
+  t('DS-2023 a ledger report\'s figures are never on the PR, and how its step went is', ledger.some((x) => x.includes('4.2')) || !ledger[0].includes('- passed: run allowance-runs --days 14.'), false);
   t('a comment with every step passed says nothing is left', /Nothing is left for a person\./.test(followComment('DS-1', [{ ...CI, result: 'pass', found: 'ok', evidence: 'u' }])), true);
 }
 {
@@ -372,6 +432,7 @@ t('an error fails every step of the run, naming why and where', j(failedRun({ ou
   t('the checker reads only: gh run, pr view and checks, issue list and view, desk-gh reads, desk\'s read wrapper, and the files under its directories',
     j(s.permissions.allow), j(['Bash(gh run list:*)', 'Bash(gh run view:*)', 'Bash(gh pr view:*)', 'Bash(gh pr checks:*)', 'Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(node /b/desk-gh.mjs read:*)',
       'Bash(node /b/phase0-report.mjs)', 'Bash(node /b/phase0-report.mjs --*)', 'Bash(node /b/cache-report.mjs:*)',
+      'Bash(node /b/control-plane-report.mjs:*)', 'Bash(node /b/allowance-runs.mjs:*)', 'Bash(node /b/no-progress-report.mjs:*)', 'Bash(node /b/gate-report.mjs:*)', 'Bash(node /b/cohort-score.mjs:*)',
       'Bash(node /b/desk-q.mjs --json:*)', 'Bash(node /b/follow-read.mjs:*)', 'Read(//state/**)', 'Read(//home/**)']));
   t('#1599 AC1 the checker reads files only under its directories (Read), with desk-q\'s JSON views, never a write',
     ['Read(//state/**)', 'Bash(node /b/desk-q.mjs --json:*)'].every((r) => s.permissions.allow.includes(r))

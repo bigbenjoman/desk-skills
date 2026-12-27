@@ -249,7 +249,7 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   ticket comment, one line each, under "Once this merges:". Once the PR merges and each step's gate
   holds, needs-you lists the step for the person with its row's value. A step that only reads GitHub CI
   results (a run, a check, a shard's time), desk's logs (`passes.jsonl` and the like), desk's state
-  files or desk's read-only reports (`phase0-report`, `cache-report`, with any flags), with no `row`, is run after the merge by a desk follow-step checker instead, which says what it
+  files or desk's reports (`FOLLOW_REPORTS` in `follow-steps.mjs`), with no `row`, goes to a desk follow-step checker instead, which says what it
   found on your PR; the person sees it only if it fails or no checker could finish it. So word such a
   step by the run or file it reads, which `--check-done` checks. Name a line that run's log prints: where CI logs
   only each suite's total, name that suite's total line and its 0 failed (`52 checks passed, 0 failed`

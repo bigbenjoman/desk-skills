@@ -62,18 +62,40 @@ export const FOLLOW_RETRY_MS = 10 * 60 * 1000;
 export const FOLLOW_BROKEN_RETRY_MS = 6 * 60 * 60 * 1000;
 
 // What a checker may read: GitHub CI runs and checks, and desk's own logs and state files.
-const CI = /\b(?:ci|github actions?|actions runs?|workflows?|workflow runs?|check runs?|status checks?|required checks?|pr checks|pr #?\d+'?s? checks|tests? (?:runs?|checks?|jobs?|shards?)|shards?|gh run|gh pr checks|run url)\b/i;
+const YML = String.raw`[\w./-]+\.ya?ml\b\x60?`;
+const CI = new RegExp([
+  String.raw`\b(?:ci|github actions?|actions runs?|workflows?|workflow runs?|check runs?|status checks?|required checks?|pr checks|pr #?\d+'?s? checks|tests? (?:runs?|checks?|jobs?|shards?)|shards?|gh run|gh pr checks|run url)\b`,
+  // An E2E run, and a run named by its workflow's file.
+  String.raw`\b(?:e2e|end-to-end)(?: tests?)? runs?\b`,
+  String.raw`\bruns? (?:of|from|in) (?:the )?\x60?${YML}`,
+  String.raw`\b${YML}(?:['’]s)? (?:(?:[\w-]+ ){0,2}runs?|pass\w*|succeed\w*|fail\w*|finish\w*|conclude\w*|is green)\b`,
+].join('|'), 'i');
 const DESK = /(?:\b[\w.-]+\.jsonl\b|\baudit log\b|\bdesk(?:'s)? logs?\b|\bworker logs?\b|\bpass (?:logs?|reports?|output)\b|\bbatch-notes(?:\.md)?\b|\b(?:queue|handed)\.json\b|\$?\bDESK_STATE\b|\bstate (?:dir|directory|files?)\b|\.desk-autopilot\b)/i;
 // Anything else a step may name, which a read-only checker cannot do or see: a live system, a page,
 // a person, a script, or a write of any kind.
-const ELSEWHERE = /\b(?:staging|production|prod|preview|deploy\w*|vercel|aws|stripe|browser|screenshots?|pages?|portal|ui|screens?|log ?in|sign(?:ed)?[ -]?in|e-?mails?|slack|jira|customers?|users?|database|db|psql|sql|docker|dashboards?|manual(?:ly)?|by hand|ask|tell|approve|revert|re-?run|dispatch|push|force[ -]?push|edit|post|comment|move|close|label|create|delete|remove|install|provision\w*|start|stop|restart|call|send|curl|npm|pnpm|npx|node|python|script)\b|\.(?:ts|mjs|js|py|sh)\b|(?:^|\s)--\w/i;
+const ELSEWHERE = /\b(?:staging|production|prod|preview|deploy\w*|vercel|aws|stripe|browser|screenshots?|pages?|portal|ui|screens?|log ?in|sign(?:ed)?[ -]?in|e-?mails?|slack|jira|customers?|users?|database|db|psql|sql|docker|dashboards?|manual(?:ly)?|by hand|ask|tell|approve|revert|re-?run|dispatch|push|force[ -]?push|edit|post|comment|move|close|label|create|delete|remove|install|provision\w*|start|stop|restart|call|send|curl|npm|pnpm|npx|node|python|script|roadmap|confluence)\b|\.(?:ts|mjs|js|py|sh)\b|(?:^|\s)--\w|(?<![\w.-])(?!(?:[\w-]+\.)*github\.com\b)(?:[\w-]+\.)+(?:com|io|dev|app|net|org|co|ai|uk)\b/i;
 // desk's read-only report commands a checker may run (followSettings), named with or without `node`, a
 // path or `.mjs`. A step naming one reads desk's data, and any --flag in it is that report's.
-export const FOLLOW_REPORTS = ['phase0-report', 'cache-report'];
-const REPORT = `(?:\\bnode\\s+)?(?:[\\w~$./-]*/)?\\b(?:${FOLLOW_REPORTS.join('|')})(?:\\.mjs)?\\b`;
+export const FOLLOW_REPORTS = ['phase0-report', 'cache-report', 'control-plane-report', 'allowance-runs', 'no-progress-report', 'gate-report', 'cohort-score'];
+// The ones that print the usage ledger's figures, which stay on this computer (usage-ledger.mjs):
+// followComment leaves out what a checker found in them.
+const LEDGER_REPORTS = ['allowance-runs', 'cohort-score'];
+const reportNamed = (names) => `(?:\\bnode\\s+)?(?:[\\w~$./-]*/)?\\b(?:${names.join('|')})(?:\\.mjs)?\\b`;
+const REPORT = reportNamed(FOLLOW_REPORTS);
 const FLAG = /(?:^|(?<=[\s(]))--[\w-]+(?:=\S+)?/g;
 const namesReport = (text) => new RegExp(REPORT, 'i').test(text);
-const withoutReports = (text) => text.replace(new RegExp(REPORT, 'gi'), ' ').replace(FLAG, ' ');
+const withoutReports = (text) => text.replace(new RegExp(REPORT, 'gi'), ' `report` ').replace(FLAG, ' ');
+// Words that only name the CI run or the suite a step reads, which ELSEWHERE would take for an act: a
+// test suite's file, and, in the same clause after a run, check or job, the push that started it and the
+// system it ran against. A push or a system named any other way stays, and so refuses the step.
+const AFTER_RUN = String.raw`(?<=\b(?:runs?|checks?|jobs?|shards?|workflows?)\b(?:[^.;,\n]|\.(?=\S)){0,60})\s+`;
+const RUN_NAMES = [
+  /(?:[\w.-]+\/)*(?:test_[\w-]+|[\w.-]+\.(?:test|spec|e2e|journey))\.(?:[cm]?[jt]sx?|py|sh)\b/gi,
+  new RegExp(String.raw`${AFTER_RUN}(?:on|for|by|from|of|after|that|which)\s+(?:the|this|its|an?|each|every)\s+(?:merge(?:['’]s)?\s+)?push(?![-\w])(?:\s+of\s+(?:the|this|its)\s+merge\b)?(?:\s+to\s+(?:the\s+)?[^\s,;]+(?:\s+branch\b)?)?(?:\s+(?:starts?|started|triggers?|triggered)\b)?`, 'gi'),
+  new RegExp(String.raw`${AFTER_RUN}against\s+(?:the\s+)?(?:staging|production|prod|preview)\b`, 'gi'),
+];
+// Step `text` as the word lists below read it: without its reports, and without what only names a run.
+const wordsOf = (text) => RUN_NAMES.reduce((s, re) => s.replace(re, ' '), namesReport(text) ? withoutReports(text) : text);
 
 // How long after its code went out a step waits before it is due: its `wait_days`, else "<n> days" or
 // "<n> weeks after the merge" in its text, else 0. A number is whole ("twenty-one", never its "one"), and
@@ -116,24 +138,43 @@ const DEPLOY = new RegExp([
 ].join('|'), 'i');
 export const deployStep = (text) => DEPLOY.test(String(text ?? '').replace(/[`*]/g, ''));
 
-// A follow step `s` ({ step, row, after, type }) as a checker would take it: 'person' where a review
-// criterion typed it ops or person (undraft.mjs postMergeSteps) or it carries one of `labels` (the
-// repo's §4 Person-step labels), 'runnable' where it only reads CI, desk's logs, desk's state or desk's
-// reports, and 'unknown' otherwise, a deploy, a step naming a §3 row or one gated on production included.
+// Whether step text asks for a change ELSEWHERE does not name: a setting, a merge, a job to start, a
+// command that is not one of the checker's reads. A verb after a determiner or "that" is a noun or says
+// what a run did ("the update", "the run that sets it"), and is no change asked for.
+const NOT_NAMED = String.raw`(?<![-\w./])(?<!\b(?:the|an?|this|its|no|any|that|which)\s+)`;
+// A command the checker may run (followSettings), as withoutReports leaves a report's.
+const READ_COMMAND = String.raw`[\x60\s]*(?:(?:the|desk['’]s)\s+)?[\x60\s]*(?:report\x60|gh\s+(?:run|pr|issue)\s+(?:list|view|checks)\b|desk-q\b)`;
+const CHANGE = new RegExp([
+  String.raw`${NOT_NAMED}(?:(?:add|set|change|configure|disable|enable|grant|migrate|register|rename|replace|reset|rotate|update|upgrade|rebase|resolve|cancel|bump|pause|resume|archive|transfer|assign|promote|truncate|insert)s?|appl(?:y|ies)|(?:switch|publish)(?:es)?|turns? (?:on|off)|rolls? (?:back|out)|writes? to|pushes|edits|moves|closes|creates|deletes|removes|installs|stops|restarts|reverts|sends|dispatches)(?![-\w])`,
+  String.raw`\b(?:be|gets?) (?:added|set|changed|configured|disabled|enabled|granted|applied|updated|merged|pushed|deleted|removed|turned (?:on|off))\b`,
+  // A merge, as WRITE reads one: not a timing word's, nor the name of a thing read.
+  String.raw`${NOT_NAMED}(?<!\b(?:after|once|since|before|until|following|on|at|of|by)\s+(?:(?:the|this|its|it|an?|pr|#?\d+)\s+)*)merges?(?!-|\s+(?:commit['’]s|queue|push|conflicts?)\b)\b`,
+  String.raw`${ORDER}(?:trigger|retry|schedule|drop|release|raise|lower|put|record|copy|paste|fill|enter|save|write|fix|ship|execute|launch|kick off|make (?!sure\b)|open an?)\b`,
+  String.raw`${ORDER}run(?!\s+(?:${READ_COMMAND}|[#\d]|(?:on|is|was|has|that|of|in|for|url)\b))(?=\s+\S)`,
+  String.raw`(?<!\b(?:shard \S+|jobs?|workflows?|suites?|ci|that|which)\s+)(?:runs|starts)\s+(?:the|an?)\s`,
+].join('|'), 'i');
+
+// A follow step `s` ({ step, row, after, type }) as a checker would take it: 'runnable' where it only
+// reads CI, desk's logs, desk's state or desk's reports; 'person' where a review criterion typed it
+// person (undraft.mjs postMergeSteps), it carries one of `labels` (the repo's §4 Person-step labels), or
+// it is typed ops and is not runnable; and 'unknown' otherwise, a deploy, a step naming a §3 row or one
+// gated on production included. An ops step is judged by its text, as an untyped one is.
 export function followKind(s, labels = []) {
   const text = String(s?.step ?? '');
-  if (s?.type || labels.some((l) => l && carries(text, l))) return 'person';
-  if (deployStep(text) || s?.row || (s?.after ?? 'merge') === 'production') return 'unknown';
-  const report = namesReport(text);
-  const rest = report ? withoutReports(text) : text;
-  if (ELSEWHERE.test(rest)) return 'unknown';
-  return report || CI.test(rest) || DESK.test(rest) ? 'runnable' : 'unknown';
+  if ((s?.type && s.type !== 'ops') || labels.some((l) => l && carries(text, l))) return 'person';
+  return onlyReads(s, text) ? 'runnable' : s?.type ? 'person' : 'unknown';
+}
+function onlyReads(s, text) {
+  if (deployStep(text) || s?.row || (s?.after ?? 'merge') === 'production') return false;
+  const rest = wordsOf(text);
+  if (ELSEWHERE.test(rest) || CHANGE.test(rest) || HUMAN.test(rest)) return false;
+  return namesReport(text) || CI.test(rest) || DESK.test(rest);
 }
 
 // What only a person can do: a live sign-in, a look at a page or screen, a judgement, a word with
 // someone (a sign-off, getting or having someone do it, checking or confirming with them), or anything
 // done by hand.
-const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?(?:in|off)|browser|screenshots?|pages?|portal|screens?|ui|dashboards?|visual(?:ly)?|eyeball|looks? (?:right|good|ok)|judg(?:e|ed|ing|e?ment)|decide|opinion|by hand|manual(?:ly)?|yourself|ask|tell|approve|(?:get|have) (?!it\b|the\b|a\b|an\b)\w+ to|(?:check|confirm|agree|talk|speak) with|customers?|users?|slack|e-?mails?|phone|stripe|aws|vercel|staging|production|prod)\b/i;
+const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:s|ed)?[ -]?(?:in|off)|(?:operator|manager|maintainer|administrator|someone) (?:reviews?|decides?|approves?|agrees?|runs?|starts?)|browser|screenshots?|pages?|portal|screens?|ui|dashboards?|visual(?:ly)?|eyeball|looks? (?:right|good|ok)|judg(?:e|ed|ing|e?ment)|decide|opinion|by hand|manual(?:ly)?|yourself|ask|tell|approve|(?:get|have) (?!it\b|the\b|a\b|an\b)\w+ to|(?:check|confirm|agree|talk|speak) with|customers?|users?|slack|e-?mails?|phone|stripe|aws|vercel|staging|production|prod)\b/i;
 // What changes something, which a session leaves to the person however it is run (references/follow.md:
 // a step with no row is run only where it only reads): a revert, a push, a write to a database or a
 // record, a deploy, a migration, or a script run with a flag that applies its change.
@@ -154,16 +195,16 @@ const COMMAND =/`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\
 // Who can do follow item `steps`: 'agent' where every step names something desk or a session can run
 // or read (a command, a record, a PR's checks) and none needs a human or changes anything but desk's
 // own setup (DESK_OWN), else
-// 'person'. A step a review typed ops or person, one carrying a §4 Person-step label (`labels`) or one
-// naming a §3 row is a person's.
+// 'person'. A step followKind gives the person (typed person, typed ops and not runnable, or carrying a
+// §4 Person-step label, `labels`) or one naming a §3 row is a person's.
 export function followWho(steps, labels = []) {
   const agent = (s) => {
     const text = String(s?.step ?? '');
     if (s?.row || deployStep(text)) return false;
     const kind = followKind(s, labels);
     if (kind === 'person') return false;
-    const rest = (namesReport(text) ? withoutReports(text) : text).replace(DESK_OWN, ' ');
-    // A runnable step too: followKind's ELSEWHERE leaves out some writes (a merge, an update).
+    const rest = wordsOf(text).replace(DESK_OWN, ' ');
+    // A runnable step too: WRITE holds words followKind leaves out.
     if (HUMAN.test(rest) || WRITE.test(rest)) return false;
     return kind === 'runnable' || COMMAND.test(text) || CI.test(rest) || DESK.test(rest);
   };
@@ -249,12 +290,12 @@ export const owedSteps = (t, labels, { now = Date.now(), out }) => (Array.isArra
 // lists and each path resolves (realpath) under `dirs` or the repo, the roots startFollow hands it in
 // DESK_FOLLOW_ROOTS. The repo's credentials directory (`creds`) is denied by name besides. `grant` is the tool names the
 // running claude has (follow-tools.mjs followGrants): Read's rules go only with Read. phase0-report's
-// one writing form (spawn-line) takes no leading flag, so only its bare and flag-led forms are allowed.
-const reportRules = (bin) => [
-  `Bash(node ${join(bin, 'phase0-report.mjs')})`,
-  `Bash(node ${join(bin, 'phase0-report.mjs')} --*)`,
-  `Bash(node ${join(bin, 'cache-report.mjs')}:*)`,
-];
+// one writing form (spawn-line) takes no leading flag, so only its bare and flag-led forms are allowed;
+// the other reports have no writing form.
+const reportRules = (bin) => FOLLOW_REPORTS.flatMap((r) => {
+  const run = `node ${join(bin, `${r}.mjs`)}`;
+  return r === 'phase0-report' ? [`Bash(${run})`, `Bash(${run} --*)`] : [`Bash(${run}:*)`];
+});
 export const followRead = (bin) => `node ${join(bin, 'follow-read.mjs')}`;
 export const searchDirs = (dirs, repo) => [...new Set([...(repo ? [repo] : []), ...dirs])];
 export function followSettings({ bin, dirs, creds = null, repo = null, grant = ['Read', 'Bash'] }) {
@@ -288,7 +329,7 @@ export function followPrompt({ slug, repo, t, steps, bin, dirs, cwd = null, gran
     'What you may use:',
     `- \`gh run list\`, \`gh run view\` (\`--log\` for a step's own output), \`gh pr view\`, \`gh pr checks\`, \`gh issue list\` and \`gh issue view\`, with \`--repo ${repo}\``,
     `- \`node ${join(bin, 'desk-gh.mjs')} read <endpoint>\` for a GitHub read those do not cover (GET only)`,
-    `- desk's reports, as \`node ${join(bin, 'phase0-report.mjs')} [--flags]\` and \`node ${join(bin, 'cache-report.mjs')} [args]\`, with the flags a step names`,
+    `- desk's reports, each as \`node <path> [--flags]\` with the flags a step names: ${FOLLOW_REPORTS.map((r) => `\`${join(bin, `${r}.mjs`)}\``).join(', ')}`,
     `- \`node ${join(bin, 'desk-q.mjs')} --json …\` for the queue as desk reads it`,
     ...(grant.includes('Read') ? [`- Read, for ${FOLLOW_STATE}${dirs.join(', ')}`] : []),
     `- To search or read files, \`${followRead(bin)} <cmd> <args>\` in Bash, one command a call, where <cmd> is ${READ_COMMANDS.map((c) => `\`${c}\``).join(', ')}, on paths under ${searchDirs(dirs, cwd).join(', ')}, e.g. \`${followRead(bin)} grep -n '"result"' ${dirs[0] ?? '<dir>'}/passes.jsonl\`. It runs the command without a shell and refuses a flag it does not list (write each long flag whole), a path outside those directories (after symlinks and \`..\`) and anything that writes or reaches the network: when it says \`follow-read: refused\`, put that in \`tried\`. No other command reads a file, and Glob and Grep are not granted.`,
@@ -300,11 +341,13 @@ export function followPrompt({ slug, repo, t, steps, bin, dirs, cwd = null, gran
     '',
     'A step passes when what it says to check holds. It fails when what you read shows it does not. When you could not read what it needs (a tool refused, or the file, run or log it names is not there, or a search of it found nothing), it is `unchecked`, never failed: say in `tried` each command you ran, in full, and what stopped you. It is pending when what it needs has not finished yet (a run or check still queued or in progress): it is checked again later. Give the evidence for each: the run URL, or the file path you read it from.',
     '',
+    'When a step asks for a number of runs ("two scheduled runs"), count only the finished ones and give `runs`: how many it asks for and how many finished ones you read. With fewer than it asks for, it is pending, whatever those you read show.',
+    '',
     'A test run\'s log may print only each suite\'s total line (`test_x.sh … 52 checks passed, 0 failed`), never the checks inside it. When a step names a line the log does not print (a per-check line such as `ok AB-1 AC4`), do not judge the step by that line: give `absent`, with the line it named, the run\'s conclusion and the total line of the suite that check belongs to (`""` where you found none). desk decides it from those.',
     '',
     'A job that passes is not evidence that the step inside it ran: an advisory job can pass while its step crashed. Read the step\'s own output. A step is broken when what it needs ran and produced nothing to judge: the step that makes the evidence crashed, scanned no page, or collected no tests. Then give `source`, that step and its job (`"<job> › <step>"`), and say in `found` what it printed; and look for an open issue in this repo that tracks it (`gh issue list --state open --search "<words from the step or its error>"`): give its number as `issue`, or `null` when none does. A broken step is checked again later.',
     '',
-    `End your reply with one line, at the start of a line: \`${FOLLOW_RESULT_MARK} {"steps": [{"n": <step number>, "result": "pass", "fail", "pending", "broken" or "unchecked", "found": "<what you found, one line>", "evidence": "<run URL or file path>", "tried": "<for unchecked, what you tried and what stopped you>", "source": "<job › step, for broken>", "issue": <number or null, for broken>, "absent": {"line": "<the line it named>", "conclusion": "<the run's conclusion>", "total": "<the suite's total line>"}, for a named line the log does not print}]}\`. A step you leave out counts as failed.`,
+    `End your reply with one line, at the start of a line: \`${FOLLOW_RESULT_MARK} {"steps": [{"n": <step number>, "result": "pass", "fail", "pending", "broken" or "unchecked", "found": "<what you found, one line>", "evidence": "<run URL or file path>", "tried": "<for unchecked, what you tried and what stopped you>", "source": "<job › step, for broken>", "issue": <number or null, for broken>, "runs": {"asked": <number>, "read": <number>}, for a step asking for a number of runs, "absent": {"line": "<the line it named>", "conclusion": "<the run's conclusion>", "total": "<the suite's total line>"}, for a named line the log does not print}]}\`. A step you leave out counts as failed.`,
   ].join('\n');
 }
 
@@ -369,11 +412,21 @@ function bySuiteTotal(x) {
   return { result: 'fail', found: `${named} is not in the log, and ${total ? `the suite's total reads ${total}` : 'no suite total was found'}${conclusion ? ` (run ${conclusion})` : ''}` };
 }
 
+// How a step that asks for a number of runs falls short, from the checker's `runs` ({ asked, read }, the
+// finished runs it read): it is pending until there are enough, whatever the checker said of it. A step
+// whose evidence is broken or could not be read keeps that result. -> words, or null where it does not.
+function runsShort(x) {
+  const { asked, read } = x?.runs ?? {};
+  if (!Number.isInteger(asked) || !Number.isInteger(read) || read >= asked || ['broken', 'unchecked'].includes(x.result)) return null;
+  return `${read} of the ${asked} finished runs it asks for`;
+}
+
 // What a finished checker found, from its output file: { cost, results: [{ step, after?, result, found,
 // evidence, source?, issue?, tried? }] } in the run's step order, `result` pass, fail, pending, broken
 // (with the broken step as `source` and the issue tracking it, or null) or unchecked (with what it
 // `tried`: it could not read the step's evidence), a step naming a line its log does not
-// print decided by its suite's total (bySuiteTotal), a step it gave no result for read as failed; or { cost, error } where it left no result line, with `limit: true` where the usage
+// print decided by its suite's total (bySuiteTotal), one short of the runs it asks for read as pending
+// (runsShort), a step it gave no result for read as failed; or { cost, error } where it left no result line, with `limit: true` where the usage
 // limit stopped it.
 export function readFollow(out, steps) {
   const { cost, error, limit, payload } = readMarked(out, FOLLOW_RESULT_MARK);
@@ -384,9 +437,11 @@ export function readFollow(out, steps) {
   const results = steps.map((s, i) => {
     const x = got.get(i);
     const total = bySuiteTotal(x);
-    const result = total?.result ?? (RESULTS.includes(x?.result) ? x.result : 'fail');
+    const short = runsShort(x);
+    const result = short ? 'pending' : total?.result ?? (RESULTS.includes(x?.result) ? x.result : 'fail');
     const issue = Number.isInteger(x?.issue) && x.issue > 0 ? x.issue : null;
-    return { ...s, result, found: total?.found ?? (line(x?.found) || (x ? said[result] : 'the checker gave no result for it')), evidence: line(x?.evidence) || out,
+    const found = total?.found ?? (line(x?.found) || (x ? said[result] : 'the checker gave no result for it'));
+    return { ...s, result, found: short ? line(`${short}: ${found}`) : found, evidence: line(x?.evidence) || out,
       ...(result === 'broken' ? { source: line(x?.source, 120) || 'the step that makes its evidence', issue } : {}),
       ...(result === 'unchecked' ? { tried: line(x?.tried, TRIED_MAX) || 'it did not say' } : {}) };
   });
@@ -407,13 +462,17 @@ export const failedRun = (run, why) => run.steps.map((s) => ({ ...s, result: 'fa
 // The comment the pass posts on the merged PR: one line per step the checker passed or failed.
 // `left` is whether the ticket has any follow step still open once this run is recorded (one this run
 // or an earlier one failed or found broken, one still pending, or a person's); by default, whether any
-// posted one failed or broke.
+// posted one failed or broke. A step reading a LEDGER_REPORTS report says how it went and no more: what
+// was found in it is on the ticket's record, which needs-you lists.
+const ON_THIS_COMPUTER = 'in a report whose figures stay on this computer';
+const forPr = (c) => (new RegExp(reportNamed(LEDGER_REPORTS), 'i').test(c.step)
+  ? { ...c, found: ON_THIS_COMPUTER, evidence: ON_THIS_COMPUTER, ...(c.tried ? { tried: ON_THIS_COMPUTER } : {}), ...(c.source ? { source: 'the report' } : {}) } : c);
 export function followComment(key, results, { left = results.some((c) => c.result === 'fail' || c.result === 'broken') } = {}) {
   const listed = results.some((c) => c.result === 'fail' || c.result === 'broken' || c.result === 'unchecked');
   return [
     `A desk follow-step checker ran ${results.length === 1 ? 'the step' : `the ${results.length} steps`} ${key} left for after this merge:`,
     '',
-    ...results.map((c) => (c.result === 'unchecked'
+    ...results.map(forPr).map((c) => (c.result === 'unchecked'
       ? `- **couldn't check**: ${line(c.step)}. ${c.found}. Tried: ${c.tried}`
       : c.result === 'broken'
       ? `- **evidence broken**: ${line(c.step)}. ${c.source} ran and produced nothing to judge: ${c.found}. Evidence: ${c.evidence}. ${c.issue ? `Tracked in #${c.issue}; ` : 'No open issue tracks it; '}checked again later`
