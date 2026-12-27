@@ -22,13 +22,26 @@ export function parseHoldNote(note) {
   };
 }
 
+// The merge driver's notes that say `at <sha>` of the PR's own head. A merged-tree note names its base's commit
+// so, and a review feedback note quotes a thread, so neither is read for one.
+const HEAD_NOTE = /^(?:approval|review gate|merge ref|merge unconfirmed): .*?\bat ([0-9a-f]{7,40})\b/s;
+// Ticket `t`'s merge_blocked note, or null with none, or where it names a commit that is not its PR's head: a
+// push has moved the PR past what the driver read. One naming no commit, or a head not read, stands.
+export function mergeNote(t) {
+  const note = t?.merge_blocked ?? null, head = t?.pr_status?.head;
+  const at = parseHoldNote(note)?.failed?.sha ?? HEAD_NOTE.exec(String(note ?? ''))?.[1];
+  return at && head && !String(head).startsWith(at) ? null : note;
+}
+// The same of the batch's own PR: queue `promotion` record `p`, its head as step-owner.mjs keepReview last kept it.
+export const promotionNote = (p) => mergeNote({ merge_blocked: p?.merge_blocked, pr_status: p?.review?.pr === p?.pr ? p?.review : null });
+
 // The driver's note on a red §4 Required check it may not waive (merge-driver.sh waivable).
 export const RED_NOTE = /^red on required check /;
 // What the person does about each merge_blocked note merge-driver.sh queue_note writes (its step-acts.mjs
 // code), by its prefix, on a ticket's PR or the batch's own (promotion.merge_blocked).
 const NOTE_ACTS = [
   [RED_NOTE, 'checks'],
-  [/^merge hold:/, 'hold'], [/^approval:/, 'approve'], [/^review feedback:/, 'feedback'], [/^merge ref:/, 'push'],
+  [/^merge hold:/, 'hold'], [/^approval:/, 'approve'], [/^review gate:/, 'settle'], [/^review feedback:/, 'feedback'], [/^merge ref:/, 'push'],
   [/^(?:stale checks:|behind )/, 'update'], [/^design files:/, 'designs'], [/^merged-tree check:/, 'tree'],
   // The one note that is desk's: a merge call that never returned, which GitHub is read again for.
   [/^merge unconfirmed:/, 'confirm'],
@@ -77,5 +90,5 @@ export const samePr = (a, b) => a != null && b != null && Number(a) === Number(b
 // note says so until the driver tries. [] for none, or a read of another PR.
 export const ownHolds = (t) => (samePr(t?.hold_read?.pr, t?.result?.pr) && Array.isArray(t.hold_read.files) ? t.hold_read.files : []);
 // Held own files, where no merge_blocked hold note (desk-q-model.mjs prNeed) already says the merge is the person's.
-export const personMerge = (t) => (ownHolds(t).length && !parseHoldNote(t.merge_blocked) ? `${PERSON_MERGES}: ${ownHolds(t).join(', ')}` : null);
+export const personMerge = (t) => (ownHolds(t).length && !parseHoldNote(mergeNote(t)) ? `${PERSON_MERGES}: ${ownHolds(t).join(', ')}` : null);
 export const holdText = (t, who = null) => [nowNeedsText(t, who), personMerge(t)].filter(Boolean).join(' · ') || null;

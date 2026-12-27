@@ -113,6 +113,7 @@ import {
   rowLine,
 } from './levers-view.mjs';
 import { digestNotes } from './maintenance.mjs';
+import { readSettled } from './moved-out.mjs';
 import {
   followCheckText,
   followChecks,
@@ -193,6 +194,7 @@ const stateRoot = () => join(E.HOME, '.desk-autopilot');
 export const checkinRow = () => (E.configValues('checkin-times') ?? []).join(' ') || null;
 
 const readJson = (path, fallback) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return fallback; } };
+const queueOf = (r) => { try { return readSettled(r.queue); } catch { return null; } };
 const lastFile = (dir) => join(dir, 'last.json');
 const answeredFile = (dir) => join(dir, 'answered.json');
 const questionKey = (slug, ticket, text) => `${slug}/${ticket}/${createHash('sha256').update(String(text)).digest('hex').slice(0, 12)}`;
@@ -224,7 +226,7 @@ export const batchHeading = (r) => `## ${r.slug}${r.batch ? `, batch ${r.batch}`
 // The batch of `slug` an answer about `ticket` goes to: the one whose queue holds it, else the standing one.
 function batchFor(list, slug, ticket) {
   const inRepo = list.filter((x) => x.slug === slug);
-  return inRepo.find((x) => readJson(x.queue, null)?.tickets?.[ticket]) ?? inRepo.find((x) => !x.batch) ?? inRepo[0] ?? null;
+  return inRepo.find((x) => queueOf(x)?.tickets?.[ticket]) ?? inRepo.find((x) => !x.batch) ?? inRepo[0] ?? null;
 }
 
 // The decision log, split (decisions.mjs readDecisions).
@@ -238,7 +240,7 @@ const parkPutOff = (register, t) => (t.park?.question
 
 // One repo's put-off questions, each once however many parked tickets ask it: {question, at, by, tickets}.
 export function putOffQuestions(r, register = readRegister(r.state)) {
-  const q = readJson(r.queue, null);
+  const q = queueOf(r);
   const out = new Map();
   for (const t of Object.values(q?.tickets ?? {})) {
     if (t.state !== 'parked' || isHeld(t) || planFirst(t) || sessionClaim(t)) continue;
@@ -264,7 +266,7 @@ export function putOffQuestions(r, register = readRegister(r.state)) {
 // putOffItems, less a ticket row those questions already list), less tickets in `done`, each with `held`,
 // the held tickets waiting behind it, most held first, then longest put off.
 export function putOffList(r, register = readRegister(r.state), done = new Set(), items = []) {
-  const q = readJson(r.queue, null);
+  const q = queueOf(r);
   const heldBy = (keys) => new Set(keys.flatMap((k) => [...heldBehindOf(q, k)])).size;
   const asked = putOffQuestions(r, register);
   const listed = new Set(asked.flatMap((p) => p.tickets));
@@ -306,7 +308,7 @@ export function jiraTarget(r, root = E.deskConfigRoot()) {
 // null when it has no park to check. One `key in (...)` search per KEY_CHUNK keys (keySearch), never one per ticket;
 // any search failing leaves the whole repo unchecked. Reads the queue, never writes it.
 export function doneParks(r, { target = jiraTarget, search = jiraSearch } = {}) {
-  const q = readJson(r.queue, null);
+  const q = queueOf(r);
   const keys = Object.values(q?.tickets ?? {}).filter((t) => t.state === 'parked' && !isHeld(t)).map((t) => t.key);
   if (!keys.length) return null;
   const where = target(r);
@@ -337,7 +339,7 @@ function planFirstAsk(r, q, register) {
 }
 // One repo's parked tickets a live interactive session has claimed, in any lane: [{ ticket, session }].
 export function sessionWork(r) {
-  const q = readJson(r.queue, null);
+  const q = queueOf(r);
   return Object.values(q?.tickets ?? {}).filter((t) => sessionClaim(t)).map((t) => ({ ticket: t.key, session: t.park.claim.session }))
     .sort((a, b) => a.ticket.localeCompare(b.ticket));
 }
@@ -351,7 +353,7 @@ export function sessionWork(r) {
 // as already read, so a listing that has read either reads it once.
 // A batch base that has not synced (pass/batch-base.mjs), as one line: a fix try holding it, or, once
 // none is left, the person's base-sync item in /desk-needs-you. -> string, or null
-export function baseSyncLine(r, q = readJson(r.queue, null)) {
+export function baseSyncLine(r, q = queueOf(r)) {
   const when = (at) => (at ? String(at).slice(0, 16).replace('T', ' ') : null);
   const s = q?.base_sync_stuck;
   if (s?.base) return `${s.base} has not synced with ${s.source ?? 'the default branch'}${s.since ? ` since ${when(s.since)}` : ''}, and it is yours: ${s.why} (its base-sync item in /desk-needs-you)`;
@@ -359,7 +361,7 @@ export function baseSyncLine(r, q = readJson(r.queue, null)) {
   return f?.base ? `${baseFailingText(f, when(f.since), baseCredit(q))} ${f.why ?? ''}`.trim() : null;
 }
 
-export function openQuestions(r, answered = {}, register = readRegister(r.state), q = readJson(r.queue, null)) {
+export function openQuestions(r, answered = {}, register = readRegister(r.state), q = queueOf(r)) {
   const out = [];
   // What the decider handed on: a park says why beside its question, anything else is its own line.
   // A browser sign-in is the machine's: once a slot finds its login passing it is gone, even from a
@@ -422,7 +424,7 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
 // on, behind}], the most held first. Nothing asks the person for them, so a wait that has outlasted a
 // whole check-in with work stalled behind it is named rather than left unseen.
 export function waitingBehind(r, before) {
-  const q = readJson(r.queue, null);
+  const q = queueOf(r);
   const cut = before?.getTime?.();
   if (cut == null) return [];
   return Object.values(q?.tickets ?? {})
@@ -436,11 +438,11 @@ export function waitingBehind(r, before) {
 export const previousSlot = (times, slot) => (slot ? latestSlot(times, new Date(slot.at.getTime() - 1)) : null);
 
 // One repo's Merging PRs with no change for desk-q's STALL_MS, as desk-q words them.
-const stalledPrs = (r, now) => stalledOf({ slug: r.slug, stateDir: r.state, queuePath: r.queue, q: readJson(r.queue, null), now: now.getTime() });
+const stalledPrs = (r, now) => stalledOf({ slug: r.slug, stateDir: r.state, queuePath: r.queue, q: queueOf(r), now: now.getTime() });
 // One repo's PRs a change pushed after they opened put under §4 Merge holds, as desk-q words them, less
 // those whose step is another person's: needs-you names them.
 const newHolds = (r) => {
-  const q = readJson(r.queue, null);
+  const q = queueOf(r);
   return newHoldPrs(q).flatMap((h) => {
     const t = q.tickets[h.ticket], hold = holdNote(t) ?? 'merge hold: §4 Merge holds';
     const wait = heldWait(r.slug, { hold, t, rec: triageOf({ stateDir: r.state }, h.ticket) });
@@ -730,7 +732,7 @@ const readPromotion = (r) => promotionFor(promotionInputs(r.slug));
 const readStanding = (r) => { try { return standingOn(E.repoConfigValue(r.slug, STANDING_ROW)); } catch { return false; } };
 // Each ticket whose worker's follow_on= field no step could be read from, as a warning dated when the pass read it.
 // Archived tickets too: one whose PR merged before the check-in has left the live queue.
-const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(readJson(r.queue, null) ?? { tickets: {} }, r.queue)))
+const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(queueOf(r) ?? { tickets: {} }, r.queue)))
   .filter((t) => t?.follow_on_unreadable?.at)
   .map((t) => ({ at: t.follow_on_unreadable.at, text: `${t.key}: ${unreadableFollowOn(t.follow_on_unreadable.raw)}` }));
 
@@ -739,7 +741,7 @@ const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(readJson
 // (forInfo) is left out, as is a batch that cannot be read.
 export function followsOf(r, register = readRegister(r.state), checks = followChecks) {
   let fs;
-  try { fs = checks({ slug: r.slug, stateDir: r.state, q: readJson(r.queue, null) }, register); } catch { return []; }
+  try { fs = checks({ slug: r.slug, stateDir: r.state, q: queueOf(r) }, register); } catch { return []; }
   return fs.filter(({ item }) => !forInfo(item)).map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? item.claim?.person ?? null }));
 }
 
@@ -807,7 +809,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
       try { jira = checkJira(r); } catch (e) { jira = { unchecked: e.message }; }
       const done = new Set(jira?.done ?? []);
       // A park or triage question that is another person's step is not asked here: needs-you names its owner.
-      const held = readJson(r.queue, null)?.tickets ?? {};
+      const held = queueOf(r)?.tickets ?? {};
       const theirs = (q) => ['parked', 'triage'].includes(q.kind) && !!held[q.ticket] && theirTicket({ slug: r.slug, stateDir: r.state }, held[q.ticket]);
       return {
         slug: r.slug,
@@ -883,7 +885,7 @@ function pushedQuestions(list, groups) {
     if (!(groups[i]?.questions ?? []).some((q) => q.kind === 'parked')) return [];
     const asks = pushedAsks(r.state, r.queue);
     if (!asks.size) return [];
-    const tickets = readJson(r.queue, null)?.tickets ?? {};
+    const tickets = queueOf(r)?.tickets ?? {};
     return (groups[i]?.questions ?? []).filter((q) => q.kind === 'parked' && asks.has(askId(q.ticket, tickets[q.ticket]?.park?.since))).map((q) => q.key);
   }));
 }
@@ -900,7 +902,7 @@ function presentAsks({ list, groups, fresh, pushed, page, push, now }) {
   return list.flatMap((r, i) => {
     const parks = (groups[i]?.questions ?? []).filter((q) => q.kind === 'parked' && isFresh.has(q.key));
     if (!parks.length) return [];
-    const q = readJson(r.queue, null);
+    const q = queueOf(r);
     const tickets = q?.tickets ?? {};
     const steps = parks.flatMap(({ ticket, key }) => {
       const p = tickets[ticket]?.park;
@@ -1043,7 +1045,7 @@ export function promote({ slug, range, text, dir = digestDir(), list = repos(), 
 export function askAgain({ slug, ticket, list = repos() }) {
   const r = batchFor(list, slug, ticket);
   if (!r) return { ok: false, why: `no repo ${slug} in the digest (it has no queue and no decision log)` };
-  const t = readJson(r.queue, null)?.tickets?.[ticket];
+  const t = queueOf(r)?.tickets?.[ticket];
   if (planFirst(t)) return clearPutOff(planFirstPutOff([ticket]), r.state);
   const question = t?.park?.question;
   if (!question) return { ok: false, why: `${ticket} has no parked question in ${slug}` };

@@ -69,6 +69,9 @@ let now = Date.now();
 const { makeServer, githubState } = await import('../desk/bin/desk-ui.mjs');
 const { listItems } = await import('../desk/bin/needs-you.mjs');
 const { loadWire } = await import('../desk/bin/desk-ui-events.mjs');
+// A flow of desk's own that stopped, as the hourly promises check records it: a session's to take.
+const { addAsk } = await import('../desk/bin/asks.mjs');
+const STOPPED = `ask:${addAsk(join(HOME, '.desk-autopilot', 'acme__desk-skills'), "desk's promised flow m-flow has stopped on this machine", Date.now() - 3600_000, { settles: 'promise', flow: 'm-flow', window: 3600_000 }).id}`;
 // A preload's model read, run here in place of its low-priority child.
 const loader = async (...args) => ({ value: await loadWire(...args), cpu_ms: 0 });
 const PORT = await freePort();
@@ -87,7 +90,8 @@ t('the Inbox needs the window signed in', (await call('GET', '/api/inbox')).stat
 const before = files();
 const first = await inbox();
 const after = files();
-const all = listItems({ settle: false, reads: null }), want = { ...all, items: all.items.filter((i) => !i.theirs) };
+const all = listItems({ settle: false, reads: null }), want = { ...all, items: all.items.filter((i) => !i.theirs && i.key !== STOPPED) };
+t('DS-2001 AC1 a stopped flow is in needs-you\'s list for a session, and not in the Inbox', [all.items.filter((i) => i.for_session).map((i) => i.key), first.items?.some((i) => i.key === STOPPED), first.count === first.items?.length], [[STOPPED], false, true]);
 t('DS-1861 AC2 another person\'s step is in needs-you\'s list, and not in the Inbox', [all.items.filter((i) => i.theirs).map((i) => i.key), first.items?.some((i) => i.key === 'DS-9')], [['DS-9'], false]);
 t('AC1 the Inbox lists needs-you\'s items, in its order', first.items?.map((i) => i.id), want.items.map((i) => i.id));
 t('AC1 each item carries its key, kind, repo and waited time', first.items?.map((i) => [i.key, i.kind, i.repo, i.waited_s > 0]),
