@@ -31,8 +31,8 @@
 //                                                                       rank can be given
 import { readFileSync, statSync } from 'node:fs';
 import { isMain } from './is-main.mjs';
-import { MAX_BYTES, NO_LICENCE, Refused, licensedDocument, only, refuse } from './models-catalogue.mjs';
-import { MISSING, checkedDir, iso, over, sha256, site, text, time, within } from './models-common.mjs';
+import { MAX_BYTES, Refused, licensedDocument, only, refuse } from './models-catalogue.mjs';
+import { MISSING, NO_LICENCE, checkedDir, iso, over, sha256, site, text, time, within } from './models-common.mjs';
 import { BASES, LIFECYCLES, RUN_FIELDS, TRUST, amend, effortAt, localRun, readModels, unlike, weightsOf } from './models-store.mjs';
 import { same } from './queue-store.mjs';
 

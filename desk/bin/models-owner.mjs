@@ -31,6 +31,11 @@ export function sessionOwner() {
   try { owners = ownersHere(); } catch { return unset; }
   return owners.length > 1 ? unset : owners.length ? { owner: owners[0], state: 'only' } : { owner: null, state: 'absent' };
 }
+// That owner where they have data here, else null. Throws where the folder holding it cannot be read.
+export function ownerHere() {
+  const { owner } = sessionOwner();
+  return owner && ownersHere().includes(owner) ? owner : null;
+}
 
 // The day this computer last built the owner's routes (models-routes.mjs), and whether `day`'s are still to be built:
 // never where there is no Models data to build them in. The supervisor asks on every tick.
@@ -45,8 +50,9 @@ export function routesDue(day = localDay()) {
 const ARCHIVE_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
 export const archiveStamp = (owner) => join(modelsDir(owner), 'archive.json');
 export function archiveDue(now = Date.now()) {
-  const { owner } = sessionOwner();
-  try { if (!owner || !ownersHere().includes(owner)) return false; } catch { return false; }
+  let owner;
+  try { owner = ownerHere(); } catch { return false; }
+  if (!owner) return false;
   try {
     const { day, checked_at } = JSON.parse(readFileSync(archiveStamp(owner), 'utf8'));
     return day !== localDay(new Date(now)) && !(Date.parse(checked_at) > now - ARCHIVE_EVERY_MS);
@@ -55,9 +61,16 @@ export function archiveDue(now = Date.now()) {
 // What the promises check asks (promises.mjs): since when no look has been made, by its stamp, which each one writes as it
 // starts, or null where none ever was. No gap where this computer reads for no owner with data here, as none is due.
 export function archiveGaps() {
-  const { owner } = sessionOwner();
-  if (!owner || !ownersHere().includes(owner)) return { gaps: [] };
+  const owner = ownerHere();
+  if (!owner) return { gaps: [] };
   return { gaps: [{ name: 'Common Crawl\'s archive', why: 'Common Crawl\'s archive has not been looked in', since: statSync(archiveStamp(owner), { throwIfNoEntry: false })?.mtimeMs ?? null }] };
+}
+// The same of Arena's coding scores (models-arena.mjs), by what each read, refused or not, leaves. None is counted before
+// the first one: the daily run that makes it has a promise of its own.
+export function arenaGaps() {
+  const owner = ownerHere();
+  const tried = owner && statSync(join(modelsDir(owner), 'catalogue', 'arena-coding.attempt.json'), { throwIfNoEntry: false });
+  return { gaps: tried ? [{ name: 'Arena\'s coding scores', why: 'Arena\'s coding scores have not been read', since: tried.mtimeMs }] : [] };
 }
 
 // The owners with a revision here that this computer does not read for, or null where they cannot be listed.

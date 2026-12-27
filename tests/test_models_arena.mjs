@@ -1,10 +1,10 @@
 // suite: Models Arena scores (its coding board read whole once a day, matched by exact name, shown and never ranked by)
 // layer: L2
-// covers: desk/bin/models-arena.mjs desk/bin/models-catalogue.mjs desk/bin/models-general.mjs desk/bin/models-routes.mjs desk/bin/desk-ui-models.mjs desk/bin/bounded-fetch.mjs
+// covers: desk/bin/models-arena.mjs desk/bin/models-catalogue.mjs desk/bin/models-general.mjs desk/bin/models-owner.mjs desk/bin/models-routes.mjs desk/bin/desk-ui-models.mjs desk/bin/bounded-fetch.mjs
 // Under a throwaway HOME with a fake fetch, so nothing reaches a network. The board's rows are eight real ones of Arena's
 // dataset (fixtures/arena-agent-task-outcome.json: lmarena-ai/leaderboard-dataset, config agent_task_outcome, split latest,
 // category code, read from Hugging Face's rows API on 2026-12-27, CC BY 4.0). Every coding index, speed and price is made up.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -20,6 +20,8 @@ const { buildOnce } = await import('../desk/bin/models-routes.mjs');
 const { importBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
 const { modelsRead } = await import('../desk/bin/desk-ui-models.mjs');
 const { modelsDir } = await import('../desk/bin/usage-files.mjs');
+const { arenaGaps } = await import('../desk/bin/models-owner.mjs');
+const { FLOWS, check } = await import('../desk/bin/promises.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const [g, w] = [JSON.stringify(got), JSON.stringify(want)]; const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -137,6 +139,21 @@ record({ id: ARENA, url: FEEDS[ARENA].url, licence: '', attribution: 'Arena', ri
 sent.length = 0;
 const off = await refresh('ben', ARENA, feed), without = await local();
 t('one with no licence stops the read and takes the scores off the screen', [off.code, sent.length, without.arena, without.items.map((m) => [m.release, m.arena]), (await source()).status], ['rights_missing', 0, null, [['Mistral 5 Nano', null], ['DeepSeek V4.1 Flash 1214', null]], 'refused']);
+record();
+t('once that entry is gone the scores are back, and the sources no longer say they are not shown', [(await local()).arena?.attribution, await source().then((s) => [s.status, s.code])], ['Arena Intelligence', ['stale', 'rights_changed']]);
+
+// ---- the promise to read it daily
+{
+  const ATTEMPT = join(modelsDir('ben'), 'catalogue', `${ARENA}.attempt.json`), at = Date.now();
+  const tried = (days) => { utimesSync(ATTEMPT, new Date(at - days * DAY), new Date(at - days * DAY)); return promised(); };
+  const promised = () => check([FLOWS.find((f) => f.id === 'models-arena')], { dirs: {}, row: () => 'supervisor', live: { arenaGaps } }, at)[0].state;
+  const states = [tried(1), tried(3)];
+  writeFileSync(join(CONFIG, 'models-owner'), '\n');
+  states.push(promised());
+  writeFileSync(join(CONFIG, 'models-owner'), 'ben\n');
+  rmSync(ATTEMPT);
+  t('a read is owed every day, but not where no owner is named or before the first', [...states, promised()], ['ok', 'late', 'ok', 'ok']);
+}
 
 // ---- which model a name is
 const row = (name, score = 1) => ({ name, score });
@@ -145,6 +162,8 @@ t('AC6 a name is matched but for its case, spaces, hyphens and effort, and one t
 t('AC6 of one model at two efforts the better score is its', match(['Glint 9 (Low)', 'Glint 9 (Max)'], ['Glint 9']), [[['Glint 9', 'Glint 9 (Max)']], [], []]);
 t('AC6 a name two models have, or two makers use, is given to neither', match(['Glint 9', 'Kite 1'], ['Glint 9', 'glint-9'], [['Kite 1', 'A'], ['Kite 1', 'B']]), [[], [], ['Glint 9', 'Kite 1']]);
 t('AC6 nor are releases of two years that share a day', match(['Glint-20251214', 'Glint-20261214'], ['Glint 1214']), [[], [], ['Glint-20251214', 'Glint-20261214']]);
+t('AC6 nor is one of another year than the release Desk holds, in either list', [match(['Glint-20251214'], ['Glint 20261214']), match(['Glint-20251214'], [], [['Glint 20261214', 'A']]), match(['Glint-20261214'], ['Glint 20261214'])],
+  [[[], [], ['Glint-20251214']], [[], [], ['Glint-20251214']], [[['Glint 20261214', 'Glint-20261214']], [], []]]);
 
 console.log(fails ? `${fails} check(s) did not pass` : 'all Arena score checks passed');
 process.exit(fails ? 1 : 0);

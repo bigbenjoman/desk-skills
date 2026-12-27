@@ -34,6 +34,7 @@ import { listModels } from './model-list.mjs';
 import {
   MISSING,
   NAME,
+  NO_LICENCE,
   checkedDir,
   isFable,
   isObject,
@@ -57,6 +58,8 @@ const MINUTE = 60_000, HOUR = 60 * MINUTE;
 const TIMEOUT_MS = 5000, PAGE_TIMEOUT_MS = 20_000;
 export const MAX_BYTES = 5 * 1024 * 1024;
 const TRIES = 3;
+// The most pages one read takes, so a feed that never ends cannot use up its key's requests for the day.
+const MAX_PAGES = 20;
 const BACKOFF_MS = 1000;
 // The longest a refresh waits for a provider's own delay before it leaves the retry to a later one.
 const MAX_WAIT_MS = 30_000;
@@ -92,7 +95,6 @@ export const FEEDS = Object.freeze({
 // `why` is for the person, where the code alone would not say what to do.
 export class Refused extends Error { constructor(code, why = null) { super(code); this.code = code; this.why = why; } }
 export const refuse = (code, why) => { throw new Refused(code, why); };
-export const NO_LICENCE = /^(unknown|unlicen[sc]ed|none|n\/?a|tbc|tbd|todo|-|\?)$/i;
 
 // Refuses a source whose rights are not recorded or have ended.
 function checkRights({ licence, attribution, rights_until: until }, now) {
@@ -283,11 +285,14 @@ async function readPages(feed, key, waiting, how) {
     }
     const bad = (why) => refuse('invalid_schema', `page ${n} is not in the form expected: ${why}`);
     try { body = JSON.parse(got.text); } catch { bad('it is not JSON'); }
-    const fault = pages.fault(body, n, total);
+    const fault = pages.fault(body, n);
     if (fault) bad(fault);
+    const said = pages.total(body);
+    if (total !== null && said !== total) bad('the number of pages changed while it was read');
+    if (said > MAX_PAGES) bad(`it says there are ${said} pages, and Desk reads at most ${MAX_PAGES}`);
+    total = said;
     const rows = feed.rows(body);
     if (rows.every((r) => rowFault(r, feed))) bad('none of its models can be read');
-    total = pages.total(body);
     raw.push(...rows);
     texts.push(got.text);
   }

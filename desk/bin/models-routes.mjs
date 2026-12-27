@@ -39,7 +39,7 @@ import { idFrom } from './models-benchmarks.mjs';
 import { MAX_BYTES, readCatalogue, refresh } from './models-catalogue.mjs';
 import { isFable, iso, over } from './models-common.mjs';
 import { GENERAL } from './models-general.mjs';
-import { ownersHere, routesDue, routesStamp, sessionOwner } from './models-owner.mjs';
+import { ownerHere, ownersHere, routesDue, routesStamp, sessionOwner } from './models-owner.mjs';
 import { dayText } from './models-scores.mjs';
 import { BUILT_SOURCE, accountHash, amend, keyOf, readModels } from './models-store.mjs';
 import { same } from './queue-store.mjs';
@@ -238,8 +238,8 @@ function feedLines(name, got, read) {
 // Reads each feed for the owner this computer reads for, Artificial Analysis's first, as the board is matched to its
 // list.  -> [line], none where that owner is not known
 async function readFeeds(opts) {
-  const { owner } = sessionOwner();
-  if (!owner || !ownersHere().includes(owner)) return [];
+  const owner = ownerHere();
+  if (!owner) return [];
   const lines = [];
   for (const [id, name, read] of [[GENERAL, 'Artificial Analysis', generalLines], [ARENA, 'Arena', (got) => arenaLines(got, owner)]]) {
     try { lines.push(...feedLines(name, await refresh(owner, id, opts), read)); } catch (e) { lines.push(`${name}: not read: ${e.message}`); }

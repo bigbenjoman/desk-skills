@@ -24,8 +24,7 @@
 //   node local-inference.mjs simulate <scenario.json>  { worker, host, steps } played on a made-up host (playScenario)
 import { readFileSync } from 'node:fs';
 import { isMain } from './is-main.mjs';
-import { NO_LICENCE } from './models-catalogue.mjs';
-import { isFable, isObject, site, text } from './models-common.mjs';
+import { NO_LICENCE, isFable, isObject, site, text } from './models-common.mjs';
 import { jobReservations, reservationWhy } from './worker-cap.mjs';
 
 // ---- the assessment ------------------------------------------------------------------------------------

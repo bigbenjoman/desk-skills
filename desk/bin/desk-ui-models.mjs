@@ -546,8 +546,9 @@ function feedStatus({ state, failed, held = [] }) {
   if (state === 'unreadable') return as('failed', 'unreadable');
   const right = held.find(aRight);
   if (right) return as('refused', right);
-  // A refresh refused over a damaged copy says nothing once that copy is gone.
-  if (failed && failed.code !== 'current_unreadable') {
+  // A refresh refused over a damaged copy says nothing once that copy is gone, nor one refused for want of a right that
+  // the copy kept now has.
+  if (failed && failed.code !== 'current_unreadable' && !(state === 'current' && aRight(failed.code))) {
     const { code, http } = failed;
     if (http === 429) return as('limited', code);
     if ([401, 403].includes(http) || aRight(code)) return as('refused', code);

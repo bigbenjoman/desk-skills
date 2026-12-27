@@ -114,7 +114,7 @@ import {
   everyTicket,
   readQueueAt,
 } from './queue-store.mjs';
-import { archiveGaps } from './models-owner.mjs';
+import { archiveGaps, arenaGaps } from './models-owner.mjs';
 import { prNames } from './recoveries.mjs';
 import {
   fileSha,
@@ -216,7 +216,7 @@ export const FLOWS = Object.freeze([
   { id: 'models-routes', what: 'on a computer with Models data, the subscriptions\' model lists are read and the routes built once a day', source: 'docs/guide/configuration.md "supervisor asks each tool for its own model list"',
     window: '2d', evidence: { kind: 'file', path: '<desk>/models-routes-daily.json' }, trigger: { kind: 'file', path: '<autopilot>/usage/models/v1/*/current.json' }, when: SUPERVISED, ticket: 'DS-1979' },
   { id: 'models-arena', what: 'on a computer with Models data, Arena\'s coding scores are read once a day', source: 'docs/guide/configuration.md "The daily run then reads Arena\'s coding scores from its public dataset"',
-    window: '2d', evidence: { kind: 'file', path: '<autopilot>/usage/models/v1/*/catalogue/arena-coding.attempt.json' }, trigger: { kind: 'file', path: '<autopilot>/usage/models/v1/*/current.json' }, when: SUPERVISED, ticket: 'DS-2042' },
+    window: '2d', evidence: { kind: 'live', check: 'arenaGaps', words: 'a read of them once a day' }, when: SUPERVISED, ticket: 'DS-2042' },
   { id: 'models-archive', what: 'on a computer with Models data, Common Crawl\'s archive is looked in for coding scores once a week', source: 'docs/guide/configuration.md "Once a week the supervisor looks for coding scores in Common Crawl\'s public archive"',
     window: '8d', evidence: { kind: 'live', check: 'archiveGaps', words: 'a look in it once a week' }, when: SUPERVISED, ticket: 'DS-1982' },
   // The hook runs only at an interactive session's start (a worker's has no hooks), and touches its stamp
@@ -1384,10 +1384,11 @@ export function liveContext(E) {
         try { return unownedBatches({ batches: listBatches(), read: readQueueAt, grant: (q) => E.mergeGrant(q), holder: E.mergeDriverHolder }); }
         catch (e) { return { error: `the batches could not be read: ${String(e?.message ?? e).split('\n')[0]}` }; }
       },
-      archiveGaps: () => {
-        try { return archiveGaps(); }
-        catch (e) { return { error: `the Models data could not be read: ${String(e?.message ?? e).split('\n')[0]}` }; }
-      },
+      archiveGaps: () => modelsGaps(archiveGaps),
+      arenaGaps: () => modelsGaps(arenaGaps),
     },
   };
+}
+function modelsGaps(read) {
+  try { return read(); } catch (e) { return { error: `the Models data could not be read: ${String(e?.message ?? e).split('\n')[0]}` }; }
 }
