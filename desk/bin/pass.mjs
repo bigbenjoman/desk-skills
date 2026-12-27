@@ -475,7 +475,7 @@ import {
   failedRun,
   followComment,
   harvestFollow,
-  shortOfRuns,
+  standsOver,
   startFollow,
 } from './follow-steps.mjs';
 import * as Full from './full-use.mjs';
@@ -8688,12 +8688,9 @@ const FOLLOW_HANDLERS = {
     const at = new Date().toISOString();
     const n = t.result?.pr;
     const before = (c) => (t.follow_checks ?? []).filter((x) => sameStep(x, c) && String(x.pr ?? '') === String(n ?? '')).pop();
-    // A step found broken stays broken through a re-check that finds the run still going: pending
-    // would put it back on the short retries, long over, and it would read as never checked. So does one
-    // short of the runs it asks for, where the re-check does not count them.
     const found = (r.error ? failedRun(a.run, r.error) : r.results).map((c) => {
       const was = before(c);
-      if (c.result === 'pending' && (was?.result === 'broken' || (shortOfRuns(was) && !c.runs))) return { ...was, at };
+      if (standsOver(was, c)) return { ...was, at };
       return { ...c, at, pr: n ?? null, ...(r.cost != null ? { cost: r.cost } : {}), ...(c.result === 'unchecked' && was?.result === 'unchecked' ? { retried: true } : {}) };
     });
     const kept = (t.follow_checks ?? []).filter((c) => !found.some((x) => sameStep(x, c) && String(c.pr ?? '') === String(n ?? '')));
