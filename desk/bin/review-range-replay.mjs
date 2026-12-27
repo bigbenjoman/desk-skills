@@ -42,8 +42,8 @@ const short = (sha) => sha.slice(0, 7); // cut-ok: a sha
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ---- the history ---------------------------------------------------------------------------------
-// Git in checkout `cwd`: `git(args)` is { ok, out }, as base-merge.mjs takes it, and `must` its output, which
-// throws `what` and git's own message where it failed.
+// Git in checkout `cwd`: `git(args)` is { ok, out }, `trimmed` the same with `out` trimmed, as base-merge.mjs
+// takes it, and `must` the output as git gave it, which throws `what` and git's own message where it failed.
 function gitIn(cwd) {
   const git = (args) => {
     const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
@@ -54,7 +54,8 @@ function gitIn(cwd) {
     if (!r.ok) throw new Error(`${what}: ${r.err}`);
     return r.out;
   };
-  return { git, must };
+  const trimmed = (args) => { const r = git(args); return { ...r, out: r.out.trim() }; };
+  return { git, trimmed, must };
 }
 // The fix spans between `previous`, the head reviewed before, and `head`: { spans: [{ from, to, commits,
 // files }], spanned } in order, `spanned` every file they change, or { whole: why } where the round needs
@@ -62,7 +63,7 @@ function gitIn(cwd) {
 // which holds every base commit the branch has merged, so a base that has moved on changes nothing.
 export function fixSpans({ previous, head, since, base = 'the base', partial = false, cwd, fetch = true }) {
   if (partial) return { whole: `the previous round at ${short(previous)} was partial` };
-  const { git, must } = gitIn(cwd);
+  const { git, trimmed, must } = gitIn(cwd);
   const held = (sha) => git(['cat-file', '-e', `${sha}^{commit}`]).ok;
   for (const sha of [previous, head, since]) {
     if (!held(sha) && fetch) git(['fetch', '-q', '--no-write-fetch-head', 'origin', sha]);
@@ -83,8 +84,8 @@ export function fixSpans({ previous, head, since, base = 'the base', partial = f
         continue;
       }
       open = null;
-      if (!isBaseMerge(line, since, git)) return { whole: `${short(sha)} merges something other than ${base}` };
-      if (!cleanMerge(line, git)) return { whole: `the base merge ${short(sha)} resolved conflicts or changed files of its own` };
+      if (!isBaseMerge(line, since, trimmed)) return { whole: `${short(sha)} merges something other than ${base}` };
+      if (!cleanMerge(line, trimmed)) return { whole: `the base merge ${short(sha)} resolved conflicts or changed files of its own` };
       // What the base changed, and what the merge changed on the branch: git carries a base edit of a file
       // the branch renamed to its new name, which only the second lists.
       for (const f of changed(must(['merge-base', first, second], 'cannot find a merge base').trim(), second)) byBase.add(f);
