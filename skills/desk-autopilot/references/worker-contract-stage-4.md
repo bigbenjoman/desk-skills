@@ -57,8 +57,8 @@ desk-env mem status   # gate on avail=, never on vmmem= or free's used
 ```
 
 Under ~4 GiB available, wait and retry rather than starting a suite; a sibling mid-suite will drain.
-Never raise the worker count because the machine looks idle: it looks idle until two workers hit Stage 4 together, and an OOM takes
-every worker, worktree, database and port with it. Never kill a server you did not start.
+Never raise the worker count because the machine looks idle: two workers can hit Stage 4 together, and an OOM kills
+every worker. Never kill a server you did not start.
 
 ### Then: the suites themselves
 
@@ -136,7 +136,7 @@ listed, and the line on why goes in the park on its run id (`desk-env list worke
 
 - **Every test is the exception.** A request for everything (`all`, or no filter) states why nothing
   narrower covers the change, such as a shared layout or config every journey loads. "To be safe" is
-  not a reason: a full hosted run can take over an hour, hang and cost money.
+  not a reason: a full hosted run can take over an hour and cost money.
 - **A tag the workflow does not offer is said, not widened.** Where the covering tests sit under a
   tag the workflow has no input for (yours are `@billing`, it offers `all` and `smoke`), never fall
   back to everything: say in the park that the workflow does not offer it, name the tag
@@ -169,7 +169,8 @@ finders read-only, and when and how to call `codex`. Read that section before th
   before posting, in place of the pre-push check. With no PR yet, push at Stage 7.
 - **The fresh review after a conflict you resolved (§4, Stage 5 file) is round 1 of a new loop**:
   no `since`, the whole branch, the ceiling counted afresh (`verdict.mjs` takes it so at that head).
-  On an open PR, push the resolved head first. A clean rebase or base merge keeps the round number,
+  On an open PR, push the resolved head first. In a conflict fix try that leaves
+  only confirmed P2s, mark them `"carried": true`; if `verdict.mjs` refuses, fix them. A clean rebase or base merge keeps the round number,
   its `since` from `review-range.mjs`.
 - **Round 2, a P0 or P1**: fix it, then run round 3 on the fix range since round 2's reviewed SHA.
 - **Round 3, a P0 or P1**: park, naming each finding and its `file:line`. No fourth round.
@@ -194,8 +195,7 @@ finders read-only, and when and how to call `codex`. Read that section before th
 - **Do not defer a P2.** A deferral keeps the verdict off clean, and a review gate that reads the
   deferred count fails on any non-zero value, so a deferred finding never merges.
   Carrying is not deferring: only a P2 is carried, from round 2 or when split, and it leaves the counts.
-  Cost the fix before calling it out of scope: a "restructuring" is often ~30 lines. Fix it where it
-  stands. **A fix that grows** (into a file, not its own spec, your diff does not touch)
+  Cost the fix before calling it out of scope. Fix it where it stands. **A fix that grows** (into a file, not its own spec, your diff does not touch)
   is a scope call: take it per `ask-or-take.md` where §3 `autopilot-judgement` is `yes`, else park
   naming it. A fix needing someone else's decision parks. Moving equivalent sites onto a helper this
   PR creates or fixes is not growth. Migrate them all, or list each one under *Not migrated* in the PR
@@ -240,8 +240,7 @@ exists at your head.
 `pr=<n> review=NOT POSTED` in `AUTOPILOT_DONE` rather than a bare `pr=<n>`.
 
 **If the local review command does not resolve**, your worktree predates it. Do §4's rebase check
-now, and review afterwards. Either way, say in `AUTOPILOT_DONE` whether the review ran; silence reads
-as reviewed.
+now, and review afterwards. Either way, say in `AUTOPILOT_DONE` whether the review ran.
 
 ### Handing off: Stages 4b and 7 start in a fresh session
 
