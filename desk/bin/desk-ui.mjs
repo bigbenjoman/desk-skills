@@ -191,7 +191,7 @@
 //
 // Models (desk-ui-models.mjs, which gives each one's parameters and answer), a page at a time, running nothing:
 //   GET /api/models, /api/models/<id>, /api/compare?ids=, /api/performance, /api/policy,
-//   /api/sources and /api/decisions?of=routing: { v, rev, asOf, stale, state, items, next, total }. A parameter a read does not
+//   /api/sources, /api/decisions?of=routing and ?of=stages: { v, rev, asOf, stale, state, items, next, total }. A parameter a read does not
 //   take is 400, another owner or an unknown id 404, a cursor the list has moved past 409. A session is
 //   answered MODELS_PER_S of them in any second and 429 past it. `models.changed` on the change stream says
 //   a new revision is in force, or a source of it was read or refused.

@@ -59,7 +59,8 @@
 //     every 5 minutes: it records each issue matching §3b Sentry anomaly rule once and starts at most
 //     one investigator at a time, or hands the issue to the check-in digest; each tick, whatever
 //     sentry-read says now, it records what each investigator found and stops one past its time; its
-//     lines follow intake's;
+//     lines follow intake's. An investigation that started no work sends one notification naming the
+//     Sentry issue and why (investigationsUnstarted);
 //   - once a pass reports the batch idle, runs no pass and starts no driver until the queue changes
 //     (a new batch, or a ticket admitted or requeued into this one), a park is answered (answer.mjs),
 //     or, with anything parked, failed or held behind a blocker in no batch (held_outside), or a PR
@@ -170,7 +171,7 @@ import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
 import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting, coveredAnswers, coveredDrops } from './intake.mjs';
-import { handedBySentry } from './sentry-watch.mjs';
+import { handedBySentry, unstartedInvestigations } from './sentry-watch.mjs';
 import { admitCandidatesOn, slotCandidatesOn, slotOwn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
 import {
@@ -1108,7 +1109,8 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   // The expedited push goes before the Sentry poll, which a slow Sentry can hold for a minute.
   const intake = [...timed('pushed', () => takePushed(E.stateDir())), ...(named ? [] : timed('gates', runGates)),
     ...timed('intake', runIntake), ...(named ? [] : timed('readmit', runReadmit))];
-  intake.push(...timed('expedited', () => expeditedHanded(E.stateDir())), ...timed('sentry', runSentryWatch));
+  intake.push(...timed('expedited', () => expeditedHanded(E.stateDir())), ...timed('sentry', runSentryWatch),
+    ...timed('investigated', () => investigationsUnstarted(E.stateDir())));
   timed('template', () => templateCheck(batches[0].state));
   timed('notify', () => {
     try {
@@ -1918,12 +1920,36 @@ function expeditedHanded(state) {
     text: `${h.ticket}${h.summary ? ` "${h.summary}"` : ''} is expedited but cannot run unattended, so it was handed to the digest: ${h.text}`,
   }));
   const live = new Set(pushes.map((p) => p.key));
-  const had = readRepoKeys(state, EXPEDITE_PUSHED).filter((k) => live.has(k));
+  const had = [...new Set([...readRepoKeys(state, EXPEDITE_PUSHED), ...readRepoKeys(state, SENTRY_PUSHED)])].filter((k) => live.has(k));
   const fresh = pushes.filter((p) => !had.includes(p.key));
   if (!fresh.length) return [];
   const { sent, line, unshown } = pushFresh(state, { notified: had }, fresh, (ps) => ps.map((p) => p.key.split(':').pop()).join(', '), 'tick');
   if (sent) writeRepoKeys(state, EXPEDITE_PUSHED, [...had, ...fresh.map((p) => p.key).filter((k) => !unshown.includes(k))]);
   return line ? [`intake: ${line}`] : [];
+}
+
+// An investigation that started no work (sentry-watch.mjs unstartedInvestigations) is pushed once, naming
+// the Sentry issue and why, and the digest still lists it. Its key is the result's, recorded for the repo in
+// <repo state>/sentry-pushed.json once sent, with the expedited key of the Bug it filed, so the push above
+// never names that Bug a second time; one that push already named is recorded here unsent.
+// -> the lines for the tick's report.
+const SENTRY_PUSHED = 'sentry-pushed.json';
+function investigationsUnstarted(state) {
+  const slug = E.repoSlug();
+  const items = unstartedInvestigations(state).map(({ id, at, ticket, short, cleared, text }) => ({
+    key: `investigated:${slug}:${id}:${at}`, bug: ticket ? `expedited:${slug}:${ticket}` : null, short, cleared, text,
+  }));
+  if (!items.length) return [];
+  const keysOf = (i) => [i.key, ...(i.bug ? [i.bug] : [])];
+  const live = new Set(items.flatMap(keysOf));
+  const told = new Set(readRepoKeys(state, SENTRY_PUSHED).filter((k) => live.has(k)));
+  const expedited = readRepoKeys(state, EXPEDITE_PUSHED);
+  for (const i of items) if (i.bug && expedited.includes(i.bug)) keysOf(i).forEach((k) => told.add(k));
+  const fresh = items.filter((i) => !i.cleared && !told.has(i.key));
+  const { sent, line, unshown } = pushFresh(state, { notified: [...told] }, fresh, (ps) => ps.map((p) => p.short).join(', '), 'tick');
+  if (sent) fresh.filter((i) => !unshown.includes(i.key)).flatMap(keysOf).forEach((k) => told.add(k));
+  writeRepoKeys(state, SENTRY_PUSHED, [...told]);
+  return line ? [`sentry: ${line}`] : [];
 }
 
 // The last pass's pushes no notifier could show (s.unshown), tried again on each idle tick until one is
