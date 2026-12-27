@@ -5,6 +5,7 @@ import {
   armOrder,
   armSettings,
   loadBenchTasks,
+  onFamily,
   parseArgs,
   reachAttempts,
   runKey,
@@ -151,11 +152,9 @@ fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({
   settings: JSON.parse(fs.readFileSync(val('--settings'), 'utf8')),
 }) + '\\n');
 const say = (o) => console.log(JSON.stringify(o));
+if (prompt.includes('CRASH')) { process.stderr.write('boom'); process.exit(1); }
 const ran = prompt.includes('OTHER-FAMILY') ? 'claude-fable-5-2' : 'claude-' + val('--model') + '-9-9';
 say({ type: 'system', subtype: 'init', ...(prompt.includes('NO-MODEL') ? {} : { model: ran }) });
-if (prompt.includes('SUBAGENT')) say({ type: 'assistant', parent_tool_use_id: 't0', message: { model: 'claude-opus-9-9', content: [] } });
-if (prompt.includes('SWITCHES')) say({ type: 'assistant', message: { model: 'claude-opus-9-9', content: [] } });
-if (prompt.includes('CRASH')) { process.stderr.write('boom'); process.exit(1); }
 if (prompt.includes('SLOW')) { setTimeout(() => {}, 5000); return; }
 if (prompt.includes('FIX')) fs.writeFileSync('src.txt', 'new\\n');
 if (prompt.includes('LOCK-LEDGER')) fs.chmodSync(process.env.STUB_LEDGER, 0o444);
@@ -331,16 +330,17 @@ t('AC7 a failed run is not reused', calls().length, 2);
 
 // DS-2004: which model a Claude arm may run on, and what its session's log must say it ran on.
 const familyOut = join(dir, 'out-family');
-const FAMILY = { ok: 'FIX', sub: 'SUBAGENT FIX', other: 'OTHER-FAMILY FIX', switches: 'SWITCHES FIX', unnamed: 'NO-MODEL FIX' };
+const FAMILY = { ok: 'FIX', other: 'OTHER-FAMILY FIX', unnamed: 'NO-MODEL FIX' };
 r = run(['--tasks', taskSet('family', Object.entries(FAMILY).map(([id, prompt]) => task(id, prompt))), '--arm', 'h=claude-haiku-4-5', ...flags('out-family'), '--total-budget-usd', '10']);
 const fam = results(familyOut);
-t('DS-2004 AC1 a version of a family starts on that family', calls().map((x) => argOf(x, '--model')).join(), 'haiku,haiku,haiku,haiku,haiku');
+t('DS-2004 AC1 a version of a family starts on that family', calls().map((x) => argOf(x, '--model')).join(), 'haiku,haiku,haiku');
 t('DS-2004 AC1 and is scored, recording the model that ran', `${fam['ok.h'].status} ${fam['ok.h'].ran_at.model}`, 'accepted claude-haiku-9-9');
-t('DS-2004 a subagent on another family does not fail the run', fam['sub.h'].status, 'accepted');
 t('DS-2004 AC2 a session on another family is failed, naming both models', `${fam['other.h'].status}: ${fam['other.h'].why}`, 'failed: it ran on claude-fable-5-2, not claude-haiku-4-5');
-t('DS-2004 AC2 so is one that changed family part way', `${fam['switches.h'].status}: ${fam['switches.h'].why}`, 'failed: it ran on claude-opus-9-9, not claude-haiku-4-5');
+const spoke = (model, thread = null) => [{ type: 'system', subtype: 'init', model: 'claude-haiku-9-9' }, { type: 'assistant', parent_tool_use_id: thread, message: { model } }].map((o) => JSON.stringify(o)).join('\n');
+t('DS-2004 AC2 so is one that changed family part way', JSON.stringify(onFamily({ ok: true }, spoke('claude-opus-9-9'), 'haiku', 'haiku')), '{"ok":false,"why":"it ran on claude-opus-9-9, not haiku"}');
+t('DS-2004 a subagent\'s own model, or a reply the CLI wrote itself, fails no run', [spoke('claude-opus-9-9', 't0'), spoke('<synthetic>')].every((x) => onFamily({ ok: true }, x, 'haiku', 'haiku').ok), true);
 t('DS-2004 AC1 a log that names no model is a failed run', `${fam['unnamed.h'].status}: ${fam['unnamed.h'].why}`, "failed: the session's log names no model, so it cannot be told to have run on claude-haiku-4-5");
-t('DS-2004 AC2 none of them is scored', ['other', 'switches', 'unnamed'].filter((id) => existsSync(join(fam[`${id}.h`].dir, 'test-output.log'))).length, 0);
+t('DS-2004 AC2 none of them is scored', ['other', 'unnamed'].filter((id) => existsSync(join(fam[`${id}.h`].dir, 'test-output.log'))).length, 0);
 rmSync(`${usageFile}.probes`, { force: true });
 r = run(['--tasks', taskSet('refused', [task('one', 'FIX')]), '--arm', 'f=claude-fable-5-2', '--arm', 'x=model-x', ...flags('out-refused')]);
 t('DS-2004 AC3 Fable and an unknown family start no session and read no usage', `${calls().length} ${existsSync(`${usageFile}.probes`)}`, '0 false');

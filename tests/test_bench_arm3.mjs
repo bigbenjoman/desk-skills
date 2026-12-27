@@ -244,11 +244,11 @@ const reportOf = () => renderReport({ out, run: loadRun(out), joined, baseline: 
 const report = reportOf();
 const row = (label, text = report) => text.split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ').slice(2).map((c) => c.replace(/ \|$/, '')).join(' / ');
 t('AC5 every side is reported', ['codex-high', 'codex-medium', 'opus-medium', 'sonnet'].every((name) => report.includes(name)), true);
-t('AC5 accepted tasks', row('Tasks accepted, of tasks run'), '1 of 2');
-t('AC5 blind score', row('Mean blind score (1 to 5)'), '3.00 (1 scored)');
-t('AC5 tokens per accepted task', row('Median output tokens per accepted task'), '50');
-t('AC5 the Codex allowance on its own line', row('Codex quota points per accepted task (median), per account'), 'Codex login codex-home: 2');
-t('DS-1856 blocked Claude arms have no measured allowance', row('Claude quota points per accepted task (median), per account'), '—');
+t('AC5 accepted tasks', row('Tasks accepted, of tasks run'), '1 of 2 / 1 of 2 / 1 of 2 / 1 of 2');
+t('AC5 blind score', row('Mean blind score (1 to 5)'), Array(4).fill('3.00 (1 scored)').join(' / '));
+t('AC5 tokens per accepted task', row('Median output tokens per accepted task'), '50 / 50 / 20 / 20');
+t('AC5 the Codex allowance on its own line', row('Codex quota points per accepted task (median), per account'), 'Codex login codex-home: 2 / Codex login codex-home: 2 / — / —');
+t('AC5 and the Claude one on its own', row('Claude quota points per accepted task (median), per account'), '— / — / Claude login default: 0.1 / Claude login default: 0.1');
 
 // A Codex side sees none of the person's skills, its login stays reachable, and a stored result that
 // records no isolation is not comparable.
@@ -270,7 +270,7 @@ const oldExport = spawnSync(process.execPath, [join(dirname(SCRIPT), 'bench-blin
 t('DS-1558 AC2 and gets no blind sheet', `${oldExport.status} ${Object.values(JSON.parse(readFileSync(join(dir, 'blind-old', 'key.json'), 'utf8')).tasks.fix).find((x) => x.arm === 'codex-high').change}`, '0 false');
 r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', out, '--seed', '3'], { DESK_USAGE_DIR: join(dir, 'usage-again') });
 t('DS-1558 AC2 and the next bench runs it alone again', `${r.status} ${calls('codex').length} ${calls('claude').length} ${!!results(out)['fix.codex-high'].isolation}`, '0 1 0 true');
-t('DS-1558 AC2 whose score the replaced run\'s sheet does not give', row('Mean blind score (1 to 5)', reportOf()), 'not scored');
+t('DS-1558 AC2 whose score the replaced run\'s sheet does not give', row('Mean blind score (1 to 5)', reportOf()), `not scored / ${Array(3).fill('3.00 (1 scored)').join(' / ')}`);
 
 // A login that signs in again itself while a run refreshes its own copy keeps its own.
 process.env.DESK_USAGE_DIR = join(dir, 'usage');
