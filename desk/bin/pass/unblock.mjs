@@ -16,6 +16,10 @@
 // base's own commits among them, with a note to rebase it first. A child of a feature batch's own epic
 // stays in that batch: the move it would make is named in the report, every pass, and not made.
 //
+// The tickets held behind it, directly or through one another, go with it in the one move (transfer
+// --chain). So a chain is tried once, from its front, and moves whole or not at all: one of them that
+// cannot go keeps them all, and is named with why. A front the person or a session holds keeps its chain too.
+//
 // A ticket whose blockers' code is split over two bases stays where it is: two blockers on two other
 // bases, or one on another base and one on this base that the other lacks. So a move only goes to a base
 // holding every blocker this one holds and one more, and no later pass moves the ticket back. Its hold
@@ -30,10 +34,10 @@
 //   unpromoted {key, into}       -> intake.mjs unpromotedBase(key, into): {branch, state, ...}, or null
 //   on-base {key, base}          -> whether key's code is on branch base (intake.mjs blockerTruth onBase), null unread
 //   running {}                   -> the repo's other running batches, [{name, base}], name null for standing
-//   transfer {key, to, retarget} -> queue.mjs transfer's {ok, out}
+//   transfer {key, to, retarget} -> queue.mjs transfer --chain's {ok, out}
 //   epic-line {line}             a line of the report's epic list
 // beside the shared `set` and `report`.
-import { holdsKept, stoppedHold, capacityHold, parkKind, blockedQuestion, IDLE_RECHECK_MS } from '../batch-state.mjs';
+import { holdsKept, stoppedHold, capacityHold, parkKind, blockedQuestion, chainBehind, personHeld, IDLE_RECHECK_MS } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
@@ -60,9 +64,28 @@ export function outsideWaits(t, rec, tickets) {
   return keys.filter((k) => !tickets[k] && linked(k) && !closedUnlanded(linked(k)) && !isEpic({ name: linked(k).type }));
 }
 
-// The exact command that moves `key` from this batch (`batch`, null for standing) into `to`.
+// The exact command that moves `key`, with what is held behind it, from this batch (`batch`, null for
+// standing) into `to`.
 export const moveCommand = (queueBin, batch, key, to, retarget) =>
-  `node ${queueBin}${batch ? ` --batch ${batch}` : ''} transfer ${key} ${to ?? 'standing'}${retarget ? ' --retarget' : ''}`;
+  `node ${queueBin}${batch ? ` --batch ${batch}` : ''} transfer ${key} ${to ?? 'standing'} --chain${retarget ? ' --retarget' : ''}`;
+
+// Ticket `t` as it would read were nothing but its blockers holding it: a hold until release keeps them in
+// its park.
+const onlyBlocked = (t) => ({ ...t, held_by: t.park?.held_by ?? t.held_by, held_outside: t.park?.held_outside ?? t.held_outside, park: { kind: 'hold' } });
+
+// The tickets, each after those it is held behind.
+function frontFirst(tickets) {
+  const out = new Set();
+  const seen = new Set();
+  const visit = (t) => {
+    if (seen.has(t)) return;
+    seen.add(t);
+    for (const k of blockersOf(t)) if (Object.hasOwn(tickets, k)) visit(tickets[k]);
+    out.add(t);
+  };
+  Object.values(tickets).forEach(visit);
+  return out;
+}
 
 // Each blocker of `split` ({BLOCKER: the branch it is on}), and the branch `base` it still has to reach.
 const reachWords = (split, base) => Object.entries(split).map(([p, on]) => `${p} is merged into ${on} and still has to reach ${base}`).join('; ');
@@ -108,13 +131,19 @@ export function* decideBaseMoves(s) {
     }
     return only.length || !unread ? only : null;
   }
-  for (const t of Object.values(s.tickets)) {
+  // The tickets of each chain already tried, moved or not.
+  const tried = new Set();
+  for (const t of frontFirst(s.tickets)) {
+    if (tried.has(t.key)) continue;
+    const behind = chainBehind(s.tickets, t.key);
     // A child of this feature batch's epic stays in it: a move it would make is named in the report,
     // never made.
-    const child = !!s.epic && s.triage[t.key]?.epic?.key === s.epic;
-    // A condition the person set (hold --until) does not go with a move: it stays here under it.
-    if (t.held_until) continue;
-    const waits = outsideWaits(t, s.triage[t.key] ?? null, s.tickets);
+    const child = s.epic ? [t.key, ...behind].find((k) => s.triage[k]?.epic?.key === s.epic) : undefined;
+    // A condition the person set (hold --until) does not go with a move: it stays here under it. So does
+    // any ticket a person holds, and with it what waits behind it, which the report says.
+    if (t.held_until && !behind.length) continue;
+    const person = personHeld(t);
+    const waits = outsideWaits(person && behind.length && t.state === 'parked' ? onlyBlocked(t) : t, s.triage[t.key] ?? null, s.tickets);
     const kept = t.base_move;
     if (!waits.length) {
       // The last blocker to come has landed here: the hold no longer names a branch to reach.
@@ -164,20 +193,23 @@ export function* decideBaseMoves(s) {
       }
       if (!s.dry) yield set(t.key, `base_move=${JSON.stringify({ read: new Date(s.now).toISOString(), waits, ...(found ?? {}), ...(split ? { split } : {}) })}`);
     }
-    if (!shadow && (split || kept?.split)) yield* nameHold(t, split, s.defaultBranch);
+    if (!shadow && !person && (split || kept?.split)) yield* nameHold(t, split, s.defaultBranch);
     if (!found) continue;
     running ??= (yield { type: 'running' }) ?? [];
     const dest = running.find((b) => b.base === found.branch);
     if (!dest) continue;
     const withPr = t.state === 'done';
     const why = `${found.blocker}, which ${withPr ? 'its PR waits on' : 'holds it'}, merged into ${found.branch}, the base of ${where(dest)}, and is not on ${s.defaultBranch}`;
-    if (child) { yield epicLine(`base move: ${t.key}: ${why}, but it is a child of this batch's epic ${s.epic}, so it stays here`); continue; }
+    for (const k of behind) tried.add(k);
+    const stay = behind.length ? `so it stays here, with ${behind.join(', ')} held behind it` : 'so it stays here';
+    if (person) { yield epicLine(`base move: ${t.key}: ${why}, but it is ${person}, ${stay}`); continue; }
+    if (child) { yield epicLine(`base move: ${t.key}: ${why}, but ${child === t.key ? 'it' : child} is a child of this batch's epic ${s.epic}, ${stay}`); continue; }
     if (withPr) {
       const foreign = notDeskPr(t, s.logins);
       if (foreign) { yield epicLine(`base move: ${t.key}: ${why}, but ${foreign}, so it is left alone`); continue; }
     }
     const cmd = moveCommand(s.queueBin, s.batch, t.key, dest.name, withPr);
-    if (shadow) { yield epicLine(`base move (${s.dry ? 'dry run' : 'shadow'}): ${t.key}: ${why}: would run ${cmd}`); continue; }
+    if (shadow) { yield epicLine(`base move (${s.dry ? 'dry run' : 'shadow'}): ${t.key}: ${why}: would run ${cmd}${behind.length ? `, which takes ${behind.join(', ')} held behind it too` : ''}`); continue; }
     const r = yield { type: 'transfer', key: t.key, to: dest.name ?? 'standing', retarget: withPr };
     if (r?.ok) yield epicLine(`base move: ${t.key}: ${why}: ${r.out}`);
     else yield waitOn(t.key, 'step',`${t.key}: ${why}, so it waits here until that reaches ${s.defaultBranch}; moving it there was refused (${String(r?.out ?? 'no output').split('\n').pop()}): settle that, then run ${cmd}`);

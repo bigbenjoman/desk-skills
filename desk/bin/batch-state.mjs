@@ -24,6 +24,11 @@ import {
   localDay,
 } from './machine.mjs';
 import {
+  movedOut,
+  settleMoved,
+  siblingQueues,
+} from './moved-out.mjs';
+import {
   listTail,
   parkClauses,
 } from './park-words.mjs';
@@ -104,14 +109,21 @@ export function statePath(stateDir, name, key) {
   return join(stateDir, STATE_PATHS[name].split('<KEY>').join(key));
 }
 // The two every script reads: the batch queue and a ticket's triage record. A queue's archived tickets
-// are found by key behind its live ones (queue-store.mjs attachArchive).
-const readQueueWith = (path, archive) => attachArchive(readJsonOrRefuse(path,
-  `restore it, or re-create ${path} (queue.mjs init <batch-name>, then re-seed it with plan-batch.mjs) — refusing to read it as an empty batch`), path, archive);
+// are found by key behind its live ones (queue-store.mjs attachArchive), and one a cut-off move left here as
+// well as in its new batch is taken out (moved-out.mjs).
+const readQueueWith = (path, archive) => attachArchive(settleMoved(path, readJsonOrRefuse(path,
+  `restore it, or re-create ${path} (queue.mjs init <batch-name>, then re-seed it with plan-batch.mjs) — refusing to read it as an empty batch`)), path, archive);
 export const readQueue = (path) => readQueueWith(path, readArchive);
 // readQueue's answer, parsed again only once the queue or its archive changes (parse-cache.mjs), for a
 // caller that only reads it: every caller shares the one object, so it must never be changed or written.
 // `read` is a reader giving the same answer with its own refusal (desk-q's).
-export const readQueueSeen = (path, read = (p) => readQueueWith(p, readArchiveSeen)) => parsedFile('queue', [path, archivePath(path)], () => read(path));
+export function readQueueSeen(path, read = (p) => readQueueWith(p, readArchiveSeen)) {
+  const files = [path, archivePath(path)];
+  const q = parsedFile('queue', files, () => read(path));
+  // A move cut off since that parse changed only the other batch's file.
+  if (!movedOut(path, q?.tickets).length) return q;
+  return parsedFile('queue less moved', [...files, ...siblingQueues(path)], () => settleMoved(path, read(path)));
+}
 export const readTriage = (stateDir, t) => readJsonOrRefuse(statePath(stateDir, 'triage', t), `re-run triage.sh ${t}`);
 // readTriage's answer, parsed again only once the record changes (parse-cache.mjs): desk-q's and the wait
 // graph's one reader, so both share the one answer. Throws as readTriage does; never change what it returns.
@@ -484,6 +496,23 @@ export const isHeld = (t) => t?.state === 'parked' && HELD_KINDS.includes(parkKi
 // reason (triagePark) with holds kept beside the park. Every reader that follows a chain of holds asks
 // this, so a lane C or D, size, design or step park held behind a sibling reads as held to all of them.
 export const holdsKept = (t) => isHeld(t) || (triagePark(t) && blockersOf(t).length > 0);
+
+// Why ticket `t` stays as it is until a person, or the session that claimed it, lets it go, or null.
+export const personHeld = (t) => (t.park?.claim?.session ? 'claimed by a session'
+  : capacityHold(t) ? capacityText(t)
+    : stoppedHold(t) ? String(t.park.question)
+      : t.held_until ? `held until ${t.held_until}${t.held_reason ? ` (${t.held_reason})` : ''}` : null);
+
+// The keys of `tickets` held behind `key`, directly or through one another, whatever state each is in, in
+// their queue order: what a move of `key` alone would leave waiting on it (queue.mjs transfer).
+export function chainBehind(tickets, key) {
+  const chain = new Set([key]);
+  for (let size = 0; size !== chain.size;) {
+    size = chain.size;
+    for (const [k, o] of Object.entries(tickets)) if ([...blockersOf(o), ...behindRelease(o)].some((b) => chain.has(b))) chain.add(k);
+  }
+  return Object.keys(tickets).filter((k) => k !== key && chain.has(k));
+}
 
 // An epic's container stories (expand-parent.mjs `containers`: { <story>: { subtasks, blocked_by } }) hand
 // their Jira links to the subtasks that replaced them. A ticket's blockers are its own (`own`, its triage

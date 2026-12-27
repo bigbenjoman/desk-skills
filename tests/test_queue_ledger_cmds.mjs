@@ -30,12 +30,13 @@ execFileSync('git', ['init', '-q', '-b', 'main', REPO]);
 git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base');
 
 // gh: `pr view <n>` prints $GH_DIR/pr-<n>.json (exit 1 when there is none), `pr ready` succeeds, and
-// any other read (a `pr list`) finds nothing.
+// `pr list --state merged` prints $GH_DIR/prs-merged.json where there is one; any other read finds nothing.
 const BIN = join(T, 'bin');
 mkdirSync(BIN);
 writeFileSync(join(BIN, 'gh'), '#!/usr/bin/env bash\n'
   + 'if [ "$1 $2" = "pr view" ]; then f="$GH_DIR/pr-$3.json"; [ -f "$f" ] || { echo "no pull requests found for #$3" >&2; exit 1; }; cat "$f"; exit 0; fi\n'
   + 'if [ "$1 $2" = "pr ready" ]; then exit 0; fi\n'
+  + 'case "$*" in "pr list"*"--state merged"*) [ -f "$GH_DIR/prs-merged.json" ] && { cat "$GH_DIR/prs-merged.json"; exit 0; } ;; esac\n'
   + 'echo "[]"\n');
 chmodSync(join(BIN, 'gh'), 0o755);
 const pr = (n, fields) => writeFileSync(join(T, `pr-${n}.json`), JSON.stringify({ number: n, isCrossRepository: false, ...fields }));
@@ -242,6 +243,114 @@ const run = (q0, args, { file, env = {} } = {}) => {
   const evs = readLog(repoDir).events.slice(at).filter((e) => e.type !== 'seeded');
   const moved = evs.find((e) => e.type === 'moved');
   t('AC3 transfer: moved, naming both batches', `${r.status} ${shape(evs)} / ${by(evs)} ${moved?.data.from}>${moved?.data.to}`, '0 moved X-1, legacy_set X-1 / queue.mjs transfer E-2>standing');
+}
+
+// DS-1990: transfer --chain moves a ticket and the unstarted ones held behind it, from the standing batch to
+// batch E-2 on feat/e-2, where the blocker X-1 of the front, A-1, has merged.
+{
+  const GH = join(T, 'chain-gh');
+  mkdirSync(GH);
+  writeFileSync(join(GH, 'prs-merged.json'), JSON.stringify([{ number: 7, state: 'MERGED', title: 'X-1', headRefName: 'feat/X-1', baseRefName: 'feat/e-2', mergedAt: '2026-12-01T10:00:00Z' }]));
+  const { readQueue, readQueueSeen } = await import('../desk/bin/batch-state.mjs');
+  const { queueWriter } = await import('../desk/bin/queue-writer.mjs');
+  git('update-ref', 'refs/remotes/origin/main', 'main');
+  const WT = join(T, 'chain-wt');
+  const added = (key) => `2026-12-01T09:00:00.${String(key.charCodeAt(0)).padStart(3, '0')}Z`;
+  const held = (key, by, more = {}) => tk(key, { state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by.split('|').join(', ')}`, kind: 'hold' }, added_at: added(key), ...more });
+  const front = (more = {}) => held('A-1', 'X-1', { held_outside: 'X-1', ...more });
+  const open = (...keys) => ({ blockers: keys.map((key) => ({ key, category: 'indeterminate', type: 'Story' })) });
+  let c = 0;
+  // A repo whose standing batch holds `tickets`, each with its triage record (`recs`, else its holds as its Jira blockers).
+  const setUp = (tickets, recs = {}) => {
+    const home = join(T, `chain-${++c}`), DESK_HOME = join(home, 'desk');
+    const repoDir = join(DESK_HOME, 'repos', SLUG), src = join(repoDir, 'queue.json'), dst = join(repoDir, 'batches', 'E-2', 'queue.json');
+    const state = join(home, '.desk-autopilot', SLUG);
+    write(src, { version: 1, batch: 'standing-1', supervised: true, tickets: Object.fromEntries(tickets.map((x) => [x.key, x])) });
+    write(dst, { version: 1, batch: 'E-2', base: 'feat/e-2', supervised: true, tickets: { 'S-1': tk('S-1', { state: 'running' }) } });
+    for (const x of tickets) triage(x.key, { ...open(...String(x.held_by ?? '').split('|').filter(Boolean)), ...recs[x.key] }, state);
+    const env = { ...ENV, HOME: home, GH_DIR: GH, DESK_HOME, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_MACHINE: join(T, 'none.md'), DESK_WORKTREES_DIR: WT };
+    delete env.DESK_REPO_DIR;
+    delete env.DESK_AUTOPILOT_STATE;
+    const q = (args, more = {}) => { const r = spawnSync(process.execPath, [join(B, 'queue.mjs'), ...args], { encoding: 'utf8', env: { ...env, ...more } }); return { code: r.status, signal: r.signal, out: `${r.stdout}${r.stderr}` }; };
+    const both = () => `${readFileSync(src, 'utf8')}${readFileSync(dst, 'utf8')}`;
+    return { src, dst, q, both, move: (...more) => q(['transfer', 'A-1', 'E-2', '--chain', ...more]) };
+  };
+  const line = (x) => (x ? `${x.state} ${x.held_by} ${x.held_outside ?? null}` : 'gone');
+
+  // B-1 sits ahead of A-1 in the queue, D-1 is held behind both B-1 and C-1, and L-1 stays.
+  {
+    const x = setUp([held('B-1', 'A-1', { collides_with: 'C-1' }), front(), held('C-1', 'A-1', { collides_with: 'B-1', merge_order: 'B-1' }), held('D-1', 'B-1|C-1'), tk('L-1', { merge_order: 'A-1', collides_with: 'A-1' })], { 'L-1': open('A-1') });
+    const r = x.move();
+    if (r.code !== 0) console.log(`     ${r.out}`);
+    const there = read(x.dst), here = read(x.src);
+    t('DS-1990 AC1 the front moves free to start, the next held behind it', `${r.code} ${line(there.tickets['A-1'])} / ${line(there.tickets['B-1'])}`, '0 triaged null null / parked A-1 null');
+    t('DS-1990 AC1 in one write of each queue', `${there.version} ${here.version}`, '2 2');
+    t('DS-1990 AC1 none of them stays, and the rest does', Object.keys(here.tickets).join(' '), 'L-1');
+    t('DS-1990 they keep their order', Object.keys(there.tickets).join(' '), 'S-1 B-1 A-1 C-1 D-1');
+    t('DS-1990 AC2 a ticket held behind two of them keeps both holds', `${line(there.tickets['C-1'])} / ${line(there.tickets['D-1'])}`, 'parked A-1 null / parked B-1|C-1 null');
+    t('DS-1990 AC2 so do their merge order and shared files', `${there.tickets['C-1'].merge_order} ${there.tickets['C-1'].collides_with} ${there.tickets['B-1'].collides_with}`, 'B-1 B-1 C-1');
+    t('DS-1990 a ticket left behind merges only once its blocker that moved lands', `${here.tickets['L-1'].merge_after} ${here.tickets['L-1'].merge_order} ${here.tickets['L-1'].collides_with}`, 'A-1 null null');
+    t('DS-1990 the output names each', ['B-1', 'C-1', 'D-1'].every((k) => r.out.includes(`${k}, held behind it, moved with it`)), true);
+  }
+
+  // Without the flag, a ticket held behind it still refuses the move, naming the flag.
+  {
+    const x = setUp([front(), held('B-1', 'A-1')]);
+    const was = x.both();
+    const r = x.q(['transfer', 'A-1', 'E-2']);
+    t('DS-1990 without --chain nothing moves, and the refusal names it', `${r.code} ${r.out.includes('B-1 is held behind A-1 in this batch: release it first, or move them together with --chain')} ${x.both() === was}`, '11 true true');
+  }
+
+  // AC3: one of the chain that cannot go keeps them all, named with why.
+  const foreign = { branch: 'feat/B-1', result: { pr: 9 }, pr_status: { pr: 9, state: 'OPEN', branch: 'feat/B-1', author: 'someone' } };
+  git('worktree', 'add', '-q', '-b', 'feat/U-1', join(WT, 'U-1'), 'main');
+  writeFileSync(join(WT, 'U-1', 'scratch.txt'), 'unsaved');
+  for (const [what, last, why] of [
+    ['running', held('B-1', 'A-1', { state: 'running', park: null }), 'it is running: stop its worker first'],
+    ['with unsaved work', held('U-1', 'A-1'), 'holds work cut from main (uncommitted changes or untracked files)'],
+    ['with a PR desk did not open', held('B-1', 'A-1', foreign), 'its PR #9 was opened by someone, not by me'],
+    ['held by a person until a condition', held('B-1', 'A-1', { held_until: 'time 2027-01-01T00:00:00Z', held_reason: 'after launch' }), 'it is held until time 2027-01-01T00:00:00Z (after launch)'],
+    ['held by a person for capacity', tk('B-1', { state: 'parked', added_at: added('B-1'), park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', until_release: true, held_by: 'A-1' } }), 'it is held by ben until released: later'],
+    ['claimed by a session', held('B-1', 'A-1', { park: { question: 'held by orchestrator: blocked by A-1', kind: 'hold', claim: { session: 's' } } }), 'it is claimed by a session'],
+    ['parked on a question', held('B-1', 'A-1', { park: { question: 'which copy?', kind: 'question' } }), 'it is parked: which copy?'],
+    ['a worker started', held('B-1', 'A-1', { spawned_at: added('B-1') }), 'a worker has already started it'],
+  ]) {
+    const x = setUp([front(), held('M-1', 'A-1'), last], { 'B-1': open('A-1') });
+    const was = x.both();
+    const r = x.move();
+    t(`DS-1990 AC3 one ${what} keeps the whole chain, named with why`, `${r.code} ${r.out.includes(last.key)} ${r.out.includes(why) || r.out} ${x.both() === was}`, '11 true true true');
+  }
+
+  // AC4: a blocker that stays in the first batch holds it from outside the new one.
+  {
+    const x = setUp([front(), held('B-1', 'A-1|K-1'), tk('K-1')]);
+    const r = x.move();
+    t('DS-1990 AC4 one that also waits on a ticket that stays is held behind both, that one from outside', `${r.code} ${line(read(x.dst).tickets['B-1'])} ${Object.keys(read(x.src).tickets)}`, '0 parked A-1|K-1 K-1 K-1');
+  }
+
+  // AC5: the move killed between its two writes, as a crash would leave it.
+  {
+    const KILL = join(T, 'kill-second-write.mjs');
+    writeFileSync(KILL, "import fs from 'node:fs';\nimport { syncBuiltinESMExports } from 'node:module';\nconst rename = fs.renameSync;\nlet n = 0;\n"
+      + "fs.renameSync = (a, b) => { if (String(b).endsWith('/queue.json') && ++n === 2) process.kill(process.pid, 'SIGKILL'); return rename(a, b); };\nsyncBuiltinESMExports();\n");
+    const x = setUp([front(), held('B-1', 'A-1'), tk('L-1', { merge_order: 'A-1', added_at: added('L-1') })], { 'L-1': open('A-1') });
+    const keys = (q) => Object.keys(q.tickets).join(' ');
+    const seenBefore = keys(readQueueSeen(x.src));
+    const w = queueWriter(x.src);
+    const r = x.q(['transfer', 'A-1', 'E-2', '--chain'], { NODE_OPTIONS: `--import ${KILL}` });
+    t('DS-1990 AC5 a move killed between its writes leaves the tickets in both files', `${r.signal} ${keys(read(x.src))} / ${keys(read(x.dst))}`, 'SIGKILL A-1 B-1 L-1 / S-1 A-1 B-1');
+    t('DS-1990 AC5 a read of either queue finds each in the new batch only', `${keys(readQueue(x.src))} / ${keys(readQueue(x.dst))}`, 'L-1 / S-1 A-1 B-1');
+    t('DS-1990 AC5 so does a reader that had parsed the queue before', `${seenBefore} / ${keys(readQueueSeen(x.src))}`, 'A-1 B-1 L-1 / L-1');
+    t('DS-1990 AC5 and the writer a pass opened before it', keys(w.view()), 'L-1');
+    t('DS-1990 AC5 the one left behind still merges only once its blocker lands', readQueue(x.src).tickets['L-1'].merge_after, 'A-1');
+    const got = x.q(['get', 'A-1']);
+    t('DS-1990 AC5 a command about one finds it in one batch', `${got.code} ${got.out.includes('"state": "triaged"')}`, '0 true');
+    const set = x.q(['set', 'L-1', 'note=x']);
+    t('DS-1990 AC5 the next command there writes it so', `${set.code} ${keys(read(x.src))} ${read(x.src).tickets['L-1'].merge_after}`, '0 L-1 A-1');
+    // Moved back, a ticket is not taken for the copy its first move left.
+    const back = x.q(['transfer', 'A-1', 'standing', '--chain']);
+    t('DS-1990 AC5 tickets moved back stay where they went', `${back.code} ${keys(readQueue(x.src))} / ${keys(readQueue(x.dst))}`, '0 L-1 A-1 B-1 / S-1');
+  }
 }
 
 console.log(fails ? `${fails} failed` : 'all checks passed');
