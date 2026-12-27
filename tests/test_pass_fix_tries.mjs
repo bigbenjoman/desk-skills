@@ -452,8 +452,9 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2013 AC6 past its back-off no re-run is tried, so none is kept as refused', j([off.reruns.length, (off.hold ?? begun.hold)['Deploy preview'].reruns]), '[0,[]]');
   t('DS-2013 AC6 the waiting line, the escalation and each held PR name the row, and none says the pass keeps re-running it',
     j([offLines.length, offLines.every((l) => l.includes('config §3 standing-ci-rerun is "no"')), offLines.some((l) => /keeps re-running|re-runs it on one PR|next re-run on one PR/.test(l))]), '[5,true,false]');
-  const besideLint = drive(snap([[tk({ key: 'O-701', branch: 'task/O-701', fix_tries: [{ kind: 'checks', try: 1, head: HEAD }, { kind: 'checks', try: 2, head: HEAD }] }), pr([red('Lint', '5'), deploy(701)], { pr: 701 })]], { gate: G, outage: off.held.held, outageRerun: [] }), { reads: () => reads({ ctx: { required: [...G.required, 'Lint'] } }) });
-  t('DS-2013 AC6 nor does a held check left beside one of the PR\'s own', j(besideLint).includes('holds it and re-runs it'), false);
+  const besideLint = applied(drive(snap([[tk({ key: 'O-701', branch: 'task/O-701' }), pr([red('Lint', '5'), deploy(701)], { pr: 701 })]], { gate: G, outage: off.held.held, outageRerun: [] }), { reads: () => reads({ ctx: { required: [...G.required, 'Lint'] } }) }));
+  t('DS-2013 AC6 nor does the try for a check of the PR\'s own, told to leave the held one', j((besideLint[0]?.call.fix?.not_mine ?? []).map((f) => [f.name, f.command])),
+    j([['Deploy preview', 'its platform is failing for every PR: the pass holds it, and re-runs nothing while config §3 standing-ci-rerun is "no"']]));
 
   // AC1: the same check red on three PRs with one platform line: no fix try for any.
   const first = outage(three);

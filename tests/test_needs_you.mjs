@@ -3027,7 +3027,10 @@ if (PART === 1) {
   NR.askNarrowed({ slug, config: cfg, state });
   t('DS-2013 put off, it stays off while the PRs it names change', `${off.ok} ${items().some((i) => i.kind === 'ask')}`, 'true false');
   rmSync(join(state, 'not-now.jsonl'), { force: true });
-  const kept = readFileSync(cfg, 'utf8');
+  const kept = readFileSync(cfg, 'utf8'), asWorker = process.env.DESK_AUTOPILOT_WORKER;
+  delete process.env.DESK_AUTOPILOT_WORKER; // a suite a worker runs still answers as the person here
+  const decided = N.record({ word: 'out2013', ticket: ask.t.key, action: 'restore', by: 'decider' });
+  t('DS-2013 the decider cannot restore it: nothing is written and it stays listed', `${decided.ok} ${/only the person/.test(decided.line)} ${readFileSync(cfg, 'utf8') === kept} ${items().some((i) => i.kind === 'ask')}`, 'false true true true');
   const done = N.record({ word: 'out2013', ticket: ask.t.key, action: 'restore' });
   t('DS-2013 AC2 restore on the list writes the row, and says so', `${done.ok} ${/§3 standing-ci-rerun is now yes, noted as your answer/.test(done.line)} ${/`standing-ci-rerun` [^\n]*`yes` \(set \d{4}-\d\d-\d\d by you on needs-you: restored, as ci-rerun is yes\)/.test(readFileSync(cfg, 'utf8'))}`, 'true true true');
   t('DS-2013 with re-runs granted again neither item is left', items().some((i) => ['ask', 'outage-hold'].includes(i.kind)), false);
@@ -3035,6 +3038,7 @@ if (PART === 1) {
   NR.askNarrowed({ slug, config: cfg, state });
   const no = N.record({ word: 'out2013', ticket: items().find((i) => i.kind === 'ask').t.key, action: 'keep' });
   t('DS-2013 AC3 keep notes the row as the person\'s, and the held PRs stay one item with no question', `${no.ok} ${/kept at no, though ci-rerun is yes/.test(readFileSync(cfg, 'utf8'))} ${NR.askNarrowed({ slug, config: cfg, state }).length} ${items().filter((i) => i.kind === 'ask').length} ${held()[0].need.includes('ask:')}`, 'true true 0 0 false');
+  if (asWorker !== undefined) process.env.DESK_AUTOPILOT_WORKER = asWorker;
 }
 
 // ---- DS-396: an idle batch the loaded supervisor runs is not stopped; one with no agent is

@@ -3830,7 +3830,7 @@ export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs',
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
 // comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
 export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (repoItem(ticket)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (repoItem(ticket)) return recordRepoItem({ word, ticket, action, text, by, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -4277,7 +4277,7 @@ const READ_OWNERS = { ciRed: (k) => k.startsWith(CI_RED), othersPrs: (k) => k ==
 // A repo-level or step item's answer. Done on an unset row requeues every ticket parked on it once the
 // row is set, each in its own batch (or names the live session to message); done on behind templates
 // checks the copies again now; done on a step records nothing, since the pass reads the step from Jira.
-function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = READS }) {
+function recordRepoItem({ word, ticket, action, text = '', by = null, now, repos, reads = READS }) {
   // Each item is found as list words it, so a not-now is keyed on the same need; a base red item's done
   // reads the base itself (baseRedDone), so it is found by the record.
   const c = collect({ word, now, repos, reads: null, ...NO.keyReads(ticket, reads ?? READS, READ_OWNERS),
@@ -4334,11 +4334,11 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
     return out.ok ? { ...out, line: `${out.line} It leaves Put off (${dismissPutOff(off, now)}).` } : out;
   }
   if (!i) return { ok: false, line: `${c.named?.name ?? word} ${ticket}: desk-q does not count it as needing you, so nothing was recorded.` };
-  return answerRepoItem(i, { ticket, verb, text, now, reads });
+  return answerRepoItem(i, { ticket, verb, text, by, now, reads });
 }
 
 // Answers repo-level or step item `i` with `verb`, as recordRepoItem found it: { ok, line, message }.
-function answerRepoItem(i, { ticket, verb, text, now, reads }) {
+function answerRepoItem(i, { ticket, verb, text, by, now, reads }) {
   const say = (ok, line, message = null) => ({ ok, line: `${i.r.repo} ${ticket}: ${line}`, message });
   if (!i.actions.some(([a]) => a === verb)) return say(false, `${verb} is not an action for a ${i.kind} item (${i.actions.map(([a]) => a).join(', ')}).`);
   const offFor = putOffFor(verb === 'not-now' ? text : '');
@@ -4396,7 +4396,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   }
   if (i.kind === 'ask' && i.choice && verb !== 'done') {
     let a, wrote = null;
-    try { if (i.settles === 'standing') wrote = NR.answerNarrowed({ slug: i.r.slug, state: i.r.stateDir, id: i.id, chose: verb, now }); a = answerAsk(i.r.stateDir, i.id, { chose: verb, by: 'person', at: now }); } catch (e) { return say(false, `the choice could not be recorded (${one(e.message)}).`); }
+    try { if (i.settles === 'standing') wrote = NR.answerNarrowed({ slug: i.r.slug, state: i.r.stateDir, id: i.id, chose: verb, by, now }); a = answerAsk(i.r.stateDir, i.id, { chose: verb, by: 'person', at: now }); } catch (e) { return say(false, `the choice could not be recorded (${one(e.message)}).`); }
     return a && wrote ? say(true, `${verb}: ${wrote}, so it is off your list.`) : a ? say(true, `${verb}, recorded as your choice; the session that asked reads it (needs-you.mjs ask-status), and it is off your list.`) : say(false, 'it is no longer open: it was answered or applied already.');
   }
   if (i.kind === 'ask') {

@@ -36,7 +36,16 @@ export function narrowedRows(config) {
     (answerOf(cls, { orUnset: (id) => (id === c.row ? null : at(id)) }).answer === 'yes' ? [{ cls, row: c.row, older: c.legacy }] : []));
 }
 
-// What the repo's batches record as waiting on class `cls`: { prs, since }.
+// The class a draft's undraft record `u` (undraft.mjs undraftCall) left to the person waits on, or null: it
+// keeps no class of its own, so it is read off its act and the row its reason names.
+function classHeld(u) {
+  if (u?.call !== 'person') return null;
+  const why = String(u.why ?? '');
+  if (u.act === 'undraft') return 'undraft';
+  if (u.act === 'checks' && why.includes('config §3 ci-rerun is "')) return 'ci-rerun';
+  return u.act === 'shots' && why.includes('config §3 pr-images leaves') ? 'upload' : null;
+}
+// What the repo's batches record as waiting on class `cls`: { prs, since }, `since` when the first of them began to.
 function waitingOn(cls, batches) {
   const prs = new Set(), since = [];
   for (const { state, q } of batches) {
@@ -47,11 +56,11 @@ function waitingOn(cls, batches) {
         since.push(h.since);
       }
     }
-    if (cls === 'undraft') {
-      for (const t of Object.values(q?.tickets ?? {})) {
-        const s = prStatusOf(t);
-        if (s?.state === 'OPEN' && s.isDraft && t.undraft?.call === 'person' && String(t.undraft.why ?? '').includes(`§3 ${CLASSES.undraft.row} is "no"`)) prs.add(s.pr);
-      }
+    for (const t of Object.values(q?.tickets ?? {})) {
+      const s = prStatusOf(t);
+      if (s?.state !== 'OPEN' || !s.isDraft || classHeld(t.undraft) !== cls) continue;
+      prs.add(s.pr);
+      since.push(t.undraft.at);
     }
   }
   return { prs: [...prs].sort((a, b) => a - b), since: since.filter(Boolean).sort()[0] ?? null };
@@ -59,8 +68,8 @@ function waitingOn(cls, batches) {
 const day = (at) => new Date(at).toISOString().split('T')[0];
 const olderSaid = (r) => `${andList(r.older)} ${r.older.length === 1 ? 'is' : 'are'} yes`;
 function stopped(r, batches) {
-  const w = waitingOn(r.cls, batches);
-  const what = w.prs.length ? `, which ${andList(w.prs.map((n) => `#${n}`))} ${w.prs.length === 1 ? 'waits' : 'wait'} on now${w.since ? `, since ${day(w.since)}` : ''}` : ' (no open PR is recorded as waiting on it now)';
+  const w = waitingOn(r.cls, batches), one = w.prs.length === 1;
+  const what = w.prs.length ? `, which ${andList(w.prs.map((n) => `#${n}`))} ${one ? 'waits' : 'wait'} on now${w.since ? `, ${one ? '' : 'the first '}since ${day(w.since)}` : ''}` : '';
   return `${r.row} at no, though your ${olderSaid(r)}: it stopped desk ${DOES[r.cls]}${what}`;
 }
 
@@ -95,9 +104,11 @@ export const OPTION_SAYS = {
 };
 
 // Writes the person's answer `chose` (restore or keep) to ask `id`'s rows, each noted with it and its date.
-// A row changed since it was listed is left as it is. Throws where the config refuses one: the ask then
-// stays open, for the rows left. -> what was written, in words, or null where the ask is not open
-export function answerNarrowed({ slug, state, id, chose, now = Date.now() }) {
+// A row changed since it was listed is left as it is. Throws, writing nothing, for the decider (`by`) or a
+// worker, as desk-env refuses a worker's `row set`; and where the config refuses a row, the ask then
+// staying open for the rows left. -> what was written, in words, or null where the ask is not open
+export function answerNarrowed({ slug, state, id, chose, by = null, now = Date.now() }) {
+  if (by === 'decider' || process.env.DESK_AUTOPILOT_WORKER === '1') throw new Error('only the person answers what changes their §3 rows');
   const ask = readAsks(state).find((a) => a.id === id && a.settles === 'standing');
   if (!ask) return null;
   if (!Object.hasOwn(OPTION_SAYS, chose)) throw new Error(`"${chose}" is not restore or keep`);
