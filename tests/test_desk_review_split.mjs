@@ -113,7 +113,7 @@ t('DS-1935 AC2 the three documented probes run through codex-exec.mjs review', p
 for (const [f, l] of codexCalls) t(`DS-427 AC2 ${f}: "${l.slice(0, 50)}…" carries --skip-git-repo-check`, l.startsWith('codex exec --sandbox read-only --skip-git-repo-check '), true);
 // DS-857 AC5: the finder and refuter calls run through codex-exec.mjs review, which sets those flags
 // itself and ends the call at a timeout.
-const reviewCalls = ['phase-3-find.md', 'phase-4-refute.md'].filter((f) => read(f).split('\n').some((l) => l.startsWith('node <desk bin>/codex-exec.mjs review \'')));
+const reviewCalls = ['phase-3-find.md', 'phase-4-refute.md'].filter((f) => read(f).split('\n').some((l) => /^node <desk bin>\/codex-exec\.mjs review (?:--base origin\/<base> )?'/.test(l)));
 t('DS-857 AC5 the lever-off finder and refuter calls are codex-exec.mjs review', reviewCalls.join(' '), 'phase-3-find.md phase-4-refute.md');
 
 // DS-584: the requirements seat tags a gap code when a settled call, its own text, a same-review
