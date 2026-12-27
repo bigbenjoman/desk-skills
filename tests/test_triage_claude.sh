@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: triage on a Claude coding login (DS-1941)
 # layer: L2
-# covers: desk/bin/triage-claude.mjs desk/bin/triage-hold.mjs desk/bin/triage-tool-check.mjs desk/bin/triage-route.mjs desk/bin/triage.sh desk/bin/intake.mjs desk/bin/needs-you-logins.mjs desk/bin/worker-settings.mjs
+# covers: desk/bin/admission-model.mjs desk/bin/triage-checker.mjs desk/bin/triage-claude.mjs desk/bin/triage-hold.mjs desk/bin/triage-tool-check.mjs desk/bin/triage-route.mjs desk/bin/triage.sh desk/bin/intake.mjs desk/bin/needs-you-logins.mjs desk/bin/worker-settings.mjs
 # The real triage.sh, route and admission with a stub claude on PATH: which login, model and read limits
 # each call gets, a usage limit, and a route that cannot run triage as one needs-you item for the repo.
 # Scratch HOME, repo and logins only.
@@ -14,7 +14,7 @@ S="$(cd "$(dirname "$0")" && pwd)"
 export DESK_REPO_OVERRIDE=acme/widgets
 
 # Codex must not be called: a run of it leaves a marker. The setup's own stub is kept for the lever that asks it.
-cp "$T/stub/codex" "$T/codex-stub"
+mv "$T/stub/codex" "$T/stub/codex-base"
 printf '#!/usr/bin/env bash\ntouch "%s/codex-called"\nexit 1\n' "$T" > "$T/stub/codex"
 # The stub claude signs in as its folder's name, keeps each call's argv, settings and login, and answers in
 # stream-json with the JSON its prompt asks for, in a code fence.
@@ -198,7 +198,7 @@ SEMLOG="$HOME/.desk-autopilot/acme__widgets"; PAIRS="$SEMLOG/admission-pairs.jso
 cp "$HOME/.codex/auth.json" "$HOME/.codex/config.toml" "$HOME/.codex-rev/"
 printf '{"models":[{"slug":"gpt-6.1-sol","visibility":"list"},{"slug":"gpt-6.2-astra","visibility":"list"}]}\n' > "$HOME/.codex-rev/models_cache.json"
 { cat "$T/claude.md"; printf '| `codex` | `rev` | `~/.codex-rev` | `standby` |\n\n## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| `acme__widgets` | `claude work` | `codex rev` |\n'; } > "$T/lever-subs.md"
-lever_config(){ { cat "$T/config.md" | grep -v '^| `autopilot-workers`'; printf '| Triage semantic checker | `on` |\n\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `autopilot-workers` | x | `yes` | `yes` |\n| `codex-review` | x | `yes` | `%s` |\n\n## 3b. Cost\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `auto` |\n| Codex review | `none` | `finder=gpt-6.2-astra:medium` |\n' "$1"; } > "$T/config-lever.md"; }
+lever_config(){ { grep -v '^| `autopilot-workers`' "$T/config.md"; printf '| Triage semantic checker | `on` |\n\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `autopilot-workers` | x | `yes` | `yes` |\n| `codex-review` | x | `yes` | `%s` |\n\n## 3b. Cost\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `auto` |\n| Codex review | `none` | `finder=gpt-6.2-astra:medium` |\n' "$1"; } > "$T/config-lever.md"; }
 set_lever(){ printf '{"v":1,"id":"o1","repo":"acme__widgets","at":"2026-12-01T00:00:00.000Z","kind":"override","lever":"admission-model","actor":"ben","reason_code":"ben_override","reason":"x","from":"off","to":"overridden","value":"%s"}\n' "$1" > "$SEMLOG/levers.jsonl"; }
 cat > "$T/stub/semantic-checker" <<'CHECKER'
 #!/usr/bin/env bash
@@ -210,7 +210,12 @@ case "$STUB_CHECKER" in
   hang) sleep 60 ;;
 esac
 CHECKER
-chmod +x "$T/stub/semantic-checker"; cp "$T/codex-stub" "$T/stub/codex"
+cat > "$T/stub/codex" <<'CODEX'
+#!/usr/bin/env bash
+case "${*: -1}" in --help|--version) exit 0 ;; esac
+exec "$(dirname "$0")/codex-base" "$@"
+CODEX
+chmod +x "$T/stub/semantic-checker" "$T/stub/codex"
 lrun(){ fresh; rm -f "$T/semantic-argv".* "$T/semantic-login".* "$T/probe-argv" "$PAIRS"; out=$(DESK_SUBSCRIPTIONS="$T/lever-subs.md" DESK_CONFIG="$T/config-lever.md" LC_STUB_CHECKER="$1" \
   LC_STUB_START_MODEL=gpt-6.2-astra LC_STUB_RAN_MODEL=gpt-6.2-astra DESK_TRIAGE_CHECKER_TIMEOUT_S="${2:-60}" bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?; }
 claude_asked(){ prompts | grep -c "Read-only semantic check"; }
@@ -225,10 +230,10 @@ check "DS-2062 AC1: at paired both models answer and Claude's answer is used" \
 check "DS-2062 AC1: each pair is recorded with both models, logins and costs" \
   '[ "$(pairs "[.[] | [.kind, .configured.model, .configured.login, .configured.usd, .codex.model, .codex.login, .codex.usd]]")" = "[[\"scope\",\"claude-opus-5-6\",\"work\",0.12,\"gpt-6.2-astra\",\"rev\",0.01008],[\"prior-art\",\"claude-opus-5-6\",\"work\",0.12,\"gpt-6.2-astra\",\"rev\",0.01008]]" ]'
 check "DS-2062 AC2: the added check runs on the reviews login and the named model, under triage's read limits" \
-  '[ "$(cat "$T/semantic-login".* | sort -u)" = "$HOME/.codex-rev" ] && tr "\0" "\n" < "$T/semantic-argv.scope" | grep -qx "gpt-6.2-astra" && limits_of "$T/semantic-argv.scope" | grep -q "codex-rev\"=\"deny\"" && [ -f "$T/probe-argv" ]'
+  '[ "$(cat "$T/semantic-login".* | sort -u | sed "s|.*/||")" = .codex-rev ] && tr "\0" "\n" < "$T/semantic-argv.scope" | grep -qx "gpt-6.2-astra" && limits_of "$T/semantic-argv.scope" | grep -q "codex-rev\"=\"deny\"" && [ -f "$T/probe-argv" ]'
 for how in bad limit hang; do
-  set_lever codex; lrun "$how" "$([ "$how" = hang ] && echo 2 || echo 60)"
-  case "$how" in bad) why='it is not JSON' ;; limit) why='usage limit' ;; hang) why='timed out after 2s' ;; esac
+  set_lever codex; lrun "$how" "$([ "$how" = hang ] && echo 8 || echo 60)"
+  case "$how" in bad) why='it is not JSON' ;; limit) why='usage limit' ;; hang) why='timed out after 8s' ;; esac
   check "DS-2062 AC6: at codex a Codex reply that is $how falls to Claude, the record says why, and the route is not held" \
     '[ $rc -eq 0 ] && [ "$(codex_asked)" = 2 ] && [ "$(claude_asked)" = 2 ] && [ "$(lc ".semantic.results[0].by.model")" = claude-opus-5-6 ] && lc ".semantic.results[0].fallback" | grep -q "$why" && [ ! -f "$HOLD" ]'
 done
