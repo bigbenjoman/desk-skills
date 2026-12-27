@@ -284,7 +284,7 @@ const gapSnap = (tk, more = {}) => snap(byKey(tk), { gapHeld: new Set([tk.key]),
   t('a PR not held on gaps: none', j(routableGaps(onPr('SV-30', { undraft: null }), review(DESIGN_GAP))), '[]');
 }
 
-// ---- DS-2017 AC3: a park whose recorded condition already holds is routed to no one ----
+// ---- a park whose recorded condition already holds is routed to no one ----
 {
   const Q = 'A design call: which layout?';
   const waits = (clears) => snap(byKey(parked('SV-60', Q, { clears_when: clears })));

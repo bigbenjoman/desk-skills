@@ -277,7 +277,7 @@ const BASE_CONTAINS = 'base-contains';
   const tail = clears(s, { check: { holds: true }, 'own-merged': { pr: 7 }, 'tail-after-merge': true });
   t('its own PR merged with its ticket not done: only the after-merge steps run', j(types(tail)), j(['merge-park', 'check', 'own-merged', 'tail-after-merge']));
 }
-// DS-2017: the ticket's own merged PR is read before whose park it is, and before a capacity hold.
+// The ticket's own merged PR is read before whose park it is, and before a capacity hold.
 {
   const RUN = { kind: 'run-completed', run: 41 };
   const STEP = 'Only the code reviewer can post the --full round: lane C';
@@ -293,7 +293,9 @@ const BASE_CONTAINS = 'base-contains';
   t('DS-2017 AC1 and one the ask gate put to the person', written(clears(park({ gate: { asked: true } }), MERGED))?.[0], 'state=done');
   const gate = (answers) => types(clears(park({ gate: { asked: true }, question: 'which plan?' }), answers));
   t('DS-2017 a gate-asked park whose PR has not merged is still never requeued, and nothing is said', j(gate({ check: { holds: true } })), j(['check', 'own-merged']));
-  t('DS-2017 nor is one whose condition does not hold', j(gate({ check: { error: 'gh down' } })), j(['check']));
+  t('DS-2017 nor is one whose condition does not hold', j(gate({ check: { holds: false } })), j(['check']));
+  const down = clears(park({ gate: { asked: true }, question: 'which plan?' }), { check: { error: 'gh down' } });
+  t('DS-2017 AC6 one whose condition cannot be read stays parked, and the line says so', j([settles(down), lines(down)]), j([[], ['A: could not check "Actions run 41 completed" (gh down): left parked']]));
   t('DS-2017 with no merge, a step no worker may take is left parked, and the line gives that reason, not a lane', j([settles(clears(park(), { check: { holds: true } })), lines(clears(park(), { check: { holds: true } }))]),
     j([[], ['A: "Actions run 41 completed" holds, but its park names a step no worker may take: left parked for a person, never requeued for a headless worker']]));
   t('DS-2017 a merge from before it was sent back for more work ends no park left for a person', written(clears(park(), { ...MERGED, 'own-merged': { pr: 7, open: null, earlier: true } })), null);
@@ -339,7 +341,7 @@ const BASE_CONTAINS = 'base-contains';
     j([[], ['A: "Actions run 41 completed, conclusion success" holds, but whether its own PR merged could not be read (gh pr view 7: HTTP 502): left parked']]));
   t('DS-2017 AC6 a capacity hold too', j([settles(clears(held(), ERR)), lines(clears(held(), ERR))]), j([[], ['A: held for capacity, and whether its own PR merged could not be read (gh pr view 7: HTTP 502): left held']]));
 }
-// DS-2017: what the clears step reads of a ticket's own merge (own-merge.mjs).
+// What the clears step reads of a ticket's own merge (own-merge.mjs).
 {
   const read = (tk, { merged = 7, states = {}, open = [], mergedAt = '2026-12-09T10:00:00Z' } = {}) => ownMerge({ key: 'AB-1', branch: 'fix/AB-1', ...tk }, {
     mergedPr: () => merged, view: (n) => { if (states[n] === 'unread') throw new Error('HTTP 502'); return { state: states[n] ?? 'MERGED', mergedAt }; }, openList: (pick) => pick(open),

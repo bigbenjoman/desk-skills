@@ -3317,15 +3317,16 @@ const clearsRead = {
   // The config file as it is now, so a row /desk-setup has just set is read by this pass.
   row: (key) => E.permission(key),
   // Read after the base sync ("parks waiting on the base"), from origin as fetched now. With no batch base, the
-  // default branch is the base.
-  baseContains: (branch) => {
+  // default branch is the base. `synced` false is a read before that sync: not kept, so the one after it reads afresh.
+  baseContains: (branch, synced = true) => {
     const source = E.configValue('default-branch');
     const base = E.batchBase() ?? source;
     if (base === branch) return { holds: true };
-    const why = branch === source && baseNotSynced ? `, and the base did not sync this pass: ${baseNotSynced}` : '';
+    const why = synced && branch === source && baseNotSynced ? `, and the base did not sync this pass: ${baseNotSynced}` : '';
     // A branch deleted after its PR merged is read through that PR.
     const merged = (b) => JSON.parse(readOrThrow(`gh pr list --head ${b}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', b, '--state', 'merged', '--json', 'number,mergeCommit,headRefOid']) || '[]');
-    return cached(`base-contains:${base}:${branch}`, () => baseHasBranch((args) => shOut('git', ['-C', MAIN, ...args]), base, branch, { merged, why }));
+    const read = () => baseHasBranch((args) => shOut('git', ['-C', MAIN, ...args]), base, branch, { merged, why });
+    return synced ? cached(`base-contains:${base}:${branch}`, read) : read();
   },
   link: (l) => linkThere(cached(`links:${l.key}`, () => JSON.parse(readOrThrow(`desk-jira get ${l.key}`, 'desk-jira', ['get', l.key, '--json']))?.fields?.issuelinks), l),
   reviews: (n) => cached(`reviews:${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,reviews']))),
@@ -3620,7 +3621,7 @@ if (onJira) {
     decide: decideRouteSteps,
     handlers: {
       ...PHASE_HANDLERS,
-      check: CLEARS_HANDLERS.check,
+      check: (a, s) => (a.cond.kind === 'base-contains' ? checkCond(a.cond, { baseContains: (b) => clearsRead.baseContains(b, false) }) : CLEARS_HANDLERS.check(a, s)),
       assignee: (a) => assignedToPerson(a.key),
       'ticket-text': (a) => readTicketText(a.key),
       'resolve-user': (a) => resolveAccount(a.name),

@@ -141,7 +141,7 @@ parked R-1 A "waiting on e2e run 41048026730" "run 41048026730 completed"; run 4
 parked R-2 A "waiting on e2e run 41048026731" "run 41048026731 completed"; run 41048026731 in_progress ""
 parked R-3 A "waiting on e2e run 41048026732" "run 41048026732 completed"
 parked W-1 B "waiting on review of #706" "pr 706 ready"; pr 706 OPEN false; echo '{"number":707,"author":{"login":"me"}}' > "$T/gh/merged-feat_W-1"; pr 707 MERGED false
-# DS-2017: tickets whose own PR merged: parked on a step routed to someone else, held for capacity, with
+# Tickets whose own PR merged: parked on a step routed to someone else, held for capacity, with
 # another PR of its own open, and with a PR that cannot be read.
 STEP="Only the code reviewer can post the --full round: lane C"
 parked M-1 A "$STEP" "run 41048026730 completed"; q set M-1 result.pr=7001; pr 7001 MERGED false; jira M-1 "In Review" indeterminate

@@ -305,6 +305,40 @@ check "DS-542 AC4 the merge is aborted: nothing pushed, the base worktree clean"
 check "DS-542 AC4 the pass says why the base did not sync, on the base and on the park" \
   '[[ "$out" == *"base sync: merging main into feat/x conflicts, nothing pushed. Conflicting files: a.txt"* ]] && [[ "$out" == *"W-3: waiting on \"the batch base contains main\" (feat/x is 3 commit(s) behind main, and the base did not sync this pass: merging main into feat/x conflicts"*"): left parked"* ]]'
 
+# A park waiting on the base whose step is another role's: the routed steps read the base before the sync,
+# so the step is routed while the base is behind, and the sync's own read of the same park is a fresh one.
+cat > "$T/stub/desk-jira" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/jira-calls"
+case "\$1" in
+  get) printf '{"key":"%s","fields":{"summary":"Pricing card","description":"","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"acc-me","displayName":"someone"}}}\n' "\$2" ;;
+  comments) echo '[]' ;;
+  users) printf 'acc-joni\tJoni Park\n' ;;
+esac
+exit 0
+EOF
+chmod +x "$T/stub/desk-jira"
+QR="Which layout should the card use once main is merged into feat/x? This is a design call."
+# routepark: RT-1 parked on that step in the case fresh just made, with a Designer to route it to.
+routepark(){
+  printf '| `jira-route` | Route a step to its owner | `ask` | `yes` |\n' >> "$C/config.md"
+  printf '\n## 1. Identity\n| Field | Value |\n|---|---|\n| Name | `Avi Tester` |\n| Jira account id | `acc-me` |\n' >> "$C/config.md"
+  printf '\n## 4. Tooling\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n| Ticket key pattern | `RT-[0-9]+` |\n| Designer | `Joni Park` |\n' >> "$C/config.md"
+  node "$B/queue.mjs" set-batch concurrency=0 >/dev/null; node "$B/queue.mjs" set T-1 state=done >/dev/null
+  waitpark RT-1 "$QR"; : > "$T/jira-calls"
+}
+routes(){ grep -c "^assign RT-1 acc-joni" "$T/jira-calls" || true; }
+fresh broute; conflict; routepark; pass
+check "DS-2017 AC3 a step whose park waits on a base that cannot sync is routed, and its condition is read" \
+  '[ "$(routes)" = 1 ] && [ "$(jq -r ".tickets[\"RT-1\"].park.routed.to" "$DESK_QUEUE")" = "Joni Park" ] && [[ "$out" != *"its step was not routed"* ]]'
+fresh brouteclear; routepark; pass
+check "DS-2017 the sync that clears such a park requeues it in the same pass, the read before it not kept" \
+  'origin_has_main && [ "$(routes)" = 1 ] && [ "$(jq -r ".tickets[\"RT-1\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"RT-1: \"the batch base contains main\" holds: requeued"* ]]'
+fresh brouteheld; git -C "$C/repo" push -q origin main:feat/x; routepark; pass
+check "DS-2017 AC3 with main already in the base, the step is routed to no one" \
+  '[ "$(routes)" = 0 ] && [ "$(jq -r ".tickets[\"RT-1\"].state" "$DESK_QUEUE")" = triaged ]'
+rm -f "$T/stub/desk-jira"
+
 # DS-594 AC2: an epic batch whose base another worktree holds still opens its epic PR once every child
 # has merged (the DS-508 gh stub above serves it).
 fresh epic594; epicrows; rm -f "$T/ep"/*; : > "$T/ghlog"

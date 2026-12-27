@@ -26,11 +26,11 @@ export function mergedOf(t, { view, onBranch, logins }) {
   return notOwnPr(t, { pr: found.number, branch: t.branch, author: found.author?.login ?? null }, logins) ? null : Number(found.number);
 }
 
-export function ownMerge(t, { mergedPr, view, openList, openOf = openPrOf }) {
+export function ownMerge(t, { mergedPr, view, openList }) {
   try {
     const pr = mergedPr(t);
     if (pr == null) return { pr: null };
-    const other = openOf(t, { pr, how: 'merged', read: (n) => view(n).state });
+    const other = openPrOf(t, { pr, how: 'merged', read: (n) => view(n).state });
     if (other?.unread) return { error: `PR #${other.pr} could not be read` };
     // By branch alone: another ticket's PR often names this key in its title.
     const names = prNames(t.key);

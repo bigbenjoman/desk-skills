@@ -222,7 +222,8 @@ function* settleClear(t, s) {
     return;
   }
   const r = yield { type: 'check', key: t.key, cond: c };
-  if (asked && !r.holds) return;
+  const unread = () => say(t.key, 'clears', `${t.key}: could not check "${cond}" (${r.error}): left parked`);
+  if (asked && !r.holds) { if (r.error) yield unread(); return; }
   // A park the person has answered since it parked is theirs settled: its check usually measures what
   // the answered worker is about to do (a sign-off the worker writes, a check its push turns green), so
   // one that does not hold yet is not waited on, or the answer never reaches a worker. Not a lane left
@@ -239,7 +240,7 @@ function* settleClear(t, s) {
     yield* requeueCleared(t, what, `${t.key}: parked on "${cond}", which holds only its merge`, s);
     return;
   }
-  if (r.error) { yield say(t.key, 'clears', `${t.key}: could not check "${cond}" (${r.error}): left parked`); return; }
+  if (r.error) { yield unread(); return; }
   // A condition that can never hold no longer moves by itself: recorded none, so needs-you puts the park
   // to the person with why (park.stale).
   if (r.never) {
