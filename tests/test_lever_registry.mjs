@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { scratch } from './scratch.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, startScoped, repoValuesOf } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, BALANCED_TIME, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, startScoped, repoValuesOf } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, leverRow, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -175,6 +175,7 @@ t('AC5 fix tries and parks rate ratio below 1.25', GUARDRAILS['fix-tries-parks']
 t('AC5 fix tries and parks exclude quota and dependency wait', GUARDRAILS['fix-tries-parks'].excludes.join(', '), 'quota, dependency wait');
 t('AC5 the other guardrails', ['ci-reds', 'review-p0-p1', 'post-merge'].every((k) => GUARDRAILS[k].margin.max_rate_ratio === 1.25), true);
 t('AC5 decision rule', `${DECISION_RULE.probability} ${DECISION_RULE.cost_ratio_max} ${DECISION_RULE.min_per_arm['low-risk']} ${DECISION_RULE.min_per_arm['quality-risk']} ${DECISION_RULE.max_per_arm}`, '0.9 1 30 40 150');
+t('DS-2060 AC2 the balanced time test holds from a 90% chance of more than 25% longer, and the rule\'s own bound stays 1.05', `${BALANCED_TIME.probability} ${BALANCED_TIME.slower_ratio} ${DECISION_RULE.time_ratio_max}`, '0.9 1.25 1.05');
 
 // The rest of each entry: trips and ramps.
 t('every lever reverts on a post-merge revert', Object.values(REGISTRY).every((l) => l.trips.some((x) => x.id === 'post-merge-revert')), true);

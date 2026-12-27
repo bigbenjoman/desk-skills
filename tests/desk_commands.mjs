@@ -159,6 +159,7 @@ export const COMMANDS = Object.freeze({
   'job-token.mjs': { lever: R, take: W, release: W },
   'leases.mjs': { acquire: W, renew: W, release: W, 'force-release': W, reset: W, list: R, mode: R },
   'lever-pin.mjs': { env: R, values: R },
+  'lever-time-replay.mjs': { '': R },
   'levers-auto.mjs': { assign: W, rollback: W, evaluate: W },
   'levers-evaluate.mjs': { '': W },
   'levers-refresh.mjs': { '': R },

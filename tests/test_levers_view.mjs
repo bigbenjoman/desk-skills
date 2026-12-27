@@ -807,6 +807,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1070 AC5 a lever\'s evidence carries median time on each side', `${c.hours.on} ${c.hours.off} ${c.label} ${c.n}`, '5.4 6 no slower than off 31');
   t('DS-1070 AC5 below the minimum sample, as cost', `${V.timeView({ ratio: 1.2, lo90: 1.1, hi90: 1.3, n: { on: 12, off: 40 } }, 30).label}`, 'too early: 12 of 30');
   t('DS-1070 AC5 a time interval over the margin can\'t rule out slower', V.timeView({ lo90: 0.98, hi90: 1.12, n: { on: 31, off: 31 } }, 30).verdict, 'cant_rule_out_slower');
+  t('DS-2060 AC2 an estimate on the balanced test is worded by its chance of being slower', [0.4, 0.9, null].map((p_slower) => V.timeView({ lo90: 0.98, hi90: 1.4, margin: 1.25, test: 'balanced', p_slower, n: { on: 31, off: 31 } }, 30).label).join(' | '),
+    'not shown to be over 25% slower | likely over 25% slower | no interval recorded');
   t('DS-1070 AC6 the verdict line names time', `${v.line.state} ${v.line.time} ${v.line.faster_pct}`, 'working faster 37.5');
   // The Overview's verdict, as DS-1069 words it: whole percentages, from the line's figures.
   const page = renderPage(v);

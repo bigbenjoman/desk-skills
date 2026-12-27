@@ -38,6 +38,10 @@ export const DECISION_RULE = Object.freeze({
   cooldown_days: 7,
   revert_min_per_arm: 10,
 });
+// The rule's time test, picked per repo by config §3b "Lever time test". `current` needs the time ratio's
+// upper bound below `time_ratio_max`; `balanced` holds a lever for time only where the ratio is above
+// `slower_ratio` with at least this probability. Either needs the layer's minimum of timed tickets per arm.
+export const BALANCED_TIME = Object.freeze({ slower_ratio: 1.25, probability: 0.9 });
 
 // Guardrails, judged per repo. A rate-ratio margin is the lever arm's rate over the off arm's.
 export const GUARDRAILS = Object.freeze({

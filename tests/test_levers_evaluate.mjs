@@ -2121,6 +2121,89 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-2031 the evidence file holds the open tickets, and a recount leaves them out', [jsonl(join(stateOf(H), h.evidence_file)).filter((r) => r.open && r.state === 'running').length, got.before, got.after], [30, { on: 30, off: 30 }, { on: 30, off: 30 }]);
 }
 
+// ---- DS-2060: config §3b "Lever time test" picks how time is judged ------------------------------------------------------
+{
+  // Both arms' tickets take the same wide spread of hours, the lever's `times` as long.
+  const spread = (times) => (i) => ({ start_records: [{ at: new Date(Date.parse(at(-14)) - (2 + ((i * 7) % 30) * 2) * times * 3_600_000).toISOString(), system_bytes: 1000, prompt_bytes: 100 }] });
+  const timed = (slug, times) => arms(slug, initial(slug), 30, (i) => ({ ...better.on(i), ...spread(times)(i) }), (i) => ({ denials: 1, ...spread(1)(i) }));
+  const on = (slug, times, timeTest) => ({ ...repo(slug, timed(slug, times)), ...(timeTest ? { timeTest } : {}) });
+
+  // AC1: a repo at `current` gets the rows one with no setting gets, to the byte.
+  const same = 'acme__time-current';
+  const sameRows = timed(same, 1);
+  const rowsAt = (timeTest) => {
+    rmSync(stateOf(same), { recursive: true, force: true });
+    run([{ ...repo(same, sameRows), ...(timeTest ? { timeTest } : {}) }]);
+    return readFileSync(join(stateOf(same), 'lever-evals.jsonl'), 'utf8');
+  };
+  const unset = rowsAt(null);
+  t('DS-2060 AC1 at current every row is what it is with the setting unset', rowsAt('current') === unset, true);
+  t('DS-2060 AC1 and carries nothing of the balanced test', [/p_slower|"test"/.test(unset), wrappersRow(same).time.margin, wrappersRow(same).decision], [false, 1.05, 'hold']);
+
+  // AC2, two repos in one pool, each judged on its own setting.
+  const [bal, cur, slow] = ['acme__time-balanced', 'acme__time-beside', 'acme__time-slow'];
+  run([on(bal, 1, 'balanced'), on(cur, 1)]);
+  t('DS-2060 AC2 a lever that does not change time is adopted at balanced, and held at current on the same pool',
+    [wrappersRow(bal).decision, wrappersRow(cur).decision, /does not rule out 1\.05× slower/.test(wrappersRow(cur).reason)], ['adopt', 'hold', true]);
+  t('DS-2060 AC2 the balanced row carries its margin and the probability it judged', [wrappersRow(bal).time.test, wrappersRow(bal).time.margin, wrappersRow(bal).time.p_slower < 0.9, 'p_slower' in wrappersRow(cur).time], ['balanced', 1.25, true, false]);
+  run([on(slow, 3, 'balanced')]);
+  t('DS-2060 AC2 one that takes three times as long is held for time', [wrappersRow(slow).decision, wrappersRow(slow).time.p_slower >= 0.9, /^time per ticket ratio .* is above 1\.25× with \d+(\.\d)?% probability$/.test(wrappersRow(slow).reason)], ['hold', true, true]);
+  const balanced = (p_slower, o = {}) => ({ ratio: 1.3, lo90: 1, hi90: 1.7, margin: 1.25, test: 'balanced', p_slower, hours: { on: 7.8, off: 6 }, n: { on: 40, off: 40 }, ...o });
+  t('DS-2060 AC2 it holds from a 90% chance and not below', [0.8975, 0.9].map((p) => decide({ ...base, ...good, time: balanced(p) }).decision), ['adopt', 'hold']);
+  t('DS-2060 AC2 a ratio with no figure is not passed', decide({ ...base, ...good, time: balanced(null) }).decision, 'hold');
+  t('DS-2060 AC2 at the maximum sample a lever slow on the balanced test is turned off', decide({ ...base, ...good, n: { on: 150, off: 150 }, time: balanced(0.95, { n: { on: 150, off: 150 } }) }).decision, 'revert');
+
+  // AC3 and AC4: what else stands in an adopt's way is the same on either setting.
+  const both = (o) => [good.time, balanced(0.1)].map((time) => { const d = decide({ ...base, ...good, time, ...o }); return [d.decision, d.reason_code, d.reason]; });
+  const few = [good.time, balanced(0)].map((x) => decide({ ...base, ...good, time: { ...x, n: { on: 40, off: 29 } } }));
+  t('DS-2060 AC3 too few timed tickets on a side is not adopted on either setting', few.map((d) => [d.decision, d.reason]), Array(2).fill(['hold', 'time per ticket has 29 of 30 timed tickets in the smaller arm, so desk cannot rule out slower tickets']));
+  const others = {
+    'an unmet mechanism': { mechanism: { ...good.mechanism, p_benefit: 0.5 } }, 'no registered minimum': { mechanism: { ...good.mechanism, min_benefit: null, p_benefit: null } },
+    'a cost not ruled out': { cost: { ratio: 1, lo90: 0.9, hi90: 1.1 } }, 'a guardrail only watching': { guardrails: [{ name: 'ci-reds', status: 'watching' }] },
+    'no audit recorded': { audits: { recorded: 0, pending: 0 } }, 'an audit pending': { audits: { recorded: 1, pending: 1 } }, 'an audit P0': { state: 'reverted', auditP0: true, audits: { recorded: 1, pending: 0 } },
+  };
+  for (const [what, o] of Object.entries(others)) {
+    const [a, b] = both(o);
+    t(`DS-2060 AC4 ${what} holds the lever with the same words on either setting`, [b, b[0]], [a, 'hold']);
+  }
+
+  // The daily run reads each repo's own row.
+  const cfg = join(T, 'config-time');
+  const dueRoot = join(T, 'home', '.desk-autopilot');
+  const due = { 'acme__due-balanced': '| Lever time test | `current` | `balanced` |\n', 'acme__due-unset': '', 'acme__due-wrong': '| Lever time test | `current` | `loose` |\n' };
+  for (const [slug, line] of Object.entries(due)) {
+    mkdirSync(join(cfg, 'repos', slug), { recursive: true });
+    writeFileSync(join(cfg, 'repos', slug, 'config.md'), `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`${slug.replace('__', '/')}\` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | \`none\` | \`auto\` |\n${line}`);
+  }
+  const dueRepos = Object.fromEntries(Object.keys(due).map((slug) => [slug, repo(slug, timed(slug, 1))]));
+  rmSync(join(dueRoot, 'levers', 'pooled-evals.jsonl'), { force: true });
+  const ran = evaluateDue({ now: NOW, configRoot: cfg, tz: 'UTC', calls: [], rowsFor: ({ slug }) => dueRepos[slug] });
+  t('DS-2060 the daily run judges a repo on its own Lever time test row, current where it is unset or no setting desk knows',
+    [ran.status, ...Object.keys(due).map((slug) => wrappersRow(slug).time.test ?? 'current')], ['ran', 'balanced', 'current', 'current']);
+
+  // AC5: the replay, on evidence files as an evaluation writes them.
+  const { recordedTickets, replay, replayLines } = await import('../desk/bin/lever-time-replay.mjs');
+  const RP = join(T, 'replay-state');
+  mkdirSync(join(RP, 'levers-evidence'), { recursive: true });
+  const evidence = (day, lever, rows) => writeFileSync(join(RP, 'levers-evidence', `evl_${day}_r_${lever}.jsonl`), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const ticket = (i, o = {}) => ({ slug: 'r', batch: null, key: `R-${i}`, admitted_at: at(-20), merged_at: at(-14), ...spread(1)(i), ...o });
+  evidence('2026-12-01', 'memory', [...Array.from({ length: 30 }, (_, i) => ticket(i)), ticket(30, { merged_at: null, open: true })]);
+  evidence('2026-12-02', 'wrappers', [ticket(0, { excluded: 'fp_reset' }), ticket(30), ticket(31, { excluded: 'pin_mismatch' }), ticket(32, { merged_at: null, open: true })]);
+  const tickets = recordedTickets([RP, join(T, 'no-such-state')]);
+  t('DS-2060 AC5 each recorded ticket is read once: as last counted, else left out by why', [tickets.used.length, tickets.left], [31, { pin_mismatch: 1, not_merged: 1 }]);
+  const lines = replayLines(tickets, { seed: 's', trials: 4 });
+  t('DS-2060 AC5 it prints the tickets used and left out', lines[0], 'tickets: 31 used, 2 left out (1 not merged, 1 pin mismatch)');
+  t('DS-2060 AC5 a fixed seed prints the same figures', replayLines(tickets, { seed: 's', trials: 4 }), lines);
+  t('DS-2060 AC5 for both settings, each effect and each minimum, how often it passes, is held and is turned off',
+    [lines.filter((l) => /^ {2}(current|balanced) +by +\d+ a side: passed +\d+% {2}held +\d+% {2}turned off +\d+%$/.test(l)).length, lines.filter((l) => /levers, (no effect on time|60% slower)$/.test(l))],
+    [16, ['low-risk levers, no effect on time', 'low-risk levers, 60% slower', 'quality-risk and factorial levers, no effect on time', 'quality-risk and factorial levers, 60% slower']]);
+  // Tickets that all take the same hours leave no chance in it: no effect passes either, 60% slower neither.
+  const flat = replay([{ slug: 'r', hours: 5 }], { seed: 's', trials: 1 });
+  t('DS-2060 AC5 with no spread in the hours, no effect always passes and 60% slower is held, then turned off',
+    flat.map((r) => [r.looks[0], r.looks.at(-1)].map((l) => (l.passed ? 'passed' : l.held ? 'held' : 'off')).join(' ')), Array(2).fill(['passed passed', 'passed passed', 'held off', 'held off']).flat());
+  t('DS-2060 AC5 with no recorded ticket it says so', replayLines({ used: [], left: {} }), ['tickets: 0 used, 0 left out', 'no recorded ticket has a time, so there is nothing to replay']);
+}
+
 rmSync(T, { recursive: true, force: true });
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');

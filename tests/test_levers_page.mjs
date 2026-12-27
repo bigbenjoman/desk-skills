@@ -12,6 +12,7 @@ const j = (v) => JSON.stringify(v);
 process.env.HOME = scratch('levers-page-home-');
 const V = await import('../desk/bin/levers-view.mjs');
 const P = await import('../desk/bin/levers-page.mjs');
+const { REGISTRY } = await import('../desk/bin/lever-registry.mjs');
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -689,6 +690,13 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('DS-1437 AC7 each arm\'s tickets, starts, bytes per start and change against the baseline',
     [rowIn(sec, 'config (baseline)').includes(cellsN('30', '90', '60,000', '—')), rowIn(sec, 'diet').includes(cellsN('30', '84', '45,000', '−25%'))].join(' '), 'true true');
   t('DS-1437 AC7 no other lever page has the table', Object.entries(pages).filter(([f, h]) => f !== 'lever-start-text.html' && h.includes('id="start-text-h"')).length, 0);
+}
+{
+  // DS-2060 AC6: a lever with no minimum saving registered says it cannot be adopted, tested here or not.
+  const line = 'No minimum saving is set for this lever, so it can’t be adopted until one is.';
+  const unset = Object.values(REGISTRY).filter((l) => l.mechanism.minimum == null).map((l) => `lever-${l.name}.html`).sort();
+  const saying = (pages) => Object.entries(pages).filter(([f, h]) => f.startsWith('lever-') && mainOf(h).includes(line)).map(([f]) => f).sort();
+  t('DS-2060 AC6 each lever with no minimum says so on its page, and no other does', [saying(pSix).join(' ') === unset.join(' '), saying(pToday).join(' ') === unset.join(' '), unset.includes('lever-failure-class.html'), unset.includes('lever-memory.html')].join(' '), 'true true true false');
 }
 {
   // DS-1453 AC10: each check shows its sequential statistic against its boundary.
