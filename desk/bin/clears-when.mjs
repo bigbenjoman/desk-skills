@@ -64,6 +64,7 @@
 
 import { homedir } from 'node:os';
 import { join, posix } from 'node:path';
+import { cutText } from './cut-text.mjs';
 import { isMain } from './is-main.mjs';
 import { isRealDay } from './machine.mjs';
 
@@ -293,6 +294,20 @@ export function parseClearsWhen(raw, { here = null } = {}) {
   const file = /^(.+?)\s+exists$/i.exec(s)?.[1];
   const hint = file && !/^file\s/i.test(s) ? ` (for a file, write "file ${file} exists")` : '';
   return { ok: false, why: `"${s}" is not one of: ${CLEARS_WHEN_FORMS}${hint}` };
+}
+
+// A follow step's `clears_when` as written (harvest.mjs followOnIn), in the forms a park takes: { cond,
+// why }. cond is null for none given, and { kind: unreadable, text } with `why` for one no pass can check
+// for a merged ticket: not a form, or one that needs the ticket's worktree or a parked worker's lock.
+const NOT_A_STEPS = { 'push-ok': 'a pass pushes only a parked ticket\'s branch', [LOCK_KIND]: 'only a parked worker waits on a lock slot' };
+export function stepCond(raw) {
+  if (raw == null) return { cond: null };
+  const text = cutText(typeof raw === 'string' ? raw.trim() : JSON.stringify(raw), 200);
+  const p = typeof raw === 'string' ? parseClearsWhen(raw) : { ok: false, why: `${text} is not a line of text` };
+  if (p.ok && p.cond.kind === 'none') return { cond: null };
+  const why = !p.ok ? p.why : NOT_A_STEPS[p.cond.kind]
+    ?? (p.cond.kind === 'file-exists' && p.cond.root === 'worktree' ? 'a merged ticket\'s worktree is removed: name an absolute path or $DESK_STATE/<path>' : null);
+  return why ? { cond: { kind: UNREADABLE, text }, why } : { cond: p.cond };
 }
 
 // The check a worker runs on its line before it ends: {ok, text}, the text naming what it reads as, or
