@@ -11,26 +11,25 @@
 //   missing        one of them recorded nothing it quoted, or a P0 or P1 that names no file
 // The next review is the first round recorded after the repair at another head, and before the ticket's next
 // review repair (findings.mjs roundRows). Its findings are those of its results file kept in the batch's
-// state folder, or those the next review repair quoted at that head. One neither holds is not known, and is
-// in no rate. A repair's dollars are its worker's start and what carried it on (rework.mjs ticketTries); one
+// state folder, or those the next review repair quoted at that head. One neither holds, or that cannot be
+// told from a round recovered with no time of its own, is not known, and is in no rate. A repair's dollars are its worker's start and what carried it on (rework.mjs ticketTries); one
 // with no start here, or whose cost was not recorded, is not known either.
 // A case is no proof the two findings shared a cause. It reads only local records, makes no GitHub call and
 // writes nothing. The figures are the ledger's kind, so they stay on this computer.
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { recordedRounds } from './duplicate-rounds.mjs';
+import { keptResults } from './findings-backfill.mjs';
 import { findingFile, quoted, secondReview, sharedFiles, trySnapshot } from './fix-tries.mjs';
 import { everyRepo, parseArgs, plural, readTickets, ticketMatches, usd } from './fix-try-inventory.mjs';
 import { columns } from './machine.mjs';
+import { sameHead } from './merge-log.mjs';
 import { matchedUsd } from './pass/fix-tries-run.mjs';
 import { verdictModule } from './review-verdict.mjs';
 
 const { tally, savedRound } = verdictModule;
 const ms = (iso) => Date.parse(iso ?? '');
 const sameTry = (a, b) => a.at === b.at && a.kind === b.kind && a.head === b.head;
-const sameSha = (a, b) => !!a && !!b && (String(a).startsWith(b) || String(b).startsWith(a));
 
 // Why `pair` (secondReview's) cannot be read by the rule where it names no shared file, or null.
 function missingWhy({ before, now }) {
@@ -41,33 +40,34 @@ function missingWhy({ before, now }) {
 }
 
 // The P0s and P1s round `row` of ticket `key` counted, as findings with their file:line, from the results
-// file kept in one of its `states`, or null where none is of its commit, round and counts.
+// file kept in one of its `states`, or null where none, or more than one review's, is of its commit, round,
+// counts and, where it recorded one, review id.
 function savedBlocking(states, key, row) {
-  for (const state of states) {
-    const dir = join(state, 'reviews', key);
-    let names = [];
-    try { names = readdirSync(dir).filter((n) => /^desk-review-results-.*\.json$/.test(n)); } catch { continue; /* none kept */ }
-    for (const n of names) {
-      try {
-        const r = JSON.parse(readFileSync(join(dir, n), 'utf8'));
-        if (!sameSha(r.sha, row.head) || r.round !== row.round) continue;
-        const got = tally(savedRound(r));
-        if (got.n.p0 === row.p0 && got.n.p1 === row.p1) return got.checks.filter((c) => c.severity !== 'P2').map((c) => ({ text: c.where ?? '' }));
-      } catch { /* not readable as a round: another may be */ }
-    }
+  const fits = new Map();
+  for (const { run, results: r } of states.flatMap((state) => keptResults(state, key))) {
+    if (!sameHead(r?.sha, row.head) || r.round !== row.round || (row.review_run && row.review_run !== run)) continue;
+    try {
+      const got = tally(savedRound(r));
+      // A verdict given again for an accepted gap is kept as a copy of its round's results.
+      if (got.n.p0 === row.p0 && got.n.p1 === row.p1) fits.set(run.replace(/-accepted$/, ''), got.checks.filter((c) => c.severity !== 'P2').map((c) => ({ text: c.where ?? '' })));
+    } catch { /* not readable as a round: another may be */ }
   }
-  return null;
+  return fits.size === 1 ? [...fits.values()][0] : null;
 }
 
 // Whether the review after repair `x` found a P0 or P1 in one of `files`: true, false, or null where that is
-// not known. `tries` are its ticket's, `rows` its recorded rounds.
+// not known. `tries` are its ticket's, `rows` its recorded rounds. A round recovered later (findings-backfill.mjs)
+// may hold no time of its own, only the recovery's: at a head no try up to `x` was sent at, it may be the next
+// one, so no recorded round is taken as it.
 function foundAgain(x, files, { key, states, tries, rows }) {
   const next = tries.filter((y) => y.kind === 'review' && !y.withdrawn && ms(y.at) > ms(x.at)).sort((a, b) => ms(a.at) - ms(b.at))[0];
-  const row = rows.map((r) => ({ ...r, at: ms(r.fingerprint?.started ?? r.at) }))
-    .filter((r) => !r.carried && r.at > ms(x.at) && !sameSha(r.head, x.head) && !(next && r.at > ms(next.at)))
-    .sort((a, b) => a.at - b.at)[0];
+  const before = tries.filter((y) => !(ms(y.at) > ms(x.at)));
+  const later = rows.map((r) => ({ ...r, at: r.backfilled && !r.fingerprint?.started ? null : ms(r.fingerprint?.started ?? r.at) }))
+    .filter((r) => !r.carried && !before.some((y) => sameHead(r.head, y.head)));
+  const row = later.some((r) => r.at == null) ? null
+    : later.filter((r) => r.at > ms(x.at) && !(next && r.at > ms(next.at))).sort((a, b) => a.at - b.at)[0];
   if (row && !row.p0 && !row.p1) return false;
-  const quotes = next && next.head !== x.head && quoted(next) && (!row || sameSha(row.head, next.head)) ? trySnapshot(next).findings : null;
+  const quotes = next && next.head !== x.head && quoted(next) && (!row || sameHead(row.head, next.head)) ? trySnapshot(next).findings : null;
   const found = (row && savedBlocking(states, key, row)) ?? quotes;
   if (!found) return null;
   if (found.some((f) => files.includes(findingFile(f)))) return true;

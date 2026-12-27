@@ -21,14 +21,17 @@ const review = (head, at, findings, o = {}) => ({ try: 1, kind: 'review', head: 
 const PAY = [p1('`src/pay.ts:12` the refund skips a held order')], PAY2 = [p1('src/pay.ts:80 the credit skips a held order', 'P0')], TAX = [p1('src/tax.ts:4 rate rounded twice')];
 const pair = (now = PAY2, before = PAY) => [review('a', day(5, 1), before), review('b', day(5, 5), now)];
 
-// Round 2 or later of a review at `head`, as findings.mjs records it, and its results file.
-const round = (key, head, at, { p0 = 0, p1: n = 0, carried = false, where = null } = {}) => {
-  const run = `${head}-${key.toLowerCase()}`;
-  writeFileSync(join(state, 'workers', `${key}.findings.jsonl`), `${JSON.stringify({ ticket: key, round: 1, reviewer: 'pr', head: sha(head), p0, p1: n, p2: 0, fixed: 0, carried, review_run: run, at })}\n`, { flag: 'a' });
-  if (!where) return;
+// The results file of review `run`, round 3 at `head`.
+const results = (key, head, run, where) => {
   mkdirSync(join(state, 'reviews', key), { recursive: true });
-  writeFileSync(join(state, 'reviews', key, `desk-review-results-${run}.json`), JSON.stringify({ sha: sha(head), round: 1, gaps: 0, skipped_files: 0, codex: null, seats: [{ role: 'correctness', agent: 'x', vendor: 'claude', status: 'ran' }],
+  writeFileSync(join(state, 'reviews', key, `desk-review-results-${run}.json`), JSON.stringify({ sha: sha(head), round: 3, since: sha('b'), gaps: 0, skipped_files: 0, seats: [{ role: 'correctness', agent: 'x', vendor: 'claude', status: 'ran' }],
     findings: where.map(([severity, at, result = 'CONFIRMED'], i) => ({ id: `F${i}`, seat: 'correctness', severity, where: at, title: 'x', result, semantic: true })) }));
+};
+// Round 3 of a review at `head`, as findings.mjs records it, and its results file. `o` adds to its line.
+const round = (key, head, at, { p0 = 0, p1: n = 0, where = null, ...o } = {}) => {
+  const run = `${head}-${key.toLowerCase()}`;
+  writeFileSync(join(state, 'workers', `${key}.findings.jsonl`), `${JSON.stringify({ ticket: key, round: 3, reviewer: 'pr', head: sha(head), p0, p1: n, p2: 0, fixed: 0, carried: false, review_run: run, at, ...o })}\n`, { flag: 'a' });
+  if (where) results(key, head, run, where);
 };
 // A worker's start for each time given, costing the dollars given, in its own log round.
 const starts = (key, ...runs) => runs.forEach(([at, usd], i) => writeFileSync(join(state, 'logs', `${key}.log${i === runs.length - 1 ? '' : `.round${i + 1}`}`), [
@@ -46,6 +49,13 @@ const TICKETS = {
   'A-4': [...pair(), review('c', day(5, 9), PAY)],
   // No review is recorded after it.
   'A-5': pair(),
+  // The first repair's review was recovered after the next one ran, which was clean.
+  'A-6': pair(),
+  // The only later review was recovered, so when it ran is not known.
+  'A-7': pair(),
+  // Two reviews' results are of one commit, round and counts: its line names its own, or names none.
+  'A-8': pair(),
+  'A-9': pair(),
   'B-1': pair(TAX),
   'B-2': pair([p1('src/pay.ts:80 unused export', 'P2')]),
   // Only one is the pass's own: the first was withdrawn, or the second is the person's.
@@ -63,6 +73,13 @@ round('A-3', 'c', day(5, 8), { p1: 1, where: [['P1', 'src/tax.ts:9'], ['P0', 'sr
 round('A-4', 'd', day(5, 7), { carried: true });
 round('A-4', 'c', day(5, 8), { p1: 1 });
 round('A-5', 'b', day(5, 6), { p1: 1 });
+round('A-6', 'a', day(5, 7), { p1: 1, where: [['P1', 'src/pay.ts:12']], backfilled: true });
+round('A-6', 'c', day(5, 8));
+round('A-7', 'c', day(5, 8), { p1: 1, where: [['P1', 'src/pay.ts:90']], backfilled: true });
+for (const [key, o] of [['A-8', {}], ['A-9', { review_run: null }]]) {
+  results(key, 'c', 'a-self', [['P1', 'src/tax.ts:9']]);
+  round(key, 'c', day(5, 8), { p1: 1, where: [['P1', 'src/pay.ts:90']], ...o });
+}
 
 const queue = join(T, 'queue.json');
 const added = { state: 'done', added_at: '2026-01-01T00:00:00Z' };
@@ -76,17 +93,17 @@ const of = (p) => got.repairs.filter((r) => r.ticket.startsWith(p));
 
 t('AC5 the cases are the ones whose brief asks, by the same rule', of('').filter((r) => r.files.length).map((r) => r.ticket),
   Object.entries(TICKETS).filter(([key, tries]) => key !== 'O-1' && sharedCauseBrief({ key, fix: tries[1], fix_tries: tries.slice(0, 2) }).length).map(([key]) => key));
-t('AC5 each names its file', of('A').map((r) => r.files), Array(5).fill(['src/pay.ts']));
-t('AC5 whether the next review found another P0 or P1 in that file, null where that is not known', of('A').map((r) => [r.ticket, r.again]), [['A-1', true], ['A-2', false], ['A-3', false], ['A-4', true], ['A-5', null]]);
+t('AC5 each names its file', of('A').map((r) => r.files), Array(9).fill(['src/pay.ts']));
+t('AC5 whether the next review found another P0 or P1 in that file, null where that is not known', of('A').map((r) => [r.ticket, r.again]), [['A-1', true], ['A-2', false], ['A-3', false], ['A-4', true], ['A-5', null], ['A-6', false], ['A-7', null], ['A-8', true], ['A-9', null]]);
 t('AC5 what the repair and the one before it cost, null where not known', of('A').slice(0, 2).map((r) => [r.cost, r.before]), [[3, 2], [null, null]]);
 t('AC5 one in other files, or quoting a P2, is no case and misses nothing; one not the pass\'s second is not listed', of('B').map((r) => [r.ticket, r.files, r.missing]), [['B-1', [], null], ['B-2', [], null]]);
 t('AC5 those with missing records, and why', of('M').map((r) => [r.ticket, r.missing]), [['M-1', 'it recorded nothing it quoted'], ['M-2', 'the repair before it recorded nothing it quoted'], ['M-3', 'a P0 or P1 it or the repair before it quoted names no file']]);
 t('AC5 one made before the window is left out', of('O').length, 0);
 t('AC5 a wider window lists it', sharedCauses({ ...parseArgs(['--days', '90']), now, repos }).repairs.some((r) => r.ticket === 'O-1'), true);
 
-t('AC5 the report counts them', text.split('\n').slice(0, 4), ['Second review repairs, 2026-11-21 to 2026-12-12 (UTC): 10', '  same file as the repair before: 5', '  other files, or no P0 or P1 in both: 2', '  missing records: 3']);
+t('AC5 the report counts them', text.split('\n').slice(0, 4), ['Second review repairs, 2026-11-21 to 2026-12-12 (UTC): 14', '  same file as the repair before: 9', '  other files, or no P0 or P1 in both: 2', '  missing records: 3']);
 t('AC5 lists each case', text.split('\n').find((l) => l.includes(' A-1 '))?.trim().replace(/ {2,}/g, ' | '), 'acme__shop | A-1 | 2026-12-05T05:00:00Z | another P0 or P1 | $3.00 | $2.00 | src/pay.ts');
-t('AC5 and gives the rate, over the known, and the cost', ['The next review found another P0 or P1 in that file: 2 of 4 (50%), and 1 not known', 'What the repairs cost: $3.00 (4 not known), and the repairs before them $2.00 (4 not known)'].map((l) => text.split('\n').includes(l)), [true, true]);
+t('AC5 and gives the rate, over the known, and the cost', ['The next review found another P0 or P1 in that file: 3 of 6 (50%), and 3 not known', 'What the repairs cost: $3.00 (8 not known), and the repairs before them $2.00 (8 not known)'].map((l) => text.split('\n').includes(l)), [true, true]);
 t('AC5 and each missing record', text.includes('Missing records, in no figure above:\n  acme__shop M-1 at 2026-12-05T05:00:00Z: it recorded nothing it quoted\n'), true);
 t('no repair prints no rate', replayText(sharedCauses({ days: 21, now, repos: [] })).includes('in that file: 0 of 0, and 0 not known'), true);
 

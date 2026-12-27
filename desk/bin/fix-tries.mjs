@@ -1080,7 +1080,7 @@ export function sharedFiles({ before, now }) {
 // Its last review fix is read from `fix_tries`, which may hold the try itself already.
 export function sharedCauseBrief(t) {
   const f = t?.fix;
-  const pair = f?.kind === 'review' ? secondReview([...(t.fix_tries ?? []).filter((x) => !f.at || x.at !== f.at), f]) : null;
+  const pair = f?.kind === 'review' ? secondReview([...otherTries(t, f), f]) : null;
   const shared = pair?.now === f ? sharedFiles(pair) : [];
   if (!shared.length) return [];
   const quote = (who, xs) => xs.map((x) => `- ${who}: ${x.sev}: ${x.text}${!plain(x.text) && x.claim ? ` ${x.claim}` : ''}`);
