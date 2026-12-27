@@ -73,7 +73,7 @@ afterEach(() => { cleanup(); client.clear(); sessionStorage.clear(); vi.useRealT
 
 describe('Routing & capacity', () => {
   it('is a tab of Models that reads the shadow router’s record and none of the catalogue, and writes nothing', async () => {
-    const { get } = await show(snap(incident()));
+    const { get } = await show(snap(incident()), { stages: stagesBody([]) });
     expect(within(screen.getByRole('navigation', { name: 'Models pages' })).getByRole('link', { current: 'page' }).textContent).toBe('Routing & capacity');
     expect(get.mock.calls).toEqual([['/api/policy?owner=acme'], ['/api/decisions?of=routing&limit=200&owner=acme'], ['/api/decisions?of=stages&limit=50&owner=acme']]);
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
@@ -319,6 +319,9 @@ describe('Routing & capacity', () => {
     expect(task('Review')[2]).toBe('Independent Codex or wait');
     expect(said().dataset.standing).toBe('held');
     expect(Object.values(rows()).every(([, , hold]) => hold.startsWith('Held'))).toBe(true);
+    // A refresh that is refused it again never says it is complete.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(document.querySelector('[data-feed]').textContent).toMatch(/^Refresh failed on /));
   });
 
   it('with no policy and no record it says so, and the holds still show', async () => {
