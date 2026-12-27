@@ -248,7 +248,8 @@ export function trendsSlice(view, repo = null) {
   const quotaOwn = () => ({ ...pick(quotaAll, ['state', 'errors', 'labels', 'note', 'window_days']), tickets: (quotaAll.tickets ?? []).filter((t) => t.repo === repo), trend: quotaBy?.[repo] });
   return {
     ...head(view, 'trends'), repo, repos: repoNames(view), ...panelHead(trends), first_recorded: own?.first_recorded ?? null, coverage: own?.coverage ?? null,
-    metrics: Object.fromEntries(Object.entries(own?.metrics ?? {}).map(([k, m]) => [k, chartOf(view, m, { repo })])),
+    // Every chart here has the same days, weeks and months, so the markers are held once for them all.
+    metrics: own?.metrics ?? {}, ...(own?.metrics?.cost ? chartMarkers(view, own.metrics.cost, { repo }) : {}),
     ...(idle ? { idle_work: repo ? { ...idle, repos: (idle.repos ?? []).filter((r) => r.name === repo) } : idle } : {}),
     ...(hold ? { hold_hours: repo ? { ...panelHead(hold), ...holdBy?.[repo] } : holdAll } : {}),
     ...(quota ? { quota: repo ? quotaOwn() : quotaAll } : {}),

@@ -646,7 +646,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
       { v: 1, id: 'ei', at: day(3), repo: DS, lever: 'memory', kind: 'evidence_incomplete', actor: 'levers-auto', reason_code: 'evidence_incomplete' },
     ];
     const v = view(machine({ repos: autoRepos, files: { [`${DS}/levers.jsonl`]: jsonl(log), ...evidence(DS, [row('DS-1', 3)]) } }), { changeLogs: logs([claude(day(5), '2.4.1'), claude(day(13), '2.4.2')]) });
-    const m = S.trendsSlice(v).metrics.cost;
+    const slice = S.trendsSlice(v);
+    const m = { ...slice.metrics.cost, markers: slice.markers, markers_left_out: slice.markers_left_out };
     const d = m.markers.daily;
     t('DS-1068 AC2 at most 5 markers on the 30 days', d.length, 5);
     t('DS-1068 AC2 the newest kept, oldest first', d.map((x) => x.date).join(), '2026-11-06,2026-11-09,2026-11-10,2026-11-11,2026-11-13');
@@ -657,7 +658,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const w = m.markers.weekly;
     t('DS-1068 AC6 the weeks hold lever changes only, one per week with a count', w.map((x) => `${x.week}:${x.count}:${x.kinds.join('+')}`).join(), '2026-09-28:1:transition,2026-10-26:1:trip,2026-11-02:2:transition');
     t('DS-1068 AC6 this week, which has no point, is not marked', w.some((x) => x.week === '2026-11-09'), false);
-    t('DS-1068 AC6 the months too', S.trendsSlice(v).metrics.cost.markers.monthly.map((x) => `${x.month}:${x.count}:${x.kinds.join('+')}`).join(), '2026-10:2:transition+trip,2026-11:6:transition');
+    t('DS-1068 AC6 the months too', m.markers.monthly.map((x) => `${x.month}:${x.count}:${x.kinds.join('+')}`).join(), '2026-10:2:transition+trip,2026-11:6:transition');
     t('DS-1068 AC2 the overview chart carries the same markers', j(S.overviewSlice(v).chart.markers), j(m.markers));
     // DS-1069 AC3: the Overview draws the weeks beside the months, so the two share one budget of 5.
     const busy = structuredClone(v);
@@ -666,13 +667,13 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const both = (mk) => mk.weekly.length + mk.monthly.length;
     const ov = S.overviewSlice(busy).chart.markers;
     t('DS-1069 AC3 a busy 6 weeks · 12 months: Trends marks more than 5, the Overview 5 in all, the weeks first',
-      `${both(S.trendsSlice(busy).metrics.cost.markers) > 5} ${both(ov)} ${ov.weekly.length}`, 'true 5 5');
+      `${both(S.trendsSlice(busy).markers) > 5} ${both(ov)} ${ov.weekly.length}`, 'true 5 5');
   }
   {
     // In the week of 2 Nov, which has a weekly point, so the weeks would mark them if they took them.
     const pr = { kind: 'pr', at: iso(9 * DAY), pr: 9, ticket: 'DS-9', title: 'x', sha: 'a', paths: [] };
     const cfg = { kind: 'config', at: iso(10 * DAY), row: 'Worker models', from: [], to: ['opus'] };
-    const mk = S.trendsSlice(view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3)]) }), { changeLogs: logs([pr, cfg]) })).metrics.cost.markers;
+    const mk = S.trendsSlice(view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3)]) }), { changeLogs: logs([pr, cfg]) })).markers;
     t('DS-1068 AC2 the 30 days mark worker-facing PRs and settings changes too', mk.daily.map((x) => `${x.date}:${x.kinds.join()}`).join(), '2026-11-05:config,2026-11-06:pr');
     t('DS-1068 AC6 but the weeks and months do not', `${mk.weekly.length} ${mk.monthly.length}`, '0 0');
   }
@@ -683,7 +684,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const files = Object.fromEntries(REPOS.map((r) => [`${r.slug}/levers.jsonl`, jsonl([fz(r.slug)])]));
     const v = view(machine({ repos: autoRepos, files: { ...files, ...evidence(DS, [row('DS-1', 3)]) } }));
     t('DS-1068 AC2 a machine-wide freeze is one change, not one per repo', v.panels.changes.all.filter((e) => e.kind === 'freeze').length, 1);
-    const mk = S.trendsSlice(v).metrics.cost.markers;
+    const mk = S.trendsSlice(v).markers;
     t('DS-1068 AC2 and one marker counting 1 on every chart', ['daily', 'weekly', 'monthly'].map((r) => mk[r].map((x) => `${x.count}:${x.items.length}`).join()).join(' '), '1:1 1:1 1:1');
   }
 
@@ -772,7 +773,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const m = machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl(evals), [`${DS}/levers.jsonl`]: jsonl(log), ...evidence(DS, rows) } });
     const { files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out: m.out, changeLogs: logs(changes), shippedInputs: m.shippedInputs });
     const slices = files.slices.reduce((n, f) => n + statSync(f).size, 0);
-    t('DS-1068 the slices are under 300 KB together', slices < 300 * 1024, true);
+    t(`DS-1068 the slices are under 300 KB together (${Math.round(slices / 1024)} KB)`, slices < 300 * 1024, true);
     t('DS-1068 and far smaller than view.json', slices < statSync(files.view).size, true);
   }
 }
