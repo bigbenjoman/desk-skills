@@ -54,9 +54,10 @@ const placed = (x) => cutText([...[x.path, x.title].filter((p) => p && p !== '.g
 // The part of a job's log its failed steps wrote, by the second. gh names each line's step only for a run's
 // latest attempt, and gives an earlier attempt's log whole, so the steps' times cut both alike.
 function failedPart(log, steps) {
-  const failed = steps.filter((s) => stepFailed(s) && s.started && s.completed).map((s) => [s.started.slice(0, 19), s.completed.slice(0, 19)]);
+  const second = (s) => /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.exec(s ?? '')?.[0];
+  const failed = steps.filter(stepFailed).map((s) => [second(s.started), second(s.completed)]);
   return log.split('\n').filter((l) => {
-    const at = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.exec(l)?.[0];
+    const at = second(l);
     return at && failed.some(([from, to]) => at >= from && at <= to);
   }).join('\n');
 }
