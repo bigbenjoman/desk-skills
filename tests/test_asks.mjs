@@ -36,13 +36,6 @@ const dir = scratch('asks-');
   t('DS-1861 AC2 an ask keeps the ticket whose step it is, set when asked again, and its hold only with one', JSON.stringify(readAsks(on).map((a) => [a.on ?? null, a.hold ?? null])), JSON.stringify([['DS-4', null], ['DS-5', 'merge hold: x — `a/**`'], [null, null]]));
 }
 
-{
-  const on = scratch('asks-');
-  addAsk(on, 'D-1 was parked', Date.now(), { on: 'D-1', pr: '733' });
-  addAsk(on, 'no ticket', Date.now(), { pr: 733 });
-  t('DS-1999 an ask keeps its ticket\'s PR as a number, and only with the ticket', JSON.stringify(readAsks(on).map((a) => a.pr ?? null)), '[733,null]');
-}
-
 const raced = scratch('asks-');
 {
   addAsk(raced, 'say whether to admit DS-1', Date.now(), { until: ['DS-1'] });

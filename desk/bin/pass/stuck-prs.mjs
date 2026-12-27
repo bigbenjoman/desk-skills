@@ -8,7 +8,7 @@
 // one) and reads it; one in conflict or red is recorded done on it (batch-state.mjs doneOnPr), as
 // queue.mjs finish and a hand handback record one, so that step lists it and the same pass's fix tries
 // take it (adoptOwnPr). A park is cleared with it, its question kept on needs-you until that PR merges
-// (dropMergedAsks). A triaged ticket
+// (keptPark). A triaged ticket
 // handed to a worker at Stage 4b or later whose own PR is green with a clean verdict at its head is
 // recorded done on it too, so it reaches the merge without a worker slot (routeOf, readyToMerge).
 //
@@ -23,7 +23,6 @@
 // since it last read clean and green. needs-you lists a P0 or P1 ticket's PR that has stayed so for
 // STUCK_MS with no fix try under way, and one a person's hold keeps from its fix try whatever its
 // priority (stuckPrItems), naming the PR, its state and its last fix try.
-import { dropAsks, readAsks } from '../asks.mjs';
 import {
   approveOf,
   doneOnPr,
@@ -42,7 +41,6 @@ import {
   stageSevenConflictPark,
 } from '../fix-tries.mjs';
 import { evaluateGate } from '../gate.mjs';
-import { clearPutOff, readRegister } from '../not-now.mjs';
 import { owesReopen } from '../queue-store.mjs';
 import { prNames } from '../recoveries.mjs';
 import { priorityRank } from '../spawn-order.mjs';
@@ -208,27 +206,16 @@ export function* adoptOwnPr(t, s, read) {
     ask };
 }
 
-// The PR whose merge ends ask `a`, a park's question kept by adoptOwnPr: its `pr`, else, for one raised
-// before asks kept it, the PR its text names. null for any other ask.
-const KEPT_ASK = /^\S+ was (?:parked on|requeued after its park) ".*" when the pass recorded it done on its PR #(\d+) .*: (?:answer|give) it here if it still stands$/;
-const askPr = (a) => a?.pr ?? (Number(KEPT_ASK.exec(String(a?.text ?? ''))?.[1]) || null);
-
-// Drops each kept question in `stateDir` whose PR has merged (`stateOf(n)`: the PR's state, null unread),
-// and lifts its put-offs, which would otherwise be said again at their date. -> the report's lines
-export function dropMergedAsks(stateDir, stateOf) {
-  const prs = [...new Set(readAsks(stateDir).map(askPr).filter((n) => n != null))];
-  const merged = new Map(prs.map((n) => [n, stateOf(n) === 'MERGED']));
-  return dropAsks(stateDir, (a) => merged.get(askPr(a)) === true)
-    .flatMap((a) => [`needs-you: ask ${a.id} dropped, as PR #${askPr(a)}, which its park was cleared for, has merged: "${a.text}"`, ...liftPutOffs(stateDir, `ask:${a.id}`)]);
-}
-function liftPutOffs(stateDir, item) {
-  const reg = readRegister(stateDir);
-  const off = reg.ok ? [...reg.entries].filter(([, e]) => e.ticket === item && !e.claim) : [];
-  return off.flatMap(([key]) => {
-    let why;
-    try { const r = clearPutOff({ key }, stateDir); why = r.ok ? null : r.why; } catch (e) { why = e.message; }
-    return why ? [`needs-you: the not-now on ${item} could not be lifted (${why})`] : [];
-  });
+// Ask `a` as the reconcile step reads it. A park's question kept by adoptOwnPr is `always`: the step closes
+// it once its PR merges whatever the config says. One raised before its PR was kept in `until` takes the PR
+// its text names, given to `record(a, until)`. Any other ask is returned as it is.
+const KEPT_ASK = /^\S+ was (?:parked on|requeued after its park) ".*" when the pass recorded it done on its PR (#\d+) .*: (?:answer|give) it here if it still stands$/;
+export function keptPark(a, record = () => {}) {
+  const pr = KEPT_ASK.exec(String(a?.text ?? ''))?.[1];
+  if (!pr) return a;
+  if (a.until?.length) return { ...a, always: true };
+  record(a, [pr]);
+  return { ...a, until: [pr], always: true };
 }
 
 // The head of each PR the pass read (noteCleanAt) that has a clean review verdict at it, by PR number.

@@ -62,11 +62,10 @@ function update(stateDir, change) {
 // the kept id rather than adding a second ask for the same finding.
 // `on` is the ticket whose step it asks for, and `hold` the merge hold (a merge_blocked note) where that step
 // is its PR's merge: needs-you lists the ask as that ticket's assignee's, or its reviewers', where the step is
-// theirs (step-owner.mjs handAsk). `pr` is that ticket's PR where the ask keeps a park's question the pass
-// cleared to take the PR forward: it goes once the PR merges (pass/stuck-prs.mjs dropMergedAsks).
-export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, rowText = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null, on = null, hold = null, pr = null } = {}) {
+// theirs (step-owner.mjs handAsk).
+export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, rowText = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null, on = null, hold = null } = {}) {
   const keys = [...new Set(until)];
-  const step = { ...(on ? { on } : {}), ...(on && hold ? { hold } : {}), ...(on && pr != null ? { pr: Number(pr) } : {}) };
+  const step = { ...(on ? { on } : {}), ...(on && hold ? { hold } : {}) };
   const told = contract ? Object.fromEntries(Object.entries(contract).filter(([, v]) => v)) : null;
   const pick = choice?.options?.length >= 2 ? Object.fromEntries(Object.entries({ options: [...choice.options], recommended: choice.recommended ?? null,
     apply_by: choice.apply_by ?? null, never_default: choice.never_default ?? null }).filter(([, v]) => v != null)) : null;
@@ -197,12 +196,12 @@ export const settleDrift = (stateDir, gone) =>
 
 // Drops each ask `gone(ask)` holds for. The unlocked read only spares a write when none does: what is
 // dropped is decided again under the lock, so an ask asked again meanwhile is judged as it now is.
-export function dropAsks(stateDir, gone) {
+function dropAsks(stateDir, gone) {
   if (!readAsks(stateDir).some(gone)) return [];
   return update(stateDir, (f) => {
     const out = f.asks.filter(gone);
     f.asks = f.asks.filter((a) => !gone(a));
-    return out.map(({ id, text, until, rows, pr }) => ({ id, text, keys: until ?? rows, ...(pr != null ? { pr } : {}) }));
+    return out.map(({ id, text, until, rows }) => ({ id, text, keys: until ?? rows }));
   });
 }
 
