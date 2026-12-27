@@ -167,9 +167,12 @@ export function ownApproval(slug, t, w) {
   const ask = approvalAsk(t, w);
   if (ask) return ask.left.length ? null : ask.cause.why;
   if (w.code === 'approval') return approvalReason(one(w.text));
-  const open = w.code === 'hold' && w.checks?.state !== 'failing' && !(t.pr_status?.approvals ?? []).length;
+  const open = w.code === 'hold' && w.checks?.state !== 'failing' && !approvedBy(t, reviewersOf(slug));
   return open ? approvalHold(t) : null;
 }
+// Whether one of `reviewers` (reviewersOf) approved ticket t's PR at its head, or, where there are none, anyone
+// did: a bot's approval answers for no reviewer.
+const approvedBy = (t, reviewers) => (t.pr_status?.approvals ?? []).some((a) => !reviewers.length || reviewers.some((p) => same(p.login, a)));
 // The hand options of an approval item: one for each reviewer of the person's own PR with a GitHub login,
 // else the code reviewer's.
 export const handOptions = (slug, t) => (ownPr(slug, t) ? reviewersOf(slug).flatMap((p) => approvalHand({ codeReviewer: p.login && `@${p.login}` }))
@@ -217,7 +220,7 @@ export function reviewAnswers(reviews, head) {
 // and either before the two that desk asks again after. A review in the request's own second, or at a time
 // unread, came after it. APPROVED, last, is an approval of the head on a PR that still wants one (two are
 // needed, or a code owner's), with no one else asked: GitHub waits on nobody. Where desk asked no one, it is
-// that only if one of `reviewers` (reviewersOf) gave it, or there are none: a bot's approval answers for no reviewer.
+// that only if `reviewers` gave it (approvedBy).
 const ASK_AGAIN = ['DISMISSED', 'OUTDATED'];
 function reviewEnd(t, reviewers = []) {
   const was = askedOf(t), to = was && !was.why ? was.to ?? [] : [], approved = t.pr_status?.approvals ?? [];
@@ -225,8 +228,7 @@ function reviewEnd(t, reviewers = []) {
   const state = ['CHANGES_REQUESTED', 'COMMENTED', ...ASK_AGAIN].find((s) => since.some((a) => a.state === s));
   const said = since.filter((a) => a.state === state);
   if (state) return { state, by: said.map((a) => `@${a.by}`), at: said.map((a) => a.at).sort().at(-1) };
-  const gave = (l) => approved.some((a) => same(l, a));
-  return approved.length && (to.length ? to.every(gave) : !reviewers.length || reviewers.some((p) => gave(p.login))) ? { state: 'APPROVED', by: approved.map((a) => `@${a}`), at: t.pr_status.head } : null;
+  return (to.length ? to.every((l) => approved.some((a) => same(l, a))) : approvedBy(t, reviewers)) ? { state: 'APPROVED', by: approved.map((a) => `@${a}`), at: t.pr_status.head } : null;
 }
 // What the reviewers answered, and with it the person's step where desk asks no one again.
 const ENDS = {

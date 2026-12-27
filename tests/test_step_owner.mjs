@@ -222,6 +222,7 @@ t('AC1 the person\'s own batch PR held for an approval is its reviewer\'s step; 
 t('DS-2010 AC4 with no login to ask, a bot\'s approval or none, the batch PR and a stuck PR say to add one',
   [...[[], ['review-bot']].map((approvals) => batchPrStep(NO_LOGIN, batchOf(read('acme-dev', approvals))).said), prCause(NO_LOGIN, gated('acme-dev'), null, red('gate')).adds],
   [...Array(2).fill('Your account opened it, so its approval is not yours to give: '), 'Its approval is not yours to give: '].map((lead, i) => `${lead}config §4 Code reviewer gives no GitHub login for Chris Anthony, so add it there with /desk-setup, written "Chris Anthony (login)", for desk to ask them${i < 2 ? '.' : ''}`));
+t('DS-2010 AC5 under a merge hold too, a bot\'s approval leaves the PR its reviewer\'s step', stepOfBatch(read('acme-dev', ['review-bot'])), ['others-step', 'Chris Anthony', true]);
 const kidHeld = (k, hold) => ({ key: k, merged_at: '2026-12-02T00:00:00Z', promotion_hold: hold });
 t('AC1 so is one held by an approval its children carried in, but not beside a carried step the person takes',
   [stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`') }), stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`; apply the migration first — `db/**`') })],
