@@ -78,8 +78,8 @@
 //   note-conflict {what, entry} -> a line where the conflict's files could not be recorded, else null
 //   fetch                       fetch the base and the default branch
 //   synced {state}              what the sync settled, for the rest of the pass: { bf, baseHold,
-//                               baseLag, baseNotSynced, baseWt, baseFix, baseFixLive, baseFixResume,
-//                               gateConflict }
+//                               baseLag, baseNotSynced, baseWt, baseWtWhy, baseFix, baseFixLive,
+//                               baseFixResume, gateConflict }
 //   baseline {path}             record the baseline checks in the base worktree (decideBaseline)
 import { workerMarkers, endedNormally, startFailure } from '../harvest.mjs';
 import { creditKind, creditType, usageLimit, limitName } from '../usage-limit.mjs';
@@ -570,7 +570,7 @@ export function* decideBaseSync(s) {
   }
   // The base worktree is a running fix worker's, or about to be, so nothing else works in it this pass.
   const fixOwns = baseFixLive || baseFix != null;
-  yield { type: 'synced', state: { bf, baseHold, baseLag, baseNotSynced, baseSlotWait, baseWt: wt.ok ? wt.path : null, baseFix, baseFixLive, baseFixResume, gateConflict } };
+  yield { type: 'synced', state: { bf, baseHold, baseLag, baseNotSynced, baseSlotWait, baseWt: wt.ok ? wt.path : null, baseWtWhy: wt.ok ? null : wt.why, baseFix, baseFixLive, baseFixResume, gateConflict } };
   if (wt.ok && s.willSpawn && !gateBusy && !baseHold && !fixOwns && s.baselineOn) {
     // The baseline is of origin's base, which a sync would have moved the worktree to.
     if (wait && !s.dry) yield { type: 'catch-up', path: wt.path };

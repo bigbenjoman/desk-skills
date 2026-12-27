@@ -32,6 +32,7 @@ import {
   prStatusOf,
   spinePark,
 } from '../batch-state.mjs';
+import { heldByPromotion } from '../base-fix.mjs';
 import { priorityOf } from '../candidates.mjs';
 import { repoConfigValues } from '../desk-env.mjs';
 import {
@@ -251,6 +252,8 @@ function lastTry(t) {
 export const stuckPrItems = (batches, triageOf, now = Date.now(), orderOf = orderIn) => batches.filter((b) => !b.error && b.q).flatMap((r) => Object.values(r.q.tickets ?? {}).flatMap((t) => {
   const st = stuckStatusOf(t), since = Date.parse(st?.red_since ?? '');
   if ((t.merged_at && t.state === 'done') || st?.state !== 'OPEN' || !(now - since >= STUCK_MS) || tryUnderWay(t)) return [];
+  // Red only on what the batch's promotion PR has in hand, it waits on that PR's check try or its one item.
+  if (!prInConflict(st) && heldByPromotion(r.q, t, evaluateGate(st.checks ?? [], { required: r.ctx?.required ?? [], advisory: r.ctx?.advisory ?? [] }).failing.map((f) => f.name))) return [];
   const rec = triageOf(r, t.key);
   if (!st.held && !urgent(rec, orderOf(r))) return [];
   const prio = String(rec?.priority ?? '').trim();
