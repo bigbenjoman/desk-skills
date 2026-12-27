@@ -285,7 +285,7 @@ function inventoryLines(v, unread) {
 }
 
 const defaultBranch = (slug) => { try { return repoConfigValue(slug, 'default-branch') ?? 'main'; } catch { return 'main'; } };
-export const everyRepo =() => configuredRepos().map(({ slug, ghRepo }) => ({ slug, gh: ghRepo, branch: defaultBranch(slug), batches: allBatches(slug) }));
+export const everyRepo = () => configuredRepos().map(({ slug, ghRepo }) => ({ slug, gh: ghRepo, branch: defaultBranch(slug), batches: allBatches(slug) }));
 
 // -> { inventory, unread (the queues and archives that did not read), text } for `days` days of `repos` (every configured one) against ledger `entries`.
 export function runInventory({ days }, { now = Date.now(), repos = everyRepo(), entries = readUsageLog(), github = GITHUB } = {}) {
