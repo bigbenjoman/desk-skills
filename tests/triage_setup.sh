@@ -89,7 +89,7 @@ if [ -z "${STUB_NO_IDENTITY:-}" ]; then
     const [file, prompt, model] = process.argv.slice(1);
     const events = [{type: "session_meta", payload: {id: require("path").basename(file, ".jsonl").slice(8), cwd: process.cwd()}},
       {type: "turn_context", payload: {model, effort: "medium"}},
-      {type: "event_msg", payload: {type: "token_count", info: {total_token_usage: {input_tokens: 1200, cached_input_tokens: 200, output_tokens: 50}}}},
+      {timestamp: new Date().toISOString(), type: "event_msg", payload: {type: "token_count", info: {total_token_usage: {input_tokens: 1200, cached_input_tokens: 200, output_tokens: 50}}}},
       {type: "response_item", payload: {type: "message", role: "user", content: [{text: prompt}]}}];
     require("fs").writeFileSync(file, events.map(e => JSON.stringify(e)).join("\n") + "\n");
   ' "$CODEX_HOME/sessions/rollout-$$.jsonl" "$prompt" "${STUB_RAN_MODEL:-gpt-6.1-sol}"
