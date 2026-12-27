@@ -477,17 +477,18 @@ async function executions(repos) {
   }));
 }
 // Whether the shadow router is recording: `on`, `off`, or `invalid` where its settings cannot be used.
-function recording({ observe, off }, now) {
+function recording({ observe, off }, now, inWindow) {
   if (off) return off === 'settings_invalid' ? 'invalid' : 'off';
-  return now >= observe.activatedAt && (observe.until == null || now < observe.until) ? 'on' : 'off';
+  return inWindow(observe, now) ? 'on' : 'off';
 }
 
-// The starts observed, by when each began: one observed late is as old as its start.
+// The starts observed, by when each began: one observed late is as old as its start. One skipped has no decision, and
+// is logged while the router is off too, so it is neither an item nor what the list's `asOf` is taken from.
 function startDecisions(repos, usage, auditLines, ran) {
   const by = new Map(); // a start is observed once; a line written later is the one that stands
-  for (const repo of repos) for (const l of auditLines(repo, usage)) if (!l.dry_run && timed(l.at)) by.set(`${repo} ${l.attempt}`, { repo, l });
+  for (const repo of repos) for (const l of auditLines(repo, usage)) if (l.status === 'observed' && !l.dry_run && timed(l.at)) by.set(`${repo} ${l.attempt}`, { repo, l });
   const pick = (a) => (a ? { status: a.status ?? null, route: a.route ?? null, reason: a.reason ?? null, rule: a.rule ?? null } : null);
-  const items = [...by].map(([key, { repo, l }]) => ({ id: l.attempt, at: l.at, start_at: timed(l.start_at) ? l.start_at : l.at, repo, ticket: l.ticket ?? null, status: l.status ?? null, skip: l.skip ?? null, decision_id: l.decision?.decision_id ?? null,
+  const items = [...by].map(([key, { repo, l }]) => ({ id: l.attempt, at: l.at, start_at: timed(l.start_at) ? l.start_at : l.at, repo, ticket: l.ticket ?? null, status: l.status, decision_id: l.decision?.decision_id ?? null,
     policy_digest: l.decision?.policy_digest ?? null, fallback: l.decision?.fallback ?? null, control: pick(l.decision?.control), jev: pick(l.decision?.jev), diverges: l.decision?.diverges ?? null, ran: ran.get(key) ?? null }));
   return items.sort((a, b) => Date.parse(b.start_at) - Date.parse(a.start_at) || byText(a.id, b.id));
 }
@@ -515,8 +516,8 @@ function stageDecisions(repos, usage, { auditLines, activityLines }, ran) {
 }
 
 async function decisions(cw, usage, of, now) {
-  const { activityLines, auditLines, observeSettings } = await import('./model-router-observe.mjs');
-  const observer = recording(observeSettings(usage), now);
+  const { activityLines, auditLines, inWindow, observeSettings } = await import('./model-router-observe.mjs');
+  const observer = recording(observeSettings(usage), now, inWindow);
   if (!cw.body) return { items: [], more: { observer }, from: { rev: null, asOf: null, state: cw.state, stale: true } };
   const repos = reposOf(cw), ran = await executions(repos);
   const items = of === 'stages' ? stageDecisions(repos, usage, { auditLines, activityLines }, ran) : startDecisions(repos, usage, auditLines, ran);

@@ -10,8 +10,8 @@ import { useKept } from './kept.js';
 import { readText } from './models-catalogue.js';
 import { BTN, CELL, chosen, GROUP, Notice, Placeholder, Sub, Table, Tag, Th } from './models-parts.jsx';
 import { ticketPath, workerPath } from './routes.js';
-import { eventText, graphText, holdText, lastPass, passedOver, pickText, poolsOf, shadowsOf, stageText, standing, stateOf, taskPick, TASKS, taskText, ticketsOf } from './routing.js';
-import { DETAILS, Executed, NotAStart, Route, Stages, Stopped } from './routing-stages.jsx';
+import { eventText, graphText, holdText, lastPass, passedOver, pickText, poolsOf, shadowsOf, stageText, standing, stateOf, stopped, taskPick, TASKS, taskText, ticketsOf } from './routing.js';
+import { DETAILS, Executed, NotAStart, Recommended, Route, Stages, Stopped } from './routing-stages.jsx';
 import { plural, short } from './words.js';
 
 // The shadow picks listed, newest first.
@@ -72,7 +72,7 @@ const Row = ({ name, cells, note = null, children }) => (
 // The router's own recommendation in a task's row: whose it was, and when once the router is no longer `on`.
 function Picked({ p, on }) {
   const of = `for ${p.ticket ?? 'a start'}${on ? '' : `, recorded ${readText(p.at)}`}, not a start`;
-  return <>{p.software ? <>Desk’s own software{p.route && <>, then <Route id={p.route} /> if it needs a model</>}</> : p.route ? <Route id={p.route} /> : 'No eligible route'}<Sub>Shadow {p.route || p.software ? 'pick' : 'hold'} {of}</Sub></>;
+  return <><Recommended software={p.software} route={p.route} hold="No eligible route" /><Sub>Shadow {p.route || p.software ? 'pick' : 'hold'} {of}</Sub></>;
 }
 
 function Decisions({ tickets, graph, picked, on }) {
@@ -166,8 +166,7 @@ export function Routing({ snapshot, page: { policy, shadow, stages, urls }, now,
   if (!subs) return <Placeholder text="Loading the last pass…" bars={[86, 72, 90, 78]} />;
   if (subs.error) return <Notice data-state="unreadable" title="Desk can’t read this Mac’s subscriptions">So it can’t say what holds each ticket. Check the subscriptions file in Usage & costs: {subs.error}</Notice>;
   const at = lastPass(snapshot), tickets = ticketsOf(snapshot), pools = poolsOf(snapshot, now), picks = shadowsOf(shadow?.body);
-  // A server from before `observer` says nothing of it, so only one that says so is off.
-  const on = !['off', 'invalid'].includes((stages?.body ?? shadow?.body)?.observer);
+  const on = !stopped((stages?.body ?? shadow?.body)?.observer);
   const picked = Object.fromEntries(TASKS.map((k) => [k.id, taskPick(k.id, stages?.body?.items ?? [], picks)]));
   return (
     <>

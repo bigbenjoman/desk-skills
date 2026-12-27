@@ -6,7 +6,7 @@ import { Unanswered } from './loading.jsx';
 import { readText } from './models-catalogue.js';
 import { BTN, Sub, Tag } from './models-parts.jsx';
 import { readAgain } from './resources.js';
-import { ACTIVITY, executedOf, lookAgain, ruledOut, stageText } from './routing.js';
+import { ACTIVITY, executedOf, lookAgain, ruledOut, stageText, stopped } from './routing.js';
 import { plural, short } from './words.js';
 
 // The records listed before the rest are asked for.
@@ -15,6 +15,9 @@ const FIRST = 10;
 export const DETAILS = 'text-[13px] [&>summary]:cursor-pointer [&>summary]:font-medium';
 export const NotAStart = () => <Tag word="Not a start" tone="plain" />;
 export const Route = ({ id }) => <code className="font-mono text-[12px] break-all">{id}</code>;
+
+// What the router recommended: its route, Desk's own software with the `route` it would turn to, or `hold`.
+export const Recommended = ({ software, route, hold }) => (software ? <>Desk’s own software{route && <>, then <Route id={route} /> if it needs a model</>}</> : route ? <Route id={route} /> : hold);
 
 // What ran: its route where the session named it, else that it is not known, with why.
 export function Executed({ of }) {
@@ -34,11 +37,11 @@ const Half = ({ name, ticket, tag = null, children }) => (
 );
 
 function Stage({ d }) {
-  const out = d.rejections;
+  const out = d.rejections, software = d.route === 'software';
   return (
     <li data-activity={d.activity} className="border-t border-border pt-2 first:border-t-0 first:pt-0">
       <span className="block text-muted-fg">{ACTIVITY[d.activity] ?? d.activity}</span>
-      {d.route === 'software' ? <>Desk’s own software{d.escalation && <>, then <Route id={d.escalation} /> if it needs a model</>}</> : d.route ? <Route id={d.route} /> : 'Hold'}
+      <Recommended software={software} route={software ? d.escalation : d.route} hold="Hold" />
       {!d.route && d.next_check && <Sub>{lookAgain(d.next_check)}</Sub>}
       {out.length > 0 && (
         <details className="text-xs leading-[17px] text-muted-fg [&>summary]:cursor-pointer">
@@ -79,7 +82,7 @@ function Records({ rows, noun }) {
 }
 
 // Said wherever a record is shown while nothing new is being recorded, so an old one is never taken for a new run.
-export const Stopped = ({ observer, at }) => (['off', 'invalid'].includes(observer) ? (
+export const Stopped = ({ observer, at }) => (stopped(observer) ? (
   <p data-stopped="" className="mt-2 mb-3 rounded-lg bg-needs-bg px-4 py-3 text-needs">{observer === 'off' ? 'The shadow router is off' : 'The shadow router’s settings can’t be used'}, so it is recording nothing new.{at && ` What is here was recorded before, the last on ${readText(at)}.`}</p>
 ) : null);
 

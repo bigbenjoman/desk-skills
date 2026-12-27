@@ -209,7 +209,9 @@ const PICK = {
   disclosure_denied: 'nothing could be sent for assessment', out_of_scope: 'not a new build', local_inactive: 'local routes are off',
 };
 export const pickText = (p) => (!p ? 'Not recorded' : p.rule ? `rule ${p.rule}` : PICK[p.reason] ?? String(p.reason ?? 'no reason recorded').replaceAll('_', ' '));
-// The recorded decisions that hold a recommendation: a start it skipped has none.
+// Whether the server says the router records nothing now. One from before `observer` says nothing of it.
+export const stopped = (observer) => ['off', 'invalid'].includes(observer);
+// The recorded decisions that hold a recommendation: a start it skipped, which an older server lists, has none.
 export const shadowsOf = (body) => (body?.items ?? []).filter((d) => d.status === 'observed');
 export const shadowRoute = (d) => d.jev?.route ?? d.control?.route ?? null;
 

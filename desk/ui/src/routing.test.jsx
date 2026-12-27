@@ -49,7 +49,7 @@ const snap = (repos, more = {}) => ({ at: F.at, models: { v: 1, rev: 1, scope: '
   subscriptions: { claude: [sub('login-a', 'Ultra', 55, 1)], codex: [sub('pro', null, 6, 2)], repos, waiting: [] }, ...more });
 
 const pick = (route, more = {}) => ({ status: 'recommended', route, reason: 'order', rule: null, ...more });
-const DECISION = { id: 'a1', at: '2026-12-22T07:50:00Z', repo: 'acme__web', ticket: 'B-9', status: 'observed', skip: null, fallback: 'claude/pro@claude-code:high', control: pick('codex/swift@codex:medium'), jev: pick('codex/swift@codex:high', { reason: 'rule', rule: 'hard-builds' }), diverges: { rule: 'hard-builds' } };
+const DECISION = { id: 'a1', at: '2026-12-22T07:50:00Z', repo: 'acme__web', ticket: 'B-9', status: 'observed',fallback: 'claude/pro@claude-code:high', control: pick('codex/swift@codex:medium'), jev: pick('codex/swift@codex:high', { reason: 'rule', rule: 'hard-builds' }), diverges: { rule: 'hard-builds' } };
 const POLICY = { state: 'current', rev: '0123456789abcdef', items: [], next: null };
 // With no `stages` the server is one from before them, which refuses the read.
 function serve({ policy = POLICY, decisions = { state: 'current', items: [DECISION], next: null }, stages = null } = {}) {

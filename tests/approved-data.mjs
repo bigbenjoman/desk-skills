@@ -145,7 +145,7 @@ const compared = (ids) => {
 };
 const results = (few) => { const body = performanceBody(few ? SMALL : {}); return { ...body, filters: { ...body.filters, owner: 'acme' }, options: { ...body.options, repo: SLUGS } }; };
 const pick = (path) => ({ status: 'recommended', route: path, reason: 'order', rule: null });
-const SHADOW = { state: 'current', next: null, items: [{ id: 'a1', at: ago(9 * MIN), repo: BETA.slug, ticket: 'B-4', status: 'observed', skip: null, fallback: 'claude/pro-5@claude-code:high', control: pick('codex/astra-6@codex:medium'), jev: pick('codex/astra-6@codex:high'), diverges: null }] };
+const SHADOW = { state: 'current', next: null, items: [{ id: 'a1', at: ago(9 * MIN), repo: BETA.slug, ticket: 'B-4', status: 'observed',fallback: 'claude/pro-5@claude-code:high', control: pick('codex/astra-6@codex:medium'), jev: pick('codex/astra-6@codex:high'), diverges: null }] };
 const BY_STAGE = stagesBody([record(ago(9 * MIN), { repo: BETA.slug, ticket: 'B-4' }), record(ago(HOUR), { id: 'r0', repo: BETA.slug, ticket: 'B-4', head: OLD_HEAD, latest: false })]);
 
 // The Levers pages, built once for a run.
