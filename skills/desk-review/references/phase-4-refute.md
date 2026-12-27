@@ -43,7 +43,8 @@ node <desk bin>/codex-exec.mjs review 'Refute this code-review finding by readin
 - **It is `codex exec --sandbox read-only --skip-git-repo-check`, ended at a timeout.** Stdin is
   closed, stdout is codex's final message alone, and a call still running at config §3b Codex
   review's timeout (`desk-env get codex-models`) is ended with its process group, exit 124: that
-  finding is `UNREFUTED` and not retried. Never call `codex exec` bare for a refutation, which
+  finding is `UNREFUTED` and not retried. So is one whose call exits 77 (it ran another model than it was
+  asked for), and exit 76 means the review waits (Phase 0). Never call `codex exec` bare for a refutation, which
   nothing ends.
 - **On a PR, add `--cd <the PR's worktree>`** after `review`, so codex reads the PR's files. The
   long form, never `-C`, which sits next to the denied `-c`.

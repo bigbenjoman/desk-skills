@@ -66,18 +66,20 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   so the verdict names the subscription that reviewed it: where a codex seat ran it is required, and
   verdict.mjs refuses the file without it. Exit 75 means no Codex login can take the call (the
   Codex login is off, a Codex pin names none, or its kind cannot review yet): codex is unusable for this run (below).
-- **A Claude login or an OpenCode Go subscription can be the reviews subscription.** desk-codex then runs
-  every probe, finder and refuter call there (`claude -p`, read-only tools), never on Codex, and each
-  call also prints `desk-codex: vendor <claude|opencode-go>` (`settings` adds ` vendor=<v>`). Record
+- **A Claude login or an OpenCode Go subscription can be the reviews subscription**, with the `codex`
+  lever on or off. Every probe, finder and refuter call then runs there (`claude -p`, read-only tools), never on Codex, and each
+  call also prints `vendor <claude|opencode-go>`, after `desk-codex: ` or, with the lever off, `codex-exec: `
+  (`desk-codex settings` adds ` vendor=<v>`). With the lever off, the results file's `codex` holds only
+  `subscription`, the label its calls printed after `on subscription `. Record
   that vendor for the `codex` seat and as `refuted_by` for its refutations: the run reads
   `same-vendor` under the core's rule, which is what it is, and needs no **proceed**. A call that
   cannot start there (off, with no model, or its pin naming none, included), or whose model is Fable or one desk cannot fix, exits 76, as below. A finished call prints
-  `desk-codex: model confirmed: <the models claude reported>`, which goes nowhere in the results file
+  `model confirmed: <the models claude reported>`, which goes nowhere in the results file
   (`codex.ran` is for calls on Codex); one that ran another model exits 77, as a Codex call does.
 - **Exit 76 means the review waits**: the repo's reviews subscription is at its limit, signed out
   or held after slow starts, and desk reviews the PR on no other subscription, same-vendor included. Do not fall back: stop the
   review and post nothing. Interactively, tell the user what it printed and when to run it again. A
-  worker parks with, as its question, exactly the text desk-codex printed after `park question: `
+  worker parks with, as its question, exactly the text the call printed after `park question: `
   (`review waits for subscription #4 Codex Pro: …`), and with `AUTOPILOT_PARK_CLEARS_WHEN: after <the
   time on its "waits until" line>` where it printed one. The pass reads that question as a review
   waiting on its subscription: the pass report and the ticket's row in desk-q name the subscription and

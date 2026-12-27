@@ -257,6 +257,15 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   const why = (r, x) => ({ code: 'behind', base: x.result.pr === 9 ? 'release' : 'main' });
   t('AC3 PRs needing the same thing are one step, and those on another base are not', view(batch({ 'D-1': pr(7), 'D-2': pr(8), 'D-3': pr(9), 'H-1': held('D-1'), 'H-2': held('D-2'), 'H-3': held('D-3') }), { prWhy: why }).path.map((s) => s.items).sort(), [['#7', '#8'], ['#9']]);
 }
+// A ticket parked until a named account reviews a PR: desk's to wait out for a day, then the person's to chase.
+{
+  const on = (since, state = 'parked') => ({ state, park: { question: 'Wait for the review', since, clears_when: { kind: 'pr-reviewed', pr: 7, login: 'agent-pullbot' } } });
+  const of = (v) => [v.roots.map((r) => [r.key, r.action, r.who, r.desk_may_act, r.act, r.frees.startable]), v.unexplained];
+  const early = '2026-12-19T14:00:00.000Z', late = '2026-12-19T13:59:00.000Z', key = 'agent-pullbot\'s review of #7';
+  t('DS-2022 AC1 its root names the PR and the account, and desk waits for it', of(view(batch({ 'R-1': on(early), 'H-1': held('R-1') }))), [[[key, `wait for ${key}`, 'desk', 'yes', null, ['R-1', 'H-1']]], []]);
+  t('DS-2022 AC2 once a day has passed, the person chases it, by its longest wait', of(view(batch({ 'R-1': on(early), 'R-2': on(late) }))), [[[key, `chase ${key}`, 'Sam Person', 'no', 'chase', ['R-1', 'R-2']]], []]);
+  t('DS-2022 AC3 once the review is in and the ticket requeued, the root is gone', of(view(batch({ 'R-1': on(late, 'queued') })))[0].filter(([k]) => k === key), []);
+}
 // A put-off beside another wait: clearing the other alone frees nothing behind it.
 {
   const off = (ticket, cause, inputs) => putOffEntry({ ticket, cause, subject: '', question: `${ticket} ${cause}`, inputs: { ticket, ...inputs }, by: 'Joni Park', at: '2026-12-19T10:00:00Z', days: 3650 });
