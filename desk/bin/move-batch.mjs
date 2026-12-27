@@ -35,8 +35,8 @@ crashShowsPerson((e) => console.error(`move-batch: ${describeCrash(e)}`));
 // What stays with the standing slot: its named batches, the locks this move holds, the supervisor
 // agent's own log (launchd writes it for the repo), intake's register and the pass's
 // free-slot admit record (intake.mjs and candidates.mjs admitRun admit into the slot),
-// the repo's asks (asks.mjs), the refused config rows and the expedited hand-offs already pushed
-// (supervisor.mjs), the exits folder
+// the repo's asks (asks.mjs) and what the free-slot step asked for (candidates.mjs settleSlotAsks), the
+// refused config rows and the expedited hand-offs already pushed (supervisor.mjs), the exits folder
 // the supervisor watches with its tick lock and wake record (every batch's workers write there), and the
 // levers' repo-level records with their locks: the lever log (lever-log.mjs), the blind audits and their
 // queue (levers-audit.mjs), the evaluations with their evidence (levers-evaluate.mjs) and the time stuck by
@@ -48,7 +48,7 @@ crashShowsPerson((e) => console.error(`move-batch: ${describeCrash(e)}`));
 // batch's, so it neither moves (the moved batch's first pass in its slot writes its own) nor stays: it is
 // removed once the move is made, and the next standing batch's first pass writes a new one. The ticket ledger is not here: it sits beside
 // the queue under repos/<slug>, which a move leaves alone.
-const STAYS = [E.BATCHES_DIR, 'ref', 'orchestrator.lock', 'supervisor.lock', 'supervisor.agent.log', 'intake.json', 'candidate-admit.json', 'asks.json',
+const STAYS = [E.BATCHES_DIR, 'ref', 'orchestrator.lock', 'supervisor.lock', 'supervisor.agent.log', 'intake.json', 'candidate-admit.json', 'slot-asks.json', 'asks.json',
   'config-pushed.json', 'expedite-pushed.json', 'exits', 'supervisor.tick.lock', 'supervisor.tick.wait', 'supervisor.check.wait', 'supervisor.wake'];
 const REPO_LEVEL = ['cloud-archived.json', 'levers.jsonl', 'audit.jsonl', 'audit-queue.json', 'lever-evals.jsonl', 'levers-evidence',
   'stuck-intervals.jsonl', 'stuck-passes.json', 'stuck-links.json', 'stuck-batch.json', 'stuck-batch.retired.json',

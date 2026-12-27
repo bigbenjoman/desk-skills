@@ -168,6 +168,18 @@ export function removeAsk(stateDir, id, { until = null } = {}) {
   });
 }
 
+// Gives ask `id` the text `text` and the wait `until` in place of its own, under its id, so a not-now on it
+// holds. Like removeAsk's, `from` is the wait it was judged on: one asked again since is left alone.
+//   -> whether it was changed
+export function rewordAsk(stateDir, id, { text, until, from }) {
+  const sorted = (keys) => [...(keys ?? [])].map(String).sort().join();
+  return update(stateDir, (f) => {
+    const a = f.asks.find((x) => x.id === id && sorted(x.until) === sorted(from));
+    if (a) Object.assign(a, { text, until: [...until] });
+    return !!a;
+  });
+}
+
 // Drops each ask recorded as a wait on tickets (its `until`), every one of them `known` to the queue and
 // `finished` (merged, or done with no PR): what it waited on has happened, so it waits on nothing. An
 // ask with no `until` is a step the person owes whatever the tickets do, and stays until they say done.
