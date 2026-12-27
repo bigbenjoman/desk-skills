@@ -6086,7 +6086,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     bin: BIN, self: 'acme__flow2001', promote: () => null, checkJira: () => null });
   t('DS-2001 AC6 the check-in digest has no question about it, nor any mention', `${sent.status} ${sent.questions} ${readFileSync(sent.page, 'utf8').includes('m-flow')}`, 'sent 0 false');
 
-  const other =addAsk(stateOf('flow2001'), 'Rotate the gate reviewer key', NOW - H).id;
+  const other = addAsk(stateOf('flow2001'), 'Rotate the gate reviewer key', NOW - H).id;
   t('DS-2001 AC5 any other recorded ask is still the person\'s, beside it', `${counts()} ${N.collect({ word: 'flow2001' }).items.filter((i) => !N.forSession(i)).map((i) => i.t.key).join()}`, `1 ask:1  ask:${other}`);
   t('DS-2001 AC5 and a session cannot claim it', N.claim({ word: 'flow2001', item: `ask:${other}`, session: 'sess-2001' }).ok, false);
 
@@ -7482,7 +7482,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'link:': 'fixing a Jira link, which desk never edits',
   };
   // An ask is outside only where it is a session's: a flow of desk's that stopped, whose cause the session finds.
-  const outside = (i) => (i.kind === 'ask' && NY.forSession(i)) || OUTSIDE[i.kind] ||OUTSIDE[`${String(i.t.key).split(':')[0]}:`];
+  const outside = (i) => (i.kind === 'ask' && NY.forSession(i)) || OUTSIDE[i.kind] || OUTSIDE[`${String(i.t.key).split(':')[0]}:`];
   const verb = ([a]) => a.split(' ')[0];
   const bad = [], kinds = new Set();
   for (const i of SEEN) {

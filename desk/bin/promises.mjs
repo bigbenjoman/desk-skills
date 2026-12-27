@@ -1073,7 +1073,7 @@ function missingWords(r, f) {
 // What becomes of the finding, by this repo's §3 row for filing (`filing`, its value): the filing step posts only at yes.
 const filingWords = (filing) => (filing === 'yes' ? 'records it for filing' : `records it, but nothing files it by itself, as config §3 ${FILING_ROW} is "${filing}"`);
 // The needs-you item for broken row `r` of flow `f`, `finding` the id of its desk finding (null where a ticket covers it).
-export const watchAskText = (r, f, finding, filing = 'no') =>`desk's promised flow ${r.id} has stopped on this machine: "${f.what}" (${f.source}). It was due because ${r.due}, but ${missingWords(r, f)}. `
+export const watchAskText = (r, f, finding, filing = 'no') => `desk's promised flow ${r.id} has stopped on this machine: "${f.what}" (${f.source}). It was due because ${r.due}, but ${missingWords(r, f)}. `
   + `${r.ticket ? `${r.ticket} is open for it already.` : `${r.ticket_done ? `${r.ticket_done}, which covered it, is done, so it has broken again. ` : ''}Serious desk finding ${finding} ${filingWords(filing)}.`} This item clears by itself once an hourly check sees its evidence again.`;
 
 // The comment on a recovered flow's filed finding: public, so the flow, the state and the times only.

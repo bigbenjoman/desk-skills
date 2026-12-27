@@ -228,7 +228,7 @@ export function pickUnblock(items, slug, now) {
   let best = null;
   for (const i of items) {
     const since = waitStart(i);
-    if (i.queued || forSession(i) || forInfo(i) ||i.r?.slug !== slug || !Number.isFinite(since) || now - since < UNBLOCK_AFTER_MS) continue;
+    if (i.queued || forSession(i) || forInfo(i) || i.r?.slug !== slug || !Number.isFinite(since) || now - since < UNBLOCK_AFTER_MS) continue;
     if (!best || held(i) > held(best)) best = i;
   }
   return best;
