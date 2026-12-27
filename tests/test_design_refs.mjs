@@ -220,7 +220,7 @@ s = sweep({ ...base, state: STATE, jira: jira(), perm: 'yes', allowed: true });
 t('AC3 swept: the reverted ticket\'s ref stays on origin', onOrigin('rev'), revSha);
 t('AC3 swept: kept for the revert on the default branch', s.verdicts.find((x) => x.ref === 'refs/desk/designs/rev')?.why, `DS-11's PR #11 was reverted by ${revert.slice(0, 12)}`);
 
-// DS-2021: desk-cleanup's command line at each branch-delete value, against a standing queue and an epic
+// desk-cleanup's command line at each branch-delete value, against a standing queue and an epic
 // batch, with no Jira tracker. It runs on the real clock: OLD is always past the window. The batch base
 // exported here is on no origin, so a revert is found only by reading the repo's own default branch.
 const SLUG = 'acme__widgets';

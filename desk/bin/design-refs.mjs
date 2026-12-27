@@ -175,8 +175,8 @@ export function linkJql(url, projects) {
 // answer (queueFinish). `jira` is {lookup(keys) -> keySearch's answer, linking(url) -> jiraSearch's}, or
 // null with no Jira tracker: then a ticket no queue holds a merge of is not known to be finished, and no
 // link search runs. `quiet` marks a keep that is the ordinary course (a ticket not finished, or still
-// inside its window): only a keep Jira made, or one that cannot be judged, is worth a line. Once `over()`, no further link search starts: the ref is
-// kept, marked `cut`, for the next sweep.
+// inside its window): only a keep Jira made, or one that cannot be judged, is worth a line. Once `over()`,
+// no further link search starts: the ref is kept, marked `cut`, for the next sweep.
 export function judgeDesignRefs({ refs, rows, reverted = null, jira = null, now = Date.now(), scope = 'queue', over = () => false, branch = null }) {
   const owned = (r) => r.tickets.some((k) => rows.has(k));
   const per = new Map();
