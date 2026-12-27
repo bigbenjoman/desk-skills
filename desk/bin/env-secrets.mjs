@@ -512,6 +512,10 @@ export const ENV_FILE_NAMES = Object.freeze(['.env', '.env.local', '.env.*.local
 const ENV_FILE_RE = new RegExp(`^(${ENV_FILE_NAMES.map((n) => n.replace(/\./g, '\\.').replace(/\*/g, '.+')).join('|')})$`, 'i');
 export const isEnvFileName = (base) => ENV_FILE_RE.test(base);
 
+// The user's cloud and tool sign-ins under the home folder, which an SDK reads when no profile or path is
+// set: what a worker (worker-settings.mjs) and a reviewer (worker-endpoint.mjs) are refused to read.
+export const CLOUD_FILES = Object.freeze(['.aws', '.config/gcloud', '.azure', '.kube', '.docker/config.json', '.netrc', '.config/gh/hosts.yml']);
+
 // `NAME=value`, `export NAME=value`, with spaces around `=` allowed, as dotenv readers take them.
 const ASSIGN = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*)$/;
 

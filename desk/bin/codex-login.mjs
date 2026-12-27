@@ -3,9 +3,9 @@
 // With no subscriptions file, or that subscription the Codex default of ~/.codex and no other Codex
 // folder, the call keeps the caller's environment, less an endpoint worker's own variables (codexOnly),
 // unless the file sets every Codex login it lists off, when no call runs. Otherwise it runs on that subscription and only there: one at its limit,
-// signed out, with its folder gone or, for OpenCode Go, with no key desk can use is never swapped for
-// another, Codex included, and `wait` says why the review waits. Off, a pin that names no subscription,
-// or a kind desk cannot review on: no call runs, and `dead` says why. `runner` says what runs the call:
+// signed out, with its folder gone, a Claude login set off or, for OpenCode Go, with no key or model desk
+// can use is never swapped for another, Codex included, and `wait` says why the review waits. A Codex login
+// off, a pin that names no subscription (a Claude or Go one waits), or a kind desk cannot review on: no call runs, and `dead` says why. `runner` says what runs the call:
 // `codex`, or `claude` for a Claude login and for an OpenCode Go subscription (claude on OpenCode's
 // endpoint with that subscription's model and key, through worker-endpoint.mjs).
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
@@ -19,7 +19,8 @@ import { ledgerPath, readLedger } from './bench-quota.mjs';
 import { stillWaiting } from './retry-wait.mjs';
 import { fullWindow, newestReading } from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
-import { HOLD, routeGuard } from './worker-policy.mjs';
+import { HOLD, isFixedEndpointModel, routeGuard } from './worker-policy.mjs';
+import { claudeModel } from './claude-policy.mjs';
 
 // codexReading lives in codex-usage.mjs (see the note there); kept importable here.
 export { codexReading };
@@ -101,17 +102,22 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
     : role.pinned ? `${slug}'s reviewer pin, ${sub ? subLabel(sub) : pinWord(role.pin)}`
       : subs.reviewer ? `the reviews default, ${sub ? subLabel(sub) : pinWord(subs.reviewer)}` : `the Codex default, ${sub?.name}`;
   const dead = (why) => ({ ...keep, dead: `${who}, ${why}` });
-  const wait = (why, until = null) => ({ ...keep, runner: sub.tool === 'codex' ? 'codex' : 'claude', wait: { why: `${who}, ${why}`, until } });
-  if (!sub) return dead(role.pinned || subs.reviewer ? 'names no subscription (desk-env subscription list)' : 'is not listed (desk-env subscription list)');
+  // The kind the reviewer is of, also where its pin names no subscription (a pin by email is a Claude account's).
+  const pin = role.pin ?? subs.reviewer;
+  const kind = sub?.tool ?? (pin?.email ? 'claude' : pin?.kind ?? 'codex');
+  const wait = (why, until = null) => ({ ...keep, runner: kind === 'codex' ? 'codex' : 'claude', wait: { why: `${who}, ${why}`, until } });
+  if (!sub) return (['claude', GO].includes(kind) ? wait : dead)(role.pinned || subs.reviewer ? 'names no subscription (desk-env subscription list)' : 'is not listed (desk-env subscription list)');
   if (!REVIEWS_ON.includes(sub.tool)) return dead(`is ${KIND_LABEL[sub.tool]}, and desk cannot review on ${KIND_LABEL[sub.tool]} yet`);
   if (sub.tool === GO) {
-    if (!isGoModel(sub.model)) return dead(`has no OpenCode Go model to review with (${goModelCommand(sub.n)})`);
+    if (!sub.model) return wait(`has no OpenCode Go model to review with (${goModelCommand(sub.n)})`);
+    if (!isGoModel(sub.model)) return wait(`is set to review on ${sub.model}, which is not an OpenCode Go model (${goModelCommand(sub.n)})`);
     const w = goWait(sub, { now });
     return w ? wait(w.why, w.until) : { ...keep, env, runner: 'claude', login: sub };
   }
   // The default `logins list` shows (logins.mjs toolDefault). A file whose Codex rows are all off
-  // picks an off one, and no call runs until a person names a default.
-  if (sub.rule === 'off') return dead(`is off (${role.pinned || kept || sub.tool !== 'codex' ? `desk-env logins set ${sub.tool} ${sub.name} unused` : 'desk-env logins default codex <name>'})`);
+  // picks an off one, and no call runs until a person names a default. An off Claude reviewer waits, as one
+  // its pin no longer names does: with no reviewer to call, a worker's review falls to its own Claude login.
+  if (sub.rule === 'off') return (sub.tool === 'codex' ? dead : wait)(`is off (${role.pinned || kept || sub.tool !== 'codex' ? `desk-env logins set ${sub.tool} ${sub.name} unused` : 'desk-env logins default codex <name>'})`);
   // A default of ~/.codex with no other Codex folder found runs as a sole login always has, unchecked.
   if (sub.tool === 'codex' && !sub.configDir && codexLogins().every((l) => l.dir === sub.dir)) return keep;
   const callEnv = sub.tool === 'codex' ? keep.env : claudeOnly(env);
@@ -130,18 +136,26 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   return { ...keep, runner: sub.tool === 'codex' ? 'codex' : 'claude', login: sub, env: loginEnv(sub, callEnv) };
 }
 
+// The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
+export const CLAUDE_REVIEW_MODEL = 'opus';
+// The model a Claude or Go reviewer is asked for, and whether desk can fix a call to it, never Fable.
+export const askedModel = (pick) => (pick.sub.tool === GO ? pick.sub.model : CLAUDE_REVIEW_MODEL);
+const fixedReviewModel = (pick) => (pick.sub.tool === GO ? isFixedEndpointModel(askedModel(pick)) : !!claudeModel(askedModel(pick)));
+
 // Why no review call may start on `pick` (codexCallLogin's answer), or null, the first that holds: no login
 // can take it (`dead`), this host's codex lacks a flag desk passes (`fault`), or the review waits (`wait`,
-// `until` when it lifts, in epoch seconds, where known) for its subscription, for a login that is not Codex
-// or is blocked, or for a hold after slow starts to lift.
+// `until` when it lifts, in epoch seconds, where known) for a Claude or Go reviewer's model desk cannot fix,
+// for its subscription, for a Codex login that is blocked, or for a hold after slow starts to lift.
 //   -> { kind: 'dead' | 'fault' | 'wait', why, until }
 export function reviewHold(pick) {
   const held = (kind, why, until = null) => ({ kind, why, until });
   if (pick.dead) return held('dead', pick.dead);
   const fault = pick.runner === 'codex' ? codexCliFault({ env: pick.env }) : null;
   if (fault) return held('fault', fault.why);
+  if (pick.runner === 'claude' && pick.sub && askedModel(pick) && !fixedReviewModel(pick)) return held('wait', `${pick.label}, is set to review on ${askedModel(pick)}: ${HOLD}`);
   if (pick.wait) return held('wait', pick.wait.why, pick.wait.until);
-  if (pick.runner !== 'codex' || !routeGuard(pick.env)) return held('wait', HOLD);
+  if (pick.runner === 'claude') return null;
+  if (!routeGuard(pick.env)) return held('wait', HOLD);
   const until = slowHold(codexHome(pick.env));
   return until ? held('wait', `this Codex login ${slowWhy(until)}`, until / 1000) : null;
 }
