@@ -2404,7 +2404,7 @@ const thread420 = 'review feedback: 1 unresolved thread on a red PR, first src/a
 const need420 = (t) => Q.needText(r280, { t, k: 'merging', pr: true });
 t('DS-420 AC1 a red PR declined for an unresolved thread gives that reason, never its failed checks',
   need420(red420(921, { merge_blocked: thread420 })), '#921 · 1 unresolved thread on a red PR, first src/a.ts:3 "P0 drops the row" · the next pass sends it to a worker, try 1 of 2');
-const approval420 = red420(922, { merge_blocked: 'approval: an approving review is required at abc123456: a person approves it before desk merges it' });
+const approval420 = red420(922, { merge_blocked: 'approval: an approving review is required at abc123456: a person approves it before desk merges it' }, { head: 'abc123456' });
 t('DS-420 AC2 a red PR declined for an approving review is in Needs you, as needing an approval',
   `${Q.prWhy(r280, approval420)?.code} | ${need420(approval420)}`, 'approval | #922 · an approving review is required at abc123456: a person approves it before desk merges it · approve it');
 t('DS-420 AC3 a red PR in conflict says it has a conflict',
