@@ -484,9 +484,9 @@ function printsDiff({ parts: [[run = '', ...args]], alone }) {
 // Whether a command that is no such diff alone, nor a search, may have printed a diff among its `lines`: its text speaks
 // of git or a diff anywhere, or a line is a hunk's first, whole or cut. No line then shows where its key sat, as it may
 // be a diffed file's text. A diff can be run in too many ways to tell which, so a mention is enough, but for one process
-// list and its filters, which run none.
+// list alone or piped through filters that run nothing and read no file (keepsStart), the shell filling in no word.
 const holdsDiff = (command, run, lines) => (/\bgit|\bgh\b|diff|patch/i.test(command)
-  && !(run && /^(?:.*\/)?(?:ps|pgrep)$/.test(run.parts[0][0]) && run.parts.every((p, i) => i % 2 === 0 || p === '|')))
+  && !(run && !run.expands && /^(?:.*\/)?(?:ps|pgrep)$/.test(run.parts[0][0]) && run.parts.slice(1).every((p, i) => (i % 2 ? keepsStart(p) : p === '|'))))
   || lines.some((l) => /^@+ -\d+(?:,\d+)? [+-]\d/.test(l));
 // The file that each of `lines`, all that one diff alone (printsDiff) printed, is a part of, or null: only a line that
 // a hunk's own counts (`@@ -3,7 +3,8 @@`) cover. A merge's combined diff (`@@@`) names none. `prefixed` is whether git
