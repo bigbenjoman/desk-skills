@@ -152,6 +152,8 @@ export function timeView(t, minN) {
 // whose sequential test crossed its boundary is breached; one that does not apply to the lever, or a
 // signal read by its sequential test alone (levers-evaluate.mjs), keeps the status it was written with.
 export function guardrailStatus(g, n, minN) {
+  // Acceptance has a sample of its own: the tickets old enough to be scored (levers-evaluate.mjs acceptanceCounts).
+  if (g?.tickets) n = Math.min(...[g.tickets.on, g.tickets.off].map((a) => a.accepted + a.not_accepted));
   if (g?.sprt?.crossed) return 'breached';
   if (g?.status === 'not_applicable' || g?.kind === 'sequential') return g.status ?? 'no_data';
   if (g && g.est == null && (g.p_worse != null || g.status === 'too_early')) return 'too_early';
@@ -298,6 +300,8 @@ function ticketRows(repos, tz) {
   for (const f of files.reverse()) for (let i = f.rows.length - 1; i >= 0; i--) {
     const row = logSpend(f.rows[i]);
     if (!row.key || !row.admitted_at || Number.isNaN(Date.parse(row.admitted_at))) continue;
+    // An open ticket is in the evidence for acceptance alone, its spend so far no ticket's cost.
+    if (row.open) continue;
     const k = `${row.slug ?? f.repo.slug}|${row.batch ?? ''}|${row.key}`;
     if (byTicket.has(k)) continue;
     byTicket.set(k, viewRow(Object.fromEntries(Object.entries(row).filter(([key]) => !LEVER_FIELDS.includes(key))), f.repo, tz));

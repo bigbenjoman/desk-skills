@@ -182,7 +182,12 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   if (DRY) { ctx.baseOut.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
   // The last try's session may still write to the base: no try is spent, and the next pass looks again.
   const writer = lastWriterHeld(join(STATE, 'workers'), BASE_FIX_KEY, null, writerReads(ctx));
-  if (writer) { heldWriter(ctx, `the next ${tryWhat(fix)} try waits`, writer); waited(`its last session is not known to have ended: ${writer}`); return; }
+  if (writer) {
+    const held = `its last session is not known to have ended: ${writer}`;
+    heldWriter(ctx, `the next ${tryWhat(fix)} try waits`, writer);
+    waited(held);
+    return { held };
+  }
   // Where a Token Pass pin's new work moved, its credit used up, as a ticket's start takes it, else the repo's
   // own. No login to start on: no try is spent, and the next pass looks again.
   const pick = ctx.baseMoved ? movedPick(ctx, ctx.baseMoved) : taskPick(ctx);
