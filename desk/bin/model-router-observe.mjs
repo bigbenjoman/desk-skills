@@ -94,6 +94,9 @@ export function observeSettings(dir = usageDir()) {
   };
 }
 
+// Whether `observe` takes in what happened at `at` (ms).
+export const inWindow = ({ activatedAt, until }, at) => at >= activatedAt && (until == null || at < until);
+
 // The projection's fields, in the schema's order.
 const canonical = (p) => Object.fromEntries(Object.keys(SCHEMA).map((k) => [k, p[k]]));
 // How much of a launch's projection was recorded.  -> { known, of }
@@ -148,7 +151,7 @@ function skipOf(start, cfg, dry) {
   if (dry) return 'dry_run';
   const at = Date.parse(start.at);
   if (at < cfg.observe.activatedAt) return 'before_activation';
-  if (cfg.observe.until != null && at >= cfg.observe.until) return 'outside_window';
+  if (!inWindow(cfg.observe, at)) return 'outside_window';
   return null;
 }
 
@@ -191,11 +194,10 @@ async function observeOne(start, { state, cfg, slug, dir, fetch, now, snapshotOp
 }
 
 // ---- the passes ---------------------------------------------------------------------------------
-const activityLines = (slug, dir) => jsonlRows(auditFile(slug, dir)).filter((l) => l.v === AUDIT_VERSION && l.type === 'activities');
+export const activityLines = (slug, dir = usageDir()) => jsonlRows(auditFile(slug, dir)).filter((l) => l.v === AUDIT_VERSION && l.type === 'activities');
 // The recorded passes not yet observed that the window takes in, oldest first, each with `until`, when the
 // pass after it began (Infinity for the last).
 function newPasses(state, { cfg, slug, dir, cutoff }) {
-  const { activatedAt, until } = cfg.observe;
   const lines = activityLines(slug, dir);
   // The passes with no candidates are taken together, so the last one taken marks those before it.
   const seen = (p) => lines.some((l) => l.batch === (p.batch ?? null)
@@ -203,7 +205,7 @@ function newPasses(state, { cfg, slug, dir, cutoff }) {
   const all = jsonlRows(decisionsPath(state)).filter((p) => Number.isFinite(Date.parse(p.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return all.map((p, i) => ({ ...p, until: all[i + 1] ? Date.parse(all[i + 1].at) : Infinity })).filter((p) => {
     const at = Date.parse(p.at);
-    return at >= Math.max(activatedAt, cutoff) && (until == null || at < until) && Array.isArray(p.candidates) && !seen(p);
+    return at >= cutoff && inWindow(cfg.observe, at) && Array.isArray(p.candidates) && !seen(p);
   });
 }
 

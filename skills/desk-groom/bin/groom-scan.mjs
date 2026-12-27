@@ -41,11 +41,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { keyMatches, prsForKey } from '../../desk-cleanup/bin/cleanup-scan.mjs'
 
-// desk-design.mjs's `sections`, the one reading of a ticket's headings, and batches.mjs's
-// `namedBatches`, the one listing of a repo's named batches. They sit in desk/bin, installed at
-// ~/.claude/desk/bin by install.sh; DESK_ENV_MJS or DESK_HOME point elsewhere, and a source checkout of
-// desk-skills finds its own copy. A desk/bin missing either is older than this script, so it is passed over.
-const DESK_MODULES = ['desk-design.mjs', 'batches.mjs']
+// desk-design.mjs's `sections`, the one reading of a ticket's headings, batches.mjs's `namedBatches`, the
+// one listing of a repo's named batches, and moved-out.mjs's `readSettled`, a queue without the tickets that
+// moved out of it. They sit in desk/bin, installed at ~/.claude/desk/bin by install.sh; DESK_ENV_MJS or
+// DESK_HOME point elsewhere, and a source checkout of desk-skills finds its own copy. A desk/bin missing any
+// of them is older than this script, so it is passed over.
+const DESK_MODULES = ['desk-design.mjs', 'batches.mjs', 'moved-out.mjs']
 const deskBin = [
   process.env.DESK_ENV_MJS && dirname(process.env.DESK_ENV_MJS),
   process.env.DESK_HOME && join(process.env.DESK_HOME, 'bin'),
@@ -55,6 +56,7 @@ const deskBin = [
 if (!deskBin) { console.error(`groom-scan: ${DESK_MODULES.join(' and ')} not found in desk/bin. Run install.sh from desk-skills.`); process.exit(2) }
 const { sections, plainText } = await import(pathToFileURL(join(deskBin, 'desk-design.mjs')).href)
 const { namedBatches } = await import(pathToFileURL(join(deskBin, 'batches.mjs')).href)
+const { readSettled } = await import(pathToFileURL(join(deskBin, 'moved-out.mjs')).href)
 const deskEnv = await import(pathToFileURL(join(deskBin, 'desk-env.mjs')).href)
 const { BATCHES_DIR } = deskEnv
 // batch-state.mjs's `personStep`, how intake reads a blocker that is the person's step: 'build',
@@ -1065,7 +1067,7 @@ function scan(o) {
 // not parse stops the groom, since an unread batch read as none would propose writes to its tickets.
 function readQueue(path) {
   if (!path || path === true || !existsSync(path)) return null
-  try { return JSON.parse(readFileSync(path, 'utf8')) } catch (err) { die(`could not read the batch queue ${path}: ${err.message}`) }
+  try { return readSettled(path) } catch (err) { die(`could not read the batch queue ${path}: ${err.message}`) }
 }
 // The repo's batches from its standing queue's path: that queue, then each named batch's queue in
 // `batches/<name>/` beside it (an archived one, under `.done`, is not a batch), as batchesOf reads them.
