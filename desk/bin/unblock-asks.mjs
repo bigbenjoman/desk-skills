@@ -103,7 +103,7 @@ function ticketWaits(b, t, label) {
   }
   // A review round no try is due for until the PR changes: nothing of desk's moves it.
   if (m.k === 'waiting') return person({ action: `change or review ${label}, as no review try is due until it changes`, ...stepAct('change') });
-  if (unconfirmed(mergeNote(t)))return desk(label, UNCONFIRMED);
+  if (unconfirmed(mergeNote(t))) return desk(label, UNCONFIRMED);
   return t.tree_check?.head && t.tree_check.head === ps.head ? desk(label, 'merged-tree check') : null;
 }
 
