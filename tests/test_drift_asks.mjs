@@ -292,7 +292,7 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
   const pass = () => NR.askNarrowed({ slug, config: path, state: S });
   const open = () => readAsks(S).filter((a) => a.settles === 'standing');
   const three = { 'standing-undraft': ['no', OLD], 'standing-ci-rerun': ['no', OLD], 'standing-upload': ['no', OLD] };
-  const NOW = Date.parse('2026-12-27T10:00:00Z');
+  const NOW = Date.parse('2026-12-20T10:00:00Z');
 
   write({ ...three, 'standing-base-push': ['no', 'set 2026-12-05 by you in /desk-setup'], 'standing-merge': ['no'], 'standing-prod-deploy': ['no', OLD] });
   const HEAD = 'a'.repeat(40);
@@ -316,14 +316,14 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
   t('DS-2013 an answer that is neither option writes nothing', (() => { try { NR.answerNarrowed({ slug, state: S, id: open()[0].id, chose: 'yes' }); return 'taken'; } catch { return String(readFileSync(path, 'utf8') === before); } })(), 'true');
   answer('restore');
   t('DS-2013 AC2 restore: each row takes its older row\'s value, its note naming the answer and its date', Object.keys(three).map(cell).join(' | '),
-    '`yes` (set 2026-12-27 by you on needs-you: restored, as pr-ready is yes) | `yes` (set 2026-12-27 by you on needs-you: restored, as ci-rerun is yes) | `yes` (set 2026-12-27 by you on needs-you: restored, as pr-images is yes)');
+    '`yes` (set 2026-12-20 by you on needs-you: restored, as pr-ready is yes) | `yes` (set 2026-12-20 by you on needs-you: restored, as ci-rerun is yes) | `yes` (set 2026-12-20 by you on needs-you: restored, as pr-images is yes)');
   t('DS-2013 AC2 desk then does each, and no other row moved', `${['undraft', 'ci-rerun', 'upload', 'base-push', 'prod-deploy'].map((c) => sa(slug, c).answer)} ${readFileSync(path, 'utf8').split('\n').filter((l, i) => l !== before.split('\n')[i]).length}`, 'yes,yes,yes,no,no 3');
   t('DS-2013 AC2 and nothing is asked again', `${pass().length} ${open().length}`, '0 0');
 
   write(three);
   pass();
   answer('keep');
-  t('DS-2013 AC3 keep: the rows stay at no, their notes saying the person chose it', Object.keys(three).map(cell)[1], '`no` (set 2026-12-27 by you on needs-you: kept at no, though ci-rerun is yes)');
+  t('DS-2013 AC3 keep: the rows stay at no, their notes saying the person chose it', Object.keys(three).map(cell)[1], '`no` (set 2026-12-20 by you on needs-you: kept at no, though ci-rerun is yes)');
   t('DS-2013 AC3 and the item does not come back', `${pass().length} ${open().length}`, '0 0');
 
   write({ 'standing-ci-rerun': ['no', OLD] }, { 'ci-rerun': 'no' });
