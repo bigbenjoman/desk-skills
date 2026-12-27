@@ -19,7 +19,7 @@ import { configuredRepos, deskHome, repoDirs } from './desk-env.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
 import { EPIC_DRAFT_OPENING, EPIC_EDIT_OPENING, FOLLOW_OPENING, INVESTIGATOR_OPENING, JUDGE_OPENING, MISSES_OPENING } from './prompt-openings.mjs';
 import { PROBE_ARGS } from './usage-probe.mjs';
-import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
+import { MODEL_PRICES, cacheWrites, modelFamily } from './worker-cost.mjs';
 
 export const CALLERS = ['worker', 'triage', 'decider', 'follow-steps', 'investigator', 'epic planning', 'dispute judge', 'review misses', 'usage probe', 'bench', 'subagent', 'interactive', 'other'];
 const BENCH_DIR = /\/desk-bench-[^/]+\//;
@@ -63,17 +63,13 @@ function placeCaller(cwd, entrypoint, worktrees) {
 export const textOf = (content) => (typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter((c) => c?.type === 'text').map((c) => c.text).join('\n') : '');
 
-// One assistant line's request, or null for a line that is not one. Cache writes go by the split the
-// usage reports; without one they go under the TTL the line asked for, the 1-hour one where it names none.
+// One assistant line's request, or null for a line that is not one.
 export function requestOf(d) {
   const u = d?.type === 'assistant' ? d.message?.usage : null;
   if (!u || d.message?.model === '<synthetic>') return null;
   const n = (v) => Number(v) || 0;
   const asked = ['5m', '1h'].includes(d.promptCacheRequested) ? d.promptCacheRequested : null;
-  const split = u.cache_creation;
-  const write = n(u.cache_creation_input_tokens);
-  const w5m = split ? n(split.ephemeral_5m_input_tokens) : asked === '5m' ? write : 0;
-  const w1h = split ? n(split.ephemeral_1h_input_tokens) : asked === '5m' ? 0 : write;
+  const { w5m, w1h } = cacheWrites(d);
   const ttls = new Set([asked, w5m ? '5m' : null, w1h ? '1h' : null].filter(Boolean));
   return {
     id: d.requestId ?? d.message?.id ?? null, at: Date.parse(d.timestamp), sidechain: !!d.isSidechain, model: d.message?.model ?? null,

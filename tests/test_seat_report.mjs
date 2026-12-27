@@ -133,6 +133,8 @@ t('DS-2038 AC1 a recorded round keeps each Claude seat\'s cache writes, cache re
 t('DS-2038 AC1 a seat not found in the log, and a Codex one\'s cache, are null and never 0', JSON.stringify(seatsOf?.slice(1)),
   JSON.stringify([{ role: 'tests', surviving: 0, input: null, output: null, ...nothing }, { role: 'codex', surviving: 0, input: 900, output: 80, ...nothing }]));
 t('DS-2038 a seat whose messages name two models has none', seatUsage([seatCall('s1', 'tests'), ...seatSays('s1', 'y1', usage(1, 0, 0, 0, 1), [read('r1')]), ...seatSays('s1', 'y2', usage(1, 0, 0, 0, 1), [read('r2')], 'claude-sonnet-5-6')].join('\n')).get('aaaaaaa-run222').get('tests').model, null);
+const unsplit = (o) => seatUsage([seatCall('s1', 'tests'), ev({ type: 'assistant', parent_tool_use_id: 's1', ...o, message: { id: 'y1', model: 'claude-opus-5-6', usage: { cache_creation_input_tokens: 70 }, content: [] } })].join('\n')).get('aaaaaaa-run222').get('tests').cache_write_1h;
+t('DS-2038 cache writes with no split are kept for the time the request asked for, an hour where it names none', [unsplit({ promptCacheRequested: '5m' }), unsplit({})].join(), '0,70');
 
 // ---- DS-2038 AC2: a round recorded before says not recorded
 const columns = (rs, role) => renderReport({ rounds: rs, days: 14 }).split('\n').find((l) => l.startsWith(role)).split(/ {2,}/).slice(4, 7).join();
