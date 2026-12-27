@@ -327,13 +327,16 @@ check "DS-2011 AC2: nor does one counting requirement gaps" '[ "$(qf T-587 .merg
 check "DS-2011 AC4: one asking an approval for protected files is still a person to approve" 'qf T-588 .merge_blocked | grep -q "needs approval from a human reviewer at d58800000"'
 check "DS-2011 AC6: so is one whose line desk does not recognise, as §4 lists it" 'qf T-589 .merge_blocked | grep -q "needs approval from a human reviewer at d58900000"'
 # No fix worker takes the epic PR, so the driver notes what its gate counts on the queue's promotion, until it is no longer red.
+# The batch's base must be on an origin for set-batch to take it.
+git init -q --bare "$T/origin.git"; git -C "$T/repo" remote add origin "$T/origin.git"; git -C "$T/repo" push -q origin main main:fix/T-586
 q init merge-counted-epic; q set-batch base=fix/T-586 epic=T-300 feature=false 'promotion={"pr":1586}'
 q add T-31 Story A; q set T-31 branch=fix/T-31 state=done result.pr=310 merged_at=2026-11-06T10:00:00Z
 ecloop(){ out=$(DESK_CONFIG="$T/config-stale.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-31" 2>&1); }
 ecloop
 check "DS-2011 AC1: on the epic PR the count is noted for the person, in the gate's own words" '[ "$(jq -r .promotion.merge_blocked "$DESK_QUEUE")" = "review gate: at d58600000 \"🔐 Review gate\" says: 1 outstanding finding(s) at d58600000 (P0=0 P1=0 P2=1)." ]'
 jq '."1586".checks[1][1] = "QUEUED"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; ecloop
-check "DS-2011 AC1: and the note goes once the gate runs again" '[ "$(jq -r .promotion.merge_blocked "$DESK_QUEUE")" = null ]'
+check "DS-2011 AC1: and the note goes once the gate runs again" '[ "$(jq -r "[.promotion.pr, .promotion.merge_blocked] | @json" "$DESK_QUEUE")" = "[1586,null]" ]'
+git -C "$T/repo" remote remove origin
 
 # ---- DS-1934: a red no rerun can change is not rerun ------------------------------------------------
 # The jobs are those of PR #2982's failed run (51587452330), as GitHub gave them on 24 December 2026, less the steps
