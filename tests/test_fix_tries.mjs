@@ -511,7 +511,7 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   const line = (items) => `<!-- desk-review:places v=1 gaps=1 items=${typeof items === 'string' ? items : JSON.stringify(items)} -->`;
   const old = personBody(1, `- ${EVERY}`);
   const withList = (items, body = old) => body.replace('\n### Requirement gaps', `\n${line(items)}\n\n### Requirement gaps`);
-  const fixOf = (body, o = {}, done = [], verdict = { gaps: '1' }) => reviewFix(tk({ fix_tries: done }), { pr: 702, head: HEAD, verdict, body }, { judgement: 'yes', gapPlaces: true, ...o });
+  const fixOf = (body, o = {}, done = [], verdict = { gaps: '1' }) => reviewFixRaw(tk({ fix_tries: done }), { pr: 702, head: HEAD, verdict, body }, { judgement: 'yes', gapPlaces: true, ...o });
   const briefOf = (c) => fixBrief(tk({ fix: c.fix }));
   const LIST_FIRST = '- AC1: the review gave no list. Before you change any code, search for every place the criterion covers and list them, then work through that list.';
 
