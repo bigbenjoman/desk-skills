@@ -3,6 +3,7 @@
 import { evaluateGate, normaliseRollup, skippedOnly } from '../gate.mjs';
 import { housekeepingKind } from '../housekeeping.mjs';
 import { readStates } from '../pr-states.mjs';
+import { ticketlessPrs } from './ticketless-prs.mjs';
 
 const REASONS = 3;
 // A PR's rollup as { state: 'green' | 'red' | 'waiting', why }, `why` the reasons it is not green. It is judged
@@ -24,4 +25,11 @@ export function housekeepingChecks(prs, repo, lists, run) {
   if (!mine.length) return new Map();
   const { states } = readStates(repo, mine, { run: (args) => { const r = run(args); return { status: r.ok ? 0 : 1, stdout: r.out, stderr: r.ok ? '' : r.out }; } });
   return new Map([...states].map(([n, s]) => [n, { head: s.headRefOid, checks: checksState(s.statusCheckRollup, lists) }]));
+}
+
+// The ticketless step's snapshot `s` (ticketless-prs.mjs) with `states`: housekeepingChecks for the PRs of it
+// that no ticket owns.
+export function withHousekeeping(s, repo, lists, run) {
+  const listed = new Set(ticketlessPrs(s).map((p) => p.pr));
+  return { ...s, states: housekeepingChecks(s.prs?.filter((p) => listed.has(Number(p.number))), repo, lists, run) };
 }

@@ -1,7 +1,7 @@
 // suite: pass phase: ticketless PRs (the open PRs a desk session opened that no ticket owns)
 // layer: L1
 import { decideTicketless, ticketlessPrs, ownerOf, repoOwners, waitingOn, DESK_PR_FENCE } from '../desk/bin/pass/ticketless-prs.mjs';
-import { checksState, housekeepingChecks } from '../desk/bin/pass/housekeeping-checks.mjs';
+import { checksState, housekeepingChecks, withHousekeeping } from '../desk/bin/pass/housekeeping-checks.mjs';
 import { housekeepingKind } from '../desk/bin/housekeeping.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -100,6 +100,11 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   const states = housekeepingChecks([...PRS, move], 'acme/w', lists, run);
   t('DS-2018 they are read in one call, for the housekeeping PRs alone', `${asked.length} ${/p30:/.test(asked[0].join(' '))} ${/p10:/.test(asked[0].join(' '))}`, '1 true false');
   t('DS-2018 with no housekeeping PR nothing is asked', `${housekeepingChecks(PRS, 'acme/w', lists, run).size} ${asked.length}`, '0 1');
+  const whole = snap({ prs: [...PRS, move] }), withStates = withHousekeeping(whole, 'acme/w', lists, run);
+  t('DS-2018 the snapshot keeps its fields and gains the housekeeping PRs\' states', `${j([...withStates.states])} ${withStates.prs === whole.prs} ${asked.length}`, `${j([...states])} true 2`);
+  const owned = withHousekeeping({ ...whole, heads: [move.headRefName] }, 'acme/w', lists, run);
+  t('DS-2018 one a batch owns is not read', `${owned.states.size} ${asked.length}`, '0 2');
+  t('DS-2018 with the open PRs unread there are none', `${withHousekeeping(snap({ prs: null }), 'acme/w', lists, run).states.size} ${asked.length}`, '0 2');
   const rec = ticketlessPrs(snap({ prs: [move], states }))[0];
   t('DS-2018 the record holds the head its checks were read at', j([rec.head, rec.checks]), j([B, { state: 'green', why: [] }]));
   t('DS-2018 checks unread keep those recorded at the same head', j(ticketlessPrs(snap({ prs: [{ ...move, headRefOid: B }], recorded: [rec] }))[0].checks), j({ state: 'green', why: [] }));
