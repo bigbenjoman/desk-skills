@@ -378,6 +378,17 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('nor on a dry run', undraftWrite(ticket('A'), rec, { dry: true, at: AT }), null);
 }
 
+// DS-2013: the record keeps the standing class whose row alone holds the draft, for the ask to restore it.
+{
+  const cfg = { ...undraftSnap([]).cfg, perm: 'no' };
+  const run = (undraft, c = cfg) => sets(drive(decideUndraft, undraftSnap([{ t: ticket('A', undraft ? { undraft } : {}), s: status() }], { cfg: c }), { 'pr-view': view([review(marker(ALL_ZERO))]) }).actions).find((f) => f.startsWith('undraft='));
+  const rec = JSON.parse(run()?.slice(8) ?? '{}');
+  t('DS-2013 a draft only the undraft row holds has it on its record', `${rec.call} ${rec.held_by}`, 'person undraft');
+  const { held_by: _h, ...older } = rec;
+  t('DS-2013 a record from before it was kept gains it on the next pass, its start kept', j([JSON.parse(run({ ...older, at: '2026-11-01T00:00:00.000Z' })?.slice(8) ?? '{}')].map((r) => [r.held_by, r.at])), j([['undraft', '2026-11-01T00:00:00.000Z']]));
+  t('DS-2013 and one that has it is not written again', run(rec), undefined);
+}
+
 // DS-856: a draft with no mergeability answer past the limit has its branch updated once, where §3
 // pr-update-branch is yes, and the try is recorded; refused, it is the person's at once, naming why.
 {

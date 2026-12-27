@@ -66,8 +66,8 @@ const UNDRAFT_ACTS =['ready', 'findings', 'checks', 'review', 'conflict', 'sync'
 export function undraftWrite(t, rec, { dry, at: now }) {
   const was = t.undraft ?? {};
   // unknown_since too, so a record from before it was kept gains one on its first pass with no answer;
-  // failing and act too, so a draft's red set is kept current and a record from before either was kept gains one.
-  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'failing', 'act', 'repo_step'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
+  // failing, act and held_by too, so a draft's red set is kept current and a record from before one was kept gains it.
+  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'failing', 'act', 'held_by', 'repo_step'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
   // at: when this call began on this PR, kept while both stay the same, so a person's step is aged from
   // when it became theirs, not from each pass that rewords it.
   const at = was.call === rec.call && (was.pr ?? null) === (rec.pr ?? null) ? was.at ?? now : now;
@@ -238,7 +238,7 @@ export function* decideUndraft(snap) {
     let noteWait = null;
     let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n }
       : asked ? { call: 'wait', why: `it was put back to draft${asked.by ? ` by ${asked.by}` : ''} with a reason, which a fix try carries out`, action: null, sha: head ?? null, carried_from: null, pr: n }
-      : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, ...(c.act ? { act: c.act } : {}), sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}),
+      : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, ...(c.act ? { act: c.act } : {}), ...(c.held_by ? { held_by: c.held_by } : {}), sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}),
         // The gate's code-red checks at a `checks` call, and the §4 State checks red beside them that a person
         // clears (personState), by name: desk-q-model.mjs draftNeed reads a draft held as BASE RED as waiting
         // on the base only while every one of them is a check the hold names.

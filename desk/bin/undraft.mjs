@@ -945,6 +945,29 @@ export function personHold(t, n, redrafts = []) {
 // the pass's ISO time, from which a head with no mergeability answer is aged, and updateBranch (§3
 // pr-update-branch), whether that head may be repaired once }.
 export function undraftCall(t, pr, cfg) {
+  const c = draftCall(t, pr, cfg);
+  const cls = c?.call === 'person' ? classHolding(c, t, pr, cfg) : null;
+  return cls ? { ...c, held_by: cls } : c;
+}
+
+// The standing class (standing.mjs CLASSES) whose §3 row alone leaves a draft's `person` call `c` to the
+// person, kept on the call as `held_by`: the one that, at yes, makes the same call desk's own act of that
+// class. Null where no row would move it. Screenshots saved while the upload row was not yes wait on that row's
+// approval (cellCall `unapproved`), so they are that class's whatever the row says now.
+const CLASS_ACTS = {
+  undraft: { at: 'perm', calls: ['ready'] },
+  'ci-rerun': { at: 'rerun', calls: ['rerun', 'cancel', 'build', 'rebuilt', 'wait'] },
+  upload: { at: 'upload', calls: ['upload'] },
+};
+function classHolding(c, t, pr, cfg) {
+  if (c.unapproved) return 'upload';
+  return Object.keys(CLASS_ACTS).find((cls) => {
+    const { at, calls } = CLASS_ACTS[cls];
+    return cfg[at] !== 'yes' && calls.includes(draftCall(t, pr, { ...cfg, [at]: 'yes' })?.call);
+  }) ?? null;
+}
+
+function draftCall(t, pr, cfg) {
   const n = pr.number;
   if (cfg.spine) return null;
   // `act`: what the person does, as its code (step-acts.mjs), which the unblock map joins steps by.

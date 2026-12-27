@@ -36,21 +36,9 @@ export function narrowedRows(config) {
     (answerOf(cls, { orUnset: (id) => (id === c.row ? null : at(id)) }).answer === 'yes' ? [{ cls, row: c.row, older: c.legacy }] : []));
 }
 
-// The class ticket `t`'s draft waits on, read off the undraft record (undraft.mjs undraftCall) that left it to
-// the person, or null. The record keeps no class of its own, and two calls it makes without the class name no
-// row: checks only cancelled or timed out, which it re-runs where each has a run, and cells whose files desk
-// holds, which it uploads where it has put none of them on GitHub yet.
-function classHeld(t) {
-  const u = t.undraft, why = String(u?.why ?? '');
-  if (u?.call !== 'person') return null;
-  if (u.act === 'undraft') return 'undraft';
-  if (u.act === 'checks') {
-    const cut = (prStatusOf(t)?.checks ?? []).filter((c) => ['cancelled', 'timed_out'].includes(c.conclusion));
-    return why.includes('config §3 ci-rerun is "') || (why.startsWith('its checks are not green') && cut.length && cut.every((c) => c.runId)) ? 'ci-rerun' : null;
-  }
-  const unsent = why.includes('whose files desk holds but could not put in') && [undefined, null, 'none'].includes(t.images_uploaded);
-  return u.act === 'shots' && (why.includes('config §3 pr-images leaves') || unsent) ? 'upload' : null;
-}
+// The class ticket `t`'s draft waits on, as the undraft record that left it to the person says (undraft.mjs
+// undraftCall `held_by`), or null. A record from before that was kept names none until the next pass writes it.
+const classHeld = (t) => (t.undraft?.call === 'person' ? t.undraft.held_by ?? null : null);
 // What the repo's batches record as waiting on class `cls`: { prs, since }, `since` when the first of them began to.
 function waitingOn(cls, batches) {
   const prs = new Set(), since = [];

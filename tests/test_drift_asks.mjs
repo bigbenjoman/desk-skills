@@ -299,33 +299,45 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
   mkdirSync(S, { recursive: true });
   writeFileSync(join(S, 'outage-hold.json'), JSON.stringify({ 'Deploy preview': { prs: [277, 279], since: '2026-12-15T09:00:00.000Z', seen: [277, 279].map((pr) => ({ pr, head: HEAD, run: '1' })) } }));
   mkdirSync(join(E.batchPaths(slug).queue, '..'), { recursive: true });
-  // The drafts the pass leaves to the person under each row, their reasons as undraft.mjs words them.
-  const { cellCall, unbuiltCall, undraftCall } = await import('../desk/bin/undraft.mjs');
-  const draft = (pr, undraft, ps = {}, more = {}) => [`N-${pr}`, { key: `N-${pr}`, state: 'done', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: true, ...ps }, undraft, ...more }];
-  const cells = { number: 285, body: '_drag a.png_' };
-  const cut = (pr, runId) => {
-    const checks = [{ name: 'tests', status: 'completed', conclusion: 'cancelled', ...(runId ? { runId } : {}) }];
-    return draft(pr, undraftCall({ key: `N-${pr}` }, { number: pr, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews: [], checks },
-      { perm: 'yes', localReview: '/desk-review', clean: 'p0=0', handle: 'ben', required: ['tests'], rerun: 'no' }), { checks });
+  // The drafts the pass leaves to the person under each row, each record's call as undraft.mjs makes it with
+  // all three rows at no.
+  const { undraftCall } = await import('../desk/bin/undraft.mjs');
+  const check = (name, conclusion, runId) => ({ name, status: 'completed', conclusion, ...(runId ? { runId } : {}) });
+  const clean = { author: { login: 'ben' }, commit: { oid: HEAD }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${HEAD} p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=1 -->\nclean` };
+  const draft = (pr, { checks = [check('tests', 'success', '1')], body = '', more = {}, cfg = {}, ps = {} } = {}) => {
+    const u = undraftCall({ key: `N-${pr}`, ...more }, { number: pr, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body, reviews: [clean], checks },
+      { perm: 'no', permKey: 'standing-undraft', rerun: 'no', upload: 'no', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], missingShots: () => [], shotDir: '/shots', ...cfg });
+    return [`N-${pr}`, { key: `N-${pr}`, state: 'done', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: true, checks, ...ps }, undraft: u, ...more }];
   };
-  const uploadLeft = cellCall({ key: 'N-282', images_reported: true }, { number: 282, body: '_drag a.png_' }, {});
+  const cell = '_drag a.png_';
   const drafts = [
-    draft(281, { call: 'person', act: 'undraft', why: 'it is clean and green, and config §3 standing-undraft is "no"' }),
-    draft(282, uploadLeft),
-    draft(283, unbuiltCall({ failing: [{ name: 'Image', conclusion: 'failure' }], reasons: [] }, { rerun: 'no', builds: [{ name: 'Image', command: 'make it' }] }, 283, HEAD)),
-    draft(284, { call: 'person', act: 'undraft', why: 'CI does not run on a draft, so its checks were skipped' }),
-    draft(285, cellCall({ key: 'N-285', images_uploaded: true }, cells, {}), {}, { images_uploaded: true }),
-    draft(286, uploadLeft, { state: 'MERGED' }),
-    draft(287, cellCall({ key: 'N-287' }, cells, {})),
-    cut(288, '11'), cut(289, null),
+    draft(281),
+    draft(282, { body: cell, more: { images_reported: true } }),
+    draft(283, { checks: [check('tests', 'success', '1'), check('Image', 'failure', '2')], cfg: { builds: [{ name: 'Image', command: 'make it' }] } }),
+    draft(284, { checks: [check('tests', 'skipped')] }),
+    draft(285, { body: cell, more: { images_uploaded: true } }),
+    draft(286, { body: cell, ps: { state: 'MERGED' } }),
+    draft(287, { body: cell }),
+    draft(288, { checks: [check('tests', 'cancelled', '11')] }),
+    draft(289, { checks: [check('tests', 'cancelled')] }),
+    // A cancelled check beside a red §4 State check: no rerun moves it, whatever the row says.
+    draft(290, { checks: [check('tests', 'cancelled', '12'), check('approvals', 'failure', '13')], cfg: { stateChecks: [{ name: 'approvals' }] } }),
+    // Two cancelled checks, one with no run: desk re-runs the one that has it.
+    draft(291, { checks: [check('tests', 'cancelled', '14'), check('lint', 'cancelled')] }),
+    // Cells an evidence run left, whose files desk holds.
+    draft(292, { body: `${cell}\n\n\`\`\`evidence\n{}\n\`\`\``, cfg: { evidence: { workflow: 'pr-evidence.yml' }, evidenceRun: () => ({ state: 'done', conclusion: 'success', runId: '7', url: null, cells: 2 }) } }),
   ];
+  t('DS-2013 every one of those drafts is left to the person', drafts.map(([, x]) => x.undraft.call).join(), drafts.map(() => 'person').join());
+  t('DS-2013 each record names the class whose row alone holds it, or none', drafts.map(([, x]) => `${x.result.pr}:${x.undraft.held_by ?? '-'}`).join(' '),
+    '281:undraft 282:upload 283:ci-rerun 284:undraft 285:- 286:upload 287:upload 288:ci-rerun 289:- 290:- 291:ci-rerun 292:upload');
+  t('DS-2013 a cancelled check whose reruns are spent waits on no row', draft(293, { checks: [check('tests', 'cancelled', '15')], cfg: { reruns: () => 2 } })[1].undraft.held_by, undefined);
   const queued = (list) => writeFileSync(E.batchPaths(slug).queue, JSON.stringify({ version: 1, batch: 'b', tickets: Object.fromEntries(list) }));
   queued(drafts);
   const before = readFileSync(path, 'utf8');
   const said = pass();
   const ask = open()[0] ?? {};
   t('DS-2013 AC1 one item for the repo lists every such row', `${open().length} ${JSON.stringify(ask.rows)} ${said.length}`, `1 ${JSON.stringify(['standing-undraft', 'standing-ci-rerun', 'standing-upload'])} 1`);
-  t('DS-2013 AC1 saying what each has stopped', [/standing-undraft at no, though your pr-ready is yes: it stopped desk taking reviewed PRs out of draft, which #281 and #284 wait on now;/, /standing-ci-rerun at no, though your ci-rerun is yes: it stopped desk re-running cancelled or flaky checks, which #277, #279, #283 and #288 wait on now, the first since 2026-12-15;/, /standing-upload at no, though your pr-images is yes: it stopped desk uploading screenshots to PRs, which #282 and #287 wait on now\./].map((x) => x.test(ask.text)).join(), 'true,true,true');
+  t('DS-2013 AC1 saying what each has stopped', [/standing-undraft at no, though your pr-ready is yes: it stopped desk taking reviewed PRs out of draft, which #281 and #284 wait on now;/, /standing-ci-rerun at no, though your ci-rerun is yes: it stopped desk re-running cancelled or flaky checks, which #277, #279, #283, #288 and #291 wait on now, the first since 2026-12-15;/, /standing-upload at no, though your pr-images is yes: it stopped desk uploading screenshots to PRs, which #282, #287 and #292 wait on now\./].map((x) => x.test(ask.text)).join(), 'true,true,true');
   t('DS-2013 AC1 and it recommends restoring them, never by itself', `${ask.recommended} ${ask.options} ${!!ask.never_default} ${checkItem(ask).ok}`, 'restore restore,keep true true');
   t('DS-2013 AC4 a row the person set, one with no note and a production row are not listed', ['standing-base-push', 'standing-merge', 'standing-prod-deploy'].filter((k) => ask.text.includes(k)).join(), '');
   rmSync(join(S, 'outage-hold.json'));
