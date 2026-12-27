@@ -677,7 +677,7 @@ config yes ask; n=$(started); tl_queue b1121c '"ticketless_prs":[{"pr":13,"title
 sed -i.bak 's/"approved":{}/"approved":{"merge":true}/' "$DESK_QUEUE"
 out=$(tick)
 check "DS-1121 nor one desk may merge only by the batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
-# DS-2018: one of desk's own housekeeping PRs starts it there too once the person approved it at the head recorded.
+# One of desk's own housekeeping PRs starts it there too once the person approved it at the head recorded.
 hk_head=$(printf 'a%.0s' $(seq 40))
 hk_queue(){ tl_queue "$1" '"ticketless_prs":[{"pr":15,"title":"t","branch":"desk-design-migrate/main","since":null,"head":"'"$hk_head"'"}],'; sed -i.bak 's/"approved":{}/"approved":{"merge":true}/' "$DESK_QUEUE"; }
 n=$(started); hk_queue b2018; out=$(tick)
@@ -685,6 +685,9 @@ check "DS-2018 one of desk's housekeeping PRs not approved starts none there" '[
 printf '{"approved":{"15":{"head":"%s","target":"main","at":"2026-01-01T00:00:00Z"}}}\n' "$hk_head" > "$T/state/housekeeping.json"
 hk_queue b2018b; out=$(tick); waitlines "$T/driver.calls" "$((n + 1))"
 check "DS-2018 AC4 once approved at its head it starts the merge driver" '[ "$(started)" = $((n + 1)) ]'
+printf '{"approved":{"15":{"head":"%s","target":"feat/other","at":"2026-01-01T00:00:00Z"}}}\n' "$hk_head" > "$T/state/housekeeping.json"
+n=$(started); hk_queue b2018c; out=$(tick)
+check "DS-2018 one approved into another base starts none there" '[ "$(started)" = "$n" ]'
 rm -f "$T/state/housekeeping.json"
 config yes yes
 

@@ -6,8 +6,9 @@ import { deskHome, mergeGrant, repoConfigValue, repoPermissionOrUnset, repoStand
 import { andList, ghRepoOf, timeOf } from './desk-q-model.mjs';
 import { batchSkip, lightLoopRuns, sweptRecords } from './driver-sweep.mjs';
 import { approve, covers, housekeepingKind, readApprovals, refsRelease } from './housekeeping.mjs';
-import { defaultOf } from './needs-you-reads.mjs';
+import { baseOf, defaultOf } from './needs-you-reads.mjs';
 import { finite, one, readable, standingDir } from './needs-you-shared.mjs';
+import { plural } from './page-words.mjs';
 
 // ---- a PR no ticket owns: one item a PR ----------------------------------------------------------
 // desk adopts it, with its body fence or without (DS-1460): the merge driver merges it once green and
@@ -24,7 +25,6 @@ import { finite, one, readable, standingDir } from './needs-you-shared.mjs';
 // review is answered and the next pass drops the request.
 export const TICKETLESS = 'ticketless:';
 const reviewersOf = (p) => (Array.isArray(p.waiting_on) ? p.waiting_on.filter(Boolean).map(String) : []);
-const baseOf = (r) => r.q.base ?? defaultOf(r);
 // Whose word merges for batch `r`: 'config' (§3's own grant), 'batch' (the person's approval) or null.
 const grantOf = (r) => { try { return mergeGrant(r.q, (id) => repoPermissionOrUnset(r.slug, id)).by; } catch { return null; /* a grant that cannot be read is none */ } };
 // §4 Main deploys production where merging into batch `r`'s base would deploy it, `unset` with no row, else null.
@@ -142,13 +142,12 @@ const asked = (e) => !e.approved || isRed(e) || !!e.hand;
 const checksText = ({ p }) => (!p.checks ? 'its checks not read yet' : p.checks.state === 'green' ? 'green'
   : `${p.checks.state === 'red' ? 'red' : 'waiting on its checks'}: ${p.checks.why.map(one).join(', ')}`);
 const prText = (e) => `#${e.p.pr} (${WHAT[e.kind]}) at ${short(e.p.head) || 'a commit not read yet'}, ${checksText(e)}${e.hand ? `; merge this one yourself: ${e.hand}` : e.approved ? '; approved, and merged once green at that commit' : ''}`;
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // The release sentence for the design-folder PRs, given refsRelease's answer.
 function releaseText({ release, here }) {
   const what = release ? `desk release ${release} or later` : 'the first desk release that reads design refs (its description names it, as this computer could not)';
   const mine = here ? 'This computer has it' : here === false ? 'This computer does not have it, so run /desk-update here first; until then approving leaves them out' : 'Desk could not tell whether this computer has it';
-  return `Each design-folder one needs ${what} on every computer that runs desk on its repo, which finds no designs without it once the pull request merges. ${mine}. Confirm the other computers have it before you approve`;
+  return `Each design-folder one needs ${what} on every computer that runs desk on its repo, which finds no designs without it once the pull request merges. ${mine}. Confirm the other computers have it before you approve or merge one`;
 }
 // Why the person is asked, naming the row that says so and its repos.
 function askedText(entries) {
@@ -174,7 +173,7 @@ export function housekeepingItems(repos, named, { every, shown, row, release = r
   const byRepo = new Map();
   for (const e of entries) byRepo.set(ghRepoOf(e.r), [...(byRepo.get(ghRepoOf(e.r)) ?? []), e]);
   const open = entries.filter((e) => !e.approved && !e.hand && e.p.head);
-  const refs = open.some((e) => e.kind === 'designs') ? release() : null;
+  const refs = entries.some((e) => e.kind === 'designs' && (e.hand || !e.approved)) ? release() : null;
   const approves = open.filter((e) => e.kind !== 'designs' || refs.here !== false);
   const pins = entries.map((e) => `${e.r.slug}#${e.p.pr}@${e.p.head ?? ''}${e.approved ? ' approved' : ''}${e.hand ? ' by hand' : ''}`).sort().join(', ');
   const count = (n, word) => (n ? [`${n} ${word}`] : []);

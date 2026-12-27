@@ -123,7 +123,7 @@ check "DS-1503: at the day's cap (its one lift spent) it gives its turn to the n
   '! grep -q "^pr update-branch 301 " "$T/gh.log" && grep -q "^pr update-branch 302 --repo acme/widgets" "$T/gh.log" && echo "$out" | grep -qF "#301 BEHIND at e30111111, but not next in order (gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used) — not updated this loop"'
 rm -f "$SD"/updated-30* "$SD"/update-count-30* "$SD"/update-lift-30*
 
-# DS-2018: desk's own housekeeping PRs, which the person approves at a head (housekeeping.mjs), under §3
+# Desk's own housekeeping PRs, which the person approves at a head (housekeeping.mjs), under §3
 # standing-merge `tap` and with no clean review at that head (vp-301 holds one with a P1).
 awk '{ print } /^\| `pr-ready`/ { print "| `standing-merge` | Merge | `ask` | `tap` |" }' "$T/config-prod-no.md" > "$T/config-tap.md"
 sed 's/| Main deploys production | `no` |/| Main deploys production | `yes` |/' "$T/config-tap.md" > "$T/config-tap-prod.md"

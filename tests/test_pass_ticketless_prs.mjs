@@ -83,7 +83,7 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
     j(decideTicketless(snap({ ownersUnread: true, prs: [], recorded: rec }))), j([{ type: 'set-batch', fields: ['ticketless_prs=null'] }]));
 }
 
-// ---- DS-2018: the PRs desk opened for its own housekeeping are recorded with their head and checks
+// ---- the PRs desk opened for its own housekeeping are recorded with their head and checks
 {
   const [A, B] = ['a'.repeat(40), 'b'.repeat(40)];
   const move = pr(30, { headRefName: 'desk-design-migrate/main', headRefOid: A });

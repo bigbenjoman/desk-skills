@@ -549,6 +549,7 @@ import {
 import * as NYOff from './needs-you-put-off.mjs';
 import {
   READS,
+  baseOf,
   defaultOf,
 } from './needs-you-reads.mjs';
 import { logRecordRun } from './needs-you-records.mjs';
@@ -1912,7 +1913,6 @@ function standingGo(i, say) {
 // A check the merge driver holds the base on (base-red.mjs) is the batch's, reported by the pass once and
 // repaired by its own ticket, so it is not one of the person's items; a PR held on another check still is.
 const BASE_RED = 'base-red:';
-const baseOf = (r) => r.q.base ?? defaultOf(r);
 function baseRedItems(r, baseState = null) {
   // A PR's check the driver holds the base on, by its own name or as a called job (`base tests / tests`).
   const driver = driverHolds((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name), () => workflowCallers(repoWorkflows(r)));
@@ -2536,8 +2536,15 @@ const ciRedItems = (repos, scope, read) => repoRecords(repos, scope).flatMap((r)
 
 // desk's own housekeeping PRs in every repo (needs-you-ticketless.mjs), as one item, and as this list counts it.
 // The count reads no release, which costs a git call and is only in the item's words.
+const UNREAD = () => ({ release: null, here: null });
 const housekeeping = (repos, named, now, more = {}) => TL.housekeepingItems(repos, named, { every: () => everyRepo(repos, now), shown: (l) => shownRepos(l, false), row: machineRow, ...more });
-export const housekeepingCount = (repos, now = Date.now()) => machineCount(housekeeping(repos, null, now, { release: () => ({ release: null, here: null }) })[0]);
+export const housekeepingCount = (repos, now = Date.now()) => machineCount(housekeeping(repos, null, now, { release: UNREAD })[0]);
+// The batch desk-q's home adds to `shown` for that item to be seen under: null where a repo in `shown` has
+// one of its PRs already, or it is put off.
+export function housekeepingHome(repos, shown) {
+  const [s] = TL.housekeepingItems(repos, null, { every: () => repos, shown: () => shown, row: machineRow, release: UNREAD });
+  return s && machineCount(s).shown && !shown.some((b) => b.slug === s.r.slug) ? s.r : null;
+}
 
 // ---- other authors' PRs that are ready or stuck: one item a repo, to be seen only -------------------
 // An open PR not by §1 GitHub handle that is approved and clean, or in conflict (DIRTY), on any base.

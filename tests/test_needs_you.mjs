@@ -6899,7 +6899,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1235 AC3 and the idle unblock push may choose it again', pickUnblock(a.items, 'acme__answered1235', Date.now())?.t.key, 'ticketless:3907');
 }
 
-// ---- DS-2018: desk's own housekeeping PRs are one item (test_needs_you_housekeeping.mjs checks it whole)
+// ---- desk's own housekeeping PRs are one item (test_needs_you_housekeeping.mjs checks it whole)
 {
   const rec = { pr: 11, title: 'chore: desk scripts', branch: 'chore/desk-templates-2026-01-01', since: minsAgo(60), head: 'a'.repeat(40), checks: { state: 'green', why: [] } };
   put('house2018', { port: 7611, beat: 1, supervised: true, deploysProd: 'no', rows: { 'standing-merge': 'tap' }, batch: { ticketless_prs: [rec] }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });

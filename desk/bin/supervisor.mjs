@@ -185,7 +185,7 @@ import {
 import { checkCond } from './clears-when.mjs';
 import { checkDue, deferCheck, nextCheck, readCheck, writeCheck } from './capacity-check.mjs';
 import { goRetryAt } from './go-usage.mjs';
-import { readApprovals } from './housekeeping.mjs';
+import { covers, readApprovals } from './housekeeping.mjs';
 import { decisionsPath } from './next-activity.mjs';
 import { lastJsonLine } from './pass-metrics.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -579,13 +579,13 @@ function toMerge(q) {
 const lightWaiting = (state) => {
   try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
 };
-// Short of §3's own grant, only desk's housekeeping PRs the person approved at the head recorded (housekeeping.mjs).
+// Short of §3's own grant, only desk's housekeeping PRs the person approved at the head recorded and into this base (housekeeping.mjs).
 const ticketlessToMerge = (q, standing = !E.batchName()) => {
   const { by } = E.mergeGrant(q);
   if (!by || !Array.isArray(q.ticketless_prs) || !sweptByTickets(standing ? null : 'named', q)) return [];
   let approved = {};
   if (by !== 'config') try { approved = readApprovals(E.repoStateOf(E.stateDir())); } catch { return []; }
-  return q.ticketless_prs.filter((p) => p?.pr != null && (by === 'config' || (p.head && approved[p.pr]?.head === p.head)) && prOpen(p.pr)).map((p) => `#${p.pr}`);
+  return q.ticketless_prs.filter((p) => p?.pr != null && (by === 'config' || covers(approved, p.pr, p.head, q.base ?? E.defaultBranch()).ok) && prOpen(p.pr)).map((p) => `#${p.pr}`);
 };
 // Whether the standing batch wants the driver whatever its tickets: handed over, with a desk PR no ticket
 // owns to merge (ticketlessToMerge), or, under §3's own grant, §4 Dependabot merge or the untended rule admitting a bump, since only the

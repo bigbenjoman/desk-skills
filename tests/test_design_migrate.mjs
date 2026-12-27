@@ -416,7 +416,7 @@ const FILLED = join(T, 'filled');
 
 // checkCopy in a browser: a missing local file fails it naming the file; a remote load is refused,
 // not counted.
-// ---- DS-2018 AC8: a delete PR opens with §4 Ticketless PR label where the row is set
+// ---- a delete PR opens with §4 Ticketless PR label where the row is set
 {
   const calls = [], notes = [];
   const gh = (refuse) => (args, input) => { calls.push([args, input]); return refuse && args.includes('--label') ? { ok: false, out: `could not add label: '${args.at(-1)}' not found` } : { ok: args[1] === 'create', out: args[1] === 'create' ? 'https://github.com/acme/w/pull/52\n' : '' }; };

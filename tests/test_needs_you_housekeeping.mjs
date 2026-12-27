@@ -25,22 +25,23 @@ writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|--
 
 const NY = await import('../desk/bin/needs-you.mjs');
 const { loadRepos } = await import('../desk/bin/desk-q.mjs');
-const { homeNeeds } = await import('../desk/bin/desk-q-model.mjs');
+const { homeNeeds, shownRepos } = await import('../desk/bin/desk-q-model.mjs');
 const { readApprovals } = await import('../desk/bin/housekeeping.mjs');
 
 // One repo's config and queue: its open PRs no ticket owns, as a pass records them, and what merging needs.
+// A `quiet` one is run by a session that stopped, with no ticket left.
 const stateOf = (name) => join(env.HOME, '.desk-autopilot', `acme__${name}`);
 const PORTS = { alpha: 7611, beta: 7612, gamma: 7613 };
-function world(name, prs, { merge = 'tap', prod = 'no' } = {}) {
+function world(name, prs, { merge = 'tap', prod = 'no', quiet = false } = {}) {
   const slug = `acme__${name}`, root = join(T, 'repos', name), queue = join(env.DESK_HOME, 'repos', slug, 'queue.json');
   for (const d of [root, dirname(queue), join(env.DESK_CONFIG_ROOT, 'repos', slug), join(stateOf(name), 'orchestrators')]) mkdirSync(d, { recursive: true });
   writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
     `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${root}\` |\n\n`
     + `## 3. Permissions\n\n| Key | Action | Recommended | Your setting |\n|---|---|---|---|\n| \`autopilot-merge\` | Merge | \`ask\` | \`yes\` |\n| \`pr-merge-green\` | Merge | \`ask\` | \`yes\` |\n| \`standing-merge\` | Merge | \`ask\` | \`${merge}\` |\n\n`
-    + `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`${PORTS[name]}\` |\n| Batches run by | \`supervisor\` | \`supervisor\` |\n\n`
+    + `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`${PORTS[name]}\` |\n| Batches run by | \`supervisor\` | \`${quiet ? 'session' : 'supervisor'}\` |\n\n`
     + `## 4. Repo\n\n| Field | Value |\n|---|---|\n| Main deploys production | \`${prod}\` |\n`);
-  writeFileSync(queue, JSON.stringify({ version: 1, batch: `${name}-batch`, concurrency: 1, supervised: true, ticketless_prs: prs, tickets: { 'H-1': { key: 'H-1', state: 'triaged', lane: 'A', added_at: minsAgo(600) } } }));
-  writeFileSync(join(stateOf(name), 'orchestrators', 'q.json'), JSON.stringify({ queue, batch: `${name}-batch`, pid: 1, at: minsAgo(1) }));
+  writeFileSync(queue, JSON.stringify({ version: 1, batch: `${name}-batch`, concurrency: 1, supervised: !quiet, ticketless_prs: prs, tickets: quiet ? {} : { 'H-1': { key: 'H-1', state: 'triaged', lane: 'A', added_at: minsAgo(600) } } }));
+  writeFileSync(join(stateOf(name), 'orchestrators', 'q.json'), JSON.stringify({ queue, batch: `${name}-batch`, pid: 1, at: minsAgo(quiet ? 6000 : 1) }));
 }
 const [A, B, C, D] = ['a', 'b', 'c', 'd'].map((x) => x.repeat(40));
 const green = { state: 'green', why: [] }, red = { state: 'red', why: ['"tests" failure'] };
@@ -106,6 +107,7 @@ t('the item can be put off, and desk-q counts it so', `${say(list()[0], 'not-now
 world('alpha', [design(11, D, green)], { prod: 'yes' });
 t('where merging deploys production the item says that PR is merged by hand, and approving does not cover it',
   `${/#11 .*; merge this one yourself: merging it into main deploys production \(§4 Main deploys production is yes\)/.test(list('alpha')[0]?.need ?? '')} ${list('alpha')[0]?.approves.length}`, 'true 0');
+t('AC3 and still names the release and asks the person to confirm the other computers', /needs desk release \w+ or later .*This computer has it\. Confirm the other computers have it before you approve or merge one/.test(list('alpha')[0]?.need ?? ''), true);
 world('alpha', [design(11, D, green)], { merge: 'ask' });
 t('nor where §3 lets desk merge nothing', `${/merge this one yourself: config §3 standing-merge is "ask", so desk merges nothing there/.test(list('alpha')[0]?.need ?? '')} ${list('alpha')[0]?.approves.length}`, 'true 0');
 world('alpha', [design(11, B, green)], { merge: 'yes' });
@@ -116,6 +118,13 @@ world('alpha', [{ pr: 14, title: 'fix: x', branch: 'fix/desk-templates', since: 
 t('any other PR no ticket owns stays its own item, naming standing-merge as why at tap', all('alpha').items.find((i) => i.t.key === 'ticketless:14')?.need,
   'PR #14 ("fix: x") from fix/desk-templates into main is under your handle with no desk fence, and no ticket owns it, but config §3 standing-merge is "tap", so desk does not merge it: review it, then merge or close it yourself');
 t('AC7 with no such PR open the desk scripts\' item is listed again', all('alpha').items.filter((i) => i.kind === 'templates').length, 1);
+{
+  world('beta', [design(21, D, green)], { quiet: true });
+  const home = () => { const repos = loadRepos(), rows = shownRepos(repos, false), count = homeNeeds(repos, Date.now()); return rows.filter((r) => r.slug === 'acme__beta').map((r) => count(r).shown).join(); };
+  const seen = home(), [item] = list();
+  t('one only in a repo with no live batch is on desk-q\'s home, counted under the repo it is listed in', `${item?.r.slug} ${seen}`, 'acme__beta 1');
+  t('and put off, it no longer brings that repo onto home', `${say(item, 'not-now').ok} "${home()}"`, 'true ""');
+}
 world('beta', null);
 t('with none open there is no item', list().length, 0);
 rmSync(join(stateOf('alpha'), 'templates.json'));
