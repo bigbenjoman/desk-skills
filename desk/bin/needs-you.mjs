@@ -149,7 +149,7 @@
 // on-clean, on-all or keep sets the profile's lease-kinds row and restarts the trial for what stays in shadow. `step:<KEY>` is the repo's too: a step only the person takes, which every ticket
 // it names, in any of the repo's batches, waits on to merge (done records nothing; the pass reads the step from Jira).
 // `promotion:<n>` is a feature batch's: its promotion PR #<n>, still red once its check tries are spent,
-// listed above the follow items waiting on it (done records nothing; the next pass reads its checks again).
+// naming the children's PRs held on them, listed above the follow items waiting on it (done records nothing; the next pass reads its checks again).
 // `epic-review:<n>` is an epic batch's: its draft epic PR #<n>, out of review tries with no clean review,
 // naming the tickets held behind its epic key, or that it holds none (done records nothing; the next pass
 // reads its review and comments again, and it goes once the person's comment accepts its gaps).
@@ -214,7 +214,11 @@ import {
   readAsks,
   removeAsk,
 } from './asks.mjs';
-import { START_TRIES_MAX } from './base-fix.mjs';
+import {
+  START_TRIES_MAX,
+  heldOnBase,
+  promotionHolds,
+} from './base-fix.mjs';
 import { driverHolds } from './base-reads.mjs';
 import {
   MERGES_SHOWN,
@@ -453,6 +457,7 @@ import {
   followWho,
   settled,
 } from './follow-steps.mjs';
+import * as FW from './follow-waits.mjs';
 import {
   FAILED,
   evaluateGate,
@@ -971,7 +976,7 @@ const PR_DONE = 'if you settled it on GitHub yourself, done reads the PR there a
 function feedbackOf(r, t, stuck, reads) {
   const w = prWhy(r, t) ?? {};
   return feedbackItem(t, { why: one(stuck?.why ?? ''), note: w.code === 'feedback' ? one(w.text) : null, repaired: REPAIRED, then: thenMerge(r),
-    me: repoConfigValue(r.slug, 'github-handle'), codeReviewer: repoConfigValue(r.slug, 'code-reviewer'),
+    me: repoConfigValue(r.slug, 'github-handle'), codeReviewer: SO.peopleRow(r.slug, 'code-reviewer'),
     reviews: reads ? () => { try { return reads.pr(r, t.result.pr, ',reviews')?.v?.reviews ?? null; } catch { return null; } } : null });
 }
 // A draft fix-tries.mjs captureTry left stuck: the screenshots still not taken, then what its worker said.
@@ -1718,12 +1723,12 @@ function gateHeld(r, t, s, reads = null) {
 // checker (pass/follow-steps.mjs), which runs a step only once needs-you would list it.
 export const followGateHeld = (slug, q, t, s) => gateHeld({ slug, q }, t, s).held;
 // A ticket's steps split by their gates: `ready` listed now (each with its note, `checked` where it is a
-// checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet. A step a
-// checker passed is neither, nor is one not due yet (follow-steps.mjs followDelayMs after the code went
-// out), nor a runnable one not yet passed or failed while its checker runs (up to FOLLOW_TIMEOUT_MS) or,
-// for FOLLOW_WAIT_MS after it fell due, is still to.
+// checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet, and `later`
+// ({ s, due, on }) one its delay (follow-steps.mjs followDelayMs) or condition (follow-waits.mjs) holds back. A step
+// a checker passed is none, nor a runnable one not yet passed or failed while its checker runs (up to
+// FOLLOW_TIMEOUT_MS) or, for FOLLOW_WAIT_MS after it fell due, is still to.
 function followSplit(r, t, now = Date.now(), reads = null) {
-  const ready = [], waiting = [];
+  const ready = [], waiting = [], later = [];
   const labels = personStepLabels(r.slug);
   const out = timeOf(outAt(r.q, t)) ?? now;
   const running = !!t.follow_run && now - Date.parse(t.follow_run.started) < FOLLOW_TIMEOUT_MS;
@@ -1733,20 +1738,21 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     const c = checkOf(t, s);
     if (c?.result === 'pass') continue;
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
-    const found = settled(c) || broken(c);
-    if (!found && !followDue(s, out, now)) continue;
-    const waited = now - followDueAt(s, out) >= FOLLOW_WAIT_MS;
+    const found = settled(c) || broken(c), hold = found ? null : FW.followHold(t, s, out, now), due = followDue(s, out, now);
+    if (!found && (!due || hold?.waiting)) { later.push({ s, due: due ? null : followDueAt(s, out), on: hold?.on }); continue; }
+    const waited = now - followDueAt(s, out, FW.metAt(t, s)) >= FOLLOW_WAIT_MS;
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
     // A step a checker ran stays its own, whatever the labels read now.
-    const checked = found || followKind(s, labels) === 'runnable';
+    const checked = found || (!hold && followKind(s, labels) === 'runnable');
     const runnable = checked && !found;
     if (runnable && (running || !waited)) continue;
-    const note = runnable ? [g.note, 'no follow-step checker has passed or failed it yet'].filter(Boolean).join('; ') : g.note;
+    const note = [g.note, hold?.note, runnable && 'no follow-step checker has passed or failed it yet'].filter(Boolean).join('; ') || null;
     ready.push({ s, note, on: g.on, at: g.at, checked, ...(found ? { failed: c } : {}) });
   }
-  return { ready, waiting };
+  return { ready, waiting, later };
 }
+const waitingSteps = (b, now, reads) => followsOf(b).flatMap((t) => (({ waiting, later }) => [...later, ...waiting.map((s) => ({ s, on: `${GATE_WORDS[s.after]} its merge` }))].map((x) => FW.waitingRow(b.word, t, x)))(followSplit(b, t, now, reads))); // batch b's held-back steps
 // A merged PR whose kept status names criteria its review left for after the merge, which the pass has
 // not made follow-on steps yet (pass.mjs post_merge_read), is held off the list until it has: its item
 // would gain them after the person saw it, and done would take them as run unseen.
@@ -1759,12 +1765,12 @@ const gatedFollow = (t) => t.follow_on.some((s) => gateOf(s) !== 'merge');
 // gate that opens after the list was read is a new item rather than one taken as run unseen. A checker's
 // step is an item of its own, `…:checked:<id>` (stepId), listed as soon as it failed or went unrun: its
 // result comes in on its own time, and would otherwise join an item the person was already shown. So, for
-// the same reason, is a person's step that waits a set time after the merge (followDelayMs), `…:later:<id>`.
+// the same reason, is a person's step that waits a set time after the merge or on a condition, `…:later:<id>`.
 const stepId = (s) => createHash('sha1').update(String(s.step)).digest('hex').slice(0, 6);
 // And so is one needing credentials §4 says the person lacks, `…:access:<id>`, as it is another person's.
 function followItems(r, reads = null, register = readRegister(r.stateDir)) {
-  const ownItem = (x) => (x.checked ? 'checked' : followDelayMs(x.s) > 0 ? 'later' : SO.needsAccess(r.slug, x.s.step, x.s) ? 'access' : null);
   const items = followsOf(r).flatMap((t) => {
+    const ownItem = (x) => (x.checked ? 'checked' : followDelayMs(x.s) > 0 || FW.waitCond(t, x.s) ? 'later' : SO.needsAccess(r.slug, x.s.step, x.s) ? 'access' : null);
     const { ready, waiting } = followSplit(r, t, Date.now(), reads);
     const groups = GATES.flatMap((g) => {
       const here = ready.filter((x) => gateOf(x.s) === g);
@@ -1906,8 +1912,9 @@ function standingGo(i, say) {
 }
 
 // ---- the base red under a batch's PRs (fix-tries.mjs againstBase, kept on each ticket as base_red) ---
-// A check red on the base holds every PR it fails on without a fix try (BASE RED), and no worker repairs
-// the base. While any open PR holds on one, one item says so: the checks, the PRs held and the last merges
+// A check red on the base holds every PR it fails on without a fix try (BASE RED). One the batch's promotion
+// PR has in hand (base-fix.mjs promotionHolds) is its check try's, or named in its own item, unless that try
+// cannot start; no worker repairs any other. While any open PR holds on one, one item says so: the checks, the PRs held and the last merges
 // desk made, which may be what turned it red. `baseState` (READS.baseState) reads each held check on the
 // base as the item is listed, and one that passes there is left out, so no item says a green base is red;
 // null, or a check it cannot read, goes by the record. done records nothing: it reads the base again and
@@ -1919,16 +1926,10 @@ const baseOf = (r) => r.q.base ?? defaultOf(r);
 function baseRedItems(r, baseState = null) {
   // A PR's check the driver holds the base on, by its own name or as a called job (`base tests / tests`).
   const driver = driverHolds((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name), () => workflowCallers(repoWorkflows(r)));
+  const cannot = r.q?.promotion?.repair?.held, inHand = cannot ? [] : promotionHolds(r.q);
   const tickets = Object.values(r.q?.tickets ?? {});
-  // Held now: the last call held it, and its PR is open at the head the hold read, one of those checks
-  // still red there. A record a PR left on going green, closing or taking a fix try is not a hold.
-  // `live` is each held ticket's checks still red on its PR, the only ones the item names.
-  const liveOf = (t) => {
-    const b = t.base_red, st = prStatusOf(t);
-    if (!b?.held || !b.checks?.length || st?.state !== 'OPEN' || st.head !== b.head) return [];
-    // The status's checks are already the latest per workflow and name (readPrStatus), so read as they are.
-    return [...new Set((st.checks ?? []).filter((c) => b.checks.includes(c.name) && !driver(c.name) && FAILED.has(c.conclusion)).map((c) => c.name))];
-  };
+  // `live` is each held ticket's checks still red on its PR (heldOnBase), the only ones the item names.
+  const liveOf = (t) => heldOnBase(t).filter((name) => !driver(name) && !inHand.includes(name));
   let read = null;
   const states = new Map();
   // Whether `name` is still not passing on the base for held ticket `t`, noting what the base shows.
@@ -1949,7 +1950,7 @@ function baseRedItems(r, baseState = null) {
   const merges = tickets.filter((t) => t.merged_at).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)).slice(0, MERGES_SHOWN) // cut-ok: a list
     .map((t) => `${prOf(t)} on ${dayAndTime(t.merged_at)}`);
   const last = merges.length ? `. The last merges desk made: ${andList(merges)}` : '';
-  const needOf = (xs) => `${base} is red on ${andList(checksOf(xs).map((c) => `"${c}"`))}, so ${andList(xs.map((x) => prOf(x.t)))} ${xs.length === 1 ? 'holds' : 'hold'} with no fix try and no worker repairs ${base}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`;
+  const needOf = (xs) => `${base} is red on ${andList(checksOf(xs).map((c) => `"${c}"`))}, so ${andList(xs.map((x) => prOf(x.t)))} ${xs.length === 1 ? 'holds' : 'hold'} with no fix try and ${cannot ? `the worker due to repair ${base} cannot start, since ${cannot}` : `no worker repairs ${base}`}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`;
   // A put-off is keyed on what the record holds (putOffNeed), so the list, which reads the base, and
   // desk-q's count, which does not, find the same one.
   return [{ r, t: { key: `${BASE_RED}${r.q.base ?? 'default'}` }, behind: held.length,
@@ -3698,7 +3699,7 @@ const actionJson = (i, [action, why, note]) => ({ action, recommended: why != nu
 // does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
 // the items that need the person; `for_session` the follow items a session can do (forSession), which
 // `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
-// `only`, an item key, lists only the items keyed so (collect's `only`). `put_off_items`: those put off.
+// `only`, an item key, lists only the items keyed so (collect's `only`). `put_off_items`: those put off; `waiting_steps`: follow steps not due yet, in no count.
 // `asksOf(items, { now })`, where given, is what `asks` holds (--asks).
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS, only = null, asksOf = null } = {}) {
   NM.forgetFacts();
@@ -3718,7 +3719,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i) && !forInfo(i)).length, for_session: c.items.filter((i) => forSession(i) && !forInfo(i)).length, fyi: c.items.filter(forInfo).length, put_off: c.putOff, items: c.items.map(json), put_off_items: c.offList.map(NYOff.offJson),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     flaky: c.flaky.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
-    waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
+    waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })), waiting_steps: batches.flatMap((b) => waitingSteps(b, now, reads)),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
     checking: claimedChecks(c, followItems, now).map(claimedJson),
     claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,

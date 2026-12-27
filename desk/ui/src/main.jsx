@@ -12,7 +12,11 @@ import './theme.css';
 const tray = new URLSearchParams(window.location.search).get('view') === 'tray';
 Promise.allSettled([restoreSaved(), fontsReady()]).then(() => {
   createRoot(document.getElementById('root')).render(<StrictMode>{tray ? <TrayApp /> : <App />}</StrictMode>);
-  requestAnimationFrame(() => performance.mark('desk:first-frame'));
+  requestAnimationFrame(() => {
+    performance.mark('desk:first-frame');
+    // Desk.app keeps its window off screen until this. The next frame's callback runs once this one is drawn.
+    requestAnimationFrame(() => window.desk?.firstFrame?.());
+  });
 });
 
 // The service worker keeps the app and the last snapshot, so a reload still shows them while the
