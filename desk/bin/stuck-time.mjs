@@ -44,13 +44,12 @@ import {
   openSync,
   readFileSync,
   readSync,
-  realpathSync,
 } from 'node:fs';
 import {
   dirname,
   join,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const fileOf = (state) => join(state, 'stuck-intervals.jsonl');
 const linksFile = (state) => join(state, 'stuck-links.json');
@@ -449,45 +448,52 @@ function linkOf(target, ghRepo) {
   return { ref: i ? (/^\d+$/.test(i[1]) ? `#${i[1]}` : i[1]) : target, url: target };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+const USAGE = 'usage: stuck-time.mjs [link <cause> <issue number | #N | URL> | unlink <cause>]';
+const usage = () => { console.error(USAGE); process.exit(2); };
+// What each subcommand runs, given desk-env's exports, the repo's state directory and its arguments; ''
+// with none named.
+export const SUBCOMMANDS = {
+  async ''(E, state) {
+    const fixed = process.env.DESK_STUCK_NOW;
+    const now = fixed ? Date.parse(fixed) : Date.now();
+    if (!Number.isFinite(now)) { console.error(`stuck-time: DESK_STUCK_NOW "${fixed}" is not a date`); process.exit(2); }
+    const { listBatches } = await import('./batches.mjs');
+    let live = null;
+    try { live = liveOf(listBatches(E.repoSlug())); } catch { /* every batch read as live */ }
+    for (const weeksAgo of [0, 1]) {
+      const s = weekSummary(state, { now, weeksAgo, live });
+      console.log(stuckLine(s) ?? `time parked by cause, week ${s.week}: none recorded`);
+    }
+  },
+  link(E, state, cause, target) {
+    if (!cause || !target) usage();
+    let gh = null;
+    try { gh = E.ghRepo(); } catch { /* the issue number alone */ }
+    const link = linkOf(target, gh);
+    if (!link) { console.error(`stuck-time: "${target}" is not an issue number, #N or URL\n${USAGE}`); process.exit(2); }
+    writeJsonAtomic(linksFile(state), { ...readLinks(state), [cause]: link });
+    console.log(`stuck-time: ${cause} → ${link.ref}${link.url && link.url !== link.ref ? ` (${link.url})` : ''}`);
+  },
+  unlink(E, state, cause) {
+    if (!cause) usage();
+    const links = readLinks(state);
+    if (!(cause in links)) { console.error(`stuck-time: no link for "${cause}"`); process.exit(1); }
+    delete links[cause];
+    writeJsonAtomic(linksFile(state), links);
+    console.log(`stuck-time: ${cause} unlinked`);
+  },
 };
 // Run once this module has loaded, not awaited at its top level: batches.mjs imports this module, so
 // awaiting its import here would wait on this module's own loading.
 async function main() {
-  const [cmd, cause, target] = process.argv.slice(2);
-  const usage = 'usage: stuck-time.mjs [link <cause> <issue number | #N | URL> | unlink <cause>]';
+  const [cmd = '', ...args] = process.argv.slice(2);
   try {
     const E = await import('./desk-env.mjs');
-    const state = E.repoStateOf(E.stateDir());
-    if (cmd == null) {
-      const fixed = process.env.DESK_STUCK_NOW;
-      const now = fixed ? Date.parse(fixed) : Date.now();
-      if (!Number.isFinite(now)) { console.error(`stuck-time: DESK_STUCK_NOW "${fixed}" is not a date`); process.exit(2); }
-      const { listBatches } = await import('./batches.mjs');
-      let live = null;
-      try { live = liveOf(listBatches(E.repoSlug())); } catch { /* every batch read as live */ }
-      for (const weeksAgo of [0, 1]) {
-        const s = weekSummary(state, { now, weeksAgo, live });
-        console.log(stuckLine(s) ?? `time parked by cause, week ${s.week}: none recorded`);
-      }
-    } else if (cmd === 'link' && cause && target) {
-      let gh = null;
-      try { gh = E.ghRepo(); } catch { /* the issue number alone */ }
-      const link = linkOf(target, gh);
-      if (!link) { console.error(`stuck-time: "${target}" is not an issue number, #N or URL\n${usage}`); process.exit(2); }
-      writeJsonAtomic(linksFile(state), { ...readLinks(state), [cause]: link });
-      console.log(`stuck-time: ${cause} → ${link.ref}${link.url && link.url !== link.ref ? ` (${link.url})` : ''}`);
-    } else if (cmd === 'unlink' && cause) {
-      const links = readLinks(state);
-      if (!(cause in links)) { console.error(`stuck-time: no link for "${cause}"`); process.exit(1); }
-      delete links[cause];
-      writeJsonAtomic(linksFile(state), links);
-      console.log(`stuck-time: ${cause} unlinked`);
-    } else { console.error(usage); process.exit(2); }
+    if (!Object.hasOwn(SUBCOMMANDS, cmd)) usage();
+    await SUBCOMMANDS[cmd](E, E.repoStateOf(E.stateDir()), ...args);
   } catch (e) {
     console.error(`stuck-time: ${e.message ?? e}`);
     process.exit(1);
   }
 }
-if (isMain()) main();
+if (isMain(import.meta.url, process.argv[1])) main();

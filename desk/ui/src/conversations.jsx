@@ -55,6 +55,8 @@ const PLACE = { desk: 'desk', terminal: 'terminal', iterm: 'terminal' };
 const OPEN_IN = [{ id: 'desk', label: 'Desk (chat)' }, { id: 'terminal', label: 'Terminal' }, { id: 'phone', label: 'Phone' }];
 // Where a skill runs: in a terminal inside Desk only while the server says its terminals are available.
 const SKILL_IN = [{ id: 'desk', label: 'Desk' }, { id: 'terminal', label: 'Terminal' }];
+// The refusals that mean Desk's terminal service can't start claude, which Terminal still can.
+const NOT_IN_DESK = new Set(['spawn', 'claude', 'unavailable']);
 // The skill a needs-you item's kind runs by default: an item only an interactive session can do.
 export const skillFor = (kind) => (kind === 'session' ? 'desk-ticket' : null);
 const TAG = 'inline-flex h-5 items-center rounded-full px-2 text-[11.5px] font-medium text-muted-fg ring-1 ring-inset ring-border';
@@ -167,6 +169,7 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, sk
       }
       if (r.status === 201 && place === 'desk' && out?.id) { onTerminal?.({ id: out.id, skill: skillName, ticket, repo: slug, state: 'running', startedAt: new Date().toISOString() }); return; }
       if (r.status === 201) setInTerminal(command);
+      else if (place === 'desk' && NOT_IN_DESK.has(out?.error?.code)) { setError("Claude couldn't start in Desk. Choose Open in Terminal to run it there instead."); setOpenIn('terminal'); }
       else setError(out?.error?.message ?? `Desk's server didn't start it (${r.status}). Try again.`);
     } catch { if (!cancelled.current) setError("Desk's server didn't answer, so nothing started. Try again."); }
     setBusy(false);

@@ -4,7 +4,7 @@ const HOUR = 60 * 60 * 1000, DAY = 24 * HOUR;
 export const SOURCE = { site: 'bench.example', licence: 'Example terms', attribution: 'Example Bench' };
 const WEIGHTS = { balance: [50, 25, 25], quality: [80, 10, 10], cost: [30, 60, 10], speed: [30, 10, 60] };
 
-export const unmeasured = (name) => ({ effort: name, measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, read_at: null, source: null, score: null, exact: null });
+export const unmeasured = (name) => ({ effort: name, measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, source: null, score: null, exact: null });
 export const route = (kind, more = {}) => ({ id: `${kind}-route`, provider: { claude: 'anthropic', codex: 'openai', 'opencode-go': 'opencode-go' }[kind], path: `${kind}/path`, effort: null, harness: kind === 'opencode-go' ? 'opencode' : kind,
   region: 'eu', tools: ['Bash'], covered: true, runnable: true, plans: [{ kind, plan: 'Example plan' }], held: [], quota: 'read', price_changed_at: null, ...more });
 export const model = (id, efforts, more = {}) => ({ id, publisher: 'Glint', release: id, lifecycle: 'active', weights: 'closed', weight_licence: null, runnable: true, prohibited: false, desk_default: null, best_effort: efforts[0]?.effort ?? null,
@@ -20,7 +20,7 @@ export function modelsAt(now, { listed = new Date(now - HOUR).toISOString(), res
   const page = (items, more = {}) => ({ v: 1, rev: 1, asOf: ago(1), stale: false, state: 'current', items, next: null, total: items.length, ...more });
 
   const effort = (name, index, usd, minutes, score, more = {}) => ({ effort: name, measured: true, harness: 'claude', version: '2.1', basis: 'independent', coding_index: index,
-    cost_micro: usd == null ? null : usd * 1e6, currency: usd == null ? null : 'USD', cost_caveat: false, time_s: minutes == null ? null : minutes * 60, as_of: ago(1), read_at: ago(1), source: SOURCE, score, exact: score, ...more });
+    cost_micro: usd == null ? null : usd * 1e6, currency: usd == null ? null : 'USD', cost_caveat: false, time_s: minutes == null ? null : minutes * 60, as_of: ago(1), source: SOURCE, score, exact: score, ...more });
   const rankedBody = (order, items, more = {}) => {
     const [coding_index, cost, time] = WEIGHTS[order];
     return page(items, { ranking: { order, weights: { coding_index, cost, time }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', basis: 'independent', harness: null, currency: 'USD', scores_read_at: ago(1), sources: [SOURCE.site] },

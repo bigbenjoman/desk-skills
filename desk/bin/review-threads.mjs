@@ -33,9 +33,9 @@
 // merge-feedback-first no.
 import { execFileSync } from 'node:child_process';
 import { clipText } from './cut-text.mjs';
-import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { openCache, repoCachePath } from './read-cache.mjs';
 import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, carryComment, markerClean, rowSet } from './undraft.mjs';
 import { pairs, queueFile } from './desk-env.mjs';
@@ -250,10 +250,8 @@ function threadLine(t, max = 100) {
   return first ? `${where} "${first}"` : where;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-const a = isMain ? process.argv.slice(2) : [null];
+const asCommand = isMain(import.meta.url, process.argv[1]);
+const a = asCommand ? process.argv.slice(2) : [null];
 const at = (flag) => (a.includes(flag) ? a[a.indexOf(flag) + 1] : undefined);
 // The queue record of --ticket, or null (no flag, no queue, or no such ticket).
 const ticketOf = () => {
@@ -265,15 +263,14 @@ const ticketOf = () => {
 // too, so the login that posted the verdict at a cloud ticket's head counts (cloudPoster), as on the pass's
 // own reads.
 const handleFor = (ticket, payload = null) => verdictHandle(ticket, at('--pr'), at('--handle'), payload?.data?.repository?.pullRequest?.reviews?.nodes ?? null);
-if (!isMain) { /* imported */ } else if (a[0] === 'query') {
-  console.log(THREADS_QUERY);
-} else if (a[0] === 'read') {
+function readCommand() {
   let r = null;
   const shadow = at('--repo') && /^\d+$/.test(at('--pr') ?? '') ? { repo: at('--repo'), n: Number(at('--pr')) } : null;
   try { const payload = JSON.parse(readFileSync(0, 'utf8')); r = readThreads(payload, { handle: handleFor(ticketOf(), payload), clean: at('--clean'), shadow }); } catch { /* unreadable: null */ }
   if (!r) { console.error('review-threads: no pull request in the payload'); process.exit(1); }
   console.log(JSON.stringify(r));
-} else if (a[0] === 'verdict') {
+}
+function verdictCommand() {
   const base = at('--base');
   const git = (args) => { try { return { ok: true, out: execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; } };
   let r = null;
@@ -293,12 +290,14 @@ if (!isMain) { /* imported */ } else if (a[0] === 'query') {
   } catch { /* unreadable: null */ }
   if (!r) { console.error('review-threads: no pull request in the payload'); process.exit(1); }
   console.log(JSON.stringify(r));
-} else if (a[0] === 'approved') {
+}
+function approvedCommand() {
   let r = null;
   try { r = approvedAt(JSON.parse(readFileSync(0, 'utf8')), { clean: at('--clean') }); } catch { /* unreadable: null */ }
   if (!r) { console.error('review-threads: no pull request in the payload'); process.exit(1); }
   console.log(JSON.stringify(r));
-} else if (a[0] === 'fetch') {
+}
+function fetchCommand() {
   const repo = at('--repo') ?? '', n = at('--pr') ?? '';
   const [owner, name] = repo.split('/');
   const read = () => {
@@ -308,8 +307,17 @@ if (!isMain) { /* imported */ } else if (a[0] === 'query') {
   if (!r.ok) process.exit(1);
   process.stdout.write(r.out);
   if (r.cached && /^\d+$/.test(at('--cached-exit') ?? '')) process.exitCode = Number(at('--cached-exit'));
-} else if (a[0] === 'drop') {
-  dropThreads(at('--cache-dir') || null, at('--repo'), at('--pr'));
-} else {
+}
+// What each subcommand runs, its flags read with `at`.
+export const SUBCOMMANDS = {
+  query: () => console.log(THREADS_QUERY),
+  read: readCommand,
+  verdict: verdictCommand,
+  approved: approvedCommand,
+  fetch: fetchCommand,
+  drop: () => dropThreads(at('--cache-dir') || null, at('--repo'), at('--pr')),
+};
+if (!asCommand) { /* imported */ } else if (Object.hasOwn(SUBCOMMANDS, a[0])) SUBCOMMANDS[a[0]]();
+else {
   console.error('usage: review-threads.mjs query | read --handle <login> --clean "<row>" [--pr <n> [--ticket <KEY>] [--repo <owner/name>]] < payload.json | verdict --handle <login> --clean "<row>" --base <branch> --pr <n> [--ticket <KEY>] < payload.json | approved --clean "<row>" < payload.json | fetch --repo <owner/name> --pr <n> [--cache-dir <dir>] [--head <sha> --updated <iso>] [--cached-exit <code>] | drop --repo <owner/name> --pr <n> [--cache-dir <dir>]'); process.exit(2);
 }

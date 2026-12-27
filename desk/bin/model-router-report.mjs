@@ -36,8 +36,8 @@
 //
 //   node model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { readQueue } from './batch-state.mjs';
 import { stable } from './desk-ci.mjs';
 import { queueFile, stateDir } from './desk-env.mjs';
@@ -409,10 +409,7 @@ export function renderPaired(r) {
   return out;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const usage = () => { console.error('usage: model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]'); process.exit(2); };
   const opt = {};

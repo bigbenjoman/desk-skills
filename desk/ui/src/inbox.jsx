@@ -9,14 +9,15 @@
 // route), and a grant for a whole batch (a base push's approve, merging every green PR) goes only once the
 // repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Afresh, keptOrder, useRepoNames } from './boards.jsx';
 import { Icon } from './icons.jsx';
 import { AsOf, Hold, isStale, useDelay } from './loading.jsx';
 import { useNow } from './usage-figures.js';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
-import { keep, keptList, useKept } from './kept.js';
+import { DRAFT, draftSent, keep, keptList, useKept } from './kept.js';
 import { useWritesBlocked } from './connection.jsx';
 import { ticketPath } from './routes.js';
 import { client, INBOX_KEY, rememberAnswer, ticketUrl, useSaved } from './resources.js';
@@ -311,38 +312,40 @@ function PutOffDetail({ item, result, bringBack }) {
   );
 }
 
-function Select({ label, value, onChange, options }) {
+function Select({ label, value, onChange, options, className = '' }) {
   return (
     <label className="inline-flex items-center">
       <span className="sr-only">{label}</span>
       <select data-place={`filter-${label}`} value={value} onChange={(e) => onChange(e.target.value)}
-        className="h-8 rounded-md border border-border bg-background pr-7 pl-2.5 text-[13px] font-medium">
+        className={`h-8 rounded-md border border-border bg-background pr-7 pl-2.5 text-[13px] font-medium ${className}`}>
         {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
       </select>
     </label>
   );
 }
 
-// The Inbox's tabs: every item, then one repo's, each with how many it holds. `repos` is [name, count].
+// The Inbox's tabs: every item, then one repo's, each with how many it holds. `repos` is [name, count]. A
+// count keeps room for three digits, read or not, so one that arrives or grows moves no tab after it.
 function RepoTabs({ value, onChange, repos }) {
-  const tab = (name, label, n) => (
+  const tab = (name, label, count = null) => (
     <button key={name} type="button" data-place={`filter-repo-${name}`} aria-current={value === name || undefined} onClick={() => onChange(name)}
       className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 py-2.5 text-[13px] font-medium focus-visible:-outline-offset-2 ${value === name ? 'border-primary text-foreground' : 'border-transparent text-muted-fg hover:text-foreground'}`}>
-      {label}{n != null && <> <span className="font-normal text-muted-fg tabular-nums">{n}</span></>}
+      {label}{count}
     </button>
   );
   return (
     <nav aria-label="Repos" className="flex gap-6 overflow-x-auto border-b border-border whitespace-nowrap">
       {tab('', 'All items')}
-      {repos.map(([name, n]) => tab(name, name, n))}
+      {repos.map(([name, n]) => tab(name, name, <> <span data-count="" className="min-w-[3ch] text-left font-normal text-muted-fg tabular-nums">{n}</span></>))}
     </nav>
   );
 }
 
 // The detail's tabs: in Compact every tab after the third sits under More.
 const COMPACT_TABS = 3;
-export function Tabs({ tabs, compact }) {
-  const [on, setOn] = useState(tabs[0]?.id);
+export function Tabs({ tabs, compact, first = tabs[0]?.id, picked }) {
+  const [on, setOnRaw] = useState(first);
+  const setOn = (id) => { setOnRaw(id); picked?.(id); };
   const [more, setMore] = useState(false);
   const shown = compact && tabs.length > COMPACT_TABS ? tabs.slice(0, COMPACT_TABS) : tabs;
   const rest = tabs.filter((t) => !shown.includes(t));
@@ -587,7 +590,7 @@ export function AnswerCard({ c, on, name, choose, text, setText, press, field, f
         {on && c.needs_text && (
           <span className="mt-2.5 flex flex-col gap-1.5">
             <span className="text-xs font-medium text-foreground" id={`text-${name}`}>{c.ask ?? textAsk(c.action)}</span>
-            <textarea ref={field} aria-labelledby={`text-${name}`} value={text} maxLength={MAX_ANSWER} rows={3}
+            <textarea ref={field} data-place="answer-text" aria-labelledby={`text-${name}`} value={text} maxLength={MAX_ANSWER} rows={3}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') e.currentTarget.blur();
@@ -624,7 +627,7 @@ function DropConfirm({ name, busy, keep, drop }) {
 function Detail({ item, snapshot, compact, step, result, record, approve, grant, grants, greens, next, nextPass, nextCheckin, converse, openTicket }) {
   const [chosen, setChosenRaw] = useKept(`inbox:chosen:${questionKey(item)}`, null);
   const [confirm, setConfirm] = useState(false);
-  const [text, setText] = useKept(`inbox:draft:${questionKey(item)}`, '');
+  const [text, setText] = useKept(`${DRAFT}${questionKey(item)}`, '');
   const setChosen = (id) => { setChosenRaw(id); setConfirm(false); };
   // A park holding a write is approved as written, unless answered instead.
   const [instead, setInstead] = useState(false);
@@ -658,13 +661,18 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
     (radios.find((r) => r.checked) ?? radios[0])?.focus();
   }, [focusOptions]);
 
+  // What the item says, which sets where each part under its question stands: when the list read again says
+  // something new, they are drawn afresh. The answer chosen, its text and the tab picked are kept outside it.
+  const says = JSON.stringify([item.question, item.note, item.approve, item.actions, item.pr, grants, gh, jira, !!converse, nextCheckin]);
+  const tabOn = useRef(undefined);
+  const wait = waitedText(item);
   // The question counts as read once any of it has been on screen.
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined' || !question.current) return undefined;
     const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) setSeen(true); });
     io.observe(question.current);
     return () => io.disconnect();
-  }, []);
+  }, [says]);
 
   const typed = o?.needs_text ? text : '';
   const command = gate ? null : o?.run === 'record' ? recordCommand(item, o.action, typed) : null;
@@ -722,21 +730,26 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
   return (
     <article ref={article} aria-label={`${item.key} detail`} className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 flex-col gap-1.5 border-b border-border px-5 pt-3.5 pb-3">
-        <div className="flex flex-wrap items-center gap-2 text-[12.5px] whitespace-nowrap text-muted-fg">
-          <span className={`font-mono text-[13px] font-semibold ${item.production_broken ? 'text-fail' : 'text-needs'}`}>
-            {item.production_broken ? '!' : '◆'} {ticket ? <TicketLink ticket={ticket} browse={repo?.jira_browse ?? null} open={openTicket} /> : item.key}
-          </span>
-          <Kind kind={item.kind} />
-          <span>{item.repo}</span>
-          <span>·</span>
-          <span>waited {waitedText(item)}</span>
-          {item.behind > 0 && <><span>·</span><span>⧗ {item.behind} behind</span></>}
-          <span className="flex-1" />
+        {/* Two lines whatever it says, so a wait or a held count that arrives moves nothing under it. */}
+        <div className="flex items-start gap-2 text-[12.5px] whitespace-nowrap text-muted-fg">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className={`shrink-0 font-mono text-[13px] font-semibold ${item.production_broken ? 'text-fail' : 'text-needs'}`}>
+                {item.production_broken ? '!' : '◆'} {ticket ? <TicketLink ticket={ticket} browse={repo?.jira_browse ?? null} open={openTicket} /> : item.key}
+              </span>
+              <Kind kind={item.kind} />
+              <span className="min-w-0 truncate" title={item.repo}>{item.repo}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span>waited {wait}</span>
+              {item.behind > 0 && <span key={wait}>· ⧗ {item.behind} behind</span>}
+            </div>
+          </div>
           <button type="button" aria-label="Previous item (k)" title="Previous item · k" onClick={() => step(-1)} className="flex size-7 items-center justify-center rounded-md hover:bg-muted">‹</button>
           <button type="button" aria-label="Next item (j)" title="Next item · j" onClick={() => step(1)} className="flex size-7 items-center justify-center rounded-md hover:bg-muted">›</button>
         </div>
       </header>
-      <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}>
+      <div className={`min-h-0 flex-1 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}><Afresh by={says} className="flex flex-col gap-4">
         {done && !approved ? <Recorded item={item} result={result} next={next} nextPass={nextPass} /> : <>
         <section className="flex flex-col gap-2" aria-labelledby="needs-answer">
           <span id="needs-answer" className="text-[11px] font-semibold tracking-[.07em] text-muted-fg uppercase">Needs your answer</span>
@@ -795,8 +808,8 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
           {item.pr != null && <span className="inline-flex h-7 items-center rounded-md border border-border px-2"><ExternalLink text={`PR #${item.pr}`} url={gh ? `https://github.com/${gh}/pull/${item.pr}` : null} where="GitHub" /></span>}
           {jira && <span className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2"><TicketLink ticket={ticket} browse={repo.jira_browse} /> in Jira</span>}
         </div>
-        <Tabs key={item.id} tabs={tabs} compact={compact} />
-      </div>
+        <Tabs key={item.id} tabs={tabs} compact={compact} first={tabOn.current} picked={(id) => { tabOn.current = id; }} />
+      </Afresh></div>
       {asking && <TypedConfirm {...confirmCopy(item, asking, greens)} word={item.repo} onClose={() => setAsking(null)}
         onConfirm={(typed) => {
           const x = asking;
@@ -912,14 +925,16 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
   const stopped = run && run.phase === 'over' ? ran.find((m) => ['refused', 'failed'].includes(run.status[m.id].phase)) : null;
   const left = stopped ? run.members.slice(run.members.indexOf(stopped)) : [];
   const n = list.length;
+  // As in Detail: members that say something new are drawn afresh, and what Ben has set here is kept outside.
+  const says = JSON.stringify(list.map((m) => [m.id, m.question, m.note, m.pr, m.actions]));
 
   return (
     <article aria-label={`${n} ${noun(list)} with one cause`} className="flex min-h-0 flex-1 flex-col" data-group-detail={cause}>
-      <header className="flex shrink-0 items-center gap-2 border-b border-border px-5 pt-3.5 pb-3 text-[12.5px] whitespace-nowrap text-muted-fg">
+      <header key={`${n} ${noun(list)}`} className="flex shrink-0 items-center gap-2 border-b border-border px-5 pt-3.5 pb-3 text-[12.5px] whitespace-nowrap text-muted-fg">
         <span className="font-mono text-[13px] font-semibold text-needs">◆ {n} {noun(list)}</span>
         <span>·</span><span>{list[0].repo}</span><span>·</span><span>oldest {waitedText(oldestOf(list))}</span>
       </header>
-      <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}>
+      <div className={`min-h-0 flex-1 overflow-auto py-4 ${compact ? 'px-4' : 'px-5'}`}><Afresh by={says} className="flex flex-col gap-4">
         <section className="flex flex-col gap-2" aria-labelledby="group-needs">
           <span id="group-needs" className="text-[11px] font-semibold tracking-[.07em] text-muted-fg uppercase">Needs your answer · same cause</span>
           <div data-question="" className="max-w-[60ch] rounded-r-md border-l-[3px] border-needs-solid bg-needs-bg py-3 pr-4 pl-[15px] text-[15px] leading-6 break-words whitespace-pre-wrap">
@@ -979,7 +994,7 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
             </div>
           )}
         </div>
-      </div>
+      </Afresh></div>
     </article>
   );
 }
@@ -1009,20 +1024,22 @@ function GroupRow({ cause, members, open, toggle, apply, showRepo, children }) {
 // window), whether GitHub answered, and Check now; "Asking GitHub…" after 3 s with no list held. The list
 // is read here, not by a query of the window's, so its Try again is this screen's own read (`retry`).
 // GitHub's silence takes no Try again here: the alert under the header already offers it (Try again, or
-// Check again once signed in), and two links for one read would be one too many.
+// Check again once signed in), and two links for one read would be one too many. Its words end at the right,
+// before the filters, so each form is keyed: it is drawn afresh, never moved. The one with Check now changes
+// form by itself as the list ages, so there Afresh keeps the focus.
 function Stamp({ data, checking, check, pending, kept, retry }) {
   const slow = useDelay(pending && !data, 3000);
   const now = useNow(1000);
-  if (checking) return <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-fg" role="status"><Ring />Checking GitHub and Jira…</span>;
-  if (!data) return slow ? <span role="status" className="text-xs whitespace-nowrap text-muted-fg">Asking GitHub…</span> : null;
+  if (checking) return <span key="checking" className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-fg" role="status"><Ring />Checking GitHub and Jira…</span>;
+  if (!data) return slow ? <span key="asking" role="status" className="text-xs whitespace-nowrap text-muted-fg">Asking GitHub…</span> : null;
   const gh = data.github;
   const at = gh && !gh.ok ? (data.settled_at ?? data.generated_at) : data.generated_at;
-  if (kept) return <span role="status"><AsOf at={at} source="Desk" failed retry={retry} /></span>;
-  if (gh && !gh.ok) return <span role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} /></span>;
+  if (kept) return <span key="kept" role="status"><AsOf at={at} source="Desk" failed retry={retry} /></span>;
+  if (gh && !gh.ok) return <span key={`github ${gh.reason}`} role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} /></span>;
   return (
-    <span role="status"><AsOf at={at} stale={isStale(at, now)}>
+    <Afresh key="read" by={isStale(at, now)}><span role="status"><AsOf at={at} stale={isStale(at, now)}>
       <span aria-hidden="true">·</span><button type="button" onClick={check} className="text-foreground underline decoration-ring underline-offset-2">Check now</button>
-    </AsOf></span>
+    </AsOf></span></Afresh>
   );
 }
 
@@ -1053,14 +1070,6 @@ function PutOff({ toast, undo }) {
   );
 }
 
-// `list` in the order `ids` held, rows `ids` did not hold after them in their own order: what the list
-// keeps while the pointer is over it, so a refresh never moves a row under it.
-export function keepOrder(list, ids) {
-  const at = new Map(ids.map((id, n) => [id, n]));
-  const rank = (i) => at.get(i.id) ?? ids.length;
-  return [...list].sort((a, b) => rank(a) - rank(b));
-}
-
 // The notice for answers that failed once Ben had moved on from them: never the item put back under
 // the cursor, only a way to it.
 function LateFailures({ ids, review }) {
@@ -1078,7 +1087,7 @@ function LateFailures({ ids, review }) {
 // the server holds (its `inbox`), reads the list again. `go` opens another screen, and `path` is the route it was opened on: /inbox/<item id>
 // (Desk.app's popover) opens that item, /inbox/repo/<name> (a Repos needs-you cell) the list filtered
 // to that repo. `routes` holds the screens that exist: a link to one is drawn only once it does.
-export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
+export function Inbox({ get, snapshot, sized = snapshot != null, go, path = '/inbox', routes = {} }) {
   // The list is held with the window's other reads (resources.js): the screen opened again, a new window
   // or the popover draws the last one until the server's next.
   const data = useSaved(INBOX_KEY);
@@ -1146,7 +1155,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // While the pointer is over the list, a refresh keeps the rows where they were drawn.
   const [pointer, setPointer] = useState(false);
   const drawn = useRef([]);
-  const shown = useMemo(() => (pointer ? keepOrder(sorted, drawn.current) : sorted), [sorted, pointer]);
+  const shown = useMemo(() => (pointer ? keptOrder(sorted, drawn.current) : sorted), [sorted, pointer]);
   useEffect(() => { drawn.current = shown.map((i) => i.id); }, [shown]);
   const broken = shown.filter((i) => i.production_broken);
   // The groups one answer settles, in the server's order. Narrowed to one kind, the list is that kind's items instead.
@@ -1193,9 +1202,11 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // The detail opens by itself on a production-broken item, or on the only item; otherwise Ben picks.
   // A refresh that drops the open item Desk did not record: it was answered elsewhere (or settled by
   // itself), which the detail says, with needs-you's records log line where it has one.
+  // This and the links below select before the list is painted, so it is never seen at full width and then
+  // narrowed. They run in this order, so what a link opens is never undone here.
   const before = useRef([]);
   const beforeAt = useRef(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!data) return;
     const all = data.items ?? [];
     const listed = new Set(all.map((i) => i.id));
@@ -1276,7 +1287,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
   // /inbox/<item id>, the popover's row, opens that item, then the route goes back to the Inbox's own.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = /^\/inbox\/([^/]+)$/.exec(path ?? '');
     if (!m) return;
     let id = null;
@@ -1289,7 +1300,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (data && !data.items?.some((i) => i.id === id)) load(false);
   }, [path]);
   // /inbox/repo/<name>, a Repos needs-you cell, shows only that repo's items.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = /^\/inbox\/repo\/([^/]+)$/.exec(path ?? '');
     if (!m) return;
     let repo = null;
@@ -1299,7 +1310,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   }, [path]);
   // /inbox/root/<id>, the unblock map's Answer in Inbox, opens the group that holds that root, waiting for this
   // screen's own read as a ticket's link does.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = /^\/inbox\/root\/([^/]+)$/.exec(path ?? '');
     if (!m || !data) return;
     let id = null;
@@ -1313,7 +1324,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // item once the list is read: a production break first, then one of that kind, then any of the
   // ticket's. <repo> is the repo's slug or its name. A saved list without the item may predate it, so
   // the route waits for this screen's own read before it gives up.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = /^\/inbox\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path ?? '');
     if (!m || !data) return;
     let repo, key;
@@ -1375,9 +1386,9 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   };
   const ticketRoute = (item, what) => `tickets/${encodeURIComponent(item.key)}/${what}`;
   // `confirm`, the repo's name as typed, goes with an answer that grants the whole batch.
-  const record = (item, option, text, confirm) => {
+  const record = async (item, option, text, confirm) => {
     const approving = confirm !== undefined;
-    return post(item, ticketRoute(item, 'record'),
+    const sent = await post(item, ticketRoute(item, 'record'),
       { action: option.action, ...(text === undefined ? {} : { text }), batch: item.batch, ...(approving ? { confirm } : {}) },
       { action: option.action, approving }, 'recorded', (res) => {
         // An item settled elsewhere since the list was read: nothing recorded, and nothing left to answer.
@@ -1388,6 +1399,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         if (res.phase === 'done' && STILL_LISTED.test(res.out)) return { ...res, phase: 'kept' };
         return res;
       });
+    if (sent.phase === 'done') draftSent(questionKey(item));
+    return sent;
   };
   // A park's write, approved as written: answer.mjs --approve through the answer route, with the hash of
   // the text shown, which the server refuses once the park holds another. The hash, not the text, so a
@@ -1531,11 +1544,12 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     return () => window.removeEventListener('keydown', key);
   });
 
-  const repoNames = [...new Set([...(snapshot?.repos ?? []).filter((r) => !r.error).map((r) => r.name), ...items.map((i) => i.repo)])];
+  const repoNames = useRepoNames({ repos: (snapshot?.repos ?? []).filter((r) => !r.error) }, items, null, sized);
   const count = (f) => items.filter(f).length;
   const filters = (
     <>
-      <Select label="Kind" value={kindF} onChange={setKindF} options={[['', 'All kinds'], ...[...new Set(items.map((i) => i.kind))].map((k) => [k, `${k} ${count((i) => i.kind === k)}`])]} />
+      {/* One width whatever kinds and counts it lists, so new ones move nothing beside it. */}
+      <Select label="Kind" className="w-44" value={kindF} onChange={setKindF} options={[['', 'All kinds'], ...[...new Set(items.map((i) => i.kind))].map((k) => [k, `${k} ${count((i) => i.kind === k)}`])]} />
       <Select label="Sort" value={sort} onChange={setSort} options={Object.entries(SORTS)} />
     </>
   );
@@ -1595,6 +1609,11 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     : !!(current || gone || askOpen || groupRunOf || (groupCause && groupMembers.length));
   const pad = compact ? 'px-4' : 'px-6';
 
+  // What sets where each card stands: a list read again that says something new is drawn afresh together,
+  // as an empty one's centred lines are. How long an item has waited ends its line, so it moves nothing. A group
+  // counts whole: `seen` leaves out its price, its recommendation and whether it is answered.
+  const listSays = JSON.stringify([(data?.items ?? []).map((i) => [i.id, i.cause, i.question, i.pr, i.behind, i.production_broken]), (data?.asks ?? []).map((a) => [a, a.members.flatMap((m) => m.repos.map(repoName))]), data?.put_off,
+    items.length ? null : [snapshot?.machine?.running, data?.next_pass_at, data?.next_checkin_at, snapshot?.decisions?.count]]);
   let list;
   if (!data && !failed) {
     list = <ul aria-busy="true" aria-label="Loading the needs-you list" data-skeleton="list" className={`flex flex-col gap-3.5 pb-6 ${pad}`}>
@@ -1647,15 +1666,18 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         <h1 className="text-2xl font-bold tracking-tight whitespace-nowrap">Inbox</h1>
         {items.length > 0 && <span className="text-[13px] whitespace-nowrap text-muted-fg tabular-nums">{items.length} need{items.length === 1 ? 's' : ''} you · oldest {waitedText(oldest)}</span>}
         <span className="flex-1" />
+        {/* Its end stands against the filters, which are drawn only beside a list with items. */}
+        <Stamp key={items.length > 0} data={data} checking={checking} check={() => load(true)} pending={!readHere} kept={!!keptCopy} retry={() => load(false)} />
         {data && items.length > 0 && (compact
           ? <Button variant="outline" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((x) => !x)}>Filter</Button>
           : filters)}
-        <Stamp data={data} checking={checking} check={() => load(true)} pending={!readHere} kept={!!keptCopy} retry={() => load(false)} />
       </div>
       {compact && filtersOpen && <div className={`flex shrink-0 flex-wrap gap-2 py-2 ${pad}`} data-filters="">{filters}</div>}
-      {(data ? items.length > 0 : !failed) && (
-        <div className={`mb-4.5 shrink-0 ${pad}`}><RepoTabs value={repoF} onChange={setRepoF} repos={repoNames.map((n) => [n, data ? count((i) => i.repo === n) : null])} /></div>
-      )}
+      {/* With no list to narrow, the tabs' room stays, so what is under them keeps its place. */}
+      <div className={`mb-4.5 shrink-0 ${pad}`}>
+        {(data ? items.length > 0 : !failed) ? <RepoTabs value={repoF} onChange={setRepoF} repos={repoNames.map((n) => [n, data ? count((i) => i.repo === n) : null])} />
+          : <div aria-hidden="true" data-tabs-room="" className="border-b border-transparent"><div className="border-b-2 border-transparent py-2.5 text-[13px]">&nbsp;</div></div>}
+      </div>
       {active.length > 0 && (
         <div className={`-mt-2 flex shrink-0 items-center gap-1.5 pb-3 text-xs ${pad}`}>
           <span className="mr-1 text-muted-fg">Showing</span>
@@ -1686,7 +1708,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       <div className="flex min-h-0 flex-1">
         {/* The Start sheet takes the list's room, so the item's question stays in view beside it. */}
         {!panel && (
-        <div className={`flex min-h-0 flex-col overflow-auto ${!detailed ? 'min-w-0 flex-1' : compact ? 'w-100 shrink-0' : 'min-w-110 flex-1'}`} data-list="">
+        <div className={`flex min-h-0 flex-col overflow-auto ${!detailed ? 'min-w-0 flex-1' : compact ? 'w-100 shrink-0' : 'min-w-110 flex-1'}`} data-list=""><Afresh by={listSays} className="flex grow flex-col">
           {list}
           {shown.length > 0 && !detailed && <p className={`shrink-0 pb-4 text-[13px] text-muted-fg ${pad}`}>Choose an item to read its question, or press <Kbd>j</Kbd> to open the first.</p>}
           {data?.put_off > 0 && <>
@@ -1697,7 +1719,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
               {offOpen && offItems.map((i) => <PutOffRow key={i.id} item={i} on={i.id === sel} tab={i === offTab} compact={compact} pad={pad} select={() => select(i.id)} rowRef={rowRef(i.id)} />)}
             </ul>
           </>}
-        </div>
+        </Afresh></div>
         )}
         {detailed && (
           <div className={`flex min-h-0 flex-col overflow-hidden border-t border-border ${panel ? 'min-w-0 flex-1' : `border-l ${compact ? 'min-w-0 flex-1' : 'w-130 shrink-0'}`}`} data-detail="">

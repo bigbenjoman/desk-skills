@@ -28,9 +28,8 @@
 // `auto`, since admission never reads the lever log for it. A run that wrote its override but not its
 // decision line is finished by running it again, not repeated. Exits 0 once recorded (or with nothing
 // to undo), 2 on a refusal that writes nothing, 1 when a log could not be written.
-import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { batchPaths, deskConfigRoot, leverRow, namedRepos, repoConfigValues, rowArms, rowStates } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
 import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, stopsArms, trialArms } from './lever-registry.mjs';
@@ -411,16 +410,28 @@ function shareArg(extra) {
   return { share: null, ok: false };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+const usage = () => { console.error(USAGE); process.exit(2); };
+// What each subcommand runs, given its repo, lever, choice and any arguments after them. -> { text }
+export const SUBCOMMANDS = {
+  decide(repo, lever, choice, extra) {
+    const { share, ok } = shareArg(extra);
+    if (!ok || !choice) usage();
+    return decide({ repo, lever, choice, share });
+  },
+  clear(repo, lever, choice, extra) {
+    if (extra.length || !choice) usage();
+    return clear({ repo, lever, arm: choice });
+  },
+  undo(repo, lever, choice, extra) {
+    if (extra.length || choice != null) usage();
+    return undo({ repo, lever });
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, repo, lever, choice, ...extra] = process.argv.slice(2);
-  const { share, ok: shareOk } = cmd === 'decide' ? shareArg(extra) : { share: null, ok: !extra.length };
-  const ok = shareOk && repo && lever && ((['decide', 'clear'].includes(cmd) && choice) || (cmd === 'undo' && choice == null));
-  if (!ok) { console.error(USAGE); process.exit(2); }
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !repo || !lever) usage();
   try {
-    const r = cmd === 'decide' ? decide({ repo, lever, choice, share }) : cmd === 'clear' ? clear({ repo, lever, arm: choice }) : undo({ repo, lever });
+    const r = SUBCOMMANDS[cmd](repo, lever, choice, extra);
     console.log(r.text);
   } catch (e) {
     console.error(e.message);

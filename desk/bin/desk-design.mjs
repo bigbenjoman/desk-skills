@@ -116,6 +116,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdt
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { designDirOf } from './config-schema.mjs';
 import { isEpic } from './desk-q-eta.mjs';
@@ -2118,11 +2119,6 @@ export function sharingLine(shared, url) {
 
 // ---- the command line ------------------------------------------------------------------------
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
 // Playwright's Chromium for render and compare; exit 6 when no Playwright is installed.
 async function playwrightChromium() {
   const { findPlaywright, importPlaywright } = await import('./find-playwright.mjs');
@@ -2131,10 +2127,9 @@ async function playwrightChromium() {
   return (await importPlaywright(found)).chromium;
 }
 
-if (isMain) {
-  const [cmd, target, ...rest] = process.argv.slice(2);
-  try {
-    if (cmd === 'write') {
+// What each subcommand runs, given its first argument and the rest.
+export const SUBCOMMANDS = {
+    write(target, rest) {
       if (!target) fail('usage: desk-design write <dir> --url <u> --version <v> --key <K> [--boards <a,b>]');
       const args = ticketsFromArgs(rest);
       const url = opt(rest, '--url'); const version = opt(rest, '--version');
@@ -2150,7 +2145,8 @@ if (isMain) {
         ...(shape ? { home: shape.home.split(sep).join('/'), remote: shape.remote } : {}),
       });
       console.log(`wrote: ${join(target, 'source.json')} (version ${s.version}; ${s.kind ?? 'unknown kind'}; tickets ${s.tickets.map((t) => t.key).join(' ')})`);
-    } else if (cmd === 'save') {
+    },
+    save(target, rest) {
       if (!target) fail('usage: desk-design save <src> --key <K> [--epic <E>] [--url <u> --version <v>]');
       const tickets = ticketsFromArgs(rest);
       if (!tickets.length) fail('save needs --key');
@@ -2167,7 +2163,8 @@ if (isMain) {
       console.log(`design: ${r.source.url} · ${r.path}`);
       const share = sharingLine(shared, r.source.url);
       if (share) console.log(share);
-    } else if (cmd === 'attach') {
+    },
+    attach(target, rest) {
       const key = opt(rest, '--key');
       if (!target || !key) fail('usage: desk-design attach <saved dir> --key <K>');
       let perm = null;
@@ -2183,15 +2180,18 @@ if (isMain) {
         for (const n of r.attached) console.log(`attached: ${n} to ${key}`);
         for (const n of r.replaced) console.log(`replaced: ${n}`);
       }
-    } else if (cmd === 'import') {
+    },
+    import(target, rest) {
       if (!target) fail('usage: desk-design import <file> --url <u> --key <K> [--key ...] [--epic <E>]');
       const r = importExport(resolve(target), { state: E.stateDir(), url: opt(rest, '--url'), tickets: withBoards(ticketsFromArgs(rest), [], ''), epic: opt(rest, '--epic') });
       const was = r.previous && String(r.previous) !== String(r.source.version) ? `, replacing version ${r.previous}` : '';
       console.log(`imported: ${r.path} (version ${r.source.version}${was}; sha256 ${r.source.sha256}; tickets ${r.source.tickets.map((t) => t.key).join(' ')})`);
-    } else if (cmd === 'propose') {
+    },
+    propose() {
       // Retired: designs live on refs/desk/designs, so no PR commits one to a branch.
       fail('propose is retired: designs are not committed to a branch. Run desk-design save <snapshot dir> to put it in this checkout, then desk-design publish <saved folder> to push it to its design ref');
-    } else if (cmd === 'publish') {
+    },
+    publish(target, rest) {
       const force = [target, ...rest].includes('--force');
       const src = [target, ...rest].find((a) => a && a !== '--force');
       if (!src) fail('usage: desk-design publish <snapshot dir | saved dir> [--force]');
@@ -2208,7 +2208,8 @@ if (isMain) {
         else console.log(`published: ${r.ref} on origin (${r.sha.slice(0, 7)}, version ${r.version}${r.parent ? `, after ${r.parent.slice(0, 7)}` : ', its first version'})`); // cut-ok: commit shas
         for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
       }
-    } else if (cmd === 'fetch') {
+    },
+    fetch(target, rest) {
       const root = toplevel(); const dir = designDir();
       const f = fetchDesignRefs(root);
       if (!f.ok) { console.log(`offline: could not fetch the design refs from origin (${f.error}); the designs this clone already holds are unchanged`); process.exit(3); }
@@ -2223,21 +2224,24 @@ if (isMain) {
         else console.log(`fetched: ${u.path} (${u.files} files, version ${u.version}, from ${u.ref})`);
         if (u.kept?.length) console.log(`  left as tracked: ${u.kept.join(', ')}`);
       }
-    } else if (cmd === 'status') {
+    },
+    status(target, rest) {
       const version = opt(rest, '--version');
       if (!target || !version) fail('usage: desk-design status <saved dir | artifact URL> --version <v>');
       const s = /^https?:\/\//i.test(target) ? status(target, version, { root: toplevel(), dir: designDir() }) : status(target, version);
       if (s.state === 'unsaved') { console.log(`unsaved: no saved copy of ${target}`); process.exit(4); }
       if (s.state === 'current') console.log(`current: the saved copy is version ${s.saved}`);
       else { console.log(`newer: saved version ${s.saved}, the artifact is at ${version}; re-save it with desk-design save`); process.exit(3); }
-    } else if (cmd === 'check') {
+    },
+    check(target, rest) {
       if (!target) fail('usage: desk-design check <KEY | ticket file> [--key <K>]');
       const root = toplevel(); const dir = designDir();
       const findings = checkTicket(loadIssue(target, opt(rest, '--key')), { root, dir, state: E.stateDir(), refs: publishedDesigns(root, dir) });
       for (const f of findings) console.log(`${f.severity}: ${f.message}`);
       if (!findings.length) console.log('ok: no unsaved Claude Design canvas');
       process.exit(findings.some((f) => f.severity === 'blocking') ? 1 : 0);
-    } else if (cmd === 'snapshots') {
+    },
+    snapshots(target, rest) {
       if (!target) fail('usage: desk-design snapshots <KEY | ticket file> [--key <K>]');
       const issue = loadIssue(target, opt(rest, '--key'));
       const text = issue.text ?? issue.fields?.description;
@@ -2248,7 +2252,9 @@ if (isMain) {
         fact = designFact(text, { root, dir, ref: baseRef(root), state: E.stateDir(), key: issue.key, refs: refsFor(text, root, dir) });
       } catch { fact = designFact(text, { state: E.stateDir(), key: issue.key }); }
       for (const s of fact.canvases) console.log(`${s.url}\t${s.snapshot ?? '-'}\t${s.saved ?? '-'}`);
-    } else if (cmd === 'prepare' || cmd === 'shadow') {
+    },
+    shadow: (target, rest) => SUBCOMMANDS.prepare(target, rest, 'shadow'),
+    async prepare(target, rest, cmd = 'prepare') {
       if (!target) fail(`usage: desk-design ${cmd} <KEY | ticket file> [--key <K>]`);
       const root = toplevel(); let dir = null;
       try { dir = designDir(); } catch { /* §2 Design canvases directory is none */ }
@@ -2275,7 +2281,8 @@ if (isMain) {
       if (r.park && cmd === 'shadow') { console.log(`missing: a design ${issue.key} links has no copy here (desk-design copies ${target})`); process.exit(5); }
       if (r.park) { console.log(`park: ${r.park}`); process.exit(5); }
       if (!r.fetched.length && !r.rendered.length) console.log('ready: nothing to fetch or render');
-    } else if (cmd === 'unshadow') {
+    },
+    unshadow() {
       const root = toplevel(); let dir = null;
       try { dir = designDir(); } catch { /* §2 Design canvases directory is none */ }
       const { restored, held } = dir ? unshadowDesigns(root, dir) : { restored: [], held: [] };
@@ -2283,7 +2290,8 @@ if (isMain) {
       for (const h of held) console.log(`held: ${h.path} was left shadowed, as no version of its design ref has ${h.files.join(', ')}, such as a save not yet published: git refuses a move that changes its tracked files`);
       if (!restored.length && !held.length) console.log('none: no design file is shadowed here');
       if (held.length) process.exit(3);
-    } else if (cmd === 'copies') {
+    },
+    copies(target, rest) {
       if (!target) fail('usage: desk-design copies <KEY | ticket file> [--key <K>]');
       const issue = loadIssue(target, opt(rest, '--key'));
       // A repo that saves no canvases still has snapshots to read.
@@ -2295,7 +2303,8 @@ if (isMain) {
       const copies = readCopies(issue.text ?? issue.fields?.description, { root, dir, ref: baseRef(root), state: E.stateDir(), refs });
       for (const c of copies) console.log(`${c.url}\t${c.copy ?? '-'}`);
       process.exit(copies.some((c) => !c.copy) ? 1 : 0);
-    } else if (cmd === 'render') {
+    },
+    async render(target, rest) {
       if (!target) fail('usage: desk-design render <saved dir> [--widths <w,w>]');
       const widths = parseWidths(opt(rest, '--widths'));
       // Playwright loads at launch, so a missing one fails as a missing browser, naming the design.
@@ -2306,7 +2315,8 @@ if (isMain) {
         if (w.drawn.length) console.log(`  ${w.width}px drawn: ${w.drawn.join(', ')}`);
         if (w.not_drawn.length) console.log(`  ${w.width}px ${NOT_DRAWN}: ${w.not_drawn.join(', ')}`);
       }
-    } else if (cmd === 'compare') {
+    },
+    async compare(target, rest) {
       const storybook = opt(rest, '--storybook'); const out = opt(rest, '--out');
       if (!target || !storybook || !out) fail('usage: desk-design compare <saved dir> --storybook <built folder> --out <dir> [--boards <a,b>] [--widths <w,w>]');
       const widths = parseWidths(opt(rest, '--widths'));
@@ -2320,18 +2330,27 @@ if (isMain) {
       }
       for (const u of r.unmatched) console.log(`not compared: ${u}: no story's id or title matches the board's name`);
       console.log(`compared: ${r.pairs.length} of ${r.pairs.length + r.unmatched.length} boards, images in ${out}`);
-    } else if (cmd === 'estimate') {
+    },
+    estimate(target, rest) {
       if (!target) fail('usage: desk-design estimate <saved dir> [--key <K>]');
       const source = readJson(join(target, 'source.json'));
       if (!source) fail(`no source.json in ${target}: save the canvas first (desk-design save)`);
       const key = opt(rest, '--key') ?? null;
       for (const l of estimateLines(uploadEstimate(source, { key, themeCount: themes().length }), { key })) console.log(l);
-    } else if (cmd === 'migrate') {
+    },
+    migrate(target, rest) {
       // Its own process: design-migrate.mjs imports this module, which is still evaluating here.
       if ([target, ...rest].some((a) => a !== undefined && a !== '--all')) fail('usage: desk-design migrate [--all]');
       const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'design-migrate.mjs'), ...(target ? [target] : [])], { stdio: 'inherit' });
       process.exit(r.status ?? 2);
-    } else {
+    },
+};
+
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, target, ...rest] = process.argv.slice(2);
+  try {
+    if (Object.hasOwn(SUBCOMMANDS, cmd)) await SUBCOMMANDS[cmd](target, rest);
+    else {
       fail('usage: desk-design.mjs write|save|import|publish|fetch|migrate|status|check|snapshots|prepare|unshadow|shadow|copies|render|attach|compare|estimate ... (see the top of the file)');
     }
   } catch (e) {

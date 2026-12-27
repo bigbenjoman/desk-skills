@@ -37,9 +37,10 @@
 // its floor plus those runs (the broker's current capacity, leases.mjs slotPools), so the ceiling is
 // judged on what is really held. The floor itself is granted by the locks with no judge at all.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { RECENT_REASONS, ledgerFile, ledgerText, liveEntries, lockWaitingDir as waitingDir, parseLedger, poolRows } from './admit-ledger.mjs';
 import { alive, lock, unlock, writeTextAtomic } from './dir-lock.mjs';
 import { SLOTS, ledgerStarts, leaseDir, logEvent, sampleLoad } from './leases.mjs';
@@ -317,11 +318,20 @@ async function watch(cls, pid, marker) {
   }
 }
 
+// What each subcommand runs, given its class, --pid and a reader of its other options.
+export const SUBCOMMANDS = {
+  judge: ({ cls, pid, opt }) => judgeCli(cls, pid, opt('last')),
+  watch: ({ cls, pid, opt }) => watch(cls, pid, opt('marker')),
+  pool: ({ cls }) => poolCli(cls),
+  grant: ({ cls, pid, opt }) => grantCli(cls, pid, { last: opt('last'), said: opt('said'), saidAt: opt('said-at') }),
+  express: ({ pid }) => expressCli(pid),
+};
+
 async function cli(argv) {
   const [sub, cls, ...rest] = argv;
   const opt = (n) => { const i = rest.indexOf(`--${n}`); return i < 0 ? null : rest[i + 1]; };
   const pid = Number(opt('pid'));
-  if (!['judge', 'watch', 'pool', 'grant', 'express'].includes(sub) || !poolOf(cls) || (sub === 'express' && cls !== 'light')
+  if (!Object.hasOwn(SUBCOMMANDS, sub) || !poolOf(cls) || (sub === 'express' && cls !== 'light')
     || (sub !== 'pool' && (!Number.isInteger(pid) || pid <= 0)) || (sub === 'watch' && !opt('marker'))) {
     console.error('usage: admission.mjs judge <test|tsc|light> --pid <wrapper pid> [--last <outcome:reason>]\n       admission.mjs watch <test|tsc|light> --pid <wrapper pid> --marker <its waiting marker>'
       + '\n       admission.mjs pool <test|tsc|light>\n       admission.mjs grant <test|tsc|light> --pid <wrapper pid> [--last <key>] [--said <key> --said-at <epoch s>]'
@@ -330,18 +340,8 @@ async function cli(argv) {
   }
   // Nothing here holds a run up: a failure prints nothing, which the wrapper reads as admission off
   // (pool) or no room (grant), and its floor is granted as before.
-  try {
-    if (sub === 'watch') await watch(cls, pid, opt('marker'));
-    else if (sub === 'pool') await poolCli(cls);
-    else if (sub === 'grant') await grantCli(cls, pid, { last: opt('last'), said: opt('said'), saidAt: opt('said-at') });
-    else if (sub === 'express') await expressCli(pid);
-    else await judgeCli(cls, pid, opt('last'));
-  } catch { /* as above */ }
+  try { await SUBCOMMANDS[sub]({ cls, pid, opt }); } catch { /* as above */ }
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) process.exit(await cli(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) process.exit(await cli(process.argv.slice(2)));

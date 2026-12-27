@@ -28,7 +28,7 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const ROOTS_ENV = 'DESK_FOLLOW_ROOTS';
 export const READ_TIMEOUT_MS = 60_000;
@@ -40,7 +40,7 @@ export const READ_TIMEOUT_MS = 60_000;
 // grep `pattern` first unless -e gave one, for find paths up to the first predicate, for jq the filter
 // first. find's predicates are listed whole, as find spells them, each with its value kind or none.
 const NUM = 'num', TEXT = 'text';
-export const COMMANDS = {
+export const SUBCOMMANDS = {
   rg: {
     bool: ['-n', '--line-number', '-N', '--no-line-number', '-i', '--ignore-case', '-s', '--case-sensitive', '-S', '--smart-case', '-F', '--fixed-strings',
       '-w', '--word-regexp', '-x', '--line-regexp', '-c', '--count', '-l', '--files-with-matches', '--files-without-match', '-o', '--only-matching',
@@ -72,7 +72,7 @@ export const COMMANDS = {
   jq: { bool: ['-r', '--raw-output', '-c', '--compact-output', '-s', '--slurp', '-e', '--exit-status', '-j', '--join-output', '-S', '--sort-keys', '-n', '--null-input', '-M', '--monochrome-output'],
     value: {}, pair: ['--arg'], operands: 'jq' },
 };
-export const READ_COMMANDS = Object.keys(COMMANDS);
+export const READ_COMMANDS = Object.keys(SUBCOMMANDS);
 // A jq filter may not read the environment or load a module.
 const JQ_REFUSED = /\$ENV\b|\benv\b|\bimport\b|\binclude\b|\binput_filename\b|\$__prog_args\b|\bgetpath\s*\(\s*\[\s*"ENV/;
 
@@ -135,7 +135,7 @@ const IDENTITY_ENV = ['USER', 'LOGNAME', 'USERNAME'];
 // component of the home directory's path or a root's: those are already in every path the checker reads.
 export function readVerdict(argv, { roots, creds = null, cwd = process.cwd(), env = process.env }) {
   const [cmd, ...args] = argv;
-  const spec = COMMANDS[cmd];
+  const spec = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : null;
   if (!spec) return refused(`${cmd ?? '(nothing)'} is not one of ${READ_COMMANDS.join(', ')}`);
   const ctx = { roots, creds, cwd: resolve(cwd) };
   const here = pathWhy('.', ctx);
@@ -207,11 +207,7 @@ export function runRead({ cmd, args }, { cwd = process.cwd(), env = process.env,
   return r.status ?? 1;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const ctx = readRoots(process.env[ROOTS_ENV]);
   const v = ctx.why ? refused(ctx.why) : readVerdict(process.argv.slice(2), ctx);
   if (!v.ok) { process.stderr.write(`follow-read: refused: ${v.why}\n`); process.exit(2); }

@@ -58,6 +58,7 @@
   "desk/bin/pass/start-basefix.mjs": 1,
   "desk/bin/pass/start-cloud.mjs": 1,
   "desk/bin/pass/start-local.mjs": 1,
+  "desk/bin/pass/sync-hold-run.mjs": 1,
   "desk/bin/pass/undraft-run.mjs": 3,
   "desk/bin/phase0-report.mjs": 4,
   "desk/bin/phase2-metrics.mjs": 1,

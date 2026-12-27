@@ -104,6 +104,7 @@ import {
   spendRow,
 } from './desk-spend.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { isMain } from './is-main.mjs';
 import {
   capReach,
   reachText,
@@ -191,7 +192,8 @@ export { benchGoKeyFile };
 export const SCREENSHOT_FILE = /\.(png|jpe?g)$/i;
 
 // ---- which repo, which config --------------------------------------------------------------
-export const deskConfigRoot = () => expandHome(process.env.DESK_CONFIG_ROOT ?? join(HOME, '.config', 'desk'));
+const CONFIG_ROOT = join(HOME, '.config', 'desk');
+export const deskConfigRoot = () => expandHome(process.env.DESK_CONFIG_ROOT ?? CONFIG_ROOT);
 
 export const git = (dir, ...args) => outOrNull(runOnce('git', ['-C', dir, ...args])) ?? '';
 
@@ -1994,7 +1996,14 @@ export function repoPortClaims(root = deskConfigRoot()) {
 }
 
 // Another repo's parsed config, carrying its slug, so `<slug>` in its rows means that repo (expandSlug).
-const otherConfig = (slug, root) => ({ ...parseConfigFile(join(root, 'repos', slug, 'config.md')), slugOf: slug });
+// A home build asks about 20,000 rows of a handful of repos, so each repo's path is joined once.
+const configPaths = new Map();
+function configPathOf(slug, root) {
+  const k = `${root}\0${slug}`;
+  if (!configPaths.has(k)) configPaths.set(k, join(root, 'repos', slug, 'config.md'));
+  return configPaths.get(k);
+}
+const otherConfig = (slug, root) => ({ ...parseConfigFile(configPathOf(slug, root)), slugOf: slug });
 // A row from another repo's config, by slug: desk-q reads every repo's cap. Unset is null.
 export const repoConfigValue = (slug, id, root = deskConfigRoot()) => configValueIn(otherConfig(slug, root), id);
 // Every item of another repo's row, as configValues reads this repo's. Unset is null.
@@ -3864,15 +3873,8 @@ export { KNOWN_UNTRACKED, treeStatus };
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// The subcommands the CLI (desk-env-cli.mjs) handles: any other is refused with its usage.
-// tests/test_desk_env_commands.mjs holds that file's switch equal to it.
-export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
-  'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
-  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'lint-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'hold', 'tree-status', 'seats', 'promises']);
-
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an
 // empty answer as no checks. Not awaited: the command line imports this module. A module importing this
 // one never runs it, so the scope planner reads no load from it (loads()).
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) import('./desk-env-cli.mjs');
+if (isMain(import.meta.url, process.argv[1])) import('./desk-env-cli.mjs');

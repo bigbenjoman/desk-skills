@@ -1,7 +1,7 @@
 // What the Models screen says of where its figures come from (GET /api/sources, desk-ui-models.mjs): each source's
 // name, what is wrong with it and what can be done next. Every time is said in full and in UTC, never as an age,
-// so a line that is announced changes only when there is something new to say.
-import { covering, limitsOf, PLAN, readText } from './models-catalogue.js';
+// so a line that is announced changes only when there is something new to say. Scores and speeds are dated by their day.
+import { covering, daysOld, dayText, limitsOf, OLD_DAYS, PLAN, readText } from './models-catalogue.js';
 import { listed, plural } from './words.js';
 
 const FEED = { codex: 'Codex model list', claude: 'Claude model list', gateway: 'Vercel AI Gateway prices' };
@@ -13,6 +13,11 @@ export function sourceName(s) {
 }
 
 const past = (iso, now) => iso != null && Date.parse(iso) <= now;
+const byDay = (s) => ['scores', 'speeds'].includes(s.kind);
+// When source `s` was last read, in words.
+export const goodText = (s) => (byDay(s) ? dayText : readText)(s.good_at);
+// Whether `s` is a sound set of scores that is due to be read again.
+const isDue = (s, now) => s.kind === 'scores' && statusOf(s, now) === 'ok' && s.good_at != null && daysOld(s.good_at, now) >= OLD_DAYS;
 // A source's status at `now`: one that was sound when it was read goes out of date on this screen's own clock.
 export const statusOf = (s, now) => (s.status === 'ok' && past(s.until, now) ? 'stale' : s.status);
 export const STATUS_WORD = { stale: 'Out of date', offline: 'Offline', limited: 'Rate limited', refused: 'Refused', failed: 'Refresh failed', unread: 'Not read' };
@@ -71,11 +76,13 @@ export const keptNotice = (read) => (read?.unanswered ? { id: 'kept', retry: tru
 
 // What is said once sources `back` can be relied on again, and what that allows.
 const NOW_CAN = { quota: 'You can check what is left in Usage & costs.', tariffs: 'You can go by its prices again.', models: 'You can choose its models again.' };
-export const recoveredText = (back) => back.map((s) => `${sourceName(s)}: refresh complete${s.good_at ? `, read ${readText(s.good_at)}` : ''}. ${NOW_CAN[s.kind] ?? 'You can rank by them again.'}`).join(' ');
+export const recoveredText = (back) => back.map((s) => `${sourceName(s)}: refresh complete${s.good_at ? `, read ${goodText(s)}` : ''}. ${NOW_CAN[s.kind] ?? 'You can rank by them again.'}`).join(' ');
 
 // ---- the registry ---------------------------------------------------------------------------------------
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
-export function ageText(iso, now) {
+export function ageText(s, now) {
+  const iso = s.good_at, days = daysOld(iso, now);
+  if (byDay(s)) return days < 1 ? 'Today' : `${plural(days, 'day')} old`;
   const ms = Math.max(0, now - Date.parse(iso));
   return ms < MIN ? 'Just now' : ms < HOUR ? `${Math.floor(ms / MIN)} min old` : ms < 2 * DAY ? `${plural(Math.floor(ms / HOUR), 'hour')} old` : `${Math.floor(ms / DAY)} days old`;
 }
@@ -85,6 +92,7 @@ export function nextCheck(s, now) {
   if (status === 'missing') return s.kind === 'scores' ? 'When a set is imported' : s.kind === 'outcomes' ? 'When its ledger is matched' : s.kind === 'quota' ? 'When a plan covers a route' : 'When first refreshed';
   if (s.code === 'unreadable') return 'Once it is restored';
   if (status !== 'ok') return s.retry_at && !past(s.retry_at, now) ? `After ${readText(s.retry_at)}` : 'Now';
+  if (isDue(s, now)) return 'Now';
   return s.until ? `By ${readText(s.until)}` : s.kind === 'outcomes' ? 'When its ledger is next matched' : 'On release';
 }
 const FEED_METHOD = { codex: 'Codex’s own list on this Mac', claude: 'Claude Code’s own list', gateway: 'Provider’s public price list' };
@@ -95,9 +103,13 @@ export function methodOf(s) {
 }
 // The command that reads source `s` or imports it, for `owner`, where one is due; null where none does.
 const BIN = '~/.claude/desk/bin';
+// The one site whose saved readings models-scores.mjs takes.
+const SAVED = 'artificialanalysis.ai';
 export function commandOf(s, owner, now) {
-  if (s.code === 'unreadable' || ['ok', 'unread'].includes(statusOf(s, now)) || ['quota', 'outcomes'].includes(s.kind)) return null;
+  const due = isDue(s, now);
+  if (s.code === 'unreadable' || (!due && ['ok', 'unread'].includes(statusOf(s, now))) || ['quota', 'outcomes'].includes(s.kind)) return null;
   const to = `--owner ${owner ?? '<owner>'}`;
+  if (due && s.site === SAVED) return `node ${BIN}/models-scores.mjs refresh <reading.json> --date <YYYY-MM-DD> ${to}`;
   if (FEED[s.id]) return `node ${BIN}/models-catalogue.mjs refresh ${s.id} ${to}`;
   return `node ${BIN}/models-${['scores', 'speeds'].includes(s.kind) ? 'benchmarks' : 'catalogue'}.mjs import <file.json> ${to}`;
 }

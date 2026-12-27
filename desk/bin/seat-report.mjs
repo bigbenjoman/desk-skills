@@ -11,9 +11,9 @@
 // routed to it. A seat in fewer than MIN_REVIEWS reviews is too few to estimate: its shares are not
 // printed. With --replay, a saved finder-eval run (the DS-1455 replay set), each seat's recall of the
 // set's known P0 and P1 findings is printed beside its token figure, one per model the run named.
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { roundRows } from './findings.mjs';
 import { seatScore } from './finder-eval.mjs';
 import { REVIEW_ROLES } from './worker-agents.mjs';
@@ -119,7 +119,4 @@ export async function main(argv) {
   }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) main(process.argv.slice(2));

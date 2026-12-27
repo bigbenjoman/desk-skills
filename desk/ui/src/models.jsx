@@ -15,14 +15,14 @@ import { Icon } from './icons.jsx';
 import { useKept } from './kept.js';
 import { ResourceStamp, Unanswered } from './loading.jsx';
 import {
-  activeFilters, byEffort, costText, creditsOf, daysOld, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, localBrief, localSaid, memoryText, nameAt,
+  activeFilters, byEffort, costText, creditsOf, daysOld, dayText, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, localBrief, localSaid, memoryText, nameAt,
   OLD_DAYS, optionsOf, pickOf, pickWhy, planNames, readText, rowsOf, runsOn, SCOPE_SAID, SCOPES, scoreText, timeText, verdictOf,
 } from './models-catalogue.js';
 import { Compare, useCompared } from './models-compare.jsx';
 import { MAX_PICKED, pickOf as tickOf, pickedModel } from './models-compare.js';
 import { BTN, CELL, chosen, CONTROL, GROUP, Notice, Placeholder, Site, Sites, Sub, Table, Tag, Th } from './models-parts.jsx';
 import { RouteDrawer } from './models-route.jsx';
-import { ageText, beforeCommand, commandOf, keptNotice, limitNotices, methodOf, nextCheck, recoveredText, sourceName, sourceNotice, statusOf, STATUS_WORD } from './models-sources.js';
+import { ageText, beforeCommand, commandOf, goodText, keptNotice, limitNotices, methodOf, nextCheck, recoveredText, sourceName, sourceNotice, statusOf, STATUS_WORD } from './models-sources.js';
 import { PERFORMANCE, Performance, usePerformance } from './performance.jsx';
 import { readAgain, readFailed, readPages, readTrusted } from './resources.js';
 import { ROUTING } from './routing.js';
@@ -65,7 +65,7 @@ const Credit = memo(function Credit({ body, children }) {
   return (
     <p data-credit="" className="mt-3 mb-0 text-xs leading-[17px] text-muted-fg">
       Coding index{ranking.version ? ` v${ranking.version.replace(/^v/i, '')}` : ''}, cost and time from <Sites credits={indexCredits(items)} />. Cost is the API price
-      {rate ? ` at 1 ${ranking.currency} = £${rate.gbp}, the rate on ${readText(rate.as_of).split(',')[0]}` : ''}, not what your plan charges. {children}
+      {rate ? ` at 1 ${ranking.currency} = £${rate.gbp}, the rate on ${dayText(rate.as_of, 'short')}` : ''}, not what your plan charges. {children}
       {caveats.length > 0 && ` * ${listed(caveats.map((c) => c.name))} marks this cost with a caveat.`}
     </p>
   );
@@ -428,7 +428,7 @@ function Registry({ items, owner, now }) {
           return (
             <tr key={s.id} data-source={s.id}>
               <th scope="row" className={`${cell} text-left font-semibold`}><Site name={sourceName(s)} site={s.site} />{credit && <Sub>{credit}</Sub>}</th>
-              <td className={cell}>{s.good_at ? readText(s.good_at) : status === 'missing' && s.kind === 'scores' ? 'Not imported' : 'Never read'}{s.good_at && <Sub>{ageText(s.good_at, now)}</Sub>}
+              <td className={cell}>{s.good_at ? goodText(s) : status === 'missing' && s.kind === 'scores' ? 'Not imported' : 'Never read'}{s.good_at && <Sub>{ageText(s, now)}</Sub>}
                 {!STATED[status] && <div className="mt-1"><Tag word={STATUS_WORD[status]} tone="warn" /></div>}</td>
               <td className={cell}>{nextCheck(s, now)}</td>
               <td className={cell}>{methodOf(s)}
@@ -514,7 +514,7 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       <header className="flex flex-wrap items-center gap-2.5">
         {TITLE}
         {!own && <a href={REGISTRY} data-scores-read="" title="Where these figures come from" aria-current={view === 'sources' ? 'page' : undefined} onClick={link(REGISTRY)}
-          className="ml-auto text-[13px] font-medium text-focus tabular-nums no-underline underline-offset-2 hover:underline">{at ? `Scores read ${readText(at)}` : 'Sources'}</a>}
+          className="ml-auto text-[13px] font-medium text-focus tabular-nums no-underline underline-offset-2 hover:underline">{at ? `Scores read ${dayText(at)}` : 'Sources'}</a>}
         {/* A catalogue read that gave nothing is the panel's to say (Feed), so the stamp never says it a second time. */}
         {(own || !kept) && <span className={`text-xs text-muted-fg tabular-nums ${own ? 'ml-auto' : ''}`}><ResourceStamp url={url} aged={false} className="w-auto! max-w-none!">{ended && <span data-last-ended="">Last attempt ended {readText(ended)}</span>}</ResourceStamp></span>}
         <button type="button" data-place="refresh" aria-disabled={refreshing || undefined} onClick={refresh} className={`${BTN} gap-1.5 aria-disabled:opacity-50`}><Icon name="rotate-cw" size={14} />{refreshing ? 'Refreshing…' : 'Refresh'}</button>

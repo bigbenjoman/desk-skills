@@ -39,6 +39,28 @@ export function withAsks(argv, main) {
   } }));
 }
 
+// `ask`'s flags after the repo and text: { until, options, recommend, applyBy, neverDefault, blocked, why,
+// recommendation, ifSilent, reversible }, or null where one is unknown or has no value.
+export function askFlags(args) {
+  const f = { until: [], options: [], recommend: null, applyBy: null, neverDefault: null, blocked: null, why: null, recommendation: null, ifSilent: null, reversible: false };
+  for (let i = 0; i < args.length; i += 2) {
+    if (args[i] === '--reversible') { f.reversible = true; i--; continue; }
+    const [k, v] = [args[i], args[i + 1]];
+    if (v == null) return null;
+    if (k === '--blocked') f.blocked = v;
+    else if (k === '--why') f.why = v;
+    else if (k === '--recommendation') f.recommendation = v;
+    else if (k === '--if-silent') f.ifSilent = v;
+    else if (k === '--until') f.until = v.split(',').map((x) => x.trim()).filter(Boolean);
+    else if (k === '--options') f.options = v.split('|').map((x) => x.trim()).filter(Boolean);
+    else if (k === '--recommend') f.recommend = v.trim();
+    else if (k === '--apply-by') f.applyBy = v.trim();
+    else if (k === '--never-default') f.neverDefault = v;
+    else return null;
+  }
+  return f;
+}
+
 // `claimed`'s arguments `rest`, `[<repo>] [--by <session>]`, as { word, by }, or null where they are not those.
 export function claimedArgs(rest) {
   const at = rest.indexOf('--by'), by = at >= 0 ? rest[at + 1] : null;

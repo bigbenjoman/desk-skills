@@ -17,9 +17,10 @@ set -uo pipefail
 PREFIX=chore/vendor-
 
 same(){ git -C "$1" diff --quiet origin/main "$2" -- vendor/; }
+usage(){ echo "usage: vendor-prs.sh free <checkout> <owner/name> <branch> | same <checkout> <branch> | open <checkout> <owner/name> <branch> <title> <body>" >&2; exit 2; }
 
-case "${1:-}" in
-  free)
+# Each run_<word> below is a subcommand, given the whole command line (the end of this file runs it).
+run_free(){
     [ "$#" = 4 ] || { echo "usage: vendor-prs.sh free <checkout> <owner/name> <branch>" >&2; exit 2; }
     D="$2"; REPO="$3"; BRANCH="$4"; where=""
     git -C "$D" show-ref --verify --quiet "refs/heads/$BRANCH" && where="in the checkout"
@@ -35,16 +36,15 @@ case "${1:-}" in
       pr="open PR: ${prs:-none}"
     else pr="its open PRs could not be read"; fi
     echo "$BRANCH exists $where ($pr): upgrade nothing until it is merged, closed or deleted"
-    exit 1 ;;
-  same)
+    exit 1
+}
+run_same(){
     [ "$#" = 3 ] || { echo "usage: vendor-prs.sh same <checkout> <branch>" >&2; exit 2; }
     same "$2" "$3"; rc=$?
     [ "$rc" -le 1 ] || { echo "vendor-prs.sh: could not compare $3 with origin/main in $2" >&2; exit 2; }
-    exit "$rc" ;;
-  open) ;;
-  *) echo "usage: vendor-prs.sh free <checkout> <owner/name> <branch> | same <checkout> <branch> | open <checkout> <owner/name> <branch> <title> <body>" >&2; exit 2 ;;
-esac
-
+    exit "$rc"
+}
+run_open(){
 [ "$#" = 6 ] || { echo "usage: vendor-prs.sh open <checkout> <owner/name> <branch> <title> <body>" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || { echo "vendor-prs.sh: jq is required" >&2; exit 1; }
 D="$2"; REPO="$3"; BRANCH="$4"
@@ -114,3 +114,10 @@ for pr in $old; do
   else echo "vendor-prs.sh: could not close #$n" >&2; rc=4; fi
 done
 exit "$rc"
+}
+
+# The words of the run_ functions, which --subcommands prints a line each: any other word is refused.
+SUBCOMMANDS=$(declare -F | sed -n 's/^declare -f run_//p')
+[ "${1:-}" != --subcommands ] || { printf '%s\n' "$SUBCOMMANDS"; exit 0; }
+grep -qxF -- "${1:-}" <<< "$SUBCOMMANDS" || usage
+"run_$1" "$@"

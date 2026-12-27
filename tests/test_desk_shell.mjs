@@ -399,13 +399,13 @@ runInNewContext(readFileSync(join(SHELL, 'preload.cjs'), 'utf8'), {
     ipcRenderer: { invoke: (ch, ...a) => { invoked.push([ch, ...a]); return null; }, on: (ch, fn) => { listeners[ch] = fn; } },
   } : null),
 });
-t('the preload exposes desk.badge, notify, openExternal, onDeepLink, onPreload, startServer, prefs, setPref and the popover\'s three only',
-  Object.fromEntries(Object.entries(exposed).map(([k, v]) => [k, Object.keys(v)])), { desk: ['badge', 'notify', 'openExternal', 'onDeepLink', 'onPreload', 'startServer', 'prefs', 'setPref', 'trayOpen', 'trayStart', 'trayClose'] });
+t('the preload exposes desk.badge, notify, openExternal, onDeepLink, onPreload, startServer, memory, restart, prefs, setPref and the popover\'s three only',
+  Object.fromEntries(Object.entries(exposed).map(([k, v]) => [k, Object.keys(v)])), { desk: ['badge', 'notify', 'openExternal', 'onDeepLink', 'onPreload', 'startServer', 'memory', 'restart', 'prefs', 'setPref', 'trayOpen', 'trayStart', 'trayClose'] });
 exposed.desk.badge(3); exposed.desk.notify({ title: 'T', body: 'B', extra: 1 }); exposed.desk.openExternal('https://github.com/x'); exposed.desk.startServer();
-exposed.desk.prefs(); exposed.desk.setPref('theme', 'dark');
+exposed.desk.memory(); exposed.desk.restart('x'); exposed.desk.prefs(); exposed.desk.setPref('theme', 'dark');
 exposed.desk.trayOpen('/inbox/x'); exposed.desk.trayOpen({ route: '/inbox' }); exposed.desk.trayStart(); exposed.desk.trayClose();
 t('each call goes to its own channel, passing only plain values', invoked,
-  [['desk:badge', 3], ['desk:notify', { title: 'T', body: 'B' }], ['desk:open-external', 'https://github.com/x'], ['desk:start-server'], ['desk:prefs-get'], ['desk:prefs-set', { theme: 'dark' }],
+  [['desk:badge', 3], ['desk:notify', { title: 'T', body: 'B' }], ['desk:open-external', 'https://github.com/x'], ['desk:start-server'], ['desk:memory'], ['desk:restart'], ['desk:prefs-get'], ['desk:prefs-set', { theme: 'dark' }],
     ['desk:tray-open', '/inbox/x'], ['desk:tray-open', null], ['desk:tray-start'], ['desk:tray-close']]);
 const routes = [];
 invoked.length = 0;
@@ -422,7 +422,7 @@ listeners['desk:preload']({ sender: 'the IPC event' }, '/inbox/acme/DS-1/parked'
 listeners['desk:preload']({ sender: 'the IPC event' }, { route: '/inbox' });
 t('DS-1734 a notification\'s route reaches the page as its route alone, and only a string', [preloads, invoked], [[['/inbox/acme/DS-1/parked']], []]);
 t('the main process answers only those channels', Object.keys(f.ipc).sort(),
-  ['desk:badge', 'desk:deep-link', 'desk:notify', 'desk:open-external', 'desk:prefs-get', 'desk:prefs-set', 'desk:start-server', 'desk:tray-close', 'desk:tray-open', 'desk:tray-start']);
+  ['desk:badge', 'desk:deep-link', 'desk:memory', 'desk:notify', 'desk:open-external', 'desk:prefs-get', 'desk:prefs-set', 'desk:restart', 'desk:start-server', 'desk:tray-close', 'desk:tray-open', 'desk:tray-start']);
 t('no webview tag', prefs.webviewTag, false);
 
 // AC2: the page cannot leave the server or open a window.
@@ -801,6 +801,64 @@ t('DS-735 a link in the first launch\'s arguments opens its route; run from sour
 const plainBefore = argvRun.windows[0].sent.length;
 argvRun.appEvents['second-instance']({}, ['electron', '.'], '/');
 t('DS-735 a second launch with no link sends no route', [argvRun.windows.length, argvRun.windows[0].sent.length - plainBefore], [1, 0]);
+
+// ---- DS-1983: Restart Desk ------------------------------------------------------------------------
+// `boots` is what each probe of the server answers in turn, the last one from then on.
+async function restartable(boots, argv = ['/Applications/Desk.app/Contents/MacOS/Desk']) {
+  const e = fakeElectron();
+  const did = [];
+  Object.assign(e.electron.app, { relaunch: (o) => { did.push(['relaunch', o.args]); }, quit: () => { did.push(['quit']); },
+    getAppMetrics: () => [{ memory: { workingSetSize: 400 * 1024 } }, { memory: { workingSetSize: 255 * 1024 } }] });
+  const r = run(e.electron, opts({ pause: async () => {}, signIn: async () => ({ status: 200, cookie: { value: 'c', maxAge: 60 }, loadToken: 'l', boot: 'one' }),
+    probe: async () => (boots.length > 1 ? boots.shift() : boots[0]) }), argv);
+  e.ready();
+  await settle();
+  return { e, did, w: e.windows[0], shell: r.shell };
+}
+const AGAIN = [['relaunch', ['--desk-restarted']], ['quit']];
+let rs = await restartable(['one', 'one', null]);
+t('DS-1983 AC1 the app\'s memory is its processes\' together, in MB, for Desk\'s own page only',
+  [await rs.e.ipc['desk:memory'](from(rs.w)), await rs.e.ipc['desk:memory'](from(rs.w, 'https://evil.example/'))], [655, null]);
+t('DS-1983 AC10 a card, another site\'s frame or another window restarts nothing', [await rs.e.ipc['desk:restart'](from(rs.w, 'file:///x/status.html')),
+  await rs.e.ipc['desk:restart'](from(rs.w, 'https://evil.example/')), await rs.e.ipc['desk:restart']({ sender: {}, senderFrame: { url: `${ORIGIN}/` } }), rs.did], [false, false, false, []]);
+t('DS-1983 AC2 once the server has gone, the app opens again and quits, never exits', [await rs.e.ipc['desk:restart'](from(rs.w)), rs.did], [true, AGAIN]);
+t('DS-1983 a second ask while it quits does nothing', [await rs.e.ipc['desk:restart'](from(rs.w)), rs.did.length], [false, 2]);
+rs = await restartable(['one', 'two'], ['electron', '.', '--desk-restarted', 'desk://inbox']);
+t('DS-1983 AC2 a server already back as a new run counts as gone; the arguments keep no old link or mark',
+  [await rs.e.ipc['desk:restart'](from(rs.w)), rs.did[0]], [true, ['relaunch', ['.', '--desk-restarted']]]);
+rs = await restartable(['one']);
+t('DS-1983 AC8 while the same server still answers, the app stays open and says so', [await rs.e.ipc['desk:restart'](from(rs.w)), rs.did, rs.shell.view], [false, [], 'app']);
+
+// Opened again: the server not answering yet, then answering.
+const RE_ARGV = ['/Applications/Desk.app/Contents/MacOS/Desk', '--desk-restarted'];
+let reNow = 0;
+const reopen = async (up) => {
+  const e = fakeElectron({ atLogin: true });
+  timers.length = 0;
+  const r = run(e.electron, opts({ now: () => reNow, signIn: async (o, tok) => (up() ? signIn(o, tok) : { status: 0 }) }), RE_ARGV);
+  e.ready();
+  await settle();
+  return { e, w: e.windows[0], shell: r.shell };
+};
+let isUp = false;
+let back = await reopen(() => isUp);
+t('DS-1983 AC4 opened again before the server answers, the window shows and says Desk is restarting', [back.w.visible, back.w.loads, back.shell.view], [true, ['card:restarting'], 'restarting']);
+reNow = 29_000;
+await timers.at(-1).fn(); await settle();
+t('DS-1983 AC4 it still does at 29 s, its card drawn once, trying again at 30 s', [back.w.loads, timers.at(-1).ms], [['card:restarting'], 1000]);
+isUp = true;
+await timers.at(-1).fn(); await until(() => back.shell.view === 'app');
+t('DS-1983 AC3 the server back, the window signs in by itself and opens Health', [back.w.loads.at(-1), await back.e.ipc['desk:deep-link'](from(back.w))], [`${ORIGIN}/`, '/health']);
+isUp = false;
+back.w.events['did-fail-load']({}, -102, 'ERR_CONNECTION_REFUSED', `${ORIGIN}/`, true);
+t('DS-1983 a later outage is the unreachable card, though the 30 s are not up', back.w.loads.at(-1), 'card:unreachable');
+reNow = 0;
+back = await reopen(() => false);
+reNow = 30_000;
+await timers.at(-1).fn(); await settle();
+t('DS-1983 AC4 after 30 s with no answer, the unreachable card', [back.w.loads, back.w.query.attempt], [['card:restarting', 'card:unreachable'], '1']);
+const reCard = card({ state: 'restarting' });
+t('DS-1983 AC4 the card says Desk is restarting, and not that it can\'t reach its server', [reCard.restarting?.includes('Desk is restarting'), 'unreachable' in reCard], [true, false]);
 
 // ---- the package Desk.app is built from ----------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(SHELL, 'package.json'), 'utf8'));

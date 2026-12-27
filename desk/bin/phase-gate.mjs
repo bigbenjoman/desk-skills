@@ -31,11 +31,12 @@
 // criteria beyond gate 0 to 1's (gate-conditions.mjs). A window whose requirements were not in force,
 // or a criterion desk does not measure, is not yet measurable: no verdict is recorded and it is said
 // once.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import * as C from './gate-conditions.mjs';
 import * as G from './gate-report.mjs';
@@ -431,29 +432,34 @@ function dryText(gate, { times, read, jira, state, now, activity = activityFor(g
   return out.join('\n');
 }
 
-export function cli(argv, { out = console.log, err = console.error, gates = null, state = null, times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
-  const [cmd, id, ...rest] = argv;
-  const all = () => gates ?? repoGates(loadGates(), E.ghRepo());
-  const st = () => state ?? gateState();
-  if (cmd === 'step') {
+// What each subcommand runs, given its arguments and cli's own; `on` marks one that runs on a named gate,
+// which it is given.
+export const SUBCOMMANDS = {
+  step: { run({ rest, out, gates, st, times, read, jira, now }) {
     const lines = step({ gates: gates ?? undefined, state: st(), times: times ?? undefined, read: read ?? undefined, jira, now });
-    out(argv.includes('--json') ? JSON.stringify({ lines }) : lines.join('\n'));
-    return 0;
-  }
-  if (cmd !== 'decide' && cmd !== 'undo') { err(USAGE); return 2; }
-  const gate = id && all().find((g) => g.id === id);
-  if (!gate) { err(id ? `no gate ${id} in ${GATES_FILE}` : USAGE); return 2; }
-  if (cmd === 'undo') { out(undo({ gate, state: st(), jira, now }).join('\n')); return 0; }
-  if (rest.includes('--dry')) { out(dryText(gate, { times: times ?? readTimes(), read: read ?? ((g, w) => readRecords(g, w)), jira, state: st(), now })); return 0; }
-  const mode = configMode();
-  if (mode === 'off') { out(`gate ${gate.id}: gate-advance is off, nothing decided`); return 0; }
-  out(stepGate({ gate, state: st(), mode, times: times ?? readTimes(), read: read ?? ((g, w) => readRecords(g, w)), jira, now }).join('\n') || `gate ${gate.id}: nothing new`);
+    out(rest.includes('--json') ? JSON.stringify({ lines }) : lines.join('\n'));
+  } },
+  decide: { on: 'gate', run({ gate, rest, out, st, times, read, jira, now }) {
+    if (rest.includes('--dry')) { out(dryText(gate, { times: times ?? readTimes(), read: read ?? ((g, w) => readRecords(g, w)), jira, state: st(), now })); return; }
+    const mode = configMode();
+    if (mode === 'off') { out(`gate ${gate.id}: gate-advance is off, nothing decided`); return; }
+    out(stepGate({ gate, state: st(), mode, times: times ?? readTimes(), read: read ?? ((g, w) => readRecords(g, w)), jira, now }).join('\n') || `gate ${gate.id}: nothing new`);
+  } },
+  undo: { on: 'gate', run({ gate, out, st, jira, now }) { out(undo({ gate, state: st(), jira, now }).join('\n')); } },
+};
+
+export function cli(argv, { out = console.log, err = console.error, gates = null, state = null, times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
+  const [cmd, ...rest] = argv;
+  const st = () => state ?? gateState();
+  const sub = Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : null;
+  if (!sub) { err(USAGE); return 2; }
+  const id = sub.on === 'gate' ? rest.shift() : null;
+  const gate = id && (gates ?? repoGates(loadGates(), E.ghRepo())).find((g) => g.id === id);
+  if (sub.on === 'gate' && !gate) { err(id ? `no gate ${id} in ${GATES_FILE}` : USAGE); return 2; }
+  sub.run({ gate, rest, out, gates, st, times, read, jira, now });
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try { process.exitCode = cli(process.argv.slice(2)); } catch (e) { console.error(`phase-gate: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
 }

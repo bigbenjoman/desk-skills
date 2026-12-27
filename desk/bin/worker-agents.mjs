@@ -11,10 +11,10 @@
 // outside its sandbox (memory) is dropped, so the agents are the only user setting a worker gets.
 //
 // Prints `AGENTS: <names>` and writes the file; exits 1 naming every seat with no usable file.
-import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 // Every named agent desk-review dispatches: its finder seats (Phase 2), Bea (Phase 5) and the
 // same-vendor refuter (Phase 4), each with its role there.
@@ -75,10 +75,7 @@ export function buildAgents({ home, wt }) {
   return { agents, missing };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const opt = {};
   for (let i = 0; i < args.length; i++) if (args[i].startsWith('--')) opt[args[i].slice(2)] = args[++i];

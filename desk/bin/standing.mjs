@@ -21,9 +21,9 @@
 //   standing.mjs covers <pr> <head sha> <target>     exit 0 where the batch's tap approved this PR at
 //                                                    this head into this target, else 1 saying why
 // Exit 2 on usage.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const CLASSES = Object.freeze({
   merge: { row: 'standing-merge', legacy: ['autopilot-merge', 'pr-merge-green'] },
@@ -118,48 +118,45 @@ export const shownOf = (target, heads) => `${target}:${heads.map((h) => `${h.pr}
 
 const USAGE = 'usage: standing.mjs answer <class> | perm <class> | taken <class> "<what>" [--ticket <KEY>] [--pr <n>] | covers <pr> <head sha> <target>';
 
-async function cli(argv) {
-  const [sub, ...rest] = argv;
-  const E = await import('./desk-env.mjs');
-  const answer = (cls) => E.standingAnswer(cls);
-  try {
-    switch (sub) {
-      case 'answer': case 'perm': {
-        if (rest.length !== 1) break;
-        const a = answer(rest[0]);
-        console.log(sub === 'perm' ? permOf(a) : `${a.answer}\t${a.by}\t${a.why}`);
-        return 0;
-      }
-      case 'taken': {
-        const [cls, what, ...flags] = rest;
-        if (!cls || !what) break;
-        const opt = {};
-        for (let i = 0; i < flags.length; i += 2) {
-          if (!['--ticket', '--pr'].includes(flags[i]) || flags[i + 1] == null) { console.error(USAGE); return 2; }
-          opt[flags[i].slice(2)] = flags[i + 1];
-        }
-        // Never stops the action it records: a log that cannot be written is said and passed over.
-        try { if (logTaken(E.stateDir(), cls, answer(cls), { what, ...opt })) console.log(`taken for you: ${cls}: ${what}`); }
-        catch (e) { console.error(`standing: not logged under Taken for you: ${e.message}`); }
-        return 0;
-      }
-      case 'covers': {
-        if (rest.length !== 3) break;
-        const r = approvalCovers(E.readQueueOrNull(), rest[0], rest[1], rest[2]);
-        (r.ok ? console.log : console.error)(r.why);
-        return r.ok ? 0 : 1;
-      }
-      default: break;
+const usage = () => { console.error(USAGE); return 2; };
+// What each subcommand runs, given its arguments and desk-env's exports. -> exit code
+export const SUBCOMMANDS = {
+  answer(rest, E) {
+    if (rest.length !== 1) return usage();
+    const a = E.standingAnswer(rest[0]);
+    console.log(`${a.answer}\t${a.by}\t${a.why}`);
+    return 0;
+  },
+  perm(rest, E) {
+    if (rest.length !== 1) return usage();
+    console.log(permOf(E.standingAnswer(rest[0])));
+    return 0;
+  },
+  taken([cls, what, ...flags], E) {
+    if (!cls || !what) return usage();
+    const opt = {};
+    for (let i = 0; i < flags.length; i += 2) {
+      if (!['--ticket', '--pr'].includes(flags[i]) || flags[i + 1] == null) return usage();
+      opt[flags[i].slice(2)] = flags[i + 1];
     }
-  } catch (e) { console.error(e.message); return 2; }
-  console.error(USAGE);
-  return 2;
+    // Never stops the action it records: a log that cannot be written is said and passed over.
+    try { if (logTaken(E.stateDir(), cls, E.standingAnswer(cls), { what, ...opt })) console.log(`taken for you: ${cls}: ${what}`); }
+    catch (e) { console.error(`standing: not logged under Taken for you: ${e.message}`); }
+    return 0;
+  },
+  covers(rest, E) {
+    if (rest.length !== 3) return usage();
+    const r = approvalCovers(E.readQueueOrNull(), rest[0], rest[1], rest[2]);
+    (r.ok ? console.log : console.error)(r.why);
+    return r.ok ? 0 : 1;
+  },
+};
+
+async function cli([sub, ...rest]) {
+  const E = await import('./desk-env.mjs');
+  try { return (Object.hasOwn(SUBCOMMANDS, sub) ? SUBCOMMANDS[sub] : usage)(rest, E); } catch (e) { console.error(e.message); return 2; }
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 // Never a top-level await: desk-env.mjs imports this file, so awaiting its import here would leave this
 // module unsettled while desk-env waits on it, and the command would exit 13.
-if (isMain) cli(process.argv.slice(2)).then((code) => process.exit(code));
+if (isMain(import.meta.url, process.argv[1])) cli(process.argv.slice(2)).then((code) => process.exit(code));

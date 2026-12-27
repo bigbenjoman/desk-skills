@@ -7,9 +7,9 @@
 // on a login later turned off, signed out or removed is still running. With one login, each reader makes one
 // call, with no CLAUDE_CONFIG_DIR.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { spawnAsync } from './build-memo.mjs';
 import { cutText } from './cut-text.mjs';
 import { loginFile, repoSubscriptions, subscriptionsPath } from './desk-env.mjs';
@@ -138,21 +138,23 @@ export const projectsDirs = () => runningLogins().map((l) => join(l.dir, 'projec
 // ---- CLI ---------------------------------------------------------------------------------------
 //   agents          the registry across every login, one JSON list; exit 1 when a login cannot be read
 //   login-event     the login file's JSON for this process's CLAUDE_CONFIG_DIR
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  const cmd = process.argv[2];
-  if (cmd === 'agents') {
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  agents() {
     const r = readRegistry();
     if (!r.ok) { console.error(r.why); process.exit(1); }
     console.log(JSON.stringify(r.live));
-  } else if (cmd === 'login-event') {
+  },
+  'login-event'() {
     const l = loginOf(process.env.CLAUDE_CONFIG_DIR);
     console.log(JSON.stringify({ login: l.name, config_dir: l.configDir, at: new Date().toISOString() }));
-  } else {
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const cmd = process.argv[2];
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) {
     console.error('usage: claude-logins.mjs agents | login-event');
     process.exit(2);
   }
+  SUBCOMMANDS[cmd]();
 }

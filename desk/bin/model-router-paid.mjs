@@ -51,6 +51,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armOrder } from './bench.mjs';
 import { exportBlind } from './bench-blind.mjs';
 import { baseUrlProblem, loadProviders, providersPath, readKey } from './bench-endpoint.mjs';
@@ -467,7 +468,7 @@ export function paidStatus(out) {
 // ---- the command --------------------------------------------------------------------------------
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  if (!['run', 'status'].includes(cmd)) throw new Error(USAGE);
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new Error(USAGE);
   const o = { cmd };
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--json' && cmd === 'status') { o.json = true; continue; }
@@ -479,26 +480,26 @@ export function parseArgs(argv) {
   return o;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+// What each subcommand runs, given parseArgs' options.
+export const SUBCOMMANDS = {
+  run(o) {
+    const r = runPaid(o);
+    console.log(`${r.records.length} attempt record(s): ${r.path}`);
+    for (const x of r.refusals) console.log(`refused ${x.attempt_id ?? ''} ${x.type}: ${x.why}`);
+    if (r.stopped) { console.log(`stopped: ${r.stopped}`); process.exit(1); }
+  },
+  status(o) {
+    const s = paidStatus(o.out);
+    if (o.json) { console.log(JSON.stringify(s, null, 2)); return; }
+    for (const [acct, v] of Object.entries(s.accounts)) console.log(`${acct}: ${v.known_usd.toFixed(4)} USD known, ${v.reserved_usd.toFixed(4)} USD reserved for ${v.unknown} unknown`);
+    console.log(`committed: ${s.committed_usd.toFixed(4)} USD`);
+    for (const x of s.refusals) console.log(`refused ${x.attempt_id ?? ''}${x.request ? ` request ${x.request}` : ''} ${x.refusal}: ${x.why}`);
+  },
 };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
-    if (o.cmd === 'run') {
-      const r = runPaid(o);
-      console.log(`${r.records.length} attempt record(s): ${r.path}`);
-      for (const x of r.refusals) console.log(`refused ${x.attempt_id ?? ''} ${x.type}: ${x.why}`);
-      if (r.stopped) { console.log(`stopped: ${r.stopped}`); process.exit(1); }
-    } else {
-      const s = paidStatus(o.out);
-      if (o.json) console.log(JSON.stringify(s, null, 2));
-      else {
-        for (const [acct, v] of Object.entries(s.accounts)) console.log(`${acct}: ${v.known_usd.toFixed(4)} USD known, ${v.reserved_usd.toFixed(4)} USD reserved for ${v.unknown} unknown`);
-        console.log(`committed: ${s.committed_usd.toFixed(4)} USD`);
-        for (const x of s.refusals) console.log(`refused ${x.attempt_id ?? ''}${x.request ? ` request ${x.request}` : ''} ${x.refusal}: ${x.why}`);
-      }
-    }
+    SUBCOMMANDS[o.cmd](o);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

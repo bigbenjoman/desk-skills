@@ -3,6 +3,7 @@
 // with levers undo <repo> <lever>. Off everywhere runs levers decide once per repo the lever is on in,
 // after an inline confirm, each repo with its own ✓ or ✕. Every result shows the command's output as written.
 import { useState } from 'react';
+import { Afresh } from './boards.jsx';
 import { waited } from './frame.jsx';
 import { Button, clock, resultOf, WriteButton } from './system.jsx';
 import { listed } from './words.js';
@@ -73,9 +74,11 @@ export function LeverDetail({ item, result, decide, undo, go }) {
     decide(item, o);
   };
   const pick = (id) => { setChosen(id); setConfirming(false); };
+  // What a newer Levers build can say differently of the same item: its parts are then drawn afresh, not moved.
+  const says = JSON.stringify([item.question, item.text, item.pair, item.choices, item.everywhere]);
 
   return (
-    <article className="flex min-h-0 flex-1 flex-col overflow-auto" aria-label={`${item.lever} in ${item.repo}`} data-lever-detail="">
+    <article className="flex min-h-0 flex-1 flex-col overflow-auto" aria-label={`${item.lever} in ${item.repo}`} data-lever-detail=""><Afresh by={says}>
       <header className="flex flex-col gap-2 border-b border-border px-5 py-4">
         <div className="flex items-center gap-2 text-[13px]">
           <span aria-hidden="true" className="text-needs">◆</span>
@@ -100,7 +103,7 @@ export function LeverDetail({ item, result, decide, undo, go }) {
               <legend className="mb-2 text-[13px] text-muted-fg">Your choice</legend>
               {options.map((x) => (
                 <label key={x.id} className={`flex cursor-default gap-3 rounded-lg border px-3.5 py-3 ${x.id === chosen ? 'border-foreground shadow-[0_0_0_1px_var(--foreground)]' : 'border-border'}`}>
-                  <input type="radio" name={`lever-${item.id}`} value={x.id} checked={x.id === chosen} onChange={() => pick(x.id)} className="mt-1" />
+                  <input type="radio" data-place={x.id} name={`lever-${item.id}`} value={x.id} checked={x.id === chosen} onChange={() => pick(x.id)} className="mt-1" />
                   <span className="flex flex-col gap-0.5">
                     <span className="text-[13.5px] font-medium">{x.label}</span>
                     {x.sub && <span className="text-[13px] text-muted-fg">{x.sub}</span>}
@@ -114,12 +117,12 @@ export function LeverDetail({ item, result, decide, undo, go }) {
                 <ul className="flex flex-col gap-1">{commands.map((c) => <li key={c}><code className="font-mono text-[12.5px]">{c}</code></li>)}</ul>
                 <div className="flex gap-2">
                   <Button variant="outline" onClick={() => setConfirming(false)}>Keep deciding</Button>
-                  <WriteButton variant="primary" onClick={act}>Turn off in {o.repos.length} repos</WriteButton>
+                  <WriteButton variant="primary" data-place="confirm" onClick={act}>Turn off in {o.repos.length} repos</WriteButton>
                 </div>
               </div>
             ) : (
               <div className="flex items-center gap-3">
-                <WriteButton variant="primary" disabled={!o || busy} onClick={act}>{busy ? 'Running…' : o ? o.button : 'Choose an answer'}</WriteButton>
+                <WriteButton variant="primary" data-place="answer" disabled={!o || busy} onClick={act}>{busy ? 'Running…' : o ? o.button : 'Choose an answer'}</WriteButton>
               </div>
             )}
             {o && (
@@ -136,7 +139,7 @@ export function LeverDetail({ item, result, decide, undo, go }) {
           </>
         )}
       </div>
-    </article>
+    </Afresh></article>
   );
 }
 

@@ -21,8 +21,8 @@
 // run also logs the most Jest workers its process tree held at one sample, with the test cap.
 import { spawn } from 'node:child_process';
 import { cutText } from './cut-text.mjs';
-import { readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readdirSync, readFileSync, readlinkSync, unlinkSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { bound } from './run-bounds.mjs';
 import { CONFIG_READ, capReach, reachText } from './jest-cap-reach.mjs';
 
@@ -164,14 +164,8 @@ async function runMeasured(lock, ws, peak) {
   return code;
 }
 
-async function cli(argv) {
-  const [sub, lock, ...more] = argv;
-  const peak = sub === 'run' && more[0] === '--peak';
-  const [sep, ...ws] = peak ? more.slice(1) : more;
-  if (!['bound', 'run'].includes(sub) || !lock || sep !== '--' || !ws.length) {
-    console.error('usage: locked-run.mjs bound <lock> -- <command...> | run <lock> [--peak] -- <command...>'); return 2;
-  }
-  if (sub === 'run') return runMeasured(lock, ws, peak);
+// The command to run under `lock`, its caps added, one NUL-ended word each. -> exit code
+async function printBound(lock, ws) {
   const r = bound(ws, await limits());
   for (const x of r.added) {
     console.error(`with-lock.sh: added ${x.via === 'turbo' ? `-- ${x.flag}` : x.flag} to bound ${x.tool === 'jest' ? `Jest${x.via === 'turbo' ? ' under turbo run' : ''}, the test cap` : 'turbo run, the machine profile\'s turbo-concurrency'}`);
@@ -188,8 +182,17 @@ async function cli(argv) {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) process.exitCode = await cli(process.argv.slice(2));
+// What each subcommand runs, given its lock and its command's words. -> exit code
+export const SUBCOMMANDS = { bound: printBound, run: runMeasured };
+
+async function cli(argv) {
+  const [sub, lock, ...more] = argv;
+  const peak = sub === 'run' && more[0] === '--peak';
+  const [sep, ...ws] = peak ? more.slice(1) : more;
+  if (!Object.hasOwn(SUBCOMMANDS, sub) || !lock || sep !== '--' || !ws.length) {
+    console.error('usage: locked-run.mjs bound <lock> -- <command...> | run <lock> [--peak] -- <command...>'); return 2;
+  }
+  return SUBCOMMANDS[sub](lock, ws, peak);
+}
+
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = await cli(process.argv.slice(2));

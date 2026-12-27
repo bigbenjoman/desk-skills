@@ -116,6 +116,35 @@ export function put(T, env, name, r) {
   }
 }
 
+// ---- Large worlds, for the suites that measure memory or time over long queues.
+export const STATES = [{ state: 'running', stage: '4/9' }, { state: 'parked', park: { question: 'which copy?' } }, { state: 'triaged', open_questions: 0 },
+  { state: 'done', result: { pr: 7 } }, { state: 'failed' }];
+// world()'s overrides for `names`, each a repo of `n` tickets keyed <prefix><repo>-<i> in every one of
+// `states`, each with a triage record; `ticket` and `triage` are fields every ticket and record also holds.
+export function ticketRepos(names, n, { prefix, states = STATES, ticket = {}, triage = {} }) {
+  return Object.fromEntries(names.map((name, r) => {
+    const keys = Array.from({ length: n }, (_, i) => `${prefix}${r}-${i}`);
+    return [name, { port: 4000 + r * 10, conc: '3 / 5', beat: 1,
+      queue: { batch: name, concurrency: 3, tickets: Object.fromEntries(keys.map((k, i) => [k, { session_id: `S-${k}`, ...ticket, ...states[i % states.length] }])) },
+      triage: Object.fromEntries(keys.map((k) => [k, { summary: `${k} title`, size: 'M', lane: 'A', ...triage }])) }];
+  }));
+}
+// A worker log for each ticket of those repos, `count(i)` lines long for a repo's i-th ticket.
+export function withLogs(W, rs, count, text = 'AUTOPILOT_STAGE: 4/9 verify') {
+  const line = `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })}\n`;
+  for (const [name, r] of Object.entries(rs)) {
+    const logs = join(W.env.HOME, '.desk-autopilot', `acme__${name}`, 'logs');
+    mkdirSync(logs, { recursive: true });
+    Object.keys(r.queue.tickets).forEach((k, i) => writeFileSync(join(logs, `${k}.log`), line.repeat(count(i))));
+  }
+  return W;
+}
+// The usage ledger's i-th row (costs/usage.jsonl), for a worker's round on ticket `key`.
+export const usageRow = (i, { at, repo, key }) => ({ v: 1, id: `${key}:${i}`, at, repo: `acme__${repo}`, batch: null, ticket: key, session: `S-${i}`, run: `S-${i}@0`, round: 0, caller: 'worker', model: 'claude-opus',
+  tokens: { input: 1000, output: 2000, cache_read: 300000, cache_write: 4000 }, usd: 1.5, ms: 600000 });
+// A process's resident memory in bytes, as ps reports it (Linux and macOS alike).
+export const rssOf = (pid) => Number(spawnSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()) * 1024;
+
 export const lines = (s) => s.split('\n');
 // The lines under the red bands, which open home above what needs you.
 export const unbanded = (s) => lines(s).filter((l) => !l.startsWith(' ✕ '));

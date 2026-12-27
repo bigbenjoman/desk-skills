@@ -20,9 +20,9 @@
 // any other command alone. What a log holds may already be cut (a tail, Claude Code's own limit), so the
 // bytes after a treatment are an estimate from the output shown, not from the whole run.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { allBatches } from './batches.mjs';
 import { repoSlug } from './desk-env.mjs';
 import { readLogFile } from './harvest.mjs';
@@ -231,12 +231,7 @@ export function render(r, { sample, rtk, missing = [], made = false }) {
   return out.join('\n');
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const o = parseArgs(process.argv.slice(2));
     const { sessions, missing, made } = loadSample(o);

@@ -16,8 +16,7 @@
 // file (`-F k=@path`), a method-override header, and any flag not listed in FLAGS. Usage is exit 2;
 // otherwise gh's own exit status.
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { logDir, readCalls, refusal, reportLines, windowOf } from './gh-calls.mjs';
 import { refusalLines, refusalsIn } from './gh-budget.mjs';
 import { mirrorRoot } from './mirror/store.mjs';
@@ -25,9 +24,6 @@ import { mirrorRoot } from './mirror/store.mjs';
 // Whether `gh api <args>` only reads lives in gh-calls.mjs, where the gh wrapper's budget hold uses it too.
 export { refusal, writeKeyword } from './gh-calls.mjs';
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
 const CALLS_USAGE = 'usage: desk-gh calls [--hour YYYY-MM-DDTHH] [--hours N] [--top N]';
 // `desk-gh calls`: -> the exit code.
 function calls(args) {
@@ -46,19 +42,26 @@ function calls(args) {
   return 0;
 }
 
-if (isMain) {
-  const [cmd, ...args] = process.argv.slice(2);
-  if (cmd === 'calls') process.exit(calls(args));
-  if (cmd !== 'read' || !args.length) {
-    console.error(`usage: desk-gh read <endpoint> [gh api flags]   (read-only gh api: GET, or a graphql query)\n       ${CALLS_USAGE.slice(7)}   (the GitHub call log's top callers)`);
-    process.exit(2);
-  }
+function usage() {
+  console.error(`usage: desk-gh read <endpoint> [gh api flags]   (read-only gh api: GET, or a graphql query)\n       ${CALLS_USAGE.slice(7)}   (the GitHub call log's top callers)`);
+  return 2;
+}
+// `desk-gh read`: -> the exit code.
+function read(args) {
+  if (!args.length) return usage();
   const why = refusal(args);
   if (why) {
     console.error(`desk-gh: refused, not read-only: ${why}`);
-    process.exit(1);
+    return 1;
   }
   const r = spawnSync('gh', ['api', ...args], { stdio: 'inherit' });
-  if (r.error) { console.error(`desk-gh: ${r.error.message}`); process.exit(1); }
-  process.exit(r.status ?? 1);
+  if (r.error) { console.error(`desk-gh: ${r.error.message}`); return 1; }
+  return r.status ?? 1;
+}
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = { read, calls };
+
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  process.exit((Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(args));
 }
