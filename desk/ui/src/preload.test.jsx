@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -133,9 +134,10 @@ describe('DS-1977 AC1 the ticket pages of a list\'s rows on screen', () => {
     expect(new Set([...first, ...rest]).size).toBe(first.length + rest.length);
     expect(rest).toContain('DS-100');
   });
-  it('are asked for no more at once than the server answers, which refuses a longer list whole', async () => {
-    const { PAGES_MAX: servers } = await import('../../bin/desk-ui-preload.mjs');
-    expect(PAGES_MAX).toBe(servers);
+  it('are asked for no more at once than the server answers, which refuses a longer list whole', () => {
+    // Read in a child, as the server's modules need Node.
+    const servers = execFileSync('node', ['--input-type=module', '-e', "import { PAGES_MAX } from '../bin/desk-ui-preload.mjs'; console.log(PAGES_MAX);"], { encoding: 'utf8' });
+    expect(PAGES_MAX).toBe(Number(servers));
   });
   it('are read again once a minute, but not while the window is hidden', async () => {
     vi.useFakeTimers();
