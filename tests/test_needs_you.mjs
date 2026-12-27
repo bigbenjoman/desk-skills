@@ -6624,6 +6624,59 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1429 AC3 with no wait recorded there is no item', waits().length, 0);
 }
 
+// ---- DS-1981: a model the free feed newly lists, and coding scores due a refresh, are listed for information
+{
+  const { modelsDir } = await import('../desk/bin/usage-files.mjs');
+  const { FEEDS, refresh } = await import('../desk/bin/models-catalogue.mjs');
+  const { importBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
+  const DAY = 86_400_000, FEED = 'artificial-analysis', keyFile = join(env.DESK_CONFIG_ROOT, 'artificial-analysis-key');
+  writeFileSync(keyFile, 'made-up\n', { mode: 0o600 });
+  mkdirSync(modelsDir('acme'), { recursive: true });
+  writeFileSync(join(modelsDir('acme'), 'sources.json'), JSON.stringify({ v: 1, sources: [{ id: FEED, url: FEEDS[FEED].url, licence: 'Example terms', attribution: 'Example', rights_until: null }] }));
+  const source = { url: 'https://artificialanalysis.ai/', licence: 'Example terms', attribution: 'Example', rights_until: null };
+  // Scores read `days` UTC days ago.
+  const scores = (days, more = {}) => importBenchmarks('acme', JSON.stringify({ v: 1, source: { ...source, ...more }, as_of: `${new Date(Date.now() - days * DAY).toISOString().slice(0, 10)}T00:00:00Z`,
+    models: [{ publisher: 'glint', release: 'Glint 1', lifecycle: 'active', weights: 'closed', licence: null }],
+    results: [{ publisher: 'glint', release: 'Glint 1', basis: 'independent', version: '2.1', harness: 'claude', harness_version: null, effort: 'high', missing: { harness_version: 'not_published' }, figures: [{ metric: 'coding_index', value: 60, unit: 'points' }] }] }));
+  const model = (n) => ({ id: `id-${n}`, name: `Glint ${n}`, release_date: null, model_creator: { name: 'Glintworks' }, pricing: null, performance: null, evaluations: null });
+  const feed = (...ns) => refresh('acme', FEED, { fetch: async () => new Response(JSON.stringify({ intelligence_index_version: 5, pagination: { page: 1, page_size: 200, total_pages: 1, has_more: false }, data: ns.map(model) })) });
+  const of = (kind) => { const l = NY.collect({ reads: null }).items.filter((i) => i.kind === kind); SEEN.push(...l); return l; };
+  const needs = () => NY.listItems({ reads: null }).count;
+  const counted = needs();
+  scores(6);
+  await feed(1);
+  t('DS-1981 AC10 AC11 the first copy, and scores 6 days old, list nothing', `${of('new-model').length} ${of('scores-due').length}`, '0 0');
+  await feed(1, 2, 3);
+  const [two, three] = of('new-model').sort((x, y) => x.need.localeCompare(y.need));
+  t('DS-1981 AC9 each newly listed model is one line naming it and its creator', [two, three].map((i) => i?.need.split(',')[0]).join('; '), 'new model: Glint 2 from Glintworks; new model: Glint 3 from Glintworks');
+  t('DS-1981 AC9 dated by the read that listed it', two.need.endsWith(`, in Artificial Analysis's list since ${new Date().toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' })}`), true);
+  const text = NY.listText(NY.collect({ reads: null }));
+  t('DS-1981 AC9 under For your information, and counted nowhere', `${text.indexOf(two.need) > text.indexOf('For your information: ')} ${text.includes('For your information: ')} ${needs() - counted}`, 'true true 0');
+  const say = (i, action) => NY.record({ word: i.r.word, ticket: i.t.key, action });
+  t('DS-1981 AC9 done clears one and leaves the other', `${say(two, 'done').ok} ${of('new-model').map((i) => i.t.key === three.t.key)}`, 'true true');
+  await feed(1, 2, 3);
+  t('DS-1981 AC9 which the next read does not bring back, and gone clears the other', `${of('new-model').length} ${say(three, 'gone').ok} ${of('new-model').length}`, '1 true 0');
+
+  // The older scores go in where no newer ones are.
+  rmSync(join(modelsDir('acme'), 'current.json'));
+  scores(7);
+  const [due] = of('scores-due');
+  const read = new Date(Date.now() - 7 * DAY).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
+  t('DS-1981 AC11 scores read 7 days ago are one line with their date and the command', due?.need, `the coding scores are due a refresh: they were read on ${read}. Save a new reading, then run: node ~/.claude/desk/bin/models-scores.mjs refresh <reading.json> --date <YYYY-MM-DD> --owner acme`);
+  t('DS-1981 AC11 for information too', `${due?.fyi} ${needs() - counted}`, 'true 0');
+  t('DS-1981 done takes it off the list', `${say(due, 'done').ok} ${of('scores-due').length}`, 'true 0');
+  rmSync(join(modelsDir('acme'), 'current.json'));
+  scores(8);
+  t('DS-1981 scores of another date that are due are listed', of('scores-due').length, 1);
+  rmSync(join(modelsDir('acme'), 'current.json'));
+  scores(9, { archive: 'https://data.commoncrawl.org/crawl-data/example.warc.gz' });
+  t('DS-1981 scores from an archived copy are dated by the day it was archived', / they were archived on /.test(of('scores-due')[0]?.need), true);
+  scores(0);
+  t('DS-1981 AC12 once newer scores are imported the line is gone', of('scores-due').length, 0);
+  rmSync(keyFile);
+  rmSync(modelsDir('acme'), { recursive: true });
+}
+
 // ---- DS-836: a PR a desk session opened that no ticket owns is one item, listed once for its repo
 {
   const rec = { pr: 77, title: 'fix(tests): steady the flaky upload spec', branch: 'fix/flaky-upload', since: minsAgo(90) };
@@ -7308,6 +7361,8 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'ci-red': 'fixing main\'s CI, which the alarm issue tracks',
     'others-prs': 'reviewing or merging other people\'s PRs',
     'macos-wait': 'the macOS lane passing a newer commit',
+    'new-model': 'nothing: it is for information only',
+    'scores-due': 'saving a new reading of the coding scores, which the source gives no program',
     'login-trust': 'answering a login\'s first-run prompt in its checkout',
     'login-owner': 'saying whose each Claude account is, which only the person knows',
     'codex-stop': 'checking a Codex login\'s settings and removing the file that blocks it',
@@ -7359,7 +7414,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
       'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-fault', 'upload-page', 'worktree'],
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
-      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'stuck-pr'],
+      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr'],
   };
   // login-trust, login-owner, codex-stop and triage-route are built from their builders above, in either part.
   BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route');
@@ -7369,7 +7424,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   // Every kind the code returns, written out (`kind: 'x'`) or through a constant (`kind: NAME`, with
   // `const NAME = 'x'`): a constant the scan cannot resolve fails rather than being passed over. The
   // modules that build items of their own are read with it.
-  const code = ['needs-you', 'needs-you-logins', 'needs-you-uploads'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
+  const code = ['needs-you', 'needs-you-logins', 'needs-you-models', 'needs-you-uploads'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
   const consts = new Map([...code.matchAll(/\bconst ([A-Z][A-Z\d_]*) = '([a-z-]+)'/g)].map((m) => [m[1], m[2]]));
   const named = [...code.matchAll(/\bkind: ([A-Z][A-Z\d_]*)\b/g)].map((m) => m[1]);
   t('DS-1521 AC5 every kind a constant names is read', named.filter((n) => !consts.has(n)).join(), '');

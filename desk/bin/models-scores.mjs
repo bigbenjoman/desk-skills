@@ -26,7 +26,9 @@ import { MAX_BYTES, NO_LICENCE } from './models-catalogue.mjs';
 import { isObject, over, text } from './models-common.mjs';
 import { plural } from './page-words.mjs';
 
-const SITE = 'artificialanalysis.ai', URL_OF = `https://${SITE}/`;
+// The one site whose saved readings this takes.
+export const SITE = 'artificialanalysis.ai';
+const URL_OF = `https://${SITE}/`;
 // The benchmark's version where no scores in force say it.
 const VERSION = '2.1';
 const FIELDS = ['harness', 'model', 'effort', 'score', 'usd', 'flag', 'min', 'hours'];
