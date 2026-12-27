@@ -639,6 +639,7 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
     check('AUTOPILOT_DONE: pr=1 jira=none follow_on=peak-check').startsWith('1 follow_on= is not a JSON array, read as [{"step":"peak-check","row":null}]; write it as the JSON array: follow_on=[{"step"'), true);
   t('issue-1549 AC4 and an object', check('AUTOPILOT_DONE: pr=1 follow_on={} said=x').startsWith('1 not a JSON array: follow_on=['), true);
   t('issue-1549 AC4 the array passes', check('AUTOPILOT_DONE: pr=1 jira=none follow_on=[{"step": "run x", "row": null}] said=y'), '0 reads as 1 follow-on step(s)');
+  t('DS-2025 the self-check refuses a "clears_when" no pass can check, naming the step', check('AUTOPILOT_DONE: pr=1 follow_on=[{"step": "run x", "row": null, "clears_when": "when it rains"}]').startsWith('1 follow_on= step "run x" has a "clears_when" no pass can check: "when it rains" is not one of: pr <n> merged'), true);
   t('issue-1549 AC4 no follow_on= passes', check('AUTOPILOT_DONE: pr=1 jira=none'), '0 no follow_on=');
   t('DS-1976 the self-check refuses an already_fixed= naming no PR or commit', check('AUTOPILOT_DONE: pr=none jira=To Do already_fixed=DS-1921').startsWith('1 already_fixed= is "DS-1921"; write the pull request or commit'), true);
   t('DS-1976 and passes one that does', check('AUTOPILOT_DONE: pr=none jira=To Do already_fixed=#3010'), '0 no follow_on=');
@@ -670,6 +671,12 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
     `${twins.steps.length} ${twins.error}`, '0 two entries have the same "step" and "after": "read audit.jsonl"');
   t('DS-966 the same text under two gates is two steps',
     followOnIn('pr=1 follow_on=[{"step": "read audit.jsonl", "row": null}, {"step": "read audit.jsonl", "row": null, "after": "main"}]').steps.length, 2);
+  const waits = (c) => followOnIn(`pr=1 follow_on=[{"step": "run x", "row": null, "clears_when": ${JSON.stringify(c)}}]`);
+  t('DS-2025 a step\'s "clears_when" is kept as the condition a park\'s reads as, and "none" as no condition',
+    JSON.stringify(['pr 812 merged', 'ticket ABC-41 done', 'none'].map((c) => waits(c).steps[0]?.clears_when ?? null)), '[{"kind":"pr-merged","pr":812},{"kind":"ticket-done","ticket":"ABC-41"},null]');
+  t('DS-2025 AC6 one no pass can check for a merged ticket keeps the step, marked unreadable, and says why',
+    JSON.stringify(['when it rains', 'git push origin feat/x succeeds', 'lock test free', 'file out/x.csv exists', 5].map((c) => [waits(c).steps[0]?.clears_when.kind, waits(c).error, waits(c).unread?.length])),
+    JSON.stringify(Array(5).fill(['unreadable', null, 1])));
   const step = [{ step: 'run x', row: null }];
   t('DS-509 AC5 a merged ticket with steps not yet run waits on the person', followOnPending({ merged_at: '2026-11-08T10:00:00Z', follow_on: step }), true);
   t('DS-509 AC5 one not merged, one said run, and one with no steps do not',
