@@ -52,7 +52,7 @@ case "$prompt" in
   'Read-only semantic check.'*) answer='{"verdict":"pass","evidence":["a.js:1"],"confidence":0.9}' ;;
   'A first triage pass'*) answer='{"verdict":"CONFIRM","lane":"C","reason":"stub"}' ;;
   *) key="$(sed -n 's/^  "ticket": "\(.*\)",$/\1/p' <<< "$prompt" | head -1)"
-     answer="$(printf '{"ticket":"%s","lane":"%s","branch":"fix/%s","change_kind":"surface","summary":"by %s"}' "$key" "${STUB_ONLY_LANE:-${LC_STUB_LANE:-A}}" "$key" "$model")" ;;
+     answer="$(printf '{"ticket":"%s","lane":"%s","branch":"fix/%s","change_kind":"surface","summary":"by %s"%s}' "$key" "${STUB_ONLY_LANE:-${LC_STUB_LANE:-A}}" "$key" "$model" "$([ "$model" != opus ] || printf %s "${STUB_OPUS_EXTRA:-}")")" ;;
 esac
 jq -cn --arg r "Here it is:
 \`\`\`json
@@ -242,6 +242,21 @@ n=$(rows)
 STUB_ONLY=sonnet STUB_ONLY_LANE=Z tri "${BOTH[0]}"
 check "DS-2061 AC4: where Sonnet's record is not valid, the configured model's stands whole" \
   '[ $rc -eq 0 ] && [ "$(models_called)" = "sonnet opus " ] && [ "$(rec -c "[.summary, .lane, .lane_model.used]")" = "[\"by opus\",\"A\",\"opus\"]" ] && [[ "$(rec .lane_model.why)" == *"bad lane"* ]] && [ "$(rows)" = "$n" ]'
+# triage.sh refuses a record with no call for an open blocker, so Sonnet's gives way to the other model's.
+sed -e 's/| Tracker | `none` |/| Tracker | `jira` |/' -e 's/| Ticket key pattern | `none` |/| Ticket key pattern | `FIX-[0-9]+` |/' "$T/config-lever.md" > "$T/config-lever-jira.md"
+mkdir -p "$T/jirastub"
+cat > "$T/jirastub/desk-jira" <<'JIRA'
+#!/bin/sh
+case "$1 $2" in
+  "get FIX-1") echo '{"key":"FIX-1","fields":{"summary":"Fix it","labels":[],"issuelinks":[{"type":{"inward":"is blocked by"},"inwardIssue":{"key":"X-1","fields":{"summary":"s","issuetype":{"name":"Story"},"status":{"statusCategory":{"key":"new"}}}}}]}}' ;;
+  get*) echo '{"key":"X-1","fields":{"labels":[]}}' ;;
+  *) echo '[]' ;;
+esac
+JIRA
+chmod +x "$T/jirastub/desk-jira"
+PATH="$T/jirastub:$PATH" DESK_CONFIG="$T/config-lever-jira.md" STUB_OPUS_EXTRA=',"blocker_needs":{"X-1":{"needs":"build","why":"w"}}' tri FIX-1
+check "DS-2061 AC4: a Sonnet record with no call for an open blocker is not valid either" \
+  '[ $rc -eq 0 ] && [ "$(rec .summary)" = "by opus" ] && [[ "$(rec .lane_model.why)" == *"no call for open blocker X-1" ]]'
 for how in refused limit other; do
   STUB_ONLY=sonnet STUB_CLAUDE=$how STUB_RESET=$RESET tri "${ONE[0]}"
   check "DS-2061 AC6: Sonnet that cannot start ($how) leaves the configured model's record, saying so, and no hold on the route" \
