@@ -43,7 +43,8 @@ if (process.argv[2] === 'run') {
   // intake.slow: this run takes 1.5s.
   if (existsSync('$T/intake.slow')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
   if (existsSync('$T/intake.admits') && process.env.DESK_QUEUE) renameSync('$T/intake.admits', process.env.DESK_QUEUE);
-  console.log(JSON.stringify({ lines: ['intake: nothing new'] }));
+  // intake.quiet: not due, so it says nothing.
+  console.log(JSON.stringify({ lines: existsSync('$T/intake.quiet') ? [] : ['intake: nothing new'] }));
 }
 EOF
 # gh answers each PR's state from $T/gh/<n>, OPEN where there is none.
@@ -314,6 +315,28 @@ check "DS-1708 AC3: a round woken by an exit says so and names the exiting ticke
 check "DS-1708 AC3: a round a lock offer woke names no worker exit, and names the offer" '[ "$(count "$ROUNDS")" = 3 ] && lastround "!r.woken && r.exits.length === 0 && r.offers.join() === \"X1\""'
 : > "$T/pass.batches"; exit_at X1.8; touch "$T/exit.renamed"; out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-1678 AC1: an exit renamed in during a round, with an older mtime, is not consumed unread: the next round passes its batch" '[ "$(order)" = "- X-1 - Y-1 " ] && [ -z "$(ls -A "$SS/exits")" ]'
+# ---- DS-2054: a pass's wake for the fix tries it recorded ------------------------------------------
+# X-1 and Y-1 both hold X1. try_wake <batch json> [<ms>]: the wake a pass of that batch leaves.
+try_wake(){ printf '{"wake":"fix-try","ticket":"X1","batch":%s}\n' "$1" > "$SS/exits/X1.${2:-1}t.json"; }
+bq "$YQ" Y-1 true '{"X1":{"key":"X1","state":"running"}}' feat/y; touch "$T/intake.quiet"
+out=$(mtick); : > "$T/pass.batches"; try_wake '"X-1"'; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-2054 AC1/4: a try's wake passes the batch it names, and no other holding the ticket nor the standing one" '[ "$(order)" = "X-1 " ] && [ -z "$(ls -A "$SS/exits")" ] && lastround "!r.woken && r.offers.join() === \"X1\"" && [ "$(tick_record "$SS" outcome)" = waiting_for_timer ]'
+: > "$T/pass.batches"; try_wake null; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-2054 AC4: the standing batch's passes it alone" '[ "$(order)" = "- " ]'
+: > "$T/pass.batches"; try_wake '"X-1"'; exit_at Y1.9; mkdir -p "$YS/workers"; printf '{}\n' > "$YS/workers/Y1.exit.json"; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-2054 AC6: a worker's exit beside it still passes that worker's batch and the standing one" '[ "$(order)" = "- X-1 Y-1 " ] && [ -z "$(ls -A "$SS/exits")" ]'
+rm -f "$YS/workers/Y1.exit.json"; printf '{"at":"2020-01-01T00:00:00.000Z","held":null}\n' > "$YS/supervisor.ticked"
+: > "$T/pass.batches"; try_wake '"X-1"'; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-2054 AC6: and a batch whose timer is due passes in the round it woke" '[ "$(order)" = "X-1 Y-1 " ]'
+echo X-1 > "$T/tries"; : > "$T/pass.batches"; : > "$T/pass.calls"; try_wake '"X-1"'; out=$(DESK_WAKE_GAP_MS=0 mtick); rounds=$(order)
+rm -f "$T/tries"; : > "$T/pass.batches"; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-2054 AC5: tries recorded in every round run three in a row, and the tick the last one woke runs none" '[ "$rounds" = "X-1 X-1 X-1 " ] && [ -z "$(order)" ] && [ -z "$(ls -A "$SS/exits")" ]'
+check "DS-2054 AC7: a woken pass is given only the approvals its batch recorded" '[ "$(sort -u "$T/pass.calls")" = "- -" ]'
+sleep 30 & HOLDER=$!; printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$XS/orchestrator.lock"
+: > "$T/pass.batches"; try_wake '"X-1"'; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-2054 AC7: a pass holding the batch's lock keeps the woken one out, and the wake is kept" '[ -z "$(order)" ] && [ -e "$SS/exits/X1.1t.json" ]'
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$XS/orchestrator.lock" "$SS/exits/X1.1t.json" "$T/intake.quiet"
+bq "$YQ" Y-1 true '{"Y1":{"key":"Y1","state":"running"}}' feat/y
 printf '{"full":"2020-01-01T00:00:00.000Z","consumed":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SS/supervisor.wake"
 : > "$T/pass.batches"; out=$(mtick)
 check "DS-1678 AC2: a timer tick just after a woken round consumed exits still runs, once a full round is due" '[ "$(order)" = "- X-1 Y-1 " ]'

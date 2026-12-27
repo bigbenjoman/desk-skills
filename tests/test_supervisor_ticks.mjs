@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendTick, appendTrimmed, killedPass, lockOutcome, lockRefusal, nextWake, ticksPath, unchangedTick } from '../desk/bin/supervisor-ticks.mjs';
+import { appendTick, appendTrimmed, isOffer, killedPass, lockOutcome, lockRefusal, nextWake, roundDone, ticksPath, unchangedTick, wakesOf } from '../desk/bin/supervisor-ticks.mjs';
 import { scratch } from './scratch.mjs';
 
 const state = scratch('supervisor-ticks-');
@@ -74,4 +74,24 @@ assert.equal(rows().at(-1).outcome, 'skipped_unchanged');
 const journal = join(state, 'journal.jsonl');
 for (let n = 1; n <= 13; n += 1) appendTrimmed(journal, { n }, 10);
 assert.deepEqual(readFileSync(journal, 'utf8').trim().split('\n').map((l) => JSON.parse(l).n), [4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
-console.log('ok supervisor tick records (AC1–AC5, retention)');
+
+// DS-2054: what a round's files ask for, and which it deletes as it ends.
+{
+  const put = (name, body = {}) => { const file = join(state, name); writeFileSync(file, JSON.stringify(body)); return { file }; };
+  const exit = put('A-1.1766829600.json'), offer = put('A-2.1766829600w.json', { wake: 'unblocked', ticket: 'A-2' });
+  const named = put('A-1.1766829600123t.json', { wake: 'fix-try', ticket: 'A-1', batch: 'X-1' });
+  const standing = put('A-3.1766829600124t.json', { wake: 'fix-try', ticket: 'A-3', batch: null });
+  const asks = (...files) => { const w = wakesOf(files); return [[...w.keys], [...w.tries]]; };
+  assert.deepEqual(asks(named), [[], ['X-1']], 'AC4: a try\'s wake asks for the batch it names, not for whichever hold its ticket');
+  assert.deepEqual(asks(standing), [[], [null]], 'AC4: and the standing batch where it names that');
+  assert.deepEqual(asks(exit, offer, named), [['A-1', 'A-2'], ['X-1']], 'AC6: a worker\'s exit and an offer beside it still ask by their tickets');
+  assert.deepEqual(asks(put('A-4.1766829600125t.json', {})), [['A-4'], []], 'one naming no batch asks by its ticket');
+  assert.deepEqual([exit, offer, named].map(isOffer), [false, true, true]);
+  const done = (left, opts) => roundDone(left, { read: new Set(), ran: true, last: false, ...opts });
+  assert.deepEqual(done([exit, named]), [], 'one that landed during a round starts the next');
+  assert.deepEqual(done([exit, offer, named], { last: true }), [named], 'AC5, AC6: after the third round it goes, and a worker\'s exit and an offer stay for the tick they woke');
+  assert.deepEqual(done([exit, named], { read: new Set([exit.file, named.file]) }), [exit, named]);
+  assert.deepEqual(done([exit, named], { read: new Set([exit.file, named.file]), ran: false }), [], 'AC7: a round a lock kept a batch out of leaves its wakes');
+  assert.deepEqual(done([exit, named], { read: new Set([exit.file, named.file]), ran: false, last: true }), [named]);
+}
+console.log('ok supervisor tick records (AC1–AC5, retention), and what wakes a round (DS-2054)');
