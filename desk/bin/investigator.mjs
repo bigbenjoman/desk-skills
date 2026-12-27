@@ -26,6 +26,7 @@ import { clipText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
 import { headlessCall, readMarked } from './decider.mjs';
@@ -368,12 +369,7 @@ function fileBug(state, id, rec, { r, short, permalink, environment, issue, sha,
   return rec.done({ ...base, result: 'filed', ticket: key, summary: `filed ${key}${pr.chosen ? ` at ${pr.chosen}` : ''} and pushed it: ${pushSaid}`, ...(notes.length ? { digest: notes.join('; ') } : {}) });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [id, ...rest] = process.argv.slice(2);
   if (!id || rest.length || !E.SAFE_ID.test(id)) {
     console.error('usage: investigator.mjs <sentry issue id>');

@@ -4,13 +4,13 @@
 //   node worker-model.mjs < stream-json log   prints the log's latest limit as JSON, or null
 //   node worker-model.mjs safe <model>        prints the model a worker asked for <model> runs on
 import { workerFamily } from './config-schema.mjs';
+import { pick } from './subcommands.mjs';
 import { limitModel, limitName, usageLimit } from './usage-limit.mjs';
 import { endProcs, processRows, workerProcs } from './worker-stop.mjs';
 import {
   readFileSync,
-  realpathSync,
 } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const safeWorkerModel = (model) => !model || /^default$/i.test(model) || workerFamily(model) === 'fable' ? 'opus' : model;
 const active = (limit, now) => limit.resetsAt != null && limit.resetsAt * 1000 > now;
@@ -71,10 +71,15 @@ export function resumeOnModel(ctx, t, model, limit, { rows = processRows, end = 
   return true;
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  if (process.argv[2] === 'safe') console.log(safeWorkerModel(process.argv[3]));
-  else {
+// What each subcommand runs, given its arguments; '' with none named.
+export const SUBCOMMANDS = {
+  ''() {
     const limit = usageLimit(readFileSync(0, 'utf8')).last;
     console.log(JSON.stringify(limit?.kind === 'limit' ? limit : null));
-  }
+  },
+  safe([model]) { console.log(safeWorkerModel(model)); },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+  run(rest);
 }

@@ -181,6 +181,7 @@ export function answer(url, state = {}) {
     case '/api/sessions': return { items: sessions() };
     case '/api/terminals': return { available: true, items: [] };
     case '/api/health': return health();
+    case '/api/restart': return { server_mb: 412, turns: 0, refused: null, failed: null };
     case '/api/decisions': return q.get('of') === 'routing' ? SHADOW : decisions();
     case '/api/policy': return { state: 'current', rev: '0123456789abcdef', items: [], next: null };
     case '/api/subscriptions': return subscriptions(state.seven ? SEVEN : PLANS);

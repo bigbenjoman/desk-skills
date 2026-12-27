@@ -2,6 +2,7 @@
 // layer: L2
 // First, so the fixture endpoint subscription kind is in the table before any desk module reads it.
 import { TP_KIND } from './endpoint-test-row.mjs';
+import { newCheckpoint } from '../desk/bin/checkpoint.mjs';
 import { heldAgain, takeoverOf } from '../desk/bin/codex-attempt.mjs';
 import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
@@ -649,6 +650,13 @@ for (const [what, out, extra] of [
   t('a spent checkpoint says no session was recorded', await startFromCheckpoint(s.ctx, s.tk, pick), 'not_recorded');
   t('DS-1870 AC2 a second try finds it spent: still one session, and the running ticket is not parked', j([s.rec.spawns.length, s.rec.q.length, s.rec.waits.at(-1)?.[0]]), j([1, 0, 'rerun']));
 
+  // The checkpoint the person's approval writes (needs-you-checkpoint.mjs) starts one session as this does.
+  const made = setup();
+  git(made.wt, 'branch', 'main', made.base);
+  made.tk.checkpoint = newCheckpoint(made.tk, { base: 'main', by: 'owner', to: 'own' });
+  made.queue.tickets['DS-40'].checkpoint = structuredClone(made.tk.checkpoint);
+  t('DS-1970 AC1 an approved checkpoint starts one new session', j([await startFromCheckpoint(made.ctx, made.tk, pick), made.rec.spawns.length, made.tk.checkpoint.base === made.base]), j(['spawned', 1, true]));
+
   const shared = setup();
   Object.assign(shared.ctx, { poolHeld: () => 'another computer owns it', heldBy: () => {} });
   t('a checkpoint start on an account another computer owns waits, its checkpoint kept, with its reason for the why-idle line',
@@ -693,7 +701,7 @@ for (const [what, out, extra] of [
   // A start that fails, before or after it was recorded running, leaves the interrupted build held and parked.
   const fields = (sets) => Object.fromEntries(sets.map((f) => { const [, k, v] = /^([^=]+)=(.*)$/s.exec(f); try { return [k, JSON.parse(v)]; } catch { return [k, v]; } }));
   const { writer, ...from } = fields(own.rec.running[0][1]).checkpoint_from;
-  t('DS-1870 AC3 the running record names the build it took over, and keeps its pid record', j([from, writer.pid, writer.session, writer.at > 0]), j([{ by: 'sid-new', session: 'sid-gone', login: own.tk.login }, 4200, 'sid-gone', true]));
+  t('DS-1870 AC3 the running record names the build it took over, and keeps its pid record', j([from, writer.pid, writer.session, writer.at > 0]), j([{ by: 'sid-new', session: 'sid-gone', login: own.tk.login, approved: own.tk.checkpoint.approved }, 4200, 'sid-gone', true]));
   // The new session's wrapper writes over the pid file, then claude refuses to start: the build is held
   // again as pass/advance.mjs holds it, and a second approval starts one session, twice over.
   const refusedOnce = async (edit = () => {}) => {

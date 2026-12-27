@@ -50,14 +50,13 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  realpathSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import {
   basename,
   join,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { promisify } from 'node:util';
 
 export const STREAK_PASSES = 10;
@@ -397,16 +396,16 @@ export function passClock({ now = Date.now, over = SLOW_CALL_MS } = {}) {
   };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  'setup-medians'(dirs) {
+    const root = join(E.HOME, '.desk-autopilot');
+    const repos = dirs.length ? dirs.map((d) => ({ slug: basename(d), states: [d] })) : repoStates(root);
+    console.log(repos.length ? repos.map((r) => setupMediansText(r.slug, setupMedians(r.states))).join('\n\n') : `no passes.jsonl under ${root}`);
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...dirs] = process.argv.slice(2);
-  if (cmd !== 'setup-medians') { console.error('usage: pass-metrics.mjs setup-medians [<state dir> ...]'); process.exit(2); }
-  const root = join(E.HOME, '.desk-autopilot');
-  const repos = dirs.length ? dirs.map((d) => ({ slug: basename(d), states: [d] })) : repoStates(root);
-  if (!repos.length) { console.log(`no passes.jsonl under ${root}`); process.exit(0); }
-  console.log(repos.map((r) => setupMediansText(r.slug, setupMedians(r.states))).join('\n\n'));
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) { console.error('usage: pass-metrics.mjs setup-medians [<state dir> ...]'); process.exit(2); }
+  SUBCOMMANDS[cmd](dirs);
 }

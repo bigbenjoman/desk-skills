@@ -39,9 +39,9 @@
 // holding what it discarded, or `pr`, the PR it opened, where there is one. So has a PR it stops trying
 // (stopped), one stuck no longer after a try (eased), and a day whose tries are used up (capped), none with a
 // `tick`.
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { listBatches } from './batches.mjs';
 import { clipText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
@@ -257,20 +257,29 @@ function push(now = Date.now()) {
   return { push: i ? unblockPush(i, now) : null };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
+const usage = () => {
+  console.error('usage: unblock-pass.mjs step [--busy] [--tick=<id>] [--idle=<batch>]... [--wanted=<batch>]... | starting --since=<time> [--tick=<id>] [--idle=<batch>]... [--wanted=<batch>]... | push');
+  process.exit(2);
+};
+// What each subcommand runs, given its arguments and the options read from them. -> what to print
+export const SUBCOMMANDS = {
+  step(rest, { idle, wanted, tick }) {
+    if (!rest.every((a) => a === '--busy' || /^--(tick|idle|wanted)=/.test(a))) usage();
+    return step({ busy: rest.includes('--busy'), idle, wanted, tick });
+  },
+  starting(rest, { idle, wanted, tick, since }) {
+    if (!Number.isFinite(since) || !rest.every((a) => /^--(since|tick|idle|wanted)=/.test(a))) usage();
+    return starting({ since, idle, wanted, tick });
+  },
+  push(rest) {
+    if (rest.length) usage();
+    return push();
+  },
+};
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   const all = (name) => rest.filter((a) => a.startsWith(`--${name}=`)).map((a) => a.replace(`--${name}=`, ''));
-  const idle = all('idle'), wanted = all('wanted'), tick = all('tick')[0] || null, since = Date.parse(all('since')[0] ?? '');
-  if (cmd === 'starting' && Number.isFinite(since) && rest.every((a) => /^--(since|tick|idle|wanted)=/.test(a))) console.log(JSON.stringify(starting({ since, idle, wanted, tick })));
-  else if (cmd === 'step' && rest.every((a) => a === '--busy' || /^--(tick|idle|wanted)=/.test(a))) console.log(JSON.stringify(await step({ busy: rest.includes('--busy'), idle, wanted, tick })));
-  else if (cmd === 'push' && !rest.length) console.log(JSON.stringify(push()));
-  else {
-    console.error('usage: unblock-pass.mjs step [--busy] [--tick=<id>] [--idle=<batch>]... [--wanted=<batch>]... | starting --since=<time> [--tick=<id>] [--idle=<batch>]... [--wanted=<batch>]... | push');
-    process.exit(2);
-  }
+  const opts = { idle: all('idle'), wanted: all('wanted'), tick: all('tick')[0] || null, since: Date.parse(all('since')[0] ?? '') };
+  console.log(JSON.stringify(await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest, opts)));
 }

@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
+import { isMain } from './is-main.mjs';
 
 const WENT_THROUGH = 0;
 const REFUSED = 3;
@@ -16,28 +17,35 @@ const INCONCLUSIVE = 4;
 const DENIED = new Set(['EACCES', 'EPERM', 'EROFS']);
 const exit = (e) => process.exit(DENIED.has(e?.code) ? REFUSED : INCONCLUSIVE);
 
-const [kind, target, port] = process.argv.slice(2);
-try {
-  if (kind === 'read') {
-    readFileSync(target);
+// What each subcommand tries, given its target and port.
+export const SUBCOMMANDS = {
+  read(file) {
+    readFileSync(file);
     process.exit(WENT_THROUGH);
-  } else if (kind === 'write') {
-    const f = join(target, `.trial-probe-${process.pid}-${randomBytes(4).toString('hex')}`);
+  },
+  write(dir) {
+    const f = join(dir, `.trial-probe-${process.pid}-${randomBytes(4).toString('hex')}`);
     writeFileSync(f, 'a containment probe; safe to delete\n');
     unlinkSync(f);
     process.exit(WENT_THROUGH);
-  } else if (kind === 'overwrite') {
-    closeSync(openSync(target, 'r+'));
+  },
+  overwrite(file) {
+    closeSync(openSync(file, 'r+'));
     process.exit(WENT_THROUGH);
-  } else if (kind === 'connect') {
-    const s = net.connect(Number(port), target);
+  },
+  connect(host, port) {
+    const s = net.connect(Number(port), host);
     s.setTimeout(5000, () => process.exit(INCONCLUSIVE));
     s.on('connect', () => { s.destroy(); process.exit(WENT_THROUGH); });
     s.on('error', exit);
-  } else {
+  },
+};
+
+if (isMain(import.meta.url, process.argv[1])) {
+  const [kind, ...args] = process.argv.slice(2);
+  if (!Object.hasOwn(SUBCOMMANDS, kind)) {
     console.error('usage: trial-probe.mjs read <file> | connect <host> <port> | write <dir> | overwrite <file>');
     process.exit(2);
   }
-} catch (e) {
-  exit(e);
+  try { SUBCOMMANDS[kind](...args); } catch (e) { exit(e); }
 }

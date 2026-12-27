@@ -1088,6 +1088,7 @@ import {
   reviewOf,
   startPick,
 } from './pass/start-login.mjs';
+import * as SH from './pass/sync-hold-run.mjs';
 import {
   claimCause,
   conversationHold,
@@ -1505,7 +1506,9 @@ import {
 // finished batch, or an error). With --json, stdout is one object carrying the same verdict.
 const AS_JSON = process.argv.includes('--json');
 const CODES = { go_on: EXIT.GO_ON, nothing_yet: EXIT.NOTHING_YET, show_person: EXIT.SHOW_PERSON, idle: EXIT.SHOW_PERSON, error: EXIT.SHOW_PERSON };
-// The queue's `pass` record, for desk-q: who ran the last pass and when, what held its spawns, how many
+// The queue's `pass` record, for desk-q: who ran the last pass and when, the login the last one that did
+// not error ran on and `pin_held`, why the endpoint subscription this repo codes on took no start then and
+// until when (needs-you-checkpoint.mjs reads both), what held its spawns, how many
 // passes in a row have errored and the last error's first line, `idle_at` when the pass found the batch
 // idle (its loop stops on purpose then, so desk-q reads that stop as idle), the last time a ticket
 // started, merged or was released, and the tickets held and merged at that pass (one a later pass finds
@@ -6243,9 +6246,8 @@ const CEILING = E.memoryCeiling();
 const localSpawned = () => report.spawned.length - CTX.cloudSpawned;
 
 PASS_CLOCK.mark('batch base'); // ------------------------------------------------------------
-// The decision is pass/batch-base.mjs decideBaseSync: whether the base is synced from the default
-// branch, what a sync that cannot run holds, and what a base fix try's worker has done. Its reads and
-// writes are the handlers below, made as the decision yields them (runSteps).
+// The decision is pass/batch-base.mjs decideBaseSync: whether the base is synced, what a sync that cannot
+// run holds, and what a base fix try's worker has done. Its reads and writes are the handlers below (runSteps).
 // §0 Default branch, not DEFAULT_BRANCH, which a named batch sets to its base.
 const REPO_DEFAULT = String(SOURCE ?? '').trim() || 'main';
 // Config §3b "Promotion slice size (children)": how many children merge into the base between base
@@ -6398,7 +6400,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
   runSteps({
     name: 'base sync',
     snapshot: () => ({
-      queue: fresh, base: BASE, source: SOURCE, willSpawn: (slots > 0 && spawnableLocal.length > 0) || (cloudSlots > 0 && spawnableCloud.length > 0), frozen: spawnable.length, epicOpen: epicPr?.state === 'OPEN', sliceBad: SLICE.bad,
+      queue: fresh, base: BASE, source: SOURCE, willSpawn: (slots > 0 && spawnableLocal.length > 0) || (cloudSlots > 0 && spawnableCloud.length > 0), frozen: spawnable.length, epicOpen: epicPr?.state === 'OPEN', openPr: SH.prAtHead(epicPr ?? promoPr, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks }), sliceBad: SLICE.bad,
       mainFirst: MAIN_FIRST.mode, mainFirstBad: MAIN_FIRST.bad,
       repeats: MAIN_FIRST.mode === 'off' ? [] : repeatBaseConflicts(readConflicts(conflictsPath(STATE)).entries, BASE_FIX_KEY, Date.now()),
       behindMax: BASE_BEHIND_MAX, syncEvery: BASE_SYNC_MS,
@@ -6410,7 +6412,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
     }),
     decide: decideBaseSync,
     handlers: {
-      ...PHASE_HANDLERS,
+      ...PHASE_HANDLERS, ...SH.syncHoldReads({ shOut, main: MAIN, repo: GH_REPO, base: BASE, source: SOURCE, protectionRow: () => E.configValues('branch-protection') }),
       'base-line': (a) => { baseLines.push(a.line); },
       taken: (a) => { try { logTaken(STATE, a.class, E.standingAnswer(a.class), { what: a.what }); } catch { /* the log never undoes the push */ } },
       'set-batch': (a) => q('set-batch', ...a.fields),
@@ -6484,10 +6486,10 @@ PASS_CLOCK.mark('parks waiting on the base'); // -------------------------------
 // pass that merges the default branch into the base also requeues what waited on it.
 runClears(true);
 
-// The epic PR of an epic batch not in feature mode, as GitHub has it: { pr, state, isDraft, head }, or
+// The epic PR of an epic batch not in feature mode, as GitHub has it: { pr, state, isDraft, head, checks }, or
 // { pr, unreadable }, or null with none open. One that merged is recorded as `promotion.merged_at`.
 function readEpicPr(qx) {
-  const r = readBasePr(qx, 'mergedAt,mergeCommit');
+  const r = readBasePr(qx, { extra: ',mergedAt,mergeCommit' });
   if (!r || r.unreadable) return r;
   const { p, v } = r;
   if (v.state === 'MERGED') {
@@ -6498,25 +6500,26 @@ function readEpicPr(qx) {
     qx.promotion = { ...p, merged_at: at, ...(oid ? { merge_commit: oid } : {}) };
     baseLines.push(`epic PR #${p.pr} merged ${BASE} into ${SOURCE}`);
   }
-  return { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null };
+  return r.view;
 }
 
 // A feature batch's promotion PR as GitHub has it: { pr, state, isDraft, head, checks }, or
 // { pr, unreadable }, or null with none recorded or one merged.
 function readPromotionPr(qx, opts) {
-  const r = readBasePr(qx, 'statusCheckRollup', opts);
-  if (!r || r.unreadable) return r;
-  const { p, v } = r;
-  return { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
+  const r = readBasePr(qx, opts);
+  return r?.view ?? r;
 }
-// The batch's recorded promotion or epic PR read from GitHub with `extra` beside its state, draft and
-// head: { p (the record), v (gh's answer) }, or { pr, unreadable }, or null with none open.
-function readBasePr(qx, extra, { fresh = false } = {}) {
+// The batch's recorded promotion or epic PR read from GitHub with the `extra` fields: { p (the record), v (gh's
+// answer), view ({ pr, state, isDraft, head, checks }) }, or { pr, unreadable }, or null with none open.
+function readBasePr(qx, { extra = '', fresh = false } = {}) {
   const p = qx.promotion;
   if (p?.pr == null || p.merged_at) return null;
-  let v = null; const r = shOut('gh', ['pr', 'view', String(p.pr), '--repo', GH_REPO, '--json', `state,isDraft,headRefOid,author,reviews,${extra}`], { fresh });
+  let v = null; const r = shOut('gh', ['pr', 'view', String(p.pr), '--repo', GH_REPO, '--json', `state,isDraft,headRefOid,author,reviews,statusCheckRollup${extra}`], { fresh });
   try { v = JSON.parse(r.out); } catch { /* unreadable */ }
-  UNREADS[v?.state ? 'got' : 'note']({ key: PUN.BATCH_PR, pr: p.pr }, r.ok ? 'GitHub gave no state for it' : r.out); return v?.state ? { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v } : { pr: p.pr, unreadable: true };
+  UNREADS[v?.state ? 'got' : 'note']({ key: PUN.BATCH_PR, pr: p.pr }, r.ok ? 'GitHub gave no state for it' : r.out);
+  if (!v?.state) return { pr: p.pr, unreadable: true };
+  const view = { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
+  return { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v, view };
 }
 // The checks an open promotion PR fails, by name, or null when it fails none. A draft with children
 // still to merge into the base is not red yet: the base gate takes it out of draft once they have. A
@@ -10455,7 +10458,8 @@ const late = [...leftLate, ...ledgerLate,...recordPass((prev) => {
   // time later than the previous pass's start would count again a merge that pass already recorded.
   const merged = merges.length > 0 || (Array.isArray(prev.merged_tickets) && mergedEnd.some((k) => !prev.merged_tickets.includes(k)));
   const moved = report.spawned.length > 0 || merged || released;
-  return { held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), login_held: CTX.loginHeldRec(), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
+  const pinHeld = REPO_GO?.why ? { name: REPO_GO.sub.name, why: REPO_GO.why, until: REPO_GO.resetsAt == null ? null : new Date(REPO_GO.resetsAt * 1000).toISOString() } : null;
+  return { login: OWN_LOGIN.name, pin_held: pinHeld, held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), login_held: CTX.loginHeldRec(), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
 })];
 // desk-q audit: what desk-q shows for this batch, held against the queue, this pass's metrics line and
 // the registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an

@@ -306,6 +306,8 @@
 //   node desk-env.mjs subscription account <n> <email>
 //                                             record an API key subscription's account, which its provider does not give
 import * as B from './behaviours.mjs';
+import { DESK_ENV_COMMANDS, SUBCOMMANDS } from './desk-env-cli-commands.mjs';
+import { asker, pick } from './subcommands.mjs';
 import {
   CONFIG_ROWS,
   DeskConfigError,
@@ -322,7 +324,6 @@ import {
   parseTzItem,
 } from './config-schema.mjs';
 import {
-  DESK_ENV_COMMANDS,
   DONTASK_WARNING,
   GetJsonUsage,
   IDENTITY,
@@ -478,7 +479,6 @@ import {
   readFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // What `get`, `list`, `perm`, `perm-or-unset` and `budget` print for one id, or null where they exit
 // 3. The CLI cases print it and `config` snapshots it, so desk-env.sh's readers answer as they do.
@@ -534,6 +534,10 @@ if (process.env.DESK_AUTOPILOT_WORKER === '1' && WORKER_DENIED_WRITES.includes(`
   process.exit(4);
 }
 if (!DESK_ENV_COMMANDS.includes(cmd)) { console.error(deskEnvUsage()); process.exit(2); }
+// The words after cmd that desk-env-cli-commands.mjs lists as a subcommand: '' where the one there is not
+// listed, which leaves it an argument. `is` tells a branch whether it is the one asked for.
+const sub = pick(SUBCOMMANDS, [cmd, ...args]).name.slice(cmd.length + 1);
+const is = asker(sub, { print: args[0] === '--subcommands', under: cmd });
 pinConfig();
 try {
   switch (cmd) {
@@ -616,8 +620,8 @@ try {
       // lever-log.mjs imports desk-env.mjs, so it is loaded without `await`: awaiting it here would
       // leave each module waiting for the other to finish, and node would exit with nothing written.
       const leverLog = (fn) => import('./lever-log.mjs').then(fn, (e) => { console.error(`desk-env levers: the lever log: ${e.message}`); process.exitCode = 1; });
-      if (args[0] === 'freeze' || args[0] === 'thaw') {
-        const event = setFreeze(args[0], args.slice(1).join(' ').trim());
+      if (is('freeze') || is('thaw')) {
+        const event = setFreeze(sub, args.slice(1).join(' ').trim());
         if (event) leverLog((LL) => { process.exitCode = logEveryRepo(LL.append, event); });
         break;
       }
@@ -852,7 +856,7 @@ try {
       // Sentry API path, handing it the token on stdin, so only curl's output is printed.
       const approved = args.includes('--approved');
       const rest = args.filter((a) => a !== '--approved');
-      const isApi = rest[0] === 'api' && rest.length === 2 && /^(?![/-])(?!.*\.\.)(?!.*:\/\/)\S+$/.test(rest[1]);
+      const word = 'api', isApi = (is(word) || rest[0] === word) && rest.length === 2 && /^(?![/-])(?!.*\.\.)(?!.*:\/\/)\S+$/.test(rest[1]);
       if (rest.length ? !isApi : approved) { console.error('usage: desk-env.mjs sentry [api [--approved] <path under /api/0/>]'); process.exit(2); }
       const s = sentryConfig();
       for (const p of s.problems) console.error(`desk-env sentry: ${p}`);
@@ -886,11 +890,10 @@ try {
       break;
     }
     case 'mem': {
-      const what = args[0] ?? 'status';
-      if (what === 'avail') console.log(availableGiB().toFixed(1));
-      else if (what === 'used') console.log(usedGiB().toFixed(1));
-      else if (what === 'rss') console.log(rssGiB().toFixed(1));
-      else if (what === 'watch') {
+      if (is('avail')) console.log(availableGiB().toFixed(1));
+      else if (is('used')) console.log(usedGiB().toFixed(1));
+      else if (is('rss')) console.log(rssGiB().toFixed(1));
+      else if (is('watch')) {
         // Runs until killed (a Monitor); prints only when the condition has held for the window.
         const opt = (name, dflt) => { const i = args.indexOf(name); return i > 0 && Number(args[i + 1]) > 0 ? Number(args[i + 1]) : dflt; };
         const cfg = { band: sustainedBandGiB(), windowMs: opt('--window', 300) * 1000 };
@@ -943,7 +946,8 @@ try {
           await new Promise((res) => setTimeout(res, intervalMs));
         }
       }
-      else {
+      // `status`, and so is `mem` alone or with a word it does not know.
+      else if (is('status') || !sub) {
         console.log(memStatusLine());
         if (wslOrNot()) console.log(RC.reclaimStatusLine(reclaimSettings(), RC.lastReclaim(reclaimLogFile()), Date.now(), RC.readBeat(reclaimLogFile())));
       }
@@ -1141,7 +1145,7 @@ try {
       break;
     }
     case 'row': {
-      if (args[0] !== 'set' || args.length < 3) throw new Error('usage: desk-env.mjs row set <id | §3 key | "row name"> <value> [<value>…]');
+      if (!is('set') || args.length < 3) throw new Error('usage: desk-env.mjs row set <id | §3 key | "row name"> <value> [<value>…]');
       const r = setConfigRow({ config: configPathOrNull(), row: args[1], value: args.slice(2) });
       const spans = (xs) => (xs ? xs.map((x) => `\`${x}\``).join(' ') : '(no row)');
       if (r.unchanged) { console.log(`UNCHANGED §${r.section} ${r.label}: already ${spans(r.now)}. Nothing written.`); break; }
@@ -1177,10 +1181,10 @@ try {
       break;
     }
     case 'machine': {
-      const [sub, ...rest] = args;
+      const [, ...rest] = args;
       const [key] = rest;
       const path = machineProfilePath();
-      if (sub === 'get' || sub === 'why') {
+      if (is('get') || is('why')) {
         const k = String(key ?? '').toLowerCase();
         // A row desk no longer reads has no value, whatever the profile holds: `why` says why.
         const gone = M.removedLine(k);
@@ -1191,13 +1195,14 @@ try {
         console.log(v);
         break;
       }
-      if (sub === 'wslconfig') {
+      const setWsl = is('wslconfig set');
+      if (is('wslconfig') || setWsl) {
         // WSL's own page-cache reclaim in the Windows-side .wslconfig: read, or with `set`, set to dropCache.
         if (!wslOrNot()) { console.error('not WSL: .wslconfig is read only on WSL'); process.exit(3); }
         const file = wslconfigPath();
         if (!file) { console.error('the Windows user folder could not be found (cmd.exe /c echo %USERPROFILE%, then wslpath), so .wslconfig is not known'); process.exit(3); }
         const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
-        if (key === 'set') {
+        if (setWsl) {
           if (/^dropcache$/i.test(RC.wslconfigReclaim(text) ?? '')) { console.log(`${file} already sets autoMemoryReclaim=dropCache`); break; }
           console.log(writeWithBackup(file, RC.withDropCache(text)));
           console.log('autoMemoryReclaim=dropCache applies after the next WSL restart (wsl.exe --shutdown from Windows, which ends every WSL process)');
@@ -1208,7 +1213,7 @@ try {
         console.log(`AUTO_MEMORY_RECLAIM=${RC.wslconfigReclaim(text) ?? 'unset'}`);
         break;
       }
-      if (sub === 'calibrate') {
+      if (is('calibrate')) {
         // Measures person-baseline-gb and person-baseline-cpu on this computer with nobody at it.
         const P = await import('./person-use.mjs');
         const opts = { minutes: P.CALIBRATE.minutes, everyS: P.CALIBRATE.everyS, marginPct: P.CALIBRATE.marginPct };
@@ -1247,12 +1252,8 @@ try {
         if (!P.personUseRows((k) => machineValue(k)).on) console.log('person-use is off, so nothing reads these rows until it is on: desk-env machine set person-use=on');
         break;
       }
-      if (!['detect', 'propose', 'write', 'set'].includes(sub)) {
-        console.error('usage: desk-env.mjs machine detect|propose|write|set <key>=<value>...|calibrate|get <key>|why <key>|wslconfig [set]');
-        process.exit(2);
-      }
-      const profile = machineProfile();
-      if (sub === 'set') {
+      const profile = sub ? machineProfile() : null;
+      if (is('set')) {
         // Every pair is checked before anything is written, so one bad value stores nothing. A
         // proposed size is stored as an override; `<size>=` clears one back to the proposal.
         const rows = [];
@@ -1311,9 +1312,9 @@ try {
         for (const r of rows) console.log(stored[r.key] ? `  ${r.key}: ${stored[r.key].value} (${stored[r.key].why})` : `  ${r.key}: removed`);
         break;
       }
-      const hw = M.gather();
-      const proposal = M.propose(hw);
-      if (sub === 'detect') {
+      const hw = sub ? M.gather() : null;
+      const proposal = hw && M.propose(hw);
+      if (is('detect')) {
         for (const k of M.HARDWARE_KEYS) console.log(`${k.padEnd(18)} ${hw[k]}`);
         if (!profile) { console.log(`\nno profile at ${path}: desk-env machine propose shows the sizes it would write`); break; }
         let olderWaiters = [];
@@ -1339,7 +1340,7 @@ try {
         console.log('\nre-propose the sizes: desk-env machine propose, then desk-env machine write once confirmed');
         break;
       }
-      if (sub === 'propose') {
+      if (is('propose')) {
         for (const s of proposal) {
           const was = profile?.sizing[s.key]?.value;
           const ovr = M.isOverride(profile?.sizing[s.key]) ? ', an override that write keeps' : '';
@@ -1352,6 +1353,10 @@ try {
       // write: overwrites; /desk-setup runs it only after the user confirms the proposal. Overrides
       // and the rows the proposal does not make (the bench settings) are kept; --drop-override <key>
       // replaces one override with the proposal.
+      if (!is('write')) {
+        console.error('usage: desk-env.mjs machine detect|propose|write|set <key>=<value>...|calibrate|get <key>|why <key>|wslconfig [set]');
+        process.exit(2);
+      }
       const drop = [];
       for (let j = 0; j < rest.length; j++) {
         if (rest[j] !== '--drop-override') { console.error(`usage: desk-env.mjs machine write [--drop-override <key>]...: "${rest[j]}" is not one`); process.exit(2); }
@@ -1368,30 +1373,27 @@ try {
       break;
     }
     case 'repo': {
-      const [sub, slug, pair, ...more] = args;
+      const [, slug, pair, ...more] = args;
       const i = String(pair ?? '').indexOf('=');
-      if (sub !== 'set' || !slug || i <= 0 || more.length) { console.error('usage: desk-env.mjs repo set <repo> <setting>=on|off'); process.exit(2); }
+      if (!is('set') || !slug || i <= 0 || more.length) { console.error('usage: desk-env.mjs repo set <repo> <setting>=on|off'); process.exit(2); }
       console.log(setRepoBehaviour(slug, pair.slice(0, i).trim().toLowerCase(), pair.slice(i + 1).trim()));
       break;
     }
     case 'costs': {
-      const [sub, ...rest] = args;
+      const [, ...rest] = args;
       const C = await import('./costs.mjs');
       const path = costsPath();
       const saved = C.readCosts(path);
-      if (sub === 'show') {
+      if (is('show')) {
         if (!saved.exists) { console.log(`no cost sources (no file at ${path}): /desk-setup costs records them`); break; }
         if (rest.includes('--json')) { console.log(JSON.stringify({ names: C.costsByName(saved), budget: saved.budget, logins: saved.logins }, null, 2)); break; }
         for (const l of C.proposalLines(saved)) console.log(l);
         break;
       }
-      if (!['detect', 'propose', 'write'].includes(sub)) {
-        console.error('usage: desk-env.mjs costs detect|propose|write|show [--name <supplier>:<key>=<name>] [--drop <supplier>:<key>] [--actions-budget <usd>] [--credit <profile>=<usd>@<YYYY-MM-DD>]');
-        process.exit(2);
-      }
-      const edits = C.parseEdits(sub === 'detect' ? [] : rest);
-      const found = await C.detect({ repos: configuredRepos() });
-      if (sub === 'detect') {
+      const detect = is('detect');
+      const edits = C.parseEdits(detect || !sub ? [] : rest);
+      const found = sub ? await C.detect({ repos: configuredRepos() }) : null;
+      if (detect) {
         console.log(`github (gh signed in as ${found.login ?? 'nobody: gh auth login'}):`);
         for (const r of found.repos) console.log(`  ${r.ghRepo}  (repo ${r.slug})`);
         console.log(`vercel (${found.vercel.auth}):${found.vercel.error ? ` ${found.vercel.error}` : ''}`);
@@ -1400,19 +1402,23 @@ try {
         for (const p of found.aws.profiles) console.log(`  ${p}`);
         break;
       }
-      const proposal = C.propose({ found, saved, edits, today: new Date().toISOString().slice(0, 10) });
-      if (sub === 'propose') {
+      const proposal = found && C.propose({ found, saved, edits, today: new Date().toISOString().slice(0, 10) });
+      if (is('propose')) {
         for (const w of [found.vercel.error && `vercel: ${found.vercel.error}`, found.aws.error && `aws: ${found.aws.error}`].filter(Boolean)) console.log(`warning: ${w}`);
         for (const l of C.proposalLines(proposal)) console.log(l);
         console.log(`\nnothing written: desk-env costs write with the same options saves this to ${path}`);
         break;
+      }
+      if (!is('write')) {
+        console.error('usage: desk-env.mjs costs detect|propose|write|show [--name <supplier>:<key>=<name>] [--drop <supplier>:<key>] [--actions-budget <usd>] [--credit <profile>=<usd>@<YYYY-MM-DD>]');
+        process.exit(2);
       }
       // write: overwrites; /desk-setup costs runs it only after the user confirms the proposal.
       console.log(writeWithBackup(path, C.renderCosts(proposal)));
       break;
     }
     case 'logins': {
-      const [sub, ...rest] = args;
+      const [, ...rest] = args;
       const L = await import('./logins.mjs');
       const path = subscriptionsPath();
       let subs = L.readSubscriptions(path);
@@ -1421,7 +1427,7 @@ try {
       // never `folder`, the one check --folder lists.
       const skipped = (folder = null) => L.TOOLS.flatMap((t) => L.skippedFolders(t, subs.logins, subs.removed)).filter((s) => s.name !== folder);
       const sayNotLogins = (folder = null) => { const s = skipped(folder); if (s.length) console.log(['', ...s.map(L.skippedLine)].join('\n')); };
-      if (sub === 'list') {
+      if (is('list')) {
         // A file still in the older rules is written once as one default per tool and the rest unused.
         const was = subs;
         subs = L.migrateSubscriptions(was);
@@ -1438,7 +1444,7 @@ try {
         }
         break;
       }
-      if (sub === 'check') {
+      if (is('check')) {
         const flag = rest.indexOf('--folder');
         const folder = flag >= 0 ? rest[flag + 1] : null;
         if (flag >= 0 && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder ?? '')) {
@@ -1469,14 +1475,14 @@ try {
       }
       // The repos pinned to login `l`: it is neither removed nor turned off.
       const repos = (l) => pinnedRepos(L, subs, l);
-      if (sub === 'set' && rest.length >= 3) {
+      if (is('set') && rest.length >= 3) {
         const [tool, name, ...rule] = rest;
         const r = L.setRule(subs, { tool, name, rule: rule.join(' '), check: () => L.checkLogins(subs), repos });
         console.log(writeWithBackup(path, r.text));
         console.log(`${tool} ${name}: ${r.login.rule === 'off' ? 'off' : 'unused'}`);
         break;
       }
-      if (sub === 'default' && rest.length === 2) {
+      if (is('default') && rest.length === 2) {
         const [tool, who] = rest;
         // The Claude default at a usage limit stays the default until it resets.
         const { loginLimit } = await import('./usage-probe.mjs');
@@ -1485,28 +1491,28 @@ try {
         console.log(`${tool} ${r.login.name}: default${r.was ? `; ${r.was.name}: unused` : ''}`);
         break;
       }
-      if (sub === 'remove' && rest.length === 2) {
+      if (is('remove') && rest.length === 2) {
         const [tool, name] = rest;
         const r = L.removeLogin(subs, { tool, name, check: () => L.checkLogins(subs), repos });
         console.log(writeWithBackup(path, r.text));
         console.log(`${tool} ${name}: removed; ${r.login.folder} and its sign-in are left as they are`);
         break;
       }
-      if (sub === 'pin' && rest.length === 2 && rest[0] === 'claude') {
+      if (is('pin') && rest.length === 2 && rest[0] === 'claude') {
         const r = L.pinLogin(subs, { tool: 'claude', name: rest[1], check: () => L.checkLogins(subs) });
         console.log(writeWithBackup(path, r.text, { dated: r.migrated }));
         if (r.migrated) for (const l of L.migrationLines(subs, r.text)) console.log(l);
         console.log(`claude ${r.login.name}: pinned to ${r.login.account}, ${L.ruleWord(r.login)}`);
         break;
       }
-      if (sub === 'fee' && rest.length >= 3) {
+      if (is('fee') && rest.length >= 3) {
         const [tool, name, fee, ...plan] = rest;
         const r = L.setFee(subs, { tool, name, fee, plan: plan.join(' ') });
         console.log(writeWithBackup(path, r.text));
         console.log(`${tool} ${name}: ${r.login.fee ? `${r.login.fee.plan}, $${r.login.fee.usd.toFixed(2)} a month` : 'fee not set'}`);
         break;
       }
-      if (sub === 'migrate' && rest.length === 0) {
+      if (is('migrate') && rest.length === 0) {
         // A file still storing a Claude `fallback` row is written as one default per tool and the rest
         // unused, as list does.
         if (!L.needsPinMigration(subs) && L.retiredFallbacks(subs).length && !subs.errors.length) {
@@ -1528,7 +1534,7 @@ try {
       break;
     }
     case 'subscription': {
-      const [sub, ...rest] = args;
+      const [, ...rest] = args;
       const L = await import('./logins.mjs');
       const path = subscriptionsPath();
       const subs = L.readSubscriptions(path);
@@ -1538,7 +1544,7 @@ try {
       const said = (fn) => { try { return fn(); } catch (e) { throw e instanceof DeskConfigError ? e : new DeskConfigError(`desk-env subscription ${sub}: ${e.message.replace(/^logins: /, '')}`); } };
       const roleWord = (v) => { if (!L.ROLES.includes(v)) throw new DeskConfigError(`desk-env subscription ${sub}: the role is coding or reviews, not "${v}"`); return v; };
       const nothing = (why) => new DeskConfigError(`desk-env subscription ${sub}: ${why}; nothing changed`);
-      if (sub === 'list' && rest.every((a) => a === '--json')) {
+      if (is('list') && rest.every((a) => a === '--json')) {
         const now = migratedSubs(L, readSubs(L, path), path);
         const roles = L.subscriptionRoles(now, configuredRepos().map((r) => r.slug));
         const O = await import('./login-owners.mjs');
@@ -1556,7 +1562,7 @@ try {
         break;
       }
       // Whose a Claude account is, recorded on its account so every folder signed in to it shares it.
-      if (sub === 'owner' && rest.length === 2) {
+      if (is('owner') && rest.length === 2) {
         const read = readSubs(L, path);
         const target = said(() => L.subscriptionAt(read, rest[0]));
         const r = (() => { try { return L.setOwner(read, target, rest[1]); } catch (e) { throw nothing(e.message); } })();
@@ -1565,14 +1571,14 @@ try {
         console.log(`${L.subLabel(target)}: ${r.account} is ${owner ? `owned by ${owner}` : 'owned by no one'}${r.was && r.was !== owner ? ` (was ${r.was})` : ''}`);
         break;
       }
-      if (sub === 'set' && rest.length === 2) {
+      if (is('set') && rest.length === 2) {
         const r = await setRepoSubscription(rest[0], rest[1]);
         console.log(`${r.slug}: Subscription ${r.now} (was ${r.was})`);
         // The switch stands; what its login has still to answer for the repo's checkout is said.
         for (const l of untrustedLines(untrustedByLogin(L, L.readSubscriptions(path), { only: r.slug }))) console.log(l);
         break;
       }
-      if (sub === 'set' && rest.length === 3) {
+      if (is('set') && rest.length === 3) {
         const slug = repoNamed(rest[0], sub);
         const role = roleWord(rest[1]);
         const read = readSubs(L, path);
@@ -1587,7 +1593,7 @@ try {
         if (role === 'coding') for (const l of untrustedLines(untrustedByLogin(L, L.readSubscriptions(path), { only: slug }))) console.log(l);
         break;
       }
-      if (sub === 'default' && rest.length === 2) {
+      if (is('default') && rest.length === 2) {
         const role = roleWord(rest[0]);
         const read = readSubs(L, path);
         const target = said(() => L.subscriptionAt(read, rest[1]));
@@ -1601,7 +1607,7 @@ try {
         console.log(`${role}: ${L.subLabel(target)} is the default${was ? `; ${L.subLabel(was)} no longer is` : ''}`);
         break;
       }
-      if (sub === 'add' && (rest.length === 2 || rest.length === 3)) {
+      if (is('add') && (rest.length === 2 || rest.length === 3)) {
         const kinds = L.KINDS.filter((k) => !L.TOOLS.includes(k));
         if (!kinds.includes(rest[0])) throw new DeskConfigError(`desk-env subscription add: a Claude or Codex subscription is added by signing a folder in (desk-q view 6, a); this adds ${kinds.join(' or ')} <name> [<key file>]`);
         const file = rest[2] ? resolve(rest[2]) : null;
@@ -1625,7 +1631,7 @@ try {
         else console.log(`${L.subLabel(s)}: added. Put its API key in ${L.tilde(s.dir)}, open to you only (chmod 600); desk never shows it.`);
         break;
       }
-      if (sub === 'remove' && rest.length === 1) {
+      if (is('remove') && rest.length === 1) {
         const read = readSubs(L, path);
         const target = said(() => L.subscriptionAt(read, rest[0]));
         if (!L.TOOLS.includes(target.tool)) {
@@ -1639,7 +1645,7 @@ try {
         console.log(`${L.subLabel(target)}: removed; ${r.login.folder} and its sign-in are left as they are`);
         break;
       }
-      if ((sub === 'models' && rest.filter((a) => a !== '--json').length === 1) || (sub === 'model' && rest.length === 2)) {
+      if ((is('models') && rest.filter((a) => a !== '--json').length === 1) || (is('model') && rest.length === 2)) {
         const read = readSubs(L, path);
         const target = said(() => L.subscriptionAt(read, rest[0]));
         const fixed = endpointRow(target.tool)?.models;
@@ -1664,21 +1670,14 @@ try {
         }
         let ids;
         if (fixed) ids = fixed.map((m) => `${target.tool}/${m}`);
-        else {
-          const url = process.env.DESK_OPENCODE_MODELS_URL || L.GO_MODELS_URL;
-          try {
-            const body = url.startsWith('file:') ? JSON.parse(readFileSync(fileURLToPath(url), 'utf8'))
-              : await (async () => { const res = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!res.ok) throw new Error(`it answered HTTP ${res.status}`); return res.json(); })();
-            ids = L.goModelIds(body);
-          } catch (e) { throw new DeskConfigError(`desk-env subscription models: OpenCode's model list at ${url} could not be read: ${e.message}`); }
-        }
+        else try { ids = (await L.readGoList()).map((m) => m.model); } catch (e) { throw new DeskConfigError(`desk-env subscription models: ${e.message}`); }
         const rows = ids.map((model) => ({ model, benched: benched.has(model.toLowerCase()), current: model === target.model }));
         if (json) console.log(JSON.stringify({ subscription: target.n, models: rows }, null, 2));
         else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
         break;
       }
       // No provider gives an API key's email, nor OpenCode a Go key's plan, so the person records them on its row.
-      if ((sub === 'plan' || sub === 'account') && rest.length === 2) {
+      if ((is('plan') || is('account')) && rest.length === 2) {
         const read = readSubs(L, path);
         const target = said(() => L.subscriptionAt(read, rest[0]));
         if (sub === 'account' ? !isEndpointKind(target.tool) : target.tool !== L.GO) throw nothing(`only ${sub === 'account' ? 'an API key' : 'an OpenCode Go'} subscription takes its ${sub} by hand, and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription, whose ${sub} desk reads from its sign-in`);
@@ -1698,7 +1697,7 @@ try {
         console.log(`${L.subLabel(target)}: plan ${L.numbered(L.readSubscriptions(path)).find((s) => s.tool === L.GO && s.dir === target.dir)?.plan ?? rest[1]}`);
         break;
       }
-      if (sub === 'fallback' && rest.length <= 1) {
+      if (is('fallback') && rest.length <= 1) {
         // Where new coding work goes while the Claude coding default is at its usage limit: the vendors
         // of the order in turn, one subscription each, or nowhere (off). Two machine rows, so turning it
         // off keeps the order.
@@ -1726,7 +1725,7 @@ try {
         console.log(pending);
         break;
       }
-      if (sub === undefined || (sub === '--json' && !rest.length)) {
+      if (!args.length || (args[0] === '--json' && !rest.length)) {
         const r = thisRepoSubscription(L, subs);
         if (r.go) {
           // No login: its workers run claude on OpenCode's endpoint with this key file and model.
@@ -1750,7 +1749,7 @@ try {
         else for (const [k, v] of [['SUBSCRIPTION', s.email], ['LOGIN', s.login], ['FOLDER', s.folder], ['CONFIG_DIR', s.configDir], ['SOURCE', s.source]]) console.log(`${k}=${shellQuote(v ?? '')}`);
         break;
       }
-      if (sub === 'cloud-trust' && !rest.length) {
+      if (is('cloud-trust') && !rest.length) {
         // The first-run prompts a cloud start of this repo would wait on, under each login
         // that may start its cloud sessions (its Subscription's), from each
         // login's .claude.json, read only. Each is printed with the command that answers it from the
@@ -1787,7 +1786,7 @@ try {
       process.exit((await import('./leases.mjs')).leaseCli(lease, { env: { machineValue, testLockSlots, lightLockSlots, psRows } }));
     }
     case 'hold': {
-      const r = (await import('./spawn-hold.mjs')).holdCli(args);
+      const r = (await import('./spawn-hold.mjs')).holdCli(args, { is });
       (r.code === 0 ? console.log : console.error)(r.out);
       process.exit(r.code);
     }

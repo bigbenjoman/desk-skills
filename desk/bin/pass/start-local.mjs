@@ -21,8 +21,10 @@ import {
 } from '../briefing.mjs';
 import {
   checkpointRefusal,
+  checkpointWriter,
   recipientOf,
   renderCheckpoint,
+  worktreeUsers,
 } from '../checkpoint.mjs';
 import { loginOf } from '../claude-logins.mjs';
 import {
@@ -70,10 +72,6 @@ import { launchAttempt } from '../model-router-evidence.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
-  dirUsers,
-  processCwds,
-} from '../suite-wait.mjs';
-import {
   issueChanged,
   refreshBrief,
   refreshTicket,
@@ -82,7 +80,7 @@ import { parseVerdict } from '../undraft.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { safeWorkerModel } from '../worker-model.mjs';
 import { startRefusal } from '../worker-policy.mjs';
-import { lastWriterHeld, writerHeld, writerRecord } from '../worker-stop.mjs';
+import { writerHeld, writerRecord } from '../worker-stop.mjs';
 import { resumeGate, sayResumeWait } from './credit-waits.mjs';
 import { independentWait, withAnswers } from './independent-run.mjs';
 import {
@@ -116,10 +114,6 @@ const pidFileOf = (ctx, t) => join(ctx.state, 'workers', `${t.key}.pid`);
 // Why ticket `t`'s last session is not known to have ended, or null (worker-stop.mjs writerHeld).
 // `ctx.processRows` stands in for the process table.
 const lastWriter = (ctx, t, opts = {}) => writerHeld(t.session_id, { pidFile: pidFileOf(ctx, t), bootMs: ctx.bootMs ?? null, rows: ctx.processRows, ...opts });
-// The same for a checkpoint, strictly: its session, whose pid record an earlier start from a checkpoint
-// kept where that start's session wrote over the file, and then the session the file names now.
-const checkpointWriter = (ctx, t, users) => lastWriter(ctx, t, { kept: t.checkpoint_from?.writer, strict: true, users })
-  ?? lastWriterHeld(join(ctx.state, 'workers'), t.key, null, { bootMs: ctx.bootMs ?? null, rows: ctx.processRows });
 // Why killed worker `t`'s session may not resume here: another computer owns the account it started on.
 export const resumePool = (ctx, t) => poolWhy(ctx, { ...t.login, login: loginOf(ctx.loginDirOf(t)) });
 
@@ -575,9 +569,9 @@ export async function spawnHandoff(ctx, t, pick) {
 // returns how it ended, as resumeKilled's do.
 export async function startFromCheckpoint(ctx, t, pick) {
   const { state: STATE, E, q, report, sayWait } = ctx;
-  const usersOf = ctx.worktreeUsers ?? ((wt) => dirUsers(wt, [process.pid, process.ppid], processCwds({ fresh: true })));
+  const users = () => (ctx.worktreeUsers ?? worktreeUsers)(t.worktree);
   const refusal = () => (pick.codex ? 'a Codex worker starts only a build from Stage 0'
-    : checkpointRefusal(t, { owner: E.configValue('github-handle'), to: recipientOf(pick), held: checkpointWriter(ctx, t, usersOf(t.worktree)) }));
+    : checkpointRefusal(t, { owner: E.configValue('github-handle'), to: recipientOf(pick), held: checkpointWriter(STATE, t, { users: users(), bootMs: ctx.bootMs ?? null, rows: ctx.processRows }) }));
   // Whether the queue still holds this checkpoint for this session: one spent, replaced or unread is not `t`'s to use or park.
   const current = () => {
     const row = E.readQueueOrNull()?.tickets?.[t.key];

@@ -60,6 +60,10 @@ button.primary{background:var(--foreground);color:var(--background);border-color
   <div class="code"><code>launchctl kickstart -k gui/$(id -u)/com.desk-skills.ui</code><button type="button" data-copy>Copy</button></div>
   <div class="row status" role="status"><span class="muted" id="countdown"></span><button type="button" id="retry">Try now</button></div>
 </main>
+<main class="card" id="restarting" role="status" hidden>
+  <h2>Desk is restarting</h2>
+  <p>This window opens Health as soon as Desk's server is back, usually within a few seconds. Workers, supervisors and open terminals keep running.</p>
+</main>
 <main class="tray" id="tray-down" hidden>
   <div class="row">
     <svg class="icon" aria-hidden="true"><use href="#server-off"/></svg>

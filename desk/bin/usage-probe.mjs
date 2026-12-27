@@ -13,11 +13,11 @@
 // desk-q's probe and a pass's (probe, probeShared) are not made of a login at a limit whose reset time
 // is known, before that time, nor of one marked signed out until it is signed in again (probeHeld).
 import { NO_FILE_MENTIONS, fixedClaude } from './claude-policy.mjs';
-import { mkdirSync, openSync, closeSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, openSync, closeSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { WEEK_MS, WINDOWS, WINDOW_LABELS, fullWindow, newestReading, stateDirs, usageDir, probeLog, windowUse } from './usage-pace.mjs';
 import { tryBorrowLock } from './borrow.mjs';
@@ -362,16 +362,18 @@ export function probeShared({ dir = usageDir(), lockDir = E.lockDir(), claude = 
 // ---- CLI ---------------------------------------------------------------------------------------
 //   readings        each Claude login by name, with its 5-hour and 7-day use and reset times, then
 //                   each Codex login with its plan and the same, read from its session logs
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  if (process.argv[2] === 'readings') {
+// What each subcommand runs.
+export const SUBCOMMANDS = {
+  readings() {
     const now = Date.now();
     console.log(allReadingsText(usageByLogin({ now }), codexUsageByLogin({ now }), now));
-  } else {
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const cmd = process.argv[2];
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) {
     console.error('usage: usage-probe.mjs readings');
     process.exit(2);
   }
+  SUBCOMMANDS[cmd]();
 }

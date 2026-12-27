@@ -37,8 +37,8 @@
 //   node model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]
 //   node model-router-report.mjs --replay <replay.json> [--json]     the frozen policy replay alone, from evidence
 //       `model-router-trial.mjs freeze` wrote (model-router-replay.mjs has its shape, policies and verdicts)
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { readQueue } from './batch-state.mjs';
 import { queueFile, stateDir } from './desk-env.mjs';
 import { bootstrap, middle95, seedOf } from './lever-stats.mjs';
@@ -393,10 +393,7 @@ export function renderPaired(r) {
   return out;
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const usage = () => { console.error('usage: model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]\n       model-router-report.mjs --replay <replay.json> [--json]'); process.exit(2); };
   const opt = {};

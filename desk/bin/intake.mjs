@@ -2054,35 +2054,23 @@ export function forget(key, state = E.stateDir()) {
   return true;
 }
 
-if (isMain(import.meta.url, process.argv[1])) {
-  const { EXIT, crashShowsPerson, describeCrash } = await import('./batch-state.mjs');
-  const [cmd, ...rest] = process.argv.slice(2);
-  const json = rest.includes('--json');
-  // An admit's tickets and the lines it has said (with --json, kept for the report): one that ends any other way than its own summary (a
-  // refused flag, a crash, an await nothing settles) still prints one as it exits.
-  let admitting = [];
-  const printed = [];
-  const print = (line) => { printed.push(line); console.log(line); };
-  process.on('exit', (code) => {
-    if (json || !admitting.length || printed.some((l) => l.startsWith('summary: '))) return;
-    print(cutOffSummary(admitting, printed));
-    if (!code) process.exitCode = EXIT.SHOW_PERSON;
-  });
-  crashShowsPerson((e) => (json ? console.log(JSON.stringify({ ran: false, error: describeCrash(e), lines: [`intake: failed: ${describeCrash(e)}`, ...(admitting.length ? [cutOffSummary(admitting, printed)] : [])] })) : console.error(`intake: ${describeCrash(e)}`)));
-  // Named before the arguments are checked, so a flag given no value is one more refusal that says what became of them.
-  if (cmd === 'admit') admitting = [...new Set(rest.filter((a) => E.SAFE_ID.test(a) && /^[A-Z][A-Z0-9]*-\d+$/.test(a)))];
-  readThrough(await readAsPass());
-  if (cmd === 'run') {
+// What each subcommand runs, given its arguments and the CLI's own: { json, usage, EXIT, print, printed,
+// admitting }, whose `admitting` an admit sets to its tickets.
+export const SUBCOMMANDS = {
+  async run(rest, { json }) {
     const r = await runIntake({ force: rest.includes('--force') });
     if (json) console.log(JSON.stringify(r));
     else console.log(r.lines.length ? r.lines.join('\n') : r.ran ? 'intake: nothing new' : 'intake: not run (no §3b Intake query, or not due)');
-  } else if (cmd === 'admit' && rest.filter((a) => !a.startsWith('--')).length > ['--by', '--into', '--base', '--assign'].filter((f) => rest.includes(f)).length) {
+  },
+  async admit(rest, cli) {
+    const { json, EXIT, print, printed } = cli;
+    if (rest.filter((a) => !a.startsWith('--')).length <= ['--by', '--into', '--base', '--assign'].filter((f) => rest.includes(f)).length) cli.usage();
     const byAt = rest.indexOf('--by');
     const intoAt = rest.indexOf('--into');
     const baseAt = rest.indexOf('--base');
     const assignAt = rest.indexOf('--assign');
     const keys = rest.filter((a, i) => !a.startsWith('--') && ![byAt, intoAt, baseAt, assignAt].some((at) => at >= 0 && i === at + 1));
-    admitting = [...new Set(keys)];
+    cli.admitting = [...new Set(keys)];
     const base = baseAt >= 0 ? rest[baseAt + 1] : null;
     const badBase = baseAt >= 0 && E.branchProblem(base);
     if (badBase) { console.error(`intake: --base wants a branch name (${badBase})`); process.exit(EXIT.SHOW_PERSON); }
@@ -2097,17 +2085,44 @@ if (isMain(import.meta.url, process.argv[1])) {
     if (json) console.log(JSON.stringify(r));
     else if (r.ran === false) r.lines.forEach(print);
     if (r.ran === false || r.refused.length) process.exitCode = EXIT.SHOW_PERSON;
-  } else if (cmd === 'push' && rest.filter((a) => !a.startsWith('--')).length === 1) {
+  },
+  async push(rest, { json, usage }) {
+    if (rest.filter((a) => !a.startsWith('--')).length !== 1) usage();
     const r = await pushTicket(rest.find((a) => !a.startsWith('--')));
     console.log(json ? JSON.stringify(r) : r.lines.join('\n'));
     process.exitCode = r.code;
-  } else if (cmd === 'readmit') {
+  },
+  async readmit(rest, { json }) {
     const r = await readmitCovered();
     console.log(json ? JSON.stringify(r) : r.lines.join('\n'));
-  } else if (cmd === 'forget' && rest[0] && E.SAFE_ID.test(rest[0])) {
+  },
+  forget(rest, { usage }) {
+    if (!rest[0] || !E.SAFE_ID.test(rest[0])) usage();
     console.log(forget(rest[0]) ? `intake: ${rest[0]} forgotten: the next intake triages it again if the query still finds it` : `intake: ${rest[0]} is not in the register`);
-  } else {
+  },
+};
+
+if (isMain(import.meta.url, process.argv[1])) {
+  const { EXIT, crashShowsPerson, describeCrash } = await import('./batch-state.mjs');
+  const [cmd, ...rest] = process.argv.slice(2);
+  const json = rest.includes('--json');
+  // An admit's tickets and the lines it has said (with --json, kept for the report): one that ends any other way than its own summary (a
+  // refused flag, a crash, an await nothing settles) still prints one as it exits.
+  const printed = [];
+  const print = (line) => { printed.push(line); console.log(line); };
+  const usage = () => {
     console.error('usage: intake.mjs run [--json] [--force] | intake.mjs push <TICKET> [--json] | intake.mjs readmit [--json] | intake.mjs forget <TICKET> | intake.mjs admit <TICKET>... [--by <who>] [--into <batch> | --base <branch>] [--session] [--front] [--until-release] [--draft-criteria] [--assign yes|no] [--json]');
     process.exit(EXIT.SHOW_PERSON);
-  }
+  };
+  const cli = { json, usage, EXIT, print, printed, admitting: [] };
+  process.on('exit', (code) => {
+    if (json || !cli.admitting.length || printed.some((l) => l.startsWith('summary: '))) return;
+    print(cutOffSummary(cli.admitting, printed));
+    if (!code) process.exitCode = EXIT.SHOW_PERSON;
+  });
+  crashShowsPerson((e) => (json ? console.log(JSON.stringify({ ran: false, error: describeCrash(e), lines: [`intake: failed: ${describeCrash(e)}`, ...(cli.admitting.length ? [cutOffSummary(cli.admitting, printed)] : [])] })) : console.error(`intake: ${describeCrash(e)}`)));
+  // Named before the arguments are checked, so a flag given no value is one more refusal that says what became of them.
+  if (cmd === 'admit') cli.admitting = [...new Set(rest.filter((a) => E.SAFE_ID.test(a) && /^[A-Z][A-Z0-9]*-\d+$/.test(a)))];
+  readThrough(await readAsPass());
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest, cli);
 }

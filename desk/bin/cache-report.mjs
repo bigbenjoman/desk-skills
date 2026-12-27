@@ -9,9 +9,9 @@
 // the decider, a triage pass or another control-plane caller (OPENINGS); an interactive session is
 // entrypoint `cli`; any other headless one in a configured repo's worktrees folder is a worker, in a
 // /desk-bench workspace a bench run; anything else is `other`. Sidechain requests are `subagent`, whoever called them.
-import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { localDay } from './batch-state.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { DECIDER_OPENING } from './decider.mjs';
@@ -653,16 +653,13 @@ export function windowsFromArgs(argv, now = Date.now()) {
   return Number.isFinite(from) && Number.isFinite(to) && to > from ? [{ name: 'window', from, to }] : null;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain && process.argv.includes('--json')) {
+const asCommand = isMain(import.meta.url, process.argv[1]);
+if (asCommand && process.argv.includes('--json')) {
   const i = process.argv.indexOf('--days');
   const days = i < 0 ? 14 : Number(process.argv[i + 1]);
   if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) { console.error(USAGE); process.exit(2); }
   console.log(JSON.stringify(callerView({ days, index: indexFile() })));
-} else if (isMain) {
+} else if (asCommand) {
   const windows = windowsFromArgs(process.argv.slice(2));
   if (!windows) { console.error(USAGE); process.exit(2); }
   const rep = cacheReport({ windows });

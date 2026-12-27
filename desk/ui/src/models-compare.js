@@ -42,6 +42,7 @@ export function paretoOf(points) {
 const DIFFERS = {
   version: 'their benchmark versions differ or aren’t given', source: 'they come from different benchmarks', basis: 'they weren’t all measured independently',
   harness: 'they were run in different tools', currency: 'their costs are in different currencies',
+  history: 'some are older, from an archived copy of their source',
 };
 export const differsText = (fields) => fields.map((f) => DIFFERS[f] ?? 'they weren’t measured alike');
 

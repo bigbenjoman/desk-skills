@@ -10,10 +10,10 @@
 //
 // Where the text comes from follows triage.sh: a tracker key from desk-jira, `issue-<n>` from gh, and
 // any other id from its ticket file under <state>/tickets/.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { stateDir, ticketKind, ghRepo } from './desk-env.mjs';
 import { inputsHash } from './not-now.mjs';
 import { collectAnswers, capBriefing } from './briefing.mjs';
@@ -120,28 +120,28 @@ export function liveChange(rec, key, opts = {}) {
   return { changed: now.hash !== rec?.inputs_hash, hash: now.hash };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+// What each subcommand runs, given its ticket and the state directory.
+export const SUBCOMMANDS = {
+  hash(key, state) {
+    const h = liveHash(key, { state });
+    if (h.why) { console.error(`${key}: inputs not read: ${h.why}`); process.exit(1); }
+    console.log(h.hash);
+  },
+  // The hash first (empty when unread), then what is recorded, each read as its own command would.
+  both(key, state) {
+    let h = ''; try { h = liveHash(key, { state }).hash ?? ''; } catch { h = ''; }
+    let r = ''; try { r = recordedFor(key, state); } catch { r = ''; }
+    process.stdout.write(`${h}\n${r}`);
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const at = args.indexOf('--state');
   const state = at >= 0 ? args[at + 1] : stateDir();
   const [cmd, key] = at >= 0 ? args.filter((a, i) => i !== at && i !== at + 1) : args;
-  if (!key || !['hash', 'both'].includes(cmd)) {
+  if (!key || !Object.hasOwn(SUBCOMMANDS, cmd)) {
     console.error('usage: triage-inputs.mjs hash|both <TICKET> [--state <dir>]');
     process.exit(2);
   }
-  if (cmd === 'both') {
-    // The hash first (empty when unread), then what is recorded, each read as its own command would.
-    let h = ''; try { h = liveHash(key, { state }).hash ?? ''; } catch { h = ''; }
-    let r = ''; try { r = recordedFor(key, state); } catch { r = ''; }
-    process.stdout.write(`${h}\n${r}`);
-  } else {
-    const h = liveHash(key, { state });
-    if (h.why) { console.error(`${key}: inputs not read: ${h.why}`); process.exit(1); }
-    console.log(h.hash);
-  }
+  SUBCOMMANDS[cmd](key, state);
 }

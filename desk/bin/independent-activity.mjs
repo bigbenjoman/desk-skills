@@ -22,9 +22,10 @@
 //   independent-activity.mjs run <spec.json>       one run, under its claim (independent-run.mjs starts it)
 //   independent-activity.mjs work <spec.json>      the claimed command itself
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { barFile, configValue, deskConfigRoot, deskHome, skillsDir } from './desk-env.mjs';
 import { checksBox } from './pass/codex-checks.mjs';
@@ -234,27 +235,33 @@ export function briefedAt(state, key, head) {
 }
 
 // ---- the command line --------------------------------------------------------------------------------
-async function cli([cmd, file, ...rest]) {
-  if (!['replay', 'run', 'work'].includes(cmd) || !file || rest.length) { console.error('usage: independent-activity.mjs replay <facts.json> | run <spec.json> | work <spec.json>'); return 2; }
-  let given;
-  try { given = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { console.error(`independent-activity: ${file} could not be read: ${e.message}`); return 2; }
-  if (cmd === 'replay') {
+// What each subcommand does with the JSON of the file it is given. -> exit code
+export const SUBCOMMANDS = {
+  replay(given) {
     for (const f of [].concat(given)) for (const a of ACTIVITIES) console.log(JSON.stringify(decideActivity(f, a)));
     return 0;
-  }
-  if (cmd === 'work') {
+  },
+  async run(given) {
+    mkdirSync(dirOf(given.state), { recursive: true });
+    let r;
+    try { r = await runActivity(given); } catch (e) { r = { ok: false, why: e.message, started: false }; }
+    if (r.started === false) writeJsonAtomic(refusedFile(given.state, given.key, given.activity), { at: new Date().toISOString(), head: given.head, why: r.why });
+    console.log(`${new Date().toISOString()} ${given.key} ${given.activity} at ${short(given.head)}: ${r.ok ? 'answered' : r.why}`);
+    return r.ok ? 0 : 1;
+  },
+  work(given) {
     const got = given.activity === 'checks' ? checksWork(given) : reviewWork(given);
     writeFileSync(given.out, JSON.stringify(got), { mode: 0o600 });
     return 0;
-  }
-  mkdirSync(dirOf(given.state), { recursive: true });
-  let r;
-  try { r = await runActivity(given); } catch (e) { r = { ok: false, why: e.message, started: false }; }
-  if (r.started === false) writeJsonAtomic(refusedFile(given.state, given.key, given.activity), { at: new Date().toISOString(), head: given.head, why: r.why });
-  console.log(`${new Date().toISOString()} ${given.key} ${given.activity} at ${short(given.head)}: ${r.ok ? 'answered' : r.why}`);
-  return r.ok ? 0 : 1;
+  },
+};
+
+async function cli([cmd, file, ...rest]) {
+  if (!Object.hasOwn(SUBCOMMANDS, cmd) || !file || rest.length) { console.error('usage: independent-activity.mjs replay <facts.json> | run <spec.json> | work <spec.json>'); return 2; }
+  let given;
+  try { given = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { console.error(`independent-activity: ${file} could not be read: ${e.message}`); return 2; }
+  return SUBCOMMANDS[cmd](given);
 }
 
-const isMain = (() => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 // Never a top-level await: run-claims.mjs says why.
-if (isMain) cli(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+if (isMain(import.meta.url, process.argv[1])) cli(process.argv.slice(2)).then((code) => { process.exitCode = code; });

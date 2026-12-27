@@ -43,9 +43,9 @@
 // Exit 0 done, 2 usage, 3 refused, 4 the claims cannot be read; `run` exits with its command's code.
 // Only independent-activity.mjs reserves one: starting coding runs under them is a switch of its own.
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { uptime } from 'node:os';
 import { parseArgs } from 'node:util';
 import { quarantined } from './base-quarantine.mjs';
@@ -491,6 +491,42 @@ function spendOf(v) {
   }));
 }
 
+const said = (r) => { if (r.ok) console.log(`${nameOf(r.claim)}: ${r.already ? 'had already ended' : r.claim.outcome}`); else console.error(`run-claims: refused: ${r.why}`); return r.ok ? EXIT_OK : EXIT_REFUSED; };
+
+// Each subcommand: how many arguments it takes, and what it does with that one, the options and the command
+// after --. -> exit code
+export const SUBCOMMANDS = {
+  reserve: { takes: 1, async does({ arg, opt }) {
+    if (!opt.owner) throw new ClaimUsageError('reserve needs --owner');
+    if (opt.pid != null && !/^[1-9]\d*$/.test(opt.pid)) throw new ClaimUsageError(`--pid is a process id, not "${opt.pid}"`);
+    let want;
+    try { want = JSON.parse(readFileSync(arg, 'utf8')); } catch (e) { throw new ClaimUsageError(`${arg} could not be read: ${e.message}`); }
+    const r = reserve(want, { read: await factsFor(want, opt.owner), pid: opt.pid ? Number(opt.pid) : process.ppid });
+    if (!r.ok) return said(r);
+    console.log(JSON.stringify({ token: r.token, ...r.claim }));
+    return EXIT_OK;
+  } },
+  run: { takes: 1, does({ arg, command }) {
+    if (!command.length) throw new ClaimUsageError('run takes the command to run after --');
+    return run(arg, command);
+  } },
+  finish: { takes: 1, does: ({ arg, opt }) => said(finish(arg, { from: opt.from, head: opt.head, spend: spendOf(opt.spend), read: branchHead })) },
+  release: { takes: 1, does: ({ arg, opt }) => said(release(arg, { reason: opt.reason, spend: spendOf(opt.spend), pid: process.ppid })) },
+  settle: { takes: 1, does: ({ arg, opt }) => said(settle(arg, { spend: spendOf(opt.spend) })) },
+  recover: { takes: 0, does() { for (const l of recover()) console.log(l); return EXIT_OK; } },
+  list: { takes: 0, does({ opt }) {
+    const rows = readClaims().claims.filter((c) => holding(c) || c.spend === null);
+    if (opt.json) { for (const c of rows) console.log(JSON.stringify(c)); return EXIT_OK; }
+    const now = Date.now();
+    for (const c of rows) {
+      const late = ['reserved', 'running', 'reconciling'].includes(c.state) && now - Date.parse(c.expires_at) > RECOVER_MS - TTL_MS;
+      console.log([tokenOf(c), c.state === 'ended' ? 'spend not known' : c.state, c.repo, c.branch, c.ticket, c.activity, c.head.slice(0, 9), late ? 'not reconciled within five minutes: is the supervisor running?' : c.why ?? ''].join('\t'));
+    }
+    if (!rows.length) console.log('no claims');
+    return EXIT_OK;
+  } },
+};
+
 async function cli(argv) {
   const [cmd, ...all] = argv;
   const dash = all.indexOf('--');
@@ -500,47 +536,15 @@ async function cli(argv) {
     ({ positionals: pos, values: opt } = parseArgs({ args: rest, allowPositionals: true, strict: true,
       options: { ...Object.fromEntries(['owner', 'pid', 'from', 'head', 'spend', 'reason'].map((k) => [k, { type: 'string' }])), json: { type: 'boolean' } } }));
   } catch (e) { throw new ClaimUsageError(e.message); }
-  const wanted = { reserve: 1, run: 1, finish: 1, release: 1, settle: 1, recover: 0, list: 0 }[cmd];
-  if (wanted === undefined) throw new ClaimUsageError(cmd ? `unknown command "${cmd}"` : 'which command?');
-  if (pos.length !== wanted) throw new ClaimUsageError(`${cmd} takes ${wanted ? 'one argument' : 'no argument'}`);
-  const said = (r) => { if (r.ok) console.log(`${nameOf(r.claim)}: ${r.already ? 'had already ended' : r.claim.outcome}`); else console.error(`run-claims: refused: ${r.why}`); return r.ok ? EXIT_OK : EXIT_REFUSED; };
-  if (cmd === 'reserve') {
-    if (!opt.owner) throw new ClaimUsageError('reserve needs --owner');
-    if (opt.pid != null && !/^[1-9]\d*$/.test(opt.pid)) throw new ClaimUsageError(`--pid is a process id, not "${opt.pid}"`);
-    let want;
-    try { want = JSON.parse(readFileSync(pos[0], 'utf8')); } catch (e) { throw new ClaimUsageError(`${pos[0]} could not be read: ${e.message}`); }
-    const r = reserve(want, { read: await factsFor(want, opt.owner), pid: opt.pid ? Number(opt.pid) : process.ppid });
-    if (!r.ok) return said(r);
-    console.log(JSON.stringify({ token: r.token, ...r.claim }));
-    return EXIT_OK;
-  }
-  if (cmd === 'run') {
-    if (!command.length) throw new ClaimUsageError('run takes the command to run after --');
-    return run(pos[0], command);
-  }
-  const spend = spendOf(opt.spend);
-  if (cmd === 'finish') return said(finish(pos[0], { from: opt.from, head: opt.head, spend, read: branchHead }));
-  if (cmd === 'release') return said(release(pos[0], { reason: opt.reason, spend, pid: process.ppid }));
-  if (cmd === 'settle') return said(settle(pos[0], { spend }));
-  if (cmd === 'recover') { for (const l of recover()) console.log(l); return EXIT_OK; }
-  const rows = readClaims().claims.filter((c) => holding(c) || c.spend === null);
-  if (opt.json) { for (const c of rows) console.log(JSON.stringify(c)); return EXIT_OK; }
-  const now = Date.now();
-  for (const c of rows) {
-    const late = ['reserved', 'running', 'reconciling'].includes(c.state) && now - Date.parse(c.expires_at) > RECOVER_MS - TTL_MS;
-    console.log([tokenOf(c), c.state === 'ended' ? 'spend not known' : c.state, c.repo, c.branch, c.ticket, c.activity, c.head.slice(0, 9), late ? 'not reconciled within five minutes: is the supervisor running?' : c.why ?? ''].join('\t'));
-  }
-  if (!rows.length) console.log('no claims');
-  return EXIT_OK;
+  if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new ClaimUsageError(cmd ? `unknown command "${cmd}"` : 'which command?');
+  const { takes, does } = SUBCOMMANDS[cmd];
+  if (pos.length !== takes) throw new ClaimUsageError(`${cmd} takes ${takes ? 'one argument' : 'no argument'}`);
+  return does({ arg: pos[0], opt, command });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
 // Never a top-level await: factsFor imports models-store.mjs, which imports this file through usage-ledger.mjs,
 // so it would wait on itself and the command would exit 13.
-if (isMain) cli(process.argv.slice(2)).catch((e) => {
+if (isMain(import.meta.url, process.argv[1])) cli(process.argv.slice(2)).catch((e) => {
   if (!(e instanceof ClaimUsageError || e instanceof ClaimStoreError)) throw e;
   console.error(`run-claims: ${e.message}`);
   if (e instanceof ClaimUsageError) console.error(USAGE);

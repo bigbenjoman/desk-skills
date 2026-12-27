@@ -41,7 +41,7 @@ EOF
 # state folder named, its lock is the standing batch's, and with --all-batches it is the repo's.
 # shellcheck source=link_bin.sh
 . "$S/link_bin.sh"
-cp "$B/installed.mjs" "$T/bin/"
+cp "$B/installed.mjs" "$B/is-main.mjs" "$T/bin/"
 link_bin "$B" "$T/bin"
 cat > "$T/bin/merge-driver.sh" <<EOF
 #!/usr/bin/env bash
@@ -137,7 +137,7 @@ head_sha="$four_sha"
 # relC with no release.json. `current` links to relB, as install.sh leaves it.
 RH="$T/relhome"
 for r in relA relB relC; do
-  mkdir -p "$RH/releases/$r/bin"; cp "$B/installed.mjs" "$RH/releases/$r/bin/"
+  mkdir -p "$RH/releases/$r/bin"; cp "$B/installed.mjs" "$B/is-main.mjs" "$RH/releases/$r/bin/"
   link_bin "$B" "$RH/releases/$r/bin"
 done
 printf '{"commit":"aaa1","release":"relA"}\n' > "$RH/releases/relA/release.json"

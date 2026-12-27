@@ -15,9 +15,9 @@
 //   facts     [{line, text}]: the status, priority and size lines desk-jira refuses in a body
 // Prints one `blocking: …` or `advisory: …` line per finding (or a JSON array with --json) and exits
 // 1 when any is blocking, 0 otherwise, 2 on unreadable input.
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { cutText } from './cut-text.mjs';
 import { FIGMA_URL, baseRef, checkTicket, designDir, refsFor, sections } from './desk-design.mjs';
 import { configValue, isNone, stateDir } from './desk-env.mjs';
@@ -345,12 +345,7 @@ export function designRoot() {
   return { root, dir, ref: baseRef(root) };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   let t;
   try { t = JSON.parse(readFileSync(0, 'utf8')); } catch (e) { console.error(`ticket-lint: unreadable ticket JSON on stdin: ${e.message}`); process.exit(2); }
   const findings = lintTicket(t, designRoot());

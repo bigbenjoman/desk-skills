@@ -1,6 +1,7 @@
 // The frame every Desk screen sits in (screen-spec §2.1-2.5): the 40 px title bar, the sidebar (232 px,
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useKeptOrder } from './boards.jsx';
 import { AsOf, Field } from './loading.jsx';
 import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
@@ -294,21 +295,7 @@ function Counts({ running, needs, on }) {
   );
 }
 
-// `rows` in the order the window already shows them (`was`, the ids drawn last), new ones after them. The
-// server lists repos, and each repo's batches, by newest pass, then by what needs you, so a changed count
-// would otherwise move the rows; each window starts from the server's own order.
-function keptOrder(rows, was) {
-  const at = new Map(was.map((id, i) => [id, i]));
-  const place = (r) => at.get(r.id) ?? was.length;
-  return [...rows].sort((a, b) => place(a) - place(b));
-}
-function useKeptOrder(rows) {
-  const was = useRef([]);
-  const out = keptOrder(rows, was.current);
-  useEffect(() => { was.current = out.map((r) => r.id); });
-  return out;
-}
-// The same for a list drawn once per repo: `children` draws the rows it is given.
+// useKeptOrder for a list drawn once per repo: `children` draws the rows it is given.
 const KeptOrder = ({ rows, children }) => children(useKeptOrder(rows));
 
 // The repos folded in the sidebar, kept across relaunches as their ids: a repo not listed is open.

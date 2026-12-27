@@ -119,6 +119,8 @@
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs) and each repo's
 // unblock map (unblock-refresh.mjs), and the first of a UTC day records each subscription's quota use (quota-snapshot.mjs).
+// The first of a local day on this computer builds the Models screen's routes (models-routes.mjs),
+// and once a week one looks for coding scores in Common Crawl's archive (models-archive.mjs).
 // After intake, a tick not pinned to one batch runs the hourly promises check (promiseCheck): a needs-you
 // item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
@@ -222,7 +224,10 @@ import { recover } from './run-claims.mjs';
 import { recordCalls, recordDebits } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
+import { archiveDue, routesDue } from './models-owner.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
+import { asker } from './subcommands.mjs';
+import { supervisorUsage } from './supervisor-commands.mjs';
 import { appendTick, appendTrimmed, killedPass, lockOutcome, nextWake, unchangedTick } from './supervisor-ticks.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1150,10 +1155,13 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   // After the passes and the maps, which leave the evidence it reads: before them, the first round after the
   // computer slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence
   // is still to come.
+  // A computer's first look in the archive is made before that check asks for it.
+  modelsArchive(batches[0].state);
   if (!named && ran) promiseCheck(batches[0].state, start);
   roadmapSync(batches[0].state);
   // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
   quotaSnapshot(batches[0].state);
+  modelsRoutes(batches[0].state);
   try { stalledRepos(batches[0].state); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
@@ -1387,6 +1395,12 @@ const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.
 const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
 // The roadmap page's per-ticket measures (§4 Roadmap page), after the levers view they are read from.
 const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
+// Which scored models the subscriptions offer, for the desk app's Models screen, and what Artificial Analysis's free feed
+// lists, once a local day per computer.
+const modelsRoutes = (standing) => { if (routesDue()) dailyRun(standing, 'models routes', 'models-routes.mjs', 5 * 60 * 1000); };
+// The coding scores Common Crawl's archive holds, for the same screen: a look a week after the last one completed, on
+// this computer, whose slow index can take a few minutes.
+const modelsArchive = (standing) => { if (archiveDue()) dailyRun(standing, 'models archive', 'models-archive.mjs', 5 * 60 * 1000); };
 
 // The machine's load record (machine-load.mjs loadTick): a sample at most every 5 minutes, shared by every
 // repo's supervisor, and each finished hour rolled up. Only a failure is logged. AUTOPILOT_MACHINE_LOAD=off
@@ -2446,21 +2460,21 @@ function status() {
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
+const is = asker(cmd, { print: cmd === '--subcommands' });
 try {
-  if (cmd === 'install') {
+  if (is('install')) {
     const i = rest.indexOf('--interval');
     const n = i < 0 ? lastInterval() : Number(rest[i + 1]);
     if (!validInterval(n)) die(`--interval wants whole seconds, at least ${MIN_INTERVAL}`, 2);
     install(n, rest.includes('--reload'));
-  } else if (cmd === 'uninstall') { recordInterval(); uninstall(); }
-  else if (cmd === 'status') status();
-  else if (cmd === 'tick') {
+  } else if (is('uninstall')) { recordInterval(); uninstall(); }
+  else if (is('status')) status();
+  else if (is('tick')) {
     if (rest.includes('--foreground')) {
       backgroundGh();
       const owed = checksOwed(), installed = isInstalled();
       interval(rest.includes('--due'));
       awaitCheck(owed, installed);
     } else tick();
-  }
-  else die('usage: supervisor.mjs install [--interval <s>] [--reload] | uninstall | status | tick [--foreground]', 2);
+  } else die(supervisorUsage(), 2);
 } catch (e) { die(describeCrash(e)); }

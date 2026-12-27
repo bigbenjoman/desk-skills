@@ -10,8 +10,8 @@
 // a malformed row, and a config directory that does not exist.
 // Usage is exit 2; otherwise gh's own exit status.
 import { spawnSync } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { statSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
 import { reviewAccount, ghRepo } from './desk-env.mjs';
 
 const USAGE = 'usage: review-post.mjs <pr> --repo <owner/name> --body-file <report> [--comment]';
@@ -61,10 +61,7 @@ export function accountEnv(account, env = process.env) {
   return { ...rest, GH_CONFIG_DIR: account.dir };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const o = parseArgs(process.argv.slice(2));
   if (o.usage) { console.error(`review-post: ${o.usage}\n${USAGE}`); process.exit(2); }
   if (o.refused) { console.error(`review-post: refused, nothing posted: ${o.refused}`); process.exit(1); }

@@ -42,11 +42,11 @@
 // standard errors are more than LOOSE (5%) of it: few of its tokens reached the reading (claude caches
 // nearly all input, so fresh input is the usual one), and a reader should not lean on it. Fitting one
 // login keeps the others.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as Q from './bench-quota.mjs';
 import { PROBE_ARGS, probeEnv, usageDir } from './usage-probe.mjs';
 import { weightsPath } from './usage-files.mjs';
@@ -353,27 +353,30 @@ const fitLines = (fit) => [
   `per chunk ${fit.per_chunk} points; rms ${fit.rms} points over ${fit.chunks} chunks (${WEIGHT_UNIT})`,
 ];
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  run(rest) {
+    const o = parseArgs(rest);
+    const login = namedLogin(o.login);
+    if (!login) throw new Error(`refusing to start: no Claude login named ${o.login}`);
+    const r = calibrate({ login, arms: o.arms, rounds: o.rounds, calls: o.calls, gapMs: o.gapS * 1000, drift: o.drift, log: (l) => console.log(l) });
+    if (r.why) console.log(r.why);
+    if (r.unfit) console.log(r.unfit);
+    if (r.fit) { for (const l of fitLines(r.fit)) console.log(l); console.log(`weights written to ${weightsPath()} for login ${login.name}`); }
+    if (r.file) console.log(`run file: ${r.file}`);
+    process.exit(r.outcome === 'fitted' ? 0 : 1);
+  },
+  fit(rest) {
+    if (rest.length !== 1) throw new Error(USAGE);
+    const fit = fitWeights(readRun(rest[0]).filter((l) => l.type === 'chunk'));
+    if (fit.why) { console.error(`no fit: ${fit.why}`); process.exit(1); }
+    for (const l of fitLines(fit)) console.log(l);
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
-    if (cmd === 'fit') {
-      if (rest.length !== 1) throw new Error(USAGE);
-      const fit = fitWeights(readRun(rest[0]).filter((l) => l.type === 'chunk'));
-      if (fit.why) { console.error(`no fit: ${fit.why}`); process.exit(1); }
-      for (const l of fitLines(fit)) console.log(l);
-    } else if (cmd === 'run') {
-      const o = parseArgs(rest);
-      const login = namedLogin(o.login);
-      if (!login) throw new Error(`refusing to start: no Claude login named ${o.login}`);
-      const r = calibrate({ login, arms: o.arms, rounds: o.rounds, calls: o.calls, gapMs: o.gapS * 1000, drift: o.drift, log: (l) => console.log(l) });
-      if (r.why) console.log(r.why);
-      if (r.unfit) console.log(r.unfit);
-      if (r.fit) { for (const l of fitLines(r.fit)) console.log(l); console.log(`weights written to ${weightsPath()} for login ${login.name}`); }
-      if (r.file) console.log(`run file: ${r.file}`);
-      process.exit(r.outcome === 'fitted' ? 0 : 1);
-    } else throw new Error(USAGE);
+    if (!Object.hasOwn(SUBCOMMANDS, cmd)) throw new Error(USAGE);
+    SUBCOMMANDS[cmd](rest);
   } catch (e) { console.error(e.message); process.exit(2); }
 }

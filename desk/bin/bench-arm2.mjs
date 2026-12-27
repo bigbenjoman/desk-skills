@@ -36,6 +36,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { armEnv, armOrder, both, deskEnv, loadBenchTasks, makeCheckout, parseArgs as benchArgs, printBench, readRepo, runClaude, spendGuard, writeSettings } from './bench.mjs';
 import { noMerge } from './bench-arm1.mjs';
 import { runCodex } from './bench-arm3.mjs';
@@ -43,6 +44,7 @@ import { haveCommit } from './bench-build.mjs';
 import { loadRun, notComparable } from './bench-report.mjs';
 import { barFile, parseCodexReview, skillsDir } from './desk-env.mjs';
 import { parseFindings } from './seat-answer.mjs';
+import { pick } from './subcommands.mjs';
 import { parseAgent } from './worker-agents.mjs';
 import * as Q from './bench-quota.mjs';
 
@@ -509,31 +511,34 @@ export function markFinding(out, id, mark) {
   return hit;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
+// What each subcommand runs, given its arguments; '' with none named.
+export const SUBCOMMANDS = {
+  '': (argv) => printBench(runArm2(parseArgs(argv), (m) => console.error(m))),
+  seed(argv) {
+    for (const s of writeSeeds(parseSeedArgs(argv), (m) => console.error(m))) {
+      console.log(`${s.task}: ${s.planted} seed(s) planted${s.kept ? ' (kept)' : ''}`);
+      for (const k of s.skipped) console.log(`  skipped ${k.finding.file}:${k.finding.line}: ${k.why}`);
+    }
+  },
+  report(argv) {
+    const { out, rest } = parseReportArgs(argv);
+    noneLeft(rest);
+    const { path, text } = writeReport(out);
+    process.stdout.write(text);
+    console.log(`report: ${path}`);
+  },
+  mark(argv) {
+    const { out, rest } = parseReportArgs(argv);
+    if (rest.length !== 2) throw new Error('usage: bench-arm2.mjs mark --tasks <file.json> [--out <dir>] <finding id> real|false-alarm');
+    const { finding } = markFinding(out, rest[0], rest[1]);
+    console.log(`${rest[0]} marked ${rest[1]}: ${finding.title}`);
+  },
+};
 
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
-    const [cmd, ...argv] = process.argv.slice(2);
-    if (cmd === 'seed') {
-      for (const s of writeSeeds(parseSeedArgs(argv), (m) => console.error(m))) {
-        console.log(`${s.task}: ${s.planted} seed(s) planted${s.kept ? ' (kept)' : ''}`);
-        for (const k of s.skipped) console.log(`  skipped ${k.finding.file}:${k.finding.line}: ${k.why}`);
-      }
-    } else if (cmd === 'report') {
-      const { out, rest } = parseReportArgs(argv);
-      noneLeft(rest);
-      const { path, text } = writeReport(out);
-      process.stdout.write(text);
-      console.log(`report: ${path}`);
-    } else if (cmd === 'mark') {
-      const { out, rest } = parseReportArgs(argv);
-      if (rest.length !== 2) throw new Error('usage: bench-arm2.mjs mark --tasks <file.json> [--out <dir>] <finding id> real|false-alarm');
-      const { finding } = markFinding(out, rest[0], rest[1]);
-      console.log(`${rest[0]} marked ${rest[1]}: ${finding.title}`);
-    } else printBench(runArm2(parseArgs(process.argv.slice(2)), (m) => console.error(m)));
+    const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+    run(rest);
   } catch (e) {
     console.error(e.message);
     process.exit(2);
