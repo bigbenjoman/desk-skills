@@ -341,7 +341,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   t('#902 a review that yields no call keeps its hold, as one whose inline comments GitHub did not give does (DS-2016 AC4)', j([applied(noList).length, noList.find((a) => a.type === 'gate-hold')?.on]), j([0, true]));
   const again = drive(s, { ...unlisted, reads: () => reads() });
   t('DS-2016 AC1 one listing nothing is posted again by a review worker, out of draft, read live first', j([applied(again)[0]?.call?.fix?.relist, applied(again)[0]?.call?.fix?.ready, again.some((a) => a.type === 'feedback' && a.fresh)]), j([true, true, true]));
-  const twice = drive(snap([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), verdictPr]], base), { ...unlisted, reads: () => reads() });
+  const twice = drive(snap([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), verdictPr]], { ...base, reviewer: s.reviewer }), { ...unlisted, reads: () => reads() });
   t('DS-2016 AC3 after that try it is the person\'s, saying so', applied(twice)[0]?.call?.why, 'its review was posted again and still lists nothing desk can read for 1 P0');
   const ungated = drive(snap([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), pr([ok('tests')])]]), { ...unlisted, reads: () => reads() });
   t('DS-2016 AC3 so is a green ready PR\'s, with no merge grant', applied(ungated)[0]?.call?.why, 'its review was posted again and still lists nothing desk can read for 1 P0');
@@ -350,7 +350,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   const besideOf = (s1) => applied(drive(s1, beside))[0]?.call?.why;
   const both = "its review was posted again and still lists nothing desk can read for 2 P2; review gaps only you can settle: PERSON'S CALL · AC2: \"x\" — only the person can settle it";
   t('DS-2016 AC3 beside a gap only the person settles, a ready PR\'s reason says both, held by its reviewer check or not',
-    j([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), verdictPr], [tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), pr([ok('tests')])]].map((x, i) => besideOf(i ? snap([x]) : snap([x], base)))), j([both, both]));
+    j([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), verdictPr], [tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), pr([ok('tests')])]].map((x, i) => besideOf(i ? snap([x]) : snap([x], { ...base, reviewer: s.reviewer })))), j([both, both]));
   const gateOnly = drive(s, { feedback: { ...fb, review: null, gateReview: unlisted.feedback.review }, reads: () => reads() });
   t('DS-2016 a gate reviewer\'s own review is never posted again by desk', applied(gateOnly).length, 0);
   const p0 = { id: 'R4', verdict: { p0: '1', p1: '0' }, body: '### P0 (1)\n- src/a.ts:3 the refund rollback deletes the event' };

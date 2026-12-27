@@ -42,12 +42,12 @@ export function unreadableDraft(r, t, reads, review, lead, gaps = []) {
     comments: () => (comments ??= reads?.reviewComments ? reads.reviewComments(r, review.id) : []) };
   const unlisted = unlistedIn(at);
   const link = () => linkOf(r, t, reads, review);
-  if (comments === null) return { desk: true, need: `${lead}. The review's inline comments could not be fetched from GitHub, so desk sends no worker for what only they may list: read it on the PR, ${link()}, or wait for the next pass, which tries GitHub again.` };
+  if (comments === null) return { desk: true, need: `${lead}. The review's inline comments could not be fetched from GitHub, so desk sends no worker for what only they may list. Read it on the PR, ${link()}, or wait; the next pass tries GitHub again.` };
   if (!unlisted) return { need: null, comments };
   if (relistedAt(t, at.head)) return { need: unreadableNeed(lead, unlisted, link(), gaps), comments };
   if (!relistFix(t, at)) return { need: null, comments };
   const inline = comments && !reads?.reviewComments ? ' If its inline comments list them, they go to a fix worker instead.' : '';
-  return { desk: true, comments, need: `${lead}, but the review does not list with a file:line, or under a gaps heading, ${unlisted} its verdict counts: ${link()}. Nothing is needed from you yet: the next pass sends one review worker to post it again with each one listed.${inline}` };
+  return { desk: true, comments, need: `${lead}, but the review does not list with a file:line, or under a gaps heading, ${unlisted} its verdict counts: ${link()}. Nothing is needed from you yet; the next pass sends one review worker to post it again with each one listed.${inline}` };
 }
 
 // A ready PR's need where its stuck reason `why` says that (fix-tries.mjs unreadableCall), else null.

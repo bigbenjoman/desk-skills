@@ -684,6 +684,8 @@ check "DS-414 the review try keeps the findings it quoted, so a later review can
 check "DS-281 AC1 and it is not undrafted" '! grep -q "^pr ready 721" "$T/gh-calls"'
 check "DS-2016 AC1 a review counting a P2 it lists nowhere goes to one review worker, which posts it again" \
   '[ "$(field R-2 state)" = "\"triaged\"" ] && [ "$(field R-2 fix.kind)" = "\"rereview\"" ] && [ "$(field R-2 fix_tries | jq -c "[.[].relist]")" = "[true]" ] && echo "$out" | grep -q "review try 1 of 1: R-2 requeued for PR #722 — review its head: its verdict there counts 1 P2 that the review lists nowhere desk can read"'
+# R-2's review worker is done, which leaves a worker slot for R-1's fix worker below.
+q set R-2 state=done session_id=null result.pr=722; q set R-2 "fix.finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 check "DS-384 AC1 a checks try leaves a review fix its own tries: the review try is try 1 of 2" '[ "$(field R-3 fix.try)" = 1 ] && [ "$(field R-3 fix_tries | jq -r ".[1].kind")" = review ]'
 check "DS-281 AC5 after 2 review fix tries and the diagnosis try it is not requeued again, and is recorded stuck, naming the finding (DS-335 AC2)" \
   '[ "$(field R-4 state)" = "\"done\"" ] && [ "$(field R-4 fix_tries | jq length)" = 3 ] && [ "$(field R-4 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12         second currency formatter (after the diagnosis try at 222222222222)" ]'
