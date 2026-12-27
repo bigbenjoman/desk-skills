@@ -121,4 +121,28 @@ check "#1940 the other hold is untouched" '[ "$(field U-2 state)" = "\"parked\""
 q hold U-2 --until "acme/web has 3 running" --reason "after web's three"
 check "#1940 a ticket already held on a condition is held again on the new one" '[ "$(field U-2 held_until)" = "\"acme/web has 3 running\"" ] && [ "$(field U-2 held_reason)" = "\"after web'"'"'s three\"" ]'
 
+# DS-2019: a PR the person put back to draft, held until another PR merges.
+for k in H-1 H-2 H-3; do q add "$k"; done
+draft(){ q set "$1" state=done "result.pr=$2" "pr_status={\"pr\":$2,\"state\":\"OPEN\",\"isDraft\":true}" "$3"; }
+draft H-1 21 'undraft={"call":"held","why":"it was put back to draft by ben","pr":21}'
+draft H-2 22 'undraft={"call":"held","why":"it was put back to draft by ben","pr":22}'
+draft H-3 23 'undraft={"call":"wait","why":"checks still running","pr":23}'
+mkdir -p "$HOME/.config/desk/repos/acme__web"; sed 's/acme\/widgets/Acme\/web/' "$T/config.md" > "$HOME/.config/desk/repos/acme__web/config.md"
+holds(){ out=$(node "$B/queue.mjs" hold "$1" --until "$2" --reason "web ships first" 2>&1); rc=$?; }
+holds H-1 "acme/web#9 merged"
+check "DS-2019 AC1 a held draft is held until another configured repo's PR merges, and stays done" '[ $rc = 0 ] && [ "$(field H-1 draft_hold.repo)" = "\"Acme/web\"" ] && [ "$(field H-1 draft_hold.n)" = 9 ] && [ "$(field H-1 draft_hold.pr)" = 21 ] && [ "$(field H-1 state)" = "\"done\"" ] && [ "$(field H-1 park)" = null ]'
+check "DS-2019 AC3 with standing-undraft not yes, it says the PR comes back to the person" 'grep -q "H-1: PR #21 held in draft until Acme/web#9 merges: web ships first. It then comes back to you to undraft" <<< "$out"'
+holds H-2 "acme/widgets#21 merged"
+check "DS-2019 AC1 a PR of this repo is taken too" '[ $rc = 0 ] && [ "$(field H-2 draft_hold.repo)" = "\"acme/widgets\"" ]'
+holds H-1 "acme/widgets#22 merged"
+check "DS-2019 a hold that would wait on itself through another is refused, and the one there kept" '[ $rc != 0 ] && grep -q "neither would ever be released" <<< "$out" && [ "$(field H-1 draft_hold.n)" = 9 ]'
+holds H-1 "acme/widgets#21 merged"
+check "DS-2019 so is one on its own PR" '[ $rc != 0 ] && [ "$(field H-1 draft_hold.n)" = 9 ]'
+holds H-1 "acme/nowhere#3 merged"
+check "DS-2019 a repo with no desk config is refused" '[ $rc != 0 ] && grep -q "acme/nowhere has no desk config on this computer" <<< "$out" && [ "$(field H-1 draft_hold.n)" = 9 ]'
+holds H-3 "acme/web#9 merged"
+check "DS-2019 a draft the person did not put back takes no such hold" '[ $rc != 0 ] && grep -q "holds only a PR you put back to draft" <<< "$out" && [ "$(field H-3 draft_hold)" = null ]'
+holds U-2 "acme/web#9 merged"
+check "DS-2019 nor does a ticket with no PR" '[ $rc != 0 ] && [ "$(field U-2 draft_hold)" = null ]'
+
 echo "$PASS checks passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

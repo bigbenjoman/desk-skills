@@ -145,6 +145,7 @@ import {
   concurrencyLimits,
   configValue,
   configValues,
+  configuredRepos,
   deskHome,
   ghRepo,
   githubHandle,
@@ -152,6 +153,7 @@ import {
   memStatusLine,
   permission,
   permissionKey,
+  permissionOrUnset,
   personInputLabels,
   personStepLabels,
   queueFile,
@@ -186,6 +188,14 @@ import {
   tryLockFile,
   unlock,
 } from './dir-lock.mjs';
+import {
+  MERGED_FORM,
+  heldDraft,
+  holdLoops,
+  parseMerged,
+  refOf,
+  sameRepo,
+} from './draft-hold.mjs';
 import { fixClass } from './failure-class.mjs';
 import {
   addFindings,
@@ -413,12 +423,29 @@ const QUEUE = queueFile();
 // (pass/parks.mjs decideUntilHolds). Nobody is asked: desk-q shows it waiting, `held: <reason>`. A ticket
 // already held this way is held again on the new condition and reason. A repo with no batch folder here
 // would never be counted, so it is refused.
-const HOLD_UNTIL_USAGE = `queue.mjs hold <TICKET> --until "<condition>" --reason "<why>", the condition ${UNTIL_FORMS}`;
+const HOLD_UNTIL_USAGE = `queue.mjs hold <TICKET> --until "<condition>" --reason "<why>", the condition ${UNTIL_FORMS}, or on a PR you put back to draft, ${MERGED_FORM}`;
+// The same command on a done ticket whose PR the person put back to draft, the condition `<owner/name>#<n>
+// merged`: the hold is kept on the ticket (draft-hold.mjs `draft_hold`), and each pass reads that PR.
+function holdDraft(q, key, ref, reason) {
+  const t = ticket(q, key), here = hereRepo(), n = prStatusOf(t)?.pr;
+  const nothing = 'Nothing was changed';
+  if (!heldDraft(t)) throw new Error(`hold --until "${refOf(ref)} merged" holds only a PR you put back to draft, and ${key} has ${n == null ? 'no PR a pass has read' : `PR #${n}, which the last pass did not read as one`}: put it back to draft (gh pr ready <n> --undo), and hold it once a pass has read it. ${nothing}`);
+  const repo = [here, ...configuredRepos(undefined, { tolerant: true }).map((r) => r.ghRepo)].find((x) => x && sameRepo(x, ref.repo));
+  if (!repo) throw new Error(`hold --until: ${ref.repo} has no desk config on this computer, so no pass could be sure to read its PRs: name a PR of a configured repo. ${nothing}`);
+  const to = { repo, n: ref.n };
+  if (holdLoops(q.tickets, key, to, here)) throw new Error(`hold --until: ${refOf(to)} is ${key}'s own PR, or is held until it merges, so neither would ever be released. ${nothing}`);
+  t.draft_hold = { pr: n, ...to, reason, at: new Date().toISOString() };
+  t.updated_at = t.draft_hold.at;
+  save(q);
+  console.log(`${key}: PR #${n} held in draft until ${refOf(to)} merges: ${reason}. ${permissionOrUnset('standing-undraft') === 'yes' ? 'The next pass after that takes it on, and it leaves draft once its checks and review allow' : 'It then comes back to you to undraft, as config §3 standing-undraft is not yes'}. To end the hold sooner, undraft the PR, or queue.mjs set ${key} draft_hold=null puts it back on your list`);
+}
 function holdUntil(q, args) {
   const flag = (f) => { const i = args.indexOf(f); return i >= 0 ? String(args[i + 1] ?? '').trim() : ''; };
   const rest = args.filter((a, i) => !['--until', '--reason'].includes(a) && !['--until', '--reason'].includes(args[i - 1]));
   const [key] = rest, until = flag('--until'), reason = flag('--reason').replace(/\s+/g, ' ');
   if (!key || rest.length !== 1 || !until || !reason) throw new Error(`usage: ${HOLD_UNTIL_USAGE}`);
+  const merged = parseMerged(until);
+  if (merged) { holdDraft(q, key, merged, reason); return; }
   const p = parseUntil(until);
   if (!p.ok) throw new Error(`hold --until: ${p.why}. Nothing was changed`);
   const repoDir = p.cond.kind === 'running' ? join(deskHome(), 'repos', p.cond.slug) : null;

@@ -403,6 +403,7 @@ import {
   readDecisions,
   repoCheckinTimes,
 } from './digest.mjs';
+import { BODY_REASON } from './draft-hold.mjs';
 import {
   batchSkip,
   lightLoopRuns,
@@ -517,6 +518,7 @@ import {
 } from './needs-you-copies.mjs';
 import {
   draftReviewOf,
+  heldItem,
   offHeadNeed,
   offHeadNow,
   offHeadResume,
@@ -2977,12 +2979,7 @@ function itemFor(r, x, reads, finds) {
     return { kind: 'base-push', need: `${base} is behind ${source}, and config §3 batch-base-push is "ask", so no pass merges ${source} into it: approve it once for this batch${starts ? `.${starts}` : ''}`,
       actions: [['approve', `it is only code: the next pass merges ${source} into ${base} and pushes it, and every later sync in this batch runs without asking`], ['not-now']] };
   }
-  if (heldDraft(t)) {
-    const n = t.result.pr;
-    return { kind: 'held', need: `you put PR #${n} back to draft, so nothing undrafts or merges it: undraft it to release it (gh pr ready ${n} --repo ${r.slug.replace('__', '/')})`, note: doneNote(t),
-      actions: [['undraft', 'you put it back to draft, so desk undrafts it only on your word: undraft runs gh pr ready for you, then reads the PR on GitHub there and then: out of draft, it is released and the merge driver takes it on; still a draft, it stays on your list with that note'],
-        ['done', null, 'if you undrafted it yourself, done reads it on GitHub there and then: out of draft, it is released; still a draft, it stays on your list with that note'], ['not-now']] };
-  }
+  if (heldDraft(t)) return { ...heldItem(t, r.slug.replace('__', '/')), note: doneNote(t) };
   // An unmerged PR: only the person's step on GitHub moves it. A draft whose review left gaps also
   // takes their call on them, which a worker on the PR carries out.
   if (x.pr) {
@@ -4185,6 +4182,8 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
       if (!g.ok) return say(false, `GitHub refused to undraft PR #${pr} (${g.out}), so it stays a draft and on your list.`);
       return prDone();
     }
+    // The same PR held until the one its body names merges, by the command its item shows.
+    case 'hold': { const h = queueCmd(r, ['hold', ticket, '--until', `${x.t.undraft.first} merged`, '--reason', BODY_REASON]); return h.ok ? say(true, h.out) : say(false, `hold refused: ${h.out}`); }
     // Nothing spawns from a drop, so it is made here whoever runs the batch.
     case 'drop': { const q = queueCmd(r, ['drop', ticket]); return q.ok ? say(true, `${q.out} (queue.mjs drop); Jira is left as it is.`) : say(false, `drop refused: ${q.out}`); }
     case 'open': {
