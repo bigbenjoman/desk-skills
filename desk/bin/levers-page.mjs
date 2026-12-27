@@ -488,7 +488,7 @@ const WHAT = Object.freeze({
   'finder-model': 'Runs the review’s Claude finders on another model.',
   'worker-model': 'Runs a ticket’s workers on another model.',
   'text-model': 'Writes a ticket’s PR and ticket comment on another model.',
-  'rereview-seats': 'Re-reviews with only the seats that have something left to check.',
+  'rereview-seats': 'Re-reviews with correctness, security, requirements, Codex and any seat with an open finding.',
   'command-chaining': 'Has workers run steps that follow on from each other, such as commit then push, in one command.',
   meter: 'Shows a worker its turns, context, cost and time so far after each tool call.',
   'question-handling': 'Changes how a worker handles a question before it parks.',

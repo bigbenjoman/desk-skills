@@ -29,11 +29,13 @@
 // Each settled one adds a row to <state>/investigator.jsonl and a line to the batch notes with its
 // session's cost, as the decider's sessions do. One whose result carries a `digest` text (no cause, a
 // case for a higher priority, a failure or a time-out) is listed by the check-in digest until cleared.
+// One that started no work (no cause, a failure, a time-out, or a Bug filed and not admitted) also
+// records why as `unstarted`, which the supervisor notifies once (supervisor.mjs investigationsUnstarted).
 //
 //   node sentry-watch.mjs run [--json] [--force]   one poll now (--force: whether or not one is due)
 //   node sentry-watch.mjs clear <issue id>         take an issue off the digest
 import { existsSync, readFileSync, mkdirSync, openSync, closeSync, appendFileSync, rmSync } from 'node:fs';
-import { cutText } from './cut-text.mjs';
+import { clipText, cutText } from './cut-text.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +43,7 @@ import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { alive, tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { localDay } from './machine.mjs';
+import { expediteLabel } from './queue-writer.mjs';
 import { appendRows, costText } from './session-cost.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -65,7 +68,7 @@ const enc = encodeURIComponent;
 // ---- the register ------------------------------------------------------------------------------
 // {last_poll, issues: {ID: {at, outcome, issue: {short_id, title, permalink, count, users,
 //  first_seen}, checked_at, handed_at, why, started_at, pid, log, ended_at, result, ticket, reason,
-//  cost, digest, stopped_at, cleared_at}}} (pid dropped once a stopped one is killed)
+//  cost, digest, unstarted, stopped_at, cleared_at}}} (pid dropped once a stopped one is killed)
 const sentryPath = (state) => join(state, 'sentry.json');
 function readSentry(state) {
   const r = readJson(sentryPath(state), null);
@@ -74,7 +77,7 @@ function readSentry(state) {
 const writeSentry = (state, r) => writeTextAtomic(sentryPath(state), `${JSON.stringify(r, null, 2)}\n`);
 
 // Where an investigator writes what it found, and how far it got: {stage, created?} while it runs,
-// then {done: true, result, summary, ticket?, reason?, digest?, session, cost, ended_at}.
+// then {done: true, result, summary, ticket?, admitted?, reason?, digest?, session, cost, ended_at}.
 export const resultPath = (state, id) => join(state, 'investigators', `${id}.result.json`);
 // The stages an investigator reaches only once its session has started.
 const SESSION_STAGES = new Set(['investigating', 'creating', 'pushing']);
@@ -89,6 +92,16 @@ export const handedBySentry = (state) => Object.entries(readSentry(state).issues
     id, ticket: e.issue?.short_id ?? id, lead: HANDED.has(e.outcome) ? 'no investigator started' : 'investigated',
     text: `${e.issue?.title ?? 'Sentry issue'}: ${HANDED.has(e.outcome) ? e.why : e.digest} (${e.issue?.permalink ?? 'no link'})`,
     at: HANDED.has(e.outcome) ? e.handed_at ?? e.at : e.ended_at ?? e.started_at ?? e.at,
+  }));
+
+// Every investigation that started no work, for the supervisor's one notification each: `short` its
+// Sentry short id, `ticket` the Bug it filed or null, `cleared` once the person took it off the digest.
+const WHY_MAX = 300;
+export const unstartedInvestigations = (state) => Object.entries(readSentry(state).issues)
+  .filter(([, e]) => e.outcome === 'investigated' && e.unstarted)
+  .map(([id, e]) => ({
+    id, short: e.issue?.short_id ?? id, ticket: e.ticket ?? null, at: e.ended_at, cleared: !!e.cleared_at,
+    text: `Sentry ${e.issue?.short_id ?? id}${e.issue?.title ? ` "${clipText(e.issue.title, 100)}"` : ''} was investigated and no work started: ${clipText(e.unstarted, WHY_MAX)}`,
   }));
 
 // ---- Sentry ------------------------------------------------------------------------------------
@@ -179,6 +192,7 @@ export function settleInvestigators(state, reg, now = new Date()) {
       got = { result: 'failed', summary: `ended without a result${made}`, ticket: r?.created ?? null, session: ran, cost: null, ended_at: at,
         digest: `the investigator ended without a result${made}; its log is ${e.log ?? 'missing'}` };
     }
+    if (got.result !== 'existing' && (got.result !== 'filed' || r.admitted === false)) got.unstarted = got.summary;
     // One stopped or crashed never removed the code it exported.
     if (!r?.done) rmSync(join(state, 'investigators', `${id}.tree`), { recursive: true, force: true });
     Object.assign(e, Object.fromEntries(Object.entries(got).filter(([k, v]) => v != null && k !== 'summary' && k !== 'session')));
@@ -284,6 +298,7 @@ function poll(state, reg, s, now) {
   for (const [id, e] of Object.entries(reg.issues)) {
     if (e.outcome === 'below' && !found.has(id) && now - Date.parse(e.at) >= BELOW_FOR_MS) reg.issues[id] = { ...e, outcome: 'expired', checked_at: at };
   }
+  if (grant === 'yes' && !expediteLabel(E.configValue('expedite-label'))) lines.push('sentry: §3b "Expedite label" is unset or none, so a Bug the investigator files will not be expedited');
   reg.last_poll = at;
   writeSentry(state, reg);
   return { ran: true, lines };

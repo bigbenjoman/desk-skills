@@ -16,7 +16,7 @@ const byKey = (...ts) => Object.fromEntries(ts.map((x) => [x.key, x]));
 const parked = (key, question, park = {}, fields = {}) => ({ key, state: 'parked', lane: 'A', park: { question, since: '2026-12-08T10:00:00.000Z', ...park }, ...fields });
 const snap = (tickets, more = {}) => ({ tickets, onJira: true, trackerKeys: new Set(Object.keys(tickets)), perm: 'yes', people: PEOPLE, me: 'Avaneesh Ramasubban', needsRole: {}, passAt: PASS_AT, dry: false, ...more });
 
-const READS = { assignee: { mine: true }, 'ticket-text': { text: '' }, 'resolve-user': { id: 'acc-joni' }, 'resolve-account': (a) => ({ id: a.account }), route: { ok: true }, answer: null, 'assign-back': { ok: true }, requeue: { ok: true, out: '' }, gaps: { gaps: [] }, 'gaps-fix': { ok: true, out: '' } };
+const READS = { check: { holds: false }, assignee: { mine: true }, 'ticket-text': { text: '' }, 'resolve-user': { id: 'acc-joni' }, 'resolve-account': (a) => ({ id: a.account }), route: { ok: true }, answer: null, 'assign-back': { ok: true }, requeue: { ok: true, out: '' }, gaps: { gaps: [] }, 'gaps-fix': { ok: true, out: '' } };
 const WRITES = ['set', 'report', 'record-answer'];
 function drive(s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -282,6 +282,20 @@ const gapSnap = (tk, more = {}) => snap(byKey(tk), { gapHeld: new Set([tk.key]),
   t('one with an untagged gap still gets a try: none', j(routableGaps(onPr('SV-30'), review(DESIGN_GAP, 'AC5: "it logs": nothing logs it'))), '[]');
   t('a gap only the person\'s own comment accepts: none', j(routableGaps(onPr('SV-30'), review('PERSON\'S CALL · AC6: "x": y. Recommended: accept it as built'))), '[]');
   t('a PR not held on gaps: none', j(routableGaps(onPr('SV-30', { undraft: null }), review(DESIGN_GAP))), '[]');
+}
+
+// ---- a park whose recorded condition already holds is routed to no one ----
+{
+  const Q = 'A design call: which layout?';
+  const waits = (clears) => snap(byKey(parked('SV-60', Q, { clears_when: clears })));
+  const RUN = { kind: 'run-completed', run: 41 };
+  t('DS-2017 AC3 its condition holds: nothing is routed, recorded or said', j(types(drive(waits(RUN), { check: { holds: true } }))), j(['check']));
+  t('DS-2017 AC3 nor recommended at jira-route ask', j(types(drive({ ...waits(RUN), perm: 'ask' }, { check: { holds: true } }))), j(['check']));
+  t('DS-2017 AC3 one that does not hold yet is routed as before', types(drive(waits(RUN), { check: { holds: false } })).includes('route'), true);
+  const unread = drive(waits(RUN), { check: { error: 'gh run view 41: HTTP 502' } });
+  t('DS-2017 AC3 one that cannot be read is not routed this pass, and says so', j([types(unread), lines(unread)]),
+    j([['check', 'report'], ['SV-60: its step was not routed, as whether "Actions run 41 completed" already holds could not be read (gh run view 41: HTTP 502): read again next pass']]));
+  for (const c of [{ kind: 'none' }, { kind: 'push-ok', branch: 'fix/SV-60' }]) t(`DS-2017 AC3 ${c.kind} is never checked, so it is routed as before`, j([types(drive(waits(c))).includes('check'), types(drive(waits(c))).includes('route')]), j([false, true]));
 }
 
 // ---- a dry run reads but writes nothing ----
