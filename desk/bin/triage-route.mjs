@@ -6,17 +6,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
+import { codexModel } from './admission-model.mjs';
 import { SILENT } from './codex-holds.mjs';
 import { KIND_LABEL, checkLogin, signInCommand } from './logins.mjs';
 import { catalogPath } from './codex-catalog.mjs';
 import { codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
 import { CODEX_EFFORT, outcome, workerEnv } from './codex-worker.mjs';
-import { codexReading, reviewCallEvidence } from './codex-usage.mjs';
+import { codexCallLogin, reviewHold } from './codex-login.mjs';
+import { codexHome, codexReading, reviewCallEvidence } from './codex-usage.mjs';
 import { claudeTriageCall, claudeTriageRoute, claudeTriageUsage } from './triage-claude.mjs';
 import { noteRouteResolved, noteTriageHold, routeFault } from './triage-hold.mjs';
 import { keepFresh, logCall, logLimit } from './triage-log.mjs';
 import { profileFault, triageProfile } from './triage-profile.mjs';
 import { resetText } from './usage-limit.mjs';
+import { codexPrices } from './worker-cost.mjs';
 import { configuredRoute, nativeConfig } from './worker-policy.mjs';
 
 const overridden = () => !!process.env.DESK_SUBSCRIPTION?.trim();
@@ -93,15 +96,17 @@ function readLimits(route) {
 }
 
 // One call on `route`, a fault of the route's own recorded for needs-you and a call that answers clearing it.
-export async function triageCall(route, prompt, timeout) {
+//   -> { message, by }: `by` is what answered, { runner, login, model, effort?, tokens, usd }, the model the
+//      call ran on and its cost, a Codex call's at API list prices (null on a model with none)
+export async function triageAnswer(route, prompt, timeout) {
   let on = null;
   try {
     const now = JSON.stringify(triageRoute());
     if (now !== JSON.stringify(route)) throw Object.assign(new Error('the coding route changed during triage'), { routeFault: false });
     on = now;
-    const message = await callOn(route, prompt, timeout);
+    const answer = await callOn(route, prompt, timeout);
     noteTriageHold(null);
-    return message;
+    return answer;
   } catch (e) {
     if (!e.usageLimit && !on && !overridden()) e.routeFault ??= true;
     if (e.routeFault) noteTriageHold({ ...holdFor(e), ...(on ? { on } : {}) });
@@ -109,10 +114,43 @@ export async function triageCall(route, prompt, timeout) {
   }
 }
 
-// The read limits are checked at each launch. Only the host writes the model's final JSON
-// to evidence. Every call asked of codex is a line of the triage log, whatever came of it.
-async function callOn(route, prompt, timeout) {
-  if (route.runner === 'claude') return claudeCall(route, prompt, timeout);
+export const triageCall = async (route, prompt, timeout) => (await triageAnswer(route, prompt, timeout)).message;
+
+// The admission-model lever's Codex call: on the repo's reviews subscription and the model and effort of
+// config §3b Codex review's finder, under the read limits every triage call has. It throws whatever stops
+// it, and records nothing against the coding route: its caller has that route's answer to use. `started`
+// runs once codex is about to be asked.   -> triageAnswer's
+export async function addedAnswer(configured, prompt, timeout, started = () => {}) {
+  const pick = codexCallLogin({ slug: E.repoSlug() });
+  const held = reviewHold(pick);
+  if (held) throw new Error(held.why);
+  if (pick.runner !== 'codex') throw new Error(`the repo's reviews subscription, ${pick.label}, is not a Codex one`);
+  const { model, effort } = codexModel(E.codexReview().finder);
+  if (configured.runner === 'codex' && configured.model === model) throw new Error(`the configured model is already ${model}`);
+  const route = { runner: 'codex', name: (pick.login ?? pick.sub)?.name ?? 'default', home: codexHome(pick.env), model, effort };
+  const { r, evidence } = await runCodex(route, prompt, timeout, { review: true, started });
+  const verdict = codexVerdict(r, timeout);
+  if (!verdict.ok) throw new Error(verdict.why);
+  return attested(route, r, evidence);
+}
+
+// A Codex answer, once its session shows it ran on the route's model and effort.
+function attested(route, r, evidence) {
+  if (!evidence.log || evidence.ran.model !== route.model || evidence.ran.effort !== route.effort) {
+    throw new Error(`the Codex session did not attest to the fixed coding identity (${evidence.ran.model ?? 'unknown model'} at ${evidence.ran.effort ?? 'unknown effort'})`);
+  }
+  console.error(`[triage] Codex ${route.model} at ${route.effort} on ${route.name}: ${evidence.log}`);
+  const { use } = evidence;
+  const price = codexPrices(route.model);
+  const usd = use && price ? Math.round(use.uncached * price.input + use.cacheRead * price.read + use.output * price.output) / 1e6 : null;
+  return { message: r.message, by: { runner: 'codex', login: route.name, model: route.model, effort: route.effort, tokens: tokensOf(use), usd } };
+}
+const tokensOf = (use) => use && { input: use.uncached, output: use.output, cache_read: use.cacheRead, cache_write: use.cacheWrite };
+
+// One codex call under the read limits, which are checked at each launch. Only the host writes the model's
+// final JSON to evidence. Every call asked of codex is a line of the triage log, whatever came of it.
+// `review` is a call on the reviews subscription, which need not be the coding one.
+async function runCodex(route, prompt, timeout, { review = false, started = () => {} } = {}) {
   // The limits deny the person's own git config, which git refuses to start without reading.
   const env = { ...workerEnv(process.env, route.home), GIT_CONFIG_GLOBAL: '/dev/null' };
   const limits = readLimits(route);
@@ -126,17 +164,22 @@ async function callOn(route, prompt, timeout) {
   let evidence;
   try {
     const args = execArgs({ sandbox: null, cd: limits.root, model: route.model, effort: route.effort, last, prompt, config: ['approval_policy="never"'] });
-    r = await codexExec({ args, last, env, timeout, profile: limits.overrides });
+    started();
+    r = await codexExec({ args, last, env, timeout, review, profile: limits.overrides });
   } finally {
     stopTouching();
     evidence = reviewCallEvidence({ dir: route.home, wt: limits.root, since, prompt });
-    const use = evidence.use;
-    logCall({ call_id: randomUUID(), session_id: evidence.session, runner: route.runner, login: route.name, model: route.model, effort: route.effort,
-      tokens: use && { input: use.uncached, output: use.output, cache_read: use.cacheRead, cache_write: use.cacheWrite } });
+    logCall({ call_id: randomUUID(), session_id: evidence.session, runner: route.runner, login: route.name, model: route.model, effort: route.effort, tokens: tokensOf(evidence.use) });
     rmSync(dir, { recursive: true, force: true });
   }
   // Marked line by line: Codex's stderr holds text a ticket can steer, and the log's readers trust a line by how it starts.
   if (r.tail) console.error(r.tail.split('\n').map((l) => `[codex] ${l}`).join('\n'));
+  return { r, evidence };
+}
+
+async function callOn(route, prompt, timeout) {
+  if (route.runner === 'claude') return claudeCall(route, prompt, timeout);
+  const { r, evidence } = await runCodex(route, prompt, timeout);
   const verdict = codexVerdict(r, timeout);
   if (!verdict.ok) {
     let until = null;
@@ -153,19 +196,15 @@ async function callOn(route, prompt, timeout) {
     }
     throw new Error(verdict.why);
   }
-  if (!evidence.log || evidence.ran.model !== route.model || evidence.ran.effort !== route.effort) {
-    throw new Error(`the Codex session did not attest to the fixed coding identity (${evidence.ran.model ?? 'unknown model'} at ${evidence.ran.effort ?? 'unknown effort'})`);
-  }
-  console.error(`[triage] Codex ${route.model} at ${route.effort} on ${route.name}: ${evidence.log}`);
-  return r.message;
+  return attested(route, r, evidence);
 }
 
 async function claudeCall(route, prompt, timeout) {
   const stopTouching = keepFresh();
   try {
-    const { message, limit } = await claudeTriageCall(route, prompt, timeout);
+    const { message, ran, limit } = await claudeTriageCall(route, prompt, timeout);
     if (limit) throw limitError(route.name, limit.until, limit.why);
-    return message;
+    return { message, by: { runner: 'claude', login: route.name, model: ran.model ?? route.model, tokens: ran.tokens, usd: ran.usd } };
   } finally { stopTouching(); }
 }
 

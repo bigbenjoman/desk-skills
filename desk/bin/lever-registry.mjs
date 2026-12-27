@@ -360,6 +360,17 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/fix-tries.mjs'), code('desk/bin/diagnose.mjs')],
     preconditions: [],
   },
+  // Which model answers triage's semantic checks (admission-model.mjs): `config`, the coding subscription;
+  // `paired`, Codex too, both answers recorded; `codex`, Codex in its place. Read from the repo's lever log
+  // before a ticket is admitted, so no ticket draws it: set by hand, never trialled, and `codex` is refused
+  // until its recorded pairs allow it.
+  'admission-model': {
+    layer: 'low-risk', trialled: false, values: ['config', 'paired', 'codex'], baseline: 'config',
+    mechanism: metric('admission check dollars per ticket', null),
+    trips: [POST_MERGE_REVERT],
+    code: [code('desk/bin/admission-model.mjs')],
+    preconditions: [],
+  },
 });
 
 // The closed list of reason codes a lever log event may carry (lever-log.mjs refuses any other), each

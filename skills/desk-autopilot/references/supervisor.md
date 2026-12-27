@@ -253,6 +253,14 @@ Codex login on its approved fixed model, or a Claude login on config §3b Worker
 initial prompt as advice. A missing route, failed call or malformed reply leaves the ticket held and
 its previous triage evidence available for a verified retry; plan-batch lists it under HELD FOR TRIAGE.
 
+**Codex for the semantic checks, by hand.** `levers.mjs decide <repo> admission-model paired` also asks
+Codex both questions, on the repo's reviews subscription, and records each pair of answers; the coding
+subscription's is still the one used. In the repo, `admission-model.mjs status` lists what `codex` still
+needs and each difference to read. Read one with `show <pair>`, put it to a model that gave neither
+answer, and record what it finds with `rule <pair> --judge <model> --verdict <pass|fail|unsure> --why
+"<reason>"`. A blocker met later that Codex passed is ruled `fail` the same way. At `codex`, Codex's
+answer is used, and the coding subscription is asked only where Codex gives none, the record saying why.
+
 **A route that cannot run triage** (an OpenCode Go pin, a login signed out or set off, a model desk
 cannot verify, or a login the API refuses at the call) tries no other login and counts against no ticket. Needs-you lists one item for the
 repo, `triage-route:repo`, naming the route and the setting to change, and intake says it in one line,

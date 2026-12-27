@@ -409,6 +409,11 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   for (let i = 0; i < 2; i++) U.recordCalls({ queue: b.queue, caller: 'triage', ticket: 'DS-12', out: clog, at: at('16', '09:30'), path: b.usage });
   t('DS-1864: each Codex triage call has one line, its dollars unknown', j(U.readCallLog(b.usage).filter((c) => c.ticket === 'DS-12').map((c) => [c.call, c.runner, c.tokens?.input ?? null, c.usd])),
     j([['triage:s-a', 'codex', 10, null], ['triage:c-b', 'codex', null, null]]));
+  // DS-2062: a triage on Claude with Codex asked beside it leaves both kinds in one log.
+  write(clog, jsonl([initEv('m-1'), resultEv('m-1'), codexCall('c-m', 'm-2', { input: 10, output: 5, cache_read: 2, cache_write: 0 })]));
+  U.recordCalls({ queue: b.queue, caller: 'triage', ticket: 'DS-13', out: clog, at: at('16', '09:40'), path: b.usage });
+  t('DS-2062: a log of both kinds has a line for the Claude call, with its dollars, and one for the Codex call', j(U.readCallLog(b.usage).filter((c) => c.ticket === 'DS-13').map((c) => [c.call, c.usd]).sort()),
+    j([['triage:m-1', 1], ['triage:m-2', null]]));
 
   // The admission a triage starts in: a live entry's, none for one that has finished or is not there.
   const triaged = (tickets) => {

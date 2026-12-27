@@ -497,6 +497,7 @@ const WHAT = Object.freeze({
   ledger: 'Records every queue change in a ticket log beside queue.json.',
   'liveness-lock-aware': 'Stops flagging a worker as not progressing while it only waits on its tests.',
   'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
+  'admission-model': 'Asks Codex whether a ticket fits the code and repeats earlier work, beside the usual model or in its place.',
 });
 const sampled = (c) => c.n !== undefined || c.min !== undefined;
 // The day a lever went off, from its recorded turn-off time alone: the date of the evaluation that read it
@@ -644,6 +645,7 @@ const OFF = Object.freeze({
   'ledger-record': 'queue.json is not restored from the ticket log',
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
   'progress-budget': 'Fix tries stop at their fixed counts, whether or not each made progress',
+  'admission-model': 'The usual model alone checks a ticket before it is admitted',
 });
 const decideId = (a) => `decide-${idPart(a.lever)}-${idPart(a.repo)}`;
 

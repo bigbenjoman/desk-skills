@@ -13,7 +13,8 @@ S="$(cd "$(dirname "$0")" && pwd)"
 . "$S/triage_setup.sh"
 export DESK_REPO_OVERRIDE=acme/widgets
 
-# Codex must not be called: a run of it leaves a marker.
+# Codex must not be called: a run of it leaves a marker. The setup's own stub is kept for the lever that asks it.
+cp "$T/stub/codex" "$T/codex-stub"
 printf '#!/usr/bin/env bash\ntouch "%s/codex-called"\nexit 1\n' "$T" > "$T/stub/codex"
 # The stub claude signs in as its folder's name, keeps each call's argv, settings and login, and answers in
 # stream-json with the JSON its prompt asks for, in a code fence.
@@ -190,6 +191,55 @@ for how in missing broken open; do
   check "a tool check that is $how holds triage before any call, and the item says so" '[ $rc -eq 1 ] && [ "$(calls)" = 0 ] && [[ "$out" == *"triage is held: the check on what it may read does not hold"* ]] && items | jq -r ".[0].need" | grep -q "triage-tool-check.mjs"'
 done
 rm -f "$HOLD"
+
+# DS-2062: the admission-model lever asks Codex the two semantic checks, on the reviews login and the Codex
+# review row's finder model, beside Claude (paired) or in its place (codex).
+SEMLOG="$HOME/.desk-autopilot/acme__widgets"; PAIRS="$SEMLOG/admission-pairs.jsonl"; mkdir -p "$SEMLOG" "$HOME/.codex-rev"
+cp "$HOME/.codex/auth.json" "$HOME/.codex/config.toml" "$HOME/.codex-rev/"
+printf '{"models":[{"slug":"gpt-6.1-sol","visibility":"list"},{"slug":"gpt-6.2-astra","visibility":"list"}]}\n' > "$HOME/.codex-rev/models_cache.json"
+{ cat "$T/claude.md"; printf '| `codex` | `rev` | `~/.codex-rev` | `standby` |\n\n## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| `acme__widgets` | `claude work` | `codex rev` |\n'; } > "$T/lever-subs.md"
+lever_config(){ { cat "$T/config.md" | grep -v '^| `autopilot-workers`'; printf '| Triage semantic checker | `on` |\n\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `autopilot-workers` | x | `yes` | `yes` |\n| `codex-review` | x | `yes` | `%s` |\n\n## 3b. Cost\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `auto` |\n| Codex review | `none` | `finder=gpt-6.2-astra:medium` |\n' "$1"; } > "$T/config-lever.md"; }
+set_lever(){ printf '{"v":1,"id":"o1","repo":"acme__widgets","at":"2026-12-01T00:00:00.000Z","kind":"override","lever":"admission-model","actor":"ben","reason_code":"ben_override","reason":"x","from":"off","to":"overridden","value":"%s"}\n' "$1" > "$SEMLOG/levers.jsonl"; }
+cat > "$T/stub/semantic-checker" <<'CHECKER'
+#!/usr/bin/env bash
+cat > /dev/null
+case "$STUB_CHECKER" in
+  good) printf '{"verdict":"unsure","evidence":["b.js:2"],"confidence":0.7}' ;;
+  bad) printf 'not json' ;;
+  limit) echo 'You have hit your usage limit' >&2; exit 1 ;;
+  hang) sleep 60 ;;
+esac
+CHECKER
+chmod +x "$T/stub/semantic-checker"; cp "$T/codex-stub" "$T/stub/codex"
+lrun(){ fresh; rm -f "$T/semantic-argv".* "$T/semantic-login".* "$T/probe-argv" "$PAIRS"; out=$(DESK_SUBSCRIPTIONS="$T/lever-subs.md" DESK_CONFIG="$T/config-lever.md" LC_STUB_CHECKER="$1" \
+  LC_STUB_START_MODEL=gpt-6.2-astra LC_STUB_RAN_MODEL=gpt-6.2-astra DESK_TRIAGE_CHECKER_TIMEOUT_S="${2:-60}" bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?; }
+claude_asked(){ prompts | grep -c "Read-only semantic check"; }
+codex_asked(){ ls "$T/semantic-argv".* 2>/dev/null | wc -l | tr -d ' '; }
+pairs(){ jq -sc "$1" "$PAIRS"; }
+
+lever_config yes; rm -f "$SEMLOG/levers.jsonl"; lrun good
+check "DS-2062 AC7: at its default the lever adds no Codex call" '[ $rc -eq 0 ] && [ "$(codex_asked)" = 0 ] && [ "$(claude_asked)" = 2 ] && [ ! -f "$PAIRS" ]'
+set_lever paired; lrun good
+check "DS-2062 AC1: at paired both models answer and Claude's answer is used" \
+  '[ $rc -eq 0 ] && [ "$(codex_asked)" = 2 ] && [ "$(claude_asked)" = 2 ] && [ "$(lc -c "[.semantic.results[] | [.verdict, .codex.verdict]]")" = "[[\"pass\",\"unsure\"],[\"pass\",\"unsure\"]]" ] && [ "$(lc .model_calls)" = 5 ]'
+check "DS-2062 AC1: each pair is recorded with both models, logins and costs" \
+  '[ "$(pairs "[.[] | [.kind, .configured.model, .configured.login, .configured.usd, .codex.model, .codex.login, .codex.usd]]")" = "[[\"scope\",\"claude-opus-5-6\",\"work\",0.12,\"gpt-6.2-astra\",\"rev\",0.01008],[\"prior-art\",\"claude-opus-5-6\",\"work\",0.12,\"gpt-6.2-astra\",\"rev\",0.01008]]" ]'
+check "DS-2062 AC2: the added check runs on the reviews login and the named model, under triage's read limits" \
+  '[ "$(cat "$T/semantic-login".* | sort -u)" = "$HOME/.codex-rev" ] && tr "\0" "\n" < "$T/semantic-argv.scope" | grep -qx "gpt-6.2-astra" && limits_of "$T/semantic-argv.scope" | grep -q "codex-rev\"=\"deny\"" && [ -f "$T/probe-argv" ]'
+for how in bad limit hang; do
+  set_lever codex; lrun "$how" "$([ "$how" = hang ] && echo 2 || echo 60)"
+  case "$how" in bad) why='it is not JSON' ;; limit) why='usage limit' ;; hang) why='timed out after 2s' ;; esac
+  check "DS-2062 AC6: at codex a Codex reply that is $how falls to Claude, the record says why, and the route is not held" \
+    '[ $rc -eq 0 ] && [ "$(codex_asked)" = 2 ] && [ "$(claude_asked)" = 2 ] && [ "$(lc ".semantic.results[0].by.model")" = claude-opus-5-6 ] && lc ".semantic.results[0].fallback" | grep -q "$why" && [ ! -f "$HOLD" ]'
+done
+LC_STUB_SANDBOX=leak lrun good
+check "DS-2062 AC6: a read limit that does not hold asks Codex nothing and falls to Claude" \
+  '[ $rc -eq 0 ] && [ "$(codex_asked)" = 0 ] && [ "$(claude_asked)" = 2 ] && lc ".semantic.results[0].fallback" | grep -q "did not stop a read"'
+lrun good
+check "DS-2062 AC5: at codex a valid Codex answer is used and Claude is not asked the checks" \
+  '[ $rc -eq 0 ] && [ "$(codex_asked)" = 2 ] && [ "$(claude_asked)" = 0 ] && [ "$(lc -c "[.semantic.results[] | [.verdict, .by.login]]")" = "[[\"unsure\",\"rev\"],[\"unsure\",\"rev\"]]" ]'
+lever_config no; lrun good
+check "DS-2062 AC7: with codex-review not at yes no Codex call is made, and the log says why" '[ $rc -eq 0 ] && [ "$(codex_asked)" = 0 ] && [ "$(claude_asked)" = 2 ] && [[ "$out" == *"no added Codex check: "*"codex-review is no"* ]]'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
