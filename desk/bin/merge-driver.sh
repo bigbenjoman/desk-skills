@@ -925,9 +925,10 @@ EOF_RED
 REFUSED_KEYS=" "
 join_queue_tickets(){
   local k keys known=" ${KEY_LIST[*]:-} "
-  keys=$(node - "$DESK_QUEUE" <<'NODE'
-const fs = require('fs');
-try { for (const k of Object.keys(JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).tickets || {})) console.log(k); }
+  keys=$(node --input-type=module - "$DESK_RUN_BIN/moved-out.mjs" "$DESK_QUEUE" <<'NODE'
+import { pathToFileURL } from 'node:url';
+const { readSettled } = await import(pathToFileURL(process.argv[2]).href);
+try { for (const k of Object.keys(readSettled(process.argv[3]).tickets || {})) console.log(k); }
 catch { /* no queue yet: nothing to join */ }
 NODE
 ) || return 0
@@ -946,14 +947,14 @@ NODE
 # parked on a hold (batch-state.mjs isHeld) is ever released.
 release_chain(){
   local plan succ preds got n pred all
-  plan=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_RUN_BIN/queue-states.mjs" "$DESK_QUEUE" ${DEP_LIST[@]+"${DEP_LIST[@]}"} <<'NODE'
-import { readFileSync } from 'node:fs';
+  plan=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_RUN_BIN/queue-states.mjs" "$DESK_RUN_BIN/moved-out.mjs" "$DESK_QUEUE" ${DEP_LIST[@]+"${DEP_LIST[@]}"} <<'NODE'
 import { pathToFileURL } from 'node:url';
-const [mod, states, qf, ...pairs] = process.argv.slice(2);
+const [mod, states, moved, qf, ...pairs] = process.argv.slice(2);
 const { stoppedHold, capacityHold, isHeld } = await import(pathToFileURL(mod).href);
 const { blockersOf } = await import(pathToFileURL(states).href);
+const { readSettled } = await import(pathToFileURL(moved).href);
 let q = {}; let spine = null;
-try { const all = JSON.parse(readFileSync(qf, 'utf8')); q = all.tickets || {}; spine = all.feature === true ? all.spine : null; } catch { /* no queue: nothing is held */ }
+try { const all = readSettled(qf); q = all.tickets || {}; spine = all.feature === true ? all.spine : null; } catch { /* no queue: nothing is held */ }
 const held = (t) => !!t && isHeld(t);
 const m = {};
 const add = (s, ps) => { m[s] ??= new Set(); for (const p of ps) if (p) m[s].add(p); };
@@ -1774,13 +1775,13 @@ instruction_held(){ # instruction_held <n> <key> <gate json> -> 0 when the merge
 # promotion-owner.mjs and `gate.mjs may-arm` read too. -> `<n>\t<epic key>\tepic` for one to try, or nothing.
 epic_pr(){
   local line n key carried open why st view armed
-  line=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_QUEUE" <<'NODE'
-import { readFileSync } from 'node:fs';
+  line=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_RUN_BIN/moved-out.mjs" "$DESK_QUEUE" <<'NODE'
 import { pathToFileURL } from 'node:url';
-const [bs, qf] = process.argv.slice(2);
+const [bs, moved, qf] = process.argv.slice(2);
 const { promotionReadiness, unreadyWhy } = await import(pathToFileURL(bs).href);
+const { readSettled } = await import(pathToFileURL(moved).href);
 let q = {};
-try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { process.exit(0); }
+try { q = readSettled(qf); } catch { process.exit(0); }
 const r = promotionReadiness(q);
 if (r?.kind !== 'epic') process.exit(0);
 console.log([r.pr, q.epic, r.carried.length ? 'held' : '-', r.open.join(', ') || '-', r.ready ? '-' : `epic PR, ${unreadyWhy(r)}`].join('\t'));
