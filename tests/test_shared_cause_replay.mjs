@@ -25,7 +25,7 @@ const pair = (now = PAY2, before = PAY) => [review('a', day(5, 1), before), revi
 const results = (key, head, run, where) => {
   mkdirSync(join(state, 'reviews', key), { recursive: true });
   writeFileSync(join(state, 'reviews', key, `desk-review-results-${run}.json`), JSON.stringify({ sha: sha(head), round: 3, since: sha('b'), gaps: 0, skipped_files: 0, seats: [{ role: 'correctness', agent: 'x', vendor: 'claude', status: 'ran' }],
-    findings: where.map(([severity, at, result = 'CONFIRMED'], i) => ({ id: `F${i}`, seat: 'correctness', severity, where: at, title: 'x', result, semantic: true })) }));
+    findings: where.map(([severity, at, result = 'CONFIRMED'], i) => ({ id: `F${i}`, seat: 'correctness', severity, where: at, title: 'x', result, refuted_by: 'codex', semantic: true })) }));
 };
 // Round 3 of a review at `head`, as findings.mjs records it, and its results file. `o` adds to its line.
 const round = (key, head, at, { p0 = 0, p1: n = 0, where = null, ...o } = {}) => {
