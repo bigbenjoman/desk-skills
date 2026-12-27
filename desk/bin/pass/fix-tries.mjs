@@ -659,7 +659,7 @@ function* countedCall(t, p, s, fb, reads) {
   if (!gate) return { call: null, left: null };
   const of = reviewsOf(t, p, s, fb);
   const review = countedReview(gate.counts, of.reviews, of);
-  const other = otherAccount(t, { gate, review, ...of });
+  const other = review && otherAccount(t, { gate, review, ...of });
   if (other) return { call: other, left: null };
   const call = review && ((yield* findingsFix(t, p, s, { ...fb, review }, reads, !loginIn(review.login, of.handle), true))
     ?? personGapsCall(review, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled }));
