@@ -19,7 +19,6 @@ import { noteRouteResolved, noteTriageHold, routeFault } from './triage-hold.mjs
 import { keepFresh, logCall, logLimit } from './triage-log.mjs';
 import { profileFault, triageProfile } from './triage-profile.mjs';
 import { resetText } from './usage-limit.mjs';
-import { codexPrices } from './worker-cost.mjs';
 import { configuredRoute, nativeConfig } from './worker-policy.mjs';
 
 const overridden = () => !!process.env.DESK_SUBSCRIPTION?.trim();
@@ -135,15 +134,17 @@ export async function addedAnswer(configured, prompt, timeout, started = () => {
 }
 
 // A Codex answer, once its session shows it ran on the route's model and effort.
-function attested(route, r, evidence) {
+async function attested(route, r, evidence) {
   if (!evidence.log || evidence.ran.model !== route.model || evidence.ran.effort !== route.effort) {
     throw new Error(`the Codex session did not attest to the fixed coding identity (${evidence.ran.model ?? 'unknown model'} at ${evidence.ran.effort ?? 'unknown effort'})`);
   }
   console.error(`[triage] Codex ${route.model} at ${route.effort} on ${route.name}: ${evidence.log}`);
-  const { use } = evidence;
-  const price = codexPrices(route.model);
-  const usd = use && price ? Math.round(use.uncached * price.input + use.cacheRead * price.read + use.output * price.output) / 1e6 : null;
-  return { message: r.message, by: { runner: 'codex', login: route.name, model: route.model, effort: route.effort, tokens: tokensOf(use), usd } };
+  return { message: r.message, by: { runner: 'codex', login: route.name, model: route.model, effort: route.effort, tokens: tokensOf(evidence.use), usd: await dollarsOf(evidence.path) } };
+}
+// A session log's dollars, null where they cannot be read: a cost never loses an answer. Imported here, as
+// subscription-use.mjs reads every transcript's modules, which a triage on Claude has no use for.
+async function dollarsOf(path) {
+  try { return (await import('./subscription-use.mjs')).codexSessionUsd(readFileSync(path, 'utf8')).usd; } catch { return null; }
 }
 const tokensOf = (use) => use && { input: use.uncached, output: use.output, cache_read: use.cacheRead, cache_write: use.cacheWrite };
 

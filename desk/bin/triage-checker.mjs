@@ -258,7 +258,7 @@ async function run({ key, base, rest, state, pending, out }) {
         catch (e) { return { error: e.message }; }
       };
       const { mode, why } = admissionMode();
-      if (why) console.log(`[semantic] ${key}  no added Codex check: ${why}`);
+      if (why) console.log(`[semantic] ${key}  ${mode === 'config' ? 'no added Codex check' : 'the configured model\'s answer is used, Codex\'s recorded beside it'}: ${why}`);
       const r = await semanticChecks({ key, text, rules, ask, added: mode === 'config' ? null : { mode, ask: askCodex }, repo: { name, root: process.cwd(), base } });
       for (const l of r.lines) console.log(l);
       result = r.result;

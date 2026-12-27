@@ -193,14 +193,19 @@ for how in missing broken open; do
 done
 rm -f "$HOLD"
 
-# DS-2062: the admission-model lever asks Codex the two semantic checks, on the reviews login and the Codex
+# The admission-model lever asks Codex the two semantic checks, on the reviews login and the Codex
 # review row's finder model, beside Claude (paired) or in its place (codex).
 SEMLOG="$HOME/.desk-autopilot/acme__widgets"; PAIRS="$SEMLOG/admission-pairs.jsonl"; mkdir -p "$SEMLOG" "$HOME/.codex-rev"
 cp "$HOME/.codex/auth.json" "$HOME/.codex/config.toml" "$HOME/.codex-rev/"
 printf '{"models":[{"slug":"gpt-6.1-sol","visibility":"list"},{"slug":"gpt-6.2-astra","visibility":"list"}]}\n' > "$HOME/.codex-rev/models_cache.json"
 { cat "$T/claude.md"; printf '| `codex` | `rev` | `~/.codex-rev` | `standby` |\n\n## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| `acme__widgets` | `claude work` | `codex rev` |\n'; } > "$T/lever-subs.md"
 lever_config(){ { grep -v '^| `autopilot-workers`' "$T/config.md"; printf '| Triage semantic checker | `on` |\n\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `autopilot-workers` | x | `yes` | `yes` |\n| `codex-review` | x | `yes` | `%s` |\n\n## 3b. Cost\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `auto` |\n| Codex review | `none` | `finder=gpt-6.2-astra:medium` |\n' "$1"; } > "$T/config-lever.md"; }
-set_lever(){ printf '{"v":1,"id":"o1","repo":"acme__widgets","at":"2026-12-01T00:00:00.000Z","kind":"override","lever":"admission-model","actor":"ben","reason_code":"ben_override","reason":"x","from":"off","to":"overridden","value":"%s"}\n' "$1" > "$SEMLOG/levers.jsonl"; }
+set_lever(){ printf '{"v":1,"id":"o1","repo":"acme__widgets","at":"2026-12-01T00:00:00.000Z","kind":"override","lever":"admission-model","actor":"ben","reason_code":"ben_override","reason":"x","from":"off","to":"overridden","value":"%s"}\n' "$1" > "$SEMLOG/levers.jsonl"; rm -f "$PAIRS"; [ "$1" != codex ] || cp "$T/proven.jsonl" "$PAIRS"; }
+# The 40 agreeing pairs of each check that codex needs.
+node --input-type=module -e '
+  const { KINDS, promptId } = await import(process.argv[1]);
+  for (const kind of KINDS) for (let i = 0; i < 40; i++) console.log(JSON.stringify({ type: "pair", id: `${kind}-${i}`, at: "2026-12-01T00:00:00.000Z", ticket: `W-${i}`, kind,
+    prompt: promptId(kind), configured: { model: "claude-opus-5-6", verdict: "pass" }, codex: { model: "gpt-6.2-astra", effort: "medium", verdict: "pass" } }));' "$B/semantic-question.mjs" > "$T/proven.jsonl"
 cat > "$T/stub/semantic-checker" <<'CHECKER'
 #!/usr/bin/env bash
 cat > /dev/null
@@ -217,7 +222,7 @@ case "${*: -1}" in --help|--version) exit 0 ;; esac
 exec "$(dirname "$0")/codex-base" "$@"
 CODEX
 chmod +x "$T/stub/semantic-checker" "$T/stub/codex"
-lrun(){ fresh; rm -f "$T/semantic-argv".* "$T/semantic-login".* "$T/probe-argv" "$PAIRS"; out=$(DESK_SUBSCRIPTIONS="$T/lever-subs.md" DESK_CONFIG="$T/config-lever.md" LC_STUB_CHECKER="$1" \
+lrun(){ fresh; rm -f "$T/semantic-argv".* "$T/semantic-login".* "$T/probe-argv"; out=$(DESK_SUBSCRIPTIONS="$T/lever-subs.md" DESK_CONFIG="$T/config-lever.md" LC_STUB_CHECKER="$1" \
   LC_STUB_START_MODEL=gpt-6.2-astra LC_STUB_RAN_MODEL=gpt-6.2-astra DESK_TRIAGE_CHECKER_TIMEOUT_S="${2:-60}" bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?; }
 claude_asked(){ prompts | grep -c "Read-only semantic check"; }
 codex_asked(){ ls "$T/semantic-argv".* 2>/dev/null | wc -l | tr -d ' '; }

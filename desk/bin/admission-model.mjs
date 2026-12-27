@@ -39,7 +39,9 @@ export const pairsPath = (slug) => join(dirname(logFile(slug)), 'admission-pairs
 // desk's fixed Codex model.
 export const codexModel = (finder) => ({ model: finder.model ?? FIXED_MODEL, effort: finder.effort });
 
-// The lever's value in this repo, and why it adds no Codex call where it is set to add one.
+// What the lever does in this repo now, and why where that is less than it is set to: no Codex call where
+// config §3 does not allow one, and `paired` for a `codex` whose evidence no longer stands (another finder
+// model or prompt since, or a blocker ruled missed), which also records the pairs it needs.
 //   -> { mode: 'config' | 'paired' | 'codex', why: text | null }
 export function admissionMode() {
   const { baseline } = REGISTRY[LEVER];
@@ -48,7 +50,9 @@ export function admissionMode() {
     const s = leverStatesIn(read(E.repoSlug()).events)[LEVER];
     if (s.state !== 'overridden' || !s.value || s.value === baseline) return { mode: baseline, why: null };
     const refused = codexRefused();
-    return refused ? { mode: baseline, why: `the ${LEVER} lever is ${s.value}, but Codex ${refused}` } : { mode: s.value, why: null };
+    if (refused) return { mode: baseline, why: `the ${LEVER} lever is ${s.value}, but Codex ${refused}` };
+    const need = s.value === 'codex' ? missing(readPairs(E.repoSlug()), codexModel(E.codexReview().finder)) : [];
+    return need.length ? { mode: 'paired', why: `the ${LEVER} lever is codex, but its evidence no longer stands: ${need.join('; ')}` } : { mode: s.value, why: null };
   } catch (e) { return { mode: baseline, why: `the ${LEVER} lever could not be read (${e.message})` }; }
 }
 
@@ -104,11 +108,13 @@ export function codexRefusal(lever, value, slug, root = E.deskConfigRoot()) {
   return need.length ? `${LEVER} cannot be codex in ${E.shortName(slug)} yet: ${need.join('; ')}` : null;
 }
 
-// Whether judge `name` is the model `side` ran on, by its id, a shorter form of it or its Claude family.
+// Whether judge `name` is the model `side` ran on, by its id, a shorter form of it or its family: `opus` of
+// claude-opus-5-6, `astra` of gpt-6.2-astra.
+const familyOf = (name) => modelFamily(name) ?? /^(?:gpt-[\d.]+-)?([a-z]+)/.exec(name)?.[1] ?? null;
 function sameModel(name, side) {
   const model = String(side.model).toLowerCase();
-  const family = modelFamily(name);
-  return model === name || model.startsWith(`${name}-`) || name.startsWith(`${model}-`) || (!!family && family === modelFamily(model));
+  const family = familyOf(name);
+  return model === name || model.startsWith(`${name}-`) || name.startsWith(`${model}-`) || (!!family && family === familyOf(model));
 }
 
 // Records `judge`'s ruling on pair `id`. -> the ruling; throws on one that cannot stand.

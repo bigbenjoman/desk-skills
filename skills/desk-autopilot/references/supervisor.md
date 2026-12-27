@@ -260,6 +260,8 @@ needs and each difference to read. Read one with `show <pair>`, put it to a mode
 answer, and record what it finds with `rule <pair> --judge <model> --verdict <pass|fail|unsure> --why
 "<reason>"`. A blocker met later that Codex passed is ruled `fail` the same way. At `codex`, Codex's
 answer is used, and the coding subscription is asked only where Codex gives none, the record saying why.
+Where that evidence stops standing (another finder model, a changed prompt, a miss ruled later), it runs
+as `paired` until it does again.
 
 **A route that cannot run triage** (an OpenCode Go pin, a login signed out or set off, a model desk
 cannot verify, or a login the API refuses at the call) tries no other login and counts against no ticket. Needs-you lists one item for the

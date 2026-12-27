@@ -18,18 +18,24 @@ const CONFIG = join(T, 'config');
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_CONFIG_ROOT: CONFIG, DESK_HOME: join(T, 'deskhome'), DESK_MACHINE: join(T, 'none.md'), GIT_CONFIG_NOSYSTEM: '1' });
 const SLUG = 'acme__widgets';
 mkdirSync(join(CONFIG, 'repos', SLUG), { recursive: true });
-writeFileSync(join(CONFIG, 'repos', SLUG, 'config.md'), `## 0. Repo
+const configure = (finder) => writeFileSync(join(CONFIG, 'repos', SLUG, 'config.md'), `## 0. Repo
 | Field | Value |
 |---|---|
 | GitHub repo | \`acme/widgets\` |
 | Default branch | \`main\` |
 
+## 3. Permissions
+| Key | Capability | Recommended | Your setting |
+|---|---|---|---|
+| \`codex-review\` | x | \`yes\` | \`yes\` |
+
 ## 3b. Cost and autonomy
 | Field | Recommended | Your setting |
 |---|---|---|
 | Phase 0 levers | \`none\` | \`auto\` |
-| Codex review | \`none\` | \`finder=gpt-6.2-astra:medium\` |
+| Codex review | \`none\` | \`finder=${finder}:medium\` |
 `);
+configure('gpt-6.2-astra');
 
 const A = await import('../desk/bin/admission-model.mjs');
 const { semanticChecks } = await import('../desk/bin/triage-checker.mjs');
@@ -116,7 +122,7 @@ const d = pair('scope', 90, { configured: 'fail', codex: 'pass' });
 t('AC3 a difference no judge has read is refused, naming the pair', [levers('decide', 'widgets', LEVER, 'codex').status, refusal()], [2, `${LEVER} cannot be codex in widgets yet: 1 difference no independent judge has read: ${d.id} (W-90 scope)`]);
 const rule = (judge, verdict, why = 'read the code') => cli('rule', d.id, '--judge', judge, '--verdict', verdict, '--why', why);
 t('AC3 a judge that is either model that answered, by its id, a short form or its family, is refused',
-  ['claude-opus-5-6', 'opus', 'claude-opus-5-7', 'gpt-6.2-astra', 'gpt-6.2', 'codex', ''].map((j) => rule(j, 'pass').status), [2, 2, 2, 2, 2, 2, 2]);
+  ['claude-opus-5-6', 'opus', 'claude-opus-5-7', 'gpt-6.2-astra', 'gpt-6.2', 'astra', 'codex', ''].map((j) => rule(j, 'pass').status), [2, 2, 2, 2, 2, 2, 2, 2]);
 t('AC3 so is a ruling with no reason, another verdict, or a pair that is not there', [rule('gemini-3-pro', 'pass', '').status, rule('gemini-3-pro', 'yes').status, cli('rule', 'nope', '--judge', 'gemini-3-pro', '--verdict', 'pass', '--why', 'x').status], [2, 2, 2]);
 t('AC3 and none of those was recorded', A.readPairs(SLUG).filter((p) => p.ruling).length, 0);
 t('AC3 show prints both answers for the judge', (() => { const p = JSON.parse(cli('show', d.id).stdout); return [p.configured.verdict, p.codex.verdict, p.codex.evidence]; })(), ['fail', 'pass', ['b']]);
@@ -134,6 +140,17 @@ t('AC4 the digest\'s override of a decision is refused too', overrideEvent({ id:
   A.rule({ slug: SLUG, id: later.id, judge: 'gemini-3-pro', verdict: 'pass', why: 'PR 12 was reverted' });
 }
 t('AC5 with the evidence there codex is set', [levers('decide', 'widgets', LEVER, 'codex').status, leverStatesIn(read(SLUG).events)[LEVER].value], [0, 'codex']);
+{
+  const runsAt = () => cli('status').stdout.split('\n')[0];
+  t('AC5 and admission runs at codex', runsAt(), `${LEVER}: codex`);
+  configure('gpt-6.1-sol');
+  t('AC3 a finder model changed after that has no pairs, so admission runs as paired, saying why', /^admission-model: paired \(.*no longer stands: 0 of 40 complete scope pairs on gpt-6\.1-sol/.test(runsAt()), true);
+  configure('gpt-6.2-astra');
+  rule('gemini-3-pro', 'fail', 'read again');
+  t('AC4 so it does once a judge confirms a blocker Codex passed', /^admission-model: paired \(.*no longer stands: Codex passed W-90 on scope/.test(runsAt()), true);
+  rule('gemini-3-pro', 'pass');
+  t('AC5 and at codex again once its evidence stands', runsAt(), `${LEVER}: codex`);
+}
 {
   levers('decide', 'widgets', LEVER, 'config');
   const before = log();
