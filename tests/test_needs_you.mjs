@@ -4008,6 +4008,21 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     JSON.stringify(k7), JSON.stringify({ 'follow:K-7': ['check the invoice totals look right'], 'follow:K-7:later': [LATER_PERSON.step] }));
 }
 
+// DS-2023: an ops step that only reads a run is the checker's, and one that acts, carries a person-step
+// label or is typed person is the person's.
+{
+  const RUN = 'confirm the base tests run on the push of this merge to feat/x concludes green on every shard';
+  const merged = (pr, step, type) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null, ...(type ? { type } : {}) }] });
+  put('follow2023', { port: 4967, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'K-1': merged(91, 'read the base tests run that the merge push to feat/x starts, and confirm its check concluded success'),
+    'K-2': merged(92, RUN, 'ops'),
+    'K-3': merged(93, RUN, 'person'),
+    'K-4': merged(94, 'add `base tests` to the required checks', 'ops'),
+  } });
+  const keys = N.collect({ word: 'follow2023' }).items.filter((i) => i.kind === 'follow').map((i) => `${i.t.key} ${i.who}`);
+  t('DS-2023 AC1 AC2 AC6 AC7 a step that reads a run is not listed, and a person step or one that acts is, for the person', JSON.stringify(keys.sort()), '["follow:K-3 person","follow:K-4 person"]');
+}
+
 // A follow step's gate: `main` waits on the merge commit reaching origin/<default>, `production` on it
 // reaching config §4 Promotion ref. Each repo root holds a real origin/main and origin/production.
 {

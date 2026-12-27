@@ -276,6 +276,12 @@ const snap = (tickets, { out = tickets.map((x) => x.key), outAt = OUT_AT, held =
 });
 const run = (started = '2026-11-20T11:55:00.000Z') => ({ id: 'A-x', pid: 4242, started, out: '/s/follow/A-x.json', steps: [CI] });
 t('AC1 a merged ticket whose code is out gets a checker for its runnable steps only', j(decideFollowSteps(snap([merged('A')]))), j([{ type: 'start', key: 'A', steps: [CI] }]));
+{
+  const read = { step: 'confirm the base tests run on the push of this merge to feat/x concludes green on every shard', row: null, type: 'ops' };
+  const steps = [read, { ...read, step: `${read.step}, shard 1/8 included`, type: 'person' }, { step: 'add `base tests` to the required checks', row: null, type: 'ops' }];
+  t('DS-2023 AC2 AC6 AC7 a pass starts a checker for the ops step that reads a run, and for neither the person step nor the ops step that acts',
+    j(decideFollowSteps(snap([merged('A', { follow_on: steps })]))), j([{ type: 'start', key: 'A', steps: [read] }]));
+}
 const none = (name, tk, opts) => t(name, j(decideFollowSteps(snap([tk], opts))), '[]');
 none('a ticket whose code is not out yet gets none', merged('A'), { out: [] });
 none('a ticket not merged gets none', merged('A', { merged_at: null }));
