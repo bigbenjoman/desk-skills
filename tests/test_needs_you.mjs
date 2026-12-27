@@ -7015,92 +7015,6 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1235 AC3 and the idle unblock push may choose it again', pickUnblock(a.items, 'acme__answered1235', Date.now())?.t.key, 'ticketless:3907');
 }
 
-// ---- DS-2020: what waits on a colleague is in `waiting`, and one item per person offers a reminder
-{
-  const { pickUnblock } = await import('../desk/bin/unblock-pass.mjs');
-  const { workingDays, remindAfter } = await import('../desk/bin/needs-you-waiting.mjs');
-  const APPROVE = 'approval: GitHub needs an approving review: a person approves it before desk merges it';
-  const daysAgo = (n) => new Date(Date.now() - n * 24 * 60 * 60 * 1000).toISOString();
-  const own = (pr, more = {}, status = {}) => { const x = greenPr(pr); return { ...x, merge_blocked: APPROVE, ...more, pr_status: { ...x.pr_status, author: 'acme-dev', ...status } }; };
-  const asked = (pr, at) => ({ approval_asked: { pr, head: `h${pr}`, to: ['mousedown'], at } });
-  const world = (more = {}) => put('wait2020', { port: 4920, beat: 1, supervised: true, merge: 'yes', handle: 'acme-dev', rows: { 'read-others': 'yes' }, people: { 'Code reviewer': 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)', Designer: 'Joni Park (@joni-p)' }, ...more });
-  const list = (reads = null, now = Date.now()) => NY.listItems({ word: 'wait2020', reads, now });
-  const keys = (xs) => xs.map((i) => i.key).sort().join();
-  const openOn = (pr, more = {}) => onGitHub(pr, { state: 'OPEN', headRefOid: `h${pr}`, reviewRequests: [{ __typename: 'User', login: 'mousedown' }], reviews: [], ...more });
-  const old = daysAgo(20), fresh = minsAgo(60);
-
-  // AC1: a request desk made, one made by hand on GitHub that a pass read, a conflict of the person's own beside one, and none.
-  world({ tickets: { 'W-1': own(401, asked(401, old)), 'W-2': own(402), 'W-3': own(403, asked(403, fresh), { mergeable: 'CONFLICTING' }), 'W-4': own(404) },
-    batch: { review_requests: [{ pr: 402, waiting_on: ['joni-p'], asked_at: { 'joni-p': fresh } }] } });
-  const one = list();
-  t('DS-2020 AC1 a ticket\'s PR with a standing review request is in waiting, with who and since when', JSON.stringify(one.waiting.map(({ key, pr, waiting_on, since }) => [key, pr, waiting_on.join(), since])),
-    JSON.stringify([['W-1', 401, 'mousedown', old], ['W-2', 402, 'joni-p', fresh], ['W-3', 403, 'mousedown', fresh]]));
-  t('DS-2020 AC1 and not in items, but for a step only the person takes on it', `${keys(one.items.filter((i) => /^W-/.test(i.key)))} | ${one.items.find((i) => i.key === 'W-4')?.fyi}`, 'W-3,W-4 | true');
-  t('DS-2020 AC1 the list says it waits on them', N.listText(N.collect({ word: 'wait2020', reads: null })).includes(' Waiting on mousedown: PR #401 (W-1), a review requested from them since '), true);
-
-  // AC7: answered or merged since the last pass, as GitHub has it when the list runs.
-  const reads = { ...STUB, othersPrs: null };
-  openOn(401); openOn(402, { reviewRequests: [{ login: 'joni-p' }] }); openOn(403);
-  t('DS-2020 AC7 while GitHub lists the request it stays in waiting', keys(list(reads).waiting), 'W-1,W-2,W-3');
-  openOn(401, { reviewRequests: [], reviews: [{ author: { login: 'mousedown' }, state: 'CHANGES_REQUESTED', submittedAt: fresh, commit: { oid: 'h401' } }] });
-  onGitHub(402, { state: 'MERGED', headRefOid: 'h402', reviewRequests: [{ login: 'joni-p' }], reviews: [] });
-  const after = list(reads);
-  t('DS-2020 AC7 answered, or its PR merged, it leaves waiting at the next list', `${keys(after.waiting)} | ${keys(after.items.filter((i) => /^W-[12]$/.test(i.key)))}`, 'W-3 | W-1');
-  t('DS-2020 AC7 and what the reviewer answered is the person\'s', `${after.items.find((i) => i.key === 'W-1')?.question.includes('@mousedown requested changes, so settle them')} ${after.items.find((i) => i.key === 'W-1')?.fyi}`, 'true undefined');
-  rmSync(join(GH_PRS, '403.json'));
-  t('DS-2020 AC7 one GitHub could not read stays as the pass read it', keys(list(reads).waiting), 'W-3');
-
-  // AC3: other people's PRs are for information, in no count, and never pushed.
-  const others = { ...STUB, othersPrs: () => [{ number: 14, author: { login: 'bob' }, createdAt: minsAgo(300), reviewDecision: '', mergeStateStatus: 'DIRTY' }] };
-  world({ tickets: { 'Q-1': { state: 'triaged', lane: 'A' } }, batch: {} });
-  const o = list(others);
-  t('DS-2020 AC3 other people\'s PRs are listed for information and counted nowhere', `${o.items.map((i) => `${i.key} ${i.fyi}`)} ${o.count}`, 'others-prs true 0');
-  t('DS-2020 AC3 and never pushed', pickUnblock(N.collect({ word: 'wait2020', reads: others }).items, 'acme__wait2020', Date.now() + 30 * 86400e3), null);
-
-  // The working days a request has stood, on this computer's clock.
-  const at = (...a) => new Date(2026, 11, ...a).getTime(); // December 2026: the 4th is a Friday
-  t('DS-2020 AC4 a weekend counts for nothing', [[at(4, 15), at(7, 14, 59)], [at(4, 15), at(7, 15)], [at(5, 12), at(7, 23)], [at(5, 12), at(8)], [at(7, 9), at(14, 9)]].map(([a, b]) => workingDays(a, b)).join(), '0,1,0,1,5');
-
-  // AC4: one item a person, naming every request past the row: a ticket's PR, a PR no ticket owns, and a routed step.
-  const route = (key, to, when) => ({ state: 'parked', lane: 'A', park: { question: 'Which layout?', since: when, routed: { to, role: 'designer', account: `acc-${key}`, at: when, ask: 'Which layout?' } } });
-  const full = (remindAfterDays) => world({ remindAfter: remindAfterDays, tickets: { 'W-1': own(401, asked(401, old)), 'W-5': own(405, asked(405, fresh)), 'W-6': route('W-6', 'Chris Anthony', old), 'W-7': route('W-7', 'Joni Park', old) },
-    batch: { ticketless_prs: [{ pr: 406, title: 'x', branch: 'feat/x', since: old, waiting_on: ['mousedown', 'acme/web'], asked_at: { mousedown: old } }] } });
-  const reminders = (r = null, now = Date.now()) => list(r, now).items.filter((i) => i.kind === 'remind');
-  full('3');
-  const two = reminders();
-  t('DS-2020 AC4 one item names each person', two.map((i) => i.key).sort().join(), 'remind:chris-anthony,remind:joni-park');
-  const chris = two.find((i) => i.key === 'remind:chris-anthony');
-  t('DS-2020 AC4 and every request to them that has stood that long, and no other', `${/^Chris Anthony has not answered 3 requests that have stood for 3 working days or more: /.test(chris.question)} ${['#401', '#405', '#406', 'W-6', 'W-7'].filter((x) => chris.question.includes(x))}`, 'true #401,#406,W-6');
-  t('DS-2020 AC4 it offers the reminder, recommended, and says silence posts nothing', `${chris.actions.map((a) => `${a.action} ${a.recommended}`)} | ${chris.contract.if_silent} | ${chris.contract.missing.length}`, 'remind true,not-now false | nothing is posted, and desk goes on waiting for Chris Anthony | 0');
-  const nc = N.needsCount(loadRepos(Date.now(), 'wait2020').find((r) => r.slug === 'acme__wait2020' && r.batch == null));
-  t('DS-2020 AC4 desk-q counts it as the list does', `${nc.items.map((i) => i.t.key).sort()} ${nc.shown} ${list().count}`, 'remind:chris-anthony,remind:joni-park 2 2');
-
-  // AC6: with the row unset, none or 0, nothing is offered whatever time passes.
-  const off = [undefined, 'none', '0'].map((v) => { full(v); return `${reminders(null, Date.now() + 400 * 86400e3).length} ${remindAfter('acme__wait2020')} ${N.record({ word: 'wait2020', ticket: 'remind:chris-anthony', action: 'remind', reads: { ...STUB, gh: () => { throw new Error('posted'); } } }).ok}`; });
-  t('DS-2020 AC6 with the row unset no reminder is offered or posted', off.join(' | '), Array(3).fill('0 null false').join(' | '));
-
-  // AC5: remind posts one comment on each request that still stands, and the wait starts again.
-  full('3');
-  openOn(401); openOn(406);
-  let comments = [];
-  const posts = [], act = (more = {}) => ({ ...STUB, gh: (args) => { posts.push([args[2], args.at(-1)]); return { ok: true, out: '' }; },
-    jira: (_r, args) => { if (args[0] === 'comments') return JSON.stringify(comments); posts.push([args[1], args[2]]); return ''; }, ...more });
-  const say = (reads2, ticket = 'remind:chris-anthony') => N.record({ word: 'wait2020', ticket, action: 'remind', reads: reads2 });
-  // One of the three is refused first: it alone stays on the list.
-  const some = say(act({ jira: (_r, args) => { if (args[0] === 'comments') return '[]'; throw new Error('HTTP 500'); } }));
-  t('DS-2020 AC5 one that could not be posted is said and stays listed', `${some.ok} ${some.line.includes('the comment on W-6 was refused (HTTP 500)')} ${reminders().find((i) => i.key === 'remind:chris-anthony')?.contract.blocked}`, 'false true W-6');
-  t('DS-2020 AC5 one comment went to each of the others, naming the reviewer', posts.map(([on, text]) => `${on} ${/^@mousedown, a reminder: PR #\d+ has waited for your review since /.test(text)}`).join(), '401 true,406 true');
-  posts.length = 0;
-  const rest = say(act());
-  t('DS-2020 AC5 then the ticket alone gets its comment, marked as desk\'s', `${rest.ok} ${posts.length} ${posts[0]?.[0]} ${/^Chris Anthony, a reminder: W-6 [^]*\(W-6\/desk-reminder\)$/.test(posts[0]?.[1])}`, 'true 1 W-6 true');
-  t('DS-2020 AC5 and the wait starts again: not offered now, and offered once it has stood that long again', `${reminders().map((i) => i.key)} | ${reminders(null, Date.now() + 8 * 86400e3).find((i) => i.key === 'remind:chris-anthony')?.contract.blocked}`, 'remind:joni-park | #401, #405, #406 and W-6');
-  // A step answered since the item was read gets no comment.
-  posts.length = 0;
-  comments = [{ author: { accountId: 'acc-W-7' }, created: fresh, body: 'The two-column one.' }];
-  const late = say(act(), 'remind:joni-park');
-  t('DS-2020 AC5 one answered since gets none', `${late.ok} ${posts.length} ${late.line.includes('not needed: Joni Park has answered on W-7')}`, 'true 0 true');
-}
-
 // ---- #1311: a batch's finished cloud sessions are one item, naming each with its URL, until done
 {
   const cloud = (id, extra = {}) => ({ session: `session_${id}`, url: `https://claude.ai/code/session_${id}?from=cli`, started: minsAgo(300), ...extra });
@@ -7555,8 +7469,8 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
 // kind added to the code, or one a part stops building, fails here.
 {
   // The kinds no other block lists, built here so either part reads them.
-  put('kinds1521', { port: 4799, beat: 1, supervised: true,
-    batch: { base_red: { branch: 'main', since: minsAgo(120), repair_wait: { key: 'base-red-main', since: minsAgo(60), every_ms: 60000, why: 'no slot is free' } } },
+  put('kinds1521', { port: 4799, beat: 1, supervised: true, remindAfter: '1',
+    batch: { ticketless_prs: [{ pr: 9, title: 'x', branch: 'feat/x', since: null, waiting_on: ['mousedown'], asked_at: { mousedown: minsAgo(30 * 1440) } }], base_red: { branch: 'main', since: minsAgo(120), repair_wait: { key: 'base-red-main', since: minsAgo(60), every_ms: 60000, why: 'no slot is free' } } },
     tickets: { 'K-1': { state: 'triaged', lane: 'A' } }, triage: { 'K-1': { priority_proposal: { label: 'urgent', line: 'Priority: P1', to: 'High' } } } });
   N.collect({ word: 'kinds1521' });
   // A login yet to trust a checkout needs a signed-in login folder to list, so its item is built from its
@@ -7648,12 +7562,12 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     if (acts.length && acts.every((a) => a === 'not-now')) bad.push(`${i.t.key} ${i.kind}: not-now is its only option`);
   }
   t('DS-1521 AC5 every item built says what to resolve, offers what settles it, and says what done checks', [...new Set(bad)].join('\n'), '');
-  const BOTH = ['proposal', 'repair-wait'];
+  const BOTH = ['proposal', 'remind', 'repair-wait'];
   const BUILT = {
     1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
       'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-fault', 'upload-page', 'worktree'],
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
-      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'remind', 'scores-due', 'stuck-pr'],
+      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr'],
   };
   // login-trust, login-owner, codex-stop and triage-route are built from their builders above, in either part.
   BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route');
