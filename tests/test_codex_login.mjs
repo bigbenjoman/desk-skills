@@ -1,6 +1,7 @@
 // suite: codex login (desk-codex calls run on the repo's reviewer pin, else the Codex default, keep the
 // one their review started on, and never move to another login)
 // layer: L2
+// budget: 75 DS-1989 (30 CPU s locally with the Claude and Go reviewers' calls, and a PR run's p90 is about twice a local run, so ~60 s, x 1.2)
 // covers: desk/bin/codex-login.mjs desk/bin/desk-codex.mjs desk/bin/review-wait.mjs desk/bin/codex-catalog.mjs
 // A scratch HOME with ~/.codex and folders under ~/.codex-logins, each with its own rollout log in the
 // shape Codex writes, and a fake codex on PATH that records the CODEX_HOME each call ran under. A folder
