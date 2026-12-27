@@ -49,6 +49,7 @@ import { backfill } from './design-backfill.mjs';
 import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, collect, compareVersions, designDir, fillCopy, gitErr, gitJson, gitOut as git, gitRaw, isArtifactUrl, keptFiles, render, restoreBinaries, safeId, snapshotReader, treeOf, treeWithout, unpackTree, withTempIndex } from './desk-design.mjs';
 import { clipText } from './cut-text.mjs';
 import { childRepoEnv, configFileRoot, configuredRepos, createLabelled } from './desk-env.mjs';
+import { openPrFrom } from './gh-confirm.mjs';
 import { MIGRATE_BRANCH, firstRefsRelease } from './housekeeping.mjs';
 import { jiraFields, jiraWriter } from './jira-writer.mjs';
 import { checkItem } from './needs-you-contract.mjs';
@@ -712,10 +713,12 @@ function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
 }
 
 // Opens a delete PR as a draft on GitHub repo `repo`, with `waiver`'s label (desk-env.mjs ticketlessWaiver).
-// `run(args, input)` is gh -> { ok, out }; `say` gets a line where the label was left off. -> its number, or null.
+// `run(args, opts)` is gh with spawnSync's options -> { ok, out }; `say` gets a line where the label was left off.
+// -> its number, or null.
 export function openDeletePr(repo, { base, head, title, body, say = () => {} }, { waiver, run }) {
-  const { made, note } = createLabelled((args) => run(args, body), ['pr', 'create', '--repo', repo, '--draft', '--base', base, '--head', head, '--title', title, '--body-file', '-'],
-    waiver, () => run(['pr', 'list', '--repo', repo, '--head', head, '--base', base, '--state', 'open', '--json', 'url', '--jq', '.[0].url']));
+  // `head` names the base (MIGRATE_BRANCH), so an open PR from it is this one.
+  const opened = () => { const pr = openPrFrom(head, (_, args, opts) => run([...args, '--repo', repo], opts)); return { ok: !!pr, out: pr?.url ?? '' }; };
+  const { made, note } = createLabelled((args) => run(args, { input: body }), ['pr', 'create', '--repo', repo, '--draft', '--base', base, '--head', head, '--title', title, '--body-file', '-'], waiver, opened);
   if (!made.ok) throw new Error(`gh pr create failed: ${made.out.trim()}`);
   if (note) say(`label: ${note}`);
   return Number(/\/pull\/(\d+)/.exec(made.out)?.[1]) || null;
@@ -785,8 +788,8 @@ if (isMain(import.meta.url, process.argv[1])) {
     const prs = mergedReader((limit) => ghMergedList(repo, { limit, fields: 'number,mergedAt,baseRefName,headRefName,title' }));
     const gh = {
       openPrs: () => ghJson(['pr', 'list', '--repo', repo, '--state', 'open', '--json', 'number,headRefName,baseRefName', '--limit', '500']),
-      create: (pr) => openDeletePr(repo, pr, { waiver: E.ticketlessWaiver(), run: (args, input) => {
-        const r = spawnSync('gh', args, { encoding: 'utf8', input });
+      create: (pr) => openDeletePr(repo, pr, { waiver: E.ticketlessWaiver(), run: (args, opts) => {
+        const r = spawnSync('gh', args, { encoding: 'utf8', ...opts });
         return { ok: r.status === 0, out: String(r.status === 0 ? r.stdout : r.stderr || r.error?.message || '') };
       } }),
       edit: (n, { title, body }) => {
