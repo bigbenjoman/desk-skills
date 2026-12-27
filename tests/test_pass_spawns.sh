@@ -60,23 +60,27 @@ check "pass soft deadline: its heartbeat records when the supervisor kills it, a
   'node -e "const b = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const d = Date.parse(b.until) - Date.parse(b.pass); process.exit(d > 1100e3 && d <= 1200e3 ? 0 : 1)" "$T"/state-sd/orchestrators/*.json'
 
 # ---- DS-2052: starts overlap, with their checks made as they are one at a time, and stop in time for
-# the later steps. The stub says when each preflight and spawn began and ended.
+# the later steps. The stub says when each preflight and spawn began and ended, and OV-2's preflight lasts
+# until OV-4's begins, for up to 60 seconds, so a slow machine never reads as one start at a time.
 export DESK_QUEUE="$T/queue-ov.json" DESK_AUTOPILOT_STATE="$T/state-ov"
 mkdir -p "$T/state-ov/logs" "$T/state-ov/triage"
 cp "$T/desk/bin/spawn-worker.sh" "$T/spawn-worker.saved"
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
 w=spawn; [ "\$3" = preflight ] && w=preflight
-echo "\$1 \$w begins \${AUTOPILOT_PORT:-}" >> "$T/ov-calls"; sleep 2; echo "\$1 \$w ends" >> "$T/ov-calls"
+echo "\$1 \$w begins \${AUTOPILOT_PORT:-}" >> "$T/ov-calls"; sleep 2
+n=0; while [ "\$1 \$w" = "OV-2 preflight" ] && [ \$n -lt 60 ] && ! grep -q "^OV-4 preflight begins" "$T/ov-calls"; do sleep 1; n=\$((n+1)); done
+echo "\$1 \$w ends" >> "$T/ov-calls"
 if [ \$w = preflight ]; then echo "[preflight] pass"; else echo "[spawn] ticket=\$1"; fi
 EOF
 q init ov; q set-batch concurrency=3
 for k in OV-1 OV-2 OV-3 OV-4; do q add $k; q set $k state=triaged branch=fix/$k; done
-# OV-3 names a file OV-1 does, and a file has one place.
+# OV-3 names a file OV-1 does, and a file has one place. It is read second, so the loop waits for OV-1's
+# start before it, and OV-2 and OV-4 are the starts that overlap.
 for k in OV-1 OV-3; do printf '{"ticket":"%s","summary":"s","files_in_scope":["src/pay.ts"]}' $k > "$T/state-ov/triage/$k.json"; done
 cp "$T/config.md" "$T/config-ov.md"; printf '\n## 3b. Budgets\n| Field | Recommended | Your setting |\n|---|---|---|\n| Per-file collision budget | `2` | `1` |\n' >> "$T/config-ov.md"
 : > "$T/ov-calls"; out=$(DESK_CONFIG="$T/config-ov.md" node "$B/pass.mjs" 2>&1)
 before(){ [ "$(grep -n -m1 "^$1" "$T/ov-calls" | cut -d: -f1)" -lt "$(grep -n -m1 "^$2" "$T/ov-calls" | cut -d: -f1)" ]; }
-check "DS-2052 AC3 the waits of two starts overlap: the second's preflight begins before the first's ends" 'before "OV-2 preflight begins" "OV-1 preflight ends"'
+check "DS-2052 AC3 the waits of two starts overlap: the second's preflight begins before the first's ends" 'before "OV-4 preflight begins" "OV-2 preflight ends"'
 check "DS-2052 AC3 the worker cap holds as one at a time: 3 slots start 3 tickets, less the one its file holds" \
   '[ "$(field OV-1 state)$(field OV-2 state)$(field OV-4 state)" = "\"running\"\"running\"\"running\"" ] && [ "$(tail -n 1 "$T/state-ov/passes.jsonl" | jq -c ".cap.started")" = 3 ]'
 check "DS-2052 AC3 the collision check holds: a ticket on a file of one still starting is held, not started beside it" \
