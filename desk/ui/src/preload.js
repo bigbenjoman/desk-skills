@@ -20,7 +20,7 @@ export const SETTLE_MS = 30;
 // A list's rows are looked at for pages to preload at most this often: at once when drawn, then as it scrolls.
 const ROWS_EVERY_MS = 100;
 // How many ticket pages one read asks for, the server's limit (desk-ui-preload.mjs PAGES_MAX).
-const PAGES_MAX = 80;
+export const PAGES_MAX = 80;
 // How long preloading pauses once the server says its CPU budget for the hour is spent.
 export const BUDGET_PAUSE_MS = 5 * 60 * 1000;
 

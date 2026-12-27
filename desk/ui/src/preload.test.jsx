@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
-import { HOVER_MS, PRELOAD_HEADER, preloadPages, preloadPaths, preloading, readsOf, resetPreload, useHoverPreload, usePreload, useRowPages } from './preload.js';
+import { HOVER_MS, PAGES_MAX, PRELOAD_HEADER, preloadPages, preloadPaths, preloading, readsOf, resetPreload, useHoverPreload, usePreload, useRowPages } from './preload.js';
 import { client, FRESH_MS, INBOX_KEY } from './resources.js';
 import { json, stubServer } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
@@ -132,6 +132,10 @@ describe('DS-1977 AC1 the ticket pages of a list\'s rows on screen', () => {
     const rest = s.urls()[1].split('=')[1].split(',');
     expect(new Set([...first, ...rest]).size).toBe(first.length + rest.length);
     expect(rest).toContain('DS-100');
+  });
+  it('are asked for no more at once than the server answers, which refuses a longer list whole', async () => {
+    const { PAGES_MAX: servers } = await import('../../bin/desk-ui-preload.mjs');
+    expect(PAGES_MAX).toBe(servers);
   });
   it('are read again once a minute, but not while the window is hidden', async () => {
     vi.useFakeTimers();
