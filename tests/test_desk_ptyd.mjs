@@ -5,7 +5,7 @@
 // DESK_CONFIG_ROOT, with a stand-in node-pty in DESK_HOME/ptyd (child_process pipes in place of a pty)
 // and a stub `claude` first on PATH that records its argv, login folder and cwd, echoes what it reads
 // and floods 300 KB on `flood`. desk-ui's server is made in this process, twice, to restart it.
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
@@ -95,6 +95,7 @@ mkdirSync(PTY, { recursive: true });
 writeFileSync(join(PTY, 'package.json'), '{"name":"node-pty","version":"0.0.0-stub","main":"index.js"}\n');
 writeFileSync(join(PTY, 'index.js'), `const { spawn } = require('node:child_process');
 exports.spawn = (file, args, opts) => {
+  if (require('node:fs').existsSync(process.env.DESK_UI_STUB_DIR + '/no-spawn')) throw new Error('posix_spawnp failed.');
   const c = spawn(file, args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
   const data = [], exit = [];
   const out = (d) => { for (const f of data) f(d.toString('utf8')); };
@@ -260,6 +261,10 @@ const movedHttp = await B.api('POST', '/api/terminals', { repo: 'acme__studia-we
 const movedOpen = { ok: movedHttp.status === 201, id: movedHttp.json?.id };
 t('POST /api/terminals opens a ticket in the worktree the queue recorded for it', [movedHttp.status, await until(() => starts().at(-1)?.cwd === realpathSync(MOVED)), starts().at(-1)?.repoDir], [201, true, MOVED]);
 if (movedOpen.ok) await raw.kill(movedOpen.id);
+writeFileSync(join(T, 'no-spawn'), '');
+const noSpawn = await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket' });
+t('DS-1985 AC5 a program node-pty cannot start is refused with code spawn, which the start panel offers Terminal for', [noSpawn.status, noSpawn.json?.error?.code], [500, 'spawn']);
+rmSync(join(T, 'no-spawn'));
 
 // ---- a skill opened in Terminal holds its worktree until Terminal's shell gets there, however slowly
 const S = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);

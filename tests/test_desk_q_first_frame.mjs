@@ -18,7 +18,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cleanEnv } from './desk_q_env.mjs';
-import { world } from './desk_q_setup.mjs';
+import { ticketRepos, withLogs, world } from './desk_q_setup.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); return ok; };
@@ -30,19 +30,8 @@ const FIRST_MS = 300, VIEW_MS = 150, SLOW_S = 2;
 
 // Beside the default repos, three of 60 tickets each, every one with a worker log and a triage record,
 // so a read made once per ticket on a key's way to its frame costs more than the budget.
-const STATES = [{ state: 'running', stage: '4/9' }, { state: 'parked', park: { question: 'which copy?' } }, { state: 'triaged', open_questions: 0 },
-  { state: 'done', result: { pr: 7 } }, { state: 'failed' }];
-const big = Object.fromEntries(['big-a', 'big-b', 'big-c'].map((name, r) => {
-  const keys = Array.from({ length: 60 }, (_, i) => `B${r}-${i}`);
-  return [name, { port: 4000 + r * 10, conc: '3 / 5', beat: 1, queue: { batch: name, concurrency: 3, tickets: Object.fromEntries(keys.map((k, i) => [k, { session_id: `S-${k}`, ...STATES[i % STATES.length] }])) },
-    triage: Object.fromEntries(keys.map((k) => [k, { summary: `${k} title`, size: 'M', lane: 'A' }])) }];
-}));
-const W = world(big);
-for (const [name, r] of Object.entries(big)) {
-  const logs = join(W.env.HOME, '.desk-autopilot', `acme__${name}`, 'logs');
-  mkdirSync(logs, { recursive: true });
-  for (const k of Object.keys(r.queue.tickets)) writeFileSync(join(logs, `${k}.log`), `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'AUTOPILOT_STAGE: 4/9 verify' }] } })}\n`.repeat(200));
-}
+const big = ticketRepos(['big-a', 'big-b', 'big-c'], 60, { prefix: 'B' });
+const W = withLogs(world(big), big, () => 200);
 // The slow fakes go first on PATH: git and ps answer as the real ones do, the rest as nothing loaded.
 const SLOW = join(W.T, 'slow');
 mkdirSync(SLOW);

@@ -170,10 +170,12 @@
 // recording nothing (a conversation's record, exit 10); a config gap's done goes on to the record, which arms its parks.
 //
 // Health and Decisions (desk-ui-health.mjs), both read from what the passes recorded, running nothing:
-//   GET /api/health                 { at, rows, failing, moving, total }: each check's row from every
+//   GET /api/health                 { at, rows, failing, moving, total, heaps }: each check's row from every
 //                                   repo's newest health.json, a `memory` row once the server's resident
 //                                   memory has been over its 600 MB budget for over 5 minutes
-//                                   (desk-ui-timing.mjs memoryWatch), then desk's own row
+//                                   (desk-ui-timing.mjs memoryWatch), then desk's own row. `heaps` is the main
+//                                   thread's heap and each reader thread's (desk-ui-offthread.mjs heapSizes),
+//                                   as they are when the answer is sent
 //   GET /api/decisions?since=<ISO>  { since, checkin, items }: the calls taken since `since`, else since
 //                                   the latest check-in, newest first; a `since` that is no ISO time is 400
 //
@@ -286,7 +288,7 @@ import { cutText } from './cut-text.mjs';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
-import { offThread } from './desk-ui-offthread.mjs';
+import { collect, heapSizes, offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { PANE_TTL_MS, TICK_TTL_MS, makePaneCache, paneAnswer, sendPane } from './desk-ui-cache.mjs';
 import { makeRestart } from './desk-ui-restart.mjs';
@@ -775,7 +777,7 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
   const feed = makeFeed({ memory: () => mem.over(), ...events, onChange: (repo) => { paneCache.invalidate(repo === 'machine' ? null : repo); events.onChange?.(repo); }, onModel: (m) => { events.onModel?.(m); sawNeedsYou(m?.body?.needs_you?.count); } });
   // The warning starts on the clock, between samples, so each sample compares it with the last one's.
   let memWarned = false;
-  const sampleMemory = () => { mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
+  const sampleMemory = () => { collect(); mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
   const memTimer = setInterval(sampleMemory, memory.everyMs ?? MEMORY_SAMPLE_MS);
   memTimer.unref();
   // The Levers reads (desk-ui-levers.mjs), loaded with the first one: they import the Levers build.
@@ -2010,10 +2012,20 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
     } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
+  // Health's held answer with the heaps as they are now (desk-ui-offthread.mjs heapSizes), less the garbage of
+  // the reads made here since it was held. Its ETag is the held answer's, so a reader whose Health is otherwise
+  // unchanged is still told so.
+  function withHeaps(answer) {
+    if (answer.status !== 200) return answer;
+    collect();
+    const body = Buffer.from(JSON.stringify({ ...JSON.parse(answer.body), heaps: heapSizes() }));
+    return { ...answer, headers: { ...answer.headers, 'Content-Length': body.length }, body };
+  }
+
   // The Models reads, each made in a worker thread: a full snapshot takes long enough to check to hold up
   // every other request. What desk's own runs came to, for Compare or My performance, is read from a month of them,
   // so those reads have a thread to themselves.
-  const [modelsRead, resultsRead] = Array.from({ length: 2 }, () => offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'modelsRead', { idleMs: MODELS_IDLE_MS }));
+  const [modelsRead, resultsRead] = ['modelsRead', 'resultsRead'].map((label) => offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'modelsRead', { idleMs: MODELS_IDLE_MS, label }));
   async function modelsAnswer(res, path, query) {
     try {
       const { body, refuse: no } = await (path === '/api/performance' || new URLSearchParams(query).get('basis') === 'desk' ? resultsRead : modelsRead)(path, query, clock());
@@ -2421,7 +2433,7 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
   const appNow = (a = S.appState()) => ({ ...a, restartRequired: oldCode(running(), { commit: a.installed }) });
   let appWas = S.appState();
   let appCounting = false; // one move is counted and announced at a time, in the order they happened
-  const releasedMerges = offThread(new URL('./installed.mjs', import.meta.url), 'releasedMerges');
+  const releasedMerges = offThread(new URL('./installed.mjs', import.meta.url), 'releasedMerges', { idleMs: MODELS_IDLE_MS });
   const appWatch = setInterval(async () => {
     if (appCounting) return; // a move made meanwhile is seen on the next tick, from the one counted
     const next = S.appState();
@@ -2537,27 +2549,23 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
   // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), with the
   // rounds it lacks read from each repo's batches' worker logs, for one repo
   // or all; and `infra`, the Bills tab's charges from the cost cache (desk-q-model.mjs billsJson).
+  // The worker logs are read in a thread, which the ticket's Cost tab shares.
+  const costsWork = offThread(new URL('./desk-ui-costs.mjs', import.meta.url), 'costsWork');
   async function costsRead(res, params) {
     const days = Number(params.get('days') ?? 14);
     if (![7, 14].includes(days)) return refuse(res, 400, 'days', 'days is 7 or 14.');
     const repo = params.get('repo') || null;
     if (repo != null && !E.SAFE_ID.test(repo)) return refuse(res, 400, 'repo', 'That is not a repo.');
     try {
-      const [{ tokensView }, { billsJson }, statesOf] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs'), batchStates()]);
+      const { billsJson } = await import('./desk-q-model.mjs');
       const now = clock();
       // Every repo desk holds, so one the token log has no line for is still read from its logs.
       let repos = [];
       try { repos = [...new Set((await loadAll()).all.map((r) => r.slug))]; } catch { /* the token log's repos alone */ }
-      const tokens = tokensView({ repo, days, now, statesOf, repos });
+      const tokens = await costsWork('window', { repo, days, now, repos });
       tokens.top = await withPages(tokens.top);
       return send(res, 200, { tokens, infra: billsJson({ now }), budgets: await budgetsRead() });
     } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
-  }
-  // (slug) -> that repo's batch state folders, whose worker logs hold the rounds the token log lacks;
-  // a repo whose batches can't be listed reads from its token log alone.
-  async function batchStates() {
-    const { allBatches } = await import('./batches.mjs');
-    return (slug) => { try { return allBatches(slug).map((b) => b.state); } catch { return []; } };
   }
   // Each repo's budget row (budgetRows), or null when desk's state can't be read.
   async function budgetsRead() {
@@ -2631,8 +2639,7 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
     if (!E.SAFE_ID.test(key) || key.includes('..') || !E.SAFE_ID.test(slug)) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
     try {
-      const [{ readTokenLog, ticketRounds, withUnrecorded }, statesOf] = await Promise.all([import('./token-log.mjs'), batchStates()]);
-      return send(res, 200, { key, ...ticketRounds(withUnrecorded(readTokenLog(), { repos: [slug], statesOf, ticket: key }), { repo: slug, ticket: key }) });
+      return send(res, 200, { key, ...await costsWork('ticket', { repo: slug, ticket: key }) });
     } catch (e) { console.error(`desk-ui: cost: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
   }
 
@@ -2797,7 +2804,7 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
       // `keep`: a pane asking git about refs, ps, or files outside the watched roots is held only to the
       // next tick (desk-ui-cache.mjs TICK_TTL_MS); the rest until their clock expiry (PANE_TTL_MS). A
       // preload's answer is offered to the cache rather than read through it, so no window's read waits on it.
-      const pane = (read, repo = null, keep = PANE_TTL_MS) => (pre ? paneCache.offer : paneCache.read)(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, answer));
+      const pane = (read, repo = null, keep = PANE_TTL_MS, sent = (answer) => answer) => (pre ? paneCache.offer : paneCache.read)(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, sent(answer)));
       const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now|bring-back)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
       const st = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/stop$/);
@@ -2874,7 +2881,8 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
       }
       // Health's desk row asks git for the source checkout's main and reads installed.json, outside the
       // watched roots; Decisions reads only the state roots.
-      if (path === '/api/health' || path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, path === '/api/health' ? TICK_TTL_MS : PANE_TTL_MS);
+      if (path === '/api/health') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, TICK_TTL_MS, withHeaps);
+      if (path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)));
       const lv = path.match(/^\/api\/levers\/([^/]+)$/);
       if (lv) {
         try {
@@ -3024,6 +3032,11 @@ function ensureToken() {
   return 'kept';
 }
 
+// How launchd runs the server, for its memory. Answers of several MB cross from the worker threads all day,
+// and macOS keeps freed blocks that size unless its large cache is off; node's young generation is capped as
+// the threads' is.
+export const JOB = { nodeArgs: ['--max-semi-space-size=8'], vars: { MallocLargeCache: '0' } };
+
 async function install() {
   if (platform() !== 'darwin') { console.log('desk-ui: skipped: the server runs under macOS launchd only'); return 0; }
   const made = ensureToken();
@@ -3038,10 +3051,7 @@ async function install() {
   for (let i = 0; taken && i < 10; i++) { await sleep(300); taken = await portTaken(p); }
   const claim = claimOn(p);
   if (claim && !taken) { console.error(claimMessage(p, claim)); return 3; }
-  // Answers of several MB cross from the worker threads all day, and macOS keeps freed blocks that size
-  // unless its large cache is off; node's young generation is capped as the threads' is.
-  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log'), reload: true,
-    nodeArgs: ['--max-semi-space-size=8'], vars: { MallocLargeCache: '0' } });
+  const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log'), reload: true, ...JOB });
   if (r.error) { console.error(`desk-ui: ${r.error}`); return 1; }
   // Loaded all the same, so launchd starts the server once the port frees. serve() also refuses a
   // claimed port, so a claim is named too: the server starts only once that repo moves off it.
