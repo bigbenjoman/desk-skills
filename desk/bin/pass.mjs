@@ -7597,7 +7597,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, at);
   if (!pick) { launch.end(own?.kind === 'limit' ? 'usage_limit' : 'no_login', { preflight: null, pre: null }); if (!own) { CW.pinRefused(CTX, t); loginRefused.push(t.key); } if (own || PIN_MOVED) giveSlotBack(t); continue; }
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds (limitPreflight).
-  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
+  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text), baseEnv.AUTOPILOT_MODEL);
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
   // Held by its account's owner, its route's hold, or the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.
@@ -7610,7 +7610,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session, reservation: memLeases.get(t.key) });
   if (pre.failure) {
     ended('preflight_failed');
-    const how = await preflightFailed(CTX, t.key, pre, { later: kind !== 'fresh', stage: resumed.stage, env: workerEnv, pick });
+    const how = await preflightFailed(CTX, t.key, pre, { later: kind !== 'fresh', env: workerEnv, pick });
     if (DEC.launched(t, how)) giveSlotBack(t);
     if (how === 'env_outage') break; // held by the outage, not refused
     continue;
@@ -9911,7 +9911,7 @@ const handoffHoldOf = (key) => (CREDIT_WAITS.has(key) ? `its subscription refuse
     : USAGE_HOLD || usageStop ? `${limitName(USAGE_HOLD?.type)} holds every spawn and resume`
     : envStop ? 'claude cannot start on this computer (an environment outage), so nothing spawns'
     : lowMemory || memStop ? 'available memory holds new workers'
-    : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
+    : handoffMemHeld.get(key) ?? CTX.routeWaits?.[key] ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
 // A ready PR clean and green for 15 minutes that the merge driver neither merged nor held is a serious
 // desk finding. Three wakes that move nothing give way to a live read, then a worker or a Needs-you root.
 // It runs before the unread PRs step, which saves a read of its that failed; its lines go in the verdict.

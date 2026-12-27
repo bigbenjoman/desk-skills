@@ -139,9 +139,9 @@ function parkRefused(ctx, key, what, out, { sets = [], stage = null } = {}) {
 // ticket as it was for a later pass; a `later` session refused before any worker ran parks (parkRefused);
 // anything else fails it.
 //   -> 'route_held' | 'env_outage', which stops the loop | 'preflight_failed'
-export async function preflightFailed(ctx, key, pre, { later, stage = null, env = {}, pick = {} }) {
+export async function preflightFailed(ctx, key, pre, { later, env = {}, pick = {} }) {
   ctx.logPreflight(key, pre.cost);
-  if (await heldStart(ctx, key, pre.failure, env, { on: pick, stage })) return 'route_held';
+  if (await heldStart(ctx, key, pre.failure, env, { on: pick })) return 'route_held';
   // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
   if (later && parkRefused(ctx, key, 'its next session', pre.failure, { sets: ['spawn_failed=true'] })) return 'preflight_failed';
   if (ctx.envOutage(key, { pre })) return 'env_outage';
@@ -160,7 +160,7 @@ function putBack(ctx, t, { fresh = false } = {}) {
 // had recorded a fix try as started, which is still unrun, as no worker ran.
 //   -> 'route_held' | 'spawn_refused'
 export async function spawnFailed(ctx, t, refused, { later, stage, tried, env = {}, pick = {} }) {
-  if (await heldStart(ctx, t.key, refused, env, { on: pick, stage })) { putBack(ctx, t, { fresh: stage == null }); return 'route_held'; }
+  if (await heldStart(ctx, t.key, refused, env, { on: pick })) { putBack(ctx, t, { fresh: stage == null }); return 'route_held'; }
   const sets = ['session_id=null', 'port=null', 'spawn_failed=true', ...(tried ? ['fix.started=null'] : [])];
   if (!later || !parkRefused(ctx, t.key, 'its next session', refused, { sets, stage })) ctx.markFailed(t.key, refused, { sets });
   return 'spawn_refused';
@@ -243,7 +243,7 @@ export async function resumeKilled(ctx, t) {
   }
   if (pre.failure) {
     logPreflight(t.key, pre.cost, { resume: true });
-    if (await heldStart(ctx, t.key, pre.failure, workerEnv, { on: { login, go }, stage: t.stage ?? null })) return 'route_held';
+    if (await heldStart(ctx, t.key, pre.failure, workerEnv, { on: { login, go } })) return 'route_held';
     // An environment outage (pass/env-outage.mjs): it keeps its resume for the pass a probe start succeeds.
     if (!startRefusal(pre.failure) && ctx.envOutage(t.key, { pre, stage: t.stage ?? null })) return 'env_outage';
     return fail(`preflight failed —\n${pre.failure}`, 'preflight_failed');
@@ -284,7 +284,7 @@ export async function resumeKilled(ctx, t) {
       ...(t.fix && !t.fix.finished ? { AUTOPILOT_NO_HANDOFF: '1' } : {}) },
   });
   const refused = spawnRefusal(spawned.out);
-  if (refused && await heldStart(ctx, t.key, refused, workerEnv, { on: { login, go }, stage: t.stage ?? null })) { putBack(ctx, t); return 'route_held'; }
+  if (refused && await heldStart(ctx, t.key, refused, workerEnv, { on: { login, go } })) { putBack(ctx, t); return 'route_held'; }
   if (refused) return fail(refused, 'spawn_refused');
   leaseToWorker(t.key, port, spawned.out);
   refreshDelivered(ctx, t, refreshed);
@@ -648,7 +648,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
   const launch = launchAttempt(STATE, t, { kind: t.fix && !t.fix.finished ? 'fix' : 'resumed', path, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   // Refused at the usage limit, it waits (limitPreflight).
-  const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
+  const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text), baseEnv.AUTOPILOT_MODEL);
   if (started.wait) { ctx.heldBy(t.key, started.wait); launch.end('usage_limit', { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick }); return { outcome: started.route ? 'route_held' : started.pool ? 'pool_held' : pick.recorded ? 'own_limit' : 'usage_limit' }; }
   ({ pick } = started);
   const { pre } = started;
@@ -657,7 +657,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
-    if (await heldStart(ctx, t.key, pre.failure, workerEnv, { on: pick, stage })) return { outcome: 'route_held' };
+    if (await heldStart(ctx, t.key, pre.failure, workerEnv, { on: pick })) return { outcome: 'route_held' };
     // An environment outage (pass/env-outage.mjs): what it starts from is kept, for once a probe start succeeds.
     if (!startRefusal(pre.failure) && ctx.envOutage(t.key, { pre, stage: outageStage })) return { outcome: 'env_outage' };
     fail(`preflight failed —\n${pre.failure}`);
@@ -686,7 +686,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   });
   const spawnRefused = spawnRefusal(spawned.out);
   ended(spawnRefused ? 'spawn_refused' : 'spawned', sid);
-  if (spawnRefused && await heldStart(ctx, t.key, spawnRefused, workerEnv, { on: pick, stage })) { putBack(ctx, t); return { outcome: 'route_held' }; }
+  if (spawnRefused && await heldStart(ctx, t.key, spawnRefused, workerEnv, { on: pick })) { putBack(ctx, t); return { outcome: 'route_held' }; }
   if (spawnRefused) { fail(spawnRefused); return { outcome: 'spawn_refused' }; }
   leaseToWorker(t.key, port, spawned.out);
   runningKeys.add(t.key);

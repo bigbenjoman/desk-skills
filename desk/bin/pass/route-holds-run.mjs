@@ -15,6 +15,7 @@ import { listBatches } from '../batches.mjs';
 import { execArgs } from '../codex-exec.mjs';
 import * as E from '../desk-env.mjs';
 import { splitModel } from '../endpoint-subscriptions.mjs';
+import { secretEnvNames } from '../env-secrets.mjs';
 import {
   ROUTE_CHECK_MS,
   changeRouteHolds,
@@ -23,6 +24,7 @@ import {
   readRouteHolds,
   stillWaits,
 } from '../route-holds.mjs';
+import { batchOf } from '../token-log.mjs';
 import { launchGate } from '../worker-endpoint.mjs';
 import { safeWorkerModel } from '../worker-model.mjs';
 import {
@@ -39,6 +41,8 @@ import { loginVars, onSubscription } from './start-login.mjs';
 import { join } from 'node:path';
 
 const HOLD_ROW = 'route-hold';
+// What a start that is no queue ticket's says while its route is held.
+export const ROUTE_HELD = 'the subscription it starts on can start no worker (a held route)';
 const PROBE_MS = 120_000;
 const holdMode = (ctx) => {
   let v = null;
@@ -46,14 +50,13 @@ const holdMode = (ctx) => {
   return ['off', 'report'].includes(v) ? v : 'on';
 };
 const repoState = (ctx) => E.repoStateOf(ctx.state);
-// This pass's batch, as its state directory names it: null for the standing one.
-const batchOf = (ctx) => (repoState(ctx) === ctx.state ? null : ctx.state.split(/[\\/]/).filter(Boolean).at(-1));
 const lastLine = (e) => String(e?.message ?? e).trim().split('\n').at(-1);
 
 // ---- what a refusal says --------------------------------------------------------------------------
 // The preflight's checks of the reviews' Codex settings, which refuse every start: the script behind each.
 const REVIEW_CHECKS = { CODEXCAT: ['codex-catalog.mjs', 'check'], CODEXM: ['desk-codex.mjs', 'probe'] };
-const REVIEW_LINE = /^\s*(CODEXCAT|CODEXM)\s+FAIL\s+\((.*)\)\s*$/m;
+const faultOf = (line) => line.replace(/^config fault: /, '');
+const REVIEW_LINE =/^\s*(CODEXCAT|CODEXM)\s+FAIL\s+\((.*)\)\s*$/m;
 // The reason alone, without the ticket and model worker-endpoint.mjs names before it, or the bracket a
 // preflight line closes round it.
 function reasonOf(said) {
@@ -68,7 +71,7 @@ function refusalIn(out) {
   const said = startRefusal(out);
   if (said) return isLimit(reasonOf(said)) ? null : { reason: reasonOf(said), review: null };
   const m = REVIEW_LINE.exec(String(out ?? ''));
-  return m && { reason: m[2].replace(/^config fault: /, ''), review: m[1] };
+  return m && { reason: faultOf(m[2]), review: m[1] };
 }
 
 // ---- the route a start is on ----------------------------------------------------------------------
@@ -104,16 +107,23 @@ function codexRefused(home, cwd) {
   const args = execArgs({ sandbox: 'workspace-write', cd: cwd, model: nativeModel(home, cwd), last: join(cwd, 'last-message.txt'), prompt: 'check' });
   return !!fixedExec(args, env, cwd).refused;
 }
-function reviewRefused(ctx, name) {
-  const r = ctx.shOut('node', [join(ctx.bin, REVIEW_CHECKS[name][0]), REVIEW_CHECKS[name][1]], { cwd: ctx.main, timeout: PROBE_MS });
+// Whether the review check `name` still refuses for `reason`, asked only where a start asks it (reviews allowed
+// on Codex, codex installed, its lever on) and with no key a start clears. Any other fault it prints is no
+// refusal here, as a start skips some.   -> `reason`, or null
+function reviewRefused(ctx, name, reason) {
+  if (E.permission('codex-review') !== 'yes' || !E.leverOn('codex') || !ctx.shOut('codex', ['--version'], { timeout: PROBE_MS }).ok) return null;
+  const keys = new Set(secretEnvNames(process.env, { keepWorker: true }));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([n]) => !keys.has(n)));
+  const r = ctx.shOut('node', [join(ctx.bin, REVIEW_CHECKS[name][0]), REVIEW_CHECKS[name][1]], { cwd: ctx.main, timeout: PROBE_MS, env });
   if (r.ok) return null;
-  return REVIEW_LINE.exec(r.out)?.[2] ?? /^desk-codex: config fault: (.*)$/m.exec(r.out)?.[1] ?? null;
+  const said = r.out.split('\n').map((l) => REVIEW_LINE.exec(l)?.[2] ?? /^desk-codex: (config fault: .*)$/.exec(l)?.[1]);
+  return said.some((l) => l && faultOf(l) === reason) ? reason : null;
 }
 // One check of the login and settings a start with `env` takes: every refusal spawn-worker.sh makes before a
 // worker runs, in its order, with no worktree and no worker. `keys` are the tickets it is made for, since the
 // policy lets some onto a route the repo has left (worker-policy.mjs workerHold); one allowed passes it.
 //   -> { reason, limit } | null where nothing refuses it
-async function routeCheck(ctx, env, { keys = [], review = null } = {}) {
+async function routeCheck(ctx, env, { keys = [], review = null, reason = null } = {}) {
   const full = { ...process.env, ...env, AUTOPILOT_PREFLIGHT: '1', AUTOPILOT_FINDER_MODEL: ctx.models?.finder ?? '', AUTOPILOT_TEXT_MODEL: ctx.models?.text ?? '' };
   const refused = (keys.length ? keys : [null]).map((key) => policyRefusal(full, key));
   if (refused.every(Boolean)) return { reason: reasonOf(refused[0]) };
@@ -122,7 +132,7 @@ async function routeCheck(ctx, env, { keys = [], review = null } = {}) {
     if (why) return { reason: why, limit: isLimit(why) };
   }
   if (env.AUTOPILOT_CODEX_HOME && codexRefused(env.AUTOPILOT_CODEX_HOME, ctx.main)) return { reason: HOLD };
-  const why = review ? reviewRefused(ctx, review) : null;
+  const why = review ? reviewRefused(ctx, review, reason) : null;
   return why && { reason: why };
 }
 const checkRoute = (ctx, env, opts) => (ctx.routeCheck ?? routeCheck)(ctx, env, opts);
@@ -130,19 +140,21 @@ const checkRoute = (ctx, env, opts) => (ctx.routeCheck ?? routeCheck)(ctx, env, 
 // ---- holding ---------------------------------------------------------------------------------------
 const heldText = (h) => `its route is held: ${h.label} can start no worker (${h.reason}); it stays ready to run, and desk checks that route every ${ROUTE_CHECK_MS / 60_000} minutes`;
 // Says that ticket `key` waits for hold `h`, and names it on the hold: a queue's ticket, or the batch base's worker.
-function waits(ctx, key, id, h, stage) {
+function waits(ctx, key, id, h) {
   const base = key === ctx.BASE_FIX_KEY;
   if (!ctx.dry && !h.tickets[key] && (base || ctx.queue?.().tickets?.[key])) {
-    try { changeRouteHolds(repoState(ctx), (all) => { if (all[id]) all[id].tickets[key] = { batch: batchOf(ctx), stage, ...(base ? { base } : {}) }; }); } catch { /* the next pass names it */ }
+    try { changeRouteHolds(repoState(ctx), (all) => { if (all[id]) all[id].tickets[key] = { batch: batchOf(ctx.state), ...(base ? { base } : {}) }; }); } catch { /* the next pass names it */ }
   }
   turnBack(ctx, key, heldText(h));
+  // Read by pass.mjs handoffHoldOf, so a waiting hand-off's deadline neither requeues nor escalates it.
+  (ctx.routeWaits ??= {})[key] = heldText(h);
   return heldText(h);
 }
 
 // Ticket `key`'s start with `env` failed, printing `out`, before any worker ran. Whether its route is held
 // for it, so the ticket is left as it was; where it is not, its caller handles the failure as its own.
 // `on` is the pick or session login the start was on ({ login, go, codex }).
-export async function heldStart(ctx, key, out, env, { on = {}, stage = null } = {}) {
+export async function heldStart(ctx, key, out, env, { on = {} } = {}) {
   const mode = holdMode(ctx);
   const refused = mode === 'off' ? null : refusalIn(out);
   if (!refused) return false;
@@ -152,11 +164,11 @@ export async function heldStart(ctx, key, out, env, { on = {}, stage = null } = 
   const was = readRouteHolds(state)[id];
   if (mode !== 'on' || !was || !sameReason(was.reason, refused.reason)) {
     let got = null;
-    try { got = await checkRoute(ctx, env, { keys: [key], review: refused.review }); } catch { /* not checked: the ticket's own */ }
+    try { got = await checkRoute(ctx, env, { keys: [key], ...refused }); } catch { /* not checked: the ticket's own */ }
     if (!got || got.limit || !sameReason(got.reason, refused.reason)) return false;
   }
   const label = routeLabel(ctx, on);
-  const noted = { route: id, label, reason: refused.reason, ticket: key, batch: batchOf(ctx) };
+  const noted = { route: id, label, reason: refused.reason, ticket: key, batch: batchOf(ctx.state) };
   if (mode === 'report') {
     if (!ctx.dry) logRouteHold(state, { kind: 'would_hold', ...noted });
     ctx.sayWait('rerun', `${key}: config §3b "Hold a refused route" is at report, so its start was handled as before; at on, ${label} would be held (${refused.reason})`);
@@ -178,24 +190,26 @@ export async function heldStart(ctx, key, out, env, { on = {}, stage = null } = 
     }
     if (now.since === at) logRouteHold(state, { kind: 'held', ...noted });
   }
-  ctx.sayWait('timer', `${key}: ${waits(ctx, key, id, now, stage)}`);
+  ctx.sayWait('timer', `${key}: ${waits(ctx, key, id, now)}`);
   return true;
 }
 
 // Why no start with `env` is tried for `key`, its route held, or null.
-export function routeWhy(ctx, key, env, stage = null) {
+export function routeWhy(ctx, key, env) {
   if (holdMode(ctx) !== 'on') return null;
   const found = holdOn(ctx, env);
-  return found && waits(ctx, key, found.id, found.hold, stage);
+  return found && waits(ctx, key, found.id, found.hold);
 }
 export const anyHeld = (ctx) => holdMode(ctx) === 'on' && Object.keys(readRouteHolds(repoState(ctx))).length > 0;
 // The spawn loop's candidate `t` before it takes a slot, on `pick`, or, with none, resuming on its session's
-// own login.   -> why it waits, or null
+// own login. A Stage 7 start may run on another model than its tier's, so only a hold of the whole login stops
+// it here, and limitPreflight asks again on the model it takes.   -> why it waits, or null
 export function candidateHeld(ctx, t, pick) {
   const go = t.login?.go;
-  const model = safeWorkerModel(pick ? ctx.startModel(t, ctx.models[ctx.tierFor(t)]) : t.model);
+  const text = pick && !(t.fix && !t.fix.finished) && String(t.handoff_stage ?? t.last_round?.stage) === '7';
+  const model = text ? null : safeWorkerModel(pick ? ctx.startModel(t, ctx.models[ctx.tierFor(t)]) : t.model);
   const vars = pick?.vars ?? (go ? { AUTOPILOT_GO_KEY: go.key_file } : loginVars(ctx, ctx.loginDirOf(t)));
-  const why = routeWhy(ctx, t.key, { AUTOPILOT_MODEL: model, ...vars }, t.handoff_stage ?? t.last_round?.stage ?? null);
+  const why = routeWhy(ctx, t.key, { AUTOPILOT_MODEL: model, ...vars });
   if (why) ctx.sayWait('timer', `${t.key}: ${why}`);
   return why;
 }
@@ -208,13 +222,13 @@ const newDir = (ctx) => (ctx.inherits ? ctx.ownLogin : ctx.repoSub?.go ?? ctx.re
 function prune(ctx, h, batches) {
   const q = ctx.queue();
   for (const [key, w] of Object.entries(h.tickets)) {
-    const mine = w.batch === batchOf(ctx);
+    const mine = w.batch === batchOf(ctx.state);
     const keep = mine ? !w.base && stillWaits(q, key) && (h.dir === newDir(ctx) || toResume(q.tickets[key])) : batches.includes(w.batch);
     if (!keep) delete h.tickets[key];
   }
 }
-// The stored holds: each due one is checked once, by whichever batch's pass comes first, and lifted where the
-// check passes. One no ticket waits for goes when it is due. With the switch no longer on, they all go.
+// The stored holds: each due one is checked once, by the first pass of a batch with a ticket on it (the policy
+// reads that ticket's row in its own batch's queue), and lifted where the check passes. One no ticket waits for goes when it is due. With the switch no longer on, they all go.
 export async function openRoutes(ctx) {
   const state = repoState(ctx);
   if (ctx.dry || !Object.keys(readRouteHolds(state)).length) return;
@@ -232,14 +246,15 @@ export async function openRoutes(ctx) {
     if (now - Date.parse(h.checked_at) < ROUTE_CHECK_MS) return [];
     // One whose last ticket goes now is still checked, as the spawn loop may name that ticket again.
     if (!Object.keys(was.tickets).length) { delete all[id]; return []; }
+    if (!Object.values(was.tickets).some((w) => w.batch === batchOf(ctx.state))) return [];
     h.checked_at = new Date(now).toISOString();
     return [[id, was]];
   }));
   for (const [id, h] of due) {
-    const keys = Object.entries(h.tickets).filter(([, w]) => w.batch === batchOf(ctx)).map(([key]) => key);
+    const keys = Object.entries(h.tickets).filter(([, w]) => w.batch === batchOf(ctx.state)).map(([key]) => key);
     let got;
     // eslint-disable-next-line no-await-in-loop
-    try { got = await checkRoute(ctx, envOf(ctx, h), { keys, review: h.review }); } catch (e) { got = { reason: h.reason, unread: lastLine(e) }; }
+    try { got = await checkRoute(ctx, envOf(ctx, h), { keys, review: h.review, reason: h.reason }); } catch (e) { got = { reason: h.reason, unread: lastLine(e) }; }
     if (got && !got.limit) {
       if (!sameReason(got.reason, h.reason)) changeRouteHolds(state, (all) => { if (all[id]) all[id].reason = got.reason; });
       continue;

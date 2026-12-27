@@ -48,7 +48,7 @@ import {
   machineWait,
   runningHereOf,
 } from './eligibility.mjs';
-import { heldStart } from './route-holds-run.mjs';
+import { ROUTE_HELD, heldStart } from './route-holds-run.mjs';
 import {
   baseFixWaits,
   sameLogin,
@@ -88,7 +88,6 @@ export function baseConflictDue(ctx, q) {
   return (q.gate?.state === 'failed' && Array.isArray(q.gate.conflict)) || startDue(q.base_fix);
 }
 
-const ROUTE_HELD = 'the subscription it starts on can start no worker (a held route)';
 const MERGE_PR = /^Merge pull request #(\d+)\b|\(#(\d+)\)\s*$/;
 // The PR that fixed the base, from one commit only, so an unrelated merge is never named: with `files`,
 // the newest first-parent commit on the base since the repair began that touched them; without, the
@@ -194,7 +193,8 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // own. No login to start on: no try is spent, and the next pass looks again.
   const pick = ctx.baseMoved ? movedPick(ctx, ctx.baseMoved) : taskPick(ctx);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
-  const pool = poolWhy(ctx, pick) ?? ctx.routeWhy?.(BASE_FIX_KEY, pick.vars);
+  const model = models[tierFor({ key: BASE_FIX_KEY })];
+  const pool = poolWhy(ctx, pick) ?? ctx.routeWhy?.(BASE_FIX_KEY, { AUTOPILOT_MODEL: model, ...pick.vars });
   if (pool) { ctx.baseOut.push(`base ${tryWhat(fix)}: held, ${pool}`); waited(pool); return; }
   const key = BASE_FIX_KEY;
   // The last merge try's kept merge is where this one starts, while origin's base and source are still
@@ -238,7 +238,6 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
     report.failed.push(`${key}: ${line}`);
   };
   ctx.attempts += 1;
-  const model = models[tierFor({ key })];
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
   const briefPath = writeBrief(ctx, { key }, wt, texts.brief(fixCtx), { notes: true });
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
@@ -360,11 +359,16 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     if (by) endUnspent(`${ended}, but its resume was refused (${by}), so it ends`);
     return !!by;
   };
-  // Its route held, no resume is tried on it: the try ends where a refused one would, as its wait would hold
-  // the base worktree, and one that may not end waits.
+  // Its route held, no resume is tried on it, and the try ends as a refused one does: its wait would hold the
+  // base worktree, and every spawn the base sync holds. The next try waits for the route the repo is on.
   const routed = ctx.routeWhy?.(key, workerEnv);
-  if (routed && endsHere) { endUnspent(`${ended}, but ${routed}, so it ends`); return undefined; }
-  if (routed) { sayWait('timer', `${key}: ${routed}; it waits to resume`); return undefined; }
+  if (routed && !endsHere) return fail(routed);
+  if (routed) { endUnspent(`${ended}, but ${routed}, so it ends`); return undefined; }
+  const endIfHeld = async (out) => {
+    const held = !!out && endsHere && await heldStart(ctx, key, out, workerEnv, { on: { login, go } });
+    if (held) endUnspent(`${ended}, but ${ROUTE_HELD}, so it ends`);
+    return held;
+  };
   // One that waited for its credit held no slot, so it takes one now.
   if (baseFixWaits(ctx.bf)) ctx.attempts += 1;
   const pre = preflight(ctx, key, wt, workerEnv);
@@ -386,7 +390,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     endUnspent(`${ended}, but its resume was refused at its usage limit on ${go.label} (${pre.limitWhy ?? 'no reason given'}), which new work has moved off, so it ends`);
     return undefined;
   }
-  if (endIfRefused(pre.failure)) { logPreflight(key, pre.cost); return undefined; }
+  if (await endIfHeld(pre.failure) || endIfRefused(pre.failure)) { logPreflight(key, pre.cost); return undefined; }
   if (pre.failure && !startRefusal(pre.failure) && ctx.envOutage(key, { pre })) { logPreflight(key, pre.cost); sayWait('slot', `${key}: claude cannot start on this computer (an environment outage); it waits to resume once a probe start succeeds`); return undefined; }
   if (pre.failure) { logPreflight(key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
   const memWhy = memHeld(key);
@@ -402,7 +406,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_RESUME: prompt, AUTOPILOT_NO_HANDOFF: '1' },
   });
   const refused = spawnRefusal(spawned.out);
-  if (refused) return endIfRefused(refused) ? undefined : fail(refused);
+  if (refused) return await endIfHeld(refused) || endIfRefused(refused) ? undefined : fail(refused);
   leaseToWorker(key, port, spawned.out);
   ctx.bf = { ...ctx.bf, port, log_bytes: logBytes, idle_passes: 0, model: workerEnv.AUTOPILOT_MODEL, ...clear };
   q('set-batch', `base_fix=${JSON.stringify(ctx.bf)}`);

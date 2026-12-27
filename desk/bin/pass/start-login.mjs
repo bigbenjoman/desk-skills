@@ -397,12 +397,13 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null, go = null, 
 // (null unless the usage limit refused it), naming the login that holds it.
 // A login whose shared account another computer owns starts nothing (poolWhy): `pool` true, with no
 // preflight run, and only that session waits, with that as its reason for the why-idle line (turnBack). So
-// does one on a held route (route-holds-run.mjs routeWhy, through `ctx.routeWhy`): `route` true.
-export function limitPreflight(ctx, key, pick, run) {
+// does one on a held route (route-holds-run.mjs routeWhy, through `ctx.routeWhy`): `route` true. `model` is
+// the one it starts on where the login's variables name none, as a hold may be of one model.
+export function limitPreflight(ctx, key, pick, run, model = null) {
   const pool = poolWhy(ctx, pick);
   if (pool) turnBack(ctx, key, pool);
   if (pool) return { pre: NOT_RUN, pick, wait: pool, pool: true };
-  const held = ctx.routeWhy?.(key, pick.vars);
+  const held = ctx.routeWhy?.(key, { AUTOPILOT_MODEL: model, ...pick.vars });
   if (held) return { pre: NOT_RUN, pick, wait: held, route: true };
   const goWhy = goWaitWhy(ctx, pick);
   if (goWhy) return { pre: NOT_RUN, pick, wait: goWhy };

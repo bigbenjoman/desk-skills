@@ -40,7 +40,7 @@ const newRepo = () => { const state = join(T, `repo-${++n}`); mkdirSync(state, {
 function pass(repo, tickets, { batch = null, mode = null, check = same, ...extra } = {}) {
   const state = batch ? join(repo, 'batches', batch) : repo;
   mkdirSync(state, { recursive: true });
-  const rec = { q: [], failed: [], checks: 0, waits: [], spawns: [], outages: 0 };
+  const rec = { q: [], failed: [], checks: 0, waits: [], spawns: [], outages: 0, preflights: 0 };
   const q = { tickets: Object.fromEntries(tickets.map((x) => [x.key, x])) };
   const ctx = {
     state, dry: false, bin: '/release/bin', main: T, inherits: false, DEFAULT_BRANCH: 'main', GH_REPO: 'acme/widgets', health: {},
@@ -58,7 +58,7 @@ function pass(repo, tickets, { batch = null, mode = null, check = same, ...extra
     spawnRefusal: (out) => (/\[spawn\] ticket=/.test(out) ? null : `spawn refused — ${out}`), leaseToWorker: () => {}, actedOn: () => {},
     runningKeys: new Set(), reviewKeys: new Set(), handoffMemHeld: new Map(), RESUME: { limit: 2 }, resumeRefusal: () => null, rebootReady: () => ({ why: null }), conflictHandle: null,
     ownedBrief: () => '', reviewRun: () => null, baselineBrief: () => '', triageBrief: () => '', handoffPr: () => null,
-    handoffStart: (x) => ({ stage: String(x.handoff_stage), refused: null }), preflightStart: () => PRE,
+    handoffStart: (x) => ({ stage: String(x.handoff_stage), refused: null }), preflightStart: () => { rec.preflights += 1; return PRE; }, heldBy: () => {},
     shOut: (cmd, args) => { rec.spawns.push(args.at(2)); return { ok: false, out: PRE.failure }; },
     ...extra,
   };
@@ -79,7 +79,7 @@ t('AC1 a first start whose route refuses is held, the ticket untouched and no ou
 mkdirSync(join(repo, 'handoffs'), { recursive: true });
 writeFileSync(join(repo, 'handoffs', 'DS-2.json'), JSON.stringify({ ticket: 'DS-2', criteria: ['AC1: it works'] }));
 t('AC3 a hand-off to the held route starts no preflight and makes no check, its handoff kept',
-  [await spawnHandoff(a.ctx, a.q.tickets['DS-2'], GO_PICK), a.rec.q, a.rec.spawns, a.rec.checks], ['route_held', [], [], 1]);
+  [await spawnHandoff(a.ctx, a.q.tickets['DS-2'], GO_PICK), a.rec.q, a.rec.preflights, a.rec.checks, Object.keys(a.ctx.routeWaits)], ['route_held', [], 0, 1, ['DS-1', 'DS-2']]);
 const b = pass(repo, [row('DS-3')], { batch: 'DS-900' });
 t('AC3 nor does a start in another batch, before it takes a slot or sets up a worktree',
   [anyHeld(b.ctx), /^its route is held: #1 Go Plus can start no worker \(/.test(candidateHeld(b.ctx, b.q.tickets['DS-3'], GO_PICK)), b.rec.checks], [true, true, 0]);
@@ -90,7 +90,7 @@ t('AC2 one item names the route, the reason, and each ticket with its batch',
   const own = pass(newRepo(), [row('DS-2', { handoff: 'pending', handoff_stage: '4b', worktree: wt })]);
   mkdirSync(join(own.ctx.state, 'handoffs'), { recursive: true });
   writeFileSync(join(own.ctx.state, 'handoffs', 'DS-2.json'), JSON.stringify({ ticket: 'DS-2', criteria: ['AC1: it works'] }));
-  t('AC1 a hand-off refused at its own preflight is held too, not parked', [await spawnHandoff(own.ctx, own.q.tickets['DS-2'], GO_PICK), own.rec.q, own.rec.failed, own.rec.checks], ['route_held', [], [], 1]);
+  t('AC1 a hand-off refused at its own preflight is held too, not parked', [await spawnHandoff(own.ctx, own.q.tickets['DS-2'], GO_PICK), own.rec.q, own.rec.failed, own.rec.preflights, own.rec.checks], ['route_held', [], [], 1, 1]);
 }
 
 // AC1: refused at the spawn itself, after its row was recorded running: every field goes back.
@@ -115,7 +115,10 @@ await openRoutes(b.ctx);
 await openRoutes(a.ctx);
 t('AC3 past it, one pass checks and the next, in another batch, does not', [b.rec.checks, a.rec.checks, Object.keys(readRouteHolds(repo)).length], [1, 1, 1]);
 age(repo, ROUTE_CHECK_MS);
-const c = pass(repo, Object.values(a.q.tickets), { check: passes });
+const none = pass(repo, [row('DS-5')], { batch: 'DS-901', check: passes });
+await openRoutes(none.ctx);
+t('AC4 a batch with no ticket on the route leaves its check to one that has', [none.rec.checks, Object.keys(readRouteHolds(repo)).length], [0, 1]);
+const c =pass(repo, Object.values(a.q.tickets), { check: passes });
 await openRoutes(c.ctx);
 t('AC4 the check passes: the tickets can start and the item is gone', [c.rec.checks, anyHeld(c.ctx), candidateHeld(c.ctx, c.q.tickets['DS-1'], GO_PICK), items(repo, [c]).length, c.ctx.report.recovered.length], [1, false, null, 0, 1]);
 
@@ -172,6 +175,11 @@ for (const [what, check] of [['passes', passes], ['refuses for another reason', 
   const p = pass(newRepo(), [row('DS-31')], { check: async () => ({ reason: `${HOLD}; Worker models names worker="gpt-x"` }) });
   await heldStart(p.ctx, 'DS-31', `FAIL: ${HOLD}; Worker models names worker="gpt-x"`, { AUTOPILOT_MODEL: 'gpt-x' }, { on: { login: { name: 'own' } } });
   t('AC7 another model on that login still starts', [!!routeWhy(p.ctx, 'DS-31', { AUTOPILOT_MODEL: 'gpt-x' }), routeWhy(p.ctx, 'DS-31', { AUTOPILOT_MODEL: 'opus' })], [true, null]);
+  p.ctx.models = { high: 'gpt-x', text: 'opus' };
+  const own = { login: { name: 'own' }, vars: {} };
+  t('AC7 before its slot, a first start is held for its tier\'s model and a Stage 7 hand-off is not', [!!candidateHeld(p.ctx, row('DS-33'), own), candidateHeld(p.ctx, row('DS-32', { handoff: 'pending', handoff_stage: '7' }), own)], [true, null]);
+  const ran = (model) => { let k = 0; limitPreflight(p.ctx, 'DS-32', own, () => { k += 1; return PRE; }, model); return k; };
+  t('AC3 the last gate asks on the model the start takes', [ran('gpt-x'), ran('opus')], [0, 1]);
 }
 
 // AC8: the switch.
@@ -198,6 +206,14 @@ for (const [mode, checks, logged] of [['report', 1, ['would_hold']], ['off', 0, 
   t('AC1 the real check refuses a route the repo is not on for the reason its start gave', [startRefusal(out), await heldStart(p.ctx, 'DS-50', out, GO_ENV, { on: GO_PICK }), only(p.ctx.state).reason], [REFUSED, true, REFUSED]);
   const claude = pass(newRepo(), [row('DS-51')], { routeCheck: undefined });
   t('AC6 and passes the login the repo is on', await heldStart(claude.ctx, 'DS-51', `FAIL: ${HOLD}`, { AUTOPILOT_MODEL: 'opus' }, { on: { login: { name: 'own' } } }), false);
+  // A review setting's hold, in a repo that does not send reviews to Codex: no start asks that check, so nor does this.
+  const at = newRepo();
+  const asked = [];
+  const review = pass(at, [row('DS-53')], { routeCheck: undefined, shOut: (cmd, args) => { asked.push(args); return { ok: false, out: '  CODEXCAT FAIL     (x)' }; } });
+  const then = '2026-12-27T00:00:00.000Z';
+  changeRouteHolds(at, (all) => { all.r = { vendor: 'claude', dir: join(T, '.claude'), model: null, worker_model: 'opus', label: 'Claude own', reason: 'x', review: 'CODEXCAT', since: then, checked_at: then, tickets: { 'DS-53': { batch: null } } }; });
+  await openRoutes(review.ctx);
+  t('AC4 a review check no start makes holds nothing', [asked, Object.keys(readRouteHolds(at))], [[], []]);
   const gate = await launchGate({ model: MODEL, keyFile: '/keys/none.key' });
   const said = [];
   const { error } = console;
