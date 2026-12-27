@@ -129,7 +129,7 @@ export function reportText({ c, weeks, unlisted = 0 }) {
   const name = (w) => `${w.days[0]}..${w.days.at(-1)}`;
   const [b, a] = c.sides;
   const all = b.runs + a.runs;
-  const lost = unlisted ? [`  ${plural(unlisted,'review round')} recorded in these weeks with no seat tokens on the usage ledger, in no figure here`] : [];
+  const lost = unlisted ? [`  ${plural(unlisted, 'review round')} recorded in these weeks with no seat tokens on the usage ledger, in no figure here`] : [];
   const head = `REVIEW COST ${name(weeks[0])} (before) against ${name(weeks[1])} (after), UTC, each review on the day its session ended`;
   if (!all) return [head, '  no review run recorded in either week', ...lost].join('\n');
   const rows = c.groups.map((g) => [...DIMS.map((d) => g[d]), ...g.sides.map((s) => `${s.measured}/${s.runs}`),
