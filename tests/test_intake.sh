@@ -2362,6 +2362,15 @@ out=$(push PU-1); rc=$?
 check "push AC4: a ticket already in the queue changes nothing, says so, and exits 0" '[ $rc -eq 0 ] && grep -q "^intake: PU-1 is already in batch b1 (triaged): nothing changed$" <<< "$out" && [ "$(count "$T/triage.calls")" = "$n" ]'
 out=$(push PC-1); rc=$?
 check "push AC4: a ticket already in the register changes nothing, says so, and exits 0" '[ $rc -eq 0 ] && grep -q "^intake: PC-1 is already in the intake register (handed: lane C: needs a plan): nothing changed$" <<< "$out" && [ "$(count "$T/triage.calls")" = "$n" ]'
+check "DS-2007 AC2: its --json says the register handed it on, so the producer knows it was not admitted; one in the queue does not" \
+  '[ "$(push PC-1 --json | tail -1 | jq -r .unadmitted)" = true ] && [ "$(push PU-1 --json | tail -1 | jq -r .unadmitted)" = null ]'
+# PY-2, a child of an epic whose feature batch a session still runs: intake keeps it for that batch.
+YB="$DESK_HOME/repos/acme__widgets/batches/PY-1"; mkdir -p "$YB"
+printf '{"version":1,"batch":"PY-1","epic":"PY-1","supervised":false,"tickets":{"PY-0":{"key":"PY-0","state":"running"}}}\n' > "$YB/queue.json"
+rec PY-2 A '"epic":{"key":"PY-1","summary":"a feature"}'; push PY-2 > /dev/null; first=$?; out=$(push PY-2 --json); rc=$?; rm -rf "$YB"
+check "DS-2007 AC2: so does one the register keeps for a batch not handed over" \
+  '[ "$first" -eq 11 ] && [ $rc -eq 0 ] && [ "$(tail -1 <<< "$out" | jq -r .unadmitted)" = true ] && grep -q "already in the intake register (elsewhere: " <<< "$out"'
+n=$(count "$T/triage.calls")
 printf '{"version":1,"batch":"b0","supervised":false,"concurrency":2,"tickets":{"R":{"key":"R","state":"running"}}}\n' > "$DESK_QUEUE"
 rec PU-6 A; out=$(push PU-6); rc=$?
 check "push AC6: a batch not handed over admits nothing, and push exits 11 naming why, as intake reports it" '[ $rc -eq 11 ] && grep -q "^intake: admits nothing while batch b0 is not handed over" <<< "$out" && [ "$(count "$T/triage.calls")" = "$n" ]'

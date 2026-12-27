@@ -5623,8 +5623,8 @@ const queueHead = ({ kw, ww, nw, sw, hw, tw }, width = null) => bold(cutLine([` 
 // A Needs you row put off with not-now goes under Put off, last and grey: needsCount leaves it out of
 // every count, so Needs you lists exactly what the counts and /desk-needs-you do.
 export const PUT_OFF = 'putoff';
-// A follow item a session can do (needs-you.mjs forSession) goes under For a session, after Needs you:
-// counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
+// A follow item or stopped flow a session can take (needs-you.mjs forSession) goes under For a session, after
+// Needs you: counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
 // claimed (needs-you.mjs claim) is under For a session too, and says so in WHAT IT NEEDS.
 export const AFTER = 'follow';
 // An item listed for information only (needs-you.mjs forInfo) goes under For your information, counted nowhere.
@@ -5641,7 +5641,7 @@ const itemWait = (item, now) => (item.since != null ? span(Math.max(0, now - ite
 export const itemTexts = (r, { r: b, item }) => {
   const checks = followCheckText(item);
   return { need: item.claim ? `checking (${item.claim.session ?? item.claim.person}) · ${checks}` : checks,
-    what: `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}` };
+    what: `${item.kind === 'ask' && item.who === 'agent' ? 'a desk flow stopped' : ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}` };
 };
 const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r: b, t, item }) => {
   const { need: shown, what } = itemTexts(r, { r: b, item });
@@ -5752,9 +5752,9 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const nc = needs ?? needsCount(r);
   if (!r.q) {
     const setUp = `${r.name} · set up, no autopilot batch yet · ${capText(r)} · ports ${r.claim.port}–${r.claim.last}`;
-    // A session's asks need the person with no batch yet: each is a row, as in a batch's Queue.
+    // A session's asks need the person, and a stopped flow a session, with no batch yet: each is a row, as in a batch's Queue.
     /** @type {[name: string, k: string, xs: any[]][]} */
-    const both = [['Needs you', 'needs', nc.items], ['Put off', PUT_OFF, nc.offItems]];
+    const both = [['Needs you', 'needs', nc.items], ['For a session', AFTER, [...nc.follows, ...nc.checking]], ['Put off', PUT_OFF, nc.offItems]];
     const groups = both.filter(([, , xs]) => xs.length);
     if (!groups.length) return { head: [setUp, '', 'Nothing to show until a batch starts. Run /desk-autopilot in that repo to start one.'], ...none };
     const all = groups.flatMap(([, , xs]) => xs);
@@ -5851,7 +5851,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
 // What each shown state means, for the key line under a Queue.
 const MEANS = { running: 'holds a worker', ready: 'a pass starts it once a slot is free and nothing holds it', merging: 'merges by itself once green', waiting: 'moves by itself',
   held: 'held by the orchestrator to free capacity, never yours: its release starts it',
-  needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run',
+  needs: 'nothing moves until you act', [AFTER]: 'a check after merge, or a flow of desk\'s that stopped: a session claims it, or say done once it has run',
   [FYI]: 'housekeeping desk counts nowhere: done or gone clears it', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
   finishing: 'worker done, the next pass records it', checks: 'red checks re-run once, then it merges or gets a fix try' };
 // The key line: each label on screen (keyLabels) in its colour, its meaning grey. Narrower than the

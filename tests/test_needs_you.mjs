@@ -6089,6 +6089,62 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   }
 }
 
+// A flow of desk's own that stopped, as the hourly promises check raises it, is a session's to look
+// into: listed under For a session and claimed as a check after merge is, never counted as the person's.
+{
+  const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
+  const { liveWatchDeps, watchTick } = await import('../desk/bin/promises.mjs');
+  const { checkin } = await import('../desk/bin/digest.mjs');
+  const { pickUnblock } = await import('../desk/bin/unblock-pass.mjs');
+  put('flow2001', { port: 4201, beat: 1, supervised: true, tickets: { 'F-1': { state: 'triaged', lane: 'A' } } });
+  put('bare2001', { port: 4202 });
+  const stateOf = (name) => join(env.HOME, '.desk-autopilot', `acme__${name}`);
+  const T0 = NOW - 5 * 3600e3, H = 3600e3;
+  const flows = [{ id: 'm-flow', what: 'the m flow runs', source: 'docs', window: '1h', evidence: { kind: 'file', path: '<state>/m.json' } }];
+  const late = { id: 'm-flow', what: 'the m flow runs', window: '1h', ticket: null, state: 'late', last: new Date(T0 - 3 * H).toISOString(), age: 3 * H, why: null, due: 'desk promises it on every machine' };
+  const tick = async (name, rows, at) => watchTick(stateOf(name), { ...(await liveWatchDeps({ repoStateOf: (x) => x, permission: () => 'no' }, stateOf(name))), machineDir: null, flows, rows: () => rows }, { now: at });
+  for (const name of ['flow2001', 'bare2001']) { mkdirSync(stateOf(name), { recursive: true }); await tick(name, [late], T0); }
+  const row = (name = 'flow2001') => loadRepos().find((r) => r.slug === `acme__${name}` && r.batch == null);
+  const counts = (name) => { const c = N.needsCount(row(name)); return `${c.shown} ${c.follows.map((f) => f.t.key).join()} ${c.checking.map((f) => `${f.t.key} ${f.item.claim.session}`).join()}`; };
+  const text = here('list', 'flow2001').out.trim().split('\n');
+  t('DS-2001 AC1 the stopped flow is listed under For a session, with nothing needing the person',
+    `${text[0]} | ${text[1]} | ${/^flow2001 ask:1 ask \S+ \| desk's promised flow m-flow has stopped .*config §3 desk-file-findings is "no".* \| 1\. done \(.*\) \| 2\. not-now/.test(text[2])}`,
+    'Nothing needs you in flow2001. | For a session: 1 stopped flow of desk\'s own to look into; claim one (claim <item> --by <session>). | true');
+  t('DS-2001 AC1 desk-q leaves it out of the person\'s count too, with a batch or without', `${counts()} | ${counts('bare2001')}`, '0 ask:1  | 0 ask:1 ');
+  const json = N.listItems({ word: 'flow2001', reads: null });
+  t('DS-2001 AC1 list --json counts it for a session', `${json.count} ${json.for_session} ${json.items.map((i) => `${i.key} ${i.who} ${i.for_session}`).join()}`, '0 1 ask:1 agent true');
+  const screens = () => ['flow2001', 'bare2001'].map((n) => strip(repoScreen(row(n))));
+  t('DS-2001 AC1 its Queue row is under For a session, with a batch or without',
+    screens().map((x) => `${/For a session · 1\b/.test(x)} ${/ask:1 +▹ check .*desk's promised flow m-flow/.test(x)} ${/a desk flow stopped/.test(x)} ${/Needs you ·/.test(x)}`).join(' | '), 'true true true false | true true true false');
+  t('DS-2001 AC1 the idle push never puts it to the person', pickUnblock(N.collect({ word: 'flow2001' }).items, 'acme__flow2001', NOW), null);
+  const sent = await checkin({ times: ['00:00'], now: new Date(NOW), dir: join(T, 'digest2001'), list: [{ slug: 'acme__flow2001', batch: null, state: stateOf('flow2001'), queue: join(env.DESK_HOME, 'repos', 'acme__flow2001', 'queue.json') }],
+    bin: BIN, self: 'acme__flow2001', promote: () => null, checkJira: () => null });
+  t('DS-2001 AC6 the check-in digest has no question about it, nor any mention', `${sent.status} ${sent.questions} ${readFileSync(sent.page, 'utf8').includes('m-flow')}`, 'sent 0 false');
+
+  const other = addAsk(stateOf('flow2001'), 'Rotate the gate reviewer key', NOW - H).id;
+  t('DS-2001 AC5 any other recorded ask is still the person\'s, beside it', `${counts()} ${N.collect({ word: 'flow2001' }).items.filter((i) => !N.forSession(i)).map((i) => i.t.key).join()}`, `1 ask:1  ask:${other}`);
+  t('DS-2001 AC5 and a session cannot claim it', N.claim({ word: 'flow2001', item: `ask:${other}`, session: 'sess-2001' }).ok, false);
+
+  const TR = join(env.HOME, '.claude', 'projects', '-x', 'sess-2001.jsonl');
+  mkdirSync(dirname(TR), { recursive: true });
+  writeFileSync(TR, '{}\n');
+  const claimed = ['flow2001', 'bare2001'].map((n) => N.claim({ word: n, item: 'ask:1', session: 'sess-2001' }));
+  t('DS-2001 AC2 a session claims it', claimed.map((x) => `${x.ok} ${/ask:1: claimed by session sess-2001\./.test(x.line)}`).join(), 'true true,true true');
+  t('DS-2001 AC2 the list names the session on it, and lists it to nobody else',
+    `${/Checking \(sess-2001\): ask:1, a stopped flow that session took on\./.test(here('list', 'flow2001').out)} ${N.collect({ word: 'flow2001' }).items.some((i) => i.t.key === 'ask:1')} ${counts()}`, `true false 1  ask:1 sess-2001`);
+  t('DS-2001 AC2 its Queue row says who is on it', screens().map((x) => /checking \(sess-2001\) · desk's promised flow/.test(x)).join(), 'true,true');
+  t('DS-2001 AC2 claimed, list --item and list --json give it whole',
+    `${here('claimed', 'bare2001', '--by', 'sess-2001').out.includes('desk\'s promised flow m-flow')} ${here('list', '--no-settle', '--item', 'ask:1', 'flow2001').out.includes('claimed by session sess-2001')} ${N.listItems({ word: 'flow2001', reads: null }).checking.map((i) => `${i.key} ${i.session}`).join()}`, 'true true ask:1 sess-2001');
+  // A claim over 7 days old, its session still active, leaves it a session's: never the person's.
+  NN.addClaim({ item: 'ask:1', session: 'sess-2001', at: minsAgo(8 * 1440) }, stateOf('bare2001'));
+  t('DS-2001 AC1 AC2 a claim past 7 days ends, and it is for a session again', counts('bare2001'), '0 ask:1 ');
+
+  // AC4: its evidence back, the hourly check clears it, claimed (flow2001) or not (bare2001).
+  for (const name of ['flow2001', 'bare2001']) await tick(name, [{ ...late, state: 'ok', last: new Date(T0 + H).toISOString(), age: 0 }], T0 + 2 * H);
+  t('DS-2001 AC4 once the flow runs again it is cleared, claimed or not',
+    `${['flow2001', 'bare2001'].map((n) => readAsks(stateOf(n)).filter((a) => a.settles === 'promise').length).join()} ${counts()} ${counts('bare2001')}`, '0,0 1   0  ');
+}
+
 // DS-796: a done blocker whose merge is recorded, with no PR, is through, so a ticket held behind it and
 // an open one waits on the open one; a done blocker with neither a merge nor a PR still needs the person.
 {
@@ -7491,7 +7547,8 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'promotion-approve:': 'the person approving a production promotion with their own command',
     'link:': 'fixing a Jira link, which desk never edits',
   };
-  const outside = (i) => OUTSIDE[i.kind] ?? OUTSIDE[`${String(i.t.key).split(':')[0]}:`];
+  // An ask is outside only where it is a session's: a flow of desk's that stopped, whose cause the session finds.
+  const outside = (i) => (i.kind === 'ask' && NY.forSession(i)) || OUTSIDE[i.kind] || OUTSIDE[`${String(i.t.key).split(':')[0]}:`];
   const verb = ([a]) => a.split(' ')[0];
   const bad = [], kinds = new Set();
   for (const i of SEEN) {

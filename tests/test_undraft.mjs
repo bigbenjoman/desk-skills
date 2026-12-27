@@ -615,6 +615,10 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
     fo('pr=1 follow_on=[{"step": "read audit.jsonl", "row": null, "wait_days": 14}]'), JSON.stringify({ steps: [{ step: 'read audit.jsonl', row: null, wait_days: 14 }], error: null }));
   t('DS-966 a "wait_days" that is not a positive number keeps nothing',
     followOnIn('pr=1 follow_on=[{"step": "read audit.jsonl", "row": null, "wait_days": "2w"}]').error?.startsWith('an entry\'s "wait_days" is not a positive number'), true);
+  t('DS-2026 AC3 the criterion a step names is kept',
+    fo('pr=1 follow_on=[{"step": "ring the line", "row": null, "after": "main", "gap": " AC7 "}]'), JSON.stringify({ steps: [{ step: 'ring the line', row: null, after: 'main', gap: 'AC7' }], error: null }));
+  t('DS-2026 a "gap" that is not a name keeps nothing, naming the entry',
+    followOnIn('pr=1 follow_on=[{"step": "ring the line", "row": null, "gap": 7}]').error, 'an entry\'s "gap" is not a criterion\'s name on one line: {"step":"ring the line","row":null,"gap":7}');
   const twins = followOnIn('pr=1 follow_on=[{"step": "read audit.jsonl", "row": null, "wait_days": 7}, {"step": "read audit.jsonl", "row": null, "wait_days": 28}]');
   t('DS-966 two steps alike but for their wait keep nothing, as one would settle the other',
     `${twins.steps.length} ${twins.error}`, '0 two entries have the same "step" and "after": "read audit.jsonl"');

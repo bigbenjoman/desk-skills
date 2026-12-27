@@ -309,9 +309,10 @@ export function prBodyIn(texts) {
 
 // The steps a DONE marker names as waiting on its PR's merge: `follow_on=` then a one-line JSON array of
 // {"step": "<one line>", "row": "<the §3 key it needs>", "after": "<gate>", "wait_days": <n>,
-// "clears_when": "<a park's condition>"} (row null where none says; wait_days, the days after the merge it
-// falls due, and clears_when, what must hold first, only where it waits: one no pass can check is kept as
-// unreadable, so the step is listed at once, and `unread` says why each is),
+// "clears_when": "<a park's condition>", "gap": "<AC7>"} (row null where none says; wait_days, the days
+// after the merge it falls due, and clears_when, what must hold first, only where it waits: one no pass can
+// check is kept as unreadable, so the step is listed at once, and `unread` says why each is; gap, the
+// review criterion it covers, only where it covers one: pass/pr-status.mjs joinCriteria),
 // before any said=, which runs to the line's end. -> { steps, error, repaired, raw }: steps [] with no
 // follow_on=, and with an error naming why where one is there but does not read. A bare word or a
 // comma-separated list of them in place of the array is kept as one step per name with no row,
@@ -366,9 +367,12 @@ export function followOnIn(done) {
   if (badGate !== undefined) return fail(`an entry's "after" is not one of ${FOLLOW_GATES.join(', ')}: ${JSON.stringify(badGate)}`, raw);
   const badWait = list.find((x) => x.wait_days != null && !(typeof x.wait_days === 'number' && x.wait_days > 0 && Number.isFinite(x.wait_days)));
   if (badWait !== undefined) return fail(`an entry's "wait_days" is not a positive number: ${JSON.stringify(badWait)}`, raw);
+  const badGap = list.find((x) => x.gap != null && (typeof x.gap !== 'string' || !x.gap.trim() || /[\r\n]/.test(x.gap)));
+  if (badGap !== undefined) return fail(`an entry's "gap" is not a criterion's name on one line: ${JSON.stringify(badGap)}`, raw);
   const conds = list.map((x) => stepCond(x.clears_when));
   const read = checked(list.map((x, i) => ({ step: cutText(x.step.trim(), FOLLOW_ON_MAX), row: x.row?.trim() || null, ...gateOf(x.after),
-    ...(x.wait_days != null ? { wait_days: x.wait_days } : {}), ...(conds[i].cond ? { clears_when: conds[i].cond } : {}) })), raw);
+    ...(x.wait_days != null ? { wait_days: x.wait_days } : {}), ...(conds[i].cond ? { clears_when: conds[i].cond } : {}),
+    ...(x.gap != null ? { gap: x.gap.trim() } : {}) })), raw);
   const unread = conds.flatMap((c, i) => (c.why ? [`step ${JSON.stringify(list[i].step)} has a "clears_when" no pass can check: ${c.why}`] : []));
   return unread.length && !read.error ? { ...read, unread } : read;
 }
