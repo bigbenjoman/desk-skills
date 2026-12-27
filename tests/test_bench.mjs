@@ -129,6 +129,7 @@ const prompt = val('-p');
 const usageFile = process.env.STUB_USAGE;
 const usage = () => JSON.parse(fs.readFileSync(usageFile, 'utf8'));
 if (prompt === 'Reply with: ok') {
+  fs.appendFileSync(usageFile + '.probes', 'x');
   let mode = process.env.STUB_PROBE || 'ok';
   // first: the first probe answers, every later one prints nothing.
   if (mode === 'first') { const m = usageFile + '.probed'; mode = fs.existsSync(m) ? 'silent' : 'ok'; fs.writeFileSync(m, ''); }
@@ -150,6 +151,10 @@ fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({
   settings: JSON.parse(fs.readFileSync(val('--settings'), 'utf8')),
 }) + '\\n');
 const say = (o) => console.log(JSON.stringify(o));
+const ran = prompt.includes('OTHER-FAMILY') ? 'claude-fable-5-2' : 'claude-' + val('--model') + '-9-9';
+say({ type: 'system', subtype: 'init', ...(prompt.includes('NO-MODEL') ? {} : { model: ran }) });
+if (prompt.includes('SUBAGENT')) say({ type: 'assistant', parent_tool_use_id: 't0', message: { model: 'claude-opus-9-9', content: [] } });
+if (prompt.includes('SWITCHES')) say({ type: 'assistant', message: { model: 'claude-opus-9-9', content: [] } });
 if (prompt.includes('CRASH')) { process.stderr.write('boom'); process.exit(1); }
 if (prompt.includes('SLOW')) { setTimeout(() => {}, 5000); return; }
 if (prompt.includes('FIX')) fs.writeFileSync('src.txt', 'new\\n');
@@ -191,7 +196,7 @@ const run = (args, extra = {}) => {
 mkdirSync(join(dir, 'locks'));
 const task = (id, prompt, files = ['tests/hidden.sh', 'tests/old.sh']) => ({ id, repo: 'acme/widgets', base, prompt, hidden_tests: { dir: 'hidden', files } });
 const taskSet = (name, tasks) => { const f = join(dir, `${name}.json`); writeFileSync(f, JSON.stringify({ tasks })); return f; };
-const armFlags = ['--arm', 'a=model-a:medium', '--arm', 'b=model-b:high'];
+const armFlags = ['--arm', 'a=opus:medium', '--arm', 'b=sonnet:high'];
 const flags = (name) => ['--max-budget-usd', '1', '--out', join(dir, name), '--seed', '7'];
 const results = (out) => Object.fromEntries(readdirSync(join(out, 'runs')).filter((d) => existsSync(join(out, 'runs', d, 'result.json')))
   .map((d) => { const r = JSON.parse(readFileSync(join(out, 'runs', d, 'result.json'), 'utf8')); return [`${r.task}.${r.arm}`, { ...r, dir: join(out, 'runs', d) }]; }));
@@ -249,9 +254,10 @@ t('AC9 the diff is kept', /^\+new$/m.test(readFileSync(join(res['fixed.a'].dir, 
 t('AC9 the diff holds only the arm\'s change', /old\.sh|hidden\.sh/.test(readFileSync(join(res['fixed.a'].dir, 'diff.patch'), 'utf8')), false);
 t('AC9 the transcript is kept', readFileSync(join(res['fixed.a'].dir, 'transcript.jsonl'), 'utf8').includes('"result"'), true);
 const argOf = (x, f) => x.args[x.args.indexOf(f) + 1];
-t('AC10 model reaches claude', c.filter((x) => argOf(x, '--model') === 'model-a').length, 2);
-t('AC10 effort reaches claude', c.filter((x) => argOf(x, '--model') === 'model-b').every((x) => argOf(x, '--effort') === 'high'), true);
-t('AC10 the result records both', `${res['fixed.b'].model} ${res['fixed.b'].effort}`, 'model-b high');
+t('AC10 model reaches claude', c.filter((x) => argOf(x, '--model') === 'opus').length, 2);
+t('AC10 effort reaches claude', c.filter((x) => argOf(x, '--model') === 'sonnet').every((x) => argOf(x, '--effort') === 'high'), true);
+t('AC10 the result records both', `${res['fixed.b'].model} ${res['fixed.b'].effort}`, 'sonnet high');
+t('DS-2004 AC1 the result records the model that ran', `${res['fixed.a'].ran_at.model} ${res['fixed.b'].ran_at.model}`, 'claude-opus-9-9 claude-sonnet-9-9');
 t('every run has a stream to read', c.every((x) => argOf(x, '--output-format') === 'stream-json' && x.args.includes('--verbose')), true);
 
 // AC4: what an arm may run, on a config that grants a worker all of it.
@@ -304,7 +310,7 @@ t('AC5 and in each result', res['fixed.a'].order.join(), runFile.tasks[0].order.
 r = run(['--tasks', set, ...armFlags, ...flags('out')]);
 t('AC7 a second run starts nothing', calls().length, 0);
 t('AC7 and says so', /fixed a: accepted \(reused\)/.test(r.stdout), true);
-r = run(['--tasks', set, '--arm', 'a=model-a:high', ...flags('out')]);
+r = run(['--tasks', set, '--arm', 'a=opus:high', ...flags('out')]);
 t('AC7 other arm settings run again', calls().length, 2);
 t('AC7 the key follows the base', runKey({ base: 'x', prompt: 'p' }, {}) === runKey({ base: 'y', prompt: 'p' }, {}), false);
 
@@ -322,6 +328,24 @@ t('AC3 no hidden test ran for a failed run', existsSync(join(failed['crash.a'].d
 t('AC3 a failed run leaves no checkout', calls().every((x) => !existsSync(x.cwd)), true);
 r = run(['--tasks', failSet, '--arm', 'a', '--timeout', '1', ...flags('out-fail')]);
 t('AC7 a failed run is not reused', calls().length, 2);
+
+// DS-2004: which model a Claude arm may run on, and what its session's log must say it ran on.
+const familyOut = join(dir, 'out-family');
+const FAMILY = { ok: 'FIX', sub: 'SUBAGENT FIX', other: 'OTHER-FAMILY FIX', switches: 'SWITCHES FIX', unnamed: 'NO-MODEL FIX' };
+r = run(['--tasks', taskSet('family', Object.entries(FAMILY).map(([id, prompt]) => task(id, prompt))), '--arm', 'h=claude-haiku-4-5', ...flags('out-family'), '--total-budget-usd', '10']);
+const fam = results(familyOut);
+t('DS-2004 AC1 a version of a family starts on that family', calls().map((x) => argOf(x, '--model')).join(), 'haiku,haiku,haiku,haiku,haiku');
+t('DS-2004 AC1 and is scored, recording the model that ran', `${fam['ok.h'].status} ${fam['ok.h'].ran_at.model}`, 'accepted claude-haiku-9-9');
+t('DS-2004 a subagent on another family does not fail the run', fam['sub.h'].status, 'accepted');
+t('DS-2004 AC2 a session on another family is failed, naming both models', `${fam['other.h'].status}: ${fam['other.h'].why}`, 'failed: it ran on claude-fable-5-2, not claude-haiku-4-5');
+t('DS-2004 AC2 so is one that changed family part way', `${fam['switches.h'].status}: ${fam['switches.h'].why}`, 'failed: it ran on claude-opus-9-9, not claude-haiku-4-5');
+t('DS-2004 AC1 a log that names no model is a failed run', `${fam['unnamed.h'].status}: ${fam['unnamed.h'].why}`, "failed: the session's log names no model, so it cannot be told to have run on claude-haiku-4-5");
+t('DS-2004 AC2 none of them is scored', ['other', 'switches', 'unnamed'].filter((id) => existsSync(join(fam[`${id}.h`].dir, 'test-output.log'))).length, 0);
+rmSync(`${usageFile}.probes`, { force: true });
+r = run(['--tasks', taskSet('refused', [task('one', 'FIX')]), '--arm', 'f=claude-fable-5-2', '--arm', 'x=model-x', ...flags('out-refused')]);
+t('DS-2004 AC3 Fable and an unknown family start no session and read no usage', `${calls().length} ${existsSync(`${usageFile}.probes`)}`, '0 false');
+t('DS-2004 AC3 each is stopped, saying why', JSON.parse(readFileSync(join(dir, 'out-refused', 'run.json'), 'utf8')).arm_stops.map((x) => x.why).sort().join(' | '),
+  "arm f's model claude-fable-5-2 is Fable, which no desk session may run on | arm x's model model-x is of no family a Claude arm may run on (opus, sonnet, haiku)");
 
 // The whole-run budget: a run that does not fit is listed, never started.
 const capped = join(dir, 'out-cap');
