@@ -20,7 +20,13 @@ class Dropped extends Error {
 //   start(key, run)   runs start `key`, and returns once it waits on a script or has ended
 //   call(key, wait, run)  one of its waits: `run()`'s result, given back once it is this ticket's turn
 //   drain()           waits for every start under way to end
-//   halt(key)         ends the starts behind `key`'s; stop(key) ends the loop with them
+//   take(steps, waits)  the loop's `steps` (spawn-order.mjs deferringOrder), each given once there is room
+//                     and, where waits(step), once no start is under way. A start a halt dropped is given
+//                     again first, as its ticket would have been read after the halt; none after a stop
+//   halt(key)         ends the starts behind `key`'s that have decided nothing yet: one past its preflight's
+//                     turn is recorded running, so it always goes on
+//   stop(key)         ends the loop with them. A stop is met at a preflight, so one from a start past its
+//                     own was met by a start behind it, which stopped the loop itself: nothing is done
 //   keys, begun, stopped  the starts under way, in order; how many ever began; whether the loop is stopped
 //   times             [{ key, ms }] of each start that waited on a script and was not dropped
 // `onDropped(key, got)` undoes what the loop counted for a start dropped. A start that throws stops the
@@ -34,16 +40,41 @@ export function startLane({ size = STARTS_AT_ONCE, now = Date.now, onDropped = (
     while (!ready()) await new Promise((r) => { waiters.push(r); });
   };
   const settled = async (ready) => { await until(() => thrown || ready()); if (thrown) throw thrown.error; };
-  const halt = (key) => { for (const s of live.slice(live.findIndex((x) => x.key === key) + 1)) s.dropped = true; };
-  const stop = (key) => { stopped = true; halt(key); };
+  const again = [];
+  const halt = (key) => { for (const s of live.slice(live.findIndex((x) => x.key === key) + 1)) if (!s.decided) s.dropped = true; };
+  const stop = (key) => { if (live.some((s) => s.key === key && s.at > 0)) return; stopped = true; halt(key); };
+  const room = async () => { await settled(() => live.length < size); from = now(); };
+  const drain = async () => { await settled(() => live.length === 0); from = now(); };
   async function ended(s, run, began) {
     let dropped = false;
     try { await run(); } catch (e) {
-      if (e instanceof Dropped) { dropped = true; onDropped(s.key, e.got); } else { thrown ??= { error: e }; stop(s.key); }
+      if (e instanceof Dropped) {
+        dropped = true;
+        onDropped(s.key, e.got);
+        again.push(s.key);
+      } else { thrown ??= { error: e }; stopped = true; halt(s.key); }
     }
     live.splice(live.indexOf(s), 1);
     if (s.at >= 0 && !dropped) times.push({ key: s.key, ms: now() - began });
     moved();
+  }
+  async function* take(steps, waits) {
+    const given = new Map();
+    const before = async function* (step) {
+      for (;;) {
+        await room(); // eslint-disable-line no-await-in-loop
+        if (live.length && (!step || waits(step))) await drain(); // eslint-disable-line no-await-in-loop
+        if (stopped || !again.length) return;
+        yield { ...given.get(again.shift()), defer: () => false };
+      }
+    };
+    for (const step of steps) {
+      given.set(step.item.key, step);
+      yield* before(step);
+      if (stopped) return;
+      yield step;
+    }
+    yield* before(null);
   }
   return {
     times,
@@ -51,11 +82,9 @@ export function startLane({ size = STARTS_AT_ONCE, now = Date.now, onDropped = (
     get begun() { return begun; },
     get stopped() { return stopped; },
     has: (key) => live.some((s) => s.key === key),
-    halt, stop,
-    async room() { await settled(() => live.length < size); from = now(); },
-    async drain() { await settled(() => live.length === 0); from = now(); },
+    halt, stop, room, drain, take,
     async start(key, run) {
-      const s = { key, at: -1, dropped: false };
+      const s = { key, at: -1, decided: false, dropped: false };
       live.push(s);
       begun += 1;
       ended(s, run, from);
@@ -69,6 +98,7 @@ export function startLane({ size = STARTS_AT_ONCE, now = Date.now, onDropped = (
       const got = await run();
       await until(() => live.slice(0, live.indexOf(s)).every((x) => x.at > at));
       if (s.dropped) throw new Dropped(got);
+      s.decided = true;
       return got;
     },
   };

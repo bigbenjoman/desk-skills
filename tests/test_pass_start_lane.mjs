@@ -88,6 +88,56 @@ async function loop(spec, opts = {}) {
   t('a halt ends the starts behind it and leaves the loop going', [r.dropped.map(([k]) => k), r.lane.stopped], [['B'], false]);
 }
 {
+  // C stops the loop at its preflight while A and B are at their spawns; A ends next, and passes the stop on.
+  const c = fakeClock(), log = [], dropped = [];
+  const lane = startLane({ now: c.now, onDropped: (key) => dropped.push(key) });
+  const spawns = (key, ms) => async () => {
+    await lane.call(key, 'preflight', () => c.sleep(1));
+    await lane.call(key, 'spawn', () => c.sleep(ms));
+    if (key === 'A') lane.stop('A');
+    log.push(`${key} started`);
+  };
+  await c.drive((async () => {
+    await lane.start('A', spawns('A', 20));
+    await lane.start('B', spawns('B', 30));
+    await lane.start('C', async () => { await lane.call('C', 'preflight', () => c.sleep(5)); lane.stop('C'); });
+    await lane.start('D', spawns('D', 1));
+    await lane.drain();
+  })());
+  t('a start past its preflight is never dropped, by a stop behind it or by one ahead passing that stop on', [log, dropped, lane.stopped], [['A started', 'B started'], ['D'], true]);
+}
+{
+  // The loop's steps: a halt's dropped starts are read again, in order, before the ones after them.
+  const c = fakeClock(), read = [], lane = startLane({ now: c.now });
+  let held = false;
+  const steps = ['A', 'B', 'C', 'D'].map((key, i, all) => ({ item: { key }, ahead: all.slice(i + 1).map((k) => ({ key: k })), deferred: false, defer: () => true }));
+  await c.drive((async () => {
+    for await (const step of lane.take(steps, (s) => s.item.key === 'D')) {
+      const { key } = step.item;
+      read.push(`${key}${held ? ' once held' : ''}${step.defer() ? '' : ', given again'}`);
+      if (held) continue;
+      await lane.start(key, async () => {
+        await lane.call(key, 'preflight', () => c.sleep(key === 'A' ? 10 : 1));
+        if (key === 'A') { held = true; lane.halt('A'); return; }
+        await lane.call(key, 'spawn', () => c.sleep(1));
+      });
+    }
+  })());
+  t('AC3 the starts a memory halt dropped are read again before the tickets behind them', read, ['A', 'B', 'C', 'B once held, given again', 'C once held, given again', 'D once held']);
+}
+{
+  const c = fakeClock(), read = [], lane = startLane({ now: c.now });
+  let held = false;
+  await c.drive((async () => {
+    for await (const step of lane.take(['A', 'B'].map((key) => ({ item: { key }, ahead: [], defer: () => true })), () => false)) {
+      const { key } = step.item;
+      read.push(key);
+      if (!held) await lane.start(key, async () => { await lane.call(key, 'preflight', () => c.sleep(5)); if (key === 'A') { held = true; lane.halt('A'); } });
+    }
+  })());
+  t('AC3 so is one dropped after the last ticket was read', read, ['A', 'B', 'B']);
+}
+{
   let said = null;
   try { await loop([{ key: 'A', preflight: 10, spawn: 5, then: () => { throw new Error('a bug'); } }, { key: 'B', preflight: 1, spawn: 5 }]); } catch (e) { said = e.message; }
   t('a start that throws stops the loop with its own error', said, 'a bug');

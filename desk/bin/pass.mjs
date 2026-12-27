@@ -7467,28 +7467,24 @@ let softStop = false; // set where the time left stopped the loop below (startsD
 const REPAIR_HELD = new Map();
 for (const t of ELIGIBILITY.creditWaiting) runSteps({ name: 'credit waits', snapshot: () => ({ t, rerun: rerunAllowed.has(t.key) }), decide: CW.decideCreditWait, handlers: { ...SPAWN_HANDLERS, 'credit-wait': () => { const w = CREDIT_WAITS.get(t.key); REPAIR_HELD.set(t.key, CW.creditWait(CTX, t, w)); DEC.decided(t, CW.heldRow(w)); } }, report });
 // The local starts under way (pass/start-lane.mjs), whose preflights and spawns overlap. One dropped, as a
-// start ahead of it stopped the loop, is as if the loop never reached it, but for its preflight's cost.
+// start ahead of it stopped the loop or met the memory limit, is as if the loop never reached it, but for its preflight's cost.
 const LANE = CTX.LANE = SL.startLane({ onDropped: (key, got) => {
   const t = fresh.tickets[key];
   if (got) logPreflight(key, PL.preflightCost(got.out), { resume: toResume(t) });
   startedNow.delete(key); DEC.undecided(t); giveSlotBack(t);
 } });
-// Whether a start under way may change the loop's answer on `t`: by naming a fronted ticket passed over, by the slot it may give back (which a cloud-able one takes only past those the local-only tickets `ahead` need), or by its files.
-const awaitsStarts = (t, ahead) => FRONT_SLOTS.owes || attempts + (cloudStartable(t) ? localOnlyAhead(ahead) : 0) >= Math.min(resumeFor(t), localFor(t)) || SL.collidesOnceRun(LANE.keys, runningKeys, () => collidesWithRunning(t));
+// Whether a start under way may change the loop's answer on `t`: by naming a fronted ticket passed over, by the slot it may give back (which a cloud-able one takes only past those the local-only tickets `ahead` need), by its files, or by the hold it has on a lower priority.
+const awaitsStarts = ({ item: t, ahead }) => FRONT_SLOTS.owes || !!priorityHeldBy(t, ahead) ||attempts + (cloudStartable(t) ? localOnlyAhead(ahead) : 0) >= Math.min(resumeFor(t), localFor(t)) || SL.collidesOnceRun(LANE.keys, runningKeys, () => collidesWithRunning(t));
 const HARD_END = SD.softDeadline(process.env[SD.PASS_LIMIT_ENV], performance.timeOrigin, 1), RECENT = PM.recentTimes(STATE);
 /* eslint-disable no-await-in-loop */
-for (const step of deferringOrder(spawnable, (x) => x.key)) {
+for await (const step of LANE.take(deferringOrder(spawnable, (x) => x.key), awaitsStarts)) {
   const t = step.item;
-  await LANE.room();
-  if (LANE.keys.length && awaitsStarts(t, step.ahead)) await LANE.drain();
-  if (LANE.stopped) break;
   // No further ticket is started once the time left would not cover one more start and the steps after the loop; those not reached stay queued, as at a usage stop.
   softStop = SD.startsDeferred(SOFT, { hard: HARD_END, times: RECENT, own: LANE.times.map((x) => x.ms), begun: LANE.begun, waiting: () => new Set([t, ...step.ahead].map((x) => x.key)).size });
   if (softStop) break;
   // A fronted start passed over is named once the ticket that took a local slot after it runs.
   for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
-  let pHold = priorityHeldBy(t, step.ahead);
-  if (pHold && LANE.keys.length) { await LANE.drain(); if (LANE.stopped) break; pHold = priorityHeldBy(t, step.ahead); }
+  const pHold = priorityHeldBy(t, step.ahead);
   if (pHold?.defer && step.defer()) continue;
   // It waits on the higher ticket, not on the person: listed with what needs nobody, never in the verdict.
   if (pHold) { sayWait('priority', priorityHoldLine(t.key, pHold, PRIORITY.mode, PRIORITY_ROW)); priorityHeld[t.key] = pHold.key; DEC.decided(t, { verdict: 'held', reason: 'priority' }); continue; }

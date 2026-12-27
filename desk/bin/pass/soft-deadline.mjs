@@ -4,6 +4,7 @@
 // DESK_PASS_LIMIT_MS, and past SOFT_SHARE of it the pass starts no new work that can wait: each such
 // section asks `defer(what)` before it starts, which says `deferred: past soft deadline` once for it and
 // leaves the work to the next pass. A pass run by hand has no limit, so nothing is deferred.
+import { took } from '../since.mjs';
 
 // The environment variable the supervisor names the pass's hard limit in, in milliseconds.
 export const PASS_LIMIT_ENV = 'DESK_PASS_LIMIT_MS';
@@ -53,7 +54,6 @@ export function softGate({ deadline, now = Date.now, say = () => {} }) {
 const STARTS = 'starting workers: the tickets not yet started stay queued';
 const longest = (xs) => Math.max(0, ...xs);
 const middle = (xs) => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)] ?? 0;
-const span = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 
 // The later steps of a batch with no pass to go by: as long as the slowest measured in a busy one.
 export const UNTIMED_LATER_MS = 8 * 60 * 1000;
@@ -77,6 +77,6 @@ export function startsDeferred(gate, { hard, times, own = [], begun = own.length
   if (!past && left >= start + later) return false;
   const n = waiting(), wait = `${n} ticket${n === 1 ? ' waits' : 's wait'} for the next pass`;
   gate.put(STARTS, past ? `deferred: past soft deadline — starting workers; ${wait}`
-    : `deferred: too little time left — starting workers: one more start (${span(start)}) and the later steps (${span(later)}), by recent passes, need more than the ${span(left)} left; ${wait}`);
+    : `deferred: too little time left — starting workers: one more start (${took(start)}) and the later steps (${took(later)}), by recent passes, need more than the ${took(left)} left; ${wait}`);
   return past ? 'past' : 'short';
 }
