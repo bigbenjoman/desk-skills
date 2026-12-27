@@ -11,7 +11,7 @@ import {
   parkKind,
   personStepPark,
 } from '../desk/bin/batch-state.mjs';
-import { noDbPark } from '../desk/bin/batch-state.mjs';
+import { noDbPark, routedOpen } from '../desk/bin/batch-state.mjs';
 import {
   deciderItems,
   presort,
@@ -38,6 +38,7 @@ import {
   DB_READ_TRIES,
   decideDbParks,
 } from '../desk/bin/pass/parks.mjs';
+import { ownMerge } from '../desk/bin/pass/own-merge.mjs';
 import {
   runPhase,
   runSteps,
@@ -46,6 +47,7 @@ import { foreignQuestion, namesOthers } from '../desk/bin/pass/shared.mjs';
 import { databaseBrief } from '../desk/bin/pass/start-local.mjs';
 import {
   applySet,
+  holdForCapacity,
   newPark,
 } from '../desk/bin/queue-writer.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -63,7 +65,7 @@ function L(landed, open = [], onBase = landed) { return { landed, onBase, open }
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from READS. A plain decision runs through runPhase, a generator through runSteps.
 const READS = {
-  'merge-park': null, check: { holds: false }, 'own-merged': { pr: null }, 'other-merged': null, 'drop-worktree': null, 'tail-after-merge': false, write: true, requeue: { ok: true, out: '' }, 'pr-verdict': null,
+  'merge-park': null, check: { holds: false }, 'own-merged': { pr: null }, 'assign-back': null, 'post-once': null, 'other-merged': null, 'drop-worktree': null, 'tail-after-merge': false, write: true, requeue: { ok: true, out: '' }, 'pr-verdict': null,
   'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: L(false), 'landed-here': false, unpromoted: null, 'on-base': null, 'edge-owner': null, 'db-exists': null,
 };
 const WRITES = ['set', 'report', 'front', 'park', 'date-line', 'epic-line', 'wait', 'move-standing'];
@@ -274,6 +276,87 @@ const BASE_CONTAINS = 'base-contains';
   t('whether its own PR merged unread: left parked', j([settles(unread), lines(unread)]), j([[], ['A: "PR #41 merged" holds, but whether its own PR merged could not be read (gh down): left parked']]));
   const tail = clears(s, { check: { holds: true }, 'own-merged': { pr: 7 }, 'tail-after-merge': true });
   t('its own PR merged with its ticket not done: only the after-merge steps run', j(types(tail)), j(['merge-park', 'check', 'own-merged', 'tail-after-merge']));
+}
+// The ticket's own merged PR is read before whose park it is, and before a capacity hold.
+{
+  const RUN = { kind: 'run-completed', run: 41 };
+  const STEP = 'Only the code reviewer can post the --full round: lane C';
+  const ROUTED = { to: 'Joni Park', role: 'code-reviewer', account: 'acc-joni', at: 'T0', ask: STEP };
+  const park = (more = {}, fields = {}) => clearsSnap(byKey(parked('A', RUN, { lane: 'A', result: { pr: 7 }, park: { question: STEP, clears_when: RUN, ...more }, ...fields })), { routeNote: true });
+  const MERGED = { check: { holds: true, note: 'conclusion success' }, 'own-merged': { pr: 7, open: null, earlier: false } };
+  const written = (as) => as.find((a) => a.type === 'write')?.fields ?? null;
+  const done = clears(park(), MERGED);
+  t('DS-2017 AC1 a park naming a step no worker may take is recorded done once its own PR merged', j(written(done)),
+    j(['state=done', 'park=null', 'handoff_stage=null', 'result.pr=7', 'result.summary=closed out: Actions run 41 completed, conclusion success, and its PR #7 merged']));
+  t('DS-2017 AC1 with no worker sent for its after-merge steps', types(done).some((x) => ['tail-after-merge', 'requeue'].includes(x)), false);
+  t('DS-2017 AC1 so is a lane C park', written(clears(park({ question: 'which layout?' }, { lane: 'C' }), MERGED))?.[0], 'state=done');
+  t('DS-2017 AC1 and one the ask gate put to the person', written(clears(park({ gate: { asked: true } }), MERGED))?.[0], 'state=done');
+  const gate = (answers) => types(clears(park({ gate: { asked: true }, question: 'which plan?' }), answers));
+  t('DS-2017 a gate-asked park whose PR has not merged is still never requeued, and nothing is said', j(gate({ check: { holds: true } })), j(['check', 'own-merged']));
+  t('DS-2017 nor is one whose condition does not hold', j(gate({ check: { holds: false } })), j(['check']));
+  const down = clears(park({ gate: { asked: true }, question: 'which plan?' }), { check: { error: 'gh down' } });
+  t('DS-2017 AC6 one whose condition cannot be read stays parked, and the line says so', j([settles(down), lines(down)]), j([[], ['A: could not check "Actions run 41 completed" (gh down): left parked']]));
+  t('DS-2017 with no merge, a step no worker may take is left parked, and the line gives that reason, not a lane', j([settles(clears(park(), { check: { holds: true } })), lines(clears(park(), { check: { holds: true } }))]),
+    j([[], ['A: "Actions run 41 completed" holds, but its park names a step no worker may take: left parked for a person, never requeued for a headless worker']]));
+  t('DS-2017 a merge from before it was sent back for more work ends no park left for a person', written(clears(park(), { ...MERGED, 'own-merged': { pr: 7, open: null, earlier: true } })), null);
+
+  const routed = clears(park({ routed: ROUTED }), { ...MERGED, 'assign-back': { ok: true }, 'post-once': { ok: true, posted: true } });
+  t('DS-2017 AC2 a routed step is assigned back and its person told, before the ticket is recorded done', j(types(routed)), j(['merge-park', 'check', 'own-merged', 'assign-back', 'post-once', 'write', 'report']));
+  const note = routed.find((a) => a.type === 'post-once');
+  t('DS-2017 AC2 the comment names them, the step\'s end and the merged PR, and carries its own marker', [note.body.startsWith('Joni Park, the step desk asked you for on A is no longer needed: its PR #7 has merged.'), note.body.includes(note.mark)].join(), 'true,true');
+  const before = parked('A', RUN, { lane: 'A', park: { question: STEP, clears_when: RUN, routed: ROUTED } });
+  const after = structuredClone(before);
+  applySet(after, written(routed));
+  t('DS-2017 AC2 it leaves the routed list', [!!routedOpen(before), !!routedOpen(after)].join(), 'true,false');
+  const quiet = clears({ ...park({ routed: ROUTED }), routeNote: false }, { ...MERGED, 'assign-back': { ok: true } });
+  t('DS-2017 AC2 with neither §3 row allowing a comment, none is posted, and it is closed out all the same', j([types(quiet).includes('post-once'), written(quiet)?.[0]]), j([false, 'state=done']));
+  for (const [name, answers] of [['not assigned back', { 'assign-back': { why: 'HTTP 500' } }], ['a comment not posted', { 'assign-back': { ok: true }, 'post-once': { ok: false, out: 'HTTP 500' } }]]) {
+    const as = clears(park({ routed: ROUTED }), { ...MERGED, ...answers });
+    t(`DS-2017 AC2 ${name} leaves it parked for the next pass, and says so`, j([settles(as), lines(as)[0].endsWith('left parked, tried again next pass')]), j([[], true]));
+  }
+  t('DS-2017 AC2 a dry run writes nothing to Jira', types(clears({ ...park({ routed: ROUTED }), dry: true }, MERGED)).some((x) => ['assign-back', 'post-once'].includes(x)), false);
+  t('DS-2017 AC2 a routed park a worker may take has its route ended before its after-merge steps', j(types(clears(park({ question: 'which layout?', routed: ROUTED }), { ...MERGED, 'assign-back': { ok: true }, 'post-once': { ok: true }, 'tail-after-merge': true }))),
+    j(['merge-park', 'check', 'own-merged', 'assign-back', 'post-once', 'tail-after-merge', 'report']));
+
+  const held = (fields = {}) => {
+    const x = { key: 'A', state: 'triaged', branch: 'fix/A', result: { pr: 7 }, handoff: 'pending', handoff_stage: '7' };
+    holdForCapacity(x, 'the release goes first');
+    return clearsSnap(byKey({ ...x, ...fields }));
+  };
+  const freed = clears(held(), { 'own-merged': MERGED['own-merged'] });
+  t('DS-2017 AC4 a capacity hold whose own PR merged ends, with no condition read', j(types(freed)), j(['own-merged', 'write', 'report']));
+  const x = held().tickets.A;
+  applySet(x, written(freed));
+  t('DS-2017 AC4 and the queue takes the write: recorded done on its PR, no longer held', j([x.state, x.park, x.result.pr, x.handoff]), j(['done', null, 7, null]));
+  t('DS-2017 AC4 one with no merge stays held, and nothing is said', j(types(clears(held()))), j(['own-merged']));
+  t('DS-2017 AC4 so does one sent back for more work since that merge', j(types(clears(held(), { 'own-merged': { pr: 7, open: null, earlier: true } }))), j(['own-merged']));
+  t('DS-2017 a capacity hold is read once a pass, not again after the base sync', j(types(clears({ ...held(), onBase: true }))), '[]');
+
+  const OPEN = { 'own-merged': { pr: 7, open: 9, earlier: false } };
+  t('DS-2017 AC5 another open PR of its own: left parked, naming it', j([settles(clears(park(), { ...MERGED, ...OPEN })), lines(clears(park(), { ...MERGED, ...OPEN }))]),
+    j([[], ['A: "Actions run 41 completed, conclusion success" holds and its PR #7 merged, but its PR #9 is still open: left parked']]));
+  t('DS-2017 AC5 a capacity hold too', j([settles(clears(held(), OPEN)), lines(clears(held(), OPEN))]), j([[], ['A: held for capacity, and its PR #7 merged, but its PR #9 is still open: left held']]));
+  const ERR = { 'own-merged': { error: 'gh pr view 7: HTTP 502' } };
+  t('DS-2017 AC6 whether its PR merged unread: left parked, and the line says so', j([settles(clears(park(), { ...MERGED, ...ERR })), lines(clears(park(), { ...MERGED, ...ERR }))]),
+    j([[], ['A: "Actions run 41 completed, conclusion success" holds, but whether its own PR merged could not be read (gh pr view 7: HTTP 502): left parked']]));
+  t('DS-2017 AC6 a capacity hold too', j([settles(clears(held(), ERR)), lines(clears(held(), ERR))]), j([[], ['A: held for capacity, and whether its own PR merged could not be read (gh pr view 7: HTTP 502): left held']]));
+}
+// What the clears step reads of a ticket's own merge (own-merge.mjs).
+{
+  const read = (tk, { merged = 7, states = {}, open = [], mergedAt = '2026-12-09T10:00:00Z' } = {}) => ownMerge({ key: 'AB-1', branch: 'fix/AB-1', ...tk }, {
+    mergedPr: () => merged, view: (n) => { if (states[n] === 'unread') throw new Error('HTTP 502'); return { state: states[n] ?? 'MERGED', mergedAt }; }, openList: (pick) => pick(open),
+  });
+  const own = { result: { pr: 7 } };
+  t('DS-2017 no merged PR reads none', j(read(own, { merged: null })), j({ pr: null }));
+  t('DS-2017 a merged one with none open', j(read(own)), j({ pr: 7, open: null, earlier: false }));
+  t('DS-2017 AC5 a recorded PR still open is found', read({ ...own, draft_pr: 9 }, { states: { 9: 'OPEN' } }).open, 9);
+  t('DS-2017 AC5 so is an unrecorded one, by its branch', read(own, { open: [{ number: 12, headRefName: 'fix/AB-1-part-2' }] }).open, 12);
+  t('DS-2017 AC5 another ticket\'s PR, one only titled with this key, and a fork\'s are not its own', read(own, { open: [
+    { number: 12, headRefName: 'fix/AB-12' }, { number: 13, headRefName: 'fix/AB-2', title: 'after AB-1' }, { number: 14, headRefName: 'fix/AB-1', isCrossRepository: true }] }).open, null);
+  t('DS-2017 AC6 a PR of its own that cannot be read is an error', read({ ...own, draft_pr: 9 }, { states: { 9: 'unread' } }).error, 'PR #9 could not be read');
+  t('DS-2017 AC6 and so is an open list that cannot be', ownMerge({ key: 'AB-1', ...own }, { mergedPr: () => 7, view: () => ({ state: 'MERGED' }), openList: () => { throw new Error('gh down'); } }).error, 'gh down');
+  t('DS-2017 a merge before its last requeue, or kept from an earlier round, is earlier', [read({ ...own, requeued_at: '2026-12-10T00:00:00Z' }).earlier, read({ merged_pr: [7] }).earlier].join(), 'true,true');
+  t('DS-2017 one after its last requeue is not, nor one it was sent back on for its after-merge steps alone', [read({ ...own, requeued_at: '2026-12-08T00:00:00Z' }).earlier, read({ merged_pr: [7], merged_tail: 7, requeued_at: '2026-12-10T00:00:00Z' }).earlier].join(), 'false,false');
 }
 {
   const as = clears(clearsSnap(byKey(parked('A', PR_MERGED, { lane: 'C' }))), { check: { holds: true } });
