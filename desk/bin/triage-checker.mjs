@@ -14,6 +14,10 @@
 // default 300 seconds) leaves triage unfinished. Nothing here settles a ticket: a verdict that disagrees with the code rules'
 // (triage-rules.mjs) is logged, and a ticket a rule settled is asked nothing.
 //
+// The admission-model lever (admission-model.mjs) may add Codex, on the reviews subscription: beside the
+// coding route's answer, each pair recorded, or in place of it. An added call that fails is said and never
+// leaves triage unfinished.
+//
 // `run` writes $DESK_STATE/triage/<TICKET>.semantic.json (a pending path during triage).
 // `--kept` is a kept record's run (inputs unchanged): where
 // that triage asked the checker it asks nothing, and the record keeps those answers; a record made with
@@ -26,33 +30,20 @@ import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { isNone } from './config-schema.mjs';
 import { rulesPath, statePath, triageAsidePath } from './batch-state.mjs';
-import { SEMANTIC_OPENING } from './prompt-openings.mjs';
+import { admissionMode, recordPair } from './admission-model.mjs';
+import { KINDS, QUESTIONS, VERDICTS, requestFor, semanticPrompt } from './semantic-question.mjs';
 import { deskJira,JIRA_TIMEOUT_MS, ticketText } from './ticket-text.mjs';
 import { startLog } from './triage-log.mjs';
-import { triageCall, triageRoute } from './triage-route.mjs';
+import { addedAnswer, triageAnswer, triageRoute } from './triage-route.mjs';
 
-export const VERSION = 1;
-export const KINDS = Object.freeze(['scope', 'prior-art']);
-export const VERDICTS = Object.freeze(['pass', 'fail', 'unsure']);
+export { QUESTIONS, semanticPrompt };
 const ROW = 'config §4 Triage semantic checker';
-
-// What each kind asks, sent in the request so every implementation asks the same question.
-export const QUESTIONS = Object.freeze({
-  scope: 'Does the ticket\'s scope match the code? pass: the files, commands and behaviour it names exist as it describes them, or are plainly the new work it asks for, so it can be built as written. fail: it describes code that is not as it says (a named file, function, command or behaviour is missing or different), so its scope needs correcting before work starts.',
-  'prior-art': 'Does the ticket repeat earlier work? pass: nothing on the base or in its history already does what it asks. fail: a commit, a merged pull request or existing code already does what it asks, in whole or in part.',
-});
 
 // Whether the row turns the checks on: not when unset, `off`, `none` or a TODO.
 export function checksOn(raw) {
   const v = String(raw ?? '').trim();
   return !!v && !/^off$/i.test(v) && !isNone(v) && !/^todo\b/i.test(v);
 }
-
-export function requestFor({ ticket, kind, text, repo }) {
-  return { version: VERSION, ticket, kind, question: QUESTIONS[kind], text, repo };
-}
-
-export const semanticPrompt = (request) => `${SEMANTIC_OPENING}Read code on the requested base. Return only JSON with verdict (pass, fail or unsure), evidence (array of strings), confidence (0 to 1). Do not edit files or delegate.\n${JSON.stringify(request)}`;
 
 // -> {reply} for a reply matching the schema, else {why}. Fields beyond the three are ignored.
 export function parseReply(raw) {
@@ -115,17 +106,37 @@ function textOf(key, { parentContext = false } = {}) {
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 export const semanticPath = (state, key) => join(state, 'triage', `${key}.semantic.json`);
 
-// Asks each question with `ask(request)` (-> {stdout}, {tooBig: true} for a reply over MAX_REPLY bytes, or
-// {error}) and compares each verdict with `rules` (the rules record, or null). -> { checker: 'on', results: [{kind, verdict, evidence, confidence} | {kind,
+// Asks each question with `ask(request)` (-> {stdout, by}, `by` what answered it (triage-route.mjs
+// triageAnswer), {tooBig: true} for a reply over MAX_REPLY bytes, or
+// {error}) and compares each verdict with `rules` (the rules record, or null). -> { checker: 'on', results: [{kind, verdict, evidence, confidence, by} | {kind,
 // verdict: null, why}], failures, disagreements }, and one log line per result in `lines`.
-export async function semanticChecks({ key, text, repo, rules, ask }) {
+// `added` ({ mode, ask }) is the admission-model lever's Codex call. At `paired` the result keeps Codex's
+// own as `codex`; at `codex` Codex's is the result, and where it gives no verdict `ask`'s is, with
+// `fallback` saying why.
+export async function semanticChecks({ key, text, repo, rules, ask, added = null }) {
   const lines = [];
-  const answer = async (kind) => {
-    const got = await ask(requestFor({ ticket: key, kind, text, repo }));
-    if (got.error) return { kind, verdict: null, failed: true, why: `the checker failed: ${got.error}` };
+  const reply = async (askOne, request) => {
+    const got = await askOne(request);
+    if (got.error) return { verdict: null, failed: true, why: `the checker failed: ${got.error}` };
     const p = got.tooBig ? { why: `it is over ${MAX_REPLY} bytes` } : parseReply(got.stdout);
-    if (p.why) return { kind, verdict: null, why: `no verdict: the reply does not match the reply schema (${p.why})` };
-    return { kind, ...p.reply };
+    if (p.why) return { verdict: null, why: `no verdict: the reply does not match the reply schema (${p.why})`, ...(got.by ? { by: got.by } : {}) };
+    return { ...p.reply, ...(got.by ? { by: got.by } : {}) };
+  };
+  const answer = async (kind) => {
+    const request = requestFor({ ticket: key, kind, text, repo });
+    const codex = async () => { const { failed, ...r } = await reply(added.ask, request); return r; };
+    if (added?.mode === 'codex') {
+      const c = await codex();
+      if (c.verdict) return { kind, ...c };
+      lines.push(`[semantic] ${key}  ${kind}: Codex gave no verdict, so the configured model is asked: ${c.why}`);
+      return { kind, ...await reply(ask, request), fallback: c.why };
+    }
+    const r = { kind, ...await reply(ask, request) };
+    if (added?.mode === 'paired' && r.verdict) {
+      r.codex = await codex();
+      lines.push(`[semantic] ${key}  ${kind}: Codex, beside it: ${r.codex.verdict ?? r.codex.why}`);
+    }
+    return r;
   };
   // One at a time: a call checks its route synchronously before it starts, which would hold up another
   // call's startup check (codex-exec.mjs groupExec) until it failed and shut the login.
@@ -190,6 +201,20 @@ if (isMain(import.meta.url, process.argv[1])) {
   await SUBCOMMANDS[cmd]({ key, base, rest, state, pending, out });
 }
 
+// Records each check both models were asked, for the lever's evidence. A record that cannot be written
+// never stops triage.
+// At `codex` an answer of Codex's that was used is recorded alone, so a blocker it missed can be ruled on.
+function pairUp(key, results, mode) {
+  const side = ({ by, verdict, evidence, confidence, why }) => ({ ...by, verdict, ...(verdict ? { evidence, confidence } : { why }) });
+  try {
+    const slug = E.repoSlug();
+    for (const r of results) {
+      if (r.codex) recordPair({ slug, ticket: key, kind: r.kind, configured: side(r), codex: side(r.codex) });
+      else if (mode === 'codex' && r.verdict && !r.fallback) recordPair({ slug, ticket: key, kind: r.kind, configured: { verdict: null, why: 'not asked' }, codex: side(r) });
+    }
+  } catch (e) { console.log(`[semantic] ${key}  the pair was not recorded: ${e.message}`); }
+}
+
 async function run({ key, base, rest, state, pending, out }) {
   let raw = null;
   try { raw = E.configValue('triage-semantic-checker'); } catch { /* unread: off */ }
@@ -219,20 +244,29 @@ async function run({ key, base, rest, state, pending, out }) {
       let calls = 0;
       let limit = null;
       let fault = null;
+      const timeout = secs > 0 ? secs : 300;
+      const sized = ({ message, by }) => (Buffer.byteLength(message) > MAX_REPLY ? { tooBig: true } : { stdout: message, by });
       const ask = async (request) => {
         try {
           calls += 1;
-          const stdout = await triageCall(route, semanticPrompt(request), secs > 0 ? secs : 300);
-          return Buffer.byteLength(stdout) > MAX_REPLY ? { tooBig: true } : { stdout };
+          return sized(await triageAnswer(route, semanticPrompt(request), timeout));
         } catch (e) {
           if (e.usageLimit) limit ??= e;
           if (e.routeFault) fault ??= e;
           return { error: e.message };
         }
       };
-      const r = await semanticChecks({ key, text, rules, ask, repo: { name, root: process.cwd(), base } });
+      // Codex's own limit or fault is never the coding route's.
+      const askCodex = async (request) => {
+        try { return sized(await addedAnswer(route, semanticPrompt(request), timeout, () => { calls += 1; })); }
+        catch (e) { return { error: e.message }; }
+      };
+      const { mode, why } = admissionMode();
+      if (why) console.log(`[semantic] ${key}  ${mode === 'config' ? 'no added Codex check' : 'the configured model\'s answer is used, Codex\'s recorded beside it'}: ${why}`);
+      const r = await semanticChecks({ key, text, rules, ask, added: mode === 'config' ? null : { mode, ask: askCodex }, repo: { name, root: process.cwd(), base } });
       for (const l of r.lines) console.log(l);
       result = r.result;
+      if (mode !== 'config') pairUp(key, result.results, mode);
       if (pending) writeFileSync(join(state, 'triage', `${key}.semantic.calls`), String(calls));
       if (limit) {
         console.error(`USAGE LIMIT: ${key} ${limit.message}`);

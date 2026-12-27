@@ -1206,9 +1206,9 @@ t('DS-378 it is no longer held', N.collect({ word: 'iota' }).items.find((i) => i
 
 // ---- DS-347 AC3: a green PR the merge driver has held on two loops for an unresolved thread, with no
 // fix try left (DS-419), is the person's, naming the thread; a green PR it merges is not, and nor is
-// one held for a thread a fix try is still left for.
+// one held for a thread a fix try is still left for. Its head is the commit its merge note names, where it names one.
 const greenPr = (pr, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, ...more,
-  pr_status: { pr, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: `h${pr}`, checks: passed, at: minsAgo(1) } });
+  pr_status: { pr, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: /\bat ([0-9a-f]{9})\b/.exec(more.merge_blocked ?? '')?.[1] ?? `h${pr}`, checks: passed, at: minsAgo(1) } });
 const held347 = 'review feedback: 1 unresolved thread on a green PR, first desk/bin/pass.mjs:970 "Why does this hold not show in desk-q?"';
 const spentTries = [{ try: 1, head: 'h0', kind: 'feedback' }, { try: 2, head: 'h1', kind: 'feedback' }];
 put('xi', { port: 4300, beat: 1, supervised: true, merge: 'yes', tickets: {
@@ -1496,7 +1496,7 @@ const gateTickets = {
   'V-4': gateStuck(124, deskLine),
   'V-5': gateStuck(125, otherLine),
   'V-6': stuckPr(126, [lintRed, gateRed(protectedLine), ...passed], why375([{ name: LINT, step: 'Run eslint' }, { name: GATE, step: GATE_STEP }])),
-  'V-7': { ...greenPr(127), merge_blocked: `approval: "${GATE}" needs approval from a human reviewer at abc123456: a person approves it before desk merges it`, pr_status: { ...greenPr(127).pr_status, head: 'h127', checks: [gateRed(protectedLine), ...passed] } },
+  'V-7': { ...greenPr(127), merge_blocked: `approval: "${GATE}" needs approval from a human reviewer at abc123456: a person approves it before desk merges it`, pr_status: { ...greenPr(127).pr_status, head: 'abc123456127', checks: [gateRed(protectedLine), ...passed] } },
   'V-8': gateStuck(128, protectedLine),
 };
 put('phi', { port: 4620, beat: 1, supervised: true, merge: 'yes', people: { 'Code reviewer': 'Chris Anthony (@mousedown)', 'Product owner': 'Sam' }, tickets: gateTickets });
@@ -2086,7 +2086,7 @@ delete qhl.tickets['Q-7']; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi
 const migr = 'merge hold: apply the migration to staging and production first — prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql';
 qhl.tickets['Q-7'] = { key: 'Q-7', ...withHead(psiPr(147, { merge_blocked: migr })) };
 qhl.tickets['Q-8'] = { key: 'Q-8', ...withHead(psiPr(148, { merge_blocked: `${migr}; check \`migrations-applied\` not run: §3 merge-hold-routine is no` })) };
-qhl.tickets['Q-9'] = { key: 'Q-9', ...withHead(psiPr(149, { merge_blocked: `${migr}; check \`migrations-applied\` failed at 575fa8c51: handler migrations-applied exited 2: P3009 failed migration` })) };
+qhl.tickets['Q-9'] = { key: 'Q-9', ...withHead(psiPr(149, { merge_blocked: `${migr}; check \`migrations-applied\` failed at ${sha(149).slice(0, 9)}: handler migrations-applied exited 2: P3009 failed migration` })) };
 qhl.tickets['Q-10'] = { key: 'Q-10', ...withHead(psiPr(150, { merge_blocked: `${migr}; check \`migrations-applied\` not run: it also touches a hold no check clears: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf` })) };
 writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(qhl));
 const p411 = psi();
@@ -2097,7 +2097,7 @@ t('DS-411 AC3 a hold with no check names the step from its reason, not only a me
 t('DS-411 AC3 with §3 merge-hold-routine off, it names the step, the check and the row',
   p411['Q-8']?.need, 'PR #148 touches files under a merge hold (prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql), and its step comes before the merge: apply the migration to staging and production first. Its checks are green. desk can run its check, `migrations-applied`, but §3 merge-hold-routine is no. Take that step yourself, then merge it on GitHub (or set that row to yes with /desk-setup, and desk runs the check and merges); the ticket is then done.');
 t('DS-1157 AC3 a check that failed is named with why, and the PR is the person\'s as before',
-  p411['Q-9']?.need, 'PR #149 touches files under a merge hold (prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql), and desk ran its check, `migrations-applied`, at 575fa8c51: it failed: "handler migrations-applied exited 2: P3009 failed migration". Its checks are green. Settle that and take the hold\'s step yourself, then merge it on GitHub; the ticket is then done.');
+  p411['Q-9']?.need, 'PR #149 touches files under a merge hold (prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql), and desk ran its check, `migrations-applied`, at 575fa8c5c: it failed: "handler migrations-applied exited 2: P3009 failed migration". Its checks are green. Settle that and take the hold\'s step yourself, then merge it on GitHub; the ticket is then done.');
 t('DS-411 AC3 no hold item says only to merge it on GitHub', ['Q-7', 'Q-8', 'Q-9'].filter((k) => !/apply the migration|it failed:/.test(p411[k]?.need ?? '')).join(), '');
 for (const k of ['Q-7', 'Q-8', 'Q-9', 'Q-10']) delete qhl.tickets[k];
 // ---- DS-503: a hold with no routine whose step an agent can check is a gap in the config, not the person's step.

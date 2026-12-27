@@ -1,5 +1,6 @@
 // suite: pass phase: fix tries (the decision, run through the generator runner)
 // layer: L1
+// covers: desk/bin/counted-gate.mjs
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideConflictReads, decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
@@ -28,6 +29,7 @@ const {
   answerable,
   answeredOpen,
   ANSWER_LEAD,
+  personGapsIn,
 } = coded(FIX_TRIES_MOD);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -1168,6 +1170,82 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1923 AC2 and its escalation goes to the person with both sides', j([lastCall?.call, /^DISPUTED — /.test(lastCall?.why ?? ''), (lastCall?.why ?? '').includes(sameDispute.reasoning), (lastCall?.why ?? '').includes('it loops')]), j(['stuck', true, true, true]));
   const lastLater = applied(drive(snap([[tk({ ...lastTry, rulings: [sameRuling('escalate')] }), green]]), { feedback: inlineFb, reads: inlineReads, judge: () => { throw new Error('judged twice'); } }))[0]?.call;
   t('issue-1923 AC2 on the next pass that escalation keeps its two sides in the stuck reason', j([lastLater?.call, /^DISPUTED — /.test(lastLater?.why ?? ''), (lastLater?.why ?? '').includes(sameDispute.reasoning)]), j(['stuck', true, true]));
+}
+
+// DS-2011: a gate listed as approval whose error line counts findings or gaps.
+{
+  const GATE = '🔐 Review gate', BOT = 'agent-pullbot', OLD = 'b'.repeat(40);
+  const cfg = { gate: { required: ['tests', GATE], advisory: [] }, stateChecks: [{ name: GATE, kind: 'approval' }], handle: 'ben' };
+  const FINDING = `1 outstanding finding(s) at ${HEAD.slice(0, 9)} (P0=0 P1=0 P2=1).`, GAPS = '2 open requirement gap(s).';
+  const PROTECTED = 'Approval required — 1 protected file(s): `db/schema.sql`.';
+  const review = (login, counts, lines = [], o = {}) => ({ id: `R-${login}-${o.at ?? 1}`, author: { login }, state: 'COMMENTED', submittedAt: `2026-12-27T0${o.at ?? 1}:00:00Z`, commit: { oid: o.sha ?? HEAD },
+    body: ['<!-- desk-review:local -->', `<!-- desk-review:verdict v=1 sha=${o.sha ?? HEAD} p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex round=1 -->`.replace(/(p0|p1|p2|gaps)=0/g, (m, k) => `${k}=${counts[k] ?? 0}`), ...lines].join('\n') });
+  const P2 = ['### P2 (1)', '- `src/a.ts:4` names the wrong row'];
+  const TWO_GAPS = ['### Requirement gaps', '- AC1: "a" — src/a.ts:1 lacks it', '- AC2: "b" — src/b.ts:2 lacks it'];
+  const mine = review('ben', {}, [], { at: 1 });
+  const run = (errors, reviews, { t: tt = tk(), more = {}, fb = {} } = {}) => drive(snap([[tt, pr([ok('tests'), { ...red(GATE, '9'), errors }])]], { ...cfg, ...more }), {
+    feedback: { decision: null, head: HEAD, verdict: HEAD, review: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: reviews } } } } }, ...fb },
+    reads: () => reads({ ctx: { ...cfg.gate, stateChecks: cfg.stateChecks } }) });
+  const callOf = (as) => applied(as)[0]?.call;
+  const theirs = review(BOT, { p2: 1 }, P2, { at: 2 });
+
+  const f = run([FINDING], [mine, theirs]);
+  t('DS-2011 AC1 the P2 another account posted at the head goes to one fix worker, out of draft', j([applied(f).length, callOf(f)?.call, callOf(f)?.fix?.kind, callOf(f)?.fix?.ready, callOf(f)?.fix?.findings?.map((x) => x.sev)]), j([1, 'requeue', 'review', true, ['P2']]));
+  const mixed = review(BOT, { p1: 1, p2: 1 }, ['### P1 (1)', '- `src/b.ts:9` drops the row', ...P2], { at: 2 });
+  const both = run([`2 outstanding finding(s) at ${HEAD.slice(0, 9)} (P0=0 P1=1 P2=1).`], [mine, mixed], { fb: { late: [{ id: mixed.id, login: BOT, at: mixed.submittedAt, body: mixed.body, inline: [] }] } });
+  t('DS-2011 AC1 a P1 beside it goes in the same try, ahead of the late post\'s', j([applied(both).length, callOf(both)?.fix?.kind, callOf(both)?.fix?.findings?.map((x) => x.sev)]), j([1, 'review', ['P1', 'P2']]));
+  const plainBody = { ...theirs, body: P2.join('\n') };
+  t('DS-2011 AC1 a review with no verdict marker is read by what it lists', callOf(run([FINDING], [mine, plainBody]))?.fix?.findings?.length, 1);
+  t('DS-2011 AC1 the review whose counts the line gives is the one worked', callOf(run([FINDING], [theirs, review('other-bot', { p1: 1 }, ['### P1 (1)', '- `src/z.ts:1` x'], { at: 3 })]))?.fix?.findings?.[0]?.text.includes('src/a.ts:4'), true);
+  const strict = run([FINDING], [mine, review('mallory', { p2: 1 }, P2, { at: 3 })], { more: { gateReviewers: BOT } });
+  t('DS-2011 AC1 with §4 Gate reviewers naming accounts, no other account\'s review is worked', j([callOf(strict)?.call, callOf(strict)?.why.includes(`what is missing is ${BOT}'s review of that head`)]), j(['stuck', true]));
+  t('DS-2011 AC1 nor is one of an older head, or dismissed', j([run([FINDING], [mine, review(BOT, { p2: 1 }, P2, { sha: OLD })]), run([FINDING], [mine, { ...theirs, state: 'DISMISSED' }])].map((as) => callOf(as)?.call)), j(['stuck', 'stuck']));
+
+  const gapReview = review(BOT, { gaps: 2 }, TWO_GAPS, { at: 2 });
+  const g = callOf(run([GAPS], [mine, gapReview]));
+  const own = callOf(run([GAPS], [], { fb: { verdict: null, review: { id: 'R', verdict: { p0: '0', p1: '0', p2: '0', gaps: '2' }, body: TWO_GAPS.join('\n') } } }));
+  t('DS-2011 AC2 its gaps go to the fix worker desk\'s own review\'s gaps go to', j([g?.fix?.kind, g?.fix?.gaps]), j([own?.fix?.kind, own?.fix?.gaps]));
+  t('DS-2011 AC2 both of them', g?.fix?.gaps?.length, 2);
+  const persons = review(BOT, { gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 });
+  t('DS-2011 AC2 a gap only the person can settle is put to them', callOf(run(['1 open requirement gap(s).'], [mine, persons]))?.why.startsWith('review gaps only you can settle: '), true);
+  const accepting = ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — takes 90s on the largest tenant. Recommended: accept AC2 as built"];
+  const acceptIt = (login) => callOf(run(['1 open requirement gap(s).'], [review(login, { gaps: 1 }, accepting, { at: 2 })]))?.why ?? '';
+  t('DS-2011 AC2 a gap to accept in another account\'s review asks for its fresh review, not for an acceptance desk would never read', j([personGapsIn(acceptIt(BOT)).length, acceptIt(BOT).includes(`Tell ${BOT} your call on each, and ask for a fresh review of the head`), acceptIt(BOT).includes('AC2')]), j([0, true, true]));
+  t('DS-2011 AC2 one in desk\'s own review is still the person\'s to accept', personGapsIn(acceptIt('ben')).length, 1);
+  const unjudged = callOf(run([GAPS], [mine, gapReview], { more: { judgement: 'no' } }));
+  t('DS-2011 AC2 without autopilot-judgement they are the person\'s, as gaps and not as an approval', j([unjudged?.call, unjudged?.why.includes(GAPS), /approv/i.test(unjudged?.why ?? '')]), j(['stuck', true, false]));
+
+  // DS-2016: a counted review that counts P2s its body lists nowhere.
+  const bare = (login) => review(login, { p2: 1 }, [], { at: 2 });
+  t('DS-2016 AC1 desk\'s own review a gate counts, listing nothing, is posted again by a review worker', callOf(run([FINDING], [bare('ben')]))?.fix?.relist, true);
+  const foreign = callOf(run([FINDING], [mine, bare(BOT)]));
+  t('DS-2016 another account\'s is never posted again by desk, and is put to the person in the gate\'s words', j([foreign?.call, foreign?.fix ?? null, foreign?.why.includes(`${BOT}'s review at the head lists nothing a fix worker may take`)]), j(['stuck', null, true]));
+  const mixedGap = review('ben', { p2: 1, gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 });
+  mixedGap.body = mixedGap.body.replace('deferred=0', 'deferred=1');
+  const relisted = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] });
+  t('DS-2016 AC3 beside a gap only the person settles, a counted gate\'s reason says both', callOf(run(['1 open requirement gap(s).'], [mixedGap], { t: relisted }))?.why,
+    "its review was posted again and still lists nothing desk can read for 1 P2; review gaps only you can settle: PERSON'S CALL · AC2: \"x\" — only the person can settle it");
+
+  // AC3: the fix worker ended with desk's clean verdict, which the gate does not count.
+  const worked = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'review', gaps: ['AC1: "a"'] }] });
+  const after = [gapReview, review('ben', {}, [], { at: 3 })];
+  const lost = callOf(run([GAPS], after, { t: worked }));
+  t('DS-2011 AC3 a later clean verdict of desk\'s leaves that account\'s review as what is missing', j([lost?.call, lost?.why]),
+    j(['stuck', `its "${GATE}" check counts only ${BOT}'s review, and the clean verdict at its head ${HEAD.slice(0, 9)} is ben's, which it does not count: what is missing is a fresh review of that head from ${BOT}, whose last one there is not clean, so ask ${BOT} for it`]));
+  const older = callOf(run([GAPS], [review(BOT, { gaps: 2 }, TWO_GAPS, { sha: OLD }), mine], { t: worked, more: { gateReviewers: BOT } }));
+  t('DS-2011 AC3 where the gate still counts a review of an older head, §4 Gate reviewers names whose is missing', j([older?.call, older?.why.includes(`what is missing is ${BOT}'s review of that head`)]), j(['stuck', true]));
+  t('DS-2011 AC3 with no worker sent for that review yet, its gaps still go to one', callOf(run([GAPS], after))?.fix?.kind, 'review');
+  const NAMED = `No PullBot review from ${BOT} at ${HEAD.slice(0, 9)} yet.`;
+  const pushed = run([NAMED], [review(BOT, { p2: 1 }, P2, { sha: OLD }), mine], { t: tk({ fix_tries: [{ try: 1, head: OLD, kind: 'review' }] }) });
+  t('DS-2011 AC3 at the head the worker pushed, the account the line names is the one missing, with no review try', j([applied(pushed).length, callOf(pushed)?.call, callOf(pushed)?.why.includes(`what is missing is ${BOT}'s review of that head`)]), j([1, 'stuck', true]));
+  t('DS-2011 AC3 with no clean verdict of desk\'s there, the head still gets its review try', callOf(run([NAMED], [], { fb: { verdict: null } }))?.fix?.kind, 'rereview');
+  t('DS-2011 AC3 nor is a gate that counts desk\'s own account read as another\'s', callOf(run([NAMED.replace(BOT, 'ben')], [mine], { fb: { verdict: null } }))?.fix?.kind, 'rereview');
+
+  // AC4: the approval itself gets no worker once the protected-files try has judged the files.
+  const judged = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'protected', paths: ['db/schema.sql'] }] });
+  t('DS-2011 AC4 a line asking an approval for protected files sends no worker for the approval', applied(run([PROTECTED], [mine], { t: judged })).length, 0);
+  t('DS-2011 AC4 and the one try that drops unneeded files stays', callOf(run([PROTECTED], [mine]))?.fix?.kind, 'protected');
+  t('DS-2011 AC6 a line desk does not recognise sends nothing', applied(run(['The gate failed: see the log'], [mine, theirs])).length, 0);
 }
 
 {

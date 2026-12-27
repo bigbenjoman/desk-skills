@@ -13,6 +13,7 @@ const R = 'read', W = 'write';
 
 export const COMMANDS = Object.freeze({
   'accept-gaps.mjs': { measure: W },
+  'admission-model.mjs': { status: R, show: R, rule: W },
   'admission.mjs': { judge: W, watch: W, pool: R, grant: W, express: W },
   'adopted-move.mjs': { '': W },
   'allowance-runs.mjs': { '': R },
@@ -277,6 +278,7 @@ export const COMMANDS = Object.freeze({
   'token-pass-usage.mjs': { credit: R },
   'triage-checker.mjs': { run: W, prompt: R, text: R },
   'triage-inputs.mjs': { hash: R, both: R },
+  'triage-lane.mjs': { call: W, check: R },
   'triage-log.mjs': { end: W },
   'triage-rules.mjs': { '': W },
   'triage-route.mjs': { resolve: R, call: R },
@@ -424,6 +426,7 @@ export const EXEMPT = Object.freeze({
 // and skill steps run them as part of their own procedure. The reason names who runs it.
 export const INTERNAL = Object.freeze({
   'claude-policy.mjs': 'The worker launcher uses this wrapper to pin a verified Claude model and settings.',
+  'admission-model.mjs rule': 'the session that put a pair to a judge records its ruling',
   'admission.mjs judge': 'with-lock.sh judges a waiting run',
   'admission.mjs watch': 'with-lock.sh watches a waiting run',
   'admission.mjs grant': 'with-lock.sh admits a run above its floor',
@@ -597,6 +600,7 @@ export const INTERNAL = Object.freeze({
   'ticket-facts.mjs': "triage.sh and the pass fill a ticket's triage record from Jira and GitHub",
   'token-log.mjs record': "spawn-worker.sh's wrapper logs what a worker's round cost",
   'triage-checker.mjs run': 'triage.sh runs the semantic checker',
+  'triage-lane.mjs call': "triage.sh makes the call that writes a ticket's record",
   'triage-log.mjs end': 'triage.sh writes how the triage ended as it exits',
   'triage-rules.mjs': 'triage.sh runs the rules first',
   'triage-runs.mjs append': 'triage.sh records each run as it exits',

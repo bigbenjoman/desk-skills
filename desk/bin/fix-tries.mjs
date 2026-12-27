@@ -1991,13 +1991,15 @@ export const withUnread = (unread, gaps) => (unread && gaps ? { ...gaps, why: `$
 // `opts.accepted`: the gaps the person accepted on the PR since this review (acceptedGaps), or a function
 // returning them, called only where the review has gaps a try would count.
 // `opts.relist` false: a review desk did not post, which gets no relist try.
+// `opts.allP2`: its P2s go beside its P0s and P1s, for a review gate that blocks on them (counted-gate.mjs).
 export function reviewFix(t, review, opts = {}) {
   const relist = opts.relist === false ? null : relistFix(t, review);
   if (relist) return relist;
   const v = review.verdict;
   const p2s = !reviewCounts(v) && Number(v?.p2) > 0 && !(Number(v?.deferred) > 0) ? Number(v.p2) : 0;
-  const counts = reviewCounts(v) || (p2s ? `${p2s} P2` : '');
-  const sevs = p2s ? ['P2'] : undefined;
+  const beside = opts.allP2 && !p2s && Number(v?.p2) > 0 && !(Number(v?.deferred) > 0) ? Number(v.p2) : 0;
+  const counts = p2s ? `${p2s} P2` : `${reviewCounts(v)}${beside ? `, ${beside} P2` : ''}`;
+  const sevs = p2s ? ['P2'] : beside ? ['P0', 'P1', 'P2'] : undefined;
   const { open: gapsOpen, gaps: allGaps, accepted } = openGaps(review, opts);
   // A gap the person accepted gets no try, which may post no review and so could never record it
   // (DS-1674). Where no try goes for anything else, the pass sends it to acceptedFix's worker, which does.
@@ -3090,9 +3092,7 @@ export function gateTry(t, s, ctx) {
   const lines = errorLinesOf(s, gate, ctx);
   const prot = protectedTry(t, s, lines, false);
   if (prot) return prot;
-  // An external reviewer's check is never one a desk review clears, whatever its error line says.
-  const verdictChecks = new Set((ctx.stateChecks ?? []).filter((x) => x.kind === 'verdict' || x.kind === 'external').map((x) => x.name));
-  const stale = lines.filter((x) => !verdictChecks.has(x.name) && staleVerdict(x.line));
+  const stale = staleLines(lines);
   if (!stale.length) return null;
   // Another red check a worker can fix is fixCall's: its fix worker reviews the head it pushes, so a
   // review try first would only spend one of that fix's tries.
@@ -3109,14 +3109,18 @@ function readGate(s, ctx) {
   const gate = evaluateGate(s.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] });
   return gate.state === 'fail' && !gate.pending.length ? gate : null;
 }
-// The error lines of the gate's failing checks, each with its check's name. A §4 State check of kind
-// external is left out: what it asks (a protected-path approval, a review) its outside reviewer gives,
-// so no protected-files or review try is sent for it (externalTry waits for that reviewer instead).
-const errorLinesOf = (s, gate, ctx = {}) => {
-  const external = new Set((ctx.stateChecks ?? []).filter((x) => x.kind === 'external').map((x) => x.name));
-  const failing = new Set(gate.failing.map((f) => f.name).filter((n) => !external.has(n)));
-  return (s.checks ?? []).filter((c) => failing.has(c.name)).flatMap((c) => (c.errors ?? []).map((line) => ({ name: c.name, line })));
+// The error lines of the gate's failing checks, each with its check's name and §4 State checks kind (null
+// for none). A State check of kind external is left out: what it asks (a protected-path approval, a review)
+// its outside reviewer gives, so no protected-files or review try is sent for it (externalTry waits for
+// that reviewer instead).
+export const errorLinesOf = (s, gate, ctx = {}) => {
+  const kinds = new Map((ctx.stateChecks ?? []).map((x) => [x.name, x.kind]));
+  const failing = new Set(gate.failing.map((f) => f.name).filter((n) => kinds.get(n) !== 'external'));
+  return (s.checks ?? []).filter((c) => failing.has(c.name)).flatMap((c) => (c.errors ?? []).map((line) => ({ name: c.name, line, kind: kinds.get(c.name) ?? null })));
 };
+// Those of `lines` that say the review verdict at the head is missing or stale, a §4 State check of kind
+// verdict aside: verdictTry takes that.
+export const staleLines = (lines) => lines.filter((x) => x.kind !== 'verdict' && staleVerdict(x.line));
 // The protected-files try for the files these error lines ask an approval for, where one is left
 // (gateTry), marked for a PR out of draft or in it; null where none is.
 function protectedTry(t, s, lines, draft) {
