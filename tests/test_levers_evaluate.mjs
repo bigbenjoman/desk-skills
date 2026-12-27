@@ -1,5 +1,5 @@
 // suite: levers evaluate (the daily adopt, revert, settle or hold of each lever on trial, per repo)
-// layer: L1
+// layer: L2
 // budget: 35 DS-1858 (27 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 // covers-file: tests/levers_evaluate.covers
 // evaluate() runs on synthetic per-ticket rows, findings files and post-merge files in a scratch HOME,
