@@ -147,10 +147,10 @@ export function patchPaths(wt, { envFiles = [], keep = [], submodules = 'dirty' 
 
 // Puts each file the commit `sha` holds, and the worktree has changed, deleted or staged since, back to
 // that commit: a pre-push check that regenerates tracked files rewrites them, and the commit holds all
-// the patch wrote. Nothing is put back while HEAD is another commit, or while anything the commit does
-// not hold is there (a new file, a changed submodule). Hooks off. The caller reads the git config first
-// (gitConfigDigest), since a filter it names runs here.
-//   -> { ok: HEAD is `sha` and nothing differs from it now, back: the paths put back,
+// the patch wrote. Nothing is put back while HEAD is another commit, or a file the commit does not hold
+// is there. A submodule on another commit is neither read nor put back: the push is by SHA. Hooks off.
+// The caller reads the git config first (gitConfigDigest), since a filter it names runs here.
+//   -> { ok: HEAD is `sha` and nothing but a submodule differs from it now, back: the paths put back,
 //        left: the paths that stopped it, or would not go back }
 export function putBack(wt, sha, { envFiles = [], keep = [] } = {}) {
   const now = () => [...new Set(patchPaths(wt, { envFiles, keep, submodules: 'all' }))];
