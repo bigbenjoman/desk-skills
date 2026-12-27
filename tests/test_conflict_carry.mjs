@@ -9,6 +9,8 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { conflictCarry } from '../desk/bin/conflict-carry.mjs';
+import { conflictFix } from '../desk/bin/fix-tries.mjs';
+import { sendFixTry } from '../desk/bin/pass/fix-tries-run.mjs';
 import { afterConflict, render } from '../skills/desk-review/bin/verdict.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -50,7 +52,14 @@ const marker = (sha, o = {}) => {
   return `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} ${Object.entries(n).map(([k, v]) => `${k}=${v}`).join(' ')} vendor=codex-cross round=1 -->\n**desk-review, round 1: at \`${sha.slice(0, 7)}\`**`;
 };
 const review = (sha, o, login = 'me') => ({ author: { login }, body: marker(sha, o) });
-const conflictTry = (o = {}) => ({ kind: 'conflict', pr: 7, head: START, base: 'main', try: 1, ...o });
+// The conflict try as the pass saves it: its own call for the PR in conflict, sent through its own writer.
+const saved = (sent = {}) => {
+  let tries;
+  const set = (...pairs) => { const p = pairs.find((x) => x.startsWith('fix_tries=')); if (p) tries = JSON.parse(p.slice('fix_tries='.length)); return null; };
+  sendFixTry({ key: 'T-1' }, { ...conflictFix({ key: 'T-1' }, { pr: 7, head: START, base: 'main', files: ['a.txt'] }).fix, ...sent }, { at: '2026-12-27T10:00:00Z', set, requeue: () => null });
+  return tries[0];
+};
+const conflictTry = (o = {}) => ({ ...saved(), ...o });
 const p2 = (o = {}) => ({ id: 'F1', seat: 'correctness', severity: 'P2', where: 'a.txt:1', title: 'a small thing', result: 'CONFIRMED', refuted_by: 'codex', carried: true, ...o });
 
 // One verdict.mjs run on a round 1 at `sha`. By default the ticket has its conflict try, the PR has a clean
@@ -130,7 +139,7 @@ t('AC4 but not where the verdict it came from is not clean', refusedFor({ review
 const NO_REPAIR = 'the ticket has no recorded conflict repair';
 t('AC5 no conflict try on record', [refusedFor({ tries: [] }), cliRefusedFor({ tries: [] })], [NO_REPAIR, NO_REPAIR]);
 t('AC5 a try of another kind', refusedFor({ tries: [conflictTry({ kind: 'review' })] }), NO_REPAIR);
-t('AC5 a merged-tree failure is no conflict', refusedFor({ tries: [conflictTry({ check: { command: 'x', output: 'y' } })] }), NO_REPAIR);
+t('AC5 a merged-tree failure is no conflict', refusedFor({ tries: [saved({ check: { command: 'x', output: 'y' } })] }), NO_REPAIR);
 t('AC5 a withdrawn try', refusedFor({ tries: [conflictTry({ withdrawn: true })] }), NO_REPAIR);
 t('AC5 the head the try started from, with nothing merged', refusedFor({ sha: START }), `${at} is not a recorded conflict repair's head with its base merged in`);
 t('AC5 a try whose head is not under the reviewed one', refusedFor({ tries: [conflictTry({ head: 'f'.repeat(40) })] }), `${FIXED.slice(0, 9)} is not a recorded conflict repair's head with its base merged in`);
