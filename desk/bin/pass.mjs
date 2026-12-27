@@ -477,11 +477,6 @@ import {
 } from './fix-tries.mjs';
 import {
   FOLLOW_TIMEOUT_MS,
-  followComment,
-  followFound,
-  followNews,
-  followWrite,
-  foundText,
   harvestFollow,
   reportFault,
   reportLate,
@@ -832,6 +827,7 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
+import { recordFollow as recordRun } from './pass/follow-record.mjs';
 import {
   decideFollowSteps,
   followAwaits,
@@ -8733,32 +8729,12 @@ const FOLLOW_HANDLERS = {
     recordFollow(a, r.error ? uncheckedRun(a.run, r.error, r.said) : r.results, r.cost);
   },
 };
-// Records what run `a.run` found, `results` (one per step), on ticket `a.key`, and clears follow_run.
-function recordFollow(a, results, cost = null) {
-  const t = queue().tickets[a.key];
-  const at = new Date().toISOString();
-  const n = t.result?.pr;
-  const found = followFound(t, results, { at, cost });
-  // Refused or skipped, follow_run stays, and the next pass reads the run again.
-  const { left, fields, when } = followWrite(t, found, at);
-  const args = ['set', a.key, ...fields];
-  const w = QW.apply(args, { when });
-  const f = w.ok && !w.skipped ? flushQueue() : null;
-  if (!f?.ok || f.skipped.includes(a.key)) {
-    if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
-    out.push(`${a.key} follow steps: what its follow-step checker found was not recorded (${f && !f.ok ? 'the queue write was refused' : 'the ticket changed since it was read'}); the next pass reads it again`);
-    return;
-  }
-  const done = followNews(t, found);
-  let told = '';
-  if (!done.length) { /* nothing settled to say */ } else if (n == null) told = '; it has no PR to comment on';
-  else if (E.permission('pr-self-review-comment') !== 'yes') told = `; not said on PR #${n}, as config §3 ${E.permissionKey('pr-self-review-comment')} is not "yes"`;
-  else {
-    const c = shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', followComment(a.key, done, { left: left.length > 0 })]);
-    told = c.ok ? `; said on PR #${n}` : `; its comment on PR #${n} was not posted (${c.out.split('\n').pop()})`;
-  }
-  out.push(`${a.key} follow steps: ${a.run.report ? `${results[0].found}; its follow-step checks` : 'its follow-step checker'} ${foundText(found)}${told}`);
-}
+// Records what run `a.run` found (pass/follow-record.mjs), `results` being one per step.
+const recordFollow = (a, results, cost = null) => recordRun(a, results, {
+  t: queue().tickets[a.key], cost, apply: (args, when) => QW.apply(args, { when }), flush: flushQueue, report, out,
+  mayComment: E.permission('pr-self-review-comment') === 'yes', row: E.permissionKey('pr-self-review-comment'),
+  comment: (n, body) => shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', body]),
+});
 const FOLLOW_MINUTES = FOLLOW_TIMEOUT_MS / 60000;
 // The keys of queue `qx`'s tickets whose code is out, to when it went out, in ms.
 const followOut = (qx) => new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at)));
