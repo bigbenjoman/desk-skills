@@ -32,8 +32,9 @@ const reports = (check, name) => {
 // Whether one of the checks `required` is the Actions job named `job`, or finishes only after it by the
 // `needs:` of the workflow `file` it ran in and of each local workflow that one calls, from
 // `workflows` ([{ file, text }]). Null where they do not say: a file or job not found there, or a required
-// check inside a workflow of another repo.
-export function requiredNeeds(job, file, required, workflows) {
+// check inside a workflow of another repo. A later job whose name is an expression may report any check
+// that name fits, and counts as the required one: with `sure`, only a check that is that job's alone does.
+export function requiredNeeds(job, file, required, workflows, { sure = false } = {}) {
   if (required.includes(job)) return true;
   const texts = new Map((workflows ?? []).map((w) => [w.file, w.text]));
   const within = (path, name, prefix) => {
@@ -43,9 +44,13 @@ export function requiredNeeds(job, file, required, workflows) {
     const checks = required.filter((c) => c.startsWith(prefix)).map((c) => c.slice(prefix.length)); // cut-ok: past a prefix it starts with
     // A name that is all expression could be any job's, so one is never taken as this job's, and one
     // with an expression only where no job's plain name fits.
-    const fits = rows.filter((r) => !r.name.startsWith('${{') && reports(name, r.name));
-    const plain = fits.filter((r) => !r.name.includes('${{'));
-    const own = plain.length ? plain : fits;
+    const jobsOf = (check) => {
+      const fits = rows.filter((r) => !r.name.startsWith('${{') && reports(check, r.name));
+      const plain = fits.filter((r) => !r.name.includes('${{'));
+      return plain.length ? plain : fits;
+    };
+    const isJobs = (check, x) => (sure ? jobsOf(check).length === 1 && jobsOf(check)[0] === x : reports(check, x.name));
+    const own = jobsOf(name);
     if (!own.length) return null;
     let unread = false;
     for (const r of own) {
@@ -62,7 +67,7 @@ export function requiredNeeds(job, file, required, workflows) {
         grew = false;
         for (const x of rows) if (!after.has(x.job) && x.needs.some((id) => after.has(id))) { after.add(x.job); grew = true; }
       }
-      if (rows.some((x) => x !== r && after.has(x.job) && checks.some((c) => reports(c, x.name)))) return true;
+      if (rows.some((x) => x !== r && after.has(x.job) && checks.some((c) => isJobs(c, x)))) return true;
     }
     return unread ? null : false;
   };
@@ -70,8 +75,9 @@ export function requiredNeeds(job, file, required, workflows) {
 }
 
 // Whether the check `check` finishes only after the job `job` of the same run, by the `needs:` of the
-// `workflows` at its commit: such a check fails when that job is cancelled, whatever the code does.
-export const runsAfter = (job, check, workflows) => workflows.some((w) => requiredNeeds(job, w.file, [check], workflows) === true);
+// `workflows` at its commit: such a check fails when that job is cancelled, whatever the code does. False
+// where a name leaves it in doubt, so a failure of the code's own is never taken for the runner's.
+export const runsAfter = (job, check, workflows) => workflows.some((w) => requiredNeeds(job, w.file, [check], workflows, { sure: true }) === true);
 
 // The missing runners health.mjs last found for the repo of batch state `state`, kept in its runner.json
 // as `offline`, one per label set: { labels, required, runner, names, since, jobs: [{ job, workflow, run,

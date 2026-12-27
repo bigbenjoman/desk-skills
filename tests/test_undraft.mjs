@@ -439,6 +439,12 @@ t('DS-1267 AC1 past the limit, or with no start of its own, its run is read', [s
   t('DS-2012 negative control: a gate in another run, or one that runs after nothing here, goes to a fix worker', [pr([ended('cancelled'), { ...CI, runId: '80' }], only(wait(true)))?.call, pr([ended('cancelled'), CI], { ...only(wait(true)), runsAfter: () => false })?.call].join(), 'checks,checks');
   const both = pr([ended('cancelled'), CI, { name: 'build', status: 'completed', conclusion: 'failure', runId: '77', jobId: '81' }], only(wait(true)));
   t('DS-2012 beside a job that failed itself, that one alone goes to the fix worker', `${both?.call} ${both?.failing?.map((f) => f.name)}`, 'checks build');
+  // GitHub re-runs no run still in progress, as one with a job queued on the offline runner is.
+  const cut = (runId) => ({ name: 'e2e', status: 'completed', conclusion: 'cancelled', runId, jobId: '82' });
+  const vera = { runnerWait: (x) => (x.name === VERA.name ? wait(true)() : null), reruns: () => 0 };
+  t('DS-2012 a check cancelled in the queued one\'s own run waits with it, spending no try', pr([VERA, cut('77')], vera)?.call, 'wait');
+  const other = pr([VERA, cut('77'), { ...cut('80'), name: 'unit' }], vera);
+  t('DS-2012 one in another run is re-run now, that run alone', `${other?.call} ${other?.runs} ${other?.gate?.failing.map((f) => f.name)}`, 'rerun 80 unit');
   t('DS-2012 AC6 with §3 ci-rerun not yes nothing is re-run', pr([ended('cancelled')], { runnerWait: wait(false), rerun: 'ask' })?.call, 'person');
 }
 

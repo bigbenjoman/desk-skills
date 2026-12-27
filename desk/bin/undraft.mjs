@@ -497,19 +497,23 @@ export function undraftComment(verdict, head, clean, carried = null, range = nul
 // with ci-rerun not yes, since no change on its branch clears it. A rerun call carries the gate as
 // rerun.sh reads it.
 // A red review gate beside them reads the review, not the code, so it is left out; `idle` names the
-// failed checks no runner ever took, which tested nothing either.
+// failed checks no runner ever took, which tested nothing either. GitHub refuses to re-run a run still in
+// progress, so the checks of one with a job queued on an offline runner (`off`) wait for that runner.
 const INTERRUPTED = new Set(['cancelled', 'timed_out']);
 export const RUNNER_FIX = 'give that job a bigger runner, or cap the memory it uses (fewer test workers, a lower heap limit)';
-function rerunCall(gate, cfg, n, idle) {
+function rerunCall(gate, cfg, n, { off, idle }) {
   const gates = reviewGates(cfg.stateChecks);
-  const failing = gate.failing.filter((f) => !gates.has(f.name));
-  if (!failing.length) return null;
+  const red = gate.failing.filter((f) => !gates.has(f.name));
+  if (!red.length) return null;
   const faults = new Map();
-  for (const f of failing) {
+  for (const f of red) {
     const why = cfg.fault?.(f) ?? null;
     if (why) faults.set(f.name, why);
     else if (!INTERRUPTED.has(f.conclusion) && !idle.has(f.name)) return null;
   }
+  const open = new Set([...off.values()].filter((o) => o.status === 'queued' && o.runId).map((o) => String(o.runId)));
+  const failing = red.filter((f) => !open.has(String(f.runId)));
+  if (!failing.length) return { call: 'wait', why: offlineSaid(off) };
   const ended = failing.filter((f) => faults.has(f.name));
   const endedWhat = ended.map((f) => `"${f.name}" (${faults.get(f.name)})`).join('; ');
   const endedNames = ended.map((f) => `"${f.name}"`).join(', ');
@@ -1100,7 +1104,7 @@ function draftCall(t, pr, cfg, { off, idle }) {
   const reviewOwed = !v.clean && !v.settle && absentReviewGates({ checks: pr.checks, untriggered: Object.fromEntries((gate.untriggered ?? []).map((c) => [c, true])) }, cfg).length > 0;
   const red = gate.state !== 'pass' && !skipped && !reviewOwed;
   if (red) {
-    const rr = rerunCall(gate, cfg, n, idle);
+    const rr = rerunCall(gate, cfg, n, { off, idle });
     if (rr) return (rr.call === 'wait' && stuck()) || rr;
     const bc = buildCall(gate, cfg, n, pr.head, t);
     if (bc) return (bc.call === 'wait' && stuck()) || bc;

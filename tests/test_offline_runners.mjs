@@ -70,6 +70,13 @@ t('AC3 a job in a matrix leg of a called workflow the required one in that leg n
 t('AC1 one the required one in another leg does not need', needs('legs (a) / setup', ['legs (b) / tests']), 'false');
 t("AC3 a job whose name fits a later job's expression too", needs('Build image', ['Build web']), 'true');
 t('a gate job runs after the job two needs: above it, and not after one it does not need', `${runsAfter('build', 'CI gate', workflows)} ${runsAfter('VERA walks the preview', 'CI gate', workflows)} ${runsAfter('build', 'CI gate', [])}`, 'true false false');
+{
+  const file = '.github/workflows/apps.yml';
+  const apps = [{ file, text: 'on: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n  build:\n    runs-on: [self-hosted, mac]\n  e2e:\n    name: ${{ matrix.app }}\n    needs: build\n    runs-on: ubuntu-latest\n  check:\n    name: check ${{ matrix.app }}\n    needs: build\n    runs-on: ubuntu-latest\n' }];
+  t('AC3 a later job whose name is all expression may be the required check', String(requiredNeeds('build', file, ['lint'], apps)), 'true');
+  t('a failed check is not taken as one that ran after the job for that', runsAfter('build', 'lint', apps), false);
+  t('one that only such a later job can report is', runsAfter('build', 'check web', apps), true);
+}
 t('AC3 the path as GitHub writes it with a ref', needs('build', ['CI gate'], `${CI}@refs/heads/main`), 'true');
 t('AC3 a workflow file not read is unknown', needs('build', ['CI gate'], '.github/workflows/gone.yml'), 'null');
 t('AC3 a job not in the file is unknown', needs('renamed', ['CI gate']), 'null');
