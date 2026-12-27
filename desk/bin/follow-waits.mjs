@@ -6,7 +6,8 @@
 //
 // follow_waits holds one { step, after, pr, cond, result, note, at } per condition checked: result is
 // waiting, met, never (it can no longer hold: its PR closed unmerged, say) or unread (the check failed),
-// `note` says why for the last two, and `at` is when a check last gave that answer (for met, when it held).
+// `note` says why for the last two, or how far a waiting one has got, and `at` is when a check last gave
+// that answer (for met, when it held).
 import { UNREADABLE, describeCond } from './clears-when.mjs';
 import { sameStep } from './harvest.mjs';
 
@@ -19,10 +20,11 @@ export const WAIT_STALE_MS = 24 * 60 * 60 * 1000;
 
 const LEAD = String.raw`\b(?:[Oo]nce|[Aa]fter|[Ww]hen)\s+`;
 const MAIN = String.raw`(?:origin/)?(?:main|master|the default branch)\b`;
-// It landing on the default branch; one landing anywhere else named ("promoted to production") is not read.
+// A ticket landing on the default branch; one landing anywhere else named ("promoted to production") is not read.
 const LANDS = String.raw`(?:(?:is|has been|gets) (?:on|in) ${MAIN}|reaches ${MAIN}|(?:(?:(?:is|has|gets|has been) )?(?:merged|promoted|landed)|merges|lands)\b(?!\s+(?:to|into|on|in)\s+(?!${MAIN})))`;
 const ON_TICKET = new RegExp(String.raw`${LEAD}([A-Z][A-Z0-9_]*-\d+)\s+(?:${LANDS}|is done\b)`);
-const ON_PR = new RegExp(String.raw`${LEAD}(?:the\s+)?(?:PR\s+#?|pull request\s+#?|#)(\d+)\s+${LANDS}`);
+// A PR merging, no branch named: pr-merged does not say which branch it merged into, so "is on main" is not read.
+const ON_PR = new RegExp(String.raw`${LEAD}(?:the\s+)?(?:PR\s+#?|pull request\s+#?|#)(\d+)\s+(?:(?:(?:is|has|gets|has been) )?merged|merges)\b(?!\s+(?:to|into|on|in)\b)`);
 const textCond = (text) => {
   const ticket = ON_TICKET.exec(text)?.[1];
   if (ticket) return { kind: 'ticket-done', ticket };
@@ -59,17 +61,10 @@ export function followHold(t, s, out, now = Date.now()) {
     case 'met': return null;
     case 'never': return listed(w.note);
     case 'unread': return listed(`it waits on ${on}, which could not be read (${w.note})`);
-    case 'waiting': return now - Date.parse(w.at) < WAIT_STALE_MS ? { waiting: true, on, note: null } : listed(`it waits on ${on}, which no pass has read since ${w.at}`);
+    case 'waiting': return now - Date.parse(w.at) < WAIT_STALE_MS ? { waiting: true, on: w.note ? `${on} (${w.note})` : on, note: null } : listed(`it waits on ${on}, which no pass has read since ${w.at}`);
     default: return now - out < FOLLOW_WAIT_MS ? { waiting: true, on, note: null } : listed(`it waits on ${on}, which no pass has checked`);
   }
 }
-
-// Whether an idle batch should run a pass, on the recheck timer, to check a merged ticket's condition
-// again: only a pass does. One that can no longer hold is the person's, so it asks for none.
-export const waitsOnPass = (t) => (t?.follow_on ?? []).some((s) => {
-  const cond = waitCond(t, s);
-  return !!cond && cond.kind !== UNREADABLE && !['met', 'never'].includes(waitRecord(t, s, cond)?.result);
-});
 
 // A step held back, as `needs-you.mjs list --json` gives it in waiting_steps: `due`, the day its delay
 // ends, and `on`, the condition or gate it waits on, each null where it waits on none.

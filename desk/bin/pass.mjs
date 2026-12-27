@@ -8738,7 +8738,8 @@ const followOut = (qx) => new Map(Object.values(qx.tickets).map((t) => [t.key, D
 runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
   snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
-  handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })) }) },
+  handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
+    landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
 });
 const followActs = runPhase({
   name: 'follow steps',

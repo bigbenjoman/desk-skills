@@ -198,7 +198,7 @@ import {
 } from './promotion.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
-import { waitsOnPass } from './follow-waits.mjs';
+import { waitsOnPass } from './pass/follow-waits.mjs';
 import { followOnPending } from './harvest.mjs';
 import { readWatch, WATCH_EVERY_MS } from './promises.mjs';
 import { outAt, pushClaim, theirTicket } from './needs-you.mjs';
@@ -1539,7 +1539,7 @@ function batchInterval(intake) {
     || (idle && (Date.now() >= (Date.parse(s.idle_next ?? '') || Infinity) || timersOver(q, Date.now()).some((k) => !s.idle_over?.includes(k))));
   // And a post-merge scan falling due while a merged PR is still watched, or a follow step that waits a
   // set time after its merge falling due: only a pass runs either. Or, on the recheck interval, one that
-  // waits on a condition (follow-waits.mjs): only a pass checks it.
+  // waits on a condition (pass/follow-waits.mjs): only a pass checks it.
   // And a merge revert-first is still judging, on the run-recheck timer.
   const watchDue = postMergeDue({ state, queue: q }) || followDueSince(q.tickets, idleAt, (t) => Date.parse(outAt(q, t) ?? ''))
     || (since >= IDLE_RECHECK_MS && all.some((t) => followOnPending(t) && outAt(q, t) && waitsOnPass(t)))

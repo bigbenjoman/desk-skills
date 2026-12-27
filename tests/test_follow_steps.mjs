@@ -6,8 +6,8 @@ import { writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, harvestFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
-import { checkWait, decideFollowWaits } from '../desk/bin/pass/follow-waits.mjs';
-import { followHold, waitCond, waitsOnPass } from '../desk/bin/follow-waits.mjs';
+import { checkWait, decideFollowWaits, waitsOnPass } from '../desk/bin/pass/follow-waits.mjs';
+import { followHold, waitCond } from '../desk/bin/follow-waits.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
 import { readCallLog } from '../desk/bin/usage-ledger.mjs';
@@ -191,8 +191,7 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
   t('DS-966 nor while its code is not out', followDueSince(tk(), OUT + DAY, () => NaN, OUT + 40 * DAY), false);
 }
 
-// DS-2025: the other ways a step says how many days it waits. The first six are the steps PRs 2889, 2609,
-// 2886, 2893 and 2654 left, as their reviews recorded them.
+// The other ways a step says how many days it waits, the first six in the words reviews left.
 {
   const DAY = 24 * 60 * 60 * 1000;
   const d = (step, more = {}) => followDelayMs({ step, row: null, ...more }) / DAY;
@@ -221,7 +220,7 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
   t('DS-2025 wait_days still wins over the text', d('after 14 days at report, read audit.jsonl', { wait_days: 5 }), 5);
 }
 
-// DS-2025: a step that waits on a condition.
+// A step that waits on a condition.
 {
   const T0 = Date.parse('2026-12-10T00:00:00.000Z'), HOUR = 3600e3;
   const MIGRATE = { step: 'Once DS-1287 is on main and /desk-update has run: /desk-design migrate on both machines, merge each delete PR, then check a fresh clone of each repo has no design folder except those listed as left tracked', row: null };
@@ -231,6 +230,8 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
   t('DS-2025 "after <KEY> has been promoted to main" too', cond('after DS-9 has been promoted to main, read audit.jsonl'), '{"kind":"ticket-done","ticket":"DS-9"}');
   t('DS-2025 landing anywhere else, a deadline, or its own ticket or PR is no condition',
     [cond('once DS-9 is promoted to production, open the portal'), cond('before PR 12 merges, read audit.jsonl'), cond('once A-1 is done, read audit.jsonl'), cond('once PR 7 merges, read audit.jsonl')].join(), 'null,null,null,null');
+  t('DS-2025 nor is a PR landing on a named branch, which its merging alone does not show',
+    [cond('once PR 12 is on main, read audit.jsonl'), cond('once PR 12 is merged to main, read audit.jsonl')].join(), 'null,null');
   t('DS-2025 the step\'s clears_when wins over its text', cond('once DS-9 is done, read x', { clears_when: { kind: 'pr-merged', pr: 5 } }), '{"kind":"pr-merged","pr":5}');
 
   const S = { step: 'once PR 12 merges, the CI run on main is green', row: null };
@@ -251,6 +252,7 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
   t('DS-2025 and one found pending is retried for FOLLOW_WAIT_MS after that, not after the merge', owedSteps(pending, [], { now: T0 + 91 * HOUR, out: T0 }).length, 1);
   t('DS-2025 an idle batch is woken for a condition still to be checked, not for one held or past holding',
     j([[], rec('waiting', T0), rec('unread', T0, { note: 'x' }), rec('met', T0), rec('never', T0, { note: 'x' })].map((w) => waitsOnPass(tk({ follow_waits: w })))), '[true,true,true,false,false]');
+  t('DS-2025 nor for a step a checker failed with its condition never checked', waitsOnPass(tk({ follow_checks: [{ ...S, pr: 7, result: 'fail', at: new Date(T0).toISOString() }] })), false);
 
   // The pass's check, with `answer` in place of GitHub and Jira.
   const decide = (ticket, answer, now, more = {}) => {
@@ -269,6 +271,9 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
   t('DS-2025 AC5 a PR closed unmerged can never hold, and the step says so', j(hold(closed.waits, T0 + 5 * HOUR)), j([false, 'PR #12 closed without merging, and this step waited on PR #12 merged']));
   t('DS-2025 AC6 a first read that fails lists the step', j(hold(decide(tk(), down, T0 + HOUR).waits, T0 + HOUR)), j([false, 'it waits on PR #12 merged, which could not be read (HTTP 502)']));
   t('DS-2025 one that fails after a good read leaves that standing', decide(tk({ follow_waits: open.waits }), down, T0 + 2 * HOUR).types, 'check');
+  const onKey = (landed, open = []) => decide(tk({ follow_on: [MIGRATE] }), { ticket: () => 'done', landed: () => ({ landed, open }) }, T0 + HOUR).waits.map((w) => [w.result, w.note ?? null])[0];
+  t('DS-2025 AC3 AC4 a ticket Done in Jira makes the step due only once its code is on the default branch', j([onKey(false, [31]), onKey(false), onKey(null), onKey(true)]),
+    j([['waiting', 'Done in Jira, with its PR #31 still open'], ['waiting', 'Done in Jira, its code not on the default branch yet'], ['unread', "whether DS-1287's code is on the default branch could not be read"], ['met', null]]));
   t('DS-2025 a dry run records nothing', decide(tk(), pr('OPEN'), T0 + HOUR, { dry: true }).types, 'check,out');
 }
 

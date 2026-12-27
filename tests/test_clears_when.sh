@@ -841,7 +841,7 @@ check "DS-912 once a unit is free the pass takes it, labelled with the PR, pushe
 q add C-9 Story A; q park C-9 "waiting on KAN-1087"
 q set C-9 'park.clears_when={"kind":"unreadable","text":"KAN-1087s fix PR is merged to main","why":"x","at":"2026-01-01T00:00:00Z"}'
 q set-batch 'usage_hold={"since":"2026-01-01T00:00:00Z","type":"seven_day","paused":[]}'
-# DS-2025: merged tickets whose follow steps wait on a ticket (in the step's words) and on a PR (clears_when).
+# Merged tickets whose follow steps wait on a ticket (in the step's words) and on a PR (clears_when).
 follows(){ q add "$1" Story A; q set "$1" state=done "branch=feat/$1" "result.pr=$2" "merged_at=$(node -p 'new Date(Date.now() - 6e5).toISOString()')" "follow_on=$3"
   printf '{"number":%s,"state":"MERGED","isDraft":false,"headRefName":"feat/%s","mergedAt":"2026-11-23T12:00:00Z","statusCheckRollup":[]}\n' "$2" "$1" > "$T/gh/pr-$2.json"; }
 follows FW-1 1920 '[{"step":"Once ABC-20 is on main, run the migration","row":null}]'; jira ABC-20 "In Progress" indeterminate

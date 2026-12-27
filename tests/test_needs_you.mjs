@@ -4008,7 +4008,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     JSON.stringify(k7), JSON.stringify({ 'follow:K-7': ['check the invoice totals look right'], 'follow:K-7:later': [LATER_PERSON.step] }));
 }
 
-// DS-2025: a step waiting on a date or a condition is off the list until it is due, and is given in
+// A step waiting on a date or a condition is off the list until it is due, and is given in
 // waiting_steps with what it waits on.
 {
   const DAY = 24 * 60;

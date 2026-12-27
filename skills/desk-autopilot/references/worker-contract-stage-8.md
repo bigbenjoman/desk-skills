@@ -38,8 +38,9 @@ the merge path: a follow-on never holds the merge, and never makes this comment 
 
 A follow-on that waits on another ticket, a PR, a run or a file takes `"clears_when": "<condition>"` in
 its `follow_on=` entry, in the forms a park takes (`"pr 812 merged"`, `"ticket ABC-41 done"`;
-`ask-or-take.md`'s table). Each pass checks it: the step is due once it holds, and is listed for the
-person, saying why, where it no longer can or cannot be read. A pushed branch, a lock slot and a file
+`ask-or-take.md`'s table). Each pass checks it, a ticket's code being on the default branch too: the
+step is due once it holds, and is listed for the person, saying why, where it no longer can or cannot
+be read. A pushed branch, a lock slot and a file
 in your worktree are not read there, and `--check-done` refuses them.
 
 **A ticket already fixed on the default branch**, every acceptance criterion checked there and no
