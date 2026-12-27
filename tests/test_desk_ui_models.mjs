@@ -235,6 +235,7 @@ const log = (repo, ...more) => { const text = `${more.join('\n')}\n`; appendFile
 const stages = async () => (await read('/api/decisions?of=stages')).items.map((i) => [i.attempt, i.head?.slice(0, 8) ?? null, i.latest]); // cut-ok: a commit's short name
 log('acme__web', passLine('2026-12-22T08:00:00Z', '2026-12-22T08:01:00Z', [judged('a2', HEADS[0], 'codex/sol@codex:high')]), passLine('2026-12-22T07:30:00Z', '2026-12-22T07:31:00Z', [{ ticket: null, decisions: [] }], { empty: true }));
 log('employer__app', passLine('2026-12-22T08:00:00Z', '2026-12-22T08:01:00Z', [{ ...judged('secret-attempt', HEADS[0], null), ticket: 'EMP-1' }]));
+for (const key of ['WEB-1', 'WEB-2']) writeFileSync(join(batchPaths('acme__web').state, 'triage', `${key}.json`), JSON.stringify({ size: 'M' }));
 appendFileSync(ledger, `${[['a1', null, 'glint/pro'], ['a2', 'glint/pro', 'open']].map(([attempt, actual_model, ran]) => JSON.stringify({ v: 1, id: `ran-${attempt}`, repo: 'acme__web', ticket: attempt.replace('a', 'WEB-'), run: `ran-${attempt}`, session: 'session-secret', attempt, runner: 'claude', effort: 'high', model: ran, actual_model,
   started_at: '2026-12-22T08:00:05Z', ended_at: '2026-12-22T09:00:00Z', usd: 7391.25 })).join('\n')}\n`);
 const staged = (await read('/api/decisions?of=stages')).items;
