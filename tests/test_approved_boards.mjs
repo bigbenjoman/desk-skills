@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { exchange } from '../desk/shell/app.mjs';
-import { BOARDS, CASES, openCatalogue, openReference, SIZES, THEMES, V4 as V4_VIEWS } from './approved-boards.mjs';
+import { BOARDS, CASES, openCatalogue, OPENED, openReference, SIZES, THEMES, V4 as V4_VIEWS } from './approved-boards.mjs';
 import { checkBoard, faultText, openBoard, serveApp, shoot, throwaway } from './approved-run.mjs';
 import { compareAll, lineOf, outcome, plan } from './compare_approved_boards.mjs';
 import { freePort } from './local-http.mjs';
@@ -103,8 +103,9 @@ if (!pw.entry) {
   t('AC1 a case says how much of its render differs and where, and nothing when it does not', lines, ['repos · 900 · light: held, no reference', 'repos · 900 · dark: no difference', 'repos · 900 · dark: 0.2% differs within 40x30 at 100,200']);
   t('AC1 each pair is kept under the names stitch-boards.mjs reads', ['canvas', 'after'].every((r) => existsSync(join(shots, `${r}-repos-900-dark.png`))), true);
 
-  // ---- AC2: every board, at every size, in both themes, and the catalogue-v4 views that are no board of the 41
-  const views = V4_VIEWS.filter((v) => v.board).map((v) => ({ id: `catalogue-${v.id}`, ...v.board }));
+  // ---- AC2: every board, at every size, in both themes, and the catalogue-v4 views and opened decisions that are no
+  // board of the 41
+  const views = [...V4_VIEWS.filter((v) => v.board).map((v) => ({ id: `catalogue-${v.id}`, ...v.board })), OPENED];
   for (const board of [...BOARDS, ...views]) {
     let found;
     try { found = (await checkBoard(browser, server, board)).map(faultText); } catch (e) { found = [`could not be drawn: ${e.message}`]; }

@@ -208,7 +208,8 @@ For one at or over both, the watcher itself starts `investigator.mjs` (its log i
 Short of §3 `investigator-run` `yes`, at §3b Investigations per day, or with no investigator
 installed, it goes to the check-in digest with its Sentry link instead;
 `sentry-watch.mjs clear <issue id>` takes it off. A failed Sentry call records nothing, the tick's
-report says why, and the next tick polls again.
+report says why, and the next tick polls again. With the investigator on and §3b Expedite label unset
+or `none`, each poll's report says the Bugs it files will not be expedited.
 
 **The investigator** reads the issue and its latest event from Sentry. Where an open ticket in §4
 Jira project already names the issue's short id, it files nothing and adds the latest event count to
@@ -226,7 +227,9 @@ the session's cost to `<state>/investigator.jsonl` and the batch notes, as the d
 recorded. A session still running after 10 minutes is stopped by the investigator, which files
 nothing and records `timed out`. An investigator still running after 20 minutes is stopped by the
 tick, its process group with it (killed outright on the next tick if it lingers, after which its pid
-is forgotten), and recorded `timed out`. No Jira write starts after 12 minutes, which leaves the
+is forgotten), and recorded `timed out`. An investigation that started no work (no cause, a failure, a
+time-out, or a Bug filed and not admitted) also sends one notification naming the Sentry issue, any
+ticket and why, on the tick that settles it. No Jira write starts after 12 minutes, which leaves the
 create and the push their whole time before 20, so a stopped one has pushed nothing.
 
 **By hand**, `/desk-admit <TICKET>...` makes the same checks now on the tickets the person names and
@@ -286,6 +289,6 @@ created the ticket in §4 Jira project (its key matches §4 Ticket key pattern) 
 
 | Exit | Meaning |
 |---|---|
-| 0 | Admitted, its batch named, or admitted in the repo its Repository field names. Or already in the queue, the register or another batch, or done in Jira: nothing changed |
+| 0 | Admitted, its batch named, or admitted in the repo its Repository field names. Or already in the queue, the register or another batch, or done in Jira: nothing changed (`--json` adds `"unadmitted": true` where the register had handed it to the digest or kept it for a batch not handed over) |
 | 10 | Not admitted yet, and pushing again later may admit it: its triage failed, a standing batch could not be started, another intake held the lock for 30 minutes, or a rule held it until a blocker lands |
 | 11 | Not admitted until the person acts, with the reason printed: a key that does not match the pattern (refused before any Jira call), §3 `autopilot-workers` not `yes`, a batch not handed over or on a base, an epic, a ticket routed to another batch, or one handed to the digest (lane C or D, a blocking lint finding, open questions, size L or XL, or a third failed triage in a row) |

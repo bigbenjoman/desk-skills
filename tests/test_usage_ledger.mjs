@@ -275,14 +275,15 @@ const g = Object.fromEntries(lines(b3).map((l) => [l.session, l]));
 t('AC5: a Codex review records the allowance used of the Codex login it ran on', j(g['g-1']?.allowance), j({ codex: [{ name: 'codex-b', five_hour: 3, seven_day: 9, at: 1 }] }));
 t('AC5: an OpenCode Go start records its own subscription\'s allowance used, the monthly window too', j([g['g-2']?.runner, g['g-2']?.allowance]), j(['opencode-go', { 'opencode-go': [{ name: 'go-2', five_hour: 5, seven_day: 20, monthly: 61, at: 2 }] }]));
 t('AC5: a Codex review whose log names no login records every Codex login\'s', j(U.allowanceOf({ runner: 'claude', reviews: [{ seat: 'finder', vendor: 'codex', login: null, n: null }] }, readers).codex.map((x) => x.name)), j(['codex-a', 'codex-b']));
-// desk-codex runs its seat on a Go subscription or a Claude login too, and says which.
+// A review's seat runs on a Go subscription or a Claude login too, through desk-codex or, with the codex
+// lever off, codex-exec.mjs, and says which.
 {
   const b = batch({ 'DS-5': { key: 'DS-5', lane: 'A', state: 'done' } });
   const said = (id, text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } });
   const viaGo = { ...codexCall, id: 'tg' };
   const viaClaude = { ...codexCall, id: 'tc' };
   log(b, 'DS-5.log.round1', [spawnEv('v-1', at('12', '12:00')), initEv('v-1'), call('vg', viaGo), said('tg', 'desk-codex: on subscription #2 Go Lite\ndesk-codex: vendor opencode-go\nNO FINDINGS'), resultEv('v-1')], at('12', '12:30'));
-  log(b, 'DS-5.log.round2', [spawnEv('v-2', at('12', '13:00')), initEv('v-2'), call('vc', viaClaude), said('tc', 'desk-codex: on subscription #4 Claude Max\ndesk-codex: vendor claude\nNO FINDINGS'), resultEv('v-2')], at('12', '13:30'));
+  log(b, 'DS-5.log.round2', [spawnEv('v-2', at('12', '13:00')), initEv('v-2'), call('vc', viaClaude), said('tc', 'codex-exec: on subscription #4 Claude Max\ncodex-exec: vendor claude\nNO FINDINGS'), resultEv('v-2')], at('12', '13:30'));
   record(b, 'DS-5', { at: at('12', '12:00'), session: 'v-1', stage: '4b', runner: 'claude' });
   record(b, 'DS-5', { at: at('12', '13:00'), session: 'v-2', stage: '4b', runner: 'claude' });
   const goSubs = () => [{ login: { name: 'go-1', n: 1 }, reading: { five_hour: { used: 50 }, at: 2 } }, { login: { name: 'go-2', n: 2 }, reading: { five_hour: { used: 5 }, at: 2 } }];
@@ -746,6 +747,7 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // only the ticket ledger names its event; the writer's report lines carry no figure. The frozen evidence keeps each ticket's
   // cost, under no key, in the replay.json of the folder its one caller, the trial command, is given; that command prints
   // counts of tickets alone, and the report on the file prints rates by cohort to the terminal, never a ticket's cost.
+  // The weekly review cost report prints a mean per review run to the terminal alone, and only a person runs it.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
   const all = tracked.stdout.split('\0').filter((f) => f && !f.startsWith('tests/') && f !== 'desk/bin/usage-ledger.mjs')
@@ -753,8 +755,9 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
   const users = (name) => all.filter(([f, s]) => f !== `desk/bin/${name}.mjs` && new RegExp(`(?:from\\s+|import\\(\\s*)['"][^'"]*${name}\\.mjs|\\bnode\\s+['"]?\\S*${name}\\.mjs`).test(s)).map(([f]) => f);
   const importers = users('usage-ledger');
-  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report, the fix-try inventory, the Models store and reads, the measured chance, the route performance and the ticket records it shares with the plan costs import or run the usage ledger',j(importers.sort()),
-    j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/desk-ui-models.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/model-router-chance.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/route-performance.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/ticket-records.mjs', 'desk/bin/triage.sh']));
+  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report, the fix-try inventory, the Models store and reads, the measured chance, the review cost report, the route performance and the ticket records it shares with the plan costs import or run the usage ledger',j(importers.sort()),
+    j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/desk-ui-models.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/model-router-chance.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/review-cost-report.mjs', 'desk/bin/route-performance.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/ticket-records.mjs', 'desk/bin/triage.sh']));
+  t('AC11: nothing imports or runs the review cost report but the page that tells a person how to', j(users('review-cost-report')), j(['skills/desk-autopilot/references/stalls-and-spend.md']));
   t('AC11: only the app\'s Models reads and the frozen routing evidence import the route performance, whose answer holds ledger figures, and only it and the usage ledger the reader they share', j([users('route-performance'), users('desk-ui-models'), users('ticket-records')]), j([['desk/bin/desk-ui-models.mjs', 'desk/bin/model-router-freeze.mjs'], [], ['desk/bin/route-performance.mjs']]));
   t('AC11: nothing imports or runs the fix-try inventory, whose output holds ledger figures, but its replay, which prints to the same terminal and which nothing imports or runs', j([users('fix-try-inventory'), users('fix-try-replay')]), j([['desk/bin/fix-try-replay.mjs'], []]));
   // The model trial's inputs quote past review findings word for word, and run nothing.
@@ -798,6 +801,19 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   reads = [];
   await recordAll(b, { experts: [], readLog: (f) => { reads.push(basename(f)); return readLogFile(f); } });
   t('DS-1707: logs read with other review experts are read again, and the ledger is unchanged', j([reads.sort(), readFileSync(b.usage, 'utf8') === whole]), j([['DS-20.log', 'DS-20.log.round1.gz', 'DS-20.log.round2'], true]));
+}
+
+// ---- the review seats a session ran, on its line --------------------------------------------------
+{
+  const b = batch({ 'DS-7': { key: 'DS-7', lane: 'A', state: 'done' } });
+  const seat = (id, content, u) => ({ type: 'assistant', parent_tool_use_id: 'seat1', message: { id, model: OPUS, content, usage: { input_tokens: 3, output_tokens: 5, ...u } } });
+  log(b, 'DS-7.log', [spawnEv('v-1', at('16', '08:00'), '4b'), initEv('v-1'),
+    call('v1', { type: 'tool_use', id: 'seat1', name: 'Agent', input: { subagent_type: 'lena-code-reviewer', description: 'desk-review abc1234-seat11 correctness', prompt: 'review' } }),
+    seat('v2', [{ type: 'tool_use', id: 'r1', name: 'Read', input: {} }], { cache_creation_input_tokens: 900, cache_creation: { ephemeral_5m_input_tokens: 200, ephemeral_1h_input_tokens: 700 }, cache_read_input_tokens: 40 }),
+    resultEv('v-1')], at('16', '08:30'));
+  await recordAll(b);
+  t('DS-2038 AC1: a session\'s line keeps each Claude seat\'s cache writes, cache reads, tool calls and model', j(lines(b)[0].seats),
+    j([{ review: 'abc1234-seat11', role: 'correctness', input: 943, output: 5, cache_write: 900, cache_write_1h: 700, cache_read: 40, tool_calls: 1, model: OPUS }]));
 }
 
 // ---- the PR a ticket opened after some of its sessions ended -------------------------------------

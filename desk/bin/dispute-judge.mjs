@@ -184,13 +184,14 @@ export function withRulings(rf, rulings) {
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 // One judge call, read-only, in checkout `cwd`: -> { text } with its reply, or { why } it gave none.
-// Codex runs through codex-exec.mjs's review form; Claude headless with only its read tools, on the
+// Codex runs through codex-exec.mjs's review form, on Codex alone, so it gives no answer on a repo whose
+// reviewer is a Claude or OpenCode Go one; Claude headless with only its read tools, on the
 // login `login()` gives (call-login.mjs callLogin's answer).
 export function callJudge({ judge, prompt, cwd, timeout, spawn = spawnSync, claude = 'claude', login = null, env = process.env }) {
   const opts = { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, killSignal: 'SIGKILL' };
   if (judge === 'codex') {
     // codex-exec.mjs ends the call at the review timeout itself; this bound only catches a wedged node.
-    const r = spawn(process.execPath, [join(HERE, 'codex-exec.mjs'), 'review', '--cd', cwd, prompt], { ...opts, env, timeout: (timeout + 30) * 1000 });
+    const r = spawn(process.execPath, [join(HERE, 'codex-exec.mjs'), 'review', '--cd', cwd, '--codex-only', prompt], { ...opts, env, timeout: (timeout + 30) * 1000 });
     if (r.status !== 0) return { why: `the Codex judge gave no answer (${r.status === 124 ? `timed out after ${timeout}s` : String(r.stderr ?? '').trim().split('\n').pop() || `exit ${r.status ?? r.signal}`})` };
     return String(r.stdout ?? '').trim() ? { text: String(r.stdout) } : { why: 'the Codex judge gave an empty answer' };
   }
