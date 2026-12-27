@@ -51,7 +51,6 @@
 //                                       (run in the repo; --batch <name> or DESK_BATCH names a named batch).
 //   node promotion-owner.mjs covers <promotion|epic> <pr> <head> <target>
 //                                       exit 0 where the driver may merge it there now (mergeCovered).
-import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
@@ -63,6 +62,7 @@ import { lastPromotionRecorded, orchestratorHolder } from './batches.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
 import { CONFIRM_ENV } from './gh-confirm.mjs';
 import { DEGRADED_ENV, prRead } from './mirror/reads.mjs';
+import { readSettled } from './moved-out.mjs';
 import { baseGateRed, baseChecksHold } from './pass/base-gate.mjs';
 import { logTaken, sameSha } from './standing.mjs';
 
@@ -355,7 +355,7 @@ async function drive(out = console.log) {
   const qf = process.env.DESK_QUEUE;
   const state = process.env.DESK_STATE;
   let q;
-  try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { return 0; }
+  try { q = readSettled(qf); } catch { return 0; }
   const p = q.promotion;
   const setBatch = (...pairs) => sh('node', [join(E.runBin(), 'queue.mjs'), 'set-batch', ...pairs], { env: process.env });
   // Each owner write names the promotion PR it was read for, so queue.mjs writes it only while the batch
@@ -471,7 +471,7 @@ async function syncStep({ state, root, base, source, repo, r, lag, capH, out, se
   // does, so any lock it takes, the test lock's included, ranks it a base-sync caller.
   const res = withBaseSyncLock(state, base, () => {
     let q = null;
-    try { q = JSON.parse(readFileSync(process.env.DESK_QUEUE, 'utf8')); } catch { return { ok: false, reason: 'error', why: 'the queue could not be read under the base-sync lock' }; }
+    try { q = readSettled(process.env.DESK_QUEUE); } catch { return { ok: false, reason: 'error', why: 'the queue could not be read under the base-sync lock' }; }
     const busy = baseBusy(q, orchestratorHolder(state));
     if (busy) return { ok: false, reason: 'busy', why: busy };
     const was = process.env.DESK_EXIT_KEY;
@@ -513,7 +513,7 @@ export function approve(prArg, headArg, targetArg, { out = console.log, err = co
   if (!/^\d+$/.test(String(prArg ?? '')) || !/^[0-9a-f]{40}$/i.test(String(headArg ?? '')) || !String(targetArg ?? '').trim()) { err(APPROVE_USAGE); return 2; }
   const pr = Number(prArg);
   let q;
-  try { q = JSON.parse(readFileSync(E.queueFile(), 'utf8')); } catch (e) { err(`the batch's queue could not be read (${lastLine(e)}), so nothing was recorded`); return 1; }
+  try { q = readSettled(E.queueFile()); } catch (e) { err(`the batch's queue could not be read (${lastLine(e)}), so nothing was recorded`); return 1; }
   const p = q.promotion;
   const batch = E.batchName();
   if (p?.pr == null || String(p.pr) !== String(pr)) {
@@ -548,7 +548,7 @@ export function approve(prArg, headArg, targetArg, { out = console.log, err = co
 // -> exit 0 to merge (stdout the grant), 1 not (stdout why).
 export function covers(kind, prArg, head, target, { out = console.log } = {}) {
   let q = null;
-  try { q = JSON.parse(readFileSync(process.env.DESK_QUEUE || E.queueFile(), 'utf8')); } catch (e) { out(`the queue could not be read (${lastLine(e)})`); return 1; }
+  try { q = readSettled(process.env.DESK_QUEUE || E.queueFile()); } catch (e) { out(`the queue could not be read (${lastLine(e)})`); return 1; }
   const p = q.promotion ?? {};
   if (p.pr == null || String(p.pr) !== String(prArg)) { out(`#${prArg} is not the batch's promotion PR`); return 1; }
   const ready = promotionReadiness(q);

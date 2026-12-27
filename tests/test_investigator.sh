@@ -139,7 +139,14 @@ chmod +x "$T/fakes/"*
 export PATH="$T/fakes:$PATH"
 
 cp "$B/investigator.mjs" "$B/sentry-watch.mjs" "$T/bin/"
-printf "import { appendFileSync } from 'node:fs';\nappendFileSync('%s/push.calls', process.argv.slice(2).join(' ') + '\\\\n');\nconsole.log(JSON.stringify({ code: 0, lines: ['intake: ' + process.argv[3] + ' admitted, expedited'] }));\n" "$T" > "$T/bin/intake.mjs"
+# intake push: admits the ticket, or answers what $T/push.says holds, exiting with its code.
+cat > "$T/bin/intake.mjs" <<EOF
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+appendFileSync('$T/push.calls', process.argv.slice(2).join(' ') + '\\n');
+const r = existsSync('$T/push.says') ? JSON.parse(readFileSync('$T/push.says', 'utf8')) : { code: 0, lines: ['intake: ' + process.argv[3] + ' admitted, expedited'] };
+console.log(JSON.stringify(r));
+process.exitCode = r.code;
+EOF
 # shellcheck source=link_bin.sh
 . "$S/link_bin.sh"
 link_bin "$B" "$T/bin"
@@ -156,7 +163,7 @@ investigate(){ (cd "$T/repo" && node "$T/bin/investigator.mjs" "$1" 2>&1); }
 watch(){ (cd "$T/repo" && node "$T/bin/sentry-watch.mjs" run "$@" 2>&1); }
 handed(){ (cd "$T/repo" && node --input-type=module -e "import { handedBySentry } from '$T/bin/sentry-watch.mjs'; console.log(JSON.stringify(handedBySentry('$T/state')))"); }
 reset(){ rm -rf "$T/state" "$T/curl.calls" "$T/claude.calls" "$T/claude.args" "$T/claude.cwd" "$T/claude.saw" "$T/jira.calls" "$T/jira.env" \
-  "$T/created.md" "$T/linted.md" "$T/comment.md" "$T/push.calls" "$T/hold" "$T/lint.fails" "$T/create.fails"; mkdir -p "$T/state"; echo '{"issues":[]}' > "$T/jira.search"; echo '[]' > "$T/sentry/issues.json"; }
+  "$T/created.md" "$T/linted.md" "$T/comment.md" "$T/push.calls" "$T/hold" "$T/lint.fails" "$T/create.fails" "$T/push.says"; mkdir -p "$T/state"; echo '{"issues":[]}' > "$T/jira.search"; echo '[]' > "$T/sentry/issues.json"; }
 # investigate() in-process, with extra options (e.g. now:, sessionTimeoutMs:), and its result file.
 investigate_with(){ (cd "$T/repo" && node --input-type=module -e "import { investigate } from '$T/bin/investigator.mjs'; await investigate('$1', { state: '$T/state', $2 })" 2>&1); }
 result(){ jq -r "$2" "$T/state/investigators/$1.result.json"; }
@@ -293,6 +300,29 @@ out=$(investigate 111)
 check 'AC7 with the row unset, P1 is still filed at P2 with its case' \
   '[[ "$(grep "^create Bug" "$T/jira.calls")" == *"customfield_10207=P2"* ]] && [[ "$(result 111 .digest)" == *"case for P1: Checkout is down."* ]]'
 config
+
+# ---- DS-2007: a result that started no work says why, for the supervisor to notify ----------------------
+# unstarted: what the supervisor notifies from the register, one `<short>|<ticket>|<text>` a line.
+unstarted(){ (cd "$T/repo" && node --input-type=module -e "import { unstartedInvestigations } from '$T/bin/sentry-watch.mjs'; for (const i of unstartedInvestigations('$T/state')) console.log([i.short, i.ticket, i.text].join('|'))"); }
+reset; issue 112; seed 112; printf '%s\n' "$BUG" > "$T/claude.result"
+investigate 112 > /dev/null; watch > /dev/null; out=$(unstarted)
+check 'DS-2007 AC5 a Bug that was admitted starts work: nothing to notify' '[ "$(result 112 .admitted)" = true ] && [ -z "$out" ]'
+reset; issue 113; seed 113
+printf '{"issues":[{"key":"DS-5","fields":{"summary":"Cart crash","description":"Seen in Sentry WEB-113"}}]}\n' > "$T/jira.search"
+investigate 113 > /dev/null; watch > /dev/null; out=$(unstarted)
+check 'DS-2007 AC5 an issue already ticketed: nothing to notify' '[ "$(reg 113 .result)" = existing ] && [ -z "$out" ]'
+reset; issue 114; seed 114; echo '{"verdict":"none","reason":"One crawler hits a removed URL."}' > "$T/claude.result"
+investigate 114 > /dev/null; watch > /dev/null; out=$(unstarted)
+check 'DS-2007 AC1 no cause: it names the Sentry issue and why, and the digest still lists it' '[[ "$out" == "WEB-114||Sentry WEB-114 \"TypeError\" was investigated and no work started: no actionable cause, nothing filed: One crawler hits a removed URL." ]] && [[ "$(handed)" == *"One crawler"* ]]'
+reset; seed 115; watch > /dev/null; out=$(unstarted)
+check 'DS-2007 AC1 an investigator that died: a failure, named' '[[ "$out" == "WEB-115||"*"no work started: ended without a result" ]] && [[ "$(handed)" == *"ended without a result"* ]]'
+printf '%s\n' "$BUG" > "$T/claude.result"
+for says in '{"code":11,"lines":["intake: handed DS-77 to the digest: size XL"]}' '{"code":0,"unadmitted":true,"lines":["intake: DS-77 is already in the intake register (handed: size XL): nothing changed"]}'; do
+  reset; issue 116; seed 116; printf '%s\n' "$says" > "$T/push.says"
+  investigate 116 > /dev/null; watch > /dev/null; out=$(unstarted)
+  check "DS-2007 AC2 a Bug not admitted names the issue, the ticket and why (push exit $(jq .code <<<"$says"))" \
+    '[ "$(reg 116 .result)" = filed ] && [[ "$out" == "WEB-116|DS-77|Sentry WEB-116 "*"no work started: filed DS-77, but the push did not admit it: "*"size XL"* ]] && [[ "$(handed)" == *"did not admit it"* ]]'
+done
 
 echo "investigator: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
