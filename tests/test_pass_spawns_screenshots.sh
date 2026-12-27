@@ -382,11 +382,11 @@ esac
 exec "$T/claude-fs" "\$@"
 EOF
 chmod +x "$T/stub/claude"
-rm "$B/phase0-report.mjs"
-cat > "$B/phase0-report.mjs" <<EOF
+# The scratch bin's link goes first: writing through it would write the real script.
+rm -f "$T/desk/bin/phase0-report.mjs"
+cat > "$T/desk/bin/phase0-report.mjs" <<EOF
 import { existsSync } from 'node:fs';
-export * from '$(cd "$S/../desk/bin" && pwd)/phase0-report.mjs';
-if (process.argv[1]?.endsWith('phase0-report.mjs')) { const t = setInterval(() => { if (existsSync('$T/fs8-go')) { clearInterval(t); console.log('spent in the window: 5', process.argv.slice(2).join(' ')); } }, 50); }
+const t = setInterval(() => { if (existsSync('$T/fs8-go')) { clearInterval(t); console.log('spent in the window: 5', process.argv.slice(2).join(' ')); } }, 50);
 EOF
 fs_pass(){ : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fs.md" node "$B/pass.mjs" 2>&1); }
 fs_wait(){ for i in $(seq 1 60); do eval "$1" && return 0; sleep 0.2; done; return 1; }
@@ -425,7 +425,7 @@ fs_pass
 check "DS-2024 AC5 a report past 60 minutes is stopped, and its step not checked, naming the report and the time" \
   'fs_wait "! ps -p $fs9 >/dev/null 2>&1" && [ "$(field FS-9 follow_run)" = null ] && field FS-9 follow_checks | jq -r ".[0] | .result + \" \" + .found" | grep -qx "unchecked phase0-report --days 7 was stopped after 61 minutes, unfinished"'
 q set FS-9 follow_on_done=2026-11-20T10:00:00Z
-rm "$B/phase0-report.mjs"; link_bin "$S/../desk/bin" "$B"
+rm -f "$T/desk/bin/phase0-report.mjs"; link_bin "$B" "$T/desk/bin"
 cp "$T/claude-before-fs" "$T/stub/claude"
 
 # ---- DS-843 AC4: a config row the pass cannot read stops it before it starts any worker.
