@@ -182,7 +182,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   t('DS-1668 AC1 a ready PR\'s review try reads its reviews fresh before it goes out', j([asked.filter((a) => a.type === 'feedback').map((a) => a.fresh ?? false), applied(asked)[0]?.call?.fix?.kind]), j([[false, true], 'rereview']));
   const posted = live({ ...fb, verdict: HEAD });
   t('DS-1668 AC1 a clean verdict the live read finds at the head sends no review try', j([applied(posted).length, lines(posted)]), j([0, [`fix tries: PR #697 (T-1) is out of draft: ${RECORDED}`]]));
-  t('DS-1668 AC1 so does an unclean one', applied(live({ ...fb, review: { id: 'R2', verdict: { p1: '1' }, body: 'x' } })).length, 0);
+  t('DS-1668 AC1 an unclean one listing nothing sends no review of the head but its own, posted again (DS-2016)', j(applied(live({ ...fb, review: { id: 'R2', verdict: { p1: '1' }, body: 'x' } })).map((a) => a.call?.fix?.relist)), j([true]));
   t('DS-1668 AC1 a live read that fails sends none', applied(live(null)).length, 0);
   t('DS-1668 AC1 nor does a head that moved', applied(live({ ...fb, head: 'd'.repeat(40) })).length, 0);
 }
@@ -225,7 +225,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
     t(`DS-1668 F1 ${route}: a review that is not clean, found live, goes to its findings fix in the same pass`, j([fx?.call, fx?.fix?.kind, fx?.fix?.ready, found.recorded, applied(found.as).length]), j(['requeue', 'review', true, ['live'], 1]));
     t(`DS-1668 F1 ${route}: off the live read, with no kept read after it`, found.as.filter((a) => a.type === 'feedback').at(-1)?.fresh, true);
     const unlisted = pass(tk(), kept, { ...clean, verdict: null, review: { ...P1, body: 'x' } });
-    t(`DS-1668 F1 ${route}: one no fix worker takes is recorded and waits for the next pass's answer`, j([applied(unlisted.as).length, unlisted.recorded, lines(unlisted.as).length]), j([0, ['live'], 1]));
+    t(`DS-1668 F1 ${route}: one listing nothing is recorded, and posted again by a review worker (DS-2016)`, j([applied(unlisted.as).map((a) => a.call?.fix?.relist), unlisted.recorded]), j([[true], ['live']]));
   }
   const { cfg, checks } = routes['gateTry\'s stale line'];
   const unread = [];

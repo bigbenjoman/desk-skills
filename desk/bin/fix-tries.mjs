@@ -1952,8 +1952,9 @@ export function relistFix(t, review) {
   return unlisted && { call: 'requeue', fix: { try: 1, of: 1, pr: review.pr, head: review.head, kind: 'rereview', fresh: true, relist: true, unlisted,
     what: `review its head: its verdict there counts ${unlisted} that the review lists nowhere desk can read` } };
 }
-// A ready PR's review desk still cannot read in full after its relist try, as the stuck call that puts it
-// to the person; null for any other. A draft needs none: its undraft record says so.
+// A review desk still cannot read in full after its relist try, as the stuck call that puts it to the
+// person: a ready PR's, or one whose fix tries are spent (reviewFix). null for any other. Another draft
+// needs none: its undraft record says so.
 const UNREADABLE = 'its review was posted again and still lists nothing desk can read for ';
 export const unreadableIn = (why) => (String(why ?? '').startsWith(UNREADABLE) ? why.slice(UNREADABLE.length) : null);
 export function unreadableCall(t, review) {
@@ -2029,7 +2030,12 @@ export function reviewFix(t, review, opts = {}) {
     // A P2 is never posted inline.
     return withInline(body, !counts || p2s ? null : commentsOf(review));
   };
+  // Tries spent on a review still unread after its relist try: the person is told so, and no diagnosis
+  // worker is sent to findings it cannot read.
+  const unreadable = () => (opts.relist === false || pulled ? null : unreadableCall(t, review));
   if ((!budget && room <= 0) || blind || pulled) {
+    const unread = unreadable();
+    if (unread) return unread;
     // The review at this head is the last try's own, so its findings and gaps say what is still open.
     // Only the body's, unless the ticket has disputes or rulings: judgeDisputes matches those against
     // `listed`, so a dispute of an inline-only finding is judged and an escalation of one keeps both sides.
@@ -2067,6 +2073,8 @@ export function reviewFix(t, review, opts = {}) {
   if (budget) {
     const b = budgetSpent(done, null, { findings: p01, failing: null }, disputedAll);
     if (b) {
+      const unread = unreadable();
+      if (unread) return unread;
       const left = [...items.map((x) => x.item), ...personGaps];
       const why = `${after}; ${budgetText(b)} — ${left.join('; ')}`;
       // A spent budget is the try cap here: once a review fix try ran, the diagnosis try goes first.
@@ -2076,6 +2084,8 @@ export function reviewFix(t, review, opts = {}) {
   // `listed`: the findings read, inline ones included, which judgeDisputes matches a dispute against.
   const spentItems = step ? [] : items.filter((x) => x.spent);
   if (spentItems.length) {
+    const unread = unreadable();
+    if (unread) return unread;
     const left = [...spentItems.map((x) => x.item), ...personGaps];
     return withListed(stuckAfter(`${after}${budgetNamed(t, done)} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${left.join('; ')}`, left, findings), findings);
   }

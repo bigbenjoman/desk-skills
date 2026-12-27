@@ -820,6 +820,15 @@ t('DS-2016 AC3 after it, the item links the review and says it lists nothing des
 t('DS-2016 AC3 so does a ready PR\'s', /^PR #4754's code review is not clean\. The review lists nothing desk can read for 4 P2, 1 gap, .*\/pull\/4754\./.test(u2016['U-3'] ?? ''), true);
 t('DS-2016 AC3 the link is the review\'s own page where GitHub gives it', DR2016.unreadableDraft({ slug: 'acme__widgets' }, draft2016(4753, { fix_tries: relisted2016 }), { reviewUrl: (_, id) => `https://github.com/acme/widgets/pull/4753#${id}` }, unread2016, 'x')?.need.includes('/pull/4753#PRR_x'), true);
 t('DS-2016 AC3 or where the mirror\'s copy of it holds it', DR2016.unreadableDraft({ slug: 'acme__widgets' }, draft2016(4753, { fix_tries: relisted2016 }), { reviewUrl: null }, { ...unread2016, url: 'https://github.com/acme/widgets/pull/4753#pullrequestreview-9' }, 'x')?.need.includes('#pullrequestreview-9'), true);
+// U-6 to U-8: a verdict on an older commit, carried to the PR's head, where its relist try was made, made
+// after the fix tries were spent, or withdrawn.
+const carried2016 = 'c'.repeat(40), at2016 = [{ ...relisted2016[0], head: carried2016 }];
+const p1Carried = (pr, fix_tries) => draft2016(pr, { fix_tries, undraft: { ...draft2016(pr).undraft, sha: carried2016, why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p1=1)` } });
+put('c2016', { handle: 'me', port: 4217, beat: 1, supervised: true, tickets: { 'U-6': p1Carried(4757, at2016), 'U-7': p1Carried(4758, [...spent1233, ...at2016]), 'U-8': p1Carried(4759, [{ ...at2016[0], withdrawn: true }]) } });
+for (const n of [4757, 4758, 4759]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: carried2016, reviews: [{ ...unread2016, body: unread2016.body.replace('p1=0 p2=4 deferred=0 gaps=1', 'p1=1 p2=0 deferred=0 gaps=0') }] });
+const c2016 = Object.fromEntries(N.collect({ word: 'c2016' }).items.map((i) => [i.t.key, i.need]));
+t('DS-2016 AC3 a carried verdict\'s relist try is read at the PR\'s head, its fix tries spent or not', ['U-6', 'U-7'].map((k) => /lists nothing desk can read for 1 P1, even after .*\/pull\/475[78]\./.test(c2016[k] ?? '')).join(), 'true,true');
+t('DS-2016 one withdrawn is listed as the person\'s, with no worker promised', /sends no worker to it/.test(c2016['U-8'] ?? ''), true);
 t('DS-2016 AC4 inline comments GitHub did not give are said to be unfetched, with no worker sent', /The review's inline comments could not be fetched from GitHub, so desk sends no worker for what only they may list: .*\/pull\/4755/.test(u2016['U-4'] ?? '') && !/sends one review worker/.test(u2016['U-4'] ?? ''), true);
 t('DS-2016 AC3 beside a gap only the person accepts, the item still says what could not be read, and how to accept it', /lists nothing desk can read for 4 P2, even after .*\/pull\/4756\..*The gap only you can accept: /.test((u2016['U-5'] ?? '').replace(/\n/g, ' ')), true);
 

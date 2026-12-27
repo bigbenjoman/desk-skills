@@ -1002,8 +1002,11 @@ check "DS-433 no verdict at all goes to a review worker too" \
   '[ "$(field M-3 state)" = "\"triaged\"" ] && [ "$(field M-3 fix.what)" = "\"review its head: no desk-review verdict is posted on it\"" ]'
 check "DS-433 AC1 a clean verdict at the head sends no worker and asks no one" \
   '[ "$(field M-4 state)" = "\"done\"" ] && [ "$(field M-4 fix_tries)" = null ] && [ "$(field M-4 stuck)" = null ]'
-check "DS-433 an uncarried P2 the review lists nowhere is put to the person, not left waiting" \
-  '[ "$(field M-5 state)" = "\"done\"" ] && field M-5 stuck.why | jq -r . | grep -qF "is not clean (p2=1)" && echo "$out" | grep -qF "M-5: STUCK — PR #825"'
+check "DS-2016 AC1 an uncarried P2 a ready PR's review lists nowhere has that review posted again" \
+  '[ "$(field M-5 state)" = "\"triaged\"" ] && [ "$(field M-5 fix | jq -c "[.relist, .ready]")" = "[true,true]" ]'
+q set M-5 state=done session_id=null result.pr=825; q set M-5 "fix.finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-433 still listing it nowhere, it is put to the person, not left waiting (DS-2016 AC3)" \
+  '[ "$(field M-5 state)" = "\"done\"" ] && field M-5 stuck.why | jq -r . | grep -qF "its review was posted again and still lists nothing desk can read for 1 P2" && echo "$out" | grep -qF "M-5: STUCK — PR #825"'
 export DESK_CONFIG="$T/config-r.md" DESK_QUEUE="$T/queue-m2.json" DESK_AUTOPILOT_STATE="$T/state-m2"
 mkdir -p "$T/state-m2/logs"; q init m2; q set-batch concurrency=6
 q add M-6; q set M-6 state=done lane=A branch=fix/M-6 result.pr=826; ffx 826 "$H1" -

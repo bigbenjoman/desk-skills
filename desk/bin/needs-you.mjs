@@ -1102,10 +1102,10 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
     // No stuck record is on these, so the review's own findings say why: read as the pass reads them
     // (fix-tries.mjs reviewFix, on the review's body), with a try left they go to a fix worker, and with
     // none left they are stuck (stuckPlain). Only a review read and found to list none at a file:line
-    // is said to.
+    // is said to. Whether it is posted again is settled above, so not here (`relist` false).
     const it = found.length === 1 && found[0].startsWith('1 ') ? 'it' : 'them';
-    const rf = review ? reviewFix(t, { pr: t.result.pr, head: parseVerdict(review.body)?.sha ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: unreadable.comments ?? null }) : null;
-    if (rf?.call === 'stuck') return stuckPlain(r, n, { why: rf.why }, t, reads);
+    const rf = review ? reviewFix(t, { pr: t.result.pr, head: t.undraft?.sha ?? parseVerdict(review.body)?.sha ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: unreadable.comments ?? null }, { relist: false }) : null;
+    if (rf?.call === 'stuck') return unreadable.need ?? stuckPlain(r, n, { why: rf.why }, t, reads);
     if (rf?.call === 'requeue') {
       const named = rf.fix.findings.map((f) => `${f.sev} ${one(f.text)}`).join('; ');
       const left = rf.fix.of ? `${rf.fix.of - rf.fix.try + 1} of its ${rf.fix.of} repairs` : 'a repair';

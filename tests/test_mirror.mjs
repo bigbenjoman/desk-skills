@@ -293,7 +293,7 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   // The queries ask GitHub for each of these.
   const q = M.snapshotQuery('acme', 'widgets');
   t('DS-1391 the snapshot query asks for every widened field',
-    ['url body createdAt', 'baseRefOid', 'mergeCommit { oid }', 'committedDate', 'checkSuite { workflowRun { workflow { name } } }', 'description', 'reviews(last: 100) { nodes { id author { login } authorAssociation body state submittedAt commit { oid } } }',
+    ['url body createdAt', 'baseRefOid', 'mergeCommit { oid }', 'committedDate', 'checkSuite { workflowRun { workflow { name } } }', 'description', 'reviews(last: 100) { nodes { id url author { login } authorAssociation body state submittedAt commit { oid } } }',
       'pullRequestReview { id commit { oid } }', 'latest: comments(last: 1) { nodes { author { login } body createdAt } }', 'id isResolved isOutdated path line originalLine'].filter((s) => !q.includes(s)), []);
   // The live threads read asks for the same review and thread fields, so both sides of the shadow compare carry them.
   const { THREADS_QUERY } = await import('../desk/bin/review-threads.mjs');
