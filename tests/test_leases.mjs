@@ -1385,7 +1385,7 @@ try {
     }
   }
 
-  // DS-2006: a process whose clock disagrees with the computer's changes nothing in the store.
+  // A process whose clock disagrees with the computer's changes nothing in the store.
   {
     const DAY = 86_400_000;
     const off = (ms) => ({ NODE_OPTIONS: `--import=${pathToFileURL(join(root, 'tests/lib/clock_off.mjs')).href}`, DESK_TEST_CLOCK_OFF_MS: String(ms) });

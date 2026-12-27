@@ -394,9 +394,10 @@ const CLOCK_SLACK_MS = 2_000;
 // The time the file system of `dir` gives a file written there now, and whether this process's clock
 // disagrees with it: { at, now, wrong } in ms. The clock is read on both sides of the write, so a sleep or
 // a correction of the computer's clock between the reads is no disagreement. null where no file can be
-// written there: the lock taken next fails on that itself.
+// written there: the lock taken next fails on that itself. The probe is named as a temporary copy, which
+// desk-ui's watcher does not count as a change of state (scratch, desk-q-stamp.mjs).
 function readClock(dir) {
-  const probe = join(dir, `leases.clock.${process.pid}.${randomBytes(4).toString('hex')}`);
+  const probe = join(dir, `leases.clock.tmp.${process.pid}.${randomBytes(4).toString('hex')}`);
   let fd;
   try {
     mkdirSync(dir, { recursive: true });
