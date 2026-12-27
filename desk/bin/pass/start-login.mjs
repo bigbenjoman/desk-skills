@@ -24,6 +24,7 @@ import { limitName } from '../usage-limit.mjs';
 import { modelCap, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { turnBack } from './ctx.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
+import { after, startCall } from './start-lane.mjs';
 import { withReading } from './hold-reading.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -301,6 +302,7 @@ export function refusedOf(ctx, login) { return refusedIn(ctx.health, login, ctx.
 // `drawnFinder`, the finder-model lever's drawn alias, is proved on its own line beside the row's.
 // `drawnOnly`: every failure was a model a lever drew (spawn-worker.sh's drawn-only line).
 // `haikuFallback`: why checks the preflight lever ran on Haiku ran again on the worker's model, or null.
+// For a start the spawn loop overlaps with others (start-lane.mjs), a promise of that.
 export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   if (workerEnv.AUTOPILOT_CODEX_HOME || workerEnv.AUTOPILOT_GO_KEY) return preflightOnce(ctx, key, wt, workerEnv, drawnFinder);
   workerEnv.AUTOPILOT_MODEL = safeWorkerModel(workerEnv.AUTOPILOT_MODEL);
@@ -310,27 +312,34 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
     limitDetails: modelCap(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login),
     cost: { usd: null, turns: null, skipped: true } };
   workerEnv.AUTOPILOT_MODEL = model;
-  const pre = preflightOnce(ctx, key, wt, workerEnv, drawnFinder);
-  if (!pre.limitDetails) return pre;
-  rememberModelLimit(ctx, pre.limitDetails, login);
-  const next = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
-  if (!next || next === workerEnv.AUTOPILOT_MODEL) return pre;
-  workerEnv.AUTOPILOT_MODEL = next;
-  const retried = preflight(ctx, key, wt, workerEnv, drawnFinder);
-  const sum = (a, b) => a == null || b == null ? null : a + b;
-  return { ...retried, cost: retried.cost.skipped ? pre.cost : { ...retried.cost, usd: sum(pre.cost.usd, retried.cost.usd), turns: sum(pre.cost.turns, retried.cost.turns) } };
+  return after(preflightOnce(ctx, key, wt, workerEnv, drawnFinder), (pre) => {
+    if (!pre.limitDetails) return pre;
+    rememberModelLimit(ctx, pre.limitDetails, login);
+    const next = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
+    if (!next || next === workerEnv.AUTOPILOT_MODEL) return pre;
+    workerEnv.AUTOPILOT_MODEL = next;
+    const sum = (a, b) => a == null || b == null ? null : a + b;
+    return after(preflight(ctx, key, wt, workerEnv, drawnFinder), (retried) => ({ ...retried,
+      cost: retried.cost.skipped ? pre.cost : { ...retried.cost, usd: sum(pre.cost.usd, retried.cost.usd), turns: sum(pre.cost.turns, retried.cost.turns) } }));
+  });
 }
 
 function preflightOnce(ctx, key, wt, workerEnv, drawnFinder) {
   const { models } = ctx;
   const env = { ...workerEnv, AUTOPILOT_FINDER_MODEL: models.finder ?? '', AUTOPILOT_FINDER_DRAWN: drawnFinder ?? '', AUTOPILOT_TEXT_MODEL: models.text ?? '' };
-  const pre = ctx.shOut('bash', [join(ctx.bin, 'spawn-worker.sh'), key, wt, 'preflight'], {
+  return after(startCall(ctx, key, 'preflight', 'bash', [join(ctx.bin, 'spawn-worker.sh'), key, wt, 'preflight'], {
     cwd: ctx.main,
     env: { ...process.env, ...env, AUTOPILOT_PREFLIGHT: '1' },
-  }).out;
+  }), (ran) => preflightResult(ran.out));
+}
+// What a preflight's output `pre` says it cost: { usd, turns, skipped }.
+export function preflightCost(pre) {
   const m = /\[preflight\] cost=(\S+) turns=(\S+)/.exec(pre);
   const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
-  const cost = { usd: num(m?.[1]), turns: num(m?.[2]), skipped: /^\[preflight\] skipped/m.test(pre) };
+  return { usd: num(m?.[1]), turns: num(m?.[2]), skipped: /^\[preflight\] skipped/m.test(pre) };
+}
+function preflightResult(pre) {
+  const cost = preflightCost(pre);
   // A failure after the checks fell back from Haiku says so, so the ticket's failure record keeps it.
   const failure = /\[preflight\] pass/.test(pre) ? null : `${pre.split('\n').filter((l) => /FAIL|!!|^\[preflight\] haiku-fallback:/.test(l)).join('\n') || pre.slice(-300)}\n${preflightNote(cost)}`;
   // A call refused at the usage limit (spawn-worker.sh says so): nothing about the worker failed.
@@ -397,13 +406,17 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null, go = null, 
 // (null unless the usage limit refused it), naming the login that holds it.
 // A login whose shared account another computer owns starts nothing (poolWhy): `pool` true, with no
 // preflight run, and only that session waits, with that as its reason for the why-idle line (turnBack).
+// Where `run` gives a promise, so does this.
 export function limitPreflight(ctx, key, pick, run) {
   const pool = poolWhy(ctx, pick);
   if (pool) turnBack(ctx, key, pool);
   if (pool) return { pre: NOT_RUN, pick, wait: pool, pool: true };
   const goWhy = goWaitWhy(ctx, pick);
   if (goWhy) return { pre: NOT_RUN, pick, wait: goWhy };
-  const pre = run(pick.vars);
+  return after(run(pick.vars), (pre) => limitOf(ctx, key, pick, pre));
+}
+// limitPreflight's answer once its preflight gave `pre`.
+function limitOf(ctx, key, pick, pre) {
   // A Codex coding start refused at its subscription's limit waits for that subscription: no Claude
   // login's limit is probed, and new work never moves to another subscription.
   // So does a start the fallback order sent to OpenCode Go: its limit is Go's, never Claude's.

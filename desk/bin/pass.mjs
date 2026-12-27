@@ -696,15 +696,7 @@ import {
 import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { decisionLog } from './pass-decisions.mjs';
-import {
-  appendMetrics,
-  collisionStep,
-  effectiveCap,
-  heldBy,
-  heldCounts,
-  metricsPath,
-  warningText,
-} from './pass-metrics.mjs';
+import { appendMetrics, collisionStep, effectiveCap, heldBy, heldCounts, keepProgress, metricsPath, recentTimes, warningText } from './pass-metrics.mjs';
 import {
   decideAdvance,
   decideUsageLimit,
@@ -1055,12 +1047,9 @@ import {
   verdictHandle,
   verdictPosted,
 } from './pass/shared.mjs';
-import {
-  PASS_LIMIT_ENV,
-  softDeadline,
-  softGate,
-} from './pass/soft-deadline.mjs';
+import { PASS_LIMIT_ENV, softDeadline, softGate, startsDeferred } from './pass/soft-deadline.mjs';
 import { decideSpawn } from './pass/spawn-loop.mjs';
+import { collidesOnceRun, startCall, startLane } from './pass/start-lane.mjs';
 import {
   baseConflictDue,
   noteConflict,
@@ -1091,16 +1080,7 @@ import {
   startFromCheckpoint,
   writeBrief,
 } from './pass/start-local.mjs';
-import {
-  checkpointPick,
-  limitPreflight,
-  preflight,
-  preflightHitLimit,
-  preflightNote,
-  refusedOf,
-  reviewOf,
-  startPick,
-} from './pass/start-login.mjs';
+import { checkpointPick, limitPreflight, preflight, preflightCost, preflightHitLimit, preflightNote, refusedOf, reviewOf, startPick } from './pass/start-login.mjs';
 import * as SH from './pass/sync-hold-run.mjs';
 import {
   claimCause,
@@ -1679,6 +1659,7 @@ function claim() {
   process.exit(verdict('error', message, { held }));
 }
 claim();
+if (!DRY) PASS_CLOCK.keep((p) => keepProgress(STATE, { at: PASS_AT, pid: process.pid, ...p })); // for a pass killed before its metrics line (pass-metrics.mjs killedLine)
 
 // The lock only exists for the seconds a pass runs, so between passes a second batch's
 // `queue.mjs init` could not see this orchestrator and reset the batch notes its workers still read.
@@ -6752,7 +6733,7 @@ function textModel(t, tierBase) {
 // again. The same for the finder-model lever's drawn finder model and the FINDER check.
 //   -> preflight's result, every call's cost, `fellBack`, the drawn model, with `fellBackWhy` where its
 //   endpoint refused the start, and `finderFellBack`, the drawn finder model, each where it fell back.
-function preflightStart(t, wt, workerEnv, base, text = null) {
+async function preflightStart(t, wt, workerEnv, base, text = null) {
   const drew = workerEnv.AUTOPILOT_MODEL;
   // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back. A
   // model the worker-model lever drew is recorded as fallen back from, so the lever's evaluation does not
@@ -6787,11 +6768,11 @@ function preflightStart(t, wt, workerEnv, base, text = null) {
   // On a drawn model, AUTOPILOT_MODEL_DRAWN tells spawn-worker.sh that a model the CLI rejects is the
   // worker-model lever's, retried below, so it is not recorded as the preflight lever's own step failing.
   const checkedEnv = drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv;
-  let pre = { ...preflight(CTX, t.key, wt, checkedEnv, finder), ...fell };
+  let pre = { ...await preflight(CTX, t.key, wt, checkedEnv, finder), ...fell };
   workerEnv.AUTOPILOT_MODEL = checkedEnv.AUTOPILOT_MODEL;
   const sum = (a, b) => (a == null || b == null ? null : a + b);
-  const retry = (out) => {
-    const again = preflight(CTX,t.key, wt, workerEnv, finder);
+  const retry = async (out) => {
+    const again = await preflight(CTX,t.key, wt, workerEnv, finder);
     const cost = again.cost.skipped ? out.cost : { usd: sum(out.cost.usd, again.cost.usd), turns: sum(out.cost.turns, again.cost.turns), skipped: false };
     return { ...again, cost, fellBack: out.fellBack, fellBackWhy: out.fellBackWhy, finderFellBack: out.finderFellBack };
   };
@@ -6799,7 +6780,7 @@ function preflightStart(t, wt, workerEnv, base, text = null) {
     workerEnv.AUTOPILOT_MODEL = base;
     workerEnv.AUTOPILOT_MODEL_FALLBACK = drew;
     noTextEffort();
-    pre = retry({ ...pre, fellBack: drew });
+    pre = await retry({ ...pre, fellBack: drew });
   }
   // A drawn finder model the CLI cannot start on: the finders run on the row's model, the worker told so
   // by AUTOPILOT_FINDER_FALLBACK (spawn-worker.sh moves its value back to the baseline). Only where that
@@ -6808,7 +6789,7 @@ function preflightStart(t, wt, workerEnv, base, text = null) {
     workerEnv.AUTOPILOT_FINDER_FALLBACK = finder;
     const finderFellBack = finder;
     finder = null;
-    pre = retry({ ...pre, finderFellBack });
+    pre = await retry({ ...pre, finderFellBack });
   }
   return pre;
 }
@@ -7481,18 +7462,33 @@ const priorityHeldBy = (t, ahead) => {
   return hold;
 };
 PASS_CLOCK.mark('spawn loop'); // -----------------------------------------------------------
-let softStop = false; // set where the soft deadline stopped the loop below, which the why-idle line names as its reason
+let softStop = false; // set where the time left stopped the loop below (startsDeferred), which the why-idle line names as its reason
 // What held each red base's repair the loop read and did not start (REPAIR_WAIT, below).
 const REPAIR_HELD = new Map();
 for (const t of ELIGIBILITY.creditWaiting) runSteps({ name: 'credit waits', snapshot: () => ({ t, rerun: rerunAllowed.has(t.key) }), decide: CW.decideCreditWait, handlers: { ...SPAWN_HANDLERS, 'credit-wait': () => { const w = CREDIT_WAITS.get(t.key); REPAIR_HELD.set(t.key, CW.creditWait(CTX, t, w)); DEC.decided(t, CW.heldRow(w)); } }, report });
+// The local starts under way (pass/start-lane.mjs), whose preflights and spawns overlap. One dropped, as a
+// start ahead of it stopped the loop, is as if the loop never reached it, but for its preflight's cost.
+const LANE = CTX.LANE = startLane({ onDropped: (key, got) => {
+  const t = fresh.tickets[key];
+  if (got) logPreflight(key, preflightCost(got.out), { resume: toResume(t) });
+  startedNow.delete(key); DEC.undecided(t); giveSlotBack(t);
+} });
+// Whether a start under way may change the loop's answer on `t`: by naming a fronted ticket passed over, by the slot it may give back (which a cloud-able one takes only past those the local-only tickets `ahead` need), or by its files.
+const awaitsStarts = (t, ahead) => FRONT_SLOTS.owes || attempts + (cloudStartable(t) ? localOnlyAhead(ahead) : 0) >= Math.min(resumeFor(t), localFor(t)) || collidesOnceRun(LANE.keys, runningKeys, () => collidesWithRunning(t));
+const HARD_END = softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin, 1), RECENT = recentTimes(STATE);
+/* eslint-disable no-await-in-loop */
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
-  // Past the soft deadline no further ticket is started: each start can take a minute and more (its
-  // worktree, its preflight), and the ones not reached stay queued for the next pass, as at a usage stop.
-  if (SOFT.defer('starting workers: the tickets not yet started stay queued')) { softStop = true; break; }
+  const t = step.item;
+  await LANE.room();
+  if (LANE.keys.length && awaitsStarts(t, step.ahead)) await LANE.drain();
+  if (LANE.stopped) break;
+  // No further ticket is started once the time left would not cover one more start and the steps after the loop; those not reached stay queued, as at a usage stop.
+  softStop = startsDeferred(SOFT, { hard: HARD_END, times: RECENT, own: LANE.times.map((x) => x.ms), begun: LANE.begun, waiting: () => new Set([t, ...step.ahead].map((x) => x.key)).size });
+  if (softStop) break;
   // A fronted start passed over is named once the ticket that took a local slot after it runs.
   for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
-  const t = step.item;
-  const pHold = priorityHeldBy(t, step.ahead);
+  let pHold = priorityHeldBy(t, step.ahead);
+  if (pHold && LANE.keys.length) { await LANE.drain(); if (LANE.stopped) break; pHold = priorityHeldBy(t, step.ahead); }
   if (pHold?.defer && step.defer()) continue;
   // It waits on the higher ticket, not on the person: listed with what needs nobody, never in the verdict.
   if (pHold) { sayWait('priority', priorityHoldLine(t.key, pHold, PRIORITY.mode, PRIORITY_ROW)); priorityHeld[t.key] = pHold.key; DEC.decided(t, { verdict: 'held', reason: 'priority' }); continue; }
@@ -7530,14 +7526,6 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   }
   if (verdict?.type !== 'start') { if (verdict?.why) passedOver[t.key] = verdict.why; continue; }
   startedNow.add(t.key);
-  // The starts that carry on in the ticket's own worktree (pass/start-local.mjs).
-  const carryOn = { resume: resumeKilled, checkpoint: startFromCheckpoint, handoff: spawnHandoff }[verdict.how];
-  if (carryOn) {
-    // eslint-disable-next-line no-await-in-loop
-    if (DEC.launched(t, await carryOn(CTX, t, verdict.pick))) giveSlotBack(t);
-    if ((usageStop && !CHAIN) || envStop) break;
-    continue;
-  }
   if (verdict.how === 'send') {
     sendCloudFix(CTX, t); DEC.cloud(t);
     continue;
@@ -7551,6 +7539,19 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict.how === 'cloud-handoff') {
     spawnCloud(CTX, t, verdict.pick, { handoff: true }); DEC.cloud(t);
     continue;
+  }
+  await LANE.start(t.key, () => startHere(t, verdict));
+}
+await LANE.drain();
+/* eslint-enable no-await-in-loop */
+// Starts ticket `t` on this computer, as the loop's `start` verdict says.
+async function startHere(t, verdict) {
+  // The starts that carry on in the ticket's own worktree (pass/start-local.mjs).
+  const carryOn = { resume: resumeKilled, checkpoint: startFromCheckpoint, handoff: spawnHandoff }[verdict.how];
+  if (carryOn) {
+    if (DEC.launched(t, await carryOn(CTX, t, verdict.pick))) giveSlotBack(t);
+    if ((usageStop && !CHAIN) || envStop) LANE.stop(t.key);
+    return;
   }
   const { setup: { wt, kept, renamed, out: setup } } = verdict;
   let { pick } = verdict;
@@ -7589,21 +7590,21 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Codex builds only a fresh start: a round resumed at a later stage commits and pushes, which a Codex
   // worker never does, so it runs on the pass's own login (a fix try already took it: taskPick).
   // The fallback order takes new coding work only: a round it picked that resumes later waits for Claude.
-  if (pick.chain && resumed.stage && !(pick.go && t.login_moved?.to)) { sayWait('usage-reset', `${t.key}: resumes at Stage ${resumed.stage}, which waits for ${limitName(t.usage_paused?.type ?? USAGE_HOLD?.type)}; the fallback order takes new coding work only`); launch.end('usage_limit', { preflight: null, pre: null }); continue; }
+  if (pick.chain && resumed.stage && !(pick.go && t.login_moved?.to)) { sayWait('usage-reset', `${t.key}: resumes at Stage ${resumed.stage}, which waits for ${limitName(t.usage_paused?.type ?? USAGE_HOLD?.type)}; the fallback order takes new coding work only`); launch.end('usage_limit', { preflight: null, pre: null }); return; }
   if (pick.codex && resumed.stage && !pick.moved) pick = reviewOf(CTX, pick);
   // A round asked for as a later stage that resumeRound sent back to Stage 0 is a fresh Codex build on a
   // Codex repo (stagePick): its login is that subscription's again, or it waits for it. One only its recorded provider (`own`) refuses waits alone, its slot given back, as does the pin's while new work has moved off it.
   const at = { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) }, own = LC.stageGate(CTX, CHAIN_IN.pin, t, pick, at);
   pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, at);
-  if (!pick) { launch.end(own?.kind === 'limit' ? 'usage_limit' : 'no_login', { preflight: null, pre: null }); if (!own) { CW.pinRefused(CTX, t); loginRefused.push(t.key); } if (own || PIN_MOVED) giveSlotBack(t); continue; }
+  if (!pick) { launch.end(own?.kind === 'limit' ? 'usage_limit' : 'no_login', { preflight: null, pre: null }); if (!own) { CW.pinRefused(CTX, t); loginRefused.push(t.key); } if (own || PIN_MOVED) giveSlotBack(t); return; }
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
   // (limitPreflight).
-  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
+  const started = await limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
-  if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
+  if (started.noLogin) { launch.end('no_login', refusedAt); return; }
   // Held by its account's owner, or by the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.
-  if (started.pool || (started.wait && pick.recorded)) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); if (DEC.launched(t, started.pool ? 'pool_held' : 'own_limit')) giveSlotBack(t); continue; }
-  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = t.key; break; }
+  if (started.pool || (started.wait && pick.recorded)) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); if (DEC.launched(t, started.pool ? 'pool_held' : 'own_limit')) giveSlotBack(t); return; }
+  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = t.key; LANE.stop(t.key); return; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
@@ -7611,8 +7612,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session, reservation: memLeases.get(t.key) });
   if (pre.failure) {
     ended('preflight_failed');
-    if (preflightFailed(CTX, t.key, pre, { later: kind !== 'fresh' })) { DEC.launched(t, 'env_outage'); break; } // held by the outage, not refused
-    continue;
+    if (preflightFailed(CTX, t.key, pre, { later: kind !== 'fresh' })) { DEC.launched(t, 'env_outage'); LANE.stop(t.key); } // held by the outage, not refused
+    return;
   }
 
   // The mem kind on refused its share since the slots were counted: it stays queued, and so does every
@@ -7623,12 +7624,11 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     logPreflight(t.key, pre.cost);
     sayWait('slot', `${t.key}: ${memWhy}; it and the tickets after it wait for the next pass, but for one that starts in a cloud session`);
     memStop = true;
-    continue;
+    LANE.halt(t.key);
+    return;
   }
 
   const sid = E.uuid();
-
-  // eslint-disable-next-line no-await-in-loop
   const port = await freePort(null, t.key);
 
   // Reset the stall counters: a respawn after a log rotation starts a smaller log than the stored
@@ -7665,7 +7665,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   }, holdForTalk);
   if (recorded === 'held') logPreflight(t.key, pre.cost);
   // Held for a conversation or refused by the queue, the round was not recorded running: nothing starts.
-  if (recorded !== true) { ended('not_recorded'); continue; }
+  if (recorded !== true) { ended('not_recorded'); return; }
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
   // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
   // late push (lateCloudPush below).
@@ -7677,7 +7677,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const now = new Date().toISOString();
   const earlier = t.spawned_at ? null : firstSpawnFromLogs(STATE, t.key);
   const spawnedAt = earlier && Date.parse(earlier) < Date.parse(now) ? earlier : now;
-  const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, wt, sid, briefPath], {
+  const spawned = await startCall(CTX, t.key, 'spawn', 'bash', [join(BIN, 'spawn-worker.sh'), t.key, wt, sid, briefPath], {
     cwd: MAIN,
     // AUTOPILOT_ATTEMPT: this launch's attempt (model-router-evidence.mjs), on the start's record and a
     // Codex build's exit and stop rows.
@@ -7694,7 +7694,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (refused) {
     // A refused spawn ran no worker, so its try is still unrun.
     spawnFailed(CTX, t.key, refused, { later: kind !== 'fresh', stage: resumed.stage, tried: tryStart.length > 0 });
-    continue;
+    return;
   }
   leaseToWorker(t.key, port, spawned.out);
   if (lateTips.has(t.key)) lateCloudPush(t, lateTips.get(t.key), { writer: { kind: 'local', worktree: wt, started: now } });
@@ -10418,7 +10418,7 @@ if (!DRY) {
     spawned: report.spawned.length,
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
-    ...PASS_CLOCK.fields(), // duration_ms, the phases it went on and the slow subprocesses (pass-metrics.mjs passClock)
+    ...PASS_CLOCK.fields(), starts: LANE.times, // duration_ms, the phases it went on, the slow subprocesses (pass-metrics.mjs passClock) and how long each local start took
     // The lines this pass listed under WAITING ON YOU, each a person cause's (pass/causes.mjs).
     waiting_on_you: report.waiting.length,
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,

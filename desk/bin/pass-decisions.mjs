@@ -286,6 +286,8 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned, l
   };
   return {
     decided,
+    // Takes back `t`'s row: a start ahead of its own stopped the loop, so it reads as not reached.
+    undecided(t) { rows.delete(t.key); },
     // The spawn loop's verdict on `t`, `busy` the cause its worktree was held for. A skip that stops the
     // loop is recorded with the rest it left unreached, by `write`: -> whether it is that skip.
     verdict(t, v, busy) {

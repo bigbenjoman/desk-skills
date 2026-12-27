@@ -95,7 +95,12 @@ log), and stops once the batch is idle. It passes on only the approvals the batc
 Each tick does this for every batch the repo holds, one after another: the standing batch, then each
 named batch, each on its own base, with its own log and merge driver. Batches with a ticket ready to start
 and a worker slot free go ahead of that order. A batch where nothing can start, no worker runs and nothing has
-changed since its last pass is skipped, its log saying so, for up to 30 minutes. A named batch whose last promotion
+changed since its last pass is skipped, its log saying so, for up to 30 minutes.
+A pass has 20 minutes. It starts up to four workers at once, and starts no more once the time left would
+not cover one more start and its later steps, going by how long each took in the last ten passes; the
+report says how many tickets wait for the next pass. A pass still going at 20 minutes is killed: its line
+in `passes.jsonl` has `killed`, how long each step took and the step it was in, and the batch passes again
+before the tick goes on. A named batch whose last promotion
 PR is merged, or whose promotion PR is closed, with no ticket running and no ticket PR open, is archived under
 `batches/.done/` instead; a ticket PR still open then goes to the check-in digest for you to merge or
 close. A ticket left in it, an unfinished follow-on step, a Done move still owed or a preview database

@@ -90,6 +90,7 @@ import {
   reviewOnlyTry,
 } from './shared.mjs';
 import { whyOf } from './spawn-loop.mjs';
+import { startCall } from './start-lane.mjs';
 import {
   goResumeHitLimit,
   limitPreflight,
@@ -161,7 +162,7 @@ export function spawnFailed(ctx, key, refused, { later, stage, tried }) {
 // instruction to commit, push and finish its stage, not counted either; the advance step parks a
 // second stop in that session.
 export async function resumeKilled(ctx, t) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, textModel, fixStarted } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, spawnRefusal, textModel, fixStarted } = ctx;
   const usage = t.resume === 'usage';
   const maint = t.resume === 'maintenance';
   const budget = t.resume === 'budget';
@@ -219,7 +220,7 @@ export async function resumeKilled(ctx, t) {
   const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model, ...textEffort, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}),
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
-  const pre = preflight(ctx,t.key, t.worktree, workerEnv);
+  const pre = await preflight(ctx,t.key, t.worktree, workerEnv);
   model = workerEnv.AUTOPILOT_MODEL;
   if (pre.limit) {
     if (go) goResumeHitLimit(ctx, t, pre.cost, go, pre.limitWhy);
@@ -261,7 +262,7 @@ export async function resumeKilled(ctx, t) {
   if (recordUnlessTalk(t.key, t.worktree, () => recordRunning(t.key, ['resume=null', 'usage_paused=null', `model=${model}`, `resumes=${n}`, `port=${port}`, 'idle_passes=0', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
     `log_bytes=${logBytes}`, `resumed_as=${JSON.stringify({ resume: t.resume ?? null, resumes: t.resumes ?? null, log_bytes: logBytes })}`],
   'no worker was resumed; it waits to resume on the next pass')) !== true) return 'not_recorded';
-  const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, t.session_id, ...(existsSync(briefPath) ? [briefPath] : [])], {
+  const spawned = await startCall(ctx, t.key, 'spawn', 'bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, t.session_id,...(existsSync(briefPath) ? [briefPath] : [])], {
     cwd: MAIN,
     // A fix try resumed is still a task worker, which never hands off (spawn-worker.sh's DESK_HANDOFF_FILE).
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_RESUME: prompt, ...budgetEnv, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}),
@@ -616,7 +617,7 @@ export async function startFromCheckpoint(ctx, t, pick) {
 //               starting, which returns how the start ended
 //   onMemHeld, onRecorded  run where its memory share is refused, and once it is recorded running
 async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage, what, fail, sets = () => [], guard = () => null, onMemHeld = () => {}, onRecorded = () => {} }) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, E, actedOn, fixStarted, freePort, leaseToWorker, logPreflight, memHeld, models, preflightStart, recordRunning, recordUnlessTalk, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, E, actedOn, fixStarted, freePort, leaseToWorker, logPreflight, memHeld, models, preflightStart, recordRunning, recordUnlessTalk, reviewKeys, runningKeys, sayWait, spawnRefusal, startModel, textModel, tierFor } = ctx;
   // The ticket's tier as the fresh spawn reads it, so a tier a requeue raised reaches this session too.
   // A Stage 7 session runs on §3b Worker models' text model where one is set, which the worker-model
   // lever leaves alone; the tier is kept, so a requeue raises the same tier it would have.
@@ -631,7 +632,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
   const launch = launchAttempt(STATE, t, { kind: t.fix && !t.fix.finished ? 'fix' : 'resumed', path, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   // Refused at the usage limit, it waits (limitPreflight).
-  const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
+  const started = await limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
   if (started.wait) { ctx.heldBy(t.key, started.wait); launch.end('usage_limit', { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick }); return { outcome: started.pool ? 'pool_held' : pick.recorded ? 'own_limit' : 'usage_limit' }; }
   ({ pick } = started);
   const { pre } = started;
@@ -662,7 +663,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   if (recorded === 'held' || instead) logPreflight(t.key, pre.cost);
   if (recorded !== true) { ended('not_recorded'); return { outcome: instead?.() ?? 'not_recorded' }; }
   onRecorded();
-  const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, sid, briefPath], {
+  const spawned = await startCall(ctx, t.key, 'spawn', 'bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, sid, briefPath], {
     cwd: MAIN,
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_START_STAGE: stage, AUTOPILOT_ATTEMPT: launch.attempt, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });

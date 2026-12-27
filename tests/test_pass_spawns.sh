@@ -59,6 +59,43 @@ check "DS-1827 AC1 the next pass's decision record has SD-1 started, and no room
 check "pass soft deadline: its heartbeat records when the supervisor kills it, about the limit after the pass, so its batch reads live until then" \
   'node -e "const b = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const d = Date.parse(b.until) - Date.parse(b.pass); process.exit(d > 1100e3 && d <= 1200e3 ? 0 : 1)" "$T"/state-sd/orchestrators/*.json'
 
+# ---- DS-2052: starts overlap, with their checks made as they are one at a time, and stop in time for
+# the later steps. The stub says when each preflight and spawn began and ended.
+export DESK_QUEUE="$T/queue-ov.json" DESK_AUTOPILOT_STATE="$T/state-ov"
+mkdir -p "$T/state-ov/logs" "$T/state-ov/triage"
+cp "$T/desk/bin/spawn-worker.sh" "$T/spawn-worker.saved"
+cat > "$T/desk/bin/spawn-worker.sh" <<EOF
+w=spawn; [ "\$3" = preflight ] && w=preflight
+echo "\$1 \$w begins \${AUTOPILOT_PORT:-}" >> "$T/ov-calls"; sleep 2; echo "\$1 \$w ends" >> "$T/ov-calls"
+if [ \$w = preflight ]; then echo "[preflight] pass"; else echo "[spawn] ticket=\$1"; fi
+EOF
+q init ov; q set-batch concurrency=3
+for k in OV-1 OV-2 OV-3 OV-4; do q add $k; q set $k state=triaged branch=fix/$k; done
+# OV-2 names a file OV-1 does, and a file has one place.
+for k in OV-1 OV-2; do printf '{"ticket":"%s","summary":"s","files_in_scope":["src/pay.ts"]}' $k > "$T/state-ov/triage/$k.json"; done
+cp "$T/config.md" "$T/config-ov.md"; printf '\n## 3b. Budgets\n| Field | Recommended | Your setting |\n|---|---|---|\n| Per-file collision budget | `2` | `1` |\n' >> "$T/config-ov.md"
+: > "$T/ov-calls"; out=$(DESK_CONFIG="$T/config-ov.md" node "$B/pass.mjs" 2>&1)
+before(){ [ "$(grep -n -m1 "^$1" "$T/ov-calls" | cut -d: -f1)" -lt "$(grep -n -m1 "^$2" "$T/ov-calls" | cut -d: -f1)" ]; }
+check "DS-2052 AC3 the waits of two starts overlap: the second's preflight begins before the first's ends" 'before "OV-3 preflight begins" "OV-1 preflight ends"'
+check "DS-2052 AC3 the worker cap holds as one at a time: 3 slots start 3 tickets, less the one its file holds" \
+  '[ "$(field OV-1 state)$(field OV-3 state)$(field OV-4 state)" = "\"running\"\"running\"\"running\"" ] && [ "$(tail -n 1 "$T/state-ov/passes.jsonl" | jq -c ".cap.started")" = 3 ]'
+check "DS-2052 AC3 the collision check holds: a ticket on a file of one still starting is held, not started beside it" \
+  '[ "$(field OV-2 state)" = "\"triaged\"" ] && ! grep -q "^OV-2 " "$T/ov-calls"'
+check "DS-2052 AC3 each start has a port of its own" '[ "$(grep -E "spawn begins" "$T/ov-calls" | cut -d" " -f4 | sort -u | grep -c .)" = 3 ]'
+check "DS-2052 AC1 the metrics line times each start" 'tail -n 1 "$T/state-ov/passes.jsonl" | jq -e "[.starts[].key] == [\"OV-1\",\"OV-3\",\"OV-4\"] and ([.starts[].ms] | min) >= 4000" >/dev/null'
+# The recent passes took 15 of the 20 minutes after their spawn loop, and 6 for a start: none is begun.
+export DESK_QUEUE="$T/queue-tl.json" DESK_AUTOPILOT_STATE="$T/state-tl"
+mkdir -p "$T/state-tl/logs"; q init tl; q set-batch concurrency=3
+for k in TL-1 TL-2; do q add $k; q set $k state=triaged branch=fix/$k; done
+printf '{"at":"2026-12-27T10:00:00.000Z","spawned":1,"starts":[{"key":"X","ms":360000}],"phases":{"setup":1,"spawn loop":360000,"held tickets and releases":900000}}\n' > "$T/state-tl/passes.jsonl"
+jout=$(DESK_PASS_LIMIT_MS=1200000 node "$B/pass.mjs" --json 2>/dev/null)
+check "DS-2052 AC1 a pass whose time left would not cover one more start and the later steps starts none, says how many wait, and goes on to its later steps" \
+  'echo "$jout" | jq -e ".message | test(\"deferred: too little time left — starting workers: one more start \\\\(6m 0s\\\\) and the later steps \\\\(15m 0s\\\\).*; 2 tickets wait for the next pass\")" >/dev/null && [ "$(wc -l < "$T/state-tl/passes.jsonl")" -eq 2 ]'
+check "DS-2052 AC2 the tickets left over are ready for the next pass, with no try used" \
+  '[ "$(field TL-1 state)$(field TL-2 state)" = "\"triaged\"\"triaged\"" ] && [ "$(field TL-1 session_id)$(field TL-2 session_id)" = nullnull ]'
+cp "$T/spawn-worker.saved" "$T/desk/bin/spawn-worker.sh"
+check "DS-2052 AC4 a pass keeps the step it is in as it goes, for one killed before its line" 'jq -e ".pid and .since and .phases.liveness != null and (.step | type) == \"string\"" "$T/state-tl/pass-progress.json" >/dev/null'
+
 # ---- An environment outage (every preflight check unanswered, and a probe start failing too)
 # stops the spawn loop at the first ticket, and is the reason given for it and for the one never reached.
 export DESK_QUEUE="$T/queue-eo.json" DESK_AUTOPILOT_STATE="$T/state-eo"
