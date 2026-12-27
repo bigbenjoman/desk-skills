@@ -27,6 +27,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { stepCond } from './clears-when.mjs';
 import { isMain } from './is-main.mjs';
 import { gunzipSync } from 'node:zlib';
 
@@ -307,8 +308,10 @@ export function prBodyIn(texts) {
 }
 
 // The steps a DONE marker names as waiting on its PR's merge: `follow_on=` then a one-line JSON array of
-// {"step": "<one line>", "row": "<the §3 key it needs>", "after": "<gate>", "wait_days": <n>} (row null
-// where none says; wait_days, the days after the merge it falls due, only where it waits),
+// {"step": "<one line>", "row": "<the §3 key it needs>", "after": "<gate>", "wait_days": <n>,
+// "clears_when": "<a park's condition>"} (row null where none says; wait_days, the days after the merge it
+// falls due, and clears_when, what must hold first, only where it waits: one no pass can check is kept as
+// unreadable, so the step is listed at once, and `unread` says why each is),
 // before any said=, which runs to the line's end. -> { steps, error, repaired, raw }: steps [] with no
 // follow_on=, and with an error naming why where one is there but does not read. A bare word or a
 // comma-separated list of them in place of the array is kept as one step per name with no row,
@@ -363,8 +366,11 @@ export function followOnIn(done) {
   if (badGate !== undefined) return fail(`an entry's "after" is not one of ${FOLLOW_GATES.join(', ')}: ${JSON.stringify(badGate)}`, raw);
   const badWait = list.find((x) => x.wait_days != null && !(typeof x.wait_days === 'number' && x.wait_days > 0 && Number.isFinite(x.wait_days)));
   if (badWait !== undefined) return fail(`an entry's "wait_days" is not a positive number: ${JSON.stringify(badWait)}`, raw);
-  return checked(list.map((x) => ({ step: cutText(x.step.trim(), FOLLOW_ON_MAX), row: x.row?.trim() || null, ...gateOf(x.after),
-    ...(x.wait_days != null ? { wait_days: x.wait_days } : {}) })), raw);
+  const conds = list.map((x) => stepCond(x.clears_when));
+  const read = checked(list.map((x, i) => ({ step: cutText(x.step.trim(), FOLLOW_ON_MAX), row: x.row?.trim() || null, ...gateOf(x.after),
+    ...(x.wait_days != null ? { wait_days: x.wait_days } : {}), ...(conds[i].cond ? { clears_when: conds[i].cond } : {}) })), raw);
+  const unread = conds.flatMap((c, i) => (c.why ? [`step ${JSON.stringify(list[i].step)} has a "clears_when" no pass can check: ${c.why}`] : []));
+  return unread.length && !read.error ? { ...read, unread } : read;
 }
 // What a DONE marker says already fixed its ticket on the default branch (already_fixed=#<pr> or
 // already_fixed=<commit>), before any said=: { pr }, { commit }, { unread: the field as written } for
@@ -426,6 +432,7 @@ if (asCommand && process.argv[2] === '--check-done') {
   const why = f.error ?? (!f.repaired ? null : f.steps.length ? `follow_on= is ${f.repaired}; write it as the JSON array`
     : `follow_on= ${f.repaired}; with no steps leave follow_on= out, else write it as the JSON array`);
   if (why) { console.error(`${why}: follow_on=[{"step": "<one line>", "row": "<§3 key or null>"}]`); process.exit(1); }
+  if (f.unread) { console.error(`follow_on= ${f.unread.join('; ')}`); process.exit(1); }
   const fixed = alreadyFixedIn(line);
   if (fixed?.unread != null) { console.error(`already_fixed= is ${JSON.stringify(fixed.unread)}; write the pull request or commit that fixed it: already_fixed=#<pr> or already_fixed=<commit sha>`); process.exit(1); }
   // follow-steps.mjs imports this file, so it is loaded once this one has finished evaluating: awaited

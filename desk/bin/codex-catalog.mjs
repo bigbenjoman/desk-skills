@@ -72,7 +72,7 @@ async function check() {
   try { cfg = E.codexReview(); } catch (e) { console.log(`  CODEXCAT skipped  (the row could not be read: ${e.message})`); process.exit(2); }
   const pick = await reviewPick(E);
   if (pick.dead) { console.log(`  CODEXCAT skipped  (${pick.dead}, so no Codex model runs)`); return; }
-  if (pick.runner !== 'codex') { console.log('  CODEXCAT skipped  (the configured review adapter is unqualified, so the review waits)'); return; }
+  if (pick.runner !== 'codex') { console.log('  CODEXCAT skipped  (the reviews subscription is not a Codex one, so no Codex model runs)'); return; }
   // desk-codex waits (exit 76) before its own catalog check, so a waiting login is checked once it runs.
   if (pick.wait) { console.log(`  CODEXCAT skipped  (${pick.wait.why}, so the review waits and no Codex model runs yet)`); return; }
   const cat = readCatalog(pick.env);
