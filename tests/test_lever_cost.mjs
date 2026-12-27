@@ -201,7 +201,7 @@ mkdirSync(join(configRoot, 'repos', SLUG), { recursive: true });
 writeFileSync(join(configRoot, 'repos', SLUG, 'config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/cost` |\n| Default branch | `main` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `auto` |\n');
 const ran = evaluateDue({ now: NOW, configRoot, tz: 'UTC', rowsFor: () => ({ rows, batches }), calls });
 const printed = ran.detail.filter((l) => l.includes('; tickets with '));
-t('AC6 a lever\'s printed line shows each arm\'s share of tickets with a complete cost', printed.filter((l) => l.startsWith('  wrappers ')).map((l) => l.split('; tickets with ')[1]), ['a complete cost: off 25% (1 of 4), on 67% (2 of 3)']);
+t('AC6 a lever\'s printed line shows each arm\'s share of tickets with a complete cost', printed.filter((l) => l.startsWith('  wrappers ')).map((l) => l.split('; tickets with ')[1].split('; merged within ')[0]), ['a complete cost: off 25% (1 of 4), on 67% (2 of 3)']);
 t('AC6 a lever with no tickets prints no line of its own', printed.length, 1);
 t('DS-1623 AC6 the run prints the last 24 hours\' dollars of calls about no one ticket, this repo\'s alone, one with no cost counted', ran.detail.filter((l) => l.includes('unattributed')),
   ['  unattributed control-plane spend, in no arm, over the last 24 hours: $0.60 over 3 call(s) (cost $0.60), 1 with no cost recorded']);
