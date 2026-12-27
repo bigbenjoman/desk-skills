@@ -40,6 +40,9 @@ writeFileSync(join(costs, 'tokens.jsonl'), j({ v: 1, at: new Date().toISOString(
 const ui = await serveUi(W);
 const health = async () => { const from = performance.now(), { status } = await ui.get('/api/health'); return { status, ms: Math.round(performance.now() - from) }; };
 const read = async (path) => { const r = await ui.get(path); return { status: r.status, ...JSON.parse(r.text) }; };
+// Health's own first read starts its reader thread, the slowest wait of all: it is made before the Costs
+// read, so the waits timed are the ones Costs causes.
+await health();
 const from = performance.now();
 let took = null;
 const first = read('/api/costs?days=14').then((r) => { took = Math.round(performance.now() - from); return r; });

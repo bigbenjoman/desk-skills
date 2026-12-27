@@ -339,7 +339,7 @@ function allowHelper(dir) {
 // -> null when that works, else why not
 const START_ECHO = `const fail = (why) => { console.error(why); process.exit(1); };
 try {
-  const p = require(process.argv[1]).spawn('/bin/echo', ['desk-ptyd-ok'], {});
+  const p = require(process.argv[1]).spawn('/bin/echo', ['desk-ptyd-ok'], {}); // main-ok: a node -e script's first argument
   let out = '';
   p.onData((d) => { out += d; if (out.includes('desk-ptyd-ok')) process.exit(0); });
   p.onExit(({ exitCode }) => setTimeout(fail, 1000, '/bin/echo gave no output (exit ' + exitCode + ')'));
