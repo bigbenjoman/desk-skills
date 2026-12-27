@@ -40,18 +40,21 @@
 // the review record; a default of ~/.codex with no other Codex folder runs as it always has. A
 // subscription at its limit, signed out, blocked, or held after slow starts (codex-holds.mjs) is never
 // swapped for another: no call runs, it says why and, at a limit or in a slow-start hold,
-// `waits until <ISO time>`, exit 76, and the review waits. Off, a pin naming no
+// `waits until <ISO time>`, exit 76, and the review waits. A Codex login off, a pin naming no
 // subscription or a kind desk cannot review on: no call runs, it says why, exit 75, and the review
 // records the seat as died.
 //
-// A Claude or Go review subscription waits until its adapter is qualified. Its former harness used the
+// A Claude login or an OpenCode Go subscription reviews too: each call is then `claude -p` with the
 // read-only tools alone (codex-exec.mjs claudeArgs), on that login's folder at CLAUDE_REVIEW_MODEL and
 // the role's §3b effort, or on OpenCode's endpoint with that subscription's model and key
-// (worker-endpoint.mjs), its credential denied to those tools. Having no shell, a finder there is given
+// (worker-endpoint.mjs), every credential desk knows of denied to those tools (credentialDenies). Having no shell, a finder there is given
 // the diff from --base as a file to Read. Each call also says `desk-codex: vendor <claude|opencode-go>`, the vendor the
-// review records for its codex seat, and settings adds ` vendor=<that vendor>`. A call that cannot
-// start there (claude not found, the endpoint refusing the subscription, the account answering 429)
-// is a wait, exit 76, as a subscription at its limit is: the review never moves to Codex.
+// review records for its codex seat, and settings adds ` vendor=<that vendor>`. A call whose model is
+// Fable, or not one desk can fix, sends nothing: a wait, exit 76, naming the subscription and the model.
+// So is one that cannot start there (a Claude login off, a Go one with no model, claude not found, the endpoint refusing the subscription, the account
+// answering 401, 403 or 429): the review never moves to Codex. A finished call says `desk-codex: model
+// confirmed: <the models claude reported>`; one that reported another than the model asked for, or none,
+// has failed, exit 77, as a Codex call has.
 //
 // A configured model the reviews subscription will not serve: the probe tries each §3b Codex review
 // model, the finder's and the refuter's, and a call codex answers with a model not found, not
@@ -69,7 +72,7 @@
 // file, why and the arguments, and needs-you lists it for the repo.
 //
 // Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
-// 76 the review waits for its subscription · 77 codex ran another model than the role runs at · 78 a
+// 76 the review waits for its subscription · 77 the call ran another model than the role runs at · 78 a
 // configured model the login cannot serve, with no fallback it serves, a codex CLI lacking a flag, or a
 // call desk's policy refused · 127 codex did not start, or its login was blocked during the call · 2 usage ·
 // 3 lever off or §3 refuses.
@@ -79,11 +82,10 @@ import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
-import { codexCallLogin, reviewHold } from './codex-login.mjs';
+import { CLAUDE_REVIEW_MODEL, askedModel, codexCallLogin, reviewHold } from './codex-login.mjs';
 import { GO } from './logins.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
-import { secretDenies } from './bench.mjs';
-import { keyDenies } from './worker-endpoint.mjs';
+import { credentialDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, execArgs, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 import { noteReviewCall, refusal } from './codex-refusals.mjs';
@@ -94,9 +96,6 @@ import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
 import { SUBCOMMANDS } from './desk-codex-commands.mjs';
 import { asker } from './subcommands.mjs';
-
-// The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
-const CLAUDE_REVIEW_MODEL = 'opus';
 
 const EXIT_FAULT = 78;
 const PROBE_FRESH_MS = 60 * 60 * 1000;
@@ -246,10 +245,6 @@ function vetModels(roles, refused = []) {
   for (const f of faults) say(`config fault: ${f}`);
   if (faults.length) process.exit(78);
 }
-// The credential a Claude or Go reviewer's tools may not read: the Go subscription's key file and its
-// folder, or the Claude login's own .credentials.json, so no prompt in a reviewed diff can have it
-// quoted into a finding.
-const credentialDenies = () => (pick.sub.tool === GO ? keyDenies(pick.sub.dir) : secretDenies([join(pick.login.dir, '.credentials.json')]));
 // A finder on claude has no shell, so it cannot run the git diff its brief names: the branch's diff
 // from `base`, and each of its commits with its patch, are saved for it to Read, so a round from 2 on
 // still reads only its brief's fix range, and the prompt says where.   -> { prompt, dir }
@@ -376,15 +371,22 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
   const given = pick.runner === 'claude' && role === 'finder' ? withDiff(prompt, cd, base) : { prompt, dir: null };
   const since = Date.now();
   const call = pick.runner !== 'claude' ? readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout, review: true })
-    : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
+    : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(pick.sub.tool === GO ? [pick.sub.dir] : []), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
   call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
     waitOnHold(r.heldUntil);
     if (pick.runner !== 'claude' && policyFault(r)) return;
     // A call on a Claude or Go reviewer that could not start there waits for it, as one at its limit does.
     if (pick.runner === 'claude' && (r.error || r.refused || r.limit)) {
       writeRecord(false);
-      waitExit(r.error ? `could not start claude (${r.error})` : r.refused ? `could not start: ${r.refused}` : 'answered that it is at its usage limit (HTTP 429)');
+      waitExit(`${pick.label}, ${r.error ? `could not start claude on ${askedModel(pick)} (${r.error})` : r.refused ? `could not start on ${askedModel(pick)}: ${r.refused}` : 'answered that it is at its usage limit (HTTP 429)'}`);
     }
+    if (r.mismatch) {
+      say(`claude ${r.mismatch}, the model this review asked for: this call failed (record the seat as died, "${r.mismatch}")`);
+      writeRecord(false);
+      process.exitCode = 77;
+      return;
+    }
+    if (pick.runner === 'claude' && r.code === 0 && r.ran.length) say(`model confirmed: ${r.ran.join(' and ')}`);
     const answered = !r.error && !r.timedOut && r.code === 0 && !refuse(r.message);
     const ok = pick.runner === 'claude' || r.error ? answered : observed(role, { model: r.model, effort }, cd, since, prompt, answered);
     if (process.exitCode === 77) { writeRecord(false, refusedNow); return; }
