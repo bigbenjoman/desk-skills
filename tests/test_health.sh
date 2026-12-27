@@ -1152,9 +1152,9 @@ waits_for 'VERA walks the preview' "$WF_SHA"; ha
 check "DS-2012 AC1 a missing runner no required check needs pauses nothing and pushes nothing" '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]] && ! grep -q "paused" <<< "$out" && grep -qF "no online self-hosted runner labelled self-hosted, vera (no runner registered on acme/widgets with those labels), which no §4 Required check needs: only the PRs waiting on it hold" <<< "$out"'
 check "DS-2012 AC4 it is recorded with its labels, since when, and the PR waiting on it" 'jq -e --arg s "$(jq -r .jobs[0].created_at "$T/actions.jobs.json")" ".offline == [{labels: \"self-hosted, vera\", required: false, runner: \"no runner registered on acme/widgets with those labels\", names: [], since: \$s, jobs: [{job: \"VERA walks the preview\", workflow: \"CI\", run: 77, prs: [4933], since: \$s}]}] and .offline_at == .checked" "$T/state/runner.json" >/dev/null'
 first=$(jq -r '.offline[0].since' "$T/state/runner.json"); waits_for 'VERA walks the preview' "$WF_SHA"
-jq --arg a "$(ago 20)" '.jobs[0].created_at = $a' "$T/actions.jobs.json" > "$T/jobs.later" && mv "$T/jobs.later" "$T/actions.jobs.json"; ha
+jq --arg a "$(ago 20)" '.jobs[0].created_at = $a' "$T/actions.jobs.json" > "$T/jobs.later" && mv "$T/jobs.later" "$T/actions.jobs.json"; rm -f "$T/state/health.json"; ha
 check "DS-2012 AC4 a newer job on the same missing runner keeps the earlier time" '[ "$(jq -r .offline[0].since "$T/state/runner.json")" = "$first" ]'
-waits_for build "$WF_SHA"; ha
+waits_for build "$WF_SHA"; rm -f "$T/state/health.json"; ha
 check "DS-2012 AC3 a stuck job a required check needs through needs: pauses the repo" '[ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ] && [[ "$keys" =~ :runner ]] && grep -qF "merges in this repo paused" <<< "$out" && [ "$(jq -r .offline[0].required "$T/state/runner.json")" = true ]'
 waits_for tests "$WF_SHA"; rm -f "$T/state/health.json"; ha
 check "DS-2012 AC3 so does the required check'\''s own job" '[ "$(runner_rec)" = false ]'
@@ -1167,7 +1167,7 @@ jq -c '.workflow_runs = [range(70; 78) as $i | .workflow_runs[0] + {id: $i}]' "$
 cp "$T/actions.jobs.json" "$T/actions.jobs.other.json"; rm -f "$T/state/health.json" "$T/state/runner.json"; ha
 check "DS-2012 AC4 a read cut short still lists the runner, and pauses nothing" '[ "$(runner_ok)" = null ] && [ "$(jq -r "(.ok | tostring), .offline[0].labels, (.offline[0].jobs | length)" "$T/state/runner.json" | tr "\n" "|")" = "null|self-hosted, vera|5|" ]'
 check "DS-2012 AC4 it says how many waiting runs it left unread, and the PRs they are for" '[ "$(jq -c ".offline[0].unread" "$T/state/runner.json")" = "{\"runs\":3,\"prs\":[4933]}" ]'
-rm -f "$T/actions.jobs.other.json" "$T/actions.queued.json"; ha
+rm -f "$T/actions.jobs.other.json" "$T/actions.queued.json" "$T/state/health.json"; ha
 check "DS-2012 AC4 a whole read with no job waiting drops it" '[ "$(runner_rec)" = true ] && [ "$(jq -r ".offline // \"gone\"" "$T/state/runner.json")" = gone ]'
 mv "$T/stub/gh.actions" "$T/stub/gh"
 EXTRA='| Priority | `customfield_10207` `P0=10089` `P1=10090` `P2=10091` `P3=10092` |
