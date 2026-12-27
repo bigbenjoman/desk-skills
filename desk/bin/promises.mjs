@@ -118,6 +118,7 @@ import {
 } from './gate.mjs';
 import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
+import { settleMoved } from './moved-out.mjs';
 import { driverPause, driverSaid } from './pass/driver-said.mjs';
 import { STALL_MS } from './pass/merge-stall.mjs';
 import {
@@ -626,12 +627,14 @@ function liveShot(ev, ctx) {
 // (pass/image-sweep.mjs).
 const awaitsPr = (t) => (t?.draft_pr ?? t?.result?.pr) == null && t?.state !== 'done';
 
+const readSettledAt = (file) => settleMoved(file, readQueueAt(file));
+
 // Every ticket record in every queue in `queueDir` (standing or a batch's), archived copies included,
 // as { key, t, live }: `live` where the queue holds it live rather than in its archive.
 function* queueRecords(queueDir) {
   if (!queueDir) return;
   for (const file of filesOf([join(queueDir, 'queue.json'), join(queueDir, 'batches/*/queue.json')])) {
-    const q = attachArchive(readQueueAt(file), file);
+    const q = attachArchive(readSettledAt(file), file);
     for (const [key, t] of Object.entries(everyTicket(q))) yield { key, t, live: Object.hasOwn(q?.tickets ?? {}, key) };
   }
 }
@@ -1469,10 +1472,10 @@ export function liveContext(E) {
     lever: (k) => quiet(() => E.leverOn(k), false),
     // The words for the hold set on purpose that keeps ticket `key`'s spawn from starting in batch `b`
     // (null: the standing batch), else null.
-    spawnHeld: (b, key) => quiet(() => spawnHeld(readQueueAt(E.batchPaths(E.repoSlug(), b).queue), key), null),
+    spawnHeld: (b, key) => quiet(() => spawnHeld(readSettledAt(E.batchPaths(E.repoSlug(), b).queue), key), null),
     live: {
       unownedBatches: () => {
-        try { return unownedBatches({ batches: listBatches(), read: readQueueAt, grant: (q) => E.mergeGrant(q), holder: E.mergeDriverHolder }); }
+        try { return unownedBatches({ batches: listBatches(), read: readSettledAt, grant: (q) => E.mergeGrant(q), holder: E.mergeDriverHolder }); }
         catch (e) { return { error: `the batches could not be read: ${String(e?.message ?? e).split('\n')[0]}` }; }
       },
       archiveGaps: () => {
