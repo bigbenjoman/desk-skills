@@ -145,6 +145,9 @@ t('AC2 a line on a PR whose ticket is someone else\'s is theirs, stuck or not; t
   t('DS-2020 AC1 an approval alone, asked for, is not the person\'s; one answered with a comment is, until that reviewer is asked again',
     [reviewWaits(SLUG, askedOf(), NOTE, ['mousedown']), reviewWaits(SLUG, askedOf(comment), NOTE, ['joni-p']), reviewWaits(SLUG, askedOf(comment), NOTE, ['joni-p', 'MouseDown'])], [true, false, true]);
   t('DS-2020 AC1 a PR with a check of its own red is the person\'s', reviewWaits(SLUG, gated('acme-dev'), { code: 'red', names: ['gate', 'lint'] }, ['mousedown']), false);
+  t('DS-2020 AC1 one with only the merge left waits for the review asked for, but not once a reviewer asked for changes',
+    [reviewWaits(SLUG, askedOf(), { code: 'green' }, ['mousedown']), reviewWaits(SLUG, askedOf(), { code: 'running' }, ['mousedown']), reviewWaits(SLUG, askedOf({ answers: [{ by: 'mousedown', state: 'CHANGES_REQUESTED', at: later }] }), { code: 'green' }, ['joni-p'])], [true, true, false]);
+  t('DS-2020 AC1 handing the PR to a second reviewer keeps one asked again after an earlier review', handedAsk({ ...askedOf({ answers: [{ by: 'mousedown', state: 'COMMENTED', at: '2026-12-19T00:00:00Z' }] }, { approval_asked: { pr: 1, head: 'h1', to: ['mousedown'], at } }) }, 'joni-p', later).to, ['mousedown', 'joni-p']);
   t('DS-2020 AC4 a login is named as config §4 People names it', [nameOfLogin(SLUG, 'MouseDown'), nameOfLogin(SLUG, 'someone')], ['Chris Anthony', 'someone']);
 }
 const parkOf = (key, more = {}) => ({ key, state: 'parked', park: { question: 'q', since: '2026-12-20T00:00:00.000Z' }, ...more });

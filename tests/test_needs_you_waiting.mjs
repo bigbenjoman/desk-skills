@@ -77,6 +77,18 @@ const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW })
   t('AC7 and what the reviewer answered is the person\'s', [back?.question.includes('@mousedown requested changes, so settle them'), back?.fyi ?? false], [true, false]);
   GH.delete(403);
   t('AC7 one GitHub could not read stays as the pass read it', keys(list(READS).waiting), 'W-3');
+  // Approved since, while the merge driver's note still says it wants an approval.
+  const approval = { reviews: [{ author: { login: 'mousedown' }, state: 'APPROVED', submittedAt: fresh, commit: { oid: 'h401' } }] };
+  const on401 = (more) => { openOn(401, null, { ...approval, ...more }); const l = list(READS); return [keys(l.waiting), l.items.find((i) => i.key === 'W-1')?.question.includes('still wants an approval') ?? null]; };
+  t('AC7 approved, it is on no list where the approval was all it wanted, and the person\'s where GitHub wants another', [on401({ reviewDecision: 'APPROVED' }), on401({ reviewDecision: 'REVIEW_REQUIRED' })], [['W-3', null], ['W-3', true]]);
+}
+
+// ---- AC1 and AC7: a team's request, which one read names by its slug and another with its organisation
+{
+  world({ tickets: { 'W-1': own(401) }, batch: { review_requests: [{ pr: 401, waiting_on: ['web'] }], ticketless_prs: [{ pr: 406, title: 'x', branch: 'feat/x', since: old, waiting_on: ['web'] }] } });
+  const team = { reviewRequests: [{ __typename: 'Team', name: 'Web', slug: 'acme/web' }] };
+  openOn(401, null, team); openOn(406, null, team);
+  t('AC7 a team\'s request that stands stays in waiting', keys(list(READS).waiting), 'W-1,ticketless:406');
 }
 
 // ---- AC3: other people's PRs are for information, in no count, and never pushed
@@ -134,6 +146,14 @@ const CHRIS = 'remind:chris-anthony', chris = (now) => reminders(now).find((i) =
   comments = [{ author: { accountId: 'acc-W-7' }, created: fresh, body: 'The two-column one.' }];
   const late = say('remind:joni-park');
   t('AC5 one answered since the last pass gets none', [late.ok, posts.length, late.line.includes('not needed: Joni Park has answered on W-7')], [true, 0, true]);
+}
+// ---- AC5: names a key cannot spell out are still two people's
+{
+  world({ remind: '3', tickets: { 'W-6': route('W-6', 'Иван Петров', old), 'W-7': route('W-7', 'Ольга Смирнова', old), 'W-8': route('W-8', 'José Diaz', old), 'W-9': route('W-9', 'Jose Diaz', old) } });
+  const posts = [], reads = { ...READS, jira: (_r, args) => { if (args[0] === 'comments') return '[]'; posts.push([args[1], args[2].split(',')[0]]); return ''; } };
+  const all = reminders(), olga = all.find((i) => i.question.startsWith('Ольга Смирнова '));
+  N.record({ word: 'wait', ticket: olga.key, action: 'remind', reads });
+  t('AC5 each has a key of their own, and a yes for one posts to them alone', [new Set(all.map((i) => i.key)).size, posts], [4, [['W-7', 'Ольга Смирнова']]]);
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');

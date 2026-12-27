@@ -196,9 +196,8 @@ const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(
 // The record of a review of ticket t's PR the person's hand requested from `login` at `at`, as the pass keeps its
 // own (approval_asked), with those already asked who have not answered: what they answer is then read the same way.
 export function handedAsk(t, login, at) {
-  const was = askedOf(t), ps = t.pr_status, answered = [login, ...(ps?.approvals ?? []), ...(ps?.answers ?? []).map((a) => a.by)];
-  const still = was && !was.why ? (was.to ?? []).filter((l) => !answered.some((a) => same(a, l))) : [];
-  return { pr: t.result.pr, head: ps?.head ?? null, to: [...still, login], at };
+  const still = stillAsked(t).map((p) => p.login).filter((l) => !same(l, login));
+  return { pr: t.result.pr, head: t.pr_status?.head ?? null, to: [...still, login], at };
 }
 
 // GitHub drops a reviewer from the requested list once they submit a review, so a request stands only while
@@ -258,11 +257,12 @@ export function stillAsked(t) {
   const done = [...(t.pr_status?.approvals ?? []), ...answersSince(t).map((a) => a.by)];
   return askedNow(t).filter((l) => !done.some((a) => same(a, l))).map((login) => ({ login, at: askedOf(t).at ?? null }));
 }
-// Whether what holds ticket t's PR (`w`, prWhy's) is an approval alone, of people already asked for it, so that
-// nothing on it is the person's: `asked` are the logins GitHub lists as requested. A reviewer who answered with
-// no approval leaves the person a step until they are asked again.
+// Whether what ticket t's PR needs (`w`, prWhy's) is an approval alone, of people already asked for it, or only
+// the merge, which waits for their answer, so that nothing on it is the person's yet: `asked` are the logins
+// GitHub lists as requested. A reviewer who answered with no approval leaves the person a step until they are
+// asked again.
 export function reviewWaits(slug, t, w, asked) {
-  if (!w || !approvalAlone(slug, t, w) || onlyMine(slug, t, w)) return false;
+  if (!['green', 'running'].includes(w?.code) && (!w || !approvalAlone(slug, t, w) || onlyMine(slug, t, w))) return false;
   const end = reviewEnd(t);
   return !end || end.state === 'APPROVED' || end.by.every((b) => asked.some((l) => same(`@${l}`, b)));
 }

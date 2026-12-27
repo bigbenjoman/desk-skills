@@ -3431,7 +3431,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const inScope = scope.filter((x) => !x.error && x.q), theirRepos = repos.filter((x) => !x.error && x.q && inScope.some((y) => y.slug === x.slug)), asked = WT.reviewWaiting(theirRepos, reads);
   for (const r of inScope) {
     const register = readRegister(r.stateDir);
-    for (const x of [...batchRows(r), ...needsRows(r)].map((y) => asked.row(r, y))) {
+    for (const x of [...batchRows(r), ...needsRows(r)].map((y) => asked.row(r, y)).filter(Boolean)) {
       if ((rows && x.t.key !== rows) || stepHeld(r, x) || noPrHeld(r, x) || planFirstHeld(r, x)) continue;
       if (x.usage) {
         const l = lookupItem(register, putOffKey(r, x.t, itemOf(r, x)));

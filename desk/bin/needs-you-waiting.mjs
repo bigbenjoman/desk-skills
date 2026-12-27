@@ -13,6 +13,7 @@ import { HAND_END } from './accept-gaps.mjs';
 import { ownPr } from './batch-state.mjs';
 import { repoConfigValue } from './desk-env.mjs';
 import {
+  checkFailed,
   ghRepoOf,
   prWhy,
 } from './desk-q-model.mjs';
@@ -37,6 +38,7 @@ import {
   stillAsked,
 } from './step-owner.mjs';
 import { utc } from './utc.mjs';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -52,11 +54,13 @@ function askedOn(r, t) {
   const all = [...(t.state === 'done' && ps ? stillAsked(t) : []), ...(rec?.waiting_on ?? []).map((login) => ({ login, at: rec.asked_at?.[login] ?? null }))];
   return all.filter((p, n) => all.findIndex((x) => sameLogin(x.login, p.login)) === n);
 }
-const sameLogin = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+// A team is `<org>/<slug>` in some reads and its bare slug in others (pass/pr-lists.mjs), so it is told by its slug.
+const bareLogin = (l) => String(l).split('/').at(-1).toLowerCase();
+const sameLogin = (a, b) => bareLogin(a) === bareLogin(b);
 
 // PR `pr` of batch r on GitHub now: { v, logins }, `logins` those still requested, or null where it is unread.
 function onGitHub(reads, r, pr, o) {
-  const v = reads?.pr?.(r, pr, ',reviewRequests,reviews', o)?.v;
+  const v = reads?.pr?.(r, pr, ',reviewRequests,reviewDecision,reviews', o)?.v;
   if (!v?.state) return null;
   return { v, logins: v.state !== 'OPEN' ? [] : Array.isArray(v.reviewRequests) ? waitingOn(v, null) : null };
 }
@@ -71,9 +75,13 @@ export function freshTicketless(reads, r, p) {
 
 // Ticket t with the reviews GitHub shows now, so its item says what a reviewer has answered since the last pass.
 const withReviews = (t, v) => (Array.isArray(v.reviews) ? { ...t, pr_status: { ...t.pr_status, approvals: headApprovals(v.reviews, v.headRefOid), answers: reviewAnswers(v.reviews, v.headRefOid) } } : t);
+// Whether GitHub now counts ticket t's PR approved, so the merge driver's note that it wants an approval is met. One
+// with a failed check keeps the note: a check can ask for an approval of its own.
+const approvalMet = (t, v) => v.reviewDecision === 'APPROVED' && /^approval: /.test(String(t.merge_blocked ?? '')) && !(t.pr_status?.checks ?? []).some(checkFailed);
 
 // The requests standing on the tickets' PRs of `batches`:
-//   row(r, x)          x, a ticket row, with its ticket as read now
+//   row(r, x)          x, a ticket row, with its ticket as read now, or null where the approval it waited for has
+//                      come and nothing on it is the person's
 //   takes(r, x, item)  whether that row's item is nobody's but its reviewers', or its PR has merged, so that it
 //                      is not listed, put off or not (handing it to a reviewer puts it off, and it is theirs
 //                      until they answer); the item is kept for the entry
@@ -84,12 +92,13 @@ export function reviewWaiting(batches, reads = null) {
     for (const t of Object.values(r.q.tickets ?? {})) {
       const by = askedOn(r, t);
       if (!by.length) continue;
-      const now = onGitHub(reads, r, ownPr(t));
-      held.set(id(r, t), { r, t: now ? withReviews(t, now.v) : t, merged: now?.v.state === 'MERGED', by: now?.logins ? by.filter((p) => now.logins.some((l) => sameLogin(l, p.login))) : by, item: null });
+      const now = onGitHub(reads, r, ownPr(t)), met = !!now && approvalMet(t, now.v);
+      const read = now ? { ...withReviews(t, now.v), ...(met ? { merge_blocked: null } : {}) } : t;
+      held.set(id(r, t), { r, t: read, moves: met && !prWhy(r, read), merged: now?.v.state === 'MERGED', by: now?.logins ? by.filter((p) => now.logins.some((l) => sameLogin(l, p.login))) : by, item: null });
     }
   }
   return {
-    row: (r, x) => { const h = x.pr ? held.get(id(r, x.t)) : null; return h ? { ...x, t: h.t } : x; },
+    row: (r, x) => { const h = x.pr ? held.get(id(r, x.t)) : null; return !h ? x : h.moves ? null : { ...x, t: h.t }; },
     takes(r, x, item) {
       const h = x.pr && item.kind === 'pr' ? held.get(id(r, x.t)) : null;
       if (!h) return false;
@@ -139,6 +148,13 @@ export function workingDays(from, now) {
 }
 
 const whoKey = (name) => one(name).toLowerCase();
+// The key of the reminder item for `name`, no two people's the same: a name its slug does not spell out in full
+// (an accent, a hyphen, another alphabet) carries a hash of it too.
+function remindKey(name) {
+  const who = whoKey(name), slug = who.normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const whole = slug.replaceAll('-', ' ') === who, id = createHash('sha256').update(who).digest('hex').slice(0, 8); // cut-ok: a hash
+  return `${REMIND}:${whole ? slug : [slug, id].filter(Boolean).join('-')}`;
+}
 const remindedId = (q) => `${q.id}\t${whoKey(q.name)}`;
 function readReminded(dir) {
   try { const v = JSON.parse(readFileSync(join(dir, REMINDED_FILE), 'utf8')); return v && typeof v === 'object' ? v : {}; } catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
@@ -165,7 +181,7 @@ export function reminderItems(entries, now = Date.now()) {
     if (!due.length) return [];
     const ids = due.map((q) => q.id), n = due.length;
     const said = due.map((q) => `${q.label}, asked for ${utc(q.at)}${q.reminded ? ` and last reminded ${utc(q.reminded)}` : ''}`);
-    return [{ r, dir, t: { key: `${REMIND}:${whoKey(name).normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'someone'}` }, item: { kind: REMIND, repoLevel: true, person: name, requests: due,
+    return [{ r, dir, t: { key: remindKey(name) }, item: { kind: REMIND, repoLevel: true, person: name, requests: due,
       need: `${name} has not answered ${n === 1 ? 'a request that has' : `${n} requests that have`} stood for ${days} working day${days === 1 ? '' : 's'} or more: ${said.join('; ')}`,
       putOffNeed: [...ids].sort().join(', '),
       blocked: andList(ids),
