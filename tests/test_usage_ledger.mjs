@@ -275,14 +275,15 @@ const g = Object.fromEntries(lines(b3).map((l) => [l.session, l]));
 t('AC5: a Codex review records the allowance used of the Codex login it ran on', j(g['g-1']?.allowance), j({ codex: [{ name: 'codex-b', five_hour: 3, seven_day: 9, at: 1 }] }));
 t('AC5: an OpenCode Go start records its own subscription\'s allowance used, the monthly window too', j([g['g-2']?.runner, g['g-2']?.allowance]), j(['opencode-go', { 'opencode-go': [{ name: 'go-2', five_hour: 5, seven_day: 20, monthly: 61, at: 2 }] }]));
 t('AC5: a Codex review whose log names no login records every Codex login\'s', j(U.allowanceOf({ runner: 'claude', reviews: [{ seat: 'finder', vendor: 'codex', login: null, n: null }] }, readers).codex.map((x) => x.name)), j(['codex-a', 'codex-b']));
-// desk-codex runs its seat on a Go subscription or a Claude login too, and says which.
+// A review's seat runs on a Go subscription or a Claude login too, through desk-codex or, with the codex
+// lever off, codex-exec.mjs, and says which.
 {
   const b = batch({ 'DS-5': { key: 'DS-5', lane: 'A', state: 'done' } });
   const said = (id, text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } });
   const viaGo = { ...codexCall, id: 'tg' };
   const viaClaude = { ...codexCall, id: 'tc' };
   log(b, 'DS-5.log.round1', [spawnEv('v-1', at('12', '12:00')), initEv('v-1'), call('vg', viaGo), said('tg', 'desk-codex: on subscription #2 Go Lite\ndesk-codex: vendor opencode-go\nNO FINDINGS'), resultEv('v-1')], at('12', '12:30'));
-  log(b, 'DS-5.log.round2', [spawnEv('v-2', at('12', '13:00')), initEv('v-2'), call('vc', viaClaude), said('tc', 'desk-codex: on subscription #4 Claude Max\ndesk-codex: vendor claude\nNO FINDINGS'), resultEv('v-2')], at('12', '13:30'));
+  log(b, 'DS-5.log.round2', [spawnEv('v-2', at('12', '13:00')), initEv('v-2'), call('vc', viaClaude), said('tc', 'codex-exec: on subscription #4 Claude Max\ncodex-exec: vendor claude\nNO FINDINGS'), resultEv('v-2')], at('12', '13:30'));
   record(b, 'DS-5', { at: at('12', '12:00'), session: 'v-1', stage: '4b', runner: 'claude' });
   record(b, 'DS-5', { at: at('12', '13:00'), session: 'v-2', stage: '4b', runner: 'claude' });
   const goSubs = () => [{ login: { name: 'go-1', n: 1 }, reading: { five_hour: { used: 50 }, at: 2 } }, { login: { name: 'go-2', n: 2 }, reading: { five_hour: { used: 5 }, at: 2 } }];
