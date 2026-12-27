@@ -16,7 +16,8 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin'
 const dir = scratch('skill-eval-');
 
 // A stub claude: logs each call, replies with the prompt plus the skill's marker when its SKILL.md was
-// appended. SLOW sleeps past the timeout; CRASH-BASE exits 1 without the skill.
+// appended, and reports the model it ran as a version 9.9 of the family it was given. SLOW sleeps past the
+// timeout; CRASH-BASE exits 1 without the skill; RAN=<model> reports that model, RAN=none no model.
 const bin = join(dir, 'bin');
 mkdirSync(bin);
 writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node
@@ -29,7 +30,8 @@ const reply = () => {
   if (prompt.includes('CRASH-BASE') && !sys) { process.stderr.write('boom'); process.exit(1); }
   const marker = sys && sys.includes('MARKER-FROM-SKILL') ? ' MARKER-FROM-SKILL uses-skill' : '';
   const cost = Number((/COST=([0-9.]+)/.exec(prompt) || [0, '0.01'])[1]);
-  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'hello ' + prompt + marker, total_cost_usd: cost }));
+  const ran = (/RAN=(\\S+)/.exec(prompt) || [0, 'claude-' + val('--model') + '-9-9'])[1];
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'hello ' + prompt + marker, total_cost_usd: cost, ...(ran === 'none' ? {} : { modelUsage: { [ran]: {} } }) }));
 };
 if (prompt.includes('SLOW')) setTimeout(reply, 5000); else reply();
 `);
@@ -125,6 +127,24 @@ r = run(['--skill', 'stub-skill', '--tasks', taskSet('nocost', [
 ]), '--max-budget-usd', '1', '--total-budget-usd', '3', '--out', join(dir, 'out-nocost')]);
 t('AC3 a run that reports no cost counts as its ceiling', /not run: after/.test(r.stdout), true);
 t('AC2 a full run still gives a verdict under the budget', /verdict: keep/.test(run(['--skill', 'stub-skill', '--tasks', keepSet, '--max-budget-usd', '0.5', '--timeout', '1', '--out', join(dir, 'out-keep2')]).stdout), true);
+
+// DS-2005: both arms run on the family asked for and record the model that ran; any other model is
+// refused before a run, and a run on another family's model, or naming none, is failed.
+const modelRun = (name, prompt, args) => {
+  const o = join(dir, `out-${name}`);
+  const p = run(['--skill', 'stub-skill', '--tasks', taskSet(name, [{ id: 'one', prompt, checks: [{ name: 'says hello', contains: 'hello' }] }]), '--max-budget-usd', '1', '--out', o, ...args]);
+  return { p, made: existsSync(o), report: existsSync(join(o, 'report.md')) ? readFileSync(join(o, 'report.md'), 'utf8').split('\n') : [] };
+};
+for (const [asked, family] of [[null, 'opus'], ['opus', 'opus'], ['sonnet', 'sonnet'], ['haiku', 'haiku'], ['claude-opus-5-5', 'opus']]) {
+  const m = modelRun(`model-${asked}`, 'greet', asked ? ['--model', asked] : []);
+  t(`DS-2005 AC1 --model ${asked ?? 'left out'} runs both arms on ${family} and records the model`, [m.p.status, calls().map((x) => x.args[x.args.indexOf('--model') + 1]).join(), m.report.includes('| says hello | pass | pass |'), m.report.includes(`| model that ran | claude-${family}-9-9 | claude-${family}-9-9 |`)].join(' '), `0 ${family},${family} true true`);
+}
+for (const bad of ['fable', 'claude-fable-5-2', 'gpt-6.1-sol', 'mystery', '']) {
+  const m = modelRun('refused', 'greet', ['--model', bad]);
+  t(`DS-2005 AC3 --model "${bad}" is refused before any call`, [m.p.status, /^refusing to start: --model .*of no family/.test(m.p.stderr), calls().length, m.made].join(), '2,true,0,false');
+}
+t('DS-2005 AC1 a run on another family\'s model is failed, naming it', modelRun('other', 'greet RAN=claude-sonnet-9-9', ['--model', 'opus']).report.filter((l) => /^\| run \| failed: it ran on claude-sonnet-9-9, not opus alone .*\| failed: it ran on|^\| model that ran \| claude-sonnet-9-9 \|/.test(l)).length, 2);
+t('DS-2005 AC1 so is one that names no model', modelRun('none', 'greet RAN=none', []).report.some((l) => /^\| run \| failed: the result names no model/.test(l)), true);
 
 // AC1: the committed desk-pr task set. At least 5 tasks; every task's checks pass against its
 // fixture reply, and at least one fails against an empty reply.
@@ -260,7 +280,8 @@ else if (agent === 'nadia-security-auditor') {
   if (title.includes('NADIA-OVER-BUDGET')) { console.log(JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, result: '', total_cost_usd: 0.5 })); process.exit(1); }
   reply = title.startsWith('flag two') ? find('P0', 'b.js:6', 'k2') : 'NO FINDINGS';
 }
-console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: reply + '\\nFILES READ: a.js', total_cost_usd: 0.01 }));
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: reply + '\\nFILES READ: a.js', total_cost_usd: 0.01,
+  modelUsage: { [endpoint ? val('--model') : title.startsWith('ran elsewhere') ? 'claude-haiku-9-9' : 'claude-' + val('--model') + '-9-9']: {} } }));
 `);
   writeFileSync(join(fbin, 'codex'), `#!/usr/bin/env node
 const fs = require('fs');
@@ -360,8 +381,9 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   // AC8
   const nadia = seatCalls.filter((c) => c.args[c.args.indexOf('--agent') + 1] === 'nadia-security-auditor');
   t('DS-1455 AC8 Sonnet with no effort named runs at high', nadia.every((c) => c.args[c.args.indexOf('--model') + 1] === 'sonnet' && c.args[c.args.indexOf('--effort') + 1] === 'high'), true);
-  t('DS-1455 AC8 the report states every seat\'s effort', ['| lena-code-reviewer@opus:high | claude | opus | high |', '| nadia-security-auditor@sonnet:high | claude | sonnet | high |',
-    '| lena-code-reviewer@opencode-go/kimi-k3.1-pro:none | endpoint | opencode-go/kimi-k3.1-pro | none (the endpoint takes none) |', '| codex | desk-codex finder | config §3b Codex review | gpt-6.1-sol:medium |'].every((l) => rl.includes(l)), true);
+  t('DS-1455 AC8 the report states every seat\'s effort', ['| lena-code-reviewer@opus:high | claude | opus | high | claude-opus-9-9 |', '| nadia-security-auditor@sonnet:high | claude | sonnet | high | claude-sonnet-9-9 |',
+    '| lena-code-reviewer@opencode-go/kimi-k3.1-pro:none | endpoint | opencode-go/kimi-k3.1-pro | none (the endpoint takes none) | not reported |', '| codex | desk-codex finder | config §3b Codex review | gpt-6.1-sol:medium | not reported |'].every((l) => rl.includes(l)), true);
+  t('DS-2005 AC2 results.json records the model of each finished Claude run', Object.values(JSON.parse(readFileSync(join(out1, 'results.json'), 'utf8')).results['lena-code-reviewer@opus:high']).map((r) => r.ran).join(), Array(5).fill('claude-opus-9-9').join());
   // AC10
   t('DS-1455 AC10 a run stopped at its per-run cap is reported as not run', rl.some((l) => /^- nadia-security-auditor@sonnet:high on c2: not run: stopped at its \$0\.5 per-run cap/.test(l)), true);
   t('DS-1455 AC10 and its seat gets no result against the rule', /^\| nadia-security-auditor@sonnet:high \| .*\| \*\*no result\*\*: 1 of 4 runs did not finish \|$/.test(rl.find((l) => l.startsWith('| nadia-security-auditor@sonnet:high | 1/')) ?? ''), true);
@@ -382,6 +404,17 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const order = (o) => readFileSync(join(o, 'report.md'), 'utf8').split('\n').find((l) => l.startsWith('PRs, in the order'));
   tj('DS-1455 AC9 the same seed picks the same PRs in the same order', [again.status, order(join(F, 'out-2'))], [0, main]);
   t('DS-1455 AC9 the seed is in the report', rep.includes('Seed s1 ·'), true);
+  // DS-2005: a seat or refuter on Fable, or a model of no known family, is refused before any call.
+  for (const [seat, refuter] of [['lena-code-reviewer=fable', 'opus'], ['lena-code-reviewer=claude-fable-5-2', 'opus'], ['lena-code-reviewer=gpt-6.1-sol', 'opus'], ['lena-code-reviewer=mystery', 'opus'],
+    ['lena-code-reviewer=opencode-go/fable', 'opus'], ['lena-code-reviewer=opus', 'fable'], ['lena-code-reviewer=opus', 'mystery']]) {
+    const no = finders(['--eval', EVAL, '--seat', seat, '--refuter-model', refuter, '--out', join(F, 'out-refused')]);
+    t(`DS-2005 AC3 ${seat} with a ${refuter} refuter is refused before any call`, [no.status, /^refusing to start: (seat|--refuter-model) /.test(no.stderr), read(flog).length, existsSync(join(F, 'out-refused'))].join(), '2,true,0,false');
+  }
+  const elsewhere = finders(['--eval', evalFile('elsewhere', { pass_rule: RULE, prs: [prs[0], { ...prs[2], title: 'ran elsewhere' }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', join(F, 'out-elsewhere')]);
+  t('DS-2005 AC2 a seat run on another family\'s model is not scored', [elsewhere.status, elsewhere.stdout.includes('- lena-code-reviewer@opus:high on c1: failed: it ran on claude-haiku-9-9, not opus alone')].join(), '0,true');
+  // On the real hold, with no fixture hook, an endpoint seat starts nothing and a Claude seat runs.
+  const real = finders(['--eval', EVAL, '--seat', 'lena-code-reviewer=opus', '--seat', 'lena-code-reviewer=opencode-go/kimi-k3.1-pro', '--seed', 's1', '--out', join(F, 'out-real')], SCRIPT, { NODE_OPTIONS: process.env.NODE_OPTIONS ?? '' });
+  t('DS-2005 AC2 on the real hold a Claude seat is scored and an endpoint seat is held', [real.status, read(flog).some((c) => c.base), /^\| lena-code-reviewer@opus:high \| 1\/2 50%/m.test(real.stdout), /^- lena-code-reviewer@opencode-go\/kimi-k3\.1-pro:none on f1: failed: \S/m.test(real.stdout)].join(), '0,false,true,true');
   // A refuter that fails leaves the run unfinished, never a finished run full of false positives.
   const dies = finders(['--eval', evalFile('dies', { pass_rule: RULE, prs: [prs[0], { id: 'r1', title: 'refuter dies', base, head: head('r1'), known: [] }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', join(F, 'out-dies')]);
   const dl = readFileSync(join(F, 'out-dies', 'report.md'), 'utf8').split('\n');

@@ -13,6 +13,10 @@
 // each run's ceiling, handed to claude. A run that errors, exceeds its budget or times out is failed
 // for that arm and counts neither as a pass nor as a fail.
 //
+// --model is Opus (the default), Sonnet or Haiku, by family or by any version of one, and runs that
+// family's newest model (claude-policy.mjs fixedClaude); any other is refused before a run. The report
+// gives the model each run reported, and a run on another family's model is failed.
+//
 // --total-budget-usd (default 5) caps the whole eval, as claude's reported cost: a task starts only
 // while both its runs fit under it at their ceiling, and a run that reports no cost counts as its
 // ceiling. A task left unstarted is listed as not run, and the report then gives no verdict.
@@ -20,8 +24,7 @@
 // With --finders it is the finder eval instead (finder-eval.mjs): reviewed PRs replayed at their
 // recorded heads through review seats, each scored on recall of known P0 and P1 findings and false
 // positives after refutation, against the eval file's pass rule.
-import { NO_FILE_MENTIONS } from './claude-policy.mjs';
-import { claudeHold } from './worker-policy.mjs';
+import { CLAUDE_FAMILIES, claudeModel, fixedClaude, otherModel } from './claude-policy.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve, basename } from 'node:path';
@@ -102,11 +105,18 @@ export function checkPasses(check, reply) {
   return new RegExp(check.matches).test(reply);
 }
 
+// Throws, opening with `what`, on a model of no family a Claude session may run on (Fable is none). No model is Opus.
+export function needFamily(what, model) {
+  if (!claudeModel(model)) throw new Error(`refusing to start: ${what} is of no family a Claude session may run on (${CLAUDE_FAMILIES.join(', ')})`);
+}
+
+// The result claude printed last, or null.
+const lastResult = (stdout) => { try { return JSON.parse(String(stdout).trim().split('\n').pop()); } catch { return null; } };
+
 // One finished claude process -> {ok, reply, why, cost}. Anything other than a successful JSON
 // result is failed, with the reason. cost is claude's total_cost_usd, or null when it gave none.
 export function readRun({ status, signal, error, stdout }, timeout) {
-  let r;
-  try { r = JSON.parse(String(stdout).trim().split('\n').pop()); } catch { r = null; }
+  const r = lastResult(stdout);
   const cost = typeof r?.total_cost_usd === 'number' ? r.total_cost_usd : null;
   if (error?.code === 'ETIMEDOUT') return { ok: false, why: `timed out after ${timeout}s`, cost };
   if (error) return { ok: false, why: `could not run claude: ${error.message}`, cost };
@@ -115,6 +125,17 @@ export function readRun({ status, signal, error, stdout }, timeout) {
   if (!r || typeof r.result !== 'string') return { ok: false, why: 'claude printed no result', cost };
   if (r.is_error || (r.subtype && r.subtype !== 'success')) return { ok: false, why: `claude reported ${r.subtype || 'an error'}`, cost };
   return { ok: true, reply: r.result, cost };
+}
+
+// readRun's verdict for a call started on `family`, with `model`, the model of it that the result says
+// ran (null when it names none). A run on another family's model, or one that answered without naming
+// its model, is failed.
+export function readFamilyRun(proc, timeout, family) {
+  const run = readRun(proc, timeout);
+  const ran = Object.keys(lastResult(proc.stdout)?.modelUsage ?? {}).filter((m) => m !== '<synthetic>');
+  const model = ran.filter((m) => claudeModel(m) === family).join(', ') || null;
+  if (!otherModel(ran, family, { answered: run.ok })) return { ...run, model };
+  return { ok: false, why: ran.length ? `it ran on ${ran.join(', ')}, not ${family} alone` : `the result names no model, so it cannot be told to have run on ${family}`, cost: run.cost, model: ran.join(', ') || null };
 }
 
 // The claude arguments for one arm. The base arm differs only by not having the skill. `format` and
@@ -176,7 +197,7 @@ export function renderReport({ skill, tasksFile, tasks, results, budget, timeout
       out.push(`| ${cell(c.name)} | ${res.join(' | ')} |`);
     });
     const runCell = (a) => (r[a].ok ? `ok ([transcript](${r[a].transcript}))` : `failed: ${cell(r[a].why)} ([transcript](${r[a].transcript}))`);
-    out.push(`| run | ${runCell('skill')} | ${runCell('base')} |`, '');
+    out.push(`| run | ${runCell('skill')} | ${runCell('base')} |`, `| model that ran | ${ARMS.map((a) => cell(r[a].model ?? 'not reported')).join(' | ')} |`, '');
   });
   out.push('## Totals', '', `| | ${head('skill')} | ${head('base')} |`, '|---|---|---|',
     `| Checks passed | ${t.skill.passed} | ${t.base.passed} |`,
@@ -203,7 +224,7 @@ export function renderReport({ skill, tasksFile, tasks, results, budget, timeout
 
 // Runs every task in both arms, writes transcripts and report.md under opts.out, returns the report.
 export function runEval(opts, log = () => {}) {
-  if (claudeHold()) throw new Error(claudeHold());
+  needFamily(`--model ${opts.model}`, opts.model);
   const skill = resolveSkill(opts.skill, opts.skillsDir);
   const tasks = loadTasks(opts.tasks);
   const out = resolve(opts.out || `skill-eval-${skill.name}-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}`);
@@ -218,12 +239,13 @@ export function runEval(opts, log = () => {}) {
       const cwd = join(out, 'work', `${task.id}.${arm}`);
       mkdirSync(cwd, { recursive: true });
       log(`run ${task.id} (${arm})`);
-      const proc = spawnSync('claude', claudeArgs({ prompt: task.prompt, arm, skill, budget: opts.budget, model: opts.model }), {
-        cwd, env: { ...process.env, ...NO_FILE_MENTIONS }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024,
+      const call = fixedClaude(claudeArgs({ prompt: task.prompt, arm, skill, budget: opts.budget, model: opts.model }));
+      const proc = spawnSync('claude', call.args, {
+        cwd, env: call.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024,
       });
       const transcript = join('transcripts', `${task.id}.${arm}.json`);
       writeFileSync(join(out, transcript), `${proc.stdout || ''}${proc.stderr ? `\n--- stderr ---\n${proc.stderr}` : ''}`);
-      const run = readRun(proc, opts.timeout);
+      const run = readFamilyRun(proc, opts.timeout, call.model);
       spent += run.cost ?? budget;
       r[arm] = { ...run, transcript, checks: run.ok ? task.checks.map((c) => checkPasses(c, run.reply)) : [] };
     }
