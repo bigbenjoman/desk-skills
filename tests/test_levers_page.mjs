@@ -236,7 +236,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const lc = sec(h, 'lc');
   t('AC3 the last 5 changes', `${lc.includes('<h2 id="lc">Last 5 changes</h2>')} ${count(lc, /<a class="li" href="changes(-\d+)?\.html#change-/g)}`, 'true 5');
   t('AC3 How desk decides, folded', /<details class="fold" id="how-h"><summary>.*How desk decides/.test(h) && !/<details class="fold" id="how-h" open/.test(h), true);
-  t('AC3 and it keeps the rule', h.includes('desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse'), true);
+  t('AC3 and it keeps the rule', h.includes('desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse'), true);
 }
 
 // AC4: a metric over its limit leads the verdict.

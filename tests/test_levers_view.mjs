@@ -813,7 +813,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   // The Overview's verdict, as DS-1069 words it: whole percentages, from the line's figures.
   const page = renderPage(v);
   t('DS-1070 AC6 and the Overview says it', page.includes('<h2 id="vh">Last week, tickets cost 4% less and finish 38% faster than before levers.</h2>'), true);
-  t('DS-1070 AC8 How desk decides says kept only if cheaper and no slower', page.includes('desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse'), true);
+  t('DS-1070 AC8 How desk decides says kept only if cheaper and past the time test', page.includes('desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse'), true);
   const slower = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 4.00') } }));
   const slowerPage = renderPage(slower);
   t('DS-1070 AC6 slower than before levers is named too', `${slower.line.time} ${slowerPage.includes('finish 25% slower than before levers')}`, 'slower true');

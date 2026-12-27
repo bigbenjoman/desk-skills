@@ -2191,6 +2191,13 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   evidence('2026-12-02', 'wrappers', [ticket(0, { excluded: 'fp_reset' }), ticket(30), ticket(31, { excluded: 'pin_mismatch' }), ticket(32, { merged_at: null, open: true })]);
   const tickets = recordedTickets([RP, join(T, 'no-such-state')]);
   t('DS-2060 AC5 each recorded ticket is read once: as last counted, else left out by why', [tickets.used.length, tickets.left], [31, { pin_mismatch: 1, not_merged: 1 }]);
+  const RA = join(T, 'replay-archived');
+  mkdirSync(join(RA, 'levers-evidence'), { recursive: true });
+  const archived = (day, rows) => writeFileSync(join(RA, 'levers-evidence', `evl_${day}_r_memory.jsonl`), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  archived('2026-12-01', [ticket(0, { batch: 'B' }), ticket(1, { key: 'base-red-main-20261209005730' }), ticket(2, { key: 'fix-main', base_red_repair: true })]);
+  archived('2026-12-02', [ticket(0, { batch: 'B (archived)' })]);
+  const once = recordedTickets([RA]);
+  t('DS-2060 AC5 a ticket whose batch was archived is still one ticket, and a red base\'s repair is none', [once.used.length, once.left], [1, {}]);
   const lines = replayLines(tickets, { seed: 's', trials: 4 });
   t('DS-2060 AC5 it prints the tickets used and left out', lines[0], 'tickets: 31 used, 2 left out (1 not merged, 1 pin mismatch)');
   t('DS-2060 AC5 a fixed seed prints the same figures', replayLines(tickets, { seed: 's', trials: 4 }), lines);

@@ -30,7 +30,9 @@ const HOUR_MS = 3_600_000;
 
 // Every ticket in the lever evidence of the repos whose state folders are `states`, once each: as the newest
 // evaluation that counted it recorded it, else as the newest that left it out. Those with a time are `used`;
-// the rest are counted in `left` by why, an evaluation's own reason first.
+// the rest are counted in `left` by why, an evaluation's own reason first. A red base's repair is no ticket
+// and is in neither, told by its key where the evidence carries no flag. The id leaves the batch out, as
+// archiving a batch renames it.
 //   -> { used: [{ slug, hours }], left: { <reason>: n } }
 export function recordedTickets(states) {
   const files = states.flatMap((state) => {
@@ -39,7 +41,8 @@ export function recordedTickets(states) {
   const tickets = new Map();
   for (const { path } of files) {
     for (const r of readJsonl(path).rows) {
-      const id = `${r.slug}|${r.batch ?? ''}|${r.key}|${r.admitted_at ?? ''}`;
+      if (r.base_red_repair || E.isSpellKey(r.key)) continue;
+      const id = `${r.slug}|${r.key}|${r.admitted_at ?? ''}`;
       const had = tickets.get(id);
       if (!had || had.excluded || !r.excluded) tickets.set(id, r);
     }

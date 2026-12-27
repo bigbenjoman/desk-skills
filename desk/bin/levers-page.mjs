@@ -454,7 +454,7 @@ const howDesk = () => {
   const low = DECISION_RULE.min_per_arm['low-risk'];
   const high = DECISION_RULE.min_per_arm['quality-risk'];
   return `<details class="fold" id="how-h"><summary><svg class="ic sm muted chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg><span class="t">How desk decides</span><span class="hd">Half of new tickets get a lever, half don’t, until each side has ${low}.</span><span class="cue"><span class="fold-show">Show</span><span class="fold-hide">Hide</span></span></summary>`
-    + `<div class="fb">A lever being tested is on for half of new tickets and off for the other half. Once ${low} tickets on each side have finished (${high} for levers that touch review), desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse: tickets accepted, fix tries, failed CI runs, serious review findings, problems after merge and hours parked. If any of those gets worse, desk turns the lever off. A check with no estimate yet never turns a lever off.</div></details>`;
+    + `<div class="fb">A lever being tested is on for half of new tickets and off for the other half. Once ${low} tickets on each side have finished (${high} for levers that touch review), desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse: tickets accepted, fix tries, failed CI runs, serious review findings, problems after merge and hours parked. If any of those gets worse, desk turns the lever off. A check with no estimate yet never turns a lever off.</div></details>`;
 };
 
 function overviewBody(s, changes, view, nowMs) {
