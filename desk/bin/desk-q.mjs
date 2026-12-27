@@ -1494,9 +1494,9 @@ export function interactive({
     const name = !r.configRow ? null : x.repo ? repoOf(x.repo.slug)?.repo ?? x.repo.repo : view.kind === 'repo' ? repoOf(view.slug)?.repo : null;
     return name ? `${name} set ${r.name} ` : `machine set ${r.name}=`;
   }
-  // k on a check after merge: the claim command, typed after : for the person to add the session or person.
+  // k on a check after merge or a stopped flow: the claim command, typed after : for the person to add the session or person.
   function claimLine(x) {
-    if (!x?.item?.startsWith('follow:')) { msg = 'Select a check after merge first: k claims it for a session or a person.'; return null; }
+    if (!x?.item?.startsWith('follow:') && !(x?.item?.startsWith('ask:') && !x.needs)) { msg = 'Select a check after merge first: k claims it for a session or a person.'; return null; }
     return `${x.word} claim ${x.item} `;
   }
   const startCmd = (line) => { cmd = line; msg = ''; return frame(); };

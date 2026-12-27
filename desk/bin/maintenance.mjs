@@ -38,6 +38,7 @@ import { readWorkers } from './codex-worker.mjs';
 import { logFresh, workerLive } from './desk-q-audit.mjs';
 import { alive } from './dir-lock.mjs';
 import { ghMerged } from './merge-log.mjs';
+import { readSettled } from './moved-out.mjs';
 import { takeBorrowLock, tryBorrowLock, otherQueues } from './borrow.mjs';
 import { gitIn, mainCommitsBetween, readInstalled } from './installed.mjs';
 import { gitAnswer } from './git-answers.mjs';
@@ -139,7 +140,7 @@ function othersRunning(selfQueue, { self = false, selfView = null, where = () =>
   const queues = otherQueues({ self: selfQueue });
   if (self && selfView) queues.unshift({ slug: selfSlug(), q: selfView });
   else if (self && selfQueue && existsSync(selfQueue)) {
-    try { queues.unshift({ slug: selfSlug(), q: JSON.parse(readFileSync(selfQueue, 'utf8')) }); } catch (e) { queues.unshift({ slug: selfSlug(), error: e.message }); }
+    try { queues.unshift({ slug: selfSlug(), q: readSettled(selfQueue) }); } catch (e) { queues.unshift({ slug: selfSlug(), error: e.message }); }
   }
   const running = []; const unreadable = [];
   for (const { slug, batch, q, error } of queues) {
@@ -1187,7 +1188,7 @@ const fail = (e) => { console.error(`maintenance: ${e.message}`); process.exit(1
 function stepAlone() {
   const qf = E.queueFile();
   let q = null;
-  try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { /* no queue: nothing running */ }
+  try { q = readSettled(qf); } catch { /* no queue: nothing running */ }
   const running = runningWorkers(q);
   let live;
   const stop = (t) => {

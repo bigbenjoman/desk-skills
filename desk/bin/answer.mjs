@@ -54,6 +54,7 @@ import {
   ticketKind,
 } from './desk-env.mjs';
 import { gapsOnOpenPr } from './fix-tries.mjs';
+import { readSettled } from './moved-out.mjs';
 import {
   DEFAULT_DAYS,
   NOT_NOW,
@@ -78,7 +79,6 @@ import { execFileSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
-  readFileSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -263,7 +263,7 @@ let running = false;
 let answersQuestion = false;
 let parkAnswered = null;
 try {
-  const Q0 = JSON.parse(readFileSync(queueFile(), 'utf8'));
+  const Q0 = readSettled(queueFile());
   const sid = Q0.tickets?.[ticket]?.session_id;
   sessionId = sid ?? null;
   const park = Q0.tickets?.[ticket]?.park;
