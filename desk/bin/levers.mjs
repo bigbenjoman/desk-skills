@@ -25,11 +25,13 @@
 // on trial with a fresh trial id. An undo back to an earlier state names it in `restores`, so a trial keeps its trial
 // id and an adopt its holdback, and a lever with more than two arms its value. Undoing desk's adopt of
 // such a lever puts it back on its baseline. Both refuse a lever the repo's Phase 0 levers row does not leave to
-// `auto`, since admission never reads the lever log for it. A run that wrote its override but not its
+// `auto`, since admission never reads the lever log for it, and admission-model's `codex` while its recorded
+// pairs do not allow it (admission-model.mjs codexRefusal). A run that wrote its override but not its
 // decision line is finished by running it again, not repeated. Exits 0 once recorded (or with nothing
 // to undo), 2 on a refusal that writes nothing, 1 when a log could not be written.
 import { createHash } from 'node:crypto';
 import { isMain } from './is-main.mjs';
+import { codexRefusal } from './admission-model.mjs';
 import { batchPaths, deskConfigRoot, leverRow, namedRepos, repoConfigValues, rowArms, rowStates } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
 import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, stopsArms, trialArms } from './lever-registry.mjs';
@@ -107,7 +109,7 @@ function latestCall(events, lever) {
 // event (or events) as written, or null; throws on a refusal, which writes nothing.
 function appendFrom(slug, build, registry = REGISTRY) {
   let r;
-  try { r = appendChecked(slug, build, { registry }); } catch (e) { throw new Error(`levers: ${slug}'s lever log refused it: ${e.message}`); }
+  try { r = appendChecked(slug, build, { registry }); } catch (e) { if (e instanceof LeversRefusal) throw e; throw new Error(`levers: ${slug}'s lever log refused it: ${e.message}`); }
   if (r.why) throw new Error(`levers: nothing written: ${r.why}`);
   return r.event;
 }
@@ -153,6 +155,8 @@ export function decide({ repo, lever, choice, share = null, configRoot = deskCon
   if (choice === 'trial' && !registry[lever].trialled) refuse(`levers decide: ${lever} is not trialled; name it in the repo's Phase 0 levers row to turn it on`);
   checkShare(lever, choice, share, registry);
   checkRow(r, lever, configRoot);
+  const unproven = codexRefusal(lever, choice, r.slug, configRoot);
+  if (unproven) refuse(`levers decide: ${unproven}`);
   const state = batchPaths(r.slug).state;
   let pending = null;
   const written = appendFrom(r.slug, (events) => {
@@ -312,6 +316,8 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
       // A lever set by hand `on` or `off` while it had two arms, with no value of its own now (`legacy`,
       // leverStatesIn), is pinned to that arm again in the shape levers decide wrote it then.
       const valued = valuedLever && restored.value != null && ['overridden', ...KEPT_STATES].includes(restored.state);
+      const unproven = valued ? codexRefusal(lever, restored.value, r.slug, configRoot) : null;
+      if (unproven) refuse(`levers undo: ${unproven}`);
       const legacyArm = restored.state === 'overridden' && restored.value == null && restored.legacy ? restored.legacy : null;
       const to = legacyArm ?? (restored.state === 'overridden' && !valued ? restored.value : restored.state);
       const override = {

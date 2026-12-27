@@ -13,6 +13,7 @@ const R = 'read', W = 'write';
 
 export const COMMANDS = Object.freeze({
   'accept-gaps.mjs': { measure: W },
+  'admission-model.mjs': { status: R, show: R, rule: W },
   'admission.mjs': { judge: W, watch: W, pool: R, grant: W, express: W },
   'adopted-move.mjs': { '': W },
   'allowance-runs.mjs': { '': R },
@@ -239,6 +240,7 @@ export const COMMANDS = Object.freeze({
   'repo-templates.mjs': { status: R, diff: R, apply: W, check: W },
   'rereview-seats-report.mjs': { '': R },
   'rerun.sh': { '': W },
+  'review-cost-report.mjs': { '': R },
   'review-fingerprint.mjs': { '': R },
   'review-misses.mjs': { '': R },
   'review-post.mjs': { '': W },
@@ -424,6 +426,7 @@ export const EXEMPT = Object.freeze({
 // and skill steps run them as part of their own procedure. The reason names who runs it.
 export const INTERNAL = Object.freeze({
   'claude-policy.mjs': 'The worker launcher uses this wrapper to pin a verified Claude model and settings.',
+  'admission-model.mjs rule': 'the session that put a pair to a judge records its ruling',
   'admission.mjs judge': 'with-lock.sh judges a waiting run',
   'admission.mjs watch': 'with-lock.sh watches a waiting run',
   'admission.mjs grant': 'with-lock.sh admits a run above its floor',

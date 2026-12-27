@@ -371,6 +371,17 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/triage-lane.mjs')],
     preconditions: [],
   },
+  // Which model answers triage's semantic checks (admission-model.mjs): `config`, the coding subscription;
+  // `paired`, Codex too, both answers recorded; `codex`, Codex in its place. Read from the repo's lever log
+  // before a ticket is admitted, so no ticket draws it: set by hand, never trialled, and `codex` is refused
+  // until its recorded pairs allow it.
+  'admission-model': {
+    layer: 'low-risk', trialled: false, values: ['config', 'paired', 'codex'], baseline: 'config',
+    mechanism: metric('admission check dollars per ticket', null),
+    trips: [POST_MERGE_REVERT],
+    code: [code('desk/bin/admission-model.mjs')],
+    preconditions: [],
+  },
 });
 
 // The closed list of reason codes a lever log event may carry (lever-log.mjs refuses any other), each
@@ -646,10 +657,11 @@ export const NOT_DRAWING = 'eligible, not drawing';
 // add. `arms` is the arms the row names for its trial (trialArms).
 export const drawWords = (l, { state, trial, arms } = {}) => (notDrawing(l, state, trial) ? NOT_DRAWING : arms?.length ? `drawing ${trialValues(l, arms).join(' and ')}` : null);
 // A lever's state as desk-env levers prints it: `auto` resolves a lever the registry has not trialled
-// to off (levers-auto.mjs leverStatesIn), so it prints as that, with how to turn it on.
-// One with values, which the row cannot pin, prints the value `levers decide` set (`value`).
+// to off (levers-auto.mjs leverStatesIn), so it prints as that, with how to turn it on; one
+// the row can give no value prints the value `levers decide` set (`value`), or that it sets it.
 export const stateWord = (l, state, value = null) => (state !== 'auto' || !l || l.trialled ? state
-  : !isValued(l) ? 'off (pin to enable)' : value && value !== l.baseline ? `${value}, set by hand` : 'off (levers decide sets it)');
+  : !isValued(l) || l.row_value || l.row_set ? 'off (pin to enable)'
+    : value && value !== l.baseline ? `${value}, set by hand` : 'set with levers decide');
 
 // Which levers in a repo's levers row (its items, read as desk-env's parseLevers reads them) may be
 // trialled: the ones the registry declares. Every other name is refused, and `message` names each

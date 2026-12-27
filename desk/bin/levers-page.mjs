@@ -498,6 +498,7 @@ const WHAT = Object.freeze({
   'liveness-lock-aware': 'Stops flagging a worker as not progressing while it only waits on its tests.',
   'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
   'triage-model': 'Picks a ticket’s lane on another model, one ticket in five checked on the usual one.',
+  'admission-model': 'Asks Codex whether a ticket fits the code and repeats earlier work, beside the usual model or in its place.',
 });
 const sampled = (c) => c.n !== undefined || c.min !== undefined;
 // The day a lever went off, from its recorded turn-off time alone: the date of the evaluation that read it
@@ -646,6 +647,7 @@ const OFF = Object.freeze({
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
   'progress-budget': 'Fix tries stop at their fixed counts, whether or not each made progress',
   'triage-model': 'Lanes are picked on the usual model',
+  'admission-model': 'The usual model alone checks a ticket before it is admitted',
 });
 const decideId = (a) => `decide-${idPart(a.lever)}-${idPart(a.repo)}`;
 

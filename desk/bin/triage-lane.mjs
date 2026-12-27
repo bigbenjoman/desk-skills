@@ -27,7 +27,7 @@ import { jsonlRows } from './jsonl-rows.mjs';
 import { appendChecked, read, stampAfter } from './lever-log.mjs';
 import { TRIAGE_LEVER, laneStop, leverStatesIn } from './levers-auto.mjs';
 import { appendRows } from './session-cost.mjs';
-import { claudeTry, sayFailure, triageCall } from './triage-route.mjs';
+import { claudeTry, sayFailure, triageAnswer } from './triage-route.mjs';
 
 const ONE_IN = 5;
 export const WINDOW = 20;
@@ -114,10 +114,10 @@ function askOnce(lever, route, stop) {
   } catch (e) { say(`the needs-you item was not written: ${e.message}`); }
 }
 
-// One lane call for `ticket` on `route`. -> the text of the record; throws as triageCall does where the
+// One lane call for `ticket` on `route`. -> the text of the record; throws as triageAnswer does where the
 // route's own model is the one that fails, a comparison's call included.
 export async function laneCall(ticket, route, prompt, timeout) {
-  const own = () => triageCall(route, prompt, timeout);
+  const own = async () => (await triageAnswer(route, prompt, timeout)).message;
   const lever = leverFor(route);
   if (!lever) return own();
   const { model } = lever;
@@ -140,7 +140,7 @@ export async function laneCall(ticket, route, prompt, timeout) {
   // Counted by triage.sh, which counts one call itself.
   const second = () => writeFileSync(join(E.stateDir(), 'triage', `${ticket}.lane.calls`), '1');
   if (why) { second(); return ownSigned(first.why ? `${model} did not answer: ${why}` : `${model}'s record is not valid: ${why}`); }
-  const used = first.ran.find((m) => claudeModel(m) === claudeModel(model));
+  const used = first.models.find((m) => claudeModel(m) === claudeModel(model));
   say(`${ticket} lane call on ${used}: lane ${theirs.lane}`);
   if (!compares(ticket)) return signed(theirs, { used });
   second();
