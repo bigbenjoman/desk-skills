@@ -25,6 +25,7 @@ desk/bin/pass/reconcile.mjs
 desk/bin/pass/repair-flaky.mjs
 desk/bin/pass/report.mjs
 desk/bin/pass/review-move.mjs
+desk/bin/pass/route-steps.mjs
 desk/bin/pass/settle.mjs
 desk/bin/pass/shared.mjs
 desk/bin/pass/soft-deadline.mjs
