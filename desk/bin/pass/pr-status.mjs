@@ -284,8 +284,9 @@ function joinCriteria(steps, criteria) {
     const words = alike(h?.step, x);
     const name = sameName(h?.gap, x.gap);
     const score = name ? name + words : h?.gap ? 0 : words;
-    return score >= SAME_CHECK ? [{ i, j, score }] : [];
-  })).sort((a, b) => b.score - a.score);
+    // At one score the pair with the fewest words apart is closest: a text holding all of another's and more scores as the same text does.
+    return score >= SAME_CHECK ? [{ i, j, score, odd: apart(h?.step, reviewStep(x.step)).flat().length }] : [];
+  })).sort((a, b) => b.score - a.score || a.odd - b.odd);
   const took = new Map();
   const joined = new Set();
   for (const { i, j } of pairs) if (!took.has(i) && !joined.has(j)) { took.set(i, criteria[j]); joined.add(j); }

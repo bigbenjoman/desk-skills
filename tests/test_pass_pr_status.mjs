@@ -257,6 +257,15 @@ const lists = (acts) => acts.at(-1);
   const near = { gap: 'AC1', type: 'person', step: 'call the staging clinic line and check the booking lands in the right diary within the minute' };
   const nearer = { gap: 'AC2', type: 'person', step: 'call the staging clinic line, then check the booking lands in the calendar' };
   t('DS-2026 AC5 a step two criteria match joins the closest, and the other is kept', j(steps(run(snap([merged('M1', [call], [near, nearer])]))).map((x) => [x.gap, x.from ?? null])), j([['AC2', null], ['AC1', 'review']]));
+  // A text holding all of another's words and more is not as close as the same text, whichever is listed first.
+  const more = 'and that the confirmation text arrives within a minute';
+  const [longer, exact] = [{ gap: 'AC1', type: 'person', step: `${call.step} ${more}` }, { gap: 'AC2', type: 'person', step: call.step }];
+  for (const [gate, h] of [['no gate', { step: call.step, row: null }], ['a gate', call]]) {
+    t(`DS-2026 AC5 a step with ${gate} joins the criterion worded as it is, not a longer one listed first`,
+      j(steps(run(snap([merged('M3', [h], [longer, exact])]))).map((x) => [x.gap, x.from ?? null])), j([['AC2', null], ['AC1', 'review']]));
+  }
+  t('DS-2026 AC5 a criterion joins the step worded as it is, not a longer one listed first',
+    j(steps(run(snap([merged('M4', [{ ...call, step: longer.step }, call], [exact])]))).map((x) => x.gap ?? null)), j([null, 'AC2']));
   const other = { step: near.step, row: null, after: 'main' };
   t('DS-2026 AC5 a criterion two steps match joins the closest, and the other step is untouched', j(steps(run(snap([merged('M2', [other, call], [nearer])])))), j([other, joined(call, nearer)]));
 
