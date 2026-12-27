@@ -97,10 +97,19 @@ t('DS-1159 a sign-off is the person\'s, typed ops or person',
     'check the CI run is green & toggle the nightly workflow off', 'once the required checks pass merge the promotion PR', 'when the base tests run is green enable the nightly workflow', 'once the CI run is green turn on the nightly workflow',
     'the lead disables the journeys-e2e workflow once the CI run passes', 'the nightly workflow has to be enabled on main', 'the base tests check has to be added to the required checks',
     'once the CI checks pass run the nightly workflow', 'after the tests run the nightly workflow', 'once the required checks pass merge PR #81', 'check the CI run is green / Enable E2E runs', 'enable/disable the nightly workflow',
+    // An act in a word that names a thing elsewhere: after an order word, "the merge", "PR" or "this".
+    'first merge PR 81, then check the CI run is green', 'next merge PR 81 and check the CI run is green', 'after the merge fix the failing CI job', 'after this fix the failing CI job',
+    'after this merge PR 82, then check the CI run', 'after the merge commit the report to main, then check the CI run', 'check the CI run is green. First Enable E2E runs',
+    'once the required checks pass on the PR merge it', 'after the CI run passes on the PR merge PR 82', 'check the CI run is green, then the merge of PR 81', 'check the CI run is green, then the release to main',
+    'PR 81 has to be merged once the required checks pass', 'the base tests check has to be required on main', 'base tests is to be required on main once the CI run is green', 'PR 81 is merged once the required checks pass',
+    'once the required checks pass a worker merges PR 81', 'once the CI run is green a worker finishes the merge', 'once merged a worker runs the nightly workflow', 'once the CI run is green a session passes it to main',
+    'a worker takes base tests from the required checks', 'a worker names base tests as a required check', 'once the CI run is green base PR 81 on main', 'end the nightly workflow run', 'merging PR 81 once the required checks pass',
+    'check CI run 9,merge PR 82', 'check CI run 9.merge PR 82', 'check the CI run is green.Merge PR 82', 'a worker reports the CI result on PR 81',
   ];
   for (const s of ACTS) t(`DS-2023 AC7 an ops step that acts is the person's: ${s}`, [kind(s, ops), followWho([{ step: s, row: null, ...ops }])].join(), 'person,person');
   for (const s of ['run the E2E tests against staging and check the CI run', 'run tests/test_seed.mjs against staging and read the CI run', 'check the CI run is green, then do the push to main']) t(`DS-2023 nor is an untyped step that acts let through by the run it names: ${s}`, kind(s), 'unknown');
-  for (const s of ['when this PR merges, check the CI run on main is green', "read the CI run on PR #91's merge commit and confirm it is green"]) t(`DS-2023 a step that only names or times a merge is runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
+  for (const s of ['when this PR merges, check the CI run on main is green', "read the CI run on PR #91's merge commit and confirm it is green", 'once PR #81 is merged, check the CI run on main is green', 'after this merge, check the required checks pass on main', 'after merging, confirm the first nightly CI run on main is green',
+    'after the merge the CI run on main is green', 'the CI run for the merge commit is green and its log reads 0 failed', 'the build job in the release workflow run on main passed', 'since the merge, every scheduled run of tests.yml has finished green']) t(`DS-2023 a step that only names or times a merge is runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
   t('DS-2023 AC8 an ops step carrying a person-step label is the person\'s', kind(`needs-ben: ${OPS[0]}`, ops, ['needs-ben']), 'person');
   t('DS-2023 an ops step naming a §3 row or gated on production is the person\'s', [kind(OPS[0], { ...ops, row: 'staging-write' }), kind(OPS[0], { ...ops, after: 'production' })].join(), 'person,person');
 }

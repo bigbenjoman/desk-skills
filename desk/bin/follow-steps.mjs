@@ -144,40 +144,77 @@ export const deployStep = (text) => DEPLOY.test(String(text ?? '').replace(/[`*]
 // Whether step text (wordsOf) only reads: every word of it is one for reading a run or a report, a command
 // the checker may run, an identifier, or a workflow's name. No list of the ways to say "change it" is ever
 // whole, so a word that is none of these may be an act wherever it stands, and the step is the person's.
+// READ_WORDS holds only words that change nothing wherever they stand. One that is an act in some places
+// ("merge", "fix", "runs", "base") is in PLACED instead, read only where it can be nothing but a name or
+// what a run did. "be" is in neither: "has to be merged" is an order.
 const READ_WORDS = new Set([
   'read check checks checked confirm verify see look compare that which whether if',
   'the a an this its it each every all both no any one two three four five six seven eight nine ten twice once first second next last latest previous same other',
   'in on of for from at after since when as soon by to with without against and or then but not still also again within under over above below least most than between during per',
-  'is are was were be been has had main base github ci action actions pr prs merges merged merging commits branches end',
-  'runs workflow workflows job jobs shard shards step steps tests suite suites check status required scheduled nightly daily hourly weekly types',
-  'green red pass passes passed passing succeeds succeeded success successful concludes concluded conclusion finishes finished fails failed failure failures failing error errors done',
-  'result results reports reported shows reads gives names lists records says prints takes contains included includes stays',
+  'is are was were been has had main github ci action actions pr prs branches end-to-end',
+  'workflow workflows job jobs shard shards step steps tests suite suites status required scheduled nightly daily hourly weekly types',
+  'green red succeeds succeeded success successful conclusion fails failed failure failures failing error errors done',
+  'result results shows reads gives says prints contains included includes stays',
   'line lines logs output url row rows column columns figure figures value values number count counts rate hits median average total totals percent',
   'cost costs cohort cohorts session sessions ticket tickets worker workers week weeks day days hour hours minute minutes seconds cycle cycles reconciled flagged higher lower more less fewer desk audit desk-report',
 ].join(' ').split(' '));
-// Words that name a thing after a word leading a noun, and are an act anywhere else ("then merge …").
-const NOUNS = new Set('merge commit report release test build branch log triage repair fix score'.split(' '));
-const NOUN_LEAD = /^(?:the|an?|this|its|each|every|no|any|first|next|last|latest|of|for|in|on|from|per|with|after|since|pr|merge|audit|worker|desk-report|.+['’]s)$/;
-const RUN_LEAD = /^(?:the|an?|this|that|its|each|every|no|first|next|last|latest|tests?|ci|e2e|workflow|check|job|action|actions|nightly|scheduled|.+\.ya?ml)$/;
-const RUN_NEXT = /^(?:|on|of|in|for|from|at|after|since|with|against|that|which|is|was|has|and|but|to|still|pass(?:es|ed|ing)|(?:conclud|finish|fail|succeed)\w*|reports|shows|reads|names|gives|takes|prints|logs?|url|results?|conclusion|output|\d.*)$/;
+// What leads a noun. After "this", "each", "first" or "after" the next word may open an instruction instead
+// ("after this merge PR 82"), so those lead one only where the clause then ends. "PR" leads none.
+const FIRM = /^(?:the|an?|its|every|no|.+['’]s)$/;
+const LOOSE = /^(?:this|each|first|next|last|latest|after|since|per)$/;
+const noun = ({ prev, next }) => FIRM.test(prev) || (LOOSE.test(prev) && !next);
 const RUN_THINGS = /^(?:e2e|runs?|workflows?|jobs?|checks?|tests?|suites?|shards?)$/;
+// What follows a noun already whole, so that it was no act on what comes next.
+const THEN = /^(?:|is|was|has|on|of|for|in|at|and|that|shows|reads|gives|says|passes|passed|concludes|concluded)$/;
+// What an act would take: "the worker finishes the merge", "a session passes it on".
+const OBJECT = /^(?:the|an?|this|that|its|it|each|every|all|both|any|no|prs?|main)$/;
+const ended = ({ next }) => !OBJECT.test(next);
+const RUN_LEAD = /^(?:the|an?|this|that|its|each|every|no|first|next|last|latest|tests?|ci|e2e|workflow|check|job|action|actions|nightly|scheduled|.+\.ya?ml)$/;
+const RUN_NEXT = /^(?:|on|of|in|for|from|at|after|since|with|against|that|which|is|was|has|and|but|to|still|green|red|pass(?:es|ed|ing)|(?:conclud|finish|fail|succeed)\w*|reports|shows|reads|names|gives|takes|prints|logs?|url|results?|conclusion|output)$/;
+// What a run or a report leaves, which can say or name something and change nothing; a worker can.
+const SAYS = /^(?:lines?|logs?|output|reports?|desk-report|rows?|columns?|shards?|runs?|jobs?|checks?|workflows?|suites?)$/;
+const says = ({ prev }) => SAYS.test(prev);
+const written = (at) => noun(at) || (/^(?:desk-report|audit|worker|desk|ci|run|job)$/.test(at.prev) && THEN.test(at.next));
+const thing = ({ prev, next }) => FIRM.test(prev) && RUN_THINGS.test(next);
+const PLACED = {
+  run: ({ prev, next }) => RUN_LEAD.test(prev) && (RUN_NEXT.test(next) || (/^(?:the|ci|actions?|workflow)$/.test(prev) && /^\d/.test(next))),
+  runs: ({ next }) => RUN_NEXT.test(next),
+  base: ({ next }) => /^(?:tests?|branch|run|checks?)$/.test(next),
+  // The step's own merge, as what it waits for or reads from: "then the merge of PR 82" is one to make.
+  merge: ({ before, prev, next }) => (next === 'commit' ? FIRM.test(prev) : noun({ prev, next }) && (/^(?:after|since)$/.test(prev) || /^(?:after|since|of|from|for|on|by)$/.test(before))),
+  merged: ({ prev, next }) => FIRM.test(prev) && /^(?:prs?|commit|tickets?)$/.test(next),
+  merging: ({ prev, next }) => /^(?:after|since)$/.test(prev) && !next,
+  commit: ({ prev, next }) => (FIRM.test(prev) || /^merged?$/.test(prev)) && THEN.test(next),
+  release: thing, build: thing,
+  fix: ({ prev, next }) => /^(?:the|for|of|per)$/.test(prev) && /^(?:runs?|tries)$/.test(next),
+  log: written, report: written,
+  reports: says, names: says, lists: says, records: says,
+  takes: ({ next }) => /^(?:less|fewer|under|at|no|more|over|\d.*)$/.test(next),
+  pass: ended, passes: ended, passed: ended, passing: ended, finishes: ended, finished: ended, concludes: ended, concluded: ended,
+  commits: noun, test: noun, branch: noun, triage: noun, repair: noun, score: noun, end: noun,
+};
+// When a step is to be read, as "once this PR merges" or "when PR 81 is merged" says it.
+const MERGED = /\b(?:once|when|after|since|as soon as)\s+(?:(?:this|the|its|it|pr|#?\d+)\s+){0,3}(?:(?:is|was|has(?:\s+been)?)\s+)?(?:merged|merges)\b(?!-)/gi;
 // A command the checker may run, as the one word desk-report.
 const READ_COMMAND = /(?:\brun\s+)?(?:\b(?:the|desk['’]s)\s+)?\b(?:desk-report|gh\s+(?:run|pr|issue)\s+(?:list|view|checks)|desk-q)\b/gi;
+// An id, a number, a file or a URL, and not two sentences with no space between them ("run 9.merge").
+const IDENTIFIER = /^(?!.*\d\.(?!(?:ya?ml|jsonl?|md|log|txt)$)[a-z]+$)(?=.*\d|.*_|.*\bgithub\.com\/|.*\.(?:ya?ml|jsonl?|md|log|txt)$)[\w./:@#%+~=?<>-]+$/i;
 function readsThroughout(rest) {
-  // The words, with '' wherever punctuation or a symbol parts two of them.
-  const words = rest.replace(/`/g, ' ').replace(READ_COMMAND, ' desk-report ').split(/\s+/).filter(Boolean).flatMap((w) => {
-    const [, before, word, after] = /^(\W*)(.*?)(\W*)$/.exec(w);
-    return [...(before.replace('#', '') ? [''] : []), ...(word ? [word] : []), ...(after ? [''] : [])];
-  });
+  // The words, with '' wherever punctuation or a symbol parts two of them, spaced or not.
+  const words = rest.replace(/`/g, ' ').replace(MERGED, ' , ').replace(READ_COMMAND, ' desk-report ').replace(/[,;!&]|\.(?=[A-Z][a-z])/g, ' , ')
+    .split(/\s+/).filter(Boolean).flatMap((w) => {
+      const [, before, word, after] = /^(\W*)(.*?)(\W*)$/.exec(w);
+      return [...(before.replace('#', '') ? [''] : []), ...(word ? [word] : []), ...(after ? [''] : [])];
+    });
+  const at = (i) => (words[i] ?? '').toLowerCase();
   return words.every((word, i) => {
-    const w = word.toLowerCase().replace(/['’]s$/, '');
-    const prev = (words[i - 1] ?? '').toLowerCase(), next = (words[i + 1] ?? '').toLowerCase();
+    const w = at(i).replace(/['’]s$/, '');
+    const place = { before: at(i - 2), prev: at(i - 1), next: at(i + 1) };
     if (!w || READ_WORDS.has(w)) return true;
-    if (w === 'run') return RUN_LEAD.test(prev) && RUN_NEXT.test(next);
-    if (NOUNS.has(w)) return NOUN_LEAD.test(prev);
-    if (/\d|\w[._]\w/.test(w)) return true; // an id, a number, a file, a URL
+    if (Object.hasOwn(PLACED, w)) return PLACED[w](place) || (w !== at(i) && FIRM.test(place.prev)); // "the merge's"
+    if (IDENTIFIER.test(w)) return true;
     if (/[-/]/.test(w)) return w.split(/[-/]/).every((x) => READ_WORDS.has(x));
-    return /^[A-Z][a-z]+$/.test(word) && (NOUN_LEAD.test(prev) || /^(?:scheduled|nightly|daily|two|three)$/.test(prev)) && RUN_THINGS.test(next); // a workflow's name
+    return /^[A-Z][a-z]+$/.test(word) && (FIRM.test(place.prev) || /^(?:scheduled|nightly|daily|two|three)$/.test(place.prev)) && RUN_THINGS.test(place.next); // a workflow's name
   });
 }
 
