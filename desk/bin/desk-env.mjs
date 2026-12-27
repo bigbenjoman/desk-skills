@@ -459,11 +459,11 @@ function parseConfigText(path, text) {
   for (const { section, sub, header, cells, label, declared } of table.rows) {
     if (TABLE_IDS.has(`${section}/${sub}`)) { (parsed.tables[`${section}/${sub}`] ??= []).push(cells); continue; }
     const keyCol = header.indexOf('key');
-    const items = cellItems(cells[settingCol(header)] ?? '');
+    const cell = cells[settingCol(header)] ?? '', items = cellItems(cell);
     const s = parsed.sections[section];
     if (declared) parsed.rows.push({ section, byKey: header[0] === 'key', id: norm(label), label });
-    // `value` is the first item (what every single-valued row means); `items` is every backtick span.
-    const entry = { value: items[0], items };
+    // `value` is the first item (what every single-valued row means); `items` is every backtick span; `cell` is as written.
+    const entry = { value: items[0], items, cell };
     if (keyCol >= 0) { const k = norm(cells[keyCol] ?? ''); if (k) s.byKey[k] = entry; }
     else { const n = norm(cells[0] ?? ''); if (n) s.byName[n] = entry; }
   }
@@ -2011,6 +2011,8 @@ function configPathOf(slug, root) {
 const otherConfig = (slug, root) => ({ ...parseConfigFile(configPathOf(slug, root)), slugOf: slug });
 // A row from another repo's config, by slug: desk-q reads every repo's cap. Unset is null.
 export const repoConfigValue = (slug, id, root = deskConfigRoot()) => configValueIn(otherConfig(slug, root), id);
+// That row's value cell as written, its backticks and trailing note included, or null where the row is missing.
+export const repoConfigCell = (slug, id, root = deskConfigRoot()) => { const r = rowFor(id); return otherConfig(slug, root).sections[r.section]?.byName[norm(r.row)]?.cell ?? null; };
 // Every item of another repo's row, as configValues reads this repo's. Unset is null.
 export const repoConfigValues = (slug, id, root = deskConfigRoot()) => configValuesIn(otherConfig(slug, root), id);
 

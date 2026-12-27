@@ -827,6 +827,10 @@ import {
   followAwaits,
 } from './pass/follow-steps.mjs';
 import {
+  checkWait,
+  decideFollowWaits,
+} from './pass/follow-waits.mjs';
+import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
@@ -3564,7 +3568,7 @@ function recordAnswer(key, text, at, by) {
     given: answerDecision({ text, by, at }) });
   if (!rulingPlaced(r)) report.failed.push(`${key}: ${by}'s answer is in its briefing, but not in its Decisions (${r?.tracker?.why ?? r?.fileWhy ?? 'desk keeps no ticket file for it'})`);
 }
-runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, gate: gateLists, perm: E.permission, dry: DRY, passAt: PASS_AT, shOut, handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) }, report }));
+runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, gate: gateLists, openNow: () => prListsNow().openNow(), perm: E.permission, dry: DRY, passAt: PASS_AT, shOut, handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) }, report }));
 // The decision is pass/route-steps.mjs decideRouteSteps: a park, or the review gaps of a done ticket's open
 // PR, whose step config §4 People gives another role is routed to that person under §3 jira-route, and their
 // answer on the ticket brings it back. Every Jira read and write is one of the handlers below (route-step.mjs).
@@ -8732,6 +8736,13 @@ const FOLLOW_HANDLERS = {
 const FOLLOW_MINUTES = FOLLOW_TIMEOUT_MS / 60000;
 // The keys of queue `qx`'s tickets whose code is out, to when it went out, in ms.
 const followOut = (qx) => new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at)));
+// First the conditions steps wait on (pass/follow-waits.mjs), so one that holds makes its step due below.
+runSteps({
+  name: 'follow waits', decide: decideFollowWaits, report,
+  snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
+  handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
+    landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
+});
 const followActs = runPhase({
   name: 'follow steps',
   snapshot: () => {

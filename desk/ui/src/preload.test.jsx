@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { useRef } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
-import { HOVER_MS, PRELOAD_HEADER, preloadPaths, preloading, readsOf, resetPreload, useHoverPreload, usePreload } from './preload.js';
-import { client, INBOX_KEY } from './resources.js';
+import { HOVER_MS, PAGES_MAX, PRELOAD_HEADER, preloadPages, preloadPaths, preloading, readsOf, resetPreload, useHoverPreload, usePreload, useRowPages } from './preload.js';
+import { client, FRESH_MS, INBOX_KEY } from './resources.js';
 import { json, stubServer } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 
@@ -82,6 +84,83 @@ describe('preloadPaths', () => {
     await preloadPaths(s.get, ['/t/desk-skills/DS-1'], SNAP, new AbortController().signal);
     expect(preloading()).toBe(false);
     expect(preloading(Date.now() + 10 * 60_000)).toBe(true);
+  });
+});
+
+describe('DS-1977 AC1 the ticket pages of a list\'s rows on screen', () => {
+  const REPO = '/api/repos/acme__desk-skills';
+  const pages = (...keys) => ({ pages: Object.fromEntries(keys.map((key) => [key, { key, pr: null }])) });
+  const url = (...keys) => `${REPO}/tickets?keys=${keys.join(',')}`;
+  function List({ get, keys }) {
+    const box = useRef(null);
+    useRowPages(box, get, 'acme__desk-skills');
+    return <table ref={box}><tbody>{keys.map((k) => <tr key={k} data-preload={`/t/desk-skills/${k}`}><td>{k}</td></tr>)}</tbody></table>;
+  }
+  // Rows 40 px high in a 768 px window, scrolled `down` rows.
+  const layOut = (down) => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function rect() {
+    const i = [...document.querySelectorAll('[data-preload]')].indexOf(this) - down;
+    return { top: i * 40, bottom: i * 40 + 40 };
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it('are read together before any pointer, so the page opened draws from the copy held', async () => {
+    const s = server({ [url('DS-1', 'DS-2')]: pages('DS-1', 'DS-2') });
+    render(<List get={s.get} keys={['DS-1', 'DS-2']} />);
+    await waitFor(() => expect(held(API)).toEqual({ key: 'DS-1', pr: null }));
+    expect(s.urls()).toEqual([url('DS-1', 'DS-2')]);
+    expect(s.reads[0].headers[PRELOAD_HEADER]).toBe('1');
+    cleanup();
+    // Its own read never answers here, so what is drawn is what was held, on the first frame.
+    render(<TicketPage path="/t/desk-skills/DS-1" go={() => {}} snapshot={SNAP} get={() => new Promise(() => {})} />);
+    expect(document.querySelector('[data-pending], [aria-busy="true"]')).toBeNull();
+    expect(client.getQueryState([API]).fetchStatus).toBe('fetching');
+  });
+  it('are the 80 nearest the screen, those on it first, and once scrolled to the rest, none asked for twice', async () => {
+    layOut(5);
+    const keys = Array.from({ length: 100 }, (_, i) => `DS-${i + 1}`);
+    const s = server({});
+    const get = (u, o) => { s.get(u, o); return Promise.resolve(json(pages(...u.split('=')[1].split(',').slice(1)))); };
+    render(<List get={get} keys={keys} />);
+    await waitFor(() => expect(held(`${REPO}/tickets/DS-6`)).toBeTruthy());
+    const first = s.urls()[0].split('=')[1].split(',');
+    expect(first.length).toBe(80);
+    // Rows 5 to 25 touch the screen; the first of them the server left out.
+    expect(first.slice(0, 21)).toEqual(keys.slice(4, 25));
+    vi.restoreAllMocks();
+    layOut(80);
+    fireEvent.scroll(window);
+    await waitFor(() => expect(s.reads.length).toBe(2));
+    const rest = s.urls()[1].split('=')[1].split(',');
+    expect(new Set([...first, ...rest]).size).toBe(first.length + rest.length);
+    expect(rest).toContain('DS-100');
+  });
+  it('are asked for no more at once than the server answers, which refuses a longer list whole', () => {
+    // Read in a child, as the server's modules need Node.
+    const servers = execFileSync('node', ['--input-type=module', '-e', "import { PAGES_MAX } from '../bin/desk-ui-preload.mjs'; console.log(PAGES_MAX);"], { encoding: 'utf8' });
+    expect(PAGES_MAX).toBe(Number(servers));
+  });
+  it('are read again once a minute, but not while the window is hidden', async () => {
+    vi.useFakeTimers();
+    const s = server({ [url('DS-1')]: pages('DS-1') });
+    render(<List get={s.get} keys={['DS-1']} />);
+    await vi.advanceTimersByTimeAsync(FRESH_MS + 1000);
+    expect(s.reads.length).toBe(2);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(FRESH_MS);
+    expect(s.reads.length).toBe(2);
+    hidden.mockRestore();
+  });
+  it('a row the pointer rests on while they are read waits for them, and reads no page of its own', async () => {
+    let answer;
+    const s = server({});
+    const get = (u, o) => (u === url('DS-1') ? (s.get(u, o), new Promise((ok) => { answer = () => ok(json(pages('DS-1'))); })) : s.get(u, o));
+    const { signal } = new AbortController();
+    const rows = preloadPages(get, 'acme__desk-skills', ['DS-1'], signal);
+    const hovered = preloadPaths(get, ['/t/desk-skills/DS-1'], SNAP, signal);
+    await waitFor(() => expect(answer).toBeTruthy());
+    answer();
+    await Promise.all([rows, hovered]);
+    expect(s.urls()).toEqual([url('DS-1')]);
   });
 });
 

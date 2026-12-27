@@ -277,8 +277,8 @@ const fixedArgs = readFileSync(join(T, 'fake-claude-argv'), 'utf8').trim().split
 t('DS-1856 a Claude reviewer asks for the newest Opus', [c.code, c.message, fixedArgs[fixedArgs.indexOf('--model') + 1]], [0, 'FINDINGS', 'opus']);
 t('DS-1856 the reviewer keeps only approved model families', JSON.parse(fixedArgs[fixedArgs.indexOf('--settings') + 1]).availableModels, ['opus', 'sonnet', 'haiku']);
 c = await claudeReviewCall({ prompt: 'x', cd: repo, model: 'opus', timeout: 5, bin: recorder('fake-fable', 'claude-fable-9') });
-t('DS-1907 a review Claude says ran on Fable is refused; the one above ran on an Opus desk has never seen', [c.code, c.message, /non-Fable/.test(c.refused)], [1, '', true]);
-const fakeNode = recorder('fake-node');
+t('DS-1907 a review Claude says ran on Fable is refused; the one above ran on an Opus desk has never seen', [c.code, c.message, c.mismatch], [77, '', 'ran claude-fable-9, not opus']);
+const fakeNode = recorder('fake-node', 'kimi-k3.1-pro');
 const keyDeny = ['Read(//keys/go7.key)', 'Read(//keys/go7.key/**)'];
 c = await claudeReviewCall({ prompt: 'Refute: a.ts:1', cd: repo, model: 'opus', effort: 'low', deny: keyDeny, timeout: 5, bin: 'claude', node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
 const goArgs = readFileSync(join(T, 'fake-node-argv'), 'utf8').trim().split('\n');

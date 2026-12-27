@@ -118,8 +118,8 @@ Its stdout is codex's final message alone. Exit 124 means it ran past
 the timeout in config §3b Codex review (`desk-env get codex-models`) and was ended: do not re-run it; the seat is
 `"status": "died", "reason": "timed out"`. Exit 75 means no Codex login could take the call, and
 nothing ran: do not re-run it either; the seat is `"status": "died"` with the reason it printed, as
-`"reason": "the Codex default, <name>, is not signed in"`. Exit 77 means codex's own session log names
-another model than the finder's (`codex ran <x>, not <y>`): whatever stdout holds, the seat failed. Do
+`"reason": "the Codex default, <name>, is not signed in"`. Exit 77 means codex's own session log (or a
+Claude or Go reviewer's own result) names another model than the finder's (`codex ran <x>, not <y>`, `claude ran <x>, not <y>`): whatever stdout holds, the seat failed. Do
 not re-run it or count its findings; the seat is `"status": "died", "reason": "ran <x>, not <y>"`.
 Every call on Codex prints `desk-codex: ran <model> at <effort>` (or that codex reported none): record
 that model as the results file's `codex.ran.finder` (the core's *The verdict*), or `null` where it

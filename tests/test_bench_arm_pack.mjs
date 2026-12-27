@@ -3,7 +3,7 @@
 // covers: desk/bin/bench-arm-pack.mjs desk/bin/bench.mjs desk/bin/bench-arm3.mjs desk/bin/bench-endpoint.mjs desk/bin/bench-report.mjs
 // Also every runner the bench registers (DS-1544): each, run against stub claude and codex binaries on
 // PATH, must give the command it starts every arm field the run key hashes, and keep the arm's system
-// text as the run's system.md. Desk modules load only once the environment points at scratch.
+// text as the run's system.md; the Fable runner, which no arm may use, must start nothing. Desk modules load only once the environment points at scratch.
 import { mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, chmodSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
@@ -113,6 +113,7 @@ chmodSync(fake, 0o755);
 const runDir = join(dir, 'run');
 mkdirSync(runDir);
 const opts = { budget: '1', timeout: 30 };
+writeFileSync(join(dir, 'settings.json'), '{}');
 runClaude(task, { ...plain, system: 'THE PACK' }, dir, join(dir, 'settings.json'), opts, runDir, { command: [process.execPath, fake] });
 let argv = JSON.parse(readFileSync(join(dir, 'argv.json'), 'utf8'));
 const at = argv.indexOf('--append-system-prompt-file');
@@ -143,9 +144,9 @@ const registered = new Set(benchArms.map((a) => a.runner ?? runClaude));
 const BRIEF = 'You are working ticket t1 in a sandbox checkout with no desk config. Work the task below directly.';
 const ARM_FIELDS = { effort: 'high', system: BRIEF };
 const RUNNERS = {
-  runClaude: { run: runClaude, tool: 'claude', arm: { name: 'claude-arm', model: 'model-under-test' } },
+  runClaude: { run: runClaude, tool: 'claude', arm: { name: 'claude-arm', model: 'opus' } },
   runCodex: { run: runCodex, tool: 'codex', arm: { name: 'codex-arm', model: 'gpt-6.1-sol' } },
-  runFable: { run: runFable, tool: 'claude', arm: { name: 'fable', model: 'model-under-test' } },
+  runFable: { run: runFable, tool: null, arm: FABLE_ARM },
   runEndpoint: { run: runEndpoint, tool: 'claude', arm: { ...epArm, model: 'kimi/model-under-test' } },
 };
 t('AC3 every runner the bench registers is walked', [...registered].map((f) => f.name).sort().join(' '), Object.keys(RUNNERS).sort().join(' '));
@@ -162,6 +163,11 @@ for (const [name, { run, tool, arm }] of Object.entries(RUNNERS)) {
   mkdirSync(wt);
   writeFileSync(join(runIn, 'settings.json'), '{}');
   const full = { ...arm, ...ARM_FIELDS };
+  if (!tool) {
+    const why = throws(() => run(task, full, wt, join(runIn, 'settings.json'), opts, join(runIn, 'out'), { env: { ...process.env } }));
+    t(`DS-2004 AC3 ${name} is refused and starts nothing`, `${/^Worker held: /.test(why)} ${readFileSync(stubLog, 'utf8').length}`, 'true 0');
+    continue;
+  }
   const r = run(task, full, wt, join(runIn, 'settings.json'), opts, join(runIn, 'out'), { env: { ...process.env } });
   const call = readFileSync(stubLog, 'utf8').trim() ? lastCall() : { tool: null, args: [] };
   t(`AC3 ${name} ran ${tool}`, `${call.tool}${r.ok === false ? ` (${r.why})` : ''}`, tool);

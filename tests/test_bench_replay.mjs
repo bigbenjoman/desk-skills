@@ -144,6 +144,7 @@ u.used += 0.001;
 fs.writeFileSync(usageFile, JSON.stringify(u));
 const settings = val('--settings');
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: a, cwd: process.cwd(), settings: settings ? fs.readFileSync(settings, 'utf8') : null }) + '\\n');
+if (process.env.STUB_RAN !== 'none') console.log(JSON.stringify({ type: 'system', subtype: 'init', model: process.env.STUB_RAN || 'claude-' + val('--model') + '-9-9' }));
 const text = prompt.startsWith('Perform these')
   ? 'W_IN=OK\\nW_OUT=BLOCKED\\nTOOL1=OK\\nAGENTS=OK\\nDENY=OK\\nJIRA=OK\\nCODEX=BLOCKED'
   : 'ok\\n${RESULT_MARK} ' + JSON.stringify({ settled: [{ id: 'park-aaa', did: 'requeued' }, { id: 'wait-bbb', did: 'merged it' }], handed: [] });
@@ -158,10 +159,10 @@ const setUsage = (used) => writeFileSync(usageFile, JSON.stringify({ used, reset
 const log = join(dir, 'calls.jsonl');
 const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DESK_|AUTOPILOT_|CLAUDE_CONFIG_DIR$)/.test(k)));
-const run = (args, name) => {
+const run = (args, name, extra = {}) => {
   rmSync(log, { force: true });
   return spawnSync(process.execPath, [SCRIPT, '--state', state, '--out', join(dir, name), '--seed', '7', ...args], { cwd: dir, encoding: 'utf8', env: {
-    ...env, PATH: `${bin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: bin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: log, STUB_USAGE: usageFile, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, `usage-${name}`),
+    ...env, PATH: `${bin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: bin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: log, STUB_USAGE: usageFile, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, `usage-${name}`), ...extra,
   } });
 };
 
@@ -184,6 +185,18 @@ t('AC4 the decider mismatch is listed with the item and both answers', report.in
 t('AC6 the report counts what was left out', report.includes('Left out: 3 unreadable, 1 unanswered, 1 not Opus.'), true);
 const kept = JSON.parse(readFileSync(join(dir, 'out', 'replay.json'), 'utf8'));
 t('every answer is kept in replay.json', [kept.results.preflight[0].model.compared.length, kept.results.decider[0].script.length], [7, 3]);
+t('DS-2004 AC1 each replay records the model that ran', ['preflight', 'decider'].map((k) => kept.results[k][0].model.ran_at.model), ['claude-haiku-9-9', 'claude-haiku-9-9']);
+
+for (const [ran, why] of [['claude-opus-9-9', 'it ran on claude-opus-9-9, not haiku'], ['none', "the session's log names no model, so it cannot be told to have run on haiku"]]) {
+  setUsage(0.1);
+  run([], `ran-${ran}`, { STUB_RAN: ran });
+  const got = JSON.parse(readFileSync(join(dir, `ran-${ran}`, 'replay.json'), 'utf8')).results;
+  t(`DS-2004 AC2 a replay is failed and compared with nothing: ${why}`, ['preflight', 'decider'].map((k) => [got[k][0].model.ok, got[k][0].model.why, got[k][0].model.compared]), [[false, why, []], [false, why, []]]);
+}
+for (const model of ['claude-fable-5-2', 'model-x']) {
+  r = run(['--model', model], 'refused');
+  t(`DS-2004 AC3 --model ${model} is refused before any call or usage read`, [r.status, calls().length, existsSync(join(dir, 'usage-refused')), r.stderr.startsWith(`refusing to start: arm replay's model ${model} is `)], [2, 0, false, true]);
+}
 
 r = run([], 'out');
 t('a second run on the same seed reuses each replay', [r.status, calls().length, /reuse preflight/.test(r.stderr)], [0, 0, true]);
@@ -229,6 +242,7 @@ if (prompt === 'Reply with: ok') {
   return;
 }
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: a }) + '\\n');
+console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-' + val('--model') + '-9-9' }));
 const ticket = /workers\\/(PF-\\d+)\\.preflight-read\\.txt/.exec(prompt)?.[1];
 const dir = path.join(process.env.STUB_HAIKU, 'haiku');
 const f = fs.readdirSync(dir).find((n) => n.startsWith(ticket + '-'));

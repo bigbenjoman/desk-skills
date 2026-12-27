@@ -453,6 +453,7 @@ import {
   followWho,
   settled,
 } from './follow-steps.mjs';
+import * as FW from './follow-waits.mjs';
 import {
   FAILED,
   evaluateGate,
@@ -973,7 +974,7 @@ const PR_DONE = 'if you settled it on GitHub yourself, done reads the PR there a
 function feedbackOf(r, t, stuck, reads) {
   const w = prWhy(r, t) ?? {};
   return feedbackItem(t, { why: one(stuck?.why ?? ''), note: w.code === 'feedback' ? one(w.text) : null, repaired: REPAIRED, then: thenMerge(r),
-    me: repoConfigValue(r.slug, 'github-handle'), codeReviewer: repoConfigValue(r.slug, 'code-reviewer'),
+    me: repoConfigValue(r.slug, 'github-handle'), codeReviewer: SO.peopleRow(r.slug, 'code-reviewer'),
     reviews: reads ? () => { try { return reads.pr(r, t.result.pr, ',reviews')?.v?.reviews ?? null; } catch { return null; } } : null });
 }
 // A draft fix-tries.mjs captureTry left stuck: the screenshots still not taken, then what its worker said.
@@ -1720,12 +1721,12 @@ function gateHeld(r, t, s, reads = null) {
 // checker (pass/follow-steps.mjs), which runs a step only once needs-you would list it.
 export const followGateHeld = (slug, q, t, s) => gateHeld({ slug, q }, t, s).held;
 // A ticket's steps split by their gates: `ready` listed now (each with its note, `checked` where it is a
-// checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet. A step a
-// checker passed is neither, nor is one not due yet (follow-steps.mjs followDelayMs after the code went
-// out), nor a runnable one not yet passed or failed while its checker runs (up to FOLLOW_TIMEOUT_MS) or,
-// for FOLLOW_WAIT_MS after it fell due, is still to.
+// checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet, and `later`
+// ({ s, due, on }) one its delay (follow-steps.mjs followDelayMs) or condition (follow-waits.mjs) holds back. A step
+// a checker passed is none, nor a runnable one not yet passed or failed while its checker runs (up to
+// FOLLOW_TIMEOUT_MS) or, for FOLLOW_WAIT_MS after it fell due, is still to.
 function followSplit(r, t, now = Date.now(), reads = null) {
-  const ready = [], waiting = [];
+  const ready = [], waiting = [], later = [];
   const labels = personStepLabels(r.slug);
   const out = timeOf(outAt(r.q, t)) ?? now;
   const running = !!t.follow_run && now - Date.parse(t.follow_run.started) < FOLLOW_TIMEOUT_MS;
@@ -1735,20 +1736,21 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     const c = checkOf(t, s);
     if (c?.result === 'pass') continue;
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
-    const found = settled(c) || broken(c);
-    if (!found && !followDue(s, out, now)) continue;
-    const waited = now - followDueAt(s, out) >= FOLLOW_WAIT_MS;
+    const found = settled(c) || broken(c), hold = found ? null : FW.followHold(t, s, out, now), due = followDue(s, out, now);
+    if (!found && (!due || hold?.waiting)) { later.push({ s, due: due ? null : followDueAt(s, out), on: hold?.on }); continue; }
+    const waited = now - followDueAt(s, out, FW.metAt(t, s)) >= FOLLOW_WAIT_MS;
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
     // A step a checker ran stays its own, whatever the labels read now.
-    const checked = found || followKind(s, labels) === 'runnable';
+    const checked = found || (!hold && followKind(s, labels) === 'runnable');
     const runnable = checked && !found;
     if (runnable && (running || !waited)) continue;
-    const note = runnable ? [g.note, 'no follow-step checker has passed or failed it yet'].filter(Boolean).join('; ') : g.note;
+    const note = [g.note, hold?.note, runnable && 'no follow-step checker has passed or failed it yet'].filter(Boolean).join('; ') || null;
     ready.push({ s, note, on: g.on, at: g.at, checked, ...(found ? { failed: c } : {}) });
   }
-  return { ready, waiting };
+  return { ready, waiting, later };
 }
+const waitingSteps = (b, now, reads) => followsOf(b).flatMap((t) => (({ waiting, later }) => [...later, ...waiting.map((s) => ({ s, on: `${GATE_WORDS[s.after]} its merge` }))].map((x) => FW.waitingRow(b.word, t, x)))(followSplit(b, t, now, reads))); // batch b's held-back steps
 // A merged PR whose kept status names criteria its review left for after the merge, which the pass has
 // not made follow-on steps yet (pass.mjs post_merge_read), is held off the list until it has: its item
 // would gain them after the person saw it, and done would take them as run unseen.
@@ -1761,12 +1763,12 @@ const gatedFollow = (t) => t.follow_on.some((s) => gateOf(s) !== 'merge');
 // gate that opens after the list was read is a new item rather than one taken as run unseen. A checker's
 // step is an item of its own, `…:checked:<id>` (stepId), listed as soon as it failed or went unrun: its
 // result comes in on its own time, and would otherwise join an item the person was already shown. So, for
-// the same reason, is a person's step that waits a set time after the merge (followDelayMs), `…:later:<id>`.
+// the same reason, is a person's step that waits a set time after the merge or on a condition, `…:later:<id>`.
 const stepId = (s) => createHash('sha1').update(String(s.step)).digest('hex').slice(0, 6);
 // And so is one needing credentials §4 says the person lacks, `…:access:<id>`, as it is another person's.
 function followItems(r, reads = null, register = readRegister(r.stateDir)) {
-  const ownItem = (x) => (x.checked ? 'checked' : followDelayMs(x.s) > 0 ? 'later' : SO.needsAccess(r.slug, x.s.step, x.s) ? 'access' : null);
   const items = followsOf(r).flatMap((t) => {
+    const ownItem = (x) => (x.checked ? 'checked' : followDelayMs(x.s) > 0 || FW.waitCond(t, x.s) ? 'later' : SO.needsAccess(r.slug, x.s.step, x.s) ? 'access' : null);
     const { ready, waiting } = followSplit(r, t, Date.now(), reads);
     const groups = GATES.flatMap((g) => {
       const here = ready.filter((x) => gateOf(x.s) === g);
@@ -3700,7 +3702,7 @@ const actionJson = (i, [action, why, note]) => ({ action, recommended: why != nu
 // does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
 // the items that need the person; `for_session` the follow items a session can do (forSession), which
 // `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
-// `only`, an item key, lists only the items keyed so (collect's `only`). `put_off_items`: those put off.
+// `only`, an item key, lists only the items keyed so (collect's `only`). `put_off_items`: those put off; `waiting_steps`: follow steps not due yet, in no count.
 // `asksOf(items, { now })`, where given, is what `asks` holds (--asks).
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS, only = null, asksOf = null } = {}) {
   NM.forgetFacts();
@@ -3720,7 +3722,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i) && !forInfo(i)).length, for_session: c.items.filter((i) => forSession(i) && !forInfo(i)).length, fyi: c.items.filter(forInfo).length, put_off: c.putOff, items: c.items.map(json), put_off_items: c.offList.map(NYOff.offJson),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     flaky: c.flaky.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
-    waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
+    waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })), waiting_steps: batches.flatMap((b) => waitingSteps(b, now, reads)),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
     checking: claimedChecks(c, followItems, now).map(claimedJson),
     claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
