@@ -122,11 +122,21 @@ export function findingText(x) {
 export const findingsLine = (findings) => (findings.length === 1 ? findingText(findings[0])
   : findings.map((x, i) => `(${i + 1}) ${findingText(x)}`).join('; '));
 
-// A GitHub login a §4 People row names: `Name (login)` or `@login`. null for none.
+// A GitHub login a §4 People row names: `@login` or `Name (login)`, the login in backticks or not, after the
+// word GitHub or not, and the brackets escaped or not. null for none.
 export function peopleLogin(row) {
   const s = String(row ?? '');
-  const m = /@([A-Za-z\d-]+)/.exec(s) ?? /\(([A-Za-z\d-]+)\)/.exec(s);
-  return m && isLogin(m[1]) ? m[1] : null;
+  const m = /@([A-Za-z\d-]+)/.exec(s) ?? /\(\s*(?:GitHub(?![A-Za-z\d-])[:\s]*)?`?([A-Za-z\d-]+)`?\s*\\?\)/i.exec(s);
+  return m && isLogin(m[1]) && !/^github$/i.test(m[1]) ? m[1] : null;
+}
+// A §4 People row's text: its value `v`, or, where that names no login, its cell as written (`cell()`) up to the
+// last login in brackets there, less the backticks. In `Name` (GitHub `login`) the brackets read as a note, and
+// not as the value.
+const LOGIN_NOTE = /\(\s*(?:GitHub(?![A-Za-z\d-])[:\s]*`?@?[A-Za-z\d-]+`?|`@?[A-Za-z\d-]+`|@[A-Za-z\d-]+)\s*\\?\)/gi;
+export function peopleText(v, cell) {
+  if (v == null || peopleLogin(v)) return v;
+  const whole = String(cell() ?? ''), last = [...whole.matchAll(LOGIN_NOTE)].at(-1);
+  return last ? whole.slice(0, last.index + last[0].length).replace(/`/g, '').trim() : v;
 }
 // The person to hand the step to: one a review body's own text @-mentions (the reviewer waits on them),
 // else the §4 People code reviewer's login; never the reviewer itself or `me` (§1 GitHub handle).

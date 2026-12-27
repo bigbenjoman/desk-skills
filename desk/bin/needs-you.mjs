@@ -972,7 +972,7 @@ const PR_DONE = 'if you settled it on GitHub yourself, done reads the PR there a
 function feedbackOf(r, t, stuck, reads) {
   const w = prWhy(r, t) ?? {};
   return feedbackItem(t, { why: one(stuck?.why ?? ''), note: w.code === 'feedback' ? one(w.text) : null, repaired: REPAIRED, then: thenMerge(r),
-    me: repoConfigValue(r.slug, 'github-handle'), codeReviewer: repoConfigValue(r.slug, 'code-reviewer'),
+    me: repoConfigValue(r.slug, 'github-handle'), codeReviewer: SO.peopleRow(r.slug, 'code-reviewer'),
     reviews: reads ? () => { try { return reads.pr(r, t.result.pr, ',reviews')?.v?.reviews ?? null; } catch { return null; } } : null });
 }
 // A draft fix-tries.mjs captureTry left stuck: the screenshots still not taken, then what its worker said.
