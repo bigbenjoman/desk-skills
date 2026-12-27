@@ -224,6 +224,30 @@ node ~/.claude/desk/bin/bench-build.mjs --set <tasks.json> --pr <owner/name>#<n>
 {"tasks": [{"id": "names-the-ticket", "prompt": "…", "checks": [{"name": "title has the key", "matches": "DS-[0-9]+"}]}]}
 ```
 
+**`bench-calibrate.mjs`** makes a task set that can tell a good model from a weak one. A set Opus mostly
+fails ranks nobody, so `run` has Opus try every task three times at medium effort and keeps the ones it
+passed at least twice. They are saved as `calibrated/v<n>.json` beside the task set, with each task left
+out and why. A try that failed (timed out or errored) is not a pass. A saved version is never rewritten:
+a calibration that comes out different saves the next one. Where the budget or the weekly cap stops it
+before every try has run, nothing is saved. The same command goes on from where it stopped, trying
+failed runs again:
+
+```
+node ~/.claude/desk/bin/bench-calibrate.mjs run --tasks <tasks.json> --max-budget-usd <usd> [--total-budget-usd 5] \
+  [--timeout 1800] [--seed <n>] [--fresh]
+node ~/.claude/desk/bin/bench-calibrate.mjs compare --tasks <set dir>/calibrated/v<n>.json --arm <name>=<model>[:<effort>] [--arm …] \
+  --max-budget-usd <usd> [--total-budget-usd 5] [--timeout 1800] [--seed <n>] [--plans <file>] [--providers <file>] [--fresh]
+```
+
+`compare` runs Opus beside each model you name, once per task, all on that one version. Opus runs afresh:
+the calibration runs chose the tasks, so they would flatter it. An arm that names no effort runs at
+medium. With fewer than 20 tasks in the set it runs nothing, and the report says the bench cannot
+judge; it says so too when fewer than 20 tasks were scored on every arm. A set whose tasks or hidden
+tests have changed since it was saved is refused.
+
+Each calibration and comparison has a folder of its own under `calibrated/`, which `--fresh` starts
+again. Neither adds a line to `bench-results.jsonl`, so no model goes live on a comparison alone.
+
 **`bench-blind.mjs`** turns a bench run into blind scoring sheets. `export` reads the output
 folder's `run.json` and writes, under `<out>/blind`, one Markdown sheet per task in `sheets/`: the
 ticket text, the rubric (`desk/bin/bench-rubric.md`, or `--rubric <file>`) and every arm's diff
@@ -296,8 +320,8 @@ node ~/.claude/desk/bin/phase0-report.mjs --days 7 > <out>/phase0-baseline.txt
 node ~/.claude/desk/bin/bench-report.mjs --tasks <tasks.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>] [--baseline-arm <arm>]
 ```
 
-Each report written also appends one line to `bench-results.jsonl` in the desk usage dir, beside
-`bench-quota.jsonl`. The line names the report and its plan table, and holds each arm's tasks run,
+Each report written, except one on a calibrated set, also appends one line to `bench-results.jsonl` in
+the desk usage dir, beside `bench-quota.jsonl`. The line names the report and its plan table, and holds each arm's tasks run,
 accepted, rejected and failed, pass rate, £ per accepted task and blind score. The pass rate is
 accepted of every run accepted, rejected or failed, so a run that timed out counts against it. An
 OpenCode Go arm's £ per accepted task measures each `usd` window on its plan row by the dollars each

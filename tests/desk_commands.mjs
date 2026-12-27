@@ -32,6 +32,7 @@ export const COMMANDS = Object.freeze({
   'bench-arm3.mjs': { '': W },
   'bench-blind.mjs': { export: W, judge: W, join: W },
   'bench-build.mjs': { '': W },
+  'bench-calibrate.mjs': { run: W, compare: W },
   'bench-pr-text.mjs': { '': W, report: W },
   'bench-quota.mjs': { settle: W },
   'bench-replay.mjs': { '': W },
@@ -409,7 +410,7 @@ export const EXEMPT = Object.freeze({
   ...Object.fromEntries([
     'bench-arm-pack.mjs', 'bench-arm1.mjs', 'bench-arm2.mjs', 'bench-arm2.mjs seed', 'bench-arm2.mjs report',
     'bench-arm2.mjs mark', 'bench-arm3.mjs', 'bench-blind.mjs export', 'bench-blind.mjs judge', 'bench-blind.mjs join',
-    'bench-build.mjs', 'bench-pr-text.mjs', 'bench-pr-text.mjs report', 'bench-quota.mjs settle', 'bench-replay.mjs',
+    'bench-build.mjs', 'bench-calibrate.mjs run', 'bench-calibrate.mjs compare', 'bench-pr-text.mjs', 'bench-pr-text.mjs report', 'bench-quota.mjs settle', 'bench-replay.mjs',
     'bench-report.mjs', 'bench-test-output.mjs', 'bench.mjs', 'finder-eval.mjs', 'model-router-classify.mjs', 'model-router-observe.mjs',
     'model-router-paid.mjs run', 'model-router-trial.mjs prepare', 'model-router-trial.mjs run',
     'model-router-trial.mjs report', 'model-router-trial.mjs freeze', 'model-router.mjs', 'model-trial.mjs build', 'model-trial.mjs run', 'model-trial.mjs report', 'quota-calib.mjs run',

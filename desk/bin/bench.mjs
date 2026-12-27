@@ -73,7 +73,7 @@ import { runItem } from './baseline.mjs';
 import { nearestDir, takesFiles } from './test-scope.mjs';
 import { HOME, endpointModelWhy, lockDir, otherRepoEnv, parseConfigFile, repoConfigDir, slugOf } from './desk-env.mjs';
 import * as Q from './bench-quota.mjs';
-import { loadPlans, notComparable, SCORED } from './bench-report.mjs';
+import { calibrationOf, loadPlans, notComparable, SCORED } from './bench-report.mjs';
 import { endpointArms, providersPath } from './bench-endpoint.mjs';
 import { endpointRow, isEndpointKind } from './endpoint-subscriptions.mjs';
 import { seededRandom } from './seeded-random.mjs';
@@ -512,12 +512,14 @@ export function spendGuard({ settings, ledger, budget, total, log, plans }) {
 
 // Runs every task on every arm and writes run.json under the output folder. A caller that chose the
 // tasks itself passes them as `taskList`, the ones it left out (with why) as `leftOut`, and any more
-// paths no arm may read as `secrets`.
+// paths no arm may read as `secrets`. run.json's `set` says which calibrated tasks these are (`set`, or
+// the task file's own version), for bench-report.mjs.
 export function runBench(opts, log = () => {}) {
   const settings = Q.quotaSettings();
   const ledger = Q.ledgerPath();
   log(Q.settingsLine(settings));
   const tasks = opts.taskList ?? loadBenchTasks(opts.tasks);
+  const set = opts.set ?? calibrationOf(opts.tasks);
   const repos = new Map();
   for (const t of tasks) {
     if (!repos.has(t.repo)) repos.set(t.repo, readRepo(t.repo));
@@ -566,7 +568,7 @@ export function runBench(opts, log = () => {}) {
   const path = join(out, 'run.json');
   const leftOut = opts.leftOut ?? [];
   const stops = [...armStops].map(([arm, why]) => ({ arm, why }));
-  writeFileSync(path, `${JSON.stringify({ seed: opts.seed, spent: guard.spent, quota: quotaReport, tasks: report, ...(leftOut.length ? { left_out: leftOut } : {}), ...(stops.length ? { arm_stops: stops } : {}) }, null, 2)}\n`);
+  writeFileSync(path, `${JSON.stringify({ seed: opts.seed, spent: guard.spent, quota: quotaReport, tasks: report, ...(leftOut.length ? { left_out: leftOut } : {}), ...(stops.length ? { arm_stops: stops } : {}), ...(set ? { set } : {}) }, null, 2)}\n`);
   return { path, report, quota: quotaReport, leftOut, armStops: stops };
 }
 
