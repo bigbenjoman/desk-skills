@@ -1,5 +1,5 @@
 // suite: second reruns (what each attempt of a rerun check failed on, the rule that skips a repeat, and its report)
-// layer: L2
+// layer: L1
 // covers: desk/bin/second-rerun.mjs desk/bin/pass/unfinished.mjs
 // The job lists and annotations are the shapes GitHub gave for this repo's run 52103025064, three attempts, on
 // 27 December 2026: a job carried into a later attempt has a new id and its old start time.
