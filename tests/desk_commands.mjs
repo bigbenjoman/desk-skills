@@ -240,6 +240,7 @@ export const COMMANDS = Object.freeze({
   'repo-templates.mjs': { status: R, diff: R, apply: W, check: W },
   'rereview-seats-report.mjs': { '': R },
   'rerun.sh': { '': W },
+  'review-cost-report.mjs': { '': R },
   'review-fingerprint.mjs': { '': R },
   'review-misses.mjs': { '': R },
   'review-post.mjs': { '': W },
