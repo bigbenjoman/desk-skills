@@ -43,7 +43,7 @@ const around = (usd) => usd * (1 + 0.04 * (jitter() - 0.5));
 function row(slug, arm, tid, o = {}) {
   seq += 1;
   return {
-    slug, batch: null, key: `T-${seq}`, type: 'Story', size: seq % 2 ? 'S' : 'M', admitted_at: at(-20), merged_at: at(-10), state: 'done',
+    slug, batch: null, key: `T-${seq}`, type: 'Story', size: seq % 2 ? 'S' : 'M', admitted_at: at(-20), merged_at: at(-14), state: 'done',
     cost: around(10), cost_complete: true, preflight_cost: 0.1, starts: 1, fix_tries: 0, parks: 0, parks_by_class: {},
     denials: 1, ci_reds: 0, start_records: [{ at: at(-19), desk_commit: `${seq % 2 ? 'a' : 'b'}`.repeat(40), claude_version: '2.4.1', lever_fp: null, system_bytes: 1000, prompt_bytes: 100 }],
     pin: { set: arm === 'on' || arm === 'adopted' ? ['wrappers'] : [], arms: { wrappers: arm }, trial_ids: { wrappers: tid }, fp: null }, pin_mismatch: false, ...o,
@@ -292,7 +292,7 @@ t('an arm with fewer merged tickets than the minimum holds, however many parked'
   const { costEstimate } = await import('../desk/bin/levers-evaluate.mjs');
   const REC = [[0,12.41,1,'S'],[0,7.83,1,'S'],[1,14.17,1,'M'],[1,12.39,1,'S'],[1,25.95,1,'M'],[1,32.93,1,'M'],[1,18.68,1,'S'],[0,15.44,1,'S'],[0,27.09,1,'S'],[1,21.19,0,'S'],[0,1.4,0,'M'],[1,3.44,0,'S'],[0,29.08,1,'M'],[0,44.5,0,'S'],[1,25.88,0,'M'],[1,0.29,0,'S'],[0,44.47,0,'M'],[0,57,0,'M'],[0,12.47,0,'M'],[0,22.26,0,'S'],[0,23.88,1,'S'],[1,19.49,1,'M'],[1,17.14,1,'S'],[0,22.3,1,'M'],[1,27.46,1,'M'],[1,17.65,1,'S'],[1,31.93,0,'M'],[1,0,0,'S'],[1,0,0,'M'],[1,25.48,1,'M'],[0,0,0,'S'],[1,0,1,'S'],[1,1.12,0,'S'],[0,5.17,0,'S'],[1,0.69,1,'S'],[1,0,0,'M'],[1,0,0,'S'],[0,0,0,'M'],[0,0,0,'S'],[0,0,0,'S'],[0,21.33,0,'M'],[1,0,0,'M'],[1,19.47,0,'M'],[0,0,0,'S'],[1,0,0,'S'],[0,0,0,'S'],[1,0,0,'M'],[1,17.91,0,'M'],[0,0,0,'S'],[1,19.06,0,'S'],[1,0,0,'M'],[1,0,0,'S'],[0,0,0,'M'],[0,0,0,'M'],[1,0,0,'S'],[0,0,0,'S'],[0,0,0,'S'],[0,0,0,'S'],[1,0,0,'S'],[0,0,0,'M'],[0,0,0,'M'],[1,0,0,'S'],[0,0,0,'S'],[1,0,0,'S'],[0,0,0,'S'],[1,0,0,'M'],[1,0,0,'M'],[0,11.86,0,'S'],[1,10.2,0,'S'],[0,9.1,0,'S'],[1,0,0,'S'],[1,0,0,'M'],[1,0,0,'M'],[0,0,0,'M'],[1,0,0,'S'],[0,10.1,0,'S'],[1,10.63,0,'S'],[1,0,0,'M'],[1,11.93,0,'S'],[0,18.45,0,'XS'],[0,9.83,0,'S'],[1,5.3,1,'S'],[0,4.84,0,'S']];
   const AR = 'acme__recorded';
-  const recRows = REC.map(([on, cost, m, size]) => row(AR, on ? 'on' : 'off', initial(AR), { cost, size, merged_at: m ? at(-10) : null, state: m ? 'done' : 'parked' }));
+  const recRows = REC.map(([on, cost, m, size]) => row(AR, on ? 'on' : 'off', initial(AR), { cost, size, merged_at: m ? at(-14) : null, state: m ? 'done' : 'parked' }));
   const allRead = costEstimate(recRows.map((r) => ({ ...r, on: r.pin.arms.wrappers === 'on' })), { seed: 's', scope: 'repo' });
   run([repo(AR, recRows)]);
   const ar = wrappersRow(AR);
@@ -2034,6 +2034,91 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const l6 = lineOf(S6);
   const misses = l6.guardrails.find((g) => g.name === 'shadow-misses');
   t('DS-1632 AC6 the arm\'s misses count against the shadow guardrail, which holds it for harm', [misses?.confirmed, misses?.missed, misses?.status, l6.decision, l6.reason_code], [40, 20, 'breached', 'hold', 'held_for_harm']);
+}
+
+// ---- DS-2031: acceptance is scored on every ticket 7 days after it is admitted ------------------------------------------
+{
+  const { leverLine, recount, timeEstimate, withFailures } = await import('../desk/bin/levers-evaluate.mjs');
+  const { guardrailStatus } = await import('../desk/bin/levers-view.mjs');
+  const { append: note } = await import('../desk/bin/ticket-ledger.mjs');
+  const acceptance = (x) => x.guardrails.find((g) => g.name === 'acceptance');
+  const open = (state, o = {}) => ({ merged_at: null, state, cost_complete: false, ...o });
+  const young = { admitted_at: at(-6), start_records: [] };
+  for (const arm of ['on', 'off']) {
+    // Beside 30 accepted tickets an arm, more on `arm` alone, a kind at a time.
+    const scored = (name, more) => {
+      const slug = `acme__aged-${name}-${arm}`;
+      run([repo(slug, [...arms(slug, initial(slug), 30, better.on, better.off), ...more.map((o) => row(slug, arm, initial(slug), o))])]);
+      const x = wrappersRow(slug);
+      return { x, ac: acceptance(x), mine: acceptance(x).tickets[arm], other: acceptance(x).tickets[arm === 'on' ? 'off' : 'on'] };
+    };
+    const plain = { accepted: 30, not_accepted: 0, pending: 0, failures: 0 };
+    const p = scored('pending', [{ ...young, merged_at: at(-5) }, { ...young, ...open('running') }, { ...young, ...open('parked') }]);
+    t(`DS-2031 AC1 tickets admitted 6 days ago, merged or not, are pending and in no rate (${arm} arm)`, [p.mine, p.other, p.ac.est], [{ ...plain, pending: 3 }, plain, 0]);
+    const n = scored('late', [open('running'), open('parked'), open('failed', { failed_at: at(-18) }), { merged_at: at(-11) }, { merged_at: at(-13) }]);
+    t(`DS-2031 AC2, AC3 merged on day 7 is accepted; still running, parked, failed or merged on day 9 is not (${arm} arm)`, [n.mine, n.other], [{ accepted: 31, not_accepted: 4, pending: 0, failures: 1 }, plain]);
+    t(`DS-2031 AC3 the open ticket counts in acceptance alone (${arm} arm)`, [Math.round(n.ac.est * 1e4) / 1e4, n.x.n.outcomes[arm], n.x.n[arm]], [arm === 'on' ? -0.1143 : 0.1143, 34, 32]);
+    t(`DS-2031 AC4 the printed line gives the count of failures (${arm} arm)`, leverLine(n.x, 'aged').includes(`${arm} 31 of 35 (0 pending, 1 failed)`), true);
+    // Moved to another batch on day 3 or 15, so admitted there afresh: the age is from the first admission.
+    const m = scored('moved', [{ first_admitted_at: at(-20), admitted_at: at(-17), merged_at: at(-11) }, { first_admitted_at: at(-20), admitted_at: at(-5), failed_at: at(-18), ...open('running') }]);
+    t(`DS-2031 AC3, AC4 a ticket moved between batches is scored from its first admission (${arm} arm)`, m.mine, { ...plain, not_accepted: 2, failures: 1 });
+    const c = scored('cloud', [open('running', { location: 'cloud', tokens: { input: null } })]);
+    t(`DS-2031 AC3 an open cloud ticket, whose usage is not captured yet, is not accepted (${arm} arm)`, c.mine, { ...plain, not_accepted: 1 });
+
+    // AC4: a failure a requeue cleared is read from the ledger, whichever way the ledger holds it.
+    const dir = join(T, `failures-${arm}`);
+    const say = (type, key, when, data) => note(dir, { type, batch: 'standing', key, at: at(when), data }, { by: 'test' });
+    const F = (key, o = {}) => ({ key, on: arm === 'on', admitted_at: at(-20), ...o });
+    say('failed', 'F-1', -18, { subtype: 'x' });
+    say('requeued', 'F-1', -17.9, {});
+    say('legacy_set', 'F-2', -18, { fields: { state: 'failed', failed: { why: 'preflight', at: at(-18) } } });
+    say('failed', 'F-3', -12, { subtype: 'x' });
+    say('failed', 'F-4', -21, { subtype: 'x' });
+    const failed = (rows, batches) => withFailures(rows, batches).filter((r) => r.failed_early).map((r) => r.key);
+    t(`DS-2031 AC4 a retried failure counts, in the ticket's 7 days alone, and its queue entry's where the ledger has none (${arm} arm)`,
+      [failed([F('F-1'), F('F-2'), F('F-3'), F('F-4'), F('F-5', { failed_at: at(-19) }), F('F-6')], [{ name: null, queue: join(dir, 'queue.json') }]), failed([F('F-1', { failed_at: at(-19) })], [])],
+      [['F-1', 'F-2', 'F-5'], ['F-1']]);
+
+    // AC6: `arm` merges the same share, 4 days later a ticket.
+    const slug = `acme__aged-slow-${arm}`;
+    const late = () => ({ merged_at: at(-14) });
+    const soon = () => ({ merged_at: at(-18) });
+    const both = arms(slug, initial(slug), 30, arm === 'on' ? late : soon, arm === 'on' ? soon : late);
+    run([repo(slug, [...both, row(slug, 'on', initial(slug), open('running')), row(slug, 'off', initial(slug), open('running'))])]);
+    const want = timeEstimate(both.map((r) => ({ ...r, on: r.pin.arms.wrappers === 'on' })), { seed: 's', scope: 'pooled' });
+    const x = wrappersRow(slug);
+    t(`DS-2031 AC6 an arm that merges the same share more slowly is level on acceptance, its time ratio as before (${arm} arm slow)`,
+      [acceptance(x).est, x.time.ratio, x.time.hours, x.time.n.on, x.time.n.off, x.time.ratio], [0, want.ratio, want.hours, 30, 30, arm === 'on' ? 5 : 0.2]);
+  }
+
+  // AC1: the pending tickets are not in acceptance's minimum sample, so a lever that would adopt waits for them.
+  const W = 'acme__aged-waiting';
+  run([repo(W, arms(W, initial(W), 30, (i) => ({ ...better.on(i), ...(i ? {} : { admitted_at: at(-6) }) }), () => ({ denials: 1 })))]);
+  const w = wrappersRow(W);
+  t('DS-2031 AC1 with 29 of 30 tickets old enough on an arm, acceptance is too early and the lever holds', [acceptance(w).status, acceptance(w).tickets.on, w.decision, w.reason_code],
+    ['too_early', { accepted: 29, not_accepted: 0, pending: 1, failures: 0 }, 'hold', 'adopt_conditions_unmet']);
+  t('DS-2031 AC1 the view reads the same sample, whatever the arms\' merged tickets', guardrailStatus(acceptance(w), 500, 30), 'too_early');
+  const WO = 'acme__aged-waiting-off';
+  run([repo(WO, arms(WO, initial(WO), 30, better.on, (i) => ({ denials: 1, ...(i ? {} : { admitted_at: at(-6) }) })))]);
+  const wo = wrappersRow(WO);
+  t('DS-2031 AC1 and so with the 29 on the off arm', [acceptance(wo).status, acceptance(wo).tickets.off, wo.decision, wo.reason_code, guardrailStatus(acceptance(wo), 500, 30)],
+    ['too_early', { accepted: 29, not_accepted: 0, pending: 1, failures: 0 }, 'hold', 'adopt_conditions_unmet', 'too_early']);
+  const none = 'acme__aged-none';
+  run([repo(none, arms(none, initial(none), 3, () => young, () => young))]);
+  t('DS-2031 AC1 with every ticket pending, acceptance has no figure yet', [acceptance(wrappersRow(none)).est, acceptance(wrappersRow(none)).status], [null, 'too_early']);
+  // At the maximum sample a lever only waiting for its tickets to age holds; one that fails otherwise reverts.
+  const atMax = (p_benefit) => decide({ state: 'trial', n: { on: 150, off: 150 }, minN: 30, maxN: 150, now: NOW, holdbackWeeks: 4, guardrails: [acceptance(w)],
+    mechanism: { metric: 'm', min_benefit: -0.25, est: -0.6, lo90: -0.7, hi90: -0.5, p_benefit }, cost: { ratio: 0.9, lo90: 0.8, hi90: 0.95 }, time: { ratio: 1, lo90: 0.9, hi90: 1.01, n: { on: 150, off: 150 } } });
+  t('DS-2031 AC1 at the maximum sample, too few scored tickets alone hold the lever rather than revert it', [atMax(1), atMax(0)].map((d) => [d.decision, d.reason_code]), [['hold', 'no_figure_yet'], ['revert', 'no_benefit_max_sample']]);
+  t('DS-2031 AC1 and it says what it waits for', atMax(1).next.needs, '30 tickets per arm admitted 7 or more days ago for acceptance');
+  // A hold for harm on acceptance cites the tickets it was scored on.
+  const H = 'acme__aged-harm';
+  run([repo(H, [...arms(H, initial(H), 30, () => ({}), () => ({})), ...Array.from({ length: 30 }, () => row(H, 'on', initial(H), open('running')))])]);
+  const h = wrappersRow(H);
+  t('DS-2031 AC3 a lever that leaves its tickets open is held for harm, on its scored tickets', [h.reason_code, h.reason.endsWith('(60 vs 30 tickets admitted 7 or more days ago)'), h.n.outcomes], ['held_for_harm', true, { on: 30, off: 30 }]);
+  // The evidence keeps the open tickets acceptance read, and a recount counts none of them.
+  const got = recount({ repos: [{ slug: H, name: 'h', state: stateOf(H) }], checkout: null, dryRun: true, root: join(T, 'pooled-recount'), fingerprints: FP, now: NOW, history: () => ({ levers: {}, notes: [] }) }).repos[0].counts.wrappers;
+  t('DS-2031 the evidence file holds the open tickets, and a recount leaves them out', [jsonl(join(stateOf(H), h.evidence_file)).filter((r) => r.open && r.state === 'running').length, got.before, got.after], [30, { on: 30, off: 30 }, { on: 30, off: 30 }]);
 }
 
 rmSync(T, { recursive: true, force: true });

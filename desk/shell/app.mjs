@@ -6,8 +6,9 @@
 // token file changes or the server restarts. A server that does not answer shows the unreachable card
 // and is tried again every few seconds.
 // The window is sandboxed with no Node, never leaves the server, opens no other window, and the page
-// can ask only for the preload's badge, notify, openExternal, onDeepLink, startServer, memory, restart
-// and the app's own preferences (prefs, setPref). Closing it hides it; quitting closes it.
+// can ask only for the preload's badge, notify, openExternal, onDeepLink, startServer, memory, restart,
+// firstFrame and the app's own preferences (prefs, setPref). Closing it hides it; quitting closes it.
+// It is made hidden, and comes on screen once its page or card is drawn, or at SHOW_MS if neither is.
 // Health's Restart Desk asks the server to restart, then calls restart: once the server has gone, this
 // app quits and opens again with RESTARTED among its arguments. That copy opens on Health, and says Desk
 // is restarting, in place of the unreachable card, until the server answers or RESTARTING_MS pass.
@@ -37,6 +38,9 @@ const RESTARTING_RETRY_MS = 1000;
 // How long Restart Desk waits for the server it asked to restart to go, and how often it looks. A server
 // building a model can take seconds to answer, so only PROBE_MS of silence reads as gone.
 const GONE_MS = 10 * 1000, GONE_EVERY_MS = 250, PROBE_MS = 5000;
+// How long an opened window may stay off screen waiting for its first frame. A server that has not answered
+// the sign-in by CARD_MS gets the unreachable card, so that is what the window shows by SHOW_MS.
+export const CARD_MS = 600, SHOW_MS = 900;
 // The glance (screen-spec §12): the popover's size, its page, and the global hotkey.
 export const HOTKEY = 'Control+Alt+D';
 export const POPOVER = { width: 320, height: 360 };
@@ -282,6 +286,9 @@ export function createShell(electron, {
   let route = null;        // the route a desk:// link opens, until the server's page takes it
   let listening = false;   // the page now in the window has asked for deep links
   let restarting = false;  // Restart Desk is waiting for the server to go, or this app is quitting for it
+  let drawn = false;       // the window has a page or a card drawn, so it can be shown at once
+  let wanted = false;      // the window was opened, and is shown once drawn
+  let showTimer = null;    // the limit on that wait
   let backBy = restarted ? now() + RESTARTING_MS : 0; // until then, a server that does not answer is restarting
 
   const fromServer = (url) => { try { return new URL(url).origin === origin; } catch { return false; } };
@@ -320,6 +327,13 @@ export function createShell(electron, {
     if ('dockBadge' in change) showBadge();
     if ('openAtLogin' in change) app?.setLoginItemSettings?.({ openAtLogin: next.openAtLogin === 'on', openAsHidden: true });
     return next;
+  });
+  // The server's page has drawn its first frame. ready-to-show cannot say so: it fires on the page's empty
+  // root, before the saved copy and the fonts it waits for are in.
+  ipcMain.handle('desk:first-frame', (e) => {
+    if (!fromPage(e) || view !== 'app') return false;
+    reveal();
+    return true;
   });
   // The server's page asks for deep links once it can open a route: it takes the one waiting, if any,
   // and later links are sent to it.
@@ -450,6 +464,7 @@ export function createShell(electron, {
     every(drain, OUTBOX_POLL_MS);
     app?.on?.('will-quit', () => beat(true));
   }
+  const showUnreachable = (n) => show('unreachable', { attempt: String(n), retry: String(Math.round(retryMs / 1000)) });
   function unreachable() {
     refusedToken = null; // the server that comes back is a new one: its refusal is worth one more try
     const left = backBy - now();
@@ -460,7 +475,7 @@ export function createShell(electron, {
       return;
     }
     attempt += 1;
-    show('unreachable', { attempt: String(attempt), retry: String(Math.round(retryMs / 1000)) });
+    showUnreachable(attempt);
     clearTimer(timer);
     timer = setTimer(connect, retryMs);
   }
@@ -547,16 +562,41 @@ export function createShell(electron, {
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   }
 
-  // `hidden`: opened at login, the window starts hidden behind the menu-bar icon (Settings · App).
+  function toFront() {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+  // The window has something drawn, or the wait for it is up: on screen, if it was opened.
+  function reveal() {
+    clearTimer(showTimer); showTimer = null;
+    drawn = true;
+    if (!wanted) return;
+    wanted = false;
+    toFront();
+  }
+  function showOnceDrawn() {
+    wanted = true;
+    showTimer ??= setTimer(() => {
+      if (!view) showUnreachable(attempt + 1); // the sign-in goes on: it loads the page, or counts this attempt
+      showTimer = setTimer(reveal, SHOW_MS - CARD_MS);
+    }, CARD_MS);
+  }
+
+  // `hidden`: opened at login, the window stays hidden behind the menu-bar icon (Settings · App).
   function open({ hidden = false } = {}) {
-    if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); return win; }
+    if (win) { if (drawn) toFront(); else showOnceDrawn(); return win; }
     win = new BrowserWindow({
-      width: 1280, height: 820, minWidth: 900, minHeight: 600, title: 'Desk', backgroundColor: '#09090b', show: !hidden,
+      width: 1280, height: 820, minWidth: 900, minHeight: 600, title: 'Desk', backgroundColor: '#09090b', show: false,
       // The page draws the 40 px title bar; the traffic lights sit in its left end.
       titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 14 },
       webPreferences,
     });
     harden(win);
+    drawn = false;
+    if (!hidden) showOnceDrawn();
+    // A card is drawn as soon as it is laid out; the server's page says so itself (desk:first-frame).
+    win.on('ready-to-show', () => { if (view && view !== 'app') reveal(); });
     // A new document from the server (a reload included) has not asked for links yet: one arriving now
     // waits for it. A navigation elsewhere is cancelled by `harden`, so the page stays and listens.
     win.webContents.on('did-start-navigation', (d, url, inPlace, isMain) => {
@@ -567,7 +607,7 @@ export function createShell(electron, {
     // Closing the window hides it, so it stays signed in and keeps the Dock badge and the popover
     // current; Open Desk brings it back where it was. Quitting closes it.
     win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
-    win.on('closed', () => { win = null; view = null; listening = false; clearTimer(timer); timer = null; });
+    win.on('closed', () => { win = null; view = null; listening = false; wanted = false; clearTimer(timer); timer = null; clearTimer(showTimer); showTimer = null; });
     if (backBy > now()) show('restarting'); // said from the window's first frame, not once a sign-in fails
     connect();
     return win;
