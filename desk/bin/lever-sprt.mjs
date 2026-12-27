@@ -53,12 +53,13 @@ const timeOf = (r) => {
 // Walks the rows `value(row)` gives a figure for (null skips one) in outcome order, adding each to the
 // per-arm sums and checking after each: `check(sums)` ->
 // { statistic, boundary, rule? }. `exposure(row)` is what a row's figure is counted over, one ticket
-// unless given (a rate's denominator, say); a row with none is skipped. `q` sums each figure's square
+// unless given (a rate's denominator, say); a row with none is skipped. `time(row)` is when its outcome
+// came in, as ms: its merge unless given. `q` sums each figure's square
 // over its exposure, so the dispersion is Pearson's about the arm's rate. The first check that reaches
 // its boundary crosses, and the test keeps that check's figures; otherwise it reads the last check's.
 //   -> { statistic, boundary, crossed, at, rule, checks, dispersion, n } (statistic null with no rows)
-function walk(rows, value, check, exposure = () => 1) {
-  const xs = rows.map((r, i) => ({ r, i, v: value(r), e: exposure(r), t: timeOf(r) }))
+function walk(rows, value, check, exposure = () => 1, time = timeOf) {
+  const xs = rows.map((r, i) => ({ r, i, v: value(r), e: exposure(r), t: time(r) }))
     .filter((x) => x.v != null && Number.isFinite(x.v) && Number.isFinite(x.e) && x.e > 0)
     .sort((a, b) => a.t - b.t || a.i - b.i);
   // `rOn` and `rOff` count the rows, which `nOn` and `nOff` do only when every exposure is one ticket.
@@ -82,12 +83,13 @@ function walk(rows, value, check, exposure = () => 1) {
 // The sequential test of a count per ticket (`value(row)`, null where not recorded) on rows carrying `on`:
 // the lever arm's rate at `ratio` times the off arm's (a number, or a function of the sums so far) against
 // an equal rate, divided by the dispersion unless `overdispersion` is false. `exposure(row)`, where
-// given, is what each row's count is over (a rate's denominator) in place of one ticket.
-export function sequentialTest(rows, { value, ratio, overdispersion = true, boundary = BOUNDARY, exposure }) {
+// given, is what each row's count is over (a rate's denominator) in place of one ticket, and `time(row)`
+// the order the rows are checked in, in place of their merges'.
+export function sequentialTest(rows, { value, ratio, overdispersion = true, boundary = BOUNDARY, exposure, time }) {
   return walk(rows, value, (s) => {
     const x = typeof ratio === 'function' ? ratio(s) : ratio;
     return { statistic: rateLlr(s, x) / (overdispersion ? dispersion(s) : 1), boundary };
-  }, exposure);
+  }, exposure, time);
 }
 
 // The sequential binomial test of a share on the lever arm's rows: `k(row)` of `n(row)` (a row with
