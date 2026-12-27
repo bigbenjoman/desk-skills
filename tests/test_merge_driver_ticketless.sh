@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: desk PRs no ticket owns (offline, fake gh)
 # layer: L3
+# budget: 190 DS-2018 (155 CPU s on one CI run, 2026-12-27, with its housekeeping loops, plus 20%)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: a PR the
 # pass recorded on the queue's ticketless_prs, with desk's fence or without it (DS-1460), merges when it is green and
 # clean-reviewed at its head, outside §4 Merge holds; red or with open
