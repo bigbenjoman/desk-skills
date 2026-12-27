@@ -309,8 +309,9 @@ held on it again, as one is once a blocker hold that took it over (a blocker lin
 
 **With no condition desk can read, hold it for capacity.** `queue.mjs hold <TICKET> --for "<why, and
 until when>" [--by <who>]` holds a queued or triaged ticket back to free capacity for other work. No
-pass, blocker or merge releases it: only `queue.mjs release <TICKET>`, which returns it to the state it
-was held from (a handed-off ticket resumes at its handoff stage). The pass shows it under
+pass, blocker or other ticket's merge releases it: only `queue.mjs release <TICKET>`, which returns it to
+the state it was held from (a handed-off ticket resumes at its handoff stage). Once its own PR has
+merged, the next pass ends the hold and records it done. The pass shows it under
 `HELD FOR CAPACITY`, desk-q lists it under Held by the orchestrator, and needs-you lists it apart,
 never as the person's. Holding it again updates the reason. Never park a ticket only to free capacity
 (`queue.mjs park … "held for …"`): a park is counted as needing the person.

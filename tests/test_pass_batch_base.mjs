@@ -60,8 +60,8 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('the failure is what the parks waiting on the base are told', state(as).baseNotSynced, 'the push to feat/x was refused');
   t('feature mode holds even a base that is not behind', state(sync(snap({ feature: true }), { behind: 0, sync: { ok: false, why: 'x' } })).baseHold, true);
   const noWt = sync(snap({ feature: true }), { worktree: { ok: false, why: 'git worktree add failed' } });
-  t('a base worktree that could not be made is a sync that could not run', j([waiting(noWt), state(noWt).baseHold, state(noWt).baseWt]),
-    j([['base sync: git worktree add failed — feature mode, so nothing spawns this pass'], true, null]));
+  t('a base worktree that could not be made is a sync that could not run', j([waiting(noWt), state(noWt).baseHold, state(noWt).baseWt, state(noWt).baseWtWhy]),
+    j([['base sync: git worktree add failed — feature mode, so nothing spawns this pass'], true, null, 'git worktree add failed']));
   t('and it runs no sync', types(noWt).includes('sync'), false);
 }
 

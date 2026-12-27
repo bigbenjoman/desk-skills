@@ -149,7 +149,7 @@
 // on-clean, on-all or keep sets the profile's lease-kinds row and restarts the trial for what stays in shadow. `step:<KEY>` is the repo's too: a step only the person takes, which every ticket
 // it names, in any of the repo's batches, waits on to merge (done records nothing; the pass reads the step from Jira).
 // `promotion:<n>` is a feature batch's: its promotion PR #<n>, still red once its check tries are spent,
-// listed above the follow items waiting on it (done records nothing; the next pass reads its checks again).
+// naming the children's PRs held on them, listed above the follow items waiting on it (done records nothing; the next pass reads its checks again).
 // `epic-review:<n>` is an epic batch's: its draft epic PR #<n>, out of review tries with no clean review,
 // naming the tickets held behind its epic key, or that it holds none (done records nothing; the next pass
 // reads its review and comments again, and it goes once the person's comment accepts its gaps).
@@ -214,7 +214,11 @@ import {
   readAsks,
   removeAsk,
 } from './asks.mjs';
-import { START_TRIES_MAX } from './base-fix.mjs';
+import {
+  START_TRIES_MAX,
+  heldOnBase,
+  promotionHolds,
+} from './base-fix.mjs';
 import { driverHolds } from './base-reads.mjs';
 import {
   MERGES_SHOWN,
@@ -453,6 +457,7 @@ import {
   followWho,
   settled,
 } from './follow-steps.mjs';
+import * as FW from './follow-waits.mjs';
 import {
   FAILED,
   evaluateGate,
@@ -523,6 +528,7 @@ import {
   claimedJson,
   claimedText,
   dropHold,
+  forSession,
   heldByText,
   heldPast,
   holdingOf,
@@ -530,6 +536,8 @@ import {
   parkClaim,
   parkHolder,
   pushClaim,
+  sessionText,
+  stoppedFlow,
   withLapsed,
 } from './needs-you-holds.mjs';
 import * as NL from './needs-you-logins.mjs';
@@ -971,7 +979,7 @@ const PR_DONE = 'if you settled it on GitHub yourself, done reads the PR there a
 function feedbackOf(r, t, stuck, reads) {
   const w = prWhy(r, t) ?? {};
   return feedbackItem(t, { why: one(stuck?.why ?? ''), note: w.code === 'feedback' ? one(w.text) : null, repaired: REPAIRED, then: thenMerge(r),
-    me: repoConfigValue(r.slug, 'github-handle'), codeReviewer: repoConfigValue(r.slug, 'code-reviewer'),
+    me: repoConfigValue(r.slug, 'github-handle'), codeReviewer: SO.peopleRow(r.slug, 'code-reviewer'),
     reviews: reads ? () => { try { return reads.pr(r, t.result.pr, ',reviews')?.v?.reviews ?? null; } catch { return null; } } : null });
 }
 // A draft fix-tries.mjs captureTry left stuck: the screenshots still not taken, then what its worker said.
@@ -1718,12 +1726,12 @@ function gateHeld(r, t, s, reads = null) {
 // checker (pass/follow-steps.mjs), which runs a step only once needs-you would list it.
 export const followGateHeld = (slug, q, t, s) => gateHeld({ slug, q }, t, s).held;
 // A ticket's steps split by their gates: `ready` listed now (each with its note, `checked` where it is a
-// checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet. A step a
-// checker passed is neither, nor is one not due yet (follow-steps.mjs followDelayMs after the code went
-// out), nor a runnable one not yet passed or failed while its checker runs (up to FOLLOW_TIMEOUT_MS) or,
-// for FOLLOW_WAIT_MS after it fell due, is still to.
+// checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet, and `later`
+// ({ s, due, on }) one its delay (follow-steps.mjs followDelayMs) or condition (follow-waits.mjs) holds back. A step
+// a checker passed is none, nor a runnable one not yet passed or failed while its checker runs (up to
+// FOLLOW_TIMEOUT_MS) or, for FOLLOW_WAIT_MS after it fell due, is still to.
 function followSplit(r, t, now = Date.now(), reads = null) {
-  const ready = [], waiting = [];
+  const ready = [], waiting = [], later = [];
   const labels = personStepLabels(r.slug);
   const out = timeOf(outAt(r.q, t)) ?? now;
   const running = !!t.follow_run && now - Date.parse(t.follow_run.started) < FOLLOW_TIMEOUT_MS;
@@ -1733,20 +1741,21 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     const c = checkOf(t, s);
     if (c?.result === 'pass') continue;
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
-    const found = settled(c) || broken(c);
-    if (!found && !followDue(s, out, now)) continue;
-    const waited = now - followDueAt(s, out) >= FOLLOW_WAIT_MS;
+    const found = settled(c) || broken(c), hold = found ? null : FW.followHold(t, s, out, now), due = followDue(s, out, now);
+    if (!found && (!due || hold?.waiting)) { later.push({ s, due: due ? null : followDueAt(s, out), on: hold?.on }); continue; }
+    const waited = now - followDueAt(s, out, FW.metAt(t, s)) >= FOLLOW_WAIT_MS;
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
     // A step a checker ran stays its own, whatever the labels read now.
-    const checked = found || followKind(s, labels) === 'runnable';
+    const checked = found || (!hold && followKind(s, labels) === 'runnable');
     const runnable = checked && !found;
     if (runnable && (running || !waited)) continue;
-    const note = runnable ? [g.note, 'no follow-step checker has passed or failed it yet'].filter(Boolean).join('; ') : g.note;
+    const note = [g.note, hold?.note, runnable && 'no follow-step checker has passed or failed it yet'].filter(Boolean).join('; ') || null;
     ready.push({ s, note, on: g.on, at: g.at, checked, ...(found ? { failed: c } : {}) });
   }
-  return { ready, waiting };
+  return { ready, waiting, later };
 }
+const waitingSteps = (b, now, reads) => followsOf(b).flatMap((t) => (({ waiting, later }) => [...later, ...waiting.map((s) => ({ s, on: `${GATE_WORDS[s.after]} its merge` }))].map((x) => FW.waitingRow(b.word, t, x)))(followSplit(b, t, now, reads))); // batch b's held-back steps
 // A merged PR whose kept status names criteria its review left for after the merge, which the pass has
 // not made follow-on steps yet (pass.mjs post_merge_read), is held off the list until it has: its item
 // would gain them after the person saw it, and done would take them as run unseen.
@@ -1759,12 +1768,12 @@ const gatedFollow = (t) => t.follow_on.some((s) => gateOf(s) !== 'merge');
 // gate that opens after the list was read is a new item rather than one taken as run unseen. A checker's
 // step is an item of its own, `…:checked:<id>` (stepId), listed as soon as it failed or went unrun: its
 // result comes in on its own time, and would otherwise join an item the person was already shown. So, for
-// the same reason, is a person's step that waits a set time after the merge (followDelayMs), `…:later:<id>`.
+// the same reason, is a person's step that waits a set time after the merge or on a condition, `…:later:<id>`.
 const stepId = (s) => createHash('sha1').update(String(s.step)).digest('hex').slice(0, 6);
 // And so is one needing credentials §4 says the person lacks, `…:access:<id>`, as it is another person's.
 function followItems(r, reads = null, register = readRegister(r.stateDir)) {
-  const ownItem = (x) => (x.checked ? 'checked' : followDelayMs(x.s) > 0 ? 'later' : SO.needsAccess(r.slug, x.s.step, x.s) ? 'access' : null);
   const items = followsOf(r).flatMap((t) => {
+    const ownItem = (x) => (x.checked ? 'checked' : followDelayMs(x.s) > 0 || FW.waitCond(t, x.s) ? 'later' : SO.needsAccess(r.slug, x.s.step, x.s) ? 'access' : null);
     const { ready, waiting } = followSplit(r, t, Date.now(), reads);
     const groups = GATES.flatMap((g) => {
       const here = ready.filter((x) => gateOf(x.s) === g);
@@ -1782,7 +1791,7 @@ function followItems(r, reads = null, register = readRegister(r.stateDir)) {
 const ownedFollow = (t, ready, f) => ({ ...f, item: SO.handItem(f.item, SO.ownerOfStep(f.r.slug, { key: t.key, assignee: forSession(f.item) ? null : triageOf(f.r, t.key)?.assignee, text: ready.map((x) => x.s.step).join('\n'), opts: ready.length === 1 ? ready[0].s : {} })) });
 const GATE_WORDS = { main: 'the default branch has', production: 'production runs' };
 // These live in needs-you-holds.mjs and needs-you-shared.mjs, and are still exported from here for their callers.
-export { followCheckText, heldPast, holdingOf, liveClaim, parkClaim, pushClaim };
+export { followCheckText, forSession, heldPast, holdingOf, liveClaim, parkClaim, pushClaim };
 // The batch's listed follow items (neither put off nor dropped), each with `item.claim` where a session
 // has a live claim on it: desk-q's and the check-in digest's "Checks after merge". Those put off go in
 // `off`, where one is given.   -> [{ r, t, item }]
@@ -1906,8 +1915,9 @@ function standingGo(i, say) {
 }
 
 // ---- the base red under a batch's PRs (fix-tries.mjs againstBase, kept on each ticket as base_red) ---
-// A check red on the base holds every PR it fails on without a fix try (BASE RED), and no worker repairs
-// the base. While any open PR holds on one, one item says so: the checks, the PRs held and the last merges
+// A check red on the base holds every PR it fails on without a fix try (BASE RED). One the batch's promotion
+// PR has in hand (base-fix.mjs promotionHolds) is its check try's, or named in its own item, unless that try
+// cannot start; no worker repairs any other. While any open PR holds on one, one item says so: the checks, the PRs held and the last merges
 // desk made, which may be what turned it red. `baseState` (READS.baseState) reads each held check on the
 // base as the item is listed, and one that passes there is left out, so no item says a green base is red;
 // null, or a check it cannot read, goes by the record. done records nothing: it reads the base again and
@@ -1919,16 +1929,10 @@ const baseOf = (r) => r.q.base ?? defaultOf(r);
 function baseRedItems(r, baseState = null) {
   // A PR's check the driver holds the base on, by its own name or as a called job (`base tests / tests`).
   const driver = driverHolds((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name), () => workflowCallers(repoWorkflows(r)));
+  const cannot = r.q?.promotion?.repair?.held, inHand = cannot ? [] : promotionHolds(r.q);
   const tickets = Object.values(r.q?.tickets ?? {});
-  // Held now: the last call held it, and its PR is open at the head the hold read, one of those checks
-  // still red there. A record a PR left on going green, closing or taking a fix try is not a hold.
-  // `live` is each held ticket's checks still red on its PR, the only ones the item names.
-  const liveOf = (t) => {
-    const b = t.base_red, st = prStatusOf(t);
-    if (!b?.held || !b.checks?.length || st?.state !== 'OPEN' || st.head !== b.head) return [];
-    // The status's checks are already the latest per workflow and name (readPrStatus), so read as they are.
-    return [...new Set((st.checks ?? []).filter((c) => b.checks.includes(c.name) && !driver(c.name) && FAILED.has(c.conclusion)).map((c) => c.name))];
-  };
+  // `live` is each held ticket's checks still red on its PR (heldOnBase), the only ones the item names.
+  const liveOf = (t) => heldOnBase(t).filter((name) => !driver(name) && !inHand.includes(name));
   let read = null;
   const states = new Map();
   // Whether `name` is still not passing on the base for held ticket `t`, noting what the base shows.
@@ -1949,7 +1953,7 @@ function baseRedItems(r, baseState = null) {
   const merges = tickets.filter((t) => t.merged_at).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)).slice(0, MERGES_SHOWN) // cut-ok: a list
     .map((t) => `${prOf(t)} on ${dayAndTime(t.merged_at)}`);
   const last = merges.length ? `. The last merges desk made: ${andList(merges)}` : '';
-  const needOf = (xs) => `${base} is red on ${andList(checksOf(xs).map((c) => `"${c}"`))}, so ${andList(xs.map((x) => prOf(x.t)))} ${xs.length === 1 ? 'holds' : 'hold'} with no fix try and no worker repairs ${base}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`;
+  const needOf = (xs) => `${base} is red on ${andList(checksOf(xs).map((c) => `"${c}"`))}, so ${andList(xs.map((x) => prOf(x.t)))} ${xs.length === 1 ? 'holds' : 'hold'} with no fix try and ${cannot ? `the worker due to repair ${base} cannot start, since ${cannot}` : `no worker repairs ${base}`}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`;
   // A put-off is keyed on what the record holds (putOffNeed), so the list, which reads the base, and
   // desk-q's count, which does not, find the same one.
   return [{ r, t: { key: `${BASE_RED}${r.q.base ?? 'default'}` }, behind: held.length,
@@ -2438,12 +2442,13 @@ function leaseTrialAnswer(verb, now, say) {
 // ---- what a session handed the person (asks.mjs): one item an ask, on the repo's standing batch ----
 const ASK = 'ask:';
 const ASK_USAGE = 'needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible] [--until <TICKET|#PR>[,<TICKET|#PR>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]]';
-const askItems = (batches) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
-  // A desk bug desk-q audit found (pass.mjs) stays an ask, so done and not-now act on it, and carries
-  // its kind and the invariant it broke.
-  // One for a step on a ticket (`on`) is that ticket's owner's.
-  item: SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.until ? { until: a.until } : {}), ...(a.on ? { on: a.on } : {}), ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
-    ...(a.invariant ? { invariant: a.invariant } : {}), ...Object.fromEntries(CONTRACT_KEYS.filter((k) => a[k]).map((k) => [k, a[k]])), ...askShape(a), since: timeOf(a.at) }, batches, triageOf) })));
+const askItems = (batches, now = Date.now()) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
+  // A desk bug desk-q audit found (pass.mjs) stays an ask, with its kind and broken invariant. One for a step
+  // on a ticket (`on`) is that ticket's owner's, and one saying a flow stopped a session's.
+  item: stoppedFlow(r, a, SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.until ? { until: a.until } : {}), ...(a.on ? { on: a.on } : {}), ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
+    ...(a.invariant ? { invariant: a.invariant } : {}), ...Object.fromEntries(CONTRACT_KEYS.filter((k) => a[k]).map((k) => [k, a[k]])), ...askShape(a), since: timeOf(a.at) }, batches, triageOf), now) })));
+// Repo row `r`'s items a session may claim: its checks after merge and its stopped flows.
+const sessionItems = (r, reads, register) => [...followItems(r, reads, register), ...askItems([r]).filter((s) => forSession(s.item))];
 // An ask's need and actions: a plain ask is done once done; a choice offers each option, the recommended
 // one first, saying when it applies by itself (ask-defaults.mjs deadlineText). An ask recorded with its
 // contract says each part of it after its text, so it is answered in one read.
@@ -3282,8 +3287,8 @@ function stampItem(r, x, item, by = null) {
 // no item holding it is listed (each put off or dismissed).
 // `items` are the counted items that are not ticket rows (steps, follow-ons, asks, sign-ins, …), each
 // { r, t, item }, so a reader can draw a row for every one it counts; `offItems` those put off.
-// Follow items a session can do (forSession) are not in `shown` or `items`: `follows` lists those nobody
-// has taken on and `checking` those a session has claimed (followChecks), desk-q's "For a session".
+// Items a session can take (forSession) are not in `shown` or `items`: `follows` lists those nobody has
+// taken on and `checking` those a session has claimed (followChecks, stoppedFlow), desk-q's "For a session".
 // Items for information only (forInfo) are in neither either: `fyi` lists them, and `fyiRows` holds the
 // ticket rows whose step is another person's (step-owner.mjs), each with its item.
 export function needsCount(r) {
@@ -3345,7 +3350,7 @@ export function needsCount(r) {
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...mergeStalls(own), ...unblockStops(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own), ...PUN.unreadPrItems(own, ghRepoOf)]) {
-    if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
+    if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : !forSession(s.item) ? items : s.item.claim ? checking : follows);
   }
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows };
 }
@@ -3475,15 +3480,15 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       if ([...s.in].some((b) => dirs.has(resolve(b.stateDir)))) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind, s.said);
     }
   }
-  // A follow item a session has a live claim on (claim) is that session's to check: in `checking`, not
-  // listed, until it is done or the claim lapses. Put off or dropped, it stays so.
+  // An item a session has a live claim on (claim), a check or a stopped flow, is that session's: in
+  // `checking`, not listed, until it is done or the claim lapses. Put off or dropped, it stays so.
   const checking = [];
-  for (const f of inScope.flatMap((b) => [...followItems(b, only && !only.startsWith(FOLLOW) ? null : reads), ...linkItems(b), ...unpromotedItems(b), ...duplicateItems(b)])) {
-    const claim = f.item.kind === 'follow' ? liveClaim(f.r, f.t.key, readRegister(f.r.stateDir), now) : null;
+  const claimable = (f, claim) => {
     const key = claim && putOffKey(f.r, f.t, f.item);
     if (claim && !['put_off', 'dismissed'].includes(lookupItem(readRegister(f.r.stateDir), key).status)) checking.push({ r: f.r, t: f.t, ...f.item, claim, holding: holdingOf(f.r.q, f.t.key), putOffKey: key, putOffDir: f.r.stateDir, since: f.item.since, broken: false });
     else repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind ?? 0);
-  }
+  };
+  for (const f of inScope.flatMap((b) => [...followItems(b, only && !only.startsWith(FOLLOW) ? null : reads), ...linkItems(b), ...unpromotedItems(b), ...duplicateItems(b)])) claimable(f, f.item.kind === 'follow' ? liveClaim(f.r, f.t.key, readRegister(f.r.stateDir), now) : null);
   for (const f of inScope.flatMap(noPrItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, f.said);
   for (const f of inScope.flatMap(planFirstItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, true, true);
   for (const f of inScope.flatMap((b) => baseRedItems(b, baseState))) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
@@ -3511,7 +3516,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of [...macosWaitItems(repos, named, now), ...MI.modelsItems(loginRow, now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of askItems(scope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of askItems(scope, now)) claimable(s, s.item.claim);
   for (const s of [...proposalItems(inScope), ...stuckItems(inScope, now), ...PUN.unreadPrItems(inScope, ghRepoOf)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is listed in `waiting`, never as the person's item.
   const waiting = [];
@@ -3538,14 +3543,14 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   }
   const flakyItems = items.filter((i) => i.t.flaky).map((i) => ({ r: i.r, key: i.t.key }));
   if (only) for (const l of [items, offList, checking]) l.splice(0, l.length, ...l.filter((i) => i.t.key === only));
-  // An ask is recorded, so its contract is what it said, and `missing` names each field it left out
-  // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
+  // An ask's contract is what it said, and `missing` names each field it left out, none for a session's,
+  // as the four are the person's to read; any other item's is derived.
   for (const i of items) {
     i.actions = notNowLast(i.actions);
     if (i.t.flaky) i.note = RF.flakyNote(i.t, i.note);
     i.cause = causeOf(i);
     i.contract = contractOf(i);
-    if (i.kind === 'ask') i.contract.missing = checkItem(i).missing ?? [];
+    if (i.kind === 'ask') i.contract.missing = forSession(i) ? [] : checkItem(i).missing ?? [];
   }
   // Heads of one batch with tickets waiting behind them go in build order (its queue's), as a fork's do.
   const built = (x) => Object.keys(x.r?.q?.tickets ?? {}).indexOf(x.t.key);
@@ -3590,15 +3595,11 @@ const runLine = (r) => {
 const dependantsText = (keys) => `(one root holds ${keys.length} items, ${andList(keys)}: each one's own step is below, and record takes each one's answer)`;
 const noteOf = (i) => `${i.note ? ` ${i.note}` : ''}${i.contract?.missing?.length ? ` (${missingText(i.contract.missing)})` : ''}`;
 
-// A follow item every check of which a session can run or read (followWho): listed under For a session,
-// never as the person's, unless a session's claim on it lapsed unrun (withLapsed).
-export const forSession = (i) => i.kind === 'follow' && i.who === 'agent' && !i.lapsed;
-const sessionText = (c) => `For a session: ${c.length} check${c.length === 1 ? '' : 's'} after merge a session can run or read; claim one (claim <item> --by <session>), or say done once it has run.`;
 const fyiText = (c) => `For your information: ${c.length} item${c.length === 1 ? '' : 's'} desk counts as nothing for you to do; done or gone clears one.`;
 // A check session `me` claimed that something waits on (holdingOf) comes first in its own list (heldByText).
 // A list of one item (`only`) gives a claimed check whole, as `claimed` does, whoever claimed it.
 export function listText(c, now = Date.now(), me = process.env.CLAUDE_CODE_SESSION_ID || null) {
-  const first = c.only ? claimedChecks(c, followItems, now) : me ? (c.checking ?? []).filter((i) => i.holding && i.claim.session === me) : [];
+  const first = c.only ? claimedChecks(c, sessionItems, now) : me ? (c.checking ?? []).filter((i) => i.holding && i.claim.session === me) : [];
   if (first.length) c = { ...c, checking: c.only ? [] : c.checking.filter((i) => !first.includes(i)) };
   const top = first.flatMap((i) => (c.only ? claimedText(i, now) : heldByText(i, now)));
   const body = listBody(c, now);
@@ -3687,7 +3688,7 @@ function itemJson(i, now) {
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
     pr: itemPr(i) || null,
     approve: approveOf(i.t),
-    ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true, ...(i.theirs ? { theirs: true } : {}), ...(i.owner ? { owner: i.owner } : {}) } : {}),
+    ...(i.kind === 'follow' || forSession(i) ? { who: i.who } : {}), ...(forSession(i) ? { for_session: true } : {}), ...(forInfo(i) ? { fyi: true, ...(i.theirs ? { theirs: true } : {}), ...(i.owner ? { owner: i.owner } : {}) } : {}),
     actions: i.actions.map((a) => actionJson(i, a)),
     contract: i.contract ?? null };
 }
@@ -3696,9 +3697,9 @@ const actionJson = (i, [action, why, note]) => ({ action, recommended: why != nu
 
 // The list as data, what `list --json` prints. With `settle` it first settles what has shipped, as list
 // does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
-// the items that need the person; `for_session` the follow items a session can do (forSession), which
-// `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
-// `only`, an item key, lists only the items keyed so (collect's `only`). `put_off_items`: those put off.
+// the items that need the person; `for_session` the items a session can take (forSession), which
+// `items` lists too, each `for_session`; `fyi` those listed for information only (forInfo), each `fyi`.
+// `only`, an item key, lists only the items keyed so (collect's `only`). `put_off_items`: those put off; `waiting_steps`: follow steps not due yet, in no count.
 // `asksOf(items, { now })`, where given, is what `asks` holds (--asks).
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS, only = null, asksOf = null } = {}) {
   NM.forgetFacts();
@@ -3718,9 +3719,9 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i) && !forInfo(i)).length, for_session: c.items.filter((i) => forSession(i) && !forInfo(i)).length, fyi: c.items.filter(forInfo).length, put_off: c.putOff, items: c.items.map(json), put_off_items: c.offList.map(NYOff.offJson),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     flaky: c.flaky.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
-    waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
+    waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })), waiting_steps: batches.flatMap((b) => waitingSteps(b, now, reads)),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
-    checking: claimedChecks(c, followItems, now).map(claimedJson),
+    checking: claimedChecks(c, sessionItems, now).map(claimedJson),
     claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
       actions: i.resume ? [actionJson(i, [i.resume[0], null, i.resume[2]])] : [] })),
     usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts(), ...(asksOf ? { asks: asksOf(c.items, { now }) } : {}) };
@@ -4505,7 +4506,7 @@ export function ask({ word, text, until = [], options = [], recommend = null, ap
   return { ok: true, line: `${r.repo} ${ASK}${id}: ${added ? 'recorded' : 'already recorded'}; /desk-needs-you and desk-q list it until you ${choice ? `choose (${options.join(', ')})` : 'say done'}${kept.length ? `, or a pass finds ${kept.join(', ')} merged or done` : ''}${when ? `; it ${when}` : ''}.` };
 }
 
-// A session takes a follow item on (claim <item> --by <session>): desk-q shows it as checking (<session>)
+// A session takes a follow item or a stopped flow's ask on (claim <item> --by <session>): desk-q shows it as checking (<session>)
 // and leaves it out of the person's count until done, or until the session is idle past §3b "Release
 // idle claims after (hours)" (liveClaim). `item` is its key (follow:<KEY>…) or the ticket it is about,
 // where that names one item. A parked ticket's key claims its question: desk-q shows it under Waiting
@@ -4517,7 +4518,7 @@ export function claim({ word = null, item, session = null, person = null, now = 
     if (!SESSION_ID.test(String(person))) return { ok: false, line: `--for wants a person's name as one word (letters, digits, - and _), not "${person}"` };
   } else if (!SESSION_ID.test(String(session ?? ''))) return { ok: false, line: `--by wants a session id (letters, digits, - and _), not "${session ?? ''}"` };
   const c = collect({ word, now, repos, reads: null, ciRed: null });
-  const follows = [...c.items, ...c.checking].filter((y) => y.kind === 'follow');
+  const follows = [...c.items, ...c.checking].filter((y) => y.kind === 'follow' || forSession(y));
   const exact = follows.filter((y) => y.t.key === item || y.t.key === `${FOLLOW}${item}`);
   // A parked ticket's item, listed as needing the person or already handled by a session.
   const parked = c.scope.filter((x) => !x.error && x.q).flatMap((r) => [...r.rows, ...(r.prs ?? [])]
@@ -4525,7 +4526,7 @@ export function claim({ word = null, item, session = null, person = null, now = 
     .map((x) => ({ r: x.b ?? r, q: r.q, ctx: r.ctx, t: x.t, ticket: x.t.key, parked: true })));
   const hits = exact.length ? exact : parked.length ? parked : follows.filter((y) => y.ticket === item);
   const where = c.named ? ` in ${c.named.name}` : '';
-  if (!hits.length) return { ok: false, line: `no check after merge or parked ticket${where} is listed as ${item}, so nothing was claimed: claim takes a follow item's key or a parked ticket's (needs-you.mjs list shows them).` };
+  if (!hits.length) return { ok: false, line: `no check after merge or parked ticket${where} is listed as ${item}, so nothing was claimed: claim takes the key of a follow item, a stopped flow or a parked ticket (needs-you.mjs list shows them).` };
   if (hits.length > 1) return { ok: false, line: `${item} names ${hits.length} items${where} (${hits.map((y) => `${y.t.key}${c.named ? '' : ` in ${y.r.name}`}`).join(', ')}): claim one by its key${c.named ? '' : ' and repo'}.` };
   const [i] = hits;
   if (person != null) {
@@ -4551,7 +4552,7 @@ export function claim({ word = null, item, session = null, person = null, now = 
 // Every claimed check (claimedChecks) as lines, each whole (claimedText), and only `by`'s where given.
 export function claimedList({ word = null, by = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
   const { named, scope } = scopeOf(repos, word);
-  const all = claimedChecks({ named, scope, repos }, followItems, now).filter((i) => !by || [i.claim.session, i.claim.person].includes(by));
+  const all = claimedChecks({ named, scope, repos }, sessionItems, now).filter((i) => !by || [i.claim.session, i.claim.person].includes(by));
   return all.length ? all.map((i) => claimedText(i, now)).join('\n') : `No check after merge is claimed${by ? ` by ${by}` : ''}${named ? ` in ${named.name}` : ''}.`;
 }
 

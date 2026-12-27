@@ -91,7 +91,7 @@ out: a command holding `${…}` is refused by the permission matcher whatever th
 Then one plain command, alongside the Claude finders:
 
 ```bash
-node <desk bin>/codex-exec.mjs review 'Read the review brief in <brief> and do exactly what it says. Answer only with FINDING blocks or NO FINDINGS, then its FILES READ line.'
+node <desk bin>/codex-exec.mjs review --base origin/<base> 'Read the review brief in <brief> and do exactly what it says. Answer only with FINDING blocks or NO FINDINGS, then its FILES READ line.'
 ```
 
 It runs `codex exec --sandbox read-only --skip-git-repo-check` with stdin closed and ends the call,
@@ -102,8 +102,10 @@ root beside it. Give the call your longest foreground tool timeout (600000 ms), 
 ~120s: a cold read takes minutes, and a call cut off by a short timeout is a dead seat. On a PR add
 `--cd <the PR's worktree>` after `review`. The prompt stays single-quoted with no flags and no `..`
 in its text (Phase 4's rules): the git commands and ranges live in the brief, never on the command
-line. Its stdout is codex's final message alone. Exit 124 means it ran past the timeout and was ended: do not re-run
-it; the seat is `"status": "died", "reason": "timed out"`. Exit 78, with the lever on or off, means no
+line. `--base` (Phase 1's `<base>`) is for a Claude or OpenCode Go reviewer (Phase 0), which has no shell:
+it is given the diff from there as files to read. Codex runs git itself. Its stdout is codex's final message alone. Exit 124 means it ran past the timeout and was ended: do not re-run
+it; the seat is `"status": "died", "reason": "timed out"`. Exit 76 means the review waits (Phase 0), and exit 77 is
+a seat that died, as with the lever on (below). Exit 78, with the lever on or off, means no
 codex ran: record its `config fault:` line as Phase 0 says, and so an exit 127 whose line names
 `codex-holds.mjs`. Codex's findings are refuted by Claude
 (Phase 4). If it dies (above), the run is `same-vendor` as well as partial: codex did not read the
@@ -118,8 +120,8 @@ Its stdout is codex's final message alone. Exit 124 means it ran past
 the timeout in config §3b Codex review (`desk-env get codex-models`) and was ended: do not re-run it; the seat is
 `"status": "died", "reason": "timed out"`. Exit 75 means no Codex login could take the call, and
 nothing ran: do not re-run it either; the seat is `"status": "died"` with the reason it printed, as
-`"reason": "the Codex default, <name>, is not signed in"`. Exit 77 means codex's own session log names
-another model than the finder's (`codex ran <x>, not <y>`): whatever stdout holds, the seat failed. Do
+`"reason": "the Codex default, <name>, is not signed in"`. Exit 77 means codex's own session log (or a
+Claude or Go reviewer's own result) names another model than the finder's (`codex ran <x>, not <y>`, `claude ran <x>, not <y>`): whatever stdout holds, the seat failed. Do
 not re-run it or count its findings; the seat is `"status": "died", "reason": "ran <x>, not <y>"`.
 Every call on Codex prints `desk-codex: ran <model> at <effort>` (or that codex reported none): record
 that model as the results file's `codex.ran.finder` (the core's *The verdict*), or `null` where it

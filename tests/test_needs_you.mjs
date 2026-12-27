@@ -128,7 +128,7 @@ function put(name, r) {
     (r.inputLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-input labels | \`${r.inputLabels}\` |\n` : '') +
     (r.stepLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-step labels | \`${r.stepLabels}\` |\n` : '') +
     (r.lacks ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Environments you cannot reach | ${r.lacks.map((x) => `\`${x}\``).join(' ')} |\n` : '') +
-    (r.people ? `\n## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n${Object.entries(r.people).map(([k, v]) => `| ${k} | \`${v}\` | \`yes\` |`).join('\n')}\n` : ''));
+    (r.people ? `\n## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n${Object.entries(r.people).map(([k, v]) => `| ${k} | ${v.cell ?? `\`${v}\``} | \`yes\` |`).join('\n')}\n` : ''));
   const state = join(env.HOME, '.desk-autopilot', slug);
   if (!r.tickets) return;
   const q = join(env.DESK_HOME, 'repos', slug, 'queue.json');
@@ -4008,6 +4008,42 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     JSON.stringify(k7), JSON.stringify({ 'follow:K-7': ['check the invoice totals look right'], 'follow:K-7:later': [LATER_PERSON.step] }));
 }
 
+// A step waiting on a date or a condition is off the list until it is due, and is given in
+// waiting_steps with what it waits on.
+{
+  const DAY = 24 * 60;
+  const merged = (pr, mins, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(mins), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(mins) }, ...more });
+  const DAYS14 = { step: 'after 14 days at report, read fix-repeat.jsonl and check whether each try turned its PR green', row: null, type: 'ops' };
+  const MIGRATE = { step: 'Once DS-1287 is on main, run /desk-design migrate', row: null, type: 'ops' };
+  const ON_PR = { step: 'check the export opens in Excel', row: null, clears_when: { kind: 'pr-merged', pr: 12 } };
+  const ODD = { step: 'check the invoice totals look right', row: null, clears_when: { kind: 'unreadable', text: 'when it rains' } };
+  const WITHIN = { step: 'within 14 days of the merge, check the invoice totals look right', row: null };
+  const rec = (s, pr, cond, result, mins, more = {}) => ({ follow_waits: [{ step: s.step, pr, cond, result, at: minsAgo(mins), ...more }] });
+  const TICKET = { kind: 'ticket-done', ticket: 'DS-1287' };
+  put('wait2025', { port: 4225, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'K-1': merged(91, 3 * DAY, { follow_on: [DAYS14] }),
+    'K-2': merged(92, 15 * DAY, { follow_on: [DAYS14] }),
+    'K-3': merged(93, 3 * DAY, { follow_on: [MIGRATE], ...rec(MIGRATE, 93, TICKET, 'waiting', 30) }),
+    'K-4': merged(94, 3 * DAY, { follow_on: [MIGRATE], ...rec(MIGRATE, 94, TICKET, 'met', 30) }),
+    'K-5': merged(95, 3 * DAY, { follow_on: [ON_PR], ...rec(ON_PR, 95, ON_PR.clears_when, 'never', 30, { note: 'PR #12 closed without merging, and this step waited on PR #12 merged' }) }),
+    'K-6': merged(96, 5, { follow_on: [ODD] }),
+    'K-7': merged(97, 5, { follow_on: [WITHIN] }),
+    'K-8': merged(98, 5, { follow_on: [{ step: 'check the invoice totals look right', row: null }, ON_PR] }),
+  } });
+  const json = N.listItems({ word: 'wait2025' });
+  const need = (k) => json.items.filter((i) => i.key === `follow:${k}` || i.key.startsWith(`follow:${k}:`)).map((i) => i.question).join(' ');
+  t('DS-2025 AC1 AC3 a step waiting on 14 days, or on an open ticket, is not listed', `${need('K-1')}|${need('K-3')}`, '|');
+  t('DS-2025 AC2 AC4 each is listed once the days have passed, or the ticket is done',
+    `${need('K-2').includes('Check: after 14 days at report')} ${need('K-4').includes('Check: Once DS-1287 is on main')}`, 'true true');
+  t('DS-2025 AC5 a step waiting on a PR that closed unmerged is listed, saying so', /\. PR #12 closed without merging, and this step waited on PR #12 merged\. Check: check the export opens in Excel\./.test(need('K-5')), true);
+  t('DS-2025 AC6 a step whose condition desk cannot read is listed', /Check: check the invoice totals look right\./.test(need('K-6')), true);
+  t('DS-2025 AC7 a deadline is listed the same day', /Check: within 14 days of the merge/.test(need('K-7')), true);
+  t('DS-2025 a step beside a waiting one is listed without it', `${/invoice totals/.test(need('K-8'))} ${/Excel/.test(need('K-8'))}`, 'true false');
+  t('DS-2025 AC8 list --json gives each waiting step with its date or condition, outside the count',
+    `${json.count} ${JSON.stringify(json.waiting_steps.map((w) => [w.key, w.step.slice(0, 13), w.due === null ? null : Math.round((Date.parse(w.due) - Date.now()) / 864e5), w.on]))}`,
+    `6 ${JSON.stringify([['K-1', 'after 14 days', 11, null], ['K-3', 'Once DS-1287 ', null, 'DS-1287 done'], ['K-8', 'check the exp', null, 'PR #12 merged']])}`);
+}
+
 // A follow step's gate: `main` waits on the merge commit reaching origin/<default>, `production` on it
 // reaching config §4 Promotion ref. Each repo root holds a real origin/main and origin/production.
 {
@@ -5460,6 +5496,41 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
     t('DS-1861 AC1 and so does a push that outdates their approval, as the pass may not ask again', JSON.stringify(after(late('OUTDATED'), 'h282')), JSON.stringify(['H-1', '', 'a push outdated the approval from @mousedown, so ask @mousedown to review it again']));
   }
 
+  // The reviewer's login in each form the Code reviewer row is written in (`cell`, as the config file has
+  // it), on a PR of the person's own whose head a bot approved.
+  {
+    const forms = ['Sam Reviewer (GitHub `sam-reviewer`)', '`Sam Reviewer` (GitHub `sam-reviewer`)', '`Sam Reviewer (GitHub `sam-reviewer`)`', '`Sam Reviewer (GitHub sam-reviewer)`', 'Sam Reviewer (`sam-reviewer`)',
+      'Sam Reviewer \\(sam-reviewer)', '`Sam Reviewer (sam-reviewer)`', '`Sam Reviewer (@sam-reviewer)`', 'Sam Reviewer (GitHub `sam-reviewer`) (set 2026-12-27 by Avery and you)', 'Avery Dev (GitHub `acme-dev`), Sam Reviewer (GitHub `sam-reviewer`)'];
+    const asks = (cell, may, more = {}) => {
+      put('form2010', { port: 4876, beat: 1, supervised: true, merge: 'yes', handle: 'acme-dev', rows: { 'pr-request-review': may }, people: { 'Code reviewer': { cell } }, tickets: { 'F-1': { ...by('acme-dev', gateStuck(291, protectedLine)), ...more } } });
+      const q = world('form2010').q.tickets['F-1'], file = join(env.DESK_HOME, 'repos', 'acme__form2010', 'queue.json'), whole = JSON.parse(readFileSync(file, 'utf8'));
+      whole.tickets['F-1'].pr_status = { ...q.pr_status, approvals: ['review-bot'] };
+      writeFileSync(file, JSON.stringify(whole));
+      const s = split('form2010'), i = s.of('F-1');
+      return { mine: s.mine, fyi: s.fyi, shown: s.shown, owner: i?.owner ?? null, need: i?.need ?? '', hands: i?.actions.map(([a]) => a).filter((a) => a.startsWith('hand')).join(), advised: i?.actions.some(([, why]) => why != null) };
+    };
+    for (const cell of forms) {
+      const { owner, hands, need } = asks(cell, 'yes');
+      t(`DS-2010 AC1 the login is read from: ${cell}`, `${owner} | ${hands} | ${need.endsWith('The next pass requests their review on GitHub.')}`, 'Sam Reviewer | hand sam-reviewer | true');
+    }
+    const may = asks(forms[0], 'ask');
+    t('DS-2010 AC2 at ask, the item says which row stopped the request, a bot\'s approval or not', `${may.fyi} | ${may.need.endsWith('Desk has not asked them, as config §3 pr-request-review is "ask": hand asks them.')}`, 'F-1 | true');
+    const found = asks(forms[0], 'ask', { approval_asked: { pr: 291, head: 'h291', to: ['sam-reviewer'], at: minsAgo(3), found: true } });
+    t('DS-2010 AC3 AC5 a review already requested on GitHub is the reviewer\'s step, in no count', `${found.mine} | ${found.fyi} | ${found.shown} | ${found.owner} | ${found.need.endsWith('A review from @sam-reviewer is requested on GitHub.')}`, ' | F-1 | 0 | Sam Reviewer | true');
+    for (const cell of ['`Sam Reviewer`', '`Sam Reviewer` (confirmed)', '`Sam Reviewer` (GitHub)']) {
+      const none = asks(cell, 'yes');
+      t(`DS-2010 AC4 with no login in ${cell}, it is the person's to add one, and says how`, `${none.mine} | ${none.shown} | ${none.hands} | ${none.advised} | ${none.need.split('is not yours to give: ')[1]}`,
+        'F-1 | 1 |  | false | config §4 Code reviewer gives no GitHub login for Sam Reviewer, so add it there with /desk-setup, written "Sam Reviewer (login)", for desk to ask them.');
+    }
+    const toAdd = (cell) => { const n = asks(cell, 'yes'); return `${n.mine} | ${n.need.split('is not yours to give: ')[1]}`; };
+    t('DS-2010 AC4 a row naming no one desk can read, a bare login or a team, is quoted', ['`sam-reviewer`', '`the platform team`'].map(toAdd).join('\n'),
+      ['sam-reviewer', 'the platform team'].map((v) => `F-1 | config §4 Code reviewer gives no GitHub login for "${v}", so add it there with /desk-setup, written "Name (login)", for desk to ask them.`).join('\n'));
+    t('DS-2010 AC4 and one naming no one, or only the person, says to name a reviewer', ['`none`', '`you`'].map(toAdd).join('\n'), Array(2).fill('F-1 | name another reviewer in config §4 Code reviewer with /desk-setup and ask them.').join('\n'));
+    asks('`Sam Reviewer`', 'yes');
+    const drawn = world('form2010');
+    t('DS-2010 AC4 and desk-q\'s row says it too', [...drawn.rows, ...drawn.prs].map((x) => rowText(drawn, x)).join('\n').includes('config §4 Code reviewer gives no GitHub login for Sam Reviewer'), true);
+  }
+
   // AC2: the step ticket the person's work waits on, and a parked ticket, each assigned to someone else, to
   // the person, to no one, or never read.
   const waits = (pr, key) => ({ ...waitsOn(pr), merge_after: key });
@@ -6018,6 +6089,62 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   }
 }
 
+// A flow of desk's own that stopped, as the hourly promises check raises it, is a session's to look
+// into: listed under For a session and claimed as a check after merge is, never counted as the person's.
+{
+  const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
+  const { liveWatchDeps, watchTick } = await import('../desk/bin/promises.mjs');
+  const { checkin } = await import('../desk/bin/digest.mjs');
+  const { pickUnblock } = await import('../desk/bin/unblock-pass.mjs');
+  put('flow2001', { port: 4201, beat: 1, supervised: true, tickets: { 'F-1': { state: 'triaged', lane: 'A' } } });
+  put('bare2001', { port: 4202 });
+  const stateOf = (name) => join(env.HOME, '.desk-autopilot', `acme__${name}`);
+  const T0 = NOW - 5 * 3600e3, H = 3600e3;
+  const flows = [{ id: 'm-flow', what: 'the m flow runs', source: 'docs', window: '1h', evidence: { kind: 'file', path: '<state>/m.json' } }];
+  const late = { id: 'm-flow', what: 'the m flow runs', window: '1h', ticket: null, state: 'late', last: new Date(T0 - 3 * H).toISOString(), age: 3 * H, why: null, due: 'desk promises it on every machine' };
+  const tick = async (name, rows, at) => watchTick(stateOf(name), { ...(await liveWatchDeps({ repoStateOf: (x) => x, permission: () => 'no' }, stateOf(name))), machineDir: null, flows, rows: () => rows }, { now: at });
+  for (const name of ['flow2001', 'bare2001']) { mkdirSync(stateOf(name), { recursive: true }); await tick(name, [late], T0); }
+  const row = (name = 'flow2001') => loadRepos().find((r) => r.slug === `acme__${name}` && r.batch == null);
+  const counts = (name) => { const c = N.needsCount(row(name)); return `${c.shown} ${c.follows.map((f) => f.t.key).join()} ${c.checking.map((f) => `${f.t.key} ${f.item.claim.session}`).join()}`; };
+  const text = here('list', 'flow2001').out.trim().split('\n');
+  t('DS-2001 AC1 the stopped flow is listed under For a session, with nothing needing the person',
+    `${text[0]} | ${text[1]} | ${/^flow2001 ask:1 ask \S+ \| desk's promised flow m-flow has stopped .*config §3 desk-file-findings is "no".* \| 1\. done \(.*\) \| 2\. not-now/.test(text[2])}`,
+    'Nothing needs you in flow2001. | For a session: 1 stopped flow of desk\'s own to look into; claim one (claim <item> --by <session>). | true');
+  t('DS-2001 AC1 desk-q leaves it out of the person\'s count too, with a batch or without', `${counts()} | ${counts('bare2001')}`, '0 ask:1  | 0 ask:1 ');
+  const json = N.listItems({ word: 'flow2001', reads: null });
+  t('DS-2001 AC1 list --json counts it for a session', `${json.count} ${json.for_session} ${json.items.map((i) => `${i.key} ${i.who} ${i.for_session}`).join()}`, '0 1 ask:1 agent true');
+  const screens = () => ['flow2001', 'bare2001'].map((n) => strip(repoScreen(row(n))));
+  t('DS-2001 AC1 its Queue row is under For a session, with a batch or without',
+    screens().map((x) => `${/For a session · 1\b/.test(x)} ${/ask:1 +▹ check .*desk's promised flow m-flow/.test(x)} ${/a desk flow stopped/.test(x)} ${/Needs you ·/.test(x)}`).join(' | '), 'true true true false | true true true false');
+  t('DS-2001 AC1 the idle push never puts it to the person', pickUnblock(N.collect({ word: 'flow2001' }).items, 'acme__flow2001', NOW), null);
+  const sent = await checkin({ times: ['00:00'], now: new Date(NOW), dir: join(T, 'digest2001'), list: [{ slug: 'acme__flow2001', batch: null, state: stateOf('flow2001'), queue: join(env.DESK_HOME, 'repos', 'acme__flow2001', 'queue.json') }],
+    bin: BIN, self: 'acme__flow2001', promote: () => null, checkJira: () => null });
+  t('DS-2001 AC6 the check-in digest has no question about it, nor any mention', `${sent.status} ${sent.questions} ${readFileSync(sent.page, 'utf8').includes('m-flow')}`, 'sent 0 false');
+
+  const other = addAsk(stateOf('flow2001'), 'Rotate the gate reviewer key', NOW - H).id;
+  t('DS-2001 AC5 any other recorded ask is still the person\'s, beside it', `${counts()} ${N.collect({ word: 'flow2001' }).items.filter((i) => !N.forSession(i)).map((i) => i.t.key).join()}`, `1 ask:1  ask:${other}`);
+  t('DS-2001 AC5 and a session cannot claim it', N.claim({ word: 'flow2001', item: `ask:${other}`, session: 'sess-2001' }).ok, false);
+
+  const TR = join(env.HOME, '.claude', 'projects', '-x', 'sess-2001.jsonl');
+  mkdirSync(dirname(TR), { recursive: true });
+  writeFileSync(TR, '{}\n');
+  const claimed = ['flow2001', 'bare2001'].map((n) => N.claim({ word: n, item: 'ask:1', session: 'sess-2001' }));
+  t('DS-2001 AC2 a session claims it', claimed.map((x) => `${x.ok} ${/ask:1: claimed by session sess-2001\./.test(x.line)}`).join(), 'true true,true true');
+  t('DS-2001 AC2 the list names the session on it, and lists it to nobody else',
+    `${/Checking \(sess-2001\): ask:1, a stopped flow that session took on\./.test(here('list', 'flow2001').out)} ${N.collect({ word: 'flow2001' }).items.some((i) => i.t.key === 'ask:1')} ${counts()}`, `true false 1  ask:1 sess-2001`);
+  t('DS-2001 AC2 its Queue row says who is on it', screens().map((x) => /checking \(sess-2001\) · desk's promised flow/.test(x)).join(), 'true,true');
+  t('DS-2001 AC2 claimed, list --item and list --json give it whole',
+    `${here('claimed', 'bare2001', '--by', 'sess-2001').out.includes('desk\'s promised flow m-flow')} ${here('list', '--no-settle', '--item', 'ask:1', 'flow2001').out.includes('claimed by session sess-2001')} ${N.listItems({ word: 'flow2001', reads: null }).checking.map((i) => `${i.key} ${i.session}`).join()}`, 'true true ask:1 sess-2001');
+  // A claim over 7 days old, its session still active, leaves it a session's: never the person's.
+  NN.addClaim({ item: 'ask:1', session: 'sess-2001', at: minsAgo(8 * 1440) }, stateOf('bare2001'));
+  t('DS-2001 AC1 AC2 a claim past 7 days ends, and it is for a session again', counts('bare2001'), '0 ask:1 ');
+
+  // AC4: its evidence back, the hourly check clears it, claimed (flow2001) or not (bare2001).
+  for (const name of ['flow2001', 'bare2001']) await tick(name, [{ ...late, state: 'ok', last: new Date(T0 + H).toISOString(), age: 0 }], T0 + 2 * H);
+  t('DS-2001 AC4 once the flow runs again it is cleared, claimed or not',
+    `${['flow2001', 'bare2001'].map((n) => readAsks(stateOf(n)).filter((a) => a.settles === 'promise').length).join()} ${counts()} ${counts('bare2001')}`, '0,0 1   0  ');
+}
+
 // DS-796: a done blocker whose merge is recorded, with no PR, is through, so a ticket held behind it and
 // an open one waits on the open one; a done blocker with neither a merge nor a PR still needs the person.
 {
@@ -6392,6 +6519,26 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   put('green756', { port: 4757, beat: 1, tickets: { 'G-1': { state: 'done', result: { pr: 40 } }, 'G-2': { state: 'done', result: { pr: 41 }, merged_at: '2026-11-20T18:00:00.000Z', base_red: hold(['tests'], minsAgo(5)) },
     'G-3': ticket(42, hold(['tests'], minsAgo(5)), { pr_status: st(42, []) }) } });
   t('#756 no PR held now, no item: a merged one, or one green at the head its hold read', N.collect({ word: 'green756' }).items.filter((i) => i.kind === 'base-red').length, 0);
+  // A check the batch's promotion PR has in hand. One child's own tries are spent on it (stuck), one is a draft.
+  const mid = (promotion) => {
+    put('mid2014', { port: 4758, beat: 1, supervised: true, batch: { base: 'feat/x', feature: true, epic: 'E-1', promotion: { pr: 500, ...promotion } }, tickets: {
+      'C-1': ticket(51, hold(['tests'], minsAgo(300)), { lane: 'A', stuck: { act: 'checks', why: 'still red after 2 fix tries: tests', lead: 'still red after 2 fix tries', checks: [{ name: 'tests' }] } }),
+      'C-2': ticket(52, hold(['tests'], minsAgo(300)), { lane: 'A', pr_status: st(52, ['tests'], { isDraft: true }), undraft: { call: 'checks', why: 'its checks are not green', failing: [{ name: 'tests' }] } }),
+      'C-3': ticket(53, hold(['tests'], minsAgo(300)), { lane: 'A', pr_status: st(53, ['tests', 'lint']), stuck: { act: 'checks', why: 'still red after 2 fix tries: lint', lead: 'still red after 2 fix tries', checks: [{ name: 'lint' }] } }) } });
+    return N.collect({ word: 'mid2014', reads: { ...STUB, baseState: () => () => 'fail' } }).items;
+  };
+  const keysOf = (items) => items.map((i) => i.t.key).sort().join();
+  const rec = { pr: 500, head: 'e'.repeat(40), checks: ['tests'], since: minsAgo(20) };
+  t('DS-2014 control: with no repair, the base and the stuck children are listed', keysOf(mid({})), 'C-1,C-3,base-red:feat/x');
+  t('DS-2014 AC4 while its repair runs or is due, only the child red on its own check is', keysOf(mid({ repair: rec })), 'C-3');
+  const cannot = mid({ repair: { ...rec, held: 'the base worktree /w has uncommitted changes' } });
+  t('DS-2014 a repair that cannot start leaves one item, saying why', `${keysOf(cannot)} ${/the worker due to repair feat\/x cannot start, since the base worktree \/w has uncommitted changes/.test(cannot.find((i) => i.kind === 'base-red')?.need ?? '')}`, 'C-3,base-red:feat/x true');
+  const spent = mid({ red: { ...rec, tried: 2, why: 'still failing tests at eeeeeeeeeeee after 2 check tries; the last try parked: the document is 1 token over' } });
+  t('DS-2014 AC5 with the tries used up, one item covers the branch and the PRs it holds', keysOf(spent), 'C-3,promotion:500');
+  t('DS-2014 AC5 naming what the last try found and each PR held',
+    /after 2 check tries; the last try parked: the document is 1 token over, .* It holds #51 \(C-1\), #52 \(C-2\) and #53 \(C-3\), which the pass updates from feat\/x once feat\/x passes$/.test(spent.find((i) => i.t.key === 'promotion:500')?.need ?? ''), true);
+  const ungranted = mid({ red: { ...rec, tried: 0, why: 'tests fails, and config §3 standing-base-push is "no", so no worker may push a fix to the base' } });
+  t('DS-2014 AC3 without the grant, the one item names the row', `${keysOf(ungranted)} ${/failing tests; tests fails, and config §3 standing-base-push is "no"/.test(ungranted.find((i) => i.t.key === 'promotion:500')?.need ?? '')}`, 'C-3,promotion:500 true');
 }
 
 // ---- DS-1514: while the base is red, a draft whose base-testing jobs fail with it is held, not the person's,
@@ -7389,7 +7536,8 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'promotion-approve:': 'the person approving a production promotion with their own command',
     'link:': 'fixing a Jira link, which desk never edits',
   };
-  const outside = (i) => OUTSIDE[i.kind] ?? OUTSIDE[`${String(i.t.key).split(':')[0]}:`];
+  // An ask is outside only where it is a session's: a flow of desk's that stopped, whose cause the session finds.
+  const outside = (i) => (i.kind === 'ask' && NY.forSession(i)) || OUTSIDE[i.kind] || OUTSIDE[`${String(i.t.key).split(':')[0]}:`];
   const verb = ([a]) => a.split(' ')[0];
   const bad = [], kinds = new Set();
   for (const i of SEEN) {

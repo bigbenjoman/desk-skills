@@ -84,7 +84,7 @@ import {
   hasRegex,
   parseWorkflowItem,
 } from './dispatch.mjs';
-import { ENV_FILE_NAMES } from './env-secrets.mjs';
+import { CLOUD_FILES, ENV_FILE_NAMES } from './env-secrets.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
 import { parseRecipe } from './preview-db.mjs';
 import { SUBCOMMANDS } from './worker-settings-commands.mjs';
@@ -272,9 +272,8 @@ const CREDS = E.credsDir();
 const homeForms = (p) => [p, ...(tilde(p) ? [tilde(p), ...['$HOME', '${HOME}', '"$HOME"'].map((h) => `${h}${p.slice(E.HOME.length)}`)] : [])];
 const credForms = !CREDS ? [] : homeForms(CREDS);
 const CREDS_DENY = !CREDS ? [] : [`Read(${abs(CREDS)}/*token*)`, ...READS.flatMap((b) => bash(b, ...credForms.map((c) => ` *${c}*`)))];
-// The user's cloud and tool credential files, which an SDK reads when no profile or path is set: denied
-// to the Read tool, and to every read command by an argument naming one, as the env files are.
-const CLOUD_FILES = ['.aws', '.config/gcloud', '.azure', '.kube', '.docker/config.json', '.netrc', '.config/gh/hosts.yml'];
+// The user's cloud and tool credential files (env-secrets.mjs CLOUD_FILES): denied to the Read tool, and to
+// every read command by an argument naming one, as the env files are.
 const CLOUD_DENY = [
   ...CLOUD_FILES.flatMap((f) => [`Read(${abs(join(E.HOME, f))})`, `Read(${abs(join(E.HOME, f))}/**)`]),
   ...READS.flatMap((b) => bash(b, ...CLOUD_FILES.map((f) => ` */${f}*`))),
