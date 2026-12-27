@@ -295,11 +295,11 @@ const COMES_FIRST = [
 const byTest = (a, b) => COMES_FIRST.map((of) => [of(a), of(b)]).reduce((d, [x, y]) => d || (x === y ? 0 : x < y ? -1 : 1), 0) || byRelease(a, b) || newer(a, b);
 // What makes two runs the same test. One its source gave no id for is a test of its own.
 const testOf = ({ run: r, ...o }) => JSON.stringify([r.agents, r.context_per_agent, r.host, r.build, r.preset, r.setup, o.metric_version, o.harness, o.basis, site(o.source.url), r.row === undefined ? o.id : null]);
-// The speed test a row shows, of `tests`, at the average of its runs, each run as it was last read; undefined with none.
+// The speed test a row shows, of `tests`, at the average of its runs; undefined with none.
 function testShown(tests) {
   const top = [...tests].sort(byTest)[0];
   if (!top) return undefined;
-  const runs = [...new Map(tests.filter((o) => testOf(o) === testOf(top)).sort((a, b) => newer(b, a)).map((o) => [o.run.row, o])).values()];
+  const runs = tests.filter((o) => testOf(o) === testOf(top));
   // Rounded, so an average that is the pass mark never falls just short of it.
   return { ...top, value: Number((runs.reduce((n, o) => n + o.value, 0) / runs.length).toFixed(3)) };
 }

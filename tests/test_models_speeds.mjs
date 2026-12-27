@@ -105,6 +105,11 @@ const speeds = () => a.runs().filter((r) => r.figures.local_total_speed.value !=
   t('nor does a later copy with one more result, but for that one', [a.take(CSV + `${line('S0151').replaceAll('S0151', 'X9')}\n`).status, a.runs().length], ['taken', before + 1]);
   a.take(CSV.replace(',464.4,', ',470.4,'));
   t('a result inferd corrects is corrected, not added', [a.runs().length, shown(local(await a.view(), 'Qwen3.8-27B'))[0]], [before + 1, 467.8]);
+
+  const d = desk(), one = line('S0151'), after = async (csv) => { d.take(csvOf(csv)); return [d.runs().filter((r) => r.run.row === 'S0151').length, ...shown(local(await d.view(), 'Qwen3.8-27B')).slice(0, 3)]; };
+  t('AC9 nor is one twice where inferd corrects its context, its Mac, its release or its date, and the row shows it as corrected',
+    [await after(one), await after(one.replace(',16384,', ',4096,').replace(',456.0,', ',500.0,')), await after(one.replace('256 GB', '512 GB')), await after(one.replace(',0.5.1,', ',0.4.9,').replace(',456.0,', ',400.0,')), await after(one.replace('2026-11-30', '2026-11-29'))],
+    [[1, 456, 16384, 256], [1, 500, 4096, 256], [1, 456, 16384, 512], [1, 400, 16384, 256], [1, 456, 16384, 256]]);
 }
 
 // ---- AC8: a file in another form
