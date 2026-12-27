@@ -139,7 +139,7 @@ const ITEMS = {
   'needs-you-promotion.mjs': [['promotionItems(', BASE], ['epicReviewItems(', BASE]],
   'needs-you-unblock.mjs': [['stopItems(', 'handed on by needs-you.mjs unblockStops, its only caller']],
   'needs-you-uploads.mjs': [['pageItems(', MACHINE], ['faultItems(', MACHINE]],
-  'needs-you-waiting.mjs': [['prEntry(', 'names the reviewers it waits on'], ['reminderItems(', 'a message in the person\'s name, which only they send']],
+  'needs-you-waiting.mjs': [['reminderItems(', 'a message in the person\'s name, which only they send']],
   'needs-you.mjs': [
     ['unsetItem(', MACHINE], ['gapItem(', MACHINE], ['artifactsItem(', 'only the person\'s own: collect lists one handed to its assignee on its own row'], ['templatesItem(', MACHINE], ['noPrItem(', QUEUE],
     ['planFirstItems(', 'only the person\'s own: planFirstHeld leaves another person\'s to its own row'], ['followItem(', 'handed on by ownedFollow, which makes every one'], ['itemFor(', 'handed on by itemOf, its only caller'],
@@ -181,7 +181,7 @@ const WORDS = {
     ['desk-env subscription set ${r.slug} for you', MACHINE], ['unused for you and shows', MACHINE], ['you put it back to draft', 'a draft the person put back'], ['not yours to queue here', QUEUE], ["['done', 'only you can do this step; once you have", QUEUE],
     ['admitting a ticket is yours', ADMIT], ['nothing for you to do', TOTAL], ['Nothing needs you', TOTAL], ['yours was not saved', REPLY], ['yours is saved in its briefing', REPLY], ['once your step shows', REPLY],
   ],
-  'needs-you-waiting.mjs': [['yours again once they answer on the ticket', 'a ticket the pass assigns back to the person once they answer'], ['yours again once it is answered', 'a review the person or desk asked for in their name']],
+  'needs-you-waiting.mjs': [['yours again once they answer on the ticket', 'a ticket the pass assigns back to the person once they answer']],
   'needs-you-promotion.mjs': [['merging it stays yours', BATCH_PR]],
   'step-label.mjs': [['id_as: ', 'an id, which nothing shows']],
   'step-owner.mjs': [["'your'} step ${k}", HERE], ['its approval is not yours to give', HERE], ['`Its approval is not yours to give: ${i.askNext}`', HERE], ["is ${o.name}'s step, not yours: ${o.why}`;", HERE]],

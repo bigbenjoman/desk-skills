@@ -82,12 +82,12 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   t('DS-2020 AC4 requests gh could not read keep all three', j(ticketlessPrs(snap({ prs: [lone()], passAt: T2, recorded: first, reviewsUnread: true })).map((p) => [p.waiting_on, p.asked_at, p.no_person])), j([[first[0].waiting_on, seen, first[0].no_person]]));
   const owned = pr(15, { reviewRequests: [user('mousedown'), user('DeskBot')] });
   const run = (o) => decideTicketless(snap({ prs: [owned], own: TICKETS, passAt: T1, ...o }));
-  const kept = [{ pr: 15, waiting_on: ['mousedown'], asked_at: { mousedown: T1 } }];
+  const keptFor = (key) => [{ pr: 15, key, waiting_on: ['mousedown'], asked_at: { mousedown: T1 } }], kept = keptFor('DS-7');
   t('DS-2020 AC1 a ticket\'s PR with a review requested from someone else is recorded, never a request to the person', j(run({})), j([{ type: 'set-batch', fields: [`review_requests=${j(kept)}`] }]));
   t('DS-2020 AC1 it is written again only when it changes, never on a dry run, nor for another batch\'s ticket', j([run({ requested: kept, passAt: T2 }), run({ dry: true }), run({ own: [] })]), '[[],[],[]]');
   const again = { key: 'DS-9', merged_at: T1, merged_pr: [{ pr: 9, url: null }] };
-  t('DS-2020 AC1 so is a PR its worker is still on, a rework\'s new one, running or done, and one a fix try is on',
-    j([{ key: 'DS-8', state: 'running', draft_pr: 15 }, { ...again, state: 'running', draft_pr: 15 }, { ...again, state: 'done', result: { pr: 15 } }, { key: 'DS-8', state: 'running', fix: { pr: 15 } }].map((x) => run({ own: [x], tickets: [{ key: 'DS-8', result: { pr: 15 } }] })[0]?.fields)), j(Array(4).fill([`review_requests=${j(kept)}`])));
+  t('DS-2020 AC1 so is a PR its worker is still on, a rework\'s new one, running or done, and one a new spawn took off its ticket, which keeps its branch',
+    j([{ key: 'DS-9', state: 'running', draft_pr: 15 }, { ...again, state: 'running', draft_pr: 15 }, { ...again, state: 'done', result: { pr: 15 } }, { key: 'DS-9', state: 'running', branch: 'fix/change-15' }].map((x) => run({ own: [x], tickets: [x] })[0]?.fields)), j(Array(4).fill([`review_requests=${j(keptFor('DS-9'))}`])));
   t('DS-2020 AC7 the review answered, or the PR closed, the next pass drops it', j([run({ prs: [pr(15, { reviewRequests: [] })], requested: kept }), run({ prs: [], requested: kept })]),
     j(Array(2).fill([{ type: 'set-batch', fields: ['review_requests=null'] }])));
 }
