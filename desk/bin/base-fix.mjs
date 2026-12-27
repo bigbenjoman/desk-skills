@@ -321,7 +321,7 @@ export function promotionChecksCall(rec, v, { alive, push }) {
 export function promotionRedCall(rec, v, failing, was, { at, ...opts }) {
   const c = promotionChecksCall(rec, { pr: v.pr, head: v.head, failing }, opts);
   const red = c.call === 'stuck' || c.call === 'person' ? { pr: v.pr, head: v.head, checks: failing, why: c.why, tried: c.tried, since: was?.pr === v.pr ? was.since : at } : null;
-  return { c, red, recorded: !!red && !!was && ['pr', 'head', 'why', 'tried'].every((k) => was[k] === red[k]) && was.checks?.join() === red.checks.join() };
+  return { c, red, recorded: !!red && !!was && !was.waiting && ['pr', 'head', 'why', 'tried'].every((k) => was[k] === red[k]) && was.checks?.join() === red.checks.join() };
 }
 
 // The checks ticket `t`'s PR is held on now as red on its base (fix-tries.mjs againstBase, its `base_red`), by
@@ -374,9 +374,11 @@ export function repairRecord(rec, v, { now = [], red = [], ...opts }) {
 }
 // The checks batch `q`'s promotion PR has in hand, by name: its repair's (`repair`), and those left to the
 // person as its one `promotion:<n>` item (`red`). A child held on them waits on that, and is no item of its own.
-export function promotionHolds(q) {
-  const p = q?.promotion;
-  return [p?.red, p?.repair].flatMap((rec) => (rec && rec.pr === p.pr && !p.merged_at && Array.isArray(rec.checks) ? rec.checks : []));
+export const promotionHolds = (q) => (q?.promotion?.merged_at ? [] : promotionInHand(q?.promotion)?.checks ?? []);
+// Both records of promotion `p` as one, for repairRecord to keep what is pending of either, or null.
+export function promotionInHand(p) {
+  const recs = [p?.red, p?.repair].filter((rec) => rec && rec.pr === p.pr && Array.isArray(rec.checks));
+  return recs.length ? { pr: p.pr, checks: [...new Set(recs.flatMap((rec) => rec.checks))], waiting: recs.find((rec) => rec.waiting)?.waiting } : null;
 }
 // Whether every check red on ticket `t`'s PR (`red`, by name) is one it is held on and the promotion PR has in hand.
 export function heldByPromotion(q, t, red) {

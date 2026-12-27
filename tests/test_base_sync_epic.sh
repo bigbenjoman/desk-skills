@@ -417,6 +417,9 @@ midbatch grant2014 tests; promo true FAILURE
 { printf '\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `standing-base-push` | Push a base | `ask` | `no` |\n'; } >> "$C/config.md"; pass
 check "DS-2014 AC3 where standing-base-push is not yes no try starts, and the person is told which row" \
   '! grep -q "^base-feat-x " "$T/spawns" && [ "$(reds)" = "[null,[\"tests\"]]" ] && [[ "$(jq -r .promotion.red.why "$DESK_QUEUE")" == *"config §3 standing-base-push is \"no\""* ]]'
+echo "{\"state\":\"OPEN\",\"isDraft\":true,\"headRefOid\":\"$KH\",\"statusCheckRollup\":[{\"name\":\"tests\",\"status\":\"IN_PROGRESS\"}]}" > "$T/ep/300.json"; pass
+check "DS-2014 AC5 what is left to the person stays theirs, why included, while its check runs again at a new head" \
+  '[ "$(reds)" = "[null,[\"tests\"]]" ] && [[ "$(jq -r .promotion.red.why "$DESK_QUEUE")" == *"standing-base-push"* ]] && [[ "$out" == *"promotion PR #300: tests runs again at cccccccccccc"* ]]'
 
 # DS-1088: the empty commit that opens a feature batch's promotion PR is a push to the base, so it holds
 # the preview-build slot. openbatch <case> <preview mode>: a feature batch whose base is level with main,

@@ -221,7 +221,7 @@ checks. A try that cannot start for what only you clear is listed, with why. Aft
 let a worker push the base, the PR is recorded as `promotion.red`. It goes under `WAITING ON YOU`, and
 `/desk-needs-you` lists it as a `promotion:<n>` item, naming the failing checks, what the last try
 did and the children's PRs held on them, ranked above the follow items that wait on it. The next pass that finds it green, merged or
-closed clears it, and while it is red or being repaired the batch is not idle. Once the checks pass on
+closed clears it (it stands while its checks run again, six hours at most), and while it is red or being repaired the batch is not idle. Once the checks pass on
 the base, the pass updates each held child from it.
 
 **Every open promotion PR has one recorded owner and next step.** Each merge driver loop writes

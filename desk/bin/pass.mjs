@@ -42,6 +42,7 @@ import {
   notStarted,
   promotionChecksCall,
   promotionHolds,
+  promotionInHand,
   promotionRedCall,
   promotionTicketed,
   promotionTryRed,
@@ -9775,15 +9776,14 @@ if (featureBase) {
 
 PASS_CLOCK.mark('promotion PR checks'); // ---------------------------------------------------
 // A feature batch's promotion PR whose checks fail (promotionRed) gets check tries in the base worktree
-// (promotionChecksCall), as a child PR's red checks get fix tries. Once they are spent, or a try left
-// the head where it was, it is the person's: recorded as `promotion.red` ({ pr, head, checks, why,
-// tried, since }), which needs-you lists, and cleared once the PR is no longer red. Until then its try is
-// recorded as `promotion.repair` (base-fix.mjs repairRecord), so needs-you lists neither the base nor a child
-// held on it. While it is red or being repaired the batch is not idle, so a pass is there to clear it.
+// (promotionChecksCall), as a child PR's red checks get fix tries. Once they are spent, or a try left the head where
+// it was, it is the person's: recorded as `promotion.red` ({ pr, head, checks, why, tried, since, waiting? }), which
+// needs-you lists, and cleared once the PR is no longer red. Until then its try is `promotion.repair` (base-fix.mjs
+// repairRecord), and needs-you lists neither the base nor a child held on it. Either keeps the batch from idling.
 async function promotionChecksStep(qx) {
   const p = qx.promotion ?? {};
-  const clear = () => { if (p.red && !DRY) q('set-batch', 'promotion.red=null'); };
-  const setRepair = (r) => { if (!DRY && JSON.stringify(p.repair ?? null) !== JSON.stringify(r)) q('set-batch', `promotion.repair=${JSON.stringify(r)}`); };
+  const setter = (field) => (r) => { if (!DRY && JSON.stringify(p[field] ?? null) !== JSON.stringify(r)) q('set-batch', `promotion.${field}=${JSON.stringify(r)}`); };
+  const setRed = setter('red'), setRepair = setter('repair');
   const callOf = (v, failing) => promotionRedCall(bf, v, failing, p.red, { alive: baseFixLive, push: BASE_PUSH, at: PASS_AT });
   const last = bf?.tries?.[bf.tries.length - 1];
   // tryWait for the call `c` on PR `n`. The ticket workers and blind audits this pass started took slots baseFixRoom counted first.
@@ -9812,13 +9812,15 @@ async function promotionChecksStep(qx) {
   const ticketed = ours ? ticketedOf(now, failing) : [];
   // The checks the running check try is for, and the `promotion.repair` to write with `checks` taken on now.
   const live = baseFixLive && last?.kind === 'checks' && last.pr === now?.pr ? last.failing ?? [] : [];
-  const recordOf = (checks, red = []) => repairRecord(p.repair, now, { now: checks, red, live, at: PASS_AT });
+  const recordOf = (checks, red = []) => repairRecord(promotionInHand(p), now, { now: checks, red, live, at: PASS_AT });
   if (!failing || !ours) {
-    clear();
-    const kept = p.merged_at ? null : recordOf(ticketed);
+    // What was left to the person stays theirs, with what the last try found, while its checks run again.
+    const left = ours ? repairRecord(p.red, now, { red: ticketed, at: PASS_AT }) : null;
+    setRed(left && { ...p.red, ...left });
+    const kept = ours ? recordOf(ticketed, left?.checks) : null, checks = [...(kept?.checks ?? []), ...(left?.checks ?? [])];
     setRepair(kept);
-    if (kept) out.push(repairLine(kept, { head: now.head, ticketed, ticket: baseRedRepair?.key, live, last }));
-    return !!kept;
+    if (checks.length) out.push(repairLine({ pr: now.pr, checks }, { head: now.head, ticketed, ticket: baseRedRepair?.key, live, last }));
+    return checks.length > 0;
   }
   const n = now.pr;
   const link = p.url ?? `https://github.com/${GH_REPO}/pull/${n}`;
@@ -9826,11 +9828,11 @@ async function promotionChecksStep(qx) {
   const { c, red, recorded } = callOf(now, failing);
   if (red) {
     setRepair(recordOf(ticketed, failing));
-    if (!recorded && !DRY) q('set-batch', `promotion.red=${JSON.stringify(red)}`);
+    if (!recorded) setRed(red);
     sayWait('step', `PROMOTION PR: #${n} is red: ${c.why}. Fix it on ${BASE}; merging it stays yours. ${link}`);
     return true;
   }
-  clear();
+  setRed(null);
   const wait = waitOf(n, c);
   if (wait?.say) out.push(`${said}; ${wait.say}`);
   else if (wait) sayWait('step', `PROMOTION PR: #${n} is red (${failing.join(', ')}), and its check try ${c.fix.try} of ${c.fix.of} cannot start, since ${wait.held}. ${link}`);

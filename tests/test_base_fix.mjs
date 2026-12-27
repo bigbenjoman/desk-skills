@@ -1,6 +1,6 @@
 // suite: base conflict fix (a batch base in conflict with the default branch goes to a worker, twice)
 // layer: L1
-import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, promotionTryRed, promotionTicketed, repairPending, repairRecord, heldByPromotion, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
+import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, promotionTryRed, promotionTicketed, promotionInHand, repairPending, repairRecord, heldByPromotion, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
 import { epicDue, epicCarry } from '../desk/bin/batch-state.mjs';
 import { repairLine } from '../desk/bin/pass/promotion-checks.mjs';
 let fails = 0;
@@ -249,6 +249,10 @@ t('DS-786 the check task parks on a check no change on the base clears, and neve
   t('DS-2014 its six hours are counted from the first pass that waits, the ticket\'s check staying', kept(repairRecord(two, again, { now: ['tests'], at }), again, { now: ['tests'], at: later(6) }), 'tests');
   t('DS-2014 AC4 a check still running stands beside one left to the person', kept(two, again, { red: ['tests'] }), `budget since ${at}`);
   t('DS-2014 AC5 a finished check nobody is repairing is dropped, beside a live try too', [kept(two, over, { now: ['tests'] }), kept(two, over, { live: ['budget'] }), kept(two, over, {}), kept(null, again, { now: ['tests'] }), kept(null, again, {})].join(), 'tests,budget,,tests,');
+  const both2 = promotionInHand({ pr: 400, red: { pr: 400, checks: ['tests'], waiting: { head: 'n', since: at } }, repair: { pr: 400, checks: ['budget'] } });
+  t('DS-2014 AC5 what was left to the person is pending beside the repair, and another PR\'s record is not', JSON.stringify([kept(both2, pr(), { now: ['lint'] }), promotionInHand({ pr: 400, red: { pr: 399, checks: ['tests'] } }), promotionInHand(null)]), JSON.stringify([`lint+tests+budget since ${at}`, null, null]));
+  const again2 = promotionRedCall({ tries: [{ kind: 'checks', try: 1, pr: 400, head: 'n', at }] }, { pr: 400, head: 'n' }, ['tests'], null, { at });
+  t('DS-2014 AC5 a record kept while its check ran again is written afresh once it fails', [undefined, { head: 'n', since: at }].map((waiting) => promotionRedCall({ tries: [{ kind: 'checks', try: 1, pr: 400, head: 'n', at }] }, { pr: 400, head: 'n' }, ['tests'], { ...again2.red, ...(waiting && { waiting }) }, { at }).recorded).join(), 'true,false');
   const line = (checks, o) => repairLine({ pr: 400, checks }, { head: 'abcdef0123456789', ticketed: [], ticket: 'base-red-x', live: [], last: { try: 1 }, ...o });
   t('DS-2014 AC4 the pass says who has each check', line(['tests', 'budget', 'lint', 'types'], { ticketed: ['tests'], live: ['budget'] }), 'promotion PR #400: tests is with repair ticket base-red-x; budget is with check try 1 of 2; lint, types run again at abcdef012345');
   const waits = repairPending({ ...rec, held: 'x' }, pr(), { at });
