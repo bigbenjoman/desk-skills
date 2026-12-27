@@ -252,6 +252,7 @@ export const COMMANDS = Object.freeze({
   'seat-report.mjs': { '': R },
   'sentry-watch.mjs': { run: W, clear: W },
   'setup-worktree.sh': { '': W },
+  'shared-cause-replay.mjs': { '': R },
   'shadow-review.mjs': { summary: R, held: R, file: R },
   'ship-times.mjs': { first: R },
   'skill-eval.mjs': { '': R },

@@ -44,6 +44,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'every cloud PR is also reviewed locally with the codex cross-check before it merges, and held until that review is logged' },
   { name: 'cloud-auto-mode', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
     what: 'a cloud session starts with --permission-mode auto, so it runs in Auto rather than Accept edits; turn it off to start them in the default mode' },
+  { name: 'fix-shared-cause', where: 'repo', shipped: '2026-12-27', default: 'on', isNew: false,
+    what: 'a PR\'s second automatic review repair, where it and the one before both quote a P0 or P1 in one file, is asked for the cause they share, where else it occurs and what test would cover it; turn it off for the brief without that' },
   // opt-in: 2026-12-09 desk (DS-1463): its go runs the repo's production promotion, which each repo opts into itself, so no channel turns it on
   { name: 'promotion-standing-item', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: false,
     what: 'one standing production promotion item per repo while main is ahead and green, whose go runs §4 Promotion command for exactly the SHA it showed' },

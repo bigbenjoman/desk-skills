@@ -67,7 +67,7 @@ function ticketFiles(queue) {
 // copy recorded none), `fix` its newest, and `states` every state folder of its repo: a ticket moved to
 // another batch leaves its logs in the batch it left.
 // -> { tickets: [{ id, repo, gh, key, branch, landed, since, fix, tries: [{ x, t }], states: [path] }], unread: [path] }
-function readTickets(repos) {
+export function readTickets(repos) {
   const out = new Map(), unread = [];
   const add = ({ slug: repo, gh, branch }, states, t) => {
     const id = `${repo}\0${t.key}`, since = t.first_added_at ?? t.added_at ?? '';
@@ -89,6 +89,14 @@ function readTickets(repos) {
     }
   }
   return { tickets: [...out.values()].map((h) => ({ ...h, tries: [...h.tries.values()] })), unread };
+}
+
+// The worker starts of ticket `h` (readTickets'), and its tries matched to them (ticketTries).
+// -> { starts, matches }
+export function ticketMatches({ key, tries, states, since, fix }) {
+  // Every batch's starts in one order, so a start follows the one before it whichever batch that was in.
+  const starts = states.flatMap((state) => ticketStarts(workerLogs(state, key, since || null))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || 0);
+  return { starts, matches: ticketTries(starts, { fix_tries: tries.map(({ x }) => x), fix }) };
 }
 
 // ---- one try -------------------------------------------------------------------------------------
@@ -188,15 +196,14 @@ function inventory(tickets, lines, { days, now, branches, github }) {
   const rows = [], listed = new Set(), matched = new Set();
   const landed = new Map(tickets.map((h) => [h.id, h.landed]));
   let undated = 0, logless = 0, unpriced = 0;
-  for (const { id, repo, gh, key, branch, tries, states, since, fix } of tickets) {
+  for (const h of tickets) {
+    const { id, repo, gh, key, branch, tries } = h;
     const wanted = (x) => KINDS.includes(x.kind) && inWindow(dayOf(x.at));
     undated += tries.filter(({ x }) => KINDS.includes(x.kind) && !dayOf(x.at)).length;
     if (!tries.some(({ x }) => wanted(x))) continue;
     listed.add(id);
     const all = tries.map(({ x }) => x), repair = repairCause(key, branch);
-    // Every batch's starts in one order, so a start follows the one before it whichever batch that was in.
-    const starts = states.flatMap((state) => ticketStarts(workerLogs(state, key, since || null))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || 0);
-    const matches = new Map(ticketTries(starts, { fix_tries: all, fix }).map((m) => [m.fix, m]));
+    const own = ticketMatches(h), { starts } = own, matches = new Map(own.matches.map((m) => [m.fix, m]));
     for (const { x, t } of tries) {
       const m = matches.get(x) ?? null, missing = missingOf(x, m);
       const cause = !wanted(x) ? OTHER : missing.length ? 'unknown' : repair ?? KIND_CAUSE[x.kind];
@@ -278,7 +285,7 @@ function inventoryLines(v, unread) {
 }
 
 const defaultBranch = (slug) => { try { return repoConfigValue(slug, 'default-branch') ?? 'main'; } catch { return 'main'; } };
-const everyRepo = () => configuredRepos().map(({ slug, ghRepo }) => ({ slug, gh: ghRepo, branch: defaultBranch(slug), batches: allBatches(slug) }));
+export const everyRepo =() => configuredRepos().map(({ slug, ghRepo }) => ({ slug, gh: ghRepo, branch: defaultBranch(slug), batches: allBatches(slug) }));
 
 // -> { inventory, unread (the queues and archives that did not read), text } for `days` days of `repos` (every configured one) against ledger `entries`.
 export function runInventory({ days }, { now = Date.now(), repos = everyRepo(), entries = readUsageLog(), github = GITHUB } = {}) {
