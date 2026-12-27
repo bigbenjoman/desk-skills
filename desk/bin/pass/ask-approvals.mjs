@@ -8,6 +8,9 @@
 // is asked about once: again only at a new head, where the request was refused, or the review it got was
 // dismissed or approved an earlier commit (step-owner.mjs reviewEnd, which reads reviews against `at`).
 //
+// A reviewer GitHub already lists as requested, by whoever asked, is not asked again: that request is kept the
+// same way, with `found`, under any value of pr-request-review, since keeping it asks nobody anything.
+//
 // The batch's own PR, its epic or promotion PR, is asked about the same way: no ticket owns it, so it is read
 // as one (step-owner.mjs batchPr) and what was asked is kept on the queue's promotion record.
 //
@@ -15,33 +18,62 @@
 //   request-review {key, pr, to}   -> {ok, out, at} (gh pr edit --add-reviewer), `at` when it was made
 //   set-batch {fields}             queue fields to set on the batch
 import { evaluateGate } from '../gate.mjs';
-import { batchPr, ownPr, reviewDue, reviewersOf } from '../step-owner.mjs';
+import { batchPr, ownPr, requestUnknown, reviewDue, reviewersOf } from '../step-owner.mjs';
+import { PROVEN_MS } from './pr-changes.mjs';
 import { set, say } from './shared.mjs';
 
+const named = (logins) => logins.map((l) => `@${l}`).join(' and ');
+
 // The snapshot: tickets, batchPr (the batch's own PR as a ticket, or null), own (whether the person's account opened a ticket's PR), red (whether a check of a
-// ticket's PR failed), reviewers ({name, login}s), perm (§3 pr-request-review), passAt (ISO), dry.
+// ticket's PR failed), reviewers ({name, login}s), requested (the review requests open on a PR, requestsNow), perm (§3 pr-request-review), passAt (ISO), dry.
 export function* decideAskApprovals(s) {
-  const to = s.reviewers.map((p) => p.login).filter(Boolean);
-  if (s.perm !== 'yes' || !to.length) return;
+  const all = s.reviewers.map((p) => p.login).filter(Boolean);
   for (const t of [...Object.values(s.tickets), ...(s.batchPr ? [s.batchPr] : [])]) {
-    if (!s.own(t) || !reviewDue(t, to, s.red(t))) continue;
-    const ps = t.pr_status, { pr } = t.result;
-    const who = to.map((l) => `@${l}`).join(' and ');
+    if (!s.own(t)) continue;
+    const red = s.red(t), due = s.perm === 'yes' && reviewDue(t, all, red);
+    if (!due && !requestUnknown(t, all, red)) continue;
+    const ps = t.pr_status, { pr } = t.result, open = s.requested(pr);
+    const on = all.filter((l) => open.logins.includes(l.toLowerCase())), to = due ? all.filter((l) => !on.includes(l)) : [];
+    const keep = (asked) => { const f = `approval_asked=${JSON.stringify({ pr, head: ps.head ?? null, ...asked })}`; return t === s.batchPr ? { type: 'set-batch', fields: [`promotion.${f}`] } : set(t.key, f); };
+    if (on.length && !s.dry) {
+      yield keep({ to: on, at: open.at, found: true });
+      yield say(t.key, 'advanced', `${t.key}: a review of PR #${pr} from ${named(on)} is already requested on GitHub, so desk does not request it again`);
+    }
+    if (!to.length) continue;
+    const who = named(to);
     if (s.dry) { yield say(t.key, 'advanced', `${t.key}: would request a review of PR #${pr} from ${who}, as your account opened it (dry run)`); continue; }
     const r = yield { type: 'request-review', key: t.key, pr, to };
     const why = r?.ok ? null : String(r?.out ?? 'no answer').trim().split('\n').pop();
-    const kept = `approval_asked=${JSON.stringify({ pr, head: ps.head ?? null, to, at: r?.at ?? s.passAt, ...(why ? { why } : {}) })}`;
-    yield t === s.batchPr ? { type: 'set-batch', fields: [`promotion.${kept}`] } : set(t.key, kept);
+    // A request refused beside one that stands leaves that one kept as it is.
+    if (!why) yield keep({ to: [...on, ...to], at: on.length ? open.at : r?.at ?? s.passAt, ...(on.length ? { found: true } : {}) });
+    else if (!on.length) yield keep({ to, at: r?.at ?? s.passAt, why });
     yield say(t.key, why ? 'failed' : 'advanced', why ? `${t.key}: PR #${pr} needs an approval from ${who}, but GitHub refused the review request (${why}): ${t === s.batchPr ? 'ask them for it' : 'needs-you offers hand to ask again'}`
       : `${t.key}: requested a review of PR #${pr} from ${who}: it needs an approval, and your account opened it`);
   }
 }
 
+// (pr) -> { logins, at }: whom GitHub lists as asked to review PR `pr`, in lower case, and a time no later than
+// that list was read. `openNow()` is the pass's open-PR list (pr-lists.mjs), read once and only when a PR needs
+// it. No one where it, or its review requests, could not be read: asking GitHub for a review twice changes nothing.
+export function requestsNow(openNow, now = Date.now) {
+  let read = null;
+  return (pr) => {
+    if (!read) {
+      const at = new Date(now() - PROVEN_MS).toISOString();
+      let prs = [];
+      try { prs = openNow().prs; } catch { /* unread: no one is known to be asked */ }
+      read = { at, prs };
+    }
+    const p = read.prs.find((x) => String(x?.number) === String(pr));
+    return { at: read.at, logins: (p?.reviewRequests ?? []).map((x) => x?.login?.toLowerCase()).filter(Boolean) };
+  };
+}
+
 // The step runSteps (run-phase.mjs) runs in repo `slug` (GitHub `repo`). `queue()` reads the queue as it
-// stands, `gate()` gives the pass's check lists, and `shOut`, `handlers` and `report` are the pass's.
-export const askApprovalsStep = ({ slug, repo, queue, gate, perm, dry, passAt, shOut, handlers, report }) => ({
+// stands, `gate()` gives the pass's check lists, `openNow()` its open-PR list, and `shOut`, `handlers` and `report` are the pass's.
+export const askApprovalsStep = ({ slug, repo, queue, gate, openNow, perm, dry, passAt, shOut, handlers, report }) => ({
   name: 'approvals asked',
-  snapshot: () => ({ tickets: queue().tickets, batchPr: batchPr(queue()), own: (t) => ownPr(slug, t), red: (t) => evaluateGate(t.pr_status?.checks ?? [], gate()).failing.length > 0, reviewers: reviewersOf(slug), perm: perm('pr-request-review'), dry, passAt }),
+  snapshot: () => ({ requested: requestsNow(openNow), tickets: queue().tickets, batchPr: batchPr(queue()), own: (t) => ownPr(slug, t), red: (t) => evaluateGate(t.pr_status?.checks ?? [], gate()).failing.length > 0, reviewers: reviewersOf(slug), perm: perm('pr-request-review'), dry, passAt }),
   decide: decideAskApprovals,
   handlers: { ...handlers, 'request-review': (a) => ({ at: new Date().toISOString(), ...shOut('gh', ['pr', 'edit', String(a.pr), '--repo', repo, '--add-reviewer', a.to.join(',')]) }) },
   report,
