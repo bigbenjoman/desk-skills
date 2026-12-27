@@ -394,7 +394,7 @@ check "DS-786 a base worktree holding work of its own gets no check try, and the
   '! grep -q "^base-feat-x " "$T/spawns" && [[ "$out" == *"PROMOTION PR: #300 is red (tests), and its check try 1 of 2 cannot start, since the base worktree $C/wt/base-feat-x has uncommitted changes"* ]] && [ -f "$C/wt/base-feat-x/stray.txt" ]'
 rm -f "$C/wt/base-feat-x/stray.txt"; pass
 check "DS-786 AC4 negative: out of draft, the same red gets its check try" 'grep -q "^base-feat-x .*It is promotion PR #300" "$T/spawns"'
-# DS-2014: that draft's red check gets its try while a child's PR is held on it as red on the base.
+# That draft's red check gets its try while a child's PR is held on it as red on the base.
 # midbatch <case> <held check>: T-2's PR #802, open and red on tests and lint, held on that check.
 KH=$(printf 'c%.0s' $(seq 1 40))
 midbatch(){

@@ -222,7 +222,7 @@ const ptask = promotionChecksTask(pctx);
 t('DS-786 the check task pushes HEAD to the base from its detached worktree', ptask.includes('push with git push origin HEAD:refs/heads/feat/x.') && ptask.includes('on a detached HEAD at origin/feat/x'), true);
 t('DS-786 the check task parks on a check no change on the base clears, and never undrafts or merges', ptask.includes('push nothing for it and park naming the check') && ptask.includes('Never mark the PR ready, merge it'), true);
 
-// DS-2014: a draft promotion PR with children still to come is repaired only for a check that holds a child.
+// A draft promotion PR with children still to come is repaired only for a check that holds a child.
 {
   const child = (checks, o = {}) => ({ state: 'done', result: { pr: 31 }, base_red: { head: 'h', checks, held: true }, pr_status: { pr: 31, state: 'OPEN', head: 'h', checks: ['tests', 'lint'].map((name) => ({ name, status: 'completed', conclusion: 'failure' })) }, ...o });
   const red = (tickets, draft = true) => promotionTryRed(['tests', 'budget'], { draft, tickets })?.join() ?? null;
@@ -230,10 +230,17 @@ t('DS-786 the check task parks on a check no change on the base clears, and neve
   t('DS-2014 AC2 a child held on another check, or on none, counts nothing', `${red({ A: child(['lint']) })} ${red({ A: { state: 'triaged' } })}`, 'null null');
   t('DS-2014 AC2 nor does a hold from an older head, or one no longer held', `${red({ A: child(['tests'], { base_red: { head: 'old', checks: ['tests'], held: true } }) })} ${red({ A: child(['tests'], { base_red: { head: 'h', checks: ['tests'], held: false } }) })}`, 'null null');
   t('DS-2014 out of draft, or with every child through, every red check counts', `${red({ A: { state: 'triaged' } }, false)} ${red({ A: { state: 'done', merged_at: 'x' } })}`, 'tests,budget tests,budget');
+  const mine = (draft, tickets) => promotionTryRed(['tests', 'budget'], { draft, tickets, repaired: (n) => n === 'tests' })?.join() ?? null;
+  t('DS-2014 nor does a check a repair ticket has, which out of draft counts as before', `${mine(true, { A: child(['tests']) })} ${mine(true, { A: child(['tests']), B: child(['budget'], { pr_status: { pr: 32, state: 'OPEN', head: 'h', checks: [{ name: 'budget', status: 'completed', conclusion: 'failure' }] } }) })} ${mine(false, {})}`, 'null budget tests,budget');
   const rec = { pr: 400, checks: ['tests'] };
-  const pr = (...checks) => ({ pr: 400, state: 'OPEN', checks: checks.map(([name, status]) => ({ name, status })) });
-  t('DS-2014 AC4 a repair stands while its check has yet to finish', [pr(['tests', 'queued']), pr(['lint', 'in_progress']), pr(['tests', 'completed'], ['lint', 'queued']), { ...pr(['tests', 'queued']), pr: 401 }].map((v) => repairPending(rec, v)).join(), 'true,true,false,false');
-  t('DS-2014 AC4 and while its worker is live', repairPending(rec, pr(['tests', 'completed']), { live: true }), true);
+  const pr = (...checks) => ({ pr: 400, state: 'OPEN', head: 'n', checks: checks.map(([name, status]) => ({ name, status })) });
+  const at = '2026-12-27T10:00:00.000Z', later = (h) => new Date(Date.parse(at) + h * 3_600_000).toISOString();
+  const stands = (v, o = {}, r = rec) => repairPending(r, v, { at, ...o }) != null;
+  t('DS-2014 AC4 a repair stands while its check has yet to finish, or to report at the head pushed', [pr(['tests', 'queued']), pr(), pr(['lint', 'completed']), pr(['tests', 'completed'], ['lint', 'queued']), { ...pr(['tests', 'queued']), pr: 401 }].map((v) => stands(v)).join(), 'true,true,true,false,false');
+  t('DS-2014 AC4 and while its worker is live', stands(pr(['tests', 'completed']), { live: true }), true);
+  const waits = repairPending({ ...rec, held: 'x' }, pr(), { at });
+  t('DS-2014 what it waits on is kept from the first pass that waits, and no longer says it cannot start', JSON.stringify([waits, repairPending(waits, pr(), { at: later(5) })]), JSON.stringify(Array(2).fill({ ...rec, waiting: { head: 'n', since: at } })));
+  t('DS-2014 a check that never reports or finishes holds it six hours at one head, not for good', [stands(pr(), { at: later(6) }, waits), stands(pr(['tests', 'queued']), { at: later(6) }, waits), stands({ ...pr(), head: 'm' }, { at: later(6) }, waits)].join(), 'false,false,true');
   const by = (promotion, names = ['tests']) => heldByPromotion({ promotion: { pr: 400, ...promotion } }, child(['tests']), names);
   t('DS-2014 AC4 AC5 a child red only on what the promotion PR has in hand is held by it', [by({ repair: rec }), by({ red: rec }), by({ repair: rec }, ['tests', 'lint']), by({}), by({ repair: { ...rec, pr: 399 } })].join(), 'true,true,false,false,false');
 }

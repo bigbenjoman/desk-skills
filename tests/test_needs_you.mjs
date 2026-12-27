@@ -6428,7 +6428,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   put('green756', { port: 4757, beat: 1, tickets: { 'G-1': { state: 'done', result: { pr: 40 } }, 'G-2': { state: 'done', result: { pr: 41 }, merged_at: '2026-11-20T18:00:00.000Z', base_red: hold(['tests'], minsAgo(5)) },
     'G-3': ticket(42, hold(['tests'], minsAgo(5)), { pr_status: st(42, []) }) } });
   t('#756 no PR held now, no item: a merged one, or one green at the head its hold read', N.collect({ word: 'green756' }).items.filter((i) => i.kind === 'base-red').length, 0);
-  // DS-2014: a check the batch's promotion PR has in hand. One child's own tries are spent on it (stuck), one is a draft.
+  // A check the batch's promotion PR has in hand. One child's own tries are spent on it (stuck), one is a draft.
   const mid = (promotion) => {
     put('mid2014', { port: 4758, beat: 1, supervised: true, batch: { base: 'feat/x', feature: true, epic: 'E-1', promotion: { pr: 500, ...promotion } }, tickets: {
       'C-1': ticket(51, hold(['tests'], minsAgo(300)), { lane: 'A', stuck: { act: 'checks', why: 'still red after 2 fix tries: tests', lead: 'still red after 2 fix tries', checks: [{ name: 'tests' }] } }),

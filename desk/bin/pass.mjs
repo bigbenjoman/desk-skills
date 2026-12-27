@@ -64,6 +64,7 @@ import {
   writeQuarantine,
 } from './base-quarantine.mjs';
 import {
+  driverHolds,
   makeBaseReads,
   memo,
   openBaseDisk,
@@ -6287,8 +6288,9 @@ const BASE_SYNC_MS = (/^\d+(\.\d+)?$/.test(process.env.AUTOPILOT_BASE_SYNC_HOURS
 let baseHold = false;
 // Why a base outside feature mode holds, for the pass's verdict.
 let baseLag = null;
-// The base worktree's path, set below.
+// The base worktree's path, set below, and why there is none.
 let baseWt = null;
+let baseWtWhy = null;
 // A merge try or promotion check try that parks or dies can leave its work in the base worktree, and the
 // next sync, which refuses a worktree holding anything, must reach the merge again to report it.
 const dropTryMerge = (path, last) => { if (cleanedTry(last)) dropUnpushed({ path, base: BASE }); };
@@ -6464,7 +6466,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(CTX, a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
-      synced: (a) => { ({ bf, baseHold, baseLag, baseNotSynced, baseSlotWait, baseWt, baseFix, baseFixLive, baseFixResume, gateConflict } = a.state); },
+      synced: (a) => { ({ bf, baseHold, baseLag, baseNotSynced, baseSlotWait, baseWt, baseWtWhy, baseFix, baseFixLive, baseFixResume, gateConflict } = a.state); },
       baseline: (a) => recordBaseline(a.path),
     },
     report,
@@ -6538,8 +6540,11 @@ function promotionFails(v) {
   return checkTryRed(v.checks, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks });
 }
 // Those a check try takes on, or null for none: on a draft with children still to merge into the base, only
-// the ones that hold a child's PR (base-fix.mjs promotionTryRed).
-function promotionRed(qx, v) { return promotionTryRed(promotionFails(v), { draft: v?.isDraft === true, tickets: qx.tickets }); }
+// the ones that hold a child's PR and that the red base's repair ticket does not have (base-fix.mjs promotionTryRed).
+function promotionRed(qx, v) {
+  const repaired = BASE_RED && baseRedRepair?.key ? driverHolds(BASE_RED.checks.map((c) => c.name), BASE_READS.callers) : undefined;
+  return promotionTryRed(promotionFails(v), { draft: v?.isDraft === true, tickets: qx.tickets, repaired });
+}
 
 // The newest PR from the base into the default branch that has merged, for a base worktree holding
 // commits origin's base does not (base-sync.mjs promotedWork): { pr, mergedAt, head }, null with none, or
@@ -9790,7 +9795,7 @@ async function promotionChecksStep(qx) {
     if (baseFixLive) return { say: last?.kind === 'checks' && last.pr === n ? `check try ${last.try} of ${FIX_TRIES_MAX} is at it (session ${bf.running})` : `its check try waits on the base ${tryWhat(last)} worker on ${BASE}` };
     const its = `check try ${c.fix.try} of ${c.fix.of}`;
     if (gateAlive(queue().gate)) return { say: `${its} waits on the base gate running in the base worktree` };
-    if (!baseWt) return { say: `${its} waits on the base worktree` };
+    if (!baseWt) return baseWtWhy ? { held: `the base worktree could not be used: ${baseWtWhy}` } : { say: `${its} waits on the base worktree` };
     if (baseFix || !baseTryRoom() || !roomLeft) return { say: `${its} starts once a worker may (none may this pass: ${baseFix ? `the ${tryWhat(baseFix.fix)} on ${BASE} starts first` : noBaseTryRoom() ?? 'the ticket workers started this pass took its free slots'})` };
     // Its slot was claimed, under the lock, only where the pass began with it due.
     if (!promotionChecksDue) return { say: `${its} starts on the next pass` };
@@ -9814,8 +9819,10 @@ async function promotionChecksStep(qx) {
   if (!failing || p.pr !== now?.pr || p.merged_at) {
     clear();
     const live = baseFixLive && last?.kind === 'checks' && last.pr === now?.pr;
-    if (p.merged_at || !repairPending(p.repair, now, { live })) { setRepair(null); return false; }
-    out.push(`promotion PR #${now.pr}: ${p.repair.checks.join(', ')} ${live ? `is with check try ${last.try} of ${FIX_TRIES_MAX}` : `runs again at ${String(now.head).slice(0, 12)}`}`);
+    const kept = p.merged_at ? null : repairPending(p.repair, now, { live, at: PASS_AT });
+    setRepair(kept);
+    if (!kept) return false;
+    out.push(`promotion PR #${now.pr}: ${kept.checks.join(', ')} ${live ? `is with check try ${last.try} of ${FIX_TRIES_MAX}` : `runs again at ${String(now.head).slice(0, 12)}`}`);
     return true;
   }
   const n = now.pr;
@@ -9830,18 +9837,18 @@ async function promotionChecksStep(qx) {
   }
   clear();
   const wait = waitOf(n, c);
-  setRepair({ pr: n, head: now.head, checks: failing, since: p.repair?.pr === n ? p.repair.since : PASS_AT, ...(wait?.held ? { held: wait.held } : {}) });
   if (wait?.say) out.push(`${said}; ${wait.say}`);
   else if (wait) sayWait('step', `PROMOTION PR: #${n} is red (${failing.join(', ')}), and its check try ${c.fix.try} of ${c.fix.of} cannot start, since ${wait.held}. ${link}`);
-  else await startBaseTry(c.fix);
+  const held = wait ? wait.held : (await startBaseTry(c.fix))?.held;
+  setRepair({ pr: n, checks: failing, ...(held ? { held } : {}) });
   return true;
 }
 // Starts a try on a PR of the base's in the base worktree, after the spawn summary is printed, so it says
-// its own.
+// its own. -> { held } where it did not start for what the person clears.
 async function startBaseTry(fix) {
-  if (envStop) { out.push('base fix: no try starts, since claude cannot start on this computer (an environment outage)'); return; }
+  if (envStop) { out.push('base fix: no try starts, since claude cannot start on this computer (an environment outage)'); return undefined; }
   const [s0, f0, l0] = [report.spawned.length, report.failed.length, portLeaseLines.size];
-  await spawnBaseFix(CTX, { wt: baseWt, fix });
+  const stopped = await spawnBaseFix(CTX, { wt: baseWt, fix });
   // The report's port lines were printed before this try picked its port.
   for (const l of [...portLeaseLines].slice(l0)) out.push(l);
   // A preflight refused at the usage limit held the batch after the save.
@@ -9851,6 +9858,7 @@ async function startBaseTry(fix) {
     if (!DRY) q('set-batch', `last_start=${new Date().toISOString()}`);
   }
   if (report.failed.length > f0) out.push(`failed: ${report.failed.slice(f0).join(' | ')}`);
+  return stopped;
 }
 const promotionPending = featureOn ? await promotionChecksStep(queue()) : false;
 

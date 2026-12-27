@@ -21,7 +21,7 @@
 //   person  §3 does not let a worker resolve it
 import { childDone, prStatusOf } from './batch-state.mjs';
 import { FIX_TRIES_MAX, tries, triesSpent } from './fix-tries.mjs';
-import { FAILED } from './gate.mjs';
+import { FAILED, PENDING_LIMIT_MS } from './gate.mjs';
 
 export { FIX_TRIES_MAX };
 
@@ -335,22 +335,27 @@ export function heldOnBase(t) {
 }
 // The checks a promotion PR's check try takes on, of those it fails (`failing`): all of them, or on a draft
 // with children still to merge into the base only those a child's PR is held on, since the rest may be red
-// only for the work still to come. null for none.
-export function promotionTryRed(failing, { draft, tickets }) {
+// only for the work still to come, and that no repair ticket of the merge driver's has (`repaired`, by name).
+// null for none.
+export function promotionTryRed(failing, { draft, tickets, repaired = () => false }) {
   const all = Object.values(tickets ?? {});
   const held = draft && all.some((t) => !childDone(t)) ? new Set(all.flatMap(heldOnBase)) : null;
-  const red = held ? failing.filter((n) => held.has(n)) : failing;
+  const red = held ? failing.filter((n) => held.has(n) && !repaired(n)) : failing;
   return red.length ? red : null;
 }
 
 // `promotion.repair`, kept while a check try of the promotion PR is running or due, and until the checks it was
-// for have run again at the head it pushed: { pr, head, checks, since, held? }, `held` why the try cannot start,
-// which the person clears. Whether `rec` still stands on PR `v` ({ pr, state, checks }) read with none of its
-// checks red: its try is live, or one of them has yet to finish there.
-export function repairPending(rec, v, { live = false } = {}) {
-  if (!rec || v?.state !== 'OPEN' || rec.pr !== v.pr) return false;
-  const going = (c) => String(c.status ?? '').toLowerCase() !== 'completed';
-  return live || rec.checks.some((n) => { const mine = v.checks.filter((c) => c.name === n); return (mine.length ? mine : v.checks).some(going); });
+// for have run again at the head it pushed: { pr, checks, held?, waiting? }, `held` why the try cannot start,
+// which the person clears, and `waiting` the head whose checks it waits on and since when. What to keep of `rec`
+// on PR `v` ({ pr, state, head, checks }) read at `at` with none of its checks red, or null: it stands while its
+// try is live, then while one of its checks has not reported or not finished there, for PENDING_LIMIT_MS at most.
+export function repairPending(rec, v, { live = false, at }) {
+  if (!rec || v?.state !== 'OPEN' || rec.pr !== v.pr) return null;
+  const { pr, checks } = rec;
+  if (live) return { pr, checks };
+  const finished = (n) => { const mine = v.checks.filter((c) => c.name === n); return mine.length > 0 && mine.every((c) => String(c.status ?? '').toLowerCase() === 'completed'); };
+  const waiting = rec.waiting?.head === v.head ? rec.waiting : { head: v.head, since: at };
+  return checks.every(finished) || Date.parse(at) - Date.parse(waiting.since) >= PENDING_LIMIT_MS ? null : { pr, checks, waiting };
 }
 // The checks batch `q`'s promotion PR has in hand, by name: its check try's (`repair`), or those left to the
 // person as its one `promotion:<n>` item (`red`). A child held on them waits on that, and is no item of its own.

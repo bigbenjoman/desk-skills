@@ -990,10 +990,14 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // Its review gaps routed to the person config §4 People gives their step (pass/route-steps.mjs): it
   // waits on them, not on the person, and needs-you lists it for information only.
   if (routedOpen(t)) return { k: 'waiting', segs: [[routedText(routedOpen(t)), null]] };
+  // Red as the fix tries read it (evaluateGate): a failed advisory check holds nothing and gets no worker.
+  // A required check its workflow never runs on this base the pass records as ps.untriggered.
+  const checks = ps.checks ?? [];
+  const gate = evaluateGate(checks, { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps.untriggered ?? {} });
+  const red = [...new Set(gate.failing.map((f) => f.name))];
   // Red only on what the batch's promotion PR has in hand (base-fix.mjs heldByPromotion), it waits on that, its
   // own spent tries included; a conflict, review feedback or a draft's other step is still said below.
-  const redNow = [...new Set(evaluateGate(ps.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] }).failing.map((f) => f.name))];
-  if (!prInConflict(ps) && !/^review feedback: /.test(String(t.merge_blocked ?? '')) && (ps.isDraft !== true || t.undraft?.call === 'checks') && heldByPromotion(q, t, redNow)) return merging(...baseRedRow(redNow, ctx.base));
+  if (!prInConflict(ps) && !/^review feedback: /.test(String(t.merge_blocked ?? '')) && (ps.isDraft !== true || t.undraft?.call === 'checks') && heldByPromotion(q, t, red)) return merging(...baseRedRow(red, ctx.base));
   // What no fix try can move: a check only a person clears, or one still red after both tries.
   const stuck = stuckOf(t, ctx);
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
@@ -1008,11 +1012,6 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // A hold stops only the merge (DS-1503): a held head red on a check a worker still repairs goes the way
   // a red PR with no hold goes (below), and is not put to the person as a merge step until it is green.
   // Otherwise the item names the head's check state (heldChecks), and offers the merge only while green.
-  // Red as the fix tries read it (evaluateGate): a failed advisory check holds nothing and gets no worker.
-  // A required check its workflow never runs on this base the pass records as ps.untriggered.
-  const checks = ps.checks ?? [];
-  const gate = evaluateGate(checks, { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps.untriggered ?? {} });
-  const red = [...new Set(gate.failing.map((f) => f.name))];
   const hold = parseHoldNote(t.merge_blocked);
   const held = hold && { ...hold, checks: heldChecks(gate) };
   if (held && !(held.checks.state === 'failing' && triesLeft)) {
