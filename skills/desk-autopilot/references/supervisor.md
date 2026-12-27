@@ -280,6 +280,12 @@ rules, never an env file. An `@path` in ticket text stays text: the CLI attaches
 before each call, and triage holds where it does not work. The refusals `worker-settings.mjs` writes for triage
 stand behind it.
 
+The `triage-model` lever puts the call that writes the record, and no other, on a cheaper model on a Claude
+route: `levers decide <repo> triage-model sonnet`. One ticket in five, picked by its key, is triaged on the usual
+model too. The usual model's whole record stands where the lanes differ or Sonnet gives no valid one, and
+the record's `lane_model` says which model wrote it and why. A fourth difference in the first 20
+comparisons stops it: triage runs on the usual model, with one item in the Inbox, until the lever is set again.
+
 On Codex, every one of those calls runs under a Codex permission profile (`triage-profile.mjs`) that denies the
 home folder, desk's state, the credentials and the checkout's env files, and opens only the checkout,
 the triage records, the design snapshots and the desk skills. It is probed before each call, and triage
