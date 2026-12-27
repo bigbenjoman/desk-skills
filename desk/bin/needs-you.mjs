@@ -2444,9 +2444,8 @@ function leaseTrialAnswer(verb, now, say) {
 const ASK = 'ask:';
 const ASK_USAGE = 'needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible] [--until <TICKET|#PR>[,<TICKET|#PR>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]]';
 const askItems = (batches, now = Date.now()) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
-  // A desk bug desk-q audit found (pass.mjs) stays an ask, so done and not-now act on it, and carries
-  // its kind and the invariant it broke.
-  // One for a step on a ticket (`on`) is that ticket's owner's, and one saying a flow stopped a session's.
+  // A desk bug desk-q audit found (pass.mjs) stays an ask, with its kind and broken invariant. One for a step
+  // on a ticket (`on`) is that ticket's owner's, and one saying a flow stopped a session's.
   item: stoppedFlow(r, a, SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.until ? { until: a.until } : {}), ...(a.on ? { on: a.on } : {}), ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
     ...(a.invariant ? { invariant: a.invariant } : {}), ...Object.fromEntries(CONTRACT_KEYS.filter((k) => a[k]).map((k) => [k, a[k]])), ...askShape(a), since: timeOf(a.at) }, batches, triageOf), now) })));
 // Repo row `r`'s items a session may claim: its checks after merge and its stopped flows.
@@ -3545,9 +3544,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   }
   const flakyItems = items.filter((i) => i.t.flaky).map((i) => ({ r: i.r, key: i.t.key }));
   if (only) for (const l of [items, offList, checking]) l.splice(0, l.length, ...l.filter((i) => i.t.key === only));
-  // An ask is recorded, so its contract is what it said, and `missing` names each field it left out
-  // (one recorded before the four were asked for, or by desk's own callers), a session's none, as the four
-  // are the person's to read; any other item's is derived.
+  // An ask's contract is what it said, and `missing` names each field it left out, none for a session's,
+  // as the four are the person's to read; any other item's is derived.
   for (const i of items) {
     i.actions = notNowLast(i.actions);
     if (i.t.flaky) i.note = RF.flakyNote(i.t, i.note);
