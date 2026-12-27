@@ -33,6 +33,7 @@ import { isMain } from './is-main.mjs';
 import { globToRegExp } from './gate.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
 import { pick } from './subcommands.mjs';
+import { apiRefusal } from './usage-limit.mjs';
 
 export const KILL_GRACE_MS = 5000;
 // The model desk codes on with Codex: the bench's implementation runs and a Codex coding worker. Each
@@ -261,7 +262,7 @@ export function claudeArgs({ prompt, model = null, effort = null, deny = [] }) {
 // model (claude is given the model after its `opencode-go/`, as a Go worker is), its spend on that
 // subscription's ledger lines. `message` is the result's text; `limit` is true where the account
 // answered HTTP 429, and `refused` names why nothing started: worker-endpoint or its proxy, or the account
-// answering 401 or 403. `ran` is the models the call reported; where they are not the one asked for
+// answering 401 or 403 (usage-limit.mjs apiRefusal). `ran` is the models the call reported; where they are not the one asked for
 // (claude-policy.mjs otherModel) the call has failed, code 77, its answer dropped, and `mismatch` says so.
 //   -> Promise<{ code, timedOut, message, tail, error, limit, refused, ran, mismatch }>
 const ENDPOINT = fileURLToPath(new URL('./worker-endpoint.mjs', import.meta.url));
@@ -280,7 +281,7 @@ export async function claudeReviewCall({ prompt, cd = null, model = null, effort
     let j = null;
     try { j = JSON.parse(r.stdout.trim().split('\n').at(-1)); } catch { /* not a result */ }
     const status = j?.api_error_status;
-    const refused = (go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] : null) ?? ([401, 403].includes(status) ? `the account refused the call (HTTP ${status})` : null);
+    const refused = (go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] : null) ?? apiRefusal(r.stdout)?.why ?? null;
     const failed = j?.is_error === true;
     const message = failed ? '' : String(j?.result ?? '');
     const ran = Object.keys(j?.modelUsage ?? {}).filter((m) => m !== '<synthetic>');

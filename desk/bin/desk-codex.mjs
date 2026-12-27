@@ -40,18 +40,18 @@
 // the review record; a default of ~/.codex with no other Codex folder runs as it always has. A
 // subscription at its limit, signed out, blocked, or held after slow starts (codex-holds.mjs) is never
 // swapped for another: no call runs, it says why and, at a limit or in a slow-start hold,
-// `waits until <ISO time>`, exit 76, and the review waits. Off, a pin naming no
+// `waits until <ISO time>`, exit 76, and the review waits. A Codex login off, a pin naming no
 // subscription or a kind desk cannot review on: no call runs, it says why, exit 75, and the review
 // records the seat as died.
 //
 // A Claude login or an OpenCode Go subscription reviews too: each call is then `claude -p` with the
 // read-only tools alone (codex-exec.mjs claudeArgs), on that login's folder at CLAUDE_REVIEW_MODEL and
 // the role's §3b effort, or on OpenCode's endpoint with that subscription's model and key
-// (worker-endpoint.mjs), every login's credential and every key denied to those tools. Having no shell, a finder there is given
+// (worker-endpoint.mjs), every credential desk knows of denied to those tools (credentialDenies). Having no shell, a finder there is given
 // the diff from --base as a file to Read. Each call also says `desk-codex: vendor <claude|opencode-go>`, the vendor the
 // review records for its codex seat, and settings adds ` vendor=<that vendor>`. A call whose model is
 // Fable, or not one desk can fix, sends nothing: a wait, exit 76, naming the subscription and the model.
-// So is one that cannot start there (claude not found, the endpoint refusing the subscription, the account
+// So is one that cannot start there (a Claude login off, a Go one with no model, claude not found, the endpoint refusing the subscription, the account
 // answering 401, 403 or 429): the review never moves to Codex. A finished call says `desk-codex: model
 // confirmed: <the models claude reported>`; one that reported another than the model asked for, or none,
 // has failed, exit 77, as a Codex call has.

@@ -35,7 +35,9 @@ import { allowanceWhy, benchStanding, isEndpointModel, readResults, standingLimi
 import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField, readGoMeter, readLedger, record } from './bench-quota.mjs';
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
-import { endpointModelWhy, parseConfig, readSubs } from './desk-env.mjs';
+import { HOME, configValues, deskConfigRoot, endpointModelWhy, isNone, parseConfig, readSubs } from './desk-env.mjs';
+import { envFileRels } from './desk-lines.mjs';
+import { CLOUD_FILES, ENV_FILE_NAMES } from './env-secrets.mjs';
 import { checkGoKey, endpointSubscriptions, goReading, goStanding, readGoForStart, readGoHold, subscriptionLimit } from './go-usage.mjs';
 import * as logins from './logins.mjs';
 import { KIND_LABEL, aKind, subTitle } from './logins.mjs';
@@ -165,9 +167,12 @@ export const keyDenies = (keyFile) => secretDenies(keyPaths(keyFile).flatMap(rea
 // The deny rules a claude with read-only tools runs under, so no prompt in what it reads can have a
 // credential quoted back: the credentials file of every Claude and Codex login (the default, each folder
 // under the logins folder, each row of subscriptions.md, removed ones too, and this session's own), every
-// endpoint subscription's key, and `keyFiles`, each with its folder. A login's other files stay readable:
-// claude saves a session's long outputs under its own.
+// endpoint subscription's key, and `keyFiles`, each with its folder; desk's own config folder, where every
+// repo's tokens are; the user's cloud, git and package sign-ins; and the product's env files, in any
+// checkout. A login's other files stay readable: claude saves a session's long outputs under its own.
 const CREDENTIALS = Object.freeze({ claude: ['.credentials.json', 'CLAUDE_CONFIG_DIR'], codex: ['auth.json', 'CODEX_HOME'] });
+const SIGN_INS = Object.freeze([...CLOUD_FILES, '.ssh', '.git-credentials', '.npmrc']);
+const envFileRows = () => { try { const v = configValues('env-files'); return isNone(v) ? [] : envFileRels(v); } catch { return []; } };
 export function credentialDenies(keyFiles = []) {
   const subs = readSubs(logins);
   const listed = [...subs.logins, ...subs.go, ...subs.removed];
@@ -175,7 +180,9 @@ export function credentialDenies(keyFiles = []) {
     logins.defaultLogin(tool).dir, ...real(logins.loginsFolder(tool)).map((d) => join(d, '*')),
     ...listed.filter((l) => l.tool === tool).map((l) => l.dir), ...(process.env[variable] ? [resolve(process.env[variable])] : [])].map((d) => join(d, file)));
   const keys = [...ENDPOINT_KINDS.map(logins.keysFolder), ...listed.filter((l) => isEndpointKind(l.tool)).map((l) => l.dir)];
-  return [...new Set([...secretDenies([...files, ...keys].flatMap(real)), ...keyFiles.flatMap(keyDenies)])];
+  const own = [deskConfigRoot(), ...SIGN_INS.map((f) => join(HOME, f))];
+  const envFiles = [...ENV_FILE_NAMES, ...envFileRows()].map((f) => `Read(//**/${f})`);
+  return [...new Set([...secretDenies([...files, ...keys, ...own].flatMap(real)), ...envFiles, ...keyFiles.flatMap(keyDenies)])];
 }
 
 export function addDenies(settingsPath, keyFile) {

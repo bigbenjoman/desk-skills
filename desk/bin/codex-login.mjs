@@ -3,9 +3,9 @@
 // With no subscriptions file, or that subscription the Codex default of ~/.codex and no other Codex
 // folder, the call keeps the caller's environment, less an endpoint worker's own variables (codexOnly),
 // unless the file sets every Codex login it lists off, when no call runs. Otherwise it runs on that subscription and only there: one at its limit,
-// signed out, with its folder gone or, for OpenCode Go, with no key desk can use is never swapped for
-// another, Codex included, and `wait` says why the review waits. Off, a pin that names no subscription,
-// or a kind desk cannot review on: no call runs, and `dead` says why. `runner` says what runs the call:
+// signed out, with its folder gone, a Claude login set off or, for OpenCode Go, with no key or model desk
+// can use is never swapped for another, Codex included, and `wait` says why the review waits. A Codex login
+// off, a pin that names no subscription, or a kind desk cannot review on: no call runs, and `dead` says why. `runner` says what runs the call:
 // `codex`, or `claude` for a Claude login and for an OpenCode Go subscription (claude on OpenCode's
 // endpoint with that subscription's model and key, through worker-endpoint.mjs).
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
@@ -106,14 +106,15 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   if (!sub) return dead(role.pinned || subs.reviewer ? 'names no subscription (desk-env subscription list)' : 'is not listed (desk-env subscription list)');
   if (!REVIEWS_ON.includes(sub.tool)) return dead(`is ${KIND_LABEL[sub.tool]}, and desk cannot review on ${KIND_LABEL[sub.tool]} yet`);
   if (sub.tool === GO) {
-    if (!sub.model) return dead(`has no OpenCode Go model to review with (${goModelCommand(sub.n)})`);
+    if (!sub.model) return wait(`has no OpenCode Go model to review with (${goModelCommand(sub.n)})`);
     if (!isGoModel(sub.model)) return wait(`is set to review on ${sub.model}, which is not an OpenCode Go model (${goModelCommand(sub.n)})`);
     const w = goWait(sub, { now });
     return w ? wait(w.why, w.until) : { ...keep, env, runner: 'claude', login: sub };
   }
   // The default `logins list` shows (logins.mjs toolDefault). A file whose Codex rows are all off
-  // picks an off one, and no call runs until a person names a default.
-  if (sub.rule === 'off') return dead(`is off (${role.pinned || kept || sub.tool !== 'codex' ? `desk-env logins set ${sub.tool} ${sub.name} unused` : 'desk-env logins default codex <name>'})`);
+  // picks an off one, and no call runs until a person names a default. An off Claude reviewer waits: with
+  // no reviewer to call, a worker's review falls to its own Claude login.
+  if (sub.rule === 'off') return (sub.tool === 'codex' ? dead : wait)(`is off (${role.pinned || kept || sub.tool !== 'codex' ? `desk-env logins set ${sub.tool} ${sub.name} unused` : 'desk-env logins default codex <name>'})`);
   // A default of ~/.codex with no other Codex folder found runs as a sole login always has, unchecked.
   if (sub.tool === 'codex' && !sub.configDir && codexLogins().every((l) => l.dir === sub.dir)) return keep;
   const callEnv = sub.tool === 'codex' ? keep.env : claudeOnly(env);
@@ -148,7 +149,7 @@ export function reviewHold(pick) {
   if (pick.dead) return held('dead', pick.dead);
   const fault = pick.runner === 'codex' ? codexCliFault({ env: pick.env }) : null;
   if (fault) return held('fault', fault.why);
-  if (pick.runner === 'claude' && !fixedReviewModel(pick)) return held('wait', `${pick.label}, is set to review on ${askedModel(pick)}: ${HOLD}`);
+  if (pick.runner === 'claude' && askedModel(pick) && !fixedReviewModel(pick)) return held('wait', `${pick.label}, is set to review on ${askedModel(pick)}: ${HOLD}`);
   if (pick.wait) return held('wait', pick.wait.why, pick.wait.until);
   if (pick.runner === 'claude') return null;
   if (!routeGuard(pick.env)) return held('wait', HOLD);
