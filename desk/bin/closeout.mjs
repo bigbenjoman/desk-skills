@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { prState, useTicketBatch } from './batches.mjs';
+import { readSettled } from './moved-out.mjs';
 import { recordedPr } from './queue-store.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 
@@ -50,7 +51,8 @@ export const openPrRefusal = (key, { pr: n, unread }) => (unread
 // Writes the note when the queue holds the ticket unfinished: {path, batch, state}, or null. One whose
 // own PR is still open (openPrOf, through `read`) is refused, writing nothing: {refused, pr}, refused saying why.
 export function noteCloseout({ queue, state, ticket, pr = null, how = 'merged', now = new Date(), read = prState, here = hereRepo() }) {
-  const q = readJson(queue, null);
+  let q = null;
+  try { q = readSettled(queue); } catch { /* no queue: it holds nothing */ }
   const t = q?.tickets?.[ticket];
   if (!t || t.state === 'done') return null;
   const open = openPrOf(t, { pr, how, read, here });
