@@ -692,11 +692,18 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('DS-1437 AC7 no other lever page has the table', Object.entries(pages).filter(([f, h]) => f !== 'lever-start-text.html' && h.includes('id="start-text-h"')).length, 0);
 }
 {
-  // DS-2060 AC6: a lever with no minimum saving registered says it cannot be adopted, tested here or not.
+  // A lever with no minimum saving registered says it cannot be adopted, tested here or not.
   const line = 'No minimum saving is set for this lever, so it can’t be adopted until one is.';
   const unset = Object.values(REGISTRY).filter((l) => l.mechanism.minimum == null).map((l) => `lever-${l.name}.html`).sort();
   const saying = (pages) => Object.entries(pages).filter(([f, h]) => f.startsWith('lever-') && mainOf(h).includes(line)).map(([f]) => f).sort();
   t('DS-2060 AC6 each lever with no minimum says so on its page, and no other does', [saying(pSix).join(' ') === unset.join(' '), saying(pToday).join(' ') === unset.join(' '), unset.includes('lever-failure-class.html'), unset.includes('lever-memory.html')].join(' '), 'true true true false');
+}
+{
+  const time = { ratio: 1.4, lo90: 0.98, hi90: 1.9, hours: { on: 8.4, off: 6 }, n: { on: 34, off: 33 }, scope: 'repo' };
+  const noteOf = (o) => /<span class="lb">Time per ticket<\/span>[^]*?<span class="note">([^<]*)<\/span>/.exec(P.renderPages(withEval({ ...ev('failure-class', { state: 'trial', on: 34, off: 33 }), time: { ...time, ...o } }))['lever-failure-class.html'])?.[1];
+  t('DS-2060 AC2 on the balanced test a lever\'s time says whether it is likely too slow, and on the current one nothing more',
+    j([{ margin: 1.25, test: 'balanced', p_slower: 0.93 }, { margin: 1.25, test: 'balanced', p_slower: 0.4 }, { margin: 1.05 }].map(noteOf)),
+    j(['40% slower with it on · likely over 25% slower', '40% slower with it on · not shown to be over 25% slower', '40% slower with it on']));
 }
 {
   // DS-1453 AC10: each check shows its sequential statistic against its boundary.

@@ -851,7 +851,9 @@ function leverStats(c, text = false) {
   const onOff = (lbl, on, off, f, words) => st.push(`<div class="stat"><span class="lb">${lbl}</span><span class="sv">${on == null ? DASH : `${esc(f(on))} <small>on</small>`} · ${off == null ? DASH : `${esc(f(off))} <small>off</small>`}</span><span class="note">${esc(words)}</span></div>`);
   const pctWords = (ratio, less, more) => (ratio == null ? 'too early for a figure' : Math.round((1 - ratio) * 100) === 0 ? 'the same with it on' : `${Math.abs(Math.round((1 - ratio) * 100))}% ${ratio < 1 ? less : more} with it on`);
   if (c.cost) onOff(text ? 'Stage 7 cost per ticket' : 'Cost per ticket', c.cost.usd_per_admitted?.on, c.cost.usd_per_admitted?.off, (x) => `$${x.toFixed(2)}`, pctWords(c.cost.ratio, 'less', 'more'));
-  if (c.time) onOff('Time per ticket', c.time.hours?.on, c.time.hours?.off, (x) => `${x.toFixed(1)}h`, pctWords(c.time.ratio, 'faster', 'slower'));
+  // On the balanced time test the words say how likely the lever is to be too slow (levers-view.mjs timeView).
+  const chance = /likely_slower$/.test(c.time?.verdict ?? '') ? ` · ${c.time.label}` : '';
+  if (c.time) onOff('Time per ticket', c.time.hours?.on, c.time.hours?.off, (x) => `${x.toFixed(1)}h`, `${pctWords(c.time.ratio, 'faster', 'slower')}${chance}`);
   if (c.effect) st.push(`<div class="stat"><span class="lb">What it changes</span><span class="sv">${esc(cap(c.effect.label ?? DASH))}</span><span class="note">${esc(c.effect.metric ?? '')}${c.effect.est != null && c.effect.unit === 'ratio' ? ` · ${Math.round(Math.abs(c.effect.est) * 100)}% ${c.effect.est < 0 ? 'lower' : 'higher'}` : ''}</span></div>`);
   if (c.cost?.lo90 != null && c.cost?.hi90 != null) {
     const lo = Math.round((1 - c.cost.hi90) * 100);

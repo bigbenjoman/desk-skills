@@ -1481,7 +1481,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'independent-activity|3b|Independent activity during a hold',
     'unblock-daily-tries|3b|Unblock pass: tries a day', // DS-1813
     'unblock-dependabot|3b|Unblock: untended Dependabot PRs', // DS-1816: dependabot.mjs untendedMode reads it
-    'lever-time-test|3b|Lever time test', // DS-2060: the daily evaluation reads it
+    'lever-time-test|3b|Lever time test', // levers-evaluate.mjs reads it
     'no-access-envs|4|Environments you cannot reach', 'staging-owner|4|Staging owner', 'production-owner|4|Production owner', // DS-1861: step-owner.mjs reads them
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210

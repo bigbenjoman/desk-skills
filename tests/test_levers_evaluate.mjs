@@ -2121,7 +2121,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-2031 the evidence file holds the open tickets, and a recount leaves them out', [jsonl(join(stateOf(H), h.evidence_file)).filter((r) => r.open && r.state === 'running').length, got.before, got.after], [30, { on: 30, off: 30 }, { on: 30, off: 30 }]);
 }
 
-// ---- DS-2060: config §3b "Lever time test" picks how time is judged ------------------------------------------------------
+// ---- config §3b "Lever time test" picks how time is judged ------------------------------------------------------
 {
   // Both arms' tickets take the same wide spread of hours, the lever's `times` as long.
   const spread = (times) => (i) => ({ start_records: [{ at: new Date(Date.parse(at(-14)) - (2 + ((i * 7) % 30) * 2) * times * 3_600_000).toISOString(), system_bytes: 1000, prompt_bytes: 100 }] });
@@ -2198,6 +2198,11 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   archived('2026-12-02', [ticket(0, { batch: 'B (archived)' })]);
   const once = recordedTickets([RA]);
   t('DS-2060 AC5 a ticket whose batch was archived is still one ticket, and a red base\'s repair is none', [once.used.length, once.left], [1, {}]);
+  // R-3 merges after a move to another batch, which admitted it again.
+  archived('2026-12-03', [ticket(3, { merged_at: null, open: true })]);
+  archived('2026-12-04', [ticket(3, { batch: 'C', admitted_at: at(-18), first_admitted_at: at(-20) })]);
+  const moved = recordedTickets([RA]);
+  t('DS-2060 AC5 a ticket moved to another batch is still one ticket', [moved.used.length, moved.left], [2, {}]);
   const lines = replayLines(tickets, { seed: 's', trials: 4 });
   t('DS-2060 AC5 it prints the tickets used and left out', lines[0], 'tickets: 31 used, 2 left out (1 not merged, 1 pin mismatch)');
   t('DS-2060 AC5 a fixed seed prints the same figures', replayLines(tickets, { seed: 's', trials: 4 }), lines);
