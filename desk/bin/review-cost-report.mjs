@@ -24,6 +24,7 @@ import { table, tokens, usd, usdAt } from './cache-report.mjs';
 import { addDays } from './day-keys.mjs';
 import { configuredRepos, repoDirs } from './desk-env.mjs';
 import { recordedRounds } from './duplicate-rounds.mjs';
+import { plural } from './page-words.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { weekTo } from './usage-week.mjs';
 import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
@@ -119,7 +120,6 @@ export function reading(g) {
   return `cost ${moved(per(b, 'usd'), per(a, 'usd'))}, cache writes ${moved(per(b, 'writes'), per(a, 'writes'))}`;
 }
 
-const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const share = (n, of) => `${n} of ${of}${of ? ` (${Math.round((100 * n) / of)}%)` : ''}`;
 const cell = (s, k, show) => (s.measured ? show(per(s, k)) : s.runs ? NOT_RECORDED : '-');
 
@@ -129,7 +129,7 @@ export function reportText({ c, weeks, unlisted = 0 }) {
   const name = (w) => `${w.days[0]}..${w.days.at(-1)}`;
   const [b, a] = c.sides;
   const all = b.runs + a.runs;
-  const lost = unlisted ? [`  ${count(unlisted, 'review round')} recorded in these weeks with no seat tokens on the usage ledger, in no figure here`] : [];
+  const lost = unlisted ? [`  ${plural(unlisted,'review round')} recorded in these weeks with no seat tokens on the usage ledger, in no figure here`] : [];
   const head = `REVIEW COST ${name(weeks[0])} (before) against ${name(weeks[1])} (after), UTC, each review on the day its session ended`;
   if (!all) return [head, '  no review run recorded in either week', ...lost].join('\n');
   const rows = c.groups.map((g) => [...DIMS.map((d) => g[d]), ...g.sides.map((s) => `${s.measured}/${s.runs}`),
