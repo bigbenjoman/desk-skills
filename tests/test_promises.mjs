@@ -1147,6 +1147,28 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1614 AC2 its item does not call the ticket open, and says it broke again', [said.includes('is open for it'), said.includes('DS-1462, which covered it, is done, so it has broken again. Serious desk finding promise-cov-x')], [false, true]);
   t('DS-1614 AC2 the report says the ticket is done', reportLines([gone]).find((l) => l.startsWith('cov')).includes('BROKEN (DS-1462 is done)'), true);
   t('DS-1614 AC2 a ticket open, or unread, still covers it', [check([cov], doneCtx(false))[0].ticket, check([cov], doneCtx(null))[0].ticket, check([cov], ctx)[0].ticket], ['DS-1462', 'DS-1462', 'DS-1462']);
+  // Only a repo whose §3 desk-file-findings is yes files the finding, and the item says which.
+  const NOT_FILED = (v) => `records it, but nothing files it by itself, as config §3 desk-file-findings is "${v}".`;
+  t('DS-2001 AC3 the item says a finding that is not filed is not, naming the row', ['no', 'ask', undefined].map((v) => watchAskText(gone, cov, 'f', v).includes(NOT_FILED(v ?? 'no'))), [true, true, true]);
+  t('DS-2001 AC3 and at yes that it is recorded for filing', [watchAskText(gone, cov, 'f', 'yes').includes('Serious desk finding f records it for filing.'), watchAskText(gone, cov, 'f', 'yes').includes('desk-file-findings')], [true, false]);
+  {
+    const { liveWatchDeps } = await import('../desk/bin/promises.mjs');
+    const { readAsks } = await import('../desk/bin/asks.mjs');
+    const raised = [];
+    for (const v of ['no', 'yes']) {
+      const d = join(N, `filing-${v}`);
+      mkdirSync(d);
+      const live = await liveWatchDeps({ repoStateOf: (x) => x, permission: (k) => (k === 'desk-file-findings' ? v : 'no') }, d);
+      await watchTick(d, { ...live, machineDir: null, flows: [cov], rows: () => [gone] }, { now: T });
+      raised.push(readAsks(d)[0]?.text.includes(NOT_FILED('no')));
+    }
+    t('DS-2001 AC3 the hourly check reads the repo\'s own row for it', raised, [true, false]);
+    // A machine-wide flow repo a raised, its ticket now done, and repo b checking: the finding goes to a's log.
+    const a = join(N, 'acme__a'), b = join(N, 'acme__b');
+    const { filing } = await liveWatchDeps({ repoStateOf: (x) => x, permission: () => 'yes', repoPermission: (slug) => (slug === 'acme__a' ? 'no' : 'yes') }, b);
+    const plan = watchPlan([gone], [cov], { open: { cov: { since: '2026-12-12T07:20:00.000Z', finding: null, ask: 1, dir: a } }, recovered: [], unclear: [], held: [] }, new Date(T).toISOString(), b, T, filing);
+    t('DS-2001 AC3 the item names the row of the repo whose log holds the finding', [plan.findings.map((x) => x.dir === a), plan.raise.map((x) => x.text.includes(NOT_FILED('no')))], [[true], [true]]);
+  }
 
   // AC2: a flow raised while its ticket covered it gets its finding, and its item retold, once the ticket is done.
   const W = join(N, 'watch');
