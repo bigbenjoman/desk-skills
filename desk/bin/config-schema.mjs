@@ -3,7 +3,7 @@
 // PERMISSION_KEYS below are derived from it (desk-env re-exports both), and the config suite holds it
 // equal to the template both ways (coverage), so neither can drift unnoticed.
 //
-// An entry is { id, section, label, kind, type, example, default?, machine?, unread?, forced? }:
+// An entry is { id, section, label, kind, type, example, default?, whenMissing?, machine?, unread?, forced? }:
 //   id       the logical id scripts name (`desk-env get <id>`, `perm <id>`); a §3 row's id is its Key
 //   section  '0', '1', '2', '3', '3b', '4' or '5'
 //   label    the row's first cell as the template writes it, backticks aside (a §3 row's Key)
@@ -13,6 +13,9 @@
 //   example  a value that parses by the type: a string, or an array of items for a list or table
 //   default  what the row's reader uses when the row is unset, where it uses one. Data reported beside
 //            the value, never substituted for it: an unset row still reads as unset
+//   whenMissing  for a row that unset does something its default does not: what an install that finds it
+//            missing does in place of writing the default (drift-asks.mjs), { value, why } to write that
+//            value, or { leave: true } to leave the row out
 //   machine  the machine profile key the row falls back to when the repo leaves it unset
 //   unread   true for a row no script reads through desk-env yet: it stays out of CONFIG_ROWS, so
 //            `desk-env ids`, `get` and `config` print only the rows scripts read
@@ -1003,7 +1006,9 @@ export const ROWS = Object.freeze([
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
   v('cloud-design-fetch', '3b', 'Cloud sessions fetch design refs', 'yes-no-unknown', 'unknown', dflt('unknown')),
   v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
-  v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
+  v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor',
+    // Unset it is `supervisor` where one can run on this computer (run-by.mjs runByValue).
+    dflt('session', { whenMissing: { leave: true } })),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
   v('batch-priority', '3b', 'Batch priority', 'batch-priority', 'normal', dflt('normal')),
   v('handoff-requeue', '3b', 'Requeue an unstarted handoff', 'on-off', 'on', behaviour('handoff-requeue')),
@@ -1066,7 +1071,9 @@ export const ROWS = Object.freeze([
   v('auto-unblock', '3b', 'Auto-unblock', 'off-shadow-on', 'shadow', dflt('off')),
   v('unblock-base-move', '3b', "Unblock: move to the blocker's base", 'off-shadow-on', 'on', dflt('on')),
   v('unblock-dependabot', '3b', 'Unblock: untended Dependabot PRs', 'off-shadow-on', 'shadow', dflt('shadow')),
-  v('unblock-pass', '3b', 'Unblock pass', 'off-report-on', 'report', dflt('off')),
+  v('unblock-pass', '3b', 'Unblock pass', 'off-report-on', 'report',
+    // Unset it still pushes the one item that frees the most, which `off` stops (unblock-pass.mjs push).
+    dflt('off', { whenMissing: { value: 'report', why: 'it keeps the message that nothing is running, which off would stop, and adds would-do lines to supervisor.log saying what desk would do about each thing holding tickets, doing none of it' } })),
   v('unblock-idle-passes', '3b', 'Unblock pass: idle passes', 'whole', '2', dflt('2')),
   v('unblock-held-tickets', '3b', 'Unblock pass: tickets held', 'whole', '3', dflt('3')),
   v('unblock-held-hours', '3b', 'Unblock pass: hours held', 'number', '4', dflt('4')),

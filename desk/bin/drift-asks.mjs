@@ -4,8 +4,9 @@
 // auto-release) does not go unnoticed until a ticket parks on a missing row. install.sh runs it last:
 //   node drift-asks.mjs [<installed commit>]   for each configured repo: write each row `desk-env drift`
 //                                              calls MISSING that desk can set itself (considered), noted
-//                                              and logged as desk's decision, and put the rest, which need
-//                                              the person, on its needs-you list as one ask
+//                                              and logged as desk's decision, correct one an earlier
+//                                              install set wrongly (wrongFills), and put the rest, which
+//                                              need the person, on its needs-you list as one ask
 // The ask carries the rows (`rows`, settles 'drift'), so the next install replaces it and a pass drops
 // it once the config has them all (pass.mjs, settleDrift). Answered, it settles its rows (asks.mjs,
 // settledRows): one still missing is asked again only once the template's text for it changes.
@@ -125,12 +126,27 @@ export function rowUpToDate(text) {
   return !clauses.some((c) => NEGATED.test(c));
 }
 
+// Why desk writes a row its default, noted in the config beside it. Installed configs hold these words, and
+// wrongFills finds a row by them, so they stay as they are.
+const DEFAULT_APPLIES = "the template's default, which already applies while the row is unset";
+const byDesk = (why) => `set by desk: ${why}`;
+
+// The rows of `config` an earlier install wrote their default with that note, where the default does not
+// apply while the row is unset: each { m, value, why, was }, `value` what the schema gives in its place. A
+// cell a person has changed since, its value or its note, is theirs.
+function wrongFills(config) {
+  return ROWS.filter((r) => r.whenMissing?.value && E.rowCell(config, r.id) === E.settingCell([r.default], byDesk(DEFAULT_APPLIES)))
+    .map((r) => ({ m: { section: r.section, label: `"${r.label}"` }, ...r.whenMissing, was: r.default }));
+}
+
 // The value desk takes for MISSING row `m` itself, as { value, why }, { leave: true } for a row whose
 // absence is right (it falls back to the machine profile), or null where it needs the person:
 // - a §3 standing row whose value restates what desk does while it is unset (desk-env standingKeep):
 //   that value, so a release's new row neither widens nor narrows what desk does;
 // - a §3 permission: `no`, which a row the config lacks already reads as, so nothing is widened;
-// - a row whose template default already applies while it is unset: that default;
+// - a row that unset does something its default does not (config-schema.mjs whenMissing, or an on/off
+//   behaviour row this machine's profile or release channel sets): what the schema gives for it, or left out;
+// - any other row with a default, which already applies while it is unset: that default;
 // - §4 Test sign-in: a user the repo's seed files create, for its one app (devDirs, the §4 Dev server
 //   items' directories, '.' for the root). An email a seed file creates is read, not guessed.
 // - §4 Stale-check paths: `none`, what desk did before the row existed, in every case; where the branch
@@ -148,7 +164,8 @@ export function considered(m, { root = null, devDirs = [], upToDate = () => null
     ? { value: 'no', why: 'a §3 row the config lacks already reads as no, so this widens nothing workers may do; set it to yes to grant it' } : null;
   // A row with a machine-profile fallback reads the profile while it is absent, not its default: absent
   // is its right state, so it is neither set nor asked.
-  if (r.machine) return { leave: true };
+  if (r.machine || (r.behaviour && E.machineBehaviour(r.id).value !== r.default)) return { leave: true };
+  if (r.whenMissing) return r.whenMissing;
   if (r.id === 'stale-check-paths') {
     const kept = 'what desk did before the row existed: a green PR merges as it stands';
     if (upToDate() === true) return { value: 'none', why: `the branch must be up to date, so GitHub already holds a PR whose base moved; ${kept}` };
@@ -159,7 +176,7 @@ export function considered(m, { root = null, devDirs = [], upToDate = () => null
       : { value: 'none', why: `${kept}; this repo has none of the files step 1 would propose (${STALE_CANDIDATES.join(', ')})` };
   }
   const d = r.default == null ? [] : [].concat(r.default);
-  if (d.length === 1) return { value: String(d[0]), why: "the template's default, which already applies while the row is unset" };
+  if (d.length === 1) return { value: String(d[0]), why: DEFAULT_APPLIES };
   if (r.id === 'test-signin' && devDirs.length <= 1) {
     const u = seededUser(root);
     const dir = devDirs[0] && devDirs[0] !== '.' ? devDirs[0] : null;
@@ -177,19 +194,25 @@ export const devDirsIn = (dev) => (!dev || isNone(dev) ? [] : [...new Set(dev.ma
 
 // Writes `taken` ({ m, value, why }) into `config`, each row noted as desk's with its reason, and logs
 // each as a taken decision in the repo's state, so the check-in digest lists it with how to change it.
-// -> { done: the rows written, as "§<section> <row> = <value>", with " (<fyi>)" where the row's
-//    considered value carries a note for the person (§4 Stale-check paths' candidates), failed: [{ m, why }] the config refused,
-//    which go to the person instead, unlogged: the rows written whose decision could not be logged }
+// One with `was` is a row the config has, at a value an earlier install wrote (wrongFills), and is replaced.
+// -> { done: the rows written, as "§<section> <row> = <value>", with ", was <was>" on one replaced and
+//    " (<fyi>)" where the row's considered value carries a note for the person (§4 Stale-check paths'
+//    candidates), failed: [{ m, why, was }] the config refused, which go to the person instead where the
+//    row is missing, unlogged: the rows written whose decision could not be logged }
 export function takeRows(config, taken, { slug, state, short = null, template } = {}) {
   const done = [], failed = [], unlogged = [];
-  for (const { m, value, why, fyi } of taken) {
-    try { E.addTemplateRow({ config, section: m.section, row: rowName(m), value, note: `set by desk: ${why}`, ...(template ? { template } : {}) }); }
-    catch (e) { failed.push({ m, why: String(e?.message ?? e) }); continue; }
-    done.push(`${rowRef(m)} = ${value}${fyi ? ` (${fyi})` : ''}`);
+  for (const { m, value, why, fyi, was } of taken) {
+    try {
+      const row = { config, row: rowName(m), value, note: byDesk(why), ...(template ? { template } : {}) };
+      if (was) E.setConfigRow(row); else E.addTemplateRow({ ...row, section: m.section });
+    } catch (e) { failed.push({ m, why: String(e?.message ?? e), was }); continue; }
+    done.push(`${rowRef(m)} = ${value}${was ? `, was ${was}` : ''}${fyi ? ` (${fyi})` : ''}`);
+    const by = short ? `desk ${short}` : 'A desk release';
+    const said = was ? `An earlier desk release set it to ${was}, saying that changed nothing, which was wrong, and ${short ? by : 'a later one'} set it to ${value}` : `${by} added the row, and desk set it`;
     try {
       appendDecisions([decisionEntry({
-        decision: { question: `What should config ${rowRef(m)} be? ${short ? `desk ${short}` : 'A desk release'} added the row, and desk set it (${why}). To change it, edit the row in ${config} or run /desk-setup.`,
-          options: [value, 'ask the person'], chose: value, category: 'engineering' },
+        decision: { question: `What should config ${rowRef(m)} be? ${said} (${why}). To change it, edit the row in ${config} or run /desk-setup.`,
+          options: [value, was ?? 'ask the person'], chose: value, category: 'engineering' },
         ticket: 'config', run: short, repo: slug, pr: null, source: 'drift',
       })], state);
     } catch (e) {
@@ -200,10 +223,11 @@ export function takeRows(config, taken, { slug, state, short = null, template } 
   return { done, failed, unlogged };
 }
 
-// One repo's drift: the rows desk takes itself (`taken`, each { m, value, why }) and the rest (`left`).
+// One repo's drift: the rows desk takes itself (`taken`, each { m, value, why }, wrongFills' first) and the
+// rest (`left`).
 function driftRows(config, { root = null, template, devDirs = [], upToDate } = {}) {
   const { missing } = E.configDrift({ config, root, ...(template ? { template } : {}) });
-  const taken = [], left = [];
+  const taken = wrongFills(config), left = [];
   for (const m of missing) {
     const c = considered(m, { root, devDirs, ...(upToDate ? { upToDate } : {}) });
     if (c?.leave) continue;
@@ -293,8 +317,9 @@ export function recordDriftAsks({ short = null, repos = E.configuredRepos(), tem
       const { done: set, failed, unlogged } = drift.taken.length ? takeRows(config, drift.taken, { slug, state, short, template }) : { done: [], failed: [], unlogged: [] };
       if (set.length) lines.push(`${slug} had ${set.length} config row(s) desk set itself, each noted as desk's${unlogged.length ? '' : ' and in the check-in digest'} (${set.join('; ')})`);
       if (unlogged.length) lines.push(`${slug}'s decision log could not be written for ${unlogged.join('; ')}: the check-in digest does not list ${unlogged.length === 1 ? 'it' : 'them'}`);
-      // A row desk could not write goes to the person with the rest.
-      const rest = [...drift.left, ...failed.map((f) => f.m)];
+      for (const f of failed.filter((x) => x.was)) lines.push(`${slug}'s ${rowRef(f.m)} is still ${f.was}, which an earlier install set by mistake: it could not be changed (${f.why.split('\n')[0]})`);
+      // A missing row desk could not write goes to the person with the rest.
+      const rest = [...drift.left, ...failed.filter((x) => !x.was).map((f) => f.m)];
       const texts = Object.fromEntries(rest.map((m) => [rowRef(m), rowText(m, template)]));
       const settled = settledRows(state, texts);
       const a = askFor(rest, short, { texts, settled });

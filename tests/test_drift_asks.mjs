@@ -275,5 +275,61 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
   t('DS-1962 words only added or only taken out are said as that', [D.changeOf('| a | b |', '| a | x b |'), D.changeOf('| a | x b |', '| a | b |')].join(' / '), 'now also says "x" / no longer says "x"');
 }
 
+// DS-2015: a row that unset does something its default does not is never written as that default.
+{
+  const { ROWS } = await import('../desk/bin/config-schema.mjs');
+  const head = (rows) => `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | \`${repo}\` |\n\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n${rows.map(([label, v]) => `| ${label} | x | ${v} |`).join('\n')}\n`;
+  const tpl = join(T, 'unset-template.md'), HOURS = 'Stall hours';
+  const template = (labels) => writeFileSync(tpl, head([[HOURS, 'TODO'], ...labels.map((l) => [l, 'TODO'])]));
+  const install = (slug, rows, short = 'cafe0001') => {
+    if (rows) { mkdirSync(join(T, 'cfg', 'repos', slug), { recursive: true }); writeFileSync(cfgPath(slug), head([[HOURS, '`3`'], ...rows])); }
+    return D.recordDriftAsks({ short, template: tpl, repos: [{ slug, config: cfgPath(slug), ghRepo: 'o/r' }], upToDate: () => null });
+  };
+  const cell = (slug, label) => readFileSync(cfgPath(slug), 'utf8').split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ')[2].replace(/ \|$/, '') ?? null;
+  const PASS = 'Unblock pass', APPLIES = "the template's default, which already applies while the row is unset", FILLED = `\`off\` (set by desk: ${APPLIES})`;
+  const NONE = 'no configured repo lacks a config row this release has that you have not answered';
+
+  template([PASS]);
+  const none = install('acme__pass', []);
+  t('DS-2015 AC1 a missing Unblock pass is written report, noted as keeping the message and adding would-do lines',
+    /^`report` \(set by desk: it keeps the message that nothing is running, .* adds would-do lines to supervisor\.log/.test(cell('acme__pass', PASS)), true);
+  t('DS-2015 AC1 and is said and logged as desk\'s', `${none.length} ${none[0].includes('(§3b "Unblock pass" = report)')} ${decisions('acme__pass').map((d) => `${d.chose} ${d.category}`).join()}`, '1 true report engineering');
+
+  // Every row the schema marks, and none of them said to be at its default already.
+  const marked = ROWS.filter((r) => r.whenMissing);
+  t('DS-2015 AC2 the rows marked as differing while unset', marked.map((r) => r.id).join(), 'batches-run-by,unblock-pass');
+  template(marked.map((r) => r.label));
+  const all = install('acme__marked', []);
+  t('DS-2015 AC2 none is written its default, or said to have it already',
+    `${marked.filter((r) => cell('acme__marked', r.label)?.startsWith(`\`${r.default}\``)).length} ${readFileSync(cfgPath('acme__marked'), 'utf8').includes(APPLIES)} ${decisions('acme__marked').some((d) => d.question.includes(APPLIES))}`, '0 false false');
+  t('DS-2015 AC2 Batches run by, whose unset reading is the computer\'s, is left out and not asked', `${cell('acme__marked', 'Batches run by')} ${all.length} ${readAsks(E.batchPaths('acme__marked').state).length}`, 'null 1 0');
+
+  // A behaviour row unset reads the machine profile, so it is left out where that sets it.
+  template(['Borrow idle workers']);
+  writeFileSync(join(T, 'cfg', 'machine.md'), '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| borrow-idle | `on` | x |\n');
+  E.forgetMachineProfile();
+  t('DS-2015 the profile the next check rests on reads', E.machineBehaviour('borrow-idle').value, 'on');
+  install('acme__behaviour', []);
+  t('DS-2015 AC2 a behaviour row this computer turns on is left out', cell('acme__behaviour', 'Borrow idle workers'), null);
+
+  // What an earlier install wrote wrongly is put right, once; anything a person set or touched stays.
+  template([PASS]);
+  const fixed = install('acme__filled', [[PASS, FILLED]], 'cafe0002');
+  t('DS-2015 AC3 an off with desk\'s own note becomes report', cell('acme__filled', PASS), cell('acme__pass', PASS));
+  t('DS-2015 AC3 and the install says so', fixed.join('\n'), 'acme__filled had 1 config row(s) desk set itself, each noted as desk\'s and in the check-in digest (§3b "Unblock pass" = report, was off)');
+  const d = decisions('acme__filled');
+  t('DS-2015 AC3 and it is logged as a decision desk took, with off as the other choice', `${d.length} ${d[0]?.source} ${d[0]?.chose} ${d[0]?.options.join()} ${/An earlier desk release set it to off, saying that changed nothing, which was wrong, and desk cafe0002 set it to report \(/.test(d[0]?.question)}`, '1 drift report report,off true');
+  t('DS-2015 AC3 the next install finds nothing to change', `${install('acme__filled', null, 'cafe0003').join()} ${decisions('acme__filled').length}`, `${NONE} 1`);
+  for (const [why, own] of [['with no note', '`off`'], ['with a note of theirs', '`off` (set 2026-12-26 by you in /desk-setup)'], ['over desk\'s note on report', cell('acme__pass', PASS).replace('`report`', '`off`')]]) {
+    t(`DS-2015 AC4 an off a person set, ${why}, stays`, `${install('acme__own', [[PASS, own]]).join()} ${cell('acme__own', PASS) === own}`, `${NONE} true`);
+  }
+
+  const SAME = ['Stall sentinel', 'Unblock pass: idle passes', 'Requeue an unstarted handoff'];
+  template(SAME);
+  install('acme__same', []);
+  t('DS-2015 AC5 a row whose default is what desk does while it is unset is filled as before',
+    SAME.map((l) => cell('acme__same', l)).join(' '), ['shadow', '2', 'off'].map((v) => `\`${v}\` (set by desk: ${APPLIES})`).join(' '));
+}
+
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');
