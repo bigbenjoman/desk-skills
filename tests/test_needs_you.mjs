@@ -4008,8 +4008,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     JSON.stringify(k7), JSON.stringify({ 'follow:K-7': ['check the invoice totals look right'], 'follow:K-7:later': [LATER_PERSON.step] }));
 }
 
-// DS-2023: an ops step that only reads a run is the checker's, and one that acts, carries a person-step
-// label or is typed person is the person's.
+// An ops step that only reads a run is the checker's; one that acts, or is typed person, is the person's.
 {
   const RUN = 'confirm the base tests run on the push of this merge to feat/x concludes green on every shard';
   const merged = (pr, step, type) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null, ...(type ? { type } : {}) }] });

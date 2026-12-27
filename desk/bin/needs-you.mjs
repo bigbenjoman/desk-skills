@@ -443,13 +443,12 @@ import {
 import {
   FOLLOW_BROKEN_RETRY_MS,
   FOLLOW_TIMEOUT_MS,
-  FOLLOW_WAIT_MS,
   broken,
   checkOf,
   followDelayMs,
   followDue,
-  followDueAt,
   followKind,
+  followRetrying,
   followWho,
   settled,
 } from './follow-steps.mjs';
@@ -1720,8 +1719,8 @@ export const followGateHeld = (slug, q, t, s) => gateHeld({ slug, q }, t, s).hel
 // A ticket's steps split by their gates: `ready` listed now (each with its note, `checked` where it is a
 // checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet. A step a
 // checker passed is neither, nor is one not due yet (follow-steps.mjs followDelayMs after the code went
-// out), nor a runnable one not yet passed or failed while its checker runs (up to FOLLOW_TIMEOUT_MS) or,
-// for FOLLOW_WAIT_MS after it fell due, is still to.
+// out), nor a runnable one not yet passed or failed while its checker runs (up to FOLLOW_TIMEOUT_MS) or
+// is still to (followRetrying).
 function followSplit(r, t, now = Date.now(), reads = null) {
   const ready = [], waiting = [];
   const labels = personStepLabels(r.slug);
@@ -1735,7 +1734,7 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
     const found = settled(c) || broken(c);
     if (!found && !followDue(s, out, now)) continue;
-    const waited = now - followDueAt(s, out) >= FOLLOW_WAIT_MS;
+    const waited = !followRetrying(s, out, now, c);
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
     // A step a checker ran stays its own, whatever the labels read now.

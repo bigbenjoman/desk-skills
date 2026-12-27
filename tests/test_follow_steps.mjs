@@ -4,7 +4,7 @@
 // Pure functions, plus scratch output files under a throwaway directory.
 import { writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, harvestFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
+import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, harvestFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS, FOLLOW_RUNS_WAIT_MS } from '../desk/bin/follow-steps.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
@@ -46,11 +46,11 @@ t('a step gated on the default branch can be', kind('the CI run on main is green
 t('AC3 a step carrying a person-step label is the person\'s', kind('needs-ben: read audit.jsonl for the cost', {}, ['needs-ben']), 'person');
 t('DS-1159 a sign-off is the person\'s, typed ops or person',
   ['ops', 'person'].map((type) => kind('the release manager reviews the GitHub Actions run on main and signs off', { type })).join(), 'person,person');
-// DS-2023: an ops step is judged by its text, and words that only name a CI run are no act.
+// An ops step is judged by its text, and words that only name a CI run are no act.
 {
   const ops = { type: 'ops' };
   const BRANCH = 'feat/DS-1762-token-pass-subscriptions';
-  // The steps PRs 2937, 2956, 2844 and 2848 left, as their reviews' post-merge lines hold them.
+  // Steps as reviews' post-merge lines word them.
   const UNTYPED = [
     `read the base tests run that the merge's push to ${BRANCH} starts, and confirm its check base tests / tests concluded success`,
     `once merged, read the base tests run on GitHub for the push to ${BRANCH} and check that base tests / tests passed`,
@@ -66,7 +66,6 @@ t('DS-1159 a sign-off is the person\'s, typed ops or person',
     'the CI run on main shows e2e/admin-10.spec.ts passed',
   ];
   for (const s of SUITES) t(`DS-2023 AC3 a suite's file beside its CI run is runnable: ${s}`, kind(s), 'runnable');
-  // PRs 4678 and 4746 ask for two scheduled Journeys E2E runs in a row, against staging.
   const E2E = [
     'after the merge, ADMIN-8 passes on two scheduled Journeys E2E runs in a row',
     'read the next two scheduled E2E runs against staging and check ADMIN-10 passes in both',
@@ -91,8 +90,13 @@ t('DS-1159 a sign-off is the person\'s, typed ops or person',
     'run the journeys-e2e.yml workflow against staging', 'run the E2E tests against staging and check the CI run', 'an operator starts the nightly workflow', 'trigger the tests workflow on main', 'run `gh workflow run tests.yml`',
     'once the required checks pass, merge the promotion PR', 'apply the migration, then check the CI run', 'write the flag to the live table and check the workflow run', 'run tests/test_seed.mjs against staging and read the CI run',
     'delete the Slack DM', 'check the staging page after the CI run',
+    'an operator triggers the nightly workflow on main and confirms it passes', 're-enable the nightly workflow on main', 'turn the nightly workflow off', 'toggle the nightly workflow off',
+    'mark base tests as a required check on main', 'an operator marks base tests as a required check', 'once merged run the nightly workflow on main', 'an operator redeploys the worker, then checks the CI run is green',
+    'seed the live store, then confirm the CI run is green', 'confirm the CI run is green before toggling the workflow off', 'read the CI run to unblock the queue', 'the lead cancels the job that failed', "check PR #81's checks, then merge conflict fixes into main",
   ];
-  for (const s of ACTS) t(`DS-2023 AC7 an ops step that acts is the person's: ${s}`, [kind(s, ops), followWho([{ step: s, row: null, ...ops }]), kind(s)].join(), 'person,person,unknown');
+  for (const s of ACTS) t(`DS-2023 AC7 an ops step that acts is the person's: ${s}`, [kind(s, ops), followWho([{ step: s, row: null, ...ops }])].join(), 'person,person');
+  for (const s of ['run the E2E tests against staging and check the CI run', 'run tests/test_seed.mjs against staging and read the CI run', 'check the CI run is green, then do the push to main']) t(`DS-2023 nor is an untyped step that acts let through by the run it names: ${s}`, kind(s), 'unknown');
+  for (const s of ['when this PR merges, check the CI run on main is green', "read the CI run on PR #91's merge commit and confirm it is green"]) t(`DS-2023 a step that only names or times a merge is runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
   t('DS-2023 AC8 an ops step carrying a person-step label is the person\'s', kind(`needs-ben: ${OPS[0]}`, ops, ['needs-ben']), 'person');
   t('DS-2023 an ops step naming a §3 row or gated on production is the person\'s', [kind(OPS[0], { ...ops, row: 'staging-write' }), kind(OPS[0], { ...ops, after: 'production' })].join(), 'person,person');
 }
@@ -294,6 +298,13 @@ t('one whose gate holds is', j(decideFollowSteps(snap([merged('A', { follow_on: 
   const found = (at) => merged('A', { follow_checks: [{ ...CI, pr: 7, result: 'pending', found: 'run 9 in progress', evidence: 'u', at }] });
   t('a step found pending is checked again later', j(decideFollowSteps(snap([found('2026-11-20T11:30:00.000Z')])).map((a) => a.type)), '["start"]');
   none('but not once FOLLOW_WAIT_MS has passed since its code went out', found('2026-11-20T11:30:00.000Z'), { outAt: NOW - FOLLOW_WAIT_MS });
+  const HOUR = 60 * 60 * 1000;
+  const short = (at) => merged('A', { follow_checks: [{ ...CI, pr: 7, result: 'pending', runs: { asked: 2, read: 1 }, found: '1 of the 2', evidence: 'u', at }] });
+  const day = { outAt: NOW - 24 * HOUR };
+  t('DS-2023 AC9 a step short of the runs it asks for is checked again after FOLLOW_WAIT_MS', j(decideFollowSteps(snap([short(new Date(NOW - FOLLOW_BROKEN_RETRY_MS).toISOString())], day)).map((a) => a.type)), '["start"]');
+  none('DS-2023 but no sooner than FOLLOW_BROKEN_RETRY_MS', short(new Date(NOW - HOUR).toISOString()), day);
+  none('DS-2023 nor once FOLLOW_RUNS_WAIT_MS has passed', short('2026-11-20T01:00:00.000Z'), { outAt: NOW - FOLLOW_RUNS_WAIT_MS });
+  t('DS-2023 it lets the batch idle, which is woken for its next check', j([followAwaits(snap([short('2026-11-20T01:00:00.000Z')], day)), followDueSince({ A: short(new Date(NOW - FOLLOW_BROKEN_RETRY_MS).toISOString()) }, NOW - 1, () => day.outAt, NOW)]), '[false,true]');
   t('while it may still be, the batch waits on it', followAwaits(snap([found('2026-11-20T11:55:00.000Z')])), true);
   t('and not after', followAwaits(snap([found('2026-11-20T11:55:00.000Z')], { outAt: NOW - FOLLOW_WAIT_MS })), false);
   t('a running checker keeps the batch waiting too', followAwaits(snap([merged('A', { follow_run: run() })])), true);
@@ -360,9 +371,9 @@ const STEPS = [CI, { step: 'read audit.jsonl for the cost', row: null }];
 }
 {
   const short = (n, result, read, more = {}) => ({ n, result, found: 'run 9 passed', evidence: 'u', runs: { asked: 2, read }, ...more });
-  const of = (name, ...steps) => readFollow(output(name, `${FOLLOW_RESULT_MARK} ${j({ steps })}`), STEPS).results.map((x) => [x.result, x.found]);
+  const of = (name, ...steps) => readFollow(output(name, `${FOLLOW_RESULT_MARK} ${j({ steps })}`), STEPS).results.map((x) => [x.result, x.found, x.runs?.read]);
   t('DS-2023 AC9 fewer finished runs than the step asks for is pending, whatever the checker said', j(of('runs-short', short(0, 'pass', 1), short(1, 'fail', 0))),
-    j([['pending', '1 of the 2 finished runs it asks for: run 9 passed'], ['pending', '0 of the 2 finished runs it asks for: run 9 passed']]));
+    j([['pending', '1 of the 2 finished runs it asks for: run 9 passed', 1], ['pending', '0 of the 2 finished runs it asks for: run 9 passed', 0]]));
   t('DS-2023 AC9 and a green suite total does not pass it', of('runs-total', short(0, 'pass', 1, { absent: { line: 'ok AC1', conclusion: 'success', total: '9 passed, 0 failed' } }))[0][0], 'pending');
   t('DS-2023 AC9 enough runs, or a source it could not read, keep the checker\'s result', j(of('runs-enough', short(0, 'pass', 2), short(1, 'unchecked', 0)).map((x) => x[0])), '["pass","unchecked"]');
 }
