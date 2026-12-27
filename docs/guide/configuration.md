@@ -194,8 +194,9 @@ A review runs on the repo's reviews subscription, and only there. On a Claude lo
 refuter calls are `claude -p` with read-only tools (Read, Grep, Glob) under that login's folder, at
 `opus` and the efforts config §3b Codex review gives each role; on an OpenCode Go subscription they are
 `claude -p` on OpenCode's endpoint with that subscription's model and its own key, its spend on that
-subscription's ledger. A reviewer that cannot start (signed out, at its limit, a key OpenCode refuses)
-makes the review wait: desk reviews the PR on no other subscription, Codex included. The verdict
+subscription's ledger. A reviewer that cannot start (off, signed out, at its limit, a key OpenCode refuses,
+no model, a Fable model) makes the review wait: desk reviews the PR on no other subscription, Codex included. A
+call that reports another model than the one asked for, or none, counts as failed. The verdict
 records the reviewer's vendor, so a Claude reviewer's verdict reads `same-vendor`.
 
 The next worker a pass starts for a repo runs on its coding subscription: a Claude login, or, on an

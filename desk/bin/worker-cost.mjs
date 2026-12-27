@@ -213,6 +213,18 @@ export function spawnStarts(logText) {
   return starts;
 }
 
+// The last start in one log's bytes (a Buffer), as spawnStarts gives it, or null: read from the end, as
+// a log runs to megabytes and only the lines naming a start are decoded.
+export function lastSpawnStart(log) {
+  for (let at = log.lastIndexOf(SPAWN_EVENT); at >= 0;) {
+    const from = log.lastIndexOf(10, at) + 1, end = log.indexOf(10, at);
+    const [start] = spawnStarts(log.toString('utf8', from, end < 0 ? log.length : end));
+    if (start) return start;
+    at = from ? log.lastIndexOf(SPAWN_EVENT, from - 1) : -1;
+  }
+  return null;
+}
+
 // The preflights in one log: how many, the cost of those that reported one, and how many did not.
 export function preflightUsage(logText) {
   const p = { n: 0, cost: 0, unknown: 0 };
