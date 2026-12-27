@@ -45,7 +45,8 @@
 // in the last whole month (usage-ledger.mjs planCosts). Work is one model's only where every run of its ticket was.
 //
 // A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
-// (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL
+// (models-store.mjs RUN), and a build's published size is one with a `run` of its build and weights alone and no speed
+// (models-speeds.mjs). view=local gives every open-weight model one verdict for LOCAL
 // (local-inference.mjs localVerdict).
 //
 // A route says what its plan's allowance was last read as (`quota`: `read`, `stale` or `unread`, null where no plan
@@ -65,7 +66,7 @@ import { atCacheShare, costBill } from './costs.mjs';
 import { addMonths } from './day-keys.mjs';
 import * as E from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
-import { LOCAL, localVerdict, sourceOf } from './local-inference.mjs';
+import { LOCAL, hostMemory, localVerdict, sourceOf } from './local-inference.mjs';
 import { readSubscriptions, subscriptionPools } from './logins.mjs';
 import { FEEDS, readCatalogue } from './models-catalogue.mjs';
 import { FX, isFable, iso, over as past, site } from './models-common.mjs';
@@ -280,10 +281,43 @@ function effortsOf(rows, routes, basis, score = () => null) {
 
 // ---- eight agents on one Mac ---------------------------------------------------------------------------
 const NO_RUN = { verdict: 'not_tested', memory_gb: null, weights_gb: null, context_gb: null, total_tokens_per_second: null, tokens_per_second_each: null, at_most: false, tested_agents: null,
-  context_per_agent: null, build: null, host: null, as_of: null, source: null };
-// The most a model's runs show it can do, one of them.
-const localOf = (runs, scored) => runs.map((o) => ({ o, l: localVerdict(o, scored) }))
-  .sort((a, b) => VERDICTS.indexOf(a.l.verdict) - VERDICTS.indexOf(b.l.verdict) || largest(a.l.tokens_per_second_each, b.l.tokens_per_second_each) || newer(a.o, b.o))[0]?.l ?? NO_RUN;
+  context_per_agent: null, build: null, host: null, host_gb: null, as_of: null, source: null, size_source: null };
+// The context each agent has in the test a row shows, where a model was tested with it.
+const CONTEXT = 16384;
+// Where an engine's release sorts: [major, minor, patch, 1 for a release or 0 for a build made on the way to it], zeros where it is not one.
+const releaseOf = (v) => { const [, ...n] = /^(\d+)\.(\d+)\.(\d+)(.*)$/.exec(v ?? '') ?? [null, 0, 0, 0, '-']; return [...n.slice(0, 3).map(Number), n[3] === '' ? 1 : 0]; };
+const byRelease = (a, b) => { const [x, y] = [a, b].map((o) => releaseOf(o.metric_version)); return x.map((n, i) => y[i] - n).find((d) => d !== 0) ?? 0; };
+// Which of a model's speed tests comes first: eight agents, then CONTEXT or else the most, the Mac asked about or else the
+// nearest above it, any preset before the fast one, the newest release, and the last measured.
+const COMES_FIRST = [
+  ({ run: r }) => (r.agents === LOCAL.agents ? 0 : r.agents > LOCAL.agents ? 1 : 2),
+  ({ run: r }) => (r.context_per_agent === CONTEXT ? -Infinity : -(r.context_per_agent ?? 0)),
+  ({ run: r }) => { const gb = hostMemory(r.host); return gb == null ? Infinity : gb >= LOCAL.memory_gb ? gb : 1e6 - gb; },
+  ({ run: r }) => (r.preset === 'fast' ? 1 : 0),
+];
+const byTest = (a, b) => COMES_FIRST.map((of) => [of(a), of(b)]).reduce((d, [x, y]) => d || (x === y ? 0 : x < y ? -1 : 1), 0) || byRelease(a, b) || newer(a, b);
+// What makes two runs the same test. One its source gave no id for is a test of its own.
+const testOf = ({ run: r, ...o }) => JSON.stringify([r.agents, r.context_per_agent, r.host, r.build, r.preset, r.setup, o.metric_version, o.harness, o.basis, site(o.source.url), r.row === undefined ? o.id : null]);
+// The speed test a row shows, of `tests`, at the average of its runs; undefined with none.
+function testShown(tests) {
+  const top = [...tests].sort(byTest)[0];
+  if (!top) return undefined;
+  const runs = tests.filter((o) => testOf(o) === testOf(top));
+  // Rounded, so an average that is the pass mark never falls just short of it.
+  return { ...top, value: Number((runs.reduce((n, o) => n + o.value, 0) / runs.length).toFixed(3)) };
+}
+// How a model does on one Mac, by its `runs`: the speed test a row shows with its build's published size, or its smallest
+// copy where none was tested. One whose smallest copy is over the Mac's memory is too big, whatever was tested.
+function localOf(runs, scored) {
+  const last = [...runs].sort(newer), weighed = last.filter((o) => o.run.weights_gb != null);
+  const sizeOf = new Map(weighed.filter((o) => o.value == null && o.run.build != null).reverse().map((o) => [o.run.build, o]));
+  const sizeFor = (o) => sizeOf.get(o.run.build) ?? null, gbOf = (o) => o.run.weights_gb ?? sizeFor(o)?.run.weights_gb ?? null;
+  // Of one build, only the size read last counts.
+  const smallest = weighed.filter((o) => o.value != null || o.run.build == null || sizeFor(o) === o).sort((a, b) => a.run.weights_gb - b.run.weights_gb)[0];
+  const test = smallest?.run.weights_gb > LOCAL.memory_gb ? undefined : testShown(last.filter((o) => o.value != null && !(gbOf(o) > LOCAL.memory_gb)));
+  const shownRun = test ?? smallest ?? last[0];
+  return shownRun ? localVerdict(shownRun, scored, sizeFor(shownRun)) : NO_RUN;
+}
 
 // Every model of snapshot `s` with its routes and rows, and what `order` ranks a row by among them.
 //   -> { all: [{ m, routes, rows, line }], basis, over, scale, score }

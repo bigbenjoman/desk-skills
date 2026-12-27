@@ -19,7 +19,9 @@
 //   wait    the running try's worker is still live
 //   stuck   no try is left: the person resolves it, and `why` names the last try's outcome
 //   person  §3 does not let a worker resolve it
+import { childDone, prStatusOf } from './batch-state.mjs';
 import { FIX_TRIES_MAX, tries, triesSpent } from './fix-tries.mjs';
+import { FAILED, PENDING_LIMIT_MS } from './gate.mjs';
 
 export { FIX_TRIES_MAX };
 
@@ -319,7 +321,69 @@ export function promotionChecksCall(rec, v, { alive, push }) {
 export function promotionRedCall(rec, v, failing, was, { at, ...opts }) {
   const c = promotionChecksCall(rec, { pr: v.pr, head: v.head, failing }, opts);
   const red = c.call === 'stuck' || c.call === 'person' ? { pr: v.pr, head: v.head, checks: failing, why: c.why, tried: c.tried, since: was?.pr === v.pr ? was.since : at } : null;
-  return { c, red, recorded: !!red && !!was && ['pr', 'head', 'why', 'tried'].every((k) => was[k] === red[k]) && was.checks?.join() === red.checks.join() };
+  return { c, red, recorded: !!red && !!was && !was.waiting && ['pr', 'head', 'why', 'tried'].every((k) => was[k] === red[k]) && was.checks?.join() === red.checks.join() };
+}
+
+// The checks ticket `t`'s PR is held on now as red on its base (fix-tries.mjs againstBase, its `base_red`), by
+// name: the last call held it, and its PR is open at the head the hold read with those checks still red there.
+// A record a PR left on going green, closing or taking a fix try is not a hold.
+export function heldOnBase(t) {
+  const b = t.base_red, st = prStatusOf(t);
+  if (!b?.held || !b.checks?.length || st?.state !== 'OPEN' || st.head !== b.head) return [];
+  // The status's checks are already the latest per workflow and name (readPrStatus), so read as they are.
+  return [...new Set((st.checks ?? []).filter((c) => b.checks.includes(c.name) && FAILED.has(c.conclusion)).map((c) => c.name))];
+}
+// The checks a promotion PR's check try takes on, of those it fails (`failing`): all of them, or on a draft
+// with children still to merge into the base only those a child's PR is held on, since the rest may be red
+// only for the work still to come, and that no repair ticket of the merge driver's has (`repaired`, by name).
+// null for none.
+export function promotionTryRed(failing, { draft, tickets, repaired = () => false }) {
+  const all = Object.values(tickets ?? {});
+  const held = draft && all.some((t) => !childDone(t)) ? new Set(all.flatMap(heldOnBase)) : null;
+  const red = held ? failing.filter((n) => held.has(n) && !repaired(n)) : failing;
+  return red.length ? red : null;
+}
+// Those of the checks it fails (`fails`) that hold a child's PR and that its check try leaves (`taken`, or null)
+// to the merge driver's repair ticket.
+export function promotionTicketed(fails, taken, tickets) {
+  const held = new Set(Object.values(tickets ?? {}).flatMap(heldOnBase));
+  return fails.filter((n) => held.has(n) && !taken?.includes(n));
+}
+
+// `promotion.repair`, kept while a check try of the promotion PR, or the repair ticket its checks are left to, is
+// running or due, and until the checks it was for have run again at the head it pushed: { pr, checks, held?,
+// waiting? }, `held` why the try cannot start, which the person clears, and `waiting` the head whose checks it
+// waits on and since when.
+// What to keep of `rec` on PR `v` ({ pr, state, head, checks }) read at `at`, or null: the checks the live try is
+// for (`live`, by name), and those that have not reported or not finished there, for PENDING_LIMIT_MS at most.
+export function repairPending(rec, v, { live = [], at }) {
+  if (!rec || v?.state !== 'OPEN' || rec.pr !== v.pr) return null;
+  const finished = (n) => { const mine = v.checks.filter((c) => c.name === n); return mine.length > 0 && mine.every((c) => String(c.status ?? '').toLowerCase() === 'completed'); };
+  const checks = rec.checks.filter((n) => live.includes(n) || !finished(n));
+  if (!checks.length) return null;
+  if (checks.some((n) => live.includes(n))) return { pr: rec.pr, checks };
+  const waiting = rec.waiting?.head === v.head ? rec.waiting : { head: v.head, since: at };
+  return Date.parse(at) - Date.parse(waiting.since) >= PENDING_LIMIT_MS ? null : { pr: rec.pr, checks, waiting };
+}
+// The record to write: the checks a try or the repair ticket takes on now (`now`), with those of `rec` still
+// pending (repairPending) that neither they nor the person's record (`red`) name. null for none.
+export function repairRecord(rec, v, { now = [], red = [], ...opts }) {
+  const rest = rec && { ...rec, checks: rec.checks.filter((n) => !now.includes(n) && !red.includes(n)) };
+  const pending = repairPending(rest, v, opts);
+  return now.length ? { ...pending, pr: v.pr, checks: [...now, ...(pending?.checks ?? [])] } : pending;
+}
+// The checks batch `q`'s promotion PR has in hand, by name: its repair's (`repair`), and those left to the
+// person as its one `promotion:<n>` item (`red`). A child held on them waits on that, and is no item of its own.
+export const promotionHolds = (q) => (q?.promotion?.merged_at ? [] : promotionInHand(q?.promotion)?.checks ?? []);
+// Both records of promotion `p` as one, for repairRecord to keep what is pending of either, or null.
+export function promotionInHand(p) {
+  const recs = [p?.red, p?.repair].filter((rec) => rec && rec.pr === p.pr && Array.isArray(rec.checks));
+  return recs.length ? { pr: p.pr, checks: [...new Set(recs.flatMap((rec) => rec.checks))], waiting: recs.find((rec) => rec.waiting)?.waiting } : null;
+}
+// Whether every check red on ticket `t`'s PR (`red`, by name) is one it is held on and the promotion PR has in hand.
+export function heldByPromotion(q, t, red) {
+  const inHand = promotionHolds(q), held = inHand.length ? heldOnBase(t) : [];
+  return red.length > 0 && red.every((n) => inHand.includes(n) && held.includes(n));
 }
 
 export function promotionChecksTicket({ key, base, source, fix }) {
