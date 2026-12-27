@@ -1,6 +1,7 @@
 // suite: codex login (desk-codex calls run on the repo's reviewer pin, else the Codex default, keep the
 // one their review started on, and never move to another login)
 // layer: L2
+// budget: 75 DS-1989 (30 CPU s locally with the Claude and Go reviewers' calls, and a PR run's p90 is about twice a local run, so ~60 s, x 1.2)
 // covers: desk/bin/codex-login.mjs desk/bin/desk-codex.mjs desk/bin/review-wait.mjs desk/bin/codex-catalog.mjs
 // A scratch HOME with ~/.codex and folders under ~/.codex-logins, each with its own rollout log in the
 // shape Codex writes, and a fake codex on PATH that records the CODEX_HOME each call ran under. A folder
@@ -180,6 +181,12 @@ newReview();
 pinned([['acme__widgets', 'codex gone']], ['codex-2', 'default']);
 r = codex('refuter', 'x');
 t('DS-1278 a pin naming no subscription: exit 75, and the call does not move to the default', [r.status, r.calls, /acme__widgets's reviewer pin, codex gone, names no subscription/.test(r.err)], [75, 0, true]);
+for (const pin of ['claude gone', 'opencode-go gone', 'gone@x.io']) {
+  newReview();
+  pinned([['acme__widgets', pin]], ['codex-2', 'default']);
+  r = codex('probe');
+  t(`DS-1989 AC5 the pin ${pin}, naming no subscription: exit 76, the review waits, and codex is not run`, [r.status, r.calls, r.err.includes(`the review waits: acme__widgets's reviewer pin, ${pin}, names no subscription`)], [76, 0, true]);
+}
 // DS-1279 AC1: a reviewer pin on a Claude login: every call runs on claude under that login's folder,
 // read-only, at opus, and names the subscription and the vendor the verdict records.
 const CL = join(H, '.claude-logins', 'rev');
@@ -191,9 +198,11 @@ printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${T}/claude-dir"
 printf '%s' "\${ANTHROPIC_BASE_URL-unset} \${ANTHROPIC_AUTH_TOKEN-unset}" > "${T}/claude-reach"
 printf '%s\\n' "$@" > "${T}/claude-argv"
 p=$(printf '%s\\n' "$@" | grep -o '/[^ :]*commits\\.patch' | head -1); [ -n "$p" ] && cat "$p" > "${T}/claude-commits"
+printf '%s' "\${CLAUDECODE-unset} \${CLAUDE_CODE_SESSION_ID-unset}" > "${T}/claude-nested"
 echo x >> "${T}/claude-calls"
-if [ -e "\${CLAUDE_CONFIG_DIR}/at-limit" ]; then echo '{"type":"result","is_error":true,"api_error_status":429,"result":"You have hit your limit"}'; exit 1; fi
-echo '{"type":"result","is_error":false,"result":"CODEX_OK"}'
+if [ -e "${T}/claude-status" ]; then echo '{"type":"result","is_error":true,"api_error_status":'"$(cat "${T}/claude-status")"',"result":"refused"}'; exit 1; fi
+ran='{"claude-opus-9-1":{},"claude-haiku-9":{}}'; [ -e "${T}/claude-ran" ] && ran="$(cat "${T}/claude-ran")"
+echo '{"type":"result","is_error":false,"result":"CODEX_OK","modelUsage":'"$ran"'}'
 `);
 chmodSync(join(T, 'bin', 'claude'), 0o755);
 const claudeRow = `| claude | rev | ${CL} | unused |`;
@@ -204,12 +213,63 @@ const withClaude = (pin) => {
 newReview();
 rmSync(join(T, 'claude-calls'), { force: true });
 withClaude('claude rev');
+// As in a worker coding on an endpoint subscription: its proxy, which a Claude reviewer must not use.
+extraEnv = { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_AUTH_TOKEN: 'proxy-token', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'outer' };
 r = codex('probe');
-t('DS-1856 the configured Claude reviewer is held without starting Claude or Codex', [r.status, r.out, r.calls, count('claude-calls')], [76, '', 0, 0]);
+const claudeArgv = () => read('claude-argv').trim().split('\n');
+const pairOf = (flag) => claudeArgv()[claudeArgv().indexOf(flag) + 1];
+t('DS-1989 AC1 the probe runs on claude, on the pinned login\'s folder, and codex is not run', [r.status, r.out, r.calls, read('claude-dir'), count('claude-calls')], [0, 'CODEX_OK\n', 0, CL, 1]);
+t('DS-1989 AC1 it names the subscription, the vendor the verdict records and the models that ran',
+  [r.sub, /^desk-codex: vendor claude$/m.test(r.err), /^desk-codex: model confirmed: claude-opus-9-1 and claude-haiku-9$/m.test(r.err)], ['#2 Claude Ultra', true, true]);
 r = codex('refuter', 'Refute: a.ts:1');
-t('DS-1856 the refuter also refuses an unqualified configured method', [r.status, r.calls, count('claude-calls')], [76, 0, 0]);
-r = codex('finder', '--base', 'HEAD', 'Find bugs');
-t('DS-1856 the finder does not send the diff to an unqualified reviewer', [r.status, r.calls, count('claude-calls')], [76, 0, 0]);
+t('DS-1989 AC1 the refuter runs read-only on claude, at opus and the refuter\'s effort, the prompt after --',
+  [r.status, r.out, r.calls, claudeArgv()[0], pairOf('--tools'), pairOf('--permission-mode'), pairOf('--model'), pairOf('--effort'), claudeArgv().slice(-2), read('claude-dir')],
+  [0, 'CODEX_OK\n', 0, '-p', 'Read,Grep,Glob', 'dontAsk', 'opus', 'low', ['--', 'Refute: a.ts:1'], CL]);
+t('DS-1989 AC1 it runs on that login alone, with nothing of the caller\'s endpoint or session', [read('claude-reach'), read('claude-nested')], ['unset unset', 'unset unset']);
+const denied = (...paths) => { const { deny } = JSON.parse(pairOf('--settings')).permissions; return paths.map((p) => deny.includes(`Read(/${p})`)); };
+// No reviewer may read any login's credentials: its own, the other logins' and the endpoint keys.
+const CREDS = [join(CL, '.credentials.json'), join(H, '.claude', '.credentials.json'), join(DEFAULT, 'auth.json'), join(dir('codex-2'), 'auth.json'), join(H, '.codex-logins', '*', 'auth.json')];
+t('DS-1989 AC1 its tools may not read any login\'s credentials, its own or another\'s', denied(...CREDS), CREDS.map(() => true));
+// Nor desk's own tokens, the user's other sign-ins or a product's env files.
+const PRIVATE = [join(H, '.config', 'desk', '**'), join(H, '.aws', '**'), join(H, '.config', 'gh', 'hosts.yml'), join(H, '.ssh', '**'), '/**/.env.local'];
+t('DS-1989 AC1 nor desk\'s tokens, the cloud and git sign-ins or an env file', denied(...PRIVATE), PRIVATE.map(() => true));
+extraEnv = {};
+t('DS-1989 AC1 settings prints the models the roles run at there, and the vendor', codex('settings').out, 'finder=opus:medium refuter=opus:low timeout=5 vendor=claude\n');
+// A finder there has no shell: it is given the diff from --base, and each commit, a base merge's conflict
+// resolution included, as files to Read.
+const MG = join(T, 'merged');
+mkdirSync(MG, { recursive: true });
+const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@x.io', '-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...a], { cwd: MG, encoding: 'utf8' });
+const commit = (text, msg) => { writeFileSync(join(MG, 'a.txt'), text); g('add', '.'); g('commit', '-qm', msg); };
+g('init', '-q');
+commit('one\n', 'base');
+g('checkout', '-qb', 'feat');
+commit('ours\n', 'ours');
+g('checkout', '-q', 'main');
+commit('theirs\n', 'theirs');
+g('checkout', '-q', 'feat');
+g('merge', '-q', 'main');
+commit('RESOLVED-BOTH\n', 'merge main');
+r = codex('finder', '--cd', MG, '--base', 'main', 'Find bugs');
+t('DS-1989 AC1 the finder runs on claude, given the branch\'s diff and commits as files',
+  [r.status, r.calls, claudeArgv().some((l) => /^- \S+branch\.diff: the output of `git diff main\.\.\.HEAD`/.test(l)), read('claude-commits').includes('RESOLVED-BOTH'), read('claude-commits').includes('    merge main')], [0, 0, true, true, true]);
+// DS-1989 AC4: a call that ran another model, or reported none, has failed, whatever it answered.
+for (const [name, ran, said] of [['Fable', '{"claude-fable-9":{}}', 'claude-fable-9'], ['Fable beside the model asked for', '{"claude-opus-9-1":{},"claude-fable-9":{}}', 'claude-opus-9-1 and claude-fable-9'],
+  ['another allowed family beside it', '{"claude-opus-9-1":{},"claude-sonnet-9":{}}', 'claude-opus-9-1 and claude-sonnet-9'], ['the helper alone', '{"claude-haiku-9":{}}', 'claude-haiku-9'],
+  ['no model reported', '{}', 'a model claude did not report']]) {
+  writeFileSync(join(T, 'claude-ran'), ran);
+  r = codex('refuter', 'x');
+  t(`DS-1989 AC4 ${name}: exit 77, no answer, codex not run, the seat's reason printed`, [r.status, r.out, r.calls, r.err.includes(`(record the seat as died, "ran ${said}, not opus")`)], [77, '', 0, true]);
+}
+t('DS-1989 AC4 and no probe pass stands on it', JSON.parse(readFileSync(record, 'utf8')).ok, false);
+rmSync(join(T, 'claude-ran'));
+// DS-1989 AC5: the account refuses the call: the review waits, and nothing runs on Codex.
+for (const [status, why] of [['429', 'answered that it is at its usage limit (HTTP 429)'], ['401', 'could not start on opus: the Claude API refused the call with HTTP 401 (refused)']]) {
+  writeFileSync(join(T, 'claude-status'), status);
+  r = codex('refuter', 'x');
+  t(`DS-1989 AC5 an account answering ${status}: exit 76, the review waits, codex is not run`, [r.status, r.calls, r.err.includes(`the review waits: #2 Claude Ultra, ${why}`)], [76, 0, true]);
+}
+rmSync(join(T, 'claude-status'));
 const claudeQ = r.err.match(/^desk-codex: park question: (.+)$/m)?.[1] ?? '';
 t('DS-1279 the wait names the Claude subscription', [reviewWaitOf({ question: claudeQ })?.subscription, parkCauseOf({ question: claudeQ }).cause], ['#2 Claude Ultra', REVIEW_WAIT]);
 writeFileSync(join(CL, 'signed-out'), '');
@@ -229,15 +289,72 @@ t('DS-1279 AC3 a Claude reviewer signed in to another account than its pin: exit
 newReview();
 accountPinned('r@x.io');
 r = codex('probe');
-t('DS-1279 AC1 signed in to its own pinned account, the unqualified adapter still waits', [r.status, r.out, count('claude-calls')], [76, '', 0]);
-// DS-1279 AC2: an OpenCode Go reviews default with no model reviews on nothing, not on Codex.
+t('DS-1279 AC1 signed in to its own pinned account, it reviews', [r.status, r.out, r.calls, count('claude-calls')], [0, 'CODEX_OK\n', 0, 1]);
+writeFileSync(SUBS, readFileSync(SUBS, 'utf8').replace(/(\| claude \| rev .*\| )unused \|/, '$1off |'));
+newReview();
+r = codex('probe');
+t('DS-1989 AC5 a Claude reviewer set off: exit 76, the review waits, and codex is not run', [r.status, r.calls, /#2 claude rev, is off \(desk-env logins set claude rev unused\)/.test(r.err)], [76, 0, true]);
+// An OpenCode Go reviews default with no model reviews on nothing, not on Codex.
 newReview();
 writeFileSync(SUBS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | codex-2 | ${dir('codex-2')} | default |\n| opencode-go | go7 | ${join(H, 'go7.key')} | unused |\n\n| Reviews default |\n|---|\n| opencode-go go7 |\n`);
 r = codex('refuter', 'x');
-t('DS-1279 AC2 a Go reviews default with no model: exit 75, and codex is not run', [r.status, r.calls, /the reviews default, #2 opencode-go go7, has no OpenCode Go model/.test(r.err)], [75, 0, true]);
+t('DS-1989 AC5 a Go reviews default with no model: exit 76, the review waits, and codex is not run', [r.status, r.calls, /the review waits: the reviews default, #2 opencode-go go7, has no OpenCode Go model/.test(r.err)], [76, 0, true]);
 writeFileSync(SUBS, `${readFileSync(SUBS, 'utf8')}\n## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| go7 | - | Go | opencode-go/kimi-k3.1-pro |\n`);
 r = codex('refuter', 'x');
 t('DS-1279 AC3 a Go reviews default with no key: the review waits, and codex is not run', [r.status, r.calls, /the reviews default, #2 opencode-go go7, has no key desk can use/.test(r.err)], [76, 0, true]);
+// DS-1989 AC2: with its key in place, every call runs through worker-endpoint.mjs and its proxy on that
+// key and model. The usage read finds nothing listening, so no request leaves this computer.
+{
+  const usage = join(T, 'usage');
+  mkdirSync(usage, { recursive: true });
+  writeFileSync(join(H, 'go7.key'), 'a-go-key\n', { mode: 0o600 });
+  const plans = join(usage, 'plans.json');
+  writeFileSync(plans, JSON.stringify({ plans: [{ provider: 'OpenCode', plan: 'Go', price: 10, currency: 'USD', read: '2026-11-20', url: 'https://opencode.ai/docs/console/go',
+    windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: 'opencode-go/kimi-k3.1-pro' }] }] }));
+  writeFileSync(join(usage, 'bench-results.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), report: '/r.md', plans, baseline: 'opus', arms: [{ arm: 'go', model: 'opencode-go/kimi-k3.1-pro', ran: ['t1'], accepted: 1, rejected: 0, failed: 0, gbp_per_task: 1 }] })}\n`);
+  const cfg = readFileSync(CFG, 'utf8');
+  const goRow = (cell) => writeFileSync(CFG, cfg.replace(/(\| `codex-review` [^\n]*\n)/, `$1| \`opencode-go\` | Go models | \`no\` | ${cell} |\n`));
+  goRow('`kimi-k3.1-pro eu zero-retention`');
+  extraEnv = { DESK_USAGE_DIR: usage, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/', DESK_HOME: join(T, 'desk'), CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'outer' };
+  const made = (...args) => { rmSync(join(T, 'claude-calls'), { force: true }); const x = codex(...args); return { ...x, claude: count('claude-calls') }; };
+  writeFileSync(join(T, 'claude-ran'), '{"kimi-k3.1-pro":{}}');
+  for (const args of [['probe'], ['finder', '--cd', MG, '--base', 'main', 'Find bugs'], ['refuter', 'x']]) {
+    r = made(...args);
+    t(`DS-1989 AC2 the ${args[0]} runs on the Go subscription's model, and codex is not run`,
+      [r.status, r.out, r.calls, r.claude, pairOf('--model'), /^desk-codex: vendor opencode-go$/m.test(r.err), /^desk-codex: model confirmed: kimi-k3\.1-pro$/m.test(r.err)], [0, 'CODEX_OK\n', 0, 1, 'kimi-k3.1-pro', true, true]);
+    if (r.status) console.log(r.err);
+  }
+  const spent = readFileSync(join(usage, 'bench-quota.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+  t('DS-1989 AC2 on that subscription\'s key, its spend on its own ledger lines', [spent.keyFile, spent.model, spent.subscription], [join(H, 'go7.key'), 'opencode-go/kimi-k3.1-pro', true]);
+  t('DS-1989 AC2 behind the proxy, in a session of its own, its key and every login\'s credentials kept from its tools',
+    [/^http:\/\/127\.0\.0\.1:\d+ desk-endpoint-/.test(read('claude-reach')), read('claude-nested'), ...denied(join(H, 'go7.key'), join(DEFAULT, 'auth.json'), join(dir('codex-2'), 'auth.json'))], [true, 'unset unset', true, true, true]);
+  writeFileSync(join(T, 'claude-ran'), '{"kimi-k3.1-pro":{},"glm-5.3":{}}');
+  r = made('refuter', 'x');
+  t('DS-1989 AC4 a Go call that ran another model beside its own has failed', [r.status, r.out, r.calls, /not kimi-k3\.1-pro/.test(r.err)], [77, '', 0, true]);
+  goRow('`other eu zero-retention`');
+  r = made('finder', '--cd', MG, '--base', 'main', 'Find bugs');
+  t('DS-1989 AC3 a model config §3 does not name: nothing is sent, and the wait names the subscription and the model',
+    [r.status, r.calls, r.claude, /the review waits: #2 OpenCode Go [^,]*, could not start on opencode-go\/kimi-k3\.1-pro: /.test(r.err)], [76, 0, 0, true]);
+  const kimi = readFileSync(SUBS, 'utf8');
+  for (const model of ['opencode-go/fable-9', 'opencode-go/kimi k3']) {
+    writeFileSync(SUBS, kimi.replace('opencode-go/kimi-k3.1-pro', model));
+    for (const args of [['probe'], ['finder', '--cd', MG, '--base', 'main', 'Find bugs'], ['refuter', 'x']]) {
+      r = made(...args);
+      t(`DS-1989 AC3 ${model}, ${args[0]}: exit 76, nothing sent, the subscription and the model named`,
+        [r.status, r.out, r.calls, r.claude, r.err.includes(`, is set to review on ${model}: Worker held`), /the review waits: #2 OpenCode Go /.test(r.err)], [76, '', 0, 0, true, true]);
+    }
+  }
+  // A model on no OpenCode Go provider, as a hand-edited file can hold: a Fable one, and an allowed one.
+  for (const [model, why] of [['claude-fable-9', ': Worker held'], ['vercel-token-pass/zai/glm-5.3', ', which is not an OpenCode Go model']]) {
+    writeFileSync(SUBS, kimi.replace('opencode-go/kimi-k3.1-pro', model));
+    r = made('refuter', 'x');
+    t(`DS-1989 AC3 ${model}: exit 76, nothing sent, the subscription and the model named`,
+      [r.status, r.out, r.calls, r.claude, r.err.includes(` is set to review on ${model}${why}`), /#2 (OpenCode Go|opencode-go go7)/.test(r.err)], [76, '', 0, 0, true, true]);
+  }
+  writeFileSync(CFG, cfg);
+  rmSync(join(T, 'claude-ran'));
+  extraEnv = {};
+}
 // DS-1278 AC5: the pinned subscription at its limit: the review waits, and is not reviewed on the default.
 newReview();
 pinned([['acme__widgets', 'codex codex-3']], ['codex-2', 'default'], ['codex-3', 'unused']);
