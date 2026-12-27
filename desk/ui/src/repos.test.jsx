@@ -88,7 +88,7 @@ describe('the Repos table', () => {
   });
 
   it('with no snapshot and no answer, no figure is given and no repo is said to be missing', async () => {
-    render(<Repos path="/repos" go={vi.fn()} snapshot={null} get={async () => { throw new Error('down'); }} />);
+    render(<Repos path="/repos" go={vi.fn()} snapshot={null} sized get={async () => { throw new Error('down'); }} />);
     expect((await screen.findByRole('alert')).textContent).toBe("The server didn't answer.");
     expect([...document.querySelectorAll('[data-totals] dd')].map((d) => d.textContent)).toEqual(['—', '—', '—', '—']);
     expect(document.body.textContent).not.toContain('No repos set up yet');
@@ -111,7 +111,8 @@ describe('the Repos table', () => {
 
   it('AC3 desk-skills with 12 ready and no free slot shows the callout, whose card names DS-606 and opens by keyboard focus too', async () => {
     open();
-    const callout = within(await waitFor(() => cell('acme__desk-skills', 'workers'))).getByRole('button', { name: '12 ready, no free slot' });
+    await waitFor(() => expect(rowOf('acme__forewatt')).toBeTruthy());
+    const callout = within(cell('acme__desk-skills', 'workers')).getByRole('button', { name: '12 ready, no free slot' });
     const card = document.getElementById(callout.getAttribute('aria-describedby'));
     expect(card.textContent).toBe('12 ready, no free slotDS-606 is running and collides with 12 ready tickets, so they wait for it. Raising workers won’t help until DS-606 finishes.');
     // It is the callout's description, and the callout takes keyboard focus, so the card is reached without a pointer.
@@ -124,7 +125,8 @@ describe('the Repos table', () => {
   it('a holder that is not running is not said to be running', async () => {
     const holders = [{ key: 'DS-606', ready: 2, state: 'waiting' }];
     open({ ...HOME, repos: [row('desk-skills', { ready: 2, workers: { running: 0, allowed: 4, cap: 30, ready_no_place: 2 }, no_slot_holders: holders })] });
-    const callout = within(await waitFor(() => cell('acme__desk-skills', 'workers'))).getByRole('button', { name: '2 ready, no free slot' });
+    await waitFor(() => expect(rowOf('acme__forewatt')).toBeTruthy());
+    const callout = within(cell('acme__desk-skills', 'workers')).getByRole('button', { name: '2 ready, no free slot' });
     expect(document.getElementById(callout.getAttribute('aria-describedby')).textContent)
       .toBe('2 ready, no free slotDS-606 collides with 2 ready tickets, so they wait for it. Raising workers won’t help until DS-606 finishes.');
   });
@@ -256,16 +258,26 @@ describe('while it loads, nothing drawn is moved', () => {
     expect([was.isConnected, !!rowOf('acme__desk-skills'), !!folds()]).toEqual([false, true, true]);
   });
 
-  it('a fold left open stays open when a callout that comes or goes draws it afresh', async () => {
+  it('a fold left open stays open when the repos, read after a failure, draw it afresh', async () => {
     const { show, answer } = load({ snapshot: SNAP });
     await answer('/api/levers/ops', OPS);
-    await answer('/api/repos', HOME);
+    await answer('/api/repos');
     const was = folds();
     was.open = true;
     await act(async () => { fireEvent(was, new Event('toggle')); });
     await show({ snapshot: { ...SNAP, repos: [...FIRST] } });
     await answer('/api/repos', { ...HOME, repos: FIRST });
-    expect([callout(), was.isConnected, folds().open]).toEqual([null, false, true]);
+    expect([screen.queryByRole('alert'), callout(), was.isConnected, folds().open]).toEqual([null, null, false, true]);
+  });
+
+  it('once the repos are read, a callout that comes or goes leaves the table and the folds in place', async () => {
+    const { show, answer } = load({ snapshot: SNAP });
+    await answer('/api/levers/ops', OPS);
+    await answer('/api/repos', HOME);
+    const was = { table: table(), folds: folds() };
+    await show({ snapshot: { ...SNAP, repos: [...FIRST] } });
+    await answer('/api/repos', { ...HOME, repos: FIRST });
+    expect([callout(), table() === was.table, folds() === was.folds]).toEqual([null, true, true]);
   });
 });
 

@@ -224,9 +224,9 @@ export function Repos({ go, snapshot, sized = snapshot != null, routes = {}, get
   const needs = snapshot?.needs_you?.count ?? sum('needs_you');
   const runningSub = drawn && m ? [m.cap != null && `cap ${m.cap}`, m.room != null && `room for ${m.room} more`].filter(Boolean).join(' · ') : null;
   const readySub = drawn && noSlot ? `${noSlot} with no free slot` : null;
-  // What sets where each part under the totals stands, and the columns' widths as the first read lands: when
-  // it changes they are drawn afresh, never moved.
-  const says = JSON.stringify([!!home, unread, read?.error ?? null, !!(runningSub || readySub), readyIn > 0]);
+  // What sets where each part under the totals stands, and the columns' widths, until the repos are read: when
+  // it changes they are drawn afresh, never moved. From then on a new answer is taken in place.
+  const says = JSON.stringify(home ? 'read' : [unread, read?.error ?? null, !!(runningSub || readySub), readyIn > 0]);
   // What the search leaves: a repo by its own name, its owner's or one of its batches'.
   const [find, setFind] = useKept('repos-find', '');
   const shown = repos.filter((r) => matches(find, [r.name, fullName(r.slug), ...(r.batches ?? []).map((b) => b.name)]));
