@@ -1083,7 +1083,7 @@ export const recoveryComment = (x) => (x.state === 'ok'
 
 // One check's changes, decided from `rows` (check()) and the watch kept before (`prev`), at ISO `at`.
 // `self`, in the machine's record, is the state folder of the repo checking; `asOf` the time ages were taken at,
-// `filing` the repo's §3 row for filing findings (watchAskText).
+// `filing(dir)` the §3 row for filing findings of the repo whose log, in state folder `dir`, gets the finding (watchAskText).
 // -> {open, raise: [{flow, text, finding, again}], findings: [{flow, entry, dir}], clear: [{flow, ask, state, since, dir}], recovered: [..],
 //     held: heldNotices(rows), told: those of them not already said by an earlier check (`prev.held`)}
 // An open flow is { since, finding, ask }, with `dir` in the machine's record, and `unlogged` until its
@@ -1104,7 +1104,7 @@ export function watchPlan(rows, flows, prev, at, self = null, asOf = Date.parse(
     const entry = !was || was.unlogged || uncovered ? findingsFor([r], flows, at, { raised: was?.since ?? at })[0] ?? null : null;
     const finding = was?.finding ?? entry?.id ?? null;
     if (entry && entry.id === finding) findings.push({ flow: r.id, entry, dir: was?.dir ?? self });
-    raise.push({ flow: r.id, finding, text: watchAskText(r, f, finding, filing), again: !!was, ...(uncovered && was.ask != null ? { retell: true } : {}) });
+    raise.push({ flow: r.id, finding, text: watchAskText(r, f, finding, filing?.(was?.dir ?? self ?? undefined)), again: !!was, ...(uncovered && was.ask != null ? { retell: true } : {}) });
     open[r.id] = { ...(was ? { ...was, ...(uncovered && entry ? { finding, unlogged: true } : {}) }
       : { since: at, finding, ask: null, ...(entry ? { unlogged: true } : {}), ...(self ? { dir: self } : {}) }) };
   }
@@ -1137,8 +1137,8 @@ export function watchPlan(rows, flows, prev, at, self = null, asOf = Date.parse(
 // asked(flow, since) -> the id of the flow's item added since, or null, filedAs(findingId) -> the issue
 // or ticket the filing step filed or commented it as, or null, comment(ref, body) -> {ok, err}, and
 // filing() -> the repo's §3 row for filing findings, read as no where it is not given.
-// With `machineDir`, the machine-wide flows are kept there (above), and addFindings, unask, asked and
-// filedAs are passed the state folder of the repo that raised the flow as their last argument.
+// With `machineDir`, the machine-wide flows are kept there (above), and addFindings, unask, asked, filedAs
+// and filing are passed the state folder of the repo that raised the flow as their last argument.
 // -> {ran, lines}. An item whose add failed is added by the next
 // check, and one whose removal failed is removed by it (`unclear`).
 // Two checks started together (two ticks a second apart) would both read the watch before either wrote
@@ -1188,7 +1188,7 @@ async function watchOnce(dir, deps, now, asOf) {
 // settle() adds and removes its items and comment() comments its recoveries, each recorded as it is done.
 // `self` as watchPlan's; `keep`, open flows recorded as they are.
 function watchScope({ deps, now, asOf, at, lines, commentsOver }, { dir, prev, flows, rows, self = null, keep = {} }) {
-  const plan = watchPlan(rows, flows, prev, at, self, asOf, deps.filing?.());
+  const plan = watchPlan(rows, flows, prev, at, self, asOf, deps.filing);
   const item = (ask, d) => (self ? { ask, dir: d ?? self } : ask);
   for (const x of plan.clear) {
     // One raised by a check killed before it recorded its item's id is found by its flow.
@@ -1298,6 +1298,8 @@ export function filedAs(runs, findingId) {
 export async function liveWatchDeps(E, dir) {
   const { addAsk, readAsks, removeAsk } = await import('./asks.mjs');
   const asks = E.repoStateOf(dir);
+  // The §3 row for filing of this repo, or of the one whose state folder is `at`; one that cannot be read is no.
+  const filing = (at = dir) => { try { return at === dir ? E.permission(FILING_ROW) : E.repoPermission(basename(E.repoStateOf(at)), FILING_ROW); } catch { return 'no'; } };
   return {
     flows: FLOWS,
     machineDir: join(homedir(), '.desk-autopilot', 'promises'),
@@ -1308,16 +1310,15 @@ export async function liveWatchDeps(E, dir) {
     unask: (id, at = dir) => (at !== dir && !readAsks(E.repoStateOf(at)).some((a) => a.id === id) ? false : removeAsk(E.repoStateOf(at), id)),
     asked: (flow, since, at = dir) => readAsks(E.repoStateOf(at)).findLast((a) => a.settles === 'promise' && a.flow === flow && Date.parse(a.at) >= Date.parse(since))?.id ?? null,
     filedAs: (id, at = dir) => filedAs(readRuns(at), id),
-    filing: () => { try { return E.permission(FILING_ROW); } catch { return 'no'; /* unread row: no */ } },
+    filing,
     comment: async (ref, body) => {
       const F = await import('./desk-findings.mjs');
       if (ref.tracker === 'jira') {
         const { jira } = await F.liveDeps();
         return jira ? jira.comment(ref.key, body) : { ok: false, err: 'desk files in no Jira project from here now' };
       }
-      let perm = 'no';
-      try { perm = E.permission(F.PERM); } catch { /* unread row: no */ }
-      if (perm !== 'yes') return { ok: false, err: `config §3 ${F.PERM} is ${perm}, not yes` };
+      const perm = filing();
+      if (perm !== 'yes') return { ok: false, err: `config §3 ${FILING_ROW} is ${perm}, not yes` };
       return F.ghRun(['issue', 'comment', String(ref.number), '--repo', ref.repo, '--body-file', '-'], body);
     },
   };

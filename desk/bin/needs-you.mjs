@@ -3689,7 +3689,7 @@ function itemJson(i, now) {
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
     pr: itemPr(i) || null,
     approve: approveOf(i.t),
-    ...(i.kind === 'follow' || forSession(i) ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true, ...(i.theirs ? { theirs: true } : {}), ...(i.owner ? { owner: i.owner } : {}) } : {}),
+    ...(i.kind === 'follow' || forSession(i) ? { who: i.who } : {}), ...(forSession(i) ? { for_session: true } : {}), ...(forInfo(i) ? { fyi: true, ...(i.theirs ? { theirs: true } : {}), ...(i.owner ? { owner: i.owner } : {}) } : {}),
     actions: i.actions.map((a) => actionJson(i, a)),
     contract: i.contract ?? null };
 }
@@ -3699,7 +3699,7 @@ const actionJson = (i, [action, why, note]) => ({ action, recommended: why != nu
 // The list as data, what `list --json` prints. With `settle` it first settles what has shipped, as list
 // does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
 // the items that need the person; `for_session` the items a session can take (forSession), which
-// `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
+// `items` lists too, each `for_session`; `fyi` those listed for information only (forInfo), each `fyi`.
 // `only`, an item key, lists only the items keyed so (collect's `only`). `put_off_items`: those put off; `waiting_steps`: follow steps not due yet, in no count.
 // `asksOf(items, { now })`, where given, is what `asks` holds (--asks).
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS, only = null, asksOf = null } = {}) {

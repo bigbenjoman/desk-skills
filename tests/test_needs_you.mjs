@@ -6054,7 +6054,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   }
 }
 
-// DS-2001: a flow of desk's own that stopped, as the hourly promises check raises it, is a session's to look
+// A flow of desk's own that stopped, as the hourly promises check raises it, is a session's to look
 // into: listed under For a session and claimed as a check after merge is, never counted as the person's.
 {
   const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
@@ -6077,7 +6077,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     'Nothing needs you in flow2001. | For a session: 1 stopped flow of desk\'s own to look into; claim one (claim <item> --by <session>). | true');
   t('DS-2001 AC1 desk-q leaves it out of the person\'s count too, with a batch or without', `${counts()} | ${counts('bare2001')}`, '0 ask:1  | 0 ask:1 ');
   const json = N.listItems({ word: 'flow2001', reads: null });
-  t('DS-2001 AC1 list --json counts it for a session', `${json.count} ${json.for_session} ${json.items.map((i) => `${i.key} ${i.who}`).join()}`, '0 1 ask:1 agent');
+  t('DS-2001 AC1 list --json counts it for a session', `${json.count} ${json.for_session} ${json.items.map((i) => `${i.key} ${i.who} ${i.for_session}`).join()}`, '0 1 ask:1 agent true');
   const screens = () => ['flow2001', 'bare2001'].map((n) => strip(repoScreen(row(n))));
   t('DS-2001 AC1 its Queue row is under For a session, with a batch or without',
     screens().map((x) => `${/For a session · 1\b/.test(x)} ${/ask:1 +▹ check .*desk's promised flow m-flow/.test(x)} ${/a desk flow stopped/.test(x)} ${/Needs you ·/.test(x)}`).join(' | '), 'true true true false | true true true false');
