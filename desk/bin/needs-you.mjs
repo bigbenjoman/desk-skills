@@ -3524,7 +3524,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     if (s.item.waitingOn && !off) waiting.push({ r: s.r, t: s.t, ...s.item, putOffKey: key, putOffDir: s.dir, broken: false });
     else repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
-  for (const s of [...cloudItems(inScope), ...WT.reminderItems([...asked.entries(), ...unowned, ...routed, ...ticketlessItems(rest), ...routedItems(rest)], now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of [...cloudItems(inScope), ...WT.reminderItems([...asked.entries(), ...unowned, ...routed, ...ticketlessItems(rest, reads),...routedItems(rest)], now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // Unscoped, every configured repo: a quiet repo, which the home screen does not show, is where a lane goes stale.
   if (ciRed) for (const s of ciRedItems(repos, word ? scope : repos, ciRed)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   if (othersPrs) for (const s of othersPrItems(repos, word ? scope : repos, othersPrs, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);

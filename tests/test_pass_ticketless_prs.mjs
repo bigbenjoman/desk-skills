@@ -85,8 +85,9 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   const kept = [{ pr: 15, waiting_on: ['mousedown'], asked_at: { mousedown: T1 } }];
   t('DS-2020 AC1 a ticket\'s PR with a review requested from someone else is recorded, never a request to the person', j(run({})), j([{ type: 'set-batch', fields: [`review_requests=${j(kept)}`] }]));
   t('DS-2020 AC1 it is written again only when it changes, never on a dry run, nor for another batch\'s ticket', j([run({ requested: kept, passAt: T2 }), run({ dry: true }), run({ own: [] })]), '[[],[],[]]');
-  t('DS-2020 AC1 so is a PR its worker is still on, and a rework\'s new one, both held in draft_pr',
-    j([{ key: 'DS-8', state: 'running', draft_pr: 15 }, { key: 'DS-9', state: 'running', result: { pr: 9 }, merged_at: T1, draft_pr: 15 }].map((x) => run({ own: [x], tickets: [x] })[0]?.fields)), j(Array(2).fill([`review_requests=${j(kept)}`])));
+  const again = { key: 'DS-9', merged_at: T1, merged_pr: [{ pr: 9, url: null }] };
+  t('DS-2020 AC1 so is a PR its worker is still on, a rework\'s new one, running or done, and one a fix try is on',
+    j([{ key: 'DS-8', state: 'running', draft_pr: 15 }, { ...again, state: 'running', draft_pr: 15 }, { ...again, state: 'done', result: { pr: 15 } }, { key: 'DS-8', state: 'running', fix: { pr: 15 } }].map((x) => run({ own: [x], tickets: [{ key: 'DS-8', result: { pr: 15 } }] })[0]?.fields)), j(Array(4).fill([`review_requests=${j(kept)}`])));
   t('DS-2020 AC7 the review answered, or the PR closed, the next pass drops it', j([run({ prs: [pr(15, { reviewRequests: [] })], requested: kept }), run({ prs: [], requested: kept })]),
     j(Array(2).fill([{ type: 'set-batch', fields: ['review_requests=null'] }])));
 }

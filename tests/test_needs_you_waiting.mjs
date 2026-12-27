@@ -88,13 +88,29 @@ const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW })
   t('AC7 approved, with a merge hold only the pass has read, it is the person\'s for that hold', list(READS).items.map((i) => [i.key, i.question.includes('apply the migration first')]), [['W-1', true]]);
 }
 
-// ---- AC1: a review asked for on a PR its worker is still on, and on a rework's new PR, whose first one merged
+// ---- AC1: a review asked for on a PR its worker is still on, on a rework's new PR, whose first one merged (while its
+// worker runs, and once it is done), on one a fix try is on, and on one that has merged since a pass recorded it
 {
-  const rec = (pr) => ({ pr, waiting_on: ['joni-p'], asked_at: { 'joni-p': fresh } }), running = { state: 'running', lane: 'A' };
-  world({ tickets: { 'W-1': { ...running, draft_pr: 401 }, 'W-2': { ...running, result: { pr: 390 }, merged_at: old, draft_pr: 402 }, 'W-3': own(403, { ...asked(403, old), merged_at: old }, { state: 'MERGED' }) }, batch: { review_requests: [rec(401), rec(402)] } });
+  const rec = (pr) => ({ pr, waiting_on: ['joni-p'], asked_at: { 'joni-p': fresh } }), running = { state: 'running', lane: 'A' }, once = { merged_at: old, merged_pr: [{ pr: 390, url: null }] };
+  world({ tickets: { 'W-1': { ...running, draft_pr: 401 }, 'W-2': { ...running, ...once, draft_pr: 402 }, 'W-3': own(403, { ...asked(403, fresh), ...once }), 'W-4': own(404, once), 'W-5': { ...running, fix: { kind: 'checks', pr: 405, try: 1, of: 3 } }, 'W-6': own(406, { ...asked(406, old), merged_at: old }) },
+    batch: { review_requests: [401, 402, 404, 405, 406].map(rec) } });
   GH.clear();
   const l = list(READS);
-  t('AC1 a PR held only as a draft waits on its reviewer too, and a merged one on nobody', [l.waiting.map((i) => [i.key, i.pr, i.waiting_on.join(), i.since]), keys(l.items)], [[['W-1', 401, 'joni-p', fresh], ['W-2', 402, 'joni-p', fresh]], '']);
+  t('AC1 each waits on its reviewer, and the merged one on nobody', l.waiting.map((i) => [i.key, i.pr, i.waiting_on.join(), i.since]),
+    [['W-1', 401, 'joni-p', fresh], ['W-2', 402, 'joni-p', fresh], ['W-3', 403, 'mousedown', fresh], ['W-4', 404, 'joni-p', fresh], ['W-5', 405, 'joni-p', fresh]]);
+  t('AC1 and none is in items', keys(l.items), '');
+}
+
+// ---- AC1: since when, where a pass saw the request before desk's own record of it, and where one of two has answered
+{
+  const late = asked(401, fresh), rec = [{ pr: 401, waiting_on: ['mousedown'], asked_at: { mousedown: old } }], HOLD = 'merge hold: apply the migration first — `db/**`';
+  const since = (more, status) => { world({ tickets: { 'W-1': own(401, { ...late, ...more }, status) }, batch: { review_requests: rec } }); return list().waiting[0]?.since; };
+  t('AC1 a request that has stood since a pass first saw it counts from then, and one answered and asked again from the second', [since(), since({}, { answers: [{ by: 'mousedown', state: 'COMMENTED', at: ago(2 * 3600e3) }] })], [old, fresh]);
+  const said = (more) => { since(more); return [list().waiting[0].question.includes('off your list'), N.listText(collected()).includes('a step of yours on its ticket is an item of its own')]; };
+  t('AC1 it is said to be off the person\'s list only where it is', [said(), said({ merge_blocked: HOLD })], [[true, false], [false, true]]);
+  world({ tickets: {}, batch: { ticketless_prs: [{ pr: 406, title: 'x', branch: 'feat/x', since: old, waiting_on: ['mousedown', 'joni-p'], asked_at: { mousedown: old, 'joni-p': fresh } }] } });
+  openOn(406, 'joni-p');
+  t('AC1 on a PR no ticket owns it is since the earliest of those still asked', list(READS).waiting.map((i) => [i.waiting_on.join(), i.since]), [['joni-p', fresh]]);
 }
 
 // ---- AC1 and AC7: a team's request,which one read names by its slug and another with its organisation

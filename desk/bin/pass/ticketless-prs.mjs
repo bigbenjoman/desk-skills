@@ -18,9 +18,10 @@
 //   own       this batch's own tickets, and `requested` the queue's `review_requests` for their PRs, or null
 //   passAt    the pass's start time, ISO: when a review request it had not seen before is kept as asked
 //   dry       a dry run
-import { ownPr } from '../batch-state.mjs';
+import { recordedPrs } from '../batch-state.mjs';
 import { prNames } from '../recoveries.mjs';
 import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
+import { finishingTry } from '../spawn-order.mjs';
 
 // The line desk-pr opens every PR body it writes with: what tells a desk session's PR from one a person
 // opened under the same handle.
@@ -94,11 +95,13 @@ function waitingField(s, p, recorded = s.recorded) {
 const bareName = (l) => String(l).split('/').at(-1).toLowerCase();
 export const sameReviewer = (a, b) => bareName(a) === bareName(b);
 
-// The open PRs of this batch's tickets (`own`; batch-state.mjs ownPr, a worker's draft and a rework's new PR
-// included) with a review requested from someone other than the handle, as the queue's `review_requests`:
-// [{ pr, waiting_on, asked_at, no_person }], in PR order.
+// Every PR number ticket t records, its result's first, and the one an unfinished fix try is on, which that try's
+// spawn takes off the ticket's other fields. An earlier PR of its that merged can be among them.
+export const ticketPrs = (t) => [...recordedPrs(t), ...(finishingTry(t) ? [Number(t.fix.pr)] : [])];
+// The open PRs of this batch's tickets (`own`) with a review requested from someone other than the handle,
+// as the queue's `review_requests`: [{ pr, waiting_on, asked_at, no_person }], in PR order.
 export const reviewRequests = (s) => s.prs
-  .filter((p) => (s.own ?? []).some((t) => Number(ownPr(t)) === Number(p.number)))
+  .filter((p) => (s.own ?? []).some((t) => ticketPrs(t).includes(Number(p.number))))
   .map((p) => ({ pr: Number(p.number), ...waitingField(s, p, s.requested) }))
   .filter((p) => p.waiting_on)
   .sort((a, b) => a.pr - b.pr);

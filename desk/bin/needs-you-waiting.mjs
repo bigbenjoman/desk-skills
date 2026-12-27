@@ -10,7 +10,6 @@
 // When each person was last reminded of each request is kept in REMINDED_FILE, in the state folder of the
 // repo's standing batch: { "<request id>\t<person>": ISO }. The wait is counted from there.
 import { HAND_END } from './accept-gaps.mjs';
-import { ownPr } from './batch-state.mjs';
 import { repoConfigValue } from './desk-env.mjs';
 import { ownHolds } from './desk-q-merge-holds.mjs';
 import {
@@ -30,8 +29,10 @@ import {
 } from './needs-you-shared.mjs';
 import {
   sameReviewer,
+  ticketPrs,
   waitingOn,
 } from './pass/ticketless-prs.mjs';
+import { mergedPrs } from './queue-store.mjs';
 import { answerOf } from './route-step.mjs';
 import {
   headApprovals,
@@ -51,15 +52,21 @@ export const REMIND = 'remind';
 const REMINDED_FILE = 'reminders.json';
 
 // ---- the review requests standing on tickets' PRs --------------------------------------------------
-// Who ticket t of batch r's PR waits on for a review, each { login, at, person }, `at` null where no pass saw it
-// asked and `person` false for a team or a bot. What desk asked is read on the ticket's result.pr alone, which
-// ownPr passes over once it has merged.
+// The PR of ticket t of batch r that waits on a review, and on whom: { pr, by }, `by` each { login, at, person },
+// `at` null where no pass saw it asked and `person` false for a team or a bot. It is the one a pass recorded a
+// request on, else result.pr, which alone holds what desk asked. A merge note (merged_at) stays through a rework,
+// so it is of result.pr only where no earlier PR is kept as merged.
 function askedOn(r, t) {
-  const pr = ownPr(t), ps = samePr(t.pr_status?.pr, pr) ? t.pr_status : null;
-  if (pr == null || ['MERGED', 'CLOSED'].includes(ps?.state)) return [];
-  const rec = (r.q.review_requests ?? []).find((p) => samePr(p?.pr, pr));
-  const all = [...(t.state === 'done' && ps && samePr(t.result?.pr, pr) ? stillAsked(t) : []), ...(rec ? recordedAsks(rec) : [])];
-  return all.filter((p, n) => all.findIndex((x) => sameReviewer(x.login, p.login)) === n);
+  const first = t.merged_at && !mergedPrs(t).length ? t.result?.pr : null;
+  const over = (n) => samePr(n, first) || (samePr(n, t.pr_status?.pr) && ['MERGED', 'CLOSED'].includes(t.pr_status.state));
+  const rec = ticketPrs(t).filter((n) => !over(n)).map((n) => (r.q.review_requests ?? []).find((p) => samePr(p?.pr, n))).find(Boolean);
+  const pr = rec?.pr ?? t.result?.pr, ps = samePr(t.pr_status?.pr, pr) ? t.pr_status : null;
+  const desks = t.state === 'done' && ps && samePr(t.result?.pr, pr) && !over(pr) ? stillAsked(t) : [];
+  const all = [...desks, ...(rec ? recordedAsks(rec) : [])];
+  // Asked twice with no answer between, a reviewer has waited since the first.
+  const answered = (p) => (ps?.answers ?? []).some((a) => sameReviewer(a.by, p.login) && Date.parse(a.at) > Date.parse(p.at));
+  const since = (p) => { const asks = all.filter((x) => sameReviewer(x.login, p.login)); return asks.filter((x) => x.at && !answered(x)).map((x) => x.at).sort()[0] ?? p.at; };
+  return { pr, by: all.filter((p, n) => all.findIndex((x) => sameReviewer(x.login, p.login)) === n).map((p) => ({ ...p, at: since(p) })) };
 }
 // The same from a pass's record of a PR's requests (pass/ticketless-prs.mjs waitingField).
 const recordedAsks = (p) => (p.waiting_on ?? []).map((login) => ({ login, at: p.asked_at?.[login] ?? null, person: !(p.no_person ?? []).includes(login) }));
@@ -102,31 +109,33 @@ export function reviewWaiting(batches, reads = null) {
   const id = (r, t) => `${r.stateDir}\t${t.key}`, held = new Map();
   for (const r of batches) {
     for (const t of Object.values(r.q.tickets ?? {})) {
-      const by = askedOn(r, t);
+      const { pr, by } = askedOn(r, t);
       if (!by.length) continue;
-      const now = onGitHub(reads, r, ownPr(t)), met = now ? approvalMet(t, now.v) : null;
+      const now = onGitHub(reads, r, pr), met = now ? approvalMet(t, now.v) : null;
       const read = now ? withReviews(met ?? t, now.v) : t;
-      held.set(id(r, t), { r, t: read, moves: !!met && !prWhy(r, read), merged: now?.v.state === 'MERGED', by: now?.logins ? by.filter((p) => now.logins.some((l) => sameReviewer(l, p.login))) : by, item: null });
+      held.set(id(r, t), { r, t: read, pr, yours: false, moves: !!met && !prWhy(r, read), merged: now?.v.state === 'MERGED', by: now?.logins ? by.filter((p) => now.logins.some((l) => sameReviewer(l, p.login))) : by, item: null });
     }
   }
   return {
     row: (r, x) => { const h = x.pr ? held.get(id(r, x.t)) : null; return !h ? x : h.moves ? null : { ...x, t: h.t }; },
     takes(r, x, item) {
-      const h = x.pr && item.kind === 'pr' ? held.get(id(r, x.t)) : null;
+      const h = held.get(id(r, x.t));
       if (!h) return false;
+      h.yours = !item.fyi;
+      if (!x.pr || item.kind !== 'pr') return false;
       const logins = h.by.map((p) => p.login), handed = item.actions.find(([, why]) => why != null)?.[0] ?? '';
       // Handing it to someone already asked is no step either.
       const waits = h.merged || (logins.length > 0 && (reviewWaits(r.slug, h.t, prWhy(r, h.t), logins) || logins.some((l) => sameReviewer(handed, `hand ${l}`))));
-      if (waits) h.item = item;
+      if (waits) Object.assign(h, { item, yours: false });
       return waits;
     },
     entries: () => [...held.values()].filter((h) => h.by.length).map(prEntry),
   };
 }
-function prEntry({ r, t, by, item }) {
-  const pr = ownPr(t), logins = by.map((p) => p.login), since = earliest(by.map((p) => p.at));
-  return { r, t, kind: 'pr', actions: [], ...item, ticket: t.key, pr, waitingOn: logins, since, broken: false, requests: by.map((p) => reviewRequest(r, pr, p, t.key)),
-    need: `PR #${pr} (${t.key}) waits on ${andList(logins)} for a review${since == null ? '' : `, asked for ${utc(since)}`}: it is off your list until the review is answered or the PR merges` };
+function prEntry({ r, t, pr, by, item, yours }) {
+  const logins = by.map((p) => p.login), since = earliest(by.map((p) => p.at));
+  return { r, t, kind: 'pr', actions: [], ...item, ticket: t.key, pr, yours, waitingOn: logins, since, broken: false, requests: by.map((p) => reviewRequest(r, pr, p, t.key)),
+    need: `PR #${pr} (${t.key}) waits on ${andList(logins)} for a review${since == null ? '' : `, asked for ${utc(since)}`}: ${yours ? `${t.key} also has a step of yours, which is an item of its own` : 'it is off your list until the review is answered or the PR merges'}` };
 }
 const earliest = (ats) => finite(Math.min(...ats.map((at) => Date.parse(at)).filter(Number.isFinite)));
 
@@ -135,7 +144,7 @@ const earliest = (ats) => finite(Math.min(...ats.map((at) => Date.parse(at)).fil
 // route's record) and `key` for a step. `id` is what the reminder is posted on.
 const reviewRequest = (r, pr, { login, at, person = true }, key = null) => ({ r, id: `#${pr}`, pr, login, person, name: nameOfLogin(r.slug, login), at, label: `a review of PR #${pr}${key ? ` (${key})` : ''}` });
 export const ticketlessRequests = (r, p) => recordedAsks(p).map((q) => reviewRequest(r, p.pr, q));
-export const askedSince = (p) => earliest(Object.values(p.asked_at ?? {}));
+export const askedSince = (p) => earliest(recordedAsks(p).map((q) => q.at));
 // None for a route whose comment is still owed: they have not been asked yet.
 export const routedRequests = (r, key, h) => (h.uncommented ? [] : [{ r, id: key, key, routed: h, name: one(h.to), at: h.at ?? null, label: `the step on ${key} ("${one(h.ask)}")` }]);
 
@@ -266,5 +275,5 @@ export function waitingText(i, named) {
   const since = i.since == null ? '' : ` since ${utc(i.since)}`, who = i.waitingOn.length === 1 ? 'them' : 'each';
   const at = [i.kind === 'pr' ? i.t.key : null, named ? null : i.r.name].filter(Boolean).join(', '), where = at ? ` (${at})` : '';
   return i.kind === 'routed' ? ` Waiting on ${andList(i.waitingOn)}: ${i.ticket}${where}, a step routed to them in Jira${since}; yours again once they answer on the ticket.`
-    : ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${where}, a review requested from ${who}${since}; yours again once it is answered.`;
+    : ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${where}, a review requested from ${who}${since}; ${i.yours ? 'a step of yours on its ticket is an item of its own' : 'yours again once it is answered'}.`;
 }
