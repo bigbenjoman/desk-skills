@@ -25,6 +25,7 @@ import { findingsPath, readJsonl } from './findings.mjs';
 import { conflictTries } from './fix-tries.mjs';
 import { loginIn } from './gate.mjs';
 import { isMain } from './is-main.mjs';
+import { prView } from './needs-you-mirror.mjs';
 import { DESK_REVIEW_CLEAN, firstParentChain, parseVerdict, verdictAt } from './undraft.mjs';
 
 export const CONFLICT_CARRY = 'conflict-carry';
@@ -67,9 +68,9 @@ export function readConflictCarry(sha, { cwd = process.cwd() } = {}) {
     const { key, ticket, state } = held[0];
     const pr = conflictTries(ticket.fix_tries).at(-1)?.pr;
     if (pr == null) return { why: 'the ticket has no recorded conflict repair' };
-    const r = spawnSync('gh', ['pr', 'view', String(pr), '--repo', E.ghRepo(), '--json', 'reviews'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
-    if (r.status !== 0) return { why: `PR #${pr}'s reviews could not be read` };
-    return conflictCarry({ sha, ticket, reviews: JSON.parse(r.stdout).reviews, lines: readJsonl(findingsPath(state, key)), logins: E.verdictLogins(), git });
+    const reviews = prView(E.ghRepo(), pr, 'reviews', { fresh: true }).v?.reviews;
+    if (!Array.isArray(reviews)) return { why: `PR #${pr}'s reviews could not be read` };
+    return conflictCarry({ sha, ticket, reviews, lines: readJsonl(findingsPath(state, key)), logins: E.verdictLogins(), git });
   } catch (e) {
     return { why: `desk's conflict record could not be read: ${String(e?.message ?? e).split('\n')[0]}` };
   }

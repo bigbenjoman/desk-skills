@@ -169,8 +169,8 @@ finders read-only, and when and how to call `codex`. Read that section before th
   before posting, in place of the pre-push check. With no PR yet, push at Stage 7.
 - **The fresh review after a conflict you resolved (§4, Stage 5 file) is round 1 of a new loop**:
   no `since`, the whole branch, the ceiling counted afresh (`verdict.mjs` takes it so at that head).
-  On an open PR, push the resolved head first. In a conflict fix try that leaves
-  only confirmed P2s, mark them `"carried": true`; if `verdict.mjs` refuses, fix them. A clean rebase or base merge keeps the round number,
+  On an open PR, push the resolved head first. In a conflict fix try,
+  carry P2s that are all it confirms; if `verdict.mjs` refuses, fix them. A clean rebase or base merge keeps the round number,
   its `since` from `review-range.mjs`.
 - **Round 2, a P0 or P1**: fix it, then run round 3 on the fix range since round 2's reviewed SHA.
 - **Round 3, a P0 or P1**: park, naming each finding and its `file:line`. No fourth round.
@@ -240,7 +240,8 @@ exists at your head.
 `pr=<n> review=NOT POSTED` in `AUTOPILOT_DONE` rather than a bare `pr=<n>`.
 
 **If the local review command does not resolve**, your worktree predates it. Do §4's rebase check
-now, and review afterwards. Either way, say in `AUTOPILOT_DONE` whether the review ran.
+now, and review afterwards. Either way, say in `AUTOPILOT_DONE` whether the review ran; silence reads
+as reviewed.
 
 ### Handing off: Stages 4b and 7 start in a fresh session
 
