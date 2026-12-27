@@ -420,6 +420,7 @@ import {
 import {
   ANSWERED_ITEM,
   DIAGNOSED,
+  acceptsAll,
   conflictTriesMade,
   draftHasGaps,
   gapsFix,
@@ -1045,6 +1046,8 @@ function stuckPlain(r, n, s, t, reads = null) {
   const yours = [settleYours, toAccept && (settleYours ? `It also left ${toAccept}` : toAccept)].filter(Boolean).join(' ');
   // Out of review tries, it says which tickets it holds in any batch of its repo, or that it holds none.
   const holds = t?.key && r.q ? ` ${holdsLine(heldInRepo(r.q, t.key), t.key)}` : '';
+  const unreadable = DR.unreadableStuck(r, t, reads, n, why, yours);
+  if (unreadable) return `${unreadable}${holds}`;
   if (yours && !/^review not clean/.test(why)) return `${n}'s code review left ${yours}${holds}`;
   // Before the conflict test: a review reason names the conflict tries it was made after.
   if (/^review not clean/.test(why)) {
@@ -1066,8 +1069,6 @@ function stuckPlain(r, n, s, t, reads = null) {
     const failed = step ? ` Its ${step[1]} check failed its verdict step: "${one(step[2])}".` : '';
     return `${n} has no code review desk can read for its latest commit${ran}.${failed} Post one (run /desk-review on it); the next pass then takes it on.${holds}`;
   }
-  const unreadable = DR.unreadableStuck(r, t, reads, n, why);
-  if (unreadable) return `${unreadable}${holds}`;
   if (/conflict/.test(why)) return conflictPlain(r, t, n, r.ctx?.base, why);
   const red = /^still red[^:]*:\s*(.+)$/.exec(why);
   if (red) return `${n} has failing checks ${REPAIRED}: ${plainWords(red[1])}. Fix them on its branch; ${thenMerge(r)}.`;
@@ -1099,19 +1100,18 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
     const answered = gapLines?.length && gapLines.every((g) => g.endsWith(ANSWERED_ITEM));
     if (gaps && gapLines?.length) return `${n} is a draft, and its code review left ${what}: ${gapLines.map((g) => one(g).replace(/[.;]$/, '')).join('; ')}.${answered ? '' : ` ${settle}`}`;
     if (gaps) return `${n} is a draft, and its code review left ${what}. ${review ? `The review lists nothing desk can read for ${gaps === 1 ? 'the gap' : 'the gaps'}` : `The review could not be fetched from GitHub to quote ${gaps === 1 ? 'the gap' : 'the gaps'}, so desk sends no worker for ${gaps === 1 ? 'it' : 'them'}`}: read ${gaps === 1 ? 'it' : 'them'} on the PR. ${settle}`;
-    // No stuck record is on these, so the review's own findings say why: read as the pass reads them
-    // (fix-tries.mjs reviewFix, on the review's body), with a try left they go to a fix worker, and with
-    // none left they are stuck (stuckPlain). Only a review read and found to list none at a file:line
-    // is said to. Whether it is posted again is settled above, so not here (`relist` false).
+    // With no stuck record, the findings say why, as the pass reads them (fix-tries.mjs reviewFix): with a
+    // try left they go to a fix worker, else they are stuck (stuckPlain). Whether the review is posted again
+    // is settled above (`relist` false); one still unread then gets no diagnosis try, so it is the person's.
     const it = found.length === 1 && found[0].startsWith('1 ') ? 'it' : 'them';
     const rf = review ? reviewFix(t, { pr: t.result.pr, head: t.undraft?.sha ?? parseVerdict(review.body)?.sha ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: unreadable.comments ?? null }, { relist: false }) : null;
-    if (rf?.call === 'stuck') return unreadable.need ?? stuckPlain(r, n, { why: rf.why }, t, reads);
+    if (unreadable.need && (rf?.call !== 'requeue' || rf.fix.kind === 'diagnosis')) return unreadable.need;
+    if (rf?.call === 'stuck') return stuckPlain(r, n, { why: rf.why }, t, reads);
     if (rf?.call === 'requeue') {
-      const named = rf.fix.findings.map((f) => `${f.sev} ${one(f.text)}`).join('; ');
+      const named = rf.fix.findings?.length ? `which it lists with a file:line: ${rf.fix.findings.map((f) => `${f.sev} ${one(f.text)}`).join('; ')}` : 'which it does not list with a file:line';
       const left = rf.fix.of ? `${rf.fix.of - rf.fix.try + 1} of its ${rf.fix.of} repairs` : 'a repair';
-      return `${n} is a draft, and its code review found ${what}, which it lists with a file:line: ${named}. Desk still has ${left} left for ${it}, so nothing is needed from you yet; the next pass sends ${it} to a worker on its branch, and the review of its new head says whether ${it === 'it' ? 'it is' : 'they are'} gone.`;
+      return `${n} is a draft, and its code review found ${what}, ${named}. Desk still has ${left} left for ${it}, so nothing is needed from you yet; the next pass sends ${it} to a worker on its branch, and the review of its new head says whether ${it === 'it' ? 'it is' : 'they are'} gone.`;
     }
-    if (unreadable.need) return unreadable.need;
     const p01 = found.some((f) => /P[01]$/.test(f));
     const unsent = kv.some(([k]) => k === 'deferred') && !p01 ? `which it marks deferred, so desk sends no worker to ${it}`
       : review ? `which it does not list with a file:line a worker can fix, so desk sends no worker to ${it}`
@@ -2993,7 +2993,7 @@ function itemFor(r, x, reads, finds) {
     // the person's own comment accepts take no answer desk would post: the need gives the ready comment,
     // and the pass reads it from the PR once it is there.
     const tagged = draftHasGaps(t) ? gapLines ?? [] : personGapsIn(stuck?.why);
-    if (reviewGapsHeld(t, stuck) && tagged.length && tagged.every(acceptOnly)) {
+    if (reviewGapsHeld(t, stuck) && acceptsAll(tagged, stuck?.why)) {
       // Only the person's own comment settles it, so no action is recommended.
       return { kind: 'pr', need, note, actions: [...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', null, 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your comment']] : []), SEND_BACK,
         ['not-now', null, 'post the ready comment from your own GitHub account: not-now keeps it off this list, and the next pass reads your comment and sends the PR to a worker that records the acceptance']] };

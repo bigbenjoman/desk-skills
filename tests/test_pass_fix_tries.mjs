@@ -345,6 +345,12 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   t('DS-2016 AC3 after that try it is the person\'s, saying so', applied(twice)[0]?.call?.why, 'its review was posted again and still lists nothing desk can read for 1 P0');
   const ungated = drive(snap([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), pr([ok('tests')])]]), { ...unlisted, reads: () => reads() });
   t('DS-2016 AC3 so is a green ready PR\'s, with no merge grant', applied(ungated)[0]?.call?.why, 'its review was posted again and still lists nothing desk can read for 1 P0');
+  // The person's gap is listed; its deferred P2s are not, before the relist try or after it.
+  const beside = { feedback: { ...fb, review: { ...personOnly, verdict: { p0: '0', p1: '0', p2: '2', deferred: '2', gaps: '1' } } }, reads: () => reads() };
+  const besideOf = (s1) => applied(drive(s1, beside))[0]?.call?.why;
+  const both = "its review was posted again and still lists nothing desk can read for 2 P2; review gaps only you can settle: PERSON'S CALL · AC2: \"x\" — only the person can settle it";
+  t('DS-2016 AC3 beside a gap only the person settles, a ready PR\'s reason says both, held by its reviewer check or not',
+    j([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), verdictPr], [tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), pr([ok('tests')])]].map((x, i) => besideOf(i ? snap([x]) : snap([x], base)))), j([both, both]));
   const gateOnly = drive(s, { feedback: { ...fb, review: null, gateReview: unlisted.feedback.review }, reads: () => reads() });
   t('DS-2016 a gate reviewer\'s own review is never posted again by desk', applied(gateOnly).length, 0);
   const p0 = { id: 'R4', verdict: { p0: '1', p1: '0' }, body: '### P0 (1)\n- src/a.ts:3 the refund rollback deletes the event' };

@@ -64,7 +64,7 @@
 //                                       (sweep-redo.mjs rebuildSweep)
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
-import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
+import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
 import { reviewerGated, set, say, waitOn, stepOn, judgeDisputes } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
@@ -636,10 +636,10 @@ function* findingsFix(t, p, s, fb, reads, gate = false) {
   const rf = yield* judgeDisputes(t, fixFor(t), { pr: p.pr, head: p.head, body: fb.review.body, gate, dry: s.dry, refix: fixFor });
   return rf?.call === 'requeue' ? { ...rf, fix: { ...rf.fix, ready: true } } : rf;
 }
-// The person's step for a ready PR's review `r` with no fix try to send: its gaps only they settle, or
-// what desk still cannot read after its relist try.
-const reviewLeft = (t, p, s, r, reads) => personGapsCall(r, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled })
-  ?? unreadableCall(t, { ...r, head: p.head, comments: () => reads.comments(r.id) });
+// The person's step for a ready PR's review `r` with no fix try to send: its gaps only they settle, what
+// desk still cannot read after its relist try, or both in one.
+const reviewLeft = (t, p, s, r, reads) => withUnread(unreadableCall(t, { ...r, head: p.head, comments: () => reads.comments(r.id) }),
+  personGapsCall(r, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled }));
 
 // A ready PR's review, read as the merge driver reads it (review-threads.mjs): a desk-review at its
 // head that is not clean goes to a review fix (reviewFix), and, where §3 merge-feedback-first holds

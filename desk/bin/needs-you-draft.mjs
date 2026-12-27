@@ -50,13 +50,14 @@ export function unreadableDraft(r, t, reads, review, lead, gaps = []) {
   return { desk: true, comments, need: `${lead}, but the review does not list with a file:line, or under a gaps heading, ${unlisted} its verdict counts: ${link()}. Nothing is needed from you yet: the next pass sends one review worker to post it again with each one listed.${inline}` };
 }
 
-// A ready PR's need where its stuck reason `why` is that (fix-tries.mjs unreadableCall), else null.
-export function unreadableStuck(r, t, reads, n, why) {
+// A ready PR's need where its stuck reason `why` says that (fix-tries.mjs unreadableCall), else null.
+// `yours`: the need for the person's gaps the same reason names (withUnread), said after it.
+export function unreadableStuck(r, t, reads, n, why, yours = '') {
   const unlisted = unreadableIn(why);
   if (!unlisted) return null;
   let review = null;
   try { review = verdictReviewAt(reads?.pr(r, t.result.pr, ',reviews')?.v?.reviews, repoVerdictLogins(r.slug), t.stuck?.head); } catch { /* unread: the PR is linked */ }
-  return unreadableNeed(`${n}'s code review is not clean`, unlisted, linkOf(r, t, reads, review));
+  return `${unreadableNeed(`${n}'s code review is not clean`, unlisted, linkOf(r, t, reads, review))}${yours ? ` It also left ${yours}` : ''}`;
 }
 
 // The undraft reasons for a review read off the head (undraft.mjs verdictAt and plainVerdictAt): the

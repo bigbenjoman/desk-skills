@@ -1956,11 +1956,16 @@ export function relistFix(t, review) {
 // person: a ready PR's, or one whose fix tries are spent (reviewFix). null for any other. Another draft
 // needs none: its undraft record says so.
 const UNREADABLE = 'its review was posted again and still lists nothing desk can read for ';
-export const unreadableIn = (why) => (String(why ?? '').startsWith(UNREADABLE) ? why.slice(UNREADABLE.length) : null);
+const UNREAD_PART = new RegExp(`^${UNREADABLE}([^;]*)(?:; )?`);
+export const unreadableIn = (why) => UNREAD_PART.exec(String(why ?? ''))?.[1] ?? null;
 export function unreadableCall(t, review) {
   const unlisted = relistedAt(t, review?.head) ? unlistedIn(review) : null;
   return unlisted && { call: 'stuck', act: 'settle', why: `${UNREADABLE}${unlisted}` };
 }
+// The stuck call for the person's gaps (`gaps`) beside what desk cannot read of the same review (`unread`,
+// unreadableCall's), as one whose reason says both, the unread part first: unreadableIn and personGapsIn
+// each read their own. Either alone is itself, and neither is null.
+export const withUnread = (unread, gaps) => (unread && gaps ? { ...gaps, why: `${unread.why}; ${gaps.why}` } : gaps ?? unread);
 
 // A draft PR whose posted review at its head is not clean goes back to a fix worker when the review
 // found a P0 or a P1: FIX_TRIES_MAX review fix tries per finding (itemTries), and never more than
@@ -2057,7 +2062,7 @@ export function reviewFix(t, review, opts = {}) {
   if (counts ? !findings.length : !gaps.length && !taken.length) return none;
   // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
-  if (wide) return { call: 'stuck', act: 'settle', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
+  if (wide) return withUnread(unreadable(), { call: 'stuck', act: 'settle', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` });
   const upheld = upheldDispute(t);
   const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head, budget, upheld);
   // The person's gaps are named, never counted: only the P0/P1 findings are the review's state.
@@ -2289,7 +2294,7 @@ const PERSON_GAPS ='review gaps only you can settle: ';
 // The tagged gaps a stuck reason names, one each: all of a personGapsCall reason, or those a review
 // stuck reason (reviewFix) carries beside what outlasted its tries. [] for any other reason.
 export function personGapsIn(why) {
-  const s = String(why ?? '');
+  const s = String(why ?? '').replace(UNREAD_PART, '');
   if (s.startsWith(PERSON_GAPS)) return s.slice(PERSON_GAPS.length).split(/; (?=PERSON['’]S CALL)/);
   const i = /^review not clean\b/.test(s) ? s.indexOf(' — ') : -1;
   const rest = s.slice(i + 3);
@@ -2334,8 +2339,9 @@ export const stuckAtHead = (t, pr) => {
   return !s || Array.isArray(s.checks) || (s.head && head && s.head !== head) ? null : s;
 };
 // How a ticket done on an open PR held on such gaps takes the person's call, as needs-you offers it:
-// { route: 'accept', gaps } where every tagged gap is one only their own comment accepts, else
-// { route: 'answer', draft } (a draft's gaps are on the PR, so whether they all are is not known here).
+// { route: 'accept', gaps } where every tagged gap is one only their own comment accepts and desk could
+// read the rest of the review (acceptsAll), else { route: 'answer', draft } (a draft's gaps are on the PR,
+// so whether they all are is not known here).
 // null when the PR is not held on them. answer.mjs and queue.mjs requeue name the route (accept-gaps.mjs
 // gapsRoute).
 // A pr_status for another PR (the ticket moved to a new one) is read as none: nothing is known of this
@@ -2347,18 +2353,22 @@ export function gapsOnOpenPr(t) {
   const stuck = stuckAtHead(t);
   if (!reviewGapsHeld(t, stuck)) return null;
   const tagged = draftHasGaps(t) ? [] : personGapsIn(stuck?.why);
-  return tagged.length && tagged.every(acceptOnly) ? { route: 'accept', gaps: tagged } : { route: 'answer', draft: draftHasGaps(t) };
+  return acceptsAll(tagged, stuck?.why) ? { route: 'accept', gaps: tagged } : { route: 'answer', draft: draftHasGaps(t) };
 }
+// Whether the person's own comment accepting `tagged` settles all that stuck reason `why` names: not
+// where it also says what desk cannot read in the review, which takes their answer.
+export const acceptsAll = (tagged, why) => tagged.length > 0 && tagged.every(acceptOnly) && unreadableIn(why) == null;
 // The review gaps a ticket done on an open PR holds for a person's call alone, one each, so the step they
 // need can go to whoever config §4 People gives it (pass/route-steps.mjs): a draft's, from its review at
 // its head (`reviewBody`), where every gap it lists is tagged the person's call (an untagged one still
-// gets a try); a ready PR's, from a stuck record at its head naming no finding beside them. [] for none,
+// gets a try); a ready PR's, from a stuck record at its head naming nothing beside them, neither a finding
+// nor what desk cannot read, which the person reads. [] for none,
 // and for any gap only the person's own comment accepts, which is theirs to post.
 export function routableGaps(t, reviewBody = null) {
   const held = gapsOnOpenPr(t);
   if (!held || held.route === 'accept') return [];
   const why = stuckAtHead({ ...t, pr_status: statusOf(t) })?.why;
-  if (!held.draft && stuckFindings(why).length) return [];
+  if (!held.draft && (stuckFindings(why).length || unreadableIn(why) != null)) return [];
   const gaps = held.draft ? reviewGaps(reviewBody ?? '') : personGapsIn(why);
   return gaps.length && gaps.every(personsCall) && !gaps.some(acceptOnly) ? gaps : [];
 }

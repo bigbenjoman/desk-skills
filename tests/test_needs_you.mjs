@@ -824,11 +824,24 @@ t('DS-2016 AC3 or where the mirror\'s copy of it holds it', DR2016.unreadableDra
 // after the fix tries were spent, or withdrawn.
 const carried2016 = 'c'.repeat(40), at2016 = [{ ...relisted2016[0], head: carried2016 }];
 const p1Carried = (pr, fix_tries) => draft2016(pr, { fix_tries, undraft: { ...draft2016(pr).undraft, sha: carried2016, why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p1=1)` } });
-put('c2016', { handle: 'me', port: 4217, beat: 1, supervised: true, tickets: { 'U-6': p1Carried(4757, at2016), 'U-7': p1Carried(4758, [...spent1233, ...at2016]), 'U-8': p1Carried(4759, [{ ...at2016[0], withdrawn: true }]) } });
-for (const n of [4757, 4758, 4759]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: carried2016, reviews: [{ ...unread2016, body: unread2016.body.replace('p1=0 p2=4 deferred=0 gaps=1', 'p1=1 p2=0 deferred=0 gaps=0') }] });
+put('c2016', { handle: 'me', port: 4217, beat: 1, supervised: true, tickets: { 'U-6': p1Carried(4757, at2016), 'U-7': p1Carried(4758, [...spent1233, ...at2016]), 'U-8': p1Carried(4759, [{ ...at2016[0], withdrawn: true }]),
+  // U-9 and U-10: U-7 and U-8 with the fix tries spent and no diagnosis try made yet, so reviewFix answers with that try, quoting no finding.
+  'U-9': p1Carried(4760, [...spent1233.slice(0, 2), ...at2016]), 'U-10': p1Carried(4761, [...spent1233.slice(0, 2), { ...at2016[0], withdrawn: true }]) } });
+for (const n of [4757, 4758, 4759, 4760, 4761]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: carried2016, reviews: [{ ...unread2016, body: unread2016.body.replace('p1=0 p2=4 deferred=0 gaps=1', 'p1=1 p2=0 deferred=0 gaps=0') }] });
 const c2016 = Object.fromEntries(N.collect({ word: 'c2016' }).items.map((i) => [i.t.key, i.need]));
 t('DS-2016 AC3 a carried verdict\'s relist try is read at the PR\'s head, its fix tries spent or not', ['U-6', 'U-7'].map((k) => /lists nothing desk can read for 1 P1, even after .*\/pull\/475[78]\./.test(c2016[k] ?? '')).join(), 'true,true');
 t('DS-2016 one withdrawn is listed as the person\'s, with no worker promised', /sends no worker to it/.test(c2016['U-8'] ?? ''), true);
+t('DS-2016 AC3 so is one whose fix tries are spent with no diagnosis try made, and the list still builds', /lists nothing desk can read for 1 P1, even after .*\/pull\/4760\./.test(c2016['U-9'] ?? ''), true);
+t('DS-2016 with the relist try withdrawn there, it says the diagnosis try is next and quotes no finding', /found 1 P1 finding, which it does not list with a file:line\. Desk still has 1 of its 1 repairs left for it, so nothing is needed from you yet/.test(c2016['U-10'] ?? ''), true);
+// A ready PR stuck on the person's gap beside P2s desk cannot read (fix-tries.mjs withUnread).
+const beside2016 = (pr, gap) => ({ ...draft2016(pr), undraft: null, fix_tries: relisted2016, pr_status: { ...draft2016(pr).pr_status, isDraft: false, head: HEAD2016 },
+  stuck: { why: `its review was posted again and still lists nothing desk can read for 2 P2; review gaps only you can settle: ${gap}`, act: 'settle', pr, head: HEAD2016, at: minsAgo(1) } });
+put('b2016', { handle: 'me', port: 4218, beat: 1, supervised: true, tickets: { 'U-1': beside2016(4762, 'PERSON\'S CALL · AC2: "x" — only the person can settle it'), 'U-2': beside2016(4763, 'PERSON\'S CALL · AC4: "plays on a phone" — only a phone shows it. Recommended: accept AC4 as built') } });
+for (const n of [4762, 4763]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: HEAD2016, reviews: [unread2016] });
+const b2016 = Object.fromEntries(N.collect({ word: 'b2016' }).items.map((i) => [i.t.key, i]));
+const says2016 = (k, pr, gap) => new RegExp(`^PR #${pr}'s code review is not clean\\. The review lists nothing desk can read for 2 P2, .*/pull/${pr}\\..* It also left ${gap}`).test((b2016[k]?.need ?? '').replace(/\n/g, ' '));
+t('DS-2016 AC3 beside a gap only the person settles, a ready PR\'s item links the review, says what desk cannot read and asks the gap', says2016('U-1', 4762, 'requirement gaps only you can settle: PERSON\'S CALL · AC2'), true);
+t('DS-2016 AC3 so does one whose gap only their comment accepts, and both take an answer', `${says2016('U-2', 4763, 'a requirement gap only you can accept: ')} ${['U-1', 'U-2'].map((k) => b2016[k]?.actions[0]?.[0]).join()}`, 'true answer,answer');
 t('DS-2016 AC4 inline comments GitHub did not give are said to be unfetched, with no worker sent', /The review's inline comments could not be fetched from GitHub, so desk sends no worker for what only they may list: .*\/pull\/4755/.test(u2016['U-4'] ?? '') && !/sends one review worker/.test(u2016['U-4'] ?? ''), true);
 t('DS-2016 AC3 beside a gap only the person accepts, the item still says what could not be read, and how to accept it', /lists nothing desk can read for 4 P2, even after .*\/pull\/4756\..*The gap only you can accept: /.test((u2016['U-5'] ?? '').replace(/\n/g, ' ')), true);
 
