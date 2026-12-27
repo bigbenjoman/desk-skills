@@ -1,6 +1,6 @@
 // suite: levers build time (the Levers view and page built from inputs as large as the machine's)
 // layer: L1
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -11,6 +11,7 @@ const P = await import('../desk/bin/levers-page.mjs');
 const C = await import('../desk/bin/desk-changes.mjs');
 const { writeSlices } = await import('../desk/bin/levers-slices.mjs');
 const { shippedRows } = await import('../desk/bin/shipments.mjs');
+const { recordEnded } = await import('../desk/bin/cloud-worker.mjs');
 const { writeJsonAtomic, writeTextAtomic } = await import('../desk/bin/dir-lock.mjs');
 
 const MIN = 60_000;
@@ -169,7 +170,7 @@ for (const r of REPOS) {
 }
 
 // DS-1493: the trends read every ticket merged in the window, however long ago it was admitted,
-// and keep no row for a cloud ticket whose usage is not collected yet, so a later build reads it again.
+// and a cloud ticket's row is read again once its usage is collected, which changes none of its logs.
 {
   const state = join(base, 'batch-1493');
   const queue = join(state, 'queue.json');
@@ -179,11 +180,12 @@ for (const r of REPOS) {
     'M-3': { key: 'M-3', added_at: iso(NOW - 3 * DAY), merged_at: iso(NOW - 2 * DAY), location: 'cloud', cloud: { session: 'sess-1', url: 'https://claude.ai/code/sess-1' } },
   } }));
   const memoFile = join(base, 'memo', 'measured-rows.json');
-  const memo = V.spendMemo(memoFile);
-  const { rows } = shippedRows('o__r', [{ name: null, queue, state }], NOW, memo);
-  memo.save();
+  const read = () => { const memo = V.spendMemo(memoFile); const { rows } = shippedRows('o__r', [{ name: null, queue, state }], NOW, memo); memo.save(); return rows; };
+  const rows = read();
   t('DS-1493 shipped: by merge time, admitted before the window or not', rows.map((r) => r.key).sort().join(), 'M-1,M-3');
-  t('DS-1493 shipped: a cloud ticket with no usage yet is not kept', Object.keys(JSON.parse(readFileSync(memoFile, 'utf8')).tickets).sort().join(), 'o__r||M-1|');
+  const cloudInput = (rs) => rs.find((r) => r.key === 'M-3').tokens.input;
+  recordEnded(state, [{ session: 'sess-1', key: 'M-3', at: iso(NOW - DAY), usage: { input: 5, output: 1, cache_read: 0, cache_write: 0 } }], NOW);
+  t('DS-1493 shipped: a cloud ticket is read again once its usage is collected', `${cloudInput(rows)} ${cloudInput(read())}`, 'null 5');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');

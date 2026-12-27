@@ -1174,9 +1174,10 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   };
   // A ticket admitted, run once for `usd` and merged, the merge an hour after its admission and 30 minutes
   // after its start.
+  const shippedAs = (pr, d, o = {}) => ({ added_at: at(d), merged_at: at(d, 1), result: { pr }, merge: { pr, at: at(d, 1), base: 'main' }, ...o });
   const shipped = (b, key, d, pr, { usd = 10, ...o } = {}) => {
     round(b, key, 0, { start: at(d, 0.5), end: at(d, 0.8), usd });
-    return { added_at: at(d), merged_at: at(d, 1), result: { pr }, merge: { pr, at: at(d, 1), base: 'main' }, ...o };
+    return shippedAs(pr, d, o);
   };
 
   const ds = batch(DS), dsEpic = batch(DS, 'epic (archived)'), web = batch(WEB), ai = batch(AI), zd = batch(ZD);
@@ -1194,6 +1195,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     'DS-3': { added_at: at(4), first_added_at: at(9), earlier_added_at: [at(9)], merged_at: at(4, 1), result: { pr: 104 }, merge: { pr: 104, at: at(4, 1) }, fix_tries: [{ at: at(4, 0.7), kind: 'checks' }] },
     'DS-4': { added_at: at(8), merged_at: at(8, 1), merged_pr: [105, 106, 107], result: { pr: 108 }, merge: { pr: 108, at: at(6, 1) }, fix_tries: [{ at: at(8, 0.7), kind: 'checks' }, { at: at(6, 0.7), kind: 'review' }] },
     'DS-5': shipped(ds, 'DS-5', 5, 109, { admitted_by: 'base-red', usd: 2.5 }),
+    // A repair still at work: it has merged nothing, and what it spent is a repair's all the same.
+    'DS-11': (() => { round(ds, 'DS-11', 0, { start: at(1, 0.5), end: at(1, 0.8), usd: 1.5 }); return { state: 'running', added_at: at(1), admitted_by: 'base-red' }; })(),
     'DS-6': { ...shipped(ds, 'DS-6', 5, 110), added_at: at(3) },
     'DS-7': shipped(ds, 'DS-7', 5, 111, { usd: null, fix_tries: [{ at: at(5, 0.6), kind: 'checks' }] }),
     'DS-8': { added_at: at(6), merged_at: at(6, 1), merged_pr: 112, result: { pr: 113 }, done_by: null },
@@ -1249,9 +1252,14 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-2033 a PR opened since the merge is not the one that merged', j(prsOf('DS-8')), '[112]');
 
   const d = by('desk-skills');
-  t('DS-2033 AC7 a red-base repair is in no per-ticket figure', j([own.rows.some((r) => r.key === 'DS-5'), d.coverage.shipments]), j([true, own.rows.length - 1]));
-  t('DS-2033 AC7 and its spend is on its own line', j(d.coverage.repairs), '{"tickets":1,"usd":2.5,"unknown":0}');
-  t('DS-2033 AC7 on the page too', renderPages(v)['trends.html'].includes('Red-base repairs: $2.50 on 1 merged repair. They are in no chart.'), true);
+  t('DS-2033 AC7 a red-base repair is in no per-ticket figure', j([own.rows.some((r) => r.key === 'DS-5'), d.coverage.shipments]), j([true, own.rows.length - 2]));
+  t('DS-2033 AC7 and its spend is on its own line, with that of one not merged', j(d.coverage.repairs), '{"tickets":2,"usd":4,"unknown":0}');
+  t('DS-2033 AC7 on the page too', renderPages(v)['trends.html'].includes('Red-base repairs: $4.00 on 2 repairs, merged or not. They are in no chart.'), true);
+  // The cards under the charts: a ticket two batches hold is one, and a repair is none.
+  const copies = [{ key: 'DS-1', merged_at: at(5, 1), added_at: at(5), band: 'M' }, { key: 'DS-1', merged_at: at(5, 1), added_at: at(5), band: 'M' }, { key: 'DS-5', merged_at: at(5, 1), added_at: at(5), admitted_by: 'base-red' }];
+  const mineOnly = (slug) => (slug === DS ? copies : []);
+  const cards = view(m, { shippedInputs: (r) => read(r.slug), holdInputs: { tickets: mineOnly, lines: [] }, quotaInputs: { lines: [], requests: [], weights: {}, shipped: mineOnly } }).panels;
+  t('DS-2033 AC3, AC7 the hold hours and usage limits count a ticket once and no repair', j([cards.hold_hours.shipped, cards.quota.tickets.map((x) => x.key)]), '[1,["DS-1"]]');
 
   // DS-7's run left no result, so its cost is not whole.
   const merged = own.rows.filter((r) => !r.base_red_repair);
@@ -1263,6 +1271,40 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const only = trendsSlice(v, 'studia-web');
   t('DS-2033 AC2 the idle hours are the picked repo\'s', j(only.idle_work.repos.map((r) => r.name)), '["studia-web"]');
   t('DS-2033 AC2 a slice of one repo carries no machine-wide usage figure', j(['calibration', 'days', 'weeks'].filter((k) => k in only.quota)), '[]');
+  // Tickets whose records name another repo's PR, a cloud session of another round, a batch they were moved
+  // from, or a PR still open.
+  {
+    const slug = 'acme__edge';
+    const src = batch(slug, 'src'), dest = batch(slug);
+    const other = 'https://github.com/acme/other/pull/120';
+    round(dest, 'E-2', 1, { start: at(9, 0.5), end: at(9, 0.8), usd: 1 });
+    round(dest, 'E-2', 0, { start: at(7, 0.5), end: at(7, 0.8), usd: 6 });
+    round(dest, 'E-3', 0, { start: at(6, 0.5), end: at(6, 0.8), usd: 8 });
+    round(src, 'E-4', 0, { start: at(5, 0.1), end: at(5, 0.3), usd: 20 });
+    round(dest, 'E-4', 0, { start: at(5, 0.6), end: at(5, 0.8), usd: 1 });
+    queue(src, {});
+    queue(dest, {
+      'E-1': { added_at: at(5), merged_at: at(5, 1), result: { pr: 120 }, merge: { pr: 120, at: at(5, 1) }, pr_status: { pr: 120, state: 'MERGED', merged_at: at(5, 1), url: other } },
+      'E-2': { added_at: at(9), merged_at: at(9, 1), merged_pr: 121, result: { pr: 122 }, merge: { pr: 122, at: at(7, 1) }, location: 'cloud', cloud: { session: 's2', started: at(9, 0.2) } },
+      'E-3': { state: 'running', added_at: at(6), merged_at: at(6, 1), merged_pr: 123, merge: { pr: 123, at: at(6, 1) }, location: 'cloud', cloud: { session: 's3', started: at(2) } },
+      'E-4': shippedAs(124, 5, { moved_from: { batch: 'src', at: at(5, 0.5), admitted: [at(5)] } }),
+      'E-5': { state: 'running', added_at: at(5), merged_at: at(5, 1), merged_pr: [125, 126], result: { pr: 126 }, merge: { pr: 125, at: at(5, 1) }, pr_status: { pr: 126, state: 'OPEN' } },
+      'E-6': shippedAs(127, 4, { moved_from: { batch: 'src', at: at(4), admitted: [at(8), at(6)] } }),
+    });
+    w(join(dest.state, 'merge-stages.jsonl'), jsonl([{ key: 'E-1', pr: 120, merged: at(20) }]));
+    w(join(dest.state, 'ledger', 'events.jsonl'), jsonl([
+      { type: 'moved', data: { from: 'a', to: 'src' } }, { type: 'legacy_set', data: { fields: { added_at: at(6) } } },
+    ].map((e, i) => ({ v: 1, seq: i + 1, id: `e${i}`, at: at(6), batch: 'src', key: 'E-6', by: 'test', ...e }))));
+    const got = shippedRows(slug, [src, dest], NOW, V.spendMemo(join(base, 'edge.json')));
+    const of = (pr) => got.rows.find((r) => r.pr === pr);
+    t('DS-2033 a ticket finished on another repo\'s PR keeps its own date, not that of this repo\'s PR of the number', of(120).merged_at, at(5, 1));
+    t('DS-2033 a cloud session is the merge\'s it ran for, and the later one\'s local cost is whole', j([121, 122].map((pr) => [of(pr).location, of(pr).cost_complete, of(pr).cost])), '[["cloud",false,1],["local",true,6]]');
+    t('DS-2033 a session of a later round is not this merge\'s, whose own may be gone, so its cost is not called whole', j([of(123).location, of(123).cost_complete, of(123).cost]), '["local",false,8]');
+    t('DS-2033 a ticket moved with its PR keeps what it spent and when it started in the batch it left', j([of(124).cost, of(124).cost_complete, of(124).starts, of(124).start_records.map((s) => s.at)]), j([21, true, 2, [at(5, 0.1), at(5, 0.6)]]));
+    t('DS-2033 a PR still open is no merge desk can\'t date', j(got.gaps), '[]');
+    t('DS-2033 a ticket moved twice was admitted once', j([of(127).admitted_at, got.admissions]), j([at(8), 6]));
+  }
+
   // A second read takes each row from the cache and gives the same shipments.
   t('DS-2033 a second read gives the same shipments', j(read(DS).rows.map((r) => [r.pr, r.cost])), j(own.rows.map((r) => [r.pr, r.cost])));
 }

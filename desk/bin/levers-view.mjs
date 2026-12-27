@@ -69,12 +69,13 @@ import { ranInCloud } from './cloud-worker.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { logMemo } from './log-fingerprints.mjs';
-import { CLOUD_USAGE_MISSING, cloudUsageMissing, excludedWhy, priorRevertsOf, repairSpend, revertTarget } from './levers-evaluate.mjs';
+import { CLOUD_USAGE_MISSING, EVIDENCE_KEEP_DAYS, cloudUsageMissing, excludedWhy, priorRevertsOf, repairSpend, revertTarget } from './levers-evaluate.mjs';
 import { readEnded } from './cloud-worker.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
 import { ticketHours, ticketSig, ticketSpend, timeMissing } from './phase0-report.mjs';
 import { quantile } from './quantile.mjs';
-import { SHIPPED_DAYS, shippedRows } from './shipments.mjs';
+import { isBaseRedRepair } from './queue-states.mjs';
+import { shippedRows } from './shipments.mjs';
 
 export const VERSION = 1;
 const HOUR_S = 3600;
@@ -451,7 +452,7 @@ function trendsOf(shipped, baseline, today) {
   return {
     first_recorded: first,
     metrics: Object.fromEntries(Object.entries(METRICS).map(([k, m]) => [k, trend(m, rows, m.base(baseline), today, first, m.base_why?.(baseline) ?? null)])),
-    coverage: { days: SHIPPED_DAYS, shipments: rows.length, admissions: shipped.reduce((n, s) => n + s.admissions, 0), repairs: repairSpend(all),
+    coverage: { days: EVIDENCE_KEEP_DAYS, shipments: rows.length, admissions: shipped.reduce((n, s) => n + s.admissions, 0), repairs: repairSpend(all),
       gaps: shipped.flatMap((s) => s.gaps).sort((a, b) => (b.merged_at ?? '').localeCompare(a.merged_at ?? '')) },
   };
 }
@@ -917,7 +918,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
     if (own.error && own !== baseRead) shipErrors.push(own.error);
     return { repo: r.name, ...trendsOf([shipped[i]], own.base, today) };
   });
-  const measured = repos.length && !repos.some((r) => r.enrol.auto) ? { days: SHIPPED_DAYS, pinned: pinnedList } : null;
+  const measured = repos.length && !repos.some((r) => r.enrol.auto) ? { days: EVIDENCE_KEEP_DAYS, pinned: pinnedList } : null;
   const trends = panel(every.coverage.shipments ? 'ok' : 'empty', { ...every, by_repo: byRepo, ...(measured ? { measured } : {}) }, [...errs(baseRead), ...shipErrors]);
 
   // The desk-q line.
@@ -954,12 +955,12 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
 
 // The shipped tickets' hold hours by usage cause, the person's minutes per park and per escape, and the
 // Codex and OpenCode Go allowance per ticket (hold-hours.mjs), for the local Trends page only, and each
-// repo's own in `by_repo`, by name.
+// repo's own in `by_repo`, by name. A red base's repair is no ticket of theirs.
 function holdHoursPanel(repos, root, now, inputs) {
   try {
     const tickets = inputs?.tickets ?? ((slug) => repoTickets(slug));
     const read = (fn, empty) => { try { return fn(); } catch { return empty; } };
-    const held = repos.map((r) => ({ slug: r.slug, name: r.name, tickets: read(() => tickets(r.slug), []), ledger: read(() => parseLevers(r.items).on.includes('ledger'), false),
+    const held = repos.map((r) => ({ slug: r.slug, name: r.name, tickets: read(() => tickets(r.slug), []).filter((x) => !isBaseRedRepair(x)), ledger: read(() => parseLevers(r.items).on.includes('ledger'), false),
       asks: read(() => readAsks(fold(join(root, r.slug))), []), answered: answeredAsks(join(root, r.slug)) }));
     const shared = { intervals: repoIntervals(root), lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), now };
     const figures = holdFigures({ repos: held, ...shared });
@@ -988,7 +989,10 @@ function quotaPanel(repos, configRoot, now, inputs) {
       read(() => { mkdirSync(join(requestsCachePath(), '..'), { recursive: true }); writeJsonAtomic(requestsCachePath(), cache); });
     }
     const shippedOf = inputs?.shipped ?? ((slug) => allBatches(slug).flatMap((b) => repoTickets(slug, [b]).map((t) => ({ ...t, band: sizeOf(b.state, t.key) }))));
-    const shipped = repos.flatMap((r) => read(() => shippedOf(r.slug), []).filter((t) => t.merged_at && Number.isFinite(Date.parse(t.merged_at)))
+    // Each shipped ticket once, by its latest merge, however many batches hold a copy of it, and no red base's repair.
+    const once = (ts) => [...new Map(ts.filter((t) => Number.isFinite(Date.parse(t.merged_at ?? '')) && !isBaseRedRepair(t))
+      .sort((a, b) => Date.parse(a.merged_at) - Date.parse(b.merged_at)).map((t) => [t.key, t])).values()];
+    const shipped = repos.flatMap((r) => once(read(() => shippedOf(r.slug), []))
       .map((t) => ({ slug: r.slug, repo: r.name, key: t.key, merged_at: t.merged_at, band: BANDS.includes(t.band) ? t.band : undefined, cloud: ranInCloud(t) })));
     const figures = quotaFigures({ lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), requests, weights: inputs?.weights ?? readJsonOr(weightsPath(), {}), shipped, accountOfLogin, now, pending });
     const trendByRepo = Object.fromEntries(repos.map((r) => [r.name, bandTrend(figures.tickets.filter((t) => t.repo === r.name))]));

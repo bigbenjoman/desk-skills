@@ -978,8 +978,8 @@ function countsCard(c, repo, tz) {
   const by = `<span class="sub">${esc(repo ?? 'All repos')}</span>`;
   const head = `<section class="card tcard reading" aria-labelledby="t-counts"><div class="ch"><h3 id="t-counts">What these charts count</h3>${by}</div>`;
   const r = c.repairs;
-  const repairs = r ? `Red-base repairs: ${usd(r.usd)} on ${plural(r.tickets, 'merged repair')}${r.unknown ? `, ${r.unknown} of them with a cost desk couldn’t read in full` : ''}. They are in no chart.`
-    : 'Red-base repairs: none merged.';
+  const repairs = r ? `Red-base repairs: ${usd(r.usd)} on ${plural(r.tickets, 'repair')}, merged or not${r.unknown ? `, ${r.unknown} of them with a cost desk couldn’t read in full` : ''}. They are in no chart.`
+    : 'Red-base repairs: none ran.';
   const gapWords = (g) => `${g.key}${repo ? '' : ` (${g.repo})`}${g.pr == null ? '' : `, PR #${g.pr}`}${g.merged_at ? `, merged ${dayMonth(g.merged_at, tz)}` : ''}: ${g.why}`;
   const gaps = c.gaps ?? [];
   const list = gaps.slice(0, GAPS_SHOWN); // cut-ok: a list

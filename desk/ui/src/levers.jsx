@@ -291,7 +291,7 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
           {read.code === 'not_found' && (tab === 'changes'
             ? <a href="/levers/changes" onClick={(e) => { e.preventDefault(); go('/levers/changes'); }}>See the latest changes</a>
             : tab === 'trends' ? <a href="/levers/trends" onClick={(e) => { e.preventDefault(); go('/levers/trends'); }}>See every repo’s trends</a>
-            :<a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>See every lever</a>)}
+            : <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>See every lever</a>)}
         </div>
       )}
       {/* The body is the static page's own markup, every value escaped where it is drawn. */}

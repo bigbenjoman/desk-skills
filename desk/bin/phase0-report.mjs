@@ -486,12 +486,13 @@ const ROW_READERS = ['phase0-report', 'worker-cost', 'rework', 'harvest', 'marke
 let rowCode = null;
 const rowReaders = () => (rowCode ??= ROW_READERS.reduce((h, m) => h.update(readFileSync(new URL(`./${m}.mjs`, import.meta.url))), createHash('sha256')).digest('hex').slice(0, 16));
 // The ticketRow of `x` ({ q, state, slug, batch, t, records }), its logs read only where `memo`
-// (log-fingerprints.mjs logMemo) keeps no row read from the same logs, queue entry and records.
-function keptRow(memo, x) {
+// (log-fingerprints.mjs logMemo) keeps no row read from the same logs, queue entry and records. `part` names
+// which of a ticket's rows it is, where it has several (shipments.mjs).
+export function keptRow(memo, x, part = '') {
   const { q, state, slug, batch, t, records } = x;
   const sig = ticketSig(state, t, [rowReaders(), Object.hasOwn(q.tickets ?? {}, t.key), sizeOf(state, t.key), records.filter((r) => r.ticket === t.key),
     ranInCloud(t) ? readEnded(state).get(t.cloud?.session)?.usage ?? null : null]);
-  const id = `${slug}|${batch ?? ''}|${t.key}`;
+  const id = `${slug}|${batch ?? ''}|${t.key}${part}`;
   return memo.get(id, sig) ?? memo.put(id, sig, ticketRow(x));
 }
 
