@@ -671,7 +671,7 @@ try {
         for (const m of Object.values(checked.refused)) console.error(`desk-env: ${row}: ${m}`);
         console.log(`on: ${l.on.join(' ') || 'none'}`);
         console.log(`from: ${s.from === 'pin' ? 'this ticket\'s pin (DESK_LEVERS)' : `${row}, \`${s.row ?? 'none'}\``}`);
-        for (const n of LEVERS) console.log([`${n}: ${stateWord(REGISTRY[n], checked.states[n])}`, draws(n)].filter(Boolean).join(', '));
+        for (const n of LEVERS) console.log([`${n}: ${stateWord(REGISTRY[n], checked.states[n], byLever[n]?.value)}`, draws(n)].filter(Boolean).join(', '));
         if (process.env.DESK_LEVER_VALUES) console.log(`values: ${process.env.DESK_LEVER_VALUES} (this ticket's pin, DESK_LEVER_VALUES)`);
         const f = leversFrozen();
         if (f) console.log(`frozen: every trial in every repo is stopped, since ${f.at}${f.reason ? ` (${f.reason})` : ''}; desk-env levers thaw ends it`);
