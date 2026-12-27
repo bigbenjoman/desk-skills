@@ -3566,7 +3566,7 @@ function recordAnswer(key, text, at, by) {
     given: answerDecision({ text, by, at }) });
   if (!rulingPlaced(r)) report.failed.push(`${key}: ${by}'s answer is in its briefing, but not in its Decisions (${r?.tracker?.why ?? r?.fileWhy ?? 'desk keeps no ticket file for it'})`);
 }
-runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, gate: gateLists, perm: E.permission, dry: DRY, passAt: PASS_AT, shOut, handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) }, report }));
+runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, gate: gateLists, openNow: () => prListsNow().openNow(), perm: E.permission, dry: DRY, passAt: PASS_AT, shOut, handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) }, report }));
 // The decision is pass/route-steps.mjs decideRouteSteps: a park, or the review gaps of a done ticket's open
 // PR, whose step config §4 People gives another role is routed to that person under §3 jira-route, and their
 // answer on the ticket brings it back. Every Jira read and write is one of the handlers below (route-step.mjs).
