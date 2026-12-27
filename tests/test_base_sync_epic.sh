@@ -305,6 +305,40 @@ check "DS-542 AC4 the merge is aborted: nothing pushed, the base worktree clean"
 check "DS-542 AC4 the pass says why the base did not sync, on the base and on the park" \
   '[[ "$out" == *"base sync: merging main into feat/x conflicts, nothing pushed. Conflicting files: a.txt"* ]] && [[ "$out" == *"W-3: waiting on \"the batch base contains main\" (feat/x is 3 commit(s) behind main, and the base did not sync this pass: merging main into feat/x conflicts"*"): left parked"* ]]'
 
+# A park waiting on the base whose step is another role's: the routed steps read the base before the sync,
+# so the step is routed while the base is behind, and the sync's own read of the same park is a fresh one.
+cat > "$T/stub/desk-jira" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/jira-calls"
+case "\$1" in
+  get) printf '{"key":"%s","fields":{"summary":"Pricing card","description":"","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"acc-me","displayName":"someone"}}}\n' "\$2" ;;
+  comments) echo '[]' ;;
+  users) printf 'acc-joni\tJoni Park\n' ;;
+esac
+exit 0
+EOF
+chmod +x "$T/stub/desk-jira"
+QR="Which layout should the card use once main is merged into feat/x? This is a design call."
+# routepark: RT-1 parked on that step in the case fresh just made, with a Designer to route it to.
+routepark(){
+  printf '| `jira-route` | Route a step to its owner | `ask` | `yes` |\n' >> "$C/config.md"
+  printf '\n## 1. Identity\n| Field | Value |\n|---|---|\n| Name | `Avi Tester` |\n| Jira account id | `acc-me` |\n' >> "$C/config.md"
+  printf '\n## 4. Tooling\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n| Ticket key pattern | `RT-[0-9]+` |\n| Designer | `Joni Park` |\n' >> "$C/config.md"
+  node "$B/queue.mjs" set-batch concurrency=0 >/dev/null; node "$B/queue.mjs" set T-1 state=done >/dev/null
+  waitpark RT-1 "$QR"; : > "$T/jira-calls"
+}
+routes(){ grep -c "^assign RT-1 acc-joni" "$T/jira-calls" || true; }
+fresh broute; conflict; routepark; pass
+check "DS-2017 AC3 a step whose park waits on a base that cannot sync is routed, and its condition is read" \
+  '[ "$(routes)" = 1 ] && [ "$(jq -r ".tickets[\"RT-1\"].park.routed.to" "$DESK_QUEUE")" = "Joni Park" ] && [[ "$out" != *"its step was not routed"* ]]'
+fresh brouteclear; routepark; pass
+check "DS-2017 the sync that clears such a park requeues it in the same pass, the read before it not kept" \
+  'origin_has_main && [ "$(routes)" = 1 ] && [ "$(jq -r ".tickets[\"RT-1\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"RT-1: \"the batch base contains main\" holds: requeued"* ]]'
+fresh brouteheld; git -C "$C/repo" push -q origin main:feat/x; routepark; pass
+check "DS-2017 AC3 with main already in the base, the step is routed to no one" \
+  '[ "$(routes)" = 0 ] && [ "$(jq -r ".tickets[\"RT-1\"].state" "$DESK_QUEUE")" = triaged ]'
+rm -f "$T/stub/desk-jira"
+
 # DS-594 AC2: an epic batch whose base another worktree holds still opens its epic PR once every child
 # has merged (the DS-508 gh stub above serves it).
 fresh epic594; epicrows; rm -f "$T/ep"/*; : > "$T/ghlog"
@@ -394,6 +428,32 @@ check "DS-786 a base worktree holding work of its own gets no check try, and the
   '! grep -q "^base-feat-x " "$T/spawns" && [[ "$out" == *"PROMOTION PR: #300 is red (tests), and its check try 1 of 2 cannot start, since the base worktree $C/wt/base-feat-x has uncommitted changes"* ]] && [ -f "$C/wt/base-feat-x/stray.txt" ]'
 rm -f "$C/wt/base-feat-x/stray.txt"; pass
 check "DS-786 AC4 negative: out of draft, the same red gets its check try" 'grep -q "^base-feat-x .*It is promotion PR #300" "$T/spawns"'
+# That draft's red check gets its try while a child's PR is held on it as red on the base.
+# midbatch <case> <held check>: T-2's PR #802, open and red on tests and lint, held on that check.
+KH=$(printf 'c%.0s' $(seq 1 40))
+midbatch(){
+  promobatch "$1" 2; node "$B/queue.mjs" add T-2 >/dev/null
+  local red='[{"name":"tests","status":"completed","conclusion":"failure"},{"name":"lint","status":"completed","conclusion":"failure"}]'
+  node "$B/queue.mjs" set T-2 state=done result.pr=802 branch=feat/T-2 "pr_status={\"pr\":802,\"state\":\"OPEN\",\"head\":\"$KH\",\"checks\":$red}" \
+    "base_red={\"class\":\"base red\",\"head\":\"$KH\",\"merge_base\":\"m\",\"checks\":[\"$2\"],\"cleared\":[],\"since\":\"2026-11-06T10:00:00Z\",\"held\":true}" >/dev/null
+}
+reds(){ jq -c '[.promotion.repair.checks, .promotion.red.checks]' "$DESK_QUEUE"; }
+midbatch mid2014 tests; promo true FAILURE; pass
+check "DS-2014 AC1 a draft's check that holds a child as base red gets one check try, kept as the repair" \
+  '[ "$(grep -c "^base-feat-x .*It is promotion PR #300" "$T/spawns")" = 1 ] && [ "$(jq -r ".base_fix.tries[0].failing | join(\",\")" "$DESK_QUEUE")" = tests ] && [ "$(reds)" = "[[\"tests\"],null]" ]'
+ended "AUTOPILOT_DONE: pr=300 jira=none"; echo "{\"state\":\"OPEN\",\"isDraft\":true,\"headRefOid\":\"$KH\",\"statusCheckRollup\":[{\"name\":\"tests\",\"status\":\"IN_PROGRESS\"}]}" > "$T/ep/300.json"; pass
+check "DS-2014 AC4 the repair stands while its check runs again at the head the try pushed" '[ "$(reds)" = "[[\"tests\"],null]" ] && [[ "$out" == *"promotion PR #300: tests runs again at cccccccccccc"* ]]'
+promo true SUCCESS; pass
+check "DS-2014 AC6 and goes once it passes" '[ "$(reds)" = "[null,null]" ]'
+midbatch other2014 lint; promo true FAILURE; pass
+check "DS-2014 AC2 a child held on another check starts none" '! grep -q "^base-feat-x " "$T/spawns" && [ "$(reds)" = "[null,null]" ]'
+midbatch grant2014 tests; promo true FAILURE
+{ printf '\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `standing-base-push` | Push a base | `ask` | `no` |\n'; } >> "$C/config.md"; pass
+check "DS-2014 AC3 where standing-base-push is not yes no try starts, and the person is told which row" \
+  '! grep -q "^base-feat-x " "$T/spawns" && [ "$(reds)" = "[null,[\"tests\"]]" ] && [[ "$(jq -r .promotion.red.why "$DESK_QUEUE")" == *"config §3 standing-base-push is \"no\""* ]]'
+echo "{\"state\":\"OPEN\",\"isDraft\":true,\"headRefOid\":\"$KH\",\"statusCheckRollup\":[{\"name\":\"tests\",\"status\":\"IN_PROGRESS\"}]}" > "$T/ep/300.json"; pass
+check "DS-2014 AC5 what is left to the person stays theirs, why included, while its check runs again at a new head" \
+  '[ "$(reds)" = "[null,[\"tests\"]]" ] && [[ "$(jq -r .promotion.red.why "$DESK_QUEUE")" == *"standing-base-push"* ]] && [[ "$out" == *"promotion PR #300: tests runs again at cccccccccccc"* ]]'
 
 # DS-1088: the empty commit that opens a feature batch's promotion PR is a push to the base, so it holds
 # the preview-build slot. openbatch <case> <preview mode>: a feature batch whose base is level with main,
