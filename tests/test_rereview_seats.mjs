@@ -55,7 +55,7 @@ const none = cli(['--round', '2', '--panel', PANEL.join(','), '--key', 'a'.repea
 t('desk-env seats with no value on the pin runs the whole panel', none.stdout.split('\n').slice(0, 2), ['arm: config', `run: ${PANEL.join(' ')}`]);
 t('desk-env seats refuses a missing key', cli(['--round', '2', '--panel', 'correctness']).status, 2);
 
-// ---- DS-2040 AC7: the report over recorded rounds
+// ---- the report over recorded rounds
 const use = (role, input, output) => ({ role, surviving: 0, input, output });
 const AT = new Date().toISOString();
 let n = 0;

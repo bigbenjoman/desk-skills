@@ -9,13 +9,16 @@
 // out, the confirmed P0s and P1s that would have been missed, and the input and output tokens it used, which
 // leaving it out would have saved. Every miss is then listed, those of incomplete rounds marked.
 import { isMain } from './is-main.mjs';
+import { columns } from './machine.mjs';
+import { plural } from './page-words.mjs';
 import { seatRounds } from './seat-report.mjs';
 
 // The figures over `rounds` (seatRounds).
 //   -> { complete, incomplete, whole, unrecorded, seats: [{ role, rounds, misses, tokened, input, output }],
 //        misses: [{ ticket, round, head, complete, seats, severity, where, title }] }
 // `whole` counts the complete rounds whose smaller panel left nobody out, and `unrecorded` the later rounds
-// that recorded no comparison. A miss two seats raised counts once for each.
+// that list their seats but no comparison (seatRounds leaves out a round that lists none). A miss two seats
+// raised counts once for each.
 export function comparisonFigures(rounds) {
   const later = rounds.filter((l) => l.round >= 2 && l.reviewer !== 'audit');
   const compared = later.filter((l) => l.comparison);
@@ -36,22 +39,18 @@ export function comparisonFigures(rounds) {
     misses: compared.flatMap((l) => l.comparison.misses.map((m) => ({ ticket: l.ticket, round: l.round, head: l.head, complete: isComplete(l), ...m }))) };
 }
 
-const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
-
 export function renderComparison(rounds, days = null) {
   const f = comparisonFigures(rounds);
   const all = { role: 'all left out', rounds: f.seats.reduce((n, s) => n + s.rounds, 0), misses: f.misses.filter((m) => m.complete).length,
     tokened: f.seats.reduce((n, s) => n + s.tokened, 0), input: f.seats.reduce((n, s) => n + s.input, 0), output: f.seats.reduce((n, s) => n + s.output, 0) };
   const unread = (s) => (s.tokened < s.rounds ? ` (not recorded for ${s.rounds - s.tokened} of ${s.rounds} runs)` : '');
   const row = (s) => [s.role, String(s.rounds), String(s.misses), ...(s.tokened ? [s.input.toLocaleString('en-US'), `${s.output.toLocaleString('en-US')}${unread(s)}`] : ['not recorded', 'not recorded'])];
-  const table = [['Seat left out', 'Runs', 'Misses', 'Input tokens', 'Output tokens'], ...f.seats.map(row), ...(f.seats.length > 1 ? [row(all)] : [])];
-  const width = table[0].map((_, i) => Math.max(...table.map((r) => r[i].length)));
-  const line = (r) => r.map((c, i) => c.padEnd(width[i])).join('  ').trimEnd();
+  const table = columns(['Seat left out', 'Runs', 'Misses', 'Input tokens', 'Output tokens'], [...f.seats, ...(f.seats.length > 1 ? [all] : [])].map(row));
   const missLine = (m) => `  ${m.severity} ${m.where ?? 'no file named'}${m.title ? ` ${m.title}` : ''} · ${m.seats.join(', ')} · ${m.ticket} round ${m.round}${m.id ? ` ${m.id}` : ''} at ${String(m.head).slice(0, 7)}${m.complete ? '' : ' (incomplete round, not in the table)'}`;
   return [
     `Smaller panel on later review rounds, ${days == null ? 'every recorded round' : `the last ${plural(days, 'day')}`}: ${plural(f.complete, 'complete round')}.`,
-    `Not weighed: ${f.incomplete} incomplete, ${f.whole} where the smaller panel was the whole panel, ${f.unrecorded} with no comparison recorded.`,
-    '', ...(f.seats.length ? table.map(line) : ['No complete round left a seat out.']),
+    `Not weighed: ${f.incomplete} incomplete, ${f.whole} where the smaller panel was the whole panel, ${f.unrecorded} with no comparison recorded. Rounds recorded without their seats are not counted.`,
+    '', ...(f.seats.length ? table : ['No complete round left a seat out.']),
     '', ...(f.misses.length ? ['Misses, each a confirmed P0 or P1 only left-out seats raised:', ...f.misses.map(missLine)] : ['No misses.']),
     '', "Tokens are the seat's own, in total; refuting its findings is not included.",
   ].join('\n') + '\n';

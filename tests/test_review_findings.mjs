@@ -224,7 +224,7 @@ t('DS-1438 a round whose only open findings are in shadow reads clean', render(s
 t('DS-1438 the recorder keeps a round\'s shadow counts', JSON.stringify(parseFindings(JSON.stringify(ml)).line).includes('"shadow_confirmed":2,"shadow_missed":1'), true)
 t('DS-1438 the recorder refuses more misses than confirmed findings', parseFindings(JSON.stringify({ ...ml, shadow_missed: 3 })).why, 'shadow_confirmed and shadow_missed must be whole numbers, missed no more than confirmed')
 
-// ---- DS-2040: what a smaller panel would have missed, on a round where the whole panel ran
+// ---- what a smaller panel would have missed, on a round where the whole panel ran
 {
   const panel = { kept: ['correctness', 'codex'], left_out: ['api', 'simplicity'] }
   const ROUND = { round: 2, since: PREV, seats: [seat('correctness'), seat('codex', 'codex'), seat('api'), seat('simplicity')] }
@@ -245,6 +245,16 @@ t('DS-1438 the recorder refuses more misses than confirmed findings', parseFindi
   t('AC5 or left unmerged on the same line', missed([af(), f({ where: 'src/api.ts:40' })]), '')
   t('AC5 another finding a line away is its own, so still a miss', missed([af(), f({ where: 'src/api.ts:41' })]), 'A1:api')
   t('AC5 one the refuter rejected from the kept seat would not have stood, so still a miss', missed([af(), f({ where: 'src/api.ts:40', result: 'REJECTED' })]), 'A1:api')
+  t('AC4 a kept seat\'s P2 does not cover a left-out seat\'s P1, on its line or merged either way', [
+    missed([af(), f({ where: 'src/api.ts:40', severity: 'P2' })]),
+    missed([af(), f({ severity: 'P2', result: 'DUPLICATE', duplicate_of: 'A1' })]),
+    missed([f({ severity: 'P2' }), af({ result: 'DUPLICATE', duplicate_of: 'F1' })]),
+  ].join(), 'A1:api,A1:api,A1:api')
+  const withReqs = { ...panel, kept: [...panel.kept, 'requirements'] }
+  t('AC6 a targeted round, which dispatches no requirements seat, is complete without it, and any other round is not', [
+    cmp([], { comparison: withReqs, targeted: { from: PREV, range: 'aaaaaaa..bbbbbbb', files: ['src/a.ts'], users: [] } }).incomplete.join(),
+    cmp([], { comparison: withReqs }).incomplete.join(),
+  ].join('|'), '|requirements did not run')
   const died = { seats: [seat('correctness'), { ...seat('codex', 'codex'), status: 'died' }, seat('api')] }
   t('AC6 a seat that died, or that never ran, makes it incomplete', cmp([], died).incomplete.join(), 'codex died,simplicity did not run')
   t('AC6 so does a finding never refuted, a P2 included, and one merged into it', cmp([af({ severity: 'P2', result: 'UNREFUTED', refuted_by: undefined }), f({ result: 'DUPLICATE', duplicate_of: 'A1' })]).incomplete.join(), 'A1 was not refuted,F1 was not refuted')

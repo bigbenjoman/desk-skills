@@ -276,9 +276,11 @@ const count = (v, name) => {
 const cite = (w) => { const m = /^([^\s:]+)(?::(\d+))?/.exec(String(w ?? '')); return m ? { path: m[1], line: m[2] == null ? null : Number(m[2]) } : null }
 
 // What the smaller panel of a comparison round would have missed, or null on any other round. A miss is a
-// P0 or P1 the refuter confirmed that only left-out seats raised, a merged duplicate counting as raised by
-// its seat too; a kept seat's confirmed finding on the same line is the same finding. `incomplete` says why
-// the round cannot be weighed: a seat that died or never ran, or a finding with no refuter's answer.
+// P0 or P1 the refuter confirmed that only left-out seats raised as one, a merged duplicate counting as
+// raised by its seat too; a kept seat's confirmed P0 or P1 on the same line is the same finding. A kept
+// seat's P2 covers nothing: it can be carried where the P0 or P1 would have blocked. `incomplete` says why
+// the round cannot be weighed: a seat that died or never ran (but requirements on a targeted round, which
+// dispatches none), or a finding with no refuter's answer.
 //   -> { left_out: [role], misses: [{ id?, seats: [role], severity, where?, title? }], incomplete: [why] }
 function compare(r, seats, byId) {
   const c = r.comparison
@@ -296,17 +298,19 @@ function compare(r, seats, byId) {
   const root = (f) => (f.result === 'DUPLICATE' ? byId.get(f.duplicate_of) : f)
   const confirmed = (f) => root(f).result === 'CONFIRMED'
   const incomplete = [
-    ...panel.filter((p) => seats.get(p)?.status !== 'ran').map((p) => `${p} ${seats.has(p) ? 'died' : 'did not run'}`),
+    ...panel.filter((p) => seats.get(p)?.status !== 'ran' && !(r.targeted && p === 'requirements' && !seats.has(p))).map((p) => `${p} ${seats.has(p) ? 'died' : 'did not run'}`),
     ...findings.filter((f) => f.result !== 'REJECTED' && !confirmed(f)).map((f) => `${f.id ?? f.where ?? 'a finding'} was not refuted`),
   ]
   const raised = new Map()
-  for (const f of findings.filter(confirmed)) raised.set(root(f), [...(raised.get(root(f)) ?? []), f])
+  const blocking = findings.filter((f) => confirmed(f) && ['P0', 'P1'].includes(f.severity))
+  for (const f of blocking) raised.set(root(f), [...(raised.get(root(f)) ?? []), f])
   const leftOut = (f) => c.left_out.includes(f.seat)
-  const kept = findings.filter((f) => confirmed(f) && !leftOut(f)).map((f) => cite(f.where))
+  const kept = blocking.filter((f) => !leftOut(f)).map((f) => cite(f.where))
   const onKeptLine = (f) => { const at = cite(f.where); return at?.line != null && kept.some((k) => k?.path === at.path && k.line === at.line) }
-  const misses = [...raised].flatMap(([f, by]) => {
-    const severity = ['P0', 'P1'].find((s) => by.some((x) => x.severity === s))
-    if (!severity || !by.every(leftOut) || by.some(onKeptLine)) return []
+  const misses = [...raised].flatMap(([merged, by]) => {
+    const f = by.includes(merged) ? merged : by[0]
+    if (!by.every(leftOut) || by.some(onKeptLine)) return []
+    const severity = by.some((x) => x.severity === 'P0') ? 'P0' : 'P1'
     const title = String(f.title ?? '').replace(/\s+/g, ' ').trim().slice(0, MISS_TITLE_MAX)
     return [{ ...(f.id != null ? { id: String(f.id) } : {}), seats: [...new Set(by.map((x) => x.seat))], severity, ...(f.where ? { where: String(f.where) } : {}), ...(title ? { title } : {}) }]
   })
