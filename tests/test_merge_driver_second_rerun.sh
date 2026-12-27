@@ -14,7 +14,8 @@ S="$(cd "$(dirname "$0")" && pwd)"
 
 # Each PR's run <n>0 has two finished attempts, jobs <n>1 and <n>2, and one accepted rerun. 2061 failed the same
 # way twice; 2062 differently; 2063's rerun was cancelled; 2064's was killed by its runner; 2065 is a known flaky
-# check; 2066's first attempt gave no line. The jobs are as `gh api … --jq` prints them, one a line.
+# check; 2066's first attempt gave no line. The jobs are as `gh api … --jq` prints them, one a line. A third
+# attempt begins as it is written, after the rerun the driver asked for.
 sha(){ printf 'f%s%s' "$1" 00000000000000000000000000000000000; }   # sha <four digits>: that PR's head
 PRS="2061 2062 2063 2064 2065 2066"
 jq -n --arg z 00000000000000000000000000000000000 '[range(2061; 2067) | tostring | { (.): { head: ("fix/T-" + .), base: "main", sha: ("f" + . + $z), state: "open", draft: false,
@@ -22,7 +23,7 @@ jq -n --arg z 00000000000000000000000000000000000 '[range(2061; 2067) | tostring
 # runs [<attempt 3's result>]: api-out.json's jobs of every PR's run, with a third attempt where one is given.
 runs(){
   jq -n --arg third "${1:-}" '[range(2061; 2067) | tostring | . as $n | (if $n == "2065" then "smoke" else "build" end) as $c
-    | def job($a; $r): { id: ($n + ($a | tostring) | tonumber), name: $c, attempt: $a, status: "completed", conclusion: $r, started: "2026-12-27T1\($a):00:00Z", steps: [{ name: "Run", status: "completed", conclusion: $r }] };
+    | def job($a; $r): { id: ($n + ($a | tostring) | tonumber), name: $c, attempt: $a, status: "completed", conclusion: $r, started: (if $a == 3 then (now | floor | todate) else "2026-12-27T1\($a):00:00Z" end), steps: [{ name: "Run", status: "completed", conclusion: $r }] };
       { ("repos/acme/widgets/actions/runs/" + $n + "0/jobs?filter=all&per_page=100"): ([job(1; "failure"), job(2; if $n == "2063" then "cancelled" else "failure" end)] + (if $third == "" then [] else [job(3; $third)] end) | map(tojson) | join("\n")) }] | add' > "$T/api-out.json"
 }
 runs
@@ -58,7 +59,7 @@ check "AC5: a loop later the skipped one is still not rerun, and its run is not 
 
 once; seloop report
 check "AC4: at report the same check is still rerun, and the log says it would be skipped" '[ "$(reran)" = "$ALL" ] && echo "$out" | grep -q "#2061 .*would be skipped with the config row on" && [ ! -e "$SD/rerun-skips-2061-$(sha 2061)" ]'
-check "AC1: the accepted rerun is watched until it finishes" '[ "$(cat "$SD"/rerun-watch-2061-*)" = "$(printf "20610\t3\tbuild")" ]'
+check "AC1: the accepted rerun is watched until it finishes" '[ "$(cat "$SD"/rerun-watch-2061-*)" = "$(printf "20610\tbuild")" ]'
 runs success; state2061 SUCCESS; seloop report
 check "AC4: its result at that head is recorded beside the rule'\''s answer, and it is watched no more" '[ "$(rec 2061 "map(select(.attempt == 3)) | map([.result, .rule] | join(\" \")) | join(\",\")")" = "success skip" ] && ! ls "$SD"/rerun-watch-2061-* >/dev/null 2>&1'
 out=$(DESK_CONFIG="$T/config-report.md" node "$B/second-rerun.mjs" report 2>&1)

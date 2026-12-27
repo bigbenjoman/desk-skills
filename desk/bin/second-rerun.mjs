@@ -23,15 +23,16 @@ import {
   rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { timedOut } from './base-red.mjs';
 import { allBatches } from './batches.mjs';
-import { parseFlaky } from './config-schema.mjs';
 import { cutText } from './cut-text.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { configValue, configValues, repoSlug, stateDir } from './desk-env.mjs';
-import { NO_FAILURE_MARKERS, errorLinesIn, normaliseLine } from './evidence.mjs';
+import { LOG_ERRORS_MAX, NO_FAILURE_MARKERS, errorLinesIn, normaliseLine } from './evidence.mjs';
 import { repeatStopMode, reportsOnly } from './fix-tries.mjs';
-import { failureNotes, gh, runnerFault } from './gate.mjs';
+import { failureNotes, gh, loadFlaky, runnerFault, stepFailed } from './gate.mjs';
 import { isMain } from './is-main.mjs';
+import { jsonlRows } from './jsonl-rows.mjs';
 
 const ROW = 'second-rerun-skip';
 const LABEL = 'Skip a second rerun that would repeat';
@@ -42,28 +43,42 @@ const WATCH_MS = 7 * DAY_MS;
 const LINE_CHARS = 300;
 
 const readLines = (file) => { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
-const readLog = (dir) => readLines(join(dir, LOG)).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+const readLog = (dir) => jsonlRows(join(dir, LOG));
 const append = (dir, entry) => appendFileSync(join(dir, LOG), `${JSON.stringify(entry)}\n`);
 
 // ---- reading a run's attempts ------------------------------------------------------------------------
-const JOBS_JQ = '.jobs[] | {id, name, attempt: .run_attempt, status, conclusion, started: .started_at, steps: [.steps[]? | {name, status, conclusion}]}';
-const TIMED_OUT = /exceeded the maximum execution time|\bhas timed out after \d+ (?:second|minute|hour)s?\b/i;
+const JOBS_JQ = '.jobs[] | {id, name, attempt: .run_attempt, status, conclusion, started: .started_at, steps: [.steps[]? | {name, status, conclusion, started: .started_at, completed: .completed_at}]}';
 // An annotation as one line, led by the test or file it names, so one message from two tests reads as two.
 const placed = (x) => cutText([...[x.path, x.title].filter((p) => p && p !== '.github' && !x.message.includes(p)), x.message].join(': '), LINE_CHARS);
 
-// Why a red job failed: { lines, stopped }. `lines` are its annotations, else what its failed log names,
-// null where neither could be read; `stopped` says the runner or a time limit ended it.
+// The part of a job's log its failed steps wrote, by the second. gh names each line's step only for a run's
+// latest attempt, and gives an earlier attempt's log whole, so the steps' times cut both alike.
+function failedPart(log, steps) {
+  const failed = steps.filter((s) => stepFailed(s) && s.started && s.completed).map((s) => [s.started.slice(0, 19), s.completed.slice(0, 19)]);
+  return log.split('\n').filter((l) => {
+    const at = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.exec(l)?.[0];
+    return at && failed.some(([from, to]) => at >= from && at <= to);
+  }).join('\n');
+}
+
+// Why a red job failed: { lines, more, stopped }. `lines` are its annotations, else what its failed steps' log
+// names, null where neither could be read; `more` says the log may name others past those errorLinesIn keeps;
+// `stopped` says the runner or a time limit ended it. The log is asked for by attempt: without one gh gives
+// the latest attempt's, whichever attempt the job is of.
 function failureOf(run, repo, runId, job) {
   let notes;
   try { notes = JSON.parse(run(['api', `repos/${repo}/check-runs/${job.id}/annotations?per_page=100`])); } catch { return { lines: null }; }
   if (!Array.isArray(notes)) return { lines: null };
-  const fault = runnerFault(notes, job)
-    ?? (job.steps.some((s) => s.conclusion === 'timed_out') || notes.some((x) => TIMED_OUT.test(x?.message ?? '')) ? 'it timed out' : null);
-  let lines = failureNotes(notes).map(placed);
+  const stopped = runnerFault(notes, job) ?? (timedOut({ jobs: [job] }, () => notes).length ? 'it timed out' : null);
+  let lines = failureNotes(notes).map(placed), more = false;
   if (!lines.length) {
-    try { lines = errorLinesIn(run(['run', 'view', String(runId), '--repo', repo, '--job', String(job.id), '--log-failed'])).map((l) => cutText(l, LINE_CHARS)); } catch { lines = []; }
+    try {
+      const log = run(['run', 'view', String(runId), '--repo', repo, '--attempt', String(job.attempt), '--job', String(job.id), '--log']);
+      lines = errorLinesIn(failedPart(log, job.steps)).map((l) => cutText(l, LINE_CHARS));
+      more = lines.length >= LOG_ERRORS_MAX;
+    } catch { lines = []; }
   }
-  return { lines: lines.length && !lines.includes(NO_FAILURE_MARKERS) ? lines : null, ...(fault ? { stopped: fault } : {}) };
+  return { lines: lines.length && !lines.includes(NO_FAILURE_MARKERS) ? lines : null, ...(more ? { more } : {}), ...(stopped ? { stopped } : {}) };
 }
 
 // Records each finished attempt of `names` in run `runId` not in the log yet. A job GitHub carried into a
@@ -86,7 +101,7 @@ function recordRun({ dir, repo, pr, head, runId, names, run }) {
       // Two jobs of one name in an attempt cannot be told apart, so their lines are not compared.
       const why = job.conclusion !== 'failure' ? {} : here.length > 1 ? { lines: null } : failureOf(run, repo, runId, job);
       const answer = log.findLast((e) => e.event === 'weighed' && e.checks?.[name]?.run === String(runId) && e.checks[name].attempt < attempt)?.answer;
-      const entry = { at: new Date().toISOString(), event: 'attempt', pr, head, check: name, run: String(runId), attempt, result: job.conclusion, ...why, ...(answer ? { rule: answer } : {}) };
+      const entry = { at: new Date().toISOString(), event: 'attempt', pr, head, check: name, run: String(runId), attempt, started: job.started, result: job.conclusion, ...why, ...(answer ? { rule: answer } : {}) };
       append(dir, entry);
       out.push(entry);
     }
@@ -95,24 +110,26 @@ function recordRun({ dir, repo, pr, head, runId, names, run }) {
 }
 
 // Records what the accepted reruns watched in `dir` came to, for PR `pr` or every PR, and stops watching
-// each once every check it covered has finished the attempt it asked for. `run(args)` is gh's output, or a
-// throw. A run that cannot be read now is left for the next call.
+// each once every check it covered has finished an attempt begun since the rerun was asked for (the epoch in
+// the file's name), whatever its number: a run can be rerun outside rerun.sh too. `run(args)` is gh's
+// output, or a throw. A run that cannot be read now is left for the next call.
 export function recordReruns(dir, repo, { pr = null, run = gh, now = Date.now() } = {}) {
   let files = [];
   try { files = readdirSync(dir); } catch { return; }
   for (const f of files) {
     const m = WATCH.exec(f);
     if (!m || (pr != null && Number(m[1]) !== pr)) continue;
-    const rows = readLines(join(dir, f)).map((l) => { const [runId, attempt, ...name] = l.split('\t'); return { runId, attempt: Number(attempt), name: name.join('\t') }; });
+    const rows = readLines(join(dir, f)).map((l) => { const [runId, ...name] = l.split('\t'); return { runId, name: name.join('\t') }; });
+    const asked = Number(m[3]) * 1000;
     let left = false;
     for (const runId of new Set(rows.map((r) => r.runId))) {
       const here = rows.filter((r) => r.runId === runId);
       try {
         const got = recordRun({ dir, repo, pr: Number(m[1]), head: m[2], runId, names: [...new Set(here.map((r) => r.name))], run });
-        if (here.some((r) => !got.get(r.name).some((a) => a.attempt >= r.attempt))) left = true;
+        if (here.some((r) => !got.get(r.name).some((a) => Date.parse(a.started) >= asked))) left = true;
       } catch { left = true; }
     }
-    if (!left || now - Number(m[3]) * 1000 > WATCH_MS) rmSync(join(dir, f), { force: true });
+    if (!left || now - asked > WATCH_MS) rmSync(join(dir, f), { force: true });
   }
 }
 
@@ -136,6 +153,7 @@ export function secondRerun(names, attempts, flaky = []) {
       if (a.result !== 'failure') return go(`"${name}" ended ${a.result} on attempt ${a.attempt}`);
       if (a.stopped) return go(`"${name}" was not failed by its code on attempt ${a.attempt}: ${a.stopped}`);
       if (!a.lines?.length) return go(`"${name}" gave no error line that could be read on attempt ${a.attempt}`);
+      if (a.more) return go(`"${name}" may name more errors than were read on attempt ${a.attempt}`);
       if (keyOf(a.lines) !== keyOf(got[0].lines)) return go(`"${name}" failed differently on attempt ${a.attempt}`);
     }
     if (got[0].lines.every(reportsOnly)) reports.push({ name, run: got[0].run });
@@ -144,12 +162,6 @@ export function secondRerun(names, attempts, flaky = []) {
   const alone = reports.find((r) => !own.has(r.run));
   if (alone) return go(`"${alone.name}" only reports another job's result`);
   return { skip: true, why: names.map((n) => `"${n}" failed the same way in all ${attempts.get(n).length} attempts ("${attempts.get(n)[0].lines[0]}")`).join(', ') };
-}
-
-function flakyNames() {
-  const { flaky, errors } = parseFlaky(configValues('flaky-checks'));
-  if (errors.length) throw new Error(`§4 Known flaky checks does not parse: ${errors.join(', ')}`);
-  return flaky.map((f) => f.name);
 }
 
 // -> the exit code: 0 skipped, 3 it would be at `on`, 1 rerun.
@@ -163,7 +175,7 @@ function weigh([dir, repo, n, head]) {
   }
   const mode = repeatStopMode(configValue(ROW));
   if (mode === 'off') return 1;
-  const { skip, why } = secondRerun(names, attempts, flakyNames());
+  const { skip, why } = secondRerun(names, attempts, loadFlaky({ configValues }).map((f) => f.name));
   const checks = Object.fromEntries([...attempts].filter(([, v]) => v.length).map(([k, v]) => [k, { run: v[0].run, attempt: v.at(-1).attempt }]));
   const entry = { event: 'weighed', pr, head, answer: skip ? 'skip' : 'rerun', mode, why, checks };
   // A rerun waiting on a preview build is weighed again each loop; the same answer is recorded once.

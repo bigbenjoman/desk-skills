@@ -1146,7 +1146,7 @@ function prChangesAt({ cache, repo, n, pr }) {
   return { changes, files: prFilesAt({ cache: c, repo, n, head, read: () => changedFiles(changes) }) };
 }
 // §4 Known flaky checks, refused whole when any item does not parse: unset or `none` waives nothing.
-function loadFlaky(E) {
+export function loadFlaky(E) {
   const { flaky, errors } = parseFlaky(E.configValues('flaky-checks'));
   if (errors.length) throw new Error(`config §4 Known flaky checks does not parse: ${errors.join(', ')} (want \`<check>: <glob> [<glob>…]\` or \`<check>: <test file> > <test name>\`, one span per item, or \`none\`). Run /desk-setup`);
   return flaky;

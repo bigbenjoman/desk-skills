@@ -143,11 +143,11 @@ EOF_JOBS
     # The merge driver tells the GitHub mirror of the reruns, so its next read shows them running.
     if declare -F mirror_note >/dev/null; then mirror_note "$1"; fi
     printf '%s\n' "$ok" >> "$SD/reruns-ok-$1-$2"
-    # The accepted checks, each with its run and the attempt this rerun makes, for second-rerun.mjs to record.
+    # The accepted checks, each with its run, for second-rerun.mjs to record the attempt begun since $now.
     watch="$SD/rerun-watch-$1-$2-$now"
     while IFS=$'\t' read -r name rid; do
       [ -n "$rid" ] && printf '%s\n' "$ok" | grep -qxF "$name" || continue
-      printf '%s\t%s\t%s\n' "$rid" "$(( $(reruns_at "$1" "$2" "$name" ok) + 1 ))" "$name"
+      printf '%s\t%s\n' "$rid" "$name"
     done > "$watch.new" <<EOF_WATCH
 $reds
 EOF_WATCH

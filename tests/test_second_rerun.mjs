@@ -29,6 +29,7 @@ const S = scratch('second-rerun-');
   t('AC3 so does one with none, as a check with no run', rule({ a: [] }).skip, false);
   for (const result of ['cancelled', 'timed_out', 'success']) t(`AC3 so does one that ended ${result}`, rule({ a: at(['x failed'], { result }) }).skip, false);
   t('AC3 so does one its runner ended', rule({ a: at(['x failed'], { stopped: 'exit code 137' }) }).skip, false);
+  t('AC3 so does one whose log may name more errors than were read', rule({ a: at(['x failed'], { more: true }) }).skip, false);
   t('AC3 so does a known flaky check', rule({ a: at(['x failed']) }, ['a']).skip, false);
   t('a check that only reports another job follows that job', rule({ 'shard 1': at(['x failed']), tests: at(['shards: failure']) }).skip, true);
   t('and alone, or beside only another run\'s job, it keeps the rerun', [rule({ tests: at(['shards: failure']) }).skip, rule({ tests: at(['shards: failure']), lint: at(['y failed'], { run: '2' }) }).skip], [false, false]);
@@ -36,24 +37,31 @@ const S = scratch('second-rerun-');
 
 // ---- recording --------------------------------------------------------------------------------------
 {
-  const job = (id, name, attempt, conclusion, started, o = {}) => ({ id, name, attempt, status: 'completed', conclusion, started, steps: [{ name: 'Run', status: 'completed', conclusion }], ...o });
+  const day = (time) => `2026-12-27T${time}Z`;
+  // The step that failed ran in the minute after its job started.
+  const job = (id, name, attempt, conclusion, started, o = {}) => ({ id, name, attempt, status: 'completed', conclusion, started: day(`${started}:00`), steps: [{ name: 'Set up', status: 'completed', conclusion: 'success', started: day(`${started}:00`), completed: day(`${started}:04`) }, { name: 'Run', status: 'completed', conclusion, started: day(`${started}:05`), completed: day(`${started}:59`) }], ...o });
   const note = (message, o = {}) => ({ annotation_level: 'failure', path: '.github', title: null, message, ...o });
   const EXIT = note('Process completed with exit code 1.');
-  const JOBS = [job(11, 'shard 3/6', 1, 'failure', 'T1'), job(12, 'tests', 1, 'failure', 'T2'), job(13, 'types', 1, 'failure', 'T1'),
-    job(21, 'shard 3/6', 2, 'failure', 'T3'), job(22, 'tests', 2, 'failure', 'T4'), job(23, 'types', 2, 'failure', 'T1')];
+  const JOBS = [job(11, 'shard 3/6', 1, 'failure', '11:41'), job(12, 'tests', 1, 'failure', '12:01'), job(13, 'types', 1, 'failure', '11:41'),
+    job(21, 'shard 3/6', 2, 'failure', '12:06'), job(22, 'tests', 2, 'failure', '12:24'), job(23, 'types', 2, 'failure', '11:41')];
   const NOTES = { 11: [EXIT, note('expected 1 to be 2', { path: 'tests/a.mjs', title: 'adds' })], 21: [EXIT, note('The action \'run\' has timed out after 20 minutes.')], 12: [EXIT], 22: [EXIT], 13: [EXIT, note('no types')], 23: [EXIT, note('no types')] };
-  const gh = (jobs, asked = []) => (args) => {
-    asked.push(args.join(' '));
+  // Attempt 1's log comes whole, no step named, and the latest's by step; asked for with no attempt, or another
+  // one than the job's, gh gives the latest's whichever job it is asked for.
+  const LOGS = {
+    12: ['12:01:02.1Z Set up error: cache miss', '12:01:37.1Z shard 3/6 failed: test_a.mjs', '12:01:37.2Z shards: failure'].map((l) => `tests\tUNKNOWN STEP\t2026-12-27T${l}`).join('\n'),
+    22: ['12:24:21.1Z shard 3/6 failed: test_b.mjs', '12:24:21.2Z shards: failure'].map((l) => `tests\tEvery shard passed\t2026-12-27T${l}`).join('\n'),
+  };
+  const gh = (jobs) => (args) => {
     if (args[1].includes('/jobs?')) return jobs.map(j).join('\n');
     const id = /check-runs\/(\d+)/.exec(args[1])?.[1];
     if (id) return j(NOTES[id]);
-    return `tests\tEvery shard passed\t2026-12-27T12:44:49.1747382Z shard 3/6 failed: test_a.mjs\ntests\tEvery shard passed\t2026-12-27T12:44:49.2097709Z shards: failure`;
+    return LOGS[args[args.indexOf('--attempt') + 1] === '1' ? 12 : 22];
   };
   const dir = join(S, 'rec'), log = () => readFileSync(join(dir, 'rerun-attempts.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  const watch = `rerun-watch-7-${HEAD}-1000`, watched = () => readdirSync(dir).filter((f) => f.startsWith('rerun-watch-'));
+  const asked = Date.parse(day('12:05:00')), now = asked + 3_600_000;
+  const watch = `rerun-watch-7-${HEAD}-${asked / 1000}`, watched = () => readdirSync(dir).filter((f) => f.startsWith('rerun-watch-'));
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, watch), '900\t2\tshard 3/6\n900\t2\ttests\n');
-  const now = 1000 * 1000;
+  writeFileSync(join(dir, watch), '900\tshard 3/6\n900\ttests\n');
   recordReruns(dir, 'acme/widgets', { run: () => { throw new Error('HTTP 502'); }, now });
   t('AC1 a run that cannot be read is left for the next call', watched(), [watch]);
   recordReruns(dir, 'acme/widgets', { run: gh([...JOBS.slice(0, 3), { ...JOBS[3], status: 'in_progress', conclusion: null }]), now });
@@ -65,9 +73,17 @@ const S = scratch('second-rerun-');
     [7, true, 'shard 3/6', '900', 1, 'failure', ['tests/a.mjs: adds: expected 1 to be 2'], null],
     [7, true, 'shard 3/6', '900', 2, 'failure', ["The action 'run' has timed out after 20 minutes."], 'it timed out'],
     [7, true, 'tests', '900', 1, 'failure', ['shard 3/6 failed: test_a.mjs', 'shards: failure'], null],
-    [7, true, 'tests', '900', 2, 'failure', ['shard 3/6 failed: test_a.mjs', 'shards: failure'], null]]);
+    [7, true, 'tests', '900', 2, 'failure', ['shard 3/6 failed: test_b.mjs', 'shards: failure'], null]]);
+  t('AC3 so a check that failed differently, read from its logs once both attempts are over, keeps its rerun', secondRerun(['tests'], new Map([['tests', log().filter((e) => e.check === 'tests')]])).why, '"tests" failed differently on attempt 2');
   t('AC1 and it is watched no more', watched(), []);
-  writeFileSync(join(dir, watch), '900\t2\ttypes\n');
+  // The run was rerun outside rerun.sh before: attempt 2 is over, and the attempt asked for here is the third.
+  const later = `rerun-watch-7-${HEAD}-${Date.parse(day('12:30:00')) / 1000}`, third = (o) => job(31, 'tests', 3, 'success', '12:31', o);
+  writeFileSync(join(dir, later), '900\ttests\n');
+  recordReruns(dir, 'acme/widgets', { run: gh([...JOBS, third({ status: 'in_progress', conclusion: null })]), now });
+  t('AC1 an earlier attempt that finished before the rerun was asked for does not end its watch', watched(), [later]);
+  recordReruns(dir, 'acme/widgets', { run: gh([...JOBS, third()]), now });
+  t('AC1 its own attempt does, and is recorded', [watched(), log().filter((e) => e.check === 'tests').map((e) => [e.attempt, e.result])], [[], [[1, 'failure'], [2, 'failure'], [3, 'success']]]);
+  writeFileSync(join(dir, watch), '900\ttypes\n');
   recordReruns(dir, 'acme/widgets', { run: gh(JOBS), now });
   t('a job carried into a later attempt without running is no attempt of its own', [log().filter((e) => e.check === 'types').map((e) => e.attempt), watched().length], [[1], 1]);
   recordReruns(dir, 'acme/widgets', { run: gh(JOBS), now: now + 8 * 86_400_000 });
