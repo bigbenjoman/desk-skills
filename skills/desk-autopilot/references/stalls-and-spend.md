@@ -193,6 +193,13 @@ and dollars of rounds whose fingerprint matches an earlier round on the same PR.
 fingerprint is listed as unknown, never as unique, and fingerprints of two versions never match. It is
 read-only, and nothing in a review reads a fingerprint.
 
+**What a review costs one week against another** is `node ~/.claude/desk/bin/review-cost-report.mjs
+[--week <last day>] [--against <last day>]` (the last seven full UTC days against the seven before):
+dollars, cache writes and run counts per review, for the same repo, starting stage, model, login, effort
+and PR size. It prices the Claude seats' recorded tokens only and says what that leaves out, how many runs
+it could measure and how many PRs it could size. A group with under 20 measured runs in either week is
+marked too few to compare. It is read-only, and its figures are the usage ledger's, so they go in no PR.
+
 **What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
 `--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
 caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`. It also counts the

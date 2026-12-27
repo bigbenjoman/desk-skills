@@ -4,8 +4,10 @@
 //   {"ticket", "round", "reviewer": "self"|"pr"|"audit", "head", "p0", "p1", "p2", "fixed",
 //    "carried", "refuter_vendor", "codex", "run", "at"}, and "from" on a line recordCarry wrote; "codex"
 //    is {"runs", "p0_p1", "unique", "confirmed"}, the codex seat's figures, on a line that printed them;
-//    "seats", each finder seat that ran as {"role", "surviving", "read"?, "outside"?, "input", "output"},
-//    on a line that printed them, its tokens added here from the log (seat-usage.mjs), null where not found;
+//    "seats", each finder seat that ran as {"role", "surviving", "read"?, "outside"?, "input", "output",
+//    "cache_write", "cache_write_1h", "cache_read", "tool_calls", "model"}, on a line that printed them,
+//    those from "input" on added here from the log (seat-usage.mjs), null where not found, and the last
+//    five absent on a line written before they were recorded;
 //    and "shadow_confirmed" and "shadow_missed" on a round that ran review seats in shadow; "source"
 //    "verdict" on a line whose counts are a verdict marker's alone, so its fixed, refuter_vendor and
 //    codex are not known; and "backfilled" on a line findings-backfill.mjs wrote
@@ -41,7 +43,7 @@ import { pairs } from './desk-env.mjs';
 import { shellCommands } from './log-tool-calls.mjs';
 import { inputsHash } from './not-now.mjs';
 import { latestReview } from './undraft.mjs';
-import { seatUsage } from './seat-usage.mjs';
+import { SEAT_CACHE, seatUsage } from './seat-usage.mjs';
 
 const REVIEWERS = ['self', 'pr', 'audit'];
 const COUNTS = ['p0', 'p1', 'p2', 'fixed'];
@@ -331,7 +333,7 @@ export function recordFindings(state, key, log, run = null, at = new Date().toIS
     for (const l of lines) {
       if (!l.seats) continue;
       const of = l.review_run ? usage.get(l.review_run) : null;
-      l.seats = l.seats.map((s) => ({ ...s, input: of?.get(s.role)?.input ?? null, output: of?.get(s.role)?.output ?? null }));
+      l.seats = l.seats.map((s) => ({ ...s, ...Object.fromEntries(['input', 'output', ...SEAT_CACHE].map((k) => [k, of?.get(s.role)?.[k] ?? null])) }));
     }
     mkdirSync(join(state, 'workers'), { recursive: true });
     const path = findingsPath(state, key);

@@ -800,6 +800,19 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('DS-1707: logs read with other review experts are read again, and the ledger is unchanged', j([reads.sort(), readFileSync(b.usage, 'utf8') === whole]), j([['DS-20.log', 'DS-20.log.round1.gz', 'DS-20.log.round2'], true]));
 }
 
+// ---- the review seats a session ran, on its line --------------------------------------------------
+{
+  const b = batch({ 'DS-7': { key: 'DS-7', lane: 'A', state: 'done' } });
+  const seat = (id, content, u) => ({ type: 'assistant', parent_tool_use_id: 'seat1', message: { id, model: OPUS, content, usage: { input_tokens: 3, output_tokens: 5, ...u } } });
+  log(b, 'DS-7.log', [spawnEv('v-1', at('16', '08:00'), '4b'), initEv('v-1'),
+    call('v1', { type: 'tool_use', id: 'seat1', name: 'Agent', input: { subagent_type: 'lena-code-reviewer', description: 'desk-review abc1234-seat11 correctness', prompt: 'review' } }),
+    seat('v2', [{ type: 'tool_use', id: 'r1', name: 'Read', input: {} }], { cache_creation_input_tokens: 900, cache_creation: { ephemeral_5m_input_tokens: 200, ephemeral_1h_input_tokens: 700 }, cache_read_input_tokens: 40 }),
+    resultEv('v-1')], at('16', '08:30'));
+  await recordAll(b);
+  t('DS-2038 AC1: a session\'s line keeps each Claude seat\'s cache writes, cache reads, tool calls and model', j(lines(b)[0].seats),
+    j([{ review: 'abc1234-seat11', role: 'correctness', input: 943, output: 5, cache_write: 900, cache_write_1h: 700, cache_read: 40, tool_calls: 1, model: OPUS }]));
+}
+
 // ---- the PR a ticket opened after some of its sessions ended -------------------------------------
 {
   const b = batch({ 'DS-6': { key: 'DS-6', lane: 'A', state: 'parked' } });

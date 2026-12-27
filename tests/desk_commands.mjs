@@ -237,6 +237,7 @@ export const COMMANDS = Object.freeze({
   'reboot-check.mjs': { '': R },
   'repo-templates.mjs': { status: R, diff: R, apply: W, check: W },
   'rerun.sh': { '': W },
+  'review-cost-report.mjs': { '': R },
   'review-fingerprint.mjs': { '': R },
   'review-misses.mjs': { '': R },
   'review-post.mjs': { '': W },

@@ -7,6 +7,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seatRounds, seatFigures, renderReport, replayRecall, MIN_REVIEWS } from '../desk/bin/seat-report.mjs';
 import { seatRows, seatUsage } from '../desk/bin/seat-usage.mjs';
+import { recordFindings } from '../desk/bin/findings.mjs';
 import { scratch } from './scratch.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'seat-report.mjs');
@@ -43,12 +44,12 @@ t('AC2 correctness: reviews, input and output tokens per review', [c.reviews, c.
 t('AC2 correctness: the share of reviews with a surviving finding', c.found, 6 / 24);
 t('AC2 correctness: the share of its input outside the paths Phase 2 routed it', c.outside, 0.25);
 const text = renderReport({ rounds, days: 14 });
-t('AC2 the report prints the seat\'s row', /correctness\s+24\s+100k\s+2000\s+25%\s+25%/.test(text), true);
+t('AC2 the report prints the seat\'s row', /correctness\s+24\s+100k\s+2000\s+(?:not recorded\s+){3}25%\s+25%/.test(text), true);
 
 // ---- AC3: a seat with fewer than 20 reviews
 const s = figs.find((x) => x.role === 'security');
 t('AC3 security ran in 5 reviews, under the floor', [s.reviews, s.enough, s.found, s.outside].join(), `5,false,,`);
-t('AC3 the report says too few to estimate', /security\s+5\s+50k\s+1000\s+too few to estimate/.test(text), true);
+t('AC3 the report says too few to estimate', /security\s+5\s+50k\s+1000\s+(?:not recorded\s+){3}too few to estimate/.test(text), true);
 t('AC3 the floor is 20', MIN_REVIEWS, 20);
 
 // Tokens not read for some rounds: averaged over those read, and said so.
@@ -73,8 +74,8 @@ writeFileSync(join(out, 'results.json'), JSON.stringify({
 const replay = replayRecall(out);
 t('AC4 each finder-eval seat is read under its review role', [...replay.recall.keys()].join(), 'correctness,codex');
 const withReplay = renderReport({ rounds, days: 14, replay });
-t('AC4 each seat\'s recall on the replay set is printed beside its token figure', /correctness\s+24\s+100k\s+2000\s+25%\s+25%\s+2\/3 67% \(lena-code-reviewer@opus:high\)/.test(withReplay), true);
-t('AC4 a seat in the replay with no recorded round is still listed, with its recall and runs not finished', /codex\s+0\s+not recorded\s+not recorded\s+too few to estimate.*1\/2 50%, 1 not finished \(codex\)/.test(withReplay), true);
+t('AC4 each seat\'s recall on the replay set is printed beside its token figure', /correctness\s+24\s+100k\s+2000\s+(?:not recorded\s+){3}25%\s+25%\s+2\/3 67% \(lena-code-reviewer@opus:high\)/.test(withReplay), true);
+t('AC4 a seat in the replay with no recorded round is still listed, with its recall and runs not finished', /codex\s+0\s+(?:not recorded\s+){5}too few to estimate.*1\/2 50%, 1 not finished \(codex\)/.test(withReplay), true);
 t('AC4 a recorded seat the replay did not run says so', /security .*not in the replay/.test(withReplay), true);
 t('AC4 a file that is not a finder-eval result is refused', (() => { try { replayRecall(join(state, 'workers', 'DS-0.findings.jsonl')); return 'read'; } catch (e) { return /not a finder-eval results\.json|cannot read/.test(e.message); } })(), true);
 
@@ -100,10 +101,45 @@ const log = [
 ].join('\n');
 const u = seatUsage(log);
 t('seat-usage sums a seat\'s calls, re-runs included, by its review and role', JSON.stringify([...u.get('abc1234-run111')].sort(([a], [b]) => a.localeCompare(b))),
-  JSON.stringify([['codex', { input: 900, output: 80 }], ['security', { input: 15, output: 10 }]]));
+  JSON.stringify([['codex', { input: 900, output: 80 }], ['security', { input: 15, output: 10, cache_write: 0, cache_write_1h: 0, cache_read: 4, tool_calls: 0, model: null }]]));
 t('DS-1874 seat-usage gives the same seats as rows, for the usage ledger\'s line', JSON.stringify(seatRows(log).sort((a, b) => a.role.localeCompare(b.role))),
-  JSON.stringify([{ review: 'abc1234-run111', role: 'codex', input: 900, output: 80 }, { review: 'abc1234-run111', role: 'security', input: 15, output: 10 }]));
+  JSON.stringify([{ review: 'abc1234-run111', role: 'codex', input: 900, output: 80 }, { review: 'abc1234-run111', role: 'security', input: 15, output: 10, cache_write: 0, cache_write_1h: 0, cache_read: 4, tool_calls: 0, model: null }]));
 t('seat-usage credits no call outside a desk-review seat, nor a codex refuter', u.size, 1);
+
+// ---- DS-2038 AC1: a round's Claude seats keep their cache writes, cache reads and tool calls
+const HEAD = 'a'.repeat(40);
+const seatCall = (id, role) => ev({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Agent', input: { description: `desk-review aaaaaaa-run222 ${role}` } }] } });
+// One message of seat `parent`, logged once per content block with the same usage, as claude -p writes it.
+const seatSays = (parent, id, usage, blocks, model = 'claude-opus-5-6') => blocks.map((c) => ev({ type: 'assistant', parent_tool_use_id: parent, message: { id, model, usage, content: [c] } }));
+const read = (id) => ({ type: 'tool_use', id, name: 'Read', input: {} });
+const usage = (fresh, w5m, w1h, cached, output) => ({ input_tokens: fresh, cache_creation_input_tokens: w5m + w1h, cache_creation: { ephemeral_5m_input_tokens: w5m, ephemeral_1h_input_tokens: w1h }, cache_read_input_tokens: cached, output_tokens: output });
+const line = { round: 1, reviewer: 'self', head: HEAD, p0: 0, p1: 0, p2: 0, fixed: 0, carried: false, refuter_vendor: null, review_run: 'aaaaaaa-run222',
+  seats: ['correctness', 'tests', 'codex'].map((role) => ({ role, surviving: 0 })) };
+const seatLog = join(state, 'seat.log');
+writeFileSync(seatLog, [
+  seatCall('s1', 'correctness'),
+  ...seatSays('s1', 'y1', usage(10, 100, 1000, 0, 5), [{ type: 'text', text: 'reading' }, read('r1'), read('r2')]),
+  ...seatSays('s1', 'y2', usage(20, 0, 500, 1100, 7), [read('r3')]),
+  ...seatSays('s1', 'y3', usage(0, 0, 0, 0, 0), [{ type: 'text', text: 'API Error' }], '<synthetic>'),
+  ev({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'c9', name: 'Bash', input: { command: "desk-codex finder 'Read desk-review-codex-brief-aaaaaaa-run222.txt'" } }] } }),
+  ev({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'c9', content: 'desk-codex: tokens input=900 output=80' }] } }),
+  ev({ type: 'assistant', message: { id: 'z1', content: [{ type: 'text', text: `AUTOPILOT_FINDINGS: ${JSON.stringify(line)}` }] } }),
+].join('\n'));
+const recordState = join(state, 'recorded');
+const seatsOf = recordFindings(recordState, 'DS-9', seatLog).added[0]?.seats;
+const nothing = { cache_write: null, cache_write_1h: null, cache_read: null, tool_calls: null, model: null };
+t('DS-2038 AC1 a recorded round keeps each Claude seat\'s cache writes, cache reads and tool calls beside its input and output', JSON.stringify(seatsOf?.[0]),
+  JSON.stringify({ role: 'correctness', surviving: 0, input: 2730, output: 12, cache_write: 1600, cache_write_1h: 1500, cache_read: 1100, tool_calls: 3, model: 'claude-opus-5-6' }));
+t('DS-2038 AC1 a seat not found in the log, and a Codex one\'s cache, are null and never 0', JSON.stringify(seatsOf?.slice(1)),
+  JSON.stringify([{ role: 'tests', surviving: 0, input: null, output: null, ...nothing }, { role: 'codex', surviving: 0, input: 900, output: 80, ...nothing }]));
+t('DS-2038 a seat whose messages name two models has none', seatUsage([seatCall('s1', 'tests'), ...seatSays('s1', 'y1', usage(1, 0, 0, 0, 1), [read('r1')]), ...seatSays('s1', 'y2', usage(1, 0, 0, 0, 1), [read('r2')], 'claude-sonnet-5-6')].join('\n')).get('aaaaaaa-run222').get('tests').model, null);
+
+// ---- DS-2038 AC2: a round recorded before says not recorded
+const columns = (rs, role) => renderReport({ rounds: rs, days: 14 }).split('\n').find((l) => l.startsWith(role)).split(/ {2,}/).slice(4, 7).join();
+t('DS-2038 AC2 rounds recorded before the cache figures say so in each new column', columns(rounds, 'correctness'), 'not recorded,not recorded,not recorded');
+const kept = (i) => round(daysAgo(1), [{ ...correctness(1), cache_write: 40000 + i * 20000, cache_write_1h: 0, cache_read: 3000, tool_calls: 0 }]);
+t('DS-2038 AC1 they are averaged over the rounds that recorded them, and a recorded 0 is 0', columns([kept(0), kept(1)], 'correctness'), '50k,3000,0');
+t('DS-2038 AC2 beside older rounds, the older ones are no 0 in the average, and the count recorded is said', columns([...rounds, kept(0), kept(1)], 'correctness'), '50k (2 recorded),3000 (2 recorded),0 (2 recorded)');
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
 console.log('\nall checks passed');
