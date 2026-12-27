@@ -47,9 +47,9 @@
 import { execFileSync } from 'node:child_process';
 import { clipText } from './cut-text.mjs';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import * as A from './admission.mjs';
 import { LOCK_OF, liveWaiters, lockWaitingDir } from './admit-ledger.mjs';
@@ -361,9 +361,9 @@ async function inSlot(rest) {
   return S.inSlot(pid, { procs: S.processList(), holders: S.lockHolders(dir, { locks: 'both' }), ages: S.processAges(), stamps: S.lockHolderStamps(dir, { locks: 'both' }) }) ? 0 : 1;
 }
 
-async function cli(argv) {
-  const [sub, ...rest] = argv;
-  if (sub === 'mode') {
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  mode() {
     // A lease-kinds row it cannot read is named as the wrapper starts, on stderr, which it passes on.
     try {
       const m = kindMode('slot', E);
@@ -371,26 +371,35 @@ async function cli(argv) {
       if (m.problem) console.error(`with-lock.sh: the machine profile's ${m.problem}`);
     } catch { console.log('off'); return 1; }
     return 0;
-  }
-  if (sub === 'room') {
+  },
+  room(rest) {
     const pid = Number(rest[2]);
     if (rest.length !== 3 || !LOCK_OF[rest[0]] || rest[1] !== '--pid' || !Number.isInteger(pid) || pid <= 0) { console.error('usage: slot-lease.mjs room <class> --pid <wrapper pid>'); return 2; }
     return room(rest[0], pid);
-  }
-  if (sub === 'exit-mode') {
+  },
+  'exit-mode'(rest) {
     if (rest.length !== 1) { console.error('usage: slot-lease.mjs exit-mode <class>'); return 2; }
     console.log(exitMode(rest[0]));
     return 0;
-  }
-  if (sub === 'repair-lane') {
+  },
+  'repair-lane'(rest) {
     if (rest.length !== 1) { console.error('usage: slot-lease.mjs repair-lane <class>'); return 2; }
     console.log(repairLaneMode(rest[0]));
     return 0;
-  }
-  if (sub === 'holders') return holders(rest);
-  if (sub === 'in-slot') return inSlot(rest);
-  if (sub === 'note') return note(rest, rest[0] === 'grant' ? await runningRelease() : null, rest[0] === 'queued' ? await TR.gateReport() : null);
-  if (sub !== 'take') { console.error('usage: slot-lease.mjs mode | exit-mode <class> | repair-lane <class> | holders [--light] | in-slot <pid> | room <class> --pid <pid> | note <queued|grant|gave-up|would-lane> <class> --pid <pid> --waited <s> [--lane express|repair] | take <class> --pid <pid> [--timeout <s>] [--waited <s>] [--express <dir>] [--would-lane] -- <command...>'); return 2; }
+  },
+  holders,
+  'in-slot': inSlot,
+  note: async (rest) => note(rest, rest[0] === 'grant' ? await runningRelease() : null, rest[0] === 'queued' ? await TR.gateReport() : null),
+  take: takeCommand,
+};
+
+async function cli([sub, ...rest]) {
+  if (Object.hasOwn(SUBCOMMANDS, sub)) return SUBCOMMANDS[sub](rest);
+  console.error('usage: slot-lease.mjs mode | exit-mode <class> | repair-lane <class> | holders [--light] | in-slot <pid> | room <class> --pid <pid> | note <queued|grant|gave-up|would-lane> <class> --pid <pid> --waited <s> [--lane express|repair] | take <class> --pid <pid> [--timeout <s>] [--waited <s>] [--express <dir>] [--would-lane] -- <command...>');
+  return 2;
+}
+
+async function takeCommand(rest) {
   const at = rest.indexOf('--');
   const head = at < 0 ? rest : rest.slice(0, at);
   const words = at < 0 ? [] : rest.slice(at + 1);
@@ -416,8 +425,4 @@ async function cli(argv) {
     report: mode === 'on' ? await TR.gateReport() : null });
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) process.exit(await cli(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) process.exit(await cli(process.argv.slice(2)));

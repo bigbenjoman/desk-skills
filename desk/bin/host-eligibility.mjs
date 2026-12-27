@@ -14,9 +14,11 @@ import { hostname } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { modelSelection } from './launched-model.mjs';
 import { claudeJsonPath, holdsSignIn } from './logins.mjs';
+import { pick } from './subcommands.mjs';
 import { ownSlug } from './worker-policy.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -186,27 +188,35 @@ export function codexCliFault({ env = process.env, run = (cli, args) => runCli(c
   return { at: rec.at, slug: rec.slug ?? null, version, flags, upgrade, why: `this host's ${version} does not accept ${flags}, which desk passes on its codex calls, so none ran; upgrade it with: ${upgrade}` };
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+const usage = () => {
+  console.error('usage: host-eligibility.mjs rights <grant|revoke> --runner <claude|codex> --sign-in <mode> --source <document> [--expires <iso>]\n'
+    + '       host-eligibility.mjs recheck [--runner <claude|codex>] [--codex-home <login folder>] [--model <m>]');
+  process.exit(2);
 };
-if (isMain()) {
-  const args = process.argv.slice(2);
-  const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] ?? null : null; };
-  const runner = opt('--runner') ?? 'claude';
-  const usage = 'usage: host-eligibility.mjs rights <grant|revoke> --runner <claude|codex> --sign-in <mode> --source <document> [--expires <iso>]\n'
-    + '       host-eligibility.mjs recheck [--runner <claude|codex>] [--codex-home <login folder>] [--model <m>]';
-  if (!['claude', 'codex'].includes(runner)) { console.error(usage); process.exit(2); }
-  if (args[0] === 'rights' && ['grant', 'revoke'].includes(args[1]) && opt('--sign-in') && opt('--source')
-    && (opt('--expires') == null || (args[1] === 'grant' && Number.isFinite(Date.parse(opt('--expires')))))) {
-    const line = { at: new Date().toISOString(), kind: args[1], runner, sign_in: opt('--sign-in'), source: opt('--source'), ...(opt('--expires') ? { expires_at: new Date(opt('--expires')).toISOString() } : {}) };
-    mkdirSync(dirname(rightsFile()), { recursive: true });
-    appendFileSync(rightsFile(), `${JSON.stringify(line)}\n`);
-    console.log(JSON.stringify(line));
-  } else if (args[0] === 'recheck') {
+const recordRight = (kind) => ({ opt, runner }) => {
+  if (!opt('--sign-in') || !opt('--source')
+    || (opt('--expires') != null && (kind !== 'grant' || !Number.isFinite(Date.parse(opt('--expires')))))) usage();
+  const line = { at: new Date().toISOString(), kind, runner, sign_in: opt('--sign-in'), source: opt('--source'), ...(opt('--expires') ? { expires_at: new Date(opt('--expires')).toISOString() } : {}) };
+  mkdirSync(dirname(rightsFile()), { recursive: true });
+  appendFileSync(rightsFile(), `${JSON.stringify(line)}\n`);
+  console.log(JSON.stringify(line));
+};
+// What each subcommand runs, given a reader of its options and its runner.
+export const SUBCOMMANDS = {
+  'rights grant': recordRight('grant'),
+  'rights revoke': recordRight('revoke'),
+  recheck({ opt, runner }) {
     const env = opt('--codex-home') ? { ...process.env, AUTOPILOT_CODEX_HOME: opt('--codex-home') } : process.env;
     const got = recheck(hostEvidence({ runner, model: opt('--model'), env }));
     if (runner === 'codex') codexCliFault({ env });
     console.log(JSON.stringify(got));
     process.exitCode = got.eligible ? 0 : 1;
-  } else { console.error(usage); process.exit(2); }
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const { run, rest: args } = pick(SUBCOMMANDS, process.argv.slice(2));
+  const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] ?? null : null; };
+  const runner = opt('--runner') ?? 'claude';
+  if (!['claude', 'codex'].includes(runner) || !run) usage();
+  run({ opt, runner });
 }

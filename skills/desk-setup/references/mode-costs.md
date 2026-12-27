@@ -75,8 +75,8 @@ of each unit used), and puts a Neon API key alone in `~/.config/desk/neon-api-ke
 price or a fee. An org on the `free` plan is not read. `write` keeps the section as it was saved.
 
 **What each subscription was charged in a month is filled in by hand too**, in
-`~/.config/desk/billing.md`: one row per subscription and month, the tool (`claude`, `codex` or
-`opencode-go`) and name as `desk-env subscription list` gives them. A blank, `-` or `none` is not
+`~/.config/desk/billing.md`: one row per subscription and month, the tool (`claude`, `codex`,
+`opencode-go` or `vercel-token-pass`) and name as `desk-env subscription list` gives them. A blank, `-` or `none` is not
 entered, and no overage is `0`:
 
 ```
@@ -86,7 +86,9 @@ entered, and no overage is `0`:
 ```
 
 `node ~/.claude/desk/bin/quota-snapshot.mjs report` prints it beside each subscription's quota use. A
-month not entered prints `unknown`: the Fees table's standing fee is never used for it.
+month not entered prints `unknown`: the Fees table's standing fee is never used for it. A Vercel
+Token Pass subscription's snapshot also records its credit as Vercel reports it, dollars remaining and
+granted and the reset time, each `null` where Vercel did not give it; that is quota, not cash.
 
 **Run again** to see the saved list: saved sources keep their names, credits and budget, and every
 team, project or profile found since is marked `new`; one no longer found is marked `not found` and

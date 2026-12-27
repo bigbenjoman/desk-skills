@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { writeTextAtomic } from './dir-lock.mjs';
+import { answerStore } from './seen-disk.mjs';
 
 export const answersFile = () => join(process.env.HOME || homedir(), '.desk-autopilot', 'machine', 'git-answers.json');
 // The newest this many answers are kept; the oldest go first.
@@ -57,28 +57,16 @@ function commonDirOf(dot) {
   return isAbsolute(c) ? c : resolve(gitDir, c);
 }
 
-// The answers as last read from disk, by key, and the file's mtime then.
-let kept = null, keptAt = null, keptFile = null;
-const pending = new Map();
-function read(file) {
-  let at = null;
-  try { at = statSync(file).mtimeMs; } catch { /* none saved yet */ }
-  if (kept && keptFile === file && keptAt === at) return kept;
-  let next = new Map();
-  try {
-    const parsed = at == null ? null : JSON.parse(readFileSync(file, 'utf8'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) next = new Map(Object.entries(parsed).filter(([, v]) => typeof v === 'string'));
-  } catch { /* unreadable: no answers, so git is asked */ }
-  kept = next; keptAt = at; keptFile = file;
-  return kept;
-}
+// The kept answers: the file is what git printed, by question, and anything in it but text is no answer.
+const ANSWERS = answerStore({ file: answersFile, max: MAX_ANSWERS, to: (answers) => answers,
+  from: (json) => (json && typeof json === 'object' && !Array.isArray(json) ? Object.fromEntries(Object.entries(json).filter(([, v]) => typeof v === 'string')) : {}) });
 
 // spawnSync's result shape for a kept answer to `git <args>`, or null where none is kept or the question
 // is not one this cache answers.
 export function keptAnswer(args) {
   const q = questionOf(args);
   if (!q) return null;
-  const out = pending.get(q.key) ?? read(answersFile()).get(q.key);
+  const out = ANSWERS.get(q.key);
   if (out == null || shallowAt(q.dir)) return null;
   return { status: 0, signal: null, stdout: out, stderr: '', error: null };
 }
@@ -88,9 +76,7 @@ export function keptAnswer(args) {
 export function keepAnswer(args, r) {
   const q = questionOf(args);
   if (!q || !r || r.error || r.status !== 0 || typeof r.stdout !== 'string' || shallowAt(q.dir)) return;
-  if (pending.get(q.key) === r.stdout || read(answersFile()).get(q.key) === r.stdout) return;
-  if (!pending.size) queueSave();
-  pending.set(q.key, r.stdout);
+  if (ANSWERS.get(q.key) !== r.stdout) ANSWERS.set(q.key, r.stdout);
 }
 
 // spawnSync's result for `git <args>`: the kept answer, else `ask()`'s (a spawnSync of it), kept where it may be.
@@ -105,24 +91,3 @@ export function gitAnswer(args, ask) {
 // What `cmd args` prints, as run() (a throwing execFileSync of it) gives it: for a git question about fixed
 // commits, the kept answer, else run()'s, kept where it may be. With `env` set, or another command, run().
 export const gitText = (cmd, args, env, run) => (cmd !== 'git' || env ? run() : gitAnswer(args, () => ({ status: 0, stdout: run() })).stdout);
-
-let exitHooked = false;
-function queueSave() {
-  setImmediate(saveAnswers);
-  if (!exitHooked) { exitHooked = true; process.on('exit', saveAnswers); }
-}
-// Writes what is pending into the file, merged with what other processes saved there since it was read.
-function saveAnswers() {
-  if (!pending.size) return;
-  const file = answersFile();
-  const all = new Map(read(file));
-  for (const [k, v] of pending) { all.delete(k); all.set(k, v); }
-  pending.clear();
-  const entries = [...all].slice(-MAX_ANSWERS);
-  try {
-    writeTextAtomic(file, JSON.stringify(Object.fromEntries(entries)));
-    kept = new Map(entries);
-    keptAt = statSync(file).mtimeMs;
-    keptFile = file;
-  } catch { /* unsaved: git is asked again next time */ }
-}

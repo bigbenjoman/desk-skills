@@ -59,11 +59,13 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { budgetSpent, budgetTries, byPerson, conflictStall, escalationStep, trySnapshot, progressOf, sameFinding, sentFor, stuckFindings,
   PROGRESS_CEILING, ESCALATIONS, ESCALATE_MODEL, ESCALATE_EFFORT } from './fix-tries.mjs';
 import { diagnose } from './diagnose.mjs';
 import { lastResult } from './worker-cost.mjs';
 import { quantile } from './quantile.mjs';
+import { pick } from './subcommands.mjs';
 import { holdsRead } from './gh-calls.mjs';
 import { refusalUntil, REFUSAL_JITTER_MS } from './gh-budget.mjs';
 
@@ -585,25 +587,25 @@ export async function runReplay(o, { log = () => {}, run = spawnSync, inputs = d
   return { path, text, run: run0 };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-
-if (isMain && process.argv[2] === 'calls') {
-  try {
-    const o = parseCallArgs(process.argv.slice(3));
+// What each subcommand runs, given its arguments; '' with none named.
+export const SUBCOMMANDS = {
+  async ''(argv) {
+    const { path, text } = await runReplay(parseArgs(argv), { log: (m) => console.error(m) });
+    process.stdout.write(text);
+    console.log(`report: ${path}`);
+  },
+  calls(argv) {
+    const o = parseCallArgs(argv);
     const x = replayCalls(readCallLog(o.files, o), o);
     if (o.json) console.log(JSON.stringify({ refusal: x.refusal, until: x.until && new Date(x.until).toISOString(), identity: x.identity, after: x.after.length, sent: x.sent.length, free: x.free.length, unknown: x.unknown.length, unknown_by: x.unknownBy, held: x.held.length }, null, 2));
     else console.log(callReplayLines(x).join('\n'));
-  } catch (e) {
-    console.error(e.message);
-    process.exit(2);
-  }
-} else if (isMain) {
+  },
+};
+
+if (isMain(import.meta.url, process.argv[1])) {
   try {
-    const { path, text } = await runReplay(parseArgs(process.argv.slice(2)), { log: (m) => console.error(m) });
-    process.stdout.write(text);
-    console.log(`report: ${path}`);
+    const { run, rest } = pick(SUBCOMMANDS, process.argv.slice(2));
+    await run(rest);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

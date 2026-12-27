@@ -12,8 +12,7 @@
 // --repo <§0 GitHub repo> --ref <branch> -f …`. A literal-only entry is also allowed to the worker as
 // the exact `gh workflow run` command (worker-settings.mjs).
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { BRANCH_NAME, batchBase, configValues, defaultBranch, ghRepo, isNone, permission } from './desk-env.mjs';
 
 const WORKFLOW = /^[A-Za-z0-9._-]+\.ya?ml$/;
@@ -93,10 +92,7 @@ export function dispatchCall({ argv, items, repo, defaultBranch: def, batchBase:
   return { refused: `${workflow}: ${[...new Set(why)].join('; ')}` };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const safe = (f) => { try { return f(); } catch { return null; } };
   const items = safe(() => configValues('worker-workflows'));
   const call = dispatchCall({

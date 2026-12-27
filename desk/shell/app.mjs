@@ -6,8 +6,11 @@
 // token file changes or the server restarts. A server that does not answer shows the unreachable card
 // and is tried again every few seconds.
 // The window is sandboxed with no Node, never leaves the server, opens no other window, and the page
-// can ask only for the preload's badge, notify, openExternal, onDeepLink, startServer and the app's
-// own preferences (prefs, setPref). Closing it hides it; quitting closes it.
+// can ask only for the preload's badge, notify, openExternal, onDeepLink, startServer, memory, restart
+// and the app's own preferences (prefs, setPref). Closing it hides it; quitting closes it.
+// Health's Restart Desk asks the server to restart, then calls restart: once the server has gone, this
+// app quits and opens again with RESTARTED among its arguments. That copy opens on Health, and says Desk
+// is restarting, in place of the unreachable card, until the server answers or RESTARTING_MS pass.
 // A desk:// link opens the window on its route, whether Desk was running or not: the route waits here
 // until the server's page asks for it, so a link that arrives while the window starts or signs in is kept.
 // The menu-bar icon and ⌃⌥D open the glance (screen-spec §12): a popover window on the same server
@@ -27,6 +30,13 @@ export const ORIGIN = 'http://127.0.0.1:4823';
 export const PARTITION = 'persist:desk';
 export const RETRY_MS = 5000;
 export const UI_JOB = 'com.desk-skills.ui';
+export const RESTARTED = '--desk-restarted';
+export const RESTARTING_MS = 30 * 1000;
+// While it says Desk is restarting, how often the window tries the server.
+const RESTARTING_RETRY_MS = 1000;
+// How long Restart Desk waits for the server it asked to restart to go, and how often it looks. A server
+// building a model can take seconds to answer, so only PROBE_MS of silence reads as gone.
+const GONE_MS = 10 * 1000, GONE_EVERY_MS = 250, PROBE_MS = 5000;
 // The glance (screen-spec §12): the popover's size, its page, and the global hotkey.
 export const HOTKEY = 'Control+Alt+D';
 export const POPOVER = { width: 320, height: 360 };
@@ -255,6 +265,7 @@ export function createShell(electron, {
   retryMs = RETRY_MS, setTimer = setTimeout, clearTimer = clearTimeout,
   prefsFile = () => join(electron.app.getPath('userData'), 'preferences.json'),
   notifierDir = null, every = setInterval, now = Date.now, pid = process.pid, isAlive = processAlive,
+  restarted = false, args = process.argv.slice(1), pause = (ms) => new Promise((r) => setTimeout(r, ms)),
 } = {}) {
   const { BrowserWindow, session, ipcMain, app, Notification } = electron;
   const ses = session.fromPartition(PARTITION);
@@ -262,7 +273,7 @@ export function createShell(electron, {
   let pop = null;          // the menu-bar popover's window, once opened
   let popWaiting = false;  // the popover is on a card, not the server's page: it reads again once the server answers
   let popPage = false;     // the popover holds the server's tray page, which reads again itself each time it is shown
-  let count = null;        // the needs-you count the page last sent, for the Dock badge
+  let count = null;        // the Inbox count the page last sent, for the Dock badge
   let quitting = false;    // closing the window hides it, until the app quits
   let refusedToken = null; // the token the server refused at sign-in: not tried again until it changes
   let cardBoot = null;     // the run of the server the not-signed-in card is for: a new run gets one more try
@@ -270,6 +281,8 @@ export function createShell(electron, {
   let fresh = false;       // signed in, and nothing from the server has succeeded since
   let route = null;        // the route a desk:// link opens, until the server's page takes it
   let listening = false;   // the page now in the window has asked for deep links
+  let restarting = false;  // Restart Desk is waiting for the server to go, or this app is quitting for it
+  let backBy = restarted ? now() + RESTARTING_MS : 0; // until then, a server that does not answer is restarting
 
   const fromServer = (url) => { try { return new URL(url).origin === origin; } catch { return false; } };
   const ours = (e) => !!win && e?.sender === win.webContents;
@@ -327,6 +340,30 @@ export function createShell(electron, {
     await kick();
     connect();
     return true;
+  });
+  // What this app's processes hold in memory together, in MB. Electron counts each one's in KB.
+  ipcMain.handle('desk:memory', (e) => {
+    if (!fromPage(e)) return null;
+    try { return Math.round(app.getAppMetrics().reduce((kb, p) => kb + p.memory.workingSetSize, 0) / 1024); } catch { return null; }
+  });
+  // Restart Desk, once the server has accepted its own restart: this app opens again only after that run
+  // of the server has gone, so a restart launchd refused leaves the window up, and answers false. It
+  // quits rather than exits, so the window closes and the notifier's last heartbeat is written; Electron
+  // starts the new copy once this one has exited, when the single-instance lock is free.
+  ipcMain.handle('desk:restart', async (e) => {
+    if (!fromPage(e) || view !== 'app' || restarting) return false;
+    restarting = true;
+    const was = signedBoot;
+    for (let waited = 0; waited < GONE_MS; waited += GONE_EVERY_MS) {
+      if (await probe(origin, PROBE_MS) !== was) {
+        app.relaunch({ args: [...args.filter((a) => a !== RESTARTED && !LINK.test(a)), RESTARTED] });
+        app.quit();
+        return true;
+      }
+      await pause(GONE_EVERY_MS);
+    }
+    restarting = false;
+    return false;
   });
 
   // The per-load token goes on the window's own requests to the server while it shows the server's page.
@@ -415,6 +452,13 @@ export function createShell(electron, {
   }
   function unreachable() {
     refusedToken = null; // the server that comes back is a new one: its refusal is worth one more try
+    const left = backBy - now();
+    if (left > 0) {
+      if (view !== 'restarting') show('restarting');
+      clearTimer(timer);
+      timer = setTimer(connect, Math.min(left, RESTARTING_RETRY_MS));
+      return;
+    }
     attempt += 1;
     show('unreachable', { attempt: String(attempt), retry: String(Math.round(retryMs / 1000)) });
     clearTimer(timer);
@@ -475,6 +519,7 @@ export function createShell(electron, {
       if (r.cookie.maxAge) cookie.expirationDate = Date.now() / 1000 + r.cookie.maxAge;
       await ses.cookies.set(cookie);
       if (!win) return;
+      backBy = 0;
       load = r.loadToken; signedBoot = r.boot ?? ''; attempt = 0; fresh = true; view = 'app';
       quiet(win.loadURL(`${origin}/`));
       popReads();
@@ -485,7 +530,7 @@ export function createShell(electron, {
   // Every answer from the server to this window: a refusal signs in again, once. A refusal before
   // anything succeeded is the same server refusing the new session, unless the server restarted since.
   ses.webRequest.onCompleted({ urls: [`${origin}/*`] }, (d) => {
-    if (view !== 'app') return;
+    if (view !== 'app' || restarting) return;
     if (d.statusCode === 401) {
       const boot = bootIn(d.responseHeaders);
       if (fresh && boot === signedBoot) { refusedToken = token(); load = null; signedOut(boot); } else connect();
@@ -523,6 +568,7 @@ export function createShell(electron, {
     // current; Open Desk brings it back where it was. Quitting closes it.
     win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
     win.on('closed', () => { win = null; view = null; listening = false; clearTimer(timer); timer = null; });
+    if (backBy > now()) show('restarting'); // said from the window's first frame, not once a sign-in fails
     connect();
     return win;
   }
@@ -613,7 +659,9 @@ export function createShell(electron, {
 export function run(electron, opts, argv = process.argv) {
   const { app } = electron;
   if (!app.requestSingleInstanceLock()) { app.quit(); return null; }
-  let shell = null, pending = linkIn(argv) ? deepLinkRoute(linkIn(argv)) : null;
+  // Opened again by Restart Desk: on Health, where it was asked for.
+  const restarted = argv.includes(RESTARTED);
+  let shell = null, pending = linkIn(argv) ? deepLinkRoute(linkIn(argv)) : restarted ? '/health' : null;
   const open = () => shell?.open();
   const link = (url) => { const to = deepLinkRoute(url); if (shell) shell.navigate(to); else pending = to; };
   app.on('open-url', (e, url) => { e?.preventDefault?.(); link(url); });
@@ -628,7 +676,7 @@ export function run(electron, opts, argv = process.argv) {
     // no elements in Desk's window or the popover. It is app-wide: every window gets its tree.
     app.setAccessibilitySupportEnabled(true);
     if (app.isPackaged) app.setAsDefaultProtocolClient(SCHEME);
-    shell = createShell(electron, opts);
+    shell = createShell(electron, { args: argv.slice(1), ...opts, restarted });
     if (pending) shell.navigate(pending); else shell.open({ hidden: atLogin() });
     pending = null;
   });

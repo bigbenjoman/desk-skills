@@ -81,6 +81,7 @@ import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { codexCallLogin } from './codex-login.mjs';
 import { GO } from './logins.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
@@ -92,6 +93,8 @@ import { codexCliFault } from './host-eligibility.mjs';
 import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
+import { SUBCOMMANDS } from './desk-codex-commands.mjs';
+import { asker } from './subcommands.mjs';
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
 const CLAUDE_REVIEW_MODEL = 'opus';
@@ -104,7 +107,9 @@ const usage = () => { say('usage: desk-codex probe [--cd <dir>] | finder [--cd <
 // `conf` is the row as configured; `cfg` the same with each role's model the login cannot serve
 // replaced by its fallback (fallBack below).
 let cfg, conf, riskyGlobs;
-try {
+// --subcommands prints the roles (subcommands.mjs asker) and calls no codex, so nothing here stops it.
+const print = process.argv[2] === '--subcommands';
+if (!print) try {
   if (!E.leverOn('codex')) { say('the codex lever is off (config §3b Phase 0 levers): run codex as the review skill says for the lever off'); process.exit(3); }
   if (E.permission('codex-review') === 'no') { say('config §3 codex-review is no: nothing is sent to codex'); process.exit(3); }
   conf = cfg = E.codexReview();
@@ -176,7 +181,7 @@ const onLogin = () => (!pick.login ? null : pick.runner === 'claude' ? `${pick.s
 const vendor = () => (pick.runner === 'claude' ? pick.sub.tool : 'codex');
 // What a role runs at on a Claude or Go reviewer: Claude at CLAUDE_REVIEW_MODEL and the role's effort;
 // Go at its subscription's model, named without its `opencode-go/`, with no effort of its own.
-const goModel = (s) => s.model.slice(s.model.indexOf('/') + 1);
+const goModel = (s) => splitModel(s.model).model;
 // Codex's `minimal` effort is not one of Claude's, whose lowest is `low`.
 const runAt = (at) => (pick.runner !== 'claude' ? at
   : pick.sub.tool === GO ? { ...at, model: goModel(pick.sub), effort: 'default' }
@@ -413,9 +418,11 @@ function observed(role, want, cd, since, prompt, answered) {
 
 const [role, ...rest] = process.argv.slice(2);
 const riskyNote = (at) => (at.risky === undefined ? '' : ` risky=${at.risky ?? 'no'}`);
-if (role === 'settings') {
-  const { cd, base } = cdAndPrompt(rest, say, usage, { base: true, prompt: false });
-  [cdDir, baseRef] = [cd, base];
+const is = asker(role, { print });
+if (!print && !Object.hasOwn(SUBCOMMANDS, role)) usage();
+const { cd, base, prompt } = cdAndPrompt(rest, say, usage, print ? { prompt: false } : SUBCOMMANDS[role]);
+[cdDir, baseRef] = [cd, base];
+if (is('settings')) {
   // The subscription the review's calls run on, read without stopping: a dead or waiting one is said by
   // the probe, and settings prints the models the roles run at there.
   const slug = ownSlug();
@@ -435,8 +442,7 @@ if (role === 'settings') {
   for (const { role: r, model } of unservable) if (cfg[r].model === model) say(`config fault: ${REVIEW_ROW} ${r} model ${model} is not servable on the reviews subscription (its last probe)`);
   const unservableNote = unservable.length ? ` unservable=${unservable.map((x) => `${x.role}:${x.model}`).join(',')}` : '';
   console.log(`finder=${shown(at.model)}:${at.effort} refuter=${shown(ref.model)}:${ref.effort} timeout=${cfg.timeout}${riskyNote(at)}${pick.runner === 'claude' ? ` vendor=${vendor()}` : ''}${unservableNote}`);
-} else if (role === 'probe') {
-  cdDir = cdAndPrompt(rest, say, usage, { prompt: false }).cd;
+} else if (is('probe')) {
   choose(role);
   // Refusals under an hour old on this login stand, so a fallback's pass stays fresh; an older probe,
   // or one after a fault, tries the row's own models again.
@@ -450,9 +456,7 @@ if (role === 'settings') {
     if (pick.label) say(`on subscription ${pick.label}`);
     if (pick.runner === 'claude') say(`vendor ${vendor()}`);
   } else probe();
-} else if (role === 'finder') {
-  const { cd, base, prompt } = cdAndPrompt(rest, say, usage, { base: true });
-  [cdDir, baseRef] = [cd, base];
+} else if (is('finder')) {
   choose(role);
   // Every refusal recorded on this login stands for a finder or refuter call, so it starts on the
   // fallback its review's probe proved.
@@ -462,9 +466,7 @@ if (role === 'settings') {
   const at = finderFor(cd, base);
   if (at.risky !== undefined) say(`finder at ${at.effort}: ${at.risky ? `risky path ${at.risky}` : base ? 'no risky path in the diff' : 'no --base, so no diff was read'}`);
   run(role, prompt, cd, at, base);
-} else if (role === 'refuter') {
-  const { cd, prompt } = cdAndPrompt(rest, say, usage);
-  cdDir = cd;
+} else if (is('refuter')) {
   choose(role);
   const r = readRecord();
   known = sameLogin(r) ? r.refused ?? [] : [];

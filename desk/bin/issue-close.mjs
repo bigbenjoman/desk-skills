@@ -7,8 +7,7 @@
 // other ticket, or a repo with a tracker, prints nothing.
 //
 //   issue-close.mjs <issue-n> --pr <n> [--repo <owner/name>]   (the repo defaults to §0 GitHub repo)
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { sh, why, parse, issueNotOpen, closeIssue } from './linked-issues.mjs';
@@ -44,12 +43,7 @@ export function closeTicketIssue({ ticket, pr, repo, perm, run = sh, sleep = pau
   })];
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const take = (flag) => { const at = args.indexOf(flag); return at < 0 ? undefined : args.splice(at, 2)[1]; };
   const repo = take('--repo') ?? E.ghRepo();

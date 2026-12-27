@@ -1,5 +1,7 @@
 // suite: pass start basefix: a base fix try's start and resume, the PR that fixed a red base, and a conflict's record
 // layer: L1
+// First, so the fixture endpoint subscription kind is in the table before any desk module reads it.
+import { TP_KIND } from './endpoint-test-row.mjs';
 import {
   FIX_TRIES_MAX,
   baseFixTask,
@@ -10,6 +12,7 @@ import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import { holdUsage } from '../desk/bin/pass/hold-reading.mjs';
 import {
+  baseConflictDue,
   baseFixer,
   noteConflict,
   resumeBaseFix,
@@ -17,6 +20,7 @@ import {
 } from '../desk/bin/pass/start-basefix.mjs';
 import { scratch } from './scratch.mjs';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -107,6 +111,15 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
     j([['base_fix', 'fix', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
   t('DS-1874 its launch line names the memory lease reserved for it', lines[0]?.reservation, 'lease-basefix');
   t('DS-1831 AC1 and the worker is given its attempt', rec.calls[1].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
+}
+
+// A running try wants a slot of its own only once it waited for its credit, and that is back or work has moved.
+{
+  const waits = { base_fix: { running: 'sid-b', usage_paused: { type: 'credit:vercel-token-pass', resets_at: 1 } } };
+  const full = { repoGo: { why: 'at its credit limit' } };
+  t('a try waiting for its credit is due once the credit is back or its work has moved, and not before',
+    j([[{ repoGo: { why: null } }, waits], [{ ...full, baseMoved: { vendor: 'go' } }, waits], [{ ...full, baseHeld: { why: 'x' } }, waits], [full, waits]].map(([c, q]) => baseConflictDue(c, q))), '[true,true,false,false]');
+  t('one that holds its slot is not', baseConflictDue({ repoGo: { why: null } }, { base_fix: { running: 'sid-b' } }), false);
 }
 
 // AC2: a merge try the test lock holds spends no try: it goes on base_fix.start, as at the merge-base.
@@ -335,6 +348,33 @@ for (const [ended, clear] of [['stopped for the maintenance window', { resume: n
   await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
   t('own login: its session resumes there, ending no try', j([rec.ended.length, ctx.report.spawned.length, rec.calls.at(-1)?.args.includes('sid-old')]), j([0, 1, true]));
 }
+// A base try that started on a subscription of another kind in the endpoint subscription table
+// resumes on that subscription's key file and model, on the table row's endpoint and the §3 row named
+// by its kind, as an OpenCode Go one does.
+{
+  const { state, wt } = dirs();
+  const U = join(T, 'usage-ds1764');
+  mkdirSync(join(U, 'keys'), { recursive: true });
+  const TP = `${TP_KIND}/glm-5.3`;
+  const keyFile = join(U, 'keys', 'tp.key');
+  writeFileSync(keyFile, 'k-tp\n');
+  chmodSync(keyFile, 0o600);
+  writeFileSync(join(U, 'bench-providers.json'), j({ providers: {} }));
+  const subsFile = join(U, 'subscriptions.md');
+  writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| \`${TP_KIND}\` | \`tp\` | \`${keyFile}\` | \`unused\` |`, '',
+    '| Name | Account | Plan | Model |', '|---|---|---|---|', `| \`tp\` | \`-\` | \`-\` | \`${TP}\` |`, ''].join('\n'));
+  const configFile = join(U, 'config.md');
+  writeFileSync(configFile, `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`${TP_KIND}\` | models | \`no\` | \`glm-5.3 eu zero-retention\` |\n`);
+  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS, config: process.env.DESK_CONFIG };
+  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile, DESK_CONFIG: configFile });
+  const go = { n: 1, name: 'tp', key_file: keyFile, model: TP, label: '#1 Test' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, go, model: TP };
+  const { ctx, rec } = baseCtx(state, { bf });
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'stopped at the usage limit', clear: {} });
+  t('DS-1764 AC2 a fixture provider base try resumes on its subscription\'s key file and model, ending none',
+    j([rec.ended.length, rec.waits, rec.calls.map((c) => [c.args.at(-1), c.env.AUTOPILOT_GO_KEY, c.env.AUTOPILOT_MODEL])]), j([0, [], [['preflight', keyFile, TP], ['sid-old', keyFile, TP]]]));
+  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
+}
 // (d) A try on an OpenCode Go subscription refused at that subscription's limit: it waits while new work
 // has no Claude login, and ends, spending none, once new work starts on one. No Claude login is probed or
 // noted at a limit either way.
@@ -349,6 +389,18 @@ for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['
   t(`a Go try refused, ${what}: ${ends ? 'it ends, spending none' : 'it waits, its try kept'}`, j([rec.ended.map((e) => [/on #1 Go Plus \(.*weekly limit.*\), which new work has moved off/.test(e[0]), e[2]]), held.length, rec.waits.length]),
     j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 1]));
   t(`a Go try refused, ${what}: no Claude login is probed, noted or holds the batch`, j([rec.probes, rec.notes, ctx.usageStop]), j([[], [], false]));
+}
+// DS-1932: a try whose resume the start check refuses, at its preflight or its spawn, ends, spending none, with
+// no outage asked about.
+for (const at of ['preflight', 'spawn']) {
+  const { state, wt } = dirs();
+  const go = { n: 1, name: 'plus', key_file: '/keys/plus.key', model: 'stub', label: '#1 Go Plus' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, model: 'stub', go };
+  const { ctx, rec } = limitCtx(state, bf, null, { envOutage: () => { throw new Error('a refusal is no outage'); } });
+  const HOLD = 'FAIL: Worker held: a fixed non-Fable model cannot be verified; it asked for stub';
+  ctx.shOut = (cmd, args) => (at === 'spawn' && args.includes('preflight') ? { ok: true, out: '[preflight] pass' } : { ok: false, out: HOLD });
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'was stopped for the maintenance window', clear: {} });
+  t(`DS-1932 a base try refused by the start check at its ${at} ends with the reason, spending none`, j([rec.ended.map((e) => [/its resume was refused \(Worker held: .*it asked for stub\), so it ends$/.test(e[0]), e[2]]), ctx.report.failed.length]), j([[[true, { usage_moved: true }]], 0]));
 }
 // The same on a real Go model, whose endpoint is asked before any preflight: no subscription reads this
 // key file, so the start is refused with no call to OpenCode.

@@ -9,8 +9,7 @@
 //
 //   linked-issues.mjs <TICKET> [--repo <owner/name>]   (the repo defaults to this one, §0 GitHub repo)
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { keyPattern } from './batch-state.mjs';
 import { MERGED_WINDOW } from './desk-q-eta.mjs';
@@ -118,12 +117,7 @@ export function closeLinkedIssues({ ticket, repo, project, doneState, perm, run 
   return lines;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-
-if (isMain) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const at = args.indexOf('--repo');
   const repo = at < 0 ? E.ghRepo() : args.splice(at, 2)[1];

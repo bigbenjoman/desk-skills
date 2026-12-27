@@ -7,9 +7,10 @@
 //   node desk-ptyd.mjs install --src <desk/ptyd>   install node-pty into ~/.claude/desk/ptyd (npm ci on
 //                                            the committed lockfile) when it changed, then load the launchd
 //                                            job; a job already running with the same plist keeps running,
-//                                            and with it every terminal. A build that fails keeps the
-//                                            previous one, names its log and exits 1; with none, terminals
-//                                            stay unavailable and the job is not loaded
+//                                            and with it every terminal. A build that fails, or cannot start
+//                                            a program, keeps the previous one, names its log and exits 1;
+//                                            with none that can, terminals stay unavailable and the job is
+//                                            not loaded. An installed copy that cannot is repaired
 //   node desk-ptyd.mjs uninstall             unload the launchd job and remove its plist and ~/.claude/desk/ptyd
 //
 // The socket, ~/.desk-autopilot/ui/ptyd/ptyd.sock, is chmod 600 in a chmod 700 folder: only this user
@@ -26,17 +27,18 @@
 //   detach { id }  write { id, data }  resize { id, cols, rows }  kill { id }
 // A connection closing detaches it and nothing else: its terminals keep running.
 import { createServer, connect } from 'node:net';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, sep } from 'node:path';
-import { userInfo } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { testHome } from './endpoint-subscriptions.mjs';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { AGENTS, runningVersion } from './installed.mjs';
 import { isDir, loginEnv, tilde } from './logins.mjs';
 import { loadAgent, platform, unloadAgent } from './run-by.mjs';
-import { npmInstall, readStamp, rebuild, stage, step, swapIn } from './desk-app.mjs';
+import { npmInstall, readStamp, rebuild, stage, swapIn } from './desk-app.mjs';
 
 export const LABEL = 'com.desk-skills.ptyd';
 export const RING = 256 * 1024;
@@ -50,7 +52,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TERM_ID = /^[a-f0-9]{16}$/;
 const ENV_KEYS = new Set(['CLAUDE_CONFIG_DIR', 'DESK_REPO_DIR', 'DESK_REPO_ROOT']);
 
-const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
 const uiDir = () => join(E.HOME, '.desk-autopilot', 'ui');
 export const socketDir = () => join(uiDir(), 'ptyd');
 // DESK_PTYD_TEST_SOCKET moves the socket, read only under a test HOME (a scratch path can pass the
@@ -326,16 +327,40 @@ export function sourceHash(src) {
   for (const f of ['package.json', 'package-lock.json']) h.update(`${f}\0`).update(readFileSync(join(src, f))).update('\0');
   return h.digest('hex');
 }
-// node-pty installed into a fresh folder with npm ci, loaded once to prove its native module works for
-// this node, then swapped in: until the swap the previous one stays. A failure says so and names the
-// build log. -> whether it built
+// node-pty starts every program through its spawn-helper, which its npm package ships without the
+// execute bit: its own install script sets that, and npm may skip install scripts.
+function allowHelper(dir) {
+  for (const d of [['build', 'Release'], ['build', 'Debug'], ['prebuilds', `${process.platform}-${process.arch}`]]) {
+    const f = join(dir, 'node_modules', 'node-pty', ...d, 'spawn-helper');
+    if (existsSync(f)) chmodSync(f, 0o755);
+  }
+}
+// Starts a real program through the node-pty in `dir`, in a node of its own, and reads its output.
+// -> null when that works, else why not
+const START_ECHO = `const fail = (why) => { console.error(why); process.exit(1); };
+try {
+  const p = require(process.argv[1]).spawn('/bin/echo', ['desk-ptyd-ok'], {}); // main-ok: a node -e script's first argument
+  let out = '';
+  p.onData((d) => { out += d; if (out.includes('desk-ptyd-ok')) process.exit(0); });
+  p.onExit(({ exitCode }) => setTimeout(fail, 1000, '/bin/echo gave no output (exit ' + exitCode + ')'));
+  setTimeout(fail, 10000, '/bin/echo gave no output in 10 seconds');
+} catch (e) { fail(e.message); }`;
+function whyNoStart(dir) {
+  const r = spawnSync(process.execPath, ['-e', START_ECHO, join(dir, 'node_modules', 'node-pty')], { cwd: dir, encoding: 'utf8', timeout: 20000 });
+  return r.status === 0 ? null : r.stderr?.trim() || r.error?.message || `node ended with ${r.signal ?? r.status}`;
+}
+// node-pty installed into a fresh folder with npm ci, proved by starting a program with it, then
+// swapped in: until the swap the previous one stays. A failure says so and names the build log.
+// -> whether it built
 function build(src, hash, had) {
   const work = `${ptydDir()}.build`;
   return rebuild({ label: 'desk-ptyd', what: 'node-pty', src, log: buildLog(), work, had,
     kept: 'the previous install is still in use', none: 'so Desk\'s terminals are unavailable; the rest of Desk works' }, (log) => {
     stage(src, work);
     npmInstall(log, work);
-    step(log, process.execPath, ['-e', `require(${JSON.stringify(join(work, 'node_modules', 'node-pty'))}).spawn`], work);
+    allowHelper(work);
+    const why = whyNoStart(work);
+    if (why) { appendFileSync(log, `\n${why}\n`); throw new Error(`node-pty can't start a program: ${why.split('\n')[0]}`); }
     writeFileSync(join(work, 'source-hash'), `${hash}\n`);
     swapIn(work, ptydDir(), `${ptydDir()}.old`);
   });
@@ -345,13 +370,19 @@ export function install(src) {
   if (platform() !== 'darwin') { console.log('desk-ptyd: skipped: Desk\'s terminals run under macOS launchd only'); return 0; }
   if (!src || !existsSync(join(src, 'package-lock.json'))) { console.error(`desk-ptyd: no ptyd source at ${src ?? '(none given)'}`); return 2; }
   const hash = sourceHash(src);
-  const had = !!loadPty();
+  // An installed copy that cannot start a program is repaired where it is; one that still cannot is
+  // built again though its source has not changed.
+  let had = !!loadPty(), repaired = false;
+  if (had && whyNoStart(ptydDir())) {
+    allowHelper(ptydDir());
+    had = repaired = !whyNoStart(ptydDir());
+  }
   const failed = (!had || readStamp(join(ptydDir(), 'source-hash')) !== hash) && !build(src, hash, had);
   if (failed && !had) return 1;
   const r = loadAgent(LABEL, plistFile(), { script: 'desk-ptyd.mjs', log: logFile() });
   if (r.error) { console.error(`desk-ptyd: ${r.error}`); return 1; }
   if (failed) return 1;
-  console.log(`desk-ptyd: ${r.changed ? `${LABEL} loaded (${tilde(socketPath())})` : `${LABEL} already running; its terminals keep running`}`);
+  console.log(`desk-ptyd: ${repaired ? 'repaired node-pty, which could not start a program; ' : ''}${r.changed ? `${LABEL} loaded (${tilde(socketPath())})` : `${LABEL} already running; its terminals keep running`}`);
   return 0;
 }
 
@@ -363,14 +394,14 @@ export function uninstall() {
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  const [cmd, flag, src] = process.argv.slice(2);
-  if (cmd === 'serve' && flag === undefined) await serve();
-  else if (cmd === 'install' && flag === '--src' && src) process.exit(install(src));
-  else if (cmd === 'uninstall' && flag === undefined) process.exit(uninstall());
-  else { console.error('usage: desk-ptyd.mjs serve | install --src <desk/ptyd> | uninstall'); process.exit(2); }
+const usage = () => { console.error('usage: desk-ptyd.mjs serve | install --src <desk/ptyd> | uninstall'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  async serve(flag) { if (flag !== undefined) usage(); await serve(); },
+  install(flag, src) { if (flag !== '--src' || !src) usage(); process.exit(install(src)); },
+  uninstall(flag) { if (flag !== undefined) usage(); process.exit(uninstall()); },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

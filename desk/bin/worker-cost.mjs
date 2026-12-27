@@ -3,11 +3,11 @@
 // has no result event is unknown, never zero: a killed or still-running worker spent something
 // nobody recorded. The figures are what `claude -p` reports (total_cost_usd is notional on a
 // subscription), and input counts cache reads and writes as well as fresh input.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { markersIn, saidIn, readLogFile } from './harvest.mjs';
 import { cloudWall, ranInCloud, readEnded, CLOUD_COST_UNKNOWN, CLOUD_TOKENS_UNKNOWN, CLOUD_USAGE_WHY } from './cloud-worker.mjs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { NO_EFFORT } from './desk-env.mjs';
 import { archivedOf } from './queue-store.mjs';
@@ -576,8 +576,7 @@ export const batchTickets = (q) => {
 };
 
 // `node worker-cost.mjs`: this batch's WORKER COST table, at any time, idle or not.
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   try {
     const rows = batchCost(E.stateDir(), batchTickets(readQueue(E.queueFile())));
     console.log(rows.length ? costTable(rows) : 'WORKER COST: no worker has run in this batch');

@@ -38,10 +38,10 @@
 //   node shadow-review.mjs file [<repo slug>]      prints where the repo's shadow-review.json is
 //
 //   import { enroll, wanted, runShadows, summaryLines, shadowsRunning, trialFromLedger } from './shadow-review.mjs'
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { batchPaths, expandHome, repoSlug } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { fold as ledgerFold } from './ticket-ledger.mjs';
@@ -726,24 +726,23 @@ export function summaryLines(trial) {
   ];
 }
 
-const isMain = (() => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
-if (isMain) {
-  const [cmd, a, b] = process.argv.slice(2);
-  if (cmd === 'summary') {
-    const slug = a || repoSlug();
-    console.log(summaryLines(readTrial(slug)).join('\n'));
-  } else if (cmd === 'file') {
-    console.log(shadowFile(a || repoSlug()));
-  } else if (cmd === 'held' && /^\d+$/.test(String(a ?? ''))) {
-    const f = shadowFile(b || repoSlug());
+const usage = () => { console.error('usage: shadow-review.mjs summary [<repo slug>] | held <pr> [<repo slug>] | file [<repo slug>]'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  summary(slug) { console.log(summaryLines(readTrial(slug || repoSlug())).join('\n')); },
+  held(pr, slug) {
+    if (!/^\d+$/.test(String(pr ?? ''))) usage();
+    const f = shadowFile(slug || repoSlug());
     if (!existsSync(f)) process.exit(1);
     let q;
     try { q = JSON.parse(readFileSync(f, 'utf8')); } catch { console.log(`${f} could not be read`); process.exit(2); }
-    const why = heldBy(q?.items, a);
+    const why = heldBy(q?.items, pr);
     if (!why) process.exit(1);
     console.log(why);
-  } else {
-    console.error('usage: shadow-review.mjs summary [<repo slug>] | held <pr> [<repo slug>] | file [<repo slug>]');
-    process.exit(2);
-  }
+  },
+  file(slug) { console.log(shadowFile(slug || repoSlug())); },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
+  (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
 }

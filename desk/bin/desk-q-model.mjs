@@ -211,6 +211,7 @@ import {
   recordedCap,
   setRepoCaps,
 } from './desk-q-cap.mjs';
+import * as EP from './desk-q-endpoints.mjs';
 import {
   DAY,
   HOUR,
@@ -241,7 +242,6 @@ import {
   usageLines,
 } from './desk-q-home-usage.mjs';
 import {
-  jsonCommand,
   limitJson,
   prRepoOf,
 } from './desk-q-json.mjs';
@@ -268,6 +268,7 @@ import {
 } from './desk-q-open.mjs';
 import * as OW from './desk-q-owner.mjs';
 import { unblockLine } from './desk-q-pages.mjs';
+import { primeFiles } from './desk-q-prime.mjs';
 import {
   gateGiB,
   headroom,
@@ -280,7 +281,7 @@ import {
   passLineSeen,
   readBatchQueue,
   readJsonSeen,
-  triageEnd,
+  readTriageLogs,
 } from './desk-q-seen.mjs';
 import { stateFolderStamp } from './desk-q-stamp.mjs';
 import {
@@ -295,7 +296,12 @@ import {
   readyWaits,
   roundNeed,
 } from './desk-q-waits.mjs';
+import {
+  jsonCommand,
+  target,
+} from './desk-q-words.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import * as Endpoints from './endpoint-subscriptions.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
@@ -371,17 +377,14 @@ import {
   whereOf,
 } from './levers-refresh.mjs';
 import {
-  CODES_ON,
   GO,
   KIND_LABEL,
-  REVIEWS_ON,
   claudeAccount,
   claudeJsonPath,
   codexAccount,
   codexAuthPath,
   defaultLogin,
   defaultOf,
-  goModelCommand,
   groupByAccount,
   loginAccount,
   loginLabelOf,
@@ -472,6 +475,7 @@ import {
   attachArchive,
   everyTicket,
   owesReopen,
+  readArchiveSeen,
 } from './queue-store.mjs';
 import {
   reviewWaitOf,
@@ -1310,17 +1314,6 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 // writes <state>/triage/<KEY>.log as it runs, and a ticket in no live queue row is not admitted yet. A log
 // untouched for TRIAGE_LIVE_MS, or whose last session ended (endedNormally), is a triage that ended. Sorted keys, [] with none.
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
-// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` how it ended (desk-q-seen.mjs triageEnd).
-function readTriageLogs(dir) {
-  let names;
-  try { names = readdirSync(dir); } catch { return []; }
-  return names.filter((n) => n.endsWith('.log')).map((n) => n.slice(0, -4)).flatMap((k) => {
-    const file = join(dir, `${k}.log`);
-    let st;
-    try { st = statSync(file); } catch { return []; }
-    return [{ key: k, at: st.mtimeMs, end: triageEnd(file) }];
-  });
-}
 // Each triage log of a ticket not in the queue: { key, fresh, end }. The folder is read once a refresh
 // while desk-q holds its reads (build-memo.mjs heldFile), for triagingKeys and triageWaits both.
 function triageLogs(stateDir, q, now) {
@@ -1467,7 +1460,7 @@ export function modelRepos(wire) {
   const machine = wire.machine ?? { running: 0, cap: machineCap(), others: [] };
   return bindRepoQueues(wire.repos.map((w) => {
     const r = { ...w, machine, sids: sessionsFrom(w.sids) };
-    if (r.q) attachArchive(r.q, r.queuePath);
+    if (r.q) attachArchive(r.q, r.queuePath, readArchiveSeen);
     const tie = (rows) => (rows ?? []).map(({ key, ...x }) => ({ t: r.q.tickets[key], ...x }));
     r.ctx = r.q ? holdContext(r) : NOBODY;
     return Object.assign(r, { rows: tie(w.rows), prs: tie(w.prs) });
@@ -2942,7 +2935,7 @@ function costPlace(repos, costs, name) {
 // The name a repo's costs are listed under, or null with none.
 const costNameOf = (costs, slug) => costs.entries.find((e) => e.repo === slug)?.name ?? null;
 // A cost name, else a repo by its name, for `desk-q costs <word>`.
-function costWord(repos, word) {
+export function costWord(repos, word) {
   const costs = readCosts(costsPath());
   const name = costs.entries.find((e) => e.name.toLowerCase() === word.toLowerCase())?.name;
   if (name) return costPlace(repos, costs, name);
@@ -3471,7 +3464,7 @@ const workersCell = (w) => (w == null ? ['—', GREY] : !w.cloud ? [String(w.loc
 // login's auth.json id_token payload, each read again only when the file changes.
 const accounts = new Map();
 function accountOf(l) {
-  if (l.tool === GO) return { email: l.account ?? null, plan: l.plan ?? null };
+  if (Endpoints.isEndpointKind(l.tool)) return { email: l.account ?? null, plan: l.plan ?? null };
   const codex = l.tool === 'codex';
   const path = codex ? codexAuthPath(l) : claudeJsonPath(l);
   let m = null;
@@ -3484,7 +3477,7 @@ function accountOf(l) {
 }
 // What the view calls a login: a Claude login's pinned account, else the email its folder records, else
 // a Codex login's label where it was given one, else its name.
-const loginLabel = (l) => (l.tool === GO ? l.account ?? l.name : (l.tool === 'claude' ? l.account : null) ?? accountOf(l).email ?? (l.tool === 'codex' ? loginLabelOf(l) : null) ?? l.name);
+const loginLabel = (l) => (Endpoints.isEndpointKind(l.tool) ? l.account ?? l.name : (l.tool === 'claude' ? l.account : null) ?? accountOf(l).email ?? (l.tool === 'codex' ? loginLabelOf(l) : null) ?? l.name);
 // What a repo's subscription row is called: the login it names, else the email it names; null with no row.
 export const subLabel = (s) => (s ? (s.login ? loginLabel(s.login) : s.email) : null);
 const checkKey =(tool, configDir) => `${tool} ${configDir ?? defaultLogin(tool).dir}`;
@@ -3596,16 +3589,17 @@ export function nextNumber() {
   const subs = listedSubs();
   return subs ? numbered(subs).length + 1 : null;
 }
-// Why `name` can't name a new OpenCode Go subscription, or null: logins.mjs goNameWhy, as a sentence.
-export function goNameRefusal(name) {
-  const why = Logins.goNameWhy(listedSubs() ?? {}, name);
+// Why `name` can't name a new subscription of endpoint kind `kind`, or null: logins.mjs goNameWhy, as a sentence.
+export function goNameRefusal(name, kind = GO) {
+  const why = Logins.goNameWhy(listedSubs() ?? {}, name, kind);
   return why ? `${why[0].toUpperCase()}${why.slice(1)}. Choose another name.` : null;
 }
-// The newest key check of each OpenCode Go subscription, by its key file (go-usage.mjs checkGoKey), which
-// desk-q fills as it checks: an accepted key's check carries OpenCode's own windows, which its row shows.
+// The newest key check of each endpoint subscription, by its key file, which desk-q fills as it checks:
+// an accepted OpenCode Go key's check (go-usage.mjs checkGoKey) carries OpenCode's own windows, and a
+// Vercel Token Pass key's (token-pass-usage.mjs checkTokenPassKey) its credit, which its row shows.
 export const goChecks = new Map();
-// Each OpenCode Go subscription's key checked again with `check` (go-usage.mjs checkGoKey), one at a time,
-// into goChecks: a check that failed keeps the last answer OpenCode gave, rather than blanking the row.
+// Each endpoint subscription's key checked again with `check`, one at a time, into goChecks: a check
+// that failed keeps the last answer the provider gave, rather than blanking the row.
 //   -> Map(key file -> this round's check)
 export async function checkGoKeys(subs, check) {
   const now = new Map();
@@ -3638,6 +3632,8 @@ function numberRows(repos, claude, codex, now) {
   const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? readingOf(s)?.plan ?? null, model: s.model ?? null, reading: readingOf(s),
     out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null, use: { def: null, isDefault: false, pinned: [] } }));
   for (const x of go) x.limit = goLimit(x, now);
+  // A credit row's workers: a worker's record names any endpoint subscription's key file as `go` (subOfRun).
+  go.push(...EP.creditRows(list, (s) => runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } })));
   const nOf = (x) => list.find((s) => s.tool === x.tool && s.dir === x.login.dir)?.n ?? null;
   const toolOf = { coding: 'claude', reviews: 'codex' };
   const isDef = (x, role) => (roles.rows && x.n != null ? roles.rows.find((r) => r.n === x.n)?.[role] === 'default'
@@ -3726,9 +3722,10 @@ function fitCell(segs, w, right = false) {
   return right ? [gap, ...out] : [...out, gap];
 }
 // The windows a row has: every OpenCode Go window; a Claude or Codex reading's 5-hour and 7-day ones (a
-// monthly one in place of the 7-day where the reading carries that), less any its plan lacks.
+// monthly one in place of the 7-day where the reading carries that), less any its plan lacks; a credit row none.
 function hasWindow(x, k) {
   const r = x.reading;
+  if (EP.creditRow(x)) return false;
   if (x.tool === GO) return true;
   if (r?.none?.includes(k)) return false;
   if (k === 'monthly') return r?.monthly != null;
@@ -3788,7 +3785,7 @@ export function subscriptionUsageJson(repos, { now = Date.now(), checked = null 
     const kept = x.tool === 'codex' ? x.out : null;
     // With accounts pinned, a row desk won't use names no tier: its folder's may be another account's.
     const plan = planText(unusable(x) && x.multi ? { ...x, plan: null } : x);
-    return { n: x.n, kind: x.tool, name: x.login.name, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) };
+    return EP.creditJson(x, { n: x.n, kind: x.tool, name: x.login.name, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) });
   });
 }
 // `unusable` as the app reads it: the badge's words and what is wrong with the login, or null.
@@ -3808,19 +3805,19 @@ function roleCell(all, pins) {
   if (all) return ['◉ all', GOOD];
   return pins.length ? [`● ${pins.length} repo${pins.length === 1 ? '' : 's'}`, null] : ['○', GREY];
 }
-// PLAN: the plan alone, "Claude Ultra", "Codex", "Go Plus" or "Go"; a Codex login's never names its tier.
+// PLAN: the plan alone, "Claude Ultra", "Codex", "Go Plus", "Go" or "Token Pass"; a Codex login's never names its tier.
 function planText(x) {
-  if (x.tool === GO) return !x.plan ? 'Go' : /^go\b/i.test(x.plan) ? x.plan : `Go ${x.plan}`;
+  if (Endpoints.isEndpointKind(x.tool)) return Endpoints.planLabel(x.tool, x.plan);
   if (x.tool === 'codex') return KIND_LABEL.codex;
   return !x.plan ? KIND_LABEL.claude : /^claude\b/i.test(x.plan) ? x.plan : `${KIND_LABEL.claude} ${x.plan}`;
 }
-// A model as the MODEL column names it, without OpenCode Go's prefix.
-export const goShort = (model) => model.replace(`${GO}/`, '');
-// MODEL: the model an OpenCode Go subscription codes with, by OpenCode's own id; n/a for any other.
-const modelRun = (x) => (x.tool !== GO ? ['n/a', GREY] : x.model ? [goShort(x.model), null] : ['not set', GREY]);
+export const goShort = (model, kind = GO) => Endpoints.withoutProvider(kind, model); // a model as the MODEL column names it
+// MODEL: the model an endpoint subscription codes with, by its provider's own id less any vendor before
+// it ("glm-5.3-flash" for Vercel's zai/glm-5.3-flash), so it fits the column; n/a for any other.
+const modelRun = (x) => (!Endpoints.isEndpointKind(x.tool) ? ['n/a', GREY] : x.model ? [goShort(x.model, x.tool).split('/').at(-1), null] : ['not set', GREY]);
 // What messages and the headline call a subscription: its number, plan and account, as
 // "#6 Go Plus (ben@example.com)"; `parts` gives the first two and the account apart.
-const subAccount = (x) => (x.tool === GO ? x.login.account ?? x.login.name : loginLabel(x.login));
+const subAccount = (x) => (Endpoints.isEndpointKind(x.tool) ? x.login.account ?? x.login.name : loginLabel(x.login));
 const subParts = (x) => [`${x.n != null ? `#${x.n} ` : ''}${planText(x)}`, subAccount(x)];
 const subName = (x) => { const [a, b] = subParts(x); return `${a} (${b})`; };
 // A WORKERS cell: blank with none running.
@@ -3840,8 +3837,8 @@ function unusable(x) {
 const fixCommand = (x) => (x?.login && unusable(x) ? signInParts(x.login).shell : null);
 // A row's name: with accounts pinned a not set up folder has no account, so its folder's name.
 const rowLabel = (x) => (x.multi && x.check?.state === 'not set up' ? x.login.name : loginLabel(x.login));
-// A row's id: a Claude or Codex login's by its account check key, an OpenCode Go subscription's by its key file.
-const rowId = (x) => (x.tool === GO ? `sub ${GO} ${x.login.dir}` : `login ${checkKey(x.tool, x.login.configDir)}`);
+// A row's id: a Claude or Codex login's by its account check key, an endpoint subscription's by its key file.
+const rowId = (x) => (Endpoints.isEndpointKind(x.tool) ? `sub ${x.tool} ${x.login.dir}` : `login ${checkKey(x.tool, x.login.configDir)}`);
 // A subscription's row. `cols` is usageCols' widths. `sub` is what c and r need: its number, name, whether
 // it is each role's default, the workers on it (null where desk does not count them), and why desk won't
 // use it, if it won't.
@@ -3851,7 +3848,9 @@ export function loginRow(x, now, cols = usageCols(null)) {
   const plan = no && x.multi ? null : planText(x);
   // Why c or r just could not use it (`refused`, desk-q's) takes the place of its windows, as `no` does.
   const why = x.refused ? `◆ ${x.refused}` : no;
-  const windows = why ? fitCell([[why, YOU]], U_WINDOWS)
+  const credit = EP.creditRow(x) ? EP.creditCells(x) : null;
+  const windows = why ? fitCell([[why, YOU]], U_WINDOWS) : credit?.refused ? fitCell(credit.cells, U_WINDOWS)
+    : credit ? [...fitCell(credit.cells, U_5H + U_7D + U_MONTH), ...fitCell([subWorkers(x.workers)], U_WORKERS)]
     : [...fitCell(windowCell(x, 'five_hour', now), U_5H), ...fitCell(windowCell(x, 'seven_day', now), U_7D), ...fitCell(windowCell(x, 'monthly', now), U_MONTH),
       ...fitCell([subWorkers(x.workers)], U_WORKERS)];
   const [m, mk] = modelRun(x);
@@ -3860,7 +3859,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
     running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: Full.weekEnds(x, now) };
-  return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: x.tool === GO ? null : fixCommand(x), sub };
+  return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: Endpoints.isEndpointKind(x.tool) ? null : fixCommand(x), sub };
 }
 const usageHead = (cols) => bold(`  ${pad('#', U_NO)}${pad('SUBSCRIPTION', cols.name)}${pad('PLAN', U_PLAN)}${pad('MODEL', cols.model)}${pad('CODING', U_ROLE)}${pad('REVIEWS', U_ROLE)}`
   + `${pad('5 HOUR', U_5H)}${pad('7 DAY', U_7D)}${pad('MONTH', U_MONTH)}WORKERS`);
@@ -3900,7 +3899,7 @@ function repoMenu(x, role, all, at, now, pick = null) {
   // desk-env's own rule for who may take the role (logins.mjs takeRefusal), with the account check this screen
   // already holds: a login it has not answered for yet is not offered, nor one it found signed out.
   const takes = (s) => s.n != null && !Logins.takeRefusal({ ...s.login, tool: s.tool, n: s.n, model: s.model }, role,
-    { check: () => (s.tool === GO ? { state: 'signed in' } : s.check ? { state: unusable(s) ? 'signed out' : 'signed in' } : { state: 'error', why: 'not checked yet' }) });
+    { check: () => (Endpoints.isEndpointKind(s.tool) ? { state: 'signed in' } : s.check ? { state: unusable(s) ? 'signed out' : 'signed in' } : { state: 'error', why: 'not checked yet' }) });
   const ok = all.filter(takes);
   const options = [{ value: 'default', label: `This computer's default: ${def ? `#${def.n} ${planText(def)}` : 'none'}`, current: !!cur && !cur.pinned },
     ...ok.map((s) => ({ value: String(s.n), n: s.n, sub: s, label: `Pin to #${s.n} ${planText(s)}`, current: !!cur?.pinned && cur.n === s.n, usage: usageText(s, now) })),
@@ -3916,8 +3915,10 @@ function repoMenu(x, role, all, at, now, pick = null) {
     was: was ? `#${was.n} ${planText(was)}` : cur?.label ?? null, wasSub: pin && pin !== 'default' && was ? was : null, def: def ? `#${def.n} ${planText(def)}` : null,
     why: cur?.n == null ? 'has no number here' : 'cannot be chosen now' };
 }
-// A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at most.
+// A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at
+// most; a credit row's credit, "$145.16 left".
 export function usageText(x, now) {
+  if (EP.creditRow(x)) return EP.menuCredit(x);
   const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [WINDOW_LABELS[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2); // cut-ok: a list
   return parts.length ? parts.map(([l, u]) => `${l} ${u.pct}%`).join(' · ') : 'no data';
 }
@@ -3949,22 +3950,25 @@ export function dropdownRows(d) {
 // beside an endpoint arm on the model, then the report whose results line marks it benched.
 export const benchCommand = (model = `${GO}/<model>`) => 'node ~/.claude/desk/bin/bench.mjs --tasks ~/.config/desk/bench/ds-535/tasks.json'
   + ` --arm opus --arm go=${model} --max-budget-usd <usd>, then node ~/.claude/desk/bin/bench-report.mjs --tasks ~/.config/desk/bench/ds-535/tasks.json`;
-// A Go subscription's model menu (m), from desk-q's `menu`: { n, name, model, at, models, error },
-// `models` null while OpenCode's list is read. Its options are each model OpenCode offers the account,
-// benched or not, ✓ on the one it codes with, then Bench a model…. A list that could not be read lists
-// the current model alone. `at` is the option ↑↓ is on, the ✓ one until moved.
-//   -> { n, name, model, sub, options: [{ model, label, benched, current } | { bench, label }], at, loading, error }
+// An endpoint subscription's model menu (m), from desk-q's `menu`: { n, name, model, sub, at, models, error },
+// `models` null while its list is read (desk-env subscription models). An OpenCode Go row's options are
+// each model OpenCode offers the account, benched or not, ✓ on the one it codes with, then Bench a
+// model…; a kind with a fixed list (`fixed`, Token Pass's featured models) lists those, any of which it
+// may code with, and no bench. A list that could not be read lists the current model alone. `at` is the
+// option ↑↓ is on, the ✓ one until moved.
+//   -> { n, name, model, sub, fixed, options: [{ model, label, benched, current } | { bench, label }], at, loading, error }
 export function modelMenu(menu) {
+  const kind = menu.sub?.tool ?? GO, fixed = EP.fixedModels(kind);
   const listed = menu.error ? (menu.model ? [{ model: menu.model, benched: benchedModels(usageDir()).has(menu.model.toLowerCase()), current: true }] : []) : menu.models ?? [];
   const options = menu.models == null && !menu.error ? []
-    : [...listed.map((o) => ({ model: o.model, label: goShort(o.model), benched: !!o.benched, current: o.model === menu.model })), { bench: true, label: 'Bench a model…' }];
+    : [...listed.map((o) => ({ model: o.model, label: goShort(o.model, kind), benched: !!o.benched, current: o.model === menu.model })), ...(fixed ? [] : [{ bench: true, label: 'Bench a model…' }])];
   const mark = Math.max(0, options.findIndex((o) => o.current));
-  return { n: menu.n, name: menu.name, model: menu.model, sub: menu.sub, options, loading: menu.models == null && !menu.error, error: !!menu.error,
+  return { n: menu.n, name: menu.name, model: menu.model, sub: menu.sub, fixed, options, loading: menu.models == null && !menu.error, error: !!menu.error,
     at: options.length ? Math.max(0, Math.min(options.length - 1, menu.at ?? mark)) : 0 };
 }
-// The model menu's lines, boxed in blue under the Go row's MODEL column: its heading, a line per option
-// (benched green, not benched grey, ✓ on the current), and a line saying the list is being read or could
-// not be.
+// The model menu's lines, boxed in blue under the row's MODEL column: its heading, a line per option
+// (benched green, not benched grey, ✓ on the current; a fixed list's all chosen alike), and a line saying
+// the list is being read or could not be.
 const MENU_W = 74;
 export function modelMenuRows(m, cols = usageCols(null)) {
   const lead = [' '.repeat(2 + U_NO + cols.name + U_PLAN), null];
@@ -3974,12 +3978,13 @@ export function modelMenuRows(m, cols = usageCols(null)) {
   const option = (o, i) => {
     const on = i === m.at;
     const k = optHue(on);
-    const status = o.bench ? [['', null]] : o.benched ? [['benched', k(GOOD)]] : [["not benched: desk won't run it on tickets", k(GREY)]];
-    const inner = [[' ', k(null)], [on ? '› ' : '  ', k(on ? BOLD : null)], ...fitCell([[cut(o.label, 26), k(o.bench || !o.benched ? GREY : on ? BOLD : null)]], 27), ...fitCell(status, 42),
+    const status = o.bench || m.fixed ? [['', null]] : o.benched ? [['benched', k(GOOD)]] : [["not benched: desk won't run it on tickets", k(GREY)]];
+    const faint = o.bench || (!m.fixed && !o.benched);
+    const inner = [[' ', k(null)], [on ? '› ' : '  ', k(on ? BOLD : null)], ...fitCell([[cut(o.label, 26), k(faint ? GREY : on ? BOLD : null)]], 27), ...fitCell(status, 42),
       [o.current ? '✓' : ' ', k(GOOD)], [' ', k(null)]].map(optFill(on));
     return { ...boxed(inner), mopt: i };
   };
-  const note = m.loading ? [head('Reading the models OpenCode offers…')] : m.error ? [head('Could not read OpenCode\'s model list, so only this one is listed.')] : [];
+  const note = EP.menuNote(m) == null ? [] : [head(EP.menuNote(m))];
   return [edge('┌', '┐'), head(`${m.name.replace(/ \([^()]*\)$/, '')} codes with`), ...m.options.map(option), ...note, edge('└', '┘')];
 }
 // The grey line under the repo table, saying how to change a repo's subscription.
@@ -4020,12 +4025,12 @@ const isAdding = (adding, x) => adding && x.login.tool === adding.tool && [addin
 // account, never by its folder's name, which reads as an account in the column of emails.
 const addingName = (a) => a.label ?? 'the new account';
 // The row of a subscription being added, or of one whose kind and name are still being chosen
-// (`picking`, { kind, name }): unused, its windows saying what it waits for. An OpenCode Go key
-// OpenCode refused says so there.
+// (`picking`, { kind, name }): unused, its windows saying what it waits for. An endpoint subscription's
+// key its provider refused says so there.
 function addingRow(a, cols, picking = null) {
-  const claude = a?.tool === 'claude', go = a?.tool === GO;
+  const claude = a?.tool === 'claude', go = Endpoints.isEndpointKind(a?.tool);
   const name = !a ? picking.name || 'new subscription' : claude ? a.first?.email ?? 'new account' : a.label ?? a.login.name;
-  const wait = !a ? null : go ? (a.key === 'refused' ? ['◆ key refused: desk won\'t use it', YOU] : ['waiting for its key: steps below', GREY])
+  const wait = !a ? null : go ? (a.key === 'refused' ? [EP.keyRefused({ why: a.keyWhy }), YOU] : ['waiting for its key: steps below', GREY])
     : [claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY];
   const segs = [['  ', null], ...fitCell([['', null]], U_NO), ...fitCell([[cut(name, cols.name - 1), null]], cols.name), ...fitCell([['—', GREY]], U_PLAN),
     ...fitCell([[a && !go ? 'n/a' : '—', GREY]], cols.model), ...fitCell([['○', GREY]], U_ROLE), ...fitCell([['○', GREY]], U_ROLE),
@@ -4033,7 +4038,7 @@ function addingRow(a, cols, picking = null) {
   return { id: 'adding', segs: segs.filter(([s]) => s), line: segText(segs) };
 }
 // The kinds a adds, by the digit that picks each.
-export const ADD_KINDS = Object.freeze(['claude', 'codex', GO]);
+export const ADD_KINDS = Object.freeze(['claude', 'codex', GO, Endpoints.VERCEL_TOKEN_PASS.kind]);
 // "Which kind?" with the chosen kind bracketed, then the name as it is typed (`editing`, a cursor after it).
 function kindLines(kind, name, editing) {
   const opts = ADD_KINDS.flatMap((k, i) => {
@@ -4045,34 +4050,9 @@ function kindLines(kind, name, editing) {
 }
 // While the kind and name are chosen: the fields, then what each kind does next.
 function pickPanel(p, w) {
-  const next = !p.kind ? 'Press 1, 2 or 3 to choose its kind. Claude signs in from a terminal and names itself by its email; Codex and OpenCode Go take a name first.'
-    : `Type a name for it, then press enter. ${p.kind === GO ? 'desk then says where to save its key.' : 'desk then shows the command that signs it in.'}`;
+  const next = !p.kind ? 'Press 1, 2, 3 or 4 to choose its kind. Claude signs in from a terminal and names itself by its email; Codex, OpenCode Go and Vercel Token Pass take a name first.'
+    : `Type a name for it, then press enter. ${Endpoints.isEndpointKind(p.kind) ? 'desk then says where to save its key.' : 'desk then shows the command that signs it in.'}`;
   return [...kindLines(p.kind, p.name, true), '', ...leadLines('  ', [[next, GREY]], w)];
-}
-// A wall-clock time with its seconds, as "Last checked" says it.
-const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
-// How to give the OpenCode Go subscription being added its key, and what the last key check found.
-function goAddPanel(a, w) {
-  const path = a.login.folder;
-  const roles = [...(CODES_ON.includes(GO) ? [[' To code with it, give it a benched model ', null], [goModelCommand(a.n), BOLD], [', then press ', null], ['c', BOLD], [' on it.', null]] : []),
-    ...(REVIEWS_ON.includes(GO) ? [[' Press ', null], ['r', BOLD], [' on it to review with it.', null]] : [])];
-  const found = a.checkedAt == null ? null
-    : a.key === 'refused' ? `OpenCode refused the key (${a.keyWhy?.replace(/^OpenCode answered /, '') ?? 'not valid'}). Save a new one in the file.`
-      : a.key === 'missing' ? (a.exists ? a.keyWhy : 'no file yet.')
-        : a.key === 'error' ? `${a.keyWhy}. desk tries again.` : 'OpenCode accepted the key.';
-  return [
-    '',
-    bold(`  Add ${a.n != null ? `#${a.n} ` : ''}${KIND_LABEL[GO]} (${a.label})`),
-    '',
-    ...stepLines('1', [['Copy an API key from ', null], ['opencode.ai/console/go', HUE.cyan], [', signed in to the account you want to add.', null]], w),
-    ...stepLines('2', [['Save it on its own in this file (press ', null], ['y', BOLD], [' to copy the path):', null]], w),
-    { ...segLine([['        ', null], [path, HUE.cyan]]), whole: true },
-    ...leadLines('     ', [["Only desk's proxy reads it. desk never shows the key, and workers can't open the file.", GREY]], w),
-    ...stepLines('3', [[`Come back here. Within 10 seconds desk checks the key with OpenCode and adds ${a.label}, unused.`, null], ...roles], w),
-    '',
-    ...leadLines('  ', [['Claude and Codex sign in from a terminal instead: press 1 or 2 and desk shows the command to paste.', GREY]], w),
-    ...leadLines('  ', [[`Checking for the key every 10 seconds.${found ? ` Last checked ${clockSecs(a.checkedAt)}: ${found}` : ''}`, GREY]], w),
-  ];
 }
 // Lines of coloured runs wrapped to `w`, the first after `lead` and the rest under it.
 const leadLines = (lead, segs, w) => wrapSegs(segs, Math.max(20, w - lead.length)).map((l, i) => segLine([[i ? ' '.repeat(lead.length) : lead, null], ...l]));
@@ -4122,8 +4102,8 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const cols = usageCols(width);
   const subs = t.all.map((x) => (refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x));
   const subRows = subs.map((x) => loginRow(x, now, cols));
-  // A Go row whose model menu is open has it under its row.
-  const goAt = !adding && !picking && menu ? subRows.findIndex((r) => r.sub.tool === GO && r.sub.n === menu.n) : -1;
+  // An endpoint row whose model menu is open has it under its row.
+  const goAt = !adding && !picking && menu ? subRows.findIndex((r) => Endpoints.isEndpointKind(r.sub.tool) && r.sub.n === menu.n) : -1;
   const m = goAt >= 0 ? modelMenu(menu) : null;
   const waitingRow = adding || picking ? [addingRow(adding, cols, picking)] : [];
   const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => [r, ...fullLines(subs[i], now), ...otherLines(subs[i], now), ...(i === goAt ? modelMenuRows(m, cols) : [])]), ...waitingRow] : [];
@@ -4142,11 +4122,11 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
     ? [repoUseHead(), ...u.repos.flatMap((r) => (r === x ? [row(r), ...dropdownRows(d)] : [row(r)])), ...under] : [];
   const rows = [subTable, FB.fallbackRows(fallback, now, w), repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
   const following = u.following;
-  const choosing = picking || adding?.tool === GO;
+  const choosing = picking || Endpoints.isEndpointKind(adding?.tool);
   const head = order ? [...FB.orderLines(order, fallback, t.all.find(codesAll), w), ''] : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
     : [...(FB.fallbackHeadline(fallback, t.all.find(codesAll), now, w) ?? leadLines('', usageHeadline(t, now).segs, w)), ''];
-  const panel = picking ? pickPanel(picking, w) : adding?.tool === GO ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
-  const kinds = adding && !picking ? kindLines(adding.tool, adding.label ?? '', false).slice(0, adding.tool === GO ? 2 : 1) : []; // cut-ok: list of panel rows
+  const panel = picking ? pickPanel(picking, w) : Endpoints.isEndpointKind(adding?.tool) ? EP.keyAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
+  const kinds = adding && !picking ? kindLines(adding.tool, adding.label ?? '', false).slice(0, Endpoints.isEndpointKind(adding.tool) ? 2 : 1) : []; // cut-ok: list of panel rows
   if (panel) return { head, rows, foot: ['', ...kinds, ...panel], following, defaults };
   const all = t.all;
   const key = t.claude.length <= 1 && t.codex.length <= 1
@@ -4237,20 +4217,21 @@ export function whatsNewParts(list, { width = null, since = null, all = null } =
   return { head: [segLine([[news ?? every, null]]), ''], rows, foot: whatsNewKeys(width ?? 104) };
 }
 
+const WHATS_NEW_USAGE = { code: 2, text: 'usage: desk-q whats-new [--plain] | desk-q whats-new on <setting>' };
 // `desk-q whats-new`: the view's table under a What's new heading, as /desk-update shows it, leaving
-// the view's own record alone. `desk-q whats-new on <setting>` turns one on. -> { code, text }
+// the view's own record alone. `args` are the words after it. -> { code, text }
 export function whatsNewCommand(args) {
-  const words = args.filter((a) => a !== '--plain');
-  if (!words.length) {
-    const s = readSeen();
-    const p = whatsNewParts(withValues(newRows(s)), { since: s.opened });
-    return { code: 0, text: ["What's new", '', ...[...p.head, ...p.rows, ...p.foot].map(textOf)].join('\n').replace(/\n+$/, '') };
-  }
-  if (words[0] === 'on' && words.length === 2) {
-    const r = optIn(words[1]);
-    return { code: r.ok ? 0 : 1, text: r.said };
-  }
-  return { code: 2, text: 'usage: desk-q whats-new [--plain] | desk-q whats-new on <setting>' };
+  if (args.some((a) => a !== '--plain')) return WHATS_NEW_USAGE;
+  const s = readSeen();
+  const p = whatsNewParts(withValues(newRows(s)), { since: s.opened });
+  return { code: 0, text: ["What's new", '', ...[...p.head, ...p.rows, ...p.foot].map(textOf)].join('\n').replace(/\n+$/, '') };
+}
+// `desk-q whats-new on <setting>` turns it on. `args` are the words after `on`. -> { code, text }
+export function whatsNewOn(args) {
+  const [name, ...more] = args.filter((a) => a !== '--plain');
+  if (!name || more.length) return WHATS_NEW_USAGE;
+  const r = optIn(name);
+  return { code: r.ok ? 0 : 1, text: r.said };
 }
 
 // With accounts pinned, the lines under the key: that desk's sign-ins are its own, the selected
@@ -4355,9 +4336,9 @@ function holdCopy(h, g, now = Date.now()) {
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
     // Named by batch, since the base is one batch's: which one stalled, and why.
     case 'base': {
-      const whose = `${andList(g.map(batchName))}'s base`;
+      const whose = `${andList(g.map(batchName))}'s base`, credit = EP.baseCredit(r.q, now);
       if (/preview-build slot/.test(h.detail ?? '')) return { what: `${whose} sync is waiting for the preview-build slot.`, grey: true, then: `Nothing to do: it syncs once the slot frees, and claims the next free one after ${SLOT_FRONT_MS / 60000} minutes.` };
-      return r.q?.base_fix?.running
+      return credit ? { ...credit, what: `${whose} needs fixing before new work can start from it, and ${credit.what}` } : r.q?.base_fix?.running
         ? { what: `${whose} needs fixing before new work can start from it.`, grey: true, then: 'Nothing to do: a worker is fixing it.' }
         : { what: `${whose} cannot take the latest changes, so no new work starts from it.`, grey: false, then: 'Run /desk-needs-you in a Claude session.' };
     }
@@ -4553,10 +4534,10 @@ const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is rea
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
 const TRY_STATE = { starting: 'is starting', waiting: 'waits for a worker slot', running: 'is resolving it' };
 // A base sync a fix try holds (pass/batch-base.mjs base_sync_failing `f`), in one sentence; `when` is
-// the time it began, as the caller writes times.
-export function baseFailingText(f, when = null) {
+// the time it began, as the caller writes times, and `credit` the used-up credit that try waits for (EP.baseCredit).
+export function baseFailingText(f, when = null, credit = null) {
   return `${f.base} has not synced with ${f.source ?? 'the default branch'}${when ? ` since ${when}` : ''}: ` +
-    `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`;
+    `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${credit ? `waits: ${credit.what}` : `${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`}`;
 }
 // A red base's repair that has waited past the pass interval to start, in red: the merge driver merges
 // nothing into the base until it lands (queue-states.mjs repairWaitLine).
@@ -4585,7 +4566,7 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     // A pass with no ticket to start records no structured hold, so the fix's own reason, where it is
     // such a hold's words, is read as that hold.
     const spawnHold = (x) => (structured(x) && SPAWN_HOLDS.has(x.cause) ? x : null);
-    const h = ((x) => (x ? holdCopy(x, [r], now) : null))(spawnHold(s.hold) ?? (/^memory( harm)?:/.test(why) ? null : spawnHold(heldHoldOf(why))));
+    const h = EP.baseCredit(r.q, now) ?? ((x) => (x ? holdCopy(x, [r], now) : null))(spawnHold(s.hold) ?? (/^memory( harm)?:/.test(why) ? null : spawnHold(heldHoldOf(why))));
     // Below START_TRIES_MAX failed starts the pass tries again by itself; from it, the fix is the person's.
     if ((bs.failed ?? 0) >= START_TRIES_MAX) out.push(note(`${what}: its worker failed to start. `, 'Run /desk-needs-you in a Claude session.'));
     else if (/^no Claude login/.test(why)) out.push(note(`${what}: no signed-in Claude login may start it. `, 'Press 6 to switch subscription.'));
@@ -4599,9 +4580,9 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     // Its detail is the pass's own words for why it waited.
     out.at(-1).detail = clauses(why).map(tildeOf);
   } else if (r.q?.base_sync_failing?.base && !r.q.base_sync_stuck) {
-    // A base sync a fix try holds, from the pass that first met it: nobody's yet, so grey.
-    const f = r.q.base_sync_failing;
-    out.push({ ...greyNote(r.repo, `${r.batch != null ? `${batchName(r)}: ` : ''}${baseFailingText(f, f.since ? clock(f.since) : null)}`), detail: [tildeOf(String(f.why ?? ''))] });
+    // A base sync a fix try holds, from the pass that first met it: nobody's yet, so grey, but for used-up credit.
+    const f = r.q.base_sync_failing, credit = EP.baseCredit(r.q, now), text = `${r.batch != null ? `${batchName(r)}: ` : ''}${baseFailingText(f, f.since ? clock(f.since) : null, credit)}`;
+    out.push({ ...(credit ? note(`${text} `, credit.then) : greyNote(r.repo, text)), detail: [tildeOf(String(f.why ?? ''))] });
   }
   if (s.sessionToo) out.push(note('a session is also running this supervised batch. Close the session, or run: ', `desk-q ${r.repo} supervisor off`));
   if (s.driver && drivers.get(r.slug) === r) {
@@ -4956,7 +4937,7 @@ function leaseNotes(repos, now) {
     ? { tag: '▲ leases', sgr: WARN, text: [[`${capital(printable(e.message))}.`, null]], ...(reset ? { more: [[['Move it aside and start an empty one:', null]]], cmd: RESET_COMMAND } : {}) }
     : warnNote('▲ leases', `The leases could not be read: ${printable(String(e?.message ?? e))}.`));
   try {
-    for (const l of heldFile(['lease store'], () => peek({ env: LEASE_ENV, now: () => now })).filter((x) => overdue(x, now))) warn.push(stuckNote(l, repos, now));
+    for (const l of heldFile(['lease store'], () => peek({ env: LEASE_ENV, now: () => now, only: overdue })).filter((x) => overdue(x, now))) warn.push(stuckNote(l, repos, now));
   } catch (e) { broken(e, true); }
   let log;
   try { log = heldLog(); } catch (e) { broken(e, false); return { warn, trial }; }
@@ -5020,7 +5001,7 @@ export const clock = (t) => new Date(t).toTimeString().slice(0, 5);
 // A time, epoch ms, as a row says it: the clock today, else the day and the clock. `now` null is now.
 const todayOrDay = (t, now) => (new Date(t).toDateString() === new Date(now ?? Date.now()).toDateString() ? clock(t) : dayAndTime(t));
 // A usage limit's reset, epoch seconds.
-const resetsWhen = (s) => todayOrDay(s * 1000);
+export const resetsWhen = (s) => todayOrDay(s * 1000);
 // The interactive screen's `clock` is its time source, so the breadcrumb's time is read through this.
 const hhmm = clock;
 
@@ -5197,7 +5178,7 @@ function heldWords(r, key) {
 const PASS_HOLD_WORDS = { memory: 'waits for memory', lock: 'waits for the borrow lock', usage: 'waits for the usage limit', other: 'waits for a hold on every spawn' };
 function passSpawnHold(r, key) {
   const why = r.passLine?.held_by?.[key];
-  if (!Object.hasOwn(PASS_HOLD_WORDS, why)) return null;
+  if (!Object.hasOwn(PASS_HOLD_WORDS, why)) return EP.creditHold(r.q?.tickets?.[key]);
   const h = r.stall?.hold;
   const every = h && (why === 'memory' ? ['memory', 'harm'].includes(h.cause) : why === 'other' && !CAP_HOLDS.has(h.cause) && heldText(h));
   return { kind: why === 'memory' ? 'memory' : 'pass', text: every ? `held with every spawn by ${capWhy(h)}` : `${why === 'usage' ? `waits for ${limitName(r.q?.usage_hold?.type)}` : PASS_HOLD_WORDS[why]} (the last pass held it there)` };
@@ -6290,9 +6271,7 @@ export function resolveRepo(repos, word) {
   throw new Usage(`No repo "${word}". Set up here: ${repos.map((r) => r.word).join(', ')}.`);
 }
 
-const MOVES = ['up', 'down', 'top', 'bottom', 'move'];
 const SHIPS = ['ships', 'when'];
-const VERBS = ['show', ...MOVES, 'workers', 'supervisor', 'claim', 'set', 'ships', 'days'];
 const isWrite = (v) => v.kind === 'move' || v.kind === 'workers';
 // The changes to this computer, a repo or a follow check that print what they did, read back.
 const LOCAL_KINDS = ['claim', 'machine-set', 'row-set'];
@@ -6308,91 +6287,6 @@ export function quotedWords(words) {
     else out.push(w.length > 1 && w.startsWith('"') && w.endsWith('"') ? w.slice(1, -1) : w);
   }
   return open ? [...out, open.join(' ').replace(/^"/, '')] : out;
-}
-// `--days=<n>`'s whole number of days, PARKS_DAYS without it.
-function daysFlag(words) {
-  const f = words.find((a) => a.startsWith('--days='));
-  if (f == null) return PARKS_DAYS;
-  const n = /^--days=(\d+)$/.exec(f)?.[1];
-  if (!n || Number(n) < 1) throw new Usage(`${f} is not a number of days: give --days=<n>, n from 1.`);
-  return Number(n);
-}
-// The view a ships or days word names.
-const etaView = (word, slug) => ({ kind: word.toLowerCase() === 'days' ? 'days' : 'timeline', slug });
-
-// What the words name: a view, or a move or workers change. The one-shot command line and the
-// screen's ":" prompt read the same words.
-function target(repos, words) {
-  const [repoWord, verb, keyWord, ...extra] = words.filter((a) => !a.startsWith('--'));
-  if (!repoWord) return { kind: 'overview', all: words.includes('--all') };
-  if (repoWord.toLowerCase() === 'costs') {
-    if (keyWord) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q costs [<repo>].`);
-    return verb ? { kind: 'costs', ...costWord(repos, verb) } : { kind: 'costs' };
-  }
-  if (repoWord.toLowerCase() === 'levers') {
-    if (verb) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q levers [--plain].`);
-    return { kind: 'levers' };
-  }
-  if (repoWord.toLowerCase() === 'parks') {
-    if (keyWord) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q parks [<repo>] [--days=<n>].`);
-    return { kind: 'parks', slug: verb ? resolveRepo(repos, verb).slug : null, days: daysFlag(words) };
-  }
-  // `resolve <repo> <id> <option> [<text>]`: a needs-you item answered as /desk-needs-you records it.
-  if (repoWord.toLowerCase() === 'resolve') {
-    const [, , , pick, ...more] = words.filter((a) => !a.startsWith('--'));
-    if (!pick) throw new Usage('Which item, and which option? desk-q resolve <repo> <id> <option> ["<text>"]: the id as the Queue shows it, the option by its number or name.');
-    const r = resolveRepo(repos, verb);
-    return { kind: 'resolve', slug: r.id, word: r.word, key: keyWord, pick, text: more.join(' ').replace(/^"([\s\S]*)"$/, '$1') };
-  }
-  // `machine set <key>=<value>…`: values in this computer's machine profile, through desk-env machine set.
-  if (repoWord.toLowerCase() === 'machine') {
-    const pairs = words.filter((a) => !a.startsWith('--')).slice(2);
-    if (verb?.toLowerCase() !== 'set' || !pairs.length || pairs.some((p) => !/^[^=\s]+=/.test(p))) {
-      throw new Usage('Which value? desk-q machine set <key>=<value>, such as release-channel=early or memory-ceiling=12.');
-    }
-    return { kind: 'machine-set', pairs };
-  }
-  // `ships [<repo>]` and `days [<repo>]` read before a repo name, and `<repo> ships` after one.
-  if ([...SHIPS, 'days'].includes(repoWord.toLowerCase())) {
-    if (keyWord) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q ${repoWord.toLowerCase()} [<repo>].`);
-    return etaView(repoWord, verb ? resolveRepo(repos, verb).id : null);
-  }
-  const r = resolveRepo(repos, repoWord);
-  if (!verb) return { kind: 'repo', slug: r.id };
-  const unknown = () => new Usage(`Unknown command "${[verb, keyWord, ...extra].filter(Boolean).join(' ')}". Verbs: ${VERBS.join(', ')}.`);
-  if ([...SHIPS, 'days'].includes(verb)) { if (keyWord) throw unknown(); return etaView(verb, r.id); }
-  if (!VERBS.includes(verb)) throw unknown();
-  // The supervisor is the repo's, not its batch's, so a repo with no batch has one too.
-  if (verb === 'supervisor') {
-    if (extra.length || (keyWord != null && !['on', 'off', 'install'].includes(keyWord.toLowerCase()))) throw new Usage(`On, off, install or its status? desk-q ${r.repo} supervisor [on|off|install].`);
-    return { kind: 'supervisor', slug: r.slug, op: keyWord?.toLowerCase() ?? 'status' };
-  }
-  // A config row is the repo's, so a repo with no batch has them too.
-  if (verb === 'set') {
-    const values = quotedWords(words.filter((a) => !a.startsWith('--')).slice(3));
-    if (!keyWord || !values.length) throw new Usage(`Which row, and what value? desk-q ${r.repo} set <row> <value>: the row as desk-env ids names it, a value with spaces in double quotes, a list row's items one after another.`);
-    return { kind: 'row-set', slug: r.slug, row: keyWord, values };
-  }
-  if (r.error) throw new Usage(`${r.name}: queue unreadable: ${r.error}`);
-  if (!r.q) throw new Usage(`${r.name} has no batch yet.`);
-  if (verb === 'claim') {
-    if (!keyWord || extra.length !== 1) throw new Usage(`Which check, and for whom? desk-q ${r.word} claim <item> <session id or person>.`);
-    return { kind: 'claim', slug: r.id, word: r.word, item: keyWord, who: extra[0] };
-  }
-  if (verb === 'workers') {
-    if (keyWord == null) throw new Usage(`How many? desk-q ${r.word} workers <n>.`);
-    if (extra.length) throw unknown();
-    return { kind: 'workers', slug: r.id, n: keyWord };
-  }
-  if (!keyWord) throw new Usage(`Which ticket? desk-q ${r.word} ${verb} <KEY>${verb === 'move' ? ' <n>' : ''}.`);
-  const key = [keyWord, keyWord.toUpperCase()].find((k) => r.q.tickets?.[k]);
-  if (!key) throw new Usage(`${keyWord} isn't in ${r.name}'s queue.`);
-  if (verb === 'move') {
-    if (extra.length !== 1) throw new Usage(`Which position? desk-q ${r.word} move ${key} <n>.`);
-    return { kind: 'move', slug: r.id, key, verb, to: extra[0] };
-  }
-  if (extra.length) throw unknown();
-  return verb === 'show' ? { kind: 'ticket', slug: r.id, key } : { kind: 'move', slug: r.id, key, verb };
 }
 
 // ---- changes -----------------------------------------------------------------------------------
@@ -6468,7 +6362,7 @@ function setWorkers(repos, r, word) {
 // One confirmation line, or a Usage refusal that says what to do instead.
 function apply(repos, v) {
   const r = repos.find((x) => x.id === v.slug);
-  if (v.kind === 'supervisor') return v.op === 'install' ? supervisorInstall(r) : supervisor(r, v.op);
+  if (v.kind === 'supervisor') return SUPERVISOR[v.op](r);
   if (v.kind === 'claim') return claimItem(r, v);
   if (v.kind === 'machine-set') return machineSet(v.pairs);
   if (v.kind === 'row-set') return rowSet(r, v);
@@ -6590,22 +6484,28 @@ function supervisorState(r, run = supervisorRunner(r)) {
   return s;
 }
 
-// `on` and `off` say what changed in one line; a refusal or a failure says nothing changed.
-function supervisor(r, op) {
+// The repo's supervisor as it is, and what runs its commands: refused where this computer can have none.
+function supervisorNow(r) {
   const no = noSupervisor();
-  if (no) {
-    if (op === 'status') return `${r.name}: no supervisor. ${no.replace(' Nothing changed.', '')}`;
-    throw new Usage(no);
-  }
+  if (no) throw new Usage(no);
   const run = supervisorRunner(r);
-  const was = supervisorState(r, run);
-  if (op === 'status') {
+  return { run, was: supervisorState(r, run) };
+}
+
+// What each `<repo> supervisor` word runs. `on` and `off` say what changed in one line; a refusal or a
+// failure says nothing changed.
+const SUPERVISOR = {
+  status(r) {
+    const no = noSupervisor();
+    if (no) return `${r.name}: no supervisor. ${no.replace(' Nothing changed.', '')}`;
+    const { was } = supervisorNow(r);
     const state = { loaded: `on: installed and loaded, a pass every ${was.every}s`,
       installed: `installed but not loaded, so no passes run. Turn it on: desk-q ${r.name} supervisor on`,
       none: `off: not installed. Turn it on: desk-q ${r.name} supervisor on` }[was.state];
     return `${r.name}: the supervisor is ${state}.\n${was.last ? `Last log line: ${was.last}` : 'No supervisor log yet.'}`;
-  }
-  if (op === 'on') {
+  },
+  on(r) {
+    const { run, was } = supervisorNow(r);
     if (was.state === 'loaded') return `${r.name}: the supervisor is already on, a pass every ${was.every}s. Nothing changed.`;
     const s = turnOn(was, run);
     if (s.code !== 0) {
@@ -6613,12 +6513,16 @@ function supervisor(r, op) {
     }
     const every = /every (\d+)s/.exec(s.out.join(' '))?.[1];
     return `${r.name}: supervisor on. It runs a pass ${every ? `every ${every}s ` : ''}and at login, for a batch handed over at Stage 4.`;
-  }
-  if (was.state === 'none') return `${r.name}: the supervisor is already off. Nothing changed.`;
-  const s = run('uninstall');
-  if (s.code !== 0) throw new Usage(`${r.name}: the supervisor could not be turned off: ${s.err}. It is still ${was.state === 'loaded' ? 'on' : 'installed'}.`);
-  return `${r.name}: supervisor off. No further passes run, and running workers carry on to their end (so does a merge driver it started).`;
-}
+  },
+  off(r) {
+    const { run, was } = supervisorNow(r);
+    if (was.state === 'none') return `${r.name}: the supervisor is already off. Nothing changed.`;
+    const s = run('uninstall');
+    if (s.code !== 0) throw new Usage(`${r.name}: the supervisor could not be turned off: ${s.err}. It is still ${was.state === 'loaded' ? 'on' : 'installed'}.`);
+    return `${r.name}: supervisor off. No further passes run, and running workers carry on to their end (so does a merge driver it started).`;
+  },
+  install: (r) => supervisorInstall(r),
+};
 
 // ---- a repo's and this computer's own changes ---------------------------------------------------
 const BIN = dirname(fileURLToPath(import.meta.url));
@@ -6732,6 +6636,7 @@ export async function settledRun(argv, opts) {
   holdReads();
   try {
     prefetch(savedReads(key));
+    await primeFiles(scopeWord(argv));
     await readsLanded();
     const out = await settle(() => run(argv, opts));
     saveReads(key, askedKeys());
@@ -6816,4 +6721,4 @@ export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicSh
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   BAR, agoShort, couldNotOpen, fitRuns, plural, systemOpener, openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
-  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns, barRun, barSegs, hasWindow, listedSubs, tailSegs, usageSgr, windowRead };
+  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns, HUE, bold, kindLines, stepLines, barRun, barSegs, hasWindow, listedSubs, tailSegs, usageSgr, windowRead };

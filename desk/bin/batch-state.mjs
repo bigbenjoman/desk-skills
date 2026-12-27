@@ -37,6 +37,8 @@ import {
   attachArchive,
   keys as keysIn,
   mergedPrs,
+  readArchive,
+  readArchiveSeen,
 } from './queue-store.mjs';
 import { utc } from './utc.mjs';
 import {
@@ -103,12 +105,13 @@ export function statePath(stateDir, name, key) {
 }
 // The two every script reads: the batch queue and a ticket's triage record. A queue's archived tickets
 // are found by key behind its live ones (queue-store.mjs attachArchive).
-export const readQueue = (path) => attachArchive(readJsonOrRefuse(path,
-  `restore it, or re-create ${path} (queue.mjs init <batch-name>, then re-seed it with plan-batch.mjs) — refusing to read it as an empty batch`), path);
+const readQueueWith = (path, archive) => attachArchive(readJsonOrRefuse(path,
+  `restore it, or re-create ${path} (queue.mjs init <batch-name>, then re-seed it with plan-batch.mjs) — refusing to read it as an empty batch`), path, archive);
+export const readQueue = (path) => readQueueWith(path, readArchive);
 // readQueue's answer, parsed again only once the queue or its archive changes (parse-cache.mjs), for a
 // caller that only reads it: every caller shares the one object, so it must never be changed or written.
 // `read` is a reader giving the same answer with its own refusal (desk-q's).
-export const readQueueSeen = (path, read = readQueue) => parsedFile('queue', [path, archivePath(path)], () => read(path));
+export const readQueueSeen = (path, read = (p) => readQueueWith(p, readArchiveSeen)) => parsedFile('queue', [path, archivePath(path)], () => read(path));
 export const readTriage = (stateDir, t) => readJsonOrRefuse(statePath(stateDir, 'triage', t), `re-run triage.sh ${t}`);
 // readTriage's answer, parsed again only once the record changes (parse-cache.mjs): desk-q's and the wait
 // graph's one reader, so both share the one answer. Throws as readTriage does; never change what it returns.

@@ -6,9 +6,9 @@
 //   node memory-digest.mjs <memory dir> [--log <worker log>]
 //       prints the brief's digest section (nothing when there is no index), and with --log appends
 //       one {"type":"desk_memory_digest",…} line to that log
-import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export const DIGEST_CAP = 6144;
 const DIGEST_EVENT = 'desk_memory_digest';
@@ -46,10 +46,7 @@ ${kept.join('\n')}`;
 export const digestLine = (d, at = new Date()) =>
   `${JSON.stringify({ type: DIGEST_EVENT, bytes: d.bytes, entries: d.entries, kept: d.kept, cut: d.cut, at: at.toISOString() })}\n`;
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const i = args.indexOf('--log');
   const log = i >= 0 ? args[i + 1] : null;

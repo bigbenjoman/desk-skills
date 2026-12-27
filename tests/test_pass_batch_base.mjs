@@ -1,8 +1,12 @@
 // suite: pass phase: the batch base sync and its baseline checks (the decisions, run through the generator runner)
 // layer: L1
+// covers: desk/bin/pass/batch-base.mjs desk/bin/pass/sync-hold.mjs desk/bin/pass/sync-hold-run.mjs
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideBaseSync, decideBaseline } from '../desk/bin/pass/batch-base.mjs';
 import { registryView } from '../desk/bin/pass/shared.mjs';
+import { endpointLimitLine } from '../desk/bin/usage-limit.mjs';
+import { SYNC_HOLD_MS, prAtHead } from '../desk/bin/pass/sync-hold.mjs';
+import { syncHoldReads } from '../desk/bin/pass/sync-hold-run.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -25,9 +29,9 @@ const snap = (queue = {}, fields = {}) => ({
 const READS = {
   behind: 3, worktree: { ok: true, path: WT, made: false }, sync: { ok: true, merged: 3 }, 'origin-sha': (a) => (a.branch === 'main' ? SRC : HEAD),
   'note-conflict': null, 'fix-log': { raw: Buffer.alloc(0), text: '', recent: false, bytes: 0 }, 'end-try': null, 'fix-login': { dir: '/login' }, lifted: false,
-  landed: false,
+  landed: false, 'merges-clean': null, 'head-pushed': null, 'must-be-current': null,
 };
-const WRITES = ['report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline', 'stop-row', 'taken'];
+const WRITES = ['catch-up', 'report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline', 'stop-row', 'taken'];
 function drive(decide, s, answers = {}, reads = READS, writes = WRITES) {
   const handlers = Object.fromEntries([...Object.keys(reads), ...writes].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : reads[type];
@@ -230,7 +234,7 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   const atHead = sync(snap({ gate, base_fix: { tries: [], running: null, port: null, start: start1 } }, { fixRoom: false, noFixRoom: why }), { sync: { ok: true, merged: 0 } });
   t('DS-1034 a gate conflict still at the base\'s head keeps its start counting', j(batchWrites(atHead)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { ...start1, passes: 2 } })}`]));
   const checkStart = sync(snap({}, { fixRoom: false, noFixRoom: why }), { sync: { ok: false, reason: 'check', files: [], check: { command: 'make check', output: 'a' } } });
-  t('DS-1034 a merged-tree fix\'s start names its check', j(fixWrites(checkStart)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { try: 1, files: [], check: 'make check', since: start1.since, passes: 1, failed: 0, why } })}`]));
+  t('DS-1034 a merged-tree fix\'s start names its check', j(fixWrites(checkStart)), j([`base_fix=${j({ tries: [], running: null, port: null, start: { try: 1, files: [], check: 'make check', head: HEAD, since: start1.since, passes: 1, failed: 0, why } })}`]));
   const failedOut = { tries: [], running: null, port: null, start: { ...start1, passes: 3, failed: 3, why: 'failed its spawn: no seat' } };
   const person = sync(snap({ feature: true, base_fix: failedOut }), { sync: conflict });
   t('DS-1034 AC2 three failed starts are the person\'s, naming the files and why', waiting(person)[0],
@@ -420,6 +424,44 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1219 negative: a dry run writes no stop row', types(sync(snap({ base_fix: running }, { dry: true, repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 })).includes('stop-row'), false);
   t('DS-1057 AC4 the batch shows a usage item naming the limit', own.some((a) => a.type === 'report' && a.list === 'stalled' && a.line.includes('weekly')), true);
   t('DS-1057 AC4 and its line names the limit, not a try still merging', j([lines(own).some((l) => l.includes('is merging')), lines(own).some((l) => l.includes('exited at the weekly usage limit') && l.includes('on login login-4') && l.includes(', and no other login takes new work: it resumes its own session there once the limit lifts'))]), '[false,true]');
+  // One gone at its Token Pass credit limit, on the repo's pin, by that pin's start gate.
+  {
+    const RESET = Math.floor(NOW / 1000) + 23 * 86400;
+    const creditLog = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 403, result: 'API Error: 403' })}\n${endpointLimitLine('vercel-token-pass', RESET)}\n`;
+    const log = { 'fix-log': { raw: Buffer.from(creditLog), text: creditLog, recent: false, bytes: creditLog.length } };
+    const onPin = { ...running, go: { key_file: '/k/tp', label: '#2 Token Pass' } };
+    const PIN = { key_file: '/k/tp', why: 'at its credit limit', resetsAt: RESET, moved: false };
+    const at = (pin, bf = onPin, fields = {}) => sync(snap({ base_fix: bf }, { repoLogin: null, pin, ...fields }), { ...log, 'end-try': endedMoved, sync: conflict });
+    const end = at({ ...PIN, moved: true }).find((a) => a.type === 'end-try');
+    t('DS-1959 AC1 with new work on the base moved, its try ends unspent on its worktree, and no login is noted at a limit',
+      j([end?.extra, end?.path, end?.left ?? null, end?.outcome.endsWith('on #2 Token Pass, which new work has moved off, so it ends')]), j([{ usage_moved: true }, WT, null, true]));
+    const MARK = { type: 'credit:vercel-token-pass', resets_at: RESET };
+    const waits = at(PIN);
+    t('DS-1959 AC3 with nowhere to move it waits, marked with the credit and its reset', j([types(waits).includes('end-try'), state(waits).bf.usage_paused, state(waits).baseFixResume]), j([false, MARK, null]));
+    t('DS-1959 AC3 and holds no login of the batch', j(['usage-hold', 'usage-stop', 'lifted'].map((x) => types(waits).includes(x))), '[false,false,false]');
+    const back = { ...PIN, why: null, resetsAt: null }, parked = { ...onPin, usage_paused: MARK };
+    const resumes = (...a) => !!state(at(...a)).baseFixResume;
+    t('DS-1959 AC3 the credit back, it resumes where a base worker has room', j([resumes(back, parked), resumes(back, parked, { fixRoom: false }), resumes(back, onPin, { fixRoom: false })]), '[true,false,true]');
+    const unread = { registry: registryView({ why: 'x' }) };
+    const blind = at(back, parked, unread);
+    t('with the session registry unread, one that waits keeps its mark and does not resume', j([state(blind).bf.usage_paused, state(blind).baseFixResume, types(blind).includes('end-try')]), j([MARK, null, false]));
+    const late = at(PIN, { ...parked, log_bytes: creditLog.length, idle_passes: 5 }, { ...unread, now: NOW + 40 * 86400_000 });
+    t('nor is it wedged by its quiet passes once its reset has passed', j([types(late).includes('end-try'), state(late).bf.usage_paused]), j([false, MARK]));
+    // One the maintenance window stopped, its log holding no limit.
+    const TPM = { model: 'vercel-token-pass/zai/glm-5.3' };
+    const stopped = { ...onPin, ...TPM, go: { ...onPin.go, ...TPM }, resume: 'maintenance' };
+    const windowOf = (pin, bf = stopped, text = '', fields = {}) => sync(snap({ base_fix: bf }, { repoLogin: null, pin, ...fields }), { 'fix-log': { raw: Buffer.from(text), text, recent: false, bytes: text.length }, 'end-try': endedMoved, sync: conflict });
+    const LIMIT = { ...PIN, kind: 'limit' };
+    const endOf = (as) => as.find((a) => a.type === 'end-try');
+    t('stopped for the window, its repo on another subscription now: it ends unspent', j(endOf(windowOf({ ...back, key_file: '/k/other' }))?.extra), j({ usage_moved: true }));
+    t('its credit fine, or its key refused, it resumes as before', j([back, { ...PIN, kind: 'key' }].map((p) => state(windowOf(p)).baseFixResume?.clear)), j([{ resume: null }, { resume: null }]));
+    t('one on another provider than the pin resumes as before', j(state(windowOf(LIMIT, { ...stopped, model: 'opencode-go/x', go: { key_file: '/k/go', model: 'opencode-go/x' } })).baseFixResume?.clear), j({ resume: null }));
+    t('one that had finished ends as finished', endOf(windowOf({ ...LIMIT, moved: true }, stopped, done))?.outcome, 'finished: pushed');
+    const refused = state(windowOf({ ...PIN, kind: 'key', resetsAt: null }, { ...stopped, usage_paused: MARK }));
+    t('one waiting so keeps its mark with its key refused since, and does not resume', j([refused.bf.usage_paused, refused.baseFixResume]), j([MARK, null]));
+    t('DS-1959 AC5 one whose session still runs is left as it was', j([types(at({ ...PIN, moved: true }, onPin, liveReg)).includes('end-try'), state(at(PIN, onPin, liveReg)).bf.usage_paused]), '[false,true]');
+    t('DS-1959 AC1 one whose repo codes on another subscription now ends too', at({ ...back, key_file: '/k/other' }).find((a) => a.type === 'end-try')?.extra.usage_moved, true);
+  }
   // DS-1127 AC3: an epic PR review or promotion check try gone at a limit on a login new work moved off
   // ends too, spending none (base-fix.mjs prTryCall then starts the next try at the same head).
   for (const kind of ['review', 'checks']) {
@@ -471,10 +513,10 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
 }
 
 // The baseline checks.
-const BL_READS = { heads: { head: HEAD, origin: HEAD }, dirty: false, install: 0, restore: false, record: { checks: { typecheck: [{ ok: true, count: 2 }], lint: [] } } };
-const BL_WRITES = ['report', 'base-line', 'drop-baseline'];
+const BL_READS = { heads: { head: HEAD, origin: HEAD }, dirty: false, install: 0, restore: false, record: { checks: { typecheck: [{ ok: true, count: 2 }], lint: [] } }, changes: [{ status: 'M', path: 'src/a.ts' }], 'lint-memory': { refused: null } };
+const BL_WRITES = ['report', 'base-line', 'drop-baseline', 'lint-memory-back', 'defer-baseline'];
 const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
-  base: 'feat/x', path: WT, prior: { base: 'feat/x', sha: 'e'.repeat(40) }, checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, checksError: null, install: [], dry: false, ...fields,
+  base: 'feat/x', path: WT, prior: { base: 'feat/x', sha: 'e'.repeat(40) }, checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, checksError: null, related: [], install: [], dry: false, ...fields,
 }, answers, BL_READS, BL_WRITES);
 {
   const moved = baseline({}, { heads: { head: HEAD, origin: 'f'.repeat(40) } });
@@ -488,10 +530,23 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   t('saying which', waiting(inst)[0].includes(': config §4 Install (npm ci) failed there with exit 1 — '), true);
   const rec = baseline({ install: [{ dir: '.', cmd: 'npm ci' }] }, { restore: true });
   t('a base that moved is recorded at its head, then put back', j(types(rec)), j(['heads', 'dirty', 'install', 'record', 'restore', 'base-line']));
-  t('the record is of the parsed checks', j(rec.find((a) => a.type === 'record')), j({ type: 'record', checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, sha: HEAD }));
+  t('the record is of the parsed checks', j(rec.find((a) => a.type === 'record')), j({ type: 'record', checks: { typecheck: [{ dir: '.', cmd: 'tsc' }], lint: [] }, sha: HEAD, lint: [] }));
   t('and said', lines(rec)[0].startsWith('baseline: recorded feat/x at aaaaaaaaaaaa: ') && lines(rec)[0].endsWith(' (the checks changed files in the base worktree; put back)'), true);
   t('a base recorded at its head already is left as it is', j(types(baseline({ prior: { base: 'feat/x', sha: HEAD } }))), j(['heads']));
-  t('a dry run says it would record', j(lines(baseline({ dry: true }))), j(['baseline (dry run): would record feat/x at aaaaaaaaaaaa']));
+  const lint = [{ dir: '.', cmd: 'eslint .' }];
+  const linted = { checks: { typecheck: [], lint }, related: [{ dir: '.', cmd: 'eslint' }], install: [{ dir: '.', cmd: 'npm ci' }],
+    prior: { base: 'feat/x', sha: 'e'.repeat(40), checks: { lint: [{ ...lint[0], ok: true, tool: 'eslint', count: 0, errors: {} }] } } };
+  const ok = baseline(linted);
+  t('DS-1679 AC1 a lint reserves its memory before the install, and gives it back once recorded', j(types(ok)),
+    j(['heads', 'dirty', 'changes', 'lint-memory', 'install', 'record', 'lint-memory-back', 'restore', 'base-line']));
+  t('DS-1679 AC2 it is of the files changed since the record', j(ok.find((a) => a.type === 'record').lint[0].runs), j(['eslint src/a.ts']));
+  const wait = baseline(linted, { 'lint-memory': { refused: 'held by T-9' } });
+  t('DS-1679 AC1 with no memory the record is put off, not dropped, and nothing runs', j(types(wait)), j(['heads', 'dirty', 'changes', 'lint-memory', 'defer-baseline', 'base-line']));
+  t('DS-1679 AC1 saying who holds it', lines(wait)[0], 'baseline: deferred for feat/x at aaaaaaaaaaaa: held by T-9; a later pass records it, and until then workers run the full Typecheck and Lint');
+  t('DS-1679 a failed install gives the memory back', types(baseline(linted, { install: 1 })).includes('lint-memory-back'), true);
+  t('DS-1679 a change no lint reads reserves nothing', types(baseline(linted, { changes: [{ status: 'M', path: 'docs/a.md' }] })).includes('lint-memory'), false);
+  t('DS-1679 a deferred record is taken again at the same head', types(baseline({ ...linted, prior: { ...linted.prior, sha: HEAD, deferred: { sha: HEAD } } })).includes('record'), true);
+  t('a dry run says it would record',j(lines(baseline({ dry: true }))), j(['baseline (dry run): would record feat/x at aaaaaaaaaaaa']));
 }
 
 // A stuck base sync on needs-you is read again by every pass, with no ticket to spawn and the
@@ -510,6 +565,105 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   t('DS-1538 AC1 and puts nothing on needs-you', j(batchWrites(moved)), j(['base_sync_stuck=null']));
   const still = { ok: false, reason: 'error', why: `${stuck.why}; PR #4067 merged feat/x into main at 2026-12-08T10:00:00Z, and 1 of them are newer than that merge: 0123456789ab after the merge` };
   t('DS-1538 AC2 a commit newer than the merge keeps the item, naming it', written(sync(idle, { behind: 0, sync: still }), 'base_sync_stuck')?.why, still.why);
+}
+
+// DS-1980: a sync that is due waits while the base's own open PR has its checks queued, running or passed.
+{
+  const MIN = 60_000;
+  const check = (name, status, conclusion = null) => ({ name, status, conclusion, runId: '1', workflow: 'CI' });
+  const pr = (checks, view = {}) => prAtHead({ pr: 7, state: 'OPEN', isDraft: false, head: HEAD, checks, ...view }, { lists: { required: ['tests', 'desk-review'], advisory: [] }, stateChecks: [{ name: 'desk-review' }] });
+  const queued = [check('tests', 'queued')], running = [check('tests', 'in_progress')], passed = [check('tests', 'completed', 'success')];
+  // An epic PR out for merge, its head pushed 10 minutes ago, main 3 commits on.
+  const held = (openPr, { queue = {}, fields = {}, ...answers } = {}) =>
+    sync(snap(queue, { willSpawn: false, epicOpen: true, openPr, ...fields }), { 'merges-clean': true, 'head-pushed': NOW - 10 * MIN, 'must-be-current': false, ...answers });
+  const syncs = (as) => types(as).includes('sync');
+  for (const [name, checks] of [['queued', queued], ['running', running], ['passed', passed]]) {
+    t(`DS-1980 AC1 a PR with its checks ${name} at its head is not synced when main moves`, syncs(held(pr(checks))), false);
+  }
+  t('DS-1980 AC1 the report says why and until when', lines(held(pr(running)))[0],
+    'base sync: held until 2026-11-18 12:50 UTC, since merging main into feat/x would restart PR #7\'s checks, which are queued or running at its head aaaaaaaaaaaa; it syncs sooner if the PR conflicts with main or a required check fails — spawning carries on from the base as it stands (feat/x is 3 commit(s) behind main, within the 20 it may lag)');
+  t('DS-1980 AC1 and of checks that finished', lines(held(pr(passed)))[0].includes('PR #7\'s checks, which have finished with no required one failed at its head'), true);
+  t('DS-1980 AC1 a park waiting on the base is told why too, and nothing is written', j([state(held(pr(running))).baseNotSynced, batchWrites(held(pr(running)))]), j(['held until 2026-11-18 12:50 UTC for PR #7\'s checks', []]));
+  t('DS-1980 AC1 a feature batch\'s promotion PR is held as an epic PR is', j([true, false].map((feature) => syncs(held(pr(running), { queue: { feature }, fields: { willSpawn: true, epicOpen: false } })))), '[false,false]');
+  t('DS-1980 AC1 a review gate that failed is no reason to sync: a new head only puts it off', syncs(held(pr([...running, check('desk-review', 'completed', 'failure')]))), false);
+  t('DS-1980 AC1 nor is a check no config requires', syncs(held(pr([...running, check('Vercel', 'completed', 'failure')]))), false);
+
+  t('DS-1980 AC2 a PR in conflict syncs', syncs(held(pr(running), { 'merges-clean': false })), true);
+  for (const c of ['failure', 'cancelled']) t(`DS-1980 AC2 one whose required check reads ${c} syncs`, syncs(held(pr([check('tests', 'completed', c), check('lint', 'in_progress')]))), true);
+  // The records an earlier sync left: a merged-tree check's failure at `head`, and a conflict or failed push.
+  const [tree, OLD] = [{ command: 'make check', output: 'x' }, 'e'.repeat(40)];
+  const failedAt = (head) => [{ base_fix: { tries: [{ try: 1, head, check: tree, outcome: 'parked: x' }], running: null, port: null } }, { base_fix: { tries: [], running: null, start: { try: 1, check: tree.command, head } } },
+    { base_sync_stuck: { since: 'x', check_head: head } }, { gate: { state: 'failed', conflict: [], tree_check: tree, sha: head } }];
+  const conflicts = [{ base_fix: { tries: [{ try: 1, head: HEAD, outcome: 'parked: x' }], running: null, port: null } }, { base_fix: { tries: [], running: null, start: { try: 1, files: ['a'] } } },
+    { base_sync_stuck: { since: 'x' } }, { gate: { state: 'failed', conflict: ['a'], sha: HEAD } }];
+  const each = (queues) => j(queues.map((queue) => syncs(held(pr(running), { queue }))));
+  t('DS-1980 AC2 so does one whose merge failed the merged-tree check at its head', each(failedAt(HEAD)), '[true,true,true,true]');
+  t('DS-1980 AC1 one that failed it at an older head is held', each(failedAt(OLD)), '[false,false,false,false]');
+  t('DS-1980 AC1 a conflict or failed push on record does not end the hold of a PR that merges cleanly now', each(conflicts), '[false,false,false,false]');
+  t('DS-1980 the hold drops only a fix due to start, which the promotion owner reads as an open conflict', j(conflicts.map((queue) => batchWrites(held(pr(running), { queue })))), j([[], ['base_fix=null'], [], []]));
+  const dueAfter = held(pr(running), { queue: { base_fix: { ...conflicts[0].base_fix, start: { try: 2, files: ['a'] } } } });
+  t('DS-1980 it keeps the tries spent, for this pass and the next', j([fixWrites(dueAfter), state(dueAfter).bf]), j([[`base_fix=${j(conflicts[0].base_fix)}`], conflicts[0].base_fix]));
+  t('DS-1980 and a dry run drops nothing', batchWrites(held(pr(running), { queue: conflicts[1], fields: { dry: true } })).length, 0);
+  const settled = state(held(pr(running), { queue: conflicts[3] }));
+  t('DS-1980 AC1 nor does the base gate\'s conflict start a fix worker, whose push would restart the checks', j([settled.baseFix, settled.gateConflict]),
+    j([null, { worker: true, line: 'it merges cleanly now, and the base syncs once its hold for PR #7\'s checks ends' }]));
+  const live = held(pr(running), { queue: { base_fix: { tries: [{ try: 1, head: HEAD }], running: 'sid-1', port: null } }, fields: { registry: { read: false, liveSids: new Set() } } });
+  t('DS-1980 AC1 a running fix worker is reported as before, and nothing syncs', j([syncs(live), lines(live).some((l) => l.includes('is merging main into feat/x'))]), '[false,true]');
+  const noCheck = written(sync(snap({}, { conflictPerm: 'no' }), { sync: { ok: false, reason: 'check', files: [], check: tree } }), 'base_sync_stuck');
+  t('DS-1980 AC2 a check failure left to the person records the head it failed at', noCheck?.check_head, HEAD);
+
+  t('DS-1980 AC3 it is held to the minute before the limit, and synced at it', j([SYNC_HOLD_MS - MIN, SYNC_HOLD_MS].map((ago) => syncs(held(pr(running), { 'head-pushed': NOW - ago })))), '[false,true]');
+  t('DS-1980 AC3 the limit is 60 minutes', SYNC_HOLD_MS, 60 * MIN);
+  t('DS-1980 AC3 a head whose push time cannot be read is not held, since nothing would end the hold', syncs(held(pr(running), { 'head-pushed': null })), true);
+
+  t('DS-1980 AC4 a default branch that needs the PR up to date syncs', syncs(held(pr(running), { 'must-be-current': true })), true);
+  t('DS-1980 AC4 one whose protection could not be read is held, up to the limit', syncs(held(pr(running), { 'must-be-current': null })), false);
+
+  for (const feature of [false, true]) {
+    const mode = feature ? 'in feature mode' : 'outside it';
+    const near = held(pr(running), { queue: { feature }, fields: { willSpawn: true }, behind: 20 });
+    t(`DS-1980 AC5 within the lag a ticket still starts from the base as it stands (${mode})`, j([state(near).baseHold, state(near).baseLag, syncs(near)]), '[false,null,false]');
+    const far = held(pr(running), { queue: { feature }, fields: { willSpawn: true }, behind: 21 });
+    t(`DS-1980 AC5 past it new starts wait, and the sync is still held (${mode})`, j([state(far).baseHold, state(far).baseLag, syncs(far)]), j([true, 'feat/x is 21 commit(s) behind main, more than the 20 it may lag', false]));
+    t(`DS-1980 AC5 and the line says so (${mode})`, lines(far)[0].endsWith('feat/x is 21 commit(s) behind main, more than the 20 it may lag and still spawn, so nothing spawns this pass'), true);
+  }
+  t('DS-1980 AC5 the baseline is taken of origin\'s base, which the worktree is moved to first', j(types(held(pr(running), { fields: { willSpawn: true, baselineOn: true } })).slice(-2)), j(['catch-up', 'baseline']));
+
+  for (const [name, openPr] of [['no PR open', null], ['a PR no check has reported on', pr([])], ['a draft whose checks were all skipped', pr([check('tests', 'completed', 'skipped')], { isDraft: true })], ['checks read at another head', pr(running, { head: 'd'.repeat(40) })], ['a closed PR', pr(running, { state: 'CLOSED' })]]) {
+    t(`DS-1980 with ${name} it syncs as before`, syncs(held(openPr)), true);
+  }
+  t('DS-1980 a base already current is not held', lines(held(pr(running), { behind: 0 })).some((l) => l.includes('held until')), false);
+
+  // The five times main reached #2813's branch on 26 December 2026, passes every 5 minutes, a run taking 35.
+  const at = (hm) => Date.parse(`2026-12-26T${hm}:00.000Z`);
+  const moves = ['13:02', '13:14', '13:39', '14:16', '14:37'].map(at);
+  const RUN = 35 * MIN;
+  const replay = (hold) => {
+    let pushed = at('12:55'), behind = 0, seen = 0;
+    const cut = [];
+    for (let now = at('12:55'); now <= at('15:30'); now += 5 * MIN) {
+      while (moves[seen] <= now) { seen += 1; behind += 1; }
+      const busy = now - pushed < RUN;
+      const as = sync(snap({}, { now, willSpawn: false, epicOpen: true, openPr: hold ? pr(busy ? running : passed) : null }), { behind, 'merges-clean': true, 'head-pushed': pushed, 'must-be-current': false, sync: { ok: true, merged: behind } });
+      if (syncs(as) && behind) { if (busy) cut.push(now); pushed = now; behind = 0; }
+    }
+    return cut.length;
+  };
+  t('DS-1980 the merges of 26 December cancel no run of the PR', replay(true), 0);
+  t('DS-1980 where without the hold they cancel several', replay(false) >= 3, true);
+}
+
+// DS-1980: the reads behind the hold.
+{
+  const calls = [];
+  const reads = (answer) => syncHoldReads({ shOut: (cmd, args) => { calls.push([cmd, ...args].join(' ')); return answer(cmd, args); }, main: '/repo', repo: 'acme/widgets', base: 'feat/x', source: 'main', protectionRow: () => null });
+  const merges = (r) => reads(() => r)['merges-clean']();
+  t('DS-1980 a merge exits 0 clean, 1 on a conflict, and anything else is unread', j([merges({ ok: true, out: 'tree' }), merges({ ok: false, code: 1 }), merges({ ok: false, code: 128 })]), '[true,false,null]');
+  const pushed = (activity) => reads((cmd) => (cmd === 'gh' ? activity : { ok: true, out: '1000' }))['head-pushed']({ sha: HEAD });
+  t('DS-1980 the push is timed by GitHub\'s record of it', pushed({ ok: true, out: j([{ after: SRC, timestamp: '2026-12-26T14:00:00Z' }, { after: HEAD, timestamp: '2026-12-26T13:00:00Z' }]) }), Date.parse('2026-12-26T13:00:00Z'));
+  t('DS-1980 asked of the base\'s ref', calls.some((c) => c.startsWith('gh api repos/acme/widgets/activity?ref=refs%2Fheads%2Ffeat%2Fx&')), true);
+  t('DS-1980 and by the commit where that names no push of it or cannot be read', j([pushed({ ok: true, out: '[]' }), pushed({ ok: false, out: 'HTTP 502' })]), '[1000000,1000000]');
+  t('DS-1980 neither read is unread, never 1970', reads(() => ({ ok: false, out: '' }))['head-pushed']({ sha: HEAD }), null);
 }
 
 // AC5: the decisions start no process, call no git, gh or Jira, and write nothing, the queue included.

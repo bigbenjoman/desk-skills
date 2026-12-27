@@ -45,9 +45,9 @@
 //                                               bucket), 0 where nothing holds it; the merge driver waits it
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { tryLock, unlock, withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { splitHttp } from './http-answer.mjs';
 // Not gh-calls.mjs, which loads this from inside its own top-level await: its caller passes the
@@ -678,12 +678,11 @@ export function refusalLines(probes) {
   return lines;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) {
-  const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'report' && rest.every((a) => a === '--no-refresh')) {
+const usage = () => { console.error('usage: gh-budget.mjs report [--no-refresh] | refresh <resource> | hold-left'); process.exitCode = 2; };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  async report(rest) {
+    if (!rest.every((a) => a === '--no-refresh')) return usage();
     const root = mirrorRoot();
     if (!rest.includes('--no-refresh')) {
       const C = await import('./gh-calls.mjs');
@@ -691,17 +690,22 @@ if (isMain) {
       for (const resource of SHOWN) await ensure({ identity: C.identityOf(), resource, root, env, gh: C.realGh(env) });
     }
     console.log(reportLines(readBudget(root), { now: Date.now(), down: mirrorDown({ root }) }).join('\n'));
-  } else if (cmd === 'refresh' && rest.length === 1) {
+  },
+  async refresh(rest) {
+    if (rest.length !== 1) return usage();
     const C = await import('./gh-calls.mjs');
     const env = { ...process.env, PATH: C.shimmedPath(process.env.PATH, false) };
     await ensure({ identity: C.identityOf(env), resource: rest[0], root: mirrorRoot(env), env, gh: C.realGh(env) });
-  } else if (cmd === 'hold-left' && rest.length === 0) {
+  },
+  async 'hold-left'(rest) {
+    if (rest.length) return usage();
     const C = await import('./gh-calls.mjs');
     const now = Date.now();
     const until = heldUntil({ root: mirrorRoot(), identity: C.identityOf(process.env), now, seed: process.ppid });
     console.log(until ? Math.max(1, Math.ceil((until - now) / 1000)) : 0);
-  } else {
-    console.error('usage: gh-budget.mjs report [--no-refresh] | refresh <resource> | hold-left');
-    process.exitCode = 2;
-  }
+  },
+};
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  await (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest);
 }

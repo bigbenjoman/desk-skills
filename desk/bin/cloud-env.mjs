@@ -42,10 +42,11 @@
 // and the smoke session names what is missing.
 import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { claudeHold } from './worker-policy.mjs';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { HOOK_PATH, KEYS_DIR } from './cloud-usage-hook.mjs';
 import { lockfileManager } from './test-scope.mjs';
 import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, DESK_SOURCE_REPO, DOCKER_START, CLOUD_REVIEW_PLUGIN, defaultEnvironmentOf, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
@@ -286,7 +287,7 @@ export const usageGuard = (installer) => `desk usage hook ${installer}`;
 const HOOK_SOURCE = join(dirname(fileURLToPath(import.meta.url)), 'cloud-usage-hook.mjs');
 export function usageBlock({ installer, pub }, source = readFileSync(HOOK_SOURCE, 'utf8')) {
   const cmd = `node ${HOOK_PATH}`;
-  const merge = `const fs=require("fs"),f=process.argv[1],c=${JSON.stringify(cmd)};let s={};try{s=JSON.parse(fs.readFileSync(f,"utf8"))}catch{}`
+  const merge = `const fs=require("fs"),f=process.argv[1],c=${JSON.stringify(cmd)};let s={};try{s=JSON.parse(fs.readFileSync(f,"utf8"))}catch{}` // main-ok: a node -e script's first argument
     + 's.hooks=s.hooks||{};const st=s.hooks.Stop=s.hooks.Stop||[];'
     + 'if(!st.some((g)=>(g.hooks||[]).some((h)=>h.command===c)))st.push({hooks:[{type:"command",command:c,timeout:60}]});'
     + 'fs.mkdirSync(require("path").dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify(s,null,2)+"\\n")';
@@ -637,7 +638,9 @@ async function repoContext() {
 async function repoSubscription(E) {
   const L = await import('./logins.mjs');
   const r = E.thisRepoSubscription(L, L.readSubscriptions(E.subscriptionsPath()));
-  if (r.go) throw new Error(`cloud-env: this repo codes on OpenCode Go subscription ${r.go.name}, and no cloud session runs on OpenCode Go: its tickets run on this computer`);
+  // `go` is any endpoint subscription kind's row (logins.mjs repoSubscription), OpenCode Go's or another's.
+  const kind = r.go ? L.KIND_LABEL[r.go.tool] ?? L.KIND_LABEL[L.GO] : null;
+  if (r.go) throw new Error(`cloud-env: this repo codes on ${kind} subscription ${r.go.name}, and no cloud session runs on ${kind}: its tickets run on this computer`);
   if (!r.login) throw new Error(`cloud-env: ${r.from} names ${r.email}, which no login on this computer is signed in to; sign it in first`);
   return { L, r };
 }
@@ -664,8 +667,9 @@ const rowValues = (E, id) => { try { return E.configValues(id) ?? []; } catch { 
 // without its id would run in whatever environment the login saved.
 const ownEnvIds = (E) => E.cloudEnvironment()?.ids ?? [];
 
-async function main(cmd, args) {
-  if (cmd === 'script') {
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = {
+  async script(args) {
     const { ghRepo, root, folder } = await repoContext();
     const { readInstalled } = await import('./installed.mjs');
     const { ensureUsageKey } = await import('./cloud-worker.mjs');
@@ -678,14 +682,14 @@ async function main(cmd, args) {
     }
     process.stdout.write(text);
     return 0;
-  }
-  if (cmd === 'names') {
+  },
+  async names(args) {
     const names = new Set();
     for (const f of args) for (const { name } of envEntries(readText(f) ?? '')) names.add(name);
     for (const n of [...names].sort()) console.log(n);
     return 0;
-  }
-  if (cmd === 'hosts') {
+  },
+  async hosts() {
     const { E, root } = await repoContext();
     const files = envFilesOf(root, rowValues(E, 'env-files'));
     const found = envHosts(Object.fromEntries(files.map((f) => [f, readText(join(root, f))])));
@@ -698,9 +702,9 @@ async function main(cmd, args) {
     console.log(`VARS ${names.length ? names.join(' ') : '(none)'}`);
     console.log(`NOTE ${OWN_VARS_NOTE}`);
     return 0;
-  }
-  if (cmd === 'first-start') {
-  if (claudeHold()) throw new Error(claudeHold());
+  },
+  async 'first-start'() {
+    if (claudeHold()) throw new Error(claudeHold());
     const { E, ghRepo } = await repoContext();
     const { env, who, configDir } = await loginEnv(E);
     const W = await import('./cloud-worker.mjs');
@@ -730,16 +734,20 @@ async function main(cmd, args) {
     }
     console.log(`started: ${got.url}`);
     return 0;
-  }
-  if (cmd === 'default-env') {
+  },
+  async 'default-env'() {
     const { E } = await repoContext();
     const { L, r } = await repoSubscription(E);
     const v = defaultEnvCheck(cloudLoginsOf(r, L));
     for (const l of v.lines) console.log(l);
     return v.ok ? 0 : 1;
-  }
-  if (cmd === 'review') return runReview(args);
-  if (cmd === 'smoke') return runSmoke(args);
+  },
+  review: (args) => runReview(args),
+  smoke: (args) => runSmoke(args),
+};
+
+async function main(cmd, args) {
+  if (Object.hasOwn(SUBCOMMANDS, cmd)) return SUBCOMMANDS[cmd](args);
   console.error('usage: cloud-env.mjs script [--write] | hosts | names <file>... | default-env | first-start | review [--pr] | smoke [--timeout <minutes>] [--model <model>] [--effort <level>]');
   return 2;
 }
@@ -868,11 +876,6 @@ async function runReview(args) {
 
 export const runMain = (fn) => fn().then((c) => process.exit(c), (e) => { console.error(e.message); process.exit(1); });
 
-// A `node -e` caller's argv[1] is its first argument, not a path: realpathSync throws on it, so an
-// importer (decider.mjs reaches this module through codex-publish.mjs) would crash on load.
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-};
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   runMain(() => main(process.argv[2], process.argv.slice(3)));
 }

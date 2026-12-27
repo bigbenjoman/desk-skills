@@ -9,8 +9,8 @@
 // It reads again when its own repo's summary or ticket rows change. A ready or waiting row is moved by dragging it or with
 // ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
 // (queue-writes.jsx).
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BTN, FIELD, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TextLink, TH, TITLE } from './boards.jsx';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Afresh, BTN,FIELD, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TextLink, TH, TITLE } from './boards.jsx';
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
@@ -20,7 +20,7 @@ import { useHoverPreload, useRowPages } from './preload.js';
 import { inboxRepoPath, mapPath, queueName, ticketPath, workerPath } from './routes.js';
 import { stageOf, STATE, StateTag, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
-import { GripCell, KEEP_PLACE, placed, useMove, useSupervisor, Workers } from './queue-writes.jsx';
+import { GripCell, KEEP_PLACE, placed, useMove, useSupervisor, Workers, WORKERS_ROOM } from './queue-writes.jsx';
 import { ByRoot, useMap } from './unblock.jsx';
 import { passAgo, TICKET_KEY } from './words.js';
 
@@ -109,6 +109,11 @@ const countsOf = (f, rows) => [['running', 'Running', f.running], ['ready', 'Rea
 // The held tickets of an unblock map by batch and key, as a row names its own.
 const heldKey = (x) => `${x.batch ?? ''} ${x.key}`;
 const heldBy = (map) => new Map((map?.items ?? []).map((i) => [heldKey(i), i]));
+// The words that set how wide the list's columns are, and the roots, which are read after the rows: new ones
+// move what is beside and under them, so the rows are then drawn afresh. Rows that only change places, or one
+// with a new title as tall as its last (useTitleLines), are drawn in place.
+const wordsOf = (rows, held) => JSON.stringify([[...new Set((rows ?? []).map((x) => JSON.stringify([x.state, x.stage, x.need, x.starts, x.ships])))].sort(),
+  [...held].map(([k, i]) => [k, i.held_by, i.who])]);
 // The rows the search and the status filter leave.
 const narrowed = (rows, { find, only }, held) => rows.filter((x) => (!only || x.group === only) && matches(find, [x.key, x.title, x.need, x.kind ? null : stageOf(x), isHeld(x) ? held.get(heldKey(x))?.held_by : null]));
 
@@ -165,11 +170,26 @@ function useLeftFocus(id, attr) {
   return [box, focused];
 }
 
+// Goes up when new `rows` give a title already in `box` another height, a line more or less, which moves every
+// row under it. It is measured before the paint, so rows drawn afresh by it are never seen to move.
+function useTitleLines(box, rows) {
+  const last = useRef(new Map());
+  const [n, setN] = useState(0);
+  useLayoutEffect(() => {
+    const had = last.current;
+    last.current = new Map([...box.current.querySelectorAll('[data-title]')].map((el) => [el.dataset.title, el.offsetHeight]));
+    if ([...last.current].some(([k, h]) => had.has(k) && had.get(k) !== h)) setN((x) => x + 1);
+  }, [box, rows]);
+  return n;
+}
+
 // `rows` are q's that the search and filter leave; `narrow` is whether either is set, which opens every group.
-function List({ id, q, rows: listed, held, narrow, name, open, known, page, worker, mover, hover, get }) {
+// `drawn` (wordsOf) draws the table afresh when it changes.
+function List({ id, q, rows: listed, held, drawn, narrow, name, open, known, page, worker, mover, hover, get }) {
   const [toggled, setToggled] = useState(() => LEFT.get(id)?.toggled ?? {});
   useEffect(() => { leave(id, { toggled }); }, [id, toggled]);
   const [table, focused] = useLeftFocus(id, 'data-row');
+  const lines = useTitleLines(table, q.rows);
   useRowPages(table, get, id.split(':')[0]);
   // The row being dragged, { key, batch }: read by the drop in the same event turn as the drag's start, so not state.
   const dragging = useRef(null);
@@ -226,7 +246,7 @@ function List({ id, q, rows: listed, held, narrow, name, open, known, page, work
       </td>
       {/* The key's own click (⌘-click opens Jira) stays its own, not the row's too. */}
       <td className={`${TD} whitespace-nowrap [&_a]:text-focus`}><span data-key="" onClick={stopping}><Key x={x} browse={q.jira_browse} open={click} /></span></td>
-      <td className={`${TD} w-[22%] min-w-40 min-[1200px]:w-[28%]`}><span className="line-clamp-2" title={x.title ?? ''}>{x.title ?? ''}</span></td>
+      <td className={`${TD} w-[22%] min-w-40 min-[1200px]:w-[28%]`}><span data-title={rowKey(x, i)} className="line-clamp-2" title={x.title ?? ''}>{x.title ?? ''}</span></td>
       <td className={TD}><StateTag t={x} data-state={x.state} /></td>
       <td className={`${TD} whitespace-nowrap`}><Stage x={x} worker={worker} /></td>
       <td className={`${TD} max-w-[26ch] break-words`} data-held-by=""><HeldBy item={isHeld(x) ? held.get(heldKey(x)) : null} /></td>
@@ -237,7 +257,7 @@ function List({ id, q, rows: listed, held, narrow, name, open, known, page, work
     );
   };
   return (
-    <div className={TABLE_BOX}>
+    <Afresh by={`${lines} ${drawn}`} className={TABLE_BOX}>
       <table ref={table} {...hover} onFocus={(e) => { focused(e); hover?.onFocus(e); }} className={TABLE}>
         <thead className="sticky top-0 z-10">
           <tr>{COLS.map((c) => <th key={c} scope="col" className={`${TH} ${c === '#' ? 'text-right! px-2!' : ''}`}>{c}</th>)}</tr>
@@ -251,15 +271,16 @@ function List({ id, q, rows: listed, held, narrow, name, open, known, page, work
             toggle={() => setToggled((t) => ({ ...t, [id]: !shut }))} />;
         })}
       </table>
-    </div>
+    </Afresh>
   );
 }
 
-function Board({ id, q, rows: listed, held, open, known, page }) {
+function Board({ id, q, rows: listed, held, drawn, open, known, page }) {
   const [box, focused] = useLeftFocus(id, 'data-card');
+  const lines = useTitleLines(box, q.rows);
   const done = listed.filter((x) => x.group === 'done').length;
   return (
-    <div ref={box} onFocus={focused} className="flex min-w-0 flex-col gap-3">
+    <Afresh by={`${lines} ${drawn}`}><div ref={box} onFocus={focused} className="flex min-w-0 flex-col gap-3">
       <div className="grid grid-cols-5 gap-3" data-board="">
         {BOARD.map((g) => {
           const [, label, state] = GROUPS(q.name).find(([id]) => id === g);
@@ -276,7 +297,8 @@ function Board({ id, q, rows: listed, held, open, known, page }) {
                     <span data-key=""><Key x={x} browse={q.jira_browse} open={pageOf(x, page)} /></span>
                     {(x.lane || x.size) && <span className="rounded-sm border border-border px-1 text-[11px] text-muted-fg">{[x.lane, x.size].filter(Boolean).join(' · ')}</span>}
                   </span>
-                  {x.title && <span className="line-clamp-2 text-[13px] leading-[18px]">{x.title}</span>}
+                  {/* Drawn with no title too, at no height, so useTitleLines sees one arrive. */}
+                  <span data-title={rowKey(x, i)} className={x.title ? 'line-clamp-2 text-[13px] leading-[18px]' : 'hidden'}>{x.title}</span>
                   {x.need && <span className="text-muted-fg"><Need x={x} known={known} open={open} browse={q.jira_browse} /></span>}
                   {isHeld(x) && held.has(heldKey(x)) && <div data-held-by=""><span className="block text-xs text-muted-fg">Held by</span><HeldBy item={held.get(heldKey(x))} /></div>}
                 </article>
@@ -286,7 +308,7 @@ function Board({ id, q, rows: listed, held, open, known, page }) {
         })}
       </div>
       <p className="m-0 text-[12.5px] text-muted-fg" data-done=""><span className="text-done" aria-hidden="true">✓</span> {done} done</p>
-    </div>
+    </div></Afresh>
   );
 }
 
@@ -299,14 +321,18 @@ function Header({ q, readAt, name, view, setView, tab, setTab, narrowing, setNar
       <Icon name={icon} size={14} />{label}
     </button>
   );
+  const canStop = q.passes?.run_by === 'supervisor' && !off && sup.phase?.kind !== 'running';
+  const passes = q.unread ? 'unread' : `${line.text} ${canStop}`;
   return (
     <header className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <h1 className={TITLE}>{name} · Queue</h1>
-        <p className="m-0 ml-auto flex items-center gap-2 text-xs text-muted-fg">
-          <ResourceStamp className="w-auto! max-w-none!" url={queueUrl(id)} /><span data-passes="" title={line.title ?? undefined}><span className={TEXT[line.tone]}>{q.unread ? '' : line.text.slice(0, 1)}</span>{q.unread ? <Hold pending={q.pending} className="w-48 h-4">—</Hold> : line.text.slice(1)}</span>
-          {q.passes?.run_by === 'supervisor' && !off && sup.phase?.kind !== 'running' && (
-            <button type="button" onClick={sup.ask} className="rounded-sm text-muted-fg underline-offset-3 hover:text-foreground hover:underline">Turn off…</button>
+      <div className="flex items-center gap-x-4">
+        <h1 key={`title ${name}`} className={`${TITLE} max-w-[60%] shrink-0 truncate`} title={`${name} · Queue`}>{name} · Queue</h1>
+        {/* This line has the room the title leaves, whatever it says, and ends at the right: new words move
+            their start, so they are drawn afresh, as the title and this line are when a batch's title is read. */}
+        <p key={name} data-passes-line="" className="m-0 flex min-w-0 flex-1 items-center justify-end gap-2 text-xs text-muted-fg">
+          <span key={passes} data-passes="" className="min-w-0 truncate" title={line.title ?? (q.unread ? undefined : line.text)}><span className={TEXT[line.tone]}>{q.unread ? '' : line.text.slice(0, 1)}</span>{q.unread ? <Hold pending={q.pending} className="w-48 h-4">—</Hold> : line.text.slice(1)}</span>
+          {canStop && (
+            <button type="button" onClick={sup.ask} className="shrink-0 rounded-sm text-muted-fg underline-offset-3 hover:text-foreground hover:underline">Turn off…</button>
           )}
         </p>
       </div>
@@ -315,12 +341,16 @@ function Header({ q, readAt, name, view, setView, tab, setTab, narrowing, setNar
           className={`m-0 text-[12.5px] ${sup.phase.kind === 'failed' ? 'text-fail' : 'text-muted-fg'}`}>{sup.phase.text}</p>
       )}
       <div className="flex min-h-8 items-center gap-2.5">
-        <TextLink onClick={() => go('/repos')} className="text-[13px]"><span aria-hidden="true">← </span>All repos</TextLink>
-        <span className="text-xs text-muted-fg">{q.slug ? fullName(q.slug) : null}</span>
-        <span className="ml-auto flex gap-2">
+        <TextLink onClick={() => go('/repos')} className="shrink-0 text-[13px]"><span aria-hidden="true">← </span>All repos</TextLink>
+        <span className="text-xs whitespace-nowrap text-muted-fg">{q.slug ? fullName(q.slug) : null}</span>
+        {/* Last on the left, where its words move nothing: a narrow window cuts them, never its Try again. */}
+        <ResourceStamp cut className="w-auto! max-w-none! min-w-0 shrink!" url={queueUrl(id)} />
+        <span className="ml-auto flex shrink-0 gap-2">
           <button type="button" className={BTN} onClick={() => go(mapPath(id.split(':')[0]))}>Unblock map</button>
           {routes.workers && <button type="button" className={BTN} onClick={() => go('/workers')}>Workers</button>}
-          {routes.inbox && q.repo && <button type="button" aria-label="Needs you, in the Inbox" className={BTN} onClick={() => go(inboxRepoPath(q.repo))}>Needs you</button>}
+          {/* Unread, there is no repo to open, so the button's room is held and nothing can be pressed. */}
+          {routes.inbox && (q.repo ? <button type="button" aria-label="Needs you, in the Inbox" className={BTN} onClick={() => go(inboxRepoPath(q.repo))}>Needs you</button>
+            : q.unread && <span aria-hidden="true" data-held-button="" className={`${BTN} invisible`}>Needs you</span>)}
         </span>
       </div>
       <Summary data-counts="" unread={q.unread} pending={q.pending} items={countsOf(f, q.rows ?? [])} />
@@ -338,9 +368,9 @@ function Header({ q, readAt, name, view, setView, tab, setTab, narrowing, setNar
         </select>
         <span className="inline-flex rounded-md bg-muted p-0.5" role="group" aria-label="View">{seg('list', 'list', 'List')}{seg('board', 'kanban', 'Board')}</span>
         <span className="ml-auto flex items-start gap-4">
-          {/* Unread, the stepper's place is held, so it fills in without moving what is beside it. */}
-          {q.unread ? <Hold pending={q.pending} className="h-8 w-40" /> : q.controls && <Workers key={id} get={get} id={id} controls={q.controls} readAt={readAt} />}
-          {results != null && <span className="flex h-8 items-center"><Results n={results} /></span>}
+          {/* Unread, the stepper's place is held as the count's is, so both fill in without moving what is beside them. */}
+          {q.unread ? <Hold pending={q.pending} className={`h-8 ${WORKERS_ROOM}`} /> : q.controls && <Workers key={id} get={get} id={id} controls={q.controls} readAt={readAt} />}
+          <span className="flex h-8 items-center"><Results n={results} /></span>
         </span>
       </div>}
     </header>
@@ -392,6 +422,8 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   named.current = read?.body?.name ?? named.current;
   // The repo's unblock map, which a named batch's Queue takes its own tickets from.
   const mapRead = useMap(get, slug, again), map = mapRead?.body?.at ? mapRead.body : null;
+  const held = useMemo(() => heldBy(map), [map]);
+  const drawn = useMemo(() => wordsOf(read?.body?.rows, held), [read?.body?.rows, held]);
   const [tab, setTab] = useState(() => LEFT.get(id)?.tab ?? 'all');
   useEffect(() => { leave(id, { tab }); }, [id, tab]);
   const [view, setView] = useState(() => LEFT.get(id)?.view ?? 'list');
@@ -432,8 +464,8 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   const off = turned ? turned.off : !!readOff;
   const shown = { ...q, rows: placed(q.rows, mover.pending) };
   const narrow = !!(narrowing.find.trim() || narrowing.only);
-  const held = heldBy(map), rows = narrowed(shown.rows, narrowing, held);
-  const body = { id, q: shown, rows, held, narrow, name, open, known, page, worker, mover, hover, get };
+  const rows = narrowed(shown.rows, narrowing, held);
+  const body = { id, q: shown, rows, held, drawn, narrow, name, open, known, page, worker, mover, hover, get };
   return (
     <div className={`${PAGE} gap-3.5`}>
       <Header {...head} q={q} readAt={read.at} results={rows.length} off={off} />

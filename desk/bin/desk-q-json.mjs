@@ -14,7 +14,6 @@ import {
   forCosts,
   readCache,
   readUseFile,
-  startRefresh,
 } from './cost-cache.mjs';
 import {
   SUPPLIERS,
@@ -49,7 +48,6 @@ import {
   clock,
   cloudCosts,
   cloudEnded,
-  costCheck,
   costsParts,
   count,
   doneTodayEntries,
@@ -87,8 +85,6 @@ import {
   prUrl,
   queueDone,
   repoParts,
-  repoPlace,
-  resolveRepo,
   routedText,
   rowLane,
   segText,
@@ -104,7 +100,6 @@ import {
   summaryOf,
   supervisorOff,
   supplierParts,
-  target,
   textOf,
   ticketParts,
   timingFields,
@@ -259,7 +254,6 @@ import {
  */
 
 export const JSON_VERSION = 1;
-const JSON_VIEWS = ['home', 'repo', 'ticket', 'usage', 'costs', 'unblock'];
 const msOf = (t) => (typeof t === 'number' ? (Number.isFinite(t) ? t : null) : t == null ? null : ((n) => (Number.isNaN(n) ? null : n))(Date.parse(t)));
 const isoOf = (t) => ((ms) => (ms == null ? null : new Date(ms).toISOString()))(msOf(t));
 // When an input was read, and how many seconds old that is now.
@@ -684,27 +678,3 @@ export function unblockJson(slug, { now = Date.now(), view = unblockView({ now }
   return { v: JSON_VERSION, view: 'unblock', generated_at: new Date(now).toISOString(), inputs: { view: inputAge(view.at, now) }, unread: view.unread ?? [], ...r, lines: unblockLines(r, now) };
 }
 
-const JSON_USAGE = 'Which view? desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>] | unblock <repo>.';
-export function jsonCommand(repos, argv, now, costWith = startRefresh) {
-  const [view, ...rest] = argv.filter((a) => !a.startsWith('--'));
-  const k = view?.toLowerCase();
-  if (!JSON_VIEWS.includes(k)) throw new Usage(JSON_USAGE);
-  const arity = { home: [0, 0], repo: [1, 1], ticket: [2, 2], usage: [0, 0], costs: [0, 1], unblock: [1, 1] }[k];
-  if (rest.length < arity[0] || rest.length > arity[1]) throw new Usage(JSON_USAGE);
-  let out;
-  if (k === 'home') out = homeJson(repos, { all: argv.includes('--all'), now });
-  else if (k === 'repo') out = repoJson(repos, repoPlace(repos, resolveRepo(repos, rest[0]).id), { now });
-  else if (k === 'ticket') {
-    const t = target(repos, [rest[0], 'show', rest[1]]);
-    if (t.kind !== 'ticket') throw new Usage(JSON_USAGE);
-    out = ticketJson(repos.find((x) => x.id === t.slug), t.key, { now });
-  }
-  else if (k === 'usage') out = usageViewJson(repos, { now });
-  else if (k === 'unblock') out = unblockJson(resolveRepo(repos, rest[0]).slug, { now });
-  else {
-    const v = target(repos, ['costs', ...rest]);
-    costCheck(costWith, now);
-    out = costsJson(repos, v, { now });
-  }
-  return JSON.stringify(out, null, 2);
-}

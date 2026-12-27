@@ -22,8 +22,8 @@
 // account id, is theirs and never routed.
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { isMain } from './is-main.mjs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import * as E from './desk-env.mjs';
 import { ENV_FALLBACK, ENV_OWNERS, lackedEnv, lackedEnvs } from './env-access.mjs';
 
@@ -539,12 +539,13 @@ function routeRecorded(key, route, record) {
 }
 const owed = (uncommented, body) => (uncommented ? { uncommented, body } : {});
 
-function main(argv) {
-  const [verb, key] = argv;
-  if (verb !== 'route' || !key || !E.SAFE_ID.test(key)) {
-    console.error('usage: route-step.mjs route <KEY>');
-    return 2;
-  }
+const usage = () => { console.error('usage: route-step.mjs route <KEY>'); return 2; };
+// What each subcommand runs, given its arguments. -> exit code
+export const SUBCOMMANDS = { route: routeCommand };
+const main = ([verb, ...args]) => (Object.hasOwn(SUBCOMMANDS, verb) ? SUBCOMMANDS[verb] : usage)(...args);
+
+function routeCommand(key) {
+  if (!key || !E.SAFE_ID.test(key)) return usage();
   const queue = join(E.runBin(), 'queue.mjs');
   const got = spawnSync('node', [queue, 'get', key], { encoding: 'utf8' });
   let t = null;
@@ -573,5 +574,4 @@ function main(argv) {
   });
 }
 
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) process.exit(main(process.argv.slice(2)));
+if (isMain(import.meta.url, process.argv[1])) process.exit(main(process.argv.slice(2)));

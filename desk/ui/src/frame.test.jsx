@@ -87,6 +87,32 @@ describe("Desk.app's shell features, from the window (DS-734)", () => {
     expect(desk.badges).toEqual([25, 24, 0]);
   });
 
+  it("DS-1984 sends the Dock badge the Inbox's own count, as the sidebar shows it, where the two counts differ", async () => {
+    const desk = bridge();
+    const held = (count) => ({ ...fixture(), needs_you: { count: 111, put_off: 0, oldest_at: null }, inbox: { at: AT, count, needs_you: 111 } });
+    const sidebar = () => document.querySelector('[data-badge="inbox"]').textContent;
+    const s = stubServer(held(20));
+    render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: SOME, desk }} />);
+    await screen.findByText(/^As of /);
+    await waitFor(() => expect(desk.badges).toEqual([20]));
+    expect(sidebar()).toBe('20');
+    // Only the Inbox's count moves: the badge hears it with the update that draws it.
+    s.send('home', held(19));
+    expect(sidebar()).toBe('19');
+    expect(desk.badges).toEqual([20, 19]);
+  });
+
+  it('DS-1984 leaves the Dock badge as it was while neither count is known', async () => {
+    const desk = bridge();
+    const s = stubServer();
+    render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: SOME, desk }} />);
+    await screen.findByText(/^As of /);
+    await waitFor(() => expect(desk.badges).toEqual([25]));
+    s.send('home', { ...fixture(), needs_you: null });
+    expect(screen.getByLabelText('Needs-you count pending')).toBeTruthy();
+    expect(desk.badges).toEqual([25]);
+  });
+
   it('AC7 a deep link from the popover opens its screen', async () => {
     const desk = bridge();
     const s = stubServer();

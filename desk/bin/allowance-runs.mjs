@@ -16,8 +16,7 @@
 //   too few      a figure behind fewer than MIN_RUNS runs is not estimated
 //
 //   node allowance-runs.mjs [--days <n>]   the last n days of ended runs, 14 without one
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { lineAccount } from './logins.mjs';
 import { accountsOf, readLines, readUsageLog, runStage, runUsd, windowPoints, othersLive } from './usage-ledger.mjs';
 
@@ -132,8 +131,7 @@ export function reportText(r, { shared = [] } = {}) {
 }
 
 // ---- CLI -------------------------------------------------------------------------------------------
-const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   const i = args.indexOf('--days');
   const days = i < 0 ? DAYS : Number(args[i + 1]);

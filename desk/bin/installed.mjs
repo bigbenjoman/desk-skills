@@ -19,10 +19,11 @@
 // started again with the tickets and deps it was given, from its repo's §2 Primary repo root, except
 // that the repo's one driver (--all-batches) starts again as one, and so does a handed-over batch's
 // driver that was given no deps: a repo's per-batch drivers become its one driver.
-import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, openSync, closeSync, realpathSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, openSync, closeSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
 import { gitAnswer } from './git-answers.mjs';
@@ -488,24 +489,26 @@ export function restart({ stateRoot = join(E.HOME, '.desk-autopilot'), agents = 
   return lines.length ? lines : ['nothing to restart: no merge driver or supervisor agent is running'];
 }
 
-const isMain = () => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+const usage = () => { console.error('usage: installed.mjs record <checkout> [<release dir>] | version | running | restart | prune | rollback'); process.exit(2); };
+// What each subcommand runs, given its arguments.
+export const SUBCOMMANDS = {
+  record(arg, rel) {
+    if (!arg) usage();
+    const { v, move, why } = record(arg, rel ?? null);
+    console.log(`${v.commit}${v.dirty ? ' (with uncommitted changes)' : ''}${v.dirty === null ? ' (not a git checkout)' : ''}`);
+    if (why) console.error(`installed: ${why}`);
+    // Not awaited: release-watch.mjs imports this module, which must finish evaluating first.
+    if (move) recordMove(move).catch((e) => console.error(`installed: the release ${move.from.slice(0, 12)} -> ${move.to.slice(0, 12)} was not recorded for the release watch: ${e.message}`)); // cut-ok: a sha
+  },
+  version() { const v = readInstalled(); if (v) console.log(v.commit); },
+  running() { const v = runningVersion(); if (v) console.log(v); },
+  restart() { for (const l of restart()) console.log(l); },
+  prune() { for (const l of pruneReleases()) console.log(l); },
+  rollback() { const r = rollback(); console.log(r.line); if (!r.ok) process.exit(1); },
 };
-if (isMain()) {
-  const [cmd, arg, rel] = process.argv.slice(2);
+if (isMain(import.meta.url, process.argv[1])) {
+  const [cmd, ...args] = process.argv.slice(2);
   try {
-    if (cmd === 'record' && arg) {
-      const { v, move, why } = record(arg, rel ?? null);
-      console.log(`${v.commit}${v.dirty ? ' (with uncommitted changes)' : ''}${v.dirty === null ? ' (not a git checkout)' : ''}`);
-      if (why) console.error(`installed: ${why}`);
-      // Not awaited: release-watch.mjs imports this module, which must finish evaluating first.
-      if (move) recordMove(move).catch((e) => console.error(`installed: the release ${move.from.slice(0, 12)} -> ${move.to.slice(0, 12)} was not recorded for the release watch: ${e.message}`)); // cut-ok: a sha
-    }
-    else if (cmd === 'version') { const v = readInstalled(); if (v) console.log(v.commit); }
-    else if (cmd === 'running') { const v = runningVersion(); if (v) console.log(v); }
-    else if (cmd === 'restart') for (const l of restart()) console.log(l);
-    else if (cmd === 'prune') for (const l of pruneReleases()) console.log(l);
-    else if (cmd === 'rollback') { const r = rollback(); console.log(r.line); if (!r.ok) process.exit(1); }
-    else { console.error('usage: installed.mjs record <checkout> [<release dir>] | version | running | restart | prune | rollback'); process.exit(2); }
+    (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(...args);
   } catch (e) { console.error(`installed: ${e.message}`); process.exit(1); }
 }

@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Prefs, useColorScheme, usePrefs } from './color-scheme.js';
-import { Frame, WINDOW_DRAG } from './frame.jsx';
+import { Frame, inboxCount, WINDOW_DRAG } from './frame.jsx';
 import { keep, kept, reloadApp, useKept } from './kept.js';
 import { Palette, useRecent } from './palette.jsx';
 import { linkTarget, ROUTES, screenAt } from './routes.js';
-import { blockedIn, useConnection, Writes } from './connection.jsx';
+import { blockedIn, restartAsked, useConnection, Writes } from './connection.jsx';
 import { AsOf } from './loading.jsx';
 import { copyFrom, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreachable } from './system.jsx';
 import { OFFLINE_SINCE } from './tray.jsx';
 import { client, FRESH_MS, KEPT_HEADER, useSavedShown } from './resources.js';
 import { HistoryScreen, useHistory } from './history.jsx';
 import { usePreload } from './preload.js';
+import { RestartDesk } from './restart.jsx';
 
-// Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
+// Desk.app's shell features, from the window: the Dock badge follows the sidebar's Inbox count on every change
 // (the shell shows it only while Show dock badge is on); and the time the Mac went offline is kept for
 // the popover's "As of". The popover's rows and buttons open a screen as a desk:// link does (Body).
 function useShell(desk, count) {
@@ -69,7 +70,7 @@ function useAppBanners(c, get, reload) {
   }
   if (c.view === 'restarting') {
     const copy = copyFrom(c.snapshot);
-    out.push({ id: 'restarting', tone: 'info', glyph: '◌', body: `Desk's server is restarting after an update. Reconnecting…${copy && ` ${copy}`}`, action: null });
+    out.push({ id: 'restarting', tone: 'info', glyph: '◌', body: `${restartAsked() ? 'Desk is restarting.' : "Desk's server is restarting after an update."} Reconnecting…${copy && ` ${copy}`}`, action: null });
   }
   const failed = c.app?.failed;
   if (failed && failed !== failedSeen) {
@@ -91,7 +92,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const { entry, go, peek, restoreKey } = useHistory(lastPath, opener);
   const path = entry.path;
   useEffect(() => { setLastPath(path); }, [path]);
-  useShell(desk, c.snapshot?.needs_you?.count);
+  useShell(desk, inboxCount(c.snapshot).n);
   const banners = useAppBanners(c, get, reload);
   // A desk:// link, a clicked notification, or the popover's row or button opens its screen (Desk.app's
   // preload: the one that opened Desk, then each later one). It is asked for once: the preload has no
@@ -244,7 +245,9 @@ export default function App({ deps = {} }) {
   return (
     <Prefs.Provider value={prefs}>
       <Writes.Provider value={blockedIn(c.view)}>
-        <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} desk={desk} Events={deps.Events ?? globalThis.EventSource} />
+        <RestartDesk get={get} desk={desk}>
+          <Body c={c} get={get} routes={deps.routes ?? ROUTES} reload={deps.reload ?? reloadApp} desk={desk} Events={deps.Events ?? globalThis.EventSource} />
+        </RestartDesk>
         <Toast text={c.toast} onDismiss={c.dismiss} />
       </Writes.Provider>
     </Prefs.Provider>

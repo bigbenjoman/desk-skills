@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Inbox } from './inbox.jsx';
+import { client } from './resources.js';
 import { json } from './test-server.js';
 
 const repo = (name) => ({ id: `acme__${name}`, slug: `acme__${name}`, name, error: null, needs_you: 0, production_broken: [] });
@@ -48,6 +49,20 @@ describe('the Inbox lever item', () => {
     expect(d.querySelector('[data-evidence]').textContent).toBe(CODEX.text);
     expect([...d.querySelectorAll('input[type="radio"]')].map((r) => r.closest('label').querySelector('span span').textContent))
       .toEqual(['Keep codex off in ai-agents', 'Try codex again in ai-agents', 'Turn codex off everywhere']);
+  });
+
+  // The item's id names none of its words, so a newer build's come under the same one (DS-1974).
+  it.each([['longer evidence', { text: `${CODEX.text} It failed on a third since.` }], ['another repo it is on in', { everywhere: ['ai-agents', 'desk-skills', 'shop'] }]])('AC1 %s is drawn afresh, with the choice and the focus kept', async (_, more) => {
+    await open();
+    choose('Turn codex off everywhere');
+    const chosen = () => screen.getByRole('radio', { name: /^Turn codex off everywhere/ }), was = chosen();
+    was.focus();
+    const again = (item) => act(async () => { client.setQueryData(['/api/inbox'], (held) => ({ ...held, body: { ...LIST, items: [item] } })); });
+    await again({ ...CODEX });
+    expect(was.isConnected).toBe(true);
+    await again({ ...CODEX, ...more });
+    expect(was.isConnected).toBe(false);
+    expect([chosen().checked, document.activeElement]).toEqual([true, chosen()]);
   });
 
   it('AC6 records keep off with levers decide, then says so with the output as written and Undo', async () => {

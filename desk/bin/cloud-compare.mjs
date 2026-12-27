@@ -13,9 +13,8 @@
 // is then marked partial.
 //
 //   desk-q cloud-vs-local [--days <n>] [--json]      (or node cloud-compare.mjs …)
-import { realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { allBatches } from './batches.mjs';
 import { CLOUD_TOKENS_UNKNOWN, CLOUD_USAGE_WHY } from './cloud-worker.mjs';
@@ -143,7 +142,4 @@ export function cli(argv, { out = console.log, err = console.error, now = Date.n
   return 0;
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-if (isMain) process.exitCode = cli(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = cli(process.argv.slice(2));

@@ -5,7 +5,6 @@
   { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "memCeilingGiB" },
   { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "LEVERS_AUTO" },
   { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "CODEX_ROLES" },
-  { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "CODEX_EFFORTS" },
   { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "CODEX_DEFAULTS" },
   { "file": "desk/bin/desk-q-model.mjs", "kind": "export", "value": "STAGE_TAIL" },
   { "file": "desk/bin/epic-plan.mjs", "kind": "export", "value": "headlessEnv" },
