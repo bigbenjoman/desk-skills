@@ -65,12 +65,13 @@ export function archiveGaps() {
   if (!owner) return { gaps: [] };
   return { gaps: [{ name: 'Common Crawl\'s archive', why: 'Common Crawl\'s archive has not been looked in', since: statSync(archiveStamp(owner), { throwIfNoEntry: false })?.mtimeMs ?? null }] };
 }
-// The same of Arena's coding scores (models-arena.mjs), by what each read, refused or not, leaves. None is counted before
-// the first one: the daily run that makes it has a promise of its own.
-export function arenaGaps() {
+// The same of Arena's coding scores (models-arena.mjs), by what each read, refused or not, leaves: a gap once the last is
+// over a day old, so that the next one settles it. None is counted before the first read: the daily run that makes it has
+// a promise of its own.
+export function arenaGaps(now = Date.now()) {
   const owner = ownerHere();
   const tried = owner && statSync(join(modelsDir(owner), 'catalogue', 'arena-coding.attempt.json'), { throwIfNoEntry: false });
-  return { gaps: tried ? [{ name: 'Arena\'s coding scores', why: 'Arena\'s coding scores have not been read', since: tried.mtimeMs }] : [] };
+  return { gaps: tried && now - tried.mtimeMs > 24 * 60 * 60 * 1000 ? [{ name: 'Arena\'s coding scores', why: 'Arena\'s coding scores have not been read', since: tried.mtimeMs }] : [] };
 }
 
 // The owners with a revision here that this computer does not read for, or null where they cannot be listed.

@@ -21,7 +21,7 @@ const { importBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
 const { modelsRead } = await import('../desk/bin/desk-ui-models.mjs');
 const { modelsDir } = await import('../desk/bin/usage-files.mjs');
 const { arenaGaps } = await import('../desk/bin/models-owner.mjs');
-const { FLOWS, check } = await import('../desk/bin/promises.mjs');
+const { FLOWS, check, watchPlan } = await import('../desk/bin/promises.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const [g, w] = [JSON.stringify(got), JSON.stringify(want)]; const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -146,8 +146,14 @@ t('once that entry is gone the scores are back, and the sources no longer say th
 {
   const ATTEMPT = join(modelsDir('ben'), 'catalogue', `${ARENA}.attempt.json`), at = Date.now();
   const tried = (days) => { utimesSync(ATTEMPT, new Date(at - days * DAY), new Date(at - days * DAY)); return promised(); };
-  const promised = () => check([FLOWS.find((f) => f.id === 'models-arena')], { dirs: {}, row: () => 'supervisor', live: { arenaGaps } }, at)[0].state;
+  const flows = [FLOWS.find((f) => f.id === 'models-arena')];
+  const rows = () => check(flows, { dirs: {}, row: () => 'supervisor', live: { arenaGaps: () => arenaGaps(at) } }, at);
+  const promised = () => rows()[0].state;
   const states = [tried(1), tried(3)];
+  const raised = watchPlan(rows(), flows, { open: {} }, isoAt(at));
+  tried(0);
+  t('reads that stop for over two days are raised, and the next read settles it', [Object.keys(raised.open), watchPlan(rows(), flows, { open: raised.open }, isoAt(at + 1000)).clear.map((c) => c.flow)], [['models-arena'], ['models-arena']]);
+  tried(3);
   writeFileSync(join(CONFIG, 'models-owner'), '\n');
   states.push(promised());
   writeFileSync(join(CONFIG, 'models-owner'), 'ben\n');
