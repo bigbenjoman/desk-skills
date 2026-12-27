@@ -200,6 +200,11 @@ and PR size. It prices the Claude seats' recorded tokens only and says what that
 it could measure and how many PRs it could size. A group with under 20 measured runs in either week is
 marked too few to compare. It is read-only, and its figures are the usage ledger's, so they go in no PR.
 
+**What later rounds would have missed with fewer seats** is `node ~/.claude/desk/bin/rereview-seats-report.mjs
+[--days <n>]`: from round 2 the whole panel still runs, and each round records which confirmed P0s and
+P1s only the seats a smaller panel leaves out raised. It prints the complete rounds, the misses by seat
+and those seats' tokens, and changes no review.
+
 **What a later round would miss if it read only the fixes around a clean base merge** is
 `node ~/.claude/desk/bin/review-range-replay.mjs [--days <n>]` (21 by default): each past round that read
 the whole branch, with its fix spans beside that range and the confirmed P0s and P1s outside them, or why
