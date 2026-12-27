@@ -149,6 +149,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { listBatches } from './batches.mjs';
+import { callLogin } from './call-login.mjs';
 import * as E from './desk-env.mjs';
 import { localDay, parseDfAvailableGB } from './machine.mjs';
 import { isDir, loginEnv, readSubscriptions, repoSubscription, signInCommand } from './logins.mjs';
@@ -1142,17 +1143,14 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   // (logins.mjs), checked as the default is: a subscription no work here runs on is not checked. A
   // listed row whose folder does not exist is a row to remove or sign in, told apart from the
   // sign-outs. A folder the file does not list counts only once signed in, so it is not told as signed out.
-  // ~/.claude is among them only where this run's own login, which the `claude` check covers, is another.
-  const own = (() => { try { return loginOf(env.CLAUDE_CONFIG_DIR); } catch { return null; } })();
-  const listed = (() => {
-    try {
-      const subs = readSubscriptions(E.subscriptionsPath());
-      return subs.logins.filter((l) => l.tool === 'claude' && inUse(l) && (l.configDir || (subs.exists && own && l.dir !== own.dir)));
-    } catch { return []; }
-  })();
-  const missing = listed.filter((l) => l.configDir && !isDir(l.dir));
+  const listed = (() => { try { return readSubscriptions(E.subscriptionsPath()).logins.filter((l) => l.tool === 'claude' && l.configDir && inUse(l)); } catch { return []; } })();
+  const missing = listed.filter((l) => !isDir(l.dir));
   const pinned = (() => { try { return workLoginDirs((subs) => [E.thisRepoSubscription({ repoSubscription }, subs, env)]); } catch { return new Set(); } })();
   const others = listed.filter((l) => isDir(l.dir) && pinned.has(l.dir));
+  // And the login the pass's own headless sessions start on, listed or not, where it is not this run's own
+  // (null, covered by the `claude` check): one refused is held until this check passes (refusedSince).
+  const session = (() => { try { return callLogin({ env, now, fixed: true }).login; } catch { return null; } })();
+  if (session && isDir(session.dir) && !others.some((l) => l.dir === session.dir)) others.push(session);
   const reusedLogins = others.every((l) => prev?.logins?.[loginKey(l)]?.ok);
   const runnerRerun = env.DESK_HEALTH_RUNNER_RERUN_MS != null && Number(env.DESK_HEALTH_RUNNER_RERUN_MS) >= 0 ? Number(env.DESK_HEALTH_RUNNER_RERUN_MS) : RUNNER_RERUN_MS;
   const reused = age >= 0 && age < HEALTH_TTL_MS && wanted.every((id) => prev.results?.[id]?.ok) && reusedLogins
@@ -1257,6 +1255,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
       if (key === 'claude') { callTaken = c.taken; noteAnswer(key)(); }
       return c.refused ? { ok: false, why: `a real call was refused: ${c.refused.why}`, kind: 'auth', refused: c.refused.status ?? 'login' } : r;
     };
+    const own = (() => { try { return loginOf(env.CLAUDE_CONFIG_DIR); } catch { return null; } })();
     results.claude = real('claude', own, results.claude);
     for (const l of others) loginResults[loginKey(l)] = real(`login:${loginKey(l)}`, l, loginResults[loginKey(l)]);
     // §4 Health fixes: a check failing this run in a way that holds spawns, with a fix the row names,

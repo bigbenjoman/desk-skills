@@ -582,6 +582,17 @@ rm -f "$T/mode.api" "$T/state/health.json"
 CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" pj
 check "DS-2024 AC3 a refusal of it since its check passed holds it, and one before does not" \
   '[[ "$(CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" held 2099-01-01T00:00:00.000Z "$HOME/.claude")" == "its login default was refused at 2099-"* ]] && [ "$(CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" held 2020-01-01T00:00:00.000Z "$HOME/.claude")" = starts ]'
+# DS-2024 AC3: so is the login sessions start on where the file does not list its folder, or DESK_SUBSCRIPTION
+# has the pass work on another.
+cp "$DESK_SUBSCRIPTIONS" "$T/subs.both"; SUBROW=b@example.com config yes yes; echo 401 > "$HOME/.claude-logins/b/refused"
+rm -f "$T/state/health.json"; DESK_SUBSCRIPTION=default pj
+check "DS-2024 AC3 the repo's login is checked under a DESK_SUBSCRIPTION naming another, and held while refused" \
+  'grep -qF "health: Claude login b (~/.claude-logins/b) is refused by the Claude API" <<< "$out" && [[ "$(DESK_SUBSCRIPTION=default held)" == "its login b failed its health check, a real call was refused"* ]]'
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `default` |\n' > "$DESK_SUBSCRIPTIONS"
+rm -f "$T/state/health.json"; pj
+check "DS-2024 AC3 and where the subscriptions file does not list its folder" \
+  'grep -qF "(~/.claude-logins/b) is refused by the Claude API" <<< "$out" && [[ "$(held)" == *"failed its health check, a real call was refused"* ]]'
+rm -f "$HOME/.claude-logins/b/refused"; mv "$T/subs.both" "$DESK_SUBSCRIPTIONS"; config yes yes
 rm -f "$T/state/health.json"
 unset DESK_SUBSCRIPTIONS
 

@@ -396,13 +396,13 @@ fs_merged FS-7 807 "follow_on=[$CI_STEP]"
 fs_merged FS-8 808 'follow_on=[{"step":"run phase0-report --days 7: its spent in the window line is there","row":null}]'
 fs_pass
 check "DS-2024 AC4 a step naming a desk report has the report started on its own, and no checker yet" \
-  '[ "$(field FS-8 follow_run.report)" = "phase0-report --days 7" ] && [ ! -e "$T/fs8-prompt" ] && echo "$out" | grep -qF "FS-8 follow steps: phase0-report --days 7 started"'
+  '[ "$(field FS-8 follow_run.report)" = "\"phase0-report --days 7\"" ] && [ ! -e "$T/fs8-prompt" ] && echo "$out" | grep -qF "FS-8 follow steps: phase0-report --days 7 started"'
 fs_ended FS-6; fs_ended FS-7; fs_pass
 check "DS-2024 AC1 a checker that ended with no result line leaves its step not checked, not failed, and nothing said on the PR" \
   '[ "$(field FS-6 follow_checks | jq -c "[.[] | [.result, .retried]]")" = "[[\"unchecked\",null]]" ] && [ "$(field FS-6 follow_run)" = null ] && ! grep -q "^pr comment 806" "$T/gh-calls"'
 check "DS-2024 AC2 a checker whose login was refused leaves nothing on the step, and the login is noted" \
   '[ "$(field FS-7 follow_checks)" = null ] && [ "$(field FS-7 follow_run)" = null ] && echo "$out" | grep -qF "was refused (Claude Code refused the login before any call" && [ "$(jq length "$DESK_AUTOPILOT_STATE/refused-logins.json")" = 1 ]'
-check "DS-2024 AC4 while the report runs its checker does not start" '[ "$(field FS-8 follow_run.report)" = "phase0-report --days 7" ] && [ ! -e "$T/fs8-prompt" ]'
+check "DS-2024 AC4 while the report runs its checker does not start" '[ "$(field FS-8 follow_run.report)" = "\"phase0-report --days 7\"" ] && [ ! -e "$T/fs8-prompt" ]'
 : > "$T/fs8-go"; fs_ended FS-8; fs_pass
 check "DS-2024 AC2 a later pass starts another checker" '[ "$(field FS-7 follow_run.steps | jq length)" = 1 ]'
 fs_wait '[ -s "$T/fs8-prompt" ]'
@@ -411,7 +411,7 @@ check "DS-2024 AC4 once it has ended the checker starts, told where its output i
 fs_ended FS-6; fs_ended FS-8; fs_pass
 check "DS-2024 AC6 a second run with no verdict is the last, and says could not check on the PR" \
   '[ "$(field FS-6 follow_checks | jq -c "[.[] | [.result, .retried]]")" = "[[\"unchecked\",true]]" ] && grep -q "^pr comment 806 " "$T/gh-calls" && grep -qF "**couldn'"'"'t check**: the CI run on main" "$T/gh-calls"'
-check "DS-2024 AC4 and what the checker found on the report is recorded" '[ -n "$(field FS-8 follow_on_done)" ] && [ "$(field FS-8 follow_checks | jq -r ".[0].result")" = pass ]'
+check "DS-2024 AC4 and what the checker found on the report is recorded" '[ "$(field FS-8 follow_on_done)" != null ] && [ "$(field FS-8 follow_checks | jq -r ".[0].result")" = pass ]'
 # AC5: a report past its hour is stopped by the next pass; AC7: a step an older release failed for want
 # of a verdict is run once more.
 rm -f "$T/fs8-go"; fs_merged FS-9 809 'follow_on=[{"step":"run phase0-report --days 7: its spent in the window line is there","row":null}]'
