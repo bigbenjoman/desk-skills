@@ -75,7 +75,7 @@ gap's block, `search:` (the one search that found them, on one line) and `places
 results file's `places` list, under the criterion's label as the posted gap names it:
 
 ```json
-"places": [ { "gap": "AC2", "search": "git grep -n 'gh api' <TIP> -- desk/bin", "places": ["desk/bin/pass.mjs:88", "desk/bin/gate.mjs:41"] } ]
+"places": [ { "gap": "AC2", "search": "git grep -n 'readRow(' <TIP> -- desk/bin", "places": ["desk/bin/pass.mjs:88", "desk/bin/gate.mjs:41"] } ]
 ```
 
 verdict.mjs refuses an entry with no search or no place, or a criterion listed twice, and prints

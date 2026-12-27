@@ -20,6 +20,14 @@ export function draftReviewOf(r, t, reads) {
   return verdictReviewAt(v?.reviews, logins, at);
 }
 
+// The places a fix on ticket t's PR takes its gap lists from (fix-tries.mjs callLists): the ticket and the
+// body of desk's review at the head, from `v`, the PR as GitHub has it now with its reviews (null unread).
+// null where config §3b "Review: gap place lists" is off.
+export function gapPlacesOf(r, t, v) {
+  if (/^off$/i.test(String(repoConfigValue(r.slug, 'gap-places') ?? '').trim())) return null;
+  return { t, body: verdictReviewAt(v?.reviews, repoVerdictLogins(r.slug), v?.headRefOid)?.body ?? null };
+}
+
 // The undraft reasons for a review read off the head (undraft.mjs verdictAt and plainVerdictAt): the
 // review's commit, then the head's.
 const OFF_HEAD = /\b(?:review verdict|latest review) is for ([0-9a-f]{7,40}|an unknown commit), not the head ([0-9a-f]{7,40}|\?)/;

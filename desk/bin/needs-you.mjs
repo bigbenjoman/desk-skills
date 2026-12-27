@@ -514,6 +514,7 @@ import {
 } from './needs-you-copies.mjs';
 import {
   draftReviewOf,
+  gapPlacesOf,
   offHeadNeed,
   offHeadNow,
   offHeadResume,
@@ -3911,7 +3912,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     catch (e) { return say(false, `not posted on PR #${pr} (${one(e.stderr || e.message)}), so nothing was recorded.`); }
     const a = ans(true);
     if (!a.ok) return say(false, `posted on PR #${pr}, but not recorded: ${a.why}`);
-    const no = sendFix(gapsFix({ pr, head: x.t.pr_status?.head, ready: x.t.pr_status?.isDraft === false, answer: text, by }));
+    const no = sendFix(gapsFix({ pr, head: x.t.pr_status?.head, ready: x.t.pr_status?.isDraft === false, answer: text, by, places: gapPlacesOf(r, x.t, readPr(pr, ',reviews').v) }));
     if (no) return say(false, `posted on PR #${pr} and in its briefing, but ${no}`);
     return say(true, `posted on PR #${pr}, kept for its next worker and requeued; the next pass sends it to a worker on the PR.`);
   };
@@ -3921,13 +3922,13 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // sent to a PR merged or closed since the last pass has nothing to push to.
   const prResume = () => {
     const pr = x.t.result.pr;
-    const { v, err } = readPr(pr);
+    const { v, err } = readPr(pr, ',reviews');
     if (!v?.state) return say(false, `could not read PR #${pr}'s state from GitHub${err ? ` (${err})` : ''}, so nothing was recorded and it stays on your list.`);
     const gone = prShut(pr, v.state);
     if (gone) return say(false, gone);
     const a = ans();
     if (!a.ok) return say(false, a.why);
-    const no = sendFix(instructionFix(x.t, { pr, head: v.headRefOid ?? x.t.pr_status?.head, ready: v.isDraft === false, answer: text }));
+    const no = sendFix(instructionFix(x.t, { pr, head: v.headRefOid ?? x.t.pr_status?.head, ready: v.isDraft === false, answer: text, places: gapPlacesOf(r, x.t, v) }));
     if (no) return say(false, `kept in its briefing, but ${no}`);
     return say(true, `kept for its next worker and requeued; the next pass sends it to a worker on PR #${pr}.`);
   };

@@ -749,6 +749,27 @@ const SHA586 = '65ad4e75a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const review586 = (login, sha, lines) => ({ author: { login }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} p0=0 p1=0 p2=0 deferred=0 gaps=${lines.length} unrefuted=0 partial=0 vendor=codex round=1 -->\n## desk-review: ${lines.length} requirement gaps\n\n### Requirement gaps\n${lines.map((l) => `- ${l}`).join('\n')}\n` });
 const GAP1 = 'PERSON\'S CALL · AC1: "the export lists every order" — the ticket does not say whether refunded orders count.';
 const GAP2 = 'PERSON\'S CALL · AC2: "totals match the invoice" — rounding differs by a cent on multi-currency orders.\n  Recommended: round per line, as the invoice does.';
+// ---- DS-2056: a call on a PR's gaps, and an instruction on it, carry each gap's places from the review at its head.
+{
+  const PLACES = { gap: 'AC1', search: "git grep -n 'orders' -- src", places: ['src/a.mjs:4', 'src/b.mjs:9'] };
+  const listed = review586('me', SHA586, [GAP1]);
+  listed.body = listed.body.replace('\n## desk-review', `\n<!-- desk-review:places v=1 gaps=1 items=${JSON.stringify([PLACES])} -->\n## desk-review`);
+  const held = (pr) => draftPr(pr, passed, { call: 'person', why: `its review verdict at ${SHA586.slice(0, 9)} is not clean (gaps=1)`, action: `settle the findings or gaps on #${pr}` });
+  put('gpl', { handle: 'me', port: 4208, beat: 1, supervised: true, tickets: { 'GL-1': held(311), 'GL-2': held(312), 'GL-3': held(313), 'GL-4': held(314) } });
+  for (const pr of [311, 312, 314]) onGitHub(pr, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: SHA586, reviews: [listed] });
+  const sent = (ticket, action, more = {}) => { const got = N.record({ word: 'gpl', ticket, action, text: 'count refunded orders too', ...more }); return [got.ok, queueOf('gpl').tickets[ticket].fix]; };
+  const want = JSON.stringify([{ gap: 'AC1', texts: [GAP1], search: PLACES.search, places: PLACES.places }]);
+  const [ok1, f1] = sent('GL-1', 'answer');
+  t('DS-2056 AC2 an answer on the gaps sends the worker each gap, its search and every place', `${ok1} ${f1?.kind} ${JSON.stringify(f1?.gap_lists) === want}`, 'true gaps true');
+  const [ok2, f2] = sent('GL-2', 'resume');
+  t('DS-2056 AC2 and so does an instruction on that PR', `${ok2} ${f2?.kind} ${JSON.stringify(f2?.gap_lists) === want}`, 'true instruction true');
+  const [ok3, f3] = sent('GL-3', 'answer');
+  t('DS-2056 AC3 a review GitHub does not give still sends the answer, the gaps marked unread', `${ok3} ${JSON.stringify(f3?.gap_lists)}`, 'true [{"unread":true}]');
+  const c = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gpl', 'config.md');
+  writeFileSync(c, `${readFileSync(c, 'utf8')}\n## 3b. Machine limits\n\n| Field | Value |\n|---|---|\n| Review: gap place lists | \`off\` |\n`);
+  const [ok4, f4] = sent('GL-4', 'answer');
+  t('DS-2056 AC7 with the row off the call names no places', `${ok4} ${f4?.kind} ${'gap_lists' in (f4 ?? {})}`, 'true gaps false');
+}
 put('gq', { handle: 'me', port: 4207, beat: 1, supervised: true, tickets: {
   'GQ-1': draftPr(301, passed, { call: 'person', why: `its review verdict at ${SHA586.slice(0, 9)} is not clean (gaps=2)`, action: 'settle the findings or gaps on #301' }),
   'GQ-2': draftPr(302, passed, { call: 'person', why: `its review verdict at ${SHA586.slice(0, 9)} is not clean (gaps=2)`, action: 'settle the findings or gaps on #302' }),

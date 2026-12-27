@@ -98,6 +98,7 @@ const {
   gapsOnOpenPr,
   gateTry,
   grantedPost,
+  instructionFix,
   landingRefusal,
   landingRetries,
   matchFindings,
@@ -553,6 +554,33 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   // A place the fix missed: the next review's gap gets its next try, whose brief names it.
   const missed = fixOf(withList([{ ...LIST, places: ['src/new.mjs:2'] }]), {}, spentTries.slice(0, 1));
   t('DS-2056 AC6 a place missed by the first try is quoted in the second\'s brief', `${missed?.fix?.item_tries?.[0]?.try} ${briefOf(missed).includes('  - src/new.mjs:2')}`, '2 true');
+
+  // A person's or the decider's call on the gaps, and an instruction on a PR whose review left them.
+  const heldOn = (body) => ({ t: tk({ state: 'done', result: { pr: 702 }, pr_status: { pr: 702, state: 'OPEN', isDraft: true, head: HEAD } }), body });
+  const callOf = (body, o = {}) => gapsFix({ pr: 702, head: HEAD, ready: false, answer: 'fix it everywhere', places: heldOn(body), ...o });
+  const toldOf = (body) => instructionFix(tk(), { pr: 702, head: HEAD, ready: false, answer: 'fix it everywhere', places: heldOn(body) });
+  for (const [name, make, word] of [['a person\'s call', callOf, 'call'], ['the decider\'s call', (b) => callOf(b, { by: 'decider' }), 'call'], ['an instruction', toldOf, 'instruction']]) {
+    const f = tk({ fix: make(withList([LIST])) }), b = fixBrief(f).split('\n');
+    t(`AC2 the brief of ${name} quotes the gap, the search and every place`, [`- Gap: ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => b.includes(x)), true);
+    t(`AC5 ${name} asks for a report on each place, in its brief and its task`, `${b.some((x) => x.endsWith('whether you fixed it or why it does not apply, in the said= field of your AUTOPILOT_DONE line.'))} ${fixTask(f).includes(`said=<for each place of each gap the ${word} has you change code for, fixed, or why it does not apply>.`)}`, 'true true');
+    t(`${name}: a gap it accepts needs no work on its places`, b.includes(`What follows is for each gap the ${word} has you change code for. A gap it accepts or leaves as it stands needs none of it.`), true);
+    for (const [how, body] of Object.entries(unread)) {
+      const lines = fixBrief(tk({ fix: make(body) })).split('\n');
+      t(`AC3 ${name}, ${how}: the brief quotes the gap and asks for the places first`, `${lines.includes(`- Gap: ${EVERY}`)} ${lines.includes(LIST_FIRST)}`, 'true true');
+    }
+  }
+  t('AC3 a gaps call whose review could not be read has its worker read the gaps, then list the places first', /could not be read when this try was made, so read them first .*Before you change any code, search for every place/.test(fixBrief(tk({ fix: callOf(null) }))), true);
+  const stuckOn = { ...heldOn(null), t: tk({ state: 'done', result: { pr: 702 }, pr_status: { pr: 702, state: 'OPEN', isDraft: false, head: HEAD }, stuck: { head: HEAD, why: personGapsCall({ verdict: { gaps: '1' }, body: onlyPerson }, { judgement: 'yes' }).why } }) };
+  t('AC3 on a ready PR the gaps its stuck reason names are quoted instead', fixBrief(tk({ fix: callOf(null, { places: stuckOn }) })).includes(`- Gap: ${PERSON_GAP.slice(2)}`), true);
+  t('an instruction on a PR with no gap to read names no places', JSON.stringify(toldOf(null)), JSON.stringify(instructionFix(tk(), { pr: 702, head: HEAD, ready: false, answer: 'fix it everywhere' })));
+  const bare = gapsFix({ pr: 702, head: HEAD, ready: false, answer: 'fix it everywhere' });
+  t('AC7 with the row off a gaps call\'s fix, brief and task name no places', `${'gap_lists' in callOf(withList([LIST]), { places: null })} ${/places each gap covers|- Gap:/.test(fixBrief(tk({ fix: bare })))} ${fixTask(tk({ fix: bare })).includes('said=')}`, 'false false false');
+
+  // A finding that spent its tries beside a gap that has not: what the brief quotes as still open leaves the gap out.
+  const P1 = '### P1\n- `src/c.ts:4` drops a column';
+  const spentBeside = fixOf(`${P1}\n\n### Requirement gaps\n- ${EVERY}`, {}, tried.map((x) => ({ ...x, findings: reviewFindings(P1) })), { p0: '0', p1: '1', gaps: '1' });
+  const sb = briefOf(spentBeside).split('\n');
+  t('AC3 a diagnosis brief quotes each gap it asks for the places of, one its open items leave out included', `${spentBeside?.fix?.kind} ${spentBeside?.fix?.left?.some((x) => x.includes(EVERY))} ${sb.includes(`- Gap: ${EVERY}`)} ${sb.includes(LIST_FIRST)}`, 'diagnosis false true true');
 
   const off = fixOf(withList([LIST]), { gapPlaces: false });
   const today = reviewFix(tk(), { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: old }, { judgement: 'yes' });
