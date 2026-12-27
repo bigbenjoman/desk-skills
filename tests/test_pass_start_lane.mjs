@@ -1,5 +1,5 @@
 // suite: pass start lane: starts whose waits overlap, with what follows each wait kept in ticket order
-// layer: L2
+// layer: L1
 // covers: desk/bin/pass/start-lane.mjs desk/bin/pass/soft-deadline.mjs
 // The lane on a clock the test moves, so a 90-second start takes no time: which waits overlap, the order
 // of what follows them, what a stop drops, and AC6's 12 tickets over whole passes with the time gate.
