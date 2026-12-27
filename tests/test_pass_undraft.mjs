@@ -366,6 +366,8 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-2019 and one put back after desk undrafted it is held before its event is read', personHold(back(freed, { undraft: { call: 'ready', pr: 701 } }), 701)?.action, 'undraft #701 to release it; the merge driver then merges it once it is green');
   const newer = run(back(), { state: 'MERGED' }, { redrafts: [{ at: '2026-11-19T08:00:00Z', by: 'sam' }] });
   t('DS-2019 AC7 a redraft newer than the recorded hold is not released by it', j([acts(newer), types(newer).includes('first-pr')]), '[[],false]');
+  t('DS-2019 AC7 and that hold is recorded past, for desk-q and needs-you, which read no events', j([sets(newer).includes(`draft_hold.past=${HELD_AT}`), sets(open).some((f) => f.startsWith('draft_hold.past'))]), '[true,false]');
+  t('DS-2019 AC7 a released one put back again is past too, and stays held on the next pass while its checks run', j([sets(again).includes(`draft_hold.past=${HELD_AT}`), !!personHold(back({ ...freed, past: HELD_AT }), 701)]), '[true,true]');
   const dry = run(back(), { state: 'MERGED' }, { dry: true });
   t('DS-2019 a dry run releases and writes nothing', j([sets(dry), acts(dry)]), '[[],[]]');
 

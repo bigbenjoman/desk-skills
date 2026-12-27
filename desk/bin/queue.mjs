@@ -162,6 +162,7 @@ import {
   repoSlug,
   repoStateOf,
   rotateRound,
+  sameRepo,
   sessionDefaultMode,
   skillsDir,
   stateDir,
@@ -194,7 +195,6 @@ import {
   holdLoops,
   parseMerged,
   refOf,
-  sameRepo,
 } from './draft-hold.mjs';
 import { fixClass } from './failure-class.mjs';
 import {

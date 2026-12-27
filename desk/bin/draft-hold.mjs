@@ -8,10 +8,12 @@
 // The ticket's `draft_hold`:
 //   { pr, repo, n, reason, at,                 its own PR, the PR waited for, why, and when it was recorded
 //     seen: { for, state, unread },            what the last pass read of the PR waited for
-//     released }                               the pass let the held PR go on
-// `seen.for` and `released` name the hold they are about by its `at`, so one a pass writes just as the
-// person records another says nothing of the new one.
+//     released,                                the pass let the held PR go on
+//     past }                                   its PR was put back to draft again since, so it holds nothing
+// `seen.for`, `released` and `past` name the hold they are about by its `at`, so one a pass writes just as
+// the person records another says nothing of the new one.
 import { prStatusOf } from './batch-state.mjs';
+import { sameRepo } from './desk-env.mjs';
 
 export const MERGED_FORM = '"<owner/name>#<n> merged"';
 const MERGED = /^([A-Za-z0-9][\w.-]*\/[\w.-]+)#(\d+)\s+merged$/i;
@@ -22,7 +24,6 @@ export function parseMerged(raw) {
   return m ? { repo: m[1], n: Number(m[2]) } : null;
 }
 
-export const sameRepo = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 export const refOf = (h) => `${h.repo}#${h.n}`;
 
 // A PR the person put back to draft, which the last pass recorded as their hold (`undraft` held):
@@ -32,14 +33,20 @@ export const heldDraft = (t) => {
   return ps?.state === 'OPEN' && ps.isDraft === true && t.undraft?.call === 'held' && (t.undraft.pr == null || t.undraft.pr === ps.pr);
 };
 
-// The hold recorded on ticket t's PR #n, released or not, or null.
+// The hold recorded on ticket t's PR #n, released or not, or null: one a pass found past is none.
 const holdOn = (t, n) => {
   const h = t?.draft_hold;
-  return h?.repo && h.n && h.at && Number(h.pr) === Number(n) ? h : null;
+  return h?.repo && h.n && h.at && h.past !== h.at && Number(h.pr) === Number(n) ? h : null;
 };
 // Whether that hold is about the PR's last move to draft: one put back again since is a new hold of the
 // person's. `redrafts` are its convert_to_draft events, oldest first (undraft.mjs personHold).
 const covers = (h, redrafts) => !(Date.parse(redrafts?.at(-1)?.at ?? '') > Date.parse(h.at));
+// The hold on PR #n a later redraft has put past, or null. The pass records it `past`, for the readers
+// with no events: desk-q, needs-you, and personHold before its events are read.
+export function draftHoldPast(t, n, redrafts) {
+  const h = holdOn(t, n);
+  return h && !covers(h, redrafts) ? h : null;
+}
 // The hold on PR #n still in force, or null.
 export function draftHoldOn(t, n, redrafts = []) {
   const h = holdOn(t, n);

@@ -46,7 +46,7 @@
 //   evidence-failures {items}          settle the drafts whose evidence run failed, together
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding (pass/shared.mjs judgeDisputes)
 import { cutText } from '../cut-text.mjs';
-import { draftHoldOn, draftReleased, mergeFirstIn, overWords, refOf, unreadWords } from '../draft-hold.mjs';
+import { draftHoldOn, draftHoldPast, draftReleased, mergeFirstIn, overWords, refOf, unreadWords } from '../draft-hold.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
 import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
@@ -236,6 +236,8 @@ export function* decideUndraft(snap) {
     if (hold || UNDRAFT_ACTS.includes(c.call) || gateFix) {
       const ev = yield { type: 'events', key: t.key, t, pr: n };
       if (ev.unread != null) { yield out(`undraft: PR #${n} (${t.key}) stays draft for now: its events, which say whether a person put it back to draft, could not be read (${ev.unread}); the next pass tries again`); continue; }
+      const past = draftHoldPast(t, n, ev.redrafts);
+      if (past && !snap.dry) yield set(t.key, `draft_hold.past=${past.at}`);
       // A hold recorded on that redraft until another PR merges, in force or released, is the person's answer to it.
       const recorded = draftHoldOn(t, n, ev.redrafts), released = draftReleased(t, n, ev.redrafts);
       asked = recorded || released ? null : redraftAsk(t, ev.redrafts, [...(v.comments ?? []), ...(v.reviews ?? [])], { session: sessionLogin(t, n, cfg.handle), marked: ev.marked });

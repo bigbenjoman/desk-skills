@@ -1712,7 +1712,7 @@ const PR_TICK = new PRR.PrTick(readTick(process.env[TICK_ENV], GH_REPO), TICKED 
 const KEPT_IN = TICKED ? E.cacheDir() : null;
 const KEPT_HERE = keptIn(KEPT_IN, GH_REPO, { branchOf: (n) => PRR.branchIn(PR_TICK, prListsNow, n) });
 const { changes: PR_CHANGES, kept: KEPT } = KEPT_HERE;
-const isHere = (repo) => repo.toLowerCase() === GH_REPO.toLowerCase();
+const isHere = (repo) => E.sameRepo(repo, GH_REPO);
 // Another repo's reads are kept on that repo's own change read.
 const keptOf = (repo) => (isHere(repo) ? KEPT_HERE : cached(`kept:${repo}`, () => keptIn(KEPT_IN, repo)));
 // PR `n`'s `fields` in `repo`, for a step that asks every pass while it waits; this repo's are kept by readOrThrow itself.

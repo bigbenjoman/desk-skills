@@ -661,6 +661,8 @@ export function ghRepoOfSlug(slug, root = deskConfigRoot()) {
   try { v = repoConfigValue(slug, 'gh-repo', root); } catch { /* unreadable: the slug's */ }
   return v && !isNone(v) ? v : slug.replace('__', '/');
 }
+// Whether two owner/name values are one GitHub repo, whose name GitHub gives in any case.
+export const sameRepo = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 
 // Where a ticket's Jira Repository field (ticket-facts.mjs `repository`) sends it, matched against each
 // configured repo's GitHub repo by its name, or whole where the field is `owner/name`, case aside, and

@@ -1165,10 +1165,12 @@ put('hold2019', { port: 4304, beat: 1, supervised: true, tickets: {
   'H-5': held2019(75, null, { first: 'acme/web#9' }),
   'H-6': held2019(76, null),
   'H-7': { ...held2019(77, { state: 'OPEN' }), stuck: { why: 'still in conflict', pr: 77 } },
+  'H-8': (({ draft_hold: h, ...t8 }) => ({ ...t8, draft_hold: { ...h, past: at2019 } }))(held2019(78, { state: 'OPEN' })),
 } });
 const items2019 = N.collect({ word: 'hold2019' }).items, item2019 = (k) => items2019.find((i) => i.t.key === k);
-t('DS-2019 AC1 AC5 one held on an open or unread PR is off the list; one whose hold is over, or with none, is on it', items2019.map((i) => i.t.key).sort().join(), 'H-3,H-4,H-5,H-6');
-const r2019 = loadRepos().find((x) => x.slug === 'acme__hold2019'), page2019 = (k) => ticketScreen(r2019, k).replace(/\s+/g, ' ');
+t('DS-2019 AC1 AC5 one held on an open or unread PR is off the list; one whose hold is over, or with none, is on it', items2019.map((i) => i.t.key).sort().join(), 'H-3,H-4,H-5,H-6,H-8');
+t('DS-2019 AC7 one put back to draft again since its hold reads as the person\'s, with no hold', item2019('H-8')?.need.startsWith('you put PR #78 back to draft, so nothing undrafts or merges it: undraft it'), true);
+const r2019 = loadRepos().find((x) => x.slug === 'acme__hold2019'), page2019 = (k) => ticketScreen(r2019, k).replace(/\n▌ /g, ' ').replace(/\s+/g, ' ');
 t('DS-2019 AC1 desk-q shows it waiting on that PR', r2019.prs.concat(r2019.rows).filter((x) => ['H-1', 'H-2', 'H-7'].includes(x.t.key)).map((x) => `${x.t.key}:${x.k}`).sort().join(), 'H-1:waiting,H-2:waiting,H-7:waiting');
 t('DS-2019 AC1 its ticket page names the PR and the reason', page2019('H-1').includes('you held its PR #71 in draft until acme/web#9 merges. Your reason: web ships first.'), true);
 t('DS-2019 AC5 one whose PR cannot be read says why', page2019('H-2').includes('until acme/web#9 merges, which could not be read (HTTP 502)'), true);
