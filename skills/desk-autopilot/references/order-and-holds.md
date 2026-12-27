@@ -216,8 +216,8 @@ cannot go, a PR whose head carries its feature base's own commits, with a note t
 is listed under WAITING ON YOU every pass, with the exact `queue.mjs transfer` command.
 The unstarted tickets held behind it, directly or through one another, go with it in the same write
 (`--chain`), in their order and with every hold between them. The chain moves whole or not at all: one
-that is running, has started, has a PR, holds unsaved work or is held by a person keeps them all here,
-and the report names it and why. One that also waits on a ticket that stays is held in the new batch
+that is running, has started, has a PR, holds unsaved work, is held by a person or has a blocker whose
+code is on this base and not on the other keeps them all here, and the report names it and why. One that also waits on a ticket that stays is held in the new batch
 until that ticket is Done and on its base.
 A child of the feature batch's own epic stays in its epic's batch: the report names the move it
 would have made, every pass, and makes none. Nothing moves a ticket under a `hold --until`

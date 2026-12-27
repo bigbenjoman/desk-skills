@@ -497,6 +497,7 @@ import {
   macosWaitHeld,
   macosWaitText,
 } from './maintenance.mjs';
+import { readSettled } from './moved-out.mjs';
 import * as CP from './needs-you-checkpoint.mjs';
 import {
   CONTRACT_KEYS,
@@ -3913,7 +3914,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     if (!f.ok) return `its fix was refused: ${f.out}`;
     const q = queueCmd(r, ['requeue', ticket]);
     if (!q.ok) return `the requeue was refused: ${q.out}${queueCmd(r, ['set', ticket, 'fix=null']).ok ? '' : '; its try could not be taken back either, so a pass closes it once it is five minutes old'}`;
-    try { return notQueued(JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket], fix); } catch { return notQueued(null, fix); }
+    try { return notQueued(readSettled(r.queuePath)?.tickets?.[ticket], fix); } catch { return notQueued(null, fix); }
   };
   // The person's call on a PR's review gaps: posted on the PR, kept in the briefing and as the fix
   // its next worker starts on, then requeued. Requeued whoever runs the batch: the next pass closes a

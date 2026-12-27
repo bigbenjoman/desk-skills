@@ -15,6 +15,7 @@
 import { isMain } from './is-main.mjs';
 import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
+import { settleMoved } from './moved-out.mjs';
 import { readQueueAt, attachArchive, everyTicket } from './queue-store.mjs';
 import { addAsk } from './asks.mjs';
 import { adoptedMove, parseStatus, parseTransitions } from './pass/review-move.mjs';
@@ -76,7 +77,7 @@ if (isMain(import.meta.url, process.argv[1])) {
   const cfg = (id) => { try { return E.configValue(id); } catch { return null; } };
   if (String(cfg('tracker') ?? '').trim().toLowerCase() !== 'jira' || E.ticketKind(key).kind !== 'tracker') process.exit(0);
   let ticket = null;
-  try { const file = E.queueFile(); ticket = everyTicket(attachArchive(readQueueAt(file), file))[key] ?? null; }
+  try { const file = E.queueFile(); ticket = everyTicket(attachArchive(settleMoved(file, readQueueAt(file)), file))[key] ?? null; }
   catch (e) { console.log(`adopted check skipped: the queue could not be read (${last(e.message)})`); process.exit(0); }
   let perm = null;
   try { perm = E.permission('jira-transition'); } catch { perm = null; }

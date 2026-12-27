@@ -347,10 +347,18 @@ const run = (q0, args, { file, env = {} } = {}) => {
     t('DS-1990 AC5 a command about one finds it in one batch', `${got.code} ${got.out.includes('"state": "triaged"')}`, '0 true');
     const set = x.q(['set', 'L-1', 'note=x']);
     t('DS-1990 AC5 the next command there writes it so', `${set.code} ${keys(read(x.src))} ${read(x.src).tickets['L-1'].merge_after}`, '0 L-1 A-1');
-    // Moved back, a ticket is not taken for the copy its first move left.
-    const back = x.q(['transfer', 'A-1', 'standing', '--chain']);
-    t('DS-1990 AC5 tickets moved back stay where they went', `${back.code} ${keys(readQueue(x.src))} / ${keys(readQueue(x.dst))}`, '0 L-1 A-1 B-1 / S-1');
-  }
+    // Moved back, that move cut off too: each queue's copy now records a move, and the later one holds.
+    const back = x.q(['transfer', 'A-1', 'standing', '--chain'], { NODE_OPTIONS: `--import ${KILL}` });
+    t('DS-1990 AC5 a move back cut off leaves the tickets in both files', `${back.signal} ${keys(read(x.src))} / ${keys(read(x.dst))}`, 'SIGKILL L-1 A-1 B-1 / S-1 A-1 B-1');
+    t('DS-1990 AC5 tickets moved back stay where they went', `${keys(readQueue(x.src))} / ${keys(readQueue(x.dst))}`, 'L-1 A-1 B-1 / S-1');
+    // The same admission on both sides, as a ticket moved with its PR keeps: only the moves' times tell them apart.
+    const src = read(x.src), dst = read(x.dst);
+    src.tickets['A-1'].added_at = dst.tickets['A-1'].added_at = added('A-1');
+    write(x.src, src);
+    write(x.dst, dst);
+    t('DS-1990 AC5 and so does one admitted once, moved both ways', `${keys(readQueue(x.src))} / ${keys(readQueue(x.dst))}`, 'L-1 A-1 B-1 / S-1');
+    const { otherQueues } = await import('../desk/bin/borrow.mjs');
+    t('DS-1990 AC5 a listing of every queue finds each ticket once', otherQueues({ home: dirname(dirname(dirname(x.src))) }).map((o) => keys(o.q)).join(' / '), 'L-1 A-1 B-1 / S-1');  }
 }
 
 console.log(fails ? `${fails} failed` : 'all checks passed');

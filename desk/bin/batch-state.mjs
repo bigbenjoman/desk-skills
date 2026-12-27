@@ -503,17 +503,6 @@ export const personHeld = (t) => (t.park?.claim?.session ? 'claimed by a session
     : stoppedHold(t) ? String(t.park.question)
       : t.held_until ? `held until ${t.held_until}${t.held_reason ? ` (${t.held_reason})` : ''}` : null);
 
-// The keys of `tickets` held behind `key`, directly or through one another, whatever state each is in, in
-// their queue order: what a move of `key` alone would leave waiting on it (queue.mjs transfer).
-export function chainBehind(tickets, key) {
-  const chain = new Set([key]);
-  for (let size = 0; size !== chain.size;) {
-    size = chain.size;
-    for (const [k, o] of Object.entries(tickets)) if ([...blockersOf(o), ...behindRelease(o)].some((b) => chain.has(b))) chain.add(k);
-  }
-  return Object.keys(tickets).filter((k) => k !== key && chain.has(k));
-}
-
 // An epic's container stories (expand-parent.mjs `containers`: { <story>: { subtasks, blocked_by } }) hand
 // their Jira links to the subtasks that replaced them. A ticket's blockers are its own (`own`, its triage
 // record's) plus the blocked_by of the container it is a subtask of, and a blocker that is a container
@@ -543,9 +532,10 @@ export const promotionWords = (u) => (u.pr == null ? 'no promotion PR' : `promot
 // The keys of `q`'s held tickets that wait behind `key`: held by it, or by a ticket held behind it. With
 // `merges`, a ticket merge-ordered behind one of those (merge_order), started or not, waits too: a hold
 // that puts `key` behind it would wait on a merge that waits on `key`, so the cycle checks pass it. A ticket
-// held until its release waits behind the blockers that release puts back (behindRelease).
-export function heldBehindOf(q, key, { merges = false } = {}) {
-  const waits = (o) => [...(holdsKept(o) ? blockersOf(o) : []), ...behindRelease(o), ...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
+// held until its release waits behind the blockers that release puts back (behindRelease). With `anyState`,
+// a ticket's blockers count whatever state it is in, not only while they hold it.
+export function heldBehindOf(q, key, { merges = false, anyState = false } = {}) {
+  const waits = (o) => [...(anyState || holdsKept(o) ? blockersOf(o) : []), ...behindRelease(o), ...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
   const held = Object.values(q?.tickets ?? {}).filter((o) => o.key !== key && waits(o).length);
   const behind = new Set();
   for (let edge = new Set([key]); edge.size;) {
@@ -554,6 +544,12 @@ export function heldBehindOf(q, key, { merges = false } = {}) {
     edge = new Set(next);
   }
   return behind;
+}
+// The keys of `tickets` held behind `key`, whatever state each is in, in their queue order: what a move of
+// `key` alone would leave waiting on it (queue.mjs transfer).
+export function chainBehind(tickets, key) {
+  const behind = heldBehindOf({ tickets }, key, { anyState: true });
+  return Object.keys(tickets).filter((k) => behind.has(k));
 }
 
 // The queues of every readable batch of a repo, by each one's queue, as a listing binds them
