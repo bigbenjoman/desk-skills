@@ -24,20 +24,15 @@ export const DEFAULT_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FINDINGS_FILE = /^(.+)\.findings\.jsonl$/;
 
-// Every recorded round in `state`.
-export function stateRounds(state) {
-  let names = [];
-  try { names = readdirSync(join(state, 'workers')); } catch { return []; }
-  return names.flatMap((n) => {
-    const key = FINDINGS_FILE.exec(n)?.[1];
-    return key ? roundRows(state, key) : [];
-  });
-}
-
 // Every recorded round in `state` from the last `days` that lists its finder seats.
 export function seatRounds(state, days = DEFAULT_DAYS, now = Date.now()) {
+  let names = [];
+  try { names = readdirSync(join(state, 'workers')); } catch { return []; }
   const since = now - days * DAY_MS;
-  return stateRounds(state).filter((l) => Array.isArray(l.seats) && Date.parse(l.at) >= since && Date.parse(l.at) <= now);
+  return names.flatMap((n) => {
+    const key = FINDINGS_FILE.exec(n)?.[1];
+    return key ? roundRows(state, key).filter((l) => Array.isArray(l.seats) && Date.parse(l.at) >= since && Date.parse(l.at) <= now) : [];
+  });
 }
 
 // Each seat's figures over `rounds`.

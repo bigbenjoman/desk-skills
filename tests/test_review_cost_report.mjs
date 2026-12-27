@@ -1,6 +1,6 @@
 // suite: weekly review cost report (what review runs cost one week against another, like for like)
 // layer: L2
-// covers: desk/bin/review-cost-report.mjs desk/bin/seat-report.mjs desk/bin/usage-ledger.mjs
+// covers: desk/bin/review-cost-report.mjs desk/bin/duplicate-rounds.mjs desk/bin/usage-ledger.mjs
 // The comparison in process on fixture ledger lines, then the CLI on a scratch HOME: a ledger, a repo's
 // recorded rounds and a git checkout holding the reviewed commits.
 import { execFileSync, spawnSync } from 'node:child_process';

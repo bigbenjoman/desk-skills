@@ -23,7 +23,7 @@ import { allBatches } from './batches.mjs';
 import { table, tokens, usd, usdAt } from './cache-report.mjs';
 import { addDays } from './day-keys.mjs';
 import { configuredRepos, repoDirs } from './desk-env.mjs';
-import { stateRounds } from './seat-report.mjs';
+import { recordedRounds } from './duplicate-rounds.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { weekTo } from './usage-week.mjs';
 import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
@@ -156,9 +156,9 @@ export function changedLines(root, base, head) {
 }
 
 // Each configured repo's checkout and its recorded rounds by review id.  -> Map(repo -> { root, rounds })
-function recordedRounds() {
+function reposReviewed() {
   return new Map(configuredRepos().map(({ slug }) => [slug, { root: repoDirs(slug).root,
-    rounds: new Map(allBatches(slug).flatMap((b) => stateRounds(b.state)).filter((l) => l.review_run).map((l) => [l.review_run, l])) }]));
+    rounds: new Map([...recordedRounds(allBatches(slug)).values()].flatMap(({ rows }) => rows).filter((l) => l.review_run).map((l) => [l.review_run, l])) }]));
 }
 
 const USAGE = 'usage: review-cost-report.mjs [--week <YYYY-MM-DD, its last day>] [--against <YYYY-MM-DD, its last day>]';
@@ -180,7 +180,7 @@ export function weeksFrom(argv, now = Date.now()) {
 function main(argv) {
   let weeks;
   try { weeks = weeksFrom(argv); } catch (e) { console.error(e.message); return 2; }
-  const repos = recordedRounds();
+  const repos = reposReviewed();
   const runs = reviewRuns(readLines(readUsageLog()));
   const sizeOf = (r) => {
     const { root, rounds } = repos.get(r.repo) ?? {};
