@@ -272,8 +272,8 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
   t('DS-2025 AC6 a first read that fails lists the step', j(hold(decide(tk(), down, T0 + HOUR).waits, T0 + HOUR)), j([false, 'it waits on PR #12 merged, which could not be read (HTTP 502)']));
   t('DS-2025 one that fails after a good read leaves that standing', decide(tk({ follow_waits: open.waits }), down, T0 + 2 * HOUR).types, 'check');
   const onKey = (landed, open = []) => decide(tk({ follow_on: [MIGRATE] }), { ticket: () => 'done', landed: () => ({ landed, open }) }, T0 + HOUR).waits.map((w) => [w.result, w.note ?? null])[0];
-  t('DS-2025 AC3 AC4 a ticket Done in Jira makes the step due only once its code is on the default branch', j([onKey(false, [31]), onKey(false), onKey(null), onKey(true)]),
-    j([['waiting', 'Done in Jira, with its PR #31 still open'], ['waiting', 'Done in Jira, its code not on the default branch yet'], ['unread', "whether DS-1287's code is on the default branch could not be read"], ['met', null]]));
+  t('DS-2025 AC3 AC4 a ticket Done in Jira makes the step due only once its code is on the default branch, no PR of it open', j([onKey(false, [31]), onKey(true, [31]), onKey(false), onKey(null), onKey(true)]),
+    j([['waiting', 'Done in Jira, with its PR #31 still open'], ['waiting', 'Done in Jira, with its PR #31 still open'],['waiting', 'Done in Jira, its code not on the default branch yet'], ['unread', "whether DS-1287's code is on the default branch could not be read"], ['met', null]]));
   t('DS-2025 a dry run records nothing', decide(tk(), pr('OPEN'), T0 + HOUR, { dry: true }).types, 'check,out');
 }
 

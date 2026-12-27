@@ -23,14 +23,16 @@ const REFRESH_MS = 60 * 60 * 1000;
 const ON_PR = new Set(['pr-merged', 'pr-ready', 'pr-reviewed', 'checks-pass']);
 
 // Whether `cond` holds, read as a park's is (clears-when.mjs checkCond), and never where it waits on a PR
-// that closed without merging. A ticket Done in Jira holds only once its code is on the default branch too:
+// that closed without merging. A ticket Done in Jira holds only once its code is on the default branch, no PR of it open:
 // read.landed(key) → intake.mjs blockerTruth's {landed, open}, landed null where it could not be read.
 export function checkWait(cond, read) {
   const r = checkCond(cond, read);
   if (r.holds && cond.kind === 'ticket-done') {
     const { landed, open } = read.landed(cond.ticket);
     if (landed == null) return { error: `whether ${cond.ticket}'s code is on the default branch could not be read` };
-    return landed ? r : { holds: false, note: open.length ? `Done in Jira, with its PR #${open[0]} still open` : 'Done in Jira, its code not on the default branch yet' };
+    // One PR of it can have landed with another still open.
+    if (open.length) return { holds: false, note: `Done in Jira, with its PR #${open[0]} still open` };
+    return landed ? r : { holds: false, note: 'Done in Jira, its code not on the default branch yet' };
   }
   if (r.error || r.holds || r.never || !ON_PR.has(cond.kind)) return r;
   try {
