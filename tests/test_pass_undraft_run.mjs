@@ -154,7 +154,7 @@ const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1'
 {
   const read = (labels, status, runners) => {
     const { ctx, log } = fakeCtx({ sh: (cmd, args) => (args[1].includes('/actions/jobs/') ? { ok: true, out: JSON.stringify({ status, labels, created_at: AT, runner_name: '' }) } : runners) });
-    ctx.E.cacheDir = () => scratch('desk-runner-wait-');
+    ctx.E.cacheDir = () => scratch('undraft-offline-wait-');
     ctx.cached = (_key, get) => get();
     return { wait: checkRunnerWait(ctx, { jobId: '78' }), calls: log.sh.length };
   };
@@ -166,7 +166,7 @@ const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1'
     // Kept while it was queued, the job is read again once its check has ended.
     let n = 0;
     const { ctx } = fakeCtx({ sh: (cmd, args) => (args[1].includes('/actions/jobs/') ? { ok: true, out: JSON.stringify({ status: n++ ? 'completed' : 'queued', labels: ['self-hosted', 'vera'], created_at: AT, runner_name: n > 1 ? 'vera-1' : '' }) } : runners('offline')) });
-    const dir = scratch('desk-runner-wait-');
+    const dir = scratch('undraft-offline-wait-');
     ctx.E.cacheDir = () => dir;
     ctx.cached = (_key, get) => get();
     checkRunnerWait(ctx, { jobId: '78', status: 'queued' });
