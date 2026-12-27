@@ -8989,7 +8989,7 @@ runSteps({
     gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
     causeOf: (t, w) => whoseStep(t, 'step', w), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
-      untriggered: untriggeredOf, runOf, fault: faultOf, runnerWait: (c) => checkRunnerWait(CTX, c), runsAfter: (head, job, check) => runsAfter(job, check, workflowsAt(head)),
+      untriggered: untriggeredOf, runOf, fault: faultOf, runnerWait: (c) => checkRunnerWait(CTX, c), runsAfter: (head, job, check, workflow) => runsAfter(job, check, workflow, workflowsAt(head)),
       // A reopen already made at this base head is not waited on again: the check is the person's then.
       stale: (base, head, branch, baseHead) => {
         let x;

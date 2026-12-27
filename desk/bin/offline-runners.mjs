@@ -33,7 +33,8 @@ const reports = (check, name) => {
 // `needs:` of the workflow `file` it ran in and of each local workflow that one calls, from
 // `workflows` ([{ file, text }]). Null where they do not say: a file or job not found there, or a required
 // check inside a workflow of another repo. A later job whose name is an expression may report any check
-// that name fits, and counts as the required one: with `sure`, only a check that is that job's alone does.
+// that name fits, and counts as the required one: with `sure`, only a check that is that job's alone does,
+// and null too where `job` could be more than one of the jobs there.
 export function requiredNeeds(job, file, required, workflows, { sure = false } = {}) {
   if (required.includes(job)) return true;
   const texts = new Map((workflows ?? []).map((w) => [w.file, w.text]));
@@ -51,7 +52,7 @@ export function requiredNeeds(job, file, required, workflows, { sure = false } =
     };
     const isJobs = (check, x) => (sure ? jobsOf(check).length === 1 && jobsOf(check)[0] === x : reports(check, x.name));
     const own = jobsOf(name);
-    if (!own.length) return null;
+    if (!own.length || (sure && own.length > 1)) return null;
     let unread = false;
     for (const r of own) {
       // A called workflow's job reports as `<caller> / <job>`, a matrix leg's as `<caller> (<values>) / <job>`.
@@ -75,9 +76,16 @@ export function requiredNeeds(job, file, required, workflows, { sure = false } =
 }
 
 // Whether the check `check` finishes only after the job `job` of the same run, by the `needs:` of the
-// `workflows` at its commit: such a check fails when that job is cancelled, whatever the code does. False
-// where a name leaves it in doubt, so a failure of the code's own is never taken for the runner's.
-export const runsAfter = (job, check, workflows) => workflows.some((w) => requiredNeeds(job, w.file, [check], workflows, { sure: true }) === true);
+// `workflows` at its commit: such a check fails when that job is cancelled, whatever the code does.
+// `workflow` is the run's workflow as GitHub names it: its `name:`, or its file's path where it has none.
+// False where a name leaves it in doubt, so a failure of the code's own is never taken for the runner's:
+// every file of that workflow name must say so, and one that does not parse counts as having it.
+export function runsAfter(job, check, workflow, workflows) {
+  const ran = workflows.filter((w) => {
+    try { return (profileJobs(w.text).name || w.file) === workflow; } catch { return true; }
+  });
+  return ran.length > 0 && ran.every((w) => requiredNeeds(job, w.file, [check], workflows, { sure: true }) === true);
+}
 
 // The missing runners health.mjs last found for the repo of batch state `state`, kept in its runner.json
 // as `offline`, one per label set: { labels, required, runner, names, since, jobs: [{ job, workflow, run,

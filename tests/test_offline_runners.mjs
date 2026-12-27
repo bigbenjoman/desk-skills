@@ -69,13 +69,30 @@ t('AC3 a job in it that a job after its caller waits on', needs('suite / extra',
 t('AC3 a job in a matrix leg of a called workflow the required one in that leg needs', needs('legs (a) / setup', ['legs (a) / tests']), 'true');
 t('AC1 one the required one in another leg does not need', needs('legs (a) / setup', ['legs (b) / tests']), 'false');
 t("AC3 a job whose name fits a later job's expression too", needs('Build image', ['Build web']), 'true');
-t('a gate job runs after the job two needs: above it, and not after one it does not need', `${runsAfter('build', 'CI gate', workflows)} ${runsAfter('VERA walks the preview', 'CI gate', workflows)} ${runsAfter('build', 'CI gate', [])}`, 'true false false');
+t('a gate job runs after the job two needs: above it, and not after one it does not need', `${runsAfter('build', 'CI gate', CI, workflows)} ${runsAfter('VERA walks the preview', 'CI gate', CI, workflows)} ${runsAfter('build', 'CI gate', CI, [])}`, 'true false false');
 {
   const file = '.github/workflows/apps.yml';
   const apps = [{ file, text: 'on: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n  build:\n    runs-on: [self-hosted, mac]\n  e2e:\n    name: ${{ matrix.app }}\n    needs: build\n    runs-on: ubuntu-latest\n  check:\n    name: check ${{ matrix.app }}\n    needs: build\n    runs-on: ubuntu-latest\n' }];
   t('AC3 a later job whose name is all expression may be the required check', String(requiredNeeds('build', file, ['lint'], apps)), 'true');
-  t('a failed check is not taken as one that ran after the job for that', runsAfter('build', 'lint', apps), false);
-  t('one that only such a later job can report is', runsAfter('build', 'check web', apps), true);
+  t('a failed check is not taken as one that ran after the job for that', runsAfter('build', 'lint', file, apps), false);
+  t('one that only such a later job can report is', runsAfter('build', 'check web', file, apps), true);
+}
+{
+  // Workflows with the same two job names, `test` needing `build` in some of them only.
+  const wf = (file, name, needsBuild) => ({ file: `.github/workflows/${file}`, text: `${name ? `name: ${name}\n` : ''}on: pull_request\njobs:\n  build:\n    runs-on: [self-hosted, mac]\n  test:\n${needsBuild ? '    needs: build\n' : ''}    runs-on: ubuntu-latest\n` });
+  const after = (workflow, files) => runsAfter('build', 'test', workflow, files);
+  const two = [wf('ci.yml', 'CI', false), wf('release.yml', 'Release', true)];
+  t("a check is read by its own run's workflow alone", `${after('CI', two)} ${after('Release', two)}`, 'false true');
+  t('by its path only where the file has no name', `${after('.github/workflows/x.yml', [...two, wf('x.yml', null, true)])} ${after('.github/workflows/release.yml', two)}`, 'true false');
+  t('a workflow not known, or not among the files, is in doubt', `${after(null, two)} ${after('Nightly', two)}`, 'false false');
+  t('of two files with one name, both must say so', `${after('CI', [two[0], wf('b.yml', 'CI', true)])} ${after('CI', [wf('a.yml', 'CI', true), wf('b.yml', 'CI', true)])}`, 'false true');
+  t('a workflow it calls is still read', runsAfter('suite / setup', 'suite / tests', CI, workflows), true);
+}
+{
+  const file = '.github/workflows/apps.yml';
+  const apps = [{ file, text: 'on: pull_request\njobs:\n  app:\n    name: Build ${{ matrix.app }}\n    runs-on: ubuntu-latest\n  image:\n    name: Build ${{ matrix.image }} image\n    runs-on: [self-hosted, mac]\n  lint:\n    needs: app\n    runs-on: ubuntu-latest\n' }];
+  t('an offline job whose name fits two jobs is in doubt, though the check needs one of them', runsAfter('Build web image', 'lint', file, apps), false);
+  t('AC3 the health check still counts it as needed', String(requiredNeeds('Build web image', file, ['lint'], apps)), 'true');
 }
 t('AC3 the path as GitHub writes it with a ref', needs('build', ['CI gate'], `${CI}@refs/heads/main`), 'true');
 t('AC3 a workflow file not read is unknown', needs('build', ['CI gate'], '.github/workflows/gone.yml'), 'null');

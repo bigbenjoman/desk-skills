@@ -445,6 +445,18 @@ t('DS-1267 AC1 past the limit, or with no start of its own, its run is read', [s
   t('DS-2012 a check cancelled in the queued one\'s own run waits with it, spending no try', pr([VERA, cut('77')], vera)?.call, 'wait');
   const other = pr([VERA, cut('77'), { ...cut('80'), name: 'unit' }], vera);
   t('DS-2012 one in another run is re-run now, that run alone', `${other?.call} ${other?.runs} ${other?.gate?.failing.map((f) => f.name)}`, 'rerun 80 unit');
+  // Two workflows may each have a job of one name: each check is read as its own run's.
+  const build = (workflow, runId, status, conclusion = null) => ({ name: 'build', workflow, status, conclusion, runId, jobId: `${runId}1`, startedAt: SINCE });
+  const builds = (x) => (x.name === 'build' && x.conclusion !== 'failure' ? wait(true)() : null);
+  const cuts = ['77', '80'].map((runId) => pr([build('CI', '77', 'queued'), build('Release', '80', 'queued'), cut(runId)], { required: ['build'], runnerWait: builds, reruns: () => 0 }));
+  t('DS-2012 a job queued under one name in each of two runs keeps both runs from a re-run', cuts.map((x) => `${x?.call} ${x?.offline?.map((o) => o.runId)}`).join(' | '), 'wait 77,80 | wait 77,80');
+  for (const required of [['build'], []]) {
+    const mixed = pr([build('CI', '77', 'queued'), build('Release', '80', 'completed', 'failure')], { required, runnerWait: builds });
+    t(`DS-2012 one that failed on the code beside one queued goes to a fix worker, its tries kept (${required.length ? 'required' : 'not required'})`, `${mixed?.call} ${mixed?.failing?.map((f) => f.runId)} ${mixed?.offline?.map((o) => o.runId)} [${mixed?.untested}]`, 'checks 80 77 []');
+  }
+  const asked = [];
+  pr([{ ...ended('cancelled'), workflow: 'CI' }, { ...CI, workflow: 'CI' }], { ...only(wait(true)), runsAfter: (...a) => { asked.push(a.slice(1)); return true; } });
+  t('DS-2012 a failed check is asked about with its run\'s workflow', JSON.stringify(asked), JSON.stringify([[VERA.name, 'CI gate', 'CI']]));
   t('DS-2012 AC6 with §3 ci-rerun not yes nothing is re-run', pr([ended('cancelled')], { runnerWait: wait(false), rerun: 'ask' })?.call, 'person');
 }
 

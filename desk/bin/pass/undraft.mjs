@@ -212,7 +212,7 @@ export function* decideUndraft(snap) {
     // What was tried for a check while its self-hosted runner was offline tested nothing, so none of it
     // counts once the runner is back and the check is re-run.
     const tried = reads.driver(n, head);
-    const untested = (c.offline ?? []).flatMap((o) => [o.name, ...(o.after ?? [])]).filter((name) => tried.reruns?.(name) || tried.rerunsOk?.(name) || tried.cancels?.(name));
+    const untested = (c.untested ?? []).filter((name) => tried.reruns?.(name) || tried.rerunsOk?.(name) || tried.cancels?.(name));
     if (untested.length && !snap.dry) yield { type: 'forget-tries', key: t.key, pr: n, head, checks: untested };
     // A verdict carried to this head is recorded there (findings.mjs recordCarry), with no round run.
     if (c.carried && !snap.dry) yield { type: 'record-carry', key: t.key, t, head, from: c.carried, reviews: v.reviews, handle };
