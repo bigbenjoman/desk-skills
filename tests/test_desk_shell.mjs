@@ -77,7 +77,8 @@ const call = (path, headers = {}) => callPort(PORT, 'GET', path, { headers }).ca
 
 // ---- a stubbed Electron ------------------------------------------------------------------------
 let fakes = 0;
-function fakeElectron({ lock = true, atLogin = false, taken = false } = {}) {
+// `draws`: each load draws itself a moment later, a card by ready-to-show and the server's page by its own call.
+function fakeElectron({ lock = true, atLogin = false, taken = false, draws = true } = {}) {
   const ipc = {}, appEvents = {}, windows = [], cookies = [], opened = [], notes = [], badges = [], natives = [], trays = [], shortcuts = {}, loginItems = [];
   let completed = null, sending = null, ready = null, quit = 0, permRequest = null, permCheck = null;
   const userData = join(T, `userdata-${++fakes}`); // the app's own folder: each fake Electron its own
@@ -88,8 +89,8 @@ function fakeElectron({ lock = true, atLogin = false, taken = false } = {}) {
         setWindowOpenHandler: (fn) => { this.openHandler = fn; }, send: (ch, ...a) => { this.sent.push([ch, ...a]); } };
       windows.push(this);
     }
-    loadURL(u) { this.loads.push(u); }
-    loadFile(p, { query } = {}) { this.loads.push(`card:${query.state}`); this.page = p; this.query = query; }
+    loadURL(u) { this.loads.push(u); if (draws) setTimeout(() => ipc['desk:first-frame'](from(this)), 0); }
+    loadFile(p, { query } = {}) { this.loads.push(`card:${query.state}`); this.page = p; this.query = query; if (draws) setTimeout(() => this.events['ready-to-show']?.(), 0); }
     isMinimized() { return this.minimized; }
     isVisible() { return this.visible; }
     restore() { this.minimized = false; }
@@ -399,13 +400,13 @@ runInNewContext(readFileSync(join(SHELL, 'preload.cjs'), 'utf8'), {
     ipcRenderer: { invoke: (ch, ...a) => { invoked.push([ch, ...a]); return null; }, on: (ch, fn) => { listeners[ch] = fn; } },
   } : null),
 });
-t('the preload exposes desk.badge, notify, openExternal, onDeepLink, onPreload, startServer, memory, restart, prefs, setPref and the popover\'s three only',
-  Object.fromEntries(Object.entries(exposed).map(([k, v]) => [k, Object.keys(v)])), { desk: ['badge', 'notify', 'openExternal', 'onDeepLink', 'onPreload', 'startServer', 'memory', 'restart', 'prefs', 'setPref', 'trayOpen', 'trayStart', 'trayClose'] });
-exposed.desk.badge(3); exposed.desk.notify({ title: 'T', body: 'B', extra: 1 }); exposed.desk.openExternal('https://github.com/x'); exposed.desk.startServer();
+t('the preload exposes desk.badge, notify, openExternal, onDeepLink, onPreload, firstFrame, startServer, memory, restart, prefs, setPref and the popover\'s three only',
+  Object.fromEntries(Object.entries(exposed).map(([k, v]) => [k, Object.keys(v)])), { desk: ['badge', 'notify', 'openExternal', 'onDeepLink', 'onPreload', 'firstFrame', 'startServer', 'memory', 'restart', 'prefs', 'setPref', 'trayOpen', 'trayStart', 'trayClose'] });
+exposed.desk.badge(3); exposed.desk.notify({ title: 'T', body: 'B', extra: 1 }); exposed.desk.openExternal('https://github.com/x'); exposed.desk.firstFrame('x'); exposed.desk.startServer();
 exposed.desk.memory(); exposed.desk.restart('x'); exposed.desk.prefs(); exposed.desk.setPref('theme', 'dark');
 exposed.desk.trayOpen('/inbox/x'); exposed.desk.trayOpen({ route: '/inbox' }); exposed.desk.trayStart(); exposed.desk.trayClose();
 t('each call goes to its own channel, passing only plain values', invoked,
-  [['desk:badge', 3], ['desk:notify', { title: 'T', body: 'B' }], ['desk:open-external', 'https://github.com/x'], ['desk:start-server'], ['desk:memory'], ['desk:restart'], ['desk:prefs-get'], ['desk:prefs-set', { theme: 'dark' }],
+  [['desk:badge', 3], ['desk:notify', { title: 'T', body: 'B' }], ['desk:open-external', 'https://github.com/x'], ['desk:first-frame'], ['desk:start-server'], ['desk:memory'], ['desk:restart'], ['desk:prefs-get'], ['desk:prefs-set', { theme: 'dark' }],
     ['desk:tray-open', '/inbox/x'], ['desk:tray-open', null], ['desk:tray-start'], ['desk:tray-close']]);
 const routes = [];
 invoked.length = 0;
@@ -422,7 +423,7 @@ listeners['desk:preload']({ sender: 'the IPC event' }, '/inbox/acme/DS-1/parked'
 listeners['desk:preload']({ sender: 'the IPC event' }, { route: '/inbox' });
 t('DS-1734 a notification\'s route reaches the page as its route alone, and only a string', [preloads, invoked], [[['/inbox/acme/DS-1/parked']], []]);
 t('the main process answers only those channels', Object.keys(f.ipc).sort(),
-  ['desk:badge', 'desk:deep-link', 'desk:memory', 'desk:notify', 'desk:open-external', 'desk:prefs-get', 'desk:prefs-set', 'desk:restart', 'desk:start-server', 'desk:tray-close', 'desk:tray-open', 'desk:tray-start']);
+  ['desk:badge', 'desk:deep-link', 'desk:first-frame', 'desk:memory', 'desk:notify', 'desk:open-external', 'desk:prefs-get', 'desk:prefs-set', 'desk:restart', 'desk:start-server', 'desk:tray-close', 'desk:tray-open', 'desk:tray-start']);
 t('no webview tag', prefs.webviewTag, false);
 
 // AC2: the page cannot leave the server or open a window.
@@ -701,9 +702,10 @@ const running = run(first.electron, opts());
 first.ready();
 await settle();
 first.windows[0].minimized = true;
+const firstFocused = first.windows[0].focused;
 first.appEvents['second-instance']();
 first.appEvents.activate();
-t('opening it again brings the one window to the front', [first.windows.length, first.windows[0].minimized, first.windows[0].focused, running.shell.view], [1, false, 2, 'app']);
+t('opening it again brings the one window to the front', [first.windows.length, first.windows[0].minimized, first.windows[0].focused - firstFocused, running.shell.view], [1, false, 2, 'app']);
 
 // ---- DS-735: a desk:// link opens Desk on that ticket or the Inbox --------------------------------
 t('DS-735 a link is desk:// followed by one of the app\'s routes', [
@@ -860,7 +862,57 @@ t('DS-1983 AC4 after 30 s with no answer, the unreachable card', [back.w.loads, 
 const reCard = card({ state: 'restarting' });
 t('DS-1983 AC4 the card says Desk is restarting, and not that it can\'t reach its server', [reCard.restarting?.includes('Desk is restarting'), 'unreachable' in reCard], [true, false]);
 
-// ---- the package Desk.app is built from ----------------------------------------------------------
+// ---- DS-1995: the window comes on screen with something drawn in it ---------------------------------
+// Loads draw nothing by themselves here, and each shell's timers are its own.
+async function opening({ answer = 'yes', hidden = false } = {}) {
+  const e = fakeElectron({ draws: false });
+  const waits = [];
+  const signs = { yes: async () => ({ status: 200, cookie: { value: 'c', maxAge: 60 }, loadToken: 'l', boot: 'one' }), refused: async () => ({ status: 0 }), never: () => new Promise(() => {}) };
+  const s = createShell(e.electron, opts({ signIn: signs[answer],
+    setTimer: (fn, ms) => { const w = { fn, ms, on: true }; waits.push(w); return w; }, clearTimer: (w) => { if (w) w.on = false; } }));
+  const w = s.open({ hidden });
+  await settle();
+  const pass = (ms) => { const x = waits.find((y) => y.on && y.ms === ms); if (x) { x.on = false; x.fn(); } return !!x; };
+  return { e, w, shell: s, pass, frame: () => e.ipc['desk:first-frame'](from(w)) };
+}
+let o = await opening();
+t('DS-1995 AC1 the window is made hidden, and stays so while its page loads', [o.w.opts.show, o.w.visible, o.w.loads], [false, false, [`${ORIGIN}/`]]);
+o.w.events['ready-to-show']();
+t('DS-1995 AC1 ready-to-show on the server\'s page, its root still empty, does not show it', o.w.visible, false);
+o.shell.open();
+t('DS-1995 AC1 nor does opening it again meanwhile, as macOS does on a launch', o.w.visible, false);
+t('DS-1995 only the window\'s own page can say it is drawn', [await o.e.ipc['desk:first-frame'](from(o.w, 'https://evil.example/')), await o.e.ipc['desk:first-frame']({ sender: {}, senderFrame: { url: `${ORIGIN}/` } }), o.w.visible], [false, false, false]);
+t('DS-1995 AC1 the page\'s first frame shows it, in front, and ends the wait', [await o.frame(), o.w.visible, o.w.focused, o.pass(600)], [true, true, 1, false]);
+o.w.events.close({ preventDefault: () => {} });
+await o.frame();
+t('DS-1995 a frame drawn after the window was closed does not bring it back', o.w.visible, false);
+o.shell.open();
+t('DS-1995 AC4 opened again from the Dock, it shows at once, its page already drawn', [o.w.visible, o.w.loads.length], [true, 1]);
+o.w.events.closed();
+const o2 = o.shell.open();
+t('DS-1995 AC4 a new window after one that is gone waits for its own first frame', [o2 === o.w, o2.visible], [false, false]);
+
+o = await opening({ answer: 'refused' });
+t('DS-1995 AC2 with nothing listening, the unreachable card loads', [o.w.loads, o.w.visible], [['card:unreachable'], false]);
+o.w.events['ready-to-show']();
+t('DS-1995 AC2 and shows the window once it is drawn', o.w.visible, true);
+o = await opening({ answer: 'never' });
+t('DS-1995 AC2 a server that takes the sign-in and never answers has loaded nothing', o.w.loads, []);
+t('DS-1995 AC2 at 600 ms it gets the unreachable card', [o.pass(600), o.w.loads, o.w.query?.attempt], [true, ['card:unreachable'], '1']);
+t('DS-1995 AC2 and by 900 ms the window shows, drawn or not', [o.w.visible, o.pass(300), o.w.visible], [false, true, true]);
+o = await opening();
+t('DS-1995 AC2 a page that is late keeps loading, with no card, and shows at 900 ms', [o.pass(600), o.pass(300), o.w.loads, o.w.visible], [true, true, [`${ORIGIN}/`], true]);
+
+o = await opening({ hidden: true });
+await o.frame();
+t('DS-1995 AC3 opened hidden at login, its first frame does not show it, and no limit runs', [o.w.visible, o.pass(600)], [false, false]);
+o.shell.open();
+t('DS-1995 AC3 until it is opened, which shows it at once', o.w.visible, true);
+o = await opening({ hidden: true });
+o.shell.open();
+t('DS-1995 AC3 opened before that frame is drawn, it waits for it', [o.w.visible, await o.frame(), o.w.visible], [false, true, true]);
+
+// ---- the package Desk.app is built from----------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(SHELL, 'package.json'), 'utf8'));
 t('the bundle identifier and name are fixed', [pkg.build.appId, pkg.build.productName, pkg.main], ['com.desk-skills.desk', 'Desk', 'main.mjs']);
 t('every file the app loads is packaged', ['main.mjs', 'app.mjs', 'preload.cjs', 'status.html', 'status.js'].every((x) => pkg.build.files.includes(x)), true);
