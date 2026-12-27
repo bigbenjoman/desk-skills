@@ -1275,7 +1275,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   // from, or a PR still open.
   {
     const slug = 'acme__edge';
-    const src = batch(slug, 'src'), dest = batch(slug);
+    const src = batch(slug, 'src'), dest = batch(slug), old = { ...batch(slug, 'old (archived)'), archived: 'old' };
     const other = 'https://github.com/acme/other/pull/120';
     round(dest, 'E-2', 1, { start: at(9, 0.5), end: at(9, 0.8), usd: 1 });
     round(dest, 'E-2', 0, { start: at(7, 0.5), end: at(7, 0.8), usd: 6 });
@@ -1290,19 +1290,23 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
       'E-4': shippedAs(124, 5, { moved_from: { batch: 'src', at: at(5, 0.5), admitted: [at(5)] } }),
       'E-5': { state: 'running', added_at: at(5), merged_at: at(5, 1), merged_pr: [125, 126], result: { pr: 126 }, merge: { pr: 125, at: at(5, 1) }, pr_status: { pr: 126, state: 'OPEN' } },
       'E-6': shippedAs(127, 4, { moved_from: { batch: 'src', at: at(4), admitted: [at(8), at(6)] } }),
+      'E-7': shipped(dest, 'E-7', 3, 128, { usd: 9, moved_from: { batch: 'old', at: at(3), admitted: [at(4)] } }),
+      'E-8': shipped(dest, 'E-8', 3, 129, { usd: 9, moved_from: { batch: 'gone', at: at(3), admitted: [at(4)] } }),
     });
+    queue(old, {});
     w(join(dest.state, 'merge-stages.jsonl'), jsonl([{ key: 'E-1', pr: 120, merged: at(20) }]));
     w(join(dest.state, 'ledger', 'events.jsonl'), jsonl([
       { type: 'moved', data: { from: 'a', to: 'src' } }, { type: 'legacy_set', data: { fields: { added_at: at(6) } } },
     ].map((e, i) => ({ v: 1, seq: i + 1, id: `e${i}`, at: at(6), batch: 'src', key: 'E-6', by: 'test', ...e }))));
-    const got = shippedRows(slug, [src, dest], NOW, V.spendMemo(join(base, 'edge.json')));
+    const got = shippedRows(slug, [src, dest, old], NOW, V.spendMemo(join(base, 'edge.json')));
     const of = (pr) => got.rows.find((r) => r.pr === pr);
     t('DS-2033 a ticket finished on another repo\'s PR keeps its own date, not that of this repo\'s PR of the number', of(120).merged_at, at(5, 1));
     t('DS-2033 a cloud session is the merge\'s it ran for, and the later one\'s local cost is whole', j([121, 122].map((pr) => [of(pr).location, of(pr).cost_complete, of(pr).cost])), '[["cloud",false,1],["local",true,6]]');
     t('DS-2033 a session of a later round is not this merge\'s, whose own may be gone, so its cost is not called whole', j([of(123).location, of(123).cost_complete, of(123).cost]), '["local",false,8]');
     t('DS-2033 a ticket moved with its PR keeps what it spent and when it started in the batch it left', j([of(124).cost, of(124).cost_complete, of(124).starts, of(124).start_records.map((s) => s.at)]), j([21, true, 2, [at(5, 0.1), at(5, 0.6)]]));
+    t('DS-2033 one moved from a batch since archived keeps its whole cost; from a batch that is gone, what it ran there is not known', j([128, 129].map((pr) => [of(pr).cost, of(pr).cost_complete])), '[[9,true],[9,false]]');
     t('DS-2033 a PR still open is no merge desk can\'t date', j(got.gaps), '[]');
-    t('DS-2033 a ticket moved twice was admitted once', j([of(127).admitted_at, got.admissions]), j([at(8), 6]));
+    t('DS-2033 a ticket moved twice was admitted once', j([of(127).admitted_at, got.admissions]), j([at(8), 8]));
   }
 
   // A second read takes each row from the cache and gives the same shipments.

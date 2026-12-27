@@ -209,7 +209,7 @@ export function shippedRows(slug, batches, now, memo) {
       const earlier = !t.moved_from ? [] : [...new Map(batches.filter((x) => x.state !== b.state).map((x) => [x.state, x])).values()]
         .filter((x) => workerLogs(x.state, key, span.added_at, span.counted_until).length)
         .map((x) => rowIn({ b: x, q: holder.q }, { ...localSpan, location: 'local' }, part));
-      const lost = !!t.moved_from && !earlier.length && ms(t.moved_from.at) < m.at && !batches.some((x) => (x.name ?? null) === (t.moved_from.batch ?? null));
+      const lost = !!t.moved_from && !earlier.length && ms(t.moved_from.at) < m.at && !batches.some((x) => (x.archived ?? x.name ?? null) === (t.moved_from.batch ?? null));
       const row = withEarlier(rowIn(holder, span, part), earlier);
       // Its merge is made, whatever round the ticket is on now; the fix tries of a round no row holds are not known.
       rows.push({ ...row, ...(unsure || lost ? { cost_complete: false } : {}), pr: m.pr, admitted_at: iso(m.admitted), reworked: false, ...(holder.own ? {} : { fix_tries: null }) });
