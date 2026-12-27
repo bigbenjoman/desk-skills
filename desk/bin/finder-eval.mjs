@@ -53,7 +53,7 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { FILE_SAFE, USD, claudeArgs, needFamily, readFamilyRun, readRun } from './skill-eval.mjs';
+import { FILE_SAFE, USD, claudeArgs, needModel, readFamilyRun, readRun } from './skill-eval.mjs';
 import { reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
 import { parseFindings } from './seat-answer.mjs';
 import { REVIEW_AGENTS, buildAgents } from './worker-agents.mjs';
@@ -374,11 +374,8 @@ function codexCall({ prompt, pr, wt, timeout, dir }) {
 
 export function runFinderEval(o, log = () => {}) {
   const ev = loadEvalFile(o.eval);
-  for (const s of o.seats) {
-    if (s.kind === 'claude') needFamily(`seat ${s.label}: ${s.model}`, s.model);
-    else if (/fable/i.test(s.model ?? '')) throw new Error(`refusing to start: seat ${s.label}: ${s.model} is Fable, which no desk session may run on`);
-  }
-  needFamily(`--refuter-model ${o.refuterModel}`, o.refuterModel);
+  for (const s of o.seats) needModel(`seat ${s.label}: ${s.model}`, s.model, { claude: s.kind === 'claude' });
+  needModel(`--refuter-model ${o.refuterModel}`, o.refuterModel);
   const seed = o.seed ?? ev.seed ?? String(Date.now());
   const picked = pickPrs(ev.prs, seed, o.sample);
   const repo = resolve(o.repo);

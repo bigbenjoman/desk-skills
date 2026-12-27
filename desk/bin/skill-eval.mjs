@@ -24,7 +24,8 @@
 // With --finders it is the finder eval instead (finder-eval.mjs): reviewed PRs replayed at their
 // recorded heads through review seats, each scored on recall of known P0 and P1 findings and false
 // positives after refutation, against the eval file's pass rule.
-import { CLAUDE_FAMILIES, claudeModel, fixedClaude, otherModel } from './claude-policy.mjs';
+import { claudeModel, fixedClaude, modelRefused, modelsRan, otherModel } from './claude-policy.mjs';
+import { lastResult } from './worker-cost.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve, basename } from 'node:path';
@@ -105,13 +106,11 @@ export function checkPasses(check, reply) {
   return new RegExp(check.matches).test(reply);
 }
 
-// Throws, opening with `what`, on a model of no family a Claude session may run on (Fable is none). No model is Opus.
-export function needFamily(what, model) {
-  if (!claudeModel(model)) throw new Error(`refusing to start: ${what} is of no family a Claude session may run on (${CLAUDE_FAMILIES.join(', ')})`);
+// Throws where claude-policy.mjs modelRefused refuses the model, which `what` names.
+export function needModel(what, model, on) {
+  const why = modelRefused(what, model, on);
+  if (why) throw new Error(`refusing to start: ${why}`);
 }
-
-// The result claude printed last, or null.
-const lastResult = (stdout) => { try { return JSON.parse(String(stdout).trim().split('\n').pop()); } catch { return null; } };
 
 // One finished claude process -> {ok, reply, why, cost}. Anything other than a successful JSON
 // result is failed, with the reason. cost is claude's total_cost_usd, or null when it gave none.
@@ -132,7 +131,7 @@ export function readRun({ status, signal, error, stdout }, timeout) {
 // its model, is failed.
 export function readFamilyRun(proc, timeout, family) {
   const run = readRun(proc, timeout);
-  const ran = Object.keys(lastResult(proc.stdout)?.modelUsage ?? {}).filter((m) => m !== '<synthetic>');
+  const ran = modelsRan(lastResult(proc.stdout));
   const model = ran.filter((m) => claudeModel(m) === family).join(', ') || null;
   if (!otherModel(ran, family, { answered: run.ok })) return { ...run, model };
   return { ok: false, why: ran.length ? `it ran on ${ran.join(', ')}, not ${family} alone` : `the result names no model, so it cannot be told to have run on ${family}`, cost: run.cost, model: ran.join(', ') || null };
@@ -224,7 +223,7 @@ export function renderReport({ skill, tasksFile, tasks, results, budget, timeout
 
 // Runs every task in both arms, writes transcripts and report.md under opts.out, returns the report.
 export function runEval(opts, log = () => {}) {
-  needFamily(`--model ${opts.model}`, opts.model);
+  needModel(`--model ${opts.model}`, opts.model);
   const skill = resolveSkill(opts.skill, opts.skillsDir);
   const tasks = loadTasks(opts.tasks);
   const out = resolve(opts.out || `skill-eval-${skill.name}-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}`);

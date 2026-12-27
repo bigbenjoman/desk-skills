@@ -128,7 +128,7 @@ r = run(['--skill', 'stub-skill', '--tasks', taskSet('nocost', [
 t('AC3 a run that reports no cost counts as its ceiling', /not run: after/.test(r.stdout), true);
 t('AC2 a full run still gives a verdict under the budget', /verdict: keep/.test(run(['--skill', 'stub-skill', '--tasks', keepSet, '--max-budget-usd', '0.5', '--timeout', '1', '--out', join(dir, 'out-keep2')]).stdout), true);
 
-// DS-2005: both arms run on the family asked for and record the model that ran; any other model is
+// Both arms run on the family asked for and record the model that ran; any other model is
 // refused before a run, and a run on another family's model, or naming none, is failed.
 const modelRun = (name, prompt, args) => {
   const o = join(dir, `out-${name}`);
@@ -141,7 +141,7 @@ for (const [asked, family] of [[null, 'opus'], ['opus', 'opus'], ['sonnet', 'son
 }
 for (const bad of ['fable', 'claude-fable-5-2', 'gpt-6.1-sol', 'mystery', '']) {
   const m = modelRun('refused', 'greet', ['--model', bad]);
-  t(`DS-2005 AC3 --model "${bad}" is refused before any call`, [m.p.status, /^refusing to start: --model .*of no family/.test(m.p.stderr), calls().length, m.made].join(), '2,true,0,false');
+  t(`DS-2005 AC3 --model "${bad}" is refused before any call`, [m.p.status, /^refusing to start: --model .* is (Fable|of no family)/.test(m.p.stderr), calls().length, m.made].join(), '2,true,0,false');
 }
 t('DS-2005 AC1 a run on another family\'s model is failed, naming it', modelRun('other', 'greet RAN=claude-sonnet-9-9', ['--model', 'opus']).report.filter((l) => /^\| run \| failed: it ran on claude-sonnet-9-9, not opus alone .*\| failed: it ran on|^\| model that ran \| claude-sonnet-9-9 \|/.test(l)).length, 2);
 t('DS-2005 AC1 so is one that names no model', modelRun('none', 'greet RAN=none', []).report.some((l) => /^\| run \| failed: the result names no model/.test(l)), true);
@@ -404,7 +404,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const order = (o) => readFileSync(join(o, 'report.md'), 'utf8').split('\n').find((l) => l.startsWith('PRs, in the order'));
   tj('DS-1455 AC9 the same seed picks the same PRs in the same order', [again.status, order(join(F, 'out-2'))], [0, main]);
   t('DS-1455 AC9 the seed is in the report', rep.includes('Seed s1 ·'), true);
-  // DS-2005: a seat or refuter on Fable, or a model of no known family, is refused before any call.
+  // A seat or refuter on Fable, or a model of no known family, is refused before any call.
   for (const [seat, refuter] of [['lena-code-reviewer=fable', 'opus'], ['lena-code-reviewer=claude-fable-5-2', 'opus'], ['lena-code-reviewer=gpt-6.1-sol', 'opus'], ['lena-code-reviewer=mystery', 'opus'],
     ['lena-code-reviewer=opencode-go/fable', 'opus'], ['lena-code-reviewer=opus', 'fable'], ['lena-code-reviewer=opus', 'mystery']]) {
     const no = finders(['--eval', EVAL, '--seat', seat, '--refuter-model', refuter, '--out', join(F, 'out-refused')]);

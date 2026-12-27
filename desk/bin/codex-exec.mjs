@@ -21,7 +21,7 @@
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
 import { fixedExec, FIXED_MODEL, HOLD, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
 import { SILENT, START_LIMIT_MS, slowWhy, startReported, startSilent, takeStart } from './codex-holds.mjs';
-import { fixedClaude, otherModel, withoutCompeting } from './claude-policy.mjs';
+import { fixedClaude, modelsRan, otherModel, withoutCompeting } from './claude-policy.mjs';
 import { noteReviewCall, refusal } from './codex-refusals.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -284,7 +284,7 @@ export async function claudeReviewCall({ prompt, cd = null, model = null, effort
     const refused = (go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] : null) ?? apiRefusal(r.stdout)?.why ?? null;
     const failed = j?.is_error === true;
     const message = failed ? '' : String(j?.result ?? '');
-    const ran = Object.keys(j?.modelUsage ?? {}).filter((m) => m !== '<synthetic>');
+    const ran = modelsRan(j);
     const want = go ? splitModel(go.model).model : fixed.model;
     const answered = r.code === 0 && !r.timedOut && !!message.trim();
     if (otherModel(ran, want, { exact: !!go, answered })) {
