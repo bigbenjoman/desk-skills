@@ -16,7 +16,7 @@ process.env.DESK_SUBSCRIPTIONS = join(T, 'none.md');
 process.env.DESK_AUTOPILOT_STATE = join(T, 'state');
 delete process.env[VAR];
 const claude = join(T, 'claude');
-writeFileSync(claude, `#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({ type: 'result', result: String(process.env.${VAR}) }));\n`);
+writeFileSync(claude, `#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({ type: 'result', result: String(process.env.${VAR}), modelUsage: { 'claude-opus-9-1': {} } }));\n`);
 chmodSync(claude, 0o755);
 
 const { asText, fixedClaude, outsideText } = await import('../desk/bin/claude-policy.mjs');
