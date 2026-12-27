@@ -61,7 +61,7 @@ node <desk bin>/codex-exec.mjs review 'Refute this code-review finding by readin
   prompt>'`, which runs at the refuter's model and effort from config §3b Codex review (`desk-env get codex-models`) and prints
   codex's final message alone. Exit 124 is a call ended at its timeout, exit 75 one no Codex
   login could take, and exit 77 one that ran another model than the refuter's (it says
-  `codex ran <x>, not <y>`): each way that finding is `UNREFUTED`, not retried, whatever stdout holds.
+  `codex ran <x>, not <y>`, or `claude ran …`): each way that finding is `UNREFUTED`, not retried, whatever stdout holds.
   Each call also prints `desk-codex: ran <model> at <effort>`: record that model as the results file's
   `codex.ran.refuter` (the core's *The verdict*), or `null` where it printed `ran a model codex did
   not report` (Phase 3 gives the field's shape).
