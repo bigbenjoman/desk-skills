@@ -221,8 +221,8 @@ export const ENTRIES = Object.freeze({
     ],
   },
   // desk-review's seats per round (rereview-seats.mjs): `config` runs the whole panel every round;
-  // `narrow` runs only correctness and codex from round 2, with each seat holding an open finding and
-  // requirements on an open gap; `narrow+small` also runs a small diff's round 1 on correctness and
+  // `narrow` runs only the routed ones of correctness, security, requirements and codex from round 2, with
+  // each seat holding an open finding; `narrow+small` also runs a small diff's round 1 on correctness and
   // requirements alone. The seats an arm drops run in shadow on a sample of its rounds. It is weighed on
   // what review costs (levers-evaluate.mjs reviewCost), and adopts only once `shadow_rounds` of its arm's
   // rounds have run their dropped seats in shadow.
@@ -358,6 +358,17 @@ export const ENTRIES = Object.freeze({
     mechanism: metric('fix tries and parks per ticket', null),
     trips: [POST_MERGE_REVERT, ownStepError('the pass')],
     code: [code('desk/bin/fix-tries.mjs'), code('desk/bin/diagnose.mjs')],
+    preconditions: [],
+  },
+  // Which model answers triage's semantic checks (admission-model.mjs): `config`, the coding subscription;
+  // `paired`, Codex too, both answers recorded; `codex`, Codex in its place. Read from the repo's lever log
+  // before a ticket is admitted, so no ticket draws it: set by hand, never trialled, and `codex` is refused
+  // until its recorded pairs allow it.
+  'admission-model': {
+    layer: 'low-risk', trialled: false, values: ['config', 'paired', 'codex'], baseline: 'config',
+    mechanism: metric('admission check dollars per ticket', null),
+    trips: [POST_MERGE_REVERT],
+    code: [code('desk/bin/admission-model.mjs')],
     preconditions: [],
   },
 });
@@ -634,8 +645,10 @@ export const NOT_DRAWING = 'eligible, not drawing';
 // add. `arms` is the arms the row names for its trial (trialArms).
 export const drawWords = (l, { state, trial, arms } = {}) => (notDrawing(l, state, trial) ? NOT_DRAWING : arms?.length ? `drawing ${trialValues(l, arms).join(' and ')}` : null);
 // A lever's state as desk-env levers prints it: `auto` resolves a lever the registry has not trialled
-// to off (levers-auto.mjs leverStatesIn), so it prints as that, with how to turn it on.
-export const stateWord = (l, state) => (state === 'auto' && l && !l.trialled ? 'off (pin to enable)' : state);
+// to off (levers-auto.mjs leverStatesIn), so it prints as that, with how to turn it on; one
+// the row can give no value prints how it is set, its value being the lever log's.
+export const stateWord = (l, state) => (state !== 'auto' || !l || l.trialled ? state
+  : isValued(l) && !l.row_value && !l.row_set ? 'set with levers decide' : 'off (pin to enable)');
 
 // Which levers in a repo's levers row (its items, read as desk-env's parseLevers reads them) may be
 // trialled: the ones the registry declares. Every other name is refused, and `message` names each

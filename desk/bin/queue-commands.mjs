@@ -30,7 +30,7 @@ export const QUEUE_COMMANDS = Object.freeze({
   front: ['--placed'],
   move: [],
   order: ['--placed'],
-  transfer: ['--base', '--sibling', '--main-first', '--retarget'],
+  transfer: ['--base', '--sibling', '--main-first', '--retarget', '--chain'],
   running: [],
   drop: ['--if-unclaimed'],
   'drop-worktree': [],
