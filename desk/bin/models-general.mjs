@@ -17,13 +17,14 @@ const MAX_PAGES = 20;
 
 // ---- a page ------------------------------------------------------------------------------------------------
 // Why page `n` of a feed whose earlier pages gave `total` pages is not one, or null.
-export function pageFault(body, n, total = null) {
+function pageFault(body, n, total) {
   const p = body?.pagination;
   if (!isObject(p) || !Array.isArray(body.data) || !body.data.length) return 'it is not a page of models';
   if (p.page !== n || !Number.isSafeInteger(p.total_pages) || p.total_pages < n || p.has_more !== n < p.total_pages) return 'its page numbers do not add up';
   if (total !== null && p.total_pages !== total) return 'the number of pages changed while it was read';
   return p.total_pages > MAX_PAGES ? `it says there are ${p.total_pages} pages, and Desk reads at most ${MAX_PAGES}` : null;
 }
+export const GENERAL_PAGES = { at: (url, n) => `${url}?page=${n}`, fault: pageFault, total: (body) => body.pagination.total_pages };
 
 // ---- a model -----------------------------------------------------------------------------------------------
 const PRICES = { input: 'price_1m_input_tokens', output: 'price_1m_output_tokens', cache_read: 'price_1m_cache_hit_tokens', cache_write: 'price_1m_cache_write_tokens' };

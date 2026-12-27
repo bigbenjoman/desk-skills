@@ -86,7 +86,7 @@ export function verdictOf(l, agents = 8) {
   if (l.verdict === 'passes') return { word: 'Passes', tone: 'good' };
   if (l.verdict === 'too_slow') return { word: 'Too slow', tone: 'warn' };
   if (l.verdict === 'too_big') return { word: 'Too big', tone: 'warn' };
-  if (l.verdict === 'fast_no_score') return { word: 'Fast, no score', tone: 'plain' };
+  if (l.verdict === 'fast_no_score') return { word: 'Fast, no index', tone: 'plain' };
   if (l.total_tokens_per_second == null) return { word: 'Not tested', tone: 'plain' };
   if (l.tested_agents !== agents) return { word: `Not tested at ${agents}`, tone: 'plain' };
   // With its memory known, what a run lacks is its build, its context per agent or its source.
@@ -101,6 +101,9 @@ export function localBrief(m, l) {
   return { ...verdictOf(l), note };
 }
 export const memoryText = (l, of) => (l.weights_gb == null ? 'Not known' : l.memory_gb > of ? `${gb(l.memory_gb)}, over ${of}` : `${gb(l.weights_gb)}${l.context_gb ? ` + ${gb(l.context_gb)} context` : ''} of ${of}`);
+
+// Arena's score of a model and the range it is within, whole points as Arena's own page shows them, or null with none.
+export const arenaText = (a) => (a ? { score: String(Math.round(a.score)), range: `${Math.round(a.low)}–${Math.round(a.high)}` } : null);
 
 // ---- which models ------------------------------------------------------------------------------------
 export const SCOPES = [['mine', 'Models you can run'], ['all', 'All measured models'], ['open', 'Open weights'], ['fits', 'Fits a 256 GB Mac'], ['pass', 'Runs 8 agents locally']];
@@ -205,7 +208,7 @@ export function localSaid(items, mine, { agents, memory_gb }) {
 }
 // The sites a credit links to: the ones the shell opens (desk/shell/app.mjs CREDIT_SITES, held to these by
 // models.test.jsx). Any other is credited in words alone.
-export const CREDIT_SITES = ['artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
+export const CREDIT_SITES = ['arena.ai', 'artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
 export const linkOf = (site) => (site === 'github.com' || CREDIT_SITES.includes(site) ? `https://${site}/` : null);
 // Whom to credit for figures: { name, site } once each.
 export const creditsOf = (sources) => [...new Map(sources.filter((s) => s?.site).map((s) => [s.site, { name: s.attribution ?? s.site, site: s.site }])).values()];
