@@ -36,14 +36,20 @@ export function narrowedRows(config) {
     (answerOf(cls, { orUnset: (id) => (id === c.row ? null : at(id)) }).answer === 'yes' ? [{ cls, row: c.row, older: c.legacy }] : []));
 }
 
-// The class a draft's undraft record `u` (undraft.mjs undraftCall) left to the person waits on, or null: it
-// keeps no class of its own, so it is read off its act and the row its reason names.
-function classHeld(u) {
+// The class ticket `t`'s draft waits on, read off the undraft record (undraft.mjs undraftCall) that left it to
+// the person, or null. The record keeps no class of its own, and two calls it makes without the class name no
+// row: checks only cancelled or timed out, which it re-runs where each has a run, and cells whose files desk
+// holds, which it uploads where it has put none of them on GitHub yet.
+function classHeld(t) {
+  const u = t.undraft, why = String(u?.why ?? '');
   if (u?.call !== 'person') return null;
-  const why = String(u.why ?? '');
   if (u.act === 'undraft') return 'undraft';
-  if (u.act === 'checks' && why.includes('config §3 ci-rerun is "')) return 'ci-rerun';
-  return u.act === 'shots' && why.includes('config §3 pr-images leaves') ? 'upload' : null;
+  if (u.act === 'checks') {
+    const cut = (prStatusOf(t)?.checks ?? []).filter((c) => ['cancelled', 'timed_out'].includes(c.conclusion));
+    return why.includes('config §3 ci-rerun is "') || (why.startsWith('its checks are not green') && cut.length && cut.every((c) => c.runId)) ? 'ci-rerun' : null;
+  }
+  const unsent = why.includes('whose files desk holds but could not put in') && [undefined, null, 'none'].includes(t.images_uploaded);
+  return u.act === 'shots' && (why.includes('config §3 pr-images leaves') || unsent) ? 'upload' : null;
 }
 // What the repo's batches record as waiting on class `cls`: { prs, since }, `since` when the first of them began to.
 function waitingOn(cls, batches) {
@@ -58,7 +64,7 @@ function waitingOn(cls, batches) {
     }
     for (const t of Object.values(q?.tickets ?? {})) {
       const s = prStatusOf(t);
-      if (s?.state !== 'OPEN' || !s.isDraft || classHeld(t.undraft) !== cls) continue;
+      if (s?.state !== 'OPEN' || !s.isDraft || classHeld(t) !== cls) continue;
       prs.add(s.pr);
       since.push(t.undraft.at);
     }
