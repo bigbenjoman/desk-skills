@@ -2130,8 +2130,9 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const EV = 'levers-evidence/evl_then.jsonl';
   const body = (rows) => rows.map((r) => `${JSON.stringify(r)}\n`).join('');
   // A revert desk made at ACT on evidence `rows`, with an evidence file of `later` rows written at NOW and the
-  // tickets `drawn` in the lever log alone; `x` overrides its evaluation row, `lost` its evidence file.
-  const reverted = (slug, { lever = 'wrappers', rows, later = [], drawn = [], x = {}, lost = null }) => {
+  // tickets `drawn` in the lever log alone; `x` overrides its evaluation row, `lost` its evidence file, and
+  // `guardrails` are those the revert recorded.
+  const reverted = (slug, { lever = 'wrappers', rows, later = [], drawn = [], x = {}, lost = null, guardrails = [] }) => {
     const state = stateOf(slug);
     conf(slug, slug.replace('__', '/'));
     mkdirSync(join(state, 'levers-evidence'), { recursive: true });
@@ -2139,7 +2140,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     writeFileSync(join(state, 'levers-evidence', 'evl_now.jsonl'), body(later));
     const evals = [{ eval_id: 'evl_then', lever, at: ACT, evidence_file: EV, ...x }, { eval_id: 'evl_now', lever: 'memory', at: at(0), evidence_file: 'levers-evidence/evl_now.jsonl' }];
     writeFileSync(join(state, 'lever-evals.jsonl'), body(evals));
-    const event = { v: 1, id: 'r1', at: ACT, repo: slug, kind: 'transition', lever, from: 'trial', to: 'reverted', reason_code: 'guardrail_acceptance', reason: 'acceptance rate worse', eval_id: 'evl_then', evidence_file: EV, evidence_sha256: createHash('sha256').update(body(rows)).digest('hex') };
+    const event = { v: 1, id: 'r1', at: ACT, repo: slug, kind: 'transition', lever, from: 'trial', to: 'reverted', reason_code: 'guardrail_acceptance', reason: 'acceptance rate worse', guardrails, eval_id: 'evl_then', evidence_file: EV, evidence_sha256: createHash('sha256').update(body(rows)).digest('hex') };
     const events = [...drawn.map(([ticket, arm, when]) => ({ v: 1, id: ticket, at: when, repo: slug, kind: 'assign', ticket, arms: { [lever]: arm }, trial_ids: { [lever]: `${slug}/${lever}/initial` } })), event];
     writeFileSync(logFile(slug), body(events));
     writeFileSync(join(state, 'decisions.jsonl'), '{"id":"d1"}\n');
@@ -2190,6 +2191,11 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-2032 AC4 unknown tickets that could change the answer make it indeterminate, and it says so', [unsure.got.result, unsure.got.why], ['indeterminate', '6 unknown ticket(s) old enough to be scored could change the answer']);
   const N = 'acme__replaynot';
   t('DS-2032 with the same tickets and none unknown it would not happen', reverted(N, { rows: [...many(10, N, 'on', {}), ...many(10, N, 'off', {})] }).got.result, 'would not happen');
+  const parks = { name: 'fix-tries-parks', est: 2.75, lo90: 1.13, hi90: 14.09, p_worse: 0.93, status: 'breached' };
+  const beside = (...guardrails) => reverted(N, { rows: [...many(10, N, 'on', {}), ...many(10, N, 'off', {})], guardrails }).got;
+  const second = beside({ name: 'acceptance', est: -0.2, lo90: -0.3, hi90: -0.1, p_worse: 0.96, status: 'breached' }, parks);
+  t('DS-2032 another guardrail over its limit that day would still have reverted it, and it is named', [second.result, second.why.includes('fix-tries-parks (93% likely past its margin)')], ['would still happen', true]);
+  t('DS-2032 but not one with no upper bound, which desk did not revert on', beside({ ...parks, hi90: null }).result, 'would not happen');
   const early = reverted(N, { rows: [...many(10, N, 'on', { ...fresh, ...parked }), ...many(10, N, 'off', {})] }).got;
   t('DS-2032 with every ticket on the arm pending there was nothing to compare, so it would not happen', [early.result, early.why], ['would not happen', 'on had no ticket admitted 7 or more days before, so there was nothing to compare']);
   const L = 'acme__replaylost';

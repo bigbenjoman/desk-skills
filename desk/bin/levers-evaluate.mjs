@@ -746,9 +746,10 @@ export function excludedWhy(r, lever, fp, map = null, registry = REGISTRY) {
 // Whether a row counts in the guardrail rates: left out for nothing but an incomplete cost, which the
 // estimates of dollars cannot read and a rate of merges, reds or findings does not need.
 const ratesRow = (r, ...args) => !excludedWhy({ ...r, cost: 0, cost_complete: true }, ...args);
-// Whether a row counts in acceptance: as ratesRow, and a cloud ticket whose usage is not captured counts
-// too, since one still open never has it and would otherwise leave its arm.
-const acceptRow = (r, ...args) => ratesRow({ ...r, tokens: { ...r.tokens, input: r.tokens?.input ?? 0 } }, ...args);
+// Why a row does not count in acceptance, or null: as ratesRow, and a cloud ticket whose usage is not captured
+// counts too, since one still open never has it and would otherwise leave its arm.
+export const acceptExcludedWhy = (r, ...args) => excludedWhy({ ...r, cost: 0, cost_complete: true, tokens: { ...r.tokens, input: r.tokens?.input ?? 0 } }, ...args);
+const acceptRow = (r, ...args) => !acceptExcludedWhy(r, ...args);
 
 // The rows of one repo's evaluation of `lever` in state `s`: those whose ticket drew one of the state's arms
 // under its trial id, open ones included (acceptance alone reads those), each with

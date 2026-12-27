@@ -12,8 +12,9 @@
 //
 // Two sets are printed and never mixed: the counts as they stood when desk acted, a merge after that day
 // unknown to them, and the outcomes learned since of the tickets pending that day. The result rests on the
-// first alone. It is indeterminate where the evidence is missing or is not the file desk recorded, or where
-// the unknown tickets could change the answer.
+// first, and on the other guardrails the revert recorded: one of them over its limit that day would have
+// reverted the lever whatever acceptance read. It is indeterminate where the evidence is missing or is not the
+// file desk recorded, or where the unknown tickets could change the answer.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { DECISION_RULE, GUARDRAILS, OFF_STATES, REGISTRY, evalsFile } from './lever-registry.mjs';
 import { read } from './lever-log.mjs';
-import { ACCEPT_DAYS, acceptanceOf, excludedWhy, guardrailEstimates, rowFps } from './levers-evaluate.mjs';
+import { ACCEPT_DAYS, acceptExcludedWhy, acceptanceOf, guardrailEstimates, rowFps } from './levers-evaluate.mjs';
 import { autopilotRoot, readJsonl } from './levers-view.mjs';
 
 const ms = (iso) => Date.parse(iso ?? '');
@@ -70,7 +71,7 @@ const tally = (tickets, arms) => Object.fromEntries(arms.map((a) => {
 
 // One revert `event` replayed from repo state folder `state`, `events` being the repo's lever log, `evals` its
 // evaluation rows and `history` a historyOf over at least the trial's tickets (read here where not given).
-//   -> { lever, at, arm, baseline, stood, later, left_out, unknown, later_unknown, reading, later_reading,
+//   -> { lever, at, arm, baseline, stood, later, left_out, unknown, later_unknown,
 //        result: 'would still happen' | 'would not happen' | 'indeterminate', why }
 export function replay({ state, event, events, evals, history = null, now = Date.now(), registry = REGISTRY }) {
   const { lever } = event;
@@ -108,10 +109,10 @@ export function replay({ state, event, events, evals, history = null, now = Date
   const leftOut = {};
   const leave = (why) => { leftOut[why] = (leftOut[why] ?? 0) + 1; };
   const isRepair = (r) => r.base_red_repair || E.isSpellKey(r.key);
-  // Why acceptance does not count a ticket: as excludedWhy, but for its cost, which acceptance does not read,
-  // and for its code, read as the code of the tickets the evaluation did count that day.
+  // Why acceptance does not count a ticket: as acceptExcludedWhy, but for its code, read as the code of the
+  // tickets the evaluation did count that day.
   const codes = new Set(rows.filter((r) => !r.excluded).flatMap((r) => rowFps(r, lever)));
-  const notCounted = (r) => excludedWhy({ ...r, cost: 0, cost_complete: true, tokens: { ...r.tokens, input: r.tokens?.input ?? 0 } }, lever, null, null, registry)
+  const notCounted = (r) => acceptExcludedWhy(r, lever, null, null, registry)
     ?? (rowFps(r, lever).some((f) => !codes.has(f)) ? OTHER_CODE : null);
 
   const tickets = [];
@@ -151,20 +152,26 @@ export function replay({ state, event, events, evals, history = null, now = Date
   const opts = { arm, baseline, seed: event.eval_id };
   const scored = (xs) => xs.filter((x) => x.outcome !== 'pending');
   const got = reading(scored(tickets), opts);
-  Object.assign(out, { arm, baseline, stood: tally(tickets, arms), later: tally(later, arms), left_out: leftOut, unknown, later_unknown: laterUnknown,
-    reading: got, later_reading: reading(scored([...tickets, ...later]), opts) });
+  Object.assign(out, { arm, baseline, stood: tally(tickets, arms), later: tally(later, arms), left_out: leftOut, unknown, later_unknown: laterUnknown });
 
   // The unknown tickets that were old enough to be scored, counted wholly against the arm, then wholly for it.
   const open = unknown.filter((x) => [arm, baseline].includes(x.arm) && (x.admitted_at == null || acceptanceOf(x, act) !== 'pending'));
   const filled = (against) => reading([...scored(tickets), ...open.map((x) => ({ ...x, admitted_at: x.admitted_at ?? event.at, outcome: (x.arm === arm) === against ? 'not_accepted' : 'accepted' }))], opts);
-  if (open.length && filled(true).worse !== filled(false).worse) return { ...out, ...cannot(`${open.length} unknown ticket(s) old enough to be scored could change the answer`) };
+  const unsure = open.length > 0 && filled(true).worse !== filled(false).worse;
+  // The guardrails desk recorded over their limits beside acceptance. Desk reverted on one only where its
+  // interval was bounded.
+  const others = (event.guardrails ?? []).filter((g) => g.name !== 'acceptance' && g.status === 'breached' && [g.est, g.lo90, g.hi90].every(Number.isFinite));
+  if (unsure && !others.length) return { ...out, ...cannot(`${open.length} unknown ticket(s) old enough to be scored could change the answer`) };
   const { mature } = out.stood[arm];
   const words = got.p_worse == null
     ? `${mature ? baseline : arm} had no ticket admitted ${ACCEPT_DAYS} or more days before, so there was nothing to compare`
-    : `${likely(got)}, and desk acted at ${pct(DECISION_RULE.probability)}`;
+    : `acceptance is ${pct(got.p_worse)} likely to be more than ${GUARDRAILS.acceptance.margin.max_drop_points} points worse (${Math.round(got.est * 100)} points), and desk acted at ${pct(DECISION_RULE.probability)}`;
+  if (others.length && (unsure || !got.worse)) {
+    const also = others.map((g) => `${g.name} (${pct(g.p_worse)} likely past its margin)`).join(', ');
+    return { ...out, result: 'would still happen', why: `not on acceptance alone, but on what desk recorded over its limit beside it that day: ${also}. On acceptance, ${unsure ? `${open.length} unknown ticket(s) could change the answer` : words}` };
+  }
   return { ...out, result: got.worse ? 'would still happen' : 'would not happen', why: words };
 }
-const likely = (r) => `acceptance is ${pct(r.p_worse)} likely to be more than ${GUARDRAILS.acceptance.margin.max_drop_points} points worse (${Math.round(r.est * 100)} points)`;
 
 // A replay as it prints: the two sets under their own headings, then the result.
 export function replayLines(x, event, name) {
@@ -178,9 +185,7 @@ export function replayLines(x, event, name) {
     if (left.length) lines.push(`    left out: ${left.map(([why, n]) => `${n} ${why}`).join(', ')}`);
     if (x.unknown.length) lines.push(`    unknown, no dated history: ${list(x.unknown)}`);
     lines.push(`  later outcomes, learned after ${on}, of the tickets pending that day:`, ...arms(x.later));
-    if (x.later_unknown.length) lines.push(`    unknown, no later outcome recorded: ${list(x.later_unknown)}`);
-    if (x.later_reading.p_worse != null) lines.push(`    with these added, ${x.arm} against ${x.baseline}: ${likely(x.later_reading)}`);
-  }
+    if (x.later_unknown.length) lines.push(`    unknown, no later outcome recorded: ${list(x.later_unknown)}`);  }
   lines.push(`  result: ${x.result}${x.arm ? ` (${x.arm} against ${x.baseline})` : ''}: ${x.why}`);
   return lines;
 }
