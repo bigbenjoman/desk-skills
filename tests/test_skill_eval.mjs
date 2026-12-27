@@ -206,7 +206,7 @@ t('desk-checkout the queue PRs together only below the post fails', coFailing('`
 t('desk-checkout the config folded into a PR line fails',coFailing('```text\nCheck-out\n\nQueue: SV-3625, #1596 and #1577 (merged).\nCloud: SV-3625, #1601 (merged), #1603 (in review).\nReview: SV-3625, #1610 (merged), and the review-model row now opus.\n```'), 'the config change is its own item');
 
 // The run reader and the task-set checks.
-t('an error result is failed', readRun({ status: 0, stdout: JSON.stringify({ subtype: 'error_max_budget_usd', is_error: true, result: 'partial' }) }, 1).why, 'claude reported error_max_budget_usd');
+t('an error result is failed', readRun({ status: 0, stdout: JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, result: 'partial' }) }, 1).why, 'claude reported error_max_budget_usd');
 t('unparseable output is failed', readRun({ status: 0, stdout: 'not json' }, 1).why, 'claude printed no result');
 t('a task needs checks', /no checks/.test(throws(() => loadTasks(taskSet('nochecks', [{ id: 'a', prompt: 'p', checks: [] }])))), true);
 t('a check needs exactly one kind', /exactly one/.test(throws(() => loadTasks(taskSet('twokinds', [{ id: 'a', prompt: 'p', checks: [{ name: 'x', contains: 'a', absent: 'b' }] }])))), true);
