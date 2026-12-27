@@ -157,10 +157,13 @@ export function answeredAsks(stateDir) {
   try { return JSON.parse(readFileSync(asksPath(stateDir), 'utf8')).answered ?? []; } catch { return []; }
 }
 
+// Whether two waits name the same tickets, in any order.
+const sameWait = (a, b) => { const sorted = (keys) => [...(keys ?? [])].map(String).sort().join(); return sorted(a) === sorted(b); };
+
 // Removes ask `id`; whether it was there. With `until`, only while the ask still waits on exactly those,
 // decided under the lock: one asked again meanwhile with another `until` is kept.
 export function removeAsk(stateDir, id, { until = null } = {}) {
-  const same = (a) => until == null || [...(a.until ?? [])].map(String).sort().join() === [...until].map(String).sort().join();
+  const same = (a) => until == null || sameWait(a.until, until);
   return update(stateDir, (f) => {
     const n = f.asks.length;
     f.asks = f.asks.filter((a) => a.id !== id || !same(a));
@@ -172,9 +175,8 @@ export function removeAsk(stateDir, id, { until = null } = {}) {
 // holds. Like removeAsk's, `from` is the wait it was judged on: one asked again since is left alone.
 //   -> whether it was changed
 export function rewordAsk(stateDir, id, { text, until, from }) {
-  const sorted = (keys) => [...(keys ?? [])].map(String).sort().join();
   return update(stateDir, (f) => {
-    const a = f.asks.find((x) => x.id === id && sorted(x.until) === sorted(from));
+    const a = f.asks.find((x) => x.id === id && sameWait(x.until, from));
     if (a) Object.assign(a, { text, until: [...until] });
     return !!a;
   });

@@ -739,7 +739,7 @@ esac
   t('DS-1406 AC4 the text names the one row when Propose is on', ownWaitText(['DS-1', 'DS-2'], { proposeOn: true }).startsWith(`${OWN_WAIT_PREFIX} DS-1, DS-2, your own assigned tickets, have been listed`), true);
 }
 
-// DS-1996: two repos on one Jira project, each listing through the command itself against a fake desk-jira
+// Two repos on one Jira project, each listing through the command itself against a fake desk-jira
 // that answers as Jira does: two fields named Repository, and a search that returns the fields asked for.
 {
   const S = scratch('candidates-two-repos-');
@@ -749,7 +749,8 @@ esac
   writeFileSync(join(S, 'cfg/repos/acme__help/config.md'), config('acme/help'));
   const repoField = { customfield_2: { value: null }, customfield_3: null };
   const found = [['SV-1', { customfield_3: { value: 'web' } }], ['SV-2', { customfield_3: { value: 'other' } }], ['SV-3', {}], ['SV-4', { customfield_3: { value: 'Help' } }],
-    ['SV-5', { customfield_3: [{ value: 'web' }, { value: 'help' }] }], ['SV-6', { customfield_3: { value: 'other' }, summary: 'Rotate the policy keys' }]]
+    ['SV-5', { customfield_3: [{ value: 'web' }, { value: 'help' }] }], ['SV-6', { customfield_3: { value: 'other' }, summary: 'Rotate the policy keys' }],
+    ['SV-7', { customfield_3: [{ value: 'web' }, { value: 'help' }], summary: 'Rotate the policy keys' }]]
     .map(([key, f]) => issue(key, 'Task', null, { ...repoField, description: CLEAN, updated: '2026-12-20T10:00:00.000+0000', ...f }));
   for (const i of found) writeFileSync(join(S, 'jira', `${i.key}.json`), JSON.stringify({ ...i, names: { customfield_3: 'Repository' } }));
   writeFileSync(join(S, 'jira', 'own.json'), JSON.stringify({ issues: found }));
@@ -774,8 +775,8 @@ esac
   t('DS-1996 AC1 a ticket whose Repository field names another configured repo is left out naming it', help.left['SV-1'], 'work in acme/web, which its Repository field names');
   t('DS-1996 AC2 one whose Repository field names no configured repo is left out as work outside the repo', help.left['SV-2'], 'work outside the repo: its Repository field, other, is no repo configured on this computer');
   t('DS-1996 AC2 it is routed to nobody, whatever its summary says', [help.left['SV-6']?.startsWith('work outside the repo: '), help.routed], [true, []]);
-  t('DS-1996 AC3 one with no Repository value is offered, as is one naming this repo, alone or among others', help.offered, ['SV-3', 'SV-4', 'SV-5']);
-  t('DS-1996 AC1 the repo the field names is offered it', listed('acme/web').offered, ['SV-1', 'SV-3', 'SV-5']);
+  t('DS-1996 AC3 one with no Repository value is offered, as is one naming this repo, alone or among others, whatever its summary says', help.offered, ['SV-3', 'SV-4', 'SV-5', 'SV-7']);
+  t('DS-1996 AC1 the repo the field names is offered it', listed('acme/web').offered, ['SV-1', 'SV-3', 'SV-5', 'SV-7']);
   t('DS-1996 the search asks for every field named Repository', /--fields=\S*customfield_2,customfield_3 /.test(readFileSync(join(S, 'searches'), 'utf8')), true);
 }
 {
@@ -791,7 +792,7 @@ esac
   t('DS-1996 AC1 with the field\'s id unread, the ticket\'s own read leaves it out', [late.offered, late.left], [[], [{ key: 'SV-202', why: 'work in acme/web, which its Repository field names' }]]);
 }
 
-// DS-1996: the step's own needs-you items go once their reason has gone (settleSlotAsks), on the real asks file.
+// The step's own needs-you items go once their reason has gone (settleSlotAsks), on the real asks file.
 {
   const now = Date.parse('2026-12-27T12:00:00Z');
   const NONE = 'h2. Acceptance criteria\n* AC1';
@@ -843,7 +844,7 @@ esac
   t('DS-1996 AC7 a row turned off again asks once more after a day', [first, day()], [1, 1]);
 }
 
-// DS-1996 AC9: a design-link item the person closed is not asked again until its ticket is edited.
+// A design-link item the person closed is not asked again until its ticket is edited.
 {
   const T0 = Date.parse('2026-12-20T12:00:00Z');
   const DAY = ADMIT_RETRY_MS + CANDIDATES_EVERY_MS;

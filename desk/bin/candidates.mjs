@@ -188,11 +188,13 @@ function outsideWork(issue) {
   return null;
 }
 
+// The names a Repository field's value holds: a multi-select's are joined by commas.
+const repoNames = (repository) => String(repository ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 // Why a ticket whose Repository field reads `repository` is not this repo's work, or null: the field is
-// empty, or one of the names it holds (a multi-select's are joined by commas) is this repo's. `place` is
+// empty, or one of the names it holds is this repo's. `place` is
 // repoPlacement's answer for one name. No reason starts with OUTSIDE_WHY, so none is routed to anyone.
 export function repoLeftOut(repository, place = () => null) {
-  const names = String(repository ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const names = repoNames(repository);
   const placed = names.map((n) => place(n));
   if (!placed.length || placed.some((p) => !p)) return null;
   const others = [...new Set(placed.filter((p) => !p.unknown).map((p) => p.ghRepo))];
@@ -252,11 +254,11 @@ export function overlapOf(names, recent) {
 }
 
 // Whether a ticket an OUTSIDE word left out is work in this repo after all, from its read `d` ({ok,
-// text, repository}): its Repository field names this repo (`ownRepo(repository)`), or its description
+// text, repository}): its Repository field names this repo (`ownRepo(name)` for one of its names), or its description
 // names a file among `files()`, the default branch's paths (null when unread, when any named file counts).
 export function repoWorkOf(d, { ownRepo = () => false, files = () => null } = {}) {
   if (!d?.ok) return false;
-  if (String(d.repository ?? '').trim() && ownRepo(d.repository)) return true;
+  if (repoNames(d.repository).some((n) => ownRepo(n))) return true;
   const names = namedFiles(d.text);
   if (!names.size) return false;
   const paths = files();
@@ -303,7 +305,7 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 //   search(jql, max, fields)  -> {ok, issues, more} (one page; `more` when one lies behind it) | {ok: false, why}
 //   description(key)          -> {ok, text, repository} (its Repository field, null when unset) | {ok: false, why}
 //   repoFiles()               -> [path] on origin/<default>, or null when unread
-//   ownRepo(repository)       -> true where a Repository field's value names this repo
+//   ownRepo(name)             -> true where one name a Repository field holds is this repo's
 //   placement(repository)     -> desk-env.mjs repoPlacement's answer for one name (optional: none is placed)
 //   repositoryFields()        -> [field id] of Jira's fields named Repository, asked for in each search so that
 //                                tickets left out by it take none of the `checkMax` checked (optional)
@@ -475,13 +477,15 @@ function jiraReads() {
   };
 }
 // The reads of where a ticket is worked: this repo's batches, another repo's, and the repo a Repository
-// field names.
+// field names. A name this repo and another both answer to is read as this repo's.
 function placeReads() {
+  const place = (name) => { const p = E.repoPlacement(name); return p?.slugs?.includes(E.repoSlug()) ? null : p; };
   return {
     queued: () => { try { return new Set(repoTickets(E.repoSlug(), listBatches()).map((t) => t.key)); } catch { return new Set(); } },
     elsewhere: (key) => { try { const c = copiesElsewhere(key, E.repoSlug())[0]; return c ? `queued in ${copyWhere(c)}` : null; } catch { return null; } },
-    // One this repo and another both answer to is read as this repo's, as is one that cannot be read.
-    placement: (name) => { try { const p = E.repoPlacement(name); return p?.slugs?.includes(E.repoSlug()) ? null : p; } catch { return null; } },
+    // A name that cannot be placed leaves no ticket out, and rescues none.
+    placement: (name) => { try { return place(name); } catch { return null; } },
+    ownRepo: (name) => { try { return place(name) === null; } catch { return false; } },
   };
 }
 
@@ -504,7 +508,6 @@ export function defaultReads({ repo, root, base, prs = null }) {
       const r = spawnSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', `origin/${base}`], { encoding: 'utf8', maxBuffer: 256 << 20 });
       return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : null;
     },
-    ownRepo: (repository) => { try { return E.repoPlacement(repository) === null; } catch { return false; } },
     mergedPrs: (key) => mergedList()?.filter(prNames(key)) ?? null,
     commits: (key) => {
       const r = spawnSync('git', ['-C', root, 'log', `origin/${base}`, '-F', '--grep', key, '--format=%h%x09%s', '-n', '20'], { encoding: 'utf8' });
@@ -766,14 +769,13 @@ function designHeld(c, asked, { open = null, answered = [] } = {}) {
 // waiting one with both §3b rows on (`admits`), and from the names of one, each ticket that is Done, in a
 // batch or another repo's. An item is judged only once every ticket it names has been read, so one Jira
 // cannot be read for stays as it is. `reads` is { description, placement, queued, elsewhere }, as
-// listCandidates takes them, and `asks` ({list, remove, reword}) asks.mjs's. -> the pass's lines.
-export function settleSlotAsks({ state, now = Date.now(), dry = false, admits, proposeOn, reads = null,
-  asks = { list: () => readAsks(E.repoStateOf(state)), remove: (a) => removeAsk(E.repoStateOf(state), a.id, { until: a.until }),
-    reword: (a, text, until) => rewordAsk(E.repoStateOf(state), a.id, { text, until, from: a.until }) } }) {
+// listCandidates takes them. -> the pass's lines.
+export function settleSlotAsks({ state, now = Date.now(), dry = false, admits, proposeOn, reads = null }) {
   if (dry) return [];
   const kept = readSlotAsks(state);
   if (now - Date.parse(kept.at) < CANDIDATES_EVERY_MS) return [];
-  const mine = asks.list().filter((a) => designAskKey(a) || isWaitAsk(a));
+  const repoState = E.repoStateOf(state);
+  const mine = readAsks(repoState).filter((a) => designAskKey(a) || isWaitAsk(a));
   if (!mine.length) return [];
   const from = reads ?? { ...jiraReads(), ...placeReads() };
   const queued = from.queued();
@@ -791,10 +793,10 @@ export function settleSlotAsks({ state, now = Date.now(), dry = false, admits, p
     const allOn = isWaitAsk(a) && admits;
     try {
       if (allOn || !left.length) {
-        if (!asks.remove(a)) continue;
+        if (!removeAsk(repoState, a.id, { until: a.until })) continue;
         delete kept.design[designAskKey(a)];
         lines.push(`free slot: needs-you: ask ${a.id} dropped, as ${allOn ? 'both config §3b rows it asks for are on' : said}`);
-      } else if (left.length < a.until.length && asks.reword(a, ownWaitText(left, { proposeOn }), left)) {
+      } else if (left.length < a.until.length && rewordAsk(repoState, a.id, { text: ownWaitText(left, { proposeOn }), until: left, from: a.until })) {
         lines.push(`free slot: needs-you: ask ${a.id} now names only ${left.join(', ')}, as ${said}`);
       }
     } catch (e) { lines.push(`free slot: needs-you: ask ${a.id} could not be changed (${e.message}); a later run tries again`); }
