@@ -10,7 +10,7 @@ import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDu
 import { noteRefused, refusedSince } from '../desk/bin/health.mjs';
 import { forgetParsed } from '../desk/bin/parse-cache.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
-import { checkWait, decideFollowWaits, waitsOnPass } from '../desk/bin/pass/follow-waits.mjs';
+import { checkWait, decideFollowWaits, mergeReleased, waitsOnPass } from '../desk/bin/pass/follow-waits.mjs';
 import { followHold, waitCond } from '../desk/bin/follow-waits.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
@@ -715,6 +715,13 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
   const later = pass(early, released({ holds: true }));
   t('DS-2028 AC9 once it does, desk runs the command for it', j(decideFollowSteps(snap([later]))), j([{ type: 'report', key: 'A', steps: [STEP], report: 'desk-app-check --shift' }]));
   t('DS-2028 AC9 and then starts its checker', j(decideFollowSteps(snap([{ ...later, follow_run: { id: 'A-r', pid: 4242, started: '2026-11-20T11:30:00.000Z', out: '/s/r.out', steps: [{ step: STEP.step }], report: 'desk-app-check --shift' } }])).map((a) => a.type)), '["report-ended"]');
+  const judged = [], judge = (x, repo = 'acme/desk') => mergeReleased(x, repo, (shas, r) => { judged.push([shas, r]); return { holds: true }; });
+  const PR_URL = 'https://github.com/Acme/Desk/pull/7';
+  const answers = [judge({ sha: SHA, url: PR_URL }), judge({ sha: null, url: PR_URL }), judge({ sha: SHA, url: 'https://github.com/acme/renamed/pull/7' }), judge({ sha: null, landed: SHA, url: 'https://github.com/else/where/pull/7' })];
+  t('DS-2028 AC11 the release is asked about the batch\'s own repo, however GitHub spells the PR\'s now', j([answers.map((r) => r.holds), judged]),
+    j([[true, true, true, true], [[[SHA, null], 'acme/desk'], [[null, null], 'acme/desk'], [[SHA, null], 'acme/desk'], [[null, SHA], 'acme/desk']]]));
+  const elsewhere = pass(tk({ pr_status: { url: 'https://github.com/else/where/pull/7' } }), { released: (sha) => mergeReleased({ sha, url: 'https://github.com/else/where/pull/7' }, 'acme/desk', () => ({ holds: false })) });
+  t('DS-2028 AC11 a merge in another repo with no commit recorded is listed, not waited on for ever', j(((h) => [h.waiting, /is not in acme\/desk, so no pass reads its merge commit/.test(h.note)])(followHold(elsewhere, STEP, OUT_AT, NOW + HOUR))), '[false,true]');
   const both = { ...COND, also: { kind: 'pr-merged', pr: 12 } };
   t('DS-2028 its own condition is asked first', j([checkWait(both, { ...released({ holds: true }), pr: () => ({ state: 'OPEN' }) }).holds, checkWait(both, { ...released({ holds: true }), pr: () => ({ state: 'MERGED' }) }).holds, checkWait(both, { ...released({ holds: false }), pr: () => ({ state: 'MERGED' }) }).holds]), '[false,true,false]');
 

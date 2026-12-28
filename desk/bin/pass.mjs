@@ -830,6 +830,7 @@ import {
 import {
   checkWait,
   decideFollowWaits,
+  mergeReleased,
 } from './pass/follow-waits.mjs';
 import {
   auditMergeCommit,
@@ -8724,8 +8725,8 @@ runSteps({
   snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
   handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
     released: (sha) => {
-      const qx = queue(), x = qx.tickets[a.key], url = x.pr_status?.url;
-      return releaseHolds([sha, promotionPr(qx, x)?.merge_commit], url ? repoOfPr(url).replace('https://github.com/', '') : GH_REPO);
+      const qx = queue(), x = qx.tickets[a.key];
+      return mergeReleased({ sha, landed: promotionPr(qx, x)?.merge_commit, url: x.pr_status?.url }, GH_REPO, releaseHolds);
     },
     landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
 });

@@ -16,6 +16,7 @@ import { UNREADABLE, checkCond, describeCond } from '../clears-when.mjs';
 import { checkOf, settled } from '../follow-steps.mjs';
 import { RELEASE_KIND, WAIT_STALE_MS, describeWait, waitCond, waitRecord } from '../follow-waits.mjs';
 import { followOnPending, postMergeOwed } from '../harvest.mjs';
+import { repoOfPr } from './pr-status.mjs';
 
 // A condition still waited on has the time it was read written again only this often, so a pass that
 // finds nothing changed writes nothing.
@@ -25,7 +26,7 @@ const ON_PR = new Set(['pr-merged', 'pr-ready', 'pr-reviewed', 'checks-pass']);
 // Whether `cond` holds, read as a park's is (clears-when.mjs checkCond), and never where it waits on a PR
 // that closed without merging. A ticket Done in Jira holds only once its code is on the default branch, no PR of it open:
 // read.landed(key) → intake.mjs blockerTruth's {landed, open}, landed null where it could not be read.
-// read.released(sha) → installed.mjs releaseHolds's answer for the ticket's merge.
+// read.released(sha) → mergeReleased's answer for the ticket's merge.
 export function checkWait(cond, read) {
   if (cond.kind === RELEASE_KIND) {
     const own = cond.also ? checkWait(cond.also, read) : null;
@@ -44,6 +45,15 @@ export function checkWait(cond, read) {
     if (read.pr(cond.pr, cond.repo).state === 'CLOSED') return { holds: false, never: `PR ${cond.repo ?? ''}#${cond.pr} closed without merging, and this step waited on ${describeCond(cond)}` };
   } catch (e) { return { error: String(e?.message ?? e).trim().split('\n').pop() }; }
   return r;
+}
+
+// Whether the installed release holds a ticket's merge, for read.released: `sha` its PR's merge commit and
+// `landed` the promotion's that took it on, either missing, and `url` its PR's. `holds` is installed.mjs
+// releaseHolds, asked about the batch's own `repo`. A PR its url puts in another repo is read by no pass, so
+// with no commit recorded that is an error, which lists the step, and not a wait nothing ends.
+export function mergeReleased({ sha, landed, url }, repo, holds) {
+  if (!sha && !landed && url && repoOfPr(url) !== repoOfPr(`https://github.com/${repo}/pull/`)) return { error: `its PR ${url} is not in ${repo}, so no pass reads its merge commit` };
+  return holds([sha, landed], repo);
 }
 
 const answerOf = (r) => (r?.holds ? { result: 'met' } : r?.never ? { result: 'never', note: r.never }
