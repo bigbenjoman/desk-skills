@@ -66,6 +66,8 @@ const { importBenchmarks, readBenchmarks } = await import('../desk/bin/models-be
 const { amend, publish, readModels } = await import('../desk/bin/models-store.mjs');
 const { modelsRead } = await import('../desk/bin/desk-ui-models.mjs');
 const { WORKER_TOOLS } = await import('../desk/bin/worker-tools.mjs');
+const { FEEDS } = await import('../desk/bin/models-catalogue.mjs');
+const { modelsDir } = await import('../desk/bin/usage-files.mjs');
 
 // ---- the scores
 t('with no Models data there is nothing to build', [await buildOnce({ day: '2026-12-01' }), existsSync(join(T, 'desk', 'models-routes-daily.json'))], [null, false]);
@@ -75,6 +77,8 @@ const document = { v: 1, source: { url: 'https://bench.example/agents', licence:
   results: NAMES.map(([release, value]) => ({ publisher: 'glint', release, basis: 'independent', version: '2.1', harness: 'claude', harness_version: null, effort: 'high', missing: { harness_version: 'not_published' },
     figures: [{ metric: 'coding_index', value, unit: 'points' }, { metric: 'cost_per_task', value: value * 1e4, unit: 'micro', currency: 'USD' }, { metric: 'time_per_task', value: 600, unit: 'seconds' }] })) };
 t('the made-up scores are taken', importBenchmarks('ben', JSON.stringify(document), { now: NOW - 1000 }).coverage, { listed: 9, kept: 9, set_aside: 0 });
+// The daily run also reads Arena's public scores, which need nothing set up: with no licence recorded nothing is sent.
+put(join(modelsDir('ben'), 'sources.json'), { v: 1, sources: [{ id: 'arena-coding', url: FEEDS['arena-coding'].url, licence: '', attribution: 'Arena', rights_until: null }] });
 const observations = () => JSON.stringify(readModels('ben').observations);
 const scores = observations();
 
