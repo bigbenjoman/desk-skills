@@ -72,4 +72,10 @@ check "AC7: the report counts the skip whose rerun went green as wrong" 'echo "$
 once; runs; state2061 FAILURE; seloop off
 check "at off nothing is weighed, every check is rerun, and the attempts are still recorded" '[ "$(reran)" = "$ALL" ] && [ "$(rec 2061 "map(.event) | join(\" \")")" = "attempt attempt" ]'
 
+sed 's/| Merge holds | `none` |/| Merge holds | `src\/**: a person merges it` |/' "$T/config-report.md" > "$T/config-held.md"
+once; seloop held
+check "AC4: a PR under a merge hold is weighed and rerun as any other" 'echo "$out" | grep -q "#2061 HELD by §4 Merge holds" && [ "$(reran)" = "$ALL" ] && ls "$SD"/rerun-watch-2061-* >/dev/null 2>&1'
+runs success; state2061 SUCCESS; seloop held
+check "AC4: gone green, its rerun is recorded though the hold stops the driver there" 'echo "$out" | grep -q "#2061 HELD by §4 Merge holds" && [ "$(rec 2061 "map(select(.attempt == 3)) | map([.result, .rule] | join(\" \")) | join(\",\")")" = "success skip" ] && ! ls "$SD"/rerun-watch-2061-* >/dev/null 2>&1'
+
 finish merge_driver_second_rerun

@@ -89,6 +89,15 @@ const S = scratch('second-rerun-');
   t('a job carried into a later attempt without running is no attempt of its own', [log().filter((e) => e.check === 'types').map((e) => e.attempt), watched().length], [[1], 1]);
   recordReruns(dir, 'acme/widgets', { run: gh(JOBS), now: now + 8 * 86_400_000 });
   t('one with nothing finished after a week is given up', watched(), []);
+  // GitHub keeps ten error annotations of a step, the exit code's among them, so ten may not be all of them.
+  const full = join(S, 'full'), TEN = [EXIT, ...Array.from({ length: 9 }, (_, i) => note(`test ${i} failed`))];
+  Object.assign(NOTES, { 41: TEN, 42: TEN, 51: TEN.slice(1), 52: TEN.slice(1) });
+  mkdirSync(full, { recursive: true });
+  writeFileSync(join(full, watch), '900\tten\n900\tnine\n');
+  recordReruns(full, 'acme/widgets', { run: gh([job(41, 'ten', 1, 'failure', '11:41'), job(42, 'ten', 2, 'failure', '12:06'), job(51, 'nine', 1, 'failure', '11:41'), job(52, 'nine', 2, 'failure', '12:06')]), now });
+  const kept = readFileSync(join(full, 'rerun-attempts.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const ruled = (name) => secondRerun([name], new Map([[name, kept.filter((e) => e.check === name)]]));
+  t('AC3 a check with as many annotations as GitHub keeps may name more errors, so it keeps its rerun; one fewer is all of them', [ruled('ten').why, ruled('nine').skip], ['"ten" may name more errors than were read on attempt 1', true]);
 }
 
 // ---- the report -------------------------------------------------------------------------------------

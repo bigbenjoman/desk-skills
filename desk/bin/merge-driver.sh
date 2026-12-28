@@ -2497,6 +2497,8 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
     return 1
   fi
   sha=$(printf '%s' "$g" | jq -r .sha); ms=$(printf '%s' "$g" | jq -r .mergeState); state=$(printf '%s' "$g" | jq -r .gate.state)
+  # A rerun that went green is recorded before any hold below returns: a held PR's merge is a person's.
+  [ "$state" != pass ] || record_reruns "$n"
   # Checks queued on an offline self-hosted runner, for the loop's record of those runners (offline_record).
   # The light loop's carry its base, so its next full read replaces them (offline_record).
   printf '%s' "$g" | jq -c --argjson n "$n" --arg b "$BASE_ONLY" '.gate.offline[]? | . + {pr: $n} + (if $b == "" then {} else {base: $b} end)' >> "$SD/offline-seen" 2>/dev/null
@@ -2681,7 +2683,7 @@ EOF_RESOLVE
 
   waived=""
   case "$state" in
-    pass) record_reruns "$n" ;;
+    pass) ;;
     fail)
       log "#$n red at ${sha:0:9}: $(printf '%s' "$g" | jq -r '.gate.reasons[:3] | join("; ")')"
       # A red §4 State check of kind approval reads a person's approval at the head: only a person

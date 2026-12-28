@@ -30,7 +30,7 @@ import { DAY_MS } from './day-keys.mjs';
 import { configValue, configValues, repoSlug, stateDir } from './desk-env.mjs';
 import { LOG_ERRORS_MAX, NO_FAILURE_MARKERS, errorLinesIn, normaliseLine } from './evidence.mjs';
 import { repeatStopMode, reportsOnly } from './fix-tries.mjs';
-import { failureNotes, gh, jobAnnotations, loadFlaky, runnerFault, stepFailed } from './gate.mjs';
+import { ANNOTATION_CAP, failureNotes, gh, jobAnnotations, loadFlaky, runnerFault, stepFailed } from './gate.mjs';
 import { isMain } from './is-main.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 
@@ -63,14 +63,15 @@ function failedPart(log, steps) {
 }
 
 // Why a red job failed: { lines, more, stopped }. `lines` are its annotations, else what its failed steps' log
-// names, null where neither could be read; `more` says the log may name others past those errorLinesIn keeps;
+// names, null where neither could be read; `more` says there may be others, past the ANNOTATION_CAP GitHub
+// keeps of a step's (its exit-code line among them) or those errorLinesIn keeps of a log;
 // `stopped` says the runner or a time limit ended it. The log is asked for by attempt: without one gh gives
 // the latest attempt's, whichever attempt the job is of.
 function failureOf(run, repo, runId, job) {
   const notes = jobAnnotations(repo, job.id, run);
   if (!Array.isArray(notes)) return { lines: null };
   const stopped = runnerFault(notes, job) ?? (timedOut({ jobs: [job] }, () => notes).length ? 'it timed out' : null);
-  let lines = failureNotes(notes).map(placed), more = false;
+  let lines = failureNotes(notes).map(placed), more = notes.filter((x) => x?.annotation_level === 'failure').length >= ANNOTATION_CAP;
   if (!lines.length) {
     try {
       const log = run(['run', 'view', String(runId), '--repo', repo, '--attempt', String(job.attempt), '--job', String(job.id), '--log']);

@@ -2390,6 +2390,9 @@ t('DS-280 AC4 (issue-1419 AC2) WAITING says how long a PR has been in Merging, a
   t('#1417 AC1 red only on the down reviewer\'s gate: waiting on it, since when, not "failed"', need('G-1'), `#951 · waiting on agent-pullbot (down since ${when1417})`);
   t('#1417 AC2 no rerun is named for it, and each PR waiting on it reads the same', `${/rerun|failed/.test(need('G-1'))} ${/^#952 · waiting on agent-pullbot \(down/.test(need('G-2'))}`, 'false true');
   t('#1417 a PR red on its own code too reads as before', need('G-3'), '#953 · 🔐 Review gate, Lint failed · rerun 1 of 2 next');
+  // The gate is a state check, never rerun, so it is on no list of skipped reruns.
+  const skipped = (rerun_skips) => { const r = Q.loadRepos(NOW).find((x) => x.name === 'ds1417'), p = r.prs.find((x) => x.t.key === 'G-3'); return Q.needText(r, { ...p, t: { ...p.t, pr_status: { ...p.t.pr_status, reruns: { Lint: 1 }, rerun_skips } } }); };
+  t('DS-2059 AC5 a state check red beside a check whose second rerun was skipped promises no rerun', [skipped(['Lint']), skipped([])], ['#953 · failed the same way when rerun: Lint · a worker repairs it next', '#953 · 🔐 Review gate, Lint failed · rerun 2 of 2 next']);
   // With passes stopped the row reads prNeed with no clock of its own, and says the same time.
   { const r = Q.loadRepos(NOW).find((x) => x.name === 'ds1417');
     t('#1417 passes stopped: the same "down since" time', Q.needText({ ...r, live: false }, r.prs.find((p) => p.t.key === 'G-1')).endsWith(`: waiting on agent-pullbot (down since ${when1417})`), true); }
