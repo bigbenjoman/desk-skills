@@ -2685,7 +2685,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1777 AC3 a ready PR with no driver to re-run it: the pass re-runs it after the delay', `${readyOwn?.call} ${readyOwn?.ready}`, 'rerun true');
 }
 
-// DS-2057: a second review fix in the file the last one was sent for is asked for the shared cause.
+// A second review fix in the file the last one was sent for is asked for the shared cause.
 {
   const on = { sharedCause: true };
   const p1 = (text, sev = 'P1') => ({ sev, text });

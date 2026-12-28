@@ -137,7 +137,7 @@ const seed = (state, key) => {
   t('DS-1615 AC1 a ticket with no merge gate gets no such section', readFileSync(writeBrief(briefCtx(state), { key: 'DS-7' }, wt), 'utf8').includes('Your merge is held'), false);
 }
 
-// DS-2057: config §3b "Shared cause in a second repair" decides whether a second repair's briefing asks for it.
+// Config §3b "Shared cause in a second repair" decides whether a second repair's briefing asks for it.
 {
   const { state, wt } = dirs();
   const at = (n, line) => ({ try: n, of: 4, pr: 9, kind: 'review', head: `${n}`.repeat(40), at: `2026-12-20T1${n}:00:00Z`, findings: [{ sev: 'P1', text: `src/pay.ts:${line} skips a held order` }] });
