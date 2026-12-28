@@ -14,8 +14,9 @@
 // that batch, where intake.mjs admit places it, as a feature batch never takes in a child added or
 // assigned after its plan. A ticket already in a live batch, or whose summary or labels read as a decision or as access,
 // key or infrastructure work outside the repo, is left out, unless its description names a file in the
-// repo or its Repository field names this repo. One the person dropped as already covered and has not
-// edited since (covered.mjs droppedWhy) is left out too. Jira is searched a priority tier at a time, one
+// repo or its Repository field names this repo. So is one another repo's batch holds, and one whose
+// Repository field names only other repos, or none configured here. One the person dropped as already
+// covered and has not edited since (covered.mjs droppedWhy) is left out too. Jira is searched a priority tier at a time, one
 // page each, until CHECK_MAX are found; of those, the first CHECK_MAX by priority are read from Jira
 // and GitHub:
 //   - a PR merged into §0 Default branch whose title or head branch names its key, or a commit on
@@ -38,17 +39,22 @@
 // candidate that passes admitRefusal's checks, one a run (admitRun); one refused only for a missing
 // design link first borrows one from a recent ticket in the same area (siblingDesign), else asks the
 // designer for it on needs-you in that run. With it off, one of the person's
-// own listed there for OWN_WAIT_MS puts one needs-you item naming them (ownWaitLines).
+// own listed there for OWN_WAIT_MS puts one needs-you item naming them (ownWaitLines). Both kinds of item
+// are taken off again once their reason has gone (settleSlotAsks).
 import {
   addAsk,
+  answeredAsks,
   readAsks,
   removeAsk,
+  rewordAsk,
 } from './asks.mjs';
 import {
   keyFamily,
   keyPattern,
 } from './batch-state.mjs';
 import {
+  copiesElsewhere,
+  copyWhere,
   listBatches,
   liveBatch,
   repoTickets,
@@ -67,6 +73,7 @@ import {
 import * as E from './desk-env.mjs';
 import {
   MERGED_WINDOW,
+  asText,
   blockersFact,
   repositoryOf,
 } from './desk-q-eta.mjs';
@@ -181,6 +188,22 @@ function outsideWork(issue) {
   return null;
 }
 
+// The names a Repository field's value holds: a multi-select's are joined by commas.
+const repoNames = (repository) => String(repository ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+// Why a ticket whose Repository field reads `repository` is not this repo's work, or null: the field is
+// empty, or one of the names it holds is this repo's. `place` is
+// repoPlacement's answer for one name. No reason starts with OUTSIDE_WHY, so none is routed to anyone.
+export function repoLeftOut(repository, place = () => null) {
+  const names = repoNames(repository);
+  const placed = names.map((n) => place(n));
+  if (!placed.length || placed.some((p) => !p)) return null;
+  const others = [...new Set(placed.filter((p) => !p.unknown).map((p) => p.ghRepo))];
+  if (others.length) return `work in ${others.join(', ')}, which its Repository field names`;
+  const several = placed.flatMap((p) => p.slugs ?? []);
+  return several.length ? `work in another repo: its Repository field, ${names.join(', ')}, is the name of ${several.join(', ')}`
+    : `work outside the repo: its Repository field, ${names.join(', ')}, is no repo configured on this computer`;
+}
+
 // Why a searched issue is not a candidate, or null: it is in a live batch (`queued`), its summary or a
 // label reads as a decision or work outside the repo, or it is a Task with an open blocker or, unless
 // it is the person's own (`own`), a parent epic in `liveEpics`. The person's own child of a live epic not
@@ -188,11 +211,12 @@ function outsideWork(issue) {
 // One in `answered` (its outside step was routed and answered: route-step.mjs routeIdle) is no longer
 // outside work: its answer is what the work needed. Nor is one that is `repoWork` (repoWorkOf). One
 // `dropped(issue)` names is one the person dropped as already covered and has not edited since
-// (covered.mjs droppedWhy).
-export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answered = new Set(), dropped = () => null } = {}, { own = false, repoWork = false } = {}) {
+// (covered.mjs droppedWhy). `elsewhere(key)` says another repo's batch holds it, and `placed(issue)` that
+// its Repository field puts it outside this repo (repoLeftOut).
+export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answered = new Set(), dropped = () => null, elsewhere = () => null, placed = () => null } = {}, { own = false, repoWork = false } = {}) {
   if (queued.has(issue?.key)) return 'in a batch already';
-  const drop = dropped(issue);
-  if (drop) return drop;
+  const away = elsewhere(issue?.key) || dropped(issue) || placed(issue);
+  if (away) return away;
   const out = answered.has(issue?.key) || repoWork ? null : outsideWork(issue);
   if (out) return out;
   if (!/^task$/i.test(issue?.fields?.issuetype?.name ?? '')) return null;
@@ -230,11 +254,11 @@ export function overlapOf(names, recent) {
 }
 
 // Whether a ticket an OUTSIDE word left out is work in this repo after all, from its read `d` ({ok,
-// text, repository}): its Repository field names this repo (`ownRepo(repository)`), or its description
+// text, repository}): its Repository field names this repo (`ownRepo(name)` for one of its names), or its description
 // names a file among `files()`, the default branch's paths (null when unread, when any named file counts).
 export function repoWorkOf(d, { ownRepo = () => false, files = () => null } = {}) {
   if (!d?.ok) return false;
-  if (String(d.repository ?? '').trim() && ownRepo(d.repository)) return true;
+  if (repoNames(d.repository).some((n) => ownRepo(n))) return true;
   const names = namedFiles(d.text);
   if (!names.size) return false;
   const paths = files();
@@ -281,7 +305,11 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 //   search(jql, max, fields)  -> {ok, issues, more} (one page; `more` when one lies behind it) | {ok: false, why}
 //   description(key)          -> {ok, text, repository} (its Repository field, null when unset) | {ok: false, why}
 //   repoFiles()               -> [path] on origin/<default>, or null when unread
-//   ownRepo(repository)       -> true where a Repository field's value names this repo
+//   ownRepo(name)             -> true where one name a Repository field holds is this repo's
+//   placement(repository)     -> desk-env.mjs repoPlacement's answer for one name (optional: none is placed)
+//   repositoryFields()        -> [field id] of Jira's fields named Repository, asked for in each search so that
+//                                tickets left out by it take none of the `checkMax` checked (optional)
+//   elsewhere(key)            -> where another repo's batch holds it, in words, or null (optional)
 //   mergedPrs(key)            -> [{number, title, headRefName}] merged into the default branch, or null when unread
 //   commits(key)              -> [{sha, subject}] on origin/<default>, or null when unread
 //   recent(sinceDate)         -> [{number, files}] merged into the default branch since then, or null when unread
@@ -296,8 +324,10 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 // it, for the batch to adopt, and `epic` the parent epic whose live feature batch the admit places it in.
 export function listCandidates({ project, priority, person = null, handle = null, ownOnly = false, reads, now = Date.now(), checkMax = CHECK_MAX }) {
   const pr = priorityOf(priority);
-  const fields = ['issuelinks', 'parent', 'created', ...(pr.field === 'priority' ? [] : [pr.field])];
-  const ctx = { queued: reads.queued(), liveEpics: reads.liveEpics(), answered: reads.answered?.() ?? new Set(), dropped: reads.dropped ?? (() => null) };
+  const repoFields = reads.repositoryFields?.() ?? [];
+  const fields = ['issuelinks', 'parent', 'created', ...(pr.field === 'priority' ? [] : [pr.field]), ...repoFields];
+  const ctx = { queued: reads.queued(), liveEpics: reads.liveEpics(), answered: reads.answered?.() ?? new Set(), dropped: reads.dropped ?? (() => null), elsewhere: reads.elsewhere,
+    placed: (issue) => repoLeftOut(repoFields.map((f) => asText(issue?.fields?.[f])).find(Boolean), reads.placement) };
   const left = [];
   const pool = [];
   // `more`: a match was not read, on a page past the first or in a lower tier no search was needed for.
@@ -323,8 +353,12 @@ export function listCandidates({ project, priority, person = null, handle = null
       let why = leftOut(i, ctx, { own: mine });
       // A word like "policy" can name a page in the repo: one whose description names repo files, or
       // whose Repository field names this repo, is repo work whatever its summary says.
-      if (why?.startsWith(OUTSIDE_WHY) && repoWorkOf(describe(i.key), { ownRepo: (r) => reads.ownRepo?.(r) ?? false, files: repoFiles })) {
-        why = leftOut(i, ctx, { own: mine, repoWork: true });
+      if (why?.startsWith(OUTSIDE_WHY)) {
+        const d = describe(i.key);
+        if (repoWorkOf(d, { ownRepo: (r) => reads.ownRepo?.(r) ?? false, files: repoFiles })) why = leftOut(i, ctx, { own: mine, repoWork: true });
+        // The search shows no Repository field where its id could not be read: the ticket's own read does,
+        // so another repo's is not routed to anyone.
+        else why = (d?.ok && repoLeftOut(d.repository, reads.placement)) || why;
       }
       if (!why) {
         if (open === undefined) open = reads.openPrs();
@@ -357,6 +391,10 @@ export function listCandidates({ project, priority, person = null, handle = null
     if (openPr.has(i.key)) { c.openPr = openPr.get(i.key); c.flags.push(`open PR #${c.openPr}`); }
     if (!prs || !commits) c.flags.push(`not checked against ${prs ? 'the default branch\'s commits' : 'merged PRs'}: it could not be read`);
     const d = describe(i.key);
+    // The search shows no Repository field where its id could not be read.
+    const away = d?.ok ? repoLeftOut(d.repository, reads.placement) : null;
+    if (away) { left.push({ key: i.key, why: away }); continue; }
+    c.updated = d?.fields?.updated ?? null;
     if (!d?.ok) c.flags.push(`its description could not be read (${d?.why ?? 'desk-jira get failed'})`);
     else {
       c.flags.push(...missingSections(d.text, i.key));
@@ -435,6 +473,23 @@ function jiraReads() {
     get,
     search: (jql, max, fields) => jiraSearch({ partial: true }, jql, max, fields),
     description: (key) => { const g = get(key); return g.ok ? { ok: true, text: String(g.issue?.fields?.description ?? ''), repository: repositoryOf(g.issue), fields: g.issue?.fields ?? {} } : g; },
+    // Jira may hold several fields of one name, each used by some projects.
+    repositoryFields: () => {
+      const r = spawnSync('desk-jira', ['fields', 'repository'], { encoding: 'utf8', timeout: GH_TIMEOUT_MS });
+      return r.status === 0 ? [...String(r.stdout).matchAll(/^(customfield_\d+)\trepository\s*(?:\t|$)/gim)].map((m) => m[1]) : [];
+    },
+  };
+}
+// The reads of where a ticket is worked: this repo's batches, another repo's, and the repo a Repository
+// field names. A name this repo and another both answer to is read as this repo's.
+function placeReads() {
+  const place = (name) => { const p = E.repoPlacement(name); return p?.slugs?.includes(E.repoSlug()) ? null : p; };
+  return {
+    queued: () => { try { return new Set(repoTickets(E.repoSlug(), listBatches()).map((t) => t.key)); } catch { return new Set(); } },
+    elsewhere: (key) => { try { const c = copiesElsewhere(key, E.repoSlug())[0]; return c ? `queued in ${copyWhere(c)}` : null; } catch { return null; } },
+    // A name that cannot be placed leaves no ticket out, and rescues none.
+    placement: (name) => { try { return place(name); } catch { return null; } },
+    ownRepo: (name) => { try { return place(name) === null; } catch { return false; } },
   };
 }
 
@@ -448,7 +503,7 @@ export function defaultReads({ repo, root, base, prs = null }) {
   };
   let merged;
   const mergedList = () => (merged === undefined ? (merged = listed((p) => p.merged(base), ['--state', 'merged', '--base', base, '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)])) : merged);
-  const { get, search, description } = jiraReads();
+  const { get, search, description, repositoryFields } = jiraReads();
   return {
     search,
     description,
@@ -457,7 +512,6 @@ export function defaultReads({ repo, root, base, prs = null }) {
       const r = spawnSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', `origin/${base}`], { encoding: 'utf8', maxBuffer: 256 << 20 });
       return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : null;
     },
-    ownRepo: (repository) => { try { return E.repoPlacement(repository) === null; } catch { return false; } },
     mergedPrs: (key) => mergedList()?.filter(prNames(key)) ?? null,
     commits: (key) => {
       const r = spawnSync('git', ['-C', root, 'log', `origin/${base}`, '-F', '--grep', key, '--format=%h%x09%s', '-n', '20'], { encoding: 'utf8' });
@@ -468,7 +522,8 @@ export function defaultReads({ repo, root, base, prs = null }) {
     openPrs: () => { const l = listed((p) => p.open(), ['--state', 'open', '--json', 'number,title,headRefName,author', '--limit', String(OPEN_MAX)]); return l && (prs || l.length < OPEN_MAX) ? l : null; },
     recent: (since) => listed((p) => p.recent(base, since), ['--state', 'merged', '--base', base, '--json', 'number,files,mergedAt', '--limit', String(RECENT_MAX)])
       ?.filter((p) => Date.parse(p?.mergedAt) >= since.getTime()) ?? null,
-    queued: () => { try { return new Set(repoTickets(E.repoSlug(), listBatches()).map((t) => t.key)); } catch { return new Set(); } },
+    repositoryFields,
+    ...placeReads(),
     liveEpics: () => { try { return new Set(listBatches().filter((b) => b.name && liveBatch(b.name, prs?.batch)).map((b) => b.name)); } catch { return new Set(); } },
     answered: () => { try { return routedAnswered(E.stateDir()); } catch { return new Set(); } },
   };
@@ -543,7 +598,8 @@ export function slotRoute(state) {
 // first pass that lists it, in <state>/own-waiting.json, the clock starting again when no pass has
 // listed it for OWN_GAP_MS. Once one has been listed OWN_WAIT_MS, one needs-you item names every one
 // that has, and offers turning the rows on or admitting them; it replaces the one before it, is asked
-// once for each ticket, and goes once they are admitted (settles: 'admit'). `admits` is both rows on.
+// once for each ticket, and goes once they are admitted (settles: 'admit') or need nothing from the
+// person (settleSlotAsks). `admits` is both rows on.
 // `asks` ({add, list, remove}) are asks.mjs's on the repo's state folder. -> the pass's lines.
 export const OWN_WAIT_FILE = 'own-waiting.json';
 export const OWN_WAIT_MS = 24 * 60 * 60 * 1000;
@@ -563,7 +619,8 @@ export function ownWaitLines({ state, own, now = Date.now(), dry = false, admits
   const before = fresh ? kept.since ?? {} : {};
   const since = admits ? {} : Object.fromEntries(own.map((k) => [k, before[k] ?? new Date(now).toISOString()]));
   const waited = Object.keys(since).filter((k) => now - Date.parse(since[k]) >= OWN_WAIT_MS);
-  const asked = (kept.asked ?? []).filter((k) => own.includes(k));
+  // With both rows on the item is dropped (settleSlotAsks), so a row turned off again asks afresh.
+  const asked = admits ? [] : (kept.asked ?? []).filter((k) => own.includes(k));
   const lines = [];
   if (waited.some((k) => !asked.includes(k)) && !dry) {
     try {
@@ -664,8 +721,9 @@ export function designAsker(read = (id) => E.configValue(id)) {
 
 // The needs-you text for candidate `c` with no design link: `found` names one a sibling holds that was
 // not written (`why`, with `command` the edit to run), else none was found.
+const DESIGN_ASK = 'waits for a free slot with no design link';
 export function designAskText(c, who, { found = null, why = null, command = null } = {}) {
-  const head = `${c.key} (${c.summary}) waits for a free slot with no design link`;
+  const head = `${c.key} (${c.summary}) ${DESIGN_ASK}`;
   if (found) return `${head}. ${found.from}, a recent ticket in the same area (${found.why}), links ${found.url}, but desk wrote nothing: ${why}.${command ? ` Run ${command} to write it,` : ' Write it into its Design section,'} or put the right link there; the next free-slot run admits it.`;
   return `${head}, and no recent ticket in the same area has one. Ask ${who} for its Figma or Claude Design link and put it in its Design section, or write "No UI." there if nothing renders; the next free-slot run admits it.`;
 }
@@ -673,12 +731,100 @@ export function designAskText(c, who, { found = null, why = null, command = null
 // Whether offered candidate `c` is refused for its missing design link and nothing else.
 export const designOnly = (c) => c.flags?.length === 1 && c.flags[0] === SECTION_FLAGS.design;
 
+// ---- the free-slot step's own needs-you items -----------------------------------------------
+// The step puts two kinds of item on needs-you: a design-link one (designAskText), for one ticket, and a
+// "Waiting for a free slot" one (ownWaitText), for several. <state>/slot-asks.json holds `at`, when they
+// were last judged (settleSlotAsks), and `design`, what the step asked for: { KEY: { at, updated, closed } },
+// `updated` the ticket's own updated time when it was last seen asked for, or first seen `closed`.
+export const SLOT_ASKS_FILE = 'slot-asks.json';
+function readSlotAsks(state) {
+  let f = null;
+  try { f = JSON.parse(readFileSync(join(state, SLOT_ASKS_FILE), 'utf8')); } catch { /* none kept yet */ }
+  return { at: f?.at ?? null, design: f?.design ?? {} };
+}
+function writeSlotAsks(state, f) {
+  try { writeFileSync(join(state, SLOT_ASKS_FILE), `${JSON.stringify(f, null, 2)}\n`); } catch { /* judged again next run */ }
+}
+// The ticket a design-link item asks about, or null for any other ask.
+const designAskKey = (a) => {
+  const key = a?.settles === 'admit' && a.until?.length === 1 ? a.until[0] : null;
+  return key && String(a.text ?? '').startsWith(`${key} (`) && a.text.includes(DESIGN_ASK) ? key : null;
+};
+const isWaitAsk = (a) => a?.settles === 'admit' && a.until?.length > 0 && String(a.text ?? '').startsWith(OWN_WAIT_PREFIX);
+
+// Whether candidate `c`'s design link is not to be asked for: the person closed the item that asked, by an
+// answer or a plain done, and the ticket is not edited since. `open` is the item while it is on the list, and
+// `answered` those the person answered. A plain done leaves no time, so the ticket's updated time when the item is
+// first seen gone stands for it; `asked` keeps that.
+function designHeld(c, asked, { open = null, answered = [] } = {}) {
+  const rec = asked[c.key];
+  const edited = (since) => jiraTime(c.updated) > since;
+  if (open) { asked[c.key] = { at: rec?.at ?? open.at, updated: c.updated ?? null }; return false; }
+  if (rec?.closed) return !edited(jiraTime(rec.updated));
+  const answer = answered.filter((a) => !rec || Date.parse(a.answered_at) >= Date.parse(rec.at)).at(-1);
+  if (!rec && !answer) return false;
+  if (answer && edited(Date.parse(answer.answered_at))) return false;
+  asked[c.key] = { at: rec?.at ?? answer.at, updated: c.updated ?? null, closed: true };
+  return true;
+}
+
+// Takes the step's own items off needs-you once their reason has gone, at most every CANDIDATES_EVERY_MS:
+// a design-link one whose ticket is Done, has its design, is in a batch or is another repo's work; a
+// waiting one with both §3b rows on (`admits`), and from the names of one, each ticket that is Done, in a
+// batch or another repo's. An item is judged only once every ticket it names has been read, so one Jira
+// cannot be read for stays as it is. `reads` is { description, placement, queued, elsewhere }, as
+// listCandidates takes them. -> the pass's lines.
+export function settleSlotAsks({ state, now = Date.now(), dry = false, admits, proposeOn, reads = null }) {
+  if (dry) return [];
+  const kept = readSlotAsks(state);
+  if (now - Date.parse(kept.at) < CANDIDATES_EVERY_MS) return [];
+  const repoState = E.repoStateOf(state);
+  const mine = readAsks(repoState).filter((a) => designAskKey(a) || isWaitAsk(a));
+  if (!mine.length) return [];
+  const from = reads ?? { ...jiraReads(), ...placeReads() };
+  const queued = from.queued();
+  // Why ticket `key`, read as `d`, needs nothing from the person for a free slot, or null.
+  const gone = (key, d) => (d.fields?.status?.statusCategory?.key === 'done' ? 'is Done'
+    : queued.has(key) ? 'is in a batch' : from.elsewhere?.(key) ? `is ${from.elsewhere(key)}`
+      : repoLeftOut(d.repository, from.placement) ? 'is not this repo\'s work' : null);
+  const lines = [];
+  for (const a of mine) {
+    const read = a.until.map((key) => ({ key, d: from.description(key) }));
+    if (read.some(({ d }) => !d?.ok)) continue;
+    const reasons = read.map(({ key, d }) => ({ key, why: gone(key, d) ?? (designAskKey(a) && !missingSections(d.text, key).includes(SECTION_FLAGS.design) ? 'has its design' : null) }));
+    const left = reasons.filter((r) => !r.why).map((r) => r.key);
+    const said = reasons.filter((r) => r.why).map((r) => `${r.key} ${r.why}`).join(', ');
+    const allOn = isWaitAsk(a) && admits;
+    try {
+      if (allOn || !left.length) {
+        if (!removeAsk(repoState, a.id, { until: a.until })) continue;
+        delete kept.design[designAskKey(a)];
+        lines.push(`free slot: needs-you: ask ${a.id} dropped, as ${allOn ? 'both config §3b rows it asks for are on' : said}`);
+      } else if (left.length < a.until.length && rewordAsk(repoState, a.id, { text: ownWaitText(left, { proposeOn }), until: left, from: a.until })) {
+        lines.push(`free slot: needs-you: ask ${a.id} now names only ${left.join(', ')}, as ${said}`);
+      }
+    } catch (e) { lines.push(`free slot: needs-you: ask ${a.id} could not be changed (${e.message}); a later run tries again`); }
+  }
+  writeSlotAsks(state, { ...kept, at: new Date(now).toISOString() });
+  return lines;
+}
+
+// The pass's needs-you step for a free slot, once slotLines has kept the listing: the items an earlier run
+// raised go before ownWaitLines raises any, both judged on the same reading of the two §3b rows.
+export function slotAskLines({ state, now = Date.now(), dry = false, proposeOn = slotCandidatesOn(), admits = proposeOn && admitCandidatesOn(), reads = null }) {
+  const on = { state, now, dry, admits, proposeOn };
+  return [...settleSlotAsks({ ...on, reads }), ...ownWaitLines({ ...on, own: slotOwn(state) })];
+}
+
 // The real design step: siblingDesign on this repo's tracker, borrowDesign's write under §3 jira-edit
-// (ok once the ticket lints with no design finding), and needs-you's ask, settled by the admit. Each
-// of `tracker` (trackerOf's), `reads` (siblingDesign's), `domainField`, `who`, `perm` (borrowDesign's)
-// and `ask(text, key)` stands in for the real one where given.
+// (ok once the ticket lints with no design finding), and needs-you's ask, settled by the admit or by
+// settleSlotAsks. `asks(key)` gives the ask already made for a ticket, open and answered, as designHeld
+// takes them. Each of `tracker` (trackerOf's), `reads` (siblingDesign's), `domainField`, `who`, `perm`
+// (borrowDesign's) and `ask(text, key)` stands in for the real one where given.
 export function defaultDesign(state, now = Date.now(), { tracker = trackerOf(), reads = jiraReads(), domainField = E.jiraDomainFieldId(), who = designAsker(), perm = null,
   ask = (text, key) => addAsk(E.repoStateOf(state), text, now, { until: [key], settles: 'admit' }) } = {}) {
+  const asksOf = (list, key) => list.filter((a) => designAskKey(a) === key);
+  const openAsk = (key) => asksOf(readAsks(E.repoStateOf(state)), key)[0] ?? null;
   return {
     who,
     find: (c) => (tracker.why ? { ok: false, why: tracker.why } : siblingDesign(c, { project: tracker.project, domainField, reads })),
@@ -689,7 +835,9 @@ export function defaultDesign(state, now = Date.now(), { tracker = trackerOf(), 
       const why = rec.fill?.why ?? (still ? 'the ticket still lints with no design link' : !Array.isArray(rec.lint) ? lines.at(-1) ?? 'it was not written' : null);
       return { ok, lines, why, command: rec.fill?.jira ?? null };
     },
-    ask,
+    asks: (key) => ({ open: openAsk(key), answered: asksOf(answeredAsks(E.repoStateOf(state)), key) }),
+    // One still open takes the new words, so a ticket has one item at most.
+    ask: (text, key) => { const a = openAsk(key); return a ? rewordAsk(E.repoStateOf(state), a.id, { text, until: [key], from: a.until }) : ask(text, key); },
   };
 }
 
@@ -769,9 +917,10 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
   const waits = fresh(kept?.design_waits);
   const run = { at, admitted: null, refused: [], why: null };
   const said = [];
+  const slotAsks = readSlotAsks(state);
   let ds = design;
   let tries = 0;
-  const save = () => { if (!dry) { try { writeFileSync(file, `${JSON.stringify({ ...run, passed_over: passed, design_waits: waits }, null, 2)}\n`); } catch { /* run again next pass */ } } };
+  const save = () => { if (!dry) { writeSlotAsks(state, slotAsks); try { writeFileSync(file, `${JSON.stringify({ ...run, passed_over: passed, design_waits: waits }, null, 2)}\n`); } catch { /* run again next pass */ } } };
   const r = list({ ownOnly: false }).result;
   if (!r?.ok) Object.assign(run, { listed: false, why: r?.why ?? 'the candidates could not be listed' });
   else {
@@ -781,7 +930,7 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
       let why = admitRefusal(c, base, checks);
       let borrowed = null;
       if (why && designOnly(c)) {
-        const d = designStep(c, { ds: ds ??= defaultDesign(state, now), dry, now, at, waits });
+        const d = designStep(c, { ds: ds ??= defaultDesign(state, now), dry, at, waits, asked: slotAsks.design });
         said.push(...d.lines.flatMap((l) => String(l).split('\n')));
         if (d.link) { borrowed = `design link taken from ${d.link.from}`; why = admitRefusal({ ...c, flags: [] }, base, checks); }
         else why = `${why}: ${d.why}`;
@@ -820,9 +969,11 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
 
 // The design step for candidate `c`, refused only for its missing design link: a link from a recent
 // ticket in its area (`ds.find`) written into it (`ds.write`) -> {link, lines}; otherwise one needs-you
-// item asks for it (`ds.ask`) -> {why, lines}. Either outcome short of a link is kept in `waits` for
-// ADMIT_RETRY_MS, so a run inside it neither searches nor asks again. `dry` writes and asks nothing.
-function designStep(c, { ds, dry, at, waits }) {
+// item asks for it (`ds.ask`) -> {why, lines}, unless the person closed one and the ticket is not edited
+// since (designHeld). Either outcome short of a link is kept in `waits` for ADMIT_RETRY_MS, so a run
+// inside it neither searches nor asks again. `dry` writes and asks nothing.
+function designStep(c, { ds, dry, at, waits, asked }) {
+  const held = designHeld(c, asked, ds.asks?.(c.key));
   const w = waits[c.key];
   if (w) return { why: w.why, lines: [] };
   const f = ds.find(c);
@@ -842,8 +993,14 @@ function designStep(c, { ds, dry, at, waits }) {
     text = designAskText(c, ds.who);
   }
   if (dry) return { why, lines };
+  if (held) {
+    why = `${why}; its needs-you item was closed, so it is not asked for again until the ticket is edited`;
+    waits[c.key] = { at, why };
+    return { why, lines };
+  }
   try {
     ds.ask(text, c.key);
+    asked[c.key] = { at, updated: c.updated ?? null };
     why = `${why}; asked ${ds.who} on needs-you`;
   } catch (e) { why = `${why}; needs-you could not be told (${e.message}), so the next run tries again`; return { why, lines }; }
   waits[c.key] = { at, why };
