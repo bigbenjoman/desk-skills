@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { join, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { advanceRequests, capacities, claudeAncestor, declineOffers, dropRequests, kindMode, leaseCli, listRow, olderWaiters, poolOf, release, releasePreviews, resumableRequests, sampleLoad, slotPools, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
+import { STORE_LOCK_MAX_AGE_MS, advanceRequests, capacities, claudeAncestor, declineOffers, dropRequests, kindMode, leaseCli, listRow, olderWaiters, poolOf, release, releasePreviews, resumableRequests, sampleLoad, slotPools, startTimes, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
 import { decidePrStatus } from '../desk/bin/pass/pr-status.mjs';
 import { latestPerCheck, normaliseRollup } from '../desk/bin/gate.mjs';
 import { previewLabel, psRows } from '../desk/bin/desk-env.mjs';
@@ -1448,6 +1448,115 @@ try {
       cli(d, ['list']);
       t('DS-2006 AC5 and still lapses at twice its TTL', log(d).map((e) => [e.event, e.why ?? null]), [['grant', null], ['renew', null], ['lapse', 'hard lapse']]);
     }
+  }
+
+  // ---- DS-2071: the store lock under many takers.
+  // A folder of commands put first on the PATH, each running the real one after `before` (shell lines).
+  const shims = (names, before) => {
+    const bin = fresh(); mkdirSync(bin, { recursive: true });
+    for (const name of names) {
+      const real = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim();
+      if (real) writeFileSync(join(bin, name), `#!/bin/sh\n${before(name)}\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    }
+    return `${bin}:${process.env.PATH}`;
+  };
+  const node = (code, extra) => new Promise((resolve) => {
+    const c = spawn(process.execPath, ['--input-type=module', '-e', code], { cwd: S, env: env(extra), stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = ''; let err = '';
+    c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+    c.on('close', (code) => resolve({ code, out: out.trim(), err: err.trim() }));
+  });
+  const bin = (f) => JSON.stringify(pathToFileURL(join(root, 'desk/bin', f)).href);
+
+  // AC1: 40 processes over a pool of 20, each taking and releasing three times, on a machine whose ps is slow.
+  {
+    const d = fresh();
+    const machine = machineWith({ 'lease-kinds': ALL_ON, 'test-lock-slots': '10', 'test-cap': '2' });
+    const PATH = shims(['ps'], () => 'sleep 0.3');
+    const code = `import * as E from ${bin('desk-env.mjs')}; import { acquire, capacities, release } from ${bin('leases.mjs')};
+      for (let i = 0; i < 3; i++) {
+        const r = acquire({ kind: 'slot', key: 'job', units: 1, ttl: 600, label: 'job', pid: process.pid, wait: 120, queue: { worktree: '/w', cmd: String(process.pid), express: false } },
+          { env: E, mode: 'on', caps: (e) => capacities(e ?? E), poll: 500 });
+        if (r.code !== 0) throw new Error(r.why);
+        release(r.lease.id, process.pid, { env: E });
+      }`;
+    const runs = await Promise.all(Array.from({ length: 40 }, () => node(code, { DESK_LEASE_DIR: d, DESK_MACHINE: machine, PATH })));
+    const bad = runs.filter((r) => r.code !== 0).map((r) => /Error: .*/.exec(r.err)?.[0] ?? r.err);
+    t('DS-2071 AC1 40 processes taking and releasing at once: none gives up on the store lock', [bad.length, bad[0] ?? null], [0, null]);
+    const events = log(d).map((e) => e.event);
+    t('DS-2071 AC1 every take is granted and released, and nothing is left held', [events.filter((e) => e === 'grant').length, events.filter((e) => e === 'release').length, store(d).leases.length], [120, 120, 0]);
+  }
+
+  // AC1: a slot take, with a lock file held, headroom admission's ledger and a grant line's wait fields to read,
+  // starts no command while it holds the store lock.
+  {
+    const d = fresh(); const locks = fresh(); mkdirSync(locks, { recursive: true });
+    const a = owner(), b = owner(), c = owner();
+    mkdirSync(join(locks, 'desk-test.lock.4.d')); writeFileSync(join(locks, 'desk-test.lock.4.d', 'pid'), `${a.pid}\n`);
+    writeFileSync(join(locks, 'desk-admit.ledger'), `${Math.floor(Date.now() / 1000)} heavy ${b.pid} 1 1 admit\n`);
+    const seen = join(S, `under-lock-${n++}`), ran = join(S, `ran-${n++}`);
+    const PATH = shims(['ps', 'git', 'sysctl', 'vm_stat', 'lsof'], (name) => `echo ${name} >> '${ran}'\n[ "$(cat '${join(d, 'leases.json.lock', 'pid')}' 2>/dev/null)" = "$PPID" ] && echo "${name} $*" >> '${seen}'`);
+    const extra = { DESK_LOCK_DIR: locks, PATH, DESK_MACHINE: machineWith({ 'lease-kinds': ALL_ON, 'test-lock-slots': '4', 'test-lock-max': '6', 'lock-admission': 'on' }) };
+    cli(d, ['acquire', 'port', '4101', '--ttl', '900', '--pid', String(b.pid)], extra);
+    const r = spawnSync(process.execPath, [join(root, 'desk/bin/slot-lease.mjs'), 'take', 'test', '--pid', String(c.pid), '--mode', 'on', '--timeout', '1', '--', 'true'], { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: d, ...extra }) });
+    const g = log(d).filter((e) => e.event === 'grant').at(-1);
+    t('DS-2071 AC1 the slot is granted, its line with its wait fields and hold time', [r.status, g?.owner?.pid === c.pid, g?.class, g?.queue, Number.isInteger(g?.hold_ms)], [0, true, 'test', 0, true]);
+    t('DS-2071 AC1 the take read ps, and ran no command while it held the store lock', [readFileSync(ran, 'utf8').includes('ps'), existsSync(seen) ? readFileSync(seen, 'utf8').trim().split('\n') : []], [true, []]);
+  }
+
+  // A process that starts after a taker read the process table, and is granted a lease while that taker
+  // waits for the store lock, keeps its lease; so does a run that takes a lock file then.
+  {
+    const d = fresh(); const locks = fresh(); mkdirSync(locks, { recursive: true });
+    const lockDir = join(d, 'leases.json.lock'); mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, 'pid'), `${process.pid}\n`);
+    const read = join(S, `read-${n++}`);
+    const asker = owner();
+    const taking = node(`import * as E from ${bin('desk-env.mjs')}; import { tryAcquire } from ${bin('leases.mjs')}; import { lockFileRuns } from ${bin('suite-wait.mjs')}; import { writeFileSync } from 'node:fs';
+      const env = { ...E, psRows: (...a) => { const r = E.psRows(...a); writeFileSync(${JSON.stringify(read)}, ''); return r; } };
+      const r = tryAcquire({ kind: 'slot', key: 'test', units: 1, ttl: 600, label: 'asker', pid: ${asker.pid}, final: true, waited: 0 }, { env, caps: { heavy: 2 }, outside: lockFileRuns(${JSON.stringify(locks)}) });
+      console.log(r.refused ?? 'granted');`, { DESK_LEASE_DIR: d });
+    for (let i = 0; i < 200 && !existsSync(read); i++) await sleep(50);
+    const late = owner(), later = owner();
+    const start = startTimes([late.pid], psRows).get(late.pid);
+    const now = new Date();
+    writeFileSync(join(d, 'leases.json'), JSON.stringify({ leases: [{ id: 'L-late', kind: 'slot', key: 'test', pool: 'slot:heavy', units: 1, owner: { pid: late.pid, start }, label: 'late', ttl: 600, acquired: now.toISOString(), expires: new Date(now.getTime() + 600_000).toISOString() }] }));
+    mkdirSync(join(locks, 'desk-test.lock.d')); writeFileSync(join(locks, 'desk-test.lock.d', 'pid'), `${later.pid}\n`);
+    rmSync(lockDir, { recursive: true, force: true });
+    const r = await taking;
+    t('DS-2071 a lease and a lock file taken by processes that started while it waited both count', [existsSync(read), r.out.startsWith('all 2 heavy slots are held: late'), store(d).leases.map((l) => l.id)], [true, true, ['L-late']]);
+  }
+
+  // AC3: a wait that runs out says how long the lock has been held and by which command, where its holder says.
+  {
+    const d = fresh();
+    const lockDir = join(d, 'leases.json.lock');
+    const holder = spawn(process.execPath, ['--input-type=module', '-e', `import { withStore } from ${bin('leases.mjs')}; import { sleepSync } from ${bin('dir-lock.mjs')};
+      withStore(process.env.DESK_LEASE_DIR, () => sleepSync(9000));`, 'take', 'light'], { env: env({ DESK_LEASE_DIR: d }), stdio: 'ignore' });
+    owners.push(holder);
+    for (let i = 0; i < 200 && !existsSync(join(lockDir, 'cmd')); i++) await sleep(50);
+    const a = owner();
+    const why = join(S, `why-${n++}`);
+    const take = () => spawnSync(process.execPath, [join(root, 'desk/bin/slot-lease.mjs'), 'take', 'light', '--pid', String(a.pid), '--mode', 'on', '--timeout', '1', '--why', why, '--', 'true'], { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: d, DESK_STORE_LOCK_WAIT_MS: '1500' }) });
+    const r = take();
+    const said = readFileSync(why, 'utf8').trim();
+    t('DS-2071 AC3 the fallback names the holder, how long it had held the lock and its command',
+      [r.status, said.startsWith('store unreadable: ') && said.includes(`is held by pid ${holder.pid} past the 1.5s wait`), /\(held for \d+(\.\d)?s by \S*node .*take light\)$/.test(said)], [4, true, true]);
+    holder.kill(); await exited(holder);
+    // A holder of an older release writes no command.
+    rmSync(lockDir, { recursive: true, force: true }); mkdirSync(lockDir); writeFileSync(join(lockDir, 'pid'), `${a.pid}\n`);
+    take();
+    t('DS-2071 AC3 where the command cannot be read it says how long alone', / past the 1\.5s wait \(held for \d+(\.\d)?s\)$/.test(readFileSync(why, 'utf8').trim()), true);
+  }
+
+  // AC2: a holder that died with the lock is cleared as soon as another process asks, well inside the stale limit.
+  {
+    const d = fresh(); const lockDir = join(d, 'leases.json.lock');
+    const c = spawn(process.execPath, ['--input-type=module', '-e', `import { withStore } from ${bin('leases.mjs')}; withStore(process.env.DESK_LEASE_DIR, () => process.kill(process.pid, 'SIGKILL'));`], { env: env({ DESK_LEASE_DIR: d }), stdio: 'ignore' });
+    await exited(c);
+    const left = existsSync(lockDir), t0 = Date.now();
+    const r = cli(d, ['list']);
+    t('DS-2071 AC2 a lock whose holder was killed holding it is taken within the stale limit', [left, r.code, Date.now() - t0 < STORE_LOCK_MAX_AGE_MS], [true, 0, true]);
   }
 } finally {
   for (const c of owners) c.kill();

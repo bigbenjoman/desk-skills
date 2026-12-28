@@ -149,8 +149,10 @@ export function lockHolderStamps(dir, { locks = 'test' } = {}) {
 // exited, or whose pid was reused since, holds nothing. A mkdir slot naming no pid, its pid file not yet
 // written or empty, holds for its first minute (`pid` null), as with-lock.sh's own take() reads it; a
 // flock holder file naming none holds nothing. `rows` gives psRows('pid=,stat=,etime='), read afresh
-// and only where a file names a pid. [] when the lock dir cannot be read.
-export function lockFileHolders(dir, pool, { rows = () => psRows('pid=,stat=,etime='), now = Date.now() } = {}) {
+// and only where a file names a pid. Rows read earlier (leases.mjs readProcs) come with `now`, when they
+// were read, and `startedSince(pid)`, whether a process has started since: one that has holds its file.
+// [] when the lock dir cannot be read.
+export function lockFileHolders(dir, pool, { rows = () => psRows('pid=,stat=,etime='), now = Date.now(), startedSince = () => false } = {}) {
   const young = (file) => { try { return now - statSync(file).mtimeMs < 60_000; } catch { return false; } };
   const files = (POOL_LOCK[pool] ? slotFiles(dir, POOL_LOCK[pool], { express: false }) : [])
     .filter((f) => f.pids.length || (f.file.endsWith('.d') && young(f.file)));
@@ -159,7 +161,7 @@ export function lockFileHolders(dir, pool, { rows = () => psRows('pid=,stat=,eti
   const start = new Map(rows().filter((r) => !/^Z/.test(r.stat ?? '')).map((r) => { const s = etimeSeconds(r.etime); return [r.pid, s == null ? -Infinity : now - s * 1000]; }));
   return files.flatMap(({ file, pids, at }) => {
     if (!pids.length) return [{ file, pids, pid: null }];
-    const pid = pids.find((p) => start.has(p) && startedBy(start.get(p), at));
+    const pid = pids.find((p) => (start.has(p) ? startedBy(start.get(p), at) : startedSince(p)));
     return pid == null ? [] : [{ file, pids, pid }];
   });
 }
@@ -167,10 +169,11 @@ export function lockFileHolders(dir, pool, { rows = () => psRows('pid=,stat=,eti
 // With the slot kind on, the runs holding pool `p`'s lock files in `dir` that hold none of its leases
 // (`leases`, the store's), each as a holder of one slot: a wrapper from a release before the broker, or
 // one that fell back to the lock files. `pid`, where given, is the asking run's, never its own holder.
-// The shape of leases.mjs tryAcquire's and advanceRequests' `outside`.
-export const lockFileRuns = (dir, pid = null) => (p, leases) => {
+// The shape of leases.mjs tryAcquire's and advanceRequests' `outside`: `procs` is the process table they
+// read before they took the store lock (readProcs), so no ps runs under it.
+export const lockFileRuns = (dir, pid = null) => (p, leases, procs = null) => {
   const owners = new Set(leases.flatMap((l) => (l.pool === p.pool && l.owner ? [l.owner.pid] : [])));
-  return lockFileHolders(dir, p.pool).filter((h) => !h.pids.some((x) => x === pid || owners.has(x)))
+  return lockFileHolders(dir, p.pool, procs ? { rows: procs.psRows, now: procs.at, startedSince: procs.startedSince } : {}).filter((h) => !h.pids.some((x) => x === pid || owners.has(x)))
     .map((h) => ({ label: `the lock file ${tilde(h.file)}`, owner: h.pid == null ? null : { pid: h.pid } }));
 };
 
