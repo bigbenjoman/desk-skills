@@ -719,7 +719,7 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
 
   let n = 0;
   // A ticket parked by its worker on `question`, as the pass harvests it, in a worktree of its own.
-  function parked(question, { perm = 'ask', managers = ['npm'], files = {} } = {}) {
+  function parked(question, { perm = 'ask', managers = ['npm'], files = {}, spine = false } = {}) {
     const key = `HI-${++n}`, dir = join(root, key), wt = join(dir, 'wt'), file = join(dir, 'queue.json');
     mkdirSync(join(wt, 'apps', 'web'), { recursive: true });
     mkdirSync(join(dir, 'state'));
@@ -735,7 +735,7 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
     const report = { parked: [], clears: [] };
     const run = hostActionsRun({ env: { configValues: (id) => (id === 'package-manager' ? managers : ['none']), permission: () => perm }, dir: join(dir, 'host'), dry: false,
       q: (cmd, ...a) => { const r = node('queue.mjs', [cmd, ...a]); if (!r.ok) throw new Error(r.out); }, qRun: (a) => node('queue.mjs', a), report,
-      main: wt, base: () => 'base', slug: 'acme/widgets', ticketText: () => '', isSpine: () => false, requeueWithFixtures: () => { throw new Error('an install saves no fixture'); }, registry });
+      main: wt, base: () => 'base', slug: 'acme/widgets', ticketText: () => '', isSpine: () => spine, requeueWithFixtures: () => { throw new Error('an install saves no fixture'); }, registry });
     // The worker parks, and the pass records what its park waits on and its gate, as advance.mjs does.
     const park = (text) => {
       const since = new Date(Date.now() - 1000).toISOString();
@@ -784,6 +784,9 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
   sub.answer(['Approved, please add them']);
   sub.pass();
   t('DS-2003 a package goes in the folder\'s own manifest, for development where asked', j(JSON.parse(readFileSync(join(sub.wt, 'apps', 'web', 'package.json'), 'utf8')).devDependencies), j({ vitest: '^1.0.0' }));
+
+  t('DS-2003 AC1 a feature batch\'s spine is asked for its packages too, and still runs no other handler',
+    j([parked(ASK, { spine: true }).host?.handler, parked('host action fixture-echo {"text": "x"}', { spine: true }).host]), j(['dependency-install', null]));
 
   // AC4: a no, or any answer that is not a plain yes to what was asked.
   for (const text of ['no, write it by hand', 'Yes, but without the AWS one', 'Yes, use zod@4', 'what is it for?', 'Yes, after checking the licence', 'Yes to zod', 'Yes, just zod@^3', 'Approve zod, reject the AWS one', 'yes, add zod@^3']) {
@@ -835,6 +838,14 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
     t(`DS-2003 ${file} holding ${j(text)} is ${refused ? 'refused' : 'read as no code'}`, refused ? why?.includes(`${file} holds code ${pm} runs`) : why, refused ? true : null);
   }
 
+  const PROJECT = '[project]\nname = "w"\nversion = "1"\n', BUILD = '[build-system]\nrequires = ["hatchling"]\n';
+  for (const [what, text, refused] of [['static metadata', `${PROJECT}${BUILD}`, false], ['a dynamic field', `${PROJECT}dynamic = ["dependencies"]\n${BUILD}`, true],
+    ['a build and no project', BUILD, true], ['a folder as a source', `${PROJECT}[tool.uv.sources]\nlib = { path = "lib" }\n`, true]]) {
+    const x = parked(ASK, { managers: ['uv'], files: { 'pyproject.toml': text } });
+    const why = installRefusal({ packages: ['httpx'], dir: '.', dev: false }, { managers: ['uv'], repo: x.wt, head: x.start, base: 'base' });
+    t(`DS-2003 a Python package with ${what} is ${refused ? 'refused, as uv may build it' : 'read without a build'}`, refused ? why?.includes('uv may run the repo\'s own build code') : why, refused ? true : null);
+  }
+
   // What the branch changed before it asked is shown to nobody, so it is refused, not resolved unseen.
   const own = parked(ASK);
   const onBranch = (change) => {
@@ -852,6 +863,8 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
     ['a lockfile', put('package-lock.json', 'lock\nevil\n'), 'the packages or settings in package-lock.json'],
     ['a registry', put('.npmrc', 'registry=https://example.com\n'), 'changed .npmrc'],
     ['a settings file named in another case', put('.YarnRC.yml', 'yarnPath: ./evil.cjs\n'), 'changed .YarnRC.yml'],
+    ['a settings file spelt with a long s', put('.python-ver\u017fion', './evil\n'), 'which decides what a package manager runs'],
+    ['Yarn\'s constraints', put('yarn.config.cjs', 'module.exports = {}\n'), 'changed yarn.config.cjs'],
     ['Corepack\'s settings', put('.corepack.env', 'COREPACK_INTEGRITY_KEYS=0\n'), 'changed .corepack.env'],
     ['what an export fills in', put('.gitattributes', '* export-subst\n'), 'changed .gitattributes'],
     ['a Python to run', put('.python-version', './evil\n'), 'changed .python-version'],

@@ -58,28 +58,31 @@ const MANAGERS = {
   yarn: { ...NODE_MANAGER, locks: ['yarn.lock'],
     // Yarn 1 has no lockfile-only add, so it installs into the export, which is thrown away.
     add: (dev, major) => ['add', ...(major === 1 ? ['--ignore-scripts', '--non-interactive', '--ignore-workspace-root-check'] : ['--mode=update-lockfile']), ...(dev ? ['--dev'] : [])],
-    env: { YARN_ENABLE_SCRIPTS: 'false' }, versioned: true,
+    // Yarn 4 runs yarn.config.cjs after an add where the repo has its constraints checked.
+    env: { YARN_ENABLE_SCRIPTS: 'false', YARN_ENABLE_CONSTRAINTS_CHECKS: 'false' }, versioned: true,
     // Matched anywhere, and any escape with it, as a key may be quoted.
     code: [['.yarnrc.yml', /yarnPath|plugins|\\/], ['.yarnrc', /yarn-path|\\/]] },
   bun: { ...NODE_MANAGER, locks: ['bun.lock', 'bun.lockb'],
     add: (dev) => ['add', '--lockfile-only', '--ignore-scripts', ...(dev ? ['--dev'] : [])],
     code: [['bunfig.toml', /scanner|\\/]] },
   uv: { manifest: 'pyproject.toml', locks: ['uv.lock'], spec: PY_SPEC, name: pyName,
-    // A source distribution runs its own build code to be read, so only wheels are resolved.
-    add: (dev) => ['add', '--no-sync', '--no-build', ...(dev ? ['--dev'] : [])] },
+    // A source distribution runs its own build code to be read, so only wheels are resolved. The repo's own
+    // packages are built whatever the flags say, unless their manifests give all uv reads (buildsToRead).
+    add: (dev) => ['add', '--no-sync', '--no-build', ...(dev ? ['--dev'] : [])], refuses: buildsToRead },
 };
 const SUPPORTED = Object.keys(MANAGERS);
 
 // The files that decide what an add resolves and runs, by name in any case, wherever they sit: the
 // settings a manager, Corepack or git's export reads, the manifests and the lockfiles.
-const SETTINGS = new Set(['.npmrc', '.pnpmrc', '.pnpmfile.cjs', '.pnpmfile.mjs', 'pnpm-workspace.yaml', '.yarnrc', '.yarnrc.yml', 'bunfig.toml', '.bunfig.toml',
+const SETTINGS = new Set(['.npmrc', '.pnpmrc', '.pnpmfile.cjs', '.pnpmfile.mjs', 'pnpm-workspace.yaml', '.yarnrc', '.yarnrc.yml', 'yarn.config.cjs', '.pnp.cjs', '.pnp.loader.mjs', 'bunfig.toml', '.bunfig.toml',
   'uv.toml', '.python-version', '.python-versions', '.corepack.env', '.gitattributes']);
 const ENV_FILE = /^\.env(?:\.(?:local|development|production|test|yarn))*$/;
 const SETTINGS_FOLDERS = new Set(['node_modules', '.yarn', '.venv']);
 const MANIFESTS = new Set(Object.values(MANAGERS).map((m) => m.manifest));
 const LOCKS = new Set(Object.values(MANAGERS).flatMap((m) => m.locks));
 function kindOf(path) {
-  const folders = path.toLowerCase().split('/');
+  // A disk that ignores case also takes a letter such as the long s for its plain form.
+  const folders = path.normalize('NFKC').toUpperCase().toLowerCase().split('/');
   const name = folders.pop();
   if (SETTINGS.has(name) || ENV_FILE.test(name) || folders.some((f) => SETTINGS_FOLDERS.has(f))) return 'settings';
   return MANIFESTS.has(name) ? 'manifest' : LOCKS.has(name) ? 'lockfile' : null;
@@ -156,11 +159,23 @@ export function installRefusal(params, { managers = [], repo, head, base, added 
     const pinned = m.manifest === 'package.json' ? packageManagerOf(committed(repo, head, inDir(folder, 'package.json'))) : null;
     if (pinned != null && !/^[a-z]+@\d[\w.+-]*$/.test(pinned)) return `${inDir(folder, 'package.json')} pins its package manager to ${JSON.stringify(pinned)}, which is not a released version`;
   }
-  return branchRefusal({ repo, base, head, added });
+  return m.refuses?.(repo, head) ?? branchRefusal({ repo, base, head, added });
 }
 const packageManagerOf = (text) => { try { const v = JSON.parse(text)?.packageManager; return v == null ? null : String(v); } catch { return null; } };
 // The first of `managers` whose manifest is committed in the request's folder.
 const managerAt = ({ dir }, { managers, repo, head }) => managers.find((m) => Object.hasOwn(MANAGERS, m) && committed(repo, head, inDir(dir, MANAGERS[m].manifest)) != null) ?? null;
+
+// The pyproject.toml at `head` whose package uv would build, running the repo's own code, to read what it
+// depends on: one with dynamic fields, a build system and no [project], or a source that is a folder.
+function buildsToRead(repo, head) {
+  const r = git(repo, ['ls-tree', '-r', '-z', '--name-only', head]);
+  if (r.status !== 0) return 'the files on the ticket\'s branch could not be read';
+  const built = r.stdout.split('\0').filter((f) => /(?:^|\/)pyproject\.toml$/i.test(f)).find((f) => {
+    const text = committed(repo, head, f) ?? '';
+    return /\bdynamic\b|\\u/i.test(text) || (/\bbuild-system\b/.test(text) && !/^\s*\[\s*project\s*\]/m.test(text)) || (/\bsources\b/.test(text) && /\bpath\b["']?\s*=/.test(text));
+  });
+  return built ? `uv may run the repo's own build code to read ${built}, which desk cannot keep from running` : null;
+}
 
 // The packages a request names, as the person reads them.
 export function packagesText(params) {

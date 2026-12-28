@@ -104,10 +104,11 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
     // The host action park `question` of ticket `t` asks for: { handler, params, head, gate? }, `gate` being
     // the park.gate of one only the person's yes runs, or null, which leaves the park as it is.
     requestOf(t, question, mode) {
-      if (!t.worktree || !existsSync(t.worktree) || isSpine(t) || needsSession(t)) return null;
+      if (!t.worktree || !existsSync(t.worktree) || needsSession(t)) return null;
       const req = hostActionPark(question);
       if (!req) return null;
       const install = req.handler === INSTALL_ID;
+      if (isSpine(t) && !install) return null;
       const names = (s) => s.toLowerCase().includes(`host action ${req.handler}`);
       // A worker asks for packages mid-build, so every step may still be ahead of it.
       const alone = install ? parkClauses(req.rest).every((s) => names(s) || listTail(s)) : parkOnlyNames(req.rest, names);
