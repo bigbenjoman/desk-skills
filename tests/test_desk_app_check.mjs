@@ -103,7 +103,7 @@ if (!pw.entry) {
     }, 20);
   };
   // Never finishes loading, whichever pane it is on.
-  const stuck = () => { document.documentElement.setAttribute('aria-busy', 'true'); };
+  const stuck = () => { document.addEventListener('DOMContentLoaded', () => document.documentElement.setAttribute('aria-busy', 'true')); };
   // Each part has a server of its own, so they run side by side.
   const [hung, whole, broken] = await Promise.all([1, 2, 3].map(() => serveApp(app.dist)));
   hung.play({ models: HANG });
