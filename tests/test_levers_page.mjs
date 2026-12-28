@@ -685,7 +685,7 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
 
 // The arm tables a lever reports, on that lever's own page: questions by arm, handoffs by threshold and
 // models against the baseline; and the old single page's anchors for them land there (AC8).
-const secOf = (h, id) => h.split(`aria-labelledby="${id}"`)[1]?.split('</section>')[0] ?? '';
+const secOf = sec;
 const rowIn = (sec, a) => sec.split(`<th scope="row">${a}</th>`)[1]?.split('</tr>')[0] ?? '';
 const cellsN = (...xs) => xs.map((x) => `<td class="n">${x}</td>`).join('');
 const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2, files: { [`${DS}/lever-evals.jsonl`]: jsonl([...evals, row]) } }), now: NOW2, tz: 'UTC', generatedAt: NOW2 });
@@ -846,7 +846,7 @@ t('triage-model’s choices are about lanes', j(['config', 'sonnet'].map((c) => 
   t('DS-1200 AC7 the registry\'s endpoint value is listed as waiting on the bench until its row passes',
     j(shipped.waiting.map((x) => [x.lever, x.value, x.kind, x.why])), j([['worker-model', 'opencode-go/kimi-k3.1-pro', 'bench', 'waiting on the bench: no bench report has run opencode-go/kimi-k3.1-pro']]));
   const pages = P.renderPages({ ...six, panels: { ...six.panels, bench: panel } });
-  const sec = pages['lever-worker-model.html'].split('aria-labelledby="bench-h"')[1]?.split('</section>')[0] ?? '';
+  const sec = secOf(pages['lever-worker-model.html'], 'bench-h');
   const rowOf = (a) => sec.split(`<th scope="row">${a}</th>`)[1]?.split('</tr>')[0] ?? '';
   t('DS-1038 AC5 the worker-model page lists each model, the baseline arm named', [...sec.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map((m) => m[1]).join(','), `opus (baseline),${EP},${EP}`);
   t('DS-1038 AC5 each model\'s £ per accepted task, pass rate and blind score', [rowOf('opus (baseline)').includes('<td class="n">£2.00</td><td class="n">75% (3 of 4)</td><td class="n">4.25 (4 scored)</td>'),
