@@ -219,9 +219,10 @@
 #                                            row names any; one with no run of them on its tip 30
 #                                            minutes on merges as before, logging that it has no CI
 #   - a self-hosted runner is missing        the pass's health check (health.mjs runner) recorded a job
-#                                            queued 15 minutes with no online runner for it in the
-#                                            repo's runner.json: nothing merges, logged as "merges
-#                                            paused: …", until a later check finds one online
+#                                            a §4 Required check needs queued 15 minutes with no
+#                                            online runner for it in the repo's runner.json: nothing
+#                                            merges, logged as "merges paused: …", until a later check
+#                                            finds one online
 # The one red that merges is a written waiver: every failing check is named in §4 Known flaky checks,
 # none is a §4 Required check (merging past one is a bypass, and §3 merge-bypass is never), the PR's
 # files touch none of the paths the row gives for it, each is still red after two reruns the driver
@@ -3172,8 +3173,9 @@ while true; do
   fi
   idle_reset; outcome 11
 
-  # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (run-lists.mjs
-  # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
+  # A missing self-hosted runner a §4 Required check needs, as any batch's health check recorded it in the
+  # repo's runner.json (run-lists.mjs runnerFile), pauses every merge here (one no required check needs
+  # holds only the PRs with a check queued on it, in try_pr) until a later check finds one online, or its last good read is
   # 30 minutes old (RUNNER_HOLD_MS).
   # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so
   # this reads the file health.mjs writes whatever the state folder's path holds. desk_load_paths always
