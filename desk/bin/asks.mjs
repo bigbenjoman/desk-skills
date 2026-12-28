@@ -2,7 +2,8 @@
 // its standing batch's state folder, so needs-you lists each one and desk-q counts it until the person
 // says done, whether or not the repo has a batch.
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { batchPaths } from './desk-env.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { CONTRACT_KEYS } from './needs-you-contract.mjs';
 import { parsedFile } from './parse-cache.mjs';
@@ -20,16 +21,20 @@ export function readAsks(stateDir) {
   return Array.isArray(asks) ? asks.map((a) => (a && typeof a === 'object' ? { ...a } : a)) : [];
 }
 
+// The file as it is, null with none; one that cannot be read throws, naming it.
+function fileOf(stateDir) {
+  const file = asksPath(stateDir);
+  if (!existsSync(file)) return null;
+  try { return JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new Error(`${file} cannot be read (${e.message}); fix or remove it first`); }
+}
+
 // Reads, changes and writes the file under its lock. `change(file)` mutates { next, asks } and returns
 // the result.
 function update(stateDir, change) {
   const file = asksPath(stateDir), held = `${file}.lock`;
   lock(held);
   try {
-    let f = { next: 1, asks: [] };
-    if (existsSync(file)) {
-      try { f = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new Error(`${file} cannot be read (${e.message}); fix or remove it first`); }
-    }
+    const f = fileOf(stateDir) ?? { next: 1, asks: [] };
     const out = change(f);
     writeJsonAtomic(file, f);
     return out;
@@ -45,7 +50,8 @@ function update(stateDir, change) {
 // marks an ask its tickets' admission settles too (intake.mjs admit's ask to start a session), which
 // settleAdmitted drops. `settles: 'drift'` with `rows` marks one naming config rows a release added
 // that the config lacks (drift-asks.mjs), which settleDrift drops, with `rowText` each row's template text,
-// which its answer settles (answerAsk); `settles: 'reviewer'` with `login` one
+// which its answer settles (answerAsk), and `repos` ({ slug: [its rows] }) every repo it asks for, whose
+// rows that answer settles in each repo's own file; `settles: 'reviewer'` with `login` one
 // saying that gate reviewer is down (gate-reviewer.mjs), which settleReviewer drops; asked again for that
 // login with other text, it takes that text and that call's contract (none: none) under its own id. `settles: 'tmpfs'` marks the one saying what
 // still holds a tmpfs /tmp over its line (tmp-sweep.mjs), of which there is one: asked again with other
@@ -63,10 +69,11 @@ function update(stateDir, change) {
 // `on` is the ticket whose step it asks for, and `hold` the merge hold (a merge_blocked note) where that step
 // is its PR's merge: needs-you lists the ask as that ticket's assignee's, or its reviewers', where the step is
 // theirs (step-owner.mjs handAsk).
-export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, rowText = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null, on = null, hold = null } = {}) {
+export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, rowText = null, repos = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null, on = null, hold = null } = {}) {
   const keys = [...new Set(until)];
   const step = { ...(on ? { on } : {}), ...(on && hold ? { hold } : {}) };
   const told = contract ? Object.fromEntries(Object.entries(contract).filter(([, v]) => v)) : null;
+  const drift = settles === 'drift' && rows?.length ? driftFields({ rows, rowText, repos }) : null;
   const pick = choice?.options?.length >= 2 ? Object.fromEntries(Object.entries({ options: [...choice.options], recommended: choice.recommended ?? null,
     apply_by: choice.apply_by ?? null, never_default: choice.never_default ?? null }).filter(([, v]) => v != null)) : null;
   return update(stateDir, (f) => {
@@ -74,7 +81,7 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
     if (same) {
       if (keys.length) same.until = keys;
       if (keys.length && settles) same.settles = settles;
-      Object.assign(same, step, rowText ? { row_text: { ...rowText } } : {});
+      Object.assign(same, step, drift ?? {});
       if (pick) { for (const k of ['options', 'recommended', 'apply_by', 'never_default']) delete same[k]; Object.assign(same, pick); }
       if (told) { for (const k of CONTRACT_KEYS) delete same[k]; Object.assign(same, told); }
       return { id: same.id, added: false, until: same.until ?? [], ask: { ...same } };
@@ -90,13 +97,27 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
       return { id: kept.id, added: false, until: [], ask: { ...kept } };
     }
     const id = f.next ?? Math.max(0, ...f.asks.map((a) => a.id)) + 1;
-    const drift = settles === 'drift' && rows?.length ? { settles, rows: [...rows], ...(rowText ? { row_text: { ...rowText } } : {}) } : settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles }
-      : settles === 'promise' && flow ? { settles, flow } : null;
-    const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : drift ?? {}), ...step, ...(pick ?? {}),
+    const settled = drift ?? (settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles }
+      : settles === 'promise' && flow ? { settles, flow } : null);
+    const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : settled ?? {}), ...step, ...(pick ?? {}),
       ...(kind ? { kind } : {}), ...(kind && invariant ? { invariant } : {}), ...(told ?? {}) };
     f.asks.push(a);
     f.next = id + 1;
     return { id, added: true, until: keys, ask: { ...a } };
+  });
+}
+
+const driftFields = ({ rows, rowText, repos }) => ({ settles: 'drift', rows: [...rows], ...(rowText ? { row_text: { ...rowText } } : {}), ...(repos ? { repos: { ...repos } } : {}) });
+
+// Config-drift ask `id` as it now reads, under the same id, so a not-now on it holds: its text, rows,
+// repos, row texts and contract. -> whether it was there
+export function reviseDrift(stateDir, id, { text, rows, rowText, repos, contract }) {
+  return update(stateDir, (f) => {
+    const a = f.asks.find((x) => x.id === id && x.settles === 'drift');
+    if (!a) return false;
+    for (const k of CONTRACT_KEYS) delete a[k];
+    Object.assign(a, { text }, driftFields({ rows, rowText, repos }), contract);
+    return true;
   });
 }
 
@@ -112,6 +133,8 @@ export function answerAsk(stateDir, id, { chose, by = 'person', at = Date.now(),
     // A choice ask is answered only by one of its options: its readers (dependabot.mjs tap, intake.mjs
     // coveredAnswers) map `chose` to an option, so free text there would read as a choice nobody made.
     if (a.options?.length >= 2 && !a.options.includes(chose)) throw new Error(`"${chose}" is not one of its options (${a.options.join(', ')})`);
+    // Settled before the answer is written, so another repo's file that cannot be written leaves the ask open.
+    if (a.settles === 'drift' && a.row_text) settleRepos(f, stateDir, a);
     f.asks = f.asks.filter((x) => x.id !== id);
     // One applied by default is `logged: false` until its decision is in the log (markLogged), so a pass
     // whose log write failed retries it (unlogged).
@@ -120,7 +143,6 @@ export function answerAsk(stateDir, id, { chose, by = 'person', at = Date.now(),
     const all = [...(f.answered ?? []), answered];
     const kept = new Set(all.filter((x) => x.logged !== false).slice(-ANSWERS_KEPT));
     f.answered = all.filter((x) => x.logged === false || kept.has(x));
-    if (a.settles === 'drift' && a.row_text) settleRows(f, a.row_text);
     return answered;
   });
 }
@@ -128,12 +150,27 @@ export function answerAsk(stateDir, id, { chose, by = 'person', at = Date.now(),
 // The config rows an answered drift ask settled, in the file's `settled_rows`: { row: the template's text for
 // it when answered }. Kept apart from `answered`, whose limit drops old ones.
 function settleRows(f, texts) { f.settled_rows = { ...f.settled_rows, ...texts }; }
+// The rows drift ask `a` names, settled in the file of each repo it names: `f`, open at `stateDir`, for that
+// repo itself. One with no `repos` names rows of the repo whose file it is in. Every file is read before any
+// is written, so one that cannot be read settles none.
+function settleRepos(f, stateDir, a) {
+  if (!a.repos) { settleRows(f, a.row_text); return; }
+  const named = Object.entries(a.repos).map(([slug, rows]) => ({ dir: batchPaths(slug).state,
+    texts: Object.fromEntries(rows.filter((r) => r in a.row_text).map((r) => [r, a.row_text[r]])) }));
+  const others = named.filter(({ dir }) => resolve(dir) !== resolve(stateDir));
+  for (const { dir } of others) fileOf(dir);
+  for (const { dir, texts } of others) update(dir, (other) => settleRows(other, texts));
+  for (const { dir, texts } of named) if (resolve(dir) === resolve(stateDir)) settleRows(f, texts);
+}
+// The rows settled in a repo's file, as they are: { row: text }.
+export const settledNow = (stateDir) => fileOf(stateDir)?.settled_rows ?? {};
 // That record for the rows still missing, `texts` ({ row: its template text now }); a row no longer missing
 // is dropped from it. An answered drift ask that kept no row text settles its missing rows as `texts` has them, once.
+// A file that cannot be read throws: no answer could be written to it either.
 export function settledRows(stateDir, texts) {
   const bare = (a) => a.settles === 'drift' && Array.isArray(a.rows) && !a.row_text;
-  let f = {};
-  try { f = JSON.parse(readFileSync(asksPath(stateDir), 'utf8')); } catch { return {}; }
+  const f = fileOf(stateDir);
+  if (!f) return {};
   if (!(f.answered ?? []).some(bare) && Object.keys(f.settled_rows ?? {}).every((r) => r in texts)) return f.settled_rows ?? {};
   return update(stateDir, (now) => {
     for (const a of (now.answered ?? []).filter(bare)) {
@@ -157,14 +194,30 @@ export function answeredAsks(stateDir) {
   try { return JSON.parse(readFileSync(asksPath(stateDir), 'utf8')).answered ?? []; } catch { return []; }
 }
 
+// Whether two waits name the same tickets, in any order.
+const sameWait = (a, b) => { const sorted = (keys) => [...(keys ?? [])].map(String).sort().join(); return sorted(a) === sorted(b); };
+
 // Removes ask `id`; whether it was there. With `until`, only while the ask still waits on exactly those,
-// decided under the lock: one asked again meanwhile with another `until` is kept.
+// decided under the lock: one asked again meanwhile with another `until` is kept. A config-drift ask is
+// removed only by the person's done, which settles its rows as an answer does.
 export function removeAsk(stateDir, id, { until = null } = {}) {
-  const same = (a) => until == null || [...(a.until ?? [])].map(String).sort().join() === [...until].map(String).sort().join();
+  const same = (a) => until == null || sameWait(a.until, until);
   return update(stateDir, (f) => {
-    const n = f.asks.length;
-    f.asks = f.asks.filter((a) => a.id !== id || !same(a));
-    return f.asks.length < n;
+    const gone = f.asks.filter((a) => a.id === id && same(a));
+    for (const a of gone) if (a.settles === 'drift' && a.row_text) settleRepos(f, stateDir, a);
+    f.asks = f.asks.filter((a) => !gone.includes(a));
+    return gone.length > 0;
+  });
+}
+
+// Gives ask `id` the text `text` and the wait `until` in place of its own, under its id, so a not-now on it
+// holds. Like removeAsk's, `from` is the wait it was judged on: one asked again since is left alone.
+//   -> whether it was changed
+export function rewordAsk(stateDir, id, { text, until, from }) {
+  return update(stateDir, (f) => {
+    const a = f.asks.find((x) => x.id === id && sameWait(x.until, from));
+    if (a) Object.assign(a, { text, until: [...until] });
+    return !!a;
   });
 }
 

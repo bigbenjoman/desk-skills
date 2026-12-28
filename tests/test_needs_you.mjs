@@ -1155,9 +1155,9 @@ t('DS-378 it is no longer held', N.collect({ word: 'iota' }).items.find((i) => i
 
 // ---- DS-347 AC3: a green PR the merge driver has held on two loops for an unresolved thread, with no
 // fix try left (DS-419), is the person's, naming the thread; a green PR it merges is not, and nor is
-// one held for a thread a fix try is still left for.
+// one held for a thread a fix try is still left for. Its head is the commit its merge note names, where it names one.
 const greenPr = (pr, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, ...more,
-  pr_status: { pr, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: `h${pr}`, checks: passed, at: minsAgo(1) } });
+  pr_status: { pr, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: /\bat ([0-9a-f]{9})\b/.exec(more.merge_blocked ?? '')?.[1] ?? `h${pr}`, checks: passed, at: minsAgo(1) } });
 const held347 = 'review feedback: 1 unresolved thread on a green PR, first desk/bin/pass.mjs:970 "Why does this hold not show in desk-q?"';
 const spentTries = [{ try: 1, head: 'h0', kind: 'feedback' }, { try: 2, head: 'h1', kind: 'feedback' }];
 put('xi', { port: 4300, beat: 1, supervised: true, merge: 'yes', tickets: {
@@ -1445,7 +1445,7 @@ const gateTickets = {
   'V-4': gateStuck(124, deskLine),
   'V-5': gateStuck(125, otherLine),
   'V-6': stuckPr(126, [lintRed, gateRed(protectedLine), ...passed], why375([{ name: LINT, step: 'Run eslint' }, { name: GATE, step: GATE_STEP }])),
-  'V-7': { ...greenPr(127), merge_blocked: `approval: "${GATE}" needs approval from a human reviewer at abc123456: a person approves it before desk merges it`, pr_status: { ...greenPr(127).pr_status, head: 'h127', checks: [gateRed(protectedLine), ...passed] } },
+  'V-7': { ...greenPr(127), merge_blocked: `approval: "${GATE}" needs approval from a human reviewer at abc123456: a person approves it before desk merges it`, pr_status: { ...greenPr(127).pr_status, head: 'abc123456127', checks: [gateRed(protectedLine), ...passed] } },
   'V-8': gateStuck(128, protectedLine),
 };
 put('phi', { port: 4620, beat: 1, supervised: true, merge: 'yes', people: { 'Code reviewer': 'Chris Anthony (@mousedown)', 'Product owner': 'Sam' }, tickets: gateTickets });
@@ -2035,7 +2035,7 @@ delete qhl.tickets['Q-7']; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi
 const migr = 'merge hold: apply the migration to staging and production first — prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql';
 qhl.tickets['Q-7'] = { key: 'Q-7', ...withHead(psiPr(147, { merge_blocked: migr })) };
 qhl.tickets['Q-8'] = { key: 'Q-8', ...withHead(psiPr(148, { merge_blocked: `${migr}; check \`migrations-applied\` not run: §3 merge-hold-routine is no` })) };
-qhl.tickets['Q-9'] = { key: 'Q-9', ...withHead(psiPr(149, { merge_blocked: `${migr}; check \`migrations-applied\` failed at 575fa8c51: handler migrations-applied exited 2: P3009 failed migration` })) };
+qhl.tickets['Q-9'] = { key: 'Q-9', ...withHead(psiPr(149, { merge_blocked: `${migr}; check \`migrations-applied\` failed at ${sha(149).slice(0, 9)}: handler migrations-applied exited 2: P3009 failed migration` })) };
 qhl.tickets['Q-10'] = { key: 'Q-10', ...withHead(psiPr(150, { merge_blocked: `${migr}; check \`migrations-applied\` not run: it also touches a hold no check clears: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf` })) };
 writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(qhl));
 const p411 = psi();
@@ -2046,7 +2046,7 @@ t('DS-411 AC3 a hold with no check names the step from its reason, not only a me
 t('DS-411 AC3 with §3 merge-hold-routine off, it names the step, the check and the row',
   p411['Q-8']?.need, 'PR #148 touches files under a merge hold (prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql), and its step comes before the merge: apply the migration to staging and production first. Its checks are green. desk can run its check, `migrations-applied`, but §3 merge-hold-routine is no. Take that step yourself, then merge it on GitHub (or set that row to yes with /desk-setup, and desk runs the check and merges); the ticket is then done.');
 t('DS-1157 AC3 a check that failed is named with why, and the PR is the person\'s as before',
-  p411['Q-9']?.need, 'PR #149 touches files under a merge hold (prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql), and desk ran its check, `migrations-applied`, at 575fa8c51: it failed: "handler migrations-applied exited 2: P3009 failed migration". Its checks are green. Settle that and take the hold\'s step yourself, then merge it on GitHub; the ticket is then done.');
+  p411['Q-9']?.need, 'PR #149 touches files under a merge hold (prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql), and desk ran its check, `migrations-applied`, at 575fa8c5c: it failed: "handler migrations-applied exited 2: P3009 failed migration". Its checks are green. Settle that and take the hold\'s step yourself, then merge it on GitHub; the ticket is then done.');
 t('DS-411 AC3 no hold item says only to merge it on GitHub', ['Q-7', 'Q-8', 'Q-9'].filter((k) => !/apply the migration|it failed:/.test(p411[k]?.need ?? '')).join(), '');
 for (const k of ['Q-7', 'Q-8', 'Q-9', 'Q-10']) delete qhl.tickets[k];
 // ---- DS-503: a hold with no routine whose step an agent can check is a gap in the config, not the person's step.
@@ -6664,6 +6664,28 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1213 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once none waits on that runner')} ${offline('vera1213', 4213, rec).length}`, 'true true 1');
 }
 
+// ---- DS-2012 AC4, AC5: one item per runner, from the health check, the merge driver and the drafts
+{
+  const HEAD = 'a'.repeat(40), a = minsAgo(3000), b = minsAgo(50), m = (x) => `${x.slice(0, 16).replace('T', ' ')}Z`;
+  const world = (word, port, { required, unread, offlineAt = minsAgo(1), offline = true, driver = false, ps = {} } = {}) => {
+    put(word, { port, beat: 1, tickets: { 'V-1': { state: 'done', lane: 'A', result: { pr: 4933 }, pr_status: { pr: 4933, state: 'OPEN', isDraft: true, head: HEAD, checks: [], ...ps },
+      undraft: { call: 'wait', why: 'waits', pr: 4933, sha: HEAD, offline: [{ name: 'VERA', runId: '77', labels: 'self-hosted, vera', since: b, status: 'cancelled', rerun: true }] } } } });
+    const dir = join(env.HOME, '.desk-autopilot', `acme__${word}`);
+    if (offline) writeFileSync(join(dir, 'runner.json'), JSON.stringify({ ok: !required, checked: offlineAt, offline_at: offlineAt, offline: [{ labels: 'self-hosted, vera', required, runner: 'vera-1 (offline)', names: ['vera-1'], since: a, unread, jobs: [{ job: 'VERA', workflow: 'CI', run: 90, prs: [4940], since: b }, { job: 'VERA', workflow: 'CI', run: 91, prs: [], since: b }] }] }));
+    if (driver) writeFileSync(join(dir, 'offline-runners.json'), JSON.stringify({ at: minsAgo(1), runners: [{ labels: 'self-hosted, VERA', since: b, runs: [{ pr: 4940, check: 'VERA', runId: '90', since: b }] }] }));
+    return N.collect({ word }).items;
+  };
+  const items = world('vera2012', 4312, { required: false, driver: true });
+  t('DS-2012 AC4 AC5 one item for the runner, and none for the draft waiting on it', items.map((i) => i.t.key).join(), 'offline-runner:self-hosted, vera');
+  t('DS-2012 AC4 it names the runner, since when, and each PR waiting once', items[0]?.need,
+    `the self-hosted runner labelled self-hosted, vera (vera-1) has started none of the jobs queued on it since ${m(a)}: "VERA" on #4940 (run 90), queued since ${m(b)}, "VERA" on #4933 (run 77), queued since ${m(b)} and now cancelled and "VERA" (run 91), queued since ${m(b)}. Whoever runs that runner brings it back online, or the workflow stops asking for it; each of those PRs holds until then, but the red base's repair. desk re-runs each draft's ended check once the runner is online. Then say done`);
+  t('DS-2012 AC4 desk-q counts it once too', N.needsCount(loadRepos().find((r) => r.slug === 'acme__vera2012')).shown, 1);
+  t('DS-2012 AC4 a runner a required check needs says every merge is paused', world('vera2012b', 4313, { required: true })[0]?.need.includes('a §4 Required check needs it, so every merge in the repo is paused until then'), true);
+  t('DS-2012 AC4 runs whose jobs were not read are named as ones that may wait on it', world('vera2012e', 4316, { required: true, unread: { runs: 3, prs: [4950, 4951] } })[0]?.need.includes('. 3 more waiting runs, for #4950 and #4951, may wait on it too: desk has not read their jobs. Whoever runs that runner'), true);
+  t('DS-2012 AC5 the draft alone still names its runner', world('vera2012c', 4314, { offline: false }).map((i) => i.t.key).join(), 'offline-runner:self-hosted, vera');
+  t('DS-2012 a health record over 30 minutes old, and a draft out of draft, name none', world('vera2012d', 4315, { offlineAt: minsAgo(40), ps: { isDraft: false } }).filter((i) => i.kind === 'offline-runner').length, 0);
+}
+
 // ---- DS-959 AC9: the end of the lease trial is one machine item, whose answer sets lease-kinds
 {
   const DAY = 86_400_000;
@@ -7479,6 +7501,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   }
   if (kr) { const ri = NY.codexRefusedItem(kr, { at: null, policy: 'p.mjs', why: 'w', fix: null, text: 'p.mjs refused the Codex call: w; arguments: exec' }); SEEN.push({ r: ri.r, t: ri.t, ...ri.item }); }
   if (kr) { const hi = NY.triageRouteItem(kr, { at: null, route: 'Claude work', why: 'it is signed out', fix: 'Sign it in' }); SEEN.push({ r: hi.r, t: hi.t, ...hi.item }); }
+  if (kr) { const oi = NY.routeHoldItem(kr, 'claude-1', { label: 'Claude work', reason: 'w', since: null }, [['K-1', { batch: null }]]); SEEN.push({ r: oi.r, t: oi.t, ...oi.item }); }
   const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)|its text was not recorded/;
   const SETTLES = ['fix', 'reply', 'accept', 'hand'];
   // done names what desk reads, or that it reads nothing, and what follows when the step does not show.
@@ -7514,6 +7537,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'login-owner': 'saying whose each Claude account is, which only the person knows',
     'codex-stop': 'checking a Codex login\'s settings and removing the file that blocks it',
     'triage-route': 'signing a coding login in, or choosing another subscription',
+    'route-hold': 'putting a subscription, its model or its config row right',
     'repair-wait': 'a repair slot freeing, which desk waits on',
     reviewer: 'fixing the review account',
     ticketless: 'merging or closing a PR desk did not open',
@@ -7564,8 +7588,8 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
       'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr'],
   };
-  // login-trust, login-owner, codex-stop and triage-route are built from their builders above, in either part.
-  BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route');
+  // login-trust, login-owner, codex-stop, triage-route and route-hold are built from their builders above, in either part.
+  BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route', 'route-hold');
   // A usage hold is the list's note, never an item (DS-1300), so collect lists no item of its kind.
   const NOT_LISTED = ['usage'];
   t(`DS-1521 AC5 part ${PART} builds every kind it lists (it built ${[...kinds].sort().join(', ')})`, BUILT[PART].filter((k) => !kinds.has(k)).join(), '');

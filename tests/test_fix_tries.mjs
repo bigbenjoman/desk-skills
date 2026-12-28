@@ -318,6 +318,11 @@ t('DS-433 its task names the P2, not a P0 or P1, and offers the same carry', /fi
 const deferredBody = p2Listed.replace('deferred=0', 'deferred=1');
 t('DS-433 a P2 deferred on purpose is the person\'s', `${reviewFix(tk(), { pr: 702, head: HEAD, verdict: { ...p2Verdict, deferred: '1' }, body: p2Listed })} ${undraftCall(tk(), draft(deferredBody), ucfg)?.call}`, 'null person');
 t('DS-433 beside a P1, only the P1 is quoted: P2s wait for nothing worse', JSON.stringify(reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1', p2: '1' }, body: p1p2 })?.fix.findings.map((x) => x.sev)), '["P1"]');
+{
+  const all = reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1', p2: '1' }, body: p1p2 }, { allP2: true });
+  t('DS-2011 AC1 for a gate that blocks on P2s, they go in the same try as the P1', `${all?.fix.findings.map((x) => x.sev).join()} ${all?.fix.what}`, 'P1,P2 review not clean: 1 P1, 1 P2');
+  t('DS-2011 AC1 its brief does not leave them out', fixBrief(tk({ fix: all.fix })).includes('Its P2 findings are not part of this try'), false);
+}
 const p2Spent = reviewFix(tk({ fix_tries: [{ try: 1, head: 'b'.repeat(40), kind: 'review' }, { try: 2, head: 'c'.repeat(40), kind: 'review' }] }), { pr: 702, head: HEAD, verdict: p2Verdict, body: p2Listed });
 t('DS-433 once the tries are spent, it is the person\'s, naming the P2', /^review not clean after 2 fix tries \(2 review\): 1 P2 — P2: src\/pager\.ts:1/.test(p2Spent?.why ?? ''), true);
 const mixedTries = [{ try: 1, head: 'b'.repeat(40), kind: 'checks', what: 'red: Lint' }];

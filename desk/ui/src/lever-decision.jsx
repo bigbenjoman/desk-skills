@@ -2,10 +2,12 @@
 // in a repo, answered with levers decide <repo> <lever> <choice> through desk-ui's levers route, and undone
 // with levers undo <repo> <lever>. Off everywhere runs levers decide once per repo the lever is on in,
 // after an inline confirm, each repo with its own ✓ or ✕. Every result shows the command's output as written.
+// One item holds every question open on the lever there, its latest check, and a command to copy for each
+// answer that isn't a levers decide.
 import { useState } from 'react';
 import { Afresh } from './boards.jsx';
 import { waited } from './frame.jsx';
-import { Button, clock, resultOf, WriteButton } from './system.jsx';
+import { Button, clock, Command, resultOf, WriteButton } from './system.jsx';
 import { listed } from './words.js';
 
 const EVERYWHERE = 'everywhere';
@@ -75,7 +77,8 @@ export function LeverDetail({ item, result, decide, undo, go }) {
   };
   const pick = (id) => { setChosen(id); setConfirming(false); };
   // What a newer Levers build can say differently of the same item: its parts are then drawn afresh, not moved.
-  const says = JSON.stringify([item.question, item.text, item.pair, item.choices, item.everywhere]);
+  const says = JSON.stringify([item.question, item.text, item.asks, item.checks, item.pair, item.choices, item.commands, item.everywhere]);
+  const asks = (item.asks ?? [{ text: item.text }]).filter((q) => q.text);
 
   return (
     <article className="flex min-h-0 flex-1 flex-col overflow-auto" aria-label={`${item.lever} in ${item.repo}`} data-lever-detail=""><Afresh by={says}>
@@ -89,7 +92,16 @@ export function LeverDetail({ item, result, decide, undo, go }) {
         <h2 className="text-[15px] leading-[22px] font-semibold">{item.question}</h2>
       </header>
       <div className="flex flex-col gap-4 px-5 py-4">
-        {item.text && <p className="rounded-md border-l-4 border-needs-solid bg-needs-bg px-4 py-3 text-[13.5px] leading-[21px]" data-evidence="">{item.text}</p>}
+        {asks.map((q) => (
+          <p key={`${q.at}${q.text}`} className="rounded-md border-l-4 border-needs-solid bg-needs-bg px-4 py-3 text-[13.5px] leading-[21px]" data-evidence="">
+            {asks.length > 1 && <span className="block text-[13px] text-muted-fg">Asked {waited(q.at)} ago</span>}{q.text}
+          </p>
+        ))}
+        {item.checks?.length > 0 && (
+          <ul className="flex flex-col gap-1 text-[13px] leading-[19px]" data-checks="">
+            {item.checks.map((c) => <li key={c.head} className="break-words"><span className="font-medium">{c.head}:</span> <span className="text-muted-fg">{c.text}</span></li>)}
+          </ul>
+        )}
         <div>
           {/* A pair has no page of its own: its levers are on the Levers board. */}
           <Button variant="outline" onClick={() => go?.(item.pair ? '/levers/levers' : `/levers/${encodeURIComponent(item.lever)}`)}>{item.pair ? 'Levers board' : `${item.lever} in Levers`}</Button>
@@ -129,6 +141,18 @@ export function LeverDetail({ item, result, decide, undo, go }) {
               <p className="font-mono text-[12.5px] text-muted-fg" data-runs="">
                 Runs: {commands.join(' · ')}<span className="font-sans"> · Records {item.pair ? 'your call' : 'an override'} in levers.jsonl and a line in decisions.jsonl.</span>
               </p>
+            )}
+            {item.commands?.length > 0 && (
+              <section aria-label="Answers to run in a terminal" className="flex flex-col gap-3 border-t border-border pt-4" data-commands="">
+                <p className="text-[13px] text-muted-fg">Or run one of these in a terminal.{asks.length > 1 && ' Each answers only its own question, where a choice above answers them all.'}</p>
+                {item.commands.map((c) => (
+                  <div key={c.command} className="flex flex-col gap-1.5">
+                    <span className="text-[13.5px] font-medium">{c.title}</span>
+                    <span className="text-[13px] text-muted-fg">{c.does}</span>
+                    <Command text={c.command} />
+                  </div>
+                ))}
+              </section>
             )}
             {result?.phase === 'failed' && (
               <div role="alert" className="flex flex-col gap-2 rounded-lg border border-fail-bd bg-fail-bg px-3.5 py-3 text-[13px]" data-outcome="failed">

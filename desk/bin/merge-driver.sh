@@ -219,9 +219,10 @@
 #                                            row names any; one with no run of them on its tip 30
 #                                            minutes on merges as before, logging that it has no CI
 #   - a self-hosted runner is missing        the pass's health check (health.mjs runner) recorded a job
-#                                            queued 15 minutes with no online runner for it in the
-#                                            repo's runner.json: nothing merges, logged as "merges
-#                                            paused: …", until a later check finds one online
+#                                            a §4 Required check needs queued 15 minutes with no
+#                                            online runner for it in the repo's runner.json: nothing
+#                                            merges, logged as "merges paused: …", until a later check
+#                                            finds one online
 # The one red that merges is a written waiver: every failing check is named in §4 Known flaky checks,
 # none is a §4 Required check (merging past one is a bypass, and §3 merge-bypass is never), the PR's
 # files touch none of the paths the row gives for it, each is still red after two reruns the driver
@@ -902,8 +903,9 @@ blocked_clear(){ # blocked_clear <key> <reason prefix>
 }
 feedback_clear(){ rm -f "$SD/feedback-$1"; blocked_clear "$2" "review feedback:"; }
 # An `approval:` note asks a person to approve a PR where GitHub requires a review or a §4 State check of
-# kind approval is red; it is cleared once that no longer holds the PR.
-approval_clear(){ blocked_clear "$1" "approval:"; }
+# kind approval is red; it is cleared once that no longer holds the PR. So is the batch PR's `review gate:`
+# note, in the words of a gate that counts findings or gaps.
+approval_clear(){ blocked_clear "$1" "approval:"; blocked_clear "$1" "review gate:"; }
 
 # Clears the `red on required check` note (waivable) once none of the checks it names is red at the head.
 red_clear(){ # red_clear <key> <gate json>
@@ -2453,7 +2455,7 @@ held_waits(){ [ -n "$2" ] && grep -Fxqs -- "$2" "$SD/held-$1"; }
 CONFIRM_DUE=""; CONFIRM_PR=""
 confirm_due(){ if [ -z "$CONFIRM_DUE" ] || [ "$2" -lt "$CONFIRM_DUE" ]; then CONFIRM_DUE="$2"; CONFIRM_PR="$1"; fi; }
 try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
-  local n="$1" key="$2" g pst psha reused kept sha ms conf crc state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" bump_by="" title="" created="" fresh="" owner="a desk PR no ticket owns"
+  local n="$1" key="$2" g pst psha reused kept sha ms conf crc state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting counted="" verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" bump_by="" title="" created="" fresh="" owner="a desk PR no ticket owns"
   # A feature's promotion PR merges the base into §0 Default branch as the epic PR does, under its key.
   EPIC_KEY=""; PROMO_KIND=""; PROMO_GRANT=""
   case "${3:-}" in epic|promotion) EPIC_KEY="$key"; PROMO_KIND="$3" ;; esac
@@ -2689,7 +2691,8 @@ EOF_RESOLVE
       log "#$n red at ${sha:0:9}: $(printf '%s' "$g" | jq -r '.gate.reasons[:3] | join("; ")')"
       # A red §4 State check of kind approval reads a person's approval at the head: only a person
       # clears it, so the queue asks them, and rerun leaves it alone. One whose error line says no verdict
-      # is at the head took kind verdict (gate.mjs stateFailing): the pass sends that to a review try.
+      # is at the head, or counts that verdict's findings or gaps, took kind verdict (gate.mjs
+      # stateFailing): the pass sends the first to a review try and the second to a fix worker.
       # One whose run started before the head's newest approval is rerun once instead (stale_approval).
       STALE=""; [ -n "$review_required" ] || stale_approval "$n" "$sha" "$g"
       awaiting=$(printf '%s' "$g" | jq -r --arg s "$STALE" '[.gate.stateFailing[]? | select(.kind == "approval" and (.name as $x | $s | split("\n") | index($x) | not)) | "\"\(.name)\""] | join(", ")')
@@ -2697,13 +2700,19 @@ EOF_RESOLVE
         log "#$n at ${sha:0:9} waits on an approval: $awaiting — a person approves it; no rerun"
         queue_note "$key" "approval: $awaiting needs approval from a human reviewer at ${sha:0:9}: a person approves it before desk merges it"
       fi
+      # No fix worker takes the batch's own PR (the pass sends one to a ticket's), so what its gate counts is noted there.
+      counted=""
+      if [ -n "$EPIC_KEY" ] && [ -z "$review_required$awaiting$STALE" ]; then
+        counted=$(printf '%s' "$g" | jq -r '[.gate.stateFailing[]? | select(.counted) | "\"\(.name)\" says: \(.why)"] | join("; ")')
+        [ -z "$counted" ] || queue_note "$key" "review gate: at ${sha:0:9} $counted"
+      fi
       if [ -n "$STALE" ]; then
         [ -n "$awaiting" ] || approval_clear "$key"
         log "#$n at ${sha:0:9} reran its state check for a review it had not seen — read again once it finishes"; next_release "$n"; return 1
       fi
       # A waiver only lets a head merge, which one awaiting an approval may not, and its note would replace the approval's.
       if [ -z "$review_required" ] && [ -z "$awaiting" ] && [ -z "$TICKETLESS" ] && waivable "$n" "$sha" "$g" "$key"; then waived="$WAIVED"
-      else [ -n "$review_required" ] || [ -n "$awaiting" ] || approval_clear "$key"; stale_base "$n" "$sha" "$g" "$key" || fixed_red "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; next_release "$n"; return 1; fi ;;
+      else [ -n "$review_required$awaiting$counted" ] || approval_clear "$key"; stale_base "$n" "$sha" "$g" "$key" || fixed_red "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; next_release "$n"; return 1; fi ;;
     *) [ -n "$review_required" ] || approval_clear "$key"; log "#$n not green yet ($state): $(printf '%s' "$g" | jq -r '.gate.reasons[:2] | join("; ")')"
        # A PR whose checks are running may be the loop's next in order, which holds back the BEHIND PRs after it.
        # Pending with nothing running (a merge extra check missing or skipped) waits on no run, so it holds nothing.
@@ -3166,8 +3175,9 @@ while true; do
   fi
   idle_reset; outcome 11
 
-  # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (run-lists.mjs
-  # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
+  # A missing self-hosted runner a §4 Required check needs, as any batch's health check recorded it in the
+  # repo's runner.json (run-lists.mjs runnerFile), pauses every merge here (one no required check needs
+  # holds only the PRs with a check queued on it, in try_pr) until a later check finds one online, or its last good read is
   # 30 minutes old (RUNNER_HOLD_MS).
   # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so
   # this reads the file health.mjs writes whatever the state folder's path holds. desk_load_paths always

@@ -2404,7 +2404,7 @@ const thread420 = 'review feedback: 1 unresolved thread on a red PR, first src/a
 const need420 = (t) => Q.needText(r280, { t, k: 'merging', pr: true });
 t('DS-420 AC1 a red PR declined for an unresolved thread gives that reason, never its failed checks',
   need420(red420(921, { merge_blocked: thread420 })), '#921 · 1 unresolved thread on a red PR, first src/a.ts:3 "P0 drops the row" · the next pass sends it to a worker, try 1 of 2');
-const approval420 = red420(922, { merge_blocked: 'approval: an approving review is required at abc123456: a person approves it before desk merges it' });
+const approval420 = red420(922, { merge_blocked: 'approval: an approving review is required at abc123456: a person approves it before desk merges it' }, { head: 'abc123456' });
 t('DS-420 AC2 a red PR declined for an approving review is in Needs you, as needing an approval',
   `${Q.prWhy(r280, approval420)?.code} | ${need420(approval420)}`, 'approval | #922 · an approving review is required at abc123456: a person approves it before desk merges it · approve it');
 t('DS-420 AC3 a red PR in conflict says it has a conflict',
@@ -2960,11 +2960,13 @@ const wait490 = { call: 'wait', why: 'checks still running (Cookie Notice (local
 put(I.T, I.env, 'stuck490', { port: 5690, conc: '3 / 5', beat: 1, perms: { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' }, queue: { batch: 'stuck490', concurrency: 3, supervised: true, tickets: {
   'V-697': { ...prOn(697, [okCheck('tests'), pending490(76)], { isDraft: true }), undraft: wait490 },
   'V-699': { ...prOn(699, [okCheck('tests'), pending490(1)], { isDraft: true }), undraft: wait490 },
+  'V-2012': { ...prOn(2012, [okCheck('tests')], { isDraft: true }), undraft: { call: 'wait', why: '"VERA" waits on the self-hosted runner labelled self-hosted, vera, which has taken no job since 2026-12-25 07:00Z, so it stays queued' } },
 } } });
 const r490 = Q.loadRepos(NOW).find((r) => r.name === 'stuck490');
 r490.machine = { running: 0, cap: 10 };
 t('DS-490 AC3 a draft on a check pending past the limit says how long it has been pending', railText(Q.ticketScreen(r490, 'V-697', { now: NOW })).includes('Cookie Notice (local build) pending 3d 4h · stuck: the next pass re-runs it'), true);
 t('DS-490 AC3 negative control: one pending under the limit reads as checks running', railText(Q.ticketScreen(r490, 'V-699', { now: NOW })).includes('draft · checks running, out of draft once green'), true);
+t('DS-2012 a draft on an offline runner says so', railText(Q.ticketScreen(r490, 'V-2012', { now: NOW })).includes('draft · waiting on an offline self-hosted runner'), true);
 
 // ---- A draft whose red checks' logs name no file it changes, re-run once, waits on checks.
 const rerun1640 = { call: 'rerun', why: 'its "CI (shard 6/6)" check\'s failed log names no file this PR changes, so its run is re-run once at this head, every job, before any fix worker' };
