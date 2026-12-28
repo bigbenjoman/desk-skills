@@ -9,7 +9,7 @@
 //
 //   flagged  a PR with a posted desk review counting P0s or P1s, every one confirmed by refutation
 //            (`unrefuted=0`) and named on its checks line at a file:line the reviewed commit holds. The first
-//            such review gives the head and the known findings.
+//            such review gives the head and the known findings, each titled with what the review says of it.
 //   clean    a PR no posted review found a P0 or P1 on, at its first review that finished: as many as are flagged
 //   misses   a PR in review-misses.jsonl, at the head whose clean verdict was wrong, with each missed finding
 //            whose text gives a P0 or P1 and a file:line that head holds
@@ -68,8 +68,16 @@ function placeOf(text, head, git) {
   return blob.status === 0 && line >= 1 && line <= blob.stdout.replace(/\n$/, '').split('\n').length ? { file, line } : null;
 }
 
+// What a review's body says of its `n`th finding at `where`: the rest of the line that opens with that place;
+// '' where no line does.
+function claimAt(body, where, n) {
+  const at = firstAt(where);
+  const line = String(body).split(/\r?\n/).filter((l) => !l.startsWith('<!--') && firstAt(l) === at)[n] ?? '';
+  return line.slice(line.indexOf(at) + at.length).replace(/^(?:-\d+)?`?[\s*:·—-]*/, '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+}
+
 // One review's P0s and P1s as `known` entries, from its checks line. Throws, saying why, unless every one is
-// confirmed and placed.
+// confirmed, placed and described.
 function knownOf({ verdict, body }, head, git) {
   if (verdict.unrefuted !== '0') throw new Error('its review left a finding unrefuted');
   const found = (reviewChecks(body) ?? []).filter((c) => SEVERE.includes(c.severity));
@@ -78,7 +86,9 @@ function knownOf({ verdict, body }, head, git) {
   return found.map((c, i) => {
     const at = placeOf(c.where ?? '', head, git);
     if (!at) throw new Error(`its review's finding at ${c.where} is at no line of ${head}`);
-    return { id: `k${i + 1}`, severity: c.severity, ...at };
+    const title = claimAt(body, c.where, found.slice(0, i).filter((x) => x.where === c.where).length);
+    if (!title) throw new Error(`its review does not say what its finding at ${c.where} is`);
+    return { id: `k${i + 1}`, severity: c.severity, ...at, title };
   });
 }
 
@@ -117,7 +127,7 @@ function buildSet(prs, misses, { git, logins }) {
       const at = commitsOf(p, e.misses[0].head, git);
       const known = e.misses.filter((m) => m.head === e.misses[0].head).flatMap((m) => {
         const severity = /\bP[01]\b/.exec(m.text)?.[0], place = severity && placeOf(m.text, at.head, git);
-        return place ? [{ severity, ...place }] : [];
+        return place ? [{ severity, ...place, title: m.text.replace(/\s+/g, ' ').trim() }] : [];
       }).map((k, i) => ({ id: `m${i + 1}`, ...k }));
       if (!known.length) throw new Error('none of the findings its review missed gives a P0 or P1 and a line at its head');
       return { ...entry(p, at, known, { slice: 'misses' }), id: `pr-${p.number}-miss` };
