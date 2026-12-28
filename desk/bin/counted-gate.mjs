@@ -19,6 +19,7 @@ import {
   loginIn,
   reviewFrom,
   stateFailing,
+  uncleanVerdict,
 } from './gate.mjs';
 import {
   markerClean,
@@ -80,23 +81,27 @@ export function countedReview(counts, reviews, { head, reviewers = null }) {
 const WORKS_REVIEW = new Set(['review', 'gaps', 'instruction', 'diagnosis']);
 const workedAt = (t, head) => [t.fix?.finished ? t.fix : null, ...(t.fix_tries ?? [])].some((x) => x && x.head === head && !x.withdrawn && !x.refunded && WORKS_REVIEW.has(x.kind));
 const clean = (v, head) => verdictAt(v, head, markerClean(v)).clean;
-// The accounts a gate reads: the one its line names, else §4 Gate reviewers'; [] where neither says.
+// The accounts a gate reads: the one its line names, else §4 Gate reviewers'; [] where neither says, which
+// is any account (the row's `any`).
 const readBy = (gate, reviewers) => { const named = reviewFrom(gate.line); return named ? [named] : String(reviewers ?? '').split(',').map((x) => x.trim()).filter(Boolean); };
-// What the red review gates of `s` that want a verdict at the head (a stale line's, a verdict check's) have
-// there, each gate's `review` being the latest verdict of the accounts it reads, or null where that is desk's
-// own or none: { open, passed }. `open`: the first gate ({ name, line, review }) whose review leaves a finding,
-// deferral or gap (nothingToWork), or null. `passed`: the stuck call where every one's is clean, so their runs
-// ended before those reviews and no review try is owed; null where one is not, or another gate counts
-// findings (countedGate). gate: { required, advisory, stateChecks }.
+// What every red review gate of `s` has at the head, however its line words it: a verdict check's, and an
+// approval check's whose line says the verdict is missing, not clean, or counts what it leaves (`counted`).
+// Each gate's `review` is the latest verdict of the accounts it reads, `own` where desk posted it, or null
+// with none: { open, passed }. `open`: the first gate ({ name, line, counted, review, own }) whose review
+// leaves a finding, deferral or gap (nothingToWork), or null. `passed`: the stuck call where every one's is
+// another account's and clean, so their runs ended before those reviews and no review try is owed, else null.
+// gate: { required, advisory, stateChecks }.
 export function reviewerVerdicts(s, gate, { head, reviews, handle, reviewers = null }) {
-  const at = verdictsAt(reviews, head);
+  const at = verdictsAt(reviews, head), lines = redLines(s, gate);
   const verdictRed = stateFailing(evaluateGate(s.checks ?? [], gate).failing, gate.stateChecks).filter((x) => x.kind === 'verdict');
-  const gates = [...staleLines(redLines(s, gate)), ...verdictRed.map(({ name }) => ({ name, line: '' }))].map((x) => {
-    const latest = at.findLast((r) => loginIn(r.login, readBy(x, reviewers)));
-    return { ...x, review: latest && !loginIn(latest.login, handle) ? latest : null };
+  const said = lines.filter((x) => x.kind === 'approval' && (countedIn(x.line) || uncleanVerdict(x.line)));
+  const gates = [...staleLines(lines), ...said, ...verdictRed.map(({ name }) => ({ name, line: lines.find((x) => x.name === name && reviewFrom(x.line))?.line ?? '' }))].map((x) => {
+    const read = readBy(x, reviewers);
+    const review = at.findLast((r) => !read.length || loginIn(r.login, read)) ?? null;
+    return { ...x, counted: !!countedIn(x.line), review, own: !!review && loginIn(review.login, handle) };
   });
   const open = gates.find((x) => x.review && !nothingToWork(x.review.verdict)) ?? null;
-  if (!gates.length || countedGate(s, gate) || !gates.every((x) => nothingToWork(x.review?.verdict))) return { open, passed: null };
+  if (!gates.length || gates.some((x) => x.own || !nothingToWork(x.review?.verdict))) return { open, passed: null };
   const [{ name, review }] = gates;
   return { open, passed: { call: 'stuck', act: 'checks', why: `its "${name}" check is red though ${review.login}'s latest verdict at its head ${short(head)} lists no finding, deferral or gap: re-run the check if its run started before that review` } };
 }

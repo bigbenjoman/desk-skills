@@ -699,16 +699,19 @@ function* gateReviewCall(t, p, s, fb, reads, of, gate, review) {
   const call = (yield* findingsFix(t, p, s, { ...fb, review }, reads, outside, true)) ?? reviewLeft(t, p, s, review, reads, outside);
   return outside ? outsideGaps(call, gate, review) : call;
 }
-// What another account's verdict at the head gives a red review gate that wants one there (counted-gate.mjs
-// reviewerVerdicts), read off `fb`: { call, passed, review }, `call` a fix try for what `review`, that verdict,
-// leaves open, quoting it, or the person's step for that, and `passed` the stuck call where every such gate's
-// verdict is clean, each else null.
+// What the verdict a red review gate reads at the head gives it (counted-gate.mjs reviewerVerdicts), read off
+// `fb`: { call, passed, review }, `call` a fix try for what `review`, that verdict, leaves open, quoting it,
+// or the person's step for that, and `passed` the stuck call where every such gate's verdict is another
+// account's and clean, each else null. What reviewFix takes no try for goes as feedback, its body quoted: a
+// deferral in any verdict, which no gate passes, and all else another account's leaves on a gate that gives
+// no count (one that does is countedCall's to put to the person).
 function* gateVerdictCall(t, p, s, fb, reads) {
   const of = reviewsOf(t, p, s, fb);
   const { open, passed } = reviewerVerdicts(p, { ...s.gate, stateChecks: s.stateChecks }, of);
   if (!open) return { call: null, passed, review: null };
+  const quotes = Number(open.review.verdict.deferred) > 0 || !(open.own || open.counted);
   const call = (yield* gateReviewCall(t, p, s, fb, reads, of, open, open.review)) ?? unfetched(open.review, reads)
-    ?? reviewerFeedback(t, { pr: p.pr, head: p.head, check: open.name, review: open.review });
+    ?? (quotes ? reviewerFeedback(t, { pr: p.pr, head: p.head, check: open.name, review: open.review, own: open.own }) : null);
   return { call, passed: null, review: open.review };
 }
 
@@ -792,18 +795,20 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
     const who = [...new Set(answered.map((x) => x.by).filter(Boolean))];
     return { call: 'wait', answered: true, why: `${answered.length === 1 ? 'its open thread' : `its ${answered.length} open threads`} (${answered.map((x) => x.text).join('; ')}) ${answered.length === 1 ? 'was' : 'were'} answered by fix try ${t.fix.try}'s commit, so it waits on ${who.length ? who.join(' and ') : 'the reviewer'}'s re-review at ${String(p.head).slice(0, 12)}` };
   }
-  const ff = feedback ? feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: open }) : null;
+  // Changes requested with no thread to quote is no try's beside `held`: it would quote nothing.
+  const ff = feedback && (open.length || !held) ? feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: open }) : null;
+  if (ff && ff.call !== 'stuck') return ff;
+  // No route has a try left: `held` goes first, and once it is settled what the feedback is stuck on is said.
+  if (held) return held;
   // A stuck feedback route on a head a fix try pushed CI-first still holds the merge for that head's review
   // where no clean verdict is at it (`review_owed`, read by the pass's sentNow): resolving the threads, or the
   // reviewer clearing their request, would leave the head unreviewed. With a clean verdict there, it does not,
   // nor where an outside reviewer's state check passed at the head: the merge driver takes that as its review.
-  if (ff?.call === 'stuck') {
+  if (ff) {
     if (externalPassed(p.checks, s.stateChecks)) return ff;
     const at = atHead();
     return at?.owed && !at.clean ? { ...ff, review_owed: true } : ff;
   }
-  if (ff) return ff;
-  if (held) return held;
   // What only the person can settle waits on their call, whatever the checks or the merge grant say.
   const left = fb.review ? reviewLeft(t, p, s, fb.review, reads) ?? unfetched(fb.review, reads) : null;
   if (left) return left;

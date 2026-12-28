@@ -1308,10 +1308,39 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const ownP1 = { verdict: null, review: { id: 'R', verdict: { p0: '0', p1: '1', p2: '0' }, body: '### P1 (1)\n- `src/own.ts:7` never ends' } };
   t('DS-2073 AC8 a clean verdict of theirs hides no finding of desk\'s own review at the head', passedCall([NAMED], [cleanOne], { fb: ownP1 })?.fix?.findings?.[0]?.text.includes('src/own.ts:7'), true);
   const SECOND = 'Desk review', two = (line, kind) => verdictCall([cleanOne], { gateReviewers: null, checks: [{ ...red(GATE, '9'), errors: [NAMED] }, { ...red(SECOND, '8'), errors: [line] }], stateChecks: [{ name: GATE, kind: 'approval' }, { name: SECOND, kind }] });
-  t('DS-2073 AC8 nor does it stop the review another red gate still wants', j([two(NAMED.replace(BOT, 'ben'), 'approval'), two('', 'verdict')].map((c) => c?.fix?.kind)), j(['rereview', 'rereview']));
+  t('DS-2073 AC8 nor does it stop the review another red gate still wants', two(NAMED.replace(BOT, 'ben'), 'approval')?.fix?.kind, 'rereview');
+  t('DS-2073 AC3 a second gate that counts any account wants none, its verdict there being clean', two('', 'verdict')?.call, 'stuck');
   t('DS-2073 AC4 a clean verdict of an older head stops no review try', passedCall([NAMED], [review(BOT, {}, [], { sha: OLD })])?.fix?.kind, 'rereview');
   t('DS-2073 a clean verdict from an account the gate does not name stops none', passedCall([NAMED], [review('mallory', {}, [], { at: 3 })])?.fix?.kind, 'rereview');
   t('DS-2073 AC3 a review without a marker that its account followed with a clean verdict gets no fix try', callOf(run([FINDING], [plainBody, cleanOne]))?.call, 'stuck');
+
+  // What only the person settles is said once no route has a try left, whatever the feedback is stuck on.
+  const triedFeedback = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'feedback' }] });
+  const settles = (c) => [c?.call, c?.why?.startsWith('review gaps only you can settle: ')];
+  t('DS-2073 changes requested, or an open thread whose tries are spent, does not hide a gap only the person settles',
+    j([{ decision: 'CHANGES_REQUESTED' }, { left: [openThread] }].map((fb) => settles(verdictCall([mine, personGap], { t: triedFeedback, fb })))), j([['stuck', true], ['stuck', true]]));
+  t('DS-2073 changes requested with no thread beside such a gap sends no try that quotes nothing', j(settles(verdictCall([mine, personGap], { fb: { decision: 'CHANGES_REQUESTED' } }))), j(['stuck', true]));
+  t('DS-2073 AC8 with no such gap, changes requested still gets its one try', verdictCall([mine], { fb: { verdict: HEAD, decision: 'CHANGES_REQUESTED' } })?.fix?.kind, 'feedback');
+
+  // Every wording and every account a red review gate reads: the latest verdict there decides.
+  const UNCLEAN = (counts) => `The desk-review verdict at ${HEAD.slice(0, 9)} is not clean: ${counts}.`;
+  const laterDeferral = { ...deferring, id: 'R-later', submittedAt: '2026-12-27T05:00:00Z' };
+  const anyVerdict = (reviews, o = {}) => verdictCall(reviews, { gateReviewers: null, ...o });
+  const quotesDeferral = (c) => [c?.fix?.kind, c?.fix?.threads?.some((x) => x.text.includes('the retry cap is left')) ?? false];
+  t('DS-2073 AC5 an approval gate whose line says the verdict is not clean sends its finding, or its deferral, to a try',
+    j([passedCall([UNCLEAN('p2=1')], [theirs])?.fix?.findings?.length, quotesDeferral(passedCall([UNCLEAN('deferred=1')], [deferring]))]), j([1, ['feedback', true]]));
+  t('DS-2073 AC3 one whose reviewer\'s verdict since is clean sends none', passedCall([UNCLEAN('p2=1')], [theirs, cleanOne])?.call ?? 'none', 'none');
+  t('DS-2073 AC5 a gate counting an earlier verdict sends what the same account\'s later one leaves',
+    j([quotesDeferral(passedCall([FINDING], [theirs, laterDeferral])), passedCall([FINDING], [theirs, { ...gapReview, id: 'R-gaps', submittedAt: '2026-12-27T05:00:00Z' }])?.fix?.gaps?.length]), j([['feedback', true], 2]));
+  t('DS-2073 AC5 a verdict gate that counts any account sends another account\'s finding or deferral to a try, quoting it',
+    j([anyVerdict([theirs])?.fix?.findings?.[0]?.text.includes('src/a.ts:4'), quotesDeferral(anyVerdict([deferring]))]), j([true, ['feedback', true]]));
+  t('DS-2073 AC3 and with that account\'s verdict clean sends none, nor does an approval gate naming no account',
+    j([anyVerdict([cleanOne]), passedCall([early], [cleanOne])].map((c) => [c?.call, c?.why?.includes('re-run the check')])), j([['stuck', true], ['stuck', true]]));
+  const ownDeferral = { ...deferring, id: 'R-own', author: { login: 'ben' } };
+  const ownFb = { verdict: null, review: { id: 'R-own', verdict: { p0: '0', p1: '0', p2: '0', deferred: '1', gaps: '0' }, body: ownDeferral.body } };
+  const ownTry = anyVerdict([ownDeferral], { fb: ownFb });
+  t('DS-2073 AC5 a deferral alone in desk\'s own verdict gets its try, whose worker posts the next desk review', j([quotesDeferral(ownTry), ownTry?.fix?.external ?? null]), j([['feedback', true], null]));
+  t('DS-2073 AC8 and with no red review gate it stays the person\'s, with no try', callOf(drive(snap([[tk(), pr([ok('tests')])]], cfg), { feedback: { decision: null, head: HEAD, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: [ownDeferral] } } } } }, ...ownFb } }))?.call === 'requeue', false);
 
   // AC4: the approval itself gets no worker once the protected-files try has judged the files.
   const judged = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'protected', paths: ['db/schema.sql'] }] });

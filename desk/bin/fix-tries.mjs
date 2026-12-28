@@ -3007,8 +3007,9 @@ function bodyItems(text, login) {
   return [...items, whole];
 }
 // The feedback try for what `review` ({ login, body }), the verdict at the head that the red check `check`
-// reads, leaves open: its body quoted, as externalTry quotes an outside reviewer's.
-export const reviewerFeedback = (t, { pr, head, check, review }) => feedbackFix(t, { pr, head, decision: null, threads: bodyItems(review.body, review.login), external: { login: review.login, check } });
+// reads, leaves open: its body quoted, as externalTry quotes an outside reviewer's. `own`: desk posted it, so
+// the try's worker posts the next desk review too.
+export const reviewerFeedback = (t, { pr, head, check, review, own = false }) => feedbackFix(t, { pr, head, decision: null, threads: bodyItems(review.body, review.login), external: own ? null : { login: review.login, check } });
 
 // A ready PR red on a §4 State check of kind external, which reads an outside reviewer's review: that
 // reviewer's to clear, so desk posts no review for it, and its review feedback goes ahead of desk's own
