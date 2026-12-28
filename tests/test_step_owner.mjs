@@ -4,6 +4,8 @@
 import { readAsks } from '../desk/bin/asks.mjs';
 import { personGapLines } from '../desk/bin/fix-tries.mjs';
 import { newHolds, writeHoldAsks } from '../desk/bin/new-holds.mjs';
+import { mergeNote, promotionNote } from '../desk/bin/desk-q-merge-holds.mjs';
+import { NOBODY, prNeed } from '../desk/bin/desk-q-model.mjs';
 import { envsNeeded, lackedEnv, lackedEnvs } from '../desk/bin/env-access.mjs';
 import { decideAskApprovals, requestsNow } from '../desk/bin/pass/ask-approvals.mjs';
 import { causedReport } from '../desk/bin/pass/causes.mjs';
@@ -414,6 +416,26 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
   t('DS-1939 AC2 so is one running a package script', script('pnpm backfill:captions on staging'), [true, 'Sam Ops']);
   t('DS-1939 AC3 one naming a backfill script and no environment stays the person\'s', ['run `node scripts/backfill.mjs`', 'pnpm backfill:captions'].map(script), Array(2).fill([false, null]));
   t('AC2 desk-q names who merges a held PR on another person\'s ticket, and no one on the person\'s own', [mergeTaker(SLUG, tickets['A-1'], recs['A-1']), mergeTaker(SLUG, tickets['B-1'], recs['B-1'])], ['Chris Anthony', null]);
+}
+
+// ---- a merge note naming a commit the PR has moved past
+{
+  const HEAD = '36588b586' + '0'.repeat(31), OLD = 'dbd831a84';
+  const noted = (note, head = HEAD) => ({ merge_blocked: note, pr_status: { head } });
+  const approval = (sha) => `approval: "gate" needs approval from a human reviewer at ${sha}: a person approves it before desk merges it`;
+  const used = (note, head) => mergeNote(noted(note, head)) === note;
+  t('DS-2011 AC5 a note naming a commit other than the head is not used; one naming the head, or with no head read, is',
+    [used(approval(OLD)), used(approval(HEAD.slice(0, 9))), used(approval(OLD), null)], [false, true, true]);
+  t('DS-2011 AC5 so for a hold check that failed at an older commit and an old merge ref',
+    [used(`merge hold: apply it — \`db/**\`; check \`m\` failed at ${OLD}: no`), used(`merge ref: no answer at ${OLD} for 75 minutes: push`)], [false, false]);
+  t('DS-2011 AC5 a commit that is not the PR\'s own head is not read as one',
+    [used(`merged-tree check: merged into main at ${OLD}, it fails`), used(`review feedback: 1 unresolved thread on a green PR, first a.ts:1 "broken at ${OLD}"`), used('merge hold: a code owner must approve it — `db/**`')], [true, true, true]);
+  const stale = (sha) => prNeed({ tickets: {} }, { key: 'K-9', state: 'done', result: { pr: 9 }, merge_blocked: approval(sha), pr_status: { pr: 9, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', head: HEAD, checks: [{ name: 'gate', status: 'completed', conclusion: 'success' }] } }, NOBODY, null).why?.code;
+  t('DS-2011 AC5 a green PR under a note from an older commit is not put to the person as an approval', [stale(OLD) === 'approval', stale(HEAD.slice(0, 9))], [false, 'approval']);
+  t('DS-2011 AC5 so for the batch\'s own PR, against the head kept on its promotion record',
+    [approval(OLD), approval(HEAD.slice(0, 9)), `review gate: at ${OLD} "gate" says: 1 outstanding finding(s)`].map((note) => promotionNote({ pr: 7, merge_blocked: note, review: { pr: 7, head: HEAD } }) === note), [false, true, false]);
+  t('DS-2011 AC5 with no read of that PR, its note stands', promotionNote({ pr: 7, merge_blocked: approval(OLD), review: { pr: 6, head: HEAD } }), approval(OLD));
+  t('DS-2011 AC5 nor is a review of it requested', [OLD, 'h7'].map((sha) => asked(drive([pr(7, { merge_blocked: approval(sha === 'h7' ? HEAD.slice(0, 9) : sha) }, { head: HEAD, checks: [] })])).length), [0, 1]);
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
