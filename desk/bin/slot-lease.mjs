@@ -286,7 +286,7 @@ function take({ cls, pid, timeout, words, waited = 0, express = null, wouldLane 
     // Shadow grants every try, so it never waits, whatever `wait` says. While a run waits, each try
     // reads the pools afresh under the store lock, after its look at headroom.
     const r = acquire({ kind: 'slot', key, units: 1, ttl: ttl(), label, pid, wait: timeout ?? Infinity, queue }, {
-      env: E, caps: () => capacities(E), poll: POLL_MS, beforeTry: (at) => /^admit:/.test(look(at) ?? ''), mode,
+      env: E, caps: capacities, poll: POLL_MS, beforeTry: (at) => /^admit:/.test(look(at) ?? ''), mode,
       lane: express ? () => takeLane(express, pid) : null, outside,
       wouldLane: wouldLane ? () => waitNow(key, pid, sofar()) : null,
       onWait: (why, at) => {
