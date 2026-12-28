@@ -11,7 +11,9 @@ import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 
 export const RUN_LIST_TTL_MS = 10 * 60 * 1000;
 // The fields of a run any caller reads from a list: health's runner check and desk-ci's app id read.
-const FIELDS = ['id', 'name', 'created_at', 'started_at', 'head_sha'];
+const FIELDS = ['id', 'name', 'path', 'created_at', 'started_at', 'head_sha', 'prs'];
+// The PRs a run is for, by number: `prs` on a stored run, else GitHub's own list.
+export const runPrs = (run) => run?.prs ?? [].concat(run?.pull_requests ?? []).map((p) => p?.number).filter(Boolean);
 
 export const runListPath = (repo, status, perPage) => `repos/${repo}/actions/runs?status=${status}&per_page=${perPage}`;
 
@@ -50,6 +52,6 @@ export function storedRunList(file, status, { now, perPage, ttlMs = RUN_LIST_TTL
 // Stores `runs`, the list of `status` read at `now` with that page size; the rest of the record is kept.
 export function storeRunList(file, status, runs, { now, perPage }) {
   if (!file) return;
-  const kept = [].concat(runs ?? []).map((r) => Object.fromEntries(FIELDS.filter((f) => r?.[f] !== undefined).map((f) => [f, r[f]])));
+  const kept = [].concat(runs ?? []).map((x) => ({ ...x, prs: runPrs(x) })).map((r) => Object.fromEntries(FIELDS.filter((f) => r?.[f] !== undefined).map((f) => [f, r[f]])));
   updateRunnerRecord(file, (rec) => ({ ...(rec ?? {}), lists: { ...(rec?.lists ?? {}), [status]: { at: new Date(now).toISOString(), per_page: perPage, runs: kept } } }));
 }

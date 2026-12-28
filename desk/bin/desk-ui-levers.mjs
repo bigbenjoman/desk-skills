@@ -1,34 +1,39 @@
 // desk-ui's Levers reads, running nothing (desk-ui.mjs routes them):
 //   GET /api/levers/<page>   one Levers page, from its slice under ~/.desk-autopilot/levers/view/: <page> is
-//        overview, levers, trends, changes (page 1), changes-<n> or lever-<name>. The body is
+//        overview, levers, trends, trends-<repo> (levers-slices.mjs repoId), changes (page 1), changes-<n> or
+//        lever-<name>. The body is
 //        { page, kind, slice, tab, title, crumb, body, generated_at, tz, age, built, banner, levers, counts,
 //        stamp_class, sub, kept?, failed? }:
 //        the slice as written, the page's parts as levers-page.mjs pageParts draws them for the static page
 //        (so the two never disagree), and its header as deskHead words it now. A slice that is missing or
 //        can't be read answers with the last good copy this server read and `kept: { reason }`; with none,
 //        503 and the reason, coded `unbuilt` only while no build has been written, `failed` when the first
-//        build failed, else `unread`. A lever the view does not have, or a Changes page past its last, is 404.
+//        build failed, else `unread`. A lever or repo the view does not have, or a Changes page past its last,
+//        is 404.
 //        A build whose desk-q line reads broken (an input line it couldn't read) answers with the last good
 //        copy too, while this server holds one. `failed` is then the window's banner sentence for it, as it
 //        is for a failed build build.json records from the last hour.
-//   inboxItems()             the Inbox's lever items: each lever needs-you item view.json's waiting panel
-//        holds with a `levers decide` choice, as an Inbox item { id, key, kind: 'lever', repo, question,
-//        since, actions: [], lever, text, choices, everywhere }, `everywhere` the repos `off` would run in
-//        when it is offered for more than this one.
+//   inboxItems()             the Inbox's lever items: each lever's or pair's card in view.json's waiting panel
+//        with a `levers decide` choice, as an Inbox item { id, key, kind: 'lever', repo, question, since,
+//        actions: [], lever, text, asks, checks, choices, commands, everywhere }: `asks` each question open on
+//        it ({ at, text }, newest first), `checks` its latest check in lines (levers-page.mjs checkLines),
+//        `choices` the `levers decide` ones, `commands` the rest, to copy ({ title, does, command }), and
+//        `everywhere` the repos `off` would run in when it is offered for more than this one.
 //   GET /api/levers/ops      the Repos screen's Merge time and parking folds, from view.json's merge_stages
 //        and stuck_time panels: { generated_at, merge: { line, stages, rows, note } | null,
 //        parked: { line, weeks } | null }, each figure already in words.
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { autopilotRoot, leversDir } from './levers-view.mjs';
-import { deskHead, failureNote, pageParts, plural } from './levers-page.mjs';
+import { checkLines, choiceWords, decides, deskHead, failureNote, pageParts, plural } from './levers-page.mjs';
 import { inputOf } from './levers-refresh.mjs';
+import { repoId, repoNames } from './levers-slices.mjs';
 import { KEPT_STATES, TESTING_STATES } from './lever-registry.mjs';
 import { STAGES, fmt } from './merge-stages.mjs';
 import { causeName, fmtHours } from './stuck-time.mjs';
 import { cached } from './desk-ui-timing.mjs';
 
-const PAGE = /^(?:(overview|levers|trends)|changes(?:-([1-9]\d{0,3}))?|lever-([A-Za-z0-9][A-Za-z0-9_-]{0,63}))$/;
+const PAGE = /^(?:(overview|levers|trends)|changes(?:-([1-9]\d{0,3}))?|lever-([A-Za-z0-9][A-Za-z0-9_-]{0,63})|trends-([A-Za-z0-9._-]{1,140}))$/;
 const LAST_CHANGES = 5;
 const TIMES = ['', 'once', 'twice'];
 
@@ -79,8 +84,8 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
   function page(name) {
     const m = PAGE.exec(String(name));
     if (!m) return { status: 404, json: { error: { code: 'not_found', message: 'No such Levers page.' } } };
-    const kind = m[1] ?? (m[3] ? 'lever' : 'changes');
-    const file = kind === 'changes' ? `changes-${m[2] ?? 1}.json` : kind === 'lever' ? `lever-${m[3]}.json` : `${kind}.json`;
+    const kind = m[1] ?? (m[3] ? 'lever' : m[4] ? 'trends' : 'changes');
+    const file = kind === 'changes' ? `changes-${m[2] ?? 1}.json` : `${name}.json`;
     const d = dir();
     const vd = join(d, 'view');
     const failed = failedOf(d);
@@ -102,6 +107,9 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
       // With a build read, a lever it doesn't list or a Changes page past its last is a page that isn't there.
       if (view && kind === 'lever' && !(view.panels?.board?.levers ?? []).some((l) => l.lever === m[3])) {
         return { status: 404, json: { error: { code: 'not_found', message: `desk has no lever named ${m[3]}.` } } };
+      }
+      if (view && m[4] && !repoNames(view).some((r) => repoId(r) === m[4])) {
+        return { status: 404, json: { error: { code: 'not_found', message: `desk has no repo named ${m[4].replace('__', '/')}.` } } };
       }
       if (view && kind === 'changes' && m[2] && e.code === 'ENOENT') {
         return { status: 404, json: { error: { code: 'not_found', message: `desk has no page ${m[2]} of changes.` } } };
@@ -137,7 +145,7 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     const cells = new Map((view.panels?.board?.levers ?? []).map((l) => [l.lever, l.cells ?? []]));
     const on = new Set([...TESTING_STATES, ...KEPT_STATES]);
     return (view.panels?.waiting?.items ?? []).flatMap((i) => {
-      const choices = (i.choices ?? []).filter((c) => String(c.command).startsWith('levers decide '));
+      const choices = (i.choices ?? []).filter((c) => decides(c.command));
       const name = i.pair ?? i.lever;
       if (i.kind !== 'lever' || !name || !choices.length) return [];
       // Off everywhere: this repo and every other the lever is on in, each its own override.
@@ -147,9 +155,13 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
       const question = i.pair ? `${name} in ${i.repo} needs your decision`
         : i.turned_off ? `${name} was turned off${n > 1 ? ` ${TIMES[n] ?? `${n} times`}` : ''} in ${i.repo} and is paused until you decide`
           : `${name} in ${i.repo} needs your decision`;
-      // Two questions on one lever in one repo are two items, told apart by when each was asked.
-      return [{ id: `lever:${i.repo}:${name}:${i.at ?? ''}`, key: name, kind: 'lever', repo: i.repo, question, since: i.at ?? null, actions: [],
-        lever: name, pair: !!i.pair, text: i.text ?? null, choices, everywhere: others.length ? [i.repo, ...others] : null }];
+      // Named by when its oldest open question was asked: another question on the lever joins the item, and
+      // one asked once these are answered is a new item.
+      const since = i.since ?? i.at ?? null;
+      return [{ id: `lever:${i.repo}:${name}:${since ?? ''}`, key: name, kind: 'lever', repo: i.repo, question, since, actions: [],
+        lever: name, pair: !!i.pair, text: i.text ?? null, asks: (i.asks ?? [i]).map((q) => ({ at: q.at ?? null, text: q.text ?? null })), checks: checkLines(i, view.tz ?? 'UTC'),
+        choices, commands: (i.choices ?? []).filter((c) => !decides(c.command)).map((c) => ({ ...choiceWords(name, i, c.choice), command: c.command })),
+        everywhere: others.length ? [i.repo, ...others] : null }];
     });
   }
 
