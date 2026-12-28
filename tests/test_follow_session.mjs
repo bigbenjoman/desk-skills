@@ -6,6 +6,7 @@
 import { FOLLOW_RESULT_MARK, followFound, harvestFollow } from '../desk/bin/follow-steps.mjs';
 import { boxFault, boxHere, clearScratch, makeScratch, scratchDir, sweepScratch } from '../desk/bin/follow-scratch.mjs';
 import { sessionPrompt, sessionRunning, sessionSettings, sessionsOn, startSession } from '../desk/bin/follow-session.mjs';
+import { clearSession } from '../desk/bin/pass/follow-session.mjs';
 import { scratch } from './scratch.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -115,8 +116,9 @@ const wait = setInterval(() => {
   until(() => !sessionRunning(state));
   t('AC6 once it has ended the repo has none running', sessionRunning(state), null);
   const left = Number(readFileSync(LEFT, 'utf8'));
-  const c = clearScratch(state, run.id);
-  t('AC2 the pass stops what the session left running and removes its folder', j([c.stopped, c.left, alive(left), existsSync(scratchDir(state, run.id))]), '[1,[],false,false]');
+  t('AC2 the pass stops what the session left running, says so and removes its folder', j([clearSession(state, 'DS-1', run), alive(left), existsSync(scratchDir(state, run.id))]),
+    j([['DS-1 follow steps: its desk session left 1 process(es) running, 1 stopped'], false, false]));
+  t('a checker\'s run has no folder to clear', j(clearSession(state, 'DS-1', { id: 'DS-1-9' })), '[]');
   const got = harvestFollow(run, { t: TICKET, queue: join(state, 'queue.json') });
   t('AC3 its verdict is recorded with what was seen, as a checker\'s is', j(followFound(TICKET, got.results, { at: 'x', cost: got.cost })),
     j([{ step: STEP.step, session: true, result: 'pass', found: 'the worker came back in 4 s', evidence: 'bash stop.sh: resumed', at: 'x', pr: 7, cost: 0.2 }]));

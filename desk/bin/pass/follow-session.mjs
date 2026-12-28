@@ -3,6 +3,8 @@
 // buildable ticket, an audit and a shadow review have had their slots first, and at most one runs at a time
 // in a repo. How a session is stopped, read and recorded is the follow steps step's (pass/follow-steps.mjs).
 import { owedOf } from './follow-steps.mjs';
+import { clearScratch, sweepScratch } from '../follow-scratch.mjs';
+import { sessionRunning, startSession } from '../follow-session.mjs';
 import { followKind } from '../follow-steps.mjs';
 
 // The steps a session is owed, the one whose code went out first at the head: [{ key, step }]. None of a
@@ -24,11 +26,26 @@ export function decideFollowSessions(s) {
   return [why ? { type: 'wait', key: next.key, why } : { type: 'start', ...next }];
 }
 
-// Runs the step: `start(key, step)` starts a session (startSession) and `keep(key, run)` keeps its run on the
-// ticket. -> whether one started, which takes one of the pass's slots.
-export function followSessions(snapshot, { dry, start, keep, out }) {
+// Clears the scratch folder of ticket `key`'s ended session `run`, before its result is recorded. -> the
+// report's lines on what the session left running, or on a folder that would not go; none for a checker's run
+export function clearSession(state, key, run) {
+  if (!run.session) return [];
+  const { stopped, left, kept } = clearScratch(state, run.id);
+  const over = stopped + left.length;
+  return [
+    ...(over ? [`${key} follow steps: its desk session left ${over} process(es) running, ${stopped} stopped${left.length ? `, still there: ${left.join(', ')}` : ''}`] : []),
+    ...(kept ? [`${key} follow steps: its desk session's scratch folder could not be removed (${kept})`] : []),
+  ];
+}
+
+// Runs the step, clearing first any scratch folder in `call.state` no ticket's run names. `call` is
+// startSession's arguments but the ticket and step, and `keep(key, run)` keeps a run on its ticket.
+// -> whether one started, which takes one of the pass's slots.
+export function followSessions(snapshot, { dry, call, keep, out, start = (key, step) => startSession({ ...call, t: snapshot.tickets[key], step }) }) {
   let started = false;
-  for (const a of decideFollowSessions(snapshot)) {
+  if (!dry) sweepScratch(call.state, Object.values(snapshot.tickets).map((t) => t.follow_run?.id));
+  const busy = () => sessionRunning(call.repoState)?.key ?? null;
+  for (const a of decideFollowSessions({ busy, ...snapshot })) {
     if (a.type === 'wait') { out.push(`${a.key} follow steps: no desk session started yet, ${a.why}; a later pass tries again`); continue; }
     if (dry) { out.push(`${a.key} follow steps (dry run): would start a desk session on a step it left for after its merge`); continue; }
     let run;

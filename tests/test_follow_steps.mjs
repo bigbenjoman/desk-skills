@@ -497,7 +497,7 @@ t('the timeout is a quarter of an hour', FOLLOW_TIMEOUT_MS, 15 * 60 * 1000);
   t('DS-2030 a step owed a session keeps the batch from idling, and only where one may run', j([followAwaits(s([tk('A')])), followAwaits(s([tk('A')], { sessions: false }))]), '[true,false]');
   {
     const out = [], kept = [];
-    const go = (dry, start) => followSessions(s([tk('A')]), { dry, start, keep: (key, r) => kept.push([key, r.id]), out });
+    const go = (dry, start) => followSessions(s([tk('A')]), { dry, start, call: { state: T, repoState: T }, keep: (key, r) => kept.push([key, r.id]), out });
     const got = [go(true, () => { throw new Error('started'); }), go(false, () => ({ wait: 'x' })), go(false, () => { throw new Error('locked'); }), go(false, () => ({ id: 'A-1', pid: 5, out: '/o' }))];
     t('DS-2030 a dry run starts none, one that could not start is said, and one that did is kept', j([got, kept, out.length, /locked; a later pass tries again/.test(out[2])]), '[[false,false,false,true],[["A","A-1"]],4,true]');
   }

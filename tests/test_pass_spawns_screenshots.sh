@@ -434,6 +434,28 @@ fs_pass
 check "DS-2024 AC5 a report past 60 minutes is stopped, and its step not checked, naming the report and the time" \
   'fs_wait "! ps -p $fs9 >/dev/null 2>&1" && [ "$(field FS-9 follow_run)" = null ] && field FS-9 follow_checks | jq -r ".[0] | .result + \" \" + .found" | grep -qx "unchecked phase0-report --days 7 was stopped after 61 minutes, unfinished"'
 q set FS-9 follow_on_done=2026-11-20T10:00:00Z
+# DS-2030: a step marked as needing a desk session gets one, one at a time, where the sandbox its scripts
+# run in is (macOS, not already inside one); elsewhere, and where §3 autopilot-workers is not yes, none.
+SESSION_STEP='{"step":"stop a running worker and check the next pass resumes it","row":null,"session":true}'
+fs_ended FS-10; fs_pass
+fs_merged FS-11 811 "follow_on=[$SESSION_STEP]"
+fs_merged FS-12 812 "follow_on=[$SESSION_STEP]"
+sed 's/^\(| `autopilot-workers` .*\)| `yes` |$/\1| `no` |/' "$T/config-fs.md" > "$T/config-fs-no.md"
+out=$(DESK_CONFIG="$T/config-fs-no.md" node "$B/pass.mjs" 2>&1)
+check "DS-2030 AC8 no desk session starts where §3 autopilot-workers is not yes" \
+  'grep -q "^| .autopilot-workers. .*| .no. |$" "$T/config-fs-no.md" && [ "$(field FS-11 follow_run)" = null ] && ! echo "$out" | grep -qF "a desk session started"'
+fs_pass
+if [ "$(uname)" = Darwin ] && sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then
+  check "DS-2030 AC1 AC6 the pass starts one desk session, and none for a second ticket" \
+    '[ "$(field FS-11 follow_run.session)" = true ] && [ "$(field FS-12 follow_run)" = null ] && echo "$out" | grep -qF "FS-11 follow steps: a desk session started" && [ -d "$DESK_AUTOPILOT_STATE/follow-scratch" ]'
+  fs_ended FS-11; fs_pass
+  check "DS-2030 AC3 the next pass records its verdict, says it on the PR and starts the second ticket's" \
+    '[ "$(field FS-11 follow_checks | jq -c "[.[] | [.result, .session]]")" = "[[\"pass\",true]]" ] && [ "$(field FS-11 follow_on_done)" != null ] && grep -q "^pr comment 811 --repo acme/widgets --body A desk session took a step FS-11 left" "$T/gh-calls" && [ "$(field FS-12 follow_run.session)" = true ]'
+  check "DS-2030 AC2 and its scratch folder is gone" '! ls "$DESK_AUTOPILOT_STATE/follow-scratch" | grep -q "^FS-11-"'
+  fs_ended FS-12; fs_pass
+else
+  check "DS-2030 with no sandbox here no desk session starts" '[ "$(field FS-11 follow_run)" = null ] && [ "$(field FS-12 follow_run)" = null ]'
+fi
 rm -f "$T/desk/bin/phase0-report.mjs"; link_bin "$B" "$T/desk/bin"
 cp "$T/claude-before-fs" "$T/stub/claude"
 

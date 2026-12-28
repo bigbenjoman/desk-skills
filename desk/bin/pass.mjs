@@ -475,14 +475,8 @@ import {
   withVerdictHead,
 } from './fix-tries.mjs';
 import {
-  clearScratch,
-  sweepScratch,
-} from './follow-scratch.mjs';
-import {
-  sessionRunning,
   sessionSlots,
   sessionsOn,
-  startSession,
 } from './follow-session.mjs';
 import {
   followLimit,
@@ -842,7 +836,10 @@ import {
   tryLabel,
 } from './pass/fix-tries.mjs';
 import { recordFollow as recordRun } from './pass/follow-record.mjs';
-import { followSessions } from './pass/follow-session.mjs';
+import {
+  clearSession,
+  followSessions,
+} from './pass/follow-session.mjs';
 import {
   decideFollowSteps,
   followAwaits,
@@ -8717,9 +8714,7 @@ const FOLLOW_HANDLERS = {
     const who = runName(a.run);
     if (DRY) { out.push(`${a.key} follow steps (dry run): would record what its ${who} found`); return; }
     const t = queue().tickets[a.key];
-    const { stopped, left, kept } = a.run.session ? clearScratch(STATE, a.run.id) : {};
-    if (stopped || left?.length || kept) out.push(`${a.key} follow steps: its desk session left ${stopped + left.length} process(es) running, ${stopped} stopped${left.length ? `, still there: ${left.join(', ')}` : ''}${kept ? `; its scratch folder could not be removed (${kept})` : ''}`);
-    const { unwritten, ...r } = harvestFollow(a.run, { t, queue: QUEUE_FILE }); out.push(...unwritten);
+    const { unwritten, ...r } = harvestFollow(a.run, { t, queue: QUEUE_FILE }); out.push(...clearSession(STATE, a.key, a.run), ...unwritten);
     if (r.limit) {
       q('set', a.key, 'follow_run=null');
       out.push(`${a.key} follow steps: its ${who} stopped at the usage limit, so nothing was recorded; a later pass starts another`);
@@ -8758,7 +8753,6 @@ runSteps({
   handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
     landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
 });
-if (!DRY) sweepScratch(STATE, Object.values(queue().tickets).map((t) => t.follow_run?.id));
 const followActs = runPhase({
   name: 'follow steps',
   snapshot: () => ({ ...followSnapshot(), alive: new Set(Object.values(queue().tickets).filter((t) => followAlive(t.follow_run)).map((t) => t.key)) }),
@@ -9457,9 +9451,9 @@ if (!DRY) {
 }
 // A merged ticket's follow step marked as needing a desk session, last of what takes a slot but independent
 // work: the tickets, audits and reviews above have had theirs (pass/follow-session.mjs).
-const SESSION_STARTED = followSessions({ ...followSnapshot(), busy: () => sessionRunning(E.repoStateOf(STATE))?.key ?? null, room: () => (PACE.hold ? 'usage pacing is holding spawns' : auditRoom()) }, {
+const SESSION_STARTED = followSessions({ ...followSnapshot(), room: () => (PACE.hold ? 'usage pacing is holding spawns' : auditRoom()) }, {
   dry: DRY, out, keep: (key, run) => q('set', key, `follow_run=${JSON.stringify(run)}`),
-  start: (key, step) => startSession({ state: STATE, repoState: E.repoStateOf(STATE), slug: E.repoSlug(), repo: GH_REPO, bin: BIN, t: queue().tickets[key], step, dirs: followDirs, creds: E.credsDir(), config: E.configPathOrNull(), main: MAIN }),
+  call: { state: STATE, repoState: E.repoStateOf(STATE), slug: REPO_SLUG, repo: GH_REPO, bin: BIN, dirs: followDirs, creds: E.credsDir(), config: E.configPathOrNull(), main: MAIN },
 });
 if (SESSION_STARTED) attempts += 1;
 if (!DRY) {
