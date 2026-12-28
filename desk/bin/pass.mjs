@@ -667,6 +667,7 @@ import { childRenames } from './migration-renames.mjs';
 import { readsOn } from './mirror/reads.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
+import { pilotStart } from './model-router-pilot.mjs';
 import {
   followGateHeld,
   itemOwner,
@@ -7276,6 +7277,7 @@ const lateTips = new Map();
 // worker is started here.
 const SPAWN_HANDLERS = {
   ...PHASE_HANDLERS,
+  'pilot-gate': (a, s) => pilotStart({ ticket: a.key, activity: s.t.pilot?.activity }),
   'file-budget': (a, s) => holdsOnBudget(s.t),
   'fix-try-stale': (a, s) => fixTryStale(s.t),
   // Shipped outside its worker, but with a PR of its own still open (closeout.mjs openPrOf): the done
