@@ -1057,7 +1057,7 @@ const SLUG = 'acme__widgets';
   cycleAt(root, w, 1);
   w.calls.length = 0;
   cycleAt(root, w, 2);
-  t('DS-1348 AC3 in back-off, the second list read sends the ETag kept from the first and costs a 304, with no snapshot', w.calls, [{ kind: 'list', status: 304 }]);
+  t('DS-1348 AC3 in back-off, the second list read sends the ETag kept from the first and costs a 304, with no snapshot', w.calls, [{ kind: 'list', status: 304 }, { kind: 'merge', numbers: [1, 2] }]);
   daemonAt(root, T0, true, at(2));
   const p = S.readPr(SLUG, 1, { root, now: at(4) });
   t('DS-1348 AC3 the 304 does not count the stored PRs as fetched while a changed list waits for a snapshot', [p.fetched_at, p.source], [iso(at(0)), 'snapshot']);
@@ -1251,12 +1251,11 @@ const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => 
   t('DS-1788 AC1 and the re-run running makes the snapshot due every cycle', S.readRepo(SLUG, root).running, true);
 }
 {
-  // A snapshot that cannot be read (backing off) leaves the 304 to count PRs current: one with a failed check is not.
+  // With no snapshot and no recheck (the hourly budget spent) the 304 counts PRs current: one with a failed check is not.
   const root = join(T, 'ds1788-failed-304');
   const w = github([node(1, { contexts: 2, check: 'FAILURE' }), node(2)]);
   cycleAt(root, w, 0);
-  S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), backoff_until: iso(at(10)) }, root);
-  cycleAt(root, w, 1);
+  M.cycle({ repos: [REPO], root, now: at(1), run: w.run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: 1 });
   const prs = S.readPrs(SLUG, root).prs;
   t('DS-1788 AC1 a 304 does not count the PR with a failed check as fetched; the others it does',
     [prs['1'].fetched_at, prs['2'].fetched_at, prs['2'].source], [iso(at(0)), iso(at(1)), 'list 304']);
@@ -1314,14 +1313,28 @@ const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => 
   t('DS-2072 AC4 with the hour\'s budget spent no recheck is made, and a BLOCKED copy does not count as fetched', [w.calls.map((c) => c.kind), prs['1'].fetched_at, prs['2'].fetched_at], [['list'], iso(at(1)), iso(at(2))]);
 }
 {
-  // A snapshot that cannot be read (backing off) leaves the 304 to count PRs current: an UNKNOWN one is not.
+  // With no snapshot and no recheck (the hourly budget spent) the 304 counts PRs current: an UNKNOWN one is not.
   const root = join(T, 'ds1788-unknown-304');
   const w = github([{ ...node(1), mergeStateStatus: 'UNKNOWN' }, node(2)]);
   cycleAt(root, w, 0);
-  S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), backoff_until: iso(at(10)) }, root);
-  cycleAt(root, w, 1);
+  M.cycle({ repos: [REPO], root, now: at(1), run: w.run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: 1 });
   const prs = S.readPrs(SLUG, root).prs;
   t('DS-1788 AC2 a 304 does not count a PR whose merge state is UNKNOWN as fetched', [prs['1'].fetched_at, prs['2'].fetched_at], [iso(at(0)), iso(at(1))]);
+}
+{
+  // A failed check keeps the snapshot due, and the snapshot is backing off: the recheck is made all the same.
+  const root = join(T, 'ds2072-backoff');
+  const w = github([node(1, { contexts: 2, check: 'FAILURE' }), { ...node(2), mergeStateStatus: 'BLOCKED' }, node(3)]);
+  cycleAt(root, w, 0);
+  S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), backoff_until: iso(at(10)) }, root);
+  w.prs[0].commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] = { __typename: 'CheckRun', name: 'c0', status: 'IN_PROGRESS', conclusion: null };
+  w.prs[1].mergeStateStatus = 'CLEAN';
+  Object.assign(w.prs[2], { mergeStateStatus: 'DIRTY', mergeable: 'CONFLICTING' });
+  w.calls.length = 0;
+  cycleAt(root, w, 1);
+  const prs = S.readPrs(SLUG, root).prs;
+  t('DS-2072 AC1 AC2 AC3 a repo whose snapshot is backing off has its re-run check, late CLEAN and conflict read',
+    [w.calls.map((c) => c.kind), prs['1'].value.checks.contexts[0].status, prs['2'].value.merge_state, prs['3'].value.merge_state], [['list', 'merge', 'checks'], 'IN_PROGRESS', 'CLEAN', 'DIRTY']);
 }
 
 // AC1: a repo with no open PRs and no change is snapshotted every SNAPSHOT_EMPTY_MS, one with open PRs every

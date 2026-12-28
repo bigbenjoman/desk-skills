@@ -284,7 +284,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   t('DS-1788 AC2 one GitHub answers UNKNOWN for does not count current', [next[1].fetched_at, next[2].fetched_at], [iso(at(2.3)), iso(at(1.3))]);
 }
 
-// ---- DS-2072: what GitHub changes with no hint is read again within a minute -------------------------------
+// ---- what GitHub changes with no hint is read again within a minute -------------------------------
 const run2 = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion });
 const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: { oid: p.headRefOid, statusCheckRollup: { state, contexts: { totalCount: nodes.length, pageInfo: { hasNextPage: false }, nodes } } } }] } });
 {
@@ -310,6 +310,20 @@ const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: {
   w.failKinds.delete('checks');
   turn(at(4), null, true);
   t('DS-2072 AC1 a passed check started again is read at the next cycle', S.readPrs(REPO.slug, root).prs[2].value.checks.contexts.map((c) => c.status), ['QUEUED']);
+}
+{
+  // A review hint for a PR with a failed check, run again since: with room in the budget, and with none.
+  const reviewed = (name, repoPoints) => {
+    const { root, w, turn } = setup(name, [withRuns(node(1), 'FAILURE', run2('tests', 'COMPLETED', 'FAILURE')), node(2, { head: 'shaB' })], { repoPoints });
+    w.prs[0] = withRuns(node(1), 'PENDING', run2('tests', 'IN_PROGRESS', null));
+    turn(sec(1), ok(beat(sec(1)), hint('pull_request_review', 'submitted', { prs: [1, 2] })));
+    const p = S.readPrs(REPO.slug, root).prs[1];
+    return [w.calls, p.value.checks.contexts[0].status, p.fetched_at];
+  };
+  t('DS-2072 AC1 a review hint reads the checks of the PR with a failed one too', reviewed('ds2072-hint', null),
+    [[{ kind: 'reviews', numbers: [1, 2] }, { kind: 'checks', numbers: [1] }], 'IN_PROGRESS', iso(sec(1))]);
+  t('DS-2072 AC4 with no room for that, the PR does not count as fetched by the hint', reviewed('ds2072-hint-spent', 1),
+    [[{ kind: 'reviews', numbers: [1, 2] }], 'COMPLETED', iso(T0)]);
 }
 {
   const state = (p, mergeStateStatus, mergeable = 'MERGEABLE') => ({ ...p, mergeStateStatus, mergeable });
@@ -341,26 +355,30 @@ const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: {
   t('DS-2072 a PR found at another head is read whole', [w.kinds(), S.readPrs(REPO.slug, root).prs[3].value.head_sha], [['merge', 'whole'], 'shaD']);
 }
 {
-  // An hour with a failed check, so each cycle reads merge states and checks, under a small budget.
+  // An hour with a failed check, so each cycle reads merge states and checks, under a small budget, and a
+  // process reading every PR for a verdict each minute, which asks again for a copy grown old.
   const prs = () => [withRuns(node(1), 'FAILURE', run2('tests', 'COMPLETED', 'FAILURE')), { ...node(2, { head: 'shaB' }), mergeStateStatus: 'BLOCKED' }, node(3)];
   const hour = (name, repoPoints) => {
     const { root, w, turn } = setup(name, prs(), { repoPoints });
-    let made = 0;
-    // The hour's spend after each cycle that made a recheck (a reconcile is read whatever was spent).
+    let made = 0, asked = 0;
+    // The hour's spend after each cycle that made a recheck or served a request (a reconcile is read whatever was spent).
     let most = 0;
     for (let m = 1; m <= 60; m++) {
       turn(at(m - 0.5), { ...ok(beat(at(m - 0.5))), began: at(m - 0.5) });
       w.calls.length = 0;
       turn(at(m), null, true);
       made += w.kinds().includes('merge') ? 1 : 0;
-      if (w.kinds().includes('merge')) most = Math.max(most, M.spentIn(S.readRepo(REPO.slug, root), at(m)));
+      if (w.kinds().some((k) => k === 'merge' || k === 'whole')) most = Math.max(most, M.spentIn(S.readRepo(REPO.slug, root), at(m)));
+      S.writeMirror({ pid: process.pid, started_at: iso(T0), cycle_at: iso(at(m)), on: true }, root);
+      for (const n of [1, 2, 3]) RD.prRead(REPO.slug, n, { root, now: at(m), mode: { mode: 'on' } });
+      asked += S.readRequests(root).length;
     }
-    return { most, rechecks: made, prs: S.readPrs(REPO.slug, root).prs };
+    return { most, asked, rechecks: made, prs: S.readPrs(REPO.slug, root).prs };
   };
   const usual = hour('ds2072-hour', null);
   t('DS-2072 AC4 an hour of rechecks stays inside the repo\'s default budget', [usual.most < 1250, usual.rechecks], [true, 54]);
   const small = hour('ds2072-small', 40);
-  t('DS-2072 AC4 under a small budget the rechecks stop before they pass it', [small.most <= 40, small.rechecks < 54], [true, true]);
+  t('DS-2072 AC4 under a small budget the rechecks, and the reads asked for as a copy grew old, stop before they pass it', [small.most <= 40, small.rechecks < 54, small.asked > 0], [true, true, true]);
   t('DS-2072 AC4 a PR not rechecked counts current only where it is settled', ['1', '2', '3'].map((n) => small.prs[n].fetched_at === iso(at(59))), [false, false, true]);
 }
 
@@ -385,7 +403,7 @@ const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: {
   S.writeRepo(REPO.slug, { ...S.readRepo(REPO.slug, root), backoff_until: iso(at(7)) }, root);
   w.calls.length = 0;
   const r = turn(at(5), ok(beat(at(5)), hint('pull_request', 'synchronize', { prs: [1] })));
-  t('AC6 a repo backing off is not reconciled, and its hint is not read', [r.reconciled, w.kinds()], [{ repos: 0, changed: 0 }, ['list']]);
+  t('AC6 a repo backing off is not reconciled, and its hint is not read', [r.reconciled, w.kinds()], [{ repos: 0, changed: 0 }, ['list', 'merge']]);
   t('AC6 its reconcile stays due, and the hint waits', [[...ev.reconcile_due], ev.pending.size, V.nextDue(ev)], [[REPO.slug], 1, Infinity]);
   t('AC6 the wait is logged', logs.some((l) => /acme__widgets could not be reconciled yet, so its hints wait/.test(l)), true);
   turn(at(6), null, true);

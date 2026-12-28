@@ -38,11 +38,12 @@
 // and the repo's next snapshot starts at the size this one ended at; after PAGE_GROW_AFTER snapshots in a
 // row succeed at a reduced size without stepping down, the size doubles, up to 100. A snapshot GitHub fails is not tried
 // again for 2, 4, 8, 16, then every 30 minutes (store.mjs snapshotBackoffMs), whatever makes it due. A
-// snapshot that got no HTTP answer at all is tried again the next cycle, with no back-off. A cycle with
-// no snapshot due rechecks the repo's open PRs, while its hourly budget has room: one query reads every
+// snapshot that got no HTTP answer at all is tried again the next cycle, with no back-off. A cycle that
+// read no snapshot rechecks the repo's open PRs, while its hourly budget has room: one query reads every
 // PR's merge state and rollup state, and one the checks of each PR with a check running or failed, or
 // whose rollup state moved. A 304 with no change waiting for a snapshot then counts every stored PR as
-// fetched, bar one the recheck did not cover or found UNKNOWN. A snapshot that changes any stored PR, or the open set, bumps the repo's
+// fetched, bar one found UNKNOWN, closed or at another head, one whose checks were due and not read, and
+// one the recheck did not cover that has a check running or failed or reads BLOCKED. A snapshot that changes any stored PR, or the open set, bumps the repo's
 // sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining, or refused a read
 // whatever its headers say is left, is not read again until its reset plus a random 0 to 120 seconds. The daemon stays idle, reading nothing, while the machine
 // profile's `github-mirror` row is off, and exits after desk is updated so the service starts the new
@@ -53,8 +54,8 @@
 // With the machine profile's `github-reserve` row on, the mirror keeps gh-budget.mjs RESERVE_SHARE of
 // each bucket for writes and the person's own sessions: while the core or graphql figure of the identity
 // a repo reads as is below it, the repo is read (its list, and its snapshot when due) at most every
-// RESERVE_EVERY_MS, and a request asked for display only waits, until the figure is above the reserve
-// again or the bucket resets. A request from a write, or for a PR outside the open set, is still served.
+// RESERVE_EVERY_MS, and a request asked for display only, or only because the stored copy is old, waits,
+// until the figure is above the reserve again or the bucket resets. A request from a write, or for a PR outside the open set, is still served.
 //
 // Each repo is read as its owner's GitHub App installation where the daemon has the App (app-token.mjs),
 // else on the gh login, and each identity's rate-limit buckets are kept apart. A read answered 401 on an
@@ -216,18 +217,20 @@ export const unknownMerge = (pr) => pr?.merge_state === 'UNKNOWN' || pr?.mergeab
 // which GitHub changes to CLEAN some time after the last check ends.
 const settled = (pr) => !running(pr) && !failedCheck(pr) && !unknownMerge(pr) && pr?.merge_state !== 'BLOCKED';
 
+// Whether the checks of `v`, a stored PR's value, need reading again, its head's rollup state now being
+// `state`: that moved, a check is running or failed (one may have been re-run), or not every check was read.
+const checksDue = (v, state) => running(v) || failedCheck(v) || v.checks?.complete === false || (v.checks?.state ?? null) !== state;
+
 // A stored PR's checks, reviews and review threads are read in full again at least this often, however
 // unchanged the light snapshot finds it: a thread resolved need not move the PR's updatedAt.
 export const FULL_EVERY_MS = 30 * 60 * 1000;
 // Whether `n`, a PR node of the light snapshot, is unchanged from `p`, its stored entry: the same head
-// and updatedAt, the same check rollup state, no check running or failed (one may have been re-run), and
-// every check and thread read.
+// and updatedAt, no checks to read again (checksDue), and every thread read.
 export function unchanged(p, n) {
   const v = p?.value;
   if (!v || !n) return false;
   const state = n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null;
-  return v.head_sha === n.headRefOid && v.updated_at === n.updatedAt && (v.checks?.state ?? null) === state
-    && !running(v) && !failedCheck(v) && v.checks?.complete !== false && v.threads?.complete !== false;
+  return v.head_sha === n.headRefOid && v.updated_at === n.updatedAt && !checksDue(v, state) && v.threads?.complete !== false;
 }
 // An unchanged PR as the light snapshot read it: its own fields from `n`, its checks, reviews, threads
 // and comments as stored in `p`.
@@ -489,7 +492,8 @@ const SHUT = new Set(['CLOSED', 'MERGED']);
 // merged one's to closed.json; a change to either bumps the sequence number. A request whose PR could
 // not be read (an empty bucket, an error) waits for the next round. Between cycles (ctx.cycleAt set),
 // a PR already fetched on request since that cycle began waits for the next one: one fetch a cycle.
-// With the repo's bucket below the reserve (`low`, reserveLow), a request asked for display only waits.
+// With the repo's bucket below the reserve (`low`, reserveLow), a request asked for display only, or only
+// because the stored copy is old, waits; the latter waits too while the repo's hourly budget has no room.
 function serveRequests({ slug, ghRepo }, asked, ctx, low = null) {
   const { root, now } = ctx;
   const at = new Date(now).toISOString();
@@ -498,7 +502,9 @@ function serveRequests({ slug, ghRepo }, asked, ctx, low = null) {
   const answered = (q) => { const p = stored(q); return p && !S.asksPast(q, p); };
   const fetchedThisCycle = (q) => { const p = stored(q); return ctx.cycleAt != null && p?.source === 'request' && Date.parse(p.fetched_at) >= ctx.cycleAt; };
   for (const q of asked.filter(answered)) S.dropRequest(slug, q.number, Date.parse(stored(q).fetched_at), root);
-  const due = asked.filter((q) => !answered(q) && !fetchedThisCycle(q) && !(low && q.display)).map((q) => q.number);
+  const waiting = asked.filter((q) => !answered(q) && !fetchedThisCycle(q));
+  const room = hasRoom(S.readRepo(slug, root), wholePoints(waiting.length), ctx);
+  const due = waiting.filter((q) => !(low && q.display) && !(q.aged && (low || !room))).map((q) => q.number);
   if (!due.length || !bucketOpen(ctx, 'graphql')) return;
   const [owner, name] = ghRepo.split('/');
   const got = fetchPrs(owner, name, due, ctx);
@@ -560,6 +566,14 @@ export function repoBudget(ctx) {
   const limit = ctx.buckets?.[bucketKey(ctx, 'graphql')]?.limit;
   return Math.floor((Number.isFinite(limit) && limit > 0 ? limit : DEFAULT_GRAPHQL_LIMIT) * REPO_POINTS_SHARE);
 }
+// Whether `points` more fit in the hourly budget of the repo being read, whose repo.json is `r`.
+const hasRoom = (r, points, ctx) => spentIn(r, ctx.now) + points <= repoBudget(ctx);
+// The points reading the checks (PR_CHECKS) of the stored PR values `prs` may cost: their commits, their
+// check contexts, and a query for each PR with more than CONTEXTS of them.
+const checkPoints = (prs) => 2 * Math.ceil(prs.length / PAGE) + prs.filter((v) => (v.checks?.contexts ?? []).length > CONTEXTS).length;
+// The points reading `n` PRs whole may cost: GitHub counts a point for each 100 of their connections.
+const PR_CONNECTIONS = 5;
+const wholePoints = (n) => Math.ceil((PR_CONNECTIONS * n) / 100);
 // The machine profile's REPO_POINTS_KEY row as a number of points, or null where it is unset or is not
 // one by the rule `desk-env machine set` checks it with (machine.mjs benchSettingError).
 export function repoPointsRow(value = E.machineValue(REPO_POINTS_KEY)) {
@@ -598,7 +612,7 @@ function recheck({ ghRepo }, open, repo, ctx) {
   const [owner, name] = ghRepo.split('/');
   const values = () => Object.values(open.prs ?? {}).map((p) => p.value).filter(Boolean);
   const read = (numbers, fields, points, why) => {
-    if (!numbers.length || reserveLow(ctx) || !bucketOpen(ctx, 'graphql') || spentIn(repo, ctx.now) + points > repoBudget(ctx)) return { prs: [], gone: [] };
+    if (!numbers.length || reserveLow(ctx) || !bucketOpen(ctx, 'graphql') || !hasRoom(repo, points, ctx)) return { prs: [], gone: [] };
     const got = fetchPrs(owner, name, numbers, ctx, fields);
     ctx.fetches.push({ repo: ghRepo, numbers, calls: got.calls, cost: got.cost, why });
     repo.spent = spentAfter(repo, got.cost, ctx.now);
@@ -616,10 +630,8 @@ function recheck({ ghRepo }, open, repo, ctx) {
   const merge = read(all.map((v) => v.number), PR_MERGE, pages, 'merge state recheck');
   const moved = new Set(merge.gone), states = new Map();
   for (const pr of merge.prs) if (fold(pr, { base_sha: pr.base_sha })) states.set(pr.number, pr.checks.state); else moved.add(pr.number);
-  const due = values().filter((v) => states.has(v.number)
-    && (running(v) || failedCheck(v) || v.checks?.complete === false || (v.checks?.state ?? null) !== states.get(v.number)));
-  // Its points: the check contexts are one more connection a PR, and those past CONTEXTS a query each.
-  const checks = read(due.map((v) => v.number), PR_CHECKS, 2 * Math.ceil(due.length / PAGE) + due.filter((v) => (v.checks?.contexts ?? []).length > CONTEXTS).length, 'check recheck');
+  const due = values().filter((v) => states.has(v.number) && checksDue(v, states.get(v.number)));
+  const checks = read(due.map((v) => v.number), PR_CHECKS, checkPoints(due), 'check recheck');
   for (const n of checks.gone) moved.add(n);
   const unread = new Set(due.map((v) => v.number));
   for (const pr of checks.prs) if (fold(pr, { checks: pr.checks, head_at: pr.head_at })) unread.delete(pr.number); else moved.add(pr.number);
@@ -765,9 +777,10 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       for (const k of ['list_pending', 'snapshot_failures', 'snapshot_failed_since', 'snapshot_error', 'backoff_ms', 'backoff_until']) delete repo[k];
     }
   }
-  // With no snapshot due, the PRs' merge states, which no change of the list shows, are read again.
+  // With no snapshot read (none due, or one backing off), the PRs' merge states, which no change of the
+  // list shows, are read again.
   let rechecked = null;
-  if (!due && Object.keys(had.prs ?? {}).length) {
+  if (!snapped && Object.keys(had?.prs ?? {}).length) {
     rechecked = recheckKept({ slug, ghRepo }, had, repo, ctx);
     if (!rechecked) return;
     if (rechecked.moved.length) repo.list_pending = true;
@@ -821,8 +834,8 @@ function dropStray(repos, ctx) {
 // Serves waiting requests between cycles, for `repos` at `now` (cycle's arguments), the current cycle
 // having begun at `cycleAt` (ms; a PR fetched on request since then waits for the next), each repo read
 // as its owner's identity from `auth`, as in cycle. -> as cycle, without reads
-export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, cycleAt = null, identity = identityOf(), reserve = 0 }) {
-  const ctx = context({ root, now, run, auth, log, rand, cycleAt, identity, reserve });
+export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, cycleAt = null, identity = identityOf(), reserve = 0, repoPoints = null }) {
+  const ctx = context({ root, now, run, auth, log, rand, cycleAt, identity, reserve, repoPoints });
   for (const r of repos) {
     const asked = ctx.requests.filter((q) => q.slug === r.slug);
     if (!asked.length) continue;
@@ -839,7 +852,8 @@ export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = gh
 // closed.json and the base tip recorded, both from the hint alone; an issues hint lists the repo's
 // ci-main-red issues again (listIssues); then one query reads the review part of every PR a review hint
 // named, one the comments of every PR a comment hint named (marked dirty until it answers), one the
-// check part of every PR a check hint's head names (the PRs it named, else the open PRs at that head),
+// check part of every PR a check hint's head names (the PRs it named, else the open PRs at that head) and
+// of those other hints name with a check running or failed,
 // and one reads whole every PR a hint asked for whole, or whose head moved from the stored one. Below
 // the reserve, only the reads are left to the next reconcile.
 // -> { read: [n], unread: [n] }: the PRs read, and those a hint asked to read that were not
@@ -875,6 +889,11 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
     if (p?.value && (ctx.unread(slug, n, p) || S.asksPast(S.readRequest(slug, n, root), p))) whole.add(n);
   }
   ctx.as = ctx.auth ? ctx.auth.as(owner, now) : null;
+  // A review or comment hint's PR with a check running or failed has its checks read too, as no hint tells
+  // of one run again; where the repo's hourly budget has no room for that, it keeps the freshness it had.
+  const unsure = [...new Set([...reviewNums, ...commentNums])].filter((n) => !checkNums.includes(n) && open.prs[n]?.value && (running(open.prs[n].value) || failedCheck(open.prs[n].value)));
+  const room = hasRoom(S.readRepo(slug, root), checkPoints(unsure.map((n) => open.prs[n].value)), ctx);
+  if (room) checkNums.push(...unsure);
   const low = reserveLow(ctx);
   if (low && (w.pr.length || w.reviews.length || commentNums.length || w.checks.length || w.issues)) ctx.log(`${ghRepo}: the ${low.resource} budget is below the reserve, so its relay hints' reads wait for the next reconcile`);
   if (w.issues && !low) listIssues({ slug, ghRepo }, ctx);
@@ -918,7 +937,7 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
   // Only a whole read clears a failed read: a part that answered does not cancel another that did not,
   // and the PR keeps the freshness it had before this turn.
   const missed = [...unread].filter((n) => !wholeRead.has(n));
-  for (const n of missed) if (stamp[n] && open.prs[n]) open.prs[n] = { ...open.prs[n], ...stamp[n] };
+  for (const n of [...missed, ...(room ? [] : unsure.filter((u) => !wholeRead.has(u)))]) if (stamp[n] && open.prs[n]) open.prs[n] = { ...open.prs[n], ...stamp[n] };
   const read = [...new Set([...parted, ...wholeRead])].filter((n) => !missed.includes(n));
   // A read the store did not keep is no read, and a PR a close hint moved is still open on disk.
   return keep(slug, open, closed, was, ctx) ? { read, unread: missed } : { read: [], unread: [...new Set([...read, ...missed, ...moved])] };
@@ -928,8 +947,8 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
 // read as its owner's identity from `auth`, a PR `unread(slug, n, copy)` names read whole. -> as serve,
 // with { read, unread: { <slug>: [n] } }, the PRs read and those whose hinted read did not happen (null
 // for every PR of a repo whose work failed)
-export function applyHints({ work, repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, identity = identityOf(), reserve = 0, unread: marked = () => false, assignee = () => null }) {
-  const ctx = context({ root, now, run, auth, log, rand, identity, reserve, unread: marked, assignee });
+export function applyHints({ work, repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, identity = identityOf(), reserve = 0, repoPoints = null, unread: marked = () => false, assignee = () => null }) {
+  const ctx = context({ root, now, run, auth, log, rand, identity, reserve, repoPoints, unread: marked, assignee });
   const read = {}, unread = {};
   for (const r of repos) {
     if (!work[r.slug]) continue;
