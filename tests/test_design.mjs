@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, callsHome, unbound, storyEntries, matchStories, widthSuffix, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unshadowDesigns, unpackTree, readCopies, refsFor, prepare, renderUnderLock, restoreBinaries } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, callsHome, unbound, storyEntries, matchStories, widthSuffix, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unshadowDesigns, unpackTree, readCopies, refsFor, prepare, renderUnderLock, restoreBinaries, fillCopy } from '../desk/bin/desk-design.mjs';
 import { publishedLinks } from '../desk/bin/pass/start-cloud.mjs';
 import { designStep } from '../desk/bin/cloud-worker.mjs';
 import { designGap, designPark } from '../desk/bin/batch-state.mjs';
@@ -114,7 +114,7 @@ t('DS-382 AC1 save: support.js beside the boards', existsSync(join(sfd, 'support
 t('DS-382 AC1 save: the font is saved as .woff2', existsSync(join(sfd, `assets/${B3}.woff2`)), true);
 t('DS-382 AC1 save: the board loads it by relative path', read(join(sfd, 'Kit.dc.html')).includes(`url("assets/${B3}.woff2")`), true);
 
-// DS-2070: a stylesheet asset is read as a board is: the assets and files it loads are saved, and its
+// A stylesheet asset is read as a board is: the assets and files it loads are saved, and its
 // links point at them relative to where it is saved. One snapshot names the stylesheet by its type,
 // the other only by its id.
 const CSS_ID = 'c5500000000000000000000000000001'; const FONT_ID = 'f0170000000000000000000000000002'; const CSS2_ID = 'c5500000000000000000000000000003';
@@ -144,16 +144,33 @@ const cssShort = repo('css-short');
 const noFont = (() => { try { save(cssSnapshot(join(T, 'css-snap-short'), { font: false }), { root: cssShort, dir: DIR, tickets: [{ key: 'DS-2070', boards: [] }], url: URL1, version: '1' }); return 'no error'; } catch (e) { return `${e.code}:${e.message}`; } })();
 t('DS-2070 AC2 save: a font the stylesheet loads and the snapshot lacks refuses the save, naming its id', noFont.startsWith('4:not saved') && noFont.includes(`missing: asset ${FONT_ID} (from _blob/${CSS_ID}.css`), true);
 t('DS-2070 AC2 save: and nothing is written', existsSync(join(cssShort, DIR)), false);
-// An asset saved with no extension is a stylesheet only when its text reads as one.
-const sniffed = (text) => {
+// An asset saved with no extension is a stylesheet when a <link> or @import loads it as one, whatever
+// it opens with, and otherwise only when its text opens as no script can.
+const savedAs = (page) => (text) => {
   const d = join(T, 'sniff');
   rmSync(d, { recursive: true, force: true });
-  put(join(d, 'index.html'), `<img src="/_blob/${B1}">`);
+  put(join(d, 'index.html'), page);
   put(join(d, `_blob/${B1}`), text);
-  return collect(d).blobs[B1].replace(`assets/${B1}`, '') || '-';
+  const c = collect(d);
+  return { ext: c.blobs[B1].replace(`assets/${B1}`, '') || '-', missing: c.missing.join(' ') };
 };
-t('DS-2070 save: stylesheet text is saved as .css', [':root { --a: 1px }', '.a:not(.b) { color: red }', '*{margin:0}', 'main { color: red }', 'h1, h2 > a { color: red }', '\ufeff/* a */ @media print { a { b: c } }'].map(sniffed).join(' '), '.css .css .css .css .css .css');
-t('DS-2070 AC3 save: a script, data or other text keeps no extension', ['window.dc = { a: 1 };', 'export default{name:"x"}', 'import{a}from"b"', 'f({a:1})', '{"a": {"b": 1}}', '[{"a": 1}]', '# Notes', ''].map(sniffed).join(' '), '- - - - - - - -');
+const exts = (page, texts) => texts.map((x) => savedAs(page)(x).ext).join(' ');
+const FACE = `@font-face { font-family: K; src: url(/_blob/${FONT_ID}) }`;
+const OPENINGS = [':root, [data-theme="light"] { --a: 1px }', '[data-theme=dark] { --a: 1px }', '@page { margin: 0 }', '@counter-style x { system: cyclic }', 'a:not(.b) { color: red }', 'input[type="text"] { color: red }', 'main { /* base */ color: red }', 'main {}', '.a { background: url("data:image/svg+xml,<svg/>") }'];
+for (const [how, page] of [['a <link>', `<link href='/_blob/${B1}' rel="preload stylesheet">`], ['an @import', `<style>@import url("/_blob/${B1}");</style>`]]) {
+  t(`DS-2070 AC2 collect: a font missing from a stylesheet ${how} loads is named, whatever the stylesheet opens with`,
+    OPENINGS.filter((o) => { const r = savedAs(page)(`${o}\n${FACE}`); return r.ext !== '.css' || !r.missing.includes(`asset ${FONT_ID}`); }).join(' | '), '');
+}
+const BY_SCRIPT = `<script>load('/_blob/${B1}')</script>`;
+t('DS-2070 save: stylesheet text a script loads is saved as .css', exts(BY_SCRIPT, [':root, [data-a="b"] { --a: 1px }', '.a:not(.b) { color: red }', '*{margin:0}', 'html, body { margin: 0 }', '@page { margin: 0 }', '\ufeff/* a */ @media print { a { b: c } }']), '.css .css .css .css .css .css');
+const NOT_CSS = ['window.dc = { a: 1 };', 'export default{name:"x"}', 'import{a}from"b"', 'const {useState: s} = React;', 'let{a:b}=x', 'var{a:b}=window', 'a:{b:1}', 'body.style = {a: 1}', 'f({a:1})', '{"a": {"b": 1}}', '[{"a": 1}]', '# Notes', '* a list {x}', ''];
+t('DS-2070 AC3 save: a script, data or other text keeps no extension', exts(BY_SCRIPT, NOT_CSS), NOT_CSS.map(() => '-').join(' '));
+t('DS-2070 AC3 save: so does a script a page loads beside a stylesheet', exts(`<link rel="stylesheet" href="a.css"><script type="module" src="/_blob/${B1}"></script>`, ['const {useState: s} = React;']), '-');
+// Completing a copy that lacks the stylesheet writes it once, under the name the board loads.
+const cssCopy = cssSnapshot(join(T, 'css-copy'), { ext: '' });
+rmSync(join(cssCopy, `_blob/${CSS_ID}`));
+t('DS-2070 fillCopy: a stylesheet the copy lacks is written as .css, whatever it opens with', fillCopy(cssCopy, { assets: { [CSS_ID]: Buffer.from(`main {}\n${FACE}`) } }).join(' '), `project/assets/${CSS_ID}.css project/assets/${FONT_ID}.woff2`);
+t('DS-2070 fillCopy: and its font link points at the saved font', read(join(cssCopy, `project/assets/${CSS_ID}.css`)).includes(`url(${FONT_ID}.woff2)`), true);
 
 // DS-382 AC2: the design tool's host is claude.ai, or the artifact URL's host; nothing else is.
 t('DS-382 AC2 callsHome: claude.ai and its subdomains', [callsHome('https://claude.ai/_blob/x', null), callsHome('https://cdn.claude.ai/x.js', null)].join(' '), 'true true');
