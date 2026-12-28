@@ -8723,7 +8723,10 @@ runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
   snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
   handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
-    released: (sha) => releaseHolds([sha, promotionPr(queue(), queue().tickets[a.key])?.merge_commit], GH_REPO),
+    released: (sha) => {
+      const qx = queue(), x = qx.tickets[a.key], url = x.pr_status?.url;
+      return releaseHolds([sha, promotionPr(qx, x)?.merge_commit], url ? repoOfPr(url).replace('https://github.com/', '') : GH_REPO);
+    },
     landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
 });
 const followActs = runPhase({

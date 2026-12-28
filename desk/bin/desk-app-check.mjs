@@ -20,6 +20,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { appPath } from './desk-app.mjs';
 import { listener } from './desk-ui-bench.mjs';
+import { PRELOAD_HEADER } from './desk-ui-preload.mjs';
 import { execOut } from './desk-ui-ticket.mjs';
 import { MEMORY_BUDGET, mb } from './desk-ui-timing.mjs';
 import { port } from './desk-ui.mjs';
@@ -51,7 +52,7 @@ function readsOf(page) {
   let open = new Map(), bad = new Map();
   page.on('request', (r) => {
     const { pathname } = new URL(r.url());
-    if (r.method() === 'GET' && pathname.startsWith('/api/') && pathname !== '/api/events' && !r.headers()['x-desk-preload']) open.set(r, pathname);
+    if (r.method() === 'GET' && pathname.startsWith('/api/') && pathname !== '/api/events' && !r.headers()[PRELOAD_HEADER]) open.set(r, pathname);
   });
   page.on('response', (r) => { const path = open.get(r.request()); if (path && r.status() >= 500) bad.set(path, `answered ${r.status()}`); });
   page.on('requestfinished', (r) => open.delete(r));
@@ -128,17 +129,19 @@ async function shift({ page, reads, origin, times }) {
   const panes = await panesOf(page);
   if (!panes.length) throw new Error('the app shows no panes');
   const rows = [];
+  let any = false;
   for (const { id, title } of panes) {
     const got = [];
     for (const cold of [true, false]) {
       await load(page, reads, origin, `/${id}`, cold);
       const why = await finished(page, reads, title, times);
       const { drawn, seen } = await page.evaluate(shiftsDrawn);
-      got.push(why || !drawn ? `not measured (${why ?? 'the window drew nothing'})` : scoreOf(seen).toFixed(3));
+      if (!why && drawn) any = true;
+      got.push(why || !drawn ?`not measured (${why ?? 'the window drew nothing'})` : scoreOf(seen).toFixed(3));
     }
     rows.push(`  ${pad(title, 16)} cold ${got[0]} · warm ${got[1]}`);
   }
-  return [`layout shift at ${SIZE.join('x')}, cold (nothing saved) and warm (opened again)`, ...rows];
+  return { any, lines: [`layout shift at ${SIZE.join('x')}, cold (nothing saved) and warm (opened again)`, ...rows] };
 }
 
 // Run in the page: clicks the `n`th `row` and times it until `drawn` shows with nothing busy and that frame is out.
@@ -161,9 +164,9 @@ const INBOX = { row: '[data-list] [data-item], [data-list] [data-ask-open]', dra
 const REPO = { row: 'tr[data-repo][data-preload]', drawn: '[data-counts]' };
 const TICKET = { row: 'tr[data-row][data-preload]', drawn: '[data-key-row]' };
 
-// Opens `what`'s rows in turn, OPENS times, `back` putting the list back after each. -> the line that says how long they took.
+// Opens `what`'s rows in turn, OPENS times, `back` putting the list back after each. -> { any, line }: whether any drew, and how long they took.
 async function timeOpens(page, name, { row, drawn }, back, times) {
-  if (!await page.locator(row).count()) return `  ${pad(name, 20)} not measured (there is none to open)`;
+  if (!await page.locator(row).count()) return { any: false, line: `  ${pad(name, 20)} not measured (there is none to open)` };
   const took = [];
   for (let n = 0; n < OPENS; n += 1) {
     took.push(await page.evaluate(openRow, { row, n, drawn, busy: BUSY, limit: times.draw }));
@@ -174,7 +177,7 @@ async function timeOpens(page, name, { row, drawn }, back, times) {
   const done = took.filter((x) => x != null), ms = (q) => `${Math.round(quantile(done, q))} ms`;
   const late = took.length - done.length;
   const over = late ? ` · ${late} of ${took.length} had not drawn after ${times.draw / 1000} s` : '';
-  return `  ${pad(name, 20)} ${done.length ? `median ${ms(0.5)} · 95th percentile ${ms(0.95)} · slowest ${ms(1)}` : 'not measured'}${over}`;
+  return { any: done.length > 0, line: `  ${pad(name, 20)} ${done.length ? `median ${ms(0.5)} · 95th percentile ${ms(0.95)} · slowest ${ms(1)}` : 'not measured'}${over}` };
 }
 async function opens(app) {
   const { page, reads, origin, times } = app;
@@ -183,14 +186,14 @@ async function opens(app) {
     const why = await finished(page, reads, title, times);
     if (why) throw new Error(`${title}: ${why}`);
   };
-  const lines = [];
+  const got = [];
   await at('inbox', 'Inbox');
   // The Inbox opens its only item, or a production-broken one, by itself.
   await CLOSE(page);
   await page.waitForSelector(INBOX.drawn, { state: 'detached', timeout: times.draw });
-  lines.push(await timeOpens(page, 'Inbox detail', INBOX, CLOSE, times));
+  got.push(await timeOpens(page, 'Inbox detail', INBOX, CLOSE, times));
   await at('repos', 'Repos');
-  lines.push(await timeOpens(page, "Repos row's page", REPO, BACK, times));
+  got.push(await timeOpens(page, "Repos row's page", REPO, BACK, times));
   // A Queue with a ticket in it: the first of the repos' that has one.
   const repos = await page.locator(REPO.row).count();
   for (let n = 0; n < repos; n += 1) {
@@ -200,8 +203,8 @@ async function opens(app) {
     await BACK(page);
     await page.waitForSelector(REPO.row, { state: 'attached', timeout: times.draw });
   }
-  lines.push(await timeOpens(page, "Queue row's page", TICKET, BACK, times));
-  return [`open times, ${OPENS} opens each, from the click to the page drawn`, ...lines];
+  got.push(await timeOpens(page, "Queue row's page", TICKET, BACK, times));
+  return { any: got.some((x) => x.any), lines: [`open times, ${OPENS} opens each, from the click to the page drawn`, ...got.map((x) => x.line)] };
 }
 
 async function figures({ page, reads, origin, times, badge }) {
@@ -215,7 +218,7 @@ async function figures({ page, reads, origin, times, badge }) {
   });
   const total = why ? `not measured (${why})` : said.week && said.total ? said.total : 'not measured (the page shows no 7-day total)';
   const dock = await badge();
-  return ['figures the app shows', `  Usage & costs, 7 days: ${total}`, `  sidebar's Inbox count: ${said.nav ? said.inbox ?? '0 (no count drawn)' : 'not measured (no sidebar)'}`, `  Dock badge: ${dock || 'none'}`];
+  return { any: true, lines: ['figures the app shows', `  Usage & costs, 7 days: ${total}`, `  sidebar's Inbox count: ${said.nav ? said.inbox ?? '0 (no count drawn)' : 'not measured (no sidebar)'}`, `  Dock badge: ${dock || 'none'}`] };
 }
 
 // ---- the service -------------------------------------------------------------------------------------
@@ -231,8 +234,9 @@ const upText = (s) => { const m = Math.floor(s / 60); return m >= 60 ? `${Math.f
 async function memory(service, now) {
   const s = await service();
   if (s?.up == null) throw new Error('no Desk service is running');
-  if (s.up < STEADY_S) return [`service memory: not judged yet, the service has been up ${upText(s.up)}. Ask again after ${new Date(now() + (STEADY_S - s.up) * 1000).toISOString()}, once it has been up an hour`];
-  return [`service memory: ${mb(s.rss)} MB, ${s.rss > MEMORY_BUDGET ? 'over' : 'within'} its ${mb(MEMORY_BUDGET)} MB budget, up ${upText(s.up)}`];
+  return { any: true, lines: [s.up < STEADY_S
+    ? `service memory: not judged yet, the service has been up ${upText(s.up)}. Ask again after ${new Date(now() + (STEADY_S - s.up) * 1000).toISOString()}, once it has been up an hour`
+    : `service memory: ${mb(s.rss)} MB, ${s.rss > MEMORY_BUDGET ? 'over' : 'within'} its ${mb(MEMORY_BUDGET)} MB budget, up ${upText(s.up)}`] };
 }
 
 // ---- the app -----------------------------------------------------------------------------------------
@@ -266,10 +270,10 @@ export async function main(argv, { open = openInstalled, service = serviceNow, l
   const asked = argv.length ? MEASURES.filter((m) => argv.includes(m)) : MEASURES;
   const commit = readInstalled()?.commit;
   out(`desk-app-check · ${new Date(now()).toISOString()} · installed release ${commit ? commit.slice(0, 12) : 'unknown'}`); // cut-ok: a sha
-  let measured = 0, app = null;
+  let measured = false, app = null;
   const NAMES = { '--shift': 'layout shift', '--opens': 'open times', '--memory': 'service memory', '--figures': 'figures' };
   const take = async (what, run) => {
-    try { for (const l of await run()) out(l); measured += 1; } catch (e) { out(`${NAMES[what]}: not measured (${lastLine(e)})`); }
+    try { const { any, lines } = await run(); for (const l of lines) out(l); measured ||= any; } catch (e) { out(`${NAMES[what]}: not measured (${lastLine(e)})`); }
   };
   if (asked.includes('--memory')) await take('--memory', () => memory(service, now));
   const drawn = asked.filter((m) => m !== '--memory');

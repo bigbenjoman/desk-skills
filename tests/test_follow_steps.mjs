@@ -686,6 +686,7 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
 {
   const APP = [
     'run desk-app-check --shift and check every pane scores under 0.1, cold and warm',
+    'run desk-app-check --shift and check the Usage & costs pane scores under 0.1', 'run desk-app-check --shift and check the Inbox pane scores under 0.1',
     'run `node ~/.claude/desk/bin/desk-app-check.mjs --opens` on the installed app and check a Queue row\'s page opens in under 300 ms',
     'desk-app-check --memory reads under 600 MB', 'run desk-app-check --figures and check the Dock badge equals the sidebar\'s Inbox count',
   ];
@@ -723,6 +724,7 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
   const load = (average, cores = 10) => ({ average, cores });
   t('DS-2028 AC10 a limit missed above the cores is pending, not failed, and says why', j(((r) => [r.result, r.load, r.found])(found({ result: 'fail', load: load(14.2) }))),
     j(['pending', load(14.2), 'its time limit was missed at a load average of 14.2 on 10 cores, too busy to judge by: median 900 ms']));
+  t('DS-2028 AC10 so is one the checker called pending itself, with its load kept', j(((r) => [r.result, r.load])(found({ result: 'pending', load: load(14.2) }))), j(['pending', load(14.2)]));
   t('DS-2028 AC10 one missed at or under them fails, as does one with no load read', j([found({ result: 'fail', load: load(10) }), found({ result: 'fail', load: load(3) }), found({ result: 'fail' }), found({ result: 'fail', load: { average: 'high', cores: 10 } })].map((r) => r.result)), '["fail","fail","fail","fail"]');
   t('DS-2028 AC10 a limit met stays passed however busy it was', found({ result: 'pass', load: load(14.2) }).result, 'pass');
   const busy = (ms) => ({ ...later, follow_checks: [{ ...STEP, pr: 7, result: 'pending', load: load(14.2), found: 'x', at: new Date(NOW - ms).toISOString() }] });

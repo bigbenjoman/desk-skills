@@ -102,18 +102,22 @@ if (!pw.entry) {
       setTimeout(() => { const d = document.createElement('div'); d.style.height = '200px'; main.prepend(d); }, 150);
     }, 20);
   };
+  // Never finishes loading, whichever pane it is on.
+  const stuck = () => { document.documentElement.setAttribute('aria-busy', 'true'); };
   // Each part has a server of its own, so they run side by side.
   const [hung, whole, broken] = await Promise.all([1, 2, 3].map(() => serveApp(app.dist)));
   hung.play({ models: HANG });
   whole.play();
   broken.play();
   broken.fail('/api/costs');
-  const [shift, both, unread, small] = await Promise.all([
+  const [shift, both, unread, small, never] = await Promise.all([
     run(['--shift'], { open: open(hung, MEASURE_SIZE, push), times: { ...times, load: 6000 } }),
     run(['--opens', '--figures'], { open: open(whole), times }),
     run(['--figures'], { open: open(broken), times }),
     run(['--shift'], { open: open(whole, { width: 1280, height: 800 }), times }),
+    run(['--shift'], { open: open(whole, MEASURE_SIZE, stuck), times: { ...times, load: 1000 } }),
   ]);
+  t('AC2 with no pane measured the command says so by its exit too', [never.code, never.lines.filter((l) => /cold not measured \(.*warm not measured \(/.test(l)).length], [1, PANES.length]);
   console.log([...shift.lines, ...both.lines].join('\n'));
   const scores = PANES.map((p) => shift.line(`${p} `)?.slice(p.length).trim() ?? null);
   t('AC1 every pane is opened cold and warm, each with its score', [shift.code, scores.filter((s, i) => PANES[i] !== 'Models' && !/^cold \d\.\d{3} · warm \d\.\d{3}$/.test(s ?? ''))], [0, []]);

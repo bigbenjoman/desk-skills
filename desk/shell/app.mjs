@@ -110,10 +110,11 @@ export function bootIn(headers = {}) {
   return String([].concat(k ? headers[k] : [])[0] ?? '');
 }
 
-// The sign-in exchange -> { status, cookie, loadToken, boot }; status 0 when nothing answers.
-export function exchange(origin, token, timeoutMs = 3000) {
+// The sign-in exchange -> { status, cookie, loadToken, boot }; status 0 when nothing answers. `measure`
+// says the app was opened to be measured, so the server signs no other window out for it.
+export function exchange(origin, token, { measure = false, timeoutMs = 3000 } = {}) {
   return new Promise((resolve) => {
-    const body = JSON.stringify({ token });
+    const body = JSON.stringify({ token, ...(measure ? { measure } : {}) });
     const req = request(`${origin}/api/auth/exchange`, {
       method: 'POST', timeout: timeoutMs,
       headers: { Origin: origin, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
@@ -552,7 +553,7 @@ export function createShell(electron, {
         if (!win) return;
         return boot === null ? unreachable() : signedOut(boot);
       }
-      const r = await signIn(origin, t);
+      const r = await signIn(origin, t, { measure });
       if (!win) return;
       if (r.status === 0) return unreachable();
       if (r.status !== 200 || !r.cookie || !r.loadToken) { refusedToken = t; return signedOut(r.boot ?? ''); }

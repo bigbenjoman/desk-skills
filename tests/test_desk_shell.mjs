@@ -194,7 +194,8 @@ let shellToken = TOKEN;
 let exchanges = 0;
 const timers = [];
 let notListening = 0; // the next sign-ins that find nothing listening yet, as a job that has just started
-const signIn = (o, tok) => { exchanges += 1; if (notListening > 0) { notListening -= 1; return Promise.resolve({ status: 0 }); } return (signing = exchange(o, tok)); };
+let signedAs = null; // what the last sign-in said of itself
+const signIn = (o, tok, as) => { exchanges += 1; signedAs = as; if (notListening > 0) { notListening -= 1; return Promise.resolve({ status: 0 }); } return (signing = exchange(o, tok, as)); };
 const opts = (more = {}) => ({ origin: ORIGIN, preload: join(SHELL, 'preload.cjs'), page: join(SHELL, 'status.html'), token: () => shellToken, signIn,
   install: () => '~/src/desk-skills', watch: (fn) => { watchers.push(fn); }, setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimer: () => {},
   jira: async () => ['acme.atlassian.net'], kick: async () => { kicks += 1; }, ...more });
@@ -922,6 +923,7 @@ t('DS-2028 AC7 it takes a data folder of its own, and no place in the Dock, befo
 me.ready();
 await until(() => meRun.shell?.view === 'app');
 const mw = me.windows[0];
+t('DS-2028 AC7 it signs in as a copy being measured', signedAs, { measure: true });
 t('DS-2028 AC7 its window signs in and draws, and never shows or takes focus', [mw.loads, mw.visible, mw.focused, me.windows.length], [[`${ORIGIN}/`], false, 0, 1]);
 t('DS-2028 AC1 at 1440x900, drawn as if on screen', [mw.opts.width, mw.opts.height, mw.opts.useContentSize, mw.opts.webPreferences.backgroundThrottling], [1440, 900, true, false]);
 t('DS-2028 AC7 no menu-bar icon, no hotkey, no claim on desk:// links, no notifier, and nothing that brings it forward',

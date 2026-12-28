@@ -121,7 +121,7 @@ const RUN_NAMES = [
 // In a step naming the command that measures the installed app, what that command prints about it, which
 // ELSEWHERE would take for a page to look at: the app itself, and the parts it names in its output.
 const APP_WHERE = /\b(?:on|of|in|from|against)\s+the\s+installed\s+(?:desk\s+)?(?:app|release)\b|,?\s*\b(?:both\s+)?cold\s+and\s+warm\b/gi;
-const APP_PARTS = /\b(?:(?:the|an?|each|every)\s+)?(?:inbox detail|(?:repos|queue) row(?:['’]s)? page|usage (?:&|and) costs(?: totals?)?|(?:sidebar['’]s )?inbox count|dock badge)(?![\w-])/gi;
+const APP_PARTS = /\b(?:(?:the|an?|each|every)\s+)?(?:inbox detail|(?:repos|queue) row(?:['’]s)? page|usage (?:&|and) costs(?: (?:totals?|pane))?|(?:sidebar['’]s )?inbox count|dock badge)(?![\w-])/gi;
 const withoutApp = (text) => (namesReport(text, [APP_CHECK]) ? text.replace(APP_WHERE, ' ').replace(APP_PARTS, ' desk-report ') : text);
 // Step `text` as the word lists below read it: without its reports, and without what only names a run.
 const wordsOf = (text) => RUN_NAMES.reduce((s, re, i) => s.replace(re, i ? ' ' : ' desk-suite '), withoutReports(withoutApp(text)));
@@ -488,7 +488,7 @@ export function followPrompt({ slug, repo, t, steps, bin, dirs, cwd = null, gran
     '',
     'When a step asks for a number of runs ("two scheduled runs"), count only the finished ones and give `runs`: how many it asks for and how many finished ones you read. With fewer than it asks for, it is pending, whatever those you read show.',
     '',
-    'When a step rests on a time limit (a figure in ms, seconds or minutes) and what you read misses it, give `load`: the load average and the number of cores that what you read says the times were taken at ("load average 14.2 on 10 cores"). Above its cores the computer was too busy to judge a time by, so desk keeps the step pending and checks it again later. Leave `load` out where nothing you read says it.',
+    'When a step rests on a time limit (a figure in ms, seconds or minutes) and what you read misses it, the step fails: give `load` with it, the load average and the number of cores that what you read says the times were taken at ("load average 14.2 on 10 cores"). Above its cores the computer was too busy to judge a time by, so desk keeps the step pending and checks it again later. Leave `load` out where nothing you read says it.',
     '',
     'A test run\'s log may print only each suite\'s total line (`test_x.sh … 52 checks passed, 0 failed`), never the checks inside it. When a step names a line the log does not print (a per-check line such as `ok AB-1 AC4`), do not judge the step by that line: give `absent`, with the line it named, the run\'s conclusion and the total line of the suite that check belongs to (`""` where you found none). desk decides it from those.',
     '',
@@ -570,12 +570,12 @@ function runsShort(x) {
   return { asked, read };
 }
 
-// The load a failed step's missed time limit was taken at, from the checker's `load` ({ average, cores }),
+// The load the missed time limit of a step it called failed or pending was taken at, from the checker's `load` ({ average, cores }),
 // where it was above the cores: such a time says how busy the computer was, not how slow what it timed is,
 // so the step is pending and not failed. -> { average, cores }, or null where it was not.
 function tooBusy(x) {
   const { average, cores } = x?.load ?? {};
-  return x?.result === 'fail' && Number.isFinite(average) && Number.isInteger(cores) && cores > 0 && average > cores ? { average, cores } : null;
+  return ['fail', 'pending'].includes(x?.result) && Number.isFinite(average) && Number.isInteger(cores) && cores > 0 && average > cores ? { average, cores } : null;
 }
 
 // What a finished checker found, from its output file: { cost, results: [{ step, after?, result, found,
