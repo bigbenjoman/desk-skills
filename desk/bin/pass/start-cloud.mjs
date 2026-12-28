@@ -75,6 +75,7 @@ import {
   cloudPrHere,
   effortDrawn,
   reviewOnlyTry,
+  runningBack,
 } from './shared.mjs';
 import {
   refreshDelivered,
@@ -234,16 +235,6 @@ function noOwnEnvironment(ctx, env) {
   if (ctx.cloudEnvShared.length) return `cloud environment ${env.ids.join(' or ')} is ${ctx.cloudEnvShared.join(' and ')}'s too (config §3b "Cloud environment"), and each repo needs one of its own`;
   ctx.cliNamesEnv ??= cliNamesEnvironment();
   return ctx.cliNamesEnv ? null : CLOUD_NO_ENV_FLAG;
-}
-// The pairs that put back what a cloud start's recordRunning wrote (`running`, plus the state and clocks it
-// adds, pass.mjs), from ticket `t` as it was read, when an environment outage holds the start. No stored
-// location is location=auto (queue-writer.mjs locationOf takes no null), and a pin's reason, which a
-// location write drops, goes back with it.
-function runningBack(t, running) {
-  const keys = ['state', ...running.map((p) => p.slice(0, p.indexOf('='))), 'progress_at', 'progress_sha', 'output_at', 'running_at'];
-  return [...keys.map((k) => (k === 'location' ? `location=${t.location ?? 'auto'}`
-    : `${k}=${t[k] == null ? 'null' : typeof t[k] === 'object' ? JSON.stringify(t[k]) : String(t[k])}`)),
-  ...(t.pinned != null ? [`pinned=${t.pinned}`] : [])];
 }
 // With `handoff`, the session takes over ticket `t`'s handoff (decideSpawn's cloud-handoff): it checks
 // out the ticket's pushed branch and carries on from the handoff briefing, which its prompt carries.

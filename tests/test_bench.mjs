@@ -345,7 +345,7 @@ rmSync(`${usageFile}.probes`, { force: true });
 r = run(['--tasks', taskSet('refused', [task('one', 'FIX')]), '--arm', 'f=claude-fable-5-2', '--arm', 'x=model-x', ...flags('out-refused')]);
 t('DS-2004 AC3 Fable and an unknown family start no session and read no usage', `${calls().length} ${existsSync(`${usageFile}.probes`)}`, '0 false');
 t('DS-2004 AC3 each is stopped, saying why', JSON.parse(readFileSync(join(dir, 'out-refused', 'run.json'), 'utf8')).arm_stops.map((x) => x.why).sort().join(' | '),
-  "arm f's model claude-fable-5-2 is Fable, which no desk session may run on | arm x's model model-x is of no family a Claude arm may run on (opus, sonnet, haiku)");
+  "arm f's model claude-fable-5-2 is Fable, which no desk session may run on | arm x's model model-x is of no family a Claude session may run on (opus, sonnet, haiku)");
 
 // The whole-run budget: a run that does not fit is listed, never started.
 const capped = join(dir, 'out-cap');

@@ -154,6 +154,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { listBatches } from './batches.mjs';
+import { callLogin } from './call-login.mjs';
 import * as E from './desk-env.mjs';
 import { localDay, parseDfAvailableGB } from './machine.mjs';
 import { isDir, loginEnv, readSubscriptions, repoSubscription, signInCommand } from './logins.mjs';
@@ -1208,6 +1209,10 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const missing = listed.filter((l) => !isDir(l.dir));
   const pinned = (() => { try { return workLoginDirs((subs) => [E.thisRepoSubscription({ repoSubscription }, subs, env)]); } catch { return new Set(); } })();
   const others = listed.filter((l) => isDir(l.dir) && pinned.has(l.dir));
+  // And the login the pass's own headless sessions start on, listed or not, where it is not this run's own
+  // (null, covered by the `claude` check): one refused is held until this check passes (refusedSince).
+  const session = (() => { try { return callLogin({ env, now, fixed: true }).login; } catch { return null; } })();
+  if (session && isDir(session.dir) && !others.some((l) => l.dir === session.dir)) others.push(session);
   const reusedLogins = others.every((l) => prev?.logins?.[loginKey(l)]?.ok);
   const runnerRerun = env.DESK_HEALTH_RUNNER_RERUN_MS != null && Number(env.DESK_HEALTH_RUNNER_RERUN_MS) >= 0 ? Number(env.DESK_HEALTH_RUNNER_RERUN_MS) : RUNNER_RERUN_MS;
   const reused = age >= 0 && age < HEALTH_TTL_MS && wanted.every((id) => prev.results?.[id]?.ok) && reusedLogins
@@ -1314,7 +1319,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
       const c = realCall(key, login, env, last, now);
       if (c.kept) calls[key] = c.kept;
       if (key === 'claude') { callTaken = c.taken; noteAnswer(key)(); }
-      return c.refused ? { ok: false, why: `a real call was refused: ${c.refused.why}`, kind: 'auth', refused: c.refused.status } : r;
+      return c.refused ? { ok: false, why: `a real call was refused: ${c.refused.why}`, kind: 'auth', refused: c.refused.status ?? 'login' } : r;
     };
     const own = (() => { try { return loginOf(env.CLAUDE_CONFIG_DIR); } catch { return null; } })();
     results.claude = real('claude', own, results.claude);
@@ -1586,17 +1591,42 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   return { off: false, reused, at, results, failing, holding, budgetHold: budgetHeld, recovered, unconfirmed, fixedElsewhere, notRequired: skip, line, stalls, push, reviewer: held, logins: loginResults, runner, deploy };
 }
 
+// The check of health run `rec` that covers `login`: { result, call }, `call` its real call's key in
+// `calls`, or null. A login checked on its own is judged by that result; the caller's login (`own`, or a
+// null `login`) by the `claude` check's, which ran on it; any other was not called.
+function coveringCheck(rec, login, own) {
+  const key = login && loginKey(login);
+  if (key && rec?.logins?.[key]) return { result: rec.logins[key], call: `login:${key}` };
+  return (!login || (own && login.dir === own.dir)) && rec?.results?.claude ? { result: rec.results.claude, call: 'claude' } : null;
+}
 // Why a health run (`rec`: health()'s result or its health.json record) found the API refusing a real
-// call on `login`, or null. A login with a config folder is judged by its own result; the caller's
-// login (`own`, or a null `login`) by the `claude` check's, which ran on it; any other was not called.
-// A pass starts no new worker on that login, and the supervisor no decider.
+// call on `login` (coveringCheck), or null. A pass starts no new worker on that login, and the
+// supervisor no decider.
 export function refusedIn(rec, login, own) {
-  const r = (login?.configDir && rec?.logins?.[loginKey(login)])
-    || (!login || (own && login.dir === own.dir) ? rec?.results?.claude : null);
+  const r = coveringCheck(rec, login, own)?.result;
   return r && !r.ok && r.refused ? r.why : null;
 }
 // The same, read from the last health run at `state`.
 export const refusedLogin = (state, login, own) => refusedIn(seenRecord(state), login, own);
+
+// The logins a session of this repo's found refused, by config folder: { <dir>: { at, why } }.
+const refusedFile = (state) => join(E.repoStateOf(state), 'refused-logins.json');
+const readRefused = (state) => { try { return JSON.parse(readFileSync(refusedFile(state), 'utf8')) ?? {}; } catch { return {}; } };
+// Records that a session on the login at `dir` was refused at `at` (ISO), saying `why`.
+export function noteRefused(state, dir, { at, why }) {
+  mkdirSync(dirname(refusedFile(state)), { recursive: true });
+  writeJsonAtomic(refusedFile(state), { ...readRefused(state), [dir]: { at, why } });
+}
+// The last refusal noted for a login (noteRefused), { at, why }, while no real call of its health check at
+// `state` has answered since, or null. A login no health check covers is never held by a note, as nothing
+// would lift it. `own` is the caller's login, which a null `login` is.
+export function refusedSince(state, login, own) {
+  const note = readRefused(state)[(login ?? own).dir];
+  if (!note || /^off$/i.test(process.env.AUTOPILOT_HEALTH_CHECKS ?? '')) return null;
+  const rec = seenRecord(state);
+  const check = coveringCheck(rec, login, own);
+  return !check || Date.parse(rec.calls?.[check.call]?.at) > Date.parse(note.at) ? null : note;
+}
 
 const HELD_WORDS = 'no PR red only on a §4 State check of kind verdict gets a review or fix try until it passes, except a fix for a review at its head with findings, and build workers still start';
 // A mismatch still lets through the review the merge driver needs (pass/fix-tries.mjs heldReview): it
