@@ -515,7 +515,7 @@ const WHAT = Object.freeze({
   'finder-model': 'Runs the review’s Claude finders on another model.',
   'worker-model': 'Runs a ticket’s workers on another model.',
   'text-model': 'Writes a ticket’s PR and ticket comment on another model.',
-  'rereview-seats': 'Re-reviews with only the seats that have something left to check.',
+  'rereview-seats': 'Re-reviews with correctness, security, requirements, Codex and any seat with an open finding.',
   'command-chaining': 'Has workers run steps that follow on from each other, such as commit then push, in one command.',
   meter: 'Shows a worker its turns, context, cost and time so far after each tool call.',
   'question-handling': 'Changes how a worker handles a question before it parks.',
@@ -524,6 +524,8 @@ const WHAT = Object.freeze({
   ledger: 'Records every queue change in a ticket log beside queue.json.',
   'liveness-lock-aware': 'Stops flagging a worker as not progressing while it only waits on its tests.',
   'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
+  'triage-model': 'Picks a ticket’s lane on another model, one ticket in five checked on the usual one.',
+  'admission-model': 'Asks Codex whether a ticket fits the code and repeats earlier work, beside the usual model or in its place.',
 });
 const sampled = (c) => c.n !== undefined || c.min !== undefined;
 // The day a lever went off, from its recorded turn-off time alone: the date of the evaluation that read it
@@ -673,6 +675,8 @@ const OFF = Object.freeze({
   'ledger-record': 'queue.json is not restored from the ticket log',
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
   'progress-budget': 'Fix tries stop at their fixed counts, whether or not each made progress',
+  'triage-model': 'Lanes are picked on the usual model',
+  'admission-model': 'The usual model alone checks a ticket before it is admitted',
 });
 // A pair's panel is on each of its levers' pages, beside any card of the lever's own, so it is named by the pair.
 const decideId = (a) => `decide-${idPart(a.pair ?? a.lever)}-${idPart(a.repo)}`;
@@ -700,7 +704,12 @@ export function choiceWords(lever, a, choice) {
     const times = a.reverts === 1 ? ' This is the first time desk turned it off.' : a.reverts > 1 ? ` desk has turned it off ${a.reverts} times.` : '';
     return { title: 'Test it again', does: `Starts a new test${a.min ? ` at 0 of ${a.min} tickets` : ''}.${times}${a.freezes_next ? ' If desk turns it off again, it stays off until you turn it back on.' : ''}` };
   }
-  if (choice === a.baseline) return { title: `Keep it on ${choice}`, does: `Every ticket in ${a.repo} runs on ${choice}, as it does with no test. You can test it again whenever you like.` };
+  // Triage's model is a repo's setting, never a ticket's.
+  if (lever === 'triage-model') {
+    return choice === a.baseline ? { title: `Keep it on ${choice}`, does: `${OFF[lever]} in ${a.repo}. You can set it again whenever you like.` }
+      : { title: `Set it to ${choice}`, does: `Lanes in ${a.repo} are picked on ${choice} again, its comparisons counted afresh.` };
+  }
+  if (choice === a.baseline) return { title:`Keep it on ${choice}`, does: `Every ticket in ${a.repo} runs on ${choice}, as it does with no test. You can test it again whenever you like.` };
   return { title: `Set it to ${choice}`, does: `Every ticket in ${a.repo} runs on ${choice}.` };
 }
 // That choice with its command and a Copy button.

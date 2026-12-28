@@ -3,7 +3,7 @@
 // PERMISSION_KEYS below are derived from it (desk-env re-exports both), and the config suite holds it
 // equal to the template both ways (coverage), so neither can drift unnoticed.
 //
-// An entry is { id, section, label, kind, type, example, default?, machine?, unread?, forced? }:
+// An entry is { id, section, label, kind, type, example, default?, whenMissing?, machine?, unread?, forced? }:
 //   id       the logical id scripts name (`desk-env get <id>`, `perm <id>`); a §3 row's id is its Key
 //   section  '0', '1', '2', '3', '3b', '4' or '5'
 //   label    the row's first cell as the template writes it, backticks aside (a §3 row's Key)
@@ -13,6 +13,9 @@
 //   example  a value that parses by the type: a string, or an array of items for a list or table
 //   default  what the row's reader uses when the row is unset, where it uses one. Data reported beside
 //            the value, never substituted for it: an unset row still reads as unset
+//   whenMissing  for a row that unset does something its default (a §3 row's `no`) does not: what an install that finds it
+//            missing does in place of writing the default (drift-asks.mjs), { value, why } to write that
+//            value, or { leave: true } to leave the row out
 //   machine  the machine profile key the row falls back to when the repo leaves it unset
 //   unread   true for a row no script reads through desk-env yet: it stays out of CONFIG_ROWS, so
 //            `desk-env ids`, `get` and `config` print only the rows scripts read
@@ -319,7 +322,7 @@ export function parseCloudEnv(raw) {
 // the caller to name, and is never on.
 //   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], arms: { <lever>: [arm] }, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'command-chaining', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'meter', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['admission-model', 'codex', 'command-chaining', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'meter', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'triage-model', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -892,6 +895,7 @@ const unread = { unread: true };
 // reader refuses `none` beside other items, so checkRow does too (readsAsList).
 const listRead = { listRead: true };
 const dflt = (value, extra) => ({ default: value, ...extra });
+const leftOut = { whenMissing: { leave: true } };
 // A repo row of the behaviour registry: its default is the registry's.
 const behaviour = (id) => {
   const b = behaviourOf(id);
@@ -921,7 +925,9 @@ export const ROWS = Object.freeze([
   // §0 This repo
   v('gh-repo', '0', 'GitHub repo', 'text', 'acme/widgets'),
   v('slug', '0', 'Slug', 'text', 'acme__widgets', unread),
-  v('default-branch', '0', 'Default branch', 'text', 'main', dflt('main')),
+  v('default-branch', '0', 'Default branch', 'text', 'main',
+    // Unset, /desk-clearance asks GitHub for it and a pass syncs no batch base.
+    dflt('main', leftOut)),
   v('repo-description', '0', 'One-line description', 'text', 'A voice assistant for clinics'),
   l('other-names', '0', 'Other names', 'text', ['widgets-portal']),
   // §1 Who you are in this repo
@@ -956,14 +962,18 @@ export const ROWS = Object.freeze([
   p('git-commit'), p('git-push'), p('git-force-with-lease'), p('pr-open'), p('pr-edit'), p('pr-images'),
   p('pr-self-review-comment'), p('pr-review-others'), p('pr-reply'), p('pr-request-review'), p('pr-ready'),
   p('pr-auto-merge', forces(settledBy('repo-merge-settings', { clause: AUTO_MERGE_OFF }, 'no', 'gh pr merge --auto cannot arm where the repo has auto-merge off'))),
-  p('pr-merge-green'), p('merge-feedback-first'), p('pr-update-branch'), p('pr-close-superseded'),
+  // Unset holds a PR with open review feedback, which `no` merges.
+  p('pr-merge-green'), p('merge-feedback-first', leftOut), p('pr-update-branch'), p('pr-close-superseded'),
   p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'),
   p('opencode-go', { type: 'opencode-go', example: 'kimi-k3.1-pro eu zero-retention' }),
-  p('vercel-token-pass', { type: 'vercel-token-pass', example: 'zai/glm-5.3 us zero-retention' }), p('ci-protection'),
+  p('vercel-token-pass', { type: 'vercel-token-pass', example: 'zai/glm-5.3 us zero-retention' }),
+  p('ci-protection', leftOut), // unset is `ask`
   p('gh-close-linked-issue'), p('gh-issue-close'), p('gh-issue-create'), p('gh-issue-comment'), p('gh-issue-edit'),
   // §3 Autopilot
   p('autopilot-workers'), p('autopilot-worker-mode', { type: 'text', example: 'dontAsk' }), p('autopilot-merge'), p('merge-hold-routine'),
-  p('batch-base-push'), p('autopilot-judgement'), p('accept-review-gaps'), p('autopilot-reclaim'), p('machine-reboot'), p('desk-file-findings'),
+  // Unset, batch-base-push and machine-reboot are `ask`, and accept-review-gaps settles the gaps needing nothing only the person has.
+  p('batch-base-push', leftOut), p('autopilot-judgement'), p('accept-review-gaps', leftOut), p('autopilot-reclaim'),
+  p('machine-reboot', leftOut), p('desk-file-findings'),
   p('worker-dependency-install'), p('worker-screenshots'), p('worker-local-services', noServices), p('worker-web-read'),
   p('worker-workflow-dispatch'), p('worker-preview-db'), p('investigator-run', noSentry),
   // §3 Standing answers (standing.mjs): unset, each class reads the rows above it read before.
@@ -1003,7 +1013,9 @@ export const ROWS = Object.freeze([
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
   v('cloud-design-fetch', '3b', 'Cloud sessions fetch design refs', 'yes-no-unknown', 'unknown', dflt('unknown')),
   v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
-  v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
+  v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor',
+    // Unset it is `supervisor` where one can run on this computer (run-by.mjs runByValue).
+    dflt('session', leftOut)),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
   v('batch-priority', '3b', 'Batch priority', 'batch-priority', 'normal', dflt('normal')),
   v('handoff-requeue', '3b', 'Requeue an unstarted handoff', 'on-off', 'on', behaviour('handoff-requeue')),
@@ -1017,7 +1029,9 @@ export const ROWS = Object.freeze([
   v('file-claim-release-hours', '3b', "Release a parked ticket's file claims after (hours)", 'number', '12', dflt('12')),
   v('clears-when-max-hours', '3b', 'Show a park a pass checks after (hours)', 'number', '24', dflt('24')),
   v('usage-pacing', '3b', 'Usage pacing headroom (points)', 'number-or-off', '5', dflt('5')),
-  v('subscription', '3b', 'Subscription', 'text', 'default', dflt('default')),
+  v('subscription', '3b', 'Subscription', 'text', 'default',
+    // Unset it is the repo's pin in the subscriptions file, where that lists the repo.
+    dflt('default', leftOut)),
   v('maintenance-window', '3b', 'Maintenance window', 'text', 'Mon 06:30 UTC', dflt('none')),
   v('maintenance-drain', '3b', 'Maintenance drain limit (minutes)', 'whole', '60', dflt('60')),
   v('stage-reports', '3b', 'Report every stage transition on long runs', 'yes-no', 'yes', unread),
@@ -1066,7 +1080,9 @@ export const ROWS = Object.freeze([
   v('auto-unblock', '3b', 'Auto-unblock', 'off-shadow-on', 'shadow', dflt('off')),
   v('unblock-base-move', '3b', "Unblock: move to the blocker's base", 'off-shadow-on', 'on', dflt('on')),
   v('unblock-dependabot', '3b', 'Unblock: untended Dependabot PRs', 'off-shadow-on', 'shadow', dflt('shadow')),
-  v('unblock-pass', '3b', 'Unblock pass', 'off-report-on', 'report', dflt('off')),
+  v('unblock-pass', '3b', 'Unblock pass', 'off-report-on', 'report',
+    // Unset it still pushes the one item that frees the most, which `off` stops (unblock-pass.mjs push).
+    dflt('off', { whenMissing: { value: 'report', why: 'it keeps the message that nothing is running, which off would stop, and adds would-do lines to supervisor.log saying what desk would do about each thing holding tickets, doing none of it' } })),
   v('unblock-idle-passes', '3b', 'Unblock pass: idle passes', 'whole', '2', dflt('2')),
   v('unblock-held-tickets', '3b', 'Unblock pass: tickets held', 'whole', '3', dflt('3')),
   v('unblock-held-hours', '3b', 'Unblock pass: hours held', 'number', '4', dflt('4')),
@@ -1161,7 +1177,9 @@ export const ROWS = Object.freeze([
   v('baseline-checks', '4', 'Baseline checks', 'on-off', 'on', behaviour('baseline-checks')),
   l('test-cmd', '4', 'Unit tests', 'command', ['pnpm turbo run test', 'apps/api: uv run pytest']),
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
-  v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light', dflt('heavy')),
+  v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light',
+    // Unset it is the repo's committed DESK_SUITE_WEIGHT, where its settings have one.
+    dflt('heavy', leftOut)),
   v('test-run-deadline', '4', 'Test run deadline (minutes)', 'whole', '90', dflt('45')),
   v('related-large-runs', '4', 'Large related runs', 'related-large-runs', 'ci', dflt('local')),
   l('e2e-cmd', '4', 'E2E tests', 'command', ['pnpm e2e']),

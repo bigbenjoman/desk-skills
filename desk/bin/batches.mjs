@@ -14,16 +14,7 @@ import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, rea
 import { archivedOf, closedByOther, everyTicket, owesReopen } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
-// The named batches' folders under a standing batch's queue or state folder `dir`, sorted. A name that
-// is not a safe id, `.done` included, is not a batch.
-export function namedBatches(dir) {
-  try {
-    return readdirSync(join(dir, E.BATCHES_DIR), { withFileTypes: true })
-      .filter((d) => d.isDirectory() && E.SAFE_ID.test(d.name))
-      .map((d) => d.name)
-      .sort();
-  } catch { return []; /* no named batches */ }
-}
+export const namedBatches = E.namedBatches;
 
 // -> [{ name: null | '<epic key>', queue, state }], the standing batch first, then named ones by name.
 export function listBatches(slug = E.repoSlug()) {

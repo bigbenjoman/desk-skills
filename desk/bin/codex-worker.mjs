@@ -290,12 +290,8 @@ export async function runUsage(dir, wt, since, until) {
     const t = codexTokens(text);
     if (!t || t.uncached + t.cacheRead + t.output === 0) return unknownUse('the run\'s Codex session log holds no token totals');
     // Imported here: subscription-use.mjs reaches usage-probe.mjs, which reaches this module.
-    const { codexTurns } = await import('./subscription-use.mjs');
-    const { turns } = codexTurns(text, { from: -Infinity, to: Infinity });
-    const unpriced = [...new Set(turns.filter((x) => x.usd == null).map((x) => x.model ?? 'a model its session log does not name'))];
-    const why = unpriced.length ? `no API price is known for ${unpriced.join(', ')}` : turns.length ? null : 'the run\'s Codex session log dates none of its turns, so they have no price';
-    return { model: codexRanAt(text).model, tokens: { input: t.uncached, output: t.output, cache_read: t.cacheRead, cache_write: t.cacheWrite },
-      usd: why ? null : turns.reduce((n, x) => n + x.usd, 0), why };
+    const { codexSessionUsd } = await import('./subscription-use.mjs');
+    return { model: codexRanAt(text).model, tokens: { input: t.uncached, output: t.output, cache_read: t.cacheRead, cache_write: t.cacheWrite }, ...codexSessionUsd(text) };
   } catch (e) { return unknownUse(`the run's Codex session log could not be read: ${String(e.message).split('\n')[0]}`); }
 }
 

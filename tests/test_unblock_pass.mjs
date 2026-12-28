@@ -93,6 +93,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   t('DS-1810 AC3 with the row off, that push stops too', run('push'), { push: null });
 
   row('report');
+  t('DS-2015 AC1 at report, as a missing row is filled, that push is sent', run('push').push?.text.startsWith('Nothing is running. Answer Q-1 first (3 tickets held behind it, waiting 5 h): '), true);
   const first = run('step');
   t('DS-1810 AC1 it logs one would do line for the root', [first.lines?.length, first.lines?.[0], /^would do: ask .+ to answer Q-1: lets 4 start \(.*Q-1.*\), standing 5 h$/.test(first.lines?.[1])], [2, 'no worker for 2 pass(es), 4 ticket(s) blocked (report, nothing done)', true]);
   t('DS-1810 and one ledger line', ledger().map((e) => [e.mode, e.trigger, e.key, e.desk_may_act, [...e.frees.startable].sort()]), [['report', 'idle', 'Q-1', 'no', ['H-1', 'H-2', 'H-3', 'Q-1']]]);
@@ -492,6 +493,8 @@ t('AC1 a ticket that failed 3 hours ago is picked', pickUnblock([failed(new Date
 t('AC1 a failed ticket with no failure time recorded is never picked', pickUnblock([failed(null)], r.slug, now), null);
 t('DS-1170 AC1 an item queued for an interactive session (a browser read) is never pushed, however long it waits',
   pickUnblock([{ ...item('Q-1', 9, 30 * H), queued: 'browser-read' }, item('M-1', 1, 3 * H)], r.slug, now)?.t.key, 'M-1');
+t('DS-2001 AC1 nor is one a session can take: a stopped flow, or a check after merge',
+  ['ask', 'follow'].map((kind) => pickUnblock([{ ...item('S-1', 9, 30 * H), kind, who: 'agent' }], r.slug, now)), [null, null]);
 
 const p = unblockPush(items[2], now);
 t('AC2 the push is keyed by the item and when its wait started', p.key, `unblock:widgets:A-1:parked:${now - 2 * H}`);

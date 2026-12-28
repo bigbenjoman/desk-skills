@@ -169,8 +169,8 @@ cleared put-offs").
   no form reads is kept for the decider to restate once, and goes to the person only if the decider
   records `none` (in a batch a session runs, that session restates it); one no restate reaches
   within an hour is recorded `none` by the next pass. Each pass checks it, and once it holds settles the park as
-  `references/orchestrator-recovery.md` says, with no model: a lane C ticket, or a lane D parked at triage on its design, stays for a
-  person, one whose own PR merged is recorded done, any other is requeued, its next worker told
+  `references/orchestrator-recovery.md` says, with no model: one whose own PR merged is closed out, whatever its question says, a lane C ticket, or a
+  lane D parked at triage on its design, stays for a person, any other is requeued, its next worker told
   what cleared it (a run's conclusion included). Each outcome, a run still in progress, and any
   check that could not run (the park left as it is), is one line under `clears-when:` in the report.
   An idle supervised batch with anything parked or failed still runs a pass every 30 minutes

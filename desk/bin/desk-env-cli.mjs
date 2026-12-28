@@ -60,10 +60,11 @@
 //   node desk-env.mjs effort <start>          print the effort a worker session starting there runs at
 //                                             (`default` with the lever off), exit 4 if §3b Worker
 //                                             effort is malformed
-//   node desk-env.mjs seats --round <n> --panel <role,…> --key <sha> [--open <role,…>] [--gaps <n>] [--lines <n> --files <n>]
+//   node desk-env.mjs seats --round <n> --panel <role,…> --key <sha> [--open <role,…>] [--lines <n> --files <n>]
 //                                             print desk-review's seats for the round under the
 //                                             rereview-seats lever (rereview-seats.mjs): its arm, the
-//                                             seats to run, those in shadow and those skipped; exit 2 on bad args
+//                                             seats to run, those in shadow, those skipped, and on a
+//                                             comparison round the smaller panel; exit 2 on bad args
 //   node desk-env.mjs budget worker|batch     print USD or none; exit 4 if malformed
 //   node desk-env.mjs config                  print what every get (but default-branch), list, perm,
 //                                             perm-or-unset and budget prints, as shell assignments for
@@ -671,7 +672,7 @@ try {
         for (const m of Object.values(checked.refused)) console.error(`desk-env: ${row}: ${m}`);
         console.log(`on: ${l.on.join(' ') || 'none'}`);
         console.log(`from: ${s.from === 'pin' ? 'this ticket\'s pin (DESK_LEVERS)' : `${row}, \`${s.row ?? 'none'}\``}`);
-        for (const n of LEVERS) console.log([`${n}: ${stateWord(REGISTRY[n], checked.states[n])}`, draws(n)].filter(Boolean).join(', '));
+        for (const n of LEVERS) console.log([`${n}: ${stateWord(REGISTRY[n], checked.states[n], byLever[n]?.value)}`, draws(n)].filter(Boolean).join(', '));
         if (process.env.DESK_LEVER_VALUES) console.log(`values: ${process.env.DESK_LEVER_VALUES} (this ticket's pin, DESK_LEVER_VALUES)`);
         const f = leversFrozen();
         if (f) console.log(`frozen: every trial in every repo is stopped, since ${f.at}${f.reason ? ` (${f.reason})` : ''}; desk-env levers thaw ends it`);
@@ -1835,20 +1836,20 @@ try {
     case 'seats': {
       // desk-review's seats for this round under the rereview-seats lever (rereview-seats.mjs), the
       // ticket's arm read from its pin: config (the whole panel) where it carries none.
-      const usage = 'usage: desk-env seats --round <n> --panel <role,…> --key <reviewed sha> [--open <role,…>] [--gaps <n>] [--lines <n> --files <n>]';
+      const usage = 'usage: desk-env seats --round <n> --panel <role,…> --key <reviewed sha> [--open <role,…>] [--lines <n> --files <n>]';
       const opt = {};
       for (let i = 0; i < args.length; i += 2) {
-        const k = /^--(round|panel|key|open|gaps|lines|files)$/.exec(args[i])?.[1];
+        const k = /^--(round|panel|key|open|lines|files)$/.exec(args[i])?.[1];
         if (!k || args[i + 1] == null || k in opt) { console.error(usage); process.exit(2); }
         opt[k] = args[i + 1];
       }
       const n = (k) => (opt[k] == null ? null : /^\d+$/.test(opt[k]) ? Number(opt[k]) : NaN);
       const roles = (k) => String(opt[k] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
       const round = n('round');
-      if (!(round >= 1) || !opt.key || !roles('panel').length || [n('gaps'), n('lines'), n('files')].some(Number.isNaN)) { console.error(usage); process.exit(2); }
+      if (!(round >= 1) || !opt.key || !roles('panel').length || [n('lines'), n('files')].some(Number.isNaN)) { console.error(usage); process.exit(2); }
       const { seatsLines } = await import('./rereview-seats.mjs');
       console.log(seatsLines({ arm: leverValue('rereview-seats') ?? 'config', key: `${opt.key}:${round}`, round, panel: roles('panel'),
-        open: roles('open'), gaps: n('gaps') ?? 0, lines: n('lines'), files: n('files') }).join('\n'));
+        open: roles('open'), lines: n('lines'), files: n('files') }).join('\n'));
       break;
     }
     // lever-part: seats end
