@@ -110,13 +110,14 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   const recorded = ticketlessPrs(withStates).filter((p) => p.pr === 30);
   t('DS-2018 the record keeps the hold', j(recorded[0].hold), j(held));
   t('DS-2018 which is not read again at the same head under the same rows', `${withHousekeeping({ ...whole, recorded }, 'acme/w', lists, reads).states.get(30).hold === recorded[0].hold} ${heldReads.length}`, 'true 1');
-  t('DS-2018 a changed row reads it again, one under none has no reason, and one unread or read at another head has no hold',
-    j([holdAt(30, B, held, [[], 'no'], () => ({ head: B, holds: [] }))?.why, holdAt(30, B, null, rows, () => null), holdAt(30, A, held, rows, heldAt)]), '[null,null,null]');
+  const none = holdAt(30, B, held, [[], 'no'], () => ({ head: B, holds: [] }));
+  t('DS-2018 a changed row reads it again, and one under none is recorded so, with no reason', `${none !== null} ${none.why} ${none.at !== held.at}`, 'true null true');
+  t('DS-2018 one unread or read at another head has no hold', j([holdAt(30, B, null, rows, () => null), holdAt(30, A, held, rows, heldAt)]), '[null,null]');
   const carries = (more) => decideTicketless({ ...withStates, recorded, ...more }).filter((a) => a.type === 'carry');
   t('DS-2018 AC5 an approval at another head is asked to carry to the new one, before the head is recorded',
     j([carries(), decideTicketless(withStates)[0].type]), j([[{ type: 'carry', pr: 30, head: B, target: 'main' }], 'carry']));
-  t('DS-2018 none is asked at the head approved, into another target, with none approved or on a dry run',
-    [{ approvals: { 30: { head: B, target: 'main' } } }, { approvals: { 30: { head: A, target: 'feat/x' } } }, { approvals: {} }, { dry: true }].map((m) => carries(m).length).join(), '0,0,0,0');
+  t('DS-2018 none is asked at the head approved or one carried to, into another target, with none approved or on a dry run',
+    [{ approvals: { 30: { head: B, target: 'main' } } }, { approvals: { 30: { head: A, target: 'main', carried: [B] } } },{ approvals: { 30: { head: A, target: 'feat/x' } } }, { approvals: {} }, { dry: true }].map((m) => carries(m).length).join(), '0,0,0,0,0');
   const owned = withHousekeeping({ ...whole, heads: [move.headRefName] }, 'acme/w', lists, reads);
   t('DS-2018 one a batch owns is not read', `${owned.states.size} ${asked.length}`, '0 3');
   t('DS-2018 with the open PRs unread there are none', `${withHousekeeping(snap({ prs: null }), 'acme/w', lists, reads).states.size} ${asked.length}`, '0 3');

@@ -104,6 +104,8 @@ t('AC5 a PR whose head moved after the approval is asked again at its new head, 
   `${list()[0]?.approves.map((a) => `${a.pr} ${a.head === D}`).join()} ${/#12|#21/.test(list()[0]?.need ?? '')}`, '11 true false');
 t('the item can be put off, and desk-q counts it so', `${say(list()[0], 'not-now').ok} ${list().length} ${NY.housekeepingCount(loadRepos())?.putOff}`, 'true 0 1');
 
+world('alpha', [{ ...design(11, A, green), waiting_on: ['mousedown'] }, design(13, C, green)]);
+t('approving one leaves the approval of another that waits on its reviewer', `${say(list('alpha')[0], 'approve').ok} ${['11', '13'].every((n) => n in readApprovals(stateOf('alpha')))}`, 'true true');
 world('alpha', [design(11, D, green)], { prod: 'yes' });
 t('where merging deploys production the item says that PR is merged by hand, and approving does not cover it',
   `${/#11 .*; merge this one yourself: merging it into main deploys production \(§4 Main deploys production is yes\)/.test(list('alpha')[0]?.need ?? '')} ${list('alpha')[0]?.approves.length}`, 'true 0');
@@ -147,24 +149,28 @@ t('with none open there is no item', list().length, 0);
   const onMain = (file, text) => { at('checkout', '-q', 'main'); write(file, text); at('checkout', '-q', 'pr'); };
   write('a', 'one'); at('checkout', '-q', '-b', 'pr');
   const shown = write('b', 'the PR'); push();
-  const reset = () => { at('reset', '-q', '--hard', shown); approve(state, [{ pr: 7, head: shown, target: 'main' }], { open: [7] }); };
-  const kept = () => readApprovals(state)[7], to = (sha, target = 'main') => `${carry(state, 7, sha, target, inRepo)} ${kept().head === sha} ${kept().from ?? null}`;
+  const reset = () => { at('reset', '-q', '--hard', shown); approve(state, [{ pr: 7, head: shown, target: 'main' }]); };
+  // Whether it carried there, and whether the approval covers that head after.
+  const to = (sha, target = 'main') => `${carry(state, 7, sha, target, inRepo)} ${covers(readApprovals(state), 7, sha, target).ok}`;
   reset();
-  t('AC5 an approval at the head it was given at has nothing to carry', to(shown), 'false true null');
+  t('AC5 an approval at the head it was given at has nothing to carry', to(shown), 'false true');
   onMain('c', 'main moved'); at('merge', '-q', '--no-edit', 'main'); const once = push();
-  t('AC5 a clean update from main carries it, keeping the head the person approved', to(once), `true true ${shown}`);
+  t('AC5 a clean update from main carries it', to(once), 'true true');
+  t('AC5 and the head approved, which a queue records until the next pass, stays covered', covers(readApprovals(state), 7, shown, 'main').ok, true);
   t('AC5 and it covers the new head, saying where it was given', covers(readApprovals(state), 7, once, 'main').why, `approved at ${shown.slice(0, 9)}, before only clean updates from main, into main`);
   onMain('d', 'main moved again'); at('merge', '-q', '--no-edit', 'main'); const twice = push();
-  t('AC5 so does a second one', to(twice), `true true ${shown}`);
-  t('AC5 into another target it does not', to(once, 'feat/x'), `false false ${shown}`);
+  t('AC5 so does a second one', to(twice), 'true true');
+  t('AC5 into another target it does not', to(once, 'feat/x'), 'false false');
+  at('commit', '-q', '--allow-empty', '-m', 'empty'); const empty = push();
+  t('AC5 an empty commit of the PR\'s own is asked again', to(empty), 'false false');
   const own = write('b', 'the PR changed'); push();
-  t('AC5 a commit of the PR\'s own is asked again', to(own), `false false ${shown}`);
+  t('AC5 and so is one that changes it', to(own), 'false false');
   reset(); onMain('b', 'main took the same file'); at('merge', '-q', 'main'); const settled = write('b', 'settled by hand'); push();
-  t('AC5 and so is a merge that resolved a conflict', `${at('rev-list', '--parents', '-1', settled).out.split(' ').length} ${to(settled)}`, '3 false false null');
+  t('AC5 and so is a merge that resolved a conflict', `${at('rev-list', '--parents', '-1', settled).out.split(' ').length} ${to(settled)}`, '3 false false');
   reset(); at('merge', '-q', '--no-commit', '--no-ff', 'main~1'); const slipped = write('e', 'slipped into the merge'); push();
-  t('AC5 and one that adds a change of its own', `${at('rev-list', '--parents', '-1', slipped).out.split(' ').length} ${to(slipped)}`, '3 false false null');
+  t('AC5 and one that adds a change of its own', `${at('rev-list', '--parents', '-1', slipped).out.split(' ').length} ${to(slipped)}`, '3 false false');
   at('remote', 'set-url', 'origin', join(T, 'gone.git'));
-  t('AC5 with GitHub unread nothing is carried', to(once), 'false false null');
+  t('AC5 with GitHub unread nothing is carried', to(once), 'false false');
 }
 rmSync(join(stateOf('alpha'), 'templates.json'));
 

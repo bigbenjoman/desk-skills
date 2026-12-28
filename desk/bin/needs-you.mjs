@@ -2108,7 +2108,7 @@ function linkItem(r, t, b, kind = 'wontDo') {
   let need, queued = kind !== 'wontDo';
   if (kind === 'openPr') {
     const prs = (t.open_blocker_pr?.[b] ?? []).map((n) => `PR #${n}`);
-    const base = r.q?.base ?? defaultOf(r);
+    const base = baseOf(r);
     need = `${t.key} is held behind ${about}, which is Done in Jira, but ${andList(prs)} naming it ${prs.length === 1 ? 'is' : 'are'} still open, so its code is not on ${base} and ${t.key} does not start. Merge ${prs.length === 1 ? 'it' : 'them'}, or close ${prs.length === 1 ? 'it' : 'them'} if ${b} shipped without ${prs.length === 1 ? 'it' : 'them'}, or reopen ${b} in Jira if work remains`;
     // The PR is b's, so it is b's assignee who merges or closes it.
     return SO.handItem({ kind: 'triage', ticket: t.key, blocker: b, openPr: prs.join(', '), need,
@@ -2556,7 +2556,7 @@ function othersListed(r, read, now) {
   let row = '';
   let base = '';
   let mode = 'off';
-  try { row = repoConfigValue(r.slug, 'dependabot-merge'); mode = untendedMode((id) => repoConfigValue(r.slug, id)); base = r.q?.base ?? defaultOf(r); } catch { /* unread: listed as before */ }
+  try { row = repoConfigValue(r.slug, 'dependabot-merge'); mode = untendedMode((id) => repoConfigValue(r.slug, id)); base = baseOf(r); } catch { /* unread: listed as before */ }
   const dependabot = (p) => isDependabot(p.author.login) && base !== '' && p.baseRefName === base && dependabotAdmitted({ row, mode, ...p }, now) === 'yes';
   const prs = read(r) ?? [];
   const listed = prs.filter((p) => p.author?.login && p.author.login.toLowerCase() !== handle && !dependabot(p) && readyOrStuck(p))
@@ -3371,7 +3371,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
         // Read once per repo in a listing: a design published since the park is a copy.
         // Keyed by base too: each batch reads what is saved on its own base. Through the read it is
         // given (`copies`), so a collect without it starts no git and takes every URL as unread.
-        const at = `${r.slug}\0${r.q?.base ?? defaultOf(r)}`;
+        const at = `${r.slug}\0${baseOf(r)}`;
         if (!copiesIn.has(at)) copiesIn.set(at, copies ? copies(r) : null);
         const saved = copiesIn.get(at);
         unread.get(r.slug).parked.push({ r, t: x.t, since, urls, unread: saved ? uncopied(r, urls, saved) : urls });

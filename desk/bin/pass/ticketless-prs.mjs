@@ -19,7 +19,7 @@
 //   states         each housekeeping PR's head, checks and hold (housekeeping-checks.mjs), by number
 //   approvals      the housekeeping PRs the person approved (housekeeping.mjs readApprovals), by number
 //   dry       a dry run
-import { housekeepingKind } from '../housekeeping.mjs';
+import { covers, housekeepingKind } from '../housekeeping.mjs';
 import { prNames } from '../recoveries.mjs';
 import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
 
@@ -109,7 +109,7 @@ export function decideTicketless(s) {
   const all = ticketlessPrs(s);
   const now = s.ownersUnread ? all.filter((p) => was.some((w) => Number(w?.pr) === p.pr)) : all;
   // Before the record gains the new head, so needs-you does not ask again for a PR a clean update moved.
-  const moved = (p) => { const a = s.approvals?.[p.pr]; return a && p.head && a.target === s.base && a.head !== p.head; };
+  const moved = (p) => p.head && s.approvals?.[p.pr]?.target === s.base && !covers(s.approvals, p.pr, p.head, s.base).ok;
   const out = s.dry ? [] : now.filter(moved).map((p) => ({ type: 'carry', pr: p.pr, head: p.head, target: s.base }));
   if (!s.dry && JSON.stringify(now) !== JSON.stringify(was)) {
     out.push({ type: 'set-batch', fields: [`ticketless_prs=${now.length ? JSON.stringify(now) : 'null'}`] });

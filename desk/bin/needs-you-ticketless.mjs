@@ -168,7 +168,7 @@ function askedText(entries) {
 // `shown(repos)` gives, whose row is `row(repos, slug)`, and put off in desk's home. `release()` is refsRelease.
 export function housekeepingItems(repos, named, { every, shown, row, release = refsRelease }) {
   if (!repos.some((b) => readable(b) && (!named || b.slug === named.slug) && (b.q.ticketless_prs ?? []).some(isHousekeeping))) return [];
-  const all = housekeepingPrs(every()), entries = all.filter(asked);
+  const entries = housekeepingPrs(every()).filter(asked);
   const has = (b) => entries.some((e) => e.r.slug === b.slug);
   const home = named ? [named].find(has) : shown(repos).find(has) ?? repos.find(has);
   const r = home && row(repos, home.slug);
@@ -188,7 +188,7 @@ export function housekeepingItems(repos, named, { every, shown, row, release = r
   ].filter(Boolean);
   return [{ r, dir: deskHome(), t: { key: `${HOUSEKEEPING}${createHash('sha256').update(pins).digest('hex').slice(0, 8)}` }, item: { kind: 'housekeeping', repoLevel: true, // cut-ok: a digest
     need: lines.join('. '), putOffNeed: pins,
-    approves: approves.map(({ r: b, p, target }) => ({ slug: b.slug, repo: ghRepoOf(b), stateDir: b.stateDir, pr: p.pr, head: p.head, target, open: all.filter((e) => e.r.slug === b.slug).map((e) => e.p.pr) })),
+    approves: approves.map(({ r: b, p, target }) => ({ slug: b.slug, repo: ghRepoOf(b), stateDir: b.stateDir, pr: p.pr, head: p.head, target })),
     actions: [...(approves.length ? [['approve', `takes ${approves.length === 1 ? 'it' : 'each'} out of draft and merges it once its required checks are green, only at the commit shown or after clean updates of it from its base; one that is red stays here until it is green, and one changed in any other way is asked again`]]
       : [['done', 'the next pass that finds each one merged, closed or green drops it from this item; until then it stays, and done records nothing']]), ['not-now']],
     since: finite(Math.min(...entries.map((e) => timeOf(e.p.since) ?? Infinity))) } }];
@@ -199,7 +199,7 @@ export function housekeepingAnswer(i, verb, say) {
   const done = [], refused = [];
   for (const slug of new Set(i.approves.map((a) => a.slug))) {
     const prs = i.approves.filter((a) => a.slug === slug), names = `${prs[0].repo} ${andList(prs.map((a) => `#${a.pr} at ${short(a.head)}`))}`;
-    try { approve(repoStateOf(prs[0].stateDir), prs, { open: prs[0].open }); done.push(names); } catch (e) { refused.push(`${names} (${one(e.message)})`); continue; }
+    try { approve(repoStateOf(prs[0].stateDir), prs); done.push(names); } catch (e) { refused.push(`${names} (${one(e.message)})`); continue; }
     for (const dir of new Set(prs.map((a) => a.stateDir))) wakeMergeDriver(dir);
   }
   return say(!refused.length, `${[...(done.length ? [`approved ${done.join('; ')}: the merge driver takes each out of draft and merges it once green at that commit`] : []),
