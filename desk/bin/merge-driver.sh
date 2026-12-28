@@ -260,6 +260,8 @@
 # the runs behind its failing non-advisory checks, at most twice per check per head, 12 minutes apart.
 # A check still red after both goes back to a fix worker: pass.mjs reads reruns-<n>-<sha> and
 # cooldown-<n> in <state>/merge-driver for that, so their names and contents are shared with it.
+# With config §3b "Skip a second rerun that would repeat" on, one that failed the same way in both its first
+# run and its rerun goes back after that one, listed in rerun-skips-<n>-<sha> (second-rerun.mjs).
 # One red only at CI steps the repo says a rerun cannot change goes back at once, with no rerun (fixed_red).
 # A red §4 State check reads the PR's state, not its code, so it is never rerun: each is logged with
 # the error its run gave. One of kind `approval` is recorded as merge_blocked (`approval: …`) for the
@@ -2413,11 +2415,6 @@ held_rerun(){ # held_rerun <n> <sha> <gate json> <gate state> <key>
   stale_base "$1" "$2" "$3" "$5" || fixed_red "$1" "$2" "$3" "$5" || rerun "$1" "$2" "$3"
 }
 
-# The gate's red checks but its §4 State checks, one a line: the name, a tab and its run id.
-red_runs(){ # red_runs <gate json>
-  printf '%s' "$1" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")'
-}
-
 # A red PR whose red checks include one red on the base where it branched and green on the base since
 # is red on the base it was built on: a rerun replays its old merge commit and fails the same way.
 # Where §3 pr-update-branch is yes, its branch is updated from the base instead, decided as the pass's
@@ -2532,6 +2529,8 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
     return 1
   fi
   sha=$(printf '%s' "$g" | jq -r .sha); ms=$(printf '%s' "$g" | jq -r .mergeState); state=$(printf '%s' "$g" | jq -r .gate.state)
+  # A rerun that went green is recorded before any hold below returns: a held PR's merge is a person's.
+  [ "$state" != pass ] || record_reruns "$n"
   # Checks queued on an offline self-hosted runner, for the loop's record of those runners (offline_record).
   # The light loop's carry its base, so its next full read replaces them (offline_record).
   printf '%s' "$g" | jq -c --argjson n "$n" --arg b "$BASE_ONLY" '.gate.offline[]? | . + {pr: $n} + (if $b == "" then {} else {base: $b} end)' >> "$SD/offline-seen" 2>/dev/null

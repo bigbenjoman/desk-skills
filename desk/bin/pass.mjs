@@ -1301,6 +1301,7 @@ import {
   outOfScope,
   triagedScope,
 } from './scope-report.mjs';
+import { recordReruns } from './second-rerun.mjs';
 import {
   alreadyFiled as shadowFiledAlready,
   enroll as shadowEnroll,
@@ -8320,17 +8321,6 @@ function waivedAt(n, head, checks, names) {
   const files = prFiles(n, head);
   return !!files && flakyWaiver(checks, { ...gateLists(), flaky: flakyRow.flaky, files, notes: notesIn(checks) })?.applies === true;
 }
-// What desk-q reads of a PR without a network call, beyond GitHub's own: the reruns the merge driver
-// tried per check at this head and when it last reran one (its reruns-<n>-<sha> and cooldown-<n>), and
-// when the head or a check result last changed, kept from the last read while neither has.
-function withHistory(s, was) {
-  const seen = (x) => JSON.stringify([x?.head ?? null, (x?.checks ?? []).map((c) => [c.name, c.status, c.conclusion]).sort()]);
-  const reruns = {};
-  if (s.head) for (const l of driverLines(`reruns-${s.pr}-${s.head}`)) if (l) reruns[l] = (reruns[l] ?? 0) + 1;
-  const last = Number(driverLines(`cooldown-${s.pr}`)[0]) || 0;
-  const kept = was?.pr === s.pr && was.changed_at && seen(was) === seen(s);
-  return { ...s, reruns, rerun_at: last ? new Date(last * 1000).toISOString() : null, changed_at: kept ? was.changed_at : s.at };
-}
 // An open PR's failed checks each keep the errors their job gave (`errors`, the first as `error`), for
 // needs-you, which makes no network call, and the gate tries: read once per job, and left unset where its
 // annotations could not be read, so the next pass reads them again. `error_notes` keeps each failure's
@@ -8466,6 +8456,8 @@ function landRebuild(t, to = { said: sayWait, done: (line) => out.push(line) }) 
   return false;
 }
 let unknownMergers = 0;
+// What each rerun that has finished came to, whatever has become of its PR since (second-rerun.mjs).
+if (!DRY) recordReruns(DRIVER_DIR, GH_REPO, { run: (args) => readOrThrow('rerun attempts', 'gh', args, { fresh: true, maxBuffer: 64 * 1024 * 1024 }) });
 runSteps({
   name: 'PR status',
   snapshot: () => ({ ...phaseSnapshot({ tickets: qNow.tickets, registry: REGISTRY, now: Date.now() }), dry: DRY, passAt: PASS_AT, archived: archivedOf(qNow), repo: GH_REPO, logins: conflictHandle, previews: !!PREVIEW_TEAM,
@@ -8488,7 +8480,7 @@ runSteps({
       const lost = (why) => UNREADS.note(a, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost, failed: lost });
       // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
       if (!s) { lost('GitHub gave no status for it'); const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
-      UNREADS.got(a); return withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
+      UNREADS.got(a); return withErrors(withUntriggered(RERUNS.withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => { const t = qNow.tickets[a.key]; q('set', a.key, `pr_status=${JSON.stringify(a.status)}`, ...(a.seen ? [`fix.seen=${JSON.stringify(a.seen)}`] : [])); if (a.seen && t?.fix) t.fix.seen = a.seen; },
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
