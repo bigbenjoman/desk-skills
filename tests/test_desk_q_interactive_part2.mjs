@@ -133,13 +133,17 @@ const compared2034 = (o, more = {}) => leversLine654({ line: { ...WORKING654, ..
 L654 = await compared2034({ ratio: 1.14, lo90: 1.02, hi90: 1.33 });
 t('DS-654 AC19 dearer than before levers, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m▲ Levers 14% dearer per ticket\x1b[39m')}`,
   '▲ Levers 14% dearer per ticket (90%: 2% to 33% dearer) │ kept 3 · testing 2 │ Open Levers ↗ | true');
-L654 = await compared2034({ ratio: 1.14, lo90: 0.98, hi90: 1.33 }, { on_auto: 2 });
-t('DS-2034 an interval reaching both sides is in neither colour, and two repos on auto name the one compared', `${L654.text} | ${/^\x1b\[38;5;(108|180)m/.test(L654.raw)}`,
+L654 = await compared2034({ ratio: 1.14, lo90: 0.98, hi90: 1.33 }, { compared_named: true });
+t('DS-2034 an interval reaching both sides is in neither colour, and the repo compared is named where the view says so', `${L654.text} | ${/^\x1b\[38;5;(108|180)m/.test(L654.raw)}`,
   '○ Levers 14% dearer per ticket in desk-skills (90%: 2% cheaper to 33% dearer) │ kept 3 · testing 2 │ Open Levers ↗ | false');
 t('DS-2034 AC7 7.8 times gives the number', (await compared2034({ ratio: 7.8, lo90: 6, hi90: 9.4 })).text.split(' │ ')[0], '▲ Levers cost 7.8 times as much per ticket (90%: 6.0 to 9.4 times)');
 t('DS-2034 AC2, AC4 no percentage while it is maturing, has too few tickets, or has nothing to compare',
   [await compared2034({ state: 'maturing', ratio: null }), await compared2034({ state: 'too_few', ratio: null }), await compared2034(null)].map((x) => x.text.split(' │ ')[0]).join(' / '),
   '○ Levers cost comparison maturing / ○ Levers too few tickets to compare cost / ○ Levers no cost comparison yet');
+const early2034 = async (o) => (await leversLine654({ line: { state: 'early', on_auto: 1, repos: 4, pinned: [], compared: { ...CHEAPER654, ...o }, testing: 2, smaller_arm: { n: 18, min: 30 } } })).text;
+t('DS-2034 while every trial is early, the line still gives the comparison, or why there is none',
+  [await early2034({}), await early2034({ state: 'too_few', ratio: null })].join(' / '),
+  `${HEAD654} │ testing 2 · smaller arm 18 of 30 tickets │ Open Levers ↗ / ○ Levers too few tickets to compare cost │ testing 2 · smaller arm 18 of 30 tickets │ Open Levers ↗`);
 L654 = await leversLine654({ line: null, page: false });
 t('DS-654 no page built yet', L654.text, '○ Levers page not built yet │ Build and open ↗');
 // A page just past the 10-minute rebuild, waiting for the next supervisor tick, is no fault.

@@ -768,11 +768,7 @@ function checkName(name) {
   if (/park/.test(n)) return 'Hours parked per ticket';
   return cap(n.replace(/[_-]+/g, ' '));
 }
-const ratioWords = (x) => {
-  if (x == null) return DASH;
-  const p = Math.round((x - 1) * 100);
-  return p === 0 ? 'same' : `${Math.abs(p)}% ${p > 0 ? 'more' : 'fewer'}`;
-};
+const ratioWords = (x) => (x == null ? DASH : changeWords(x, 'fewer', 'more'));
 const pointWords = (d) => {
   if (d == null) return DASH;
   const p = Math.round(d * 100);
@@ -915,7 +911,7 @@ function leverStats(c, text = false) {
   if (!c) return '';
   const st = [];
   const onOff = (lbl, on, off, f, words) => st.push(`<div class="stat"><span class="lb">${lbl}</span><span class="sv">${on == null ? DASH : `${esc(f(on))} <small>on</small>`} · ${off == null ? DASH : `${esc(f(off))} <small>off</small>`}</span><span class="note">${esc(words)}</span></div>`);
-  const pctWords = (ratio, less, more) => (ratio == null ? 'too early for a figure' : Math.round((1 - ratio) * 100) === 0 ? 'the same with it on' : `${Math.abs(Math.round((1 - ratio) * 100))}% ${ratio < 1 ? less : more} with it on`);
+  const pctWords = (ratio, less, more) => (ratio == null ? 'too early for a figure' : `${changeWords(ratio, less, more)} with it on`);
   if (c.cost) onOff(text ? 'Stage 7 cost per ticket' : 'Cost per ticket', c.cost.usd_per_admitted?.on, c.cost.usd_per_admitted?.off, (x) => `$${x.toFixed(2)}`, pctWords(c.cost.ratio, 'less', 'more'));
   // On the balanced time test the words say how likely the lever is to be too slow (levers-view.mjs timeView).
   const chance = /likely_slower$/.test(c.time?.verdict ?? '') ? ` · ${c.time.label}` : '';
@@ -1147,7 +1143,7 @@ function quotaCards(q, repo = null) {
   const weeks = trend.weeks.slice(-QUOTA_WEEKS);
   const trendRows = weeks.length ? weeks.map((w) => [esc(dayLabel(w.week)), String(w.n), p1(w.raw), `${p1(w.standardised)}${w.missing.length ? ` <span class="note">(no ${esc(w.missing.join(', '))})</span>` : ''}`])
     : [['All weeks', noData(q.note ?? (q.tickets?.length ? 'no shipped ticket has a weekly figure yet' : 'no ticket has shipped since the usage ledger started'))]];
-  const trendCard = cardTable('t-qtrend', 'Weekly limit per shipped ticket', mix ? `Standardised to the whole record’s mix of sizes: ${mix}` : 'Raw and standardised to the mix of sizes',
+  const trendCard = cardTable('t-qtrend', 'Weekly limit per shipped ticket', `By merge day. ${mix ? `Standardised to the whole record’s mix of sizes: ${mix}` : 'Raw and standardised to the mix of sizes'}`,
     ['Week', 'Tickets', 'Raw', 'Standardised'], trendRows, '<p class="note">Points of the weekly limit each ticket used, on average. The standardised series weighs each size by its share of every ticket recorded, so a week of larger tickets does not read as dearer.</p>');
   const tickets = [...(q.tickets ?? [])].sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at))).slice(0, QUOTA_TICKETS); // cut-ok: a list
   const reason = (t, w) => Object.values(t.accounts).map((a) => a[w]?.reason).find(Boolean) ?? 'no session of it is on the usage ledger';

@@ -965,6 +965,7 @@ t('triage-model’s choices are about lanes', j(['config', 'sonnet'].map((c) => 
   t('DS-1446 AC3 the calibration states spans, readings, interval and the lower-bound flag', card('t-qcal').includes(`${A}, Headless, Weekly</th><td class="n">4</td><td class="n">5</td><td class="n">1 <span class="note">(`), true);
   t('DS-1446 AC3 interactive with no spans: not enough data', card('t-qcal').includes(`${A}, Interactive, Weekly</th><td colspan="4"><span class="muted">No data</span><span class="note"> · not enough data</span>`), true);
   t('DS-1446 AC6 the trend shows raw and standardised side by side', card('t-qtrend').includes('<th scope="col" class="n">Raw</th><th scope="col" class="n">Standardised</th>'), true);
+  t('DS-2034 AC5 its weeks are said to be merge weeks', card('t-qtrend').includes('By merge day.'), true);
   t('DS-1446 AC4 each day\'s rise, its local use and the outside or cloud share', [...card('t-qout').matchAll(/<td class="n">(\d+)%<\/td>/g)].map((m) => m[1]).join(' '), '0');
   t('DS-1446 no spend figure on any of the cards', ['t-qtrend', 't-qticket', 't-qcal', 't-qout'].map((id) => /\$\d/.test(card(id))).join(' '), 'false false false false');
   const empty = P.renderPages({ ...six, panels: { ...six.panels, quota: { state: 'empty', ...Q.quotaFigures({ lines: [], requests: [], weights: {}, shipped: [], now: NOW2 }), note: Q.NO_WEIGHTS } } })['trends.html'];

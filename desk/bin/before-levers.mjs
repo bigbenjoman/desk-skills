@@ -9,7 +9,7 @@ import { localDay } from './desk-env.mjs';
 import { isStateChange } from './lever-log.mjs';
 import { OFF_STATES } from './lever-registry.mjs';
 import { bootstrap, interval, seedOf } from './lever-stats.mjs';
-import { quantile } from './quantile.mjs';
+import { mean, quantile } from './quantile.mjs';
 import { seededRandom } from './seeded-random.mjs';
 
 export const FOLLOW_DAYS = 7;
@@ -24,7 +24,6 @@ export function leversStart(events) {
   return at.length ? Math.min(...at) : null;
 }
 
-const mean = (xs) => (xs.length ? xs.reduce((n, x) => n + x, 0) / xs.length : null);
 // The ratio of the later side's mean cost to the earlier's, over [{ cost, since }].
 const meanRatio = (xs) => {
   const [was, now] = [false, true].map((s) => mean(xs.filter((x) => x.since === s).map((x) => x.cost)));
@@ -36,11 +35,11 @@ const total = (groups, k) => groups.reduce((n, g) => n + g[k], 0);
 // One repo's cost per ticket before and since `start` (leversStart). `admitted` is its admissions, [{ key, at }]
 // with `at` ISO, and `rows` its merges, each with its `admitted_at`, `merged_at` and `cost`, and `cost_why` where
 // that cost is not complete (levers-view.mjs shipmentRow).
-//   -> { state, follow_days, min, started, before, since, maturing, ratio, lo90, hi90 }, null with no start.
+//   -> { state, follow_days, min, before, since, maturing, ratio, lo90, hi90 }, null with no start.
 //      Each side is { from, to, admissions, merges, costed, mean, median }, over the days between `from` and `to`;
 //      `maturing` { from, to, admissions, merges }, or null. `ratio` is of the means, with its 90% interval, and
-//      is set only where `state` is 'ready': 'too_few' is a side under `min`, 'maturing' one with no day yet
-//      followed for long enough.
+//      is set only where `state` is 'ready': 'too_few' is a side under `min`, and 'maturing' where each such side
+//      only has days not yet followed for long enough, so that waiting is what it needs.
 export function compareCost({ admitted, rows, start, now, tz, seed = '' }) {
   if (start == null) return null;
   const follow = FOLLOW_DAYS * DAY_MS;
@@ -74,8 +73,8 @@ export function compareCost({ admitted, rows, start, now, tz, seed = '' }) {
   const [before, since] = [side(false), side(true)];
   const short = [before, since].filter((s) => s.costed < MIN_COSTED);
   const waits = (s) => !s.admissions && young.some((g) => g.since === (s === since));
-  const state = !short.length ? 'ready' : short.some(waits) ? 'maturing' : 'too_few';
-  const out = { state, follow_days: FOLLOW_DAYS, min: MIN_COSTED, started: new Date(start).toISOString(),
+  const state = !short.length ? 'ready' : short.every(waits) ? 'maturing' : 'too_few';
+  const out = { state, follow_days: FOLLOW_DAYS, min: MIN_COSTED,
     before: shown(before), since: shown(since),
     maturing: young.length ? { ...daysOf(young), admissions: total(young, 'admissions'), merges: total(young, 'merges') } : null, ratio: null, lo90: null, hi90: null };
   if (state !== 'ready') return out;

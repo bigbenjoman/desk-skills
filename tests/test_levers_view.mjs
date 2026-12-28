@@ -1380,8 +1380,9 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const on = (slug, daysAgo) => ({ [`${slug}/levers.jsonl`]: jsonl([
     { v: 1, id: 'n', at: iso((daysAgo + 5) * DAY), repo: slug, kind: 'row_change', actor: 'ben', reason_code: 'row_change', before: null, after: 'none' },
     { v: 1, id: 'a', at: iso(daysAgo * DAY), repo: slug, kind: 'row_change', actor: 'ben', reason_code: 'row_change', before: 'none', after: 'auto' }]) });
-  // `n` tickets admitted over the `days` days from `first` days ago back, costing `usd` on average.
-  const some = (id, n, first, days, usd, slug = DS) => Array.from({ length: n }, (_, i) => row(`${id}-${i}`, first + (i % days), { slug, cost: usd * (i % 2 ? 1.5 : 0.5) }));
+  // `n` tickets admitted over the `days` days from `first` days ago back, costing `usd` on average and 0.8 of it
+  // at the median.
+  const some = (id, n, first, days, usd, slug = DS) => Array.from({ length: n }, (_, i) => row(`${id}-${i}`, first + (i % days), { slug, cost: usd * (i % 4 === 3 ? 1.6 : 0.8) }));
   const before = some('B', 40, 21, 15, 20);
   const extras = [
     row('LATE', 10, { merged: iso(DAY), cost: 500 }), row('PART', 10, { complete: false, cost: 500 }), row('OPEN', 10, { merged: null }),
@@ -1398,21 +1399,23 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const c = by(v, 'desk-skills');
   t('DS-2034 AC1 each side is the days tickets were admitted, up to the last whose tickets all had 7 days', j([c.before.from, c.before.to, c.since.from, c.since.to]), '["2026-10-11","2026-10-25","2026-10-27","2026-11-07"]');
   t('DS-2034 AC1, AC3 a merge on day 9 and an open ticket are admissions alone; an incomplete cost is a merge', j([c.since.admissions, c.since.merges, c.since.costed]), '[43,41,40]');
-  t('DS-2034 AC3 each side gives its mean and median', j([c.before.mean, c.before.median, c.since.mean, c.since.median].map((x) => Math.round(x * 100) / 100)), '[20,20,22.8,22.8]');
+  t('DS-2034 AC3 each side gives its mean and median', j([c.before.mean, c.before.median, c.since.mean, c.since.median].map((x) => Math.round(x * 100) / 100)), '[20,16,22.8,18.24]');
   t('DS-2034 AC3 the ratio of means, inside its 90% interval', `${c.state} ${c.ratio.toFixed(2)} ${c.lo90 < c.ratio && c.ratio < c.hi90}`, 'ready 1.14 true');
   t('DS-2034 AC2 the days not yet followed for 7 days are apart, and in neither side', j(c.maturing), '{"from":"2026-11-12","to":"2026-11-14","admissions":2,"merges":1}');
   const small = by(v, 'ai-agents');
   t('DS-2034 AC4 a side under 30 merges with complete cost: too few, and no ratio', j([small.state, small.before.costed, small.since.costed, small.ratio, small.lo90, small.hi90]), '["too_few",12,40,null,null,null]');
-  t('DS-2034 AC2 a repo whose every day is maturing gives no ratio', j([by(v, 'studia-web').state, by(v, 'studia-web').ratio]), '["maturing",null]');
+  t('DS-2034 AC4 a repo with no ticket from before has too few, though its days since are maturing', j([by(v, 'studia-web').state, by(v, 'studia-web').ratio]), '["too_few",null]');
   t('DS-2034 a repo whose levers never started has no comparison', by(v, 'studia-zendesk') ?? null, null);
-  t('DS-2034 the headline takes the repo that is ready', v.line.compared.repo, 'desk-skills');
+  t('DS-2034 the headline takes the repo that is ready, unnamed where it is the only one on auto', j([v.line.compared.repo, v.line.compared_named]), '["desk-skills",false]');
+  const other = view(machine({ repos: autoRepos, files: { ...files(22.8), ...evidence(DS, []) } }));
+  t('DS-2034 a headline about a repo that is not the one on auto names it', j([other.line.compared.repo, other.line.compared_named]), '["ai-agents",true]');
 
   const pages = renderPages(v);
   const text = (h) => h.replace(/<[^>]+>/g, '|').replace(/\|+/g, '|');
   const card = (h) => text(/aria-labelledby="cmp-h">([^]*?)<\/section>/.exec(h)?.[1] ?? '');
   const head = /<h2 id="vh">([^<]*)</.exec(pages['index.html'])?.[1] ?? '';
   t('DS-2034 AC3 the headline gives the comparison with its interval', /^In desk-skills, tickets admitted since levers started cost 14% more than before \(90% interval: \d+%( less)? to \d+% more\)\.$/.test(head), true);
-  t('DS-2034 AC3 the Overview shows both sides\' figures', [card(pages['index.html']).includes('|Before levers |admitted 11 Oct to 25 Oct|40|40|40|$20.00|$20.00|'), card(pages['index.html']).includes('|Since levers started |admitted 27 Oct to 7 Nov|43|41|40|$22.80|$22.80|')].join(), 'true,true');
+  t('DS-2034 AC3 the Overview shows both sides\' figures', [card(pages['index.html']).includes('|Before levers |admitted 11 Oct to 25 Oct|40|40|40|$20.00|$16.00|'), card(pages['index.html']).includes('|Since levers started |admitted 27 Oct to 7 Nov|43|41|40|$22.80|$18.24|')].join(), 'true,true');
   t('DS-2034 AC2 maturing days say so and give counts alone', card(pages['index.html']).includes('|Maturing |admitted 12 Nov to 14 Nov|2|1 so far|—|—|—|'), true);
   t('DS-2034 AC4 an undersized repo says there are too few, with no percentage', /In ai-agents, too few tickets have a complete cost to compare with before levers: 12 from before and 40 since, and each side needs 30\./.test(card(pages['index.html'])) && !/%/.test(card(pages['trends-ai-agents.html'])), true);
   t('DS-2034 a repo\'s Trends page holds its own comparison alone', `${card(pages['trends-ai-agents.html']).includes('In ai-agents')} ${card(pages['trends-ai-agents.html']).includes('In desk-skills')}`, 'true false');
@@ -1421,6 +1424,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
 
   const cost = (key, at, o = {}) => ({ key, admitted_at: at, merged_at: new Date(Date.parse(at) + HOUR).toISOString(), cost: 10, cost_why: null, ...o });
   const compare = (rows, more = {}) => compareCost({ admitted: rows.map((r) => ({ key: r.key, at: r.admitted_at })), rows, start: NOW - 30 * DAY, now: NOW, tz: 'UTC', ...more });
+  const fresh = (n) => compare([...Array.from({ length: n }, (_, i) => cost(`P-${i}`, iso(20 * DAY + i * HOUR))), cost('Q-1', iso(2 * DAY))], { start: NOW - 5 * DAY });
+  t('DS-2034 AC2, AC4 maturing only while waiting can fill every short side: 30 from before wait on the days since, 12 are too few', j([fresh(30), fresh(12)].map((x) => [x.state, x.ratio])), '[["maturing",null],["too_few",null]]');
   const edge = compare([cost('E-1', iso(7 * DAY)), cost('E-2', iso(7 * DAY - HOUR))]);
   t('DS-2034 AC2 a day is maturing while any of its tickets has had under 7 days', j([edge.since.admissions, edge.maturing.admissions]), '[0,2]');
   t('DS-2034 a merge exactly 7 days after admission counts, a moment later it does not', compare([cost('F-1', iso(20 * DAY), { merged_at: iso(13 * DAY) }), cost('F-2', iso(20 * DAY), { merged_at: iso(13 * DAY - 1) })]).since.merges, 1);

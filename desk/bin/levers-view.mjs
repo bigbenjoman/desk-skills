@@ -75,7 +75,7 @@ import { CLOUD_USAGE_MISSING, EVIDENCE_KEEP_DAYS, cloudUsageMissing, excludedWhy
 import { readEnded } from './cloud-worker.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
 import { ticketHours, ticketSig, ticketSpend, timeMissing } from './phase0-report.mjs';
-import { quantile } from './quantile.mjs';
+import { mean, quantile } from './quantile.mjs';
 import { isBaseRedRepair } from './queue-states.mjs';
 import { shippedRows } from './shipments.mjs';
 
@@ -343,7 +343,6 @@ function shipmentRow(row, repo, tz) {
 
 // ---- the trend metrics ------------------------------------------------------------------------------------
 const costed = (r) => !r.excluded && costRecorded(r.cost);
-const mean = (xs) => (xs.length ? xs.reduce((n, v) => n + v, 0) / xs.length : null);
 const usdMean = (rows) => mean(rows.filter(costed).map((r) => r.cost));
 const sumOver = (rows, k) => rows.reduce((a, r) => a + r[k], 0);
 // The day desk began to count a review's repairs and a conflict as fix tries of their own: a figure from before
@@ -1013,13 +1012,17 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   const early = tally.ranked.at(-1) ?? null;
   const lineErrors = errs(repos.map((r) => r.evals), repos.map((r) => r.log), repos.map((r) => r.configRead), baseRead, rowErrors.map((error) => ({ error })));
   const common = { on_auto: status.on_auto, repos: repos.length, pinned: pinnedList };
-  const figures = { compared: leadOf(compared), kept: kept.size, testing: testing.size, needs_you: leverItems.length };
+  // The line's comparison, and whether to name its repo: not where that is the only one on auto, whose counts
+  // the rest of the line gives.
+  const lead = leadOf(compared);
+  const headline = { compared: lead, compared_named: !!lead && !(status.on_auto === 1 && repos.find((r) => r.name === lead.repo).enrol.auto) };
+  const figures = { ...headline, kept: kept.size, testing: testing.size, needs_you: leverItems.length };
   let line;
   if (lineErrors.length) line = { state: 'broken', error: lineErrors[0], ...common };
   else if (!testing.size && !kept.size) line = { state: 'today', ...common, needs_you: leverItems.length };
   else if (leverItems.length) line = { state: 'needs_you', ...common, ...figures };
   else if (!kept.size && evalCells.every((c) => !TESTING_STATES.includes(c.state) || c.sample.n == null || c.sample.n < c.sample.min)) {
-    line = { state: 'early', ...common, compared: figures.compared, testing: testing.size, smaller_arm: early ? { n: early.sample.n, min: early.sample.min } : null };
+    line = { state: 'early', ...common, ...headline, testing: testing.size, smaller_arm: early ? { n: early.sample.n, min: early.sample.min } : null };
   } else line = { state: 'working', ...common, ...figures };
 
   const memo = changeLogs ? null : spendMemo(join(leversDir(root), SPEND_FILE));
