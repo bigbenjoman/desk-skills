@@ -273,6 +273,13 @@ repo, `triage-route:repo`, naming the route and the setting to change, and intak
 however many tickets wait. The next triage
 that runs drops the item.
 
+**A route no worker can start on** (a model the policy refuses, a key its provider refuses, a Codex
+setting desk cannot verify) is held once for the repo, not once a ticket (config §3b "Hold a refused
+route"). Its tickets stay ready to run, needs-you lists one item, `route-hold:<id>`, naming the reason and
+each ticket with its batch, and a pass checks the route every 10 minutes. Put the subscription right and
+leave the tickets alone: the first check that passes lets them start. Never requeue them one by one, or
+move them to another login.
+
 On Claude, triage runs only the reads it needs. A hook, `triage-tool-check.mjs`, decides every tool call:
 one plain git read at a time, from a short list of subcommands and options, on revisions that are plain names
 of commits, and the Read tool on the files git tracks, the triage records, the design snapshots and the routing

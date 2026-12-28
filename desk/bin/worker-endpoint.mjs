@@ -234,18 +234,17 @@ export async function runEnding(values, { kind, keyFile, ticket, check = checkTo
 // (pass/advance.mjs). Any other refusal needs a fix.
 export const waitsForGo = (line) => /^worker-endpoint: refusing to start \S+ on \S+: (usage_limit_reached|key_unusable): /.test(line ?? '');
 
-// One start of a worker on the model.  -> Promise of its exit code
-export async function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = checkGoKey, tokenPass = checkTokenPassKey }) {
-  const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
+// What refuses a start on the model now, asked before anything is sent to it but a check of its key.
+//   -> Promise of { why } | { ep: workerEndpoint's, a: the account its spend goes to }
+export async function launchGate({ model, keyFile = null, providers, results, plansOf, ledger = ledgerPath(), settings = null, env = process.env, now = () => Date.now(), subs = null, config = null,
+  check = checkGoKey, tokenPass = checkTokenPassKey }) {
+  const refuse = (why) => ({ why });
   // Only a non-Fable model of an endpoint subscription kind, which that kind's §3 row then approves
   // (endpointRowWhy); whether such a worker may launch at all is worker-policy.mjs's at its spawn.
   if (!isEndpointKind(armVendor({ model })) || /fable/i.test(model)) return refuse('the worker endpoint requires an approved non-Fable endpoint subscription model');
   const row = endpointRowWhy(model, config);
   if (row) return refuse(row);
-  // Go's usage meter is read with the key, so only a Go key is ever sent to it.
   const vendor = armVendor({ model });
-  const readMeter = vendor === GO ? meter : () => ({ why: `${KIND_LABEL[vendor] ?? vendor} has no usage meter desk reads` });
   const ep = workerEndpoint(model, { providers, keyFile });
   if (ep.why) return refuse(ep.why);
   const a = keyFile ? subscriptionAccount(model, keyFile, { results, plansOf, subs }) : endpointAccount(model, { results, plansOf, env });
@@ -261,7 +260,19 @@ export async function runWorker({ ticket, session, model, configDir, resume = fa
   const spent = onTokenPass ? creditSpentWhy(checked) : null;
   if (spent) return refuse(`usage_limit_reached: ${subTitle(a.sub)} is at its credit limit (${spent})`);
   const full = keyFile ? subscriptionStanding(a.sub, a.limit, { ledger, now: now(), check: checked }).why : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
-  if (full) return refuse(keyFile ? `usage_limit_reached: ${full}` : full);
+  return full ? refuse(keyFile ? `usage_limit_reached: ${full}` : full) : { ep, a };
+}
+
+// One start of a worker on the model.  -> Promise of its exit code
+export async function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = checkGoKey, tokenPass = checkTokenPassKey }) {
+  const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
+  const gate = await launchGate({ model, keyFile, providers, results, plansOf, ledger, settings, env, now, subs, config, check, tokenPass });
+  if (gate.why) return refuse(gate.why);
+  const { ep, a } = gate;
+  // Go's usage meter is read with the key, so only a Go key is ever sent to it.
+  const vendor = armVendor({ model });
+  const readMeter = vendor === GO ? meter : () => ({ why: `${KIND_LABEL[vendor] ?? vendor} has no usage meter desk reads` });
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);
   mkdirSync(dir, { recursive: true });

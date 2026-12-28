@@ -293,7 +293,7 @@ cat > "$T/stub/claude" <<EOF
 #!/bin/sh
 case "\$1 \$2" in
   "-p You are the autopilot follow-step checker for "*)
-    echo started >> "$T/follow-prompts"
+    printf '%s\n' "\$2" >> "$T/follow-prompts"
     case "\$2" in *"FS-2's PR"*) r=fail ;; *"FS-4's PR"*) r=broken; [ -e "$T/fs4-pending" ] && r=pending ;; *"FS-5's PR"*) r=unchecked ;; *) r=pass ;; esac
     $NODE -e 'const r = process.argv[1]; console.log(JSON.stringify({ type: "result", total_cost_usd: 0.03, result: "FOLLOW_RESULT: " + JSON.stringify({ steps: [{ n: 0, result: r, found: r === "pass" ? "run 9 is green" : r === "broken" ? "the a11y scan crashed loading, 0 pages scanned" : "run 9 failed lint", evidence: "https://github.com/acme/widgets/actions/runs/9", ...(r === "broken" ? { source: "E2E (advisory) › a11y scan", issue: 812 } : {}), ...(r === "unchecked" ? { tried: "gh run view 9: denied" } : {}) }] }) }))' "\$r"
     exit 0 ;;
@@ -369,6 +369,67 @@ check "#1599 AC3 the next pass runs it once more; unchecked again, it is retried
   '[ "$(field FS-5 follow_checks | jq -c "[.[] | [.result, .retried]]")" = "[[\"unchecked\",true]]" ] && grep -q "^pr comment 805 " "$T/gh-calls" && grep -qF "**couldn'"'"'t check**: the CI run on main" "$T/gh-calls" && echo "$out" | grep -qF "1 it could not check a second time, listed in needs-you"'
 check "#1599 AC3 and is not run a third time" \
   ': > "$T/follow-prompts"; DESK_CONFIG="$T/config-fs.md" node "$B/pass.mjs" >/dev/null 2>&1; [ ! -s "$T/follow-prompts" ]'
+# DS-2024: a checker that gave no verdict (FS-6) is tried once more, one whose login was refused (FS-7)
+# records nothing, and a step naming a desk report (FS-8) has the report run before its checker starts.
+cp "$T/stub/claude" "$T/claude-fs"
+cat > "$T/stub/claude" <<EOF
+#!/bin/sh
+case "\$1 \$2" in
+  "-p You are the autopilot follow-step checker for "*"FS-6's PR"*) printf '%s\n' "\$2" >> "$T/follow-prompts"; cat "$S/fixtures/follow-no-verdict.json"; exit 0 ;;
+  "-p You are the autopilot follow-step checker for "*"FS-7's PR"*) printf '%s\n' "\$2" >> "$T/follow-prompts"; cat "$S/fixtures/follow-login-refused.json"; exit 1 ;;
+  "-p You are the autopilot follow-step checker for "*"FS-8's PR"*) printf '%s\n' "\$2" > "$T/fs8-prompt" ;;
+esac
+exec "$T/claude-fs" "\$@"
+EOF
+chmod +x "$T/stub/claude"
+# The scratch bin's link goes first: writing through it would write the real script.
+rm -f "$T/desk/bin/phase0-report.mjs"
+cat > "$T/desk/bin/phase0-report.mjs" <<EOF
+import { existsSync } from 'node:fs';
+const t = setInterval(() => { if (existsSync('$T/fs8-go')) { clearInterval(t); console.log('spent in the window: 5', process.argv.slice(2).join(' ')); } }, 50);
+EOF
+fs_pass(){ : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fs.md" node "$B/pass.mjs" 2>&1); }
+fs_wait(){ for i in $(seq 1 60); do eval "$1" && return 0; sleep 0.2; done; return 1; }
+fs_ended(){ fs_wait "! ps -o args= -p $(field "$1" follow_run.pid) 2>/dev/null | grep -q $1-"; }
+fs_merged FS-6 806 "follow_on=[$CI_STEP]"
+fs_merged FS-7 807 "follow_on=[$CI_STEP]"
+fs_merged FS-8 808 'follow_on=[{"step":"run phase0-report --days 7: its spent in the window line is there","row":null}]'
+fs_pass
+check "DS-2024 AC4 a step naming a desk report has the report started on its own, and no checker yet" \
+  '[ "$(field FS-8 follow_run.report)" = "\"phase0-report --days 7\"" ] && [ ! -e "$T/fs8-prompt" ] && echo "$out" | grep -qF "FS-8 follow steps: phase0-report --days 7 started"'
+fs_ended FS-6; fs_ended FS-7; fs_pass
+check "DS-2024 AC1 a checker that ended with no result line leaves its step not checked, not failed, and nothing said on the PR" \
+  '[ "$(field FS-6 follow_checks | jq -c "[.[] | [.result, .retried]]")" = "[[\"unchecked\",null]]" ] && [ "$(field FS-6 follow_run)" = null ] && ! grep -q "^pr comment 806" "$T/gh-calls"'
+check "DS-2024 AC2 a checker whose login was refused leaves nothing on the step, and the login is noted" \
+  '[ "$(field FS-7 follow_checks)" = null ] && [ "$(field FS-7 follow_run)" = null ] && echo "$out" | grep -qF "was refused (Claude Code refused the login before any call" && [ "$(jq length "$DESK_AUTOPILOT_STATE/refused-logins.json")" = 1 ]'
+check "DS-2024 AC4 while the report runs its checker does not start" '[ "$(field FS-8 follow_run.report)" = "\"phase0-report --days 7\"" ] && [ ! -e "$T/fs8-prompt" ]'
+: > "$T/fs8-go"; fs_ended FS-8; fs_pass
+check "DS-2024 AC2 a later pass starts another checker" '[ "$(field FS-7 follow_run.steps | jq length)" = 1 ]'
+fs_wait '[ -s "$T/fs8-prompt" ]'
+check "DS-2024 AC4 once it has ended the checker starts, told where its output is" \
+  '[ "$(field FS-8 follow_run.report)" = null ] && f=$(sed -n "s/.*All it printed is in \(.*\): judge.*/\1/p" "$T/fs8-prompt") && [ "$(cat "$f")" = "spent in the window: 5 --days 7" ]'
+fs_ended FS-6; fs_ended FS-8
+# follow-prompts holds every checker's prompt since FS-6 to FS-8 merged.
+check "DS-2024 AC4 only the checker of a step naming a report is told desk has run one" \
+  'grep -qF "FS-6'"'"'s PR" "$T/follow-prompts" && grep -qF "FS-7'"'"'s PR" "$T/follow-prompts" && [ "$(grep -F "desk has already run" "$T/follow-prompts" | cut -d, -f1)" = "desk has already run phase0-report --days 7 for these steps" ]'
+fs_pass
+check "DS-2024 AC6 a second run with no verdict is the last, and says could not check on the PR" \
+  '[ "$(field FS-6 follow_checks | jq -c "[.[] | [.result, .retried]]")" = "[[\"unchecked\",true]]" ] && grep -q "^pr comment 806 " "$T/gh-calls" && grep -qF "**couldn'"'"'t check**: the CI run on main" "$T/gh-calls"'
+check "DS-2024 AC4 and what the checker found on the report is recorded" '[ "$(field FS-8 follow_on_done)" != null ] && [ "$(field FS-8 follow_checks | jq -r ".[0].result")" = pass ]'
+# AC5: a report past its hour is stopped by the next pass; AC7: a step an older release failed for want
+# of a verdict is run once more.
+rm -f "$T/fs8-go"; fs_merged FS-9 809 'follow_on=[{"step":"run phase0-report --days 7: its spent in the window line is there","row":null}]'
+fs_merged FS-10 810 "follow_on=[$CI_STEP]"
+q set FS-10 'follow_checks=[{"step":"the CI run on main for the merge commit is green","row":null,"pr":810,"result":"fail","found":"the follow-step checker gave no FOLLOW_RESULT: line","evidence":"/x","at":"2026-11-20T10:00:00.000Z"}]'
+fs_pass
+check "DS-2024 AC7 a step recorded failed only for want of a result line is run once more" '[ "$(field FS-10 follow_run.steps | jq length)" = 1 ]'
+fs9=$(field FS-9 follow_run.pid)
+q set FS-9 "follow_run=$(field FS-9 follow_run | jq -c '.started = (now - 3660 | todate)')"
+fs_pass
+check "DS-2024 AC5 a report past 60 minutes is stopped, and its step not checked, naming the report and the time" \
+  'fs_wait "! ps -p $fs9 >/dev/null 2>&1" && [ "$(field FS-9 follow_run)" = null ] && field FS-9 follow_checks | jq -r ".[0] | .result + \" \" + .found" | grep -qx "unchecked phase0-report --days 7 was stopped after 61 minutes, unfinished"'
+q set FS-9 follow_on_done=2026-11-20T10:00:00Z
+rm -f "$T/desk/bin/phase0-report.mjs"; link_bin "$B" "$T/desk/bin"
 cp "$T/claude-before-fs" "$T/stub/claude"
 
 # ---- DS-843 AC4: a config row the pass cannot read stops it before it starts any worker.
