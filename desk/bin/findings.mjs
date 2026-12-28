@@ -10,7 +10,9 @@
 //    five absent on a line written before they were recorded;
 //    "comparison" on a round weighed against a smaller panel (rereview-seats.mjs), {"left_out": [role],
 //    "misses": [{"id"?, "seats", "severity", "where"?, "title"?}], "incomplete": [why]}, complete while
-//    "incomplete" is empty; and "shadow_confirmed" and "shadow_missed" on a round that ran review seats in shadow; "source"
+//    "incomplete" is empty; "light" on a round of the finder-model lever's sonnet-light value, {"seats":
+//    [role moved], "both", "misses": [{"role", "id"?, "severity", "where"?, "title"?}]}, a miss a P0 or P1
+//    only the role's Opus run confirmed (light-reviewers.mjs); and "shadow_confirmed" and "shadow_missed" on a round that ran review seats in shadow; "source"
 //    "verdict" on a line whose counts are a verdict marker's alone, so its fixed, refuter_vendor and
 //    codex are not known; and "backfilled" on a line findings-backfill.mjs wrote
 //
@@ -97,6 +99,14 @@ function readComparison(c) {
   return { left_out: c.left_out, misses: c.misses.map(({ id, seats, severity, where, title }) => ({ id, seats, severity, where, title })), incomplete: c.incomplete };
 }
 
+// A printed `light` (verdict.mjs lightRuns), or null where it does not read.
+function readLight(c) {
+  const roles = (v) => Array.isArray(v) && v.length > 0 && v.every((s) => SEAT_ROLE.test(String(s ?? '')));
+  const miss = (m) => SEAT_ROLE.test(String(m?.role ?? '')) && ['P0', 'P1'].includes(m.severity) && ['id', 'where', 'title'].every((k) => m[k] == null || typeof m[k] === 'string');
+  if (!c || !roles(c.seats) || typeof c.both !== 'boolean' || !Array.isArray(c.misses) || !c.misses.every(miss)) return null;
+  return { seats: c.seats, both: c.both, misses: c.misses.map(({ role, id, severity, where, title }) => ({ role, id, severity, where, title })) };
+}
+
 // One printed line: {ok: true, line} or {ok: false, why}.
 export function parseFindings(raw) {
   const text = String(raw ?? '').trim();
@@ -129,14 +139,17 @@ export function parseFindings(raw) {
       || ('read' in s || 'outside' in s ? !(whole(s.read) && whole(s.outside) && s.outside <= s.read) : false))) {
       return { ok: false, why: 'seats must list each finder seat as {role, surviving}, with read and outside (no more than read) where known' };
     }
-    seats = d.seats.map((s) => ({ role: s.role, surviving: s.surviving, ...('read' in s ? { read: s.read, outside: s.outside } : {}) }));
+    seats = d.seats.map((s) => ({ role: s.role, surviving: s.surviving, ...(typeof s.model === 'string' ? { model: s.model } : {}), ...('read' in s ? { read: s.read, outside: s.outside } : {}) }));
   }
   const { round, reviewer, head, p0, p1, p2, fixed, carried } = d;
   const fingerprint = readFingerprint(d.fingerprint, head);
   const comparison = readComparison(d.comparison);
+  // A miss ends the trial, so a line that garbles one is refused, and its verdict.mjs's own print stands.
+  const light = d.light == null ? null : readLight(d.light);
+  if (d.light != null && !light) return { ok: false, why: 'light must hold seats, both and misses, as verdict.mjs prints them' };
   const review = /^[A-Za-z0-9-]{1,100}$/.test(String(d.review_run ?? '')) ? d.review_run : null;
   return { ok: true, line: { round, reviewer, head, p0, p1, p2, fixed, carried, refuter_vendor: d.refuter_vendor ?? null, ...(codex ? { codex } : {}), ...(seats ? { seats } : {}),
-    ...(shadow ? { shadow_confirmed: d.shadow_confirmed, shadow_missed: d.shadow_missed } : {}), ...(comparison ? { comparison } : {}), ...(review ? { review_run: review } : {}), ...(fingerprint ? { fingerprint } : {}) } };
+    ...(shadow ? { shadow_confirmed: d.shadow_confirmed, shadow_missed: d.shadow_missed } : {}), ...(comparison ? { comparison } : {}), ...(light ? { light } : {}), ...(review ? { review_run: review } : {}), ...(fingerprint ? { fingerprint } : {}) } };
 }
 
 // The line a verdict marker's counts give a round, or null where they do not read: fixed 0, refuter_vendor
@@ -346,7 +359,7 @@ export function recordFindings(state, key, log, run = null, at = new Date().toIS
     for (const l of lines) {
       if (!l.seats) continue;
       const of = l.review_run ? usage.get(l.review_run) : null;
-      l.seats = l.seats.map((s) => ({ ...s, ...Object.fromEntries(['input', 'output', ...SEAT_CACHE].map((k) => [k, of?.get(s.role)?.[k] ?? null])) }));
+      l.seats = l.seats.map((s) => ({ ...s, ...Object.fromEntries(['input', 'output', ...SEAT_CACHE].map((k) => [k, of?.get(s.role)?.[k] ?? (k === 'model' ? s.model : null) ?? null])) }));
     }
     mkdirSync(join(state, 'workers'), { recursive: true });
     const path = findingsPath(state, key);

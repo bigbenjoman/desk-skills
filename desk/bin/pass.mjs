@@ -595,6 +595,7 @@ import {
   leverOnFor,
   leverValueFor,
 } from './lever-pin.mjs';
+import { LIGHT_VALUE } from './lever-registry.mjs';
 import {
   auditWanted,
   auditsIn,
@@ -6778,10 +6779,12 @@ async function preflightStart(t, wt, workerEnv, base, text = null) {
   }
   return pre;
 }
-// The Agent tool alias the ticket's pin's finder-model lever drew, other than its baseline, or null.
+// The Agent tool alias the ticket's pin's finder-model lever drew, other than its baseline, or null: for
+// its sonnet-light value, the alias it moves its reviewers to.
 function startFinder(t) {
   let v = null;
   try { v = leverValueFor('finder-model', t); } catch { /* a mangled pin: the row's finder */ }
+  if (v === LIGHT_VALUE) return 'sonnet';
   return v && v !== E.MODEL_BASELINE && ALIAS.test(v) ? v : null;
 }
 // A start's preflight into its worker's log (worker-cost.mjs logPreflight). A base worker or an audit has

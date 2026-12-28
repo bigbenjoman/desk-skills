@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { scratch } from './scratch.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, BALANCED_TIME, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, decideChoices, startScoped, repoValuesOf } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, BALANCED_TIME, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, decideChoices, startScoped, repoValuesOf, trialArms, trialValues } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, leverRow, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -110,8 +110,16 @@ t('DS-1456 AC12 the note is exported as LOCAL_SHARE_ONLY', LOCAL_SHARE_ONLY, 'lo
 // The finder-model lever: its models against the row's finders, and its precondition on §3b Worker
 // models' finder=.
 const fm = lever('finder-model');
-t('DS-1036 AC3 finder-model carries sonnet and haiku against config, the row\'s finders', `${fm.model} ${fm.values.join(',')} ${fm.baseline} ${fm.baseline === MODEL_BASELINE}`, 'finder config,sonnet,haiku config true');
-t('DS-1000 each model is one the finder= check takes', fm.values.filter((v) => v !== fm.baseline).map((v) => parseWorkerModels(`default finder=${v}`).finder).join(' '), 'sonnet haiku');
+t('DS-1036 AC3 finder-model carries sonnet and haiku against config, the row\'s finders, and sonnet-light', `${fm.model} ${fm.values.join(',')} ${fm.baseline} ${fm.baseline === MODEL_BASELINE}`, 'finder config,sonnet,haiku,sonnet-light config true');
+// DS-2064: sonnet-light is drawn only where the levers row names it, is never set by hand, and one missed bug ends its trial.
+t('DS-2064 a trial naming no arm leaves sonnet-light out', trialValues(fm).join(), 'config,sonnet,haiku');
+t('DS-2064 a trial naming it draws it against config alone', trialValues(fm, trialArms({ arms: { 'finder-model': ['sonnet-light'] } }).arms['finder-model']).join(), 'config,sonnet-light');
+t('DS-2064 a trial naming sonnet and haiku is the one it always was, with no arm set of its own', JSON.stringify(trialArms({ arms: { 'finder-model': ['sonnet', 'haiku'] } }).arms), '{}');
+t('DS-2064 it is not one of the choices set by hand', decideChoices('finder-model').join(), 'config,sonnet,haiku,trial');
+t('DS-2064 AC6 one bug only Opus confirmed reverts the lever at once', fm.trips.some((x) => x.id === 'sonnet-miss' && x.hard), true);
+t('DS-2064 AC7 the levers whose trial changes a review', Object.values(REGISTRY).filter((l) => l.review).map((l) => l.name).join(' '), 'codex review-reuse rereview-seats');
+t('DS-2064 a named_only value that is the baseline fails loading', loadError(without('finder-model', (e) => { e.named_only = ['config']; return e; })), 'lever-registry: lever "finder-model" has "named_only" that is not a list of some of its values but the baseline');
+t('DS-1000 each model is one the finder= check takes', trialValues(fm).filter((v) => v !== fm.baseline).map((v) => parseWorkerModels(`default finder=${v}`).finder).join(' '), 'sonnet haiku');
 t('DS-1000 a lever with no model carries none', 'model' in lever('effort'), false);
 t('DS-1036 a finder model that is no alias fails loading', loadError(without('finder-model', (e) => { e.values = ['config', 'claude-sonnet-5-5']; return e; })), 'lever-registry: lever "finder-model" has finder model "claude-sonnet-5-5"; want an Agent tool alias');
 t('DS-1036 a model kind desk has not got fails loading', loadError(without('finder-model', (e) => { e.model = 'sonnet'; return e; })), 'lever-registry: lever "finder-model" has model "sonnet"; want finder, worker, text or triage');
