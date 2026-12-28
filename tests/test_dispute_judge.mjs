@@ -128,7 +128,7 @@ t('a judge the pass may not call is not called, and the finding escalates', [can
 // The calls themselves, read-only, on a stub spawn.
 const spawned = [];
 const stub = (r) => (cmd, args, opts) => { spawned.push({ cmd, args, cwd: opts.cwd }); return r; };
-t('a Codex judge runs codex-exec.mjs\'s read-only review form in the worktree', [callJudge({ judge: 'codex', prompt: 'p', cwd: '/w', timeout: 60, spawn: stub({ status: 0, stdout: 'RULING: uphold\n' }) }), spawned[0].args.slice(1, 4), spawned[0].cwd], [{ text: 'RULING: uphold\n' }, ['review', '--cd', '/w'], '/w']);
+t('a Codex judge runs codex-exec.mjs\'s read-only review form in the worktree', [callJudge({ judge: 'codex', prompt: 'p', cwd: '/w', timeout: 60, spawn: stub({ status: 0, stdout: 'RULING: uphold\n' }) }), spawned[0].args.slice(1, 5), spawned[0].cwd], [{ text: 'RULING: uphold\n' }, ['review', '--cd', '/w', '--codex-only'], '/w']);
 t('a Codex call that times out gives why', callJudge({ judge: 'codex', prompt: 'p', cwd: '/w', timeout: 60, spawn: stub({ status: 124, stderr: '' }) }), { why: 'the Codex judge gave no answer (timed out after 60s)' });
 t('a Claude judge runs headless with only its read tools', [callJudge({ judge: 'claude', prompt: 'p', cwd: '/w', timeout: 60, spawn: stub({ status: 0, stdout: '{"result": "RULING: escalate"}' }) }), spawned[2].args.slice(spawned[2].args.indexOf('--tools'), spawned[2].args.indexOf('--tools') + 2)], [{ text: 'RULING: escalate' }, ['--tools', 'Read,Grep,Glob']]);
 t('a Claude judge with no login to take it is not called', callJudge({ judge: 'claude', prompt: 'p', cwd: '/w', timeout: 60, login: () => ({ refuse: 'signed out' }), spawn: () => { throw new Error('called'); } }), { why: 'no Claude login could take the judge\'s call (signed out)' });

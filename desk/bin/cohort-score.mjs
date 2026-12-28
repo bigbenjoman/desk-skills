@@ -47,7 +47,7 @@ import { ghPr } from './phase2-metrics.mjs';
 import { STANDING } from './queue-ledger.mjs';
 import { admissionsOf as rowAdmissions, archivedOf, everyTicket, mergedPrs, recordedPr } from './queue-store.mjs';
 import { keyOf, quotaSubscriptions, readBilling, readSnapshots, readingsOf } from './quota-snapshot.mjs';
-import { DATED_EARLIER, read as readLedger } from './ticket-ledger.mjs';
+import { DATED_EARLIER, joinedAs, mergeOf, mergesIn, movesIn, read as readLedger } from './ticket-ledger.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { readSpend, readWindow, runOf, weekReport, weekTo } from './usage-week.mjs';
 
@@ -94,28 +94,6 @@ export const lostBy = ({ events, torn, gaps, missed }) => [...gaps, ...torn].red
   if (!next) return Infinity;
   return events.reduce((at, e) => (e.seq <= after ? Math.max(at, ms(e.at)) : at), Math.max(lost, ms(next.at) + WRITE_LAG_MS));
 }, Math.max(-Infinity, ...missed.map((m) => (Number.isFinite(ms(m.at)) ? ms(m.at) : Infinity))));
-
-// The merge ledger event `e` records, if any. One recorded with no base or no head is a field of the ticket's, not
-// an event of its own.
-const mergeOf = (e) => (e.type === 'merged' ? { ...e.data, at: e.at } : e.data?.fields?.merge);
-
-// Each merge `events` record: [{ key, batch, m, since }], `since` (ms) when the ledger first names its ticket. A
-// ticket's records of one PR are one merge, each given the earliest of their times. One with no PR is left with its
-// `pr` null, never matched to a record by guess, for none says which PR's merge it is (settleUnnamed).
-function mergesIn(events) {
-  const recs = [], since = new Map(), first = new Map();
-  for (const e of events) {
-    if (!e.key) continue;
-    if (!since.has(e.key)) since.set(e.key, ms(e.at));
-    const m = mergeOf(e);
-    if (!m) continue;
-    recs.push({ key: e.key, batch: e.batch, m, since: since.get(e.key) });
-    if (m.pr == null) continue;
-    const was = first.get(`${e.key}\0${m.pr}`);
-    if (!(ms(was) <= ms(m.at))) first.set(`${e.key}\0${m.pr}`, m.at);
-  }
-  return recs.map((r) => (r.m.pr == null ? r : { ...r, m: { ...r.m, at: first.get(`${r.key}\0${r.m.pr}`) } }));
-}
 
 // The merges `events` record with no PR, one a ticket and time: [{ key, since, at (ms) }]. Each may be one that is
 // counted already, or one that is not, made at any time from `since` to `at`, when it was typed. A later PR's merge
@@ -191,34 +169,6 @@ export function settleUnnamed(events, { batches, ghRepo, view }) {
     return [{ ...e, data: { ...e.data, fields } }];
   });
   return { events: [...kept, ...[...read.values()].flat(), ...added], settled: new Set(read.keys()), unsettled };
-}
-
-// What the moves `events` record say of their tickets' admissions: { joined, unadmitted }. A ticket moved to another
-// batch without its PR joins that queue at the time of the move (queue.mjs transfer), which is no admission:
-// `joined` holds each such time, as joinedAs names it. One moved with its PR keeps the time it had. A ticket moved
-// so from a batch the ledger already held, with no admission logged since it last left a queue, had its admission
-// lost: `unadmitted`, [{ key, from, at }], made between those times (ms), for its new row no longer says when.
-const joinedAs = (key, at) => `${key}\0${at}`;
-function movesIn(events) {
-  const joined = new Set(), unadmitted = [], batches = new Set(), held = new Set(), moving = new Map(), left = new Map();
-  for (const e of events) {
-    const { key, type } = e;
-    if (['admitted', 'seeded'].includes(type)) { held.add(key); moving.delete(key); }
-    else if (type === 'archived' || (type === 'moved' && e.data.to == null)) { held.delete(key); left.set(key, ms(e.at)); }
-    else if (type === 'moved') {
-      moving.set(key, !held.has(key) && batches.has(e.data.from));
-      held.add(key);
-    } else if (type === 'legacy_set' && moving.has(key) && e.data.fields.added_at) {
-      // The row as the move wrote it, which names a PR only where the PR went too.
-      if (e.data.fields.result?.pr == null) {
-        joined.add(joinedAs(key, ms(e.data.fields.added_at)));
-        if (moving.get(key)) unadmitted.push({ key, from: left.get(key) ?? ms(events[0].at), at: ms(e.at) });
-      }
-      moving.delete(key);
-    }
-    batches.add(e.batch);
-  }
-  return { joined, unadmitted };
 }
 
 // What the queues of `batches` (mainMerges') hold that ledger `events` do not, since the ledger began: a queue is

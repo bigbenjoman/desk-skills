@@ -1,6 +1,7 @@
 // The needs-you items of a batch's promotion or epic PR, for needs-you.mjs: a red promotion PR
 // (promotionItems), an epic PR out of review tries (epicReviewItems) and one its owner has not moved
 // (ownerItems), and when a batch child's code is out (outAt, which needs-you.mjs exports as its own).
+import { heldOnBase } from './base-fix.mjs';
 import { epicBatch, heldInRepo, promotedAt } from './batch-state.mjs';
 import { andList, timeOf } from './desk-q-model.mjs';
 import { followOnPending } from './harvest.mjs';
@@ -24,7 +25,8 @@ export function outAt(q, t) {
 // A promotion PR still red once its check tries are spent is one `pr` item, `promotion:<n>`, naming the
 // checks it fails and what desk tried. The follow steps of every child merged into the base since the
 // last promotion wait on it reaching the default branch: outAt holds their follow items off the list
-// until it merges, so this item names them and ranks above any follow item, by their count. done
+// until it merges, so this item names them and ranks above any follow item, by their count. It names too the
+// children's PRs held on a check it fails (base-fix.mjs heldOnBase), which are no items of their own. done
 // records nothing: the next pass reads the PR again and clears it once it is not red.
 export const PROMOTION = 'promotion:';
 export function promotionItems(r) {
@@ -34,11 +36,14 @@ export function promotionItems(r) {
   const base = r.q.base ?? 'the base';
   const checks = Array.isArray(red.checks) ? red.checks : [];
   // `why` (base-fix.mjs promotionChecksCall) says how many check tries desk made and how the last ended.
-  const what = `it is ${plainWords(red.why ?? `still red after ${Number(red.tried) || 0} check tries`)}`;
+  const why = plainWords(red.why ?? `still red after ${Number(red.tried) || 0} check tries`);
+  const what = /^still /.test(why) ? `it is ${why}` : why;
+  const held = Object.values(r.q.tickets ?? {}).filter((t) => heldOnBase(t).some((n) => checks.includes(n)));
+  const holds = held.length ? `. It holds ${andList(held.map((t) => `#${t.result.pr} (${t.key})`))}, which the pass updates from ${base} once ${base} passes` : '';
   const waits = follows.length ? `. The follow steps of ${andList(follows)} wait on it reaching the default branch` : '';
-  return [{ r, t: { key: `${PROMOTION}${red.pr}` }, behind: follows.length,
+  return [{ r, t: { key: `${PROMOTION}${red.pr}` }, behind: follows.length + held.length,
     item: { kind: 'pr', promotion: red.pr, head: red.head ?? '', checks,
-      need: `promotion PR #${red.pr} (${base} into the default branch) is red, failing ${andList(checks)}; ${what}, so no more workers go to it. Fix what fails on ${base} and push it, then say done; merging it stays yours${waits}`,
+      need: `promotion PR #${red.pr} (${base} into the default branch) is red, failing ${andList(checks)}; ${what}, so no more workers go to it. Fix what fails on ${base} and push it, then say done; merging it stays yours${holds}${waits}`,
       actions: [['done', 'once it is fixed on the base, the next pass reads its checks again and this item goes while they pass'], ['not-now']],
       since: timeOf(red.since) } }];
 }
