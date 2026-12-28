@@ -15,10 +15,12 @@ import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { holds, writeJsonAtomic } from './dir-lock.mjs';
 import { HEAD_LOCK_WAIT_S, handleRequest, requestStem, runFolder } from './host-actions.mjs';
 import { GOT_LOCK } from './host-head-run.mjs';
 import { isMain } from './is-main.mjs';
+import { groupLeft, processRows } from './worker-stop.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 // How long a job with no pid recorded is taken to be starting.
@@ -35,16 +37,15 @@ const stemOf = (r) => requestStem(r.key, r.head, r.handler);
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 export const spanText = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
 
-// Signals the processes job `rec` left in its group: whether there were any. None is a group from before
-// `bootMs`, when the computer last started, as its number may since be another's.
-function groupSignal(rec, sig, bootMs) {
-  if (!rec.pid || !(rec.spawned > bootMs)) return false;
-  try { process.kill(-rec.pid, sig); return true; } catch { return false; }
+// Ends the process group job `rec` leads. Only for one known to be its own: `left`, or its pid still held.
+function endGroup(rec) {
+  try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* it ended meanwhile */ }
 }
 
 // The job of request { key, head, handler }, or null when none was started: { state: 'running' | 'done' |
 // 'stopped', rec, result (when done), left (when stopped: whether processes of its run are still there) }.
-// A failure whose own code has since been removed (an older release) counts as stopped.
+// A failure whose own code has since been removed (an older release) counts as stopped. One whose processes
+// cannot be read counts as running.
 export function readJob(dir, req, { bootMs = 0, now = Date.now() } = {}) {
   const stem = stemOf(req);
   const rec = readJson(jobPath(dir, stem, 'job.json'));
@@ -54,7 +55,9 @@ export function readJob(dir, req, { bootMs = 0, now = Date.now() } = {}) {
   const result = readJson(jobPath(dir, stem, 'result.json'));
   if (result?.attempt === rec.attempt && (result.ok || result.busy || existsSync(rec.code))) return { state: 'done', rec, result };
   if (live) return { state: 'running', rec };
-  return { state: 'stopped', rec, left: groupSignal(rec, 0, bootMs) };
+  try {
+    return { state: 'stopped', rec, left: !!rec.pid && groupLeft({ id: rec.pid, at: rec.spawned }, processRows(), { bootMs }).length > 0 };
+  } catch { return { state: 'running', rec }; }
 }
 
 // Starts job `rec` as its next attempt, in an empty run folder.
@@ -77,10 +80,17 @@ function startJob(dir, rec) {
 // One pass's step for request { key, head, handler, params }: starts its job, waits on it, or collects it.
 // `opts` is what handleRequest runs it with ({ enabled, repo, base, slug }) and `state` the batch's state
 // folder. A busy lock leaves the request waiting until HEAD_LOCK_WAIT_S has passed since it was first asked.
+// A job asked for with other params (another suite) is never this request's: it is ended, and this one starts.
 // -> { wait: line } while it is still out, or { result }, handleRequest's, with `waited` where it is busy.
 export function jobStep(dir, req, { opts, state, bootMs = 0, now = Date.now() }) {
   const what = `host action ${req.handler}`;
-  const j = readJob(dir, req, { bootMs, now });
+  const found = readJob(dir, req, { bootMs, now });
+  const other = !!found && !isDeepStrictEqual(found.rec.params, req.params);
+  if (other && (found.state === 'running' || found.left)) {
+    if (found.left || (found.rec.pid && holds(found.rec.pid, found.rec.spawned))) endGroup(found.rec);
+    return { wait: `${what} is still out with other parameters, and that run is being ended: this one starts on a later pass` };
+  }
+  const j = other ? null : found;
   const askedMs = j ? Date.parse(j.rec.asked) : now;
   const waitedMs = now - askedMs;
   if (j?.state === 'running') {
@@ -90,7 +100,7 @@ export function jobStep(dir, req, { opts, state, bootMs = 0, now = Date.now() })
   if (j?.state === 'done' && !j.result.busy) return { result: j.result };
   if (j?.state === 'done' && waitedMs >= HEAD_LOCK_WAIT_S * 1000) return { result: { ...j.result, waited: spanText(waitedMs) } };
   if (j?.left) {
-    groupSignal(j.rec, 'SIGTERM', bootMs);
+    endGroup(j.rec);
     return { wait: `${what} was stopped before it finished, and what it left running is being ended: it starts again on a later pass` };
   }
   const stopped = j?.state === 'stopped';
@@ -99,7 +109,7 @@ export function jobStep(dir, req, { opts, state, bootMs = 0, now = Date.now() })
   const lockWait = Math.max(stopped ? RESTART_WAIT_S : 1, Math.ceil(HEAD_LOCK_WAIT_S - waitedMs / 1000));
   try {
     startJob(dir, { key: req.key, head: req.head, handler: req.handler, params: req.params, opts, state, asked: new Date(askedMs).toISOString(),
-      started: new Date(now).toISOString(), attempt: (j?.rec.attempt ?? 0) + 1, deaths, lockWait, code: SELF });
+      started: new Date(now).toISOString(), attempt: (found?.rec.attempt ?? 0) + 1, deaths, lockWait, code: SELF });
   } catch (e) { return { result: { ok: false, handler: req.handler, error: `it could not be started: ${e.message}` } }; }
   return { wait: `${what} ${j ? `started again, as ${stopped ? 'its last run was stopped before it finished' : 'the test lock was busy'}` : 'started'}, in a process of its own` };
 }
@@ -114,7 +124,7 @@ export function sweepJobs(dir, { state, waiting, bootMs = 0, now = Date.now() })
     if (!rec || (rec.state === state ? waiting(rec) : now - Date.parse(rec.started) < KEEP_MS)) continue;
     const j = readJob(dir, rec, { bootMs, now });
     if (!j || j.state === 'running') continue;
-    if (j.left) { groupSignal(rec, 'SIGTERM', bootMs); continue; }
+    if (j.left) { endGroup(rec); continue; }
     try {
       rmSync(runFolder(dir, rec.key, rec.head, rec.handler), { recursive: true, force: true });
       for (const ext of ['result.json', 'log', 'job.json']) rmSync(jobPath(dir, stemOf(rec), ext), { force: true });

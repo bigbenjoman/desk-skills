@@ -126,6 +126,38 @@ t('a paid call is never a job', definitionError({ id: 'x', capability: 'capped-c
   await release();
 }
 
+// A job is only its own request's: one with other params is ended and never answers this one. And a pid
+// another process has since been given is not the job's, so its group is left alone.
+{
+  const release = await holdLock();
+  const sleeper = () => {
+    const p = spawn('sleep', ['600'], { detached: true, stdio: 'ignore' });
+    return { pid: p.pid, gone: new Promise((done) => p.on('exit', () => done(true))) };
+  };
+  const up = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const record = (r, more) => writeFileSync(jobFile(r), JSON.stringify({ ...r, opts, state: S, asked: new Date().toISOString(), started: new Date().toISOString(), attempt: 1, deaths: 0, code: wrapper, ...more }));
+  const a = req('J-5', { handler: 'replay', params: { suite: 'test_a.sh' } });
+  const b = { ...a, params: { suite: 'test_b.sh' } };
+  const old = sleeper();
+  record(a, { pid: old.pid, spawned: Date.now() });
+  t('a run with other params is ended, not waited on as this request', step(b).wait, 'host action replay is still out with other parameters, and that run is being ended: this one starts on a later pass');
+  await old.gone;
+  t('and this request then starts as its own', `${step(b).wait} ${readJob(dir, b).rec.params.suite}`, 'host action replay started, in a process of its own test_b.sh');
+  await until(() => readJob(dir, b)?.state === 'done');
+  record(a, { attempt: 7, pid: 0 });
+  writeFileSync(jobFile(a, 'result.json'), JSON.stringify({ ok: true, handler: 'replay', attempt: 7 }));
+  t('nor does a finished run with other params answer it', `${step(b).wait} ${readJob(dir, b).rec.attempt}`, 'host action replay started, in a process of its own 8');
+
+  const c = req('J-6');
+  const stranger = sleeper();
+  record(c, { pid: stranger.pid, spawned: Date.now() - 3_600_000 });
+  t('a job whose pid is now another process\'s is started again', step(c).wait, 'host action compare-pass started again, as its last run was stopped before it finished, in a process of its own');
+  t('and that process is left alone', up(stranger.pid), true);
+  process.kill(-stranger.pid, 'SIGKILL');
+  await release();
+  await until(() => readJob(dir, c)?.state === 'done');
+}
+
 // An exit 75 of the comparison's own is a result, not a busy lock, and a run past its limit says so.
 {
   const runner = fileURLToPath(new URL('../desk/bin/host-head-run.mjs', import.meta.url));
