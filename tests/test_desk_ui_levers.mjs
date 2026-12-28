@@ -61,13 +61,17 @@ t('overview: its age, 3 minutes after the build', [ov.body.age.state, ov.body.ag
 // AC10: the body is the static page's, byte for byte, so every number and status word is the same.
 t('overview: the body is the static index.html’s', ov.body.body === mainOf(pages['index.html']), true);
 t('overview: the Levers tab counts the levers', ov.body.levers, view.panels.board.levers.length);
-for (const [page, file] of [['levers', 'levers.html'], ['trends', 'trends.html'], ['changes', 'changes.html'], ['lever-preflight', 'lever-preflight.html']]) {
+for (const [page, file] of [['levers', 'levers.html'], ['trends', 'trends.html'], ['trends-ai-agents', 'trends-ai-agents.html'], ['changes', 'changes.html'], ['lever-preflight', 'lever-preflight.html']]) {
   const r = await get(`/api/levers/${page}`);
   t(`${page}: the body is the static ${file}’s`, r.status === 200 && r.body.body === mainOf(pages[file]), true);
 }
 const lever = await get('/api/levers/lever-preflight');
 t('a lever: titled by its name, with the crumb’s badges', [lever.body.title, lever.body.crumb.name, /Kept/.test(lever.body.crumb.badges)], ['preflight', 'preflight', true]);
 t('a lever the view does not have: 404', (await get('/api/levers/lever-nope')).status, 404);
+const oneRepo = await get('/api/levers/trends-ai-agents');
+t('DS-2033 AC2 one repo’s trends: under the Trends tab, its own slice', [oneRepo.body.tab, oneRepo.body.slice.repo, oneRepo.body.slice.coverage.shipments], ['trends', 'ai-agents', 9]);
+const noRepo = await get('/api/levers/trends-nope');
+t('DS-2033 a repo the view does not have: 404', [noRepo.status, noRepo.body.error.message], [404, 'desk has no repo named nope.']);
 t('a page name that is no page: 404', (await get('/api/levers/..%2Fview')).status, 404);
 
 // ---- AC8 (A, B): late and out of date, as the static page's banner words them
