@@ -3928,6 +3928,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     // #1599: a checker that could not read the evidence; once, it waits on the next pass's retry.
     'K-17': merged(107, 5, { follow_on: [CI], follow_checks: [failed(107, { result: 'unchecked', found: 'could not read the run', tried: 'gh run view 9: denied' })] }),
     'K-18': merged(108, 5, { follow_on: [CI], follow_checks: [failed(108, { result: 'unchecked', found: 'could not read the run', tried: 'gh run view 9: denied', retried: true })] }),
+    // DS-2024: no verdict once (long after it fell due), no verdict twice, and a report still running.
+    'K-19': merged(109, 300, { follow_on: [CI], follow_checks: [failed(109, { result: 'unchecked', found: 'the follow-step checker gave no output', tried: 'x' })] }),
+    'K-20': merged(110, 300, { follow_on: [CI], follow_checks: [failed(110, { result: 'unchecked', found: 'the follow-step checker gave no FOLLOW_RESULT: line', tried: 'a checker started 2026-12-21T10:00:00.000Z, which ended saying "Step 0 is not judged yet"', retried: true })] }),
+    'K-21': merged(111, 300, { follow_on: [CI], follow_run: { ...run(50), report: 'phase0-report --days 7' } }),
+    'K-22': merged(112, 300, { follow_on: [CI], follow_checks: [failed(112, { found: 'the follow-step checker gave no FOLLOW_RESULT: line' })] }),
   } });
   const byKey = () => Object.fromEntries(N.collect({ word: 'follow798' }).items.filter((i) => i.kind === 'follow').map((i) => [i.t.key, i]));
   // A checker's step is an item of its own, keyed by the ticket and the step.
@@ -3952,6 +3957,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('#1599 AC3 could not check a second time, it is listed as that, with what was tried, not as failed',
     (checked(g, 'K-18')[0]?.need ?? '').replace(/^.*? or less\. /, ''),
     'A follow-step checker could not check it, twice: could not read the run (tried: gh run view 9: denied; evidence: https://github.com/acme/x/actions/runs/9). Then say done.');
+  t('DS-2024 a step with no verdict once, or whose report is running, stays desk\'s', ['K-19', 'K-21'].map((k) => checked(g, k).length).join(), '0,0');
+  t('DS-2024 AC6 a step with no verdict twice is listed as could not check, with what was tried, never as failed',
+    (checked(g, 'K-20')[0]?.need ?? '').replace(/^.*? or less\. /, ''),
+    'A follow-step checker could not check it, twice: the follow-step checker gave no FOLLOW_RESULT: line (tried: a checker started 2026-12-21T10:00:00.000Z, which ended saying "Step 0 is not judged yet"; evidence: https://github.com/acme/x/actions/runs/9). Then say done.');
+  t('DS-2024 AC7 one an older release recorded as failed for want of a verdict is not said to have failed', /it failed/.test(checked(g, 'K-22')[0]?.need ?? ''), false);
   t('DS-798 AC3 a step carrying a person-step label is listed as today', /Check: needs-ben: read audit\.jsonl/.test(g['follow:K-3']?.need ?? ''), true);
   t('DS-798 AC4 a step the classifier cannot tell is runnable is listed as today', /Check: check the invoice totals look right\. Then say done\.$/.test(g['follow:K-4']?.need ?? ''), true);
   t('DS-798 a runnable step no checker ran once the wait is over is listed, saying so',
@@ -7501,6 +7511,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   }
   if (kr) { const ri = NY.codexRefusedItem(kr, { at: null, policy: 'p.mjs', why: 'w', fix: null, text: 'p.mjs refused the Codex call: w; arguments: exec' }); SEEN.push({ r: ri.r, t: ri.t, ...ri.item }); }
   if (kr) { const hi = NY.triageRouteItem(kr, { at: null, route: 'Claude work', why: 'it is signed out', fix: 'Sign it in' }); SEEN.push({ r: hi.r, t: hi.t, ...hi.item }); }
+  if (kr) { const oi = NY.routeHoldItem(kr, 'claude-1', { label: 'Claude work', reason: 'w', since: null }, [['K-1', { batch: null }]]); SEEN.push({ r: oi.r, t: oi.t, ...oi.item }); }
   const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)|its text was not recorded/;
   const SETTLES = ['fix', 'reply', 'accept', 'hand'];
   // done names what desk reads, or that it reads nothing, and what follows when the step does not show.
@@ -7536,6 +7547,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'login-owner': 'saying whose each Claude account is, which only the person knows',
     'codex-stop': 'checking a Codex login\'s settings and removing the file that blocks it',
     'triage-route': 'signing a coding login in, or choosing another subscription',
+    'route-hold': 'putting a subscription, its model or its config row right',
     'repair-wait': 'a repair slot freeing, which desk waits on',
     reviewer: 'fixing the review account',
     ticketless: 'merging or closing a PR desk did not open',
@@ -7586,8 +7598,8 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
       'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr'],
   };
-  // login-trust, login-owner, codex-stop and triage-route are built from their builders above, in either part.
-  BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route');
+  // login-trust, login-owner, codex-stop, triage-route and route-hold are built from their builders above, in either part.
+  BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route', 'route-hold');
   // A usage hold is the list's note, never an item (DS-1300), so collect lists no item of its kind.
   const NOT_LISTED = ['usage'];
   t(`DS-1521 AC5 part ${PART} builds every kind it lists (it built ${[...kinds].sort().join(', ')})`, BUILT[PART].filter((k) => !kinds.has(k)).join(), '');
