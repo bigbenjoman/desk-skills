@@ -2,8 +2,11 @@
 // 1M (as desk-handoff.py's default_1m reads them), and any other model has the window the file's
 // context_tokens records for it under `<provider>/<model>` (a Codex model as `codex/<model>`), or none.
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const FILE = JSON.parse(readFileSync(new URL('./model-windows.json', import.meta.url), 'utf8'));
+// By path: Vite, which runs the desk app's tests, turns a `new URL` of a file beside this one into a web address.
+const FILE = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'model-windows.json'), 'utf8'));
 const DEFAULT_1M_SINCE = FILE.default_1m_since;
 export const SMALL_WINDOW = 200_000;
 export const LARGE_WINDOW = 1_000_000;
