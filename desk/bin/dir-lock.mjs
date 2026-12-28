@@ -6,7 +6,8 @@
 //   import { tryLock, lock, unlock, withDirLock, lockPid, alive } from './dir-lock.mjs'
 //   tryLock(dir)                                         -> true once taken, else the holder's pid (or null)
 //   isHeld(dir, { maxAgeMs })                            -> whether tryLock would find it held, taking nothing
-//   lock(dir, { waitMs, pollMs, maxAgeMs, timeout })     -> returns once held, or throws timeout(pid)
+//   lock(dir, { waitMs, pollMs, maxAgeMs, cmd, timeout }) -> returns once held, or throws timeout(pid)
+//   lockHolder(dir)                                      -> { pid, heldMs, cmd } of its holder
 //   unlock(dir?)                                         -> lets go of dir, or of every lock this process holds
 //   withDirLock(dir, fn, opts)                           -> fn()'s result, the lock held around it (lock()'s opts)
 //   tryLockFile(file, fields) / unlockFile(file?)        -> the same, for a lock that is a {pid} JSON file
@@ -29,7 +30,13 @@ export const pidStartMs = (pid) => {
 };
 // A live pid is still not the holder when its process started after the lock was taken: after a
 // reboot the dead holder's pid can belong to another process. `sinceMs` is when the lock was taken.
-const reused = (pid, sinceMs) => { const s = sinceMs ? pidStartMs(pid) : null; return s != null && s > sinceMs + 1_000; };
+// No process can have started over a second after a lock taken less than a second ago, so such a lock is
+// answered without a ps: takers polling a lock that is let go within the second start none.
+const reused = (pid, sinceMs) => {
+  if (!sinceMs || Math.abs(Date.now() - sinceMs) < 1_000) return false;
+  const s = pidStartMs(pid);
+  return s != null && s > sinceMs + 1_000;
+};
 // `pid` still holds a lock taken at `sinceMs` (null when unknown): it runs, and is the process that took it.
 export const holds = (pid, sinceMs) => alive(pid) && !reused(pid, sinceMs);
 export const pidFileMs = (dir) => { try { return statSync(join(dir, 'pid')).mtimeMs; } catch { return null; } };
@@ -77,10 +84,24 @@ function clearStale(dir, isStale = () => stale(dir)) {
 // Whether `dir` is held now, read without taking it: by tryLock's rule, a stale lock is free.
 export const isHeld = (dir, { maxAgeMs = 0 } = {}) => existsSync(dir) && !stale(dir, lockPid, 60_000, maxAgeMs);
 
+// Who holds `dir` now: { pid, heldMs, cmd }, heldMs since its pid was written and cmd what its holder
+// wrote it runs (tryLock's `cmd`), each null where it cannot be read. Read again where the lock changed
+// hands meanwhile (twice more at most), so one holder's time and command never go with another's pid.
+export function lockHolder(dir) {
+  for (let i = 0; ; i++) {
+    const pid = lockPid(dir), at = pidFileMs(dir);
+    let cmd = null;
+    try { cmd = readFileSync(join(dir, 'cmd'), 'utf8').trim() || null; } catch { /* none written */ }
+    const now = lockPid(dir);
+    if (pid != null && now === pid && pidFileMs(dir) === at) return { pid, heldMs: at == null ? null : Math.max(0, Date.now() - at), cmd };
+    if (i >= 2) return { pid: now, heldMs: null, cmd: null };
+  }
+}
+
 // Takes `dir` without waiting: true once taken, else the holder's pid (null when it has written none
 // yet). A stale lock is cleared and taken; one another taker is clearing counts as held. maxAgeMs as
-// for stale.
-export function tryLock(dir, { maxAgeMs = 0 } = {}) {
+// for stale. `cmd`, where given, is written beside the pid for lockHolder.
+export function tryLock(dir, { maxAgeMs = 0, cmd = null } = {}) {
   mkdirSync(dirname(dir), { recursive: true });
   const isStale = () => stale(dir, lockPid, 60_000, maxAgeMs);
   for (;;) {
@@ -88,6 +109,7 @@ export function tryLock(dir, { maxAgeMs = 0 } = {}) {
       mkdirSync(dir);
       writeFileSync(join(dir, 'pid'), `${process.pid}\n`);
       held.add(dir);
+      if (cmd) try { writeFileSync(join(dir, 'cmd'), `${cmd}\n`); } catch { /* it only names the holder */ }
       return true;
     } catch (e) { if (e.code !== 'EEXIST') throw e; }
     if (!(isStale() && clearStale(dir, isStale))) return lockPid(dir);
@@ -95,11 +117,11 @@ export function tryLock(dir, { maxAgeMs = 0 } = {}) {
 }
 
 // Takes `dir`, trying every pollMs and waiting up to waitMs; past it, throws timeout(pid) (pid null when
-// none is written yet).
-export function lock(dir, { waitMs = 10_000, pollMs = 50, maxAgeMs = 0, timeout = (pid) => new Error(`${dir} is locked by pid ${pid ?? '?'} past the ${waitMs / 1000}s wait`) } = {}) {
+// none is written yet). `cmd` is tryLock's.
+export function lock(dir, { waitMs = 10_000, pollMs = 50, maxAgeMs = 0, cmd = null, timeout = (pid) => new Error(`${dir} is locked by pid ${pid ?? '?'} past the ${waitMs / 1000}s wait`) } = {}) {
   const until = Date.now() + waitMs;
   for (;;) {
-    const got = tryLock(dir, { maxAgeMs });
+    const got = tryLock(dir, { maxAgeMs, cmd });
     if (got === true) return;
     if (Date.now() >= until) throw timeout(got);
     sleepSync(pollMs);
