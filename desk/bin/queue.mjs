@@ -610,8 +610,8 @@ function refuseHeldWriter(t, key) {
 }
 // What a paused worker's worktree keeps when requeue sends it to a fresh session: committed, as stop
 // commits it; but an unfinished fix try's is left as it is, so the try spawns over its interrupted
-// worker's changes at the head that worker left (pass.mjs busyWorktree), where a commit of them would
-// read as work no worker of it made and hold the try. The pass records the head a worker left
+// worker's changes at the head that worker left (pass/spawn-handlers.mjs busyWorktree), where a commit of them
+// would read as work no worker of it made and hold the try. The pass records the head a worker left
 // (worker_head) when it finds it exited; one this requeue ended live (endedLive) may have committed
 // since, so its head is recorded here. A worker that had already exited keeps the pass's record: a
 // commit made since is not its.
@@ -1241,8 +1241,8 @@ function commitStopped(wt, key, branch, why = 'queue.mjs stop ended its worker')
 }
 
 // The commit keepPaused made (commitStopped's result `c`), pushed to origin, so the next spawn finds its
-// branch level with origin: one ahead of it is held as work origin lacks (pass.mjs busyWorktree,
-// batch-state gitHold), and the ticket stalls until a person pushes. Only that commit, only to the
+// branch level with origin: one ahead of it is held as work origin lacks (pass/spawn-handlers.mjs
+// busyWorktree, batch-state gitHold), and the ticket stalls until a person pushes. Only that commit, only to the
 // ticket's own branch (`branch`, the one its worker's push grant names), and only where origin's copy
 // of that branch is the commit's parent: one never pushed holds nothing back (its next worker pushes
 // it), and earlier commits origin lacks are its worker's, never published here. The push is a

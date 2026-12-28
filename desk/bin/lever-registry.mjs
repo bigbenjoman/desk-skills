@@ -236,7 +236,7 @@ export const ENTRIES = Object.freeze({
     preconditions: [],
   },
   // Every start of a ticket on each model in place of §3b Worker models' standard and high models
-  // (`config`), its Stage 7 text model and its finders' left as they are (pass.mjs startModel). A model
+  // (`config`), its Stage 7 text model and its finders' left as they are (pass/start-checks.mjs startModel). A model
   // the CLI cannot start on, or an endpoint model whose endpoint refuses the start, runs the start on the
   // row's model instead, recorded as model_fallback. Its mechanism weighs the worker starts it governs,
   // by the stage each started at (`starts`: every start a worker makes, the build, a fresh session at any
@@ -246,7 +246,7 @@ export const ENTRIES = Object.freeze({
     layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE, bands: ['XS', 'S'],
     mechanism: Object.freeze({ ...metric('worker-stage dollars per merged ticket', 0.15), starts: WORKER_STARTS }),
     trips: [POST_MERGE_REVERT, AUDIT_P0],
-    code: [code('desk/bin/pass.mjs', 'startModel')],
+    code: [code('desk/bin/pass/start-checks.mjs', 'startModel')],
     preconditions: [
       Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'the model is set on the local claude launch; a cloud worker never takes it' }),
       Object.freeze({ id: 'worker-model', not: WORKER_MODELS, status: 'workers already on a tried model', why: `§3b Worker models already runs its standard workers on one of ${WORKER_MODELS.join(', ')}, so that value would be the baseline` }),
@@ -254,7 +254,7 @@ export const ENTRIES = Object.freeze({
   },
   // A ticket's Stage 7 start, which writes its PR and ticket comment, on each model in place of §3b
   // Worker models' `text=` (`config`; the start's own tier with none), at `high` effort, every other start
-  // left as it is (pass.mjs textModel). A model the CLI cannot start on runs the start on the row's
+  // left as it is (pass/start-checks.mjs textModel). A model the CLI cannot start on runs the start on the row's
   // instead, recorded as model_fallback. Weighed on the Stage 7 starts' dollars, with the redo guardrail
   // counting each later start that wrote the PR's text or a ticket comment again (rework.mjs stage7Of).
   'text-model': {
@@ -262,7 +262,7 @@ export const ENTRIES = Object.freeze({
     mechanism: metric('Stage 7 dollars per ticket', null),
     rows: 'tickets that ran Stage 7',
     trips: [POST_MERGE_REVERT, AUDIT_P0],
-    code: [code('desk/bin/pass.mjs', 'textModel')],
+    code: [code('desk/bin/pass/start-checks.mjs', 'textModel')],
     preconditions: [
       Object.freeze({ id: 'worker-location', want: 'local', status: 'Stage 7 runs in the cloud', why: 'the model is set on the local claude launch; a cloud session runs Stage 7 on its own model' }),
       Object.freeze({ id: 'worker-text-model', not: TEXT_MODELS, status: 'Stage 7 already on a tried model', why: `§3b Worker models already runs Stage 7 on one of ${TEXT_MODELS.join(', ')}, so that value would be the baseline` }),

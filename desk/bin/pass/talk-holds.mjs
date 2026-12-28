@@ -57,7 +57,7 @@ export function writerHold(t, { state, bootMs, rows }) {
 // registry names). Checked under the claim lock desk-ui takes to put a conversation or a skill there
 // (desk-ui-sessions.mjs claimLock), so one started since the spawn loop's check either holds it here,
 // and the worker waits as the loop's hold does, or finds the worker running and works in a copy or is
-// refused, `hold(key, talk, cause)` (pass.mjs holdForTalk) saying why. -> record()'s result, or 'held'
+// refused, `hold(key, talk, cause)` (pass/spawn-handlers.mjs holdForTalk) saying why. -> record()'s result, or 'held'
 export function recordUnlessTalk(key, wt, record, hold) {
   const dir = claimLock(HOME, wt);
   let talk = null, cause = 'step';

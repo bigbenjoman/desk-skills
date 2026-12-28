@@ -39,7 +39,7 @@ export const EVIDENCE_VERSION = 1;
 export const MAX_LINE_BYTES = 2048;
 export const MAX_FILE_BYTES = 1 << 20;
 export const UNKNOWN = 'unknown';
-// `fresh` only for pass.mjs's startsFresh; `restarted` is Stage 0 with a PR, session or login move behind it.
+// `fresh` only for pass/spawn-handlers.mjs startsFresh; `restarted` is Stage 0 with a PR, session or login move behind it.
 // `no_code` is a fix try told to change no code (CODELESS), whatever its start path calls it.
 export const NO_CODE = 'no_code';
 export const KINDS = Object.freeze(['fresh', 'fix', NO_CODE, 'resumed', 'restarted']);

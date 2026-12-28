@@ -1,7 +1,7 @@
 // A key in a finished worker's transcript: workers hold no key, so one in a session's log
 // means a key reached it somewhere desk did not strip. The pass reads each worker's stream-json log
-// when it finds the worker exited (pass.mjs recordWorkerHead), or ends a blind audit or shadow review,
-// before its worktree is removed (pass.mjs endReview), and a session whose log holds a key
+// when it finds the worker exited (pass/spawn-handlers.mjs recordWorkerHead), or ends a blind audit or
+// shadow review, before its worktree is removed (its endReview), and a session whose log holds a key
 // gets one security ask on needs-you naming the session, its ticket, each key's prefix and the command
 // that printed it (transcriptSources, by its program and flags only), with the program or file the key sat
 // in where the output shows it (keyOrigins): never more of a key than its prefix, so the ask itself is safe

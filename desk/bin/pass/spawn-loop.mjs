@@ -42,7 +42,7 @@
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
 //   file-budget {key}    -> true where a file it names is at its per-file budget, counting the tickets
 //                           running now, those started earlier this pass included (pass.mjs collidesWithRunning)
-//   fix-try-stale {key}  -> true where its fix try ended with no worker (pass.mjs fixTryStale)
+//   fix-try-stale {key}  -> true where its fix try ended with no worker (pass/spawn-handlers.mjs fixTryStale)
 //   shipped {key}        -> { pr, branch, mergedAt } or { jira: true } where it shipped outside its worker, else null
 //   fresh {key}          -> true where it starts from Stage 0, with no session, fix try or PR in this repo behind it
 //   placement {key}      -> its triage record's placement in another repo, or null
@@ -211,7 +211,7 @@ export function* decideSpawn(s) {
   const needs = fresh ? yield { type: 'rows-needed', key } : null;
   if (needs) return yield { type: 'park-ask', key, act: 'setup', line: needs };
   // Held without taking a slot: another ticket may spawn in its place. `busy` is { why, cause }: the hold,
-  // and whose it is (pass.mjs busyWorktree).
+  // and whose it is (pass/spawn-handlers.mjs busyWorktree).
   const busy = yield { type: 'busy', key };
   if (busy) {
     yield { type: 'busy-held', key, cause: busy.cause };

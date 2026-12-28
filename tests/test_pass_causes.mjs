@@ -122,23 +122,24 @@ t('DS-1192 AC5 every phase\'s report action goes through the cause router', /rep
     causeOf(/sayWait\('rerun', `cloud sessions: what was ended could not be recorded/), 'rerun');
   // A worktree hold: the person's step, but a §3 row that is not yes (grant) and a wait on the preview slot.
   // null where no hold line matches; a hold naming no cause takes worktreeHold's default, step.
+  const HOLDS = src['pass/spawn-handlers.mjs'];
   const holdCause = (re) => {
-    const l = src['pass.mjs'].split('\n').find((x) => /return worktreeHold\(/.test(x) && re.test(x));
+    const l = HOLDS.split('\n').find((x) => /return worktreeHold\(/.test(x) && re.test(x));
     return l == null ? null : /, '([a-z-]+)'\);$/.exec(l)?.[1] ?? 'step';
   };
-  t('DS-1192 worktreeHold\'s default cause is step', /const worktreeHold = \(why, cause = 'step'\)/.test(src['pass.mjs']), true);
+  t('DS-1192 worktreeHold\'s default cause is step', /const worktreeHold = \(why, cause = 'step'\)/.test(HOLDS), true);
   t('DS-1192 a worktree held by its last worker\'s commits that §3 git-push keeps the pass from pushing is said as a grant', holdCause(/config §3 git-push is/), 'grant');
   t('DS-1192 one whose push waits on the preview slot waits on nobody', holdCause(/the pass's push of them \$\{slot\.wait\}/), 'slot');
   // DS-749: a worktree another process works in is said by userHold (pass/talk-holds.mjs), whose why busyWorktree holds on.
   t('DS-1192 one another process works in is the person\'s step',
-    [/is the working directory of \$\{usersText\(users\)\}/.test(src['pass/talk-holds.mjs']), /const talk = conversationHold\(wt\) \?\? userHold\(wt\);/.test(src['pass.mjs']), holdCause(/return worktreeHold\(talk\);/)].join(' '),
+    [/is the working directory of \$\{usersText\(users\)\}/.test(src['pass/talk-holds.mjs']), /const talk = conversationHold\(wt\) \?\? userHold\(wt\);/.test(HOLDS), holdCause(/return worktreeHold\(talk\);/)].join(' '),
     'true true step');
-  const refused = src['pass.mjs'].split('\n').filter((l) => /return worktreeHold\(.*was refused/.test(l));
+  const refused = HOLDS.split('\n').filter((l) => /return worktreeHold\(.*was refused/.test(l));
   // Three: the lease push of a rebased head, the plain push of a rebased head with origin's automatic merges merged in (DS-1428), and the plain push.
   t('DS-1192 a refused push of its last worker\'s commits, with a lease or without, is said by why it was refused',
     j([refused.length, refused.every((l) => /, pushCause\((forced|plain|pushed)\)\);$/.test(l))]), j([3, true]));
   t('DS-1192 one that got no answer or a 5xx is a re-run, as the next pass pushes again; any other refusal is the person\'s step',
-    /const pushCause = \(r\) => \(r\.unreached \|\| transientPush\(r\.out\) \? 'rerun' : 'step'\);/.test(src['pass.mjs']), true);
+    /const pushCause = \(r\) => \(r\.unreached \|\| transientPush\(r\.out\) \? 'rerun' : 'step'\);/.test(HOLDS), true);
 }
 t('DS-1192 AC5 said through its cause, a timer line never reaches the person', listOf('timer'), 'waits');
 

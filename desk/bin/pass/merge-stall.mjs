@@ -390,8 +390,8 @@ export const mergeStallItems = (batches) => batches.filter((b) => !b.error && b.
 // The sync tries of the PR next to merge (spawn-order.mjs syncTryNext) that could start and have waited
 // STALL_MS since the driver asked for them (`base_sync.at`): -> [{ key, pr, since, line }]. `holders` names
 // what fills the slots (none where one is free); a ticket of `tickets` is said with its stage. `heldBy(t)`
-// is what else holds `t`, or null. `busyBy(t)` is why this pass passed `t` over for its worktree (pass.mjs
-// busyWorktree), or null: that is then the cause, and the slots, which it would not have taken, are not
+// is what else holds `t`, or null. `busyBy(t)` is why this pass passed `t` over for its worktree
+// (pass/spawn-handlers.mjs busyWorktree), or null: that is then the cause, and the slots, which it would not have taken, are not
 // named, nor are they for one waiting for its subscription's credit. Such a wait accounts for its PR: it is
 // no stall of the driver's.
 export function syncWaits({ tickets, holders = [], heldBy = () => null, busyBy = () => null, now = Date.now() }) {

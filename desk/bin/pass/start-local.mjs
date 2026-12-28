@@ -642,7 +642,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   // A Stage 7 session runs on §3b Worker models' text model where one is set, which the worker-model
   // lever leaves alone; the tier is kept, so a requeue raises the same tier it would have.
   const tier = tierFor(t);
-  // The text-model lever moves it, where the ticket's pin carries one (pass.mjs textModel).
+  // The text-model lever moves it, where the ticket's pin carries one (pass/start-checks.mjs textModel).
   const text = stage === '7' && models.text;
   const tierBase = models[tier];
   const drawn = stage === '7' ? textModel(t, tierBase) : null;

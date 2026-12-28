@@ -14,8 +14,8 @@
 //   held_by  { KEY: reason } for each ticket the pass held: `collision` for one behind a running
 //            ticket's files, `priority` for one held behind a higher priority, else the hold that kept
 //            an eligible ticket unspawned (memory, lock, usage), `worktree` for one whose worktree is in
-//            use and `preview-build` for one whose push waits on the preview-build slots (pass.mjs
-//            busyWorktree), `other` for any other spawn hold, `slots` where the worker slots were full,
+//            use and `preview-build` for one whose push waits on the preview-build slots
+//            (pass/spawn-handlers.mjs busyWorktree), `other` for any other spawn hold, `slots` where the worker slots were full,
 //            `archive` for a fix try waiting for the person to archive its cloud PR's session
 //   priority { KEY: the higher key } for each ticket held behind a higher priority, which desk-q names
 //   cap      { config, effective, why }: the repo's worker cap from config §3b, and the cap this pass ran
@@ -71,7 +71,7 @@ export const IDLE_SHARE = 0.25;
 export const HOLD_REASONS = ['collision', 'memory', 'lock', 'usage', 'priority', 'worktree', 'preview-build'];
 // The holds the pass places on every eligible ticket it left unspawned (`why`).
 const PASS_WIDE = ['memory', 'lock', 'usage'];
-// The hold reason of a ticket its worktree held (pass.mjs busyWorktree's cause): `slot` is the push of
+// The hold reason of a ticket its worktree held (pass/spawn-handlers.mjs busyWorktree's cause): `slot` is the push of
 // its last worker's commits waiting on the preview-build slots, any other cause the worktree itself.
 export const busyReason = (cause) => (cause === 'slot' ? 'preview-build' : 'worktree');
 
