@@ -1430,6 +1430,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'full-lint|4|Full lint before push', // DS-1644
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'shadow-hold-limit|3b|Shadow review hold limit', // DS-1516
+    'conflict-carry|3b|Carry P2s after a conflict', // DS-2055
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
     'ask-gate|3b|Ask gate', // DS-1101
@@ -1477,6 +1478,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
     'recheck-base|4|Re-check on a newer base', // DS-1527: the merge driver's re-check reads it
     'fix-repeat-stop|3b|Stop a repeated fix try', // DS-1833: the fix tries step reads it
+    'second-rerun-skip|3b|Skip a second rerun that would repeat', // DS-2059: second-rerun.mjs reads it
     'fix-try-wake|3b|Fix try: wake its batch', // the end of a pass reads it
     'route-hold|3b|Hold a refused route', // DS-2053: pass/route-holds-run.mjs reads it
     'unblock-pass|3b|Unblock pass', 'unblock-idle-passes|3b|Unblock pass: idle passes',
