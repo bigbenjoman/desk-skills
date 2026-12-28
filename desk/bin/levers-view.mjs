@@ -37,7 +37,7 @@ import { HOME, BATCHES_DIR, codingPinOf, configuredRepos, deskConfigRoot, isNone
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, armOn, decideChoices, drawWords, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, stopsArms, trialArms, trialValues, unassignableText } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, BALANCED_TIME, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, armOn, decideChoices, drawWords, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, stopsArms, trialArms, trialValues, unassignableText } from './lever-registry.mjs';
 import { parseBaseline, resultsPath } from './bench-report.mjs';
 import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
@@ -45,7 +45,7 @@ import { recordBroken } from './levers-refresh.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
-import { REVIEW_LEVER, armStops, codingWhy, harmHeld, leverStatesIn, pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
+import { REVIEW_LEVER, TRIAGE_LEVER, armStops, codingWhy, harmHeld, laneStop, leverStatesIn, pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
@@ -143,6 +143,11 @@ export function timeView(t, minN) {
     hours: t.hours ?? null, excluded: t.n?.excluded ?? null };
   if (n == null || n < minN) return { ...out, verdict: null, label: tooEarly(n, minN) };
   if (lo == null || hi == null) return { ...out, verdict: null, label: 'no interval recorded' };
+  // An estimate on the balanced time test (levers-evaluate.mjs timeEstimate) is worded by its probability of being slower.
+  if (t.test === 'balanced') {
+    if (t.p_slower == null) return { ...out, verdict: null, label: 'no interval recorded' };
+    return t.p_slower >= BALANCED_TIME.probability ? { ...out, verdict: 'likely_slower', label: `likely over ${Math.round((margin - 1) * 100)}% slower` } : { ...out, verdict: 'not_likely_slower', label: `not shown to be over ${Math.round((margin - 1) * 100)}% slower` };
+  }
   return hi < margin ? { ...out, verdict: 'not_slower', label: 'no slower than off' } : { ...out, verdict: 'cant_rule_out_slower', label: "can't rule out slower" };
 }
 
@@ -573,7 +578,8 @@ function decisionView({ e, before, all, repo, base }) {
   return {
     reason_code: e.reason_code ?? null, ticket: e.ticket ?? off?.ticket ?? null,
     turned_off: off ? { at: off.at, to: off.to } : null,
-    step: step ? { step: step[1], exit: Number(step[2]) } : null,
+    // A recount's question is about the evidence, not about the step that turned the lever off.
+    step: step && e.reason_code !== 'recount_review' ? { step: step[1], exit: Number(step[2]) } : null,
     evidence: file ? { file: file.startsWith(base) ? file.slice(base.length) : file, line: e.evidence_line ?? off?.evidence_line ?? null } : null,
     reverts, freezes_next: revertTarget(reverts) === 'frozen',
     min: DECISION_RULE.min_per_arm[reg.layer] ?? null, baseline: isValued(reg) ? reg.baseline : null,
@@ -589,6 +595,47 @@ function decisionView({ e, before, all, repo, base }) {
 }
 const ACCEPT_RESET = 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset';
 const recountTrial = (e) => e.reason_code === 'recount_review' && TESTING_STATES.includes(e.lever_state);
+
+// What the daily evaluation last found for the lever or pair that needs-you item `a` names in repo `r`, from
+// the newest row that weighed it: { check: { at, decision, reason } }. A lever testing more than two arms adds
+// `arms`, each arm's own newest result: { arm, baseline: true } for its baseline, else { arm, at, decision,
+// reason }, `decision` `stopped` for one stopped for harm and null for one no evaluation has weighed.
+function latestCheck(r, a, events) {
+  const name = a.pair ?? a.lever;
+  const rows = r.evals.rows.filter((e) => evaluatedIn([e], name) && !Number.isNaN(Date.parse(e.at))).sort((x, y) => Date.parse(x.at) - Date.parse(y.at)).reverse();
+  const found = (e, d) => ({ at: e.at, decision: d.decision ?? null, reason: d.reason ?? reasonWording(d.reason_code) });
+  const out = rows.length ? { check: found(rows[0], rows[0]) } : {};
+  const reg = REGISTRY[name];
+  const drawn = isValued(reg) ? trialValues(reg, trialArms({ arms: rowArms(r.items ?? []) }).arms[name]) : [];
+  if (drawn.length <= 2) return out;
+  const stops = stopsArms(reg) ? armStops(events, name, leverStatesIn(events)) : new Map();
+  return { ...out, arms: drawn.map((arm) => {
+    if (arm === reg.baseline) return { arm, baseline: true };
+    const stop = stops.get(arm);
+    const e = rows.find((x) => x.values?.[arm] && (!stop || x.eval_id === stop.eval_id));
+    if (stop) return { arm, at: stop.at, decision: 'stopped', reason: e?.values[arm].reason ?? stop.reason ?? null };
+    return { arm, ...(e ? found(e, e.values[arm]) : { at: null, decision: null, reason: null }) };
+  }) };
+}
+
+// One card for each lever, or pair trial, a repo's open needs-you items `asks` (oldest first) name: its newest
+// item, every choice any of them offers once, `since` its oldest was asked, `asks` each question newest first,
+// and what `checked(item)` adds. An item naming neither (a log that cannot be read) is a card of its own.
+function leverCards(asks, checked) {
+  const by = new Map();
+  for (const a of asks) {
+    const k = a.pair ?? a.lever ?? a;
+    by.set(k, [a, ...(by.get(k) ?? [])]);
+  }
+  return [...by.values()].map((open) => {
+    const [a] = open;
+    if (a.pair == null && a.lever == null) return a;
+    return {
+      ...a, since: open.at(-1).at, choices: [...new Map(open.flatMap((x) => x.choices ?? []).map((c) => [c.command, c])).values()],
+      asks: open.map(({ at, reason_code, text, ticket, step, evidence }) => ({ at, reason_code, text, ticket, step, evidence })), ...checked(a),
+    };
+  });
+}
 
 // Each lever's latest state change in a repo's log `rows`: lever -> event.
 function latestChanges(rows) {
@@ -632,6 +679,7 @@ function leverMode(lever, r, { frozen, gate, coding }) {
   const refused = value.value && armOn(reg, s.value) ? (KEPT.includes(s.state) && reg.model === 'worker' ? coding(s.value) : null) ?? gate(s.value) : null;
   if (refused) return off(`it is set to ${s.value}, which no ticket here can run on: ${refused}`, { status: `on ${reg.baseline}` });
   if (s.state === 'overridden') {
+    if (lever === TRIAGE_LEVER && laneStop(r.log.rows, states)) return off(reasonWording('lane_differences'), { status: `on ${reg.baseline}` });
     if (s.value ? armOn(reg, s.value) : reg.row_set && s.legacy !== 'off') return on('by_hand', { why: 'it was set by hand', ...value });
     return off(s.value || s.legacy ? `it was set by hand${value.value ? ` to ${value.value}` : ''}` : 'it was set by hand with no value recorded', { at: s.at });
   }
@@ -714,7 +762,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
     baseline: baseline ? { file: baseline.file, window: baseline.window, label: baseline.label } : null,
   }, [...healthErrors, ...configErrors, ...errs(baseRead)]);
 
-  // P2 waiting on you: enrolment gaps, then the lever items raised since the lever last changed.
+  // P2 waiting on you: enrolment gaps, then a card for each lever with items raised since it last changed.
   const waitingItems = [];
   for (const r of repos) {
     if (r.enrol.row === 'missing') waitingItems.push({ kind: 'enrol', repo: r.name, text: `set \`auto\` in ${r.name}`, detail: 'no levers row', config: r.config });
@@ -724,16 +772,18 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   for (const r of repos) {
     const evs = r.log.rows.filter((e) => !Number.isNaN(Date.parse(e.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     let unassignable = false;
+    const asks = [];
     let pt;
     const pairNow = () => (pt === undefined ? (pt = r.items ? pairTrial({ slug: r.slug, events: evs, states: rowStates(r.items), values: null }) : null) : pt);
     evs.forEach((e, i) => {
       if (e.kind !== 'needs_you') return;
       const spent = evs.slice(i + 1).some((x) => spendsNeedsYou(e, x));
       if (spent || (e.pair != null && !pairAsked(e, pairNow()))) return;
-      leverItems.push({ kind: 'lever', repo: r.name, lever: e.lever ?? null, at: e.at, text: e.reason ?? null, command: `needs-you list ${r.name}`,
+      asks.push({ kind: 'lever', repo: r.name, lever: e.lever ?? null, at: e.at, text: e.reason ?? null, command: `needs-you list ${r.name}`,
         ...decisionView({ e, before: evs.slice(0, i), all: evs, repo: r.name, base: `${join(root, r.slug)}/` }) });
       if (e.reason_code === 'state_unreadable') unassignable = true;
     });
+    leverItems.push(...leverCards(asks, (a) => latestCheck(r, a, evs)));
     // A log that cannot be opened, or stops at a line that does not parse, also stops an auto repo's
     // tickets being assigned arms, and the item the assignment wrote is beyond what was read.
     if (r.enrol.auto && r.log.error && !unassignable) {
@@ -796,6 +846,9 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
         const chip = {};
         for (const g of guardrails) chip[g.status] = (chip[g.status] ?? 0) + 1;
         const state = words ? eligible.state : onTrial;
+        // Both arms are past the minimum and the evaluation that weighed them kept testing: held, and why. A row
+        // that weighed nothing carries an earlier sample, so it held nothing.
+        const hold = TESTING_STATES.includes(state) && n != null && n >= minN && e.decision === 'hold' && evaluatedIn([e], lever) ? { hold: { reason: e.reason ?? reasonWording(e.reason_code) } } : {};
         // The time it went off is its latest change into an off state, never the evaluation that read it later.
         // An undo that restored an off state carries the time that state began (leverStatesIn reads it the same way).
         const offAt = OFF_STATES.includes(state) && OFF_STATES.includes(last?.to) ? (last.kind === 'override' && last.restores?.at) || last.at : null;
@@ -804,7 +857,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
           arm_share_7d: e.arm_share_7d ?? null,
           sample: { n, min: minN, max: e.max_n ?? DECISION_RULE.max_per_arm, on: e.n?.on ?? null, off: e.n?.off ?? null, pooled_on: e.n?.pooled_on ?? null, pooled_off: e.n?.pooled_off ?? null },
           effect, cost, time,
-          guardrails, guardrail_chip: chip, decision: e.decision ?? null, reason_code: e.reason_code ?? null, reason: reasonWording(e.reason_code), next: e.next ?? null, ...shareOnly,
+          guardrails, guardrail_chip: chip, decision: e.decision ?? null, reason_code: e.reason_code ?? null, reason: reasonWording(e.reason_code), ...hold, next: e.next ?? null, ...shareOnly,
         };
       })()) })),
     };

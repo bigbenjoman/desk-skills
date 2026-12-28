@@ -77,7 +77,7 @@ t('AC3 running checks: the item says they are running', heldCheckWords(run.why.c
 t('AC3 heldChecks reads a red advisory check as green', heldChecks(evaluateGate([ok('plan'), ok('tests'), red('lint', '9')], { required: REQUIRED, advisory: ['lint'] })).state, 'green');
 
 // AC3: a hold whose desk check failed offers no merge either while its head is not green, in desk-q as in needs-you.
-const failedTk = ticket([ok('plan'), running('tests')], { merge_blocked: `${HOLD}; check \`plan-read\` failed at 1234abcde: it exited 2` });
+const failedTk = ticket([ok('plan'), running('tests')], { merge_blocked: `${HOLD}; check \`plan-read\` failed at ${HEAD.slice(0, 9)}: it exited 2` });
 const failedRow = needText({ q: { tickets: { [failedTk.key]: failedTk } }, ctx: qCtx() }, { t: failedTk, k: 'needs', pr: 2382 });
 t('AC3 a failed hold check on a running head: desk-q says so and offers no merge yet', /checks running · settle it; merge it once its checks are green$/.test(failedRow), true);
 

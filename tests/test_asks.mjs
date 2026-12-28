@@ -5,7 +5,7 @@ import { scratch } from './scratch.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 process.env.HOME = scratch('asks-home-');
-const { addAsk, readAsks, pruneAsks, settleAdmitted, answerAsk, answerOf, dueAsks, isDue, unlogged, markLogged, removeAsk, reviseDrift, settledNow } = await import('../desk/bin/asks.mjs');
+const { addAsk, readAsks, rewordAsk, pruneAsks, settleAdmitted, answerAsk, answerOf, dueAsks, isDue, unlogged, markLogged, removeAsk, reviseDrift, settledNow } = await import('../desk/bin/asks.mjs');
 const { batchPaths } = await import('../desk/bin/desk-env.mjs');
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -57,6 +57,14 @@ const adm = scratch('asks-');
   const gone = settleAdmitted(adm, (k) => k === 'DS-1');
   t('#1359 an ask its admission settles is dropped once every ticket it waits on is admitted', JSON.stringify(gone), JSON.stringify([{ id: 1, text: 'start /desk-autopilot DS-1 in a session', keys: ['DS-1'] }]));
   t('#1359 one with a ticket not yet admitted, or a wait on its merge, stays', readAsks(adm).map((a) => a.id).join(), '2,3');
+}
+
+const rew = scratch('asks-');
+{
+  const { id } = addAsk(rew, 'DS-1, DS-2 wait', Date.now(), { until: ['DS-1', 'DS-2'], settles: 'admit' });
+  t('DS-1996 AC8 an ask takes new words and a shorter wait under its id', `${rewordAsk(rew, id, { text: 'DS-2 waits', until: ['DS-2'], from: ['DS-2', 'DS-1'] })} ${JSON.stringify(readAsks(rew).map((a) => [a.id, a.text, a.until, a.settles]))}`,
+    `true ${JSON.stringify([[id, 'DS-2 waits', ['DS-2'], 'admit']])}`);
+  t('DS-1996 one asked again on another wait since is left alone', `${rewordAsk(rew, id, { text: 'x', until: [], from: ['DS-1', 'DS-2'] })} ${readAsks(rew)[0].text}`, 'false DS-2 waits');
 }
 
 // A choice: its options and recommendation kept, due at its deadline, answered once.

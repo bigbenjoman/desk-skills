@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { lock, unlock } from './dir-lock.mjs';
 import { parkClass } from './failure-class.mjs';
+import { settleMoved } from './moved-out.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, keys as keysIn, LedgerRefusal } from './queue-store.mjs';
 import { STATES, FINISHED, PARK_KINDS, blockersOf, isBaseRedRepair } from './queue-states.mjs';
@@ -337,8 +338,13 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
   let guards = [];
 
   // Takes in what other writers have written since: their changes stay, and where one changed a field
-  // this writer changed too, theirs stays and the field is named at the next flush.
+  // this writer changed too, theirs stays and the field is named at the next flush. A ticket a cut-off
+  // move left here as well as in its new batch is taken out, so the next write leaves it out too.
   function rebase() {
+    takeIn();
+    settleMoved(file, mine);
+  }
+  function takeIn() {
     const text = readFileSync(file, 'utf8');
     if (text === baseText) return;
     const disk = JSON.parse(text);

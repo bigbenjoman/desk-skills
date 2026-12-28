@@ -1775,6 +1775,16 @@ export const namesRelease = (path, home = deskHome()) => String(path ?? '').spli
 // them in `batches/<name>/`, so a reader that takes each top-level state folder for a repo slug never
 // meets a batch. An explicit DESK_QUEUE or DESK_AUTOPILOT_STATE wins over both.
 export const BATCHES_DIR = 'batches';
+// The named batches' folders under a standing batch's queue or state folder `dir`, sorted. A name that
+// is not a safe id, `.done` included, is not a batch.
+export function namedBatches(dir) {
+  try {
+    return readdirSync(join(dir, BATCHES_DIR), { withFileTypes: true })
+      .filter((d) => d.isDirectory() && SAFE_ID.test(d.name))
+      .map((d) => d.name)
+      .sort();
+  } catch { return []; /* no named batches */ }
+}
 // The repo's own state folder for a state folder that may be a named batch's (<repo state>/batches/<name>).
 export const repoStateOf = (state) => state.replace(new RegExp(`[/\\\\]${BATCHES_DIR}[/\\\\][^/\\\\]+[/\\\\]?$`), '');
 // DESK_BATCH, or null for the standing batch. It names a directory, so a value that is not a safe id
