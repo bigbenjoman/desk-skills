@@ -207,15 +207,13 @@ import {
 } from './briefing.mjs';
 import { callLogin } from './call-login.mjs';
 import {
-  admitCandidatesOn,
   admitRun,
-  ownWaitLines,
   passPrs,
   priorityOf,
   runList,
+  slotAskLines,
   slotCandidatesOn,
   slotLines,
-  slotOwn,
   slotRoute,
 } from './candidates.mjs';
 import {
@@ -8130,8 +8128,8 @@ if (FREE_SLOT) {
   // routeIdle), so none sits in no batch with nothing moving it.
   epicLines.push(...routeIdle({ state: STATE, left: slotRoute(STATE), perm: E.permission('jira-route'), people: peopleRows(), me: personName(), meAccount: personAccount(), dry: DRY, now: PASS_NOW,
     io: { record: (key, a, by) => recordAnswer(key, a.text, a.at, by), ask: (text, key) => addAsk(E.repoStateOf(STATE), text, PASS_NOW, { until: [key], settles: 'admit' }) } }).map((l) => `routed steps: ${l}`));
-  // The person's own listed there a day with nothing admitting them: one needs-you item says so.
-  epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
+  // Items whose reason has gone go; the person's own listed there a day with nothing admitting them get one.
+  epicLines.push(...slotAskLines({ state: STATE, now: PASS_NOW, dry: DRY }));
   epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate, list: listing(true),
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));

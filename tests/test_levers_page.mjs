@@ -12,6 +12,7 @@ const j = (v) => JSON.stringify(v);
 process.env.HOME = scratch('levers-page-home-');
 const V = await import('../desk/bin/levers-view.mjs');
 const P = await import('../desk/bin/levers-page.mjs');
+const { REGISTRY } = await import('../desk/bin/lever-registry.mjs');
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -235,7 +236,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const lc = sec(h, 'lc');
   t('AC3 the last 5 changes', `${lc.includes('<h2 id="lc">Last 5 changes</h2>')} ${count(lc, /<a class="li" href="changes(-\d+)?\.html#change-/g)}`, 'true 5');
   t('AC3 How desk decides, folded', /<details class="fold" id="how-h"><summary>.*How desk decides/.test(h) && !/<details class="fold" id="how-h" open/.test(h), true);
-  t('AC3 and it keeps the rule', h.includes('desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse'), true);
+  t('AC3 and it keeps the rule', h.includes('desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse'), true);
 }
 
 // AC4: a metric over its limit leads the verdict.
@@ -691,6 +692,20 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('DS-1437 AC7 no other lever page has the table', Object.entries(pages).filter(([f, h]) => f !== 'lever-start-text.html' && h.includes('id="start-text-h"')).length, 0);
 }
 {
+  // A lever with no minimum saving registered says it cannot be adopted, tested here or not.
+  const line = 'No minimum saving is set for this lever, so it can’t be adopted until one is.';
+  const unset = Object.values(REGISTRY).filter((l) => l.mechanism.minimum == null).map((l) => `lever-${l.name}.html`).sort();
+  const saying = (pages) => Object.entries(pages).filter(([f, h]) => f.startsWith('lever-') && mainOf(h).includes(line)).map(([f]) => f).sort();
+  t('DS-2060 AC6 each lever with no minimum says so on its page, and no other does', [saying(pSix).join(' ') === unset.join(' '), saying(pToday).join(' ') === unset.join(' '), unset.includes('lever-failure-class.html'), unset.includes('lever-memory.html')].join(' '), 'true true true false');
+}
+{
+  const time = { ratio: 1.4, lo90: 0.98, hi90: 1.9, hours: { on: 8.4, off: 6 }, n: { on: 34, off: 33 }, scope: 'repo' };
+  const noteOf = (o) => /<span class="lb">Time per ticket<\/span>[^]*?<span class="note">([^<]*)<\/span>/.exec(P.renderPages(withEval({ ...ev('failure-class', { state: 'trial', on: 34, off: 33 }), time: { ...time, ...o } }))['lever-failure-class.html'])?.[1];
+  t('DS-2060 AC2 on the balanced test a lever\'s time says whether it is likely too slow, and on the current one nothing more',
+    j([{ margin: 1.25, test: 'balanced', p_slower: 0.93 }, { margin: 1.25, test: 'balanced', p_slower: 0.4 }, { margin: 1.05 }].map(noteOf)),
+    j(['40% slower with it on · likely over 25% slower', '40% slower with it on · not shown to be over 25% slower', '40% slower with it on']));
+}
+{
   // DS-1453 AC10: each check shows its sequential statistic against its boundary.
   const built = withEval(ev('failure-class', { state: 'trial', on: 34, off: 33, guardrails: [
     { name: 'ci-reds', est: 1.6, lo90: 1.1, hi90: 2.4, margin: 1.25, p_worse: 0.9, sprt: { rule: 'sprt', statistic: 3.41, boundary: 4.09, crossed: false } },
@@ -751,12 +766,26 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   };
   const want = j([`off|Leave it ended|Codex and review-reuse stay on, each alone, in desk-skills.|levers decide desk-skills ${KEY} off`,
     `trial|Test it again|Starts a new trial of codex and review-reuse together in desk-skills.|levers decide desk-skills ${KEY} trial`]);
-  t('DS-1084 the codex page shows the pair\'s two choices, each with its command', j(cardsOn('lever-codex.html', 'codex')), want);
-  t('DS-1084 the review-reuse page shows them too', j(cardsOn('lever-review-reuse.html', 'review-reuse')), want);
+  t('DS-1084 the codex page shows the pair\'s two choices, each with its command', j(cardsOn('lever-codex.html', 'codex-review-reuse')), want);
+  t('DS-1084 the review-reuse page shows them too', j(cardsOn('lever-review-reuse.html', 'codex-review-reuse')), want);
   const ask = mainOf(pages['index.html']).split('<ul class="asks">')[1]?.split('</ul>')[0] ?? '';
   t('DS-1084 AC5 the Overview line gives both commands', [ask.includes(`<code class="mono">levers decide desk-skills ${KEY} off</code> or <code class="mono">levers decide desk-skills ${KEY} trial</code>`), ask.includes('needs-you list')].join(' '), 'true false');
-  t('DS-1084 AC5 and links the codex page\'s decision', ask.includes('href="lever-codex.html#decide-codex-desk-skills"'), true);
+  t('DS-1084 AC5 and links the pair\'s decision on the codex page', ask.includes('href="lever-codex.html#decide-codex-review-reuse-desk-skills"'), true);
+  // DS-2035 AC3: beside each lever's own card the pair keeps its own, each linked to its own panel.
+  const own = ['codex', 'review-reuse'].map((lever) => ({ kind: 'lever', repo: 'desk-skills', lever, text: `${lever} asks`, command: 'needs-you list desk-skills', choices: [{ choice: 'off', command: `levers decide desk-skills ${lever} off` }] }));
+  paired.panels.waiting.items.push(...own);
+  const all = P.renderPages(paired);
+  const links = [...mainOf(all['index.html']).split('<ul class="asks">')[1].split('</ul>')[0].matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+  t('DS-2035 AC3 a pair and its two levers are three cards', j(links), j(['lever-codex.html#decide-codex-review-reuse-desk-skills', 'lever-codex.html#decide-codex-desk-skills', 'lever-review-reuse.html#decide-review-reuse-desk-skills']));
+  t('DS-2035 AC3 and each link lands on one panel', links.every((l) => { const [f, id] = l.split('#'); return count(all[f], new RegExp(`id="${id}"`, 'g')) === 1; }), true);
 }
+// DS-2035 AC2: a stopped arm's choice reads as clearing it, not as a value to set the lever to.
+t('DS-2035 AC2 a clear choice says what it does', j(P.choiceWords('worker-model', { repo: 'desk-skills', baseline: 'config' }, 'clear sonnet')),
+  j({ title: 'Clear sonnet', does: 'New tickets in desk-skills can run on sonnet again, its checks counted from now. Any other stopped arm stays stopped.' }));
+// Triage's model picks a repo's lanes, so its choices never say every ticket runs on it.
+t('triage-model’s choices are about lanes', j(['config', 'sonnet'].map((c) => P.choiceWords('triage-model', { repo: 'desk-skills', baseline: 'config' }, c))),
+  j([{ title: 'Keep it on config', does: 'Lanes are picked on the usual model in desk-skills. You can set it again whenever you like.' },
+    { title: 'Set it to sonnet', does: 'Lanes in desk-skills are picked on sonnet again, its comparisons counted afresh.' }]));
 
 // Show more hides only its own summary once open, never a nested fold's.
 {
