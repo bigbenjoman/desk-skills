@@ -17,7 +17,8 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome
 mkdirSync(process.env.DESK_LOCK_DIR, { recursive: true });
 
 const N = await import('../desk/bin/needs-you.mjs');
-const { loadRepos } = await import('../desk/bin/desk-q-model.mjs');
+const { loadRepos, shownRepos } = await import('../desk/bin/desk-q-model.mjs');
+const { addAsk } = await import('../desk/bin/asks.mjs');
 const { pickUnblock } = await import('../desk/bin/unblock-pass.mjs');
 const { remindAfter, workingDays } = await import('../desk/bin/needs-you-waiting.mjs');
 
@@ -114,6 +115,20 @@ const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW })
   t('AC1 every PR of a ticket that waits on a review is in waiting, and none in items as the ticket\'s', [two.waiting.map((i) => [i.key, i.pr]), two.items.filter((i) => i.key.startsWith('W-')).length], [[['W-1', 401], ['W-1', 409], ['W-2', 410], ['W-2', 411]], 0]);
   t('AC4 and the reminder names each', two.items.map((i) => [whose(i.key), i.contract.blocked]), [['remind:chris-anthony', '#401, #409, #410 and #411']]);
   t('AC1 each is said to be off the person\'s list where the ticket is', two.waiting.every((i) => i.question.includes('off your list')), true);
+}
+
+// ---- DS-2019: a review asked for on a PR since put back to draft, which the person holds until another PR merges
+{
+  const lists = (draft_hold) => {
+    world({ remind: '3', tickets: { 'W-1': own(401, { ...asked(401, old), merge_blocked: null, undraft: { call: 'held', pr: 401 }, ...(draft_hold ? { draft_hold } : {}) }, { isDraft: true }) },
+      batch: { review_requests: [{ pr: 401, key: 'W-1', waiting_on: ['joni-p'], asked_at: { 'joni-p': old } }] } });
+    const l = list();
+    return [keys(l.waiting), keys(l.items)];
+  };
+  const hold = (state) => ({ pr: 401, repo: 'acme/web', n: 9, reason: 'web first', at: fresh, seen: { for: fresh, state, unread: null } });
+  t('DS-2019 AC1 while that hold waits, nobody is said to owe it a review or offered a reminder', lists(hold('OPEN')), ['', '']);
+  const both = ['W-1', 'W-1,remind:chris-anthony,remind:joni-park'];
+  t('DS-2019 AC1 with no hold, or once it is over, both are', [lists(null), lists(hold('MERGED'))], [both, both]);
 }
 
 // ---- a list of one item's key reads GitHub for that key's PRs alone
@@ -258,6 +273,25 @@ const notNow = (ticket, reads) => N.record({ word: 'wait', ticket, action: 'not-
   const left = () => N.leftText({ word: 'wait', now: NOW }).split('\n')[0], [item, ...more] = reminders();
   t('it is one item over both, counted once', [item.contract.blocked, more.length, left()], ['#411 and #412', 0, 'desk-q counts 1 item needing you in wait.']);
   t('put off, neither the list nor the count has it', [notNow(item.key, null), reminders().length, left().startsWith('desk-q counts 0 items needing you in wait.'), loadRepos(NOW, 'wait').filter((r) => r.q).map((r) => N.needsCount(r).shown)], [true, 0, true, [0, 0]]);
+}
+
+// ---- DS-2019: every other item about a draft held until another PR merges, its ticket in a batch whose session has
+// ended: the ask to merge it (kept by the standing batch), the batch's tap, a gap routed to a colleague, and the
+// hold of a ticket behind it
+{
+  const at = (root) => join(root, SLUG, 'batches', 'X-1'), q = join(at(join(process.env.DESK_HOME, 'repos')), 'queue.json'), state = at(join(process.env.HOME, '.desk-autopilot'));
+  world({ remind: '3', tickets: { 'W-1': { state: 'parked', lane: 'A', held_by: 'X-2', held_outside: 'X-2', open_blocker_pr: { 'X-2': [412] }, park: { question: 'held by orchestrator: blocked by X-2 — starts once X-2 is Done and on the base', since: fresh } } } });
+  rmSync(join(state, 'orchestrators', 'q.json'), { force: true });
+  addAsk(join(process.env.HOME, '.desk-autopilot', SLUG), 'Merge #412 yourself once it is green', NOW, { on: 'X-2', hold: 'merge hold: deploys — `infra/**`' });
+  const listed = (seen) => {
+    writeFileSync(q, JSON.stringify({ version: 1, batch: 'x1-batch', base: 'feat/x', concurrency: 1, supervised: false, merge_tap: { since: fresh, target: 'feat/x', heads: { 412: 'a'.repeat(40) } },
+      tickets: { 'X-2': { key: 'X-2', added_at: old, ...own(412, { merge_blocked: null, undraft: { call: 'held', pr: 412 }, gap_step: { pr: 412, routed: { to: 'Joni Park', role: 'designer', at: old, ask: 'Which layout?' } },
+        draft_hold: { pr: 412, repo: 'acme/web', n: 9, reason: 'web first', at: fresh, seen: { for: fresh, state: seen, unread: null } } }, { isDraft: true }) } } }));
+    const c = N.collect({ now: NOW, reads: null }), about = (xs) => [...new Set(xs.map((i) => i.t.key.split(':')[0]))].filter((k) => ['approve-batch', 'ask', 'link', 'remind', 'routed'].includes(k)).sort().join();
+    return [about(c.items), about(c.waiting), shownRepos(loadRepos(NOW), false).some((r) => r.batch === 'X-1')];
+  };
+  t('DS-2019 AC1 while it waits none is listed, though its own batch is not among those shown', listed('OPEN'), ['', '', false]);
+  t('DS-2019 AC1 once that PR has merged each is', listed('MERGED'), ['approve-batch,ask,link,remind', 'routed', true]);
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');

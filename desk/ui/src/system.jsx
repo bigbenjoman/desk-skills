@@ -256,19 +256,23 @@ export function TypedConfirm({ title, body, word, keep, confirm, runs, onConfirm
 }
 
 // An on/off switch: `locked` shows it but takes no flip. It keeps its place in the tab order, so a screen
-// reader reaches it and says it is unavailable, then why: `note` is the id of the words beside it.
-export function Switch({ on, locked = false, label, note, onFlip }) {
+// reader reaches it and says it is unavailable, then why: `note` is the id of the words beside it. One switch
+// for several things is `on` 'mixed' while they differ, and has the role `checkbox`, as a switch has no mixed state.
+export function Switch({ on, locked = false, label, note, title, role = 'switch', className = '', onFlip }) {
+  const mixed = on === 'mixed';
+  const track = on && !mixed ? 'bg-focus' : `bg-muted ring-1 ring-inset ${mixed ? 'ring-ring' : 'ring-border'}`;
+  const knob = mixed ? 'translate-x-2 bg-ring' : `bg-background ${on ? 'translate-x-4' : ''}`;
   return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} aria-disabled={locked || undefined} aria-describedby={note}
+    <button type="button" role={role} aria-checked={on} aria-label={label} aria-disabled={locked || undefined} aria-describedby={note} title={title}
       onClick={locked ? undefined : onFlip}
-      className={`relative mt-px inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors motion-reduce:transition-none ${on ? 'bg-focus' : 'bg-muted ring-1 ring-inset ring-border'} ${locked ? 'cursor-not-allowed opacity-60' : ''}`}>
-      <span aria-hidden="true" className={`size-4 rounded-full bg-background shadow-sm transition-transform motion-reduce:transition-none ${on ? 'translate-x-4' : ''}`} />
+      className={`relative mt-px inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors motion-reduce:transition-none ${track} ${locked ? 'cursor-not-allowed opacity-60' : ''} ${className}`}>
+      <span aria-hidden="true" className={`size-4 rounded-full shadow-sm transition-transform motion-reduce:transition-none ${knob}`} />
     </button>
   );
 }
 
-// With `ms` it dismisses itself after that long; with `onUndo` it offers Undo.
-export function Toast({ text, onDismiss, onUndo = null, failed = false, ms = 0 }) {
+// With `ms` it dismisses itself after that long; with `onUndo` it offers Undo, and with `onRetry` Try again.
+export function Toast({ text, onDismiss, onUndo = null, onRetry = null, failed = false, ms = 0 }) {
   useEffect(() => {
     if (!text || !ms) return undefined;
     const t = setTimeout(onDismiss, ms);
@@ -280,6 +284,7 @@ export function Toast({ text, onDismiss, onUndo = null, failed = false, ms = 0 }
       <span className={failed ? 'text-fail' : 'text-done'} aria-hidden="true">{failed ? '✕' : '✓'}</span>
       <span>{text}</span>
       {onUndo && <Button variant="outline" onClick={onUndo}>Undo</Button>}
+      {onRetry && <Button variant="outline" onClick={onRetry}>Try again</Button>}
       <Button variant="outline" onClick={onDismiss} aria-label="Dismiss">Dismiss</Button>
     </div>
   );
