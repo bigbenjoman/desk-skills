@@ -34,6 +34,11 @@ import {
   ticketCallFacts,
 } from '../host-actions.mjs';
 import {
+  jobStep,
+  readJob,
+  sweepJobs,
+} from '../host-jobs.mjs';
+import {
   installSaid,
   installUnchanged,
 } from '../install-answer.mjs';
@@ -53,8 +58,9 @@ const short = (sha) => String(sha).slice(0, 9);
 // `q(...)` and `qRun([...])` its queue writes, `report` its report, `main` the main checkout, `base()` the
 // ref a merge base is taken with, `slug` the repo as owner/name, `ticketText(key)` a ticket's text,
 // `isSpine(t)` whether it is its batch's spine, `ticketNow(key)` the ticket as the queue file holds it now,
-// and `requeueWithFixtures` what sends a ticket back with a handler's output.
-export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slug, ticketText, isSpine, ticketNow, requeueWithFixtures, registry = REGISTRY }) {
+// `requeueWithFixtures` what sends a ticket back with a handler's output, and `state` the batch's state
+// folder and `bootMs` when the computer started, for a job's run (host-jobs.mjs).
+export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slug, ticketText, isSpine, ticketNow, requeueWithFixtures, state, bootMs, registry = REGISTRY }) {
   const row = parseHostActions(env.configValues('host-actions'), registry);
   const enabled = () => enabledIds(row.errors.length ? [] : row.ids, env.permission, registry);
   const managers = () => managersOf(env.configValues('package-manager'));
@@ -141,9 +147,12 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
     // Settles each park of `tickets` waiting on a host action. What a handler printed is saved as the
     // ticket's fixture host-<id>-<head>.json and the ticket requeued; a refusal or a run that did not finish
     // puts the park to the person. A park a session has claimed is the session's.
+    // A `job` handler's run is longer than a pass, so it is started here and collected by a later pass
+    // (host-jobs.mjs jobStep), and its ticket stays parked on it meanwhile.
     // Each is read again as its turn comes: an action before it can take minutes, in which the person may
     // answer, or take an answer back.
     step(tickets) {
+      if (!dry) sweepJobs(dir, { state, bootMs, waiting: (r) => { const w = ticketNow(r.key)?.park?.clears_when; return w?.kind === HOST_ACTION && w.handler === r.handler && w.head === r.head; } });
       const waits = (t) => waitingOnRead(t) && t.park.clears_when.kind === HOST_ACTION && !t.park.claim?.session && !isHeld(t);
       for (const { key } of tickets.filter(waits)) {
         const t = ticketNow(key);
@@ -151,8 +160,10 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
         const c = t.park.clears_when;
         if (dry) { report.clears.push(`${t.key}: host action ${c.handler} would run (dry run): left parked`); continue; }
         if (c.handler === INSTALL_ID) { settleInstall(t); continue; }
+        const req = { key: t.key, head: c.head, handler: c.handler, params: c.params };
+        const job = !!registry.get(c.handler)?.job;
         const done = actionRecord(dir, t.key, c.head, c.handler);
-        if (done) {
+        if (done && !(job && readJob(dir, req))) {
           // Desk handles a request once per head: a ran, refused or asked one is the person's from then on.
           const how = !done.outcome || done.outcome === 'ran' || done.outcome === 'failed' ? 'already ran' : `was already ${done.outcome === 'asked' ? 'asked about' : done.outcome}, without running,`;
           toPerson(t, `host action ${c.handler} ${how} at ${short(c.head)}`);
@@ -168,8 +179,10 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
           paid = { ticket: ticketCallFacts(text, criteria), smokeTier: parseSmokeTier(env.configValues('smoke-tier')),
             spend: spendLedger({ repo: slug, key: t.key, ceiling: env.machineValue(SPEND_CEILING_KEY) }) };
         }
-        const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params },
-          { enabled: enabled(), dir, registry, repo: main, base: base(), slug, ...paid });
+        const opts = { enabled: enabled(), repo: main, base: base(), slug };
+        const out = job ? jobStep(dir, req, { opts, state, bootMs }) : null;
+        if (out?.wait) { report.clears.push(`${t.key}: ${out.wait}: left parked`); continue; }
+        const r = out?.result ?? handleRequest(req, { ...opts, dir, registry, ...paid });
         // A paid call the spend ledger refused stops here: one ask naming the budget, and desk never runs it
         // again at this head (actionRecord above) or raises a budget on its own.
         const ask = hostActionAsk(c.handler, r);
