@@ -216,12 +216,12 @@ export const codexHome = (env = process.env) => env.CODEX_HOME || join(homedir()
 // (codexRanAt), with `why` where no log names them, and that log's name. Calls on one checkout may run at
 // once, so the call's own log is the one that holds its `prompt`. Where no single log does, the last
 // written stands for the model and `log` is undefined; it is null where there is no log at all.
-// `session` is that one log's session id and `use` its tokens by kind (codexTokens), null without it.
-//   -> { ran: { model, effort, why }, log: rolloutName | null | undefined, session, use, allowance }
+// `session` is that one log's session id, `path` its file and `use` its tokens by kind (codexTokens), null without it.
+//   -> { ran: { model, effort, why }, log: rolloutName | null | undefined, session, path, use, allowance }
 export function reviewCallEvidence({ dir, wt, since, prompt, wantModel = null, now = Date.now() }) {
   let drift = null;
   let ran = { model: null, effort: null, why: 'no Codex session log names the call\'s checkout' };
-  let log = null, tokens = null, session = null, use = null;
+  let log = null, tokens = null, session = null, path = null, use = null;
   try {
     const logs = sessionLogs(dir, wt, since).map((path) => ({ path, text: readFileSync(path, 'utf8') }));
     const own = logs.filter(({ text }) => userPrompts(eventsOf(text)).includes(String(prompt).trim()));
@@ -241,11 +241,11 @@ export function reviewCallEvidence({ dir, wt, since, prompt, wantModel = null, n
         }
       }
       const t = own.length === 1 ? codexTokens(own[0].text) : null;
-      if (own.length === 1) { use = t; session = eventsOf(own[0].text).find((e) => e?.type === 'session_meta')?.payload?.id ?? log; }
+      if (own.length === 1) { use = t; path = own[0].path; session = eventsOf(own[0].text).find((e) => e?.type === 'session_meta')?.payload?.id ?? log; }
       if (t) tokens = { input: t.uncached + t.cacheRead, output: t.output };
     }
   } catch { /* no session evidence */ }
-  return { ran, log, session, use, tokens, drift, allowance: weeklyAllowance(dir, now) };
+  return { ran, log, session, path, use, tokens, drift, allowance: weeklyAllowance(dir, now) };
 }
 
 // The session's tokens by kind from its last token_count event's running total, in the shape the
