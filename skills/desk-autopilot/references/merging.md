@@ -27,7 +27,14 @@ needs-you item says a person merges it. The supervisor's driver sweeps the stand
 no ticket on its queue, so these still merge while it is empty; a named batch with no tickets is
 skipped. A PR without the fence, under the same handle, is adopted the same way (DS-1460): the same
 gate, the same grant. One the driver merges by itself is no needs-you item, only a line under "Moves
-without you"; it is an item only where the merge is the person's (no §3 grant, or production). A desk PR into a
+without you"; it is an item only where the merge is the person's (no §3 grant, or production). The PRs
+desk opens for its own housekeeping (`desk-design-migrate/<base>`, and the `desk-templates-<date>` branch
+`/desk-update` cuts) are one `housekeeping` item across every repo. Approving it pins each PR at the head
+shown (`housekeeping.mjs`); the driver then takes it out of draft and merges it once green at that head,
+the approval standing in for the clean review and §3's grant. The approval
+carries over a clean update from the base; any other new head is asked again. A red one stays listed with
+its check. Production and §4 Merge holds still leave the merge to a person, and the item says so of each such
+PR from the first pass that reads it. A desk PR into a
 base no live batch owns (a feature base whose batch is archived or has no tickets) is the
 supervisor's merge driver's: each sweep runs a light loop for every such base of the handle's open
 PRs, §0 Default branch and production aside, under the standing batch's state, while no one batch is
@@ -51,7 +58,7 @@ PR itself, and the pass says so, naming what it found.
 
 **Another author's PR is not in the merge driver's lists.** Those read only your own (§1 GitHub handle), and an epic PR someone else opened is left to them, not merged. The one exception is a Dependabot PR that §4 Dependabot merge admits, below, which needs-you leaves out of the others it lists.
 Where config §3 `read-others` is `yes`, needs-you shows the others that are approved and clean or in
-conflict as one `others-prs` item a repo, each with its age, to be seen only.
+conflict as one `others-prs` item a repo, each with its age, for information only: in no count and never pushed.
 
 **A Dependabot PR has no ticket either, and merges only by §4 Dependabot merge.** At `patch` the
 merge driver merges an open Dependabot PR into the base when its title's one "from X to Y" is a patch

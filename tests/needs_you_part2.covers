@@ -1,0 +1,12 @@
+desk/bin/asks.mjs
+desk/bin/cloud-worker.mjs
+desk/bin/decider.mjs
+desk/bin/driver-sweep.mjs
+desk/bin/feedback-options.mjs
+desk/bin/housekeeping.mjs
+desk/bin/needs-you-logins.mjs
+desk/bin/needs-you-shared.mjs
+desk/bin/needs-you-ticketless.mjs
+desk/bin/needs-you-uploads.mjs
+desk/bin/needs-you.mjs
+skills/desk-needs-you/**

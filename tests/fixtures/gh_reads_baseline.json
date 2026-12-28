@@ -17,6 +17,7 @@
   "desk/bin/desk-q-eta.mjs": 1,
   "desk/bin/desk-ui-ticket.mjs": 2,
   "desk/bin/desk-ui.mjs": 1,
+  "desk/bin/finder-set.mjs": 1,
   "desk/bin/findings-backfill.mjs": 1,
   "desk/bin/follow-steps.mjs": 1,
   "desk/bin/gate.mjs": 15,
