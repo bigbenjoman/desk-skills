@@ -36,6 +36,7 @@ import {
   unlessFailed,
   unreadFailure,
 } from '../read-cache.mjs';
+import { readInline } from '../review-threads.mjs';
 import { whoseSteps } from '../step-owner.mjs';
 import {
   mergedOnly,
@@ -358,18 +359,13 @@ export const rerunHandlers = (ctx) => ({
   cancel: (a) => cancelStuck(ctx, a.t, a.pr, a.head, a.c, a.rec),
 });
 
-// A review's inline comments as fix-tries.mjs inlineFindings reads them, by the review's GraphQL node
-// id (gh pr view's `id`), as { comments } or { comments: null, error }. The review is on PR `pr` of ticket `key`.
+// A review's inline comments (review-threads.mjs readInline), by the review's GraphQL node id, a failed
+// read recorded as unread. The review is on PR `pr` of ticket `key`.
 export function reviewComments(ctx, id, { key, pr }) {
   if (!id) return { comments: null, error: 'the review has no id' };
-  const query = 'query($id: ID!) { node(id: $id) { ... on PullRequestReview { comments(first: 100) { nodes { path line originalLine body } } } } }';
   return ctx.UNREADS.next({ key, pr, type: 'review-comments' }, (unread) => {
-    const r = ctx.shOut('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `id=${id}`, '--jq', '.data.node.comments.nodes']);
-    let nodes;
-    try { nodes = r.ok ? JSON.parse(r.out) : null; } catch { nodes = null; }
-    if (Array.isArray(nodes)) return { comments: nodes.map((x) => ({ path: x.path, line: x.line ?? x.originalLine ?? null, body: x.body })) };
-    const error = r.ok ? 'gh api graphql returned no comments list' : r.out.split('\n').pop();
-    unread(error);
-    return { comments: null, error };
+    const r = readInline((args) => ctx.shOut('gh', args), id);
+    if (r.error) unread(r.error);
+    return r;
   });
 }
