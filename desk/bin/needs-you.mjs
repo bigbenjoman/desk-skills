@@ -400,7 +400,7 @@ import {
   readDecisions,
   repoCheckinTimes,
 } from './digest.mjs';
-import { BODY_REASON } from './draft-hold.mjs';
+import { BODY_REASON, draftWaits } from './draft-hold.mjs';
 import {
   dragCells,
   evidenceRecord,
@@ -2425,7 +2425,9 @@ function leaseTrialAnswer(verb, now, say) {
 // ---- what a session handed the person (asks.mjs): one item an ask, on the repo's standing batch ----
 const ASK = 'ask:';
 const ASK_USAGE = 'needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible] [--until <TICKET|#PR>[,<TICKET|#PR>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]]';
-const askItems = (batches, now = Date.now()) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
+// Whether ask `a` of repo row `r` is for the merge of a draft the person holds until another PR merges: not listed while it waits.
+const askWaits = (batches, r, a) => !!a.hold && batches.some((b) => b.slug === r.slug && draftWaits(b.q?.tickets?.[a.on]));
+const askItems = (batches, now = Date.now()) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).filter((a) => !askWaits(batches, r, a)).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
   // A desk bug desk-q audit found (pass.mjs) stays an ask, with its kind and broken invariant. One for a step
   // on a ticket (`on`) is that ticket's owner's, and one saying a flow stopped a session's.
   item: stoppedFlow(r, a, SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.until ? { until: a.until } : {}), ...(a.on ? { on: a.on } : {}), ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),

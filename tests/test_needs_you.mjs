@@ -1239,6 +1239,16 @@ t('DS-2019 AC4 closed without merging, the item says so', item2019('H-4')?.need,
 t('DS-2019 AC6 a body naming a PR to merge first recommends that hold, with its command', `${item2019('H-5')?.actions.map(([a]) => a).join()} ${item2019('H-5')?.need.includes('queue.mjs hold H-5 --until "acme/web#9 merged" --reason "its body says not to merge it before then"')}`, 'hold,undraft,done,not-now true');
 t('DS-2019 AC7 one with no such hold reads as before', `${item2019('H-6')?.actions.map(([a]) => a).join()} ${item2019('H-6')?.need}`, 'undraft,done,not-now you put PR #76 back to draft, so nothing undrafts or merges it: undraft it to release it (gh pr ready 76 --repo acme/hold2019)');
 t('DS-2019 hold is no action where the body names no PR', N.record({ word: 'hold2019', ticket: 'H-6', action: 'hold' }).ok, false);
+{
+  // The ask to merge a PR a later push put under a merge hold (new-holds.mjs), and one about no merge.
+  const { addAsk, removeAsk } = await import('../desk/bin/asks.mjs');
+  const dir = r2019.stateDir, hold = 'merge hold: deploys — `infra/**`';
+  const ids = Object.fromEntries([['waits', 'H-1', { hold }], ['over', 'H-3', { hold }], ['none', 'H-6', { hold }], ['other', 'H-1', {}]].map(([k, on, more]) => [k, addAsk(dir, `Step ${k} on ${on}`, Date.now(), { on, ...more }).id]));
+  const asked = (l) => Object.keys(ids).filter((k) => l.some((i) => i.t.key === `ask:${ids[k]}`)).join();
+  t('DS-2019 AC1 an ask to merge a draft held until another PR merges is off the list and its count while that waits',
+    [N.collect({ word: 'hold2019' }).items, N.needsCount(loadRepos().find((x) => x.slug === 'acme__hold2019')).items].map(asked).join(' | '), 'over,none,other | over,none,other');
+  for (const id of Object.values(ids)) removeAsk(dir, id);
+}
 
 // ---- DS-347 AC3: a green PR the merge driver has held on two loops for an unresolved thread, with no
 // fix try left (DS-419), is the person's, naming the thread; a green PR it merges is not, and nor is
