@@ -18,8 +18,7 @@ import { isMain } from './is-main.mjs';
 import { isRealDay } from './machine.mjs';
 import { importBenchmarks, readBenchmarks } from './models-benchmarks.mjs';
 import { MAX_BYTES } from './models-catalogue.mjs';
-import { over, text } from './models-common.mjs';
-import { nameKey } from './models-scores.mjs';
+import { nameKey, over, text } from './models-common.mjs';
 import { plural } from './page-words.mjs';
 
 const SPEEDS = { url: 'https://github.com/Incept5-AI/inferd/blob/main/docs/data/speed/agents.csv', licence: 'Apache 2.0', attribution: 'inferd', rights_until: null };

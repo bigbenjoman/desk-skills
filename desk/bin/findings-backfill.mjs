@@ -50,17 +50,23 @@ function readLogs(state, key) {
   });
 }
 
-// Each results file kept for ticket `key` that verdict.mjs can count: { head, round, p0, p1, as(reviewer) },
-// `as` giving its findings line. One of an unfinished round, which verdict.mjs refuses, is left out.
-function readResults(state, key) {
+// Each results file kept for ticket `key` in `state` that reads as JSON, by name: { run, results }, `run` the
+// review's id, as verdict.mjs reads it.
+export function keptResults(state, key) {
   const dir = join(state, 'reviews', key);
   let names = [];
   try { names = readdirSync(dir).filter((n) => /^desk-review-results-.*\.json$/.test(n)).sort(); } catch { return []; }
   return names.flatMap((n) => {
+    try { return [{ run: /^desk-review-results-(.*)\.json$/.exec(n)[1], results: JSON.parse(readFileSync(join(dir, n), 'utf8')) }]; } catch { return []; }
+  });
+}
+
+// Each results file kept for ticket `key` that verdict.mjs can count: { head, round, p0, p1, as(reviewer) },
+// `as` giving its findings line. One of an unfinished round, which verdict.mjs refuses, is left out.
+function readResults(state, key) {
+  return keptResults(state, key).flatMap(({ run, results: r }) => {
     try {
-      const r = JSON.parse(readFileSync(join(dir, n), 'utf8'));
-      const run = /^desk-review-results-(.*)\.json$/.exec(n)[1]; // the review's id, as verdict.mjs reads it
-      const as = (reviewer) => parseFindings(findingsLine(r, reviewer, { run }).replace(/^AUTOPILOT_FINDINGS: /, '')).line;
+      const as =(reviewer) => parseFindings(findingsLine(r, reviewer, { run }).replace(/^AUTOPILOT_FINDINGS: /, '')).line;
       const { head, round, p0, p1 } = as('self');
       return [{ head, round, p0, p1, as }];
     } catch { return []; }
