@@ -702,6 +702,22 @@ fs.appendFileSync(up + '/package-lock.json', pkgs.join(' ') + '\\n');
 if (pkgs.includes('stray')) fs.writeFileSync('left-behind.txt', 'x');
 if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the registry'); process.exit(1); }
 `, { mode: 0o755 });
+  // Yarn, at the version in YARN_AT: a Yarn older than 4 stops on a setting it does not know, and 4 runs
+  // the repo's constraints unless told not to.
+  const YARN_AT = join(root, 'yarn-version'), YARN_ADDS = join(root, 'yarn-adds');
+  writeFileSync(join(pmDir, 'yarn'), `#!/usr/bin/env node
+const fs = require('fs');
+const version = fs.readFileSync(${j(YARN_AT)}, 'utf8').trim(), major = parseInt(version, 10), args = process.argv.slice(2);
+if ((major === 2 || major === 3) && 'YARN_ENABLE_CONSTRAINTS_CHECKS' in process.env) { console.error('Usage Error: Unrecognized or legacy configuration settings found: enableConstraintsChecks'); process.exit(1); }
+if (args[0] === '--version') { console.log(version); process.exit(0); }
+fs.appendFileSync(${j(YARN_ADDS)}, version + '\\n');
+const off = major === 1 ? args.includes('--ignore-scripts') : args.includes('--mode=update-lockfile') && process.env.YARN_ENABLE_SCRIPTS === 'false' && (major < 4 || process.env.YARN_ENABLE_CONSTRAINTS_CHECKS === 'false');
+if (!off) { console.error('repo code ran'); process.exit(1); }
+const m = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+for (const p of args.slice(1).filter((a) => !a.startsWith('-'))) (m.dependencies ??= {})[p] = '^1.0.0';
+fs.writeFileSync('package.json', JSON.stringify(m, null, 2) + '\\n');
+fs.appendFileSync('yarn.lock', 'added\\n');
+`, { mode: 0o755 });
   const path = [pmDir, join(process.execPath, '..'), '/usr/bin', '/bin'];
   const registry = createRegistry([echo, dependencyInstall({ path })]);
 
@@ -835,6 +851,37 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
     const x = parked(ASK, { managers: [pm], files: { [file]: text } });
     const why = installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: [pm], repo: x.wt, head: x.start, base: 'base' });
     t(`DS-2003 ${file} holding ${j(text)} is ${refused ? 'refused' : 'read as no code'}`, refused ? why?.includes(`${file} holds code ${pm} runs`) : why, refused ? true : null);
+  }
+
+  // Yarn, by version: each is given only the settings it knows, and one that would run scripts adds nothing.
+  for (const [version, adds] of [['1.22.22', true], ['3.8.7', true], ['4.14.0', true], ['5.0.0', true], ['2.4.3', false], ['4.0.0', false], ['4.13.0', false]]) {
+    writeFileSync(YARN_AT, version);
+    writeFileSync(YARN_ADDS, '');
+    const x = parked(`host action dependency-install ${j({ packages: ['zod'] })}. Not reached: the PR`, { managers: ['yarn'], files: { 'yarn.lock': 'lock\n' } });
+    x.answer(['yes']);
+    x.pass();
+    if (adds) t(`DS-2003 an approved add works on Yarn ${version}`, `${x.head() !== x.start} ${x.ticket().state} ${readFileSync(join(x.wt, 'package.json'), 'utf8').includes('zod')}`, 'true triaged true');
+    else t(`DS-2003 Yarn ${version}, which runs scripts as it adds, is never run to add`, `${x.head() === x.start} ${readFileSync(YARN_ADDS, 'utf8')} ${x.ticket().park?.question.includes(`desk cannot keep Yarn ${version} from running scripts`)}`, 'true  true');
+    const pinned = parked(ASK, { managers: ['yarn'], files: { 'package.json': j({ packageManager: `yarn@${version}+sha224.ab` }) } });
+    t(`DS-2003 a repo pinned to Yarn ${version} is ${adds ? 'asked about' : 'refused before anyone is asked'}`, `${pinned.host?.handler ?? null} ${pinned.ticket().park.question.includes(`package.json pins yarn@${version}, and desk cannot keep`)}`, adds ? 'dependency-install false' : 'null true');
+  }
+  // A script Yarn runs to make a dependency: the branch may have changed it, and nothing else names it.
+  for (const [what, file, text, refused] of [
+    ['a dependency', 'package.json', '{"dependencies":{"gen":"exec:./gen.js"}}', true],
+    ['a dependency written with an escape', 'package.json', '{"devDependencies":{"gen":"\\u0065xec:./gen.js"}}', true],
+    ['another workspace\'s dependency', 'apps/web/package.json', '{"optionalDependencies":{"gen":"exec:./gen.js"}}', true],
+    ['a resolution', 'package.json', '{"resolutions":{"gen":"exec:./gen.js"}}', true],
+    ['a patched one', 'package.json', '{"dependencies":{"gen":"patch:gen@exec%3A./gen.js#./gen.patch"}}', true],
+    ['a manifest that cannot be read', 'apps/web/package.json', '{"dependencies":{"gen":"exec:./gen.js"},}', true],
+    ['the lockfile', 'yarn.lock', '"gen@exec:./gen.js::locator=w%40workspace%3A.":\n', true],
+    ['the settings', '.yarnrc.yml', 'packageExtensions:\n  "a@*":\n    dependencies:\n      gen: "exec:./gen.js"\n', true],
+    ['a script\'s name alone', 'package.json', '{"scripts":{"exec:gen":"node gen.js"},"dependencies":{"execa":"^9.0.0"}}', false],
+  ]) {
+    const x = parked(ASK, { managers: ['yarn'], files: { [file]: text, 'gen.js': 'base\n' } });
+    writeFileSync(join(x.wt, 'gen.js'), 'the worker\'s\n');
+    git(x.wt, 'commit', '-qam', 'the worker\'s');
+    const why = installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: ['yarn'], repo: x.wt, head: x.head(), base: 'base' });
+    t(`DS-2003 exec: in ${what} is ${refused ? 'refused, as Yarn runs the script behind it' : 'no dependency'}`, refused ? why?.includes(file) && /yarn runs/.test(why) : why, refused ? true : null);
   }
 
   const PROJECT = '[project]\nname = "w"\nversion = "1"\n', BUILD = '[build-system]\nrequires = ["hatchling"]\n';

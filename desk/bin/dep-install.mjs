@@ -43,25 +43,30 @@ const FOLDER = /^[A-Za-z0-9_@+][A-Za-z0-9._@+-]*$/;
 const jsName = (spec) => { const at = spec.indexOf('@', 1); return at < 0 ? spec : spec.slice(0, at); }; // cut-ok: to the version's @
 const pyName = (spec) => /^[A-Za-z0-9._-]+/.exec(spec)[0].toLowerCase().replace(/[-_.]+/g, '-');
 
+// A Yarn range naming a script Yarn runs to make the package, as written or inside a patch: range.
+const EXEC = /exec(?::|%3a)/i;
+
 const NODE_MANAGER = { manifest: 'package.json', spec: JS_SPEC, name: jsName };
-// Each manager whose add resolves a lockfile with package scripts off: its files, the command, and
-// `code`, what in the branch it would run as code whatever its flags say.
+// Each manager whose add resolves a lockfile with package scripts off: its files, the command, `code`, what
+// in the branch it would run as code whatever its flags say, and `unsafe`, why a version of it cannot.
 const MANAGERS = {
   npm: { ...NODE_MANAGER, locks: ['package-lock.json', 'npm-shrinkwrap.json'],
     add: (dev) => ['install', '--package-lock-only', '--ignore-scripts', '--allow-git=none', '--location=project', '--no-audit', '--no-fund', ...(dev ? ['--save-dev'] : ['--save'])],
     // A git dependency's own .npmrc may name another program as git. An npm too old for --allow-git
     // prepares one with a second npm, which takes these over that file.
-    env: { npm_config_ignore_scripts: 'true', npm_config_git: 'git' } },
+    env: () => ({ npm_config_ignore_scripts: 'true', npm_config_git: 'git' }) },
   pnpm: { ...NODE_MANAGER, locks: ['pnpm-lock.yaml'],
     add: (dev) => ['add', '--lockfile-only', '--ignore-scripts', '--ignore-pnpmfile', '--ignore-workspace-root-check', ...(dev ? ['--save-dev'] : [])],
     code: [['.pnpmfile.cjs'], ['.pnpmfile.mjs']] },
   yarn: { ...NODE_MANAGER, locks: ['yarn.lock'],
     // Yarn 1 has no lockfile-only add, so it installs into the export, which is thrown away.
     add: (dev, major) => ['add', ...(major === 1 ? ['--ignore-scripts', '--non-interactive', '--ignore-workspace-root-check'] : ['--mode=update-lockfile']), ...(dev ? ['--dev'] : [])],
-    // Yarn 4 runs yarn.config.cjs after an add where the repo has its constraints checked.
-    env: { YARN_ENABLE_SCRIPTS: 'false', YARN_ENABLE_CONSTRAINTS_CHECKS: 'false' }, versioned: true,
+    // Yarn 4 runs yarn.config.cjs after an add where the repo has its constraints checked. An older Yarn
+    // stops on a setting it does not know, so only 4 is given that one.
+    env: (major) => ({ YARN_ENABLE_SCRIPTS: 'false', ...(major >= 4 ? { YARN_ENABLE_CONSTRAINTS_CHECKS: 'false' } : {}) }),
+    unsafe: yarnRefusal, refuses: execToRun,
     // Matched anywhere, and any escape with it, as a key may be quoted.
-    code: [['.yarnrc.yml', /yarnPath|plugins|\\/], ['.yarnrc', /yarn-path|\\/]] },
+    code: [['.yarnrc.yml', new RegExp(String.raw`yarnPath|plugins|${EXEC.source}|\\`, 'i')], ['.yarnrc', /yarn-path|\\/]] },
   bun: { ...NODE_MANAGER, locks: ['bun.lock', 'bun.lockb'],
     add: (dev) => ['add', '--lockfile-only', '--ignore-scripts', ...(dev ? ['--dev'] : [])],
     code: [['bunfig.toml', /scanner|\\/]] },
@@ -158,6 +163,8 @@ export function installRefusal(params, { managers = [], repo, head, base, added 
     // Corepack fetches and runs whatever this names, a URL included.
     const pinned = m.manifest === 'package.json' ? packageManagerOf(committed(repo, head, inDir(folder, 'package.json'))) : null;
     if (pinned != null && !/^[a-z]+@\d[\w.+-]*$/.test(pinned)) return `${inDir(folder, 'package.json')} pins its package manager to ${JSON.stringify(pinned)}, which is not a released version`;
+    const old = pinned?.startsWith(`${pm}@`) ? m.unsafe?.(pinned.slice(pm.length + 1)) : null; // cut-ok: past the manager's name and its @
+    if (old) return `${inDir(folder, 'package.json')} pins ${pinned.split('+')[0]}, and ${old}`;
   }
   return m.refuses?.(repo, head) ?? branchRefusal({ repo, base, head, added });
 }
@@ -165,16 +172,38 @@ const packageManagerOf = (text) => { try { const v = JSON.parse(text)?.packageMa
 // The first of `managers` whose manifest is committed in the request's folder.
 const managerAt = ({ dir }, { managers, repo, head }) => managers.find((m) => Object.hasOwn(MANAGERS, m) && committed(repo, head, inDir(dir, MANAGERS[m].manifest)) != null) ?? null;
 
+// The refusal `why` gives for the first file at `head` whose path matches `name` and whose text `runs`, or null.
+function refuseWhere(repo, head, name, runs, why) {
+  const r = git(repo, ['ls-tree', '-r', '-z', '--name-only', head]);
+  if (r.status !== 0) return 'the files on the ticket\'s branch could not be read';
+  const found = r.stdout.split('\0').filter((f) => name.test(f)).find((f) => runs(committed(repo, head, f) ?? '', f));
+  return found ? why(found) : null;
+}
 // The pyproject.toml at `head` whose package uv would build, running the repo's own code, to read what it
 // depends on: one with dynamic fields, a build system and no [project], or a source that is a folder.
 function buildsToRead(repo, head) {
-  const r = git(repo, ['ls-tree', '-r', '-z', '--name-only', head]);
-  if (r.status !== 0) return 'the files on the ticket\'s branch could not be read';
-  const built = r.stdout.split('\0').filter((f) => /(?:^|\/)pyproject\.toml$/i.test(f)).find((f) => {
-    const text = committed(repo, head, f) ?? '';
-    return /\bdynamic\b|\\u/i.test(text) || (/\bbuild-system\b/.test(text) && !/^\s*\[\s*project\s*\]/m.test(text)) || (/\bsources\b/.test(text) && /\bpath\b["']?\s*=/.test(text));
-  });
-  return built ? `uv may run the repo's own build code to read ${built}, which desk cannot keep from running` : null;
+  return refuseWhere(repo, head, /(?:^|\/)pyproject\.toml$/i,
+    (text) => /\bdynamic\b|\\u/i.test(text) || (/\bbuild-system\b/.test(text) && !/^\s*\[\s*project\s*\]/m.test(text)) || (/\bsources\b/.test(text) && /\bpath\b["']?\s*=/.test(text)),
+    (f) => `uv may run the repo's own build code to read ${f}, which desk cannot keep from running`);
+}
+// The package.json or yarn.lock at `head` with a dependency Yarn makes by running a script (exec:). The
+// script may be any file the branch changed, and a repo may mark one to run with package scripts off.
+function execToRun(repo, head) {
+  return refuseWhere(repo, head, /(?:^|\/)(?:package\.json|yarn\.lock)$/i, (text, f) => {
+    if (/yarn\.lock$/i.test(f)) return EXEC.test(text);
+    try {
+      const said = JSON.parse(text.replace(/^\uFEFF/, '') || '{}');
+      return [...DEP_FIELDS, 'resolutions'].some((k) => EXEC.test(JSON.stringify(said?.[k] ?? '')));
+    } catch { return EXEC.test(text) || /\\u/i.test(text); }
+  }, (f) => `yarn runs the script behind the exec: dependency in ${f} as it adds a package, which desk cannot keep from running`);
+}
+// Why Yarn `version` cannot add a package with scripts off, or null. Yarn 2's add always installs, and runs
+// the repo's own install scripts. Yarn 4 before 4.14 runs an exec: dependency's script, in a published
+// package too, whatever enableScripts says. Yarn 3 has exec: only as a plugin, which `code` refuses.
+function yarnRefusal(version) {
+  const [major, minor] = version.split('.').map((x) => Number.parseInt(x, 10));
+  return major === 1 || major === 3 || major > 4 || (major === 4 && minor >= 14) ? null
+    : `desk cannot keep Yarn ${version.split('+')[0]} from running scripts as it adds a package: it needs Yarn 1, Yarn 3, or Yarn 4.14 or later`;
 }
 
 // The packages a request names, as the person reads them.
@@ -264,16 +293,19 @@ export function addPackages({ pm, packages, dir, dev, worktree, head, out, by, t
 
     const env = { PATH: path.join(delimiter), HOME, LANG: 'C.UTF-8', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', COREPACK_ENV_FILE: '0',
       // A folder that is not there, so uv never runs the Python of a committed .venv.
-      UV_PROJECT_ENVIRONMENT: join(out, 'no-venv'), ...m.env };
+      UV_PROJECT_ENVIRONMENT: join(out, 'no-venv') };
     const bin = findManager(pm, path);
-    const run = (args) => {
-      const r = spawnSync(bin, args, { cwd: join(tree, dir), env, encoding: 'utf8', timeout: ADD_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    const run = (args, major = null) => {
+      const r = spawnSync(bin, args, { cwd: join(tree, dir), env: { ...env, ...m.env?.(major) }, encoding: 'utf8', timeout: ADD_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
       if (r.error?.code === 'ETIMEDOUT') throw new Error(`${pm} did not finish within ${ADD_TIMEOUT_MS / 60000} minutes`);
       if (r.status !== 0) throw new Error(`${pm} ${args[0]} failed: ${cutText(String(r.stderr || r.stdout || r.error?.message || '').trim().replace(/\s*\n\s*/g, ' | '), 600)}`);
       return r.stdout;
     };
-    const major = m.versioned ? Number.parseInt(run(['--version']), 10) : null;
-    run([...m.add(dev, major), ...packages]);
+    const version = m.unsafe ? run(['--version']).trim() : null;
+    const old = version == null ? null : m.unsafe(version);
+    if (old) throw new Error(old);
+    const major = version == null ? null : Number.parseInt(version, 10);
+    run([...m.add(dev, major), ...packages], major);
 
     const changed = [...status()].filter((x) => !before.has(x)).map((x) => x.slice(3)).filter((f) => !f.split('/').includes('node_modules')); // cut-ok: git's two status letters and a space
     const extra = changed.filter((f) => !files.includes(f));
