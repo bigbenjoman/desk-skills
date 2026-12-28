@@ -14,6 +14,7 @@
 // the person records another says nothing of the new one.
 import { prStatusOf } from './batch-state.mjs';
 import { sameRepo } from './desk-env.mjs';
+import { tapWaiting } from './standing.mjs';
 
 export const MERGED_FORM = '"<owner/name>#<n> merged"';
 const MERGED = /^([A-Za-z0-9][\w.-]*\/[\w.-]+)#(\d+)\s+merged$/i;
@@ -69,6 +70,8 @@ export function draftHoldNow(t) {
 }
 // The same, only while it still waits: nothing of it is the person's.
 export const draftWaits = (t) => { const d = draftHoldNow(t); return d && !d.over ? d : null; };
+// The PRs queue `q` keeps for the person's tap to merge (standing.mjs tapWaiting), less those so held.
+export const tapDue = (q) => tapWaiting(q).filter((h) => !Object.values(q.tickets ?? {}).some((t) => draftWaits(t) && Number(prStatusOf(t).pr) === h.pr));
 
 export const unreadWords = (why) => (why ? `, which could not be read (${why})` : '');
 export const overWords = (d) => `${refOf(d.hold)} ${d.over === 'MERGED' ? 'merged' : 'closed without merging'}`;

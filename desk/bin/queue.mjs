@@ -195,6 +195,7 @@ import {
   holdLoops,
   parseMerged,
   refOf,
+  tapDue,
 } from './draft-hold.mjs';
 import { fixClass } from './failure-class.mjs';
 import {
@@ -331,10 +332,7 @@ import {
   ownedIds,
   spineMerger,
 } from './spine-check.mjs';
-import {
-  shownOf,
-  tapWaiting,
-} from './standing.mjs';
+import { shownOf } from './standing.mjs';
 import {
   logMarkersOf,
   recordSessionStop,
@@ -2682,7 +2680,7 @@ switch (cmd) {
     const shown = at >= 0 ? args[at + 1] : null;
     if (!shown) throw new Error('usage: queue.mjs approve-batch --shown <target>:<pr>@<sha>,… (what the person was shown)');
     const tap = q.merge_tap;
-    const waiting = tapWaiting(q);
+    const waiting = tapDue(q);
     if (!tap?.target || !waiting.length) throw new Error('no PR of this batch is waiting for a tap to merge');
     const now = shownOf(tap.target, waiting);
     if (shown !== now) throw new Error(`the batch's PRs changed since they were shown (shown ${shown}, now ${now}): list them again and approve what is shown then`);

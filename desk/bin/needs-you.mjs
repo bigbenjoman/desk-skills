@@ -403,6 +403,7 @@ import {
 import {
   BODY_REASON,
   draftWaits,
+  tapDue,
 } from './draft-hold.mjs';
 import {
   dragCells,
@@ -656,10 +657,7 @@ import {
   routeRecommendation,
   routedWaiting,
 } from './route-step.mjs';
-import {
-  shownOf,
-  tapWaiting,
-} from './standing.mjs';
+import { shownOf } from './standing.mjs';
 import * as SO from './step-owner.mjs';
 import {
   RUNNER_FIX,
@@ -1356,7 +1354,7 @@ const baseFixStartRow = (r) => ((r.q?.base_fix?.start?.failed ?? 0) >= START_TRI
 // digest of what it shows, so an answer naming the key read before a head moved or a PR joined finds
 // no item, and nothing is approved unseen.
 const APPROVE_BATCH_ITEM = 'approve-batch';
-const tapPin = (q) => { const w = tapWaiting(q); return w.length ? shownOf(q.merge_tap.target, w) : null; };
+const tapPin = (q) => { const w = tapDue(q); return w.length ? shownOf(q.merge_tap.target, w) : null; };
 const approveBatchRow = (r) => {
   const shown = tapPin(r.q);
   return shown ? { t: { key: `${APPROVE_BATCH_ITEM}:${createHash('sha256').update(shown).digest('hex').slice(0, 8)}` }, approveBatch: true, shown } : null;
@@ -2054,6 +2052,11 @@ const LINK = 'link:';
 const LINK_KINDS = [['wont_do_link', 'wontDo'], ['dropped_link', 'dropped'], ['cycle_link', 'cycle'], ['open_blocker_pr', 'openPr']];
 // The blockers ticket `t` records under link field `field`: open_blocker_pr is {BLOCKER: [PR numbers]}.
 const linkKeys = (t, field) => (field === 'open_blocker_pr' ? Object.keys(t[field] ?? {}).filter((b) => blockersOf(t).includes(b)) : keysOf(t[field]));
+// The open PRs naming `t`'s blocker `b`, less any the person holds in draft until another PR merges (draft-hold.mjs).
+function openPrs(r, t, b) {
+  const held = repoBatches(r).flatMap((x) => Object.values(x.q?.tickets ?? {})).filter(draftWaits).map((x) => Number(prStatusOf(x).pr));
+  return (t.open_blocker_pr?.[b] ?? []).filter((n) => !held.includes(Number(n)));
+}
 function linkItems(r) {
   const copies = queuedCopies();
   return Object.values(r.q?.tickets ?? {}).filter((t) => !t.merged_at && !(t.state === 'done' && !keysOf(t.merge_after).length))
@@ -2061,7 +2064,7 @@ function linkItems(r) {
       // A hold on a ticket the other repo's copy has beside it is the duplicate's item (duplicateItems).
       const dup = duplicateOf(r, t, copies);
       const seen = new Set();
-      return LINK_KINDS.flatMap(([field, kind]) => linkKeys(t, field).filter((b) => !seen.has(b) && seen.add(b) && !(kind === 'dropped' && dup?.o.q.tickets?.[b]))
+      return LINK_KINDS.flatMap(([field, kind]) => linkKeys(t, field).filter((b) => !seen.has(b) && seen.add(b) && !(kind === 'dropped' && dup?.o.q.tickets?.[b]) && !(kind === 'openPr' && !openPrs(r, t, b).length))
         .map((b) => ({ r, t: { key: `${LINK}${t.key}:${b}` }, item: linkItem(r, t, b, kind), behind: linkBehind(r, t, b, kind) })));
     });
 }
@@ -2112,7 +2115,7 @@ function linkItem(r, t, b, kind = 'wontDo') {
   // `queued`: settling it may take a command on the person's own queue, beside the link.
   let need, queued = kind !== 'wontDo';
   if (kind === 'openPr') {
-    const prs = (t.open_blocker_pr?.[b] ?? []).map((n) => `PR #${n}`);
+    const prs = openPrs(r, t, b).map((n) => `PR #${n}`);
     const base = baseOf(r);
     need = `${t.key} is held behind ${about}, which is Done in Jira, but ${andList(prs)} naming it ${prs.length === 1 ? 'is' : 'are'} still open, so its code is not on ${base} and ${t.key} does not start. Merge ${prs.length === 1 ? 'it' : 'them'}, or close ${prs.length === 1 ? 'it' : 'them'} if ${b} shipped without ${prs.length === 1 ? 'it' : 'them'}, or reopen ${b} in Jira if work remains`;
     // The PR is b's, so it is b's assignee who merges or closes it.
@@ -2428,9 +2431,10 @@ function leaseTrialAnswer(verb, now, say) {
 // ---- what a session handed the person (asks.mjs): one item an ask, on the repo's standing batch ----
 const ASK = 'ask:';
 const ASK_USAGE = 'needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible] [--until <TICKET|#PR>[,<TICKET|#PR>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]]';
-// Whether ask `a` of repo row `r` is for the merge of a draft the person holds until another PR merges: not listed while it waits.
-const askWaits = (batches, r, a) => !!a.hold && batches.some((b) => b.slug === r.slug && draftWaits(b.q?.tickets?.[a.on]));
-const askItems = (batches, now = Date.now()) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).filter((a) => !askWaits(batches, r, a)).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
+// Whether ask `a` of repo row `r` is for the merge of a draft the person holds until another PR merges: not listed
+// while it waits. Its ticket is read from every batch of the repo, as a quiet one may not be among those listed.
+const askWaits = (r, a) => !!a.hold && repoBatches(r).some((b) => draftWaits(b.q?.tickets?.[a.on]));
+const askItems = (batches, now = Date.now()) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).filter((a) => !askWaits(r, a)).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
   // A desk bug desk-q audit found (pass.mjs) stays an ask, with its kind and broken invariant. One for a step
   // on a ticket (`on`) is that ticket's owner's, and one saying a flow stopped a session's.
   item: stoppedFlow(r, a, SO.handAsk(r.slug, a, { kind: 'ask', repoLevel: true, id: a.id, ...(a.until ? { until: a.until } : {}), ...(a.on ? { on: a.on } : {}), ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
@@ -2640,7 +2644,7 @@ function cloudItems(batches) {
 // batch's register.
 const ROUTED = 'routed:';
 const routedItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap((r) => [
-  ...Object.values(r.q.tickets ?? {}).filter(routedOpen).map((t) => ({ key: t.key, h: routedOpen(t) })),
+  ...Object.values(r.q.tickets ?? {}).filter((t) => routedOpen(t) && !draftWaits(t)).map((t) => ({ key: t.key, h: routedOpen(t) })),
   ...(r.batch == null ? routedWaiting(r.stateDir).filter((x) => !r.q.tickets?.[x.key]).map((x) => ({ key: x.key, h: x })) : []),
 ].map(({ key, h }) => {
   const role = h.role ? roleLabel(h.role) : 'another person', tried = stopWords(stopOf(r.q.tickets?.[key]));
@@ -2881,7 +2885,7 @@ function itemFor(r, x, reads, finds) {
   }
   if (x.approveBatch) {
     const tap = r.q.merge_tap;
-    const heads = tapWaiting(r.q);
+    const heads = tapDue(r.q);
     const n = heads.length;
     const listed = andList(heads.map((h) => `#${h.pr} at ${h.sha.slice(0, 9)}`));
     // `x.shown` is what the row's key pins (approveBatchRow), not a fresh read of the queue.
