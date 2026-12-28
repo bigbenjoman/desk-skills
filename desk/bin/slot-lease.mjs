@@ -157,9 +157,10 @@ const waitNow = (cls, pid, waited, broker = brokerMode(), lane = 'shared', fell 
 const oneLine = (e) => clipText(String(e?.message ?? e).replace(/\s+/g, ' ').trim(), 300);
 
 // The run's record (test-runs.mjs): queued as wrapper `pid` starts to wait for `cls`'s lock, running `words`,
-// with its queue deadline from gate-report.mjs's exports `report`; closed as gave-up `waited` seconds in.
+// with its queue deadline from gate-report.mjs's exports `report`; closed as gave-up `waited` seconds in,
+// `keepsPlace` where its place in the queue is kept for its ticket's resume.
 const recordQueued = (cls, pid, words, report) => TR.queueWait({ cls, pid, cmd: words.join(' '), worktree: worktree(), report, startsOf });
-const recordGaveUp = (cls, pid, waited) => TR.gaveUp({ cls, pid, secs: waited });
+const recordGaveUp = (cls, pid, waited, keepsPlace = false) => TR.gaveUp({ cls, pid, secs: waited, keepsPlace });
 
 // `<repo slug>:<ticket>` -> { repo, ticket }, or null where it is not that.
 const resumableOf = (s) => { const m = /^([^:\s]+):([^:\s]+)$/.exec(String(s ?? '')); return m ? { repo: m[1], ticket: m[2] } : null; };
@@ -303,7 +304,7 @@ function take({ cls, pid, timeout, words, waited = 0, express = null, wouldLane 
     });
     if (r.lane) return EXIT_LANE;
     if (r.code === EXIT_GAVE_UP || r.code === EXIT_REFUSED) {
-      recordGaveUp(key, pid, sofar());
+      recordGaveUp(key, pid, sofar(), !!resumable);
       const where = placeText(r.at);
       say(`with-lock.sh: gave up waiting for ${what} after ${timeout}s${where ? ` at ${where}` : ''}: ${r.why}`);
       return EXIT_GAVE_UP;

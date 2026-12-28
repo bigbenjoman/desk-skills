@@ -102,7 +102,9 @@ async function runRecord(lock, ws) {
     const E = await import('./desk-env.mjs');
     let start = null;
     try { start = (await import('./leases.mjs')).ledgerStarts([process.pid], E.psRows).get(process.pid) ?? null; } catch { /* unread */ }
-    TR.running({ wrapper, pid: process.pid, start, cls, pool, ticket: process.env.DESK_EXIT_KEY || null, worktree: process.cwd(), cmd: ws.join(' '), ms: TR.runMs(E.configValue) });
+    const ticket = process.env.DESK_EXIT_KEY || null;
+    const run = ticket ? (await import('./test-skips.mjs')).runOf(ws.join(' ')) : null;
+    TR.running({ wrapper, pid: process.pid, start, cls, pool, ticket, worktree: process.cwd(), cmd: ws.join(' '), run, ms: TR.runMs(E.configValue) });
     return (code, secs) => { try { TR.closed({ wrapper, code, secs }); } catch { /* the record is a measurement */ } };
   } catch { return null; }
 }

@@ -31,11 +31,14 @@ const monthNo = (y, m) => Number(y) * 12 + Number(m);
 const TEST_FILE = /^(?:\S*\/)?(?:test_[^/\s]+|[^/\s]+(?:_test|[._-](?:test|spec)))\.[A-Za-z0-9]+$/;
 const CAPS = /(^| )(?:--maxWorkers(?:=| )\S+|-j ?\d+)(?= |$)/g;
 // A command line as { cmd, suites } (the header). with-lock.sh's own wrapper (local-gate.mjs), an `env`
-// with its settings and §4 Command prefix are taken off, so one command reads alike however it is run.
-export function suitesOf(line, prefix = '') {
+// with its settings, §4 Command prefix, the shell's own path and the path `at` of the directory it runs in
+// (tests/related.sh names all but the prefix) are taken off, so one command reads alike however it is run.
+export function suitesOf(line, prefix = '', at = '') {
   let s = String(line).replace(/^\S*node \S*local-gate\.mjs run --key .*? -- /s, '').trim().replace(/\s+/g, ' ');
   s = s.replace(/^env (?:[A-Za-z_]\w*=\S* )+/, '');
   if (prefix && s.startsWith(`${prefix} `)) s = s.slice(prefix.length + 1);
+  s = s.replace(/^\/\S*\/((?:ba|z)?sh) /, '$1 ');
+  if (at) s = s.split(' ').map((w) => (w.startsWith(`${at}/`) ? w.slice(at.length + 1) : w)).join(' ');
   const words = s.replace(CAPS, '').trim().split(' ');
   const files = words.filter((w) => TEST_FILE.test(w)).map((w) => w.replace(/^\.\//, ''));
   const cmd = words.filter((w) => !TEST_FILE.test(w)).join(' ').replace(/ --$/, '');
@@ -55,7 +58,7 @@ export function runOf(line, cwd = process.cwd()) {
       pre = E.commandPrefix();
       items = [].concat(E.configValues('test-cmd') ?? []).filter((v) => !E.isNone(v)).map((v) => E.parseCommandItem(v));
     } catch { /* no config here: no run is known to be every suite */ }
-    const what = suitesOf(line, pre);
+    const what = suitesOf(line, pre, dir === '.' ? worktree : join(worktree, dir));
     const full = what.suites[0] === what.cmd && items.some((i) => (i.dir || '.') === dir && suitesOf(i.cmd, pre).cmd === what.cmd);
     return { repo: E.repoSlug(), worktree, dir, commit, clean, ...what, full };
   } catch { return null; }

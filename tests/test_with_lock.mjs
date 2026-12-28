@@ -5,6 +5,7 @@
 import { psRows } from '../desk/bin/desk-env.mjs';
 import { ledgerStarts } from '../desk/bin/leases.mjs';
 import { usageLocks } from '../desk/bin/prose-facts.mjs';
+import { readSkips } from '../desk/bin/test-skips.mjs';
 import { scratch } from './scratch.mjs';
 import {
   spawn,
@@ -661,6 +662,8 @@ try {
       t('DS-1149 a run whose pool has room runs at once', free.status, 0);
       const bounded = wl(e.worker, ['test', '--timeout', '1', '--', 'true']);
       t('DS-1149 a run bounded by --timeout (the pre-push hook) gives up as before, not for a resume', bounded.status, 75);
+      t('DS-2078 AC1 the run that gave up is logged for the phase gates, and the one that exits 76 to be resumed is not',
+        readSkips(e.leases).map((x) => [x.kind, x.cls, x.repo, x.ticket]), [['ran', 'light', 'acme__web', 'DS-1'], ['gave-up', 'test', 'acme__web', 'DS-1']]);
       h.release(); await h.done;
       t('DS-1149 a run outside a worker, or of another class, reads off',
         [modeOf(e.holder), modeOf(e.worker, 'browser'), modeOf({ ...e.worker, DESK_EXIT_KEY: '' })], ['off', 'off', 'off']);

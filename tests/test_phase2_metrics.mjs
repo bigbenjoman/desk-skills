@@ -1,6 +1,6 @@
-// suite: phase 2 exit metrics (gate 2 to 3 decided from key exposures, promotion owners, standing lock wait, unledgered paid calls, host parks and hand merges)
+// suite: phase 2 exit metrics (gate 2 to 3 decided from key exposures, promotion owners, standing lock wait, unledgered paid calls, host parks, hand merges and skipped local tests)
 // layer: L2
-// covers: desk/bin/phase2-metrics.mjs, desk/bin/phase-gate.mjs, desk/bin/gates.json, desk/bin/pass/key-scan.mjs, desk/bin/step-label.mjs
+// covers: desk/bin/phase2-metrics.mjs, desk/bin/test-skips.mjs,desk/bin/phase-gate.mjs, desk/bin/gates.json, desk/bin/pass/key-scan.mjs, desk/bin/step-label.mjs
 // phase2-metrics.mjs over fixture records: each criterion's pass and fail (and too few where it divides),
 // a key exposure failing the gate whatever the rest say, the records read from a repo's state folders,
 // queues, host action log, spend ledger and merge log; then the Gate 2 to 3 row and phase-gate.mjs
@@ -32,7 +32,7 @@ const MID = at(10, 4);
 const wait = (ms, s) => ({ at: ms, wait_s: s, caller: 'standing', repo: 'o__r', broker: 'on', priority: 'on' });
 // Records as phase2-metrics.mjs gather gives them; every criterion met by default.
 const recs = (o = {}) => {
-  const c = { exposures: 0, unowned: 0, baseWaits: 20, waits: 20, baseWait: 60, curWait: 60, paid: 2, unledgered: 0, parks: 3, merges: 20, hand: 1, ...o };
+  const c = { exposures: 0, unowned: 0, baseWaits: 20, waits: 20, baseWait: 60, curWait: 60, paid: 2, unledgered: 0, parks: 3, merges: 20, hand: 1, went: 20, skipped: 1, began: WIN.from, ...o };
   return {
     slug: 'o__r',
     exposures: n(c.exposures, (i) => ({ at: WIN.from + DAY, session: `s${i}`, key: `K-${i}` })),
@@ -41,6 +41,7 @@ const recs = (o = {}) => {
     paid: n(c.paid, (i) => ({ at: WIN.from + i * 1000, key: `P-${i}`, handler: 'gateway-broker', reservation: `sp-${i}`, ledgered: i >= c.unledgered })),
     hostParks: n(c.parks, (i) => ({ at: WIN.from + i * 1000, ticket: `H-${i}`, id: `h${i}` })),
     merges: n(c.merges, (i) => ({ at: WIN.from + i * 1000, pr: 100 + i, by: i < c.hand ? 'session x' : 'merge-driver o__r', driver: i >= c.hand })),
+    skips: { began: c.began, merges: n(c.went, (i) => ({ at: WIN.from + i * 1000, ticket: `W-${i}`, pr: 100 + i, ...(i < c.skipped ? { skipped: true, ci: ['ran', 'none', 'unread', 'red'][i % 4] } : { skipped: false }) })) },
   };
 };
 const judge = (o) => { const r = recs(o); return M.judge({ slug: r.slug, baseline: M.figuresOf(r, BASE), current: M.figuresOf(r, WIN) }); };
@@ -50,11 +51,12 @@ const verdictOf = (o, name) => judge(o).checks.find((c) => c.name === name).verd
 {
   const j = judge();
   t('AC1: every criterion met is a pass, each check its own', [j.verdict, j.checks.map((c) => [c.name, c.verdict])],
-    ['pass', [['key exposures', 'pass'], ['promotion owners', 'pass'], ['standing lock wait', 'pass'], ['unledgered paid calls', 'pass'], ['host parks', 'pass'], ['hand merges', 'pass']]]);
+    ['pass', [['key exposures', 'pass'], ['promotion owners', 'pass'], ['standing lock wait', 'pass'], ['unledgered paid calls', 'pass'], ['host parks', 'pass'], ['hand merges', 'pass'], ['skipped local tests', 'pass']]]);
   const m = j.metrics.o__r;
   t('AC1: the metrics are the repo\'s, each with its threshold',
-    [m.key_exposures.threshold, m.promotion_prs_unowned.threshold, m.standing_lock_wait_p90_s.threshold, m.paid_calls_unledgered.threshold, m.host_parks_per_14_days.threshold, m.hand_merge_share.threshold, m.hand_merge_share.value],
-    [0, 0, 60, 0, 3, 0.1, 0.05]);
+    [m.key_exposures.threshold, m.promotion_prs_unowned.threshold, m.standing_lock_wait_p90_s.threshold, m.paid_calls_unledgered.threshold, m.host_parks_per_14_days.threshold, m.hand_merge_share.threshold, m.hand_merge_share.value,
+      m.skipped_local_test_share.threshold, m.skipped_local_test_share.value],
+    [0, 0, 60, 0, 3, 0.1, 0.05, 0.1, 0.05]);
 }
 t('promotion owners: an open promotion PR with no owner record fails, naming it', [verdictOf({ unowned: 1 }, 'promotion owners'), judge({ unowned: 1 }).checks[1].text],
   ['fail', 'promotion PRs with no owner: 1 of 2 open (#10 (E-0))']);
@@ -67,6 +69,72 @@ t('hand merges: 2 of 20 (10%) fails, 1 of 20 passes', [verdictOf({ hand: 2 }, 'h
 t('hand merges: fewer than 20 desk PR merges is too few', verdictOf({ merges: 19, hand: 0 }, 'hand merges'), 'too few');
 t('one fail makes the gate a fail, one too few with none failed too few to judge',
   [judge({ parks: 4, merges: 0 }).verdict, judge({ merges: 0 }).verdict], ['fail', 'too few to judge']);
+
+// ---- DS-2078: tickets merged with local tests given up on and never run ---------------------------------
+{
+  const NAME = 'skipped local tests';
+  const textOf = (o) => judge(o).checks.find((c) => c.name === NAME).text;
+  t('DS-2078 AC4: 2 of 20 merged tickets (10%) fails, giving the number and naming the tickets, each with whether CI ran the full suites (AC7)', [verdictOf({ skipped: 2 }, NAME), textOf({ skipped: 2 })],
+    ['fail', 'skipped local tests: 2 of 20 merged tickets went in with test suites given up on and never run locally (10%; pass under 10%): W-0 (CI ran the full suites on the merged commit), W-1 (CI did not run the full suites on the merged commit)']);
+  t('DS-2078 AC7: it says so too where CI was red there or could not be read', [/W-2 \(whether CI ran the full suites on the merged commit could not be read\)/, /W-3 \(CI ran the full suites on the merged commit, red\)/].map((re) => re.test(textOf({ skipped: 4 }))), [true, true]);
+  t('DS-2078 AC5: 1 of 20, and none, passes', [verdictOf({ skipped: 1 }, NAME), verdictOf({ skipped: 0 }, NAME)], ['pass', 'pass']);
+  t('DS-2078 AC6: a window that began before the log did, a log with no line, or under 20 merged tickets is too few, however many skipped',
+    [{ began: WIN.from + 1 }, { began: null }, { went: 19 }].map((o) => verdictOf({ skipped: 19, ...o }, NAME)), ['too few', 'too few', 'too few']);
+  const twice = recs({ skipped: 0 });
+  twice.skips.merges.push(...[1, 2].map((d) => ({ at: WIN.from + d * DAY, ticket: 'W-0', pr: 300 + d, skipped: true, ci: 'ran' })));
+  t('DS-2078 AC3: a ticket that merged more than once counts once', [M.figuresOf(twice, WIN).skips.n, M.figuresOf(twice, WIN).skips.tickets.map((x) => x.ticket)], [20, ['W-0']]);
+
+  // A checkout with a PR branch: c1, its own c2, then a merge of the base (head), squashed onto the base.
+  const root = scratch('phase2-');
+  const git = (...a) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8', stdio: 'pipe' }).trim();
+  const commit = (file) => { writeFileSync(join(root, file), file); git('add', '.'); git('commit', '-qm', file); return git('rev-parse', 'HEAD'); };
+  git('init', '-q', '-b', 'main');
+  commit('base');
+  git('checkout', '-qb', 'pr');
+  const c1 = commit('one'), c2 = commit('two');
+  git('checkout', '-q', 'main');
+  commit('sibling');
+  git('checkout', '-q', 'pr');
+  git('merge', '-q', '--no-edit', 'main');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--squash', 'pr');
+  const merge = commit('squashed');
+  const T = WIN.from + DAY, H = 3_600_000;
+  const pr = { state: 'MERGED', mergedAt: iso(T), headRefOid: head, mergeCommit: { oid: merge } };
+  t('DS-2078 AC2: a commit is what merged where it is the PR\'s head or only the base came in after it; an earlier one, or one the checkout lacks, is not',
+    [head, c2, c1, 'f'.repeat(40)].map((c) => M.atMerged(root, c, pr)), [true, true, false, false]);
+
+  const row = (kind, o = {}) => ({ at: iso(T - 2 * H), kind, cls: 'test', repo: 'o__r', ticket: 'A-1', dir: '.', commit: c1, clean: true, suites: ['test_a.mjs'], cmd: 'bash tests/run.sh', full: false, ...o });
+  const merged = (ticket, n1, ms) => ({ event: 'merged', repo: 'o/r', pr: n1, by: 'merge-driver o__r', ticket, at: iso(ms) });
+  const read = (skips, { log = [merged('A-1', 1, T), merged('B-1', 2, T)], tickets = [], runs = [{ status: 'completed', conclusion: 'success' }], checks = ['tests'], view = null } = {}) => {
+    const asked = [];
+    const r = M.gather({ slug: 'o__r', gh: 'o/r', root, states: [], repoState: root, tickets, checks }, { waits: [], mergeLog: log, ledger: [], skips, since: WIN.from, until: WIN.to,
+      view: (k) => { asked.push(k); return view ? view(k) : pr; }, runsAt: (sha) => { asked.push(sha === merge ? 'ci' : sha); return runs; } });
+    return { began: r.skips.began, asked, counted: r.skips.merges.filter((m) => m.skipped).map((m) => [m.ticket, m.pr, m.ci]), n: r.skips.merges.length };
+  };
+  const gave = row('gave-up');
+  t('DS-2078 AC3: a ticket that gave up, more than once, and never ran is counted once; GitHub is asked about it alone', read([gave, row('gave-up', { at: iso(T - H) })]),
+    { began: T - 2 * H, asked: [1, 'ci'], counted: [['A-1', 1, 'ran']], n: 2 });
+  const counted = (...rows) => read([gave, ...rows]).counted.length;
+  t('DS-2078 AC2: it is not counted once those suites ran at what merged, by name or as every suite',
+    [counted(row('ran', { commit: head })), counted(row('ran', { commit: c2 })), counted(row('ran', { commit: head, suites: ['all'], cmd: 'all', full: true }))], [0, 0, 0]);
+  t('DS-2078 AC2: it still is where they ran at an earlier commit, with files changed, other suites did, or another ticket\'s or repo\'s run did',
+    [{ commit: c1 }, { commit: head, clean: false }, { commit: head, suites: ['test_b.mjs'] }, { commit: head, ticket: 'B-1' }, { commit: head, repo: 'o__other' }].map((o) => counted(row('ran', o))), [1, 1, 1, 1, 1]);
+  t('DS-2078: a typecheck that gave up, another repo\'s give-up, and one after the merge count for nothing, and ask GitHub nothing',
+    [{ cls: 'tsc' }, { cls: 'lint' }, { repo: 'o__other' }, { at: iso(T + H) }].map((o) => { const r = read([row('gave-up', o)]); return [r.counted.length, r.asked.length]; }), Array(4).fill([0, 0]));
+  t('DS-2078: a give-up belongs to the merge it came before, not to a rework\'s later one',
+    read([gave], { log: [merged('A-1', 1, T), merged('A-1', 3, T + DAY)] }).counted, [['A-1', 1, 'ran']]);
+  t('DS-2078: a merge no log row names a ticket for is its queue ticket\'s',
+    read([gave], { log: [], tickets: [{ key: 'A-1', result: { pr: 1 }, merge: { by: null, pr: 1, at: iso(T) } }] }).counted, [['A-1', 1, 'ran']]);
+  const run = (conclusion, status = 'completed') => ({ status, conclusion });
+  t('DS-2078 AC7: CI ran the suites where every required check finished on the merge commit, red or not; with none finished it did not; unread, or no check named, is unread',
+    [read([gave], { runs: [run('failure')] }), read([gave], { runs: [] }), read([gave], { runs: [run(null, 'in_progress')] }), read([gave], { runs: null }), read([gave], { checks: [] })].map((r) => r.counted[0][2]),
+    ['red', 'none', 'none', 'unread', 'unread']);
+  let lost = '';
+  try { read([gave], { view: () => null }); } catch (err) { lost = err.message; }
+  t('DS-2078: a PR GitHub does not give stops the read, naming it', /^PR #1, which A-1 merged as, could not be read from GitHub/.test(lost), true);
+}
 
 // ---- AC4: a key exposure fails whatever the rest say ------------------------------------------------
 {

@@ -1,11 +1,12 @@
 // suite: test-runs (with-lock.sh keeps a record of each queued and running test run, with its own deadline)
 // layer: L2
-// covers: desk/bin/test-runs.mjs desk/bin/with-lock.sh desk/bin/locked-run.mjs desk/bin/slot-lease.mjs
+// covers: desk/bin/test-runs.mjs desk/bin/test-skips.mjs desk/bin/with-lock.sh desk/bin/locked-run.mjs desk/bin/slot-lease.mjs
 import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import * as TR from '../desk/bin/test-runs.mjs';
+import { logClosed, madeGood, readSkips, suitesOf } from '../desk/bin/test-skips.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -141,8 +142,77 @@ waitFor(() => existsSync(started3), 'the third run to start');
 r = spawnSync('bash', [script, 'test', '--timeout', '1', '--', 'true'], { cwd: app, env: env({ DESK_EXIT_KEY: 'T-5' }), encoding: 'utf8' });
 const gave = closedRuns().find((x) => x.ticket === 'T-5');
 t('a run that gives up waiting exits 75, its record closed as gave-up', [r.status, gave?.outcome, gave?.queued_at != null], [75, 'gave-up', true]);
+t('a run outside a git worktree is not logged for the phase gates', readSkips(leases).length, 0);
 writeFileSync(go3, '');
 await thirdDone;
+
+// ---- DS-2078: the log of a worker's runs that gave up, and its suite runs that ran (test-skips.mjs) ------
+{
+  const wt = join(S, 'wt'), skipLeases = join(S, 'skip-leases'), config = join(S, 'config.md');
+  mkdirSync(join(wt, 'tests'), { recursive: true });
+  mkdirSync(skipLeases);
+  writeFileSync(join(wt, 'tests', 'run.sh'), 'exit "${1:-0}"\n');
+  writeFileSync(config, '# Config\n\n## 4. Toolchain\n\n| Field | Value |\n|---|---|\n| Command prefix | `none` |\n| Unit tests | `bash tests/run.sh` |\n');
+  const git = (...a) => spawnSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).stdout.trim();
+  git('init', '-q'); git('add', '.'); git('commit', '-qm', 'one');
+  const top = git('rev-parse', '--show-toplevel'), head = git('rev-parse', 'HEAD');
+  const e = (ticket, extra = {}) => env({ DESK_LEASE_DIR: skipLeases, DESK_CONFIG: config, DESK_REPO_OVERRIDE: 'o/r', ...(ticket ? { DESK_EXIT_KEY: ticket } : {}), ...extra });
+  const run = (ticket, args) => spawnSync('bash', [script, ...args], { cwd: wt, env: e(ticket), encoding: 'utf8' }).status;
+  const rows = (ticket) => readSkips(skipLeases).filter((x) => x.ticket === ticket).map(({ at, ...x }) => x);
+
+  const go = join(S, 'go4'), started = join(S, 'started4');
+  const hold = spawn('bash', [script, 'test', '--', 'sh', '-c', `: > "${started}"; ${until(go)}`], { cwd: app, env: e(null), stdio: 'ignore' });
+  const held = new Promise((res) => hold.on('exit', res));
+  waitFor(() => existsSync(started), 'the holder to start');
+  const line = { kind: 'gave-up', cls: 'test', ticket: 'S-1', repo: 'o__r', worktree: top, dir: '.', commit: head, clean: true };
+  t('AC1 a test run that gave up is kept with its ticket, commit, suites and time', [run('S-1', ['test', '--timeout', '1', '--', 'bash', 'tests/run.sh', 'test_a.mjs', 'test_b.sh']), rows('S-1'),
+    Math.abs(Date.now() - Date.parse(readSkips(skipLeases)[0]?.at)) < MIN], [75, [{ ...line, suites: ['test_a.mjs', 'test_b.sh'], cmd: 'bash tests/run.sh', full: false }], true]);
+  t('AC1 a typecheck that gave up is kept as one', [run('S-2', ['tsc', '--timeout', '1', '--', 'true']), rows('S-2').map((x) => [x.kind, x.cls])], [75, [['gave-up', 'tsc']]]);
+  t('a run outside a worker is not', [run(null, ['test', '--timeout', '1', '--', 'true']), readSkips(skipLeases).length], [75, 2]);
+  writeFileSync(go, '');
+  await held;
+  const status = (code) => run(`R-${code}`, ['test', '--', 'sh', '-c', `exit ${code}`]);
+  t('a suite run that finished, passing or failing, is kept as run; one that ended any other way is not', [status(0), status(1), status(2), ...['R-0', 'R-1', 'R-2'].map((k) => rows(k).map((x) => x.kind))], [0, 1, 2, ['ran'], ['ran'], []]);
+  t('a finished typecheck is not kept', [run('S-3', ['tsc', '--', 'true']), rows('S-3').length], [0, 0]);
+  run('S-4', ['test', '--', 'bash', 'tests/run.sh']);
+  run('S-4', ['test', '--', 'env', 'DESK_LOCK_HELD=test', '/bin/bash', `${top}/tests/run.sh`]);
+  t('a §4 Unit tests run is every suite, run as itself or as tests/related.sh runs it', rows('S-4').map((x) => [x.cmd, x.full]), [['bash tests/run.sh', true], ['bash tests/run.sh', true]]);
+  writeFileSync(join(wt, 'tests', 'run.sh'), 'exit 0\n');
+  run('S-5', ['test', '--', 'bash', 'tests/run.sh']);
+  t('a run with a tracked file changed is not clean', rows('S-5').map((x) => x.clean), [false]);
+}
+
+// The log's own rules, on records given to it.
+{
+  const dir = scratch('test-skips-');
+  const what = { repo: 'o__r', worktree: '/w', dir: '.', commit: 'c1', clean: true, suites: ['x'], cmd: 'x', full: false };
+  TR.queued({ pid: 1, cls: 'test', ticket: 'Q-1', run: what, now: T0, dir });
+  TR.orphaned(TR.openRuns({ dir })[0], { now: T0 + MIN, dir });
+  t('AC1 a run whose process went while it waited is kept as given up', readSkips(dir).map((x) => [x.kind, x.ticket, x.at]), [['gave-up', 'Q-1', iso(T0 + MIN)]]);
+  TR.queued({ pid: 2, cls: 'test', ticket: 'Q-2', run: what, now: T0, dir });
+  TR.running({ wrapper: 2, pid: 2, cls: 'test', run: { ...what, commit: 'c2' }, now: T0, dir });
+  TR.orphaned(TR.openRuns({ dir })[0], { now: T0, dir });
+  t('one whose process went while it ran is neither', readSkips(dir).length, 1);
+  TR.queued({ pid: 3, cls: 'test', ticket: 'Q-3', run: what, now: T0, dir });
+  TR.running({ wrapper: 3, pid: 3, cls: 'test', run: { ...what, commit: 'c2' }, now: T0, dir });
+  TR.closed({ wrapper: 3, code: 0, now: T0, dir });
+  t('a run that waited is kept at the commit it started on', readSkips(dir).at(-1).commit, 'c2');
+  TR.queued({ pid: 4, cls: 'test', ticket: 'Q-4', run: what, now: T0, dir });
+  TR.closed({ wrapper: 4, outcome: 'gave-up', keepsPlace: true, now: T0, dir });
+  t('one that keeps its place for its ticket\'s resume is not kept', readSkips(dir).some((x) => x.ticket === 'Q-4'), false);
+  logClosed({ ticket: 'Q-5', run: what, cls: 'test', outcome: 'gave-up' }, { now: Date.parse('2027-05-01T00:00:00Z'), dir });
+  t('a new month\'s file drops those over four months old', readdirSync(join(dir, 'test-skips')), ['2027-05.jsonl']);
+
+  const g = (suites, o = {}) => ({ dir: '.', cmd: 'run', suites, ...o });
+  t('a give-up is made good by its suites run by name, together or apart, or by a run of the same command or of every suite, in its directory',
+    [[[g(['a.test.ts', 'b.test.ts'])], true], [[g(['a.test.ts']), g(['b.test.ts'])], true], [[g(['a.test.ts'])], false], [[g(['run'])], true],
+      [[g(['all'], { cmd: 'all', full: true })], true], [[g(['all'], { cmd: 'all', full: false })], false], [[g(['run'], { dir: 'web' })], false], [[], false]]
+      .map(([ran, want]) => madeGood(g(['a.test.ts', 'b.test.ts']), ran) === want), Array(8).fill(true));
+  t('a give-up naming no suite is not made good by a run of some', madeGood(g(['run']), [g(['a.test.ts'])]), false);
+  t('a command\'s worker cap, prefix, settings and paths are not part of what it ran',
+    ['pnpm test --maxWorkers=2 src/a.test.ts', 'env A=1 pnpm test --maxWorkers 4 ./src/a.test.ts', 'doppler run -- pnpm test -- src/a.test.ts', 'pnpm test /w/src/a.test.ts'].map((l) => suitesOf(l, 'doppler run --', '/w')),
+    Array(4).fill({ cmd: 'pnpm test', suites: ['src/a.test.ts'] }));
+}
 
 console.log(fails ? `test-runs: ${fails} failed` : 'test-runs: all passed');
 process.exitCode = fails ? 1 : 0;
