@@ -381,6 +381,14 @@ const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: {
   t('DS-2072 AC4 under a small budget the rechecks, and the reads asked for as a copy grew old, stop before they pass it', [small.most <= 40, small.rechecks < 54, small.asked > 0], [true, true, true]);
   t('DS-2072 AC4 a PR not rechecked counts current only where it is settled', ['1', '2', '3'].map((n) => small.prs[n].fetched_at === iso(at(59))), [false, false, true]);
 }
+{
+  // Requests made as a copy grew old, with the hourly budget spent: an open PR's waits, one outside the open set is read.
+  const { root, w } = setup('ds2072-aged-closed', [node(1)]);
+  w.prs.push(node(9));
+  for (const n of [1, 9]) S.writeRequest(REPO.slug, n, { at: iso(sec(5)), why: 'old', aged: true }, root);
+  M.serve({ repos: [REPO], root, now: sec(6), run: w.run, log, rand: () => 0.5, repoPoints: 1 });
+  t('DS-2072 AC4 the budget spent holds an old copy\'s request for an open PR alone', [w.calls, S.readRequests(root).map((q) => q.number)], [[{ kind: 'whole', numbers: [9] }], [1]]);
+}
 
 // ---- AC6: the queue back after a gap reconciles every repo before its hints are handled ---------------------
 {

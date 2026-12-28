@@ -493,7 +493,7 @@ const SHUT = new Set(['CLOSED', 'MERGED']);
 // not be read (an empty bucket, an error) waits for the next round. Between cycles (ctx.cycleAt set),
 // a PR already fetched on request since that cycle began waits for the next one: one fetch a cycle.
 // With the repo's bucket below the reserve (`low`, reserveLow), a request asked for display only, or only
-// because the stored copy is old, waits; the latter waits too while the repo's hourly budget has no room.
+// because an open PR's stored copy is old, waits; the latter waits too while the repo's hourly budget has no room.
 function serveRequests({ slug, ghRepo }, asked, ctx, low = null) {
   const { root, now } = ctx;
   const at = new Date(now).toISOString();
@@ -504,7 +504,7 @@ function serveRequests({ slug, ghRepo }, asked, ctx, low = null) {
   for (const q of asked.filter(answered)) S.dropRequest(slug, q.number, Date.parse(stored(q).fetched_at), root);
   const waiting = asked.filter((q) => !answered(q) && !fetchedThisCycle(q));
   const room = hasRoom(S.readRepo(slug, root), wholePoints(waiting.length), ctx);
-  const due = waiting.filter((q) => !(low && q.display) && !(q.aged && (low || !room))).map((q) => q.number);
+  const due = waiting.filter((q) => !(low && q.display) && !(q.aged && open.prs[q.number] && (low || !room))).map((q) => q.number);
   if (!due.length || !bucketOpen(ctx, 'graphql')) return;
   const [owner, name] = ghRepo.split('/');
   const got = fetchPrs(owner, name, due, ctx);
