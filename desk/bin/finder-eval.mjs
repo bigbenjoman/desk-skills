@@ -301,14 +301,13 @@ function readingFigures([current, shorter], prs, results) {
   const at = (s, p) => results[s.label][p.id];
   const done = prs.filter((p) => [current, shorter].every((s) => at(s, p)?.status === 'ok'));
   const side = (s) => {
-    const runs = done.map((p) => at(s, p));
+    const runs = done.map((p) => at(s, p)), score = seatScore(done, results[s.label]);
     const sum = (f) => runs.reduce((n, r) => n + f(r), 0);
-    return { found: sum((r) => r.hits.length), refuted: sum((r) => r.extra.filter((f) => f.verdict === 'REJECTED').length),
-      confirmed: sum((r) => r.extra.filter((f) => f.verdict !== 'REJECTED').length),
+    return { found: score.hits, refuted: sum((r) => r.extra.length) - score.fps, confirmed: score.fps,
       cacheWrites: runs.some((r) => r.cacheWrites == null) ? null : sum((r) => r.cacheWrites), cost: sum((r) => r.cost), refuterCost: sum((r) => r.refuterCost) };
   };
   return { seat: current.label, pairs: done.length, flagged: done.filter((p) => p.known.length).length, unfinished: prs.length - done.length,
-    known: done.reduce((n, p) => n + p.known.length, 0), current: side(current), shorter: side(shorter),
+    known: seatScore(done, results[current.label]).known, current: side(current), shorter: side(shorter),
     missed: done.flatMap((p) => p.known.filter((k) => !at(shorter, p).hits.includes(k.id))
       .map((k) => ({ pr: p.id, ...k, read: readOf(at(shorter, p), k.file), currentFound: at(current, p).hits.includes(k.id) }))) };
 }

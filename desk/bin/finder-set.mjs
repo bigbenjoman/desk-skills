@@ -25,14 +25,13 @@ import { basename } from 'node:path';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { SEVERE, git as gitIn } from './finder-eval.mjs';
-import { reviewChecks } from './fix-tries.mjs';
+import { firstAt, reviewChecks } from './fix-tries.mjs';
 import { loginIn } from './gate.mjs';
 import { readMisses } from './review-misses.mjs';
 import { parseVerdict } from './undraft.mjs';
 
 const USAGE = 'usage: finder-set.mjs --out <file.json> [--prs <n>]';
 const PASS_RULE = { min_recall: 0.8, max_false_positive_share: 0.2 };
-const PLACE = /([^\s:`*(]+):(\d+)/;
 
 function parseArgs(argv) {
   const o = { out: null, prs: '200' };
@@ -62,9 +61,9 @@ function commitsOf(p, sha, git) {
 
 // The first file:line `text` names, as { file, line }, or null where `head` holds no such line.
 function placeOf(text, head, git) {
-  const m = PLACE.exec(text);
+  const m = /^(?:\.\/)?(.+):(\d+)$/.exec(firstAt(text) ?? '');
   if (!m) return null;
-  const file = m[1].replace(/^\.\//, ''), line = Number(m[2]);
+  const file = m[1], line = Number(m[2]);
   const blob = git('cat-file', 'blob', `${head}:${file}`);
   return blob.status === 0 && line >= 1 && line <= blob.stdout.replace(/\n$/, '').split('\n').length ? { file, line } : null;
 }

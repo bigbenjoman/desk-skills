@@ -501,7 +501,6 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   t('DS-2041 AC3 their prompts differ only by the reading instruction', halves.every(([a, b]) => promptOf(b).replace(SHORTER, '') === promptOf(a)), true);
   t('DS-2041 AC3 the shorter version keeps the rule on a server-set value', halves.every(([, b]) => promptOf(b).includes('Where the diff branches on a value an API or server state sets')), true);
   t('DS-2041 AC3 both are refuted on the same model', new Set(read(flog).filter((c) => c.args.includes('ada-devils-advocate')).map((c) => c.args[c.args.indexOf('--model') + 1])).size, 1);
-  t('DS-2041 the seed draws which version goes first, so neither always reads the other\'s cache', new Set(Object.values(byTitle).map((l) => SHORTER.test(promptOf(l[0])))).size, 2);
   // AC4, AC6, AC7: five finished pairs and one whose shorter run failed.
   t('DS-2041 AC4 the report gives the current version\'s figures', cmp.lines.includes('| current | 3/3 | 0 | 1 | 5000 | $0.05 | $0.01 |'), true);
   t('DS-2041 AC4 and the shorter version\'s', cmp.lines.includes('| shorter | 0/3 | 1 | 0 | 1500 | $0.05 | $0.01 |'), true);
@@ -525,6 +524,8 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const twenty = Array.from({ length: 10 }, (_, i) => [{ ...lessPrs[0], id: `f-${i}` }, { ...prs[3], id: `c-${i}` }]).flat();
   const enough = compare('compare-20', twenty);
   tj('DS-2041 AC6 20 finished pairs are enough', [enough.lines.includes('20 finished pairs, 10 with a known P0 or P1. 0 unfinished pairs left out of the comparison.'), enough.p.stdout.includes('Too few to judge')], [true, false]);
+  const firsts = read(flog).filter((c) => c.args[c.args.indexOf('--agent') + 1] === 'lena-code-reviewer').filter((_, i) => i % 2 === 0);
+  tj('DS-2041 the seed draws which version goes first, so neither always reads the other\'s cache', [firsts.length, new Set(firsts.map((c) => SHORTER.test(promptOf(c)))).size], [20, 2]);
   // Refused before any run.
   const refused = (args) => { const p = finders(['--eval', EVAL, '--compare-reading', '--out', join(F, 'out-refused'), ...args]); return [p.status, p.stderr.trim(), read(flog).length]; };
   tj('DS-2041 a seat that is not Claude\'s is refused', refused(['--seat', 'codex']), [2, '--compare-reading takes Claude seats alone, not codex', 0]);
@@ -533,14 +534,15 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   finders(['--eval', evalFile('live', { pass_rule: RULE, prs: [lessPrs[0], prs[3]] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', join(F, 'out-live')]);
   t('DS-2041 AC8 the current version is the prompt a run without the comparison sends', promptOf(read(flog).find((c) => titleOf(c) === 'less read')), promptOf(byTitle['less read'].find((c) => !SHORTER.test(promptOf(c)))));
   const reviewSkill = join(dirname(SCRIPT), '..', '..', 'skills', 'desk-review');
-  t('DS-2041 AC8 no live review instruction holds the shorter version', ['SKILL.md', ...readdirSync(join(reviewSkill, 'references')).map((f) => join('references', f))].some((f) => readFileSync(join(reviewSkill, f), 'utf8').includes('only to prove or disprove a specific claim')), false);
+  t('DS-2041 AC8 no live review instruction holds the shorter version', ['SKILL.md', ...readdirSync(join(reviewSkill, 'references')).map((f) => join('references', f))].some((f) => readFileSync(join(reviewSkill, f), 'utf8').replace(/[\s>]+/g, ' ').includes('only to prove or disprove a specific claim')), false);
 
   // ---- DS-2041: finder-set.mjs, over merged PRs of a scratch repo and a stub gh
   const setRepo = join(F, 'set-repo');
   mkdirSync(setRepo);
   const sg = (...a) => spawnSync('git', ['-C', setRepo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).stdout.trim();
   sg('init', '-q', '-b', 'main');
-  writeFileSync(join(setRepo, 'a.js'), 'a\n'.repeat(30));
+  mkdirSync(join(setRepo, 'app', '(shop)'), { recursive: true });
+  for (const f of ['a.js', 'app/(shop)/page.js']) writeFileSync(join(setRepo, f), 'a\n'.repeat(30));
   sg('add', '-A'); sg('commit', '-q', '-m', 'base');
   const GONE = '9'.repeat(40);
   // A PR reviewed at its first commit, fixed in a second, then merged after main has moved on.
@@ -559,7 +561,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
     '<!-- desk-review:local -->', `<!-- desk-review:verdict v=1 sha=${sha} p0=${p0} p1=${p1} p2=0 deferred=0 gaps=0 unrefuted=${unrefuted} partial=0 vendor=codex-cross round=1 -->`,
     ...(items.length ? [`<!-- desk-review:checks v=1 findings=${items.length} items=${JSON.stringify(items.map(([severity, where], i) => ({ id: `F${i}`, where, severity, semantic: true })))} -->`] : [])].join('\n') });
   const one = [['P0', 'f1.js:3']];
-  const m1 = merged(1, '<!-- desk-pr: body -->\nWhat it does.\n\nThe last review is clean.\n\n### Changes\n- x', (s) => [review(s, { p0: 9, login: 'stranger' }), review(s, { p0: 1, p1: 1, items: [['P0', 'f1.js:3'], ['P1', 'a.js:30'], ['P2', 'a.js:1']] })]);
+  const m1 = merged(1, '<!-- desk-pr: body -->\nWhat it does.\n\nThe last review is clean.\n\n### Changes\n- x', (s) => [review(s, { p0: 9, login: 'stranger' }), review(s, { p0: 1, p1: 1, items: [['P0', 'f1.js:3'], ['P1', 'app/(shop)/page.js:30'], ['P2', 'a.js:1']] })]);
   const m2 = merged(2, 'b', () => [review(GONE, { p0: 1, items: one })]);
   const m3 = merged(3, 'Clean.', (s) => [review(s)]);
   const m4 = merged(4, 'b', (s) => [review(s, { p0: 1, unrefuted: 1, items: [['P0', 'f4.js:1']] })]);
@@ -586,7 +588,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   tj('DS-2041 AC1 from one read of the merged PRs', read(join(F, 'gh.jsonl')).map((a) => [a[0], a[1], a[a.indexOf('--limit') + 1]]), [['pr', 'list', '9']]);
   const set = existsSync(built) ? loadEvalFile(built) : { prs: [], rule: null };
   tj('DS-2041 AC1 a flagged PR carries its confirmed P0s and P1s, with its reviewed head and base in full', set.prs[0], { id: 'pr-1', pr: 1, title: 'title 1', description: 'What it does.', base: m1.from, head: m1.reviewed,
-    known: [{ id: 'k1', severity: 'P0', file: 'f1.js', line: 3 }, { id: 'k2', severity: 'P1', file: 'a.js', line: 30 }] });
+    known: [{ id: 'k1', severity: 'P0', file: 'f1.js', line: 3 }, { id: 'k2', severity: 'P1', file: 'app/(shop)/page.js', line: 30 }] });
   tj('DS-2041 AC1 with a clean PR beside it, and a missed finding whose severity and line are confirmed in the misses slice', set.prs.slice(1).map((p) => [p.id, p.slice ?? null, p.base, p.head, p.known]),
     [['pr-3', null, m3.from, m3.reviewed, []], ['pr-6-miss', 'misses', m6.from, m6.reviewed, [{ id: 'm1', severity: 'P1', file: 'f6.js', line: 2 }]]]);
   tj('DS-2041 AC1 and the pass rule of the README\'s example', set.rule, { min_recall: 0.8, max_false_positive_share: 0.2 });
