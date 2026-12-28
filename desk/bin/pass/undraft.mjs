@@ -67,7 +67,7 @@ export function undraftWrite(t, rec, { dry, at: now }) {
   const was = t.undraft ?? {};
   // unknown_since too, so a record from before it was kept gains one on its first pass with no answer;
   // failing, act and held_by too, so a draft's red set is kept current and a record from before one was kept gains it.
-  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'failing', 'act', 'held_by', 'repo_step'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
+  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'failing', 'act', 'held_by', 'repo_step', 'offline'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
   // at: when this call began on this PR, kept while both stay the same, so a person's step is aged from
   // when it became theirs, not from each pass that rewords it.
   const at = was.call === rec.call && (was.pr ?? null) === (rec.pr ?? null) ? was.at ?? now : now;
@@ -159,7 +159,7 @@ export function* decideRenames(snap) {
 //   outage        the outage step's held checks (pass/fix-tries.mjs decideOutage), or null
 //   outageRerun   the PRs that step re-ran as a hold cleared: each waits for that run, with no fix try
 //   reads         the readers undraftCall and the fix tries call as they need them (pass.mjs's):
-//                 untriggered, runOf, fault, stale (undraftCall's), baseMoves(t, head) -> { carry,
+//                 untriggered, runOf, fault, stale, runnerWait, runsAfter (undraftCall's), baseMoves(t, head) -> { carry,
 //                 scope, baseMerge, mergedOnly, behind }, driver(n, head) (the merge driver's rerun record),
 //                 built(n, head), evidenceRun(n, head), missingShots(body, t) (the files body's cells
 //                 name that t's screenshot directory does not hold), shotDir(t), baseReads(head),
@@ -176,7 +176,7 @@ export function* decideUndraft(snap) {
   if (!snap.drafts.length) return;
   if (snap.evidenceErrors) yield out(`undraft: no evidence runs this pass, since config §4 Evidence workflow does not parse: ${snap.evidenceErrors.join(', ')} (want \`<workflow>.yml\` or \`none\`). Run /desk-setup`);
   if (snap.buildErrors?.length) yield out(`undraft: no check builds this pass, since config §4 Check builds does not parse: ${snap.buildErrors.join(', ')} (want \`<check>: <command>\`). Run /desk-setup`);
-  const passCfg = { ...cfg, untriggered: reads.untriggered, runOf: reads.runOf, fault: reads.fault, stale: reads.stale };
+  const passCfg = { ...cfg, untriggered: reads.untriggered, runOf: reads.runOf, fault: reads.fault, stale: reads.stale, runnerWait: reads.runnerWait, runsAfter: reads.runsAfter };
   // Evidence runs that failed, settled together once every draft is read, so one failure is one fix.
   const evidenceFailed = [];
   for (const { t, s } of snap.drafts) {
@@ -209,6 +209,11 @@ export function* decideUndraft(snap) {
         uploadBroken: (names) => reads.uploadBroken?.(t, names) ?? null,
         waived: (names) => s.head === head && !!reads.waived?.(n, head, s.checks, names) });
     if (!c) continue;
+    // What was tried for a check while its self-hosted runner was offline tested nothing, so none of it
+    // counts once the runner is back and the check is re-run.
+    const tried = reads.driver(n, head);
+    const untested = (c.untested ?? []).filter((name) => tried.reruns?.(name) || tried.rerunsOk?.(name) || tried.cancels?.(name));
+    if (untested.length && !snap.dry) yield { type: 'forget-tries', key: t.key, pr: n, head, checks: untested };
     // A verdict carried to this head is recorded there (findings.mjs recordCarry), with no round run.
     if (c.carried && !snap.dry) yield { type: 'record-carry', key: t.key, t, head, from: c.carried, reviews: v.reviews, handle };
     // A desk-format verdict at the head, its cloud session's as a local review's, is read alike and
@@ -238,7 +243,7 @@ export function* decideUndraft(snap) {
     let noteWait = null;
     let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n }
       : asked ? { call: 'wait', why: `it was put back to draft${asked.by ? ` by ${asked.by}` : ''} with a reason, which a fix try carries out`, action: null, sha: head ?? null, carried_from: null, pr: n }
-      : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, ...(c.act ? { act: c.act } : {}), ...(c.held_by ? { held_by: c.held_by } : {}), sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}),
+      : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, ...(c.act ? { act: c.act } : {}), ...(c.held_by ? { held_by: c.held_by } : {}), sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}), ...(c.offline ? { offline: c.offline } : {}),
         // The gate's code-red checks at a `checks` call, and the §4 State checks red beside them that a person
         // clears (personState), by name: desk-q-model.mjs draftNeed reads a draft held as BASE RED as waiting
         // on the base only while every one of them is a check the hold names.

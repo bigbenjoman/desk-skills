@@ -255,6 +255,7 @@ import {
   heldCheckWords,
   heldChecks,
   holdText,
+  mergeNote,
   nowNeedsText,
   ownHolds,
   parseHoldNote,
@@ -1018,7 +1019,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // A hold stops only the merge (DS-1503): a held head red on a check a worker still repairs goes the way
   // a red PR with no hold goes (below), and is not put to the person as a merge step until it is green.
   // Otherwise the item names the head's check state (heldChecks), and offers the merge only while green.
-  const hold = parseHoldNote(t.merge_blocked);
+  const note = mergeNote(t), hold = parseHoldNote(note);
   const held = hold && { ...hold, checks: heldChecks(gate) };
   if (held && !(held.checks.state === 'failing' && triesLeft)) {
     const tail = held.checks.state === 'green' ? null : [`, checks ${heldCheckWords(held.checks)}`, held.checks.state === 'running' ? WARN : FAIL];
@@ -1028,16 +1029,16 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   }
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
   // first: the pass sends that to a fix worker (feedbackFix) while a try is left.
-  const fb = /^review feedback: (.+)$/.exec(String(t.merge_blocked ?? ''));
+  const fb = /^review feedback: (.+)$/.exec(String(note ?? ''));
   if (fb && triesLeft) return { ...merging([fb[1], WARN], [` · the next pass sends it to a worker, ${tryOf(t, ctx)}`, null]), on: 'feedback' };
   if (fb) return needs({ code: 'feedback', text: fb[1] }, [fb[1], WARN], [' · resolve or answer it', null]);
   // One GitHub's review decision says needs an approving review, or with a red §4 State check of kind
   // approval, waits on a person's approval before the driver merges it.
-  const approval = /^approval: (.+)$/.exec(String(t.merge_blocked ?? ''));
+  const approval = /^approval: (.+)$/.exec(String(note ?? ''));
   if (approval) return needs({ code: 'approval', text: approval[1] }, [approval[1], WARN], [' · approve it', null]);
   // One GitHub has had no mergeability answer for at its head long past usual: its merge ref looks
   // wedged, and only a new commit (or a new PR) gives it a fresh one (merge-driver.sh unknown_age).
-  const ref = /^merge ref: (.+)$/.exec(String(t.merge_blocked ?? ''));
+  const ref = /^merge ref: (.+)$/.exec(String(note ?? ''));
   if (ref) return needs({ code: 'merge-ref', text: ref[1] }, [ref[1], WARN], [' · push a new commit', null]);
   if (prInConflict(ps)) {
     // A conflict has its own tries (fix-tries.mjs conflictTriesMade), whatever other kinds have used.
@@ -1065,7 +1066,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   }
   // Any other note the merge driver left (stale checks, design files, or one written since): it holds the
   // merge until a person acts, so the row never promises one. A red PR's repair comes first (above).
-  const blocked = blockedNote(t.merge_blocked, { behind: ['BEHIND', 'UNKNOWN'].includes(ps.mergeState ?? 'UNKNOWN'), pending: gate.state === 'pending' });
+  const blocked = blockedNote(note, { behind: ['BEHIND', 'UNKNOWN'].includes(ps.mergeState ?? 'UNKNOWN'), pending: gate.state === 'pending' });
   if (blocked) return needs({ code: 'blocked', ...blocked }, [blocked.text, WARN], [` · ${blocked.step}`, null]);
   // Not red and nothing running, yet not green: a required check that never reported or was skipped.
   // Nothing reruns or repairs that, so the merge driver never merges it. One the base's own workflow
@@ -1217,6 +1218,8 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   if (u?.call === 'rebuilt') return merging(['draft', null], [' · check built and re-run, out of draft once green', null]);
   // Its evidence run failed for the repo, and a fix ticket in the batch takes it on for every PR it failed.
   if (u?.call === 'evidence-fix') return merging(['draft', null], [` · evidence workflow broken, ${/; (\S+) fixes it/.exec(u.why ?? '')?.[1] ?? 'a fix ticket'} fixes it, then screenshots are taken again`, null]);
+  // A check waiting on an offline self-hosted runner (undraft.mjs offlineSaid): the runner's own item says the rest.
+  if (u?.call === 'wait' && / waits on the self-hosted runner labelled /.test(u.why ?? '')) return merging(['draft', null], [' · waiting on an offline self-hosted runner', null]);
   // A check pending past the limit says how long, rather than reading as checks running.
   const old = u?.call === 'wait' && /^checks/.test(u.why ?? '') ? pendingPast(prStatusOf(t)?.checks, now) : null;
   if (old) return merging([`${old.name} pending ${since(old.age)}`, WARN], [' · stuck: the next pass re-runs it', null]);

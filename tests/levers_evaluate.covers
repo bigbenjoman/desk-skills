@@ -9,6 +9,7 @@ desk/bin/lever-log.mjs
 desk/bin/lever-registry.mjs
 desk/bin/lever-sprt.mjs
 desk/bin/lever-stats.mjs
+desk/bin/lever-time-replay.mjs
 desk/bin/levers-auto.mjs
 desk/bin/levers-evaluate.mjs
 desk/bin/levers-trips.mjs

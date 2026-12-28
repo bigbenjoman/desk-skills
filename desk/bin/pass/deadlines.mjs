@@ -92,6 +92,7 @@ import { toHandoff } from './eligibility.mjs';
 import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mjs';
 import { UNKNOWN_LIMIT_MS, unknownSpell, freshMergeRef } from '../undraft.mjs';
 import { mergeWords } from '../base-red.mjs';
+import { mergeNote } from '../desk-q-merge-holds.mjs';
 import { revertFirstMode } from '../revert-first.mjs';
 import { QUEUE_DEFAULT_MS, RUN_DEFAULT_MS } from '../test-runs.mjs';
 import { SLOTS } from '../leases.mjs';
@@ -237,7 +238,7 @@ export function waitsOf(t, at, heldBy = null, collision = null, runs = [], answe
   const s = prStatusOf(t);
   if (s?.state === 'OPEN' && s.mergeable === 'UNKNOWN' && !answered(s) && !answered(answer)) {
     const spell = s.isDraft === true ? unknownSpell(t.undraft, s.pr, s.head) : null;
-    const note = s.isDraft === true ? null : MERGE_REF.exec(String(t.merge_blocked ?? ''));
+    const note = s.isDraft === true ? null : MERGE_REF.exec(String(mergeNote(t) ?? ''));
     now.mergeability = {
       id: { pr: s.pr },
       ...(spell ? { since: spell.unknown_since } : {}),
