@@ -255,6 +255,7 @@ import {
   heldCheckWords,
   heldChecks,
   holdText,
+  mergeNote,
   nowNeedsText,
   ownHolds,
   parseHoldNote,
@@ -504,6 +505,7 @@ import {
   TARGETS,
   shipTimes,
 } from './ship-times.mjs';
+import { took } from './since.mjs';
 import {
   activeHold,
   holdEnd,
@@ -1012,7 +1014,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // A hold stops only the merge (DS-1503): a held head red on a check a worker still repairs goes the way
   // a red PR with no hold goes (below), and is not put to the person as a merge step until it is green.
   // Otherwise the item names the head's check state (heldChecks), and offers the merge only while green.
-  const hold = parseHoldNote(t.merge_blocked);
+  const note = mergeNote(t), hold = parseHoldNote(note);
   const held = hold && { ...hold, checks: heldChecks(gate) };
   if (held && !(held.checks.state === 'failing' && triesLeft)) {
     const tail = held.checks.state === 'green' ? null : [`, checks ${heldCheckWords(held.checks)}`, held.checks.state === 'running' ? WARN : FAIL];
@@ -1022,16 +1024,16 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   }
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
   // first: the pass sends that to a fix worker (feedbackFix) while a try is left.
-  const fb = /^review feedback: (.+)$/.exec(String(t.merge_blocked ?? ''));
+  const fb = /^review feedback: (.+)$/.exec(String(note ?? ''));
   if (fb && triesLeft) return { ...merging([fb[1], WARN], [` · the next pass sends it to a worker, ${tryOf(t, ctx)}`, null]), on: 'feedback' };
   if (fb) return needs({ code: 'feedback', text: fb[1] }, [fb[1], WARN], [' · resolve or answer it', null]);
   // One GitHub's review decision says needs an approving review, or with a red §4 State check of kind
   // approval, waits on a person's approval before the driver merges it.
-  const approval = /^approval: (.+)$/.exec(String(t.merge_blocked ?? ''));
+  const approval = /^approval: (.+)$/.exec(String(note ?? ''));
   if (approval) return needs({ code: 'approval', text: approval[1] }, [approval[1], WARN], [' · approve it', null]);
   // One GitHub has had no mergeability answer for at its head long past usual: its merge ref looks
   // wedged, and only a new commit (or a new PR) gives it a fresh one (merge-driver.sh unknown_age).
-  const ref = /^merge ref: (.+)$/.exec(String(t.merge_blocked ?? ''));
+  const ref = /^merge ref: (.+)$/.exec(String(note ?? ''));
   if (ref) return needs({ code: 'merge-ref', text: ref[1] }, [ref[1], WARN], [' · push a new commit', null]);
   if (prInConflict(ps)) {
     // A conflict has its own tries (fix-tries.mjs conflictTriesMade), whatever other kinds have used.
@@ -1057,7 +1059,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   }
   // Any other note the merge driver left (stale checks, design files, or one written since): it holds the
   // merge until a person acts, so the row never promises one. A red PR's repair comes first (above).
-  const blocked = blockedNote(t.merge_blocked, { behind: ['BEHIND', 'UNKNOWN'].includes(ps.mergeState ?? 'UNKNOWN'), pending: gate.state === 'pending' });
+  const blocked = blockedNote(note, { behind: ['BEHIND', 'UNKNOWN'].includes(ps.mergeState ?? 'UNKNOWN'), pending: gate.state === 'pending' });
   if (blocked) return needs({ code: 'blocked', ...blocked }, [blocked.text, WARN], [` · ${blocked.step}`, null]);
   // Not red and nothing running, yet not green: a required check that never reported or was skipped.
   // Nothing reruns or repairs that, so the merge driver never merges it. One the base's own workflow
@@ -1202,6 +1204,8 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   if (u?.call === 'rebuilt') return merging(['draft', null], [' · check built and re-run, out of draft once green', null]);
   // Its evidence run failed for the repo, and a fix ticket in the batch takes it on for every PR it failed.
   if (u?.call === 'evidence-fix') return merging(['draft', null], [` · evidence workflow broken, ${/; (\S+) fixes it/.exec(u.why ?? '')?.[1] ?? 'a fix ticket'} fixes it, then screenshots are taken again`, null]);
+  // A check waiting on an offline self-hosted runner (undraft.mjs offlineSaid): the runner's own item says the rest.
+  if (u?.call === 'wait' && / waits on the self-hosted runner labelled /.test(u.why ?? '')) return merging(['draft', null], [' · waiting on an offline self-hosted runner', null]);
   // A check pending past the limit says how long, rather than reading as checks running.
   const old = u?.call === 'wait' && /^checks/.test(u.why ?? '') ? pendingPast(prStatusOf(t)?.checks, now) : null;
   if (old) return merging([`${old.name} pending ${since(old.age)}`, WARN], [' · stuck: the next pass re-runs it', null]);
@@ -5334,7 +5338,7 @@ function runningStage(r, x) {
 // An open PR's checks, as the last pass read them (pr_status). A check queued this long with
 // no runner reads as stalled for want of one.
 const NO_RUNNER_MS = 10 * MINUTE;
-const checkFailed = (c) => c.status === 'completed' && FAILED.has(c.conclusion);
+export const checkFailed = (c) => c.status === 'completed' && FAILED.has(c.conclusion);
 const startedMs = (c) => Date.parse(c.started ?? '') || null;
 // "tests (macos-latest)" waits for a macOS runner; a check with no runner label is named itself.
 /** @type {[RegExp, string][]} */
@@ -5379,8 +5383,6 @@ function fixSegs(f, running, wait = null, { done = false, next = 'at the next pa
 
 const prOf = (r, key) => (landing(r.q.tickets?.[key]) ? `#${r.q.tickets[key].result.pr}` : null);
 export const prUrl = (r, t) => { const ps = prStatusOf(t); return ps.url ?? `https://github.com/${r.slug.replace('__', '/')}/pull/${ps.pr}`; };
-// A finished check's run time: "7m 35s".
-const took = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : since(ms); };
 
 // A landing PR's checks, one line each, then when they were read and how to open the PR: `g` on the
 // screen, the URL in plain output.
@@ -5619,8 +5621,8 @@ const queueHead = ({ kw, ww, nw, sw, hw, tw }, width = null) => bold(cutLine([` 
 // A Needs you row put off with not-now goes under Put off, last and grey: needsCount leaves it out of
 // every count, so Needs you lists exactly what the counts and /desk-needs-you do.
 export const PUT_OFF = 'putoff';
-// A follow item a session can do (needs-you.mjs forSession) goes under For a session, after Needs you:
-// counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
+// A follow item or stopped flow a session can take (needs-you.mjs forSession) goes under For a session, after
+// Needs you: counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
 // claimed (needs-you.mjs claim) is under For a session too, and says so in WHAT IT NEEDS.
 export const AFTER = 'follow';
 // An item listed for information only (needs-you.mjs forInfo) goes under For your information, counted nowhere.
@@ -5637,7 +5639,7 @@ const itemWait = (item, now) => (item.since != null ? span(Math.max(0, now - ite
 export const itemTexts = (r, { r: b, item }) => {
   const checks = followCheckText(item);
   return { need: item.claim ? `checking (${item.claim.session ?? item.claim.person}) · ${checks}` : checks,
-    what: `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}` };
+    what: `${item.kind === 'ask' && item.who === 'agent' ? 'a desk flow stopped' : ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}` };
 };
 const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r: b, t, item }) => {
   const { need: shown, what } = itemTexts(r, { r: b, item });
@@ -5748,9 +5750,9 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const nc = needs ?? needsCount(r);
   if (!r.q) {
     const setUp = `${r.name} · set up, no autopilot batch yet · ${capText(r)} · ports ${r.claim.port}–${r.claim.last}`;
-    // A session's asks need the person with no batch yet: each is a row, as in a batch's Queue.
+    // A session's asks need the person, and a stopped flow a session, with no batch yet: each is a row, as in a batch's Queue.
     /** @type {[name: string, k: string, xs: any[]][]} */
-    const both = [['Needs you', 'needs', nc.items], ['Put off', PUT_OFF, nc.offItems]];
+    const both = [['Needs you', 'needs', nc.items], ['For a session', AFTER, [...nc.follows, ...nc.checking]], ['Put off', PUT_OFF, nc.offItems]];
     const groups = both.filter(([, , xs]) => xs.length);
     if (!groups.length) return { head: [setUp, '', 'Nothing to show until a batch starts. Run /desk-autopilot in that repo to start one.'], ...none };
     const all = groups.flatMap(([, , xs]) => xs);
@@ -5847,7 +5849,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
 // What each shown state means, for the key line under a Queue.
 const MEANS = { running: 'holds a worker', ready: 'a pass starts it once a slot is free and nothing holds it', merging: 'merges by itself once green', waiting: 'moves by itself',
   held: 'held by the orchestrator to free capacity, never yours: its release starts it',
-  needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run',
+  needs: 'nothing moves until you act', [AFTER]: 'a check after merge, or a flow of desk\'s that stopped: a session claims it, or say done once it has run',
   [FYI]: 'housekeeping desk counts nowhere: done or gone clears it', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
   finishing: 'worker done, the next pass records it', checks: 'red checks re-run once, then it merges or gets a fix try' };
 // The key line: each label on screen (keyLabels) in its colour, its meaning grey. Narrower than the

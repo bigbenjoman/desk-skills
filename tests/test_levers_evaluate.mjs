@@ -1,12 +1,14 @@
 // suite: levers evaluate (the daily adopt, revert, settle or hold of each lever on trial, per repo)
-// layer: L1
+// layer: L2
 // budget: 35 DS-1858 (27 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 // covers-file: tests/levers_evaluate.covers
 // evaluate() runs on synthetic per-ticket rows, findings files and post-merge files in a scratch HOME,
 // with a fixed clock, so its seeded bootstrap draws the same numbers every run.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -2119,6 +2121,192 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   // The evidence keeps the open tickets acceptance read, and a recount counts none of them.
   const got = recount({ repos: [{ slug: H, name: 'h', state: stateOf(H) }], checkout: null, dryRun: true, root: join(T, 'pooled-recount'), fingerprints: FP, now: NOW, history: () => ({ levers: {}, notes: [] }) }).repos[0].counts.wrappers;
   t('DS-2031 the evidence file holds the open tickets, and a recount leaves them out', [jsonl(join(stateOf(H), h.evidence_file)).filter((r) => r.open && r.state === 'running').length, got.before, got.after], [30, { on: 30, off: 30 }, { on: 30, off: 30 }]);
+}
+
+// ---- a read-only replay of each acceptance revert on today's acceptance score ----------------------------------
+{
+  const { replay, replayLines } = await import('../desk/bin/levers-replay.mjs');
+  const ACT = at(-10);
+  const EV = 'levers-evidence/evl_then.jsonl';
+  const body = (rows) => rows.map((r) => `${JSON.stringify(r)}\n`).join('');
+  // A revert desk made at ACT on evidence `rows`, with an evidence file of `later` rows written at NOW and the
+  // tickets `drawn` in the lever log alone; `x` overrides its evaluation row, `lost` its evidence file, and
+  // `guardrails` are those the revert recorded.
+  const reverted = (slug, { lever = 'wrappers', rows, later = [], drawn = [], x = {}, lost = null, guardrails = [] }) => {
+    const state = stateOf(slug);
+    conf(slug, slug.replace('__', '/'));
+    mkdirSync(join(state, 'levers-evidence'), { recursive: true });
+    if (lost !== 'missing') writeFileSync(join(state, EV), lost ?? body(rows));
+    writeFileSync(join(state, 'levers-evidence', 'evl_now.jsonl'), body(later));
+    const evals = [{ eval_id: 'evl_then', lever, at: ACT, evidence_file: EV, ...x }, { eval_id: 'evl_now', lever: 'memory', at: at(0), evidence_file: 'levers-evidence/evl_now.jsonl' }];
+    writeFileSync(join(state, 'lever-evals.jsonl'), body(evals));
+    const event = { v: 1, id: 'r1', at: ACT, repo: slug, kind: 'transition', lever, from: 'trial', to: 'reverted', reason_code: 'guardrail_acceptance', reason: 'acceptance rate worse', guardrails, eval_id: 'evl_then', evidence_file: EV, evidence_sha256: createHash('sha256').update(body(rows)).digest('hex') };
+    const events = [...drawn.map(([ticket, arm, when]) => ({ v: 1, id: ticket, at: when, repo: slug, kind: 'assign', ticket, arms: { [lever]: arm }, trial_ids: { [lever]: `${slug}/${lever}/initial` } })), event];
+    writeFileSync(logFile(slug), body(events));
+    writeFileSync(join(state, 'decisions.jsonl'), '{"id":"d1"}\n');
+    return { event, got: replay({ state, event, events, evals, now: NOW }) };
+  };
+  const many = (n, slug, arm, o) => Array.from({ length: n }, () => row(slug, arm, initial(slug), o));
+  const parked = { merged_at: null, state: 'parked' };
+  const none = { mature: 0, accepted: 0, not_accepted: 0, pending: 0 };
+
+  // Ten days and more old at ACT unless `fresh`, which was two days old and so pending.
+  const S = 'acme__replaystill';
+  const fresh = { admitted_at: at(-12) };
+  const slow = row(S, 'on', initial(S), { ...fresh, ...parked });
+  const stuck = row(S, 'off', initial(S), { ...fresh, ...parked });
+  const wasOpen = row(S, 'on', initial(S), { key: 'OPEN-1', merged_at: at(-5) });
+  const oldCode = row(S, 'on', initial(S), { key: 'OLD-1', start_records: [{ at: at(-19), lever_fp: { wrappers: 'before' } }] });
+  const still = reverted(S, {
+    rows: [...many(3, S, 'on', { merged_at: at(-18) }), ...many(7, S, 'on', parked), ...many(10, S, 'off', { merged_at: at(-18) }),
+      row(S, 'on', initial(S), { ...fresh, merged_at: at(-11) }), slow, stuck, row(S, 'on', initial(S), { key: 'base-red-main-20261112000000', ...parked })],
+    later: [{ ...slow, merged_at: at(-8), state: 'done' }, stuck, wasOpen, oldCode],
+    drawn: [['OPEN-1', 'on', at(-20)], ['OLD-1', 'on', at(-20)], ['GONE-1', 'on', at(-20)]],
+  });
+  t('DS-2032 AC1 each arm\'s counts as they stood when desk acted, a merge after that day unknown to them', still.got.stood,
+    { on: { mature: 11, accepted: 3, not_accepted: 8, pending: 2 }, off: { mature: 10, accepted: 10, not_accepted: 0, pending: 1 } });
+  t('DS-2032 AC2 what the pending tickets came to since is a set of its own', still.got.later,
+    { on: { mature: 2, accepted: 2, not_accepted: 0, pending: 0 }, off: { mature: 1, accepted: 0, not_accepted: 1, pending: 0 } });
+  t('DS-2032 AC3 a ticket the log drew that no evidence file holds is unknown', still.got.unknown.map((u) => [u.key, u.arm]), [['GONE-1', 'on']]);
+  t('DS-2032 AC1 a repair and a ticket on other lever code are left out, and said', still.got.left_out, { "a red base's repair": 1, 'ran on other lever code': 1 });
+  t('DS-2032 AC4 a revert the unknown ticket cannot change would still happen', still.got.result, 'would still happen');
+  const printed = replayLines(still.got, still.event, 'replaystill');
+  const heading = (re) => printed.findIndex((l) => re.test(l));
+  t('DS-2032 AC2 the later outcomes print under their own heading, after the counts of the day', [heading(/^ {2}as it stood on 2026-11-22/) < heading(/^ {2}later outcomes, learned after 2026-11-22/), printed.filter((l) => l.startsWith('    on: '))],
+    [true, ['    on: 11 mature, 3 accepted, 8 not accepted, 2 pending', '    on: 2 mature, 2 accepted, 0 not accepted, 0 pending']]);
+
+  // A lever with values, no ticket on the arm desk acted on yet 7 days old, and one with no admission date.
+  const V = 'acme__replayvalued';
+  const valued = (arm, o) => row(V, arm, null, { pin: { set: [], arms: { 'handoff-threshold': arm }, trial_ids: { 'handoff-threshold': `${V}/handoff-threshold/initial` }, fp: null }, ...o });
+  const undated = valued('20', { admitted_at: null, merged_at: null });
+  const lone = valued('20', { ...fresh, ...parked });
+  const not = reverted(V, { lever: 'handoff-threshold', rows: [lone, undated, valued('30', parked), valued('config', { merged_at: at(-18) })], x: { value: '20', baseline: 'config', values: { 20: {}, 30: {} } } });
+  t('DS-2032 AC1 every arm of a lever with values has its counts', not.got.stood, { 20: { ...none, pending: 1 }, 30: { ...none, mature: 1, not_accepted: 1 }, config: { ...none, mature: 1, accepted: 1 } });
+  t('DS-2032 AC3 a ticket with no admission date is unknown', not.got.unknown.map((u) => [u.key, u.why]), [[undated.key, 'no admission date']]);
+  t('DS-2032 AC2 a pending ticket no later file shows has no later outcome', not.got.later_unknown.map((u) => u.key), [lone.key]);
+
+  // Everything recorded was accepted, but six tickets drawn on the arm are in no evidence file.
+  const U = 'acme__replayunknown';
+  const unsure = reverted(U, { rows: [...many(10, U, 'on', {}), ...many(10, U, 'off', {})], drawn: Array.from({ length: 6 }, (_, i) => [`GONE-${i}`, 'on', at(-20)]) });
+  t('DS-2032 AC4 unknown tickets that could change the answer make it indeterminate, and it says so', [unsure.got.result, unsure.got.why], ['indeterminate', '6 unknown ticket(s) old enough to be scored could change the answer']);
+  const N = 'acme__replaynot';
+  t('DS-2032 with the same tickets and none unknown it would not happen', reverted(N, { rows: [...many(10, N, 'on', {}), ...many(10, N, 'off', {})] }).got.result, 'would not happen');
+  const parks = { name: 'fix-tries-parks', est: 2.75, lo90: 1.13, hi90: 14.09, p_worse: 0.93, status: 'breached' };
+  const beside = (...guardrails) => reverted(N, { rows: [...many(10, N, 'on', {}), ...many(10, N, 'off', {})], guardrails }).got;
+  const second = beside({ name: 'acceptance', est: -0.2, lo90: -0.3, hi90: -0.1, p_worse: 0.96, status: 'breached' }, parks);
+  t('DS-2032 another guardrail over its limit that day would still have reverted it, and it is named', [second.result, second.why.includes('fix-tries-parks (93% likely past its margin)')], ['would still happen', true]);
+  t('DS-2032 but not one with no upper bound, which desk did not revert on', beside({ ...parks, hi90: null }).result, 'would not happen');
+  const early = reverted(N, { rows: [...many(10, N, 'on', { ...fresh, ...parked }), ...many(10, N, 'off', {})] }).got;
+  t('DS-2032 with every ticket on the arm pending there was nothing to compare, so it would not happen', [early.result, early.why], ['would not happen', 'on had no ticket admitted 7 or more days before, so there was nothing to compare']);
+  const L = 'acme__replaylost';
+  const gone = reverted(L, { rows: many(2, L, 'on', {}), lost: 'missing' }).got;
+  t('DS-2032 AC4 with its evidence file gone it is indeterminate, naming the file', [gone.result, gone.why], ['indeterminate', `its evidence file ${EV} cannot be read (ENOENT)`]);
+  const changed = reverted(L, { rows: many(2, L, 'on', {}), lost: '{}\n' }).got;
+  t('DS-2032 AC4 and with the file no longer the one desk recorded', [changed.result, changed.why.includes('its sha256 is not the one the lever log recorded')], ['indeterminate', true]);
+
+  // AC5: the command itself, over every repo above.
+  const files = () => [S, V, U, N, L].flatMap((s) => readdirSync(stateOf(s), { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort().map((f) => [f, readFileSync(f, 'utf8')]));
+  const before = JSON.stringify(files());
+  const cli = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../desk/bin/levers-replay.mjs', import.meta.url)), ...a], { encoding: 'utf8', env: process.env });
+  const ran = cli();
+  t('DS-2032 AC5 the command replays every revert, says it wrote nothing, and no file of the repo\'s state has changed',
+    [ran.status, (ran.stdout.match(/^ {2}result: /gm) ?? []).length, ran.stdout.trim().endsWith('read only: nothing written'), JSON.stringify(files()) === before], [0, 5, true, true]);
+  t('DS-2032 a lever name picks its reverts alone, and a name desk does not know is refused', [(cli('handoff-threshold').stdout.match(/^ {2}result: /gm) ?? []).length, cli('nosuch').status], [1, 2]);
+}
+
+// ---- config §3b "Lever time test" picks how time is judged ------------------------------------------------------
+{
+  // Both arms' tickets take the same wide spread of hours, the lever's `times` as long.
+  const spread = (times) => (i) => ({ start_records: [{ at: new Date(Date.parse(at(-14)) - (2 + ((i * 7) % 30) * 2) * times * 3_600_000).toISOString(), system_bytes: 1000, prompt_bytes: 100 }] });
+  const timed = (slug, times) => arms(slug, initial(slug), 30, (i) => ({ ...better.on(i), ...spread(times)(i) }), (i) => ({ denials: 1, ...spread(1)(i) }));
+  const on = (slug, times, timeTest) => ({ ...repo(slug, timed(slug, times)), ...(timeTest ? { timeTest } : {}) });
+
+  // AC1: a repo at `current` gets the rows one with no setting gets, to the byte.
+  const same = 'acme__time-current';
+  const sameRows = timed(same, 1);
+  const rowsAt = (timeTest) => {
+    rmSync(stateOf(same), { recursive: true, force: true });
+    run([{ ...repo(same, sameRows), ...(timeTest ? { timeTest } : {}) }]);
+    return readFileSync(join(stateOf(same), 'lever-evals.jsonl'), 'utf8');
+  };
+  const unset = rowsAt(null);
+  t('DS-2060 AC1 at current every row is what it is with the setting unset', rowsAt('current') === unset, true);
+  t('DS-2060 AC1 and carries nothing of the balanced test', [/p_slower|"test"/.test(unset), wrappersRow(same).time.margin, wrappersRow(same).decision], [false, 1.05, 'hold']);
+
+  // AC2, two repos in one pool, each judged on its own setting.
+  const [bal, cur, slow] = ['acme__time-balanced', 'acme__time-beside', 'acme__time-slow'];
+  run([on(bal, 1, 'balanced'), on(cur, 1)]);
+  t('DS-2060 AC2 a lever that does not change time is adopted at balanced, and held at current on the same pool',
+    [wrappersRow(bal).decision, wrappersRow(cur).decision, /does not rule out 1\.05× slower/.test(wrappersRow(cur).reason)], ['adopt', 'hold', true]);
+  t('DS-2060 AC2 the balanced row carries its margin and the probability it judged', [wrappersRow(bal).time.test, wrappersRow(bal).time.margin, wrappersRow(bal).time.p_slower < 0.9, 'p_slower' in wrappersRow(cur).time], ['balanced', 1.25, true, false]);
+  run([on(slow, 3, 'balanced')]);
+  t('DS-2060 AC2 one that takes three times as long is held for time', [wrappersRow(slow).decision, wrappersRow(slow).time.p_slower >= 0.9, /^time per ticket ratio .* is above 1\.25× with \d+(\.\d)?% probability$/.test(wrappersRow(slow).reason)], ['hold', true, true]);
+  const balanced = (p_slower, o = {}) => ({ ratio: 1.3, lo90: 1, hi90: 1.7, margin: 1.25, test: 'balanced', p_slower, hours: { on: 7.8, off: 6 }, n: { on: 40, off: 40 }, ...o });
+  t('DS-2060 AC2 it holds from a 90% chance and not below', [0.8975, 0.9].map((p) => decide({ ...base, ...good, time: balanced(p) }).decision), ['adopt', 'hold']);
+  t('DS-2060 AC2 a ratio with no figure is not passed', decide({ ...base, ...good, time: balanced(null) }).decision, 'hold');
+  t('DS-2060 AC2 at the maximum sample a lever slow on the balanced test is turned off', decide({ ...base, ...good, n: { on: 150, off: 150 }, time: balanced(0.95, { n: { on: 150, off: 150 } }) }).decision, 'revert');
+
+  // AC3 and AC4: what else stands in an adopt's way is the same on either setting.
+  const both = (o) => [good.time, balanced(0.1)].map((time) => { const d = decide({ ...base, ...good, time, ...o }); return [d.decision, d.reason_code, d.reason]; });
+  const few = [good.time, balanced(0)].map((x) => decide({ ...base, ...good, time: { ...x, n: { on: 40, off: 29 } } }));
+  t('DS-2060 AC3 too few timed tickets on a side is not adopted on either setting', few.map((d) => [d.decision, d.reason]), Array(2).fill(['hold', 'time per ticket has 29 of 30 timed tickets in the smaller arm, so desk cannot rule out slower tickets']));
+  const others = {
+    'an unmet mechanism': { mechanism: { ...good.mechanism, p_benefit: 0.5 } }, 'no registered minimum': { mechanism: { ...good.mechanism, min_benefit: null, p_benefit: null } },
+    'a cost not ruled out': { cost: { ratio: 1, lo90: 0.9, hi90: 1.1 } }, 'a guardrail only watching': { guardrails: [{ name: 'ci-reds', status: 'watching' }] },
+    'no audit recorded': { audits: { recorded: 0, pending: 0 } }, 'an audit pending': { audits: { recorded: 1, pending: 1 } }, 'an audit P0': { state: 'reverted', auditP0: true, audits: { recorded: 1, pending: 0 } },
+  };
+  for (const [what, o] of Object.entries(others)) {
+    const [a, b] = both(o);
+    t(`DS-2060 AC4 ${what} holds the lever with the same words on either setting`, [b, b[0]], [a, 'hold']);
+  }
+
+  // The daily run reads each repo's own row.
+  const cfg = join(T, 'config-time');
+  const dueRoot = join(T, 'home', '.desk-autopilot');
+  const due = { 'acme__due-balanced': '| Lever time test | `current` | `balanced` |\n', 'acme__due-unset': '', 'acme__due-wrong': '| Lever time test | `current` | `loose` |\n' };
+  for (const [slug, line] of Object.entries(due)) {
+    mkdirSync(join(cfg, 'repos', slug), { recursive: true });
+    writeFileSync(join(cfg, 'repos', slug, 'config.md'), `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`${slug.replace('__', '/')}\` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | \`none\` | \`auto\` |\n${line}`);
+  }
+  const dueRepos = Object.fromEntries(Object.keys(due).map((slug) => [slug, repo(slug, timed(slug, 1))]));
+  rmSync(join(dueRoot, 'levers', 'pooled-evals.jsonl'), { force: true });
+  const ran = evaluateDue({ now: NOW, configRoot: cfg, tz: 'UTC', calls: [], rowsFor: ({ slug }) => dueRepos[slug] });
+  t('DS-2060 the daily run judges a repo on its own Lever time test row, current where it is unset or no setting desk knows',
+    [ran.status, ...Object.keys(due).map((slug) => wrappersRow(slug).time.test ?? 'current')], ['ran', 'balanced', 'current', 'current']);
+
+  // AC5: the replay, on evidence files as an evaluation writes them.
+  const { recordedTickets, replay, replayLines } = await import('../desk/bin/lever-time-replay.mjs');
+  const RP = join(T, 'replay-state');
+  mkdirSync(join(RP, 'levers-evidence'), { recursive: true });
+  const evidence = (day, lever, rows) => writeFileSync(join(RP, 'levers-evidence', `evl_${day}_r_${lever}.jsonl`), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const ticket = (i, o = {}) => ({ slug: 'r', batch: null, key: `R-${i}`, admitted_at: at(-20), merged_at: at(-14), ...spread(1)(i), ...o });
+  evidence('2026-12-01', 'memory', [...Array.from({ length: 30 }, (_, i) => ticket(i)), ticket(30, { merged_at: null, open: true })]);
+  evidence('2026-12-02', 'wrappers', [ticket(0, { excluded: 'fp_reset' }), ticket(30), ticket(31, { excluded: 'pin_mismatch' }), ticket(32, { merged_at: null, open: true })]);
+  const tickets = recordedTickets([RP, join(T, 'no-such-state')]);
+  t('DS-2060 AC5 each recorded ticket is read once: as last counted, else left out by why', [tickets.used.length, tickets.left], [31, { pin_mismatch: 1, not_merged: 1 }]);
+  const RA = join(T, 'replay-archived');
+  mkdirSync(join(RA, 'levers-evidence'), { recursive: true });
+  const archived = (day, rows) => writeFileSync(join(RA, 'levers-evidence', `evl_${day}_r_memory.jsonl`), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  archived('2026-12-01', [ticket(0, { batch: 'B' }), ticket(1, { key: 'base-red-main-20261209005730' }), ticket(2, { key: 'fix-main', base_red_repair: true })]);
+  archived('2026-12-02', [ticket(0, { batch: 'B (archived)' })]);
+  const once = recordedTickets([RA]);
+  t('DS-2060 AC5 a ticket whose batch was archived is still one ticket, and a red base\'s repair is none', [once.used.length, once.left], [1, {}]);
+  // R-3 merges after a move to another batch, which admitted it again.
+  archived('2026-12-03', [ticket(3, { merged_at: null, open: true })]);
+  archived('2026-12-04', [ticket(3, { batch: 'C', admitted_at: at(-18), first_admitted_at: at(-20) })]);
+  const moved = recordedTickets([RA]);
+  t('DS-2060 AC5 a ticket moved to another batch is still one ticket', [moved.used.length, moved.left], [2, {}]);
+  const lines = replayLines(tickets, { seed: 's', trials: 4 });
+  t('DS-2060 AC5 it prints the tickets used and left out', lines[0], 'tickets: 31 used, 2 left out (1 not merged, 1 pin mismatch)');
+  t('DS-2060 AC5 a fixed seed prints the same figures', replayLines(tickets, { seed: 's', trials: 4 }), lines);
+  t('DS-2060 AC5 for both settings, each effect and each minimum, how often it passes, is held and is turned off',
+    [lines.filter((l) => /^ {2}(current|balanced) +by +\d+ a side: passed +\d+% {2}held +\d+% {2}turned off +\d+%$/.test(l)).length, lines.filter((l) => /levers, (no effect on time|60% slower)$/.test(l))],
+    [16, ['low-risk levers, no effect on time', 'low-risk levers, 60% slower', 'quality-risk and factorial levers, no effect on time', 'quality-risk and factorial levers, 60% slower']]);
+  // Tickets that all take the same hours leave no chance in it: no effect passes either, 60% slower neither.
+  const flat = replay([{ slug: 'r', hours: 5 }], { seed: 's', trials: 1 });
+  t('DS-2060 AC5 with no spread in the hours, no effect always passes and 60% slower is held, then turned off',
+    flat.map((r) => [r.looks[0], r.looks.at(-1)].map((l) => (l.passed ? 'passed' : l.held ? 'held' : 'off')).join(' ')), Array(2).fill(['passed passed', 'passed passed', 'held off', 'held off']).flat());
+  t('DS-2060 AC5 with no recorded ticket it says so', replayLines({ used: [], left: {} }), ['tickets: 0 used, 0 left out', 'no recorded ticket has a time, so there is nothing to replay']);
 }
 
 rmSync(T, { recursive: true, force: true });

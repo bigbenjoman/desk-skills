@@ -182,7 +182,7 @@ function reviewWork(spec) {
   const installed = join(skill, 'references', 'review-bar.md');
   const bar = barFile(String(configValue('review-bar') ?? '').trim(), spec.snap, installed);
   if (!bar) return { answer: null, why: `there is no review bar: looked for ${installed}` };
-  const r = spawnSync(process.execPath, [join(HERE, 'codex-exec.mjs'), 'review', '--cd', spec.snap, reviewPrompt(spec, skill, bar)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(process.execPath, [join(HERE, 'codex-exec.mjs'), 'review', '--cd', spec.snap, '--codex-only', reviewPrompt(spec, skill, bar)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   const said = String(r.stderr ?? '').trim().split('\n').filter((l) => l.startsWith('codex-exec: '));
   const text = String(r.stdout ?? '').trim();
   if (r.status !== 0 || !parseFindings(text)) return { answer: null, why: said.at(-1) ?? `the review call ended with code ${r.status} and no findings answer` };

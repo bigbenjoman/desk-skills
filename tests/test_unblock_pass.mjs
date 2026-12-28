@@ -493,6 +493,8 @@ t('AC1 a ticket that failed 3 hours ago is picked', pickUnblock([failed(new Date
 t('AC1 a failed ticket with no failure time recorded is never picked', pickUnblock([failed(null)], r.slug, now), null);
 t('DS-1170 AC1 an item queued for an interactive session (a browser read) is never pushed, however long it waits',
   pickUnblock([{ ...item('Q-1', 9, 30 * H), queued: 'browser-read' }, item('M-1', 1, 3 * H)], r.slug, now)?.t.key, 'M-1');
+t('DS-2001 AC1 nor is one a session can take: a stopped flow, or a check after merge',
+  ['ask', 'follow'].map((kind) => pickUnblock([{ ...item('S-1', 9, 30 * H), kind, who: 'agent' }], r.slug, now)), [null, null]);
 
 const p = unblockPush(items[2], now);
 t('AC2 the push is keyed by the item and when its wait started', p.key, `unblock:widgets:A-1:parked:${now - 2 * H}`);

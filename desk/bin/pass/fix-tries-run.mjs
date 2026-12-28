@@ -129,6 +129,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const n = s.pr;
   const moves = ctx.baseMoves(t, s.head);
   const { baseMerge, behind } = moves;
+  const inline = new Map();
   // A clean verdict read at the head this pass is noted (cleanNow), so the manual-merge report puts that head
   // to the person even where a fix try left it owing a review (reviewOwedHold).
   const seenClean = (r) => { if (r?.clean && r.head) ctx.cleanNow.add(`${t.key}@${r.head}`); return r; };
@@ -165,9 +166,12 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     accepted: () => {
       try { return acceptedGaps(t, ctx.readAccepting(n, t.key), { logins: ctx.conflictHandle, head: s.head }); } catch { return []; }
     },
+    // Read once per review: several of the calls above may ask for the same one's.
     comments: (id) => {
+      if (inline.has(id)) return inline.get(id);
       const r = reviewComments(ctx, id, { key: t.key, pr: n });
       if (r.error) ctx.out.push(`fix tries: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`);
+      inline.set(id, r.comments);
       return r.comments;
     },
     // The verdict at the head, read whatever waits on it, and recorded nowhere: what tells a head that merges
@@ -376,7 +380,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     ctx.sayWait(stepCause(ctx, now, c), `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
-  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && heldRound(ctx, t, n, status ?? t.pr_status)) return;
+  // A relist try answers the review already at the head, so it waits for no change there.
+  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && !c.fix.relist && heldRound(ctx, t, n, status ?? t.pr_status)) return;
   // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the
   // PR is named in the step's one line, and the next pass with space back decides it afresh.
   const full = ctx.hostFullNow();
@@ -420,9 +425,25 @@ export function sendFixTry(t, f, { at, set, requeue, fields = {} }) {
     set(`fix=${prevFix ? JSON.stringify(prevFix) : 'null'}`, ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
     return no;
   }
-  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh'].filter((k) => f[k]).map((k) => [k, true]));
+  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh', 'relist'].filter((k) => f[k]).map((k) => [k, true]));
   set(`fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...fixTryQuote(f), ...flags, ...(f.class ? { class: f.class } : {}), at }])}`, 'stuck=null');
   return null;
+}
+
+// As a pass ends: wakes its batch for the tries it recorded that wait for a worker, which the next pass starts,
+// rather than leaving them to the timer. A pass starts workers before it records most tries. One wake whatever
+// their number, naming the first; none for a try a refused requeue took back, one already started, a dry run, a
+// batch the supervisor does not run, or config §3b TRY_WAKE `off`. The woken pass keeps every hold of its own.
+// -> the wake's file, or null.
+export const TRY_WAKE = 'fix-try-wake';
+export function wakeForTries(ctx) {
+  if (ctx.dry) return null;
+  try {
+    const q = ctx.queue();
+    const t = q.supervised === true && Object.values(q.tickets ?? {}).find((x) => x.state === 'triaged' && x.fix?.at === ctx.PASS_AT && !x.fix.finished);
+    if (!t || ctx.E.configValue(TRY_WAKE) === 'off') return null;
+    return ctx.E.wakeBatch(ctx.E.repoSlug(), t.key, 'fix-try', ctx.E.batchName());
+  } catch { return null; /* the timer's pass starts it */ }
 }
 
 // What ticket t's fix tries so far cost, from its worker logs as rework.mjs ticketTries matches a start to a

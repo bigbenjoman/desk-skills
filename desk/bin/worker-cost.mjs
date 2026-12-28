@@ -53,15 +53,19 @@ export const codexPrices = (model) => {
 // The Claude ids MODEL_PRICES states its prices for, dated or not. Another version of a family has its own.
 const PRICED_CLAUDE = /^claude-(opus|sonnet|haiku)-5-5(?:-\d{8})?$/;
 
+// The prices stated for exactly this model id, or null.
+const statedPrices = (model) => MODEL_PRICES[PRICED_CLAUDE.exec(model ?? '')?.[1]] ?? codexPrices(model);
+// Each kind of token a price is by, and its name in the tables above.
+const PRICE_KEYS = Object.freeze({ input: 'input', cache_read: 'read', cache_write_5m: 'write5m', cache_write_1h: 'write1h', output: 'output' });
+
 // The list prices above as a costs.mjs tariff holds them, whole millionths of a dollar per million tokens
 // by kind, or null for a model with none. They carry no date and no tax basis: the caller, who knows when
 // they stood and whether tax is on top, adds those.
 //   -> { currency, prices, over: { above, prices } | null } | null
 export function listPrices(model) {
-  const p = MODEL_PRICES[PRICED_CLAUDE.exec(model ?? '')?.[1]] ?? codexPrices(model);
+  const p = statedPrices(model);
   if (!p) return null;
-  const kinds = { input: 'input', cache_read: 'read', cache_write_5m: 'write5m', cache_write_1h: 'write1h', output: 'output' };
-  const micros = (at) => Object.fromEntries(Object.entries(kinds).filter(([, k]) => at[k] != null).map(([kind, k]) => [kind, Math.round(at[k] * 1e6)]));
+  const micros = (at) => Object.fromEntries(Object.entries(PRICE_KEYS).filter(([, k]) => at[k] != null).map(([kind, k]) => [kind, Math.round(at[k] * 1e6)]));
   const over = p.over ?? p.long;
   return { currency: 'USD', prices: micros(p), over: over ? { above: over.above, prices: micros(over) } : null };
 }
@@ -274,11 +278,21 @@ export function stageUsage(logText) {
   return { first: first.input, stages: [...stages.values()] };
 }
 
+// One assistant line's cache writes by how long they are kept, by the split its usage reports; without one
+// they go under the TTL the line asked for, the 1-hour one where it names none.  -> { w5m, w1h }
+export function cacheWrites(d) {
+  const n = (v) => Number(v) || 0;
+  const { cache_creation: split, cache_creation_input_tokens: write } = d.message.usage;
+  if (split) return { w5m: n(split.ephemeral_5m_input_tokens), w1h: n(split.ephemeral_1h_input_tokens) };
+  return d.promptCacheRequested === '5m' ? { w5m: n(write), w1h: 0 } : { w5m: 0, w1h: n(write) };
+}
+
 // One log's model messages, each once (stageUsage, seat-usage.mjs): input is fresh input plus cache
 // writes and cache reads, output the message's final output where its message_delta is logged, else
 // the most any of its events reports. `tagOf(d)` is called on every assistant event in order and
-// names what the message counts toward; a message it tags undefined is left out.
-//   -> Map(message id -> { tag, input, output, main })
+// names what the message counts toward; a message it tags undefined is left out. cache_write and
+// cache_read are parts of input, and cache_write_1h the part of cache_write kept for an hour (cacheWrites).
+//   -> Map(message id -> { tag, model, input, output, cache_write, cache_write_1h, cache_read, main })
 export function messageUsage(logText, tagOf) {
   const n = (v) => Number(v) || 0;
   const msgs = new Map();
@@ -295,10 +309,16 @@ export function messageUsage(logText, tagOf) {
     const u = d.message?.usage;
     if (!u || tag === undefined) continue;
     const id = d.message?.id ?? `line-${msgs.size}`;
+    const cache_write = n(u.cache_creation_input_tokens);
+    const cache_read = n(u.cache_read_input_tokens);
     msgs.set(id, {
       tag,
-      input: n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens),
+      model: d.message.model ?? null,
+      input: n(u.input_tokens) + cache_write + cache_read,
       output: Math.max(msgs.get(id)?.output ?? 0, n(u.output_tokens)),
+      cache_write,
+      cache_write_1h: cacheWrites(d).w1h,
+      cache_read,
       main: !d.parent_tool_use_id,
     });
   }
@@ -382,6 +402,81 @@ export function tokenRecord(runs) {
   return { ...sum, model, why: null };
 }
 
+// ---- a run's cost by token kind ---------------------------------------------------------------------
+export const SPLIT_KINDS = Object.freeze(Object.keys(PRICE_KEYS));
+const eachKind = (of) => Object.fromEntries(SPLIT_KINDS.map((k) => [k, of(k)]));
+// Tokens by kind `t` at the prices `p` (an entry of the tables above), in dollars by kind; and a by-kind record's sum.
+export const kindUsd = (p, t) => eachKind((k) => (t[k] ? (t[k] * p[PRICE_KEYS[k]]) / 1e6 : 0));
+export const sumKinds = (x) => SPLIT_KINDS.reduce((n, k) => n + x[k], 0);
+
+// Each model's cache writes in a log whose lifetime its usage records, each message once.
+//   -> Map(model -> { w5m, w1h })
+function recordedWrites(logText) {
+  const byId = new Map();
+  for (const d of jsonEvents(logText)) {
+    if (d.type === 'assistant' && d.message?.usage?.cache_creation) byId.set(d.message.id ?? `line-${byId.size}`, { model: d.message.model, ...cacheWrites(d) });
+  }
+  const out = new Map();
+  for (const { model, w5m, w1h } of byId.values()) {
+    const had = out.get(model) ?? { w5m: 0, w1h: 0 };
+    out.set(model, { w5m: had.w5m + w5m, w1h: had.w1h + w1h });
+  }
+  return out;
+}
+// `total` cache writes by lifetime, from the messages' `said`, and the rest `unsaid`. Messages holding more
+// than the total cannot say which of it was which, unless they were all one lifetime.
+function byLifetime(total, { w5m, w1h }) {
+  if (w5m + w1h <= total) return { w5m, w1h, unsaid: total - w5m - w1h };
+  if (!w1h) return { w5m: total, w1h: 0, unsaid: 0 };
+  return w5m ? { w5m: 0, w1h: 0, unsaid: total } : { w5m: 0, w1h: total, unsaid: 0 };
+}
+
+// The prices of a run's tokens `t` on `model`, or null where none are known. A model listed at one price has
+// its own. Another version of a listed family may have other prices, and one priced by request size may have
+// been charged either, so those are taken only where they come to the dollars the run `recorded` for the
+// model, its `unsaid` cache writes all at one lifetime or the other.
+const SAME_USD = 0.01;
+function runPrices(model, t, unsaid, recorded) {
+  const stated = statedPrices(model);
+  const p = stated ?? MODEL_PRICES[modelFamily(model)];
+  if (!p) return null;
+  const large = p.over ?? p.long;
+  if (stated && !large) return p;
+  const matches = (x) => ['cache_write_5m', 'cache_write_1h'].some((k) => Math.abs(sumKinds(kindUsd(x, { ...t, [k]: t[k] + unsaid })) - recorded) <= SAME_USD * recorded);
+  return [p, large].find((x) => x && matches(x)) ?? null;
+}
+
+// One log's cost by token kind, each model's tokens at its own list prices, or null when its tokens by model
+// were not read. A cache write whose lifetime the log does not record is in `no_lifetime`, and every token on
+// a model with no known price in `no_price`: counted, never priced.
+//   -> { tokens: { <kind>: n }, usd: { <kind>: n }, no_lifetime, no_price: { tokens, models } }
+export function costSplit(logText) {
+  const byModel = modelTokens(logText);
+  if (!byModel) return null;
+  const codex = codexUsage(logText);
+  const usage = codex ? null : lastResult(logText).modelUsage;
+  const said = recordedWrites(logText);
+  // A message names its model without the context size the result's id may carry (`claude-opus-5-6[1m]`).
+  const writesOf = (model) => {
+    const bare = model.replace(/\[.*\]$/, '');
+    return said.get(model) ?? (Object.hasOwn(byModel, bare) ? null : said.get(bare)) ?? { w5m: 0, w1h: 0 };
+  };
+  return addSplits(Object.entries(byModel).filter(([, t]) => tokenTotal(t)).map(([model, t]) => {
+    const { w5m, w1h, unsaid } = byLifetime(t.cache_write, writesOf(model));
+    const tokens = { input: t.input, cache_read: t.cache_read, cache_write_5m: w5m, cache_write_1h: w1h, output: t.output };
+    const p = runPrices(model, tokens, unsaid, codex ? codex.usd : usage[model].costUSD);
+    return p ? { tokens, usd: kindUsd(p, tokens), no_lifetime: unsaid, no_price: { tokens: 0, models: [] } }
+      : { tokens: eachKind(() => 0), usd: eachKind(() => 0), no_lifetime: 0, no_price: { tokens: tokenTotal(t), models: [model] } };
+  }));
+}
+// Splits (costSplit's) added up, or null where any was not read.
+export function addSplits(splits) {
+  if (splits.some((s) => !s)) return null;
+  const sum = (of) => splits.reduce((n, s) => n + of(s), 0);
+  return { tokens: eachKind((k) => sum((s) => s.tokens[k])), usd: eachKind((k) => sum((s) => s.usd[k])), no_lifetime: sum((s) => s.no_lifetime),
+    no_price: { tokens: sum((s) => s.no_price.tokens), models: [...new Set(splits.flatMap((s) => s.no_price.models))].sort() } };
+}
+
 // One log (one worker process), or null when it has no result event. A process that is woken again
 // after its turn ends writes a result event per turn: cost and modelUsage in each are running totals
 // for the session, so they come from the last one, and only duration_ms, which is per turn, is
@@ -404,15 +499,18 @@ export function logUsage(logText) {
 // A ticket's logs in this batch: the current `<KEY>.log` and every round a respawn or requeue moved
 // aside (`<KEY>.log.round<n>`, gzipped or not), less
 // any last written before the ticket joined this queue (`added_at`): the logs directory outlives a
-// batch, so an earlier batch's rounds of the same ticket are still there.
-export function workerLogs(stateDir, key, since = null) {
+// batch, so an earlier batch's rounds of the same ticket are still there. `until`, given, leaves out those
+// last written from then on (shipments.mjs, a ticket that merged more than once).
+export function workerLogs(stateDir, key, since = null, until = null) {
   const dir = join(stateDir, 'logs');
   let names = [];
   try { names = readdirSync(dir); } catch { return []; }
   const from = since ? Date.parse(since) : NaN;
+  const to = until ? Date.parse(until) : NaN;
+  const within = (at) => !(at < from) && !(at >= to);
   return names.filter((n) => n === `${key}.log` || (n.startsWith(`${key}.log.round`) && /^\d+(\.gz)?$/.test(n.slice(`${key}.log.round`.length))))
     .map((n) => join(dir, n))
-    .filter((f) => { try { return Number.isNaN(from) || statSync(f).mtimeMs >= from; } catch { return false; } });
+    .filter((f) => { try { return (Number.isNaN(from) && Number.isNaN(to)) || within(statSync(f).mtimeMs); } catch { return false; } });
 }
 
 // A log holding nothing but preflights: the spawn after them was refused, so no worker ran in it. A
@@ -456,7 +554,7 @@ export function ticketCost(stateDir, ticket) {
 }
 
 function localCost(stateDir, ticket) {
-  const logs = workerLogs(stateDir, ticket.key, ticket.added_at).sort((a, b) => logRound(a) - logRound(b));
+  const logs = workerLogs(stateDir, ticket.key, ticket.added_at, ticket.counted_until).sort((a, b) => logRound(a) - logRound(b));
   if (!logs.length) return null;
   const total = { input: 0, output: 0, cost: 0, ms: 0 };
   const preflight = { n: 0, cost: 0, unknown: 0 };

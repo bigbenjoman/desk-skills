@@ -18,7 +18,8 @@ What `install.sh` writes, what it asks before touching, the hooks it registers, 
 It fetches `origin/main` first and installs nothing from another branch, a detached HEAD or a `main`
 behind `origin/main`, saying the branch and how many commits behind; nor when the fetch fails,
 saying the check could not run. It then checks the required tools, and when one is missing it stops
-before copying anything.
+before copying anything. When the macOS tests have not passed the commit, or GitHub cannot be read to
+tell, it prints one warning, naming the newest commit they have passed, and installs it anyway.
 
 What it does:
 
