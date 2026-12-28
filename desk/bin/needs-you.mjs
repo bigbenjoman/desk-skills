@@ -474,6 +474,7 @@ import {
   staleUpload,
 } from './harvest.mjs';
 import { reviewerRecord } from './health.mjs';
+import * as IA from './install-answer.mjs';
 import { isMain } from './is-main.mjs';
 import {
   TRIAL_DAYS,
@@ -3119,7 +3120,7 @@ function itemFor(r, x, reads, finds) {
     if (step) return { kind: 'parked', personOnly: step, need: `a step only a person or another account takes: ${plainTerms(step)}${one(parkText(r, t)) === step ? '' : ` (${need})`}`, note: resumeNote,
       actions: [['resume', null, PERSON_RESUME_NOTE], ['drop', null, DROP_NOTE], ['not-now'], ...moveAction(r), ...offer] };
     // No bare answer: it would leave the ticket parked, and desk-q still counting it.
-    return { kind: 'parked', need, note: resumeNote, actions: [...withDrop(r, t, [['resume', 'a worker finishes it once it has your answer'], ['not-now']]), ...moveAction(r), ...offer] };
+    return { kind: 'parked', need, note: resumeNote, actions: [...withDrop(r, t, [['resume', IA.installWhy(t) ?? 'a worker finishes it once it has your answer'], ['not-now']]), ...moveAction(r), ...offer] };
   }
   // Queued since before the last pass: no pass starts it and no answer admits it (desk-q-model admitCmds).
   if (x.k === 'unadmitted') {
@@ -3763,11 +3764,11 @@ function answerClearsPark(r, t, text, now) {
 // pass settles (answerClearsPark), null for any other: a pass requeues one of those it finds answered
 // (pass.mjs answeredPark), so only there does a refused requeue get tried again.
 function requeueAnswered(r, ticket, w, say, now, cond = null) {
-  const park = readQueue(r.queuePath).tickets?.[ticket]?.park;
+  const t = readQueue(r.queuePath).tickets?.[ticket], park = t?.park, installs = IA.installSaidText(t);
   const step = park?.session_step;
-  // A park the ask gate asked on that waits on a live read or host action a pass runs: a requeued
-  // worker cannot run that step, so it would park on it again, asked again. The yes releases the gate
-  // instead (queue.mjs gate-yes), leaving the park for the pass to run the step and requeue it.
+  if (installs) return say(true, installs);
+  // An asked park on a live read or host action a pass runs: a requeued worker would only park on it
+  // again. The yes releases the gate instead (queue.mjs gate-yes), so the pass runs it and requeues it.
   if (!step && park?.gate?.asked && passRuns(park.clears_when?.kind)) {
     const g = queueCmd(r, ['gate-yes', ticket]);
     return g.ok

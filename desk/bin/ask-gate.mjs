@@ -196,7 +196,9 @@ export function routeOf({ question, fields = {} }, limits = {}, mode = 'shadow',
     if (handlerUsd(h.params) == null) return route(true, `host action ${h.id} makes a paid call whose cents do not read`);
     return route(false, `host action ${h.id} makes a paid call within the per-call limit and this month's budget`);
   }
-  if (h?.def) return route(false, `host action ${h.id} has capability ${h.def.capability}, which is never gated`);
+  // One desk can run is asked as it is harvested (pass/host-actions-run.mjs), so any read here was refused.
+  if (h?.def?.capability === 'install') return route(true, `host action ${h.id} was refused, so what its worker does instead is yours`);
+  if (h?.def) return route(false,`host action ${h.id} has capability ${h.def.capability}, which is never gated`);
   return route(false, 'it names no host action handler with a gated capability');
 }
 

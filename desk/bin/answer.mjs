@@ -54,6 +54,10 @@ import {
   ticketKind,
 } from './desk-env.mjs';
 import { gapsOnOpenPr } from './fix-tries.mjs';
+import {
+  installAnswer,
+  installSaidText,
+} from './install-answer.mjs';
 import { readSettled } from './moved-out.mjs';
 import {
   DEFAULT_DAYS,
@@ -557,6 +561,21 @@ async function parkEffects(ticket, STATE, { text, approve, by, session, stamp })
     }
   } catch (e) {
     console.error(`${ticket}: answer recorded in the briefing, but its grant was not: ${e.message}`);
+  }
+
+  // The person's answer to a park asking desk to add packages, kept on it for the next pass, which adds
+  // them on a yes and otherwise sends the ticket back with the answer (pass/host-actions-run.mjs).
+  try {
+    const t = now();
+    let who = null;
+    try { who = configValue('name') ?? null; } catch { /* outside a repo */ }
+    const said = putOffAnswer || isHeld(t) ? null : installAnswer({ t, text, approve, by, who, at: stamp });
+    if (said) {
+      execFileSync('node', [QUEUE, 'set', ticket, `park.install=${JSON.stringify(said)}`, 'park.gate.asked=false'], { stdio: 'ignore' });
+      console.log(`${ticket}: ${installSaidText(now())}`);
+    }
+  } catch (e) {
+    console.error(`${ticket}: answer recorded in the briefing, but not as its answer on the packages it asks for: ${e.message}`);
   }
 
   // An answer approving a step its park says no worker can run makes the ticket a session item naming
