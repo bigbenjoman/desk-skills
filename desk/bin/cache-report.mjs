@@ -19,7 +19,7 @@ import { configuredRepos, deskHome, repoDirs } from './desk-env.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
 import { EPIC_DRAFT_OPENING, EPIC_EDIT_OPENING, FOLLOW_OPENING, INVESTIGATOR_OPENING, JUDGE_OPENING, MISSES_OPENING } from './prompt-openings.mjs';
 import { PROBE_ARGS } from './usage-probe.mjs';
-import { MODEL_PRICES, cacheWrites, modelFamily } from './worker-cost.mjs';
+import { MODEL_PRICES, cacheWrites, kindUsd, modelFamily, sumKinds } from './worker-cost.mjs';
 
 export const CALLERS = ['worker', 'triage', 'decider', 'follow-steps', 'investigator', 'epic planning', 'dispute judge', 'review misses', 'usage probe', 'bench', 'subagent', 'interactive', 'other'];
 const BENCH_DIR = /\/desk-bench-[^/]+\//;
@@ -109,8 +109,8 @@ const entryCaller = (e, worktrees) => e.said ?? placeCaller(e.cwd ?? '', e.entry
 
 // Tokens `r` ({ uncached, w1h, w5m, read, output }) at the prices `p`, in dollars, the cache writes apart.
 export function usdAt(p, r) {
-  const write = (r.w1h * p.write1h + r.w5m * p.write5m) / 1e6;
-  return { write, total: write + (r.uncached * p.input + r.read * p.read + r.output * p.output) / 1e6 };
+  const usd = kindUsd(p, { input: r.uncached, cache_read: r.read, cache_write_5m: r.w5m, cache_write_1h: r.w1h, output: r.output });
+  return { write: usd.cache_write_5m + usd.cache_write_1h, total: sumKinds(usd) };
 }
 
 // A request's API-equivalent dollars, the cache writes apart, or null on a model with no price.

@@ -21,14 +21,14 @@
 // zero or a guess.
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 import { archivedBatches, allBatches } from './batches.mjs';
 import { readLogFile, saidIn, markersIn } from './harvest.mjs';
-import { workerLogs, ticketCost, codexUsage, logUsage, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
+import { workerLogs, ticketCost, addSplits, codexUsage, costSplit, logUsage, runStart, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
 import { ranInCloud, readEnded } from './cloud-worker.mjs';
 import { logsPrint } from './log-fingerprints.mjs';
 import { windowEvents, probeLog } from './usage-pace.mjs';
@@ -220,10 +220,10 @@ const emptyFigures = () => ({
 // bytes it read and the model its session named. The batch figures and the per-ticket
 // rows both read a ticket through this; spend without a queue row is counted separately.
 function ticketFacts(state, t, from, records) {
-  const logs = workerLogs(state, t.key, from);
+  const logs = workerLogs(state, t.key, from, t.counted_until);
   const c = logs.length ? ticketCost(state, { ...t, added_at: from }) : null;
   const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, unpriced: 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
-    readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
+    readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {}, runCosts: [], splits: [] };
   // Each session's starts, in log order.
   const bySession = new Map();
   const found = (sid, start) => bySession.set(sid, [...(bySession.get(sid) ?? []), start]);
@@ -234,9 +234,14 @@ function ticketFacts(state, t, from, records) {
     if (u) for (const k of ['input', 'output']) x[k] += u[k];
     // A Codex run's dollars are its usage event's, as its rework's are (rework.mjs logStarts).
     const codex = codexUsage(text);
-    x.cost += (codex ? codex.usd : u?.cost) ?? 0;
+    const usd = (codex ? codex.usd : u?.cost) ?? null;
+    x.cost += usd ?? 0;
     if (u && codex && codex.usd == null) x.unpriced += 1;
     const l = logFacts(text);
+    if (l.ran) {
+      x.runCosts.push({ session: runStart(text).session ?? basename(file), usd });
+      x.splits.push(costSplit(text));
+    }
     const reads = deskReads(text);
     l.starts.forEach((s, i) => found(s.session ?? '', { read: reads[i].bytes, launched: initModel(s.init) }));
     // A log that ran with no start in it (one cut off at once) is still a start, of no known session.
@@ -477,7 +482,7 @@ export function ticketSpend(state, t) {
 // A ticket's queue entry and the names, sizes and times of its worker logs, hashed with `more` where
 // given: what its spend and row are read from.
 export function ticketSig(state, t, more = null) {
-  const h = createHash('sha256').update(JSON.stringify(t)).update(logsPrint(workerLogs(state, t.key, t.added_at)));
+  const h = createHash('sha256').update(JSON.stringify(t)).update(logsPrint(workerLogs(state, t.key, t.added_at, t.counted_until)));
   return (more == null ? h : h.update(JSON.stringify(more))).digest('hex').slice(0, 16);
 }
 // The modules that read a worker log into a row, or class what one says, hashed: a row read by one version
@@ -486,12 +491,13 @@ const ROW_READERS = ['phase0-report', 'worker-cost', 'rework', 'harvest', 'marke
 let rowCode = null;
 const rowReaders = () => (rowCode ??= ROW_READERS.reduce((h, m) => h.update(readFileSync(new URL(`./${m}.mjs`, import.meta.url))), createHash('sha256')).digest('hex').slice(0, 16));
 // The ticketRow of `x` ({ q, state, slug, batch, t, records }), its logs read only where `memo`
-// (log-fingerprints.mjs logMemo) keeps no row read from the same logs, queue entry and records.
-function keptRow(memo, x) {
+// (log-fingerprints.mjs logMemo) keeps no row read from the same logs, queue entry and records. `part` names
+// which of a ticket's rows it is, where it has several (shipments.mjs).
+export function keptRow(memo, x, part = '') {
   const { q, state, slug, batch, t, records } = x;
   const sig = ticketSig(state, t, [rowReaders(), Object.hasOwn(q.tickets ?? {}, t.key), sizeOf(state, t.key), records.filter((r) => r.ticket === t.key),
     ranInCloud(t) ? readEnded(state).get(t.cloud?.session)?.usage ?? null : null]);
-  const id = `${slug}|${batch ?? ''}|${t.key}`;
+  const id = `${slug}|${batch ?? ''}|${t.key}${part}`;
   return memo.get(id, sig) ?? memo.put(id, sig, ticketRow(x));
 }
 
@@ -526,7 +532,8 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
   return { rows, carriedIn };
 }
 
-// One admitted ticket `t` of queue `q` as ticketRows gives it, its batch's spawn records in `records`.
+// One admitted ticket `t` of queue `q` as ticketRows gives it, its batch's spawn records in `records`. A
+// `counted_until` on it (shipments.mjs) leaves out the logs last written from then on.
 export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = null }) {
   const x = admittedFacts(state, t, records);
   const size = sizeOf(state, t.key);
@@ -549,6 +556,8 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
     cost: x.cost, cost_complete: costComplete(x), input: x.input, output: x.output,
     // Where it ran, and its tokens by kind with the model, a cloud session's unread (worker-cost.mjs tokenRecord).
     location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
+    // Each run's session and dollars before its preflights, and their cost by token kind (worker-cost.mjs addSplits).
+    run_costs: x.runCosts, cost_split: addSplits(x.splits),
     preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
     starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
     // Each fix try counted in fix_tries as { at, kind, person }: `person` where the person started it (a

@@ -1387,6 +1387,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'proposal-labels|4|Priority proposal labels',
     'preview-db|4|Preview database', // DS-550
     'plan-first-wait|3b|Plan-first wait before needs-you (hours)', // issue-1384
+    'colleague-reminder|3b|Remind a colleague after (working days)', // DS-2020
     'slot-candidates|3b|Propose candidates for a free slot', // #1394
     'admit-candidates|3b|Admit candidates for a free slot', // #1710
     'checkout-worklogs|3b|Check-out work logs', // #1646
@@ -1476,6 +1477,8 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
     'recheck-base|4|Re-check on a newer base', // DS-1527: the merge driver's re-check reads it
     'fix-repeat-stop|3b|Stop a repeated fix try', // DS-1833: the fix tries step reads it
+    'fix-try-wake|3b|Fix try: wake its batch', // the end of a pass reads it
+    'route-hold|3b|Hold a refused route', // DS-2053: pass/route-holds-run.mjs reads it
     'unblock-pass|3b|Unblock pass', 'unblock-idle-passes|3b|Unblock pass: idle passes',
     'unblock-held-tickets|3b|Unblock pass: tickets held', 'unblock-held-hours|3b|Unblock pass: hours held', // DS-1810
     'independent-activity|3b|Independent activity during a hold',

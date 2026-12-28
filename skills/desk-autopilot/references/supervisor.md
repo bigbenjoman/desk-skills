@@ -14,7 +14,9 @@ repo, once per repo) writes the agent `com.desk-skills.supervisor.<slug>` (on Li
 and every 3 minutes (`--interval <s>` to change it), and within seconds of a worker exiting: the exit
 file a worker leaves in the repo's state folder wakes a tick, which deletes the exit files its passes
 saw. Exits landing while it runs get one more round, at least 20 seconds after the last, so a burst of
-exits runs at most two passes, and a pass an exit woke counts no quiet pass toward stopping a worker. On Linux, ticks stop at logout unless lingering is
+exits runs at most two passes, and a pass an exit woke counts no quiet pass toward stopping a worker. A pass
+that recorded a fix, sync or re-review try no worker has started wakes its own batch the same way, for at
+most three rounds in a row (§3b "Fix try: wake its batch", on unless set to `off`). On Linux, ticks stop at logout unless lingering is
 on (`loginctl enable-linger`), and install says when it is off. On WSL, ticks run only while WSL is up,
 and lingering does not keep it up: WSL stops once every terminal closes. Keep a terminal open, or add a
 Windows Task Scheduler entry at logon that runs `wsl.exe --exec sleep infinity` (with `-d <distro>` if
@@ -272,6 +274,13 @@ cannot verify, or a login the API refuses at the call) tries no other login and 
 repo, `triage-route:repo`, naming the route and the setting to change, and intake says it in one line,
 however many tickets wait. The next triage
 that runs drops the item.
+
+**A route no worker can start on** (a model the policy refuses, a key its provider refuses, a Codex
+setting desk cannot verify) is held once for the repo, not once a ticket (config §3b "Hold a refused
+route"). Its tickets stay ready to run, needs-you lists one item, `route-hold:<id>`, naming the reason and
+each ticket with its batch, and a pass checks the route every 10 minutes. Put the subscription right and
+leave the tickets alone: the first check that passes lets them start. Never requeue them one by one, or
+move them to another login.
 
 On Claude, triage runs only the reads it needs. A hook, `triage-tool-check.mjs`, decides every tool call:
 one plain git read at a time, from a short list of subcommands and options, on revisions that are plain names

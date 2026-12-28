@@ -1472,6 +1472,11 @@ export function shownNames(slugs) {
   const short = slugs.map(shortName);
   return slugs.map((s, i) => (short.filter((n) => n === short[i]).length > 1 ? s.replace('__', '/') : short[i]));
 }
+// A function giving a slug's name as shownNames has it among `slugs`, or without its owner where it is not one of them.
+export function namesAmong(slugs) {
+  const shown = shownNames(slugs);
+  return (slug) => shown[slugs.indexOf(slug)] ?? shortName(slug);
+}
 // The configured repos as the rows desk-q-model.mjs resolveRepo picks from, without reading a queue.
 export function namedRepos(root = deskConfigRoot()) {
   const repos = configuredRepos(root), names = shownNames(repos.map((r) => r.slug));
@@ -1808,13 +1813,15 @@ export const exitsDir = () => join(repoStateOf(stateDir()), 'exits');
 // repo's exits folder (the `w` keeps it from sharing a name with a worker exit's in the same second).
 // The woken round passes the batch holding the ticket (supervisor.mjs exitBatches). A repo with no state
 // folder here has no supervisor to wake, and throws. `why` is what woke it: a lock offer, or a merge that
-// unblocked the ticket. -> the file.
-export function wakeBatch(slug, ticket, why = 'lock-offer') {
+// unblocked the ticket. A pass's wake for the fix tries it recorded names its own `batch` (null for the
+// standing one), the only one it wakes: its file is <ticket>.<ms>t.json (supervisor-ticks.mjs wakesOf). -> the file.
+export function wakeBatch(slug, ticket, why = 'lock-offer', batch = undefined) {
   if (!SAFE_ID.test(String(slug)) || !SAFE_ID.test(String(ticket)) || `${slug}${ticket}`.includes('..')) throw new Error(`not a repo and ticket to wake: ${slug} ${ticket}`);
   if (!existsSync(batchPaths(slug).state)) throw new Error(`${slug} has no autopilot state on this computer (${batchPaths(slug).state})`);
   const at = new Date();
-  const file = join(batchPaths(slug).state, 'exits', `${ticket}.${Math.floor(at.getTime() / 1000)}w.json`);
-  writeJsonAtomic(file, { wake: why, ticket, at: at.toISOString() });
+  const named = batch !== undefined;
+  const file = join(batchPaths(slug).state, 'exits', `${ticket}.${named ? `${at.getTime()}t` : `${Math.floor(at.getTime() / 1000)}w`}.json`);
+  writeJsonAtomic(file, { wake: why, ticket, ...(named ? { batch } : {}), at: at.toISOString() });
   return file;
 }
 // The repo's cache folder on disk, whichever batch this is: a worker's Node compile cache, Jest cache
