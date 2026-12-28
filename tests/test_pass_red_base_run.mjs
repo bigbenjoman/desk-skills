@@ -39,6 +39,9 @@ const KEY = E.baseRedKey('main', SINCE), SECOND = E.baseRedKey('main', SINCE, 2)
 const RUN = 'https://github.com/o/r/actions/runs/901/job/7';
 const redOf = (branch = 'main') => ({ branch, at: ago(0), since: SINCE, sha: RED_SHA, repair_key: E.baseRedKey(branch, SINCE), merges: [], checks: [{ name: 'tests', sha: RED_SHA, url: RUN }] });
 
+// The real endOnGitStop exits the process, so its stand-in throws this: nothing after the call runs.
+const PASS_ENDED = new Error('the pass ended');
+
 // The context pass.mjs builds, with every process, GitHub read and queue write stubbed and recorded.
 // `answer(args)` is what a stubbed gh or git call prints, or null for a failed one.
 function redCtx(tickets = [], { answer = () => '', head = 'failure', rows = {}, ...extra } = {}) {
@@ -61,7 +64,7 @@ function redCtx(tickets = [], { answer = () => '', head = 'failure', rows = {}, 
     headRead: () => ({ tip: () => ({ sha: HEAD_SHA }), runs: () => [{ name: 'tests', status: 'completed', conclusion: head, url: RUN }], seen: () => 0, waiting: () => [], work: () => 'ran' }),
     repairScope: () => ({ isRepair: (k) => E.isBaseRedKey(k, 'main'), repairKey: ctx.BASE_RED ? ctx.baseRedRepairKey : null, secondKey: ctx.BASE_RED ? SECOND : null }),
     ownFixTree: () => null, pushRepairFix: () => null, pushRowsDenied: () => [], dirtyTree: () => false, branchHead: () => null,
-    takenRerun: (what) => rec.taken.push(what), lastLine: (s) => String(s).split('\n').pop(), slotOpts: () => ({}), endOnGitStop: (r, o) => rec.ended.push([r, o]),
+    takenRerun: (what) => rec.taken.push(what), lastLine: (s) => String(s).split('\n').pop(), slotOpts: () => ({}), endOnGitStop: (r, o) => { rec.ended.push([r, o]); throw PASS_ENDED; },
     ensureBaseWorktree: () => { throw new Error('no base worktree is made here'); }, runBaseFormat: () => { throw new Error('no format run is made here'); },
     PHASE_HANDLERS: { report: (a) => rec.lines.push(`${a.list}: ${a.line}`) },
     CLEARS_HANDLERS: { write: (a) => { rec.q.push(['set', a.key, ...a.fields]); return true; }, 'drop-worktree': () => 'its worktree was removed' },
@@ -194,8 +197,10 @@ const fmt = (mode, more = {}) => {
 }
 {
   const { ctx, rec, state } = fmt('on', { ensureBaseWorktree: () => ({ ok: true, path: '/worktrees/base' }), runBaseFormat: () => { throw new Error('killed'); } });
-  repairRedBase(ctx);
-  t('a run that throws ends the pass on the git stop', j([rec.ended.length, rec.ended[0]?.[1].status, Object.values(readRuns(state))[0]?.outcome]), j([1, 'error', 'stop']));
+  let ended = null;
+  try { repairRedBase(ctx); } catch (e) { ended = e; }
+  t('a run that throws ends the pass on the git stop, its record saved first and no repair admitted',
+    j([ended === PASS_ENDED, rec.ended.length, rec.ended[0]?.[1].status, Object.values(readRuns(state))[0]?.outcome, rec.q]), j([true, 1, 'error', 'stop', []]));
 }
 {
   const { ctx, rec } = fmt('shadow');
