@@ -170,10 +170,10 @@ export function loginGate(ctx, login) {
   if (!ctx.loginChecks.has(login.dir)) ctx.loginChecks.set(login.dir, ctx.checkLogin(login));
   const check = ctx.loginChecks.get(login.dir), no = loginUnusable(login, check);
   const email = login.account ?? check.email ?? null;
-  const signIn = `, in another terminal: ${signInCommand(login)}`;
+  const signIn = (how) => `. Sign it ${how}, in another terminal: ${signInCommand(login)}`;
   const refused = no ? null : refusedOf(ctx, login);
-  const [is, fix] = no?.kind === 'signed out' ? ['is signed out', `. Sign it in${signIn}`]
-    : no ? [`is signed in to ${no.live} instead`, `. Sign it back in to ${login.account}${signIn}`]
+  const [is, fix] = no?.kind === 'signed out' ? ['is signed out', signIn('in')]
+    : no ? [`is signed in to ${no.live} instead`, signIn(`back in to ${login.account}`)]
       : refused ? [`failed its health check, ${refused}`, ''] : [null, ''];
   return { why: is && is + fix, is, fix, email };
 }
