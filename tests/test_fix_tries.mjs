@@ -709,7 +709,7 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   // An outside reviewer's review a check reads (externalTry): its gaps go to the feedback try with their places.
   const EXT_CHECK = '🔐 Review gate';
   const extOn = (body, gapPlaces = true) => externalTry(tk(), pr([ok('tests'), red(EXT_CHECK, '88')]), { required: ['tests'], stateChecks: [{ name: EXT_CHECK, kind: 'external', login: 'agent-pullbot' }], gapPlaces,
-    external: () => ({ reviewed: true, head: HEAD, state: 'COMMENTED', body, threads: [], prior: null, replies: [] }) })?.fix;
+    external: () => ({ reviewed: true, head: HEAD, state: 'COMMENTED', body, posts: [{ id: 'R1', state: 'COMMENTED', body }], threads: [], prior: null, replies: [] }) })?.fix;
   const feedbackTexts = (fix) => [fixBrief(tk({ fix })), cloudFixMsg({ pr: 702, branch: 'b', fix })];
   t('AC2 a feedback try on an outside reviewer\'s review quotes its gap, the search and every place, in the cloud too', JSON.stringify(feedbackTexts(extOn(withList([LIST]))).map((b) => [`- Gap: ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => b.split('\n').includes(x)))), '[true,true]');
   t('AC3 with no list it asks for the places first', JSON.stringify(feedbackTexts(extOn(old)).map((b) => [b.split('\n').includes(`- Gap: ${EVERY}`), b.split('\n').includes(LIST_FIRST)])), '[[true,true],[true,true]]');
