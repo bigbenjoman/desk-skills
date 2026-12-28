@@ -45,7 +45,7 @@ import { recordBroken } from './levers-refresh.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
-import { REVIEW_LEVER, armStops, codingWhy, harmHeld, leverStatesIn, pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
+import { REVIEW_LEVER, TRIAGE_LEVER, armStops, codingWhy, harmHeld, laneStop, leverStatesIn, pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
@@ -637,6 +637,7 @@ function leverMode(lever, r, { frozen, gate, coding }) {
   const refused = value.value && armOn(reg, s.value) ? (KEPT.includes(s.state) && reg.model === 'worker' ? coding(s.value) : null) ?? gate(s.value) : null;
   if (refused) return off(`it is set to ${s.value}, which no ticket here can run on: ${refused}`, { status: `on ${reg.baseline}` });
   if (s.state === 'overridden') {
+    if (lever === TRIAGE_LEVER && laneStop(r.log.rows, states)) return off(reasonWording('lane_differences'), { status: `on ${reg.baseline}` });
     if (s.value ? armOn(reg, s.value) : reg.row_set && s.legacy !== 'off') return on('by_hand', { why: 'it was set by hand', ...value });
     return off(s.value || s.legacy ? `it was set by hand${value.value ? ` to ${value.value}` : ''}` : 'it was set by hand with no value recorded', { at: s.at });
   }
