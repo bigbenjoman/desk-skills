@@ -13,10 +13,12 @@ for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_AUTOPILO
 const R = await import('../desk/bin/roadmap-sync.mjs');
 const { readAsks } = await import('../desk/bin/asks.mjs');
 
-const pct = (a, b) => (a == null || b == null ? null : Math.round((a / b - 1) * 1000) / 10);
-const metric = (to_date, last_week, before, limit = null) => ({ callouts: { to_date, last_week, to_date_vs_before_pct: pct(to_date, before) }, baseline: { value: before }, ...(limit != null ? { limit: { value: limit } } : {}) });
-const viewOf = (cost) => ({ panels: { trends: { metrics: {
-  cost: metric(cost, 29.05, 17.52), tokens: metric(43.8e6, 47.4e6, 38.9e6), time: metric(8.5, 8.6, null), fixes: metric(1.07, 1.34, 0.13, 0.16) } } } });
+const SLUG = 'bigbenjoman__desk-skills';
+const metric = (to_date, last_week, before) => ({ callouts: { to_date, last_week }, baseline: { value: before } });
+// `compared` is the repo's cost since its levers started against before: [ratio, lo90, hi90], or a state with no ratio.
+const viewOf = (cost, compared = 'too_few', repo = 'desk-skills') => ({ repos: [{ slug: SLUG, name: 'desk-skills' }, { slug: 'acme__web', name: 'web' }], panels: { trends: {
+  compared: [{ repo, follow_days: 7, ...(Array.isArray(compared) ? { state: 'ready', ratio: compared[0], lo90: compared[1], hi90: compared[2] } : { state: compared, ratio: null, lo90: null, hi90: null }) }],
+  metrics: { cost: metric(cost, 29.05, 17.52), tokens: metric(43.8e6, 47.4e6, 38.9e6), time: metric(8.5, 8.6, null), fixes: metric(1.07, 1.34, 0.13) } } } });
 
 const row = (label, now, before, last, status = 'At risk', where = 'Prose a person wrote') =>
   `<tr><td><p><strong>${label}</strong></p></td><td><p>${status}</p></td><td><p>${now}</p></td><td><p>${before}</p></td><td><p>${last}</p></td><td><p>${where}</p></td></tr>`;
@@ -86,40 +88,51 @@ const CREDS = () => ({ auth: Buffer.from('a@b.c:tok').toString('base64') });
 const NO_CREDS = () => ({ error: 'desk\'s Atlassian sign-in (jira-email and atlassian-token in /x) is missing or empty' });
 {
   const state = join(T, 'unset');
-  t('row unset: nothing runs', await R.run({ now: DAY, state, cfg: cfgOf({}), readView: () => viewOf(24.42) }), []);
-  t('row none: nothing runs', await R.run({ now: DAY, state, cfg: cfgOf({ 'roadmap-page': 'none' }), readView: () => viewOf(24.42) }), []);
+  t('row unset: nothing runs', await R.run({ slug: SLUG, now: DAY, state, cfg: cfgOf({}), readView: () => viewOf(24.42) }), []);
+  t('row none: nothing runs', await R.run({ slug: SLUG, now: DAY, state, cfg: cfgOf({ 'roadmap-page': 'none' }), readView: () => viewOf(24.42) }), []);
 }
 {
   const state = join(T, 'dry');
   const c = stubConfluence();
-  const lines = await R.run({ now: DAY, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch, creds: NO_CREDS });
+  const lines = await R.run({ slug: SLUG, now: DAY, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch, creds: NO_CREDS });
   t('no sign-in: writes nothing and says what it would', lines, ['roadmap sync: desk\'s Atlassian sign-in (jira-email and atlassian-token in /x) is missing or empty, so nothing was written; it would write Cost per ticket: $24.42 to date, $17.52 before levers, $29.05 last week; Tokens per ticket: 43.8M to date, 38.9M before levers, 47.4M last week; Time per ticket: 8.5h to date, — before levers, 8.6h last week; Fix tries per ticket: 1.07 to date, 0.13 before levers, 1.34 last week']);
   t('no sign-in: Confluence is never called', c.calls, []);
-  t('a second run the same day does nothing', await R.run({ now: DAY + 3600e3, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch, creds: NO_CREDS }), []);
+  t('a second run the same day does nothing', await R.run({ slug: SLUG, now: DAY + 3600e3, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch, creds: NO_CREDS }), []);
 }
 {
   const state = join(T, 'live');
   const c = stubConfluence();
   const cfg = cfgOf({ 'roadmap-page': URL });
-  const first = await R.run({ now: DAY, state, cfg, readView: () => viewOf(24.42), fetch: c.fetch, creds: CREDS });
+  const first = await R.run({ slug: SLUG, now: DAY, state, cfg, readView: () => viewOf(24.42), fetch: c.fetch, creds: CREDS });
   t('with the token: one new page version', first, ['roadmap sync: published version 8, changing cost Now, tokens Now']);
   t('with the token: read then written once', c.calls, ['GET', 'PUT']);
-  const second = await R.run({ now: NEXT, state, cfg, readView: () => viewOf(24.42), fetch: c.fetch, creds: CREDS });
+  const second = await R.run({ slug: SLUG, now: NEXT, state, cfg, readView: () => viewOf(24.42), fetch: c.fetch, creds: CREDS });
   t('unchanged figures the next day publish nothing', second, ['roadmap sync: the page already shows Cost per ticket: $24.42 to date, $17.52 before levers, $29.05 last week; Tokens per ticket: 43.8M to date, 38.9M before levers, 47.4M last week; Time per ticket: 8.5h to date, — before levers, 8.6h last week; Fix tries per ticket: 1.07 to date, 0.13 before levers, 1.34 last week']);
   t('unchanged figures: read, not written', c.calls, ['GET', 'PUT', 'GET']);
   t('no crossing raises no item', readAsks(state).length, 0);
-  // Cost falls under its before-levers figure: one item, and no second one while it stays there.
-  const third = await R.run({ now: NEXT + 24 * 3600e3, state, cfg, readView: () => viewOf(16.9), fetch: c.fetch, creds: CREDS });
-  t('a crossing is logged', third[0], 'roadmap sync: raised a needs-you item: Cost per ticket is now under the $17.52 before levers ($16.90 to date)');
-  t('a crossing raises one needs-you item', readAsks(state).map((a) => a.text), ['Roadmap: Cost per ticket is now under the $17.52 before levers ($16.90 to date), so its status may need to change (it was over)']);
-  await R.run({ now: NEXT + 48 * 3600e3, state, cfg, readView: () => viewOf(16.8), fetch: c.fetch, creds: CREDS });
-  t('staying under raises no second item', readAsks(state).length, 1);
-  // Within 1% of before levers is level, as the Overview tile reads it: one item, not one per wobble.
-  await R.run({ now: NEXT + 72 * 3600e3, state, cfg, readView: () => viewOf(17.6), fetch: c.fetch, creds: CREDS });
-  await R.run({ now: NEXT + 96 * 3600e3, state, cfg, readView: () => viewOf(17.45), fetch: c.fetch, creds: CREDS });
-  t('hovering at before levers raises one item, not one per side', readAsks(state).map((a) => a.text.split(',')[0]), ['Roadmap: Cost per ticket is now under the $17.52 before levers ($16.90 to date)', 'Roadmap: Cost per ticket is now about level with the $17.52 before levers ($17.60 to date)']);
+  // Every later day: the merge-day cost and fix tries move freely, and only the comparison is read for a crossing.
+  let days = 0;
+  const next = (...view) => R.run({ now: NEXT + (days += 1) * 24 * 3600e3, state, slug: SLUG, cfg, readView: () => viewOf(...view), fetch: c.fetch, creds: CREDS });
+  const texts = () => readAsks(state).map((a) => a.text);
+  await next(16.9);
+  await next(30);
+  t('DS-2034 a merge-day cost that passes its before-levers figure raises nothing', texts(), []);
+  await next(24, [1.14, 1.02, 1.33]);
+  t('DS-2034 the first comparison is where it starts from, so it raises nothing', texts(), []);
+  await next(24, 'too_few');
+  await next(24, [0.7, 0.6, 0.8], 'web');
+  t('DS-2034 too few tickets, or another repo\'s comparison, raises nothing', texts(), []);
+  const crossed = await next(24, [0.9, 0.8, 0.96]);
+  t('a crossing is logged', crossed[0], 'roadmap sync: raised a needs-you item: Cost per ticket is now below what it was before levers: 10% less than before (90% interval: 20% to 4% less), over tickets that merged within 7 days');
+  t('a crossing raises one needs-you item, from the side it last had', texts(), ['Roadmap: Cost per ticket is now below what it was before levers: 10% less than before (90% interval: 20% to 4% less), over tickets that merged within 7 days, so its status may need to change (it was above)']);
+  await next(24, [0.88, 0.8, 0.95]);
+  t('staying below raises no second item', texts().length, 1);
+  // An interval that reaches both sides is neither: one item, not one per wobble.
+  await next(24, [0.97, 0.9, 1.04]);
+  await next(24, [1.02, 0.95, 1.1]);
+  t('hovering at before levers raises one item, not one per side', texts().map((x) => x.split(':')[1].trim()), ['Cost per ticket is now below what it was before levers', 'Cost per ticket is now not clearly above or below what it was before levers']);
   const failing = { fetch: async () => ({ ok: false, status: 403 }) };
-  const err = await R.run({ now: NEXT + 120 * 3600e3, state, cfg, readView: () => viewOf(16.8), ...failing, creds: CREDS });
+  const err = await R.run({ now: NEXT + 30 * 24 * 3600e3, state, slug: SLUG, cfg, readView: () => viewOf(16.8), ...failing, creds: CREDS });
   t('an HTTP failure writes nothing and names the status, not the token', err.slice(-1), ['roadmap sync: GET https://desk-skills.atlassian.net/wiki/api/v2/pages/65870 returned HTTP 403, so nothing was written; the next day\'s run tries again']);
 }
 
@@ -127,7 +140,7 @@ const NO_CREDS = () => ({ error: 'desk\'s Atlassian sign-in (jira-email and atla
   // The table gone from the page: nothing written, and one needs-you item says so.
   const state = join(T, 'broken');
   const c = stubConfluence('<h2>Desk roadmap</h2><p>No measures here.</p>');
-  const lines = await R.run({ now: DAY, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch, creds: CREDS });
+  const lines = await R.run({ slug: SLUG, now: DAY, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch, creds: CREDS });
   t('a missing table writes nothing', c.calls, ['GET']);
   t('a missing table is logged', lines[0].startsWith('roadmap sync: no "Per-ticket measures and the plan" heading on the page, so nothing was written and a needs-you item says so'), true);
   t('a missing table raises one needs-you item', readAsks(state).map((a) => a.text), ['Roadmap: the page\'s measures table was not updated: no "Per-ticket measures and the plan" heading on the page']);
