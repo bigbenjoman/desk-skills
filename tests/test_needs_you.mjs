@@ -845,6 +845,11 @@ const b2016 = Object.fromEntries(N.collect({ word: 'b2016' }).items.map((i) => [
 const says2016 = (k, pr, gap) => new RegExp(`^PR #${pr}'s code review is not clean\\. The review lists nothing desk can read for 2 P2, .*/pull/${pr}\\..* It also left ${gap}`).test((b2016[k]?.need ?? '').replace(/\n/g, ' '));
 t('DS-2016 AC3 beside a gap only the person settles, a ready PR\'s item links the review, says what desk cannot read and asks the gap', says2016('U-1', 4762, 'requirement gaps only you can settle: PERSON\'S CALL · AC2'), true);
 t('DS-2016 AC3 so does one whose gap only their comment accepts, and both take an answer', `${says2016('U-2', 4763, 'a requirement gap only you can accept: ')} ${['U-1', 'U-2'].map((k) => b2016[k]?.actions[0]?.[0]).join()}`, 'true answer,answer');
+// A deferred P2 its review lists: said to be deferred only where that review was read (Q-8 below has one unread).
+put('d2016', { handle: 'me', port: 4219, beat: 1, supervised: true, tickets: { 'U-1': draft2016(4764, { undraft: { ...draft2016(4764).undraft, why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p2=1 deferred=1)` } }) } });
+onGitHub(4764, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD2016, reviews: [{ ...unread2016, body: `${unread2016.body.split('\n### ')[0].replace('p2=4 deferred=0 gaps=1', 'p2=1 deferred=1 gaps=0')}\n### P2 (1)\n- **P2** src/a.ts:12 first\n` }] });
+t('DS-2016 AC4 a deferred P2 is said to be deferred where its review was read', N.collect({ word: 'd2016' }).items[0]?.need,
+  'PR #4764 is a draft, and its code review found 1 P2 finding, which it marks deferred, so desk sends no worker to it. Fix it on its branch and post a fresh review; the next pass then takes it out of draft.');
 t('DS-2016 AC4 inline comments GitHub did not give are said to be unfetched, with no worker sent', /The review's inline comments could not be fetched from GitHub, so desk sends no worker for what only they may list\. Read it on the PR, \S+\/pull\/4755, or wait; the next pass tries GitHub again\.$/.test(unfetched2016) && !/sends one review worker/.test(unfetched2016), true);
 t('DS-2016 AC4 so are a ready PR\'s, in the same words', DR2016.unreadableStuck({ slug: 'acme__u2016' }, stuck2016, null, 'PR #4754', UNFETCHED),
   `PR #4754's code review is not clean. ${/The review's inline comments .*$/.exec(unfetched2016)?.[0].replace('/4755', '/4754')}`);
@@ -1855,7 +1860,7 @@ t('DS-378 every PR item is listed', Object.keys(p0).sort().join(), 'Q-1,Q-2,Q-3,
 t('DS-384 AC3 a review stuck after its tries names how many repairs of which kind desk made', p0['Q-7']?.need,
   'PR #147\'s code review still has findings after desk\'s 3 repairs (1 conflict fix, 1 re-review, 1 review fix): P0 desk/bin/evidence.mjs:40 a code span splits the cell. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; desk then merges it once its checks are green. It holds no tickets behind Q-7.');
 t('DS-436 AC3 a P2 no fix try ran on does not say repairs failed', p0['Q-8']?.need,
-  'PR #148 is a draft, and its code review found 1 P2 finding, which it marks deferred, so desk sends no worker to it. Fix it on its branch and post a fresh review; the next pass then takes it out of draft.');
+  'PR #148 is a draft, and its code review found 1 P2 finding, but the review could not be fetched from GitHub to see where it lists it, so desk sends no worker to it: read it on the PR. Fix it on its branch and post a fresh review; the next pass then takes it out of draft.');
 t('DS-436 AC4 a P2 left after the review fix tries names the finding and the tries made', p0['Q-9']?.need,
   'PR #149\'s code review still has findings after desk\'s 2 repairs (2 review fixes): P2 src/pager.ts:1 no consumer outside its own story. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; desk then merges it once its checks are green. It holds no tickets behind Q-9.');
 t('DS-436 AC4 and it can go back to a worker for one more try', p0['Q-9']?.actions[0][0], 'fix');
