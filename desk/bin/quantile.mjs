@@ -7,6 +7,9 @@ export function wilson(k, n, z = 1.96) {
   return [Math.max(0, c - h), Math.min(1, c + h)];
 }
 
+// The mean of xs, or null when there are none.
+export const mean = (xs) => (xs.length ? xs.reduce((n, x) => n + x, 0) / xs.length : null);
+
 // The q-quantile of the finite numbers in xs, or null when there are none. Linear interpolation
 // between closest ranks, so the median of an even count is the mean of the two. Imports nothing, so
 // tests/plan_shards.mjs can use it from a scratch copy of the test runner.

@@ -1,6 +1,6 @@
 // suite: levers pages (the offline Levers pages rendered from view.json, DS-1069)
 // layer: L1
-// covers: desk/bin/levers-page.mjs desk/bin/levers-view.mjs desk/bin/levers-slices.mjs desk/bin/quota-per-ticket.mjs
+// covers: desk/bin/levers-page.mjs desk/bin/before-levers.mjs desk/bin/levers-view.mjs desk/bin/levers-slices.mjs desk/bin/quota-per-ticket.mjs
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -240,39 +240,34 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   t('AC3 and it keeps the rule', h.includes('desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse'), true);
 }
 
-// AC4: a metric over its limit leads the verdict.
+// Fix tries well over before levers are a figure, never a problem.
 {
   const over = structuredClone(six);
-  const fx = over.panels.trends.metrics.fixes;
-  fx.callouts.to_date = 0.30;
-  fx.baseline.value = 0.15;
-  fx.limit = { ...(fx.limit ?? {}), value: 0.16 };
+  over.panels.trends.metrics.fixes.callouts.to_date = 1.01;
   const h = mainOf(P.renderPages(over)['index.html']);
-  const v = h.split('<section class="verdict"')[1].split('</section>')[0];
-  t('AC4 the over-limit badge comes first', /^[^>]*><div class="top"><span class="badge b-fail"><span class="g">✕<\/span>Fix tries over their limit<\/span>/.test(v), true);
-  t('AC4 the verdict names it', v.includes('fix tries have doubled to 0.30 a ticket, over the 0.16 limit'), true);
-  t('AC4 its tile shows it over', /<a class="card tile bad" href="trends.html" data-place="tile-fixes"><span class="lb">Fix tries per ticket<\/span><span class="v s-fail">0.30<\/span><span class="st s-fail"><span class="g">✕<\/span>Over the 0.16 limit/.test(h), true);
+  t('DS-2034 AC6 the verdict has no fix tries badge or words', /b-fail|fix tries/i.test(h.split('<section class="verdict"')[1].split('</section>')[0]), false);
+  t('DS-2034 AC6 its tile gives the figure, by merge day', h.includes('data-place="tile-fixes"><span class="lb">Fix tries per ticket</span><span class="v">1.01</span><span class="st s-grey"><span class="dot"></span>By merge day</span>'), true);
 }
 
 // The Overview's headline, the verdict card's <h2>.
 const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h2 id="vh">')[1]?.split('</h2>')[0] ?? '';
 
-// The headline's figures are last week's, so a problem is its own sentence naming its own period.
+// One repo's comparison with before levers, as before-levers.mjs compareCost gives it.
+const comparison = (o = {}) => ({ repo: 'desk-skills', state: 'ready', follow_days: 7, min: 30, before: { costed: 60 }, since: { costed: 90 }, maturing: null, ratio: 0.96, lo90: 0.9, hi90: 1.02, ...o });
+
+// A breached check is its own sentence after the comparison, and goes ahead of there being none yet.
 {
-  const headWith = (toDate, lastWeek, rows = []) => {
+  const headWith = (compared, rows = []) => {
     const v = structuredClone(six);
-    v.line = { ...v.line, state: 'working', cheaper_pct: 4, faster_pct: 0, time: 'same' };
-    const fx = v.panels.trends.metrics.fixes;
-    Object.assign(fx.callouts, { to_date: toDate, last_week: lastWeek });
-    fx.baseline.value = 0.15;
-    fx.limit = { ...(fx.limit ?? {}), value: 0.16 };
+    v.line = { ...v.line, state: 'working', compared };
     v.panels.guardrails.rows = rows;
     return headlineOf(v);
   };
-  t('DS-1661 a to-date breach is said to be to date', headWith(0.30, 0.10), 'Last week, tickets cost 4% less than before levers. To date, fix tries have doubled to 0.30 a ticket, over the 0.16 limit.');
-  t('DS-1661 a last-week breach says last week', headWith(0.10, 0.30), 'Last week, tickets cost 4% less than before levers. Last week, fix tries have doubled to 0.30 a ticket, over the 0.16 limit.');
-  const breached = headWith(0.10, 0.10, [{ status: 'breached', lever: 'memory', repo: 'desk-skills', name: 'acceptance' }]);
-  t('DS-1661 a breached check is its own sentence, never last week\'s', `${breached.startsWith('Last week, tickets cost 4% less than before levers. The ')} ${/went over its limit\.$/.test(breached)}`, 'true true');
+  const breach = [{ status: 'breached', lever: 'memory', repo: 'desk-skills', name: 'acceptance' }];
+  const words = 'In desk-skills, tickets admitted since levers started cost 4% less than before (90% interval: 10% less to 2% more).';
+  t('DS-2034 AC3 the headline gives the comparison and its interval', headWith(comparison()), words);
+  t('DS-1661 a breached check is its own sentence after it', headWith(comparison(), breach), `${words} The tickets accepted check on memory in desk-skills went over its limit.`);
+  t('DS-2034 with no comparison yet, the breached check is the headline', headWith(comparison({ state: 'too_few', ratio: null }), breach), 'The tickets accepted check on memory in desk-skills went over its limit.');
 }
 
 // With nothing to name, the verdict never says no ticket merged while the cost tile shows merges.
@@ -282,13 +277,14 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
     v.line = { ...v.line, ...line };
     v.panels.trends.metrics.cost.callouts.to_date = toDate;
     v.panels.trends.metrics.cost.reasons = { ...v.panels.trends.metrics.cost.reasons, to_date: toDate == null ? why : undefined };
-    for (const k of Object.keys(v.panels.trends.metrics)) if (k !== 'cost') v.panels.trends.metrics[k].limit = null;
     return headlineOf(v);
   };
-  const early = { state: 'early', cheaper_pct: undefined, faster_pct: undefined, time: undefined };
+  const early = { state: 'early', compared: null };
   t('verdict: an early trial with merges is too early to tell', headOf(early, 10), 'Too early to tell.');
-  t('DS-1661 AC1 the headline names last week, the period its figure compares', headOf({ state: 'working', cheaper_pct: -46, faster_pct: 0, time: 'same' }, 10), 'Last week, tickets cost 46% more than before levers.');
-  t('verdict: costs within 1% of before levers say so', headOf({ state: 'working', cheaper_pct: 0.4, faster_pct: 0.5, time: 'same' }, 10), 'Last week, tickets cost about what they did before levers.');
+  t('verdict: costs that round to those before levers say so', headOf({ state: 'working', compared: comparison({ ratio: 1.004, lo90: 0.9, hi90: 1.1 }) }, 10), 'In desk-skills, tickets admitted since levers started cost about the same as before (90% interval: 10% less to 10% more).');
+  t('DS-2034 AC7 a cost 7.8 times what it was gives the number', headOf({ state: 'working', compared: comparison({ ratio: 7.8, lo90: 1.96, hi90: 9.44 }) }, 10), 'In desk-skills, tickets admitted since levers started cost 7.8 times as much as before (90% interval: 96% more to 9.4 times).');
+  t('DS-2034 AC4 too few on a side says so, with no percentage', headOf({ ...early, compared: comparison({ state: 'too_few', ratio: null, before: { costed: 12 } }) }, 10), 'In desk-skills, too few tickets have a complete cost to compare with before levers: 12 from before and 90 since, and each side needs 30.');
+  t('DS-2034 AC2 tickets not yet followed for 7 days: maturing, with no percentage', headOf({ ...early, compared: comparison({ state: 'maturing', ratio: null }) }, 10), 'In desk-skills, the cost comparison with before levers is maturing: its tickets have not all had 7 days to merge.');
   t('verdict: no merge yet says so', headOf(early, null), 'No ticket has merged since desk started recording, so there is nothing to compare yet.');
   t('verdict: merges with no cost recorded never say no ticket merged', headOf(early, null, 'tickets merged, none with this figure recorded'), 'Tickets have merged, but none has its cost recorded, so there is nothing to compare yet.');
   t('verdict: merges all left out never say no ticket merged', headOf(early, null, 'tickets merged, every one left out of the figures'), 'Tickets have merged, but every one was left out of the cost figures, so there is nothing to compare yet.');
@@ -400,7 +396,7 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
     // A local ticket whose cost was not fully read, its fix tries and time still counted.
     tk('DS-6', 11, { cost: 3, cost_complete: false, fix_tries: 3 }),
   ];
-  const shippedInputs = (r) => ({ rows: r.slug === DS ? merged : [], admissions: r.slug === DS ? merged.length : 0, gaps: [], errors: [] });
+  const shippedInputs = (r) => ({ rows: r.slug === DS ? merged : [], admissions: r.slug === DS ? merged.length : 0, admitted: r.slug === DS ? merged.map((x) => ({ key: x.key, at: x.admitted_at })) : [], gaps: [], errors: [] });
   const m = machine({ now: NOW1 });
   const v = V.buildView({ ...m, now: NOW1, tz: 'UTC', generatedAt: NOW1, shippedInputs });
   const h = mainOf(P.renderPages(v)['index.html']);
@@ -424,9 +420,7 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
   t('DS-1493 AC2 no more "once a repo is set to auto"', h.includes('set to auto'), false);
   // A problem the verdict names, and a result desk can't read, stay on the start card.
   const card = (view) => /<section class="verdict"[^]*?<\/section>/.exec(mainOf(P.renderPages(view)['index.html']))?.[0] ?? '';
-  // No fix tries here: DS-6's put that figure over its limit, which the card would name first.
-  const calm = V.buildView({ ...m, now: NOW1, tz: 'UTC', generatedAt: NOW1, shippedInputs: (r) => { const s = shippedInputs(r); return { ...s, rows: s.rows.map((x) => ({ ...x, fix_tries: 0 })) }; } });
-  const breached = card({ ...calm, panels: { ...calm.panels, guardrails: { ...calm.panels.guardrails, rows: [{ status: 'breached', lever: 'preflight', repo: 'desk-skills', name: 'parks' }] } } });
+  const breached = card({ ...v, panels: { ...v.panels, guardrails: { ...v.panels.guardrails, rows: [{ status: 'breached', lever: 'preflight', repo: 'desk-skills', name: 'parks' }] } } });
   t('DS-1493 a breached check an earlier trial left: badge, words and the setting on the start card',
     `${breached.includes('A check over its limit')} ${/<p>The [^<]* check on preflight in desk-skills went over its limit\./.test(breached)} ${breached.includes('No lever trial is running')}`, 'true true true');
   const broken = card({ ...v, line: { ...v.line, state: 'broken', error: { file: '/x/lever-evals.jsonl', line: 3 } } });
@@ -691,7 +685,7 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
 
 // The arm tables a lever reports, on that lever's own page: questions by arm, handoffs by threshold and
 // models against the baseline; and the old single page's anchors for them land there (AC8).
-const secOf = (h, id) => h.split(`aria-labelledby="${id}"`)[1]?.split('</section>')[0] ?? '';
+const secOf = sec;
 const rowIn = (sec, a) => sec.split(`<th scope="row">${a}</th>`)[1]?.split('</tr>')[0] ?? '';
 const cellsN = (...xs) => xs.map((x) => `<td class="n">${x}</td>`).join('');
 const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2, files: { [`${DS}/lever-evals.jsonl`]: jsonl([...evals, row]) } }), now: NOW2, tz: 'UTC', generatedAt: NOW2 });
@@ -745,6 +739,11 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('DS-2060 AC2 on the balanced test a lever\'s time says whether it is likely too slow, and on the current one nothing more',
     j([{ margin: 1.25, test: 'balanced', p_slower: 0.93 }, { margin: 1.25, test: 'balanced', p_slower: 0.4 }, { margin: 1.05 }].map(noteOf)),
     j(['40% slower with it on · likely over 25% slower', '40% slower with it on · not shown to be over 25% slower', '40% slower with it on']));
+}
+{
+  const row = { ...ev('failure-class', { state: 'adopted', on: 34, off: 33 }), time: { ratio: 1.4, lo90: 1.1, hi90: 1.9, hours: { on: 8.4, off: 6 }, n: { on: 34, off: 33 }, scope: 'repo' } };
+  const sees = (ratio) => P.renderPages(withEval({ ...row, cost: { ...row.cost, ratio } }))['levers.html'];
+  t('DS-2034 AC7 the Levers table gives a lever\'s cost as a number from twice what it was', [sees(2.3).includes('2.3 times the cost and 40% slower with it on.'), sees(0.9).includes('10% cheaper and 40% slower with it on.'), sees(1).includes('. 40% slower with it on.')].join(' '), 'true true true');
 }
 {
   // DS-1453 AC10: each check shows its sequential statistic against its boundary.
@@ -852,7 +851,7 @@ t('triage-model’s choices are about lanes', j(['config', 'sonnet'].map((c) => 
   t('DS-1200 AC7 the registry\'s endpoint value is listed as waiting on the bench until its row passes',
     j(shipped.waiting.map((x) => [x.lever, x.value, x.kind, x.why])), j([['worker-model', 'opencode-go/kimi-k3.1-pro', 'bench', 'waiting on the bench: no bench report has run opencode-go/kimi-k3.1-pro']]));
   const pages = P.renderPages({ ...six, panels: { ...six.panels, bench: panel } });
-  const sec = pages['lever-worker-model.html'].split('aria-labelledby="bench-h"')[1]?.split('</section>')[0] ?? '';
+  const sec = secOf(pages['lever-worker-model.html'], 'bench-h');
   const rowOf = (a) => sec.split(`<th scope="row">${a}</th>`)[1]?.split('</tr>')[0] ?? '';
   t('DS-1038 AC5 the worker-model page lists each model, the baseline arm named', [...sec.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map((m) => m[1]).join(','), `opus (baseline),${EP},${EP}`);
   t('DS-1038 AC5 each model\'s £ per accepted task, pass rate and blind score', [rowOf('opus (baseline)').includes('<td class="n">£2.00</td><td class="n">75% (3 of 4)</td><td class="n">4.25 (4 scored)</td>'),
@@ -971,6 +970,7 @@ t('triage-model’s choices are about lanes', j(['config', 'sonnet'].map((c) => 
   t('DS-1446 AC3 the calibration states spans, readings, interval and the lower-bound flag', card('t-qcal').includes(`${A}, Headless, Weekly</th><td class="n">4</td><td class="n">5</td><td class="n">1 <span class="note">(`), true);
   t('DS-1446 AC3 interactive with no spans: not enough data', card('t-qcal').includes(`${A}, Interactive, Weekly</th><td colspan="4"><span class="muted">No data</span><span class="note"> · not enough data</span>`), true);
   t('DS-1446 AC6 the trend shows raw and standardised side by side', card('t-qtrend').includes('<th scope="col" class="n">Raw</th><th scope="col" class="n">Standardised</th>'), true);
+  t('DS-2034 AC5 its weeks are said to be merge weeks', card('t-qtrend').includes('By merge day.'), true);
   t('DS-1446 AC4 each day\'s rise, its local use and the outside or cloud share', [...card('t-qout').matchAll(/<td class="n">(\d+)%<\/td>/g)].map((m) => m[1]).join(' '), '0');
   t('DS-1446 no spend figure on any of the cards', ['t-qtrend', 't-qticket', 't-qcal', 't-qout'].map((id) => /\$\d/.test(card(id))).join(' '), 'false false false false');
   const empty = P.renderPages({ ...six, panels: { ...six.panels, quota: { state: 'empty', ...Q.quotaFigures({ lines: [], requests: [], weights: {}, shipped: [], now: NOW2 }), note: Q.NO_WEIGHTS } } })['trends.html'];
