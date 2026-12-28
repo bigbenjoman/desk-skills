@@ -156,6 +156,8 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .dtable .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dtable thead th:first-child{padding-left:16px}
 [aria-labelledby=t-idle] .dtable th{white-space:nowrap}
+[aria-labelledby=wm] .tgrid{grid-template-columns:minmax(0,1fr)}
+[aria-labelledby=wm] .dtable th:first-child{min-width:130px;overflow-wrap:break-word}
 .dtable tbody tr:last-child td,.dtable tbody tr:last-child th{border-bottom:0}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin-top:6px}
 .stat{display:flex;flex-direction:column;gap:2px}

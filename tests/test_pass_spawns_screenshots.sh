@@ -622,8 +622,9 @@ check "DS-1259 AC1 a fresh start that drew sonnet records its attempt, session, 
 check "DS-1259 AC1 a forced fallback records the drawn route, the preflight-selected one and why" \
   '[ "$(launch WM-2 "[.routes, .outcome, .fallback]")" = "[{\"configured\":\"opus\",\"drawn\":\"sonnet\",\"preflight\":\"opus\"},\"spawned\",{\"from\":\"sonnet\",\"reason\":\"model_rejected\"}]" ]'
 # AC4: the same three starts again with capture off, then with a sink that cannot be written: the
-# preflights and spawns they make are the same as with capture on.
-wm_trace(){ cat "$T/wm-preflights" "$T/wm-spawns" "$T/wm-whys"; }
+# preflights and spawns they make are the same as with capture on. Sorted, as starts overlap and each
+# stub writes its own line.
+wm_trace(){ sort "$T/wm-preflights"; sort "$T/wm-spawns"; sort "$T/wm-whys"; }
 trace_on=$(wm_trace)
 wm_again(){ for k in WM-1 WM-2 WM-3; do q set "$k" state=triaged session_id=null; done; : > "$T/wm-spawns"; : > "$T/wm-preflights"; : > "$T/wm-whys"; }
 wm_again; lines_before=$(cat "$T/state-wm/workers/"*.launch.jsonl | wc -l)
