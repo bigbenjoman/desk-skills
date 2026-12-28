@@ -653,7 +653,8 @@ export function heldText(hold) {
 //   lockQueue     keys the test-lock queue held
 //   collisions    keys held on a file's budget beside a running ticket (the report's held-back line)
 //   cloud         keys placed in the cloud whose cloud starts were full or shut off this pass
-//   soft          the spawn loop stopped at the pass's soft deadline (pass/soft-deadline.mjs)
+//   soft          the spawn loop stopped at the pass's soft deadline, or 'short' where the time left would
+//                 not cover one more start and the later steps (pass/soft-deadline.mjs startsDeferred)
 //   outage        the environment outage's hold (pass/env-outage.mjs) while it stops every start, else null
 //   turnedBack    { key: why } the starts turned back this pass (pass/ctx.mjs turnBack), each named after a
 //                 reason the whole pass had too
@@ -679,6 +680,7 @@ export function whyIdle(s) {
   const whole = (s.outage ? `claude cannot start on this computer since ${s.outage.since} (${s.outage.error}), an environment outage, so no worker starts until a probe start succeeds` : null)
     ?? (s.login?.why && (s.usage || s.login.stopped) ? `the usage limit was met this pass: ${s.login.why}` : null) ?? (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
     ?? (s.usage ? `${s.usage?.type ? limitName(s.usage.type) : 'the usage limit'} was met this pass` : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
+      : s.soft === 'short' ? 'the time the pass had left would not cover a start and its later steps, so it started none; the next pass does'
       : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
   if (whole) {
     const cap = s.hold && !s.outage ? handCapHold(s.hold, s.handCap) : null;

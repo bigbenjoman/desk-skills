@@ -288,7 +288,7 @@ rm -f "$CL/login-1.lock/settings.json" "$CL/login-2.tmp/settings.json" "$CL/logi
 # shellcheck disable=SC2034  # prof_out is read inside check's eval string
 prof_out="$(GIT_ALLOW_PROTOCOL=none "$SH" "$S/../install.sh" --any-branch </dev/null 2>&1)"
 check "DS-874 AC1 a machine profile setting the three machine rows answers them: ok, with no warning" \
-  '[[ "$prof_out" == *"ok    acme__machine"* ]] && [[ "$prof_out" != *"acme__machine: "*"unanswered"* ]]'
+  '[[ "$prof_out" == *"ok    acme__machine"* ]] && [[ "$prof_out" != *"WARN  acme__machine: "* ]]'
 check "DS-1477 AC1: with every login holding the gh wrapper and lock folders beside them, the install neither asks nor skips it" \
   '[[ "$prof_out" != *"Put desk'"'"'s gh wrapper first on PATH"* ]]'
 rm -f "$HOME/.config/desk/machine.md"

@@ -410,6 +410,11 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   for (let i = 0; i < 2; i++) U.recordCalls({ queue: b.queue, caller: 'triage', ticket: 'DS-12', out: clog, at: at('16', '09:30'), path: b.usage });
   t('DS-1864: each Codex triage call has one line, its dollars unknown', j(U.readCallLog(b.usage).filter((c) => c.ticket === 'DS-12').map((c) => [c.call, c.runner, c.tokens?.input ?? null, c.usd])),
     j([['triage:s-a', 'codex', 10, null], ['triage:c-b', 'codex', null, null]]));
+  // A triage on Claude with Codex asked beside it leaves both kinds in one log.
+  write(clog, jsonl([initEv('m-1'), resultEv('m-1'), codexCall('c-m', 'm-2', { input: 10, output: 5, cache_read: 2, cache_write: 0 })]));
+  U.recordCalls({ queue: b.queue, caller: 'triage', ticket: 'DS-13', out: clog, at: at('16', '09:40'), path: b.usage });
+  t('DS-2062: a log of both kinds has a line for the Claude call, with its dollars, and one for the Codex call', j(U.readCallLog(b.usage).filter((c) => c.ticket === 'DS-13').map((c) => [c.call, c.usd]).sort()),
+    j([['triage:m-1', 1], ['triage:m-2', null]]));
 
   // The admission a triage starts in: a live entry's, none for one that has finished or is not there.
   const triaged = (tickets) => {
@@ -814,6 +819,23 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   await recordAll(b);
   t('DS-2038 AC1: a session\'s line keeps each Claude seat\'s cache writes, cache reads, tool calls and model', j(lines(b)[0].seats),
     j([{ review: 'abc1234-seat11', role: 'correctness', input: 943, output: 5, cache_write: 900, cache_write_1h: 700, cache_read: 40, tool_calls: 1, model: OPUS }]));
+}
+
+// ---- the worker logs' sessions against the ledger's ------------------------------------------------
+{
+  const row = (key, run_costs, from = at('10', '00:00'), until = null) => ({ slug: 'q', key, run_costs, counted: { from, until } });
+  const line = (ticket, session, usd, o = {}) => ({ repo: 'q', ticket, session, run: `${session}@x`, usd, ended_at: at('11', '08:00'), ...o });
+  const rows = [
+    row('DS-1', [{ session: 'same', usd: 1 }, { session: 'more', usd: 2 }, { session: 'less', usd: 3 }, { session: 'twice', usd: 1 }, { session: 'twice', usd: 2 }, { session: 'dead', usd: null }]),
+    row('DS-2', [{ session: 'log', usd: 4 }], at('10', '00:00'), at('12', '00:00')),
+  ];
+  const held = [line('DS-1', 'same', 1, { preflight_usd: 9 }), line('DS-1', 'more', 2.5), line('DS-1', 'less', 2.75), line('DS-1', 'twice', 1), line('DS-1', 'twice', 2, { run: 'twice@y' }), line('DS-1', 'dead', null),
+    line('DS-2', 'ledger', 5), line('DS-2', 'cloud', null, { location: 'cloud' }), line('DS-2', 'log', 8, { ticket: 'DS-3' }), line('DS-2', 'later', 7, { ended_at: at('13', '08:00') }), line('DS-1', 'other', 6, { repo: 'r' })];
+  const m = U.matchSessions(rows, held);
+  t('DS-2036 AC1: sessions in both are matched, a resumed one once, and what differs is not netted away', j(m.both), j({ sessions: 5, unread: 1, log_usd: 9, ledger_usd: 9.25, difference: 0.25, differ: 2, apart_usd: 0.75 }));
+  t('DS-2036 AC2: one in the worker logs alone, with its dollars', j(m.log_only), j({ sessions: 1, unread: 0, usd: 4 }));
+  t('DS-2036 AC2: one in the ledger alone, a cloud one named; a later round\'s and another ticket\'s or repo\'s are not these tickets\'', j(m.ledger_only), j({ sessions: 2, unread: 1, usd: 5, cloud: 1 }));
+  t('DS-2036: with nothing on either side, nothing is matched', j(U.matchSessions([], held).ledger_only.sessions), '0');
 }
 
 // ---- the PR a ticket opened after some of its sessions ended -------------------------------------

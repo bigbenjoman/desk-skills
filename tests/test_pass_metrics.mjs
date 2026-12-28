@@ -2,7 +2,7 @@
 // layer: L1
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates, phaseClock, slowestPhases, phasesLines, callName } from '../desk/bin/pass-metrics.mjs';
+import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates, phaseClock, slowestPhases, phasesLines, callName, keepProgress, killedLine, latestLine, recentTimes, RECENT_PASSES } from '../desk/bin/pass-metrics.mjs';
 import { checkin } from '../desk/bin/digest.mjs';
 import { archivePath } from '../desk/bin/queue-store.mjs';
 import { scratch } from './scratch.mjs';
@@ -142,6 +142,39 @@ t('DS-1703 AC3 and no line for a pass that recorded none', phasesLines({ duratio
 t('DS-1703 AC2 a git call is named by its subcommand, its -C value skipped', callName('git', ['-C', '/x/y', 'fetch', 'origin', 'main']), 'git fetch origin');
 t('DS-1703 AC2 a node script is named by its file', callName(process.execPath, ['/a/b/queue.mjs', 'set', 'K-1']), 'queue.mjs set');
 // The subprocess timing cases start real processes, so they sit in test_pass_slow_calls.mjs (L2).
+
+// A killed pass's line, from the progress it kept.
+{
+  const ks = join(root, 'killed'), T0 = Date.parse('2026-12-27T12:28:44.000Z'), started = new Date(T0).toISOString();
+  let now = T0;
+  const c = phaseClock(T0, { now: () => now });
+  now = T0 + 1000; c.mark('reconcile');
+  now = T0 + 5000; c.mark('spawn loop');
+  keepProgress(ks, { at: started, pid: 77, ...c.sofar });
+  const killed = killedLine(ks, { at: started, pid: 77, repo: 'acme__widgets', now: T0 + 1_200_000 });
+  t('DS-2052 AC4 a killed pass has a line with the time each step took and the step it was in', JSON.stringify(killed),
+    JSON.stringify({ at: started, repo: 'acme__widgets', batch: null, by: 'supervisor', killed: true, killed_in: 'spawn loop', duration_ms: 1_200_000, phases: { setup: 1000, reconcile: 4000, 'spawn loop': 1_195_000 } }));
+  t('DS-2052 AC4 its steps add up to its duration', Object.values(killed.phases).reduce((a, b) => a + b, 0), 1_200_000);
+  t('DS-2052 AC4 progress another pass left is not taken for it', JSON.stringify([killedLine(ks, { at: started, pid: 78, repo: 'r', now: T0 + 10 })].map((l) => [l.killed_in, l.phases])[0]), '["load",{"load":10}]');
+  appendMetrics(ks, { ...idle, held_by: { 'H-1': 'slots' } });
+  appendMetrics(ks, killed);
+  t('DS-2052 the last pass\'s state is still read from the last line a pass wrote itself', JSON.stringify(latestLine(ks)?.held_by), '{"H-1":"slots"}');
+
+  // How long starts and the steps after them took, for the spawn loop's time gate.
+  const ts = join(root, 'times');
+  t('DS-2052 AC1 with no passes there is nothing to go by', JSON.stringify(recentTimes(ts)), '{"starts":[],"later":[]}');
+  const phasesOf = (spawn, ...later) => ({ setup: 1, 'spawn loop': spawn, ...Object.fromEntries(later.map((ms, i) => [`after ${i}`, ms])) });
+  appendMetrics(ts, { at: started, phases: { setup: 5 } });
+  appendMetrics(ts, { at: started, spawned: 4, phases: phasesOf(200, 10, 20) });
+  appendMetrics(ts, { at: started, spawned: 2, starts: [{ key: 'A', ms: 90 }, { key: 'B', ms: 70 }], phases: phasesOf(120, 30, 40) });
+  appendMetrics(ts, { at: started, spawned: 0, starts: [], phases: phasesOf(0, 5) });
+  appendMetrics(ts, { at: started, killed: true, killed_in: 'after 0', phases: phasesOf(300, 500) });
+  appendMetrics(ts, { at: started, killed: true, killed_in: 'spawn loop', phases: phasesOf(900) });
+  t('DS-2052 AC1 a pass gives its longest start, an older line its loop shared among its starts, and one with none no start time', JSON.stringify(recentTimes(ts).starts), '[90,50]');
+  t('DS-2052 AC1 the later steps are those after the spawn loop, a killed pass\'s as far as they got, none where it never reached them', JSON.stringify(recentTimes(ts).later), '[500,5,70,30]');
+  for (let i = 0; i < RECENT_PASSES; i += 1) appendMetrics(ts, { at: started, spawned: 0, starts: [], phases: phasesOf(0, 7) });
+  t('DS-2052 AC1 only the last passes count', JSON.stringify(recentTimes(ts)), JSON.stringify({ starts: [], later: Array(RECENT_PASSES).fill(7) }));
+}
 
 rmSync(root, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');

@@ -256,11 +256,29 @@ Codex login on its approved fixed model, or a Claude login on config §3b Worker
 initial prompt as advice. A missing route, failed call or malformed reply leaves the ticket held and
 its previous triage evidence available for a verified retry; plan-batch lists it under HELD FOR TRIAGE.
 
+**Codex for the semantic checks, by hand.** `levers.mjs decide <repo> admission-model paired` also asks
+Codex both questions, on the repo's reviews subscription, and records each pair of answers; the coding
+subscription's is still the one used. In the repo, `admission-model.mjs status` lists what `codex` still
+needs and each difference to read. Read one with `show <pair>`, put it to a model that gave neither
+answer, and record what it finds with `rule <pair> --judge <model> --verdict <pass|fail|unsure> --why
+"<reason>"`. A blocker met later that Codex passed, beside the other model or alone, is ruled `fail` the
+same way, on the pair `show <ticket>` prints. At `codex`, Codex's
+answer is used, and the coding subscription is asked only where Codex gives none, the record saying why.
+Where that evidence stops standing (another finder model, a changed prompt, a miss ruled later), it runs
+as `paired` until it does again.
+
 **A route that cannot run triage** (an OpenCode Go pin, a login signed out or set off, a model desk
 cannot verify, or a login the API refuses at the call) tries no other login and counts against no ticket. Needs-you lists one item for the
 repo, `triage-route:repo`, naming the route and the setting to change, and intake says it in one line,
 however many tickets wait. The next triage
 that runs drops the item.
+
+**A route no worker can start on** (a model the policy refuses, a key its provider refuses, a Codex
+setting desk cannot verify) is held once for the repo, not once a ticket (config §3b "Hold a refused
+route"). Its tickets stay ready to run, needs-you lists one item, `route-hold:<id>`, naming the reason and
+each ticket with its batch, and a pass checks the route every 10 minutes. Put the subscription right and
+leave the tickets alone: the first check that passes lets them start. Never requeue them one by one, or
+move them to another login.
 
 On Claude, triage runs only the reads it needs. A hook, `triage-tool-check.mjs`, decides every tool call:
 one plain git read at a time, from a short list of subcommands and options, on revisions that are plain names
@@ -268,6 +286,12 @@ of commits, and the Read tool on the files git tracks, the triage records, the d
 rules, never an env file. An `@path` in ticket text stays text: the CLI attaches no file for it. The hook is checked
 before each call, and triage holds where it does not work. The refusals `worker-settings.mjs` writes for triage
 stand behind it.
+
+The `triage-model` lever puts the call that writes the record, and no other, on a cheaper model on a Claude
+route: `levers decide <repo> triage-model sonnet`. One ticket in five, picked by its key, is triaged on the usual
+model too. The usual model's whole record stands where the lanes differ or Sonnet gives no valid one, and
+the record's `lane_model` says which model wrote it and why. A fourth difference in the first 20
+comparisons stops it: triage runs on the usual model, with one item in the Inbox, until the lever is set again.
 
 On Codex, every one of those calls runs under a Codex permission profile (`triage-profile.mjs`) that denies the
 home folder, desk's state, the credentials and the checkout's env files, and opens only the checkout,

@@ -41,8 +41,8 @@ EOF
 # run with its arguments and how much it read on stdin, and writes installed.json as the real one does.
 # It prints $T/install.out where there is one, as the real one prints what installed.mjs restart said.
 git init -q -b main "$T/seed"
-printf '#!/bin/sh\necho "installed args=$* stdin=$(wc -c | tr -d " ")" >> "%s/install.calls"\nprintf %s "$(git rev-parse HEAD)" > "%s/desk/installed.json"\n[ -f "%s/install.out" ] && cat "%s/install.out"\ntrue\n' \
-  "$T" "'{\"commit\": \"%s\"}\n'" "$T" "$T" "$T" > "$T/seed/install.sh"
+printf '#!/bin/sh\necho "release=${DESK_RELEASE_INSTALL:-}" >> "%s/install.env"\necho "installed args=$* stdin=$(wc -c | tr -d " ")" >> "%s/install.calls"\nprintf %s "$(git rev-parse HEAD)" > "%s/desk/installed.json"\n[ -f "%s/install.out" ] && cat "%s/install.out"\ntrue\n' \
+  "$T" "$T" "'{\"commit\": \"%s\"}\n'" "$T" "$T" "$T" > "$T/seed/install.sh"
 chmod +x "$T/seed/install.sh"
 git -C "$T/seed" add install.sh; git -C "$T/seed" commit -q -m one
 git init -q --bare -b main "$T/origin.git"; git -C "$T/seed" push -q "$T/origin.git" main
@@ -222,6 +222,7 @@ check "#773 the install line names the running workers that pick it up" 'grep -q
 check "DS-841 the install line says which merge driver it restarted, once, and not the one left running" 'grep -q "R-4; merge driver restarted on the new code, so its log.s .*merge driver exited 143.* is this restart: r batch b (pid 222 -> 333)\"" <<< "$out" && [ "$(grep -o "pid 222 -> 333" <<< "$out" | wc -l | tr -d " ")" = 1 ] && ! grep -q "pid 111" <<< "$out" && mlog | grep -q "merge driver restarted on the new code.*r batch b (pid 222 -> 333)"'
 check "AC1 the checkout is fast-forwarded to origin/main's head" '[ "$(srchead)" = "$new" ]'
 check "AC1 install.sh runs once with nothing on stdin"      '[ "$(calls install)" = 1 ] && grep -qx "installed args=--any-branch stdin=0" "$T/install.calls"'
+check "DS-2008 AC4 install.sh is told it is desk's own release, and a run by hand is not" '[ "$(tr "\n" " " < "$T/install.env")" = "release= release=1 " ]'
 check "AC1 installed.json names the new commit"             '[ "$(installed)" = "$new" ]'
 check "AC1 the report and the log say so"                   'grep -q "release: desk-skills ${old:0:12} -> ${new:0:12} (3 merge(s) to main) installed" <<< "$out" && mlog | grep -q "release: desk-skills ${old:0:12} -> ${new:0:12}"'
 check "AC5 the unrelated untracked files are left"          '[ -f "$T/desk-src/.playwright-mcp/log.txt" ] && [ -f "$T/desk-src/docs/brand/logo.svg" ]'
@@ -752,6 +753,26 @@ printf '[{"databaseId":1308,"headSha":"%s","attempt":3,"updatedAt":"2026-12-12T1
 printf '{"jobs":[{"name":"macOS shard 1/3 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/3 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 3/3 on %s","status":"completed","conclusion":"success"}]}\n' "$s2" "$s2" "$s2" > "$T/jobs.1308"
 refetch; release 2026-10-29T14:40:00Z
 check "DS-1963 AC5 the lane then passing on that commit, the release installs it" '[ "$(installed)" = "$s2" ] && [ -z "$(mwait)" ]'
+
+# ---- DS-2008: what install.sh tells a person about the macOS lane, through gh and the real jq ----------
+# Runs newest first: 1402 on s4 tested s3 (its shards say so), 1401 on s2 is older than the answer.
+handsrc="$T/hand-src"; git clone -q -b main "$T/origin.git" "$handsrc"
+hand(){ out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_DIR="$T/hand-maint" node "$B/maintenance.mjs" macos-warning "$handsrc" 2>&1); rc=$?; }
+upstream s3; s3=$(originhead); upstream s4; s4=$(originhead); git -C "$handsrc" pull -q --ff-only origin main
+printf '[{"databaseId":1402,"headSha":"%s","attempt":1,"updatedAt":"2026-12-13T10:00:00Z"},{"databaseId":1401,"headSha":"%s","attempt":1,"updatedAt":"2026-12-13T04:00:00Z"}]\n' "$s4" "$s2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS picked shard 1/1 on %s","status":"completed","conclusion":"success"}]}\n' "$s3" > "$T/jobs.1402"
+: > "$T/ghrun.calls"; hand
+check "DS-2008 AC1 the head the lane has not passed is named with the newest commit it has, one a newer run tested" \
+  '[ $rc -eq 0 ] && [ "$out" = "the macOS tests have not passed ${s4:0:12}, which is installed anyway; the newest commit they have passed is ${s3:0:12}" ]'
+check "DS-2008 the runs are listed once, and one older than the answer is not read" '[ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run view 1402 " ]'
+check "DS-2008 reading it writes no release state" '[ ! -e "$T/hand-maint" ]'
+git -C "$handsrc" checkout -q --detach "$s3"; hand
+check "DS-2008 AC2 a commit a run on a newer head tested has passed: nothing is said" '[ $rc -eq 0 ] && [ -z "$out" ]'
+git -C "$handsrc" checkout -q main; echo '[]' > "$T/macos-runs.json"; hand
+check "DS-2008 with no commit passed, it says none was found" '[ "$out" = "the macOS tests have not passed ${s4:0:12}, which is installed anyway; no commit on main they have passed was found" ]'
+echo 'HTTP 502' > "$T/macos-runs.json"; hand
+check "DS-2008 AC3 runs that cannot be read are said, not taken as a fail" \
+  '[ $rc -eq 0 ] && grep -q "^the macOS tests could not be checked on ${s4:0:12}, which is installed anyway: the macOS lane.s runs could not be read (HTTP 502)$" <<< "$out"'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
