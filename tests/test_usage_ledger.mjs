@@ -742,7 +742,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // ledger figure. Only the pass, the follow steps, the supervisor and triage, which write the lines, the levers
   // evaluation, whose rows stay in the repo's state folder and whose printed lines, in the pass report, give shares
   // of tickets and the spend in no arm, never a ticket's cost, the Levers view, whose Trends page renders on this
-  // computer alone (test_levers_page.mjs checks only the local Levers writers render it), the weekly cohort score
+  // computer alone (test_levers_page.mjs checks only the local Levers writers render it), the admission weeks, whose
+  // figures only that view imports, the weekly cohort score
   // and the allowance per run report, which print to the terminal alone, and the fix-try inventory, which prints to the terminal of whoever runs it
   // and which only its replay, as local, imports or runs, and the Models store, which takes the model names of its
   // lines and no figure (test_models_store.mjs checks what it keeps and prints), and the measured chance, which takes
@@ -760,11 +761,12 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
   const users = (name) => all.filter(([f, s]) => f !== `desk/bin/${name}.mjs` && new RegExp(`(?:from\\s+|import\\(\\s*)['"][^'"]*${name}\\.mjs|\\bnode\\s+['"]?\\S*${name}\\.mjs`).test(s)).map(([f]) => f);
   const importers = users('usage-ledger');
-  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report, the fix-try inventory, the Models store and reads, the measured chance, the review cost report, the route performance and the ticket records it shares with the plan costs import or run the usage ledger',j(importers.sort()),
-    j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/desk-ui-models.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/model-router-chance.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/review-cost-report.mjs', 'desk/bin/route-performance.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/ticket-records.mjs', 'desk/bin/triage.sh']));
+  t('AC11: only what writes its lines, the levers evaluation, the local Levers view and its admission weeks, the cohort score, the allowance report, the fix-try inventory, the Models store and reads, the measured chance, the review cost report, the route performance and the ticket records it shares with the plan costs import or run the usage ledger',j(importers.sort()),
+    j(['desk/bin/admission-weeks.mjs','desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/desk-ui-models.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/model-router-chance.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/review-cost-report.mjs', 'desk/bin/route-performance.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/ticket-records.mjs', 'desk/bin/triage.sh']));
+  t('AC11: only the local Levers view imports the admission weeks, whose answer holds ledger figures', j(users('admission-weeks')), j(['desk/bin/levers-view.mjs']));
   t('AC11: nothing imports or runs the review cost report but the page that tells a person how to', j(users('review-cost-report')), j(['skills/desk-autopilot/references/stalls-and-spend.md']));
   t('AC11: only the app\'s Models reads and the frozen routing evidence import the route performance, whose answer holds ledger figures, and only it and the usage ledger the reader they share', j([users('route-performance'), users('desk-ui-models'), users('ticket-records')]), j([['desk/bin/desk-ui-models.mjs', 'desk/bin/model-router-freeze.mjs'], [], ['desk/bin/route-performance.mjs']]));
-  t('AC11: nothing imports or runs the fix-try inventory, whose output holds ledger figures, but its replay, which prints to the same terminal and which nothing imports or runs', j([users('fix-try-inventory'), users('fix-try-replay')]), j([['desk/bin/fix-try-replay.mjs'], []]));
+  t('AC11: nothing imports or runs the fix-try inventory, whose output holds ledger figures, but the two replays, which print to the same terminal and which nothing imports or runs but the pages that tell a person how to', j([users('fix-try-inventory').sort(), users('fix-try-replay'), users('shared-cause-replay').sort()]), j([['desk/bin/fix-try-replay.mjs', 'desk/bin/shared-cause-replay.mjs'], [], ['desk-config.md', 'skills/desk-autopilot/references/stalls-and-spend.md']]));
   // The model trial's inputs quote past review findings word for word, and run nothing.
   const readers2 = all.filter(([f, s]) => f !== 'evals/model-trial/inputs.json' && s.includes('usage.jsonl')).map(([f]) => f);
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');
@@ -819,6 +821,23 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   await recordAll(b);
   t('DS-2038 AC1: a session\'s line keeps each Claude seat\'s cache writes, cache reads, tool calls and model', j(lines(b)[0].seats),
     j([{ review: 'abc1234-seat11', role: 'correctness', input: 943, output: 5, cache_write: 900, cache_write_1h: 700, cache_read: 40, tool_calls: 1, model: OPUS }]));
+}
+
+// ---- the worker logs' sessions against the ledger's ------------------------------------------------
+{
+  const row = (key, run_costs, from = at('10', '00:00'), until = null) => ({ slug: 'q', key, run_costs, counted: { from, until } });
+  const line = (ticket, session, usd, o = {}) => ({ repo: 'q', ticket, session, run: `${session}@x`, usd, ended_at: at('11', '08:00'), ...o });
+  const rows = [
+    row('DS-1', [{ session: 'same', usd: 1 }, { session: 'more', usd: 2 }, { session: 'less', usd: 3 }, { session: 'twice', usd: 1 }, { session: 'twice', usd: 2 }, { session: 'dead', usd: null }]),
+    row('DS-2', [{ session: 'log', usd: 4 }], at('10', '00:00'), at('12', '00:00')),
+  ];
+  const held = [line('DS-1', 'same', 1, { preflight_usd: 9 }), line('DS-1', 'more', 2.5), line('DS-1', 'less', 2.75), line('DS-1', 'twice', 1), line('DS-1', 'twice', 2, { run: 'twice@y' }), line('DS-1', 'dead', null),
+    line('DS-2', 'ledger', 5), line('DS-2', 'cloud', null, { location: 'cloud' }), line('DS-2', 'log', 8, { ticket: 'DS-3' }), line('DS-2', 'later', 7, { ended_at: at('13', '08:00') }), line('DS-1', 'other', 6, { repo: 'r' })];
+  const m = U.matchSessions(rows, held);
+  t('DS-2036 AC1: sessions in both are matched, a resumed one once, and what differs is not netted away', j(m.both), j({ sessions: 5, unread: 1, log_usd: 9, ledger_usd: 9.25, difference: 0.25, differ: 2, apart_usd: 0.75 }));
+  t('DS-2036 AC2: one in the worker logs alone, with its dollars', j(m.log_only), j({ sessions: 1, unread: 0, usd: 4 }));
+  t('DS-2036 AC2: one in the ledger alone, a cloud one named; a later round\'s and another ticket\'s or repo\'s are not these tickets\'', j(m.ledger_only), j({ sessions: 2, unread: 1, usd: 5, cloud: 1 }));
+  t('DS-2036: with nothing on either side, nothing is matched', j(U.matchSessions([], held).ledger_only.sessions), '0');
 }
 
 // ---- the PR a ticket opened after some of its sessions ended -------------------------------------

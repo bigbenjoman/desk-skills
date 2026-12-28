@@ -6,11 +6,10 @@
 // batch child), each step's own gate holds (needs-you.mjs followGateHeld: an `after: main` step once the
 // default branch has its merge), the step is due (follow-steps.mjs followDelayMs after the code went
 // out), any condition it waits on has held (follow-waits.mjs) and the pass has made its review's
-// post-merge criteria into steps. A step a checker found pending is checked again, while FOLLOW_WAIT_MS
-// has not passed since it fell due. One run per ticket at a time: a checker for every step it owes that
-// names no desk report, then, for those that name one, the report itself and a checker once it has ended.
-// The run's record (follow_run, with `report` where it is a report) stays on the ticket until a pass
-// reads how it ended.
+// post-merge criteria into steps. A step a checker found pending is checked again while followRetrying.
+// One run per ticket at a time: a checker for every step it owes that names no desk report, then, for
+// those that name one, the report itself and a checker once it has ended. The run's record (follow_run,
+// with `report` where it is a report) stays on the ticket until a pass reads how it ended.
 //
 // The snapshot:
 //   tickets   the queue's tickets, by key
@@ -19,9 +18,8 @@
 //   held      a Set of `<key>:<gate>` for each gate (merge, main) that holds for the ticket's steps
 //   alive     a Set of the keys whose follow_run process is still running
 //   now       the time, in ms
-import { metAt } from '../follow-waits.mjs';
 import { followOnPending, postMergeOwed, sameStep } from '../harvest.mjs';
-import { owedSteps, checkOf, followKind, followDue, followRetrying, reportOf, settled, FOLLOW_REPORT_MS, FOLLOW_TIMEOUT_MS } from '../follow-steps.mjs';
+import { owedSteps, checkOf, followKind, followDue, followRetrying, reportOf, settled, shortOfRuns, FOLLOW_REPORT_MS, FOLLOW_TIMEOUT_MS } from '../follow-steps.mjs';
 
 const ready = (s, t) => followOnPending(t) && !postMergeOwed(t) && s.out.has(t.key);
 const owed = (s, t) => (ready(s, t) ? owedSteps(t, s.labels, { now: s.now, out: s.out.get(t.key) }).filter((x) => s.held.has(`${t.key}:${x.after ?? 'merge'}`)) : []);
@@ -60,8 +58,8 @@ export function decideFollowSteps(s) {
 
 // Whether a ticket still waits on a checker: a run is going, a step is owed one, or a step one found
 // pending is due again within FOLLOW_WAIT_MS of falling due. Each keeps the batch from idling, so a pass
-// comes back to it. A step not due yet does not: the supervisor wakes an idle batch once it is
-// (followDueSince).
+// comes back to it. A step not due yet, or one short of the runs it asks for until its next check, does
+// not: the supervisor wakes an idle batch once it is (followDueSince).
 export const followAwaits = (s) => Object.values(s.tickets).some((t) => t.follow_run || owed(s, t).length
-  || (ready(s, t) && t.follow_on.some((x) => followKind(x, s.labels) === 'runnable'
-    && checkOf(t, x)?.result === 'pending' && followDue(x, s.out.get(t.key), s.now) && followRetrying(x, s.out.get(t.key), s.now, metAt(t, x)))));
+  || (ready(s, t) && t.follow_on.some((x) => followKind(x, s.labels) === 'runnable' && checkOf(t, x)?.result === 'pending' && !shortOfRuns(checkOf(t, x))
+    && followDue(x, s.out.get(t.key), s.now) && followRetrying(t, x, s.out.get(t.key), s.now))));

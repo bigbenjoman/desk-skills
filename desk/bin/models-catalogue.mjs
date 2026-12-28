@@ -8,7 +8,8 @@
 // Under <usage dir>/models/v1/<owner>/:
 //   sources.json                         the person's record of the rights each feed is used under:
 //                                        { v: 1, sources: [{ id, url, licence, attribution, rights_until }] },
-//                                        `url` the feed's own, `rights_until` null where the licence has no end
+//                                        `url` the feed's own, `rights_until` null where the licence has no end. A feed
+//                                        with public terms (FEEDS `rights`) needs no entry, and one here replaces them
 //   catalogue/<source>/<rev>-<hash>.json a revision, never rewritten
 //   catalogue/<source>.json              the revision in force, when it was last confirmed, how long that stands,
 //                                        every path (`gone`) that another revision has listed and it does not, and
@@ -31,8 +32,11 @@ import { GATEWAY_URL, PRICE_FIELDS, catalogueRows } from './gateway-broker.mjs';
 import { PROVIDER_OF, readBearerKey } from './logins.mjs';
 import { listModels } from './model-list.mjs';
 import {
+  CATALOGUE,
   MISSING,
   NAME,
+  NO_LICENCE,
+  attemptPath,
   checkedDir,
   isFable,
   isObject,
@@ -48,13 +52,16 @@ import {
   writePrivate,
   writing,
 } from './models-common.mjs';
-import { GENERAL, GENERAL_FIELDS, GENERAL_URL, generalFault, generalKeyFile, generalRows, pageFault } from './models-general.mjs';
+import { ARENA, ARENA_FIELDS, ARENA_PAGES, ARENA_RIGHTS, ARENA_SITE, ARENA_URL, arenaFault, arenaRows, boardFault } from './models-arena.mjs';
+import { GENERAL, GENERAL_FIELDS, GENERAL_PAGES, GENERAL_URL, generalFault, generalKeyFile, generalRows } from './models-general.mjs';
 import { same } from './queue-store.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 const TIMEOUT_MS = 5000, PAGE_TIMEOUT_MS = 20_000;
 export const MAX_BYTES = 5 * 1024 * 1024;
 const TRIES = 3;
+// The most pages one read takes, so a feed that never ends cannot use up its key's requests for the day.
+const MAX_PAGES = 20;
 const BACKOFF_MS = 1000;
 // The longest a refresh waits for a provider's own delay before it leaves the retry to a later one.
 const MAX_WAIT_MS = 30_000;
@@ -72,38 +79,42 @@ async function codexList(env) {
 }
 // The only addresses a refresh reads. One with `read` is a list on this computer, read by its own tool under the
 // same byte limit: { list, at }, `at` when its provider gave it, in ms, which for a list the tool keeps is
-// before it was read. One with `keyFile` is sent the key in that file and read page by page, `pageFault` saying why an
-// answer is not one. `fields` are what its rows hold beyond a path and prices, `fault` why a row's are not sound, and
-// `offScreen` keeps it off the desk app's Models screen, which has no design for it.
+// before it was read. One with `keyFile` is sent the key in that file. One with `pages` is read page by page: `at` gives a
+// page's address, `fault` why an answer is not one and `total` how many it says there are. `fields` are what its rows hold
+// beyond a path and prices, `fault` why a row's are not sound, and `whole` why all of them together are not, which refuses
+// them all. `rights` are the public terms it is used under where the person records no others. `kind` and `site` are what
+// the desk app's Models screen calls it and credits, where its address does not say, and `offScreen` keeps it off that
+// screen, which has no design for it.
 export const FEEDS = Object.freeze({
   gateway: { provider: 'vercel-ai-gateway', url: `${GATEWAY_URL}/models`, rows: catalogueRows },
   codex: { provider: PROVIDER_OF.codex, url: 'local:codex-catalog', rows: listed, read: codexList },
   claude: { provider: PROVIDER_OF.claude, url: 'local:claude-model-list', rows: listed, read: async (env, clock) => ({ list: await listModels(env, MAX_BYTES), at: clock() }) },
-  [GENERAL]: { provider: GENERAL, url: GENERAL_URL, rows: generalRows, keyFile: generalKeyFile, pageFault, fields: GENERAL_FIELDS, fault: generalFault, announces: true, offScreen: true },
+  [GENERAL]: { provider: GENERAL, url: GENERAL_URL, rows: generalRows, keyFile: generalKeyFile, pages: GENERAL_PAGES, fields: GENERAL_FIELDS, fault: generalFault, announces: true, offScreen: true },
+  [ARENA]: { provider: 'arena', url: ARENA_URL, rows: arenaRows, pages: ARENA_PAGES, fields: ARENA_FIELDS, fault: arenaFault, whole: boardFault, rights: ARENA_RIGHTS, kind: 'ratings', site: ARENA_SITE },
 });
 
 // ---- what may be kept -------------------------------------------------------------------------------------
 // `why` is for the person, where the code alone would not say what to do.
 export class Refused extends Error { constructor(code, why = null) { super(code); this.code = code; this.why = why; } }
 export const refuse = (code, why) => { throw new Refused(code, why); };
-export const NO_LICENCE = /^(unknown|unlicen[sc]ed|none|n\/?a|tbc|tbd|todo|-|\?)$/i;
 
 // Refuses a source whose rights are not recorded or have ended.
 function checkRights({ licence, attribution, rights_until: until }, now) {
   if (!text(licence) || NO_LICENCE.test(licence) || !text(attribution) || (until !== null && !time(until))) refuse('rights_missing');
   if (over(until, now)) refuse('rights_expired');
 }
-// Feed `id` with the rights sources.json records for exactly its address.
+// Feed `id` with the rights sources.json records for exactly its address, else, where it does not name the feed, any the
+// feed is published under.
 function feedSource(dir, id, now) {
-  const { provider, url } = FEEDS[id];
+  const { provider, url, rights } = FEEDS[id];
   const file = join(dir, 'sources.json');
   const unrecorded = () => refuse('rights_missing', FEEDS[id].keyFile
     && `the terms it is used under are not recorded: add { "id": "${id}", "url": "${url}", "licence": "<its terms>", "attribution": "<its credit>", "rights_until": null } to the sources in ${file}`);
-  if (!existsSync(file)) unrecorded();
-  let all;
-  try { all = JSON.parse(readFileSync(file, 'utf8')); } catch { refuse('rights_unreadable'); }
+  let all = { v: 1, sources: [] };
+  if (existsSync(file)) try { all = JSON.parse(readFileSync(file, 'utf8')); } catch { refuse('rights_unreadable'); }
   if (all?.v !== 1 || !Array.isArray(all.sources)) refuse('rights_unreadable');
-  const mine = all.sources.filter((s) => s?.id === id && s.url === url);
+  const named = all.sources.filter((s) => s?.id === id);
+  const mine = rights && !named.length ? [rights] : named.filter((s) => s.url === url);
   if (mine.length !== 1) unrecorded();
   const { licence, attribution, rights_until = null } = mine[0];
   const source = { id, provider, url, licence, attribution, rights_until };
@@ -139,10 +150,8 @@ function checkRows(raw, feed) {
 }
 
 // ---- the files -------------------------------------------------------------------------------------------
-const SUB = 'catalogue';
-const kindOf = (id) => ({ sub: `${SUB}/${id}`, pointer: `${SUB}/${id}.json` });
-const attemptPath = (dir, id) => join(dir, SUB, `${id}.attempt.json`);
-const locked = (owner, usage, id, fn) => writing(owner, usage, [SUB, kindOf(id).sub], fn);
+const kindOf = (id) => ({ sub: `${CATALOGUE}/${id}`, pointer: `${CATALOGUE}/${id}.json` });
+const locked = (owner, usage, id, fn) => writing(owner, usage, [CATALOGUE, kindOf(id).sub], fn);
 function attemptNow(dir, id) {
   try { const a = JSON.parse(readFileSync(attemptPath(dir, id), 'utf8')); return a?.v === 1 ? a : null; } catch { return null; }
 }
@@ -249,10 +258,10 @@ export const passing = (e) => ['timeout', 'transport_error'].includes(e.reason) 
 // is tried again twice, no sooner than the provider asks this refresh or, by `waiting`, another one meanwhile.
 // Throws FetchRefused, `retry_at` when to try next. A feed sent a `key` counts that key's requests: once it says they are
 // used up, none is sent before the time it gives, else the next day.
-async function readFeed(url, etag, waiting, { fetch, sleep, random, clock, key = null }) {
+async function readFeed(url, etag, waiting, { fetch, sleep, random, clock, key = null, timeoutMs = TIMEOUT_MS }) {
   const headers = { accept: 'application/json', ...(etag ? { 'if-none-match': etag } : {}), ...(key ? { 'x-api-key': key } : {}) };
   for (let n = 1; ; n++) {
-    try { return await boundedFetch(url, { method: 'GET', headers }, { timeoutMs: key ? PAGE_TIMEOUT_MS : TIMEOUT_MS, maxBytes: MAX_BYTES, conditional: !!etag, fetch }); } catch (e) {
+    try { return await boundedFetch(url, { method: 'GET', headers }, { timeoutMs, maxBytes: MAX_BYTES, conditional: !!etag, fetch }); } catch (e) {
       if (!(e instanceof FetchRefused) || !passing(e)) throw e;
       const at = clock(), usedUp = !!key && e.http === 429;
       const asked = retryAfterMs(e.headers?.get('retry-after'), at) ?? (usedUp ? resetMs(e.headers, at) ?? nextDay(at) - at : null);
@@ -264,26 +273,31 @@ async function readFeed(url, etag, waiting, { fetch, sleep, random, clock, key =
   }
 }
 
-// Every page of `feed`, read with `key`, or none: one that fails or is not in the form expected refuses them all.
+// Every page of `feed`, read with any `key` it takes, or none: one that fails or is not in the form expected refuses them all.
 //   -> { raw: the rows of every page, sha }
 async function readPages(feed, key, waiting, how) {
-  const raw = [], texts = [];
+  const { pages } = feed, raw = [], texts = [];
   for (let n = 1, total = null; total === null || n <= total; n++) {
     let got, body;
-    try { got = await readFeed(`${feed.url}?page=${n}`, null, waiting, { ...how, key }); } catch (e) {
+    try { got = await readFeed(pages.at(feed.url, n), null, waiting, { ...how, key, timeoutMs: PAGE_TIMEOUT_MS }); } catch (e) {
       if (e instanceof FetchRefused) e.why = `page ${n} could not be read (${e.http ? `HTTP ${e.http}` : e.reason})`;
       throw e;
     }
     const bad = (why) => refuse('invalid_schema', `page ${n} is not in the form expected: ${why}`);
     try { body = JSON.parse(got.text); } catch { bad('it is not JSON'); }
-    const fault = feed.pageFault(body, n, total);
+    const fault = pages.fault(body, n);
     if (fault) bad(fault);
+    const said = pages.total(body);
+    if (total !== null && said !== total) bad('the number of pages changed while it was read');
+    if (said > MAX_PAGES) bad(`it says there are ${said} pages, and Desk reads at most ${MAX_PAGES}`);
+    total = said;
     const rows = feed.rows(body);
     if (rows.every((r) => rowFault(r, feed))) bad('none of its models can be read');
-    total = body.pagination.total_pages;
     raw.push(...rows);
     texts.push(got.text);
   }
+  const why = feed.whole?.(raw);
+  if (why) refuse('invalid_schema', `the list is not in the form expected: ${why}`);
   return { raw, sha: sha256(texts.join('\n')) };
 }
 
@@ -306,7 +320,7 @@ export async function refresh(owner, id, { usage, env = process.env, fetch = glo
     if (wait) return { status: 'waiting', retry_at: wait };
     const was = inForce(dir, id, owner);
     let body, raw, sha, etag = null, answered = null;
-    if (key) ({ raw, sha } = await readPages(feed, key, waiting, { fetch, sleep, random, clock }));
+    if (feed.pages) ({ raw, sha } = await readPages(feed, key, waiting, { fetch, sleep, random, clock }));
     else if (feed.read) {
       const { list, at } = await feed.read(env, clock);
       if (!list?.length) return failed('unavailable', 'list_unreadable');
@@ -421,7 +435,7 @@ function heldNow(dir, id, { pin, body }, now) {
 //   -> [{ id, state: 'current' | 'absent' | 'unreadable', why?, provider, rev, source, sha256, as_of, effective_from,
 //         effective_to, checked_at, fresh_until, coverage, quarantined, held, failed, rows: [{ …row, held }], gone, repriced: { <path>: when } }]
 export function readCatalogue(owner, { usage, now = Date.now() } = {}) {
-  const dir = checkedDir(owner, usage), sub = join(dir, SUB);
+  const dir = checkedDir(owner, usage), sub = join(dir, CATALOGUE);
   if (!existsSync(sub)) return [];
   const ids = [...new Set(readdirSync(sub).filter((f) => f.endsWith('.json')).map((f) => f.split('.')[0]))].filter((id) => NAME.test(id)).sort();
   return ids.map((id) => {

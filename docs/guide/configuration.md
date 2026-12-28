@@ -238,6 +238,16 @@ fails leaves the last good copy in force. `/desk-needs-you` lists each model tha
 under `For your information`, and says there when the coding scores were read 7 days ago or more, since
 the free list does not carry those.
 
+The daily run then reads Arena's coding scores from its public dataset on Hugging Face
+(`models-arena.mjs`), which needs no key. The Models screen's 8 local agents view shows each score, with
+the range it is within, beside the coding index. They are for information: no rank and no verdict goes by
+them. A score is given only to a model whose name matches exactly, leaving out the effort Arena puts after
+it, and the supervisor's log lists every name that matched none. An open model only Artificial Analysis's
+list holds is listed in that view too. Desk uses the scores under the dataset's own licence, CC BY 4.0. An
+entry of your own for `arena-coding` in `sources.json` replaces that, and one with an empty `licence` stops
+the read; its `url` is the one `models-arena.mjs` gives. To read them now, run
+`node ~/.claude/desk/bin/models-catalogue.mjs refresh arena-coding --owner <owner>`.
+
 Once a week the supervisor looks for coding scores in Common Crawl's public archive, in its newest copy
 of Artificial Analysis's page (`models-archive.mjs`). It asks Common Crawl only, never Artificial
 Analysis, and spends no model turn. A copy is weeks old: its scores are dated by the day it was archived

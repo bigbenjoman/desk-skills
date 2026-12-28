@@ -110,6 +110,7 @@ function put(name, r) {
     `| Batches run by | \`supervisor\` | \`${r.supervised ? 'supervisor' : 'session'}\` |\n` +
     // Plan-first work is listed at once unless a world sets its own wait.
     `| Plan-first wait before needs-you (hours) | \`4\` | \`${r.planFirstWait ?? 0}\` |\n` +
+    (r.remindAfter ? `| Remind a colleague after (working days) | \`3\` | \`${r.remindAfter}\` |\n` : '') +
     (r.levers ? `| Phase 0 levers | \`none\` | \`${r.levers}\` |\n` : '') +
     (r.auto ? `| Auto-unblock | \`shadow\` | \`${r.auto}\` |\n| Unblock: untended Dependabot PRs | \`shadow\` | \`${r.auto}\` |\n` : '') +
     (r.deadRoots ? `| Wait graph: dead roots | \`shadow\` | \`${r.deadRoots}\` |\n` : '') +
@@ -217,7 +218,7 @@ const onStubs = (fn) => (o = {}) => {
   if (counted) onStubDepth++;
   try {
     const out = fn({ ...o, repos: o.repos ?? loadRepos(o.now ?? Date.now(), o.word ?? null), reads });
-    if (Array.isArray(out?.items)) { SEEN.push(...out.items); if (reads == null) out.items.forEach((i) => NO_READS.add(i)); }
+    if (Array.isArray(out?.items)) { SEEN.push(...out.items, ...out.waiting); if (reads == null) out.items.forEach((i) => NO_READS.add(i)); }
     return out;
   } finally { if (counted) onStubDepth--; }
 };
@@ -4077,6 +4078,20 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     JSON.stringify(k7), JSON.stringify({ 'follow:K-7': ['check the invoice totals look right'], 'follow:K-7:later': [LATER_PERSON.step] }));
 }
 
+// An ops step that only reads a run is the checker's; one that acts, or is typed person, is the person's.
+{
+  const RUN = 'confirm the base tests run on the push of this merge to feat/x concludes green on every shard';
+  const merged = (pr, step, type) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null, ...(type ? { type } : {}) }] });
+  put('follow2023', { port: 4967, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'K-1': merged(91, 'read the base tests run that the merge push to feat/x starts, and confirm its check concluded success'),
+    'K-2': merged(92, RUN, 'ops'),
+    'K-3': merged(93, RUN, 'person'),
+    'K-4': merged(94, 'add `base tests` to the required checks', 'ops'),
+  } });
+  const keys = N.collect({ word: 'follow2023' }).items.filter((i) => i.kind === 'follow').map((i) => `${i.t.key} ${i.who}`);
+  t('DS-2023 AC1 AC2 AC6 AC7 a step that reads a run is not listed, and a person step or one that acts is, for the person', JSON.stringify(keys.sort()), '["follow:K-3 person","follow:K-4 person"]');
+}
+
 // A step waiting on a date or a condition is off the list until it is due, and is given in
 // waiting_steps with what it waits on.
 {
@@ -5465,7 +5480,11 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const nc = N.needsCount(standing());
   t('DS-1458 AC2 a routed park is not counted as the person\'s: it is listed for information', `${nc.rows.map((x) => x.t.key)} ${nc.fyi.map((s) => s.t.key)}`, 'RT-2 routed:RT-1');
   const c = N.collect({ word: 'route1458' });
-  t('DS-1458 AC2 its line names who it waits on and since when', /^RT-1 waits on Joni Park \(Designer\) since \d{4}-\d\d-\d\d \d\d:\d\d UTC: desk routed it to them in Jira with the ask "Which layout for the pricing card\?"/.test(c.items.find((i) => i.kind === 'routed')?.need ?? ''), true);
+  t('DS-1458 AC2 its line names who it waits on and since when', /^RT-1 waits on Joni Park \(Designer\) since \d{4}-\d\d-\d\d \d\d:\d\d UTC: desk routed it to them in Jira with the ask "Which layout for the pricing card\?"/.test(c.waiting.find((i) => i.kind === 'routed')?.need ?? ''), true);
+  const j = N.listItems({ word: 'route1458', reads: null });
+  t('DS-2020 AC2 list --json has it in waiting, with who and since when, and not in items', `${j.items.map((i) => i.key)} | ${JSON.stringify(j.waiting.map(({ key, pr, waiting_on, since }) => ({ key, pr, waiting_on, since })))}`,
+    `RT-2 | ${JSON.stringify([{ key: 'routed:RT-1', pr: null, waiting_on: ['Joni Park'], since: routed.at }])}`);
+  t('DS-2020 AC2 and list says whom it waits on', / Waiting on Joni Park: RT-1, a step routed to them in Jira since \d{4}-\d\d-\d\d \d\d:\d\d UTC; yours again once they answer on the ticket\./.test(N.listText(c)), true);
   t('DS-1458 AC4 a park desk did not route names who could take its step', c.items.find((i) => i.t.key === 'RT-2')?.note?.includes('Ben Lavender (Product owner) could take this step; desk did not route it'), true);
   t('DS-1458 AC2 done on the routed item records nothing and is accepted', N.record({ word: 'route1458', ticket: 'routed:RT-1', action: 'done' }).ok, true);
 }
@@ -5478,7 +5497,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const split = (name) => {
     const c = N.collect({ word: name }), nc = N.needsCount(world(name));
     const keys = (xs) => xs.map((i) => i.t.key).sort().join();
-    return { mine: keys(c.items.filter((i) => !i.fyi)), fyi: keys(c.items.filter((i) => i.fyi)), shown: nc.shown,
+    return { mine: keys(c.items.filter((i) => !i.fyi)), fyi: keys(c.items.filter((i) => i.fyi)), waits: keys(c.waiting), shown: nc.shown,
       counted: keys([...nc.rows, ...nc.items]), theirs: keys([...nc.fyiRows.keys(), ...nc.fyi]), of: (k) => c.items.find((i) => i.t.key === k) };
   };
   const by = (author, x) => ({ ...x, pr_status: { ...x.pr_status, author } });
@@ -5500,7 +5519,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC1 nothing on it is recommended to the person', o.of('O-1')?.actions.some(([, why]) => why != null), false);
   t('DS-1861 AC1 beside a check the person fixes, the PR stays theirs and names the reviewers for the approval', o.of('O-4')?.need.endsWith("It also needs Chris Anthony's or Joni Park's approval: it changes a database migration and the database schema."), true);
   own({ rows: { 'pr-request-review': 'yes' }, tickets: { 'O-1': { ...tickets['O-1'], approval_asked: { pr: 201, head: 'h201', to: ['mousedown', 'joni-p'], at: minsAgo(3) } }, 'O-2': tickets['O-2'] } });
-  t('DS-1861 AC1 once desk has requested their review it says so, and before that that the next pass will', `${split('own1861').of('O-1')?.need.endsWith('Desk requested a review from @mousedown and @joni-p on GitHub.')} ${split('own1861').of('O-2')?.need.endsWith('The next pass requests their review on GitHub.')}`, 'true true');
+  t('DS-1861 AC1 before desk has requested their review it says the next pass will; DS-2020 AC1 once it has, the PR is in waiting', `${split('own1861').of('O-2')?.need.endsWith('The next pass requests their review on GitHub.')} ${split('own1861').waits} ${split('own1861').of('O-1')}`, 'true O-1 undefined');
   own({ people: { 'Code reviewer': 'you' } });
   t('DS-1861 AC1 with no other reviewer named it is still not the person\'s, and says to name one', `${split('own1861').mine} ${split('own1861').of('O-1')?.need.includes('Config §4 Code reviewer names no one but you, so no one is asked')}`, 'O-3,O-4 true');
   // desk-q draws it under For your information, never Put off, and its count is the rows it shows.
@@ -5520,7 +5539,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   // Of the split `both` last read.
   const saysAll = (words) => ['V-1', 'V-2'].every((key) => now1861.of(key)?.need.includes(words));
   answered(null);
-  t('DS-1861 AC1 a PR whose review request stands is its reviewer\'s', both(), ' | V-1,V-2 | 0');
+  t('DS-1861 AC1 a PR whose review request stands is its reviewer\'s, in waiting', `${both()} | ${now1861.waits} | ${now1861.theirs}`, ' |  | 0 | V-1,V-2 | V-1,V-2');
   answered('CHANGES_REQUESTED', 30);
   t('DS-1861 AC1 after changes requested it is the person\'s, counted, and says what was answered', `${both()} ${saysAll('Your account opened it, so its approval is not yours to give: @mousedown requested changes, so settle them, then ask @mousedown to review it again.')}`, 'V-1,V-2 |  | 2 true');
   // desk-q and the desk app say it wherever they say what the PR needs, never to approve or merge it: its page, its
@@ -5576,7 +5595,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
       whole.tickets['F-1'].pr_status = { ...q.pr_status, approvals: ['review-bot'] };
       writeFileSync(file, JSON.stringify(whole));
       const s = split('form2010'), i = s.of('F-1');
-      return { mine: s.mine, fyi: s.fyi, shown: s.shown, owner: i?.owner ?? null, need: i?.need ?? '', hands: i?.actions.map(([a]) => a).filter((a) => a.startsWith('hand')).join(), advised: i?.actions.some(([, why]) => why != null) };
+      return { mine: s.mine, fyi: s.fyi, waits: s.waits, shown: s.shown, owner: i?.owner ?? null, need: i?.need ?? '', hands: i?.actions.map(([a]) => a).filter((a) => a.startsWith('hand')).join(), advised: i?.actions.some(([, why]) => why != null) };
     };
     for (const cell of forms) {
       const { owner, hands, need } = asks(cell, 'yes');
@@ -5585,7 +5604,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
     const may = asks(forms[0], 'ask');
     t('DS-2010 AC2 at ask, the item says which row stopped the request, a bot\'s approval or not', `${may.fyi} | ${may.need.endsWith('Desk has not asked them, as config §3 pr-request-review is "ask": hand asks them.')}`, 'F-1 | true');
     const found = asks(forms[0], 'ask', { approval_asked: { pr: 291, head: 'h291', to: ['sam-reviewer'], at: minsAgo(3), found: true } });
-    t('DS-2010 AC3 AC5 a review already requested on GitHub is the reviewer\'s step, in no count', `${found.mine} | ${found.fyi} | ${found.shown} | ${found.owner} | ${found.need.endsWith('A review from @sam-reviewer is requested on GitHub.')}`, ' | F-1 | 0 | Sam Reviewer | true');
+    t('DS-2010 AC3 AC5 a review already requested on GitHub is the reviewer\'s step, in waiting and in no count', `${found.mine} | ${found.fyi} | ${found.waits} | ${found.shown}`, ' |  | F-1 | 0');
     for (const cell of ['`Sam Reviewer`', '`Sam Reviewer` (confirmed)', '`Sam Reviewer` (GitHub)']) {
       const none = asks(cell, 'yes');
       t(`DS-2010 AC4 with no login in ${cell}, it is the person's to add one, and says how`, `${none.mine} | ${none.shown} | ${none.hands} | ${none.advised} | ${none.need.split('is not yours to give: ')[1]}`,
@@ -7101,6 +7120,16 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1235 AC3 and the idle unblock push may choose it again', pickUnblock(a.items, 'acme__answered1235', Date.now())?.t.key, 'ticketless:3907');
 }
 
+// ---- desk's own housekeeping PRs are one item (test_needs_you_housekeeping.mjs checks it whole)
+{
+  const rec = { pr: 11, title: 'chore: desk scripts', branch: 'chore/desk-templates-2026-01-01', since: minsAgo(60), head: 'a'.repeat(40), checks: { state: 'green', why: [] } };
+  put('house2018', { port: 7611, beat: 1, supervised: true, deploysProd: 'no', rows: { 'standing-merge': 'tap' }, batch: { ticketless_prs: [rec] }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });
+  t('DS-2018 a housekeeping PR is in the housekeeping item, which offers one approval', N.collect({ word: 'house2018' }).items.filter((i) => /^(housekeeping|ticketless)$/.test(i.kind)).map((i) => `${i.kind} ${i.actions.map(([a]) => a).join()}`).join(' | '), 'housekeeping approve,not-now');
+  put('house2018', { port: 7611, beat: 1, supervised: true, deploysProd: 'yes', rows: { 'standing-merge': 'tap' }, batch: { ticketless_prs: [rec] }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });
+  t('DS-2018 and one a person merges by hand offers done', N.collect({ word: 'house2018' }).items.find((i) => i.kind === 'housekeeping')?.actions.map(([a]) => a).join(), 'done,not-now');
+  put('house2018', { port: 7611, beat: 1, batch: { ticketless_prs: null }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });
+}
+
 // ---- #1311: a batch's finished cloud sessions are one item, naming each with its URL, until done
 {
   const cloud = (id, extra = {}) => ({ session: `session_${id}`, url: `https://claude.ai/code/session_${id}?from=cli`, started: minsAgo(300), ...extra });
@@ -7555,8 +7584,8 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
 // kind added to the code, or one a part stops building, fails here.
 {
   // The kinds no other block lists, built here so either part reads them.
-  put('kinds1521', { port: 4799, beat: 1, supervised: true,
-    batch: { base_red: { branch: 'main', since: minsAgo(120), repair_wait: { key: 'base-red-main', since: minsAgo(60), every_ms: 60000, why: 'no slot is free' } } },
+  put('kinds1521', { port: 4799, beat: 1, supervised: true, remindAfter: '1',
+    batch: { ticketless_prs: [{ pr: 9, title: 'x', branch: 'feat/x', since: null, waiting_on: ['mousedown'], asked_at: { mousedown: minsAgo(30 * 1440) } }], base_red: { branch: 'main', since: minsAgo(120), repair_wait: { key: 'base-red-main', since: minsAgo(60), every_ms: 60000, why: 'no slot is free' } } },
     tickets: { 'K-1': { state: 'triaged', lane: 'A' } }, triage: { 'K-1': { priority_proposal: { label: 'urgent', line: 'Priority: P1', to: 'High' } } } });
   N.collect({ word: 'kinds1521' });
   // A login yet to trust a checkout needs a signed-in login folder to list, so its item is built from its
@@ -7610,6 +7639,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'repair-wait': 'a repair slot freeing, which desk waits on',
     reviewer: 'fixing the review account',
     ticketless: 'merging or closing a PR desk did not open',
+    housekeeping: 'fixing the red check on a PR already approved, or merging one desk may not merge',
     routed: 'another person answering on the ticket',
     'cloud-archive': 'archiving a session in claude.ai/code',
     step: 'a Jira step another team owns',
@@ -7650,12 +7680,12 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     if (acts.length && acts.every((a) => a === 'not-now')) bad.push(`${i.t.key} ${i.kind}: not-now is its only option`);
   }
   t('DS-1521 AC5 every item built says what to resolve, offers what settles it, and says what done checks', [...new Set(bad)].join('\n'), '');
-  const BOTH = ['proposal', 'repair-wait'];
+  const BOTH = ['proposal', 'remind', 'repair-wait'];
   const BUILT = {
     1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
       'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-fault', 'upload-page', 'worktree'],
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
-      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr'],
+      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr', 'housekeeping'],
   };
   // login-trust, login-owner, codex-stop, triage-route and route-hold are built from their builders above, in either part.
   BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route', 'route-hold');
@@ -7665,7 +7695,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   // Every kind the code returns, written out (`kind: 'x'`) or through a constant (`kind: NAME`, with
   // `const NAME = 'x'`): a constant the scan cannot resolve fails rather than being passed over. The
   // modules that build items of their own are read with it.
-  const code = ['needs-you', 'needs-you-logins', 'needs-you-models', 'needs-you-uploads'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
+  const code = ['needs-you', 'needs-you-logins', 'needs-you-models', 'needs-you-ticketless', 'needs-you-uploads', 'needs-you-waiting'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
   const consts = new Map([...code.matchAll(/\bconst ([A-Z][A-Z\d_]*) = '([a-z-]+)'/g)].map((m) => [m[1], m[2]]));
   const named = [...code.matchAll(/\bkind: ([A-Z][A-Z\d_]*)\b/g)].map((m) => m[1]);
   t('DS-1521 AC5 every kind a constant names is read', named.filter((n) => !consts.has(n)).join(), '');

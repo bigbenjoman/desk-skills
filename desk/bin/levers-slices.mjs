@@ -243,11 +243,13 @@ export function trendsSlice(view, repo = null) {
   const trends = view.panels.trends;
   const own = repo ? (trends.by_repo ?? []).find((r) => r.repo === repo) : trends;
   const { hold_hours: hold, quota, idle_work: idle } = view.panels;
+  const { sessions } = view.panels.data_quality;
   const { by_repo: holdBy, ...holdAll } = hold ?? {};
   const { trend_by_repo: quotaBy, ...quotaAll } = quota ?? {};
   const quotaOwn = () => ({ ...pick(quotaAll, ['state', 'errors', 'labels', 'note', 'window_days']), tickets: (quotaAll.tickets ?? []).filter((t) => t.repo === repo), trend: quotaBy?.[repo] });
   return {
     ...head(view, 'trends'), repo, repos: repoNames(view), ...panelHead(trends), first_recorded: own?.first_recorded ?? null, coverage: own?.coverage ?? null,
+    cost_split: own?.cost_split ?? null, admitted_weeks: own?.admitted_weeks ?? null, sessions: (repo ? sessions?.by_repo[repo] : sessions?.all) ?? null,
     // Every chart here has the same days, weeks and months, so the markers are held once for them all.
     metrics: own?.metrics ?? {}, ...(own?.metrics?.cost ? chartMarkers(view, own.metrics.cost, { repo }) : {}),
     ...(idle ? { idle_work: repo ? { ...idle, repos: (idle.repos ?? []).filter((r) => r.name === repo) } : idle } : {}),
