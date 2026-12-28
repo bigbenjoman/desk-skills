@@ -2,7 +2,8 @@
 // handle that no queued ticket owns. The batch records them as `ticketless_prs`. desk adopts each one,
 // with its body fence or without (`fence: false`, DS-1460): the merge driver merges it once green and
 // clean-reviewed at its head under config §3's own grant, and needs-you lists it only where that merge
-// is the person's. Pure: it reads only the snapshot it is given.
+// is the person's. One desk opened for its own housekeeping (housekeeping.mjs) is recorded with its head and
+// checks, and needs-you lists them all as one item. Pure: it reads only the snapshot it is given.
 //
 // The snapshot:
 //   prs       the open PRs as gh lists them ({ number, title, headRefName, baseRefName, body, createdAt,
@@ -15,6 +16,8 @@
 //   recorded  the queue's `ticketless_prs`, or null
 //   reviewsUnread  the PRs' review requests could not be read: each PR keeps the `waiting_on` recorded for it
 //   ownersUnread   another batch's queue could not be read: the record may lose PRs but gains none
+//   states         each housekeeping PR's head, checks and hold (housekeeping-checks.mjs), by number
+//   approvals      the housekeeping PRs the person approved (housekeeping.mjs readApprovals), by number
 //   own       this batch's own tickets, and `requested` the queue's `review_requests` for their PRs, or null
 //   passAt    the pass's start time, ISO: when a review request it had not seen before is kept as asked
 //   dry       a dry run
@@ -22,6 +25,7 @@ import {
   namedFirst,
   recordedPrs,
 } from '../batch-state.mjs';
+import { covers, housekeepingKind } from '../housekeeping.mjs';
 import { prNames } from '../recoveries.mjs';
 import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
 
@@ -80,8 +84,19 @@ export function ticketlessPrs(s) {
       && !(s.heads ?? []).includes(p.headRefName) && !ownerOf(p, s.tickets))
     .map((p) => ({ pr: Number(p.number), title: p.title ?? '', branch: p.headRefName ?? '', since: p.createdAt ?? null,
       ...(String(p.body ?? '').includes(DESK_PR_FENCE) ? {} : { fence: false }),
-      ...waitingField(s, p) }))
+      ...waitingField(s, p), ...headFields(s, p) }))
     .sort((a, b) => a.pr - b.pr);
+}
+
+const recordOf = (recorded, p) => (Array.isArray(recorded) ? recorded : []).find((w) => Number(w?.pr) === Number(p.number));
+// A housekeeping PR's `head`, which an approval pins, and its `checks` ({ state, why }) and `hold` ({ at, why }),
+// which its needs-you item shows. With either unread, the one recorded at the same head stands, else it has none.
+function headFields(s, p) {
+  if (!housekeepingKind(p.headRefName)) return {};
+  const read = s.states?.get(Number(p.number)), was = recordOf(s.recorded, p);
+  const head = read?.head ?? p.headRefOid ?? was?.head;
+  const kept = was?.head === head ? was : null, checks = read?.checks ?? kept?.checks, hold = read?.hold ?? kept?.hold;
+  return { ...(head ? { head } : {}), ...(checks ? { checks } : {}), ...(hold ? { hold } : {}) };
 }
 
 // A PR's `waiting_on` field: its reviewers other than the person, or, with the requests unread, what
@@ -89,7 +104,7 @@ export function ticketlessPrs(s) {
 // `asked_at` is when a pass first saw each request ({ name: ISO }), kept while it stands, and `no_person` the
 // names no one person can be reminded by: a team's, a bot's and a request's with no name.
 function waitingField(s, p, recorded = s.recorded) {
-  const was = (Array.isArray(recorded) ? recorded : []).find((w) => Number(w?.pr) === Number(p.number));
+  const was = recordOf(recorded, p);
   if (s.reviewsUnread) return was?.waiting_on?.length ? { waiting_on: was.waiting_on, ...(was.asked_at ? { asked_at: was.asked_at } : {}), ...(was.no_person ? { no_person: was.no_person } : {}) } : {};
   const names = waitingOn(p, s.handle);
   if (!names.length) return {};
@@ -115,6 +130,7 @@ export const reviewRequests = (s) => s.prs.filter((p) => ticketsOwn(s, p))
   .sort((a, b) => a.pr - b.pr);
 
 // -> actions:
+//   { type: 'carry', pr, head, target }  a housekeeping PR approved at another head: housekeeping.mjs carry
 //   { type: 'set-batch', fields }  the queue's `ticketless_prs` or `review_requests`, each written only when it changed
 //   { type: 'out', line }          a report line for each PR listed for the first time
 // An unread PR list leaves the record as it is, so a gh failure neither lists nor drops anything.
@@ -125,7 +141,9 @@ export function decideTicketless(s) {
   const was = Array.isArray(s.recorded) ? s.recorded : [];
   const all = ticketlessPrs(s);
   const now = s.ownersUnread ? all.filter((p) => was.some((w) => Number(w?.pr) === p.pr)) : all;
-  const out = [];
+  // Before the record gains the new head, so needs-you does not ask again for a PR a clean update moved.
+  const moved = (p) => p.head && s.approvals?.[p.pr]?.target === s.base && !covers(s.approvals, p.pr, p.head, s.base).ok;
+  const out = s.dry ? [] : now.filter(moved).map((p) => ({ type: 'carry', pr: p.pr, head: p.head, target: s.base }));
   if (!s.dry && JSON.stringify(now) !== JSON.stringify(was)) {
     out.push({ type: 'set-batch', fields: [`ticketless_prs=${now.length ? JSON.stringify(now) : 'null'}`] });
   }
@@ -134,7 +152,8 @@ export function decideTicketless(s) {
     out.push({ type: 'set-batch', fields: [`review_requests=${asked.length ? JSON.stringify(asked) : 'null'}`] });
   }
   for (const p of now.filter((x) => !was.some((w) => Number(w.pr) === x.pr))) {
-    out.push({ type: 'out', line: `PR #${p.pr} (${p.branch}) into ${s.base} ${p.fence === false ? 'is under the handle with no desk fence' : 'was opened by a desk session'} and no ticket owns it: desk adopts it, and the merge driver merges it once green and clean-reviewed at its head under config §3's own grant (needs-you lists it only where that merge is the person's)` });
+    if (housekeepingKind(p.branch)) out.push({ type: 'out', line: `PR #${p.pr} (${p.branch}) into ${s.base} is desk's own housekeeping and no ticket owns it: needs-you lists it with every other one, for one approval` });
+    else out.push({ type: 'out', line: `PR #${p.pr} (${p.branch}) into ${s.base} ${p.fence === false ? 'is under the handle with no desk fence' : 'was opened by a desk session'} and no ticket owns it: desk adopts it, and the merge driver merges it once green and clean-reviewed at its head under config §3's own grant (needs-you lists it only where that merge is the person's)` });
   }
   return out;
 }

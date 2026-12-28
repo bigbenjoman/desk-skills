@@ -428,6 +428,8 @@ import { andList } from './needs-you-contract.mjs';
 import {
   TEXT_ACTIONS,
   followCheckText,
+  housekeepingCount,
+  housekeepingHome,
   itemKey,
   leaseTrialCount,
   liveClaim,
@@ -1901,13 +1903,15 @@ export const hasBatch = (r) => r.q != null || r.error != null || r.asks?.length 
 // count and the machine cap include, or something for the user (a ticket, a
 // supervisor to turn back on or that cannot start, a session's loop that stopped, an idle one with a
 // ticket admitted since, failing passes, or an unfinished batch to hand over), most first.
+// Last, a repo with one of desk's own housekeeping PRs that wait on the person, where none before it has one.
 export function shownRepos(repos, all) {
   const b = repos.filter(hasBatch);
   const live = b.filter((r) => r.live).sort((a, c) => c.last - a.last);
   const you = new Map(b.map((r) => [r, r.live ? 0 : attention(r)]));
   const quiet = b.filter((r) => !r.live && (all || r.error || workersRunning(r) > 0 || you.get(r) > 0 || supervisorOff(r) || sessionStalled(r) || (idleStopped(r) && movable(r)) || r.stall?.cannotStart || r.stall?.errors || (handsOver(r) && unfinished(r))))
     .sort((a, c) => you.get(c) - you.get(a));
-  return [...live, ...quiet];
+  const list = [...live, ...quiet], home = housekeepingHome(b, list);
+  return home ? [...list, home] : list;
 }
 
 // One repo's batches as one: named with the repo, its counts their sums, its last pass the latest of
@@ -4725,11 +4729,11 @@ function handOverNote(r) {
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
 // Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question, the wait on
-// macOS and the subscriptions with no owner, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
+// macOS, the subscriptions with no owner and desk's own housekeeping PRs, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
 // put off as it lists it. Each row is counted once per call of this, so the header, the table, the key
 // line and the JSON drawn from one call agree. -> (r) -> needsCount's figures
 export function homeNeeds(repos, now) {
-  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now), loginOwnerCount(repos, now)].filter(Boolean);
+  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now), loginOwnerCount(repos, now), housekeepingCount(repos, now)].filter(Boolean);
   const seen = new Map();
   return (r) => {
     if (!seen.has(r.slug)) {
