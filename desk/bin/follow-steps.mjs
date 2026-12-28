@@ -68,6 +68,11 @@ const FOLLOW_EFFORT = 'low';
 export const FOLLOW_TIMEOUT_MS = 15 * 60 * 1000;
 // A desk report run for a step (startReport) is stopped this long after it started, likewise.
 export const FOLLOW_REPORT_MS = 60 * 60 * 1000;
+// A desk session run for a step (follow-session.mjs) is stopped this long after it started, likewise.
+export const FOLLOW_SESSION_MS = 45 * 60 * 1000;
+// One waits for a free worker slot, behind the tickets, so its step is the person's only this long after it
+// fell due.
+const FOLLOW_SESSION_WAIT_MS = 24 * 60 * 60 * 1000;
 // How long after a step fell due a checker's result is waited for before the step is the person's.
 export { FOLLOW_WAIT_MS };
 // A step a checker found still pending (a run not finished yet) is checked again this long after, until
@@ -230,9 +235,13 @@ export const deployStep = (text) => DEPLOY.test(String(text ?? '').replace(/[`*]
 // forms (follow-forms.mjs readsThroughout). So is an untyped one, unless the word lists take it for a read
 // on their own (readsPlainly): one naming a push, a live system or a suite's file ELSEWHERE takes for a
 // script (`.ts` or `.mjs`, not `.tsx`) only to say which run it reads, an E2E run, a workflow's file or a report outside PLAIN_REPORTS has to be all read.
-export function followKind(s, labels = []) {
+// A step its worker marked `session` (harvest.mjs followOnIn) is 'session', a desk session's to run on
+// throwaway copies (follow-session.mjs), unless it is typed, a deploy, names a §3 row or is gated on
+// production; with `sessions` false (none may start here) it is taken as if it had no mark.
+export function followKind(s, labels = [], { sessions = true } = {}) {
   const text = String(s?.step ?? '');
   if ((s?.type && s.type !== 'ops') || labels.some((l) => l && carries(text, l))) return 'person';
+  if (sessions && s?.session === true && !s.type && !s.row && !deployStep(text) && (s.after ?? 'merge') !== 'production') return 'session';
   return onlyReads(s, text) ? 'runnable' : s?.type ? 'person' : 'unknown';
 }
 function onlyReads(s, text) {
@@ -339,9 +348,12 @@ export const unchecked = (c) => c?.result === 'unchecked';
 // for that wrote it. It counts as the step's first unchecked run: owed one more.
 const NO_VERDICT = /^the follow-step checker gave (?:no |an unreadable )|^the checker gave no result for it$/;
 export const noVerdict = (c) => c?.result === 'fail' && NO_VERDICT.test(c.found ?? '');
-// Whether a record settles its step: passed or failed, or unchecked a second time; not still pending, nor
-// waiting on a broken source, nor unchecked once.
-export const settled = (c) => c?.result === 'pass' || (c?.result === 'fail' && !noVerdict(c)) || (unchecked(c) && !!c.retried);
+// Whether a desk session found the step cannot be checked without touching live work (`touches`), and so
+// changed nothing: it is the person's, and no session runs it again.
+export const needsLive = (c) => c?.result === 'live';
+// Whether a record settles its step: passed, failed or in need of live work, or unchecked a second time; not
+// still pending, nor waiting on a broken source, nor unchecked once.
+export const settled = (c) => c?.result === 'pass' || (c?.result === 'fail' && !noVerdict(c)) || needsLive(c) || (unchecked(c) && !!c.retried);
 // Whether a checker found the step's evidence source broken: it ran and produced nothing to judge.
 export const broken = (c) => c?.result === 'broken';
 // Whether a checker found the step pending because fewer runs had finished than it asks for (runsShort).
@@ -350,20 +362,20 @@ export const shortOfRuns = (c) => c?.result === 'pending' && !!c.runs;
 // stays broken: pending would put it back on the short retries, long over, and it would read as never
 // checked. So does one short of the runs it asks for, where the re-check does not count them.
 const standsOver = (was, c) => c.result === 'pending' && (broken(was) || (shortOfRuns(was) && !c.runs));
-// How long desk keeps checking a step whose record is `c` (or null).
-const waitOf = (c) => (shortOfRuns(c) ? FOLLOW_RUNS_WAIT_MS : FOLLOW_WAIT_MS);
+// How long desk keeps checking step `s`, whose record is `c` (or null).
+const waitOf = (c, s) => (s?.session ? FOLLOW_SESSION_WAIT_MS : shortOfRuns(c) ? FOLLOW_RUNS_WAIT_MS : FOLLOW_WAIT_MS);
 // Whether step `s` of ticket `t`, not settled yet, is still checked again at `now`: waitOf its record has
 // not passed since it fell due, its code having gone out at `out` (ms) and any condition it waits on
 // having held (follow-waits.mjs metAt).
-export const followRetrying = (t, s, out, now = Date.now()) => now - followDueAt(s, out, metAt(t, s)) < waitOf(checkOf(t, s));
-// The steps of `t` a checker owes a run, its code having gone out at `out` (ms): runnable, due
+export const followRetrying = (t, s, out, now = Date.now()) => now - followDueAt(s, out, metAt(t, s)) < waitOf(checkOf(t, s), s);
+// The steps of `t` a checker, or with `sessions` a desk session, owes a run, its code having gone out at `out` (ms): runnable, due
 // (followDueAt), waiting on no condition (follow-waits.mjs followHold), and none recorded yet, or found
 // pending at least FOLLOW_RETRY_MS (short of runs, FOLLOW_BROKEN_RETRY_MS) before `now` while
 // followRetrying, or found broken at least FOLLOW_BROKEN_RETRY_MS before `now`, or unchecked once (the
 // next pass runs it again, once).
-export const owedSteps = (t, labels, { now = Date.now(), out }) => (Array.isArray(t?.follow_on) ? t.follow_on : [])
+export const owedSteps = (t, labels, { now = Date.now(), out, sessions = false }) => (Array.isArray(t?.follow_on) ? t.follow_on : [])
   .filter((s) => {
-    if (followKind(s, labels) !== 'runnable' || !followDue(s, out, now) || followHold(t, s, out, now)) return false;
+    if (!['runnable', 'session'].includes(followKind(s, labels, { sessions })) || !followDue(s, out, now) || followHold(t, s, out, now)) return false;
     const c = checkOf(t, s);
     if (broken(c)) return now - Date.parse(c.at) >= FOLLOW_BROKEN_RETRY_MS;
     if (unchecked(c)) return !c.retried;
@@ -371,15 +383,18 @@ export const owedSteps = (t, labels, { now = Date.now(), out }) => (Array.isArra
     return !c || (followRetrying(t, s, out, now) && !settled(c) && now - Date.parse(c.at) >= (shortOfRuns(c) ? FOLLOW_BROKEN_RETRY_MS : FOLLOW_RETRY_MS));
   });
 
-// Whether ticket `t`'s run may still be going at `now`: a checker for FOLLOW_TIMEOUT_MS, a report for
+// How long checker or session `run` may go before it is stopped, and what it is called.
+export const followLimit = (run) => (run?.session ? FOLLOW_SESSION_MS : FOLLOW_TIMEOUT_MS);
+export const runName = (run) => (run?.session ? 'desk session' : 'follow-step checker');
+// Whether ticket `t`'s run may still be going at `now`: a checker or a session for its limit, a report for
 // FOLLOW_REPORT_MS and the time its checker then has to start.
 export const followRunning = (t, now = Date.now()) => !!t.follow_run
-  && now - Date.parse(t.follow_run.started) < FOLLOW_TIMEOUT_MS + (t.follow_run.report ? FOLLOW_REPORT_MS : 0);
+  && now - Date.parse(t.follow_run.started) < followLimit(t.follow_run) + (t.follow_run.report ? FOLLOW_REPORT_MS : 0);
 // Whether desk has had its time (waitOf) to check ticket `t`'s step `s`: since it fell due, any condition
 // it waits on having held, or since a run that could not check it, which is owed another.
 export const followWaited = (t, s, out, now = Date.now()) => {
   const c = checkOf(t, s);
-  return now - Math.max(followDueAt(s, out, metAt(t, s)), unchecked(c) ? Date.parse(c.at) || 0 : 0) >= waitOf(c);
+  return now - Math.max(followDueAt(s, out, metAt(t, s)), unchecked(c) ? Date.parse(c.at) || 0 : 0) >= waitOf(c, s);
 };
 
 // ---- a desk report a step names -------------------------------------------------------------------
@@ -412,7 +427,7 @@ export const reportLate = (run, now = new Date()) => `${run.report} was stopped 
 export const uncheckedReport = (run, why) => run.steps.map((s) => ({ ...s, result: 'unchecked', found: why, evidence: run.out, tried: `${run.report}, started ${run.started}` }));
 
 // A run's steps as its record on the ticket keeps them.
-const runSteps = (steps) => steps.map((s) => ({ step: s.step, ...(s.after && s.after !== 'merge' ? { after: s.after } : {}) }));
+export const runSteps = (steps) => steps.map((s) => ({ step: s.step, ...(s.after && s.after !== 'merge' ? { after: s.after } : {}) }));
 
 // ---- the session ---------------------------------------------------------------------------------
 // Reads only: GitHub's runs, checks and PRs, desk-gh's GET reads, desk's read-only reports, desk-q's
@@ -531,6 +546,9 @@ export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = nu
 const TRIED_MAX = 2000;
 const line = (s, n = 300) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
 const RESULTS = ['pass', 'fail', 'pending', 'broken', 'unchecked'];
+// A session's: what it needs runs in its own script, so nothing is still to finish, and `live` is a step it
+// could only check by touching live work, with what as `touches`.
+const SESSION_RESULTS = ['pass', 'fail', 'live', 'unchecked'];
 
 // A step naming a line its run's log does not print (a per-check line, where CI logs only each suite's
 // total) is decided by the run and that total, from the checker's `absent` ({ line, conclusion, total }):
@@ -566,8 +584,9 @@ function runsShort(x) {
 // print decided by its suite's total (bySuiteTotal), one short of the runs it asks for read as pending
 // (runsShort), a step it gave no result for read as unchecked; or { cost, error, said } where it left no
 // result line, `said` its last words, with `limit: true` where the usage limit stopped it; or
-// { cost, refused, at } where its login was refused, `at` when (ISO).
-export function readFollow(out, steps) {
+// { cost, refused, at } where its login was refused, `at` when (ISO). With `session` it is a desk session's
+// output: each result is one of SESSION_RESULTS, marked `session`, and is its own word for how the step went.
+export function readFollow(out, steps, { session = false } = {}) {
   const { cost, error, limit, payload } = readMarked(out, FOLLOW_RESULT_MARK);
   if (limit) return { cost, error, limit };
   if (error) {
@@ -578,15 +597,15 @@ export function readFollow(out, steps) {
     return { cost, error: `gave ${error}`, said: line(lastResult(text)?.result) };
   }
   const got = new Map((Array.isArray(payload?.steps) ? payload.steps : []).filter((x) => Number.isInteger(x?.n)).map((x) => [x.n, x]));
-  const said = { pass: 'it holds', fail: 'it does not hold', pending: 'it has not finished yet', broken: 'what it needs ran and produced nothing to judge', unchecked: 'it could not read what the step needs' };
+  const said = { pass: 'it holds', fail: 'it does not hold', pending: 'it has not finished yet', broken: 'what it needs ran and produced nothing to judge', unchecked: 'it could not read what the step needs', live: 'it cannot be checked on throwaway copies' };
   const results = steps.map((s, i) => {
     const x = got.get(i);
-    const total = bySuiteTotal(x);
-    const short = runsShort(x);
-    const result = short ? 'pending' : total?.result ?? (RESULTS.includes(x?.result) ? x.result : 'unchecked');
+    const total = session ? null : bySuiteTotal(x);
+    const short = session ? null : runsShort(x);
+    const result = short ? 'pending' : total?.result ?? ((session ? SESSION_RESULTS : RESULTS).includes(x?.result) ? x.result : 'unchecked');
     const issue = Number.isInteger(x?.issue) && x.issue > 0 ? x.issue : null;
-    const found = total?.found ?? (line(x?.found) || (x ? said[result] : 'the checker gave no result for it'));
-    return { ...s, result, found: short ? line(`${short.read} of the ${short.asked} finished runs it asks for: ${found}`) : found, evidence: line(x?.evidence) || out,
+    const found = total?.found ?? (line(x?.found) || (x ? said[result] : `the ${session ? 'session' : 'checker'} gave no result for it`));
+    return { ...s, ...(session ? { session } : {}), ...(needsLive({ result }) ? { touches: line(x.touches) || 'it did not say what' } : {}), result, found: short ? line(`${short.read} of the ${short.asked} finished runs it asks for: ${found}`) : found, evidence: line(x?.evidence) || out,
       ...(short ? { runs: short } : {}),
       ...(result === 'broken' ? { source: line(x?.source, 120) || 'the step that makes its evidence', issue } : {}),
       ...(result === 'unchecked' ? { tried: line(x?.tried, TRIED_MAX) || 'it did not say' } : {}) };
@@ -598,14 +617,14 @@ export function readFollow(out, steps) {
 // to the usage ledger from queue `queue`'s batch on the way, read again or not: `unwritten` is the report
 // lines where it could not be.
 export const harvestFollow = (run, { t, queue }) => ({
-  ...readFollow(run.out, run.steps),
+  ...readFollow(run.out, run.steps, { session: !!run.session }),
   unwritten: recordCalls({ queue, caller: 'follow-steps', ticket: t.key, admitted_at: t.added_at, id: run.id, out: run.out, at: run.started }),
 });
 
 // Every step of a run as not checked, saying why: the checker stopped, or left no verdict to read. `said`
 // is its last words, where it left any.
-export const uncheckedRun = (run, why, said = '') => run.steps.map((s) => ({ ...s, result: 'unchecked', found: `the follow-step checker ${why}`, evidence: run.out,
-  tried: `a checker started ${run.started}, which ${said ? `ended saying "${said}"` : 'left no reply'}` }));
+export const uncheckedRun = (run, why, said = '') => run.steps.map((s) => ({ ...s, ...(run.session ? { session: true } : {}), result: 'unchecked', found: `the ${runName(run)} ${why}`, evidence: run.out,
+  tried: `a ${run.session ? 'session' : 'checker'} started ${run.started}, which ${said ? `ended saying "${said}"` : 'left no reply'}` }));
 
 // What a run found (`results`) as ticket `t` records it (follow_checks), at `at` for its current PR, the
 // record already there kept where it stands over (standsOver). A step not checked a second time, in a row
@@ -643,7 +662,8 @@ export function foundText(found) {
   const twice = found.filter((c) => unchecked(c) && c.retried).length;
   const once = count('unchecked') - twice;
   const couldNot = [once && `${once} it could not check, run again on the next pass`, twice && `${twice} it could not check a second time, listed in needs-you`].filter(Boolean).join(', ');
-  return `passed ${count('pass')} and failed ${count('fail')}${count('fail') ? ', each listed in needs-you' : ''}${couldNot ? `, ${couldNot}` : ''}${count('pending') ? `, and found ${count('pending')} still pending, checked again later` : ''}${brokenAt.length ? `, and found the evidence source of ${brokenAt.length} broken, ran but produced nothing to judge: ${brokenAt.join('; ')}; listed in needs-you and checked again later` : ''}`;
+  const live = found.filter(needsLive).map((c) => c.touches);
+  return `passed ${count('pass')} and failed ${count('fail')}${count('fail') ? ', each listed in needs-you' : ''}${couldNot ? `, ${couldNot}` : ''}${live.length ? `, and changed nothing for ${live.length} it could check only by touching live work (${live.join('; ')}), listed in needs-you` : ''}${count('pending') ? `, and found ${count('pending')} still pending, checked again later` : ''}${brokenAt.length ? `, and found the evidence source of ${brokenAt.length} broken, ran but produced nothing to judge: ${brokenAt.join('; ')}; listed in needs-you and checked again later` : ''}`;
 }
 
 // The comment the pass posts on the merged PR: one line per step the checker passed or failed.
@@ -654,18 +674,21 @@ export function foundText(found) {
 const ON_THIS_COMPUTER = 'in a report whose figures stay on this computer';
 const forPr = (c) => (namesReport(c.step, LEDGER_REPORTS)
   ? { ...c, found: ON_THIS_COMPUTER, evidence: ON_THIS_COMPUTER, ...(c.tried ? { tried: ON_THIS_COMPUTER } : {}), ...(c.source ? { source: 'the report' } : {}) } : c);
-export function followComment(key, results, { left = results.some((c) => c.result === 'fail' || c.result === 'broken') } = {}) {
-  const listed = results.some((c) => c.result === 'fail' || c.result === 'broken' || c.result === 'unchecked');
+export function followComment(key, results, { left = results.some((c) => c.result === 'fail' || c.result === 'broken' || needsLive(c)) } = {}) {
+  const listed = results.some((c) => c.result === 'fail' || c.result === 'broken' || c.result === 'unchecked' || needsLive(c));
   return [
-    `A desk follow-step checker ran ${results.length === 1 ? 'the step' : `the ${results.length} steps`} ${key} left for after this merge:`,
+    results.some((c) => c.session) ? `A desk session took a step ${key} left for after this merge, working only on throwaway copies:`
+      : `A desk follow-step checker ran ${results.length === 1 ? 'the step' : `the ${results.length} steps`} ${key} left for after this merge:`,
     '',
-    ...results.map(forPr).map((c) => (c.result === 'unchecked'
+    ...results.map(forPr).map((c) => (needsLive(c)
+      ? `- **not checked, nothing changed**: ${line(c.step)}. Checking it would touch ${c.touches}. ${c.found}`
+      : c.result === 'unchecked'
       ? `- **couldn't check**: ${line(c.step)}. ${c.found}. Tried: ${c.tried}`
       : c.result === 'broken'
       ? `- **evidence broken**: ${line(c.step)}. ${c.source} ran and produced nothing to judge: ${c.found}. Evidence: ${c.evidence}. ${c.issue ? `Tracked in #${c.issue}; ` : 'No open issue tracks it; '}checked again later`
       : `- ${c.result === 'pass' ? 'passed' : '**failed**'}: ${line(c.step)}. Found: ${c.found}. Evidence: ${c.evidence}`)),
     '',
-    listed ? `Each ${results.some((c) => c.result === 'unchecked') ? 'step not passed' : results.some((c) => c.result === 'broken') ? 'failed or broken step' : 'failed step'} is listed in needs-you.` : left ? 'Its other follow steps are still open: needs-you lists each one a person has to take.' : 'Nothing is left for a person.',
+    listed ? `Each ${results.some((c) => c.result === 'unchecked' || needsLive(c)) ? 'step not passed' : results.some((c) => c.result === 'broken') ? 'failed or broken step' : 'failed step'} is listed in needs-you.` : left ? 'Its other follow steps are still open: needs-you lists each one a person has to take.' : 'Nothing is left for a person.',
     `(${key}/desk-autopilot follow-steps)`,
   ].join('\n');
 }

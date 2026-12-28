@@ -11,7 +11,11 @@
 // those that name one, the report itself and a checker once it has ended. The run's record (follow_run,
 // with `report` where it is a report) stays on the ticket until a pass reads how it ended.
 //
+// A step marked as needing a desk session is started by pass/follow-session.mjs, once the tickets have
+// had their slots; its run is stopped and read here as a checker's is.
+//
 // The snapshot:
+//   sessions  whether desk sessions may run here (follow-session.mjs sessionsOn)
 //   tickets   the queue's tickets, by key
 //   labels    the repo's §4 Person-step labels, lowercased
 //   out       a Map of the keys whose code is out, to when it went out, in ms
@@ -19,14 +23,14 @@
 //   alive     a Set of the keys whose follow_run process is still running
 //   now       the time, in ms
 import { followOnPending, postMergeOwed, sameStep } from '../harvest.mjs';
-import { owedSteps, checkOf, followKind, followDue, followRetrying, reportOf, settled, shortOfRuns, FOLLOW_REPORT_MS, FOLLOW_TIMEOUT_MS } from '../follow-steps.mjs';
+import { owedSteps, checkOf, followKind, followDue, followRetrying, followLimit, reportOf, settled, shortOfRuns, FOLLOW_REPORT_MS } from '../follow-steps.mjs';
 
 const ready = (s, t) => followOnPending(t) && !postMergeOwed(t) && s.out.has(t.key);
-const owed = (s, t) => (ready(s, t) ? owedSteps(t, s.labels, { now: s.now, out: s.out.get(t.key) }).filter((x) => s.held.has(`${t.key}:${x.after ?? 'merge'}`)) : []);
+export const owedOf = (s, t) => (ready(s, t) ? owedSteps(t, s.labels, { now: s.now, out: s.out.get(t.key), sessions: !!s.sessions }).filter((x) => s.held.has(`${t.key}:${x.after ?? 'merge'}`)) : []);
 
 // -> actions, in ticket order:
 //   { type: 'harvest', key, run }          read the ended checker's output, record it and clear follow_run
-//   { type: 'stop', key, run }             stop a checker past FOLLOW_TIMEOUT_MS; the next pass reads it
+//   { type: 'stop', key, run }             stop a checker or session past followLimit; the next pass reads it
 //   { type: 'start', key, steps }          start a checker for these steps
 //   { type: 'report', key, steps, report } run the desk report these steps name
 //   { type: 'report-ended', key, run }     start a checker for run.steps on what the report printed
@@ -44,10 +48,10 @@ export function decideFollowSteps(s) {
     }
     if (run) {
       if (!s.alive.has(t.key)) out.push({ type: 'harvest', key: t.key, run });
-      else if (s.now - Date.parse(run.started) > FOLLOW_TIMEOUT_MS) out.push({ type: 'stop', key: t.key, run });
+      else if (s.now - Date.parse(run.started) > followLimit(run)) out.push({ type: 'stop', key: t.key, run });
       continue;
     }
-    const steps = owed(s, t);
+    const steps = owedOf(s, t).filter((x) => followKind(x, s.labels, { sessions: !!s.sessions }) !== 'session');
     const plain = steps.filter((x) => !reportOf(x));
     const report = steps.length && !plain.length ? reportOf(steps[0]) : null;
     if (plain.length) out.push({ type: 'start', key: t.key, steps: plain });
@@ -60,6 +64,6 @@ export function decideFollowSteps(s) {
 // pending is due again within FOLLOW_WAIT_MS of falling due. Each keeps the batch from idling, so a pass
 // comes back to it. A step not due yet, or one short of the runs it asks for until its next check, does
 // not: the supervisor wakes an idle batch once it is (followDueSince).
-export const followAwaits = (s) => Object.values(s.tickets).some((t) => t.follow_run || owed(s, t).length
+export const followAwaits = (s) => Object.values(s.tickets).some((t) => t.follow_run || owedOf(s, t).length
   || (ready(s, t) && t.follow_on.some((x) => followKind(x, s.labels) === 'runnable' && checkOf(t, x)?.result === 'pending' && !shortOfRuns(checkOf(t, x))
     && followDue(x, s.out.get(t.key), s.now) && followRetrying(t, x, s.out.get(t.key), s.now))));

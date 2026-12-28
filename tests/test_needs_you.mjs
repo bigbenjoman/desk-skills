@@ -4046,6 +4046,23 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     `${listed.ok} ${/: noted: the next pass that finds the worktree clean/.test(listed.line)} ${/put off/i.test(listed.line)} ${u2Entry}`, 'true true false false');
 }
 
+// DS-2030: a follow step marked as needing a desk session is desk's where one may run (a Mac, with §3
+// autopilot-workers yes), and listed as any other step where none may.
+{
+  const S = { step: 'stop a running worker and check the next pass resumes it', row: null, session: true };
+  const merged = (pr, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [S], ...more });
+  const live = { step: S.step, session: true, pr: 72, result: 'live', touches: 'the running supervisor', found: 'only it shows this', evidence: '/x', at: minsAgo(1) };
+  const list = (word, grant, port) => {
+    put(word, { port, beat: 1, supervised: true, rows: { 'autopilot-workers': grant }, tickets: { 'E-1': merged(71), 'E-2': merged(72, { follow_checks: [live] }), 'E-3': merged(73, { follow_on: [{ ...S, type: 'person' }] }) } });
+    return Object.fromEntries(N.collect({ word }).items.filter((i) => i.kind === 'follow').map((i) => [i.t.key.split(':')[1], i]));
+  };
+  const on = list('sess2030', 'yes', 4796), off = list('sessoff2030', 'ask', 4797);
+  t('DS-2030 AC1 a step a session is to run is not listed', 'E-1' in on, process.platform !== 'darwin');
+  t('DS-2030 AC8 where §3 autopilot-workers is not yes it is listed as today', /\. Check: stop a running worker and check the next pass resumes it\. Then say done\.$/.test(off['E-1']?.need ?? ''), true);
+  t('DS-2030 AC5 a step typed person is listed', 'E-3' in on, true);
+  t('DS-2030 AC4 one needing live work is the person\'s, saying what it would touch', `${on['E-2']?.who} ${/A desk session read it and changed nothing: checking it would touch the running supervisor \(only it shows this\)\. Then say done\.$/.test(on['E-2']?.need ?? '')}`, 'person true');
+}
+
 // DS-798: a follow step that only reads CI, desk's logs or desk's state is a follow-step checker's.
 {
   const merged = (pr, mins, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(mins), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(mins) }, ...more });

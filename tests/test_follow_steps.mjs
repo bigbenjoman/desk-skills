@@ -10,6 +10,7 @@ import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDu
 import { noteRefused, refusedSince } from '../desk/bin/health.mjs';
 import { forgetParsed } from '../desk/bin/parse-cache.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
+import { decideFollowSessions, followSessions } from '../desk/bin/pass/follow-session.mjs';
 import { checkWait, decideFollowWaits, waitsOnPass } from '../desk/bin/pass/follow-waits.mjs';
 import { followHold, waitCond } from '../desk/bin/follow-waits.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
@@ -466,6 +467,62 @@ t('the timeout is a quarter of an hour', FOLLOW_TIMEOUT_MS, 15 * 60 * 1000);
   const { out, threw, calls } = withNoIo(() => decideFollowSteps(snap([merged('A'), merged('B', { follow_run: run() }), merged('C', { follow_run: run('2026-11-20T11:00:00.000Z') })], { alive: ['C'] })));
   t('the decision returns its actions', j(out?.map((a) => `${a.key}:${a.type}`)), '["A:start","B:harvest","C:stop"]');
   t('and starts no process and writes no file on the way', j([threw, calls]), '[null,[]]');
+}
+
+// ---- DS-2030: a step its worker marked as needing a desk session ---------------
+{
+  const SESSION = { step: 'stop a running worker and check the next pass resumes it', row: null, session: true };
+  const kindOf = (more, opts) => followKind({ ...SESSION, ...more }, [], opts);
+  t('DS-2030 AC1 a marked step is a session\'s, though its words alone make it the person\'s, or a checker\'s',
+    j([kindOf(), kindOf({ session: undefined }), kindOf({ step: 'read audit.jsonl for the cost' })]), '["session","unknown","session"]');
+  t('DS-2030 AC5 one typed person never is', kindOf({ type: 'person' }), 'person');
+  t('DS-2030 nor one typed ops, naming a §3 row, gated on production, that deploys, or with a person-step label',
+    j([kindOf({ type: 'ops' }), kindOf({ row: 'staging-write' }), kindOf({ after: 'production' }), kindOf({ step: 'deploy the worker stack' }), followKind({ ...SESSION, step: 'needs-ben: stop a worker' }, ['needs-ben'])]), '["person","unknown","unknown","unknown","person"]');
+  t('DS-2030 AC8 where no session may run it is taken as it reads', kindOf({}, { sessions: false }), 'unknown');
+
+  const tk = (key, more = {}) => merged(key, { follow_on: [SESSION], ...more });
+  const s = (tickets, { sessions = true, busy = null, room = null, ...opts } = {}) => ({ ...snap(tickets, opts), sessions, busy: () => busy, room: () => room });
+  const does = (tickets, opts) => j(decideFollowSessions(s(tickets, opts)));
+  t('DS-2030 AC1 with a slot free one session is started for the step', does([tk('A')]), j([{ type: 'start', key: 'A', step: SESSION }]));
+  t('DS-2030 AC1 and no checker is', j(decideFollowSteps(s([tk('A')]))), '[]');
+  t('DS-2030 a checker still takes the ticket\'s other steps, before its session', j([decideFollowSteps(s([tk('A', { follow_on: [CI, SESSION] })])), decideFollowSessions(s([tk('A', { follow_on: [CI, SESSION], follow_run: run() })]))]), j([[{ type: 'start', key: 'A', steps: [CI] }], []]));
+  t('DS-2030 AC6 of several steps one is started, the ticket whose code went out first', (() => {
+    const x = s([tk('A', { follow_on: [SESSION, { ...SESSION, step: 'turn a scratch supervisor off and on' }] }), tk('B')]);
+    x.out.set('B', OUT_AT - 1);
+    return j(decideFollowSessions(x).map((a) => [a.type, a.key]));
+  })(), '[["start","B"]]');
+  t('DS-2030 AC6 none while one runs in the repo, whichever batch started it', does([tk('A')], { busy: 'Z-1' }), j([{ type: 'wait', key: 'A', why: 'one is running for Z-1' }]));
+  t('DS-2030 AC6 none while the tickets have every slot', does([tk('A')], { room: 'no room' }), j([{ type: 'wait', key: 'A', why: 'no room' }]));
+  t('DS-2030 AC5 AC8 none for a step typed person, nor where no session may run', j([does([tk('A', { follow_on: [{ ...SESSION, type: 'person' }] })]), does([tk('A')], { sessions: false })]), '["[]","[]"]');
+  t('DS-2030 a step owed a session keeps the batch from idling, and only where one may run', j([followAwaits(s([tk('A')])), followAwaits(s([tk('A')], { sessions: false }))]), '[true,false]');
+  {
+    const out = [], kept = [];
+    const go = (dry, start) => followSessions(s([tk('A')]), { dry, start, keep: (key, r) => kept.push([key, r.id]), out });
+    const got = [go(true, () => { throw new Error('started'); }), go(false, () => ({ wait: 'x' })), go(false, () => { throw new Error('locked'); }), go(false, () => ({ id: 'A-1', pid: 5, out: '/o' }))];
+    t('DS-2030 a dry run starts none, one that could not start is said, and one that did is kept', j([got, kept, out.length, /locked; a later pass tries again/.test(out[2])]), '[[false,false,false,true],[["A","A-1"]],4,true]');
+  }
+
+  const srun = (mins) => ({ ...run(new Date(NOW - mins * 60_000).toISOString()), session: true, steps: [{ step: SESSION.step }] });
+  t('DS-2030 a session has 45 minutes, a checker its quarter hour', j([40, 46].map((m) => decideFollowSteps(s([tk('A', { follow_run: srun(m) })], { alive: ['A'] })).map((a) => a.type))), '[[],["stop"]]');
+  t('DS-2030 needs-you waits on a running session for as long', j([followRunning({ follow_run: srun(40) }, NOW), followRunning({ follow_run: srun(46) }, NOW)]), '[true,false]');
+  t('DS-2030 a step waits a day for a free slot before it is the person\'s', j([23, 24].map((h) => followWaited(tk('A'), SESSION, NOW - h * 60 * 60 * 1000, NOW))), '[false,true]');
+
+  const read = (x) => {
+    const p = join(T, 'session.json');
+    writeFileSync(p, `${JSON.stringify({ type: 'result', total_cost_usd: 0.1, result: `${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, ...x }] })}` })}\n`);
+    return readFollow(p, srun(1).steps, { session: true }).results;
+  };
+  const live = read({ result: 'live', found: 'only the running supervisor shows it', touches: 'the running supervisor' });
+  const found = followFound(tk('A'), live, { at: 'x' });
+  t('DS-2030 AC4 a step needing live work is recorded with what it would touch, and settled', j([found[0].result, found[0].touches, settled(found[0])]), '["live","the running supervisor",true]');
+  t('DS-2030 AC4 no session runs it again', does([tk('A', { follow_checks: found })]), '[]');
+  t('DS-2030 AC4 and it is said in the pass report and on the PR', j([/changed nothing for 1 it could check only by touching live work \(the running supervisor\), listed in needs-you/.test(foundText(found)),
+    /^A desk session took a step A left[\s\S]*not checked, nothing changed\*\*: stop a running worker[\s\S]*would touch the running supervisor[\s\S]*Each step not passed is listed in needs-you/.test(followComment('A', followNews(tk('A'), found)))]), '[true,true]');
+  t('DS-2030 a result only a checker gives is no verdict from a session', j(['pending', 'broken', 'odd'].map((result) => read({ result, found: 'x', runs: { asked: 2, read: 1 } })[0].result)), '["unchecked","unchecked","unchecked"]');
+  const once = followFound(tk('A'), uncheckedRun(srun(1), 'gave no output'), { at: '2026-11-20T11:59:00.000Z' });
+  const twice = followFound(tk('A', { follow_checks: once }), uncheckedRun(srun(1), 'gave no output'), { at: 'y' });
+  t('DS-2030 AC7 a session with no verdict is recorded as not checked and tried once more, and only once',
+    j([once[0].result, once[0].found, does([tk('A', { follow_checks: once })]) !== '[]', twice[0].retried, does([tk('A', { follow_checks: twice })])]), '["unchecked","the desk session gave no output",true,true,"[]"]');
 }
 
 // ---- what a checker found ------------------------------------------------------

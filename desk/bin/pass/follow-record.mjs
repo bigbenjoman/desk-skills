@@ -1,5 +1,5 @@
 // What a follow-step run found, recorded on its ticket and said on its PR, for pass.mjs's follow steps.
-import { followComment, followFound, followNews, followWrite, foundText } from '../follow-steps.mjs';
+import { followComment, followFound, followNews, followWrite, foundText, runName } from '../follow-steps.mjs';
 import { refusedLine } from './ctx.mjs';
 
 // Records what run `a.run` found, `results` (one per step), on ticket `t` (key `a.key`), and clears follow_run.
@@ -19,7 +19,7 @@ export function recordFollow(a, results, { t, cost = null, apply, flush, mayComm
   const f = w.ok && !w.skipped ? flush() : null;
   if (!f?.ok || f.skipped.includes(a.key)) {
     if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
-    out.push(`${a.key} follow steps: what its follow-step checker found was not recorded (${f && !f.ok ? 'the queue write was refused' : 'the ticket changed since it was read'}); the next pass reads it again`);
+    out.push(`${a.key} follow steps: what its ${runName(a.run)} found was not recorded (${f && !f.ok ? 'the queue write was refused' : 'the ticket changed since it was read'}); the next pass reads it again`);
     return;
   }
   const done = followNews(t, found);
@@ -30,5 +30,5 @@ export function recordFollow(a, results, { t, cost = null, apply, flush, mayComm
     const c = comment(n, followComment(a.key, done, { left: left.length > 0 }));
     told = c.ok ? `; said on PR #${n}` : `; its comment on PR #${n} was not posted (${c.out.split('\n').pop()})`;
   }
-  out.push(`${a.key} follow steps: ${a.run.report ? `${results[0].found}; its follow-step checks` : 'its follow-step checker'} ${foundText(found)}${told}`);
+  out.push(`${a.key} follow steps: ${a.run.report ? `${results[0].found}; its follow-step checks` : `its ${runName(a.run)}`} ${foundText(found)}${told}`);
 }
