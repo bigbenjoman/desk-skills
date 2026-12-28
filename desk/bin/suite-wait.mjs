@@ -171,9 +171,9 @@ export function lockFileHolders(dir, pool, { rows = () => psRows('pid=,stat=,eti
 // one that fell back to the lock files. `pid`, where given, is the asking run's, never its own holder.
 // The shape of leases.mjs tryAcquire's and advanceRequests' `outside`: `procs` is the process table they
 // read before they took the store lock (readProcs), so no ps runs under it.
-export const lockFileRuns = (dir, pid = null) => (p, leases, procs = null) => {
+export const lockFileRuns = (dir, pid = null) => (p, leases, procs) => {
   const owners = new Set(leases.flatMap((l) => (l.pool === p.pool && l.owner ? [l.owner.pid] : [])));
-  return lockFileHolders(dir, p.pool, procs ? { rows: procs.psRows, now: procs.at, startedSince: procs.startedSince } : {}).filter((h) => !h.pids.some((x) => x === pid || owners.has(x)))
+  return lockFileHolders(dir, p.pool, { rows: procs.psRows, now: procs.at, startedSince: procs.startedSince }).filter((h) => !h.pids.some((x) => x === pid || owners.has(x)))
     .map((h) => ({ label: `the lock file ${tilde(h.file)}`, owner: h.pid == null ? null : { pid: h.pid } }));
 };
 

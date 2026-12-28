@@ -581,8 +581,9 @@ export function withStore(dir, fn, after = null) {
     const store = readStore(file);
     const was = JSON.stringify(store);
     out = fn(store, (e, more = null) => {
-      entries.push(e);
-      if (more) late.set(e, { at: new Date().toISOString(), more });
+      const entry = { at: new Date().toISOString(), ...e };
+      entries.push(entry);
+      if (more) late.set(entry, more);
     });
     if (JSON.stringify(store) !== was) writeJsonAtomic(file, store);
     if (late.size) try { rotateLog(dir); } catch { /* left to grow, as appendLog leaves it */ }
@@ -591,11 +592,7 @@ export function withStore(dir, fn, after = null) {
   } finally { unlock(lockDir); }
   if (late.size) {
     entries = entries.map((e) => {
-      const l = late.get(e);
-      if (!l) return e;
-      let more = {};
-      try { more = l.more() ?? {}; } catch { /* the entry goes without them */ }
-      return { at: l.at, ...e, ...more };
+      try { return { ...e, ...late.get(e)?.() }; } catch { return e; /* the entry goes without them */ }
     });
     appendLog(dir, entries, hold, { rotate: false });
   }
@@ -864,7 +861,7 @@ const leaveQueue = (store, w) => {
 // Moves the away wants of every pool that has one on at `t` (advanceWants), counting each pool's held
 // units from its leases and from `outside(p, leases)`, tryAcquire's lock-file holders, where given. A
 // pool whose size cannot be read is left as it is.
-function advanceAway(store, log, env, t, caps = null, outside = null, procs = null) {
+function advanceAway(store, log, env, t, caps, outside, procs) {
   const pools = new Map();
   for (const w of store.wants ?? []) if (w.away != null && !pools.has(w.pool)) pools.set(w.pool, w);
   if (!pools.size) return;

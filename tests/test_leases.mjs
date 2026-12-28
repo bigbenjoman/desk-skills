@@ -75,12 +75,13 @@ const deskEnv = (dir, args) => {
   t('a renew keeps its label unless it names one, which it then takes', [kept, label()], ['K-5', 'the build of K-5']);
 }
 
-const cliAsync = (dir, args) => new Promise((resolve) => {
-  const c = spawn(process.execPath, [join(root, 'desk/bin/leases.mjs'), ...args], { env: env({ DESK_LEASE_DIR: dir }) });
+const nodeAsync = (args, extra) => new Promise((resolve) => {
+  const c = spawn(process.execPath, args, { env: env(extra) });
   let out = ''; let err = '';
   c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
   c.on('close', (code) => resolve({ code, out: out.trim(), err: err.trim() }));
 });
+const cliAsync = (dir, args) => nodeAsync([join(root, 'desk/bin/leases.mjs'), ...args], { DESK_LEASE_DIR: dir });
 // A live owner process, killed at the end.
 const owners = [];
 const owner = () => { const c = spawn('sleep', ['300'], { stdio: 'ignore' }); owners.push(c); return c; };
@@ -1451,7 +1452,7 @@ try {
     }
   }
 
-  // ---- DS-2071: the store lock under many takers.
+  // ---- the store lock under many takers.
   // A folder of commands put first on the PATH, each running the real one after `before` (shell lines).
   const shims = (names, before) => {
     const bin = fresh(); mkdirSync(bin, { recursive: true });
@@ -1461,12 +1462,7 @@ try {
     }
     return `${bin}:${process.env.PATH}`;
   };
-  const node = (code, extra) => new Promise((resolve) => {
-    const c = spawn(process.execPath, ['--input-type=module', '-e', code], { cwd: S, env: env(extra), stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = ''; let err = '';
-    c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
-    c.on('close', (code) => resolve({ code, out: out.trim(), err: err.trim() }));
-  });
+  const node = (code, extra) => nodeAsync(['--input-type=module', '-e', code], extra);
   const bin = (f) => JSON.stringify(pathToFileURL(join(root, 'desk/bin', f)).href);
 
   // AC1: 40 processes over a pool of 20, each taking and releasing twice, on a machine whose ps is slow.
@@ -1500,9 +1496,14 @@ try {
     const PATH = shims(['ps', 'git', 'sysctl', 'vm_stat', 'lsof'], (name) => `echo ${name} >> '${ran}'\n[ "$(cat '${join(d, 'leases.json.lock', 'pid')}' 2>/dev/null)" = "$PPID" ] && echo "${name} $*" >> '${seen}'`);
     const extra = { DESK_LOCK_DIR: locks, PATH, DESK_MACHINE: machineWith({ 'lease-kinds': ALL_ON, 'test-lock-slots': '4', 'test-lock-max': '6', 'lock-admission': 'on' }) };
     cli(d, ['acquire', 'port', '4101', '--ttl', '900', '--pid', String(b.pid)], extra);
+    const gone = owner();
+    cli(d, ['acquire', 'port', '4102', '--ttl', '900', '--pid', String(gone.pid)], extra);
+    gone.kill(); await exited(gone);
     const r = spawnSync(process.execPath, [join(root, 'desk/bin/slot-lease.mjs'), 'take', 'test', '--pid', String(c.pid), '--mode', 'on', '--timeout', '1', '--', 'true'], { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: d, ...extra }) });
     const g = log(d).filter((e) => e.event === 'grant').at(-1);
     t('DS-2071 AC1 the slot is granted, its line with its wait fields and hold time', [r.status, g?.owner?.pid === c.pid, g?.class, g?.queue, Number.isInteger(g?.hold_ms)], [0, true, 'test', 0, true]);
+    const lapse = log(d).find((e) => e.event === 'lapse');
+    t('DS-2071 a lapse logged with the grant is dated no later than it', [lapse?.key, lapse?.at <= g?.at], ['4102', true]);
     t('DS-2071 AC1 the take read ps, and ran no command while it held the store lock', [readFileSync(ran, 'utf8').includes('ps'), existsSync(seen) ? readFileSync(seen, 'utf8').trim().split('\n') : []], [true, []]);
   }
 
