@@ -259,8 +259,8 @@ accurate, because at `yes` nobody reads it before it is acted on. With the row u
 it the same way for a gap naming nothing only the person has (no ask category, access or product
 call), so name such a need in the gap whenever it has one.
 
-An acceptance recorded after the head's verdict posted is the one case for a second verdict at that
-SHA (Phase 7, `phase-7-post.md`): the same round's results, with only the accepted gaps moved from
+An acceptance recorded after the head's verdict posted is, with the pass's relist try, the one case for
+a second verdict at that SHA (Phase 7, `phase-7-post.md`): the same round's results, with only the accepted gaps moved from
 `gaps` into `accepted`. It repeats that round, so it is not counted as one: the next round is the
 last verdict's `round=` + 1, not Phase 1's marker count + 1.
 
