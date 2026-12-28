@@ -175,7 +175,7 @@ export const COMMANDS = Object.freeze({
   'lock-caller-watch.mjs': { '': W },
   'locked-run.mjs': { bound: R, run: W },
   'loop-tick.mjs': { check: W, pace: W, 'could-not': W },
-  'maintenance.mjs': { step: W, 'release-check': W },
+  'maintenance.mjs': { step: W, 'release-check': W, 'macos-warning': R },
   'memory-digest.mjs': { '': W },
   'merge-driver-lib.sh': { '': R },
   'merge-driver-repo.sh': { '': R },

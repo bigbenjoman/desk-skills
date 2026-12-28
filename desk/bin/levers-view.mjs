@@ -55,7 +55,8 @@ import { allBatches, listBatches, repoTickets } from './batches.mjs';
 import { answeredAsks } from './asks.mjs';
 import { readAsks } from './ask-ledger.mjs';
 import { fold } from './ticket-ledger.mjs';
-import { readLines, readUsageLog } from './usage-ledger.mjs';
+import { matchSessions, readLines, readUsageLog } from './usage-ledger.mjs';
+import { SPLIT_KINDS, addSplits } from './worker-cost.mjs';
 import { holdFigures, repoIntervals } from './hold-hours.mjs';
 import { idleFrom, idleWeeks } from './idle-hours.mjs';
 import { repoStates, runningSince } from './pass-metrics.mjs';
@@ -352,7 +353,7 @@ const sumOver = (rows, k) => rows.reduce((a, r) => a + r[k], 0);
 // cheaper than it ends up.
 export const METRICS = Object.freeze({
   cost: { title: 'Cost per ticket', unit: 'usd', keyed_by: 'merged_at', why: (r) => r.cost_why, of: (rs) => mean(rs.map((r) => r.cost)), base: (b) => b?.cost ?? null, basis: 'per accepted ticket' },
-  tokens: { title: 'Tokens per ticket', unit: 'input tokens', keyed_by: 'merged_at', why: (r) => r.tokens_why ?? (Number.isFinite(r.input) ? null : NO_COST_RECORDED), of: (rs) => mean(rs.map((r) => r.input)), base: (b) => b?.input_tokens ?? null, basis: 'per accepted ticket' },
+  tokens: { title: 'Tokens per ticket', unit: 'input tokens including cache reads', keyed_by: 'merged_at', why: (r) => r.tokens_why ?? (Number.isFinite(r.input) ? null : NO_COST_RECORDED), of: (rs) => mean(rs.map((r) => r.input)), base: (b) => b?.input_tokens ?? null, basis: 'per accepted ticket' },
   // The median, so one ticket parked for days cannot swamp it.
   time: {
     title: 'Time per ticket', unit: 'hours, first start to merge (median)', keyed_by: 'merged_at', why: timeMissing,
@@ -393,6 +394,12 @@ function limitOf(metric, base) {
   return base == null ? { value: null, reason: NO_BASELINE, ratio } : { value: fixTriesLimit(base), ratio, basis: `${ratio} × before levers` };
 }
 
+// The periods a metric's callouts cover, each a test of the day a ticket merged.
+function periodsOf(today) {
+  const yesterday = addDays(today, -1), thisWeek = weekStart(today), lastWeek = addDays(thisWeek, -WEEK_DAYS), month = monthOf(today);
+  return { yesterday: (x) => x === yesterday, last_week: (x) => x >= lastWeek && x < thisWeek, mtd: (x) => monthOf(x) === month && x < today, to_date: (x) => x < today };
+}
+
 // One metric's 30 daily points ending yesterday, 6 weekly points ending last week, 12 monthly points
 // ending this month, its baseline, its limit (fix tries only) and its nine callouts. A point with no
 // tickets, or before the first recorded day, is null with a `reason`; `reasons` says the same for
@@ -419,11 +426,7 @@ function trend(metric, rows, base, today, first, baseWhy = null) {
   // Every percentage compares the `exact` figures, never the four-place ones shown: a small figure
   // (denials per start) rounded first would read a change as none, or no change as one.
   const baseline = base == null ? { value: null, reason: baseWhy ?? NO_BASELINE } : { value: val(base), exact: base };
-  const lastWeekStart = addDays(thisWeek, -WEEK_DAYS);
-  const counts = {
-    yesterday: at((x) => x === yesterday).length, last_week: at((x) => x >= lastWeekStart && x < thisWeek).length,
-    mtd: at((x) => monthOf(x) === month && x < today).length, to_date: at((x) => x < today).length,
-  };
+  const counts = Object.fromEntries(Object.entries(periodsOf(today)).map(([k, pred]) => [k, at(pred).length]));
   const pts = {
     yesterday: daily.at(-1), dod_pct: [daily.at(-1), daily.at(-2)],
     last_week: weekly.at(-1), wow_pct: [weekly.at(-1), weekly.at(-2)], last_week_vs_before_pct: [weekly.at(-1), baseline],
@@ -446,17 +449,44 @@ function trend(metric, rows, base, today, first, baseWhy = null) {
   };
 }
 
+// The cost metric `cost` (trend's) of `rows` split by token kind (worker-cost.mjs costSplit), for each period:
+// every figure is per ticket with a cost, so the parts and `gap` add up to the period's cost. `gap` is what
+// no part explains, above or below zero: unpriced tokens, a ticket whose tokens were not read (one not
+// `covered`), or prices that differ from what was charged.
+//   -> { <period>: { cost, reason?, parts: { <kind>: { usd, tokens } }, preflight_usd, no_lifetime, no_price: { tokens, models }, gap,
+//        tickets: { merged, costed, covered } } }, `cost` alone null, with its `reason`, where the period has none
+const SPLIT_PERIODS = Object.freeze(['last_week', 'mtd', 'to_date']);
+function splitOf(rows, cost, today) {
+  const periods = periodsOf(today);
+  return Object.fromEntries(SPLIT_PERIODS.map((k) => {
+    const merged = rows.filter((r) => periods[k](r.merged_day));
+    const costedRows = merged.filter((r) => !METRICS.cost.why(r));
+    const covered = costedRows.filter((r) => r.cost_split);
+    const tickets = { merged: merged.length, costed: costedRows.length, covered: covered.length };
+    if (cost.callouts[k] == null) return [k, { cost: null, reason: cost.reasons[k], tickets }];
+    const sum = addSplits(covered.map((r) => r.cost_split));
+    const per = (total, dp) => round(total / costedRows.length, dp);
+    const parts = Object.fromEntries(SPLIT_KINDS.map((kind) => [kind, { usd: per(sum.usd[kind], 2), tokens: per(sum.tokens[kind], 0) }]));
+    const usd = round(cost.callouts[k], 2);
+    const preflight_usd = per(costedRows.reduce((n, r) => n + (r.preflight_cost ?? 0), 0), 2);
+    return [k, { cost: usd, parts, preflight_usd, no_lifetime: per(sum.no_lifetime, 0),
+      no_price: { tokens: per(sum.no_price.tokens, 0), models: sum.no_price.models },
+      gap: round(usd - preflight_usd - Object.values(parts).reduce((n, p) => n + p.usd, 0), 2), tickets }];
+  }));
+}
+
 // The trends of `shipped`, one repo's shipments or every repo's ([{ rows, admissions, gaps }], shipments.mjs
 // shippedRows with each row as shipmentRow reads it): every metric against `baseline`, and what they count.
 // A red base's repair is in no per-ticket figure, its spend told in `repairs` (levers-evaluate.mjs repairSpend).
-//   -> { first_recorded, metrics, coverage: { days, shipments, admissions, repairs, gaps } }
+//   -> { first_recorded, metrics, cost_split (splitOf's), coverage: { days, shipments, admissions, repairs, gaps } }
+const ticketsOnly = (shipped) => shipped.flatMap((s) => s.rows).filter((r) => !r.base_red_repair);
 function trendsOf(shipped, baseline, today) {
   const all = shipped.flatMap((s) => s.rows);
-  const rows = all.filter((r) => !r.base_red_repair);
+  const rows = ticketsOnly(shipped);
   const first = rows.map((r) => r.day).sort()[0] ?? null;
+  const metrics = Object.fromEntries(Object.entries(METRICS).map(([k, m]) => [k, trend(m, rows, m.base(baseline), today, first, m.base_why?.(baseline) ?? null)]));
   return {
-    first_recorded: first,
-    metrics: Object.fromEntries(Object.entries(METRICS).map(([k, m]) => [k, trend(m, rows, m.base(baseline), today, first, m.base_why?.(baseline) ?? null)])),
+    first_recorded: first, metrics, cost_split: splitOf(rows, metrics.cost, today),
     coverage: { days: EVIDENCE_KEEP_DAYS, shipments: rows.length, admissions: shipped.reduce((n, s) => n + s.admissions, 0), repairs: repairSpend(all),
       gaps: shipped.flatMap((s) => s.gaps).sort((a, b) => (b.merged_at ?? '').localeCompare(a.merged_at ?? '')) },
   };
@@ -971,6 +1001,9 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
     if (own.error && own !== baseRead) shipErrors.push(own.error);
     return { repo: r.name, ...trendsOf([shipped[i]], own.base, today) };
   });
+  // Data quality again: the merged tickets' sessions in the worker logs against the usage ledger's.
+  const ledgerLines = holdInputs?.lines ?? (() => { try { return readLines(readUsageLog()); } catch { return []; } })();
+  const sessions = { all: matchSessions(ticketsOnly(shipped), ledgerLines), by_repo: Object.fromEntries(repos.map((r, i) => [r.name, matchSessions(ticketsOnly([shipped[i]]), ledgerLines)])) };
   const measured = repos.length && !repos.some((r) => r.enrol.auto) ? { days: EVIDENCE_KEEP_DAYS, pinned: pinnedList } : null;
   const trends = panel(every.coverage.shipments ? 'ok' : 'empty', { ...every, by_repo: byRepo, ...(measured ? { measured } : {}) }, [...errs(baseRead), ...shipErrors]);
 
@@ -1001,7 +1034,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), idle_work: idleWorkPanel(configured, root, configRoot, now, tz), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: { ...dataQuality, sessions }, trends, hold_hours: holdHoursPanel(repos, root, now, { ...holdInputs, lines: ledgerLines }), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), idle_work: idleWorkPanel(configured, root, configRoot, now, tz), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
 }
@@ -1011,11 +1044,11 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
 // repo's own in `by_repo`, by name. A red base's repair is no ticket of theirs.
 function holdHoursPanel(repos, root, now, inputs) {
   try {
-    const tickets = inputs?.tickets ?? ((slug) => repoTickets(slug));
+    const tickets = inputs.tickets ?? ((slug) => repoTickets(slug));
     const read = (fn, empty) => { try { return fn(); } catch { return empty; } };
     const held = repos.map((r) => ({ slug: r.slug, name: r.name, tickets: read(() => tickets(r.slug), []).filter((x) => !isBaseRedRepair(x)), ledger: read(() => parseLevers(r.items).on.includes('ledger'), false),
       asks: read(() => readAsks(fold(join(root, r.slug))), []), answered: answeredAsks(join(root, r.slug)) }));
-    const shared = { intervals: repoIntervals(root), lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), now };
+    const shared = { intervals: repoIntervals(root), lines: inputs.lines, now };
     const figures = holdFigures({ repos: held, ...shared });
     return panel(figures.shipped ? 'ok' : 'empty', { ...figures, by_repo: Object.fromEntries(held.map((r) => [r.name, holdFigures({ repos: [r], ...shared })])) });
   } catch (e) {

@@ -56,6 +56,17 @@ export const THREADS_QUERY = `query($owner:String!,$name:String!,$n:Int!){reposi
   comments(last:${COMMENTS_LAST}){nodes{id author{login __typename} body createdAt}}
   reviewThreads(first:100){nodes{${THREAD_NODE}}}}}}`;
 
+// The inline comments of the review with GraphQL node id `id` (gh pr view's `id`), as fix-tries.mjs
+// inlineFindings reads them: { comments }, or { comments: null, error }. gh(args) -> { ok, out }.
+export function readInline(gh, id) {
+  const query = 'query($id: ID!) { node(id: $id) { ... on PullRequestReview { comments(first: 100) { nodes { path line originalLine body } } } } }';
+  const r = gh(['api', 'graphql', '-f', `query=${query}`, '-f', `id=${id}`, '--jq', '.data.node.comments.nodes']);
+  let nodes;
+  try { nodes = r.ok ? JSON.parse(r.out) : null; } catch { nodes = null; }
+  if (Array.isArray(nodes)) return { comments: nodes.map((x) => ({ path: x.path, line: x.line ?? x.originalLine ?? null, body: x.body })) };
+  return { comments: null, error: r.ok ? 'gh api graphql returned no comments list' : r.out.split('\n').pop() };
+}
+
 // ---- a PR's THREADS_QUERY payload, kept on disk while the PR is unchanged ----
 // The pass and the merge driver share one file per PR, <cache dir>/review-threads/<owner>__<name>-<n>.json
 // (read-cache.mjs), keyed on the PR's head SHA and updatedAt as the caller's own status read gave them.

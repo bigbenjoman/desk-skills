@@ -564,5 +564,27 @@ out=$(HOME="$T/deps-home" PATH="$T/gh-out:$T/deps-bin:$PATH" "${BASH:-bash}" "$E
 check "DS-1746 AC3: a failed dependency check exits 1 before the clean clone, so nothing is copied" \
   '[ $rc -eq 1 ] && grep -q "MISS  gh is not signed in" <<< "$out" && grep -q "required tool(s) missing.*nothing was changed\.$" <<< "$out" && [ ! -e "$T/deps-home/.claude/desk/src" ] && ! grep -q "^RAN" <<< "$out"'
 
+# ---- DS-2008: an install by hand says when the macOS tests have not passed the commit ------------------
+# The real installer again, with desk's real scripts, and the templates they import, beside it. macos.sh
+# passes the commits in macos.passed.
+cp -R "$B/." "$E2/desk/bin/"; cp -R "$B/../templates" "$E2/desk/"
+printf '#!/bin/sh\ngrep -qx "$1" "%s/macos.passed" && echo success || echo none\n' "$T" > "$T/macos.sh"
+hand(){ HOME="$T/e2e-home" PATH="$T/deps-bin:$PATH" DESK_RELEASE_MACOS_CMD="sh $T/macos.sh" "${BASH:-bash}" "$E2/install.sh" </dev/null 2>&1; }
+ran(){ [ "$rc" -eq 0 ] && grep -q "^RAN $T/e2e-home/.claude/desk/src " <<< "$out"; }
+e2=$(git -C "$E2" rev-parse HEAD); e1=$(git -C "$E2" rev-parse HEAD~1)
+echo "$e1" > "$T/macos.passed"
+out=$(hand); rc=$?
+check "DS-2008 AC1: a commit the macOS tests have not passed gets one warning naming it and the newest they have, and installs" \
+  'ran && [ "$(grep -c "macOS tests" <<< "$out")" = 1 ] && grep -qx "  WARN  the macOS tests have not passed ${e2:0:12}, which is installed anyway; the newest commit they have passed is ${e1:0:12}" <<< "$out"'
+out=$(DESK_RELEASE_INSTALL=1 hand); rc=$?
+check "DS-2008 AC4: desk's own release prints nothing about them" 'ran && ! grep -q "macOS tests" <<< "$out"'
+echo "$e2" >> "$T/macos.passed"
+out=$(hand); rc=$?
+check "DS-2008 AC2: a commit they have passed prints nothing extra" 'ran && ! grep -q "macOS tests" <<< "$out"'
+# With no stand-in, gh answers with something other than the lane's runs.
+out=$(HOME="$T/e2e-home" PATH="$T/deps-bin:$PATH" "${BASH:-bash}" "$E2/install.sh" </dev/null 2>&1); rc=$?
+check "DS-2008 AC3: with GitHub unreadable it says they could not be checked, and installs" \
+  'ran && [ "$(grep -c "macOS tests" <<< "$out")" = 1 ] && grep -q "^  WARN  the macOS tests could not be checked on ${e2:0:12}, which is installed anyway: the macOS lane.s runs could not be read" <<< "$out"'
+
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
