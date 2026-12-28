@@ -5149,7 +5149,7 @@ function admitBaseRepair(key, was, closed, qB, note, after = null) {
   if (headWaits(key)) return;
   // Dropped first, so one that refuses leaves its round's files as they were.
   const dropped = closed && !isArchived(qB, key) ? qTry(['drop', key]) : { ok: true };
-  if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true };
+  if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true, held: true };
   else admitRepairAs(key, note, after);
 }
 // Repair ticket `key` for this red written and admitted: the spell's own, one after a merged repair
@@ -5179,11 +5179,11 @@ function replaceStalled(repair, second) {
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
   else if (d.exhausted) {
-    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true };
+    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true, held: true };
   } else if (d.follow) {
     const p = d.follow;
-    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}` };
-  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true };
+    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}`, held: true };
+  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true, held: true };
   return d;
 }
 // Whether repair `t`'s PR closed unmerged for good: not closed by the pass to reopen it for its CI.

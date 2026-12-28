@@ -3,6 +3,7 @@
 // carries them once the base reads green (../base-red-spells.mjs), so a long spell names what held it.
 import { cutText } from '../cut-text.mjs';
 import { STALL_MS } from './merge-stall.mjs';
+import { openRepairPr } from './repair-flaky.mjs';
 
 const prOf = (t) => t.result?.pr ?? t.draft_pr ?? null;
 
@@ -30,21 +31,25 @@ export function repairPause({ hold = null, moved = false, waiting = false, row =
 // `repair` is what became of the spell's repair (pass.mjs baseRedRepair), `rows` the batch's repair rows,
 // `start` the repair still waiting to start ({ key, why }, pass.mjs REPAIR_WAIT), `said` the driver's
 // record of each PR, `now` epoch ms. -> { key, step: 'start' | 'merge', why }, or null where nothing holds
-// it: its worker runs, or it merged and the base's next run is awaited.
+// it: its worker runs, or it merged and the pass says nothing keeps the next from starting.
 export function repairHold({ repair, rows = [], start = null, said = null, now }) {
   const t = rows.find((r) => r.key === (start?.key ?? repair?.key)) ?? null;
   const held = (step, why) => (why ? { key: t?.key ?? repair?.key ?? null, step, why: cutText(String(why).replace(/\s+/g, ' '), 300) } : null);
   const pr = t && prOf(t), step = pr != null ? 'merge' : 'start';
   if (start) return held(step, start.why);
-  // With no row, or one that merged, only the pass's own word says why no repair starts.
-  if (!t) return held('start', repair?.off ?? repair?.first ?? repair?.line ?? repair?.state ?? 'the pass admitted no repair');
-  if (t.merged_at) return repair?.needs ? held('start', repair.off ?? repair.line ?? repair.state) : null;
+  // The pass's own word on why no repair starts. A `state` is one only where the pass marks it `held`, or
+  // no row has one: any other says which repair it is, not what holds it.
+  const word = repair?.off ?? repair?.first ?? repair?.line ?? (repair?.held || !t ? repair?.state : null) ?? null;
+  if (!t) return held('start', word ?? 'the pass admitted no repair');
+  // Merged, or its PR closed: what keeps the base red now is whatever holds the next repair from starting.
+  const over = pr != null && openRepairPr(t) == null;
+  if (t.merged_at || (over && t.pr_status.state === 'MERGED')) return held('start', word);
+  if (over) return word ? held('start', word) : held('merge', `PR #${pr} is closed, not merged`);
   if (t.usage_paused) return held(step, 'its worker is paused at a usage limit');
   if (t.state === 'done' && pr != null) return held('merge', mergeWhy(t, pr, said, now));
-  if (['parked', 'failed', 'done'].includes(t.state)) {
-    // The pass's word where it says more than the state: the open PR followed in its place, or no third repair.
-    if (repair?.state && repair.state !== t.state) return held(step, repair.state);
-    return held(step, t.state === 'parked' ? `it is parked: ${t.park?.question ?? 'no question recorded'}` : t.state === 'failed' ? `it failed: ${t.failed?.why ?? 'no reason recorded'}` : 'it is done with no PR');
-  }
-  return null;
+  if (word) return held(step, word);
+  if (t.state === 'parked') return held(step, `it is parked: ${t.park?.question ?? 'no question recorded'}`);
+  if (t.state === 'failed') return held(step, `it failed: ${t.failed?.why ?? 'no reason recorded'}`);
+  if (t.state === 'done') return held(step, 'it is done with no PR');
+  return repair?.dead ? held(step, 'its worker has stopped making progress') : null;
 }

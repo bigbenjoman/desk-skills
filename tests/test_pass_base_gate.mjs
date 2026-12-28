@@ -398,7 +398,7 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('DS-1659 AC3 a cap ask not taken off keeps it from being cleared, not from being replaced',
     j([keepsBaseRed(['base_red=null'], { capDropFailed: true }), keepsBaseRed(rep, { capDropFailed: true })]), j([true, false]));
 
-  // DS-2074: what held the repair, and the time at a usage limit, on the spell's line.
+  // What held the repair, and the time at a usage limit, on the spell's line.
   const KEY = 'base-red-main-20261118113000';
   const row = (fields = {}) => ({ key: KEY, added_at: minsOn(1), state: 'triaged', ...fields });
   const read = (fields) => repairHold({ repair: { key: KEY, state: 'triaged' }, now: Date.parse(minsOn(60)), ...fields });
@@ -420,6 +420,18 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('DS-2074 AC2 a draft is held by why it stays one', read({ rows: [{ ...pr, pr_status: { pr: 901, isDraft: true }, undraft: { call: 'person', why: 'its review verdict is not clean (partial=1)' } }] })?.why,
     'PR #901 is a draft: its review verdict is not clean (partial=1)');
   t('DS-2074 AC2 one the driver has just merged is held by nothing', read({ rows: [pr], said: said('#901 MERGED (x)') }), null);
+  const words = (repair, fields) => { const h = read({ repair: { key: KEY, ...repair }, rows: [row({ state: 'done', result: { pr: 901 }, ...fields })] }); return h && [h.step, h.why]; };
+  const merged = { merged_at: minsOn(50) }, closedPr = { pr_status: { pr: 901, state: 'CLOSED', isDraft: true } };
+  t('DS-2074 AC1 after a merged repair, what keeps the next from starting is the hold',
+    j([words({ line: 'no second repair starts: waiting for a run that includes the repair' }, merged), words({ state: 'done' }, { pr_status: { pr: 901, state: 'MERGED' } })]),
+    j([['start', 'no second repair starts: waiting for a run that includes the repair'], null]));
+  t('DS-2074 AC1 a repair whose PR closed unmerged is held by what holds its replacement, else by the closed PR',
+    j([words({ first: 'its failed run is being re-run first' }, closedPr), words({ state: 'done with its PR #901 closed unmerged, so no third starts', needs: true, held: true }, closedPr), words({ state: 'done' }, closedPr)]),
+    j([['start', 'its failed run is being re-run first'], ['start', 'done with its PR #901 closed unmerged, so no third starts'], ['merge', 'PR #901 is closed, not merged']]));
+  const running = { state: 'running', result: null };
+  t('DS-2074 AC1 a running repair is held only where the pass says it stalled, never by the words that say which repair it is',
+    j([words({ state: 'running, the second repair of this red' }, running), words({ state: 'running with no output, so open PR #7 is followed', held: true }, running), words({ state: 'running, the repair of an earlier red', dead: true }, running)]),
+    j([null, ['start', 'running with no output, so open PR #7 is followed'], ['start', 'its worker has stopped making progress']]));
 
   const step = (recorded, at, fields = {}) => recordOf(decide({ recorded, at: minsOn(at), repair: KEY, ...fields })) ?? recorded;
   const h1 = step(null, 5, { repairRows: [row()], hold: startHold });
