@@ -444,10 +444,13 @@ import {
   outsideWait,
 } from './outside-blocker.mjs';
 import {
+  changeRange,
+  changeWords,
+} from './page-words.mjs';
+import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
 } from './park-cause.mjs';
-import { changeRange, changeWords } from './page-words.mjs';
 import * as PM from './pass-metrics.mjs';
 import {
   heldHoldOf,
