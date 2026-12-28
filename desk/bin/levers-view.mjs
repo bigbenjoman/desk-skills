@@ -37,7 +37,7 @@ import { HOME, BATCHES_DIR, codingPinOf, configuredRepos, deskConfigRoot, isNone
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, armOn, decideChoices, drawWords, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, stopsArms, trialArms, trialValues, unassignableText } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, BALANCED_TIME, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, armOn, decideChoices, drawWords, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, stopsArms, trialArms, trialValues, unassignableText } from './lever-registry.mjs';
 import { parseBaseline, resultsPath } from './bench-report.mjs';
 import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
@@ -143,6 +143,11 @@ export function timeView(t, minN) {
     hours: t.hours ?? null, excluded: t.n?.excluded ?? null };
   if (n == null || n < minN) return { ...out, verdict: null, label: tooEarly(n, minN) };
   if (lo == null || hi == null) return { ...out, verdict: null, label: 'no interval recorded' };
+  // An estimate on the balanced time test (levers-evaluate.mjs timeEstimate) is worded by its probability of being slower.
+  if (t.test === 'balanced') {
+    if (t.p_slower == null) return { ...out, verdict: null, label: 'no interval recorded' };
+    return t.p_slower >= BALANCED_TIME.probability ? { ...out, verdict: 'likely_slower', label: `likely over ${Math.round((margin - 1) * 100)}% slower` } : { ...out, verdict: 'not_likely_slower', label: `not shown to be over ${Math.round((margin - 1) * 100)}% slower` };
+  }
   return hi < margin ? { ...out, verdict: 'not_slower', label: 'no slower than off' } : { ...out, verdict: 'cant_rule_out_slower', label: "can't rule out slower" };
 }
 
