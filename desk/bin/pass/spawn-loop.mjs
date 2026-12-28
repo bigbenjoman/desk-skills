@@ -130,13 +130,13 @@ export function* decideSpawn(s) {
   // (merged, closed, or moved past its head) is ended first, as at any spawn, and abandons nothing. A
   // conflict try whose session was recorded abandoned after a fix try was sent there has no wait
   // (pass/shared.mjs cloudArchiveWait): a push from the old session before its new writer starts is
-  // reported as a push after an end is (pass.mjs lateCloudPush), and one after is watched for and
-  // reported too (pass.mjs abandonedPushed), never overwritten (a new session leases its pushes; a
+  // reported as a push after an end is (cloud-ended-run.mjs lateCloudPush), and one after is watched for and
+  // reported too (cloud-ended-run.mjs abandonedPushed), never overwritten (a new session leases its pushes; a
   // local worker never forces one).
   // Past ARCHIVE_WAIT_LOCAL_MS (DS-1296), a try that may run here takes a local slot instead: the
   // session stays on needs-you's archive list, but no longer holds the try. Its PR's head is recorded
   // as the head it was given up at first (`archive-watch`, cloud.abandoned_head), so its late push is
-  // reported and watched for as any abandoned session's is (pass.mjs lateCloudPush, abandonedPushed).
+  // reported and watched for as any abandoned session's is (cloud-ended-run.mjs).
   let archiveHere = null;
   if (s.archiveWait) {
     if (yield { type: 'fix-try-stale', key }) return yield { ...skip, why: STALE_WHY };
