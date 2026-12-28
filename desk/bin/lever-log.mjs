@@ -15,7 +15,7 @@ import { withDirLock } from './dir-lock.mjs';
 import { KEPT_STATES, REGISTRY, REASON_CODES, stopsArms } from './lever-registry.mjs';
 
 export const VERSION = 1;
-export const KINDS = Object.freeze(['assign', 'transition', 'trip', 'ramp', 'override', 'freeze', 'thaw', 'row_change', 'fp_reset', 'evidence_incomplete', 'audit', 'audit_deferred', 'needs_you', 'pair', 'recount', 'arm_stop', 'arm_clear']);
+export const KINDS = Object.freeze(['assign', 'transition', 'trip', 'ramp', 'override', 'freeze', 'thaw', 'row_change', 'fp_reset', 'evidence_incomplete', 'audit', 'audit_deferred', 'needs_you', 'pair', 'recount', 'arm_stop', 'arm_clear', 'replay', 'approval']);
 // The kinds that change one lever's state, and whether `e` is such a change (of `lever`, when given).
 export const STATE_KINDS = Object.freeze(['transition', 'override', 'trip']);
 export const isStateChange = (e, lever) => STATE_KINDS.includes(e?.kind) && e.to != null && (lever === undefined || e.lever === lever);
@@ -89,6 +89,15 @@ function check(event, registry = REGISTRY) {
     const l = registry[event.lever];
     if (!stopsArms(l) || event.arm === l.baseline || !l.values.includes(event.arm)) {
       throw new LeverLogError(`lever-log: an ${kind} event needs "arm", one of the values but the baseline of a lever that stops arms alone`);
+    }
+  }
+  // A reviewer's replay on two models, and Ben's approval of the value it was run for (light-reviewers.mjs).
+  if (kind === 'replay' || kind === 'approval') {
+    if (!registry[event.lever].values?.includes(event.value)) throw new LeverLogError(`lever-log: a ${kind} event needs "value", one of ${event.lever}'s values`);
+    if (kind === 'approval' && event.actor !== BY_HAND) throw new LeverLogError(`lever-log: an approval is ${BY_HAND}'s own, not ${event.actor}'s`);
+    if (kind === 'replay') {
+      for (const key of ['reviewer', 'instructions', 'effort', 'refuter', 'evidence_file']) need(key);
+      if (typeof event.passed !== 'boolean') throw new LeverLogError('lever-log: a replay event needs "passed", true or false');
     }
   }
   if (event.at != null && Number.isNaN(Date.parse(event.at))) throw new LeverLogError(`lever-log: at "${event.at}" is not a date`);
