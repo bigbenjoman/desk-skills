@@ -930,6 +930,10 @@ import {
   withFlakyNote,
 } from './pass/repair-flaky.mjs';
 import {
+  repairHold,
+  repairPause,
+} from './pass/repair-holds.mjs';
+import {
   noteFlakyPr,
   noteFlakyTicket,
   supersededRead,
@@ -5145,7 +5149,7 @@ function admitBaseRepair(key, was, closed, qB, note, after = null) {
   if (headWaits(key)) return;
   // Dropped first, so one that refuses leaves its round's files as they were.
   const dropped = closed && !isArchived(qB, key) ? qTry(['drop', key]) : { ok: true };
-  if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true };
+  if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true, held: true };
   else admitRepairAs(key, note, after);
 }
 // Repair ticket `key` for this red written and admitted: the spell's own, one after a merged repair
@@ -5175,11 +5179,11 @@ function replaceStalled(repair, second) {
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
   else if (d.exhausted) {
-    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true };
+    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true, held: true };
   } else if (d.follow) {
     const p = d.follow;
-    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}` };
-  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true };
+    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}`, held: true };
+  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true, held: true };
   return d;
 }
 // Whether repair `t`'s PR closed unmerged for good: not closed by the pass to reopen it for its CI.
@@ -7704,7 +7708,8 @@ const REPAIR_WAIT = (() => {
   if (!BASE_RED) return null;
   const t = Object.values(fresh.tickets).find((x) => isBaseRedRepair(x) && ['queued', 'triaged'].includes(x.state) && !runningKeys.has(x.key));
   if (!t) return null;
-  const why = REPAIR_HELD.get(t.key)
+  // A start the loop gave it that did not run (a limit, the memory share, a refused login) says why itself.
+  const why = REPAIR_HELD.get(t.key) ?? CTX.turnedBack[t.key] ?? DEC.startLost(t)
     ?? (softStop && spawnable.includes(t) ? 'the pass ran out of time before it reached it' : null)
     ?? (t.state === 'queued' ? 'it is queued, not yet admitted' : null)
     ?? ((t.open_questions ?? 0) > 0 ? `it has ${t.open_questions} open question(s)` : null)
@@ -10053,16 +10058,22 @@ let baseRedNotice = null;
 let capDropFailed = false, spellFailed = false;
 {
   const kept = readBaseRed(STATE);
+  const repairStands = (qx) => {
+    const rows = Object.values(everyTicket(qx)).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH));
+    return { repairRows: rows, hold: BASE_RED ? repairHold({ repair: baseRedRepair, rows, start: REPAIR_WAIT, said: driverSaid(DRIVER_DIR), now: Date.parse(PASS_AT) }) : null,
+      pause: repairPause({ hold: USAGE_HOLD || usageStop ? qx.usage_hold ?? {} : null, moved: !!CHAIN, waiting: !!REPAIR_WAIT, row: rows.find((x) => x.usage_paused && !x.merged_at) }) };
+  };
   runPhase({
     name: 'red base',
     snapshot: () => ({
+      ...repairStands(queue()),
       recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
       liveRepair: !!BASE_RED && baseRedLive(),
       capAsks: capAsksOf(queue().tickets, readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH))),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
-      repairStart: REPAIR_WAIT, repairRows: Object.values(everyTicket(queue())).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH)),
+      repairStart: REPAIR_WAIT,
       at: PASS_AT, dry: DRY, greenRead: BASE_RED ? spellGreenAfter(E.repoStateOf(STATE), BASE_RED.branch, BASE_RED.since, PASS_AT) : null, readNow: BASE_NOW?.state ?? null,
     }),
     decide: decideBaseRed,
