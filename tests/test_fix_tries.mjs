@@ -184,6 +184,16 @@ t('AC2 not before the last rerun has had its gap', fixCall(tk(), both, ctx({ coo
 t('issue-1747 nothing reruns: requeued before any rerun', fixCall(tk(), both, ctx({ rerunsRun: false, reruns: () => 0, cooledDown: false }))?.call, 'requeue');
 t('issue-1747 nothing reruns: still not while a check still runs', fixCall(tk(), pr([...both.checks, { name: 'e2e', status: 'in_progress', conclusion: null }]), ctx({ rerunsRun: false, reruns: () => 0 })), null);
 t('issue-1747 a driver that reruns: still waits for its reruns', fixCall(tk(), both, ctx({ rerunsRun: true, reruns: () => 0 })), null);
+// DS-2059: a second rerun skipped at this head (rerun-skips-<n>-<sha>) leaves none to wait for.
+{
+  const once = (skipped) => ctx({ rerunsRun: true, reruns: () => 1, rerunSkipped: (n) => skipped.includes(n) });
+  const c = fixCall(tk(), both, once(['Backend tests', 'Lint']));
+  t('DS-2059 AC5 after a skip the repair rules send its fix try, with one rerun made', `${c?.call} ${c?.fix.try}/${c?.fix.of}`, 'requeue 1/2');
+  const brief = fixBrief(tk({ fix: c.fix }));
+  t('DS-2059 AC5 its brief says one rerun was made, not two', `${brief.includes("the merge driver's rerun, which failed the same way as the first run")} ${brief.includes('two reruns')}`, 'true false');
+  t('DS-2059 a red check the skip does not cover is still waited for', fixCall(tk(), both, once(['Lint'])), null);
+  t('DS-2059 so is a check still running', fixCall(tk(), pr([...both.checks, { name: 'e2e', status: 'in_progress', conclusion: null }]), once(['Backend tests', 'Lint'])), null);
+}
 // DS-1934: a red the merge driver found no rerun can change (`no_rerun` at this head) waits on none.
 {
   const OVER = 'desk/bin/pass.mjs is 10524 lines, over its recorded 10520';

@@ -42,9 +42,10 @@
 //   <root>/<slug>/closed.json      { prs: { <n>: { value, fetched_at, source, fingerprint } } }: PRs fetched
 //                                  on request that are closed or merged (value null: GitHub has no such PR)
 //   <root>/<slug>/seq              the repo's sequence number, bumped on every change to its PRs
-//   <root>/requests/<slug>@<n>.json  { slug, number, at, why[, display] }: fetch PR <n> again, for a copy
-//                                  fetched at or after `at`; one file a PR, so requests made before the
-//                                  daemon serves it are one fetch; `display` when asked only to show it
+//   <root>/requests/<slug>@<n>.json  { slug, number, at, why[, display][, aged] }: fetch PR <n> again, for a
+//                                  copy fetched at or after `at`; one file a PR, so requests made before the
+//                                  daemon serves it are one fetch; `display` when asked only to show it,
+//                                  `aged` when asked only because the stored copy is old
 //
 // <root> is ~/.claude/desk/state/github (DESK_MIRROR_DIR overrides it). Every file is written whole
 // through a temporary file and a rename, so a reader never sees half of one, and a write that fails
@@ -111,15 +112,16 @@ const withRequest = (slug, number, root, fn) => {
 };
 // Asks the daemon to fetch PR `number` again, for a copy fetched at or after `at` (an ISO time). A
 // request already waiting stays one request, for the later of the two times. `display` marks one asked
-// only to show the PR, which waits while its bucket is below the reserve (mirror.mjs); a request is for
-// display only while every ask it joins is. -> the request now waiting
-export function writeRequest(slug, number, { at, why, display = false }, root = mirrorRoot()) {
+// only to show the PR, which waits while its bucket is below the reserve (mirror.mjs), and `aged` one
+// asked only because the stored copy is old, which waits then and while the repo's hourly budget is
+// spent; a request is either only while every ask it joins is. -> the request now waiting
+export function writeRequest(slug, number, { at, why, display = false, aged = false }, root = mirrorRoot()) {
   return withRequest(slug, number, root, () => {
     const was = readRequest(slug, number, root);
-    const shown = !!display && (!was || was.display === true);
-    if (was && Date.parse(was.at) >= Date.parse(at) && (!was.display || shown)) return was;
+    const shown = !!display && (!was || was.display === true), old = !!aged && (!was || was.aged === true);
+    if (was && Date.parse(was.at) >= Date.parse(at) && (!was.display || shown) && (!was.aged || old)) return was;
     const later = was && Date.parse(was.at) >= Date.parse(at) ? was : { at, why };
-    const r = { slug, number: Number(number), at: later.at, why: later.why, ...(shown ? { display: true } : {}) };
+    const r = { slug, number: Number(number), at: later.at, why: later.why, ...(shown ? { display: true } : {}), ...(old ? { aged: true } : {}) };
     writeJsonAtomic(requestFile(slug, number, root), r);
     return r;
   });

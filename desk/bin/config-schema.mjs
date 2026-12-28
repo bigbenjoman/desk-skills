@@ -1097,6 +1097,7 @@ export const ROWS = Object.freeze([
   v('review-round-change', '3b', 'Review tries: only on a change', 'off-report-on', 'report', dflt('report')),
   v('fix-repeat-stop', '3b', 'Stop a repeated fix try', 'off-report-on', 'report', dflt('report')),
   v('fix-shared-cause', '3b', 'Shared cause in a second repair', 'on-off', 'on', behaviour('fix-shared-cause')),
+  v('second-rerun-skip', '3b', 'Skip a second rerun that would repeat', 'off-report-on', 'report', dflt('report')),
   v('fix-try-wake', '3b', 'Fix try: wake its batch', 'on-off', 'on', behaviour('fix-try-wake')),
   v('route-hold', '3b', 'Hold a refused route', 'off-report-on', 'on', dflt('on')),
   v('settle-adopt-pr', '3b', 'Settle: adopt the containing PR', 'off-shadow-on', 'shadow', dflt('off')),

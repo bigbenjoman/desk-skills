@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { migrate, classify, ticketState, foldersOn, mergedReader, readerOf, MERGED_LIMIT, RETIRE_DAYS, BODY_LIMIT, exitOf } from '../desk/bin/design-migrate.mjs';
+import { migrate, openDeletePr, classify,ticketState, foldersOn, mergedReader, readerOf, MERGED_LIMIT, RETIRE_DAYS, BODY_LIMIT, exitOf } from '../desk/bin/design-migrate.mjs';
 import { checkCopy, collect, designsOnRefs, snapshotReader } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
@@ -416,6 +416,18 @@ const FILLED = join(T, 'filled');
 
 // checkCopy in a browser: a missing local file fails it naming the file; a remote load is refused,
 // not counted.
+// ---- a delete PR opens with §4 Ticketless PR label where the row is set
+{
+  const calls = [], notes = [];
+  const gh = (refuse) => (args, opts) => { calls.push([args, opts?.input]); if (refuse === 'late' && args[1] === 'list') return { ok: true, out: JSON.stringify([{ number: 53, url: 'https://github.com/acme/w/pull/53' }]) }; return refuse && args.includes('--label') ? { ok: false, out: `could not add label: '${args.at(-1)}' not found` } : { ok: args[1] === 'create', out: args[1] === 'create' ? 'https://github.com/acme/w/pull/52\n' : '' }; };
+  const open = (waiver, refuse) => { calls.length = 0; notes.length = 0; return openDeletePr('acme/w', { base: 'main', head: 'desk-design-migrate/main', title: 'T', body: 'B', say: (l) => notes.push(l) }, { waiver, run: gh(refuse) }); };
+  t('DS-2018 AC8 with the row set the delete PR opens as a draft with that label', `${open({ label: 'no-jira' })} ${calls.length} ${calls[0][0].slice(-2).join(' ')} ${calls[0][0].includes('--draft')} ${calls[0][1]}`, '52 1 --label no-jira true B');
+  t('DS-2018 AC8 with no row it opens with none', `${open(null)} ${calls[0][0].includes('--label')}`, '52 false');
+  t('DS-2018 AC8 a label the repo does not have never keeps it from opening, and the run says so', `${open({ label: 'gone' }, true)} ${/^label: gh pr create refused §4 Ticketless PR label gone/.test(notes[0])}`, '52 true');
+  t('DS-2018 AC8 one gh opened though it failed is found by its branch in that repo, and not opened twice',
+    `${open({ label: 'gone' }, 'late')} ${calls.map(([a]) => a[1]).join(',')} ${calls[1][0].join(' ')}`, '53 create,list pr list --head desk-design-migrate/main --state open --json number,url --repo acme/w');
+}
+
 const pw = findPlaywright();
 if (!pw.entry) console.log(`SKIP checkCopy in a browser: no desk Playwright (tried ${pw.tried.join(', ')})`);
 else {

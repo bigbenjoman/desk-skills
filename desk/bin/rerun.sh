@@ -11,7 +11,8 @@
 #
 # Reruns per check per head: at most RERUNS_MAX tried, RERUN_COOLDOWN seconds apart. reruns-<n>-<sha>
 # lists every check a rerun was tried for, reruns-ok-<n>-<sha> only those GitHub accepted.
-# fix-tries.mjs holds the same two numbers for the pass.
+# fix-tries.mjs holds the same two numbers for the pass. second-rerun.mjs records what each attempt came to
+# and weighs the second rerun; rerun-skips-<n>-<sha> lists the checks whose second one it skipped.
 RERUNS_MAX=2; RERUN_COOLDOWN=720
 reruns_at(){ grep -cxF "$3" "$SD/reruns${4:+-$4}-$1-$2" 2>/dev/null || true; }   # reruns_at <n> <sha> <check> [ok]
 RERUN_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,8 +40,35 @@ preview_unit(){ # preview_unit <n> <state> <what it does>
   esac
 }
 
+# Records the attempts of PR <n>'s accepted reruns that have finished, while one is still watched.
+record_reruns(){ # record_reruns <n>
+  local f
+  for f in "$SD/rerun-watch-$1-"*; do
+    [ -e "$f" ] || return 0
+    node "$RERUN_BIN/second-rerun.mjs" record "$SD" "$REPO" "$1" >/dev/null 2>&1 || true
+    return 0
+  done
+}
+# Whether the second rerun of the red checks is skipped (config §3b "Skip a second rerun that would
+# repeat"): 0 where each failed the same way in every attempt and the row is on. Anything unread reruns.
+second_skipped(){ # second_skipped <n> <sha> <red checks, a line each: name, tab, run id>
+  local said rc=0
+  said=$(printf '%s\n' "$3" | node "$RERUN_BIN/second-rerun.mjs" weigh "$SD" "$REPO" "$1" "$2" 2>/dev/null) || rc=$?
+  case "$rc" in
+    0) log "#$1 red at ${2:0:9} on what its first rerun repeated: $said — no rerun; the pass sends it to a fix worker, or reports it stuck"; return 0 ;;
+    3) log "#$1 at ${2:0:9}: its second rerun would be skipped with the config row on: $said — rerunning as before" ;;
+    *) [ -z "$said" ] || log "#$1 at ${2:0:9}: its second rerun goes ahead: $said" ;;
+  esac
+  return 1
+}
+
+# The gate's red checks but its §4 State checks, one a line: the name, a tab and its run id.
+red_runs(){ # red_runs <gate json>
+  printf '%s' "$1" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")'
+}
+
 rerun(){ # rerun <n> <sha> <gate json>
-  local g="$3" full pend ids jobs jid names rid name cnt cd_file now last all_ok=1 ok="" st states
+  local g="$3" full pend ids jobs jid names rid name cnt cd_file now last all_ok=1 ok="" st states reds skipped="" first="" watch
   # A §4 State check reads the PR's reviews, approvals or title, so a rerun fails the same way: each is
   # logged with why, and never rerun, counted or cooled down for.
   states=$(printf '%s' "$g" | jq -r '.gate.stateFailing[]? | "\"\(.name)\" failed (\(if .kind then "\(.kind) " else "" end)state)\(if .why then ": \(.why)" else "" end) — a state check: a rerun reads the same PR state, so \(if .rerunWith then "it is not rerun for itself, though rerunning run \(.rerunWith) for the check beside it reruns it too" else "it is not rerun" end)"')
@@ -55,19 +83,26 @@ EOF_STATE
   [ "$RERUN_PERM" = yes ] || { log "#$1 red at ${2:0:9} — config §3 ci-rerun is $RERUN_PERM, so not rerunning; report it"; return; }
   pend=$(printf '%s' "$g" | jq -r '.gate.pending | length')
   [ "$pend" = 0 ] || { log "#$1 red, but $pend check(s) still running — waiting for them before any rerun"; return; }
+  record_reruns "$1"
   ids=$(printf '%s' "$g" | jq -r '.gate.failedRuns[]?')
   jobs=$(printf '%s' "$g" | jq -r '.gate.failedJobs[]? | "\(.runId)\t\(.jobId)\t\(.name)\t\(.why // "not the run, which holds a red state check")"')
   [ -n "$ids" ] || [ -n "$jobs" ] || { log "#$1 red with nothing a rerun could fix ($(printf '%s' "$g" | jq -r '.gate.reasons[:2] | join("; ")')) — report it"; return; }
   # At most twice per check per head: a check red after two reruns is red, not flaky.
+  [ -s "$SD/rerun-skips-$1-$2" ] && skipped=1
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     cnt=$(reruns_at "$1" "$2" "$name")
     if [ "${cnt:-0}" -ge "$RERUNS_MAX" ]; then log "#$1 \"$name\" still red after $RERUNS_MAX reruns at ${2:0:9} — not rerunning again; the pass sends it to a fix worker, or reports it stuck"; return; fi
+    [ "${cnt:-0}" -gt 0 ] || first=1
+    grep -qxF "$name" "$SD/rerun-skips-$1-$2" 2>/dev/null || skipped=""
   done <<EOF_NAMES
 $names
 EOF_NAMES
+  [ -z "$skipped" ] || { log "#$1 red at ${2:0:9} on what its first rerun repeated — no rerun; the pass sends it to a fix worker, or reports it stuck"; return; }
   cd_file="$SD/cooldown-$1"; now=$(date +%s); last=$(cat "$cd_file" 2>/dev/null || echo 0)
   if [ $((now - last)) -lt "$RERUN_COOLDOWN" ]; then log "#$1 red, cooling down ($(( (RERUN_COOLDOWN - (now - last)) / 60 ))m left)"; return; fi
+  reds=$(red_runs "$g")
+  if [ -z "$first" ] && second_skipped "$1" "$2" "$reds"; then return; fi
   # The merge driver, deciding on the GitHub mirror's copy, reads the PR live once first (merge-driver-lib.sh
   # write_confirm): the reruns wait while it is at another head or a check to rerun no longer failed. The
   # pass, which runs this file, has no such read here.
@@ -113,6 +148,15 @@ EOF_JOBS
     # The merge driver tells the GitHub mirror of the reruns, so its next read shows them running.
     if declare -F mirror_note >/dev/null; then mirror_note "$1"; fi
     printf '%s\n' "$ok" >> "$SD/reruns-ok-$1-$2"
+    # The accepted checks, each with its run, for second-rerun.mjs to record the attempt begun since $now.
+    watch="$SD/rerun-watch-$1-$2-$now"
+    while IFS=$'\t' read -r name rid; do
+      [ -n "$rid" ] && printf '%s\n' "$ok" | grep -qxF "$name" || continue
+      printf '%s\t%s\n' "$rid" "$name"
+    done > "$watch.new" <<EOF_WATCH
+$reds
+EOF_WATCH
+    if [ -s "$watch.new" ]; then mv "$watch.new" "$watch"; else rm -f "$watch.new"; fi
     # Under config §3 standing-ci-rerun yes, listed under Taken for you (standing.mjs); never stops the rerun.
     node "$RERUN_BIN/standing.mjs" taken ci-rerun "reran $(printf '%s' "$ok" | paste -sd ',' - | sed 's/,/, /g') on #$1 at ${2:0:9}" --pr "$1" >/dev/null 2>&1 || true
   fi
