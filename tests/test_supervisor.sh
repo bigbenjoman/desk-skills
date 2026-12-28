@@ -155,6 +155,26 @@ for lock in supervisor.lock orchestrator.lock; do
 done
 check "a finished run releases its lock" '[ ! -f "$T/state/supervisor.lock" ]'
 
+# ---- A pass killed at its limit is recorded, and its batch passes again before the pages refresh
+# The refresh says how many passes had begun when it ran.
+cp "$T/bin/unblock-refresh.mjs" "$T/unblock-refresh.saved"
+cat > "$T/bin/unblock-refresh.mjs" <<EOF
+import { appendFileSync, readFileSync } from 'node:fs';
+appendFileSync('$T/refresh.at', \`\${readFileSync('$T/pass.calls', 'utf8').trim().split('\\n').length}\\n\`);
+console.log(JSON.stringify({ ran: false, why: 'up_to_date' }));
+EOF
+before=$(count "$T/pass.calls"); rm -f "$T/state/passes.jsonl" "$T/refresh.at"; echo 1 > "$T/pass.hangs"
+out=$(DESK_PASS_TIMEOUT_MS=9000 tick)
+check "DS-2052 AC5: a new pass begins after a killed one, before the pages refresh" '[ "$(count "$T/pass.calls")" = $((before + 2)) ] && [ "$(cat "$T/refresh.at")" = $((before + 2)) ]'
+check "DS-2052 AC4: the killed pass has its line in passes.jsonl, with the time each step took and the step it was in" \
+  '[ "$(count "$T/state/passes.jsonl")" = 1 ] && jq -e ".killed and .killed_in == \"spawn loop\" and .phases.liveness == 100 and .phases[\"spawn loop\"] > 1000 and .repo == \"acme__widgets\" and ((.phases | add) - .duration_ms | fabs) < 50" "$T/state/passes.jsonl" >/dev/null'
+check "DS-2052 AC4: the log says the step it was killed in" 'grep -qF "pass.mjs timed out after 0.15 minutes, in its \"spawn loop\" step" "$LOG"'
+before=$(count "$T/pass.calls"); rm -f "$T/refresh.at"; printf '1\n2\n' > "$T/pass.hangs"
+out=$(DESK_PASS_TIMEOUT_MS=9000 tick)
+check "DS-2052 AC5: a batch killed twice in a round waits for the next one, and the pages refresh" '[ "$(count "$T/pass.calls")" = $((before + 2)) ] && [ -s "$T/refresh.at" ] && [ ! -e "$T/pass.hangs" ]'
+mv "$T/unblock-refresh.saved" "$T/bin/unblock-refresh.mjs"; rm -f "$T/state/passes.jsonl" "$T/state/pass-progress.json"
+out=$(tick); rm -f "$T/notify.calls"
+
 # ---- DS-695: a worker's exit file wakes a tick, which consumes it -----------------------------------
 # old <file>: an exit file written before any round now starts. No gap between rounds here but where set.
 old(){ printf '{}\n' > "$EX/$1"; touch -t 202001010000 "$EX/$1"; }
@@ -281,6 +301,39 @@ out=$(tick)
 handed_reg 2026-12-04T10:00:00.000Z; out=$(tick)
 check "DS-209 AC2: the same ticket handed on again by a later run sends no second notification" '[ "$(count "$T/notify.calls")" = 6 ]'
 rm -f "$T/state/intake.json"; verdict "$NOTHING"; out=$(tick)
+
+# ---- DS-2007: an investigation that started no work is pushed once, as the tick settles it -----------
+# sreg <id>...: the watcher's register with an investigator started for each, long gone; sres <id> <json>: its result.
+sreg(){ local i o=""; for i in "$@"; do o="$o\"$i\":{\"at\":\"2026-12-27T09:00:00.000Z\",\"outcome\":\"investigated\",\"started_at\":\"2026-12-27T09:00:00.000Z\",\"issue\":{\"short_id\":\"WEB-$i\",\"title\":\"Boom $i\",\"permalink\":\"https://acme.sentry.io/issues/$i/\"}},"; done
+  printf '{"last_poll":null,"issues":{%s}}\n' "${o%,}" > "$T/state/sentry.json"; }
+sres(){ mkdir -p "$T/state/investigators"; printf '%s\n' "$2" > "$T/state/investigators/$1.result.json"; }
+NONE='{"done":true,"result":"no cause","reason":"a crawler","summary":"no actionable cause, nothing filed: a crawler","digest":"no actionable cause, nothing filed: a crawler","ended_at":"2026-12-27T09:05:00.000Z"}'
+base=$(count "$T/notify.calls")
+sreg 21; sres 21 "$NONE"
+touch "$T/notify.fails"; out=$(tick); rm -f "$T/notify.fails"
+check "DS-2007 AC4: a send that failed is logged and not recorded as sent" '[ "$(count "$T/notify.calls")" = "$base" ] && grep -q "^sentry: notification: failed .* for WEB-21; the next tick tries again" "$LOG"'
+out=$(tick)
+check "DS-2007 AC1: the next tick sends one notification naming the Sentry issue and why" '[ "$(count "$T/notify.calls")" = $((base + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|desk: acme__widgets|Sentry WEB-21 \"Boom 21\" was investigated and no work started: no actionable cause, nothing filed: a crawler|$"'
+check "DS-2007 AC1: the digest still lists it" 'node --input-type=module -e "import { handedBySentry } from \"$B/sentry-watch.mjs\"; process.exit(handedBySentry(\"$T/state\").some((h) => h.ticket === \"WEB-21\") ? 0 : 1)"'
+out=$(tick); out=$(tick)
+check "DS-2007 AC4: later ticks send nothing more" '[ "$(count "$T/notify.calls")" = $((base + 1)) ]'
+# unadmitted <ticket> <why>: the result of a Bug filed and not admitted.
+unadmitted(){ printf '{"done":true,"result":"filed","ticket":"%s","admitted":false,"summary":"filed %s, but the push did not admit it: %s","digest":"d","ended_at":"2026-12-27T09:05:00.000Z"}' "$1" "$1" "$2"; }
+# exped <ticket> <Sentry short id>: intake's register with the Bug handed on, carrying the expedite label.
+exped(){ printf '{"last_run":null,"tickets":{"%s":{"at":"2026-12-27T09:04:00.000Z","outcome":"handed","text":"size XL","expedited":true,"summary":"Cart throws (Sentry %s)"}}}\n' "$1" "$2" > "$T/state/intake.json"; }
+sreg 22; sres 22 "$(unadmitted DS-77 'size XL')"; out=$(tick); out=$(tick)
+check "DS-2007 AC2: a Bug not admitted, in a repo with no expedite label, is one notification naming the issue, the ticket and why" '[ "$(count "$T/notify.calls")" = $((base + 2)) ] && tail -1 "$T/notify.calls" | grep -q "Sentry WEB-22 .*filed DS-77, but the push did not admit it: size XL|$"'
+exped DS-77 WEB-22; out=$(tick)
+check "DS-2007 AC3: that Bug handed on expedited afterwards sends no second notification" '[ "$(count "$T/notify.calls")" = $((base + 2)) ]'
+sreg 23; sres 23 "$(unadmitted DS-78 'size XL')"; exped DS-78 WEB-23; out=$(tick); out=$(tick)
+check "DS-2007 AC3: both paths seeing one Bug in the same tick send one notification, naming the issue, the ticket and why" '[ "$(count "$T/notify.calls")" = $((base + 3)) ] && tail -1 "$T/notify.calls" | grep -q "|DS-78 \"Cart throws (Sentry WEB-23)\" is expedited .*: size XL|$"'
+rm -f "$T/state/intake.json"; out=$(tick)
+check "DS-2007 AC3: nor once the expedited hand-off has left intake's register" '[ "$(count "$T/notify.calls")" = $((base + 3)) ]'
+sreg 24 25; sres 24 '{"done":true,"result":"filed","ticket":"DS-79","admitted":true,"summary":"filed DS-79 at P2 and pushed it"}'; sres 25 '{"done":true,"result":"existing","ticket":"DS-5","summary":"already raised as DS-5"}'
+node -e 'const fs = require("fs"), f = process.argv[1], r = JSON.parse(fs.readFileSync(f, "utf8")); r.issues["26"] = { at: "x", outcome: "capped", handed_at: "x", why: "cap", issue: { short_id: "WEB-26" } }; r.issues["27"] = { ...r.issues["25"], result: "no cause", digest: "d", ended_at: "x" }; fs.writeFileSync(f, JSON.stringify(r))' "$T/state/sentry.json"
+out=$(tick)
+check "DS-2007 AC5: an admitted Bug, an issue already ticketed, one capped, and one settled before this shipped send nothing" '[ "$(count "$T/notify.calls")" = $((base + 3)) ] && grep -q "WEB-24 investigated: filed DS-79" "$LOG" && grep -q "WEB-25 investigated: already raised" "$LOG"'
+rm -rf "$T/state/sentry.json" "$T/state/sentry-pushed.json" "$T/state/investigators"; out=$(tick)
 
 # ---- DS-736: Desk.app shows them while it runs, and Settings · Notifications -------------------
 # The heartbeat names this shell ($$), which is alive; Desk's preferences sit where Electron keeps them.

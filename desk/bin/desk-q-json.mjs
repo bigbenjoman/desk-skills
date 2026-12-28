@@ -8,6 +8,7 @@ import {
   routedOpen,
 } from './batch-state.mjs';
 import { machineCap } from './borrow.mjs';
+import { buildObjects } from './build-memo.mjs';
 import {
   chargesByName,
   forCosts,
@@ -29,7 +30,7 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import { passCap } from './desk-q-cap.mjs';
-import { parseHoldNote } from './desk-q-merge-holds.mjs';
+import { mergeNote, parseHoldNote } from './desk-q-merge-holds.mjs';
 import {
   AFTER,
   FAIL,
@@ -143,6 +144,7 @@ import {
   itemKey,
   needsCount,
 } from './needs-you.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { keysOf } from './pass/shared.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -150,7 +152,7 @@ import { mergedPrs } from './queue-store.mjs';
 import { unblockLines, unblockView } from './unblock-view.mjs';
 import { windowUse } from './usage-pace.mjs';
 import { PROBE_EVERY_MS } from './usage-probe.mjs';
-import { spawnStarts } from './worker-cost.mjs';
+import { lastSpawnStart } from './worker-cost.mjs';
 import {
   readFileSync,
   statSync,
@@ -476,9 +478,10 @@ export function ticketJson(r, key, { now = Date.now() } = {}) {
   return envelope('ticket', now, { queues: queueAges([r], now) }, { ticket }, ticketParts(r, key, { now }));
 }
 
-// The last start in a worker's log (worker-cost.mjs spawnStarts): the model and effort its session started on, or null.
+// The last start in a worker's log (worker-cost.mjs lastSpawnStart): the model and effort its session started on, or null.
+// Kept until the log changes, as a read of many pages would scan megabytes of each.
 function spawnOf(file) {
-  try { return spawnStarts(readFileSync(file, 'utf8')).at(-1) ?? null; } catch { return null; }
+  try { return parsedFile('last spawn', file, () => lastSpawnStart(readFileSync(file))); } catch { return null; }
 }
 // The repo a ticket's PR is in: the one its status names (a ticket done on a PR in another repo), else
 // the repo's §0 GitHub repo, else its slug's.
@@ -544,10 +547,16 @@ function mergedAtOf(t, pr, ps) {
   return t.pr_status == null && own ? t.merged_at ?? null : null;
 }
 
+// `r`'s needsCount, counted once in a build (build-memo.mjs buildObjects): each of a batch's ticket pages asks it.
+export function needsOnce(r) {
+  const built = buildObjects(), nc = built?.get(r.rows) ?? needsCount(r);
+  built?.set(r.rows, nc);
+  return nc;
+}
 // Whether the Inbox lists row `x` itself, now or as put off: not one dropped, nor one held only behind an
 // item it lists instead (needsCount's stepRows).
 function inInbox(r, x) {
-  const { rows, offRows } = needsCount(r);
+  const { rows, offRows } = needsOnce(r);
   return rows.includes(x) || offRows.some((o) => o.t === x?.t);
 }
 
@@ -587,9 +596,9 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
     failed_why: k === 'failed' ? failedWhy(t) : null,
     merged_at: isoOrNull(mergedAtOf(t, prN, ps)), merged_by: t.merge?.by ?? null,
     pr: link ? { number: prN, url: link.url, state: ps?.state ?? null, draft: ps?.isDraft === true,
-      head: ps?.head ?? null, at: isoOrNull(ps?.at), need: ps && prRow(t) ? segText(prNeed(r.q, t, r.ctx, now).segs) : null, hold: parseHoldNote(t.merge_blocked)?.why ?? null } : null,
+      head: ps?.head ?? null, at: isoOrNull(ps?.at), need: ps && prRow(t) ? segText(prNeed(r.q, t, r.ctx, now).segs) : null, hold: parseHoldNote(mergeNote(t))?.why ?? null } : null,
     passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), merges: !!r.ctx?.merges, workers: r.workers ?? null },
-    schedule: x && !x.pr ? timingFields(r, forecastOf(r, { now, checkin }), x, h, now).map(field) : [],
+    schedule: x && !x.pr ? timingFields(r, forecastOf(r, { now, checkin }), x, h, now, needsOnce).map(field) : [],
     lane_reason: tr.lane_reason ?? null, files: tr.files_in_scope ?? [],
     blocks: r.rows.filter((y) => y.t.key !== key && blockersOf(y.t).includes(key)).map((y) => y.t.key),
     worker: { branch: t.branch ?? tr.branch ?? null, worktree: t.worktree ?? null, port: port ? String(port.key) : t.port ?? null,

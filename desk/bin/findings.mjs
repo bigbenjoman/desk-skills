@@ -4,9 +4,13 @@
 //   {"ticket", "round", "reviewer": "self"|"pr"|"audit", "head", "p0", "p1", "p2", "fixed",
 //    "carried", "refuter_vendor", "codex", "run", "at"}, and "from" on a line recordCarry wrote; "codex"
 //    is {"runs", "p0_p1", "unique", "confirmed"}, the codex seat's figures, on a line that printed them;
-//    "seats", each finder seat that ran as {"role", "surviving", "read"?, "outside"?, "input", "output"},
-//    on a line that printed them, its tokens added here from the log (seat-usage.mjs), null where not found;
-//    and "shadow_confirmed" and "shadow_missed" on a round that ran review seats in shadow; "source"
+//    "seats", each finder seat that ran as {"role", "surviving", "read"?, "outside"?, "input", "output",
+//    "cache_write", "cache_write_1h", "cache_read", "tool_calls", "model"}, on a line that printed them,
+//    those from "input" on added here from the log (seat-usage.mjs), null where not found, and the last
+//    five absent on a line written before they were recorded;
+//    "comparison" on a round weighed against a smaller panel (rereview-seats.mjs), {"left_out": [role],
+//    "misses": [{"id"?, "seats", "severity", "where"?, "title"?}], "incomplete": [why]}, complete while
+//    "incomplete" is empty; and "shadow_confirmed" and "shadow_missed" on a round that ran review seats in shadow; "source"
 //    "verdict" on a line whose counts are a verdict marker's alone, so its fixed, refuter_vendor and
 //    codex are not known; and "backfilled" on a line findings-backfill.mjs wrote
 //
@@ -41,7 +45,7 @@ import { pairs } from './desk-env.mjs';
 import { shellCommands } from './log-tool-calls.mjs';
 import { inputsHash } from './not-now.mjs';
 import { latestReview } from './undraft.mjs';
-import { seatUsage } from './seat-usage.mjs';
+import { SEAT_CACHE, seatUsage } from './seat-usage.mjs';
 
 const REVIEWERS = ['self', 'pr', 'audit'];
 const COUNTS = ['p0', 'p1', 'p2', 'fixed'];
@@ -83,6 +87,16 @@ function readFingerprint(f, head) {
   return inputs.head === head && f.hash === hashOf(f.v, inputs) ? { v: f.v, hash: f.hash, started: f.started, inputs } : null;
 }
 
+// A printed comparison (verdict.mjs compare), or null where it does not read: it only measures, so one a
+// worker garbled is left out rather than costing the round its line.
+function readComparison(c) {
+  const list = (v, ok) => Array.isArray(v) && v.every(ok);
+  const role = (s) => SEAT_ROLE.test(String(s ?? ''));
+  const miss = (m) => list(m?.seats, role) && m.seats.length > 0 && ['P0', 'P1'].includes(m.severity) && ['id', 'where', 'title'].every((k) => m[k] == null || typeof m[k] === 'string');
+  if (!c || !list(c.left_out, role) || !list(c.misses, miss) || !list(c.incomplete, (w) => typeof w === 'string')) return null;
+  return { left_out: c.left_out, misses: c.misses.map(({ id, seats, severity, where, title }) => ({ id, seats, severity, where, title })), incomplete: c.incomplete };
+}
+
 // One printed line: {ok: true, line} or {ok: false, why}.
 export function parseFindings(raw) {
   const text = String(raw ?? '').trim();
@@ -119,9 +133,10 @@ export function parseFindings(raw) {
   }
   const { round, reviewer, head, p0, p1, p2, fixed, carried } = d;
   const fingerprint = readFingerprint(d.fingerprint, head);
+  const comparison = readComparison(d.comparison);
   const review = /^[A-Za-z0-9-]{1,100}$/.test(String(d.review_run ?? '')) ? d.review_run : null;
   return { ok: true, line: { round, reviewer, head, p0, p1, p2, fixed, carried, refuter_vendor: d.refuter_vendor ?? null, ...(codex ? { codex } : {}), ...(seats ? { seats } : {}),
-    ...(shadow ? { shadow_confirmed: d.shadow_confirmed, shadow_missed: d.shadow_missed } : {}), ...(review ? { review_run: review } : {}), ...(fingerprint ? { fingerprint } : {}) } };
+    ...(shadow ? { shadow_confirmed: d.shadow_confirmed, shadow_missed: d.shadow_missed } : {}), ...(comparison ? { comparison } : {}), ...(review ? { review_run: review } : {}), ...(fingerprint ? { fingerprint } : {}) } };
 }
 
 // The line a verdict marker's counts give a round, or null where they do not read: fixed 0, refuter_vendor
@@ -331,7 +346,7 @@ export function recordFindings(state, key, log, run = null, at = new Date().toIS
     for (const l of lines) {
       if (!l.seats) continue;
       const of = l.review_run ? usage.get(l.review_run) : null;
-      l.seats = l.seats.map((s) => ({ ...s, input: of?.get(s.role)?.input ?? null, output: of?.get(s.role)?.output ?? null }));
+      l.seats = l.seats.map((s) => ({ ...s, ...Object.fromEntries(['input', 'output', ...SEAT_CACHE].map((k) => [k, of?.get(s.role)?.[k] ?? null])) }));
     }
     mkdirSync(join(state, 'workers'), { recursive: true });
     const path = findingsPath(state, key);

@@ -15,6 +15,11 @@
 //   codex                                `desk-codex finder` with the codex brief, at config §3b Codex
 //                                        review's finder row, which `desk-codex settings` reads per PR
 // A seat may be named more than once on different models: each is scored on its own.
+// A Claude seat and the refuter run on Opus, Sonnet or Haiku, by family or by any version of one, which
+// runs that family's newest model (claude-policy.mjs fixedClaude); any other model, and Fable on an
+// endpoint, is refused before any run. A run on another family's model has failed, and the report gives
+// the model each Claude seat ran on. An endpoint seat is held (worker-policy.mjs claudeHold), so its
+// runs fail unstarted.
 //
 // The eval file is JSON (evals/finders/README.md):
 //   {"pass_rule": {"min_recall": 0.8, "max_false_positive_share": 0.2},
@@ -48,12 +53,12 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { FILE_SAFE, USD, claudeArgs, readRun } from './skill-eval.mjs';
+import { FILE_SAFE, USD, claudeArgs, needModel, readFamilyRun, readRun } from './skill-eval.mjs';
 import { reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
 import { parseFindings } from './seat-answer.mjs';
 import { REVIEW_AGENTS, buildAgents } from './worker-agents.mjs';
 import { sampleOf } from './bench-replay.mjs';
-import { armEnv } from './bench.mjs';
+import { armEnv, fixedCall } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, providersPath } from './bench-endpoint.mjs';
 import { EFFORTS, skillsDir } from './desk-env.mjs';
 import { credentialDenies } from './worker-endpoint.mjs';
@@ -280,14 +285,15 @@ export function renderReport(run) {
   const effortOf = (s) => (s.kind === 'codex'
     ? [...new Set(Object.values(results[s.label]).map((r) => r.at).filter(Boolean))].join(', ') || 'not read'
     : s.effort ?? 'none (the endpoint takes none)');
+  const ranOn = (s) => [...new Set(Object.values(results[s.label]).map((r) => r.ran).filter(Boolean))].join(', ') || 'not reported';
   const flagged = (prs) => prs.filter((p) => p.known.length);
   const clean = (prs) => prs.filter((p) => !p.known.length);
   const leftOut = [['with a known finding', flagged(picked.leftOut)], ['clean', clean(picked.leftOut)]].filter(([, l]) => l.length).map(([what, l]) => `${what}: ${l.map((p) => p.id).join(', ')}`);
   const out = [`# Finder eval: ${evalFile}`, '',
     `Seed ${seed} · ${picked.main.length} PRs in the main set (${flagged(picked.main).length} with a known P0 or P1, ${clean(picked.main).length} clean), ${picked.misses.length} in the misses slice · $${budget} cap per run · spent $${spent.toFixed(2)} of $${total}.`,
     '', `Pass rule (from the eval file, recorded before the run): ${ruleText(rule)}.`, '',
-    '## Seats', '', '| Seat | Runs on | Model | Effort |', '|---|---|---|---|',
-    ...seats.map((s) => `| ${s.label} | ${s.kind === 'codex' ? 'desk-codex finder' : s.kind === 'endpoint' ? 'endpoint' : 'claude'} | ${s.model ?? 'config §3b Codex review'} | ${cell(effortOf(s))} |`), '',
+    '## Seats', '', '| Seat | Runs on | Model | Effort | Model that ran |', '|---|---|---|---|---|',
+    ...seats.map((s) => `| ${s.label} | ${s.kind === 'codex' ? 'desk-codex finder' : s.kind === 'endpoint' ? 'endpoint' : 'claude'} | ${s.model ?? 'config §3b Codex review'} | ${cell(effortOf(s))} | ${cell(ranOn(s))} |`), '',
     '## Main set', '', 'PRs, in the order the seed drew them: ' + picked.main.map((p) => p.id).join(', '), '',
     ...(leftOut.length ? [`Left out of the main set: ${leftOut.join('; ')}.`, ''] : []),
     '| Seat | Recall of known P0/P1 (95% CI) | False positives after refutation | PRs with a false positive (95% CI) | Pass rule |', '|---|---|---|---|---|'];
@@ -324,13 +330,14 @@ const git = (repo, ...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'ut
 // The settings every claude session runs with.
 const credentialSettings = (seats) => ({ permissions: { deny: credentialDenies(seats.filter((s) => s.endpoint).map((s) => s.endpoint.keyFile)) } });
 
-// One claude -p call in `cwd`.  -> { status, why?, reply?, cost }
+// One claude -p call in `cwd`.  -> { status, why?, reply?, cost, ran? }, `ran` the model a Claude login's call reported
 function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, settingsFile, budget, timeout, cwd, dir, name }) {
-  if (claudeHold()) return { status: 'failed', why: claudeHold(), cost: null };
+  if (endpoint && claudeHold()) return { status: 'failed', why: claudeHold(), cost: null };
   const args = claudeArgs({ prompt, arm: 'base', budget, model: endpoint ? endpoint.model : model, effort,
     extra: ['--no-session-persistence', '--settings', settingsFile, '--tools', READ_TOOLS, '--allowedTools', ALLOWED, '--agents', agentsFile, '--agent', agent] });
-  let command = ['claude'], env = armEnv();
-  if (endpoint) {
+  let command = ['claude'], env = armEnv(), call = null;
+  if (!endpoint) call = fixedCall(args, env, join(dir, `${name}-settings.json`));
+  else {
     const configDir = join(dir, `${name}-claude-config`);
     mkdirSync(configDir, { recursive: true });
     env = endpointEnv(env, endpoint, configDir);
@@ -338,14 +345,15 @@ function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, settin
     if (reach) return { status: 'failed', why: `refusing the endpoint seat: ${reach}`, cost: null };
     command = proxyCommand(endpoint.keyFile, '-', 'claude', endpoint.model);
   }
-  const p = spawnSync(command[0], [...command.slice(1), ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeout * 1000, killSignal: endpoint ? 'SIGTERM' : 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
+  const p = spawnSync(command[0], [...command.slice(1), ...(call?.args ?? args)], { cwd, env: call?.env ?? env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeout * 1000, killSignal: endpoint ? 'SIGTERM' : 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   writeFileSync(join(dir, `${name}.json`), `${p.stdout ?? ''}${p.stderr ? `\n--- stderr ---\n${p.stderr}` : ''}`);
-  const r = readRun(p, timeout);
+  const r = call ? readFamilyRun(p, timeout, call.model) : readRun(p, timeout);
+  const ran = r.model;
   // An endpoint run spends nothing of the budget (bench-endpoint.mjs); a claude run that reports no cost counts as its cap.
   const cost = endpoint ? null : r.cost ?? budget;
-  if (r.ok) return { status: 'ok', reply: r.reply, cost };
-  if (/budget/i.test(r.why)) return { status: 'not run', why: `stopped at its $${budget} per-run cap (${r.why})`, cost };
-  return { status: 'failed', why: r.why, cost };
+  if (r.ok) return { status: 'ok', reply: r.reply, cost, ran };
+  if (/budget/i.test(r.why)) return { status: 'not run', why: `stopped at its $${budget} per-run cap (${r.why})`, cost, ran };
+  return { status: 'failed', why: r.why, cost, ran };
 }
 
 // One codex seat call through desk-codex finder, and the model and effort it ran at.
@@ -366,6 +374,8 @@ function codexCall({ prompt, pr, wt, timeout, dir }) {
 
 export function runFinderEval(o, log = () => {}) {
   const ev = loadEvalFile(o.eval);
+  for (const s of o.seats) needModel(`seat ${s.label}: ${s.model}`, s.model, { claude: s.kind === 'claude' });
+  needModel(`--refuter-model ${o.refuterModel}`, o.refuterModel);
   const seed = o.seed ?? ev.seed ?? String(Date.now());
   const picked = pickPrs(ev.prs, seed, o.sample);
   const repo = resolve(o.repo);
@@ -428,7 +438,7 @@ export function runFinderEval(o, log = () => {}) {
         }
         if (r.status !== 'ok') { results[s.label][pr.id] = r; continue; }
         const findings = parseFindings(r.reply ?? '', wt)?.findings.map((f) => ({ ...f, severity: f.severity?.trim().toUpperCase() ?? null })) ?? null;
-        if (!findings) { results[s.label][pr.id] = { status: 'failed', why: 'answered with neither FINDING blocks nor NO FINDINGS', at: r.at }; continue; }
+        if (!findings) { results[s.label][pr.id] = { status: 'failed', why: 'answered with neither FINDING blocks nor NO FINDINGS', at: r.at, ran: r.ran }; continue; }
         const m = matchFindings(findings, pr.known);
         // Phase 4's anchor check: a finding citing no line at head reaches no refuter.
         for (const f of m.extra) if (!anchored(wt, f)) f.verdict = 'REJECTED';
@@ -448,8 +458,8 @@ export function runFinderEval(o, log = () => {}) {
         }
         const silent = toRefute.filter((f) => !f.verdict).length;
         if (!stop && silent) stop = { status: 'failed', why: `it gave ${silent} finding(s) no verdict, asked twice` };
-        if (stop) { results[s.label][pr.id] = { ...stop, why: `its refutation: ${stop.why}`, at: r.at }; continue; }
-        results[s.label][pr.id] = { status: 'ok', at: r.at, findings, hits: m.hits, extra: m.extra };
+        if (stop) { results[s.label][pr.id] = { ...stop, why: `its refutation: ${stop.why}`, at: r.at, ran: r.ran }; continue; }
+        results[s.label][pr.id] = { status: 'ok', at: r.at, ran: r.ran, findings, hits: m.hits, extra: m.extra };
       }
     } finally {
       git(repo, 'worktree', 'remove', '--force', wt);

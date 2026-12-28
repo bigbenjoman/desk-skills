@@ -80,7 +80,10 @@ const source = (v) => within(v, SOURCE) && text(v.url) && /^[0-9a-f]{64}$/.test(
 // What a local run was measured under. A figure its source does not give is null.
 const RUN = { host: text, build: text, agents: (v) => Number.isSafeInteger(v) && v > 0, context_per_agent: amount, weights_gb: amount, context_gb: amount };
 export const RUN_FIELDS = Object.keys(RUN);
-export const localRun = (v) => isObject(v) && Object.keys(v).length === RUN_FIELDS.length && Object.entries(RUN).every(([k, ok]) => v[k] === null || ok(v[k]));
+// What a run has only where its source gives it: the engine's preset, its other settings, and the source's own id for the
+// run, which tells one test from the same test run again.
+export const RUN_EXTRAS = ['preset', 'setup', 'row'];
+export const localRun = (v) => within(v, [...RUN_FIELDS, ...RUN_EXTRAS]) && Object.entries(RUN).every(([k, ok]) => v[k] === null || ok(v[k])) && RUN_EXTRAS.every((k) => v[k] === undefined || text(v[k]));
 // Whose figure an observation is: the provider's own, an independent benchmark's, or an estimate.
 export const BASES = ['provider', 'independent', 'estimate'];
 // Whose figure is gone by first. `unstated` is one kept before an observation said whose it was.

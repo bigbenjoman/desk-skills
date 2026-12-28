@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -229,7 +230,7 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
   const leave = (id) => answerAsk(S, id, { chose: 'leave it unset' });
   const PREFIXES = 'what a made-up value starts with';
 
-  template([['Env placeholder prefixes', `\`dummy\` (${PREFIXES})`]]);
+  template([['Labels', `\`dummy\` (${PREFIXES})`]]);
   cfg();
   install('rel00001');
   leave(1);
@@ -240,39 +241,236 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
   install('rel00004');
   t('DS-1962 AC1 the answer outlasts the limit on the answers kept', `${answeredAsks(S).some((a) => a.settles === 'drift')} ${readAsks(S).length}`, 'false 0');
 
-  template([['Env placeholder prefixes', `\`changeme\` (${PREFIXES})`]]);
+  template([['Labels', `\`changeme\` (${PREFIXES})`]]);
   install('rel00005');
   const again = readAsks(S);
   t('DS-1962 AC2 the row\'s recommended value changed: one new ask, naming what changed', `${again.length} ${again[0]?.text}`,
-    '1 config drift: desk rel00005 changed a config row you answered before, which this repo\'s config still lacks: §4 "Env placeholder prefixes" said "`dummy`", now says "`changeme`". Run /desk-setup in the repo: it puts each to you as a choice, its recommendation first');
+    '1 config drift: desk rel00005 changed a config row you answered before, which this repo\'s config still lacks: §4 "Labels" said "`dummy`", now says "`changeme`". Run /desk-setup in the repo: it puts each to you as a choice, its recommendation first');
   install('rel00006');
   t('DS-1962 AC2 a later release with no further change keeps that ask', readAsks(S).map((a) => a.id).join(), String(again[0]?.id));
-  template([['Env placeholder prefixes', `\`changeme\` (${PREFIXES}, in any case)`]]);
+  template([['Labels', `\`changeme\` (${PREFIXES}, in any case)`]]);
   install('rel00007');
   t('DS-1962 AC2 changed again while that ask is open: still one ask, naming the whole change since the answer', `${readAsks(S).length} ${/said "`dummy` .* starts with\)", now says "`changeme` .* in any case\)"\. Run/.test(readAsks(S)[0]?.text)}`, '1 true');
   leave(readAsks(S)[0].id);
   install('rel00008');
   t('DS-1962 AC2 answered again, it is settled as it now reads', readAsks(S).length, 0);
 
-  template([['Env placeholder prefixes', `\`changeme\` (${PREFIXES}, in any case)`], ['Staging', 'TODO']]);
+  template([['Labels', `\`changeme\` (${PREFIXES}, in any case)`], ['Staging', 'TODO']]);
   install('rel00009');
   t('DS-1962 a new row beside a settled one is asked alone', JSON.stringify(readAsks(S).map((a) => a.rows)), JSON.stringify([['§4 "Staging"']]));
-  cfg([['Env placeholder prefixes', '`none`'], ['Staging', '`none`']]);
+  cfg([['Labels', '`none`'], ['Staging', '`none`']]);
   install('rel00010');
   cfg([['Staging', '`none`']]);
   install('rel00011');
-  t('DS-1962 a settled row that was set and then removed is asked again', JSON.stringify(readAsks(S).map((a) => a.rows)), JSON.stringify([['§4 "Env placeholder prefixes"']]));
+  t('DS-1962 a settled row that was set and then removed is asked again', JSON.stringify(readAsks(S).map((a) => a.rows)), JSON.stringify([['§4 "Labels"']]));
 
   // An ask answered before desk kept row texts, with one for the same row raised since.
-  const row = '§4 "Env placeholder prefixes"';
+  const row = '§4 "Labels"';
   writeFileSync(join(S, 'asks.json'), JSON.stringify({ next: 3, asks: [{ id: 2, text: 'config drift: b', at: new Date().toISOString(), settles: 'drift', rows: [row] }],
     answered: [{ id: 1, text: 'config drift: a', settles: 'drift', rows: [row], chose: 'Leave it unset', by: 'person', answered_at: new Date().toISOString() }] }));
   install('rel00012');
   t('DS-1962 AC1 an answer from before row texts were kept settles its row too', total(), '[0,1]');
-  template([['Env placeholder prefixes', `\`changeme\` (${PREFIXES})`]]);
+  template([['Labels', `\`changeme\` (${PREFIXES})`]]);
   install('rel00013');
   t('DS-1962 AC2 and a change after that is asked, naming what the row no longer says', `${readAsks(S).length} ${readAsks(S)[0]?.text.includes(`${row} said "with, in any case)", now says "with)"`)}`, '1 true');
   t('DS-1962 words only added or only taken out are said as that', [D.changeOf('| a | b |', '| a | x b |'), D.changeOf('| a | x b |', '| a | b |')].join(' / '), 'now also says "x" / no longer says "x"');
+}
+
+// DS-2015: a row that unset does something its default does not is never written as that default.
+{
+  const { ROWS } = await import('../desk/bin/config-schema.mjs');
+  const head = (rows) => `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | \`${repo}\` |\n\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n${rows.map(([label, v]) => `| ${label} | x | ${v} |`).join('\n')}\n`;
+  const tpl = join(T, 'unset-template.md'), HOURS = 'Stall hours';
+  const template = (labels) => writeFileSync(tpl, head([[HOURS, 'TODO'], ...labels.map((l) => [l, 'TODO'])]));
+  const install = (slug, rows, short = 'cafe0001') => {
+    if (rows) { mkdirSync(join(T, 'cfg', 'repos', slug), { recursive: true }); writeFileSync(cfgPath(slug), head([[HOURS, '`3`'], ...rows])); }
+    return D.recordDriftAsks({ short, template: tpl, repos: [{ slug, config: cfgPath(slug), ghRepo: 'o/r' }], upToDate: () => null });
+  };
+  const cell = (slug, label) => readFileSync(cfgPath(slug), 'utf8').split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ')[2].replace(/ \|$/, '') ?? null;
+  const PASS = 'Unblock pass', APPLIES = "the template's default, which already applies while the row is unset", FILLED = `\`off\` (set by desk: ${APPLIES})`;
+  const NONE = 'no configured repo lacks a config row this release has that you have not answered';
+
+  template([PASS]);
+  const none = install('acme__pass', []);
+  t('DS-2015 AC1 a missing Unblock pass is written report, noted as keeping the message and adding would-do lines',
+    /^`report` \(set by desk: it keeps the message that nothing is running, .* adds would-do lines to supervisor\.log/.test(cell('acme__pass', PASS)), true);
+  t('DS-2015 AC1 and is said and logged as desk\'s', `${none.length} ${none[0].includes('(§3b "Unblock pass" = report)')} ${decisions('acme__pass').map((d) => `${d.chose} ${d.category}`).join()}`, '1 true report engineering');
+
+  // Every row the schema marks, and none of them said to be at its default already.
+  const marked = ROWS.filter((r) => r.whenMissing);
+  t('DS-2015 AC2 the rows marked as differing while unset', marked.map((r) => r.id).join(),
+    'default-branch,merge-feedback-first,ci-protection,batch-base-push,accept-review-gaps,machine-reboot,batches-run-by,subscription,unblock-pass,suite-weight');
+  // Those left out, in each one's own section, of a config that has only another row there.
+  {
+    const out = marked.filter((r) => r.whenMissing.leave), slug = 'acme__leftout';
+    const TITLE = { 0: 'This repo', 3: 'Permissions', '3b': 'Cost and autonomy', 4: 'Tracker, tools and team' };
+    const file = (rows) => Object.entries(TITLE).map(([s, title]) => `## ${s}. ${title}\n${s === '3' ? '| Key | Capability | Recommended | Your setting |\n|---|---|---|---|' : '| Field | Recommended | Your setting |\n|---|---|---|'}\n`
+      + [{ section: s, label: s === '3' ? 'git-push' : 'Anchor' }, ...rows.filter((r) => r.section === s)].map((r) => (s === '3' ? `| \`${r.label}\` | x | x | \`yes\` |` : `| ${r.label} | x | \`x\` |`)).join('\n')).join('\n\n') + '\n';
+    const sections = join(T, 'sections-template.md');
+    writeFileSync(sections, file(out));
+    mkdirSync(join(T, 'cfg', 'repos', slug), { recursive: true });
+    writeFileSync(cfgPath(slug), file([]));
+    const before = readFileSync(cfgPath(slug), 'utf8');
+    t('DS-2015 AC2 the config lacks each row left out', E.configDrift({ config: cfgPath(slug), root: null, template: sections }).missing.length, out.length);
+    const said = D.recordDriftAsks({ short: 'cafe0001', template: sections, repos: [{ slug, config: cfgPath(slug), ghRepo: 'o/r' }], upToDate: () => null });
+    t('DS-2015 AC2 none of them is written, said or asked', `${readFileSync(cfgPath(slug), 'utf8') === before} ${said.join()} ${readAsks(E.batchPaths(slug).state).length}`, `true ${NONE} 0`);
+    t('DS-2015 AC2 so review feedback still holds a merge', E.repoPermissionOrUnset(slug, 'merge-feedback-first', join(T, 'cfg')), null);
+  }
+  template(marked.filter((r) => r.section === '3b').map((r) => r.label));
+  const all = install('acme__marked', []);
+  t('DS-2015 AC2 none is written its default, or said to have it already',
+    `${marked.filter((r) => r.section === '3b' && cell('acme__marked', r.label)?.startsWith(`\`${r.default}\``)).length} ${readFileSync(cfgPath('acme__marked'), 'utf8').includes(APPLIES)} ${decisions('acme__marked').some((d) => d.question.includes(APPLIES))}`, '0 false false');
+  t('DS-2015 AC2 Batches run by, whose unset reading is the computer\'s, is left out and not asked', `${cell('acme__marked', 'Batches run by')} ${all.length} ${readAsks(E.batchPaths('acme__marked').state).length}`, 'null 1 0');
+
+  // A behaviour row unset reads the machine profile, so it is left out where that sets it.
+  template(['Borrow idle workers']);
+  writeFileSync(join(T, 'cfg', 'machine.md'), '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| borrow-idle | `on` | x |\n');
+  E.forgetMachineProfile();
+  t('DS-2015 the profile the next check rests on reads', E.machineBehaviour('borrow-idle').value, 'on');
+  install('acme__behaviour', []);
+  t('DS-2015 AC2 a behaviour row this computer turns on is left out', cell('acme__behaviour', 'Borrow idle workers'), null);
+
+  // What an earlier install wrote wrongly is put right, once; anything a person set or touched stays.
+  template([PASS]);
+  const fixed = install('acme__filled', [[PASS, FILLED]], 'cafe0002');
+  t('DS-2015 AC3 an off with desk\'s own note becomes report', cell('acme__filled', PASS), cell('acme__pass', PASS));
+  t('DS-2015 AC3 and the install says so', fixed.join('\n'), 'acme__filled had 1 config row(s) desk set itself, each noted as desk\'s and in the check-in digest (§3b "Unblock pass" = report, was off)');
+  const d = decisions('acme__filled');
+  t('DS-2015 AC3 and it is logged as a decision desk took, with off as the other choice', `${d.length} ${d[0]?.source} ${d[0]?.chose} ${d[0]?.options.join()} ${/An earlier desk release set it to off, saying that changed nothing, which was wrong, and desk cafe0002 set it to report \(/.test(d[0]?.question)}`, '1 drift report report,off true');
+  t('DS-2015 AC3 the next install finds nothing to change', `${install('acme__filled', null, 'cafe0003').join()} ${decisions('acme__filled').length}`, `${NONE} 1`);
+  for (const [why, own] of [['with no note', '`off`'], ['with a note of theirs', '`off` (set 2026-12-26 by you in /desk-setup)'], ['over desk\'s note on report', cell('acme__pass', PASS).replace('`report`', '`off`')]]) {
+    t(`DS-2015 AC4 an off a person set, ${why}, stays`, `${install('acme__own', [[PASS, own]]).join()} ${cell('acme__own', PASS) === own}`, `${NONE} true`);
+  }
+
+  const SAME = ['Stall sentinel', 'Unblock pass: idle passes', 'Requeue an unstarted handoff'];
+  template(SAME);
+  install('acme__same', []);
+  t('DS-2015 AC5 a row whose default is what desk does while it is unset is filled as before',
+    SAME.map((l) => cell('acme__same', l)).join(' '), ['shadow', '2', 'off'].map((v) => `\`${v}\` (set by desk: ${APPLIES})`).join(' '));
+}
+
+// One ask for every repo, and the rows desk sets itself rather than asking about.
+{
+  const { answerAsk, removeAsk, settledNow } = await import('../desk/bin/asks.mjs');
+  const tpl = join(T, 'many-template.md');
+  const OWN = '`kimi-k3.1-pro eu zero-retention` (its own form)';
+  const template = (perm = [['opencode-go', OWN]], rows = []) => writeFileSync(tpl, `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | TODO |\n\n${perms([['autopilot-workers', 'TODO'], ...perm])}\n${table([['Dev server', 'TODO'], ...rows])}`);
+  const set = (slug, { perm = [], rows = [] } = {}) => config(slug, { perm: [['autopilot-workers', '`yes`'], ...perm], rows: [['Dev server', '`npm run dev`'], ...rows] });
+  const S = (slug) => E.batchPaths(slug).state;
+  const install = (short, slugs) => D.recordDriftAsks({ short, template: tpl, repos: slugs.map((slug) => ({ slug, config: cfgPath(slug), ghRepo: 'o/r' })), upToDate: () => null });
+  const recheck = (slug) => D.recheckDrift({ slug, state: S(slug), config: cfgPath(slug), template: tpl });
+  const open = (slugs) => slugs.flatMap((s) => readAsks(S(s)).map((a) => ({ on: s, ...a })));
+  const GO = '§3 opencode-go';
+
+  const PREFIX_ROW = ['Env placeholder prefixes', '`dummy` `placeholder` `test_`'];
+  template([], [PREFIX_ROW, ['Related lint', 'TODO'], ['Timezone tests', 'TODO'], ['Format', 'TODO']]);
+  set('many__rows');
+  const out = install('rel10001', ['many__rows']);
+  const written = readFileSync(cfgPath('many__rows'), 'utf8');
+  t('DS-1998 AC1 a default of several values is written, each its own item, noted as desk\'s, and nothing is asked',
+    `${/\| Env placeholder prefixes \| `dummy` `placeholder` `test_` \(set by desk: /.test(written)} ${out[0]?.includes('§4 "Env placeholder prefixes" = dummy, placeholder, test_')} ${out.length} ${open(['many__rows']).length}`, 'true true 1 0');
+  const turnOn = (row) => decisions('many__rows').find((d) => d.question.includes(`"${row}"`));
+  t('DS-1998 AC2 Related lint, Timezone tests and Format are written as none, and the digest says how to turn each on',
+    ['Related lint', 'Timezone tests', 'Format'].map((r) => `${new RegExp(`\\| ${r} \\| \`none\` \\(set by desk: `).test(written)}/${turnOn(r)?.chose}/${/to turn it on, set it to /.test(turnOn(r)?.question)}`).join(' '), Array(3).fill('true/none/true').join(' '));
+  t('DS-1998 AC2 a repo whose Lint runs a whole-package ESLint is told the Related lint item to set',
+    /set it to pnpm exec eslint --max-warnings=0, which lints only the changed files/.test(D.considered(m('4', '"Related lint"'), { relatedLint: ['pnpm exec eslint --max-warnings=0'] })?.why), true);
+
+  // Three repos lacking one §3 row with its own value form.
+  const three = ['tri__api', 'tri__ops', 'tri__web'];
+  template();
+  three.forEach((s) => set(s));
+  const line = install('rel10002', three);
+  const first = open(three);
+  t('DS-1998 AC3 three repos lacking the same row: one item, on the first, naming the row and the three', JSON.stringify(first.map((a) => [a.on, a.text])), JSON.stringify([['tri__api',
+    'config drift: desk rel10002 added a config row these repos\' configs lack that need you: §3 opencode-go (api, ops, web). Run /desk-setup in each repo: it puts each to you as a choice, its recommendation first; an answer here covers every repo named']]));
+  t('DS-1998 AC3 the install says it in one line', line.join('\n'), `3 repo(s) lack 1 config row(s) this release has that need the person (tri__api: ${GO}; tri__ops: ${GO}; tri__web: ${GO}), now one item on tri__api's needs-you list as ask:1`);
+  t('DS-1998 its options are said once, and its contract is whole', `${first[0].recommendation.split('set it to /desk-setup').length - 1} ${checkItem(first[0]).ok}`, '1 true');
+  t('DS-1998 AC6 the row is written to none of the configs', three.some((s) => readFileSync(cfgPath(s), 'utf8').includes('opencode-go')), false);
+  install('rel10003', three);
+  t('DS-1998 AC3 a later install keeps the one item as it was', JSON.stringify(open(three).map((a) => [a.on, a.id, a.text === first[0].text])), '[["tri__api",1,true]]');
+
+  // One repo gets the row, seen by its own pass, by the pass of the repo holding the item, and by an install.
+  const has = { perm: [['opencode-go', '`no`']] };
+  t('DS-1998 AC5 with nothing changed, a pass says and changes nothing', `${recheck('tri__ops').length} ${open(three)[0].text === first[0].text}`, '0 true');
+  set('tri__ops', has);
+  const said = recheck('tri__ops');
+  t('DS-1998 AC5 once one has the row, its own pass takes it off the item, which keeps its id and names the other two',
+    `${said.join()} | ${JSON.stringify(open(three).map((a) => [a.on, a.id, a.repos]))} ${open(three)[0].text.includes('rel10002 added a config row these repos\' configs lack that need you: §3 opencode-go (api, web). ')}`,
+    `needs-you: ask 1 on api's list no longer asks about ${GO} for ops: the config now has it | ${JSON.stringify([['tri__api', 1, { tri__api: [GO], tri__web: [GO] }]])} true`);
+  set('tri__api', has);
+  recheck('tri__api');
+  t('DS-1998 AC5 the repo holding the item gets the row: the item stays, naming the one left', JSON.stringify(open(three).map((a) => [a.on, a.id, a.text])),
+    JSON.stringify([['tri__api', 1, 'config drift: desk rel10002 added a config row web\'s config lacks that need you: §3 opencode-go (web). Run /desk-setup in web: it puts each to you as a choice, its recommendation first']]));
+  install('rel10004', three);
+  t('DS-1998 AC5 and the next install keeps it so', JSON.stringify(open(three).map((a) => [a.on, a.id, Object.keys(a.repos)])), '[["tri__api",1,["tri__web"]]]');
+  set('tri__web', has);
+  t('DS-1998 AC5 once none lacks it, the item goes', `${recheck('tri__api').join()} ${open(three).length}`, `needs-you: ask 1 dropped, as the config now has the rows it named (${GO}) 0`);
+
+  // Answered once, settled in each.
+  three.forEach((s) => set(s));
+  install('rel10005', three);
+  answerAsk(S('tri__api'), open(three)[0].id, { chose: 'leave it unset' });
+  const after = install('rel10006', three);
+  t('DS-1998 AC4 answered once, no later release asks about the row in any of the three', `${open(three).length} ${after.join()}`, '0 no configured repo lacks a config row this release has that you have not answered');
+  t('DS-1998 AC4 nor where only one of them is checked', three.map((s) => install('rel10007', [s])[0].startsWith('no configured repo')).join(), 'true,true,true');
+  set('tri__new');
+  install('rel10008', [...three, 'tri__new']);
+  t('DS-1998 a repo that never had an answer is asked about alone', JSON.stringify(open([...three, 'tri__new']).map((a) => [a.on, a.repos])), JSON.stringify([['tri__new', { tri__new: [GO] }]]));
+  template([['opencode-go', `${OWN.replace('its own form', 'a new form')}`]]);
+  install('rel10009', [...three, 'tri__new']);
+  t('DS-1998 the template\'s text changed: one item, naming the change where it was answered and the row where it was not',
+    `${open([...three, 'tri__new']).length} ${open(['tri__api'])[0]?.text.split('. Run')[0]}`,
+    '1 config drift: desk rel10009 added a config row these repos\' configs lack that need you: §3 opencode-go (new). It also changed a config row you answered before, which these repos\' configs still lack: §3 opencode-go (api, ops, web) said "(its own", now says "(a new"');
+
+  // A repo's file that cannot be written leaves the item open rather than half answered.
+  const id = open(['tri__api'])[0].id, webAsks = join(S('tri__web'), 'asks.json'), webWas = readFileSync(webAsks, 'utf8');
+  writeFileSync(webAsks, '{not json');
+  let refusal = null;
+  try { answerAsk(S('tri__api'), id, { chose: 'leave it unset' }); } catch (e) { refusal = e.message; }
+  t('DS-1998 AC4 an answer one named repo cannot take is refused, and the item stays', `${refusal?.includes(webAsks)} ${open(['tri__api']).length}`, 'true 1');
+  t('DS-1998 AC4 and it settles the row in none of the others', settledNow(S('tri__ops'))[GO]?.includes('(its own form)'), true);
+
+  // A repo that cannot be read keeps its rows on the item, whoever else leaves it.
+  const all = [...three, 'tri__new'];
+  const named = () => JSON.stringify(open(all).map((a) => [a.on, a.id, Object.keys(a.repos).sort()]));
+  install('rel10012', all);
+  t('DS-1998 an install that cannot read one repo keeps it on the item', named(), JSON.stringify([['tri__api', id, [...all].sort()]]));
+  ['tri__api', 'tri__ops', 'tri__new'].forEach((s) => set(s, has));
+  install('rel10013', all);
+  t('DS-1998 and keeps the item for it alone once the rest have the row', named(), JSON.stringify([['tri__api', id, ['tri__web']]]));
+  writeFileSync(webAsks, webWas);
+  set('tri__api');
+  install('rel10014', all);
+  const both = open(all)[0].id;
+  set('tri__api', has);
+  rmSync(cfgPath('tri__web'));
+  mkdirSync(cfgPath('tri__web'));
+  const kept = recheck('tri__api');
+  t('DS-1998 a pass that cannot read one repo\'s config keeps it on the item, says so, and takes the other off', `${named()} ${kept[0]?.startsWith(`needs-you: ask ${both} keeps ${GO} for web, whose config could not be read (`)} ${kept[1]}`,
+    `${JSON.stringify([['tri__api', both, ['tri__web']]])} true needs-you: ask ${both} no longer asks about ${GO} for api: the config now has it`);
+  rmSync(cfgPath('tri__web'), { recursive: true });
+  set('tri__web');
+  removeAsk(S('tri__api'), both);
+  install('rel10015', all);
+  t('DS-1998 AC4 the item marked done settles its row as an answer does', open(all).length, 0);
+
+  // Items an earlier release raised, one per repo.
+  template();
+  const old = ['old__api', 'old__ops', 'old__web'];
+  for (const s of old) {
+    set(s);
+    addAsk(S(s), `config drift: desk 11090db4 added a config row this repo's config lacks that need you: ${GO}. Run /desk-setup in the repo`, Date.now(), { rows: [GO], rowText: { [GO]: 'x' }, settles: 'drift' });
+  }
+  install('rel10010', old);
+  t('DS-1998 AC7 items from an earlier release, one per repo, are replaced by one', JSON.stringify(open(old).map((a) => [a.on, Object.keys(a.repos)])), JSON.stringify([['old__api', old]]));
+
+  // One release, two rows, each with the repos that lack it.
+  template([['opencode-go', OWN]], [['Staging', 'TODO']]);
+  const mix = ['mix__api', 'mix__web'];
+  set('mix__api', has);
+  set('mix__web');
+  install('rel10011', mix);
+  t('DS-1998 rows lacked by different repos share the one item, each naming its own', `${open(mix).length} ${open(mix)[0].text.split('need you: ')[1].split('. Run')[0]}`, '1 §4 "Staging" (api, web); §3 opencode-go (web)');
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

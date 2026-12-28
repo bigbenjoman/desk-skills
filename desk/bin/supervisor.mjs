@@ -59,7 +59,8 @@
 //     every 5 minutes: it records each issue matching §3b Sentry anomaly rule once and starts at most
 //     one investigator at a time, or hands the issue to the check-in digest; each tick, whatever
 //     sentry-read says now, it records what each investigator found and stops one past its time; its
-//     lines follow intake's;
+//     lines follow intake's. An investigation that started no work sends one notification naming the
+//     Sentry issue and why (investigationsUnstarted);
 //   - once a pass reports the batch idle, runs no pass and starts no driver until the queue changes
 //     (a new batch, or a ticket admitted or requeued into this one), a park is answered (answer.mjs),
 //     or, with anything parked, failed or held behind a blocker in no batch (held_outside), or a PR
@@ -170,7 +171,7 @@ import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
 import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting, coveredAnswers, coveredDrops } from './intake.mjs';
-import { handedBySentry } from './sentry-watch.mjs';
+import { handedBySentry, unstartedInvestigations } from './sentry-watch.mjs';
 import { admitCandidatesOn, slotCandidatesOn, slotOwn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
 import {
@@ -186,7 +187,7 @@ import { checkCond } from './clears-when.mjs';
 import { checkDue, deferCheck, nextCheck, readCheck, writeCheck } from './capacity-check.mjs';
 import { goRetryAt } from './go-usage.mjs';
 import { decisionsPath } from './next-activity.mjs';
-import { lastJsonLine } from './pass-metrics.mjs';
+import { appendMetrics, killedLine, lastJsonLine } from './pass-metrics.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits, untendedMode } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -238,10 +239,11 @@ const findingsDue = (state) => filingDue(state) || retryDue(state).length > 0;
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
 const MIN_INTERVAL = 60;
 // A pass still going after this is hung, and launchd or systemd starts no tick while one runs. A pass
-// can take many minutes: it starts workers one after another, each a minute and more (spawn-worker.sh's
+// can take many minutes: it starts several workers, each a minute and more (spawn-worker.sh's
 // preflight). The pass is given this limit (DESK_PASS_LIMIT_MS) and starts nothing that can wait past its
-// soft deadline (pass/soft-deadline.mjs), so it reaches its verdict inside it.
-const PASS_TIMEOUT_MS = 20 * 60 * 1000;
+// soft deadline, nor a worker the time left does not cover (pass/soft-deadline.mjs), so it reaches its
+// verdict inside it. The tests shorten it.
+const PASS_TIMEOUT_MS = Number(process.env.DESK_PASS_TIMEOUT_MS) || 20 * 60 * 1000;
 // What an install passes on to the agent: the location roots, so the tick reads the same config and
 // scripts, and the config check's switch.
 const PASS_ON = ['DESK_HOME', 'DESK_CONFIG_ROOT', 'DESK_CONFIG_PREFLIGHT'];
@@ -1097,6 +1099,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   let firstPass = null;
   driverWanted.clear();
   idleThisRound.clear();
+  killedThisRound.clear();
   const batches = timed('batches', () => tickBatches(named));
   tickStates = batches.map((b) => b.state);
   roundBatches = batches;
@@ -1108,7 +1111,8 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   // The expedited push goes before the Sentry poll, which a slow Sentry can hold for a minute.
   const intake = [...timed('pushed', () => takePushed(E.stateDir())), ...(named ? [] : timed('gates', runGates)),
     ...timed('intake', runIntake), ...(named ? [] : timed('readmit', runReadmit))];
-  intake.push(...timed('expedited', () => expeditedHanded(E.stateDir())), ...timed('sentry', runSentryWatch));
+  intake.push(...timed('expedited', () => expeditedHanded(E.stateDir())), ...timed('sentry', runSentryWatch),
+    ...timed('investigated', () => investigationsUnstarted(E.stateDir())));
   timed('template', () => templateCheck(batches[0].state));
   timed('notify', () => {
     try {
@@ -1140,6 +1144,11 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
     firstPass ??= Date.now() - start;
     if (passBatch(b, batches[0].state, { named, intake: standing ? intake : [] }) === 'skipped') ran = false;
   });
+  // A batch whose pass was killed at its limit lost every step after the one it was in, so it passes again
+  // now, before the slow checks and page refreshes below. Once a round: killed again, it waits for the next.
+  for (const b of batches.filter((x) => killedThisRound.has(x.state))) {
+    if (passBatch(b, batches[0].state, { named }) === 'skipped') ran = false;
+  }
   if (!named) enterBatch(null);
   // A waiting tick's pass may leave tickets to merge while this round holds the lock the driver's start
   // needs, so the round starts it for them.
@@ -1918,12 +1927,36 @@ function expeditedHanded(state) {
     text: `${h.ticket}${h.summary ? ` "${h.summary}"` : ''} is expedited but cannot run unattended, so it was handed to the digest: ${h.text}`,
   }));
   const live = new Set(pushes.map((p) => p.key));
-  const had = readRepoKeys(state, EXPEDITE_PUSHED).filter((k) => live.has(k));
+  const had = [...new Set([...readRepoKeys(state, EXPEDITE_PUSHED), ...readRepoKeys(state, SENTRY_PUSHED)])].filter((k) => live.has(k));
   const fresh = pushes.filter((p) => !had.includes(p.key));
   if (!fresh.length) return [];
   const { sent, line, unshown } = pushFresh(state, { notified: had }, fresh, (ps) => ps.map((p) => p.key.split(':').pop()).join(', '), 'tick');
   if (sent) writeRepoKeys(state, EXPEDITE_PUSHED, [...had, ...fresh.map((p) => p.key).filter((k) => !unshown.includes(k))]);
   return line ? [`intake: ${line}`] : [];
+}
+
+// An investigation that started no work (sentry-watch.mjs unstartedInvestigations) is pushed once, naming
+// the Sentry issue and why, and the digest still lists it. Its key is the result's, recorded for the repo in
+// <repo state>/sentry-pushed.json once sent, with the expedited key of the Bug it filed, so the push above
+// never names that Bug a second time; one that push already named is recorded here unsent.
+// -> the lines for the tick's report.
+const SENTRY_PUSHED = 'sentry-pushed.json';
+function investigationsUnstarted(state) {
+  const slug = E.repoSlug();
+  const items = unstartedInvestigations(state).map(({ id, at, ticket, short, cleared, text }) => ({
+    key: `investigated:${slug}:${id}:${at}`, bug: ticket ? `expedited:${slug}:${ticket}` : null, short, cleared, text,
+  }));
+  if (!items.length) return [];
+  const keysOf = (i) => [i.key, ...(i.bug ? [i.bug] : [])];
+  const live = new Set(items.flatMap(keysOf));
+  const told = new Set(readRepoKeys(state, SENTRY_PUSHED).filter((k) => live.has(k)));
+  const expedited = readRepoKeys(state, EXPEDITE_PUSHED);
+  for (const i of items) if (i.bug && expedited.includes(i.bug)) keysOf(i).forEach((k) => told.add(k));
+  const fresh = items.filter((i) => !i.cleared && !told.has(i.key));
+  const { sent, line, unshown } = pushFresh(state, { notified: [...told] }, fresh, (ps) => ps.map((p) => p.short).join(', '), 'tick');
+  if (sent) fresh.filter((i) => !unshown.includes(i.key)).flatMap(keysOf).forEach((k) => told.add(k));
+  writeRepoKeys(state, SENTRY_PUSHED, [...told]);
+  return line ? [`sentry: ${line}`] : [];
 }
 
 // The last pass's pushes no notifier could show (s.unshown), tried again on each idle tick until one is
@@ -1993,12 +2026,21 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
     cwd: process.cwd(), env, encoding: 'utf8', timeout: PASS_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024,
   });
   const killed = killedPass(r, startedAt);
-  if (killed) recordTick(state, killed);
+  let killedStep = null;
+  if (killed) {
+    killedThisRound.add(state);
+    recordTick(state, killed);
+    // The line the pass had no time to write, with how long each step took and the one it was in.
+    const line = killedLine(state, { at: startedAt, pid: r.pid, repo: slug, batch: E.batchName() || null });
+    killedStep = line.killed_in;
+    const wrote = appendMetrics(state, line);
+    if (!wrote.ok) log([`== ${stamp()} metrics: the killed pass's line was not written (${wrote.why})`]);
+  }
   armCheck(state, startedAt);
   let v;
   try { v = JSON.parse(String(r.stdout ?? '').trim()); }
   catch {
-    const why = r.error?.code === 'ETIMEDOUT' ? `timed out after ${PASS_TIMEOUT_MS / 60000} minutes` : `exited ${r.status ?? r.signal} without a verdict`;
+    const why = r.error?.code === 'ETIMEDOUT' ? `timed out after ${PASS_TIMEOUT_MS / 60000} minutes, in its "${killedStep}" step` : `exited ${r.status ?? r.signal} without a verdict`;
     v = { status: 'error', code: r.status, message: `pass.mjs ${why}: ${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-5).join(' / ')}` };
   }
   // Another run took the orchestrator lock after takeLock looked, so the pass refused and says who holds it.
@@ -2103,6 +2145,8 @@ let driverStarted = null;
 // The state folders of the batches whose pass this round reported idle (owedBatches), recorded idle or
 // not: a pass's verdict read each of their PRs merged or closed.
 const idleThisRound = new Set();
+// Those whose pass this round killed at its limit (intervalRound).
+const killedThisRound = new Set();
 
 // Once every batch has had its round: the repo's driver, and any batch's own driver (one a session
 // started, or one from before the repo had one driver), on old code is moved to the installed code;

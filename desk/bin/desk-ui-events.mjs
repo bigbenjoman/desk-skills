@@ -175,16 +175,19 @@ export async function loadOffThread(now = Date.now(), { health = null, home = nu
     usage: got.usage ?? null };
 }
 // loadOffThread's read, run in its worker: { wire, health, home, queue, ticket, usage }, each view null unless asked for.
-export async function loadWire(now, health, { home = null, queue = null, ticket = null, usage = null } = {}) {
+// With `pages` ({ slug, keys, at }), only { pages }: the page of each of `keys` repo `slug` holds, by key
+// (desk-ui-preload.mjs pages), with no listing to carry back.
+export async function loadWire(now, health, { home = null, queue = null, ticket = null, usage = null, pages = null } = {}) {
   const Q = await import('./desk-q-model.mjs');
   const H = health == null ? null : await import('./desk-ui-health.mjs');
-  const B = ticket == null ? null : await import('./batches.mjs');
+  const B = ticket == null && pages == null ? null : await import('./batches.mjs');
   return newBuild(() => {
     E.forgetReads();
     const repos = Q.loadRepos(now);
+    if (pages) return { pages: Object.fromEntries(pages.keys.map((key) => [key, ticketView(Q, B, repos, { slug: pages.slug, key, at: pages.at }).page]).filter(([, page]) => page)) };
     return { wire: Q.modelWire(repos, now), health: H ? H.healthJson(repos, health) : null,
       home: home == null ? null : homeView(Q, repos, home), queue: queue == null ? null : queueView(Q, repos, queue.id, queue.at),
-      ticket: B ? ticketView(Q, B, repos, ticket) : null, usage: usage == null ? null : usageLogins(Q, repos, usage) };
+      ticket: ticket ? ticketView(Q, B, repos, ticket) : null, usage: usage == null ? null : usageLogins(Q, repos, usage) };
   });
 }
 // Every Claude and Codex login at `now` as desk-q's Usage view lists them (desk-q-json.mjs usageViewJson's

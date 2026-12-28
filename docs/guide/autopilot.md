@@ -95,7 +95,12 @@ log), and stops once the batch is idle. It passes on only the approvals the batc
 Each tick does this for every batch the repo holds, one after another: the standing batch, then each
 named batch, each on its own base, with its own log and merge driver. Batches with a ticket ready to start
 and a worker slot free go ahead of that order. A batch where nothing can start, no worker runs and nothing has
-changed since its last pass is skipped, its log saying so, for up to 30 minutes. A named batch whose last promotion
+changed since its last pass is skipped, its log saying so, for up to 30 minutes.
+A pass has 20 minutes. It starts up to four workers at once, and starts no more once the time left would
+not cover one more start and its later steps, going by how long each took in the last ten passes; the
+report says how many tickets wait for the next pass. A pass still going at 20 minutes is killed: its line
+in `passes.jsonl` has `killed`, how long each step took and the step it was in, and the batch passes again
+before the tick goes on. A named batch whose last promotion
 PR is merged, or whose promotion PR is closed, with no ticket running and no ticket PR open, is archived under
 `batches/.done/` instead; a ticket PR still open then goes to the check-in digest for you to merge or
 close. A ticket left in it, an unfinished follow-on step, a Done move still owed or a preview database
@@ -192,10 +197,10 @@ happened; a fix or capture try whose PR merged or closed before it started is no
 try the pass ended with no worker because its PR moved past the head the try was made for. `desk-env promises` prints, for this
 computer and repo, each flow's last evidence and whether it is inside its window: `working`,
 `BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
-repo whose batches a session runs, a pass while the batch is idle, a free slot no pass had, an upload of screenshots already uploaded or of a ticket whose upload the pass already settled, a handoff whose ticket the pass then recorded done on its own PR, or a flow that needs a spawn while a hold set on purpose kept each ticket it was called for from starting: the ticket held in its batch, a usage limit or the maintenance window, or a machine worker cap set by hand that refused it a slot on this computer; or where the passes since its call held it, by a timed spawn hold, a worker cap, the memory budget, a usage limit or no login, and were free to start it for no longer than the flow's window). A broken flow with an open ticket names it, and one whose ticket Jira reads done is uncovered again; `desk-env promises
+repo whose batches a session runs, a pass while the batch is idle, a free slot no pass had, an upload of screenshots already uploaded or of a ticket whose upload the pass already settled, a handoff whose ticket the pass then recorded done on its own PR, a handoff file where no session here has passed its handoff threshold since the last one was written, a finished workflow run whose park is left for a person, an undraft or merge of a PR red on a check that is not advisory (one waiting on a person's approval is named so) or a merge while the merge driver holds every merge, or a flow that needs a spawn while a hold set on purpose kept each ticket it was called for from starting: the ticket held in its batch, a usage limit or the maintenance window, or a machine worker cap set by hand that refused it a slot on this computer; or where the passes since its call held it, by a timed spawn hold, a worker cap, the memory budget, a usage limit or no login, and were free to start it for no longer than the flow's window). A broken flow with an open ticket names it, and one whose ticket Jira reads done is uncovered again; `desk-env promises
 --findings` adds a finding for each of the others. The supervisor checks them once an hour on its
-own: each flow that stops gets one item on `/desk-needs-you`, saying why the flow was due, and, where no open ticket covers it, one
-serious desk finding naming the flow, its promise, the evidence missing, whether desk's home repo or another repo raised it, and the PR and time of each call left unanswered.
+own: each flow that stops gets one item on `/desk-needs-you`, listed for a session to look into and never counted as yours, saying why the flow was due, and, where no open ticket covers it, one
+serious desk finding (the item says so where config §3 `desk-file-findings` is not `yes`, as nothing then files it) naming the flow, its promise, the evidence missing, whether desk's home repo or another repo raised it, and the PR and time of each call left unanswered.
 The ticket filed for it names the repo that raised it (as a hash where it is filed on GitHub), and
 intake admits it only in that repo. Neither the item nor the finding is added again while it stays
 broken, a batch going idle included. A flow of the whole computer or of desk's home

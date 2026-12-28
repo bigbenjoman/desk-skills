@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { logUsage, ticketCost, batchCost, batchTickets, costTable, wallTime, preflightLine, spawnEvent, wroteSince } from '../desk/bin/worker-cost.mjs';
+import { addSplits, codexUsageEvent, costSplit, logUsage, ticketCost, batchCost, batchTickets, costTable, wallTime, preflightLine, lastSpawnStart, spawnEvent, spawnStarts, wroteSince } from '../desk/bin/worker-cost.mjs';
 import { attachArchive, archivePath, archiveDone } from '../desk/bin/queue-store.mjs';
 import { execFileSync } from 'node:child_process';
 import { parseWorkerLocation } from '../desk/bin/desk-env.mjs';
@@ -99,6 +99,15 @@ t('DS-158 AC3 a preflight with no result is unknown, not zero', costTable([{ key
 // Each run's start, model and effort, from the desk_spawn lines spawn-worker.sh writes. E-1 ran a
 // Stage 0 session with the lever off, then a resumed Stage 4b session at high in the next round.
 const start = (o) => spawnEvent({ session: 's', ...o }).trim();
+{
+  const last = (...lines) => JSON.stringify(lastSpawnStart(Buffer.from(lines.join('\n'))));
+  const a = start({ model: 'opus', effort: 'low' }), b = start({ model: 'opus', effort: 'high' });
+  const want = JSON.stringify(spawnStarts(b)[0]);
+  t('the last start in a log is found from its end', last(a, say('é'), b, say('done'), ''), want);
+  t('a later line that only quotes one is passed over', last(a, b, say(a)), want);
+  t('the first line of a log counts', last(b), want);
+  t('a log with no start has none', last(say('desk_spawn')), 'null');
+}
 log('E-1.log.round1', preflightLine({ usd: 0.1, turns: 2 }).trim(), start({ stage: '0', model: 'default', effort: 'default' }), result({ cost: 1, ms: 1000, input: 1, output: 1 }));
 log('E-1.log', start({ stage: '4b', model: 'opus', effort: 'high' }), result({ cost: 2, ms: 1000, input: 1, output: 1 }),
   start({ stage: 'resume', model: 'opus', effort: 'low' }), result({ cost: 3, ms: 1000, input: 1, output: 1 }));
@@ -222,6 +231,43 @@ t('anything else is refused', loc('remote'), 'refused: names the row');
   const third = JSON.parse(readFileSync(archivePath(af), 'utf8')).tickets['T-6'];
   t('a third archive keeps when each admission before it was made', `${third.added_at} ${third.first_added_at} ${third.earlier_added_at}`, `${later} 2025-01-01T00:00:00Z 2025-01-01T00:00:00Z,${joined}`);
   t('which the batch\'s tickets then count from', batchTickets(attachArchive({ version: 1, tickets: {} }, af))[0]?.added_at, '2025-01-01T00:00:00Z');
+}
+// A run's cost by token kind. A message's cache writes carry their lifetime in `cache_creation`; the
+// result has only their total. The first run's figures are in the shape of a real worker's: its own turns write
+// for an hour, its subagents' for five minutes, and the last few writes are in no message.
+{
+  const wrote = (id, model, { w5m = 0, w1h = 0, split = true }) => JSON.stringify({ type: 'assistant', message: { id, model, content: [],
+    usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: w5m + w1h, ...(split ? { cache_creation: { ephemeral_5m_input_tokens: w5m, ephemeral_1h_input_tokens: w1h } } : {}) } } });
+  const ended = (models) => JSON.stringify({ type: 'result', total_cost_usd: 1, modelUsage: Object.fromEntries(Object.entries(models).map(([m, u]) => [m,
+    { inputTokens: u.input ?? 0, outputTokens: u.output ?? 0, cacheReadInputTokens: u.read ?? 0, cacheCreationInputTokens: u.write ?? 0, costUSD: u.usd }])) });
+  const split = (...lines) => costSplit(`${lines.join('\n')}\n`);
+  const cents = (x) => Object.entries(x.usd).filter(([, v]) => v).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', ');
+  const OPUS = 'claude-opus-5-5', SONNET = 'claude-sonnet-5-5';
+
+  const run = { input: 132, output: 64122, read: 5877489, write: 778454, usd: 6.8884198 };
+  const messages = (m) => [wrote('a', m, { w1h: 100000 }), wrote('a', m, { w1h: 100000 }), wrote('b', m, { w1h: 79228 }), wrote('c', m, { w5m: 546459 })];
+  const real = split(...messages(OPUS), ended({ [OPUS]: run }));
+  t('DS-2036 AC4 5-minute and 1-hour cache writes apart, each message once and each at its own rate', `${real.tokens.cache_write_5m} ${real.tokens.cache_write_1h} | ${cents(real)}`,
+    '546459 179228 | input 0.00, cache_read 1.18, cache_write_5m 2.73, cache_write_1h 1.43, output 1.28');
+  t('DS-2036 AC5 the writes no message holds are counted and never priced', real.no_lifetime, 52767);
+  const bare = split(wrote('a', OPUS, { w1h: 500, split: false }), ended({ [OPUS]: { write: 500, usd: 1 } }));
+  t('DS-2036 AC5 a write with no recorded lifetime is unknown, whatever its message would default to', `${bare.no_lifetime} ${cents(bare)}`, '500 ');
+  const over = (...w) => { const x = split(...w, ended({ [OPUS]: { write: 1000, usd: 1 } })); return [x.tokens.cache_write_5m, x.tokens.cache_write_1h, x.no_lifetime].join(); };
+  t('DS-2036 AC5 messages past the result\'s total say its lifetime only where they hold one', `${over(wrote('a', OPUS, { w1h: 3000 }))} ${over(wrote('a', OPUS, { w1h: 800 }), wrote('b', OPUS, { w5m: 800 }))}`, '0,1000,0 0,0,1000');
+
+  const opusRun = split(ended({ [OPUS]: { output: 1e6, usd: 20 } })), sonnetRun = split(ended({ [SONNET]: { output: 1e6, usd: 10 } }));
+  t('DS-2036 AC3 a ticket on two models: each run at its own model\'s rates', cents(addSplits([opusRun, sonnetRun])), 'output 30.00');
+  t('DS-2036 AC3 and a run that used both', cents(split(ended({ [OPUS]: { output: 1e6, usd: 20 }, [SONNET]: { output: 1e6, usd: 10 } }))), 'output 30.00');
+
+  const unpriced = split(ended({ 'claude-fable-5': { output: 1000, usd: 9 }, [OPUS]: { output: 1e6, usd: 20 } }));
+  t('DS-2036 AC5 a model with no price is unknown beside one that has one', `${JSON.stringify(unpriced.no_price)} ${cents(unpriced)}`, '{"tokens":1000,"models":["claude-fable-5"]} output 20.00');
+  const version = (usd) => split(...messages('claude-opus-5-6'), ended({ 'claude-opus-5-6[1m]': { ...run, usd } }));
+  t('DS-2036 AC5 another version of a listed model takes its rates only where they come to what the run recorded', [6.8884198, 9, undefined].map((usd) => version(usd).no_price.tokens).join(), `0,${132 + 64122 + 5877489 + 778454},${132 + 64122 + 5877489 + 778454}`);
+  const haiku = (usd) => split(ended({ 'claude-haiku-5-5': { output: 1e6, usd } }));
+  t('DS-2036 AC5 a model priced by request size: the rate that fits, and none where neither does', [0.5, 2.5, 1].map((usd) => cents(haiku(usd))).join(' | '), 'output 0.50 | output 2.50 | ');
+  const codex = (usd) => costSplit(codexUsageEvent({ model: 'gpt-6.1-sol', tokens: { input: 1e6, output: 0, cache_read: 0, cache_write: 0 }, usd }));
+  t('DS-2036 AC3 a Codex run at its model\'s rates, unknown with no dollars to check its tier by', `${cents(codex(2))} ${codex(null).no_price.tokens}`, 'input 2.00 1000000');
+  t('DS-2036 a run whose tokens by model were not read has no split, nor has a ticket with one', `${split(say('hi'))} ${addSplits([opusRun, null])}`, 'null null');
 }
 rmSync(S, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'worker cost: all checks passed');

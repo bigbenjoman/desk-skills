@@ -129,6 +129,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const n = s.pr;
   const moves = ctx.baseMoves(t, s.head);
   const { baseMerge, behind } = moves;
+  const inline = new Map();
   // A clean verdict read at the head this pass is noted (cleanNow), so the manual-merge report puts that head
   // to the person even where a fix try left it owing a review (reviewOwedHold).
   const seenClean = (r) => { if (r?.clean && r.head) ctx.cleanNow.add(`${t.key}@${r.head}`); return r; };
@@ -165,9 +166,12 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     accepted: () => {
       try { return acceptedGaps(t, ctx.readAccepting(n, t.key), { logins: ctx.conflictHandle, head: s.head }); } catch { return []; }
     },
+    // Read once per review: several of the calls above may ask for the same one's.
     comments: (id) => {
+      if (inline.has(id)) return inline.get(id);
       const r = reviewComments(ctx, id, { key: t.key, pr: n });
       if (r.error) ctx.out.push(`fix tries: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`);
+      inline.set(id, r.comments);
       return r.comments;
     },
     // The verdict at the head, read whatever waits on it, and recorded nowhere: what tells a head that merges
@@ -321,6 +325,13 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     ctx.stuckWaits.push({ key: t.key, cause: 'base red' });
     return;
   }
+  // Held only on checks the batch's promotion PR fails too, it waits on that PR's check try, or on the
+  // person's one line for that PR (pass.mjs promotionChecksStep).
+  if (c.call === 'held' && !c.label && (!c.theirs?.length || apart) && heldOn.length && heldOn.every((x) => ctx.promotionHolds?.includes(x))) {
+    ctx.out.push(`base red: PR #${n} (${t.key}) is held with no fix try, and waits on the batch's promotion PR, which fails ${heldOn.join(', ')} too`);
+    ctx.stuckWaits.push({ key: t.key, cause: 'base red' });
+    return;
+  }
   // An outage's PRs are named in its one waiting line (pass/fix-tries.mjs decideOutage).
   if (c.call === 'held' && c.label === 'OUTAGE') {
     // Held on the outage alone, every red check is a held one, so a stuck record naming one drops it,
@@ -369,7 +380,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     ctx.sayWait(stepCause(ctx, now, c), `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
-  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && heldRound(ctx, t, n, status ?? t.pr_status)) return;
+  // A relist try answers the review already at the head, so it waits for no change there.
+  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && !c.fix.relist && heldRound(ctx, t, n, status ?? t.pr_status)) return;
   // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the
   // PR is named in the step's one line, and the next pass with space back decides it afresh.
   const full = ctx.hostFullNow();
@@ -413,7 +425,7 @@ export function sendFixTry(t, f, { at, set, requeue, fields = {} }) {
     set(`fix=${prevFix ? JSON.stringify(prevFix) : 'null'}`, ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
     return no;
   }
-  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh'].filter((k) => f[k]).map((k) => [k, true]));
+  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh', 'relist'].filter((k) => f[k]).map((k) => [k, true]));
   set(`fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...fixTryQuote(f), ...flags, ...(f.class ? { class: f.class } : {}), at }])}`, 'stuck=null');
   return null;
 }

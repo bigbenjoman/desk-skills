@@ -18,7 +18,9 @@
 // the recorded settings, agents and tools, the recorded worktree and canary paths moved into it; a
 // decider with no tools, told it is a replay, since its tools would requeue real tickets. Before
 // each model replay the account's weekly allowance is read and the arm stops at the bench's cap,
-// under the interactive reserve, or on a reading it cannot trust (bench-quota.mjs).
+// under the interactive reserve, or on a reading it cannot trust (bench-quota.mjs). --model must be of a
+// family bench.mjs lets a Claude arm run, and a replay whose log names another family's model, or none,
+// is failed and compared with nothing.
 //
 // <out>/replay-report.md gives, per call type, each side's share of matching answers, tokens per call
 // and quota points, and lists every mismatch for Ben to judge. <out>/replay.json holds every answer.
@@ -28,7 +30,6 @@
 //
 // prints, from the same batches' worker logs, how many model turns made one read-only tool call the
 // tool result before it already gave (bench-reuse.mjs). It runs no tool, calls no model and writes no file.
-import { claudeHold } from './worker-policy.mjs';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -37,7 +38,7 @@ import { isMain } from './is-main.mjs';
 import { USD } from './skill-eval.mjs';
 import { lastResult, logTokens, WORKER_LOG } from './worker-cost.mjs';
 import { readLogFile } from './harvest.mjs';
-import { armOrder, armEnv, spendGuard } from './bench.mjs';
+import { armOrder, armEnv, fixedCall, modelRefusal, onFamily, ranAt, spendGuard } from './bench.mjs';
 import { clipText } from './cut-text.mjs';
 import { quantile } from './desk-ci.mjs';
 import { repoSlug } from './desk-env.mjs';
@@ -54,6 +55,8 @@ export const NEEDS = 'needs a model';
 export const TYPES = ['preflight', 'decider'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REPLAY_TIMEOUT_MS = 5 * 60 * 1000;
+// Every event, since only the init event names the model a session ran on.
+const STREAM = ['--output-format', 'stream-json', '--verbose'];
 export const REPLAY_NOTE = 'This is a replay of a recorded call, with no tools: run nothing, and answer as you would if every command you chose had succeeded.';
 
 // argv -> options. Throws, naming the flag, on anything malformed.
@@ -79,6 +82,8 @@ export function parseArgs(argv) {
     if (!USD.test(v) || !(Number(v) > 0)) throw new Error(`${flag} must be a positive number of USD, not ${v}`);
   }
   if (Number(o.budget) > Number(o.total)) throw new Error(`--total-budget-usd ${o.total} cannot fit one replay at --max-budget-usd ${o.budget}`);
+  const refused = o.haiku && !reuse ? modelRefusal({ name: 'replay', model: o.model }) : null;
+  if (refused) throw new Error(`refusing to start: ${refused}`);
   return { ...o, reuse, out: reuse ? null : resolve(o.out), days: Number(o.days), sample: Number(o.sample) };
 }
 
@@ -180,8 +185,8 @@ function replayPreflight(call, o) {
     const i = call.inputs;
     const args = ['-p', m.prompt, '--setting-sources', '', '--strict-mcp-config', ...(i.tools == null ? [] : ['--tools', i.tools]),
       '--settings', settings, '--agents', agents, '--permission-mode', 'dontAsk', ...m.addDirs.flatMap((d) => ['--add-dir', d]),
-      '--model', o.model, '--effort', 'low', '--max-budget-usd', String(o.budget), '--output-format', 'json'];
-    return runReplay(args, m.wt, (reply) => ({ answers: Object.fromEntries(call.checks.map((c) => [c, verdicts(reply)[c] ?? 'no verdict'])) }));
+      '--model', o.model, '--effort', 'low', '--max-budget-usd', String(o.budget), ...STREAM];
+    return runReplay(args, m.wt, o.model, join(parent, 'claude-settings.json'), (reply) => ({ answers: Object.fromEntries(call.checks.map((c) => [c, verdicts(reply)[c] ?? 'no verdict'])) }));
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
@@ -239,8 +244,8 @@ function replayDecider(call, o) {
   const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'desk-replay-'));
   try {
     const args = ['-p', `${call.prompt.trimEnd()}\n\n${REPLAY_NOTE}`, '--setting-sources', '', '--strict-mcp-config', '--tools', TOOL_LISTS.none.join(','),
-      '--permission-mode', 'dontAsk', '--model', o.model, '--effort', 'low', '--max-budget-usd', String(o.budget), '--output-format', 'json'];
-    return runReplay(args, cwd, (_, text) => {
+      '--permission-mode', 'dontAsk', '--model', o.model, '--effort', 'low', '--max-budget-usd', String(o.budget), ...STREAM];
+    return runReplay(args, cwd, o.model, join(cwd, 'claude-settings.json'), (_, text) => {
       // Read as the live decider reads its reply (readResult), and as loadDecider reads Opus's.
       const out = join(cwd, 'reply.json');
       writeFileSync(out, text);
@@ -253,18 +258,25 @@ function replayDecider(call, o) {
   }
 }
 
-// One model call. `read(reply, text)` -> { answers, reasons? } | { why }.  -> { ok, answers, …, tokens, cost } | { ok: false, why }
-function runReplay(args, cwd, read) {
-  if (claudeHold()) return { ok: false, why: claudeHold() };
-  const p = spawnSync('claude', args, { cwd, env: armEnv(), encoding: 'utf8', timeout: REPLAY_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
+// One model call, its model fixed to the family of `model` and its settings written to `settings`.
+// `read(reply, text)` -> { answers, reasons? } | { why }.
+//   -> { ok, answers, …, tokens, cost, ran_at } | { ok: false, why }
+function runReplay(args, cwd, model, settings, read) {
+  let call;
+  try { call = fixedCall(args, armEnv(), settings); } catch (e) { return { ok: false, why: e.message, cost: 0 }; }
+  const p = spawnSync('claude', call.args, { cwd, env: call.env, encoding: 'utf8', timeout: REPLAY_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   const text = String(p.stdout ?? '');
   const r = lastResult(text);
   const cost = typeof r?.total_cost_usd === 'number' ? r.total_cost_usd : null;
-  if (p.error) return { ok: false, why: p.error.code === 'ETIMEDOUT' ? 'timed out' : `could not run claude: ${p.error.message}`, cost };
-  if (!r || typeof r.result !== 'string' || r.is_error) return { ok: false, why: `claude gave no result${p.status ? ` (exit ${p.status})` : ''}`, cost };
+  const ended = () => {
+    if (p.error) return { ok: false, why: p.error.code === 'ETIMEDOUT' ? 'timed out' : `could not run claude: ${p.error.message}` };
+    if (!r || typeof r.result !== 'string' || r.is_error) return { ok: false, why: `claude gave no result${p.status ? ` (exit ${p.status})` : ''}` };
+    return { ok: true };
+  };
+  const run = { ...onFamily(ended(), text, call.model, model), cost, tokens: logTokens(text), ran_at: ranAt(text) };
+  if (!run.ok) return run;
   const got = read(r.result, text);
-  if (got.why) return { ok: false, why: got.why, cost, tokens: logTokens(text) };
-  return { ok: true, ...got, tokens: logTokens(text), cost };
+  return got.why ? { ...run, ok: false, why: got.why } : { ...run, ...got };
 }
 
 // ---- the sample --------------------------------------------------------------------------------

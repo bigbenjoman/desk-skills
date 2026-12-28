@@ -26,6 +26,7 @@
 //           cannot be read lets the merge go without the lease.
 //   on      a ledger record at this head refuses the merge; a store or ledger that cannot be read
 //           refuses it too, because a double merge cannot be undone.
+// A process whose clock disagrees with the computer's counts as unable to read the store (leases.mjs).
 // The ledger is read only with the ledger lever on (desk-env levers ledger).
 //
 //   merge-lease.mjs prod <class> --repo <owner/name> --by <who> --approved [--ttl <seconds>] [--wait <seconds>] -- <command> [args…]
@@ -41,7 +42,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { parseArgs } from 'node:util';
-import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, LeaseUsageError, RESET_COMMAND, acquire, kindMode, leaseDir, logEvent, ownerClaude, release, renew } from './leases.mjs';
+import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, LeaseUsageError, acquire, kindMode, leaseDir, logEvent, ownerClaude, release, renew, storeRemedy } from './leases.mjs';
 import { sameHead } from './merge-log.mjs';
 import { ClaimStoreError, claimOn, tokenOf } from './run-claims.mjs';
 import { PROD_CLASSES } from './standing.mjs';
@@ -87,7 +88,7 @@ export function take({ pr, sha, repo, base, branch = null, by, pid, ttl, wait, e
   } catch (e) {
     if (!(e instanceof LeaseStoreError)) throw e;
     unreadable = true;
-    if (mode === 'on') return out(EXIT_UNREADABLE, null, [`merges wait for the lease store: ${e.message}; a person moves it aside with ${RESET_COMMAND}`]);
+    if (mode === 'on') return out(EXIT_UNREADABLE, null, [`merges wait for the lease store: ${e.message}; ${storeRemedy(e)}`]);
     lines.push(`leases were unreadable (${e.message}): merging without the merge lease`);
   }
   const free = () => { try { if (lease) release(lease, pid, { env, dir }); } catch { /* it lapses at its TTL */ } };
@@ -155,7 +156,7 @@ async function prodCli(rest) {
     r = prodTake({ cls: pos[0], answer: prodAnswer(pos[0], opt.repo, env), approved: !!opt.approved, worker: process.env.DESK_AUTOPILOT_WORKER === '1',
       repo: opt.repo, by: opt.by, pid, ttl, wait: opt.wait == null ? 0 : whole(opt.wait, '--wait'), env });
   } catch (e) {
-    if (e instanceof LeaseStoreError) { console.error(`merge-lease: the lease store could not be read (${e.message}): no production action runs without the prod lease; a person moves it aside with ${RESET_COMMAND}`); return EXIT_UNREADABLE; }
+    if (e instanceof LeaseStoreError) { console.error(`merge-lease: the lease store could not be read (${e.message}): no production action runs without the prod lease; ${storeRemedy(e)}`); return EXIT_UNREADABLE; }
     throw e;
   }
   if (r.code !== EXIT_OK || !r.lease) { console.error(`merge-lease: NOT run: ${r.why}`); return r.code === EXIT_OK ? EXIT_REFUSED : r.code; }
