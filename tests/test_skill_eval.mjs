@@ -1,12 +1,14 @@
 // suite: skill eval harness (task set with and without a skill, keep/trim/drop)
 // layer: L2
-// covers: desk/bin/skill-eval.mjs desk/bin/finder-eval.mjs
-import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, cpSync, rmSync } from 'node:fs';
+// budget: 120 DS-2041 (50 CPU s locally with both reading versions replayed over stub seats, and a PR run's p90 is about twice a local run, so ~100 s, x 1.2)
+// covers: desk/bin/skill-eval.mjs desk/bin/finder-eval.mjs desk/bin/finder-set.mjs evals/finders/desk-skills.json
+import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, cpSync, readdirSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, loadTasks, readRun, verdict, checkPasses } from '../desk/bin/skill-eval.mjs';
-import { parseVerdicts } from '../desk/bin/finder-eval.mjs';
+import { loadEvalFile, parseVerdicts } from '../desk/bin/finder-eval.mjs';
+import { filesRead } from '../desk/bin/seat-answer.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -265,6 +267,9 @@ fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: a, cwd: process.c
 const F = ${JSON.stringify(FIND.toString())};
 const find = eval(F);
 const title = (/^## Intent\\n\\n(.*)$/m.exec(prompt) || [])[1] || '';
+// The shorter version's prompt, and what each \`less …\` PR's shorter run says it read.
+const less = prompt.includes('open another file only to prove or disprove');
+const saysRead = !less ? 'a.js' : title.startsWith('less unread') ? 'other.js' : title.startsWith('less mute') ? null : 'a.js';
 let reply = 'NO FINDINGS';
 if (agent === 'ada-devils-advocate' && prompt.includes('refute-dies')) process.exit(1);
 if (agent === 'lena-code-reviewer' && title.startsWith('refuter mute')) reply = find('P1', 'a.js:2', title);
@@ -275,13 +280,15 @@ else if (agent === 'ada-devils-advocate' && prompt.includes('refuter mute')) {
 else if (agent === 'lena-code-reviewer' && title.startsWith('refuter dies')) reply = '**FINDING**\\nseverity: P1\\nfile: a.js:2\\ntitle: refute-dies\\ndetail: first line\\nsecond line\\nevidence: a.js:2\\nsuggested_fix: none\\n';
 else if (agent === 'ada-devils-advocate') reply = prompt.includes('spurious-lena') ? 'VERDICT 1: CONFIRMED\\nproof: x' : 'VERDICT 1: REJECTED\\ncounter: y';
 else if (agent === 'lena-code-reviewer' && endpoint) reply = title.startsWith('flag one') ? find('P1', 'a.js:11', 'k1') : title.startsWith('flag two') ? find('P0', 'b.js:5', 'k2') : title.startsWith('clean one') ? find('P1', 'gone.js:3', 'not at head') : 'NO FINDINGS';
+else if (agent === 'lena-code-reviewer' && title.startsWith('less ')) reply = less ? 'NO FINDINGS' : find('P1', 'a.js:12', 'k1');
+else if (agent === 'lena-code-reviewer' && less && title.startsWith('clean one')) reply = find('P1', 'a.js:1', 'spurious-shorter');
 else if (agent === 'lena-code-reviewer') reply = title.startsWith('flag one') ? find('P1', 'a.js:12', 'k1') : title.startsWith('clean one') ? find('P1', 'a.js:1', 'spurious-lena') : title.startsWith('missed one') ? find('P1', 'c.js:4', 'k3') : 'NO FINDINGS';
 else if (agent === 'nadia-security-auditor') {
   if (title.includes('NADIA-OVER-BUDGET')) { console.log(JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, result: '', total_cost_usd: 0.5 })); process.exit(1); }
   reply = title.startsWith('flag two') ? find('P0', 'b.js:6', 'k2') : 'NO FINDINGS';
 }
-console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: reply + '\\nFILES READ: a.js', total_cost_usd: 0.01,
-  modelUsage: { [endpoint ? val('--model') : title.startsWith('ran elsewhere') ? 'claude-haiku-9-9' : 'claude-' + val('--model') + '-9-9']: {} } }));
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: reply + (saysRead ? '\\nFILES READ: ' + saysRead : ''), total_cost_usd: 0.01,
+  modelUsage: { [endpoint ? val('--model') : title.startsWith('ran elsewhere') || (less && title.startsWith('half pair')) ? 'claude-haiku-9-9' : 'claude-' + val('--model') + '-9-9']: { cacheCreationInputTokens: less ? 300 : 1000 } } }));
 `);
   writeFileSync(join(fbin, 'codex'), `#!/usr/bin/env node
 const fs = require('fs');
@@ -470,6 +477,135 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   tj('DS-1455 a spent budget stops the Claude seat but not the endpoint seat', [spent.status, sc.filter((c) => !c.base).length, sc.filter((c) => c.base).length], [0, 1, 2]);
   t('DS-1455 and the Claude run it stopped is reported as not run', readFileSync(join(spentOut, 'report.md'), 'utf8').split('\n').some((l) => /^- lena-code-reviewer@opus:high on (f2|c2): not run: the \$0\.5 whole-run budget cannot fit it/.test(l)), true);
   t('DS-1455 and the endpoint seat has a full result', /^\| lena-code-reviewer@opencode-go\/kimi-k3\.1-pro:none \| 1\/1 /.test(readFileSync(join(spentOut, 'report.md'), 'utf8').split('\n').find((l) => l.startsWith('| lena-code-reviewer@opencode-go/kimi-k3.1-pro:none | 1/')) ?? ''), true);
+
+  // ---- DS-2041: the current reading instruction against a shorter one, seat by seat
+  const LENA = 'lena-code-reviewer@opus:high';
+  const known = [{ id: 'K1', severity: 'P1', file: 'a.js', line: 12 }];
+  const lessPrs = ['less read', 'less unread', 'less mute', 'half pair'].map((title) => ({ id: title.replace(' ', '-'), title, base, head: prs[0].head, known }));
+  const compare = (name, list, args = []) => {
+    const at = join(F, `out-${name}`);
+    const p = finders(['--eval', evalFile(name, { pass_rule: RULE, prs: list }), '--seat', 'lena-code-reviewer=opus', '--compare-reading', '--seed', 's1', '--out', at, ...args]);
+    return { p, lines: p.stdout.split('\n'), results: existsSync(join(at, 'results.json')) ? JSON.parse(readFileSync(join(at, 'results.json'), 'utf8')) : null };
+  };
+  const cmp = compare('compare', [...lessPrs, prs[2], prs[3]]);
+  t('DS-2041 the comparison runs to completion', cmp.p.status, 0);
+  // AC3: per PR, two calls that differ in one paragraph of the prompt alone.
+  const lenaCalls = read(flog).filter((c) => c.args[c.args.indexOf('--agent') + 1] === 'lena-code-reviewer');
+  const promptOf = (c) => c.args[c.args.indexOf('-p') + 1];
+  const SHORTER = /\n\n(Read the diff and the changed files; open another file only to prove or disprove a specific claim\.[^\n]*)/;
+  // The half pair is left out: its current run never starts where the seed draws its failing one first.
+  const byTitle = Object.groupBy(lenaCalls.filter((c) => titleOf(c) !== 'half pair'), titleOf);
+  const halves = Object.values(byTitle).map((l) => [l.find((c) => !SHORTER.test(promptOf(c))), l.find((c) => SHORTER.test(promptOf(c)))]);
+  // Everything but the prompt and the run's own settings copy, whose contents are compared.
+  const rest = (c) => JSON.stringify([c.head, c.cwd, c.args.map((a, i) => (c.args[i - 1] === '-p' ? '' : c.args[i - 1] === '--settings' ? readFileSync(a, 'utf8') : a))]);
+  tj('DS-2041 AC3 both versions run on each PR, at the same commit, model, effort, tools and settings', [halves.length, halves.every(([a, b]) => a && b && rest(a) === rest(b))], [5, true]);
+  t('DS-2041 AC3 their prompts differ only by the reading instruction', halves.every(([a, b]) => promptOf(b).replace(SHORTER, '') === promptOf(a)), true);
+  t('DS-2041 AC3 the shorter version keeps the rule on a server-set value', halves.every(([, b]) => promptOf(b).includes('Where the diff branches on a value an API or server state sets')), true);
+  t('DS-2041 AC3 both are refuted on the same model', new Set(read(flog).filter((c) => c.args.includes('ada-devils-advocate')).map((c) => c.args[c.args.indexOf('--model') + 1])).size, 1);
+  // AC4, AC6, AC7: five finished pairs and one whose shorter run failed.
+  t('DS-2041 AC4 the report gives the current version\'s figures', cmp.lines.includes('| current | 3/3 | 0 | 1 | 5000 | $0.05 | $0.01 |'), true);
+  t('DS-2041 AC4 and the shorter version\'s', cmp.lines.includes('| shorter | 0/3 | 1 | 0 | 1500 | $0.05 | $0.01 |'), true);
+  t('DS-2041 AC4 and says it claims no saving', cmp.p.stdout.includes('claims no saving'), true);
+  t('DS-2041 AC7 a pair with one run not finished is left out and counted', cmp.lines.includes('5 finished pairs, 3 with a known P0 or P1. 1 unfinished pair left out of the comparison.'), true);
+  t('DS-2041 AC6 under 20 finished pairs is too few to judge', cmp.lines.includes('**Too few to judge**: 5 finished pairs, and a seat needs 20.'), true);
+  // AC5
+  tj('DS-2041 AC5 each known bug the shorter version missed says whether that version read its file', cmp.lines.filter((l) => /^- less-\w+: K1 /.test(l)).sort(), [
+    '- less-mute: K1 (P1 a.js:12): whether it read the file is unknown; the current version found it',
+    '- less-read: K1 (P1 a.js:12): it read the file; the current version found it',
+    '- less-unread: K1 (P1 a.js:12): it did not read the file; the current version found it']);
+  tj('DS-2041 AC4 results.json holds the same figures', [cmp.results.reading[0].seat, cmp.results.reading[0].pairs, cmp.results.reading[0].unfinished, cmp.results.reading[0].current.cacheWrites], [LENA, 5, 1, 5000]);
+  tj('DS-2041 AC5 a list of files read that is more than single paths is not exact', [filesRead('NO FINDINGS\nFILES READ: `a.js`, /wt/b/c.js:3, ./d.js.', '/wt'), filesRead('**FILES READ:** a.js, tests/*'), filesRead('FILES READ: a.js, and 3 others'), filesRead('FILES READ: none'), filesRead('NO FINDINGS'), filesRead('FILES READ:')],
+    [{ files: ['a.js', 'b/c.js', 'd.js'], exact: true }, { files: ['a.js', 'tests/*'], exact: false }, { files: ['a.js', 'and'], exact: false }, { files: [], exact: true }, null, null]);
+  // AC7: at the cap no pair starts that its two runs could not both finish.
+  const capped = compare('compare-cap', [...lessPrs.slice(0, 3), prs[3]], ['--total-budget-usd', '1.02']);
+  tj('DS-2041 AC7 a spent cap stops the eval at whole pairs', [capped.p.status, read(flog).length], [0, 4]);
+  t('DS-2041 AC7 the pairs it stopped are left out and counted', capped.lines.some((l) => /^2 finished pairs, [12] with a known P0 or P1\. 2 unfinished pairs left out of the comparison\.$/.test(l)), true);
+  t('DS-2041 AC7 and named with why', capped.lines.filter((l) => /: not run: the \$1\.02 whole-run budget cannot fit its pair /.test(l)).length, 2);
+  // AC6: at 20 finished pairs the figures stand.
+  const twenty = Array.from({ length: 10 }, (_, i) => [{ ...lessPrs[0], id: `f-${i}` }, { ...prs[3], id: `c-${i}` }]).flat();
+  const enough = compare('compare-20', twenty);
+  tj('DS-2041 AC6 20 finished pairs are enough', [enough.lines.includes('20 finished pairs, 10 with a known P0 or P1. 0 unfinished pairs left out of the comparison.'), enough.p.stdout.includes('Too few to judge')], [true, false]);
+  const firsts = read(flog).filter((c) => c.args[c.args.indexOf('--agent') + 1] === 'lena-code-reviewer').filter((_, i) => i % 2 === 0);
+  tj('DS-2041 the seed draws which version goes first, so neither always reads the other\'s cache', [firsts.length, new Set(firsts.map((c) => SHORTER.test(promptOf(c)))).size], [20, 2]);
+  // Refused before any run.
+  const refused = (args) => { const p = finders(['--eval', EVAL, '--compare-reading', '--out', join(F, 'out-refused'), ...args]); return [p.status, p.stderr.trim(), read(flog).length]; };
+  tj('DS-2041 a seat that is not Claude\'s is refused', refused(['--seat', 'codex']), [2, '--compare-reading takes Claude seats alone, not codex', 0]);
+  tj('DS-2041 so is a cap that fits no pair', refused(['--seat', 'lena-code-reviewer=opus', '--total-budget-usd', '0.9']), [2, '--total-budget-usd 0.9 cannot fit one pair: --compare-reading runs each seat twice at up to --max-budget-usd 0.5', 0]);
+  // AC8: the live prompt is what a run without the flag sends, and the review's own files never hold the shorter one.
+  finders(['--eval', evalFile('live', { pass_rule: RULE, prs: [lessPrs[0], prs[3]] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', join(F, 'out-live')]);
+  t('DS-2041 AC8 the current version is the prompt a run without the comparison sends', promptOf(read(flog).find((c) => titleOf(c) === 'less read')), promptOf(byTitle['less read'].find((c) => !SHORTER.test(promptOf(c)))));
+  const reviewSkill = join(dirname(SCRIPT), '..', '..', 'skills', 'desk-review');
+  t('DS-2041 AC8 no live review instruction holds the shorter version', ['SKILL.md', ...readdirSync(join(reviewSkill, 'references')).map((f) => join('references', f))].some((f) => readFileSync(join(reviewSkill, f), 'utf8').replace(/[\s>]+/g, ' ').includes('only to prove or disprove a specific claim')), false);
+
+  // ---- DS-2041: finder-set.mjs, over merged PRs of a scratch repo and a stub gh
+  const setRepo = join(F, 'set-repo');
+  mkdirSync(setRepo);
+  const sg = (...a) => spawnSync('git', ['-C', setRepo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).stdout.trim();
+  sg('init', '-q', '-b', 'main');
+  mkdirSync(join(setRepo, 'app', '(shop)'), { recursive: true });
+  for (const f of ['a.js', 'app/(shop)/page.js']) writeFileSync(join(setRepo, f), 'a\n'.repeat(30));
+  sg('add', '-A'); sg('commit', '-q', '-m', 'base');
+  const GONE = '9'.repeat(40);
+  // A PR reviewed at its first commit, fixed in a second, then merged after main has moved on.
+  const merged = (number, body, reviewsAt, more = {}) => {
+    const from = sg('rev-parse', 'HEAD');
+    sg('checkout', '-q', '-b', `pr-${number}`);
+    writeFileSync(join(setRepo, `f${number}.js`), 'x\n'.repeat(5)); sg('add', '-A'); sg('commit', '-q', '-m', `pr ${number}`);
+    const reviewed = sg('rev-parse', 'HEAD');
+    writeFileSync(join(setRepo, `f${number}.js`), 'fixed\n'); sg('commit', '-q', '-a', '-m', 'fix');
+    sg('checkout', '-q', 'main');
+    writeFileSync(join(setRepo, `main${number}.js`), 'm\n'); sg('add', '-A'); sg('commit', '-q', '-m', 'main moves');
+    sg('merge', '-q', '--no-ff', '-m', `Merge ${number}`, `pr-${number}`);
+    return { from, reviewed, json: { number, title: `title ${number}`, body, mergeCommit: { oid: sg('rev-parse', 'HEAD') }, reviews: reviewsAt(reviewed), ...more } };
+  };
+  const review = (sha, { p0 = 0, p1 = 0, unrefuted = 0, items = [], login = 'me' } = {}) => ({ author: { login }, body: [
+    '<!-- desk-review:local -->', `<!-- desk-review:verdict v=1 sha=${sha} p0=${p0} p1=${p1} p2=0 deferred=0 gaps=0 unrefuted=${unrefuted} partial=0 vendor=codex-cross round=1 -->`,
+    ...(items.length ? [`<!-- desk-review:checks v=1 findings=${items.length} items=${JSON.stringify(items.map(([severity, where], i) => ({ id: `F${i}`, where, severity, semantic: true })))} -->`] : [])].join('\n') });
+  const one = [['P0', 'f1.js:3']];
+  const m1 = merged(1, '<!-- desk-pr: body -->\nWhat it does.\n\nThe last review is clean.\n\n### Changes\n- x', (s) => [review(s, { p0: 9, login: 'stranger' }), review(s, { p0: 1, p1: 1, items: [['P0', 'f1.js:3'], ['P1', 'app/(shop)/page.js:30'], ['P2', 'a.js:1']] })]);
+  const m2 = merged(2, 'b', () => [review(GONE, { p0: 1, items: one })]);
+  const m3 = merged(3, 'Clean.', (s) => [review(s)]);
+  const m4 = merged(4, 'b', (s) => [review(s, { p0: 1, unrefuted: 1, items: [['P0', 'f4.js:1']] })]);
+  const m5 = merged(5, 'b', (s) => [review(s, { p0: 1, items: [['P0', 'f5.js:6']] })]);
+  const m6 = merged(6, 'Missed.', (s) => [review(s)]);
+  const m7 = merged(7, 'b', () => [review(GONE)]);
+  const m8 = merged(8, 'b', (s) => [review(s, { p0: 2, items: [['P0', 'f8.js:1']] })]);
+  const m9 = merged(9, 'b', () => []);
+  writeFileSync(join(F, 'prs.json'), JSON.stringify([m9, m8, m7, m6, m5, m4, m3, m2, m1].map((m) => m.json)));
+  writeFileSync(join(fbin, 'gh'), `#!/usr/bin/env node\nconst fs = require('fs');\nfs.appendFileSync(process.env.GH_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write(fs.readFileSync(${JSON.stringify(join(F, 'prs.json'))}, 'utf8'));\n`);
+  chmodSync(join(fbin, 'gh'), 0o755);
+  const setState = join(F, 'set-state');
+  mkdirSync(setState);
+  writeFileSync(join(setState, 'review-misses.jsonl'), [
+    { key: 'T-6', pr: 6, misses: [{ head: m6.reviewed, kind: 'other', text: 'f6.js:2 **P1** a missed bug', link: null }, { head: m6.reviewed, kind: 'other', text: 'f6.js:3 no severity given', link: null }] },
+    { key: 'T-99', pr: 99, misses: [{ head: m6.reviewed, kind: 'other', text: 'f6.js:2 P1 elsewhere', link: null }] },
+  ].map((l) => `${JSON.stringify(l)}\n`).join(''));
+  const BUILD = join(dirname(SCRIPT), 'finder-set.mjs');
+  const built = join(F, 'built.json');
+  const build = (args) => spawnSync(process.execPath, [BUILD, ...args], { cwd: setRepo, encoding: 'utf8', env: { ...env, HOME: home, PATH: `${fbin}:${process.env.PATH}`, GH_LOG: join(F, 'gh.jsonl'), DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: setState, DESK_GITHUB_HANDLE: 'me', DESK_GH_REPO: 'acme/widgets' } });
+  const sb = build(['--out', built, '--prs', '9']);
+  if (sb.status !== 0) console.log(sb.stderr);
+  t('DS-2041 AC1 the set is built', sb.status, 0);
+  tj('DS-2041 AC1 from one read of the merged PRs', read(join(F, 'gh.jsonl')).map((a) => [a[0], a[1], a[a.indexOf('--limit') + 1]]), [['pr', 'list', '9']]);
+  const set = existsSync(built) ? loadEvalFile(built) : { prs: [], rule: null };
+  tj('DS-2041 AC1 a flagged PR carries its confirmed P0s and P1s, with its reviewed head and base in full', set.prs[0], { id: 'pr-1', pr: 1, title: 'title 1', description: 'What it does.', base: m1.from, head: m1.reviewed,
+    known: [{ id: 'k1', severity: 'P0', file: 'f1.js', line: 3 }, { id: 'k2', severity: 'P1', file: 'app/(shop)/page.js', line: 30 }] });
+  tj('DS-2041 AC1 with a clean PR beside it, and a missed finding whose severity and line are confirmed in the misses slice', set.prs.slice(1).map((p) => [p.id, p.slice ?? null, p.base, p.head, p.known]),
+    [['pr-3', null, m3.from, m3.reviewed, []], ['pr-6-miss', 'misses', m6.from, m6.reviewed, [{ id: 'm1', severity: 'P1', file: 'f6.js', line: 2 }]]]);
+  tj('DS-2041 AC1 and the pass rule of the README\'s example', set.rule, { min_recall: 0.8, max_false_positive_share: 0.2 });
+  const left = sb.stdout.split('\n').filter((l) => l.startsWith('left out: '));
+  t('DS-2041 AC2 a PR whose commits cannot be found is left out and named, flagged or clean', ['2', '7'].every((n) => left.includes(`left out: #${n}: its reviewed commit ${GONE} is not in this checkout`)), true);
+  tj('DS-2041 AC1 so is one whose findings are unconfirmed, at no line of its head, or not all listed', left.filter((l) => /#(4|5|8|99):/.test(l)).sort(), [
+    'left out: #4: its review left a finding unrefuted', `left out: #5: its review's finding at f5.js:6 is at no line of ${m5.reviewed}`,
+    'left out: #8: its review counts 2 and 0 P0s and P1s, and its checks line lists 1 and 0', 'left out: #99: its review missed a finding, and it is not among the merged PRs read']);
+  tj('DS-2041 AC2 the file names them too', JSON.parse(readFileSync(built, 'utf8')).left_out.map((l) => l.pr).sort((a, b) => a - b), [2, 4, 5, 7, 8, 99]);
+  const onSet = finders(['--eval', built, '--repo', setRepo, '--seat', 'lena-code-reviewer=opus', '--out', join(F, 'out-set')]);
+  t('DS-2041 AC1 the finder eval runs on the built set', [onSet.status, read(flog).filter((c) => c.args.includes('lena-code-reviewer')).map((c) => c.head).sort().join() === [m1, m3, m6].map((m) => m.reviewed).sort().join()].join(), '0,true');
+  t('DS-2041 a build with no --out is refused', [build([]).status, /--out is required/.test(build([]).stderr)].join(), '2,true');
+
+  // The committed set.
+  const ours = loadEvalFile(join(dirname(SCRIPT), '..', '..', 'evals', 'finders', 'desk-skills.json'));
+  tj('DS-2041 AC1 the committed set has full commits and enough PRs for 20 pairs', [ours.prs.every((p) => /^[0-9a-f]{40}$/.test(p.base) && /^[0-9a-f]{40}$/.test(p.head)), ours.prs.filter((p) => p.known.length).length >= 20, ours.prs.filter((p) => !p.known.length).length >= 20], [true, true, true]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');

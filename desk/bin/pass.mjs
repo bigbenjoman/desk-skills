@@ -809,6 +809,7 @@ import {
   settleWorked,
   triageTitle,
   triesUsd,
+  wakeForTries,
 } from './pass/fix-tries-run.mjs';
 import {
   decideBaseRelease,
@@ -9946,7 +9947,7 @@ runPhase({
     if (handle) {
       try { ({ prs, reviewsUnread } = openPrList()); } catch { prs = null; }
     }
-    return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY };
+    return { prs, tickets, heads, own: Object.values(qx.tickets), requested: qx.review_requests ?? null, passAt: PASS_AT, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY };
   },
   decide: decideTicketless,
   handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) },
@@ -10452,12 +10453,10 @@ const late = [...leftLate, ...ledgerLate,...recordPass((prev) => {
 })];
 // desk-q audit: what desk-q shows for this batch, held against the queue, this pass's metrics line and
 // the registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an
-// audit that cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on. It reads
-// queue.json, and the line counted `running` from the pass's own view, so it runs after the pass's last
-// queue write above: before it, a running ticket this pass harvested still read running there.
+// audit that cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on. It runs after the
+// pass's last queue write above, as a running ticket this pass harvested still read running before it.
 if (!DRY) {
-  let batch = null;
-  try { batch = E.batchName(); } catch { /* the standing batch */ }
+  let batch = null; try { batch = E.batchName(); } catch { /* the standing batch */ }
   const id = batch ? `${SLUG}:${batch}` : SLUG;
   const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
   lines.push(auditLine(id, auditOutcome(a, AUDIT_TIMEOUT_MS), (breaks) => logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE })));
@@ -10476,3 +10475,4 @@ process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : st
     retries: reconcileFailed.values(), tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
 });
 try { graphReport.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
+wakeForTries(CTX);
