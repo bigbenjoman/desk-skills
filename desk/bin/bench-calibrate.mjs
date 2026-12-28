@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { loadBenchTasks, parseArgs as benchArgs, runBench } from './bench.mjs';
-import { codexRefusal, runCodex } from './bench-arm3.mjs';
+import { CODEX_SIDE } from './bench-arm3.mjs';
 import { armVendor } from './bench-quota.mjs';
 import { MIN_TASKS, calibrationOf, writeReport } from './bench-report.mjs';
 
@@ -54,8 +54,7 @@ export function parseArgs([cmd, ...argv]) {
   const o = benchArgs([...rest, '--arm', `${OPUS}=${OPUS}:${EFFORT}`]);
   const bare = o.arms.find((a) => !a.model);
   if (bare) throw new Error(`--arm ${bare.name}: name its model, as <name>=<model>[:<effort>]`);
-  const codex = { runner: runCodex, refuse(env) { return codexRefusal(this, env); } };
-  return { ...o, arms: o.arms.map((a) => ({ ...a, effort: a.effort ?? EFFORT, ...(armVendor(a) === 'codex' ? codex : {}) })), ...own };
+  return { ...o, arms: o.arms.map((a) => ({ ...a, effort: a.effort ?? EFFORT, ...(armVendor(a) === 'codex' ? CODEX_SIDE : {}) })), ...own };
 }
 
 // The newest numbered folder or file `<prefix><n><suffix>` in `dir`. -> n, 0 where there is none

@@ -150,9 +150,11 @@ export function codexRefusal(arm, env) {
   return cat.unreadable ? unreadableLine(cat) : notListed(cat, arm.model, `bench arm ${arm.name}'s model`);
 }
 
+// What makes an arm run through Codex.
+export const CODEX_SIDE = Object.freeze({ runner: runCodex, refuse(env) { return codexRefusal(this, env); } });
 export const ARMS = Object.freeze([
-  { name: 'codex-medium', model: CODEX_MODEL, effort: 'medium', runner: runCodex, refuse(env) { return codexRefusal(this, env); } },
-  { name: 'codex-high', model: CODEX_MODEL, effort: 'high', runner: runCodex, refuse(env) { return codexRefusal(this, env); } },
+  { name: 'codex-medium', model: CODEX_MODEL, effort: 'medium', ...CODEX_SIDE },
+  { name: 'codex-high', model: CODEX_MODEL, effort: 'high', ...CODEX_SIDE },
   { name: 'opus-medium', model: 'opus', effort: 'medium' },
   { name: 'sonnet', model: 'sonnet', effort: null },
 ]);

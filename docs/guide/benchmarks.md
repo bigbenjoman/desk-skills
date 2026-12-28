@@ -63,7 +63,8 @@ which counts as neither. Each test command gets an hour from when it holds the t
 for the lock is not counted. Arms run on a worker's permission set for that repo with gh, Jira, the web
 and pushes taken out. Any attempt to push, open a PR or reach Jira is recorded in that run's
 result. Arm order is shuffled per task from `--seed`, and prompt caching stays at the CLI's
-default. A result scored at the same base and arm settings is reused. Each run keeps its diff, its
+default. A result scored at the same base and arm settings is reused. A failed run is tried again, after
+the runs that have no result yet, and stays failed where the bench stops before it. Each run keeps its diff, its
 stream-json transcript, its test output and its tokens (uncached, cache write, cache read, output)
 under the output folder. Its `result.json` also has `ran_at`: the model and effort read back from
 the session's own init event. A value the log does not name is null, with the reason, and is never
@@ -240,7 +241,8 @@ passed at least twice. They are saved as `calibrated/v<n>.json` beside the task 
 out and why. A try that failed (timed out or errored) is not a pass. A saved version is never rewritten:
 a calibration that comes out different saves the next one. Where the budget or the weekly cap stops it
 before every try has run, nothing is saved. The same command, without `--fresh`, goes on from where it
-stopped, trying failed runs again:
+stopped: the tries that never ran first, then the failed ones again. A failed try there is no budget left
+to repeat stays failed:
 
 ```
 node ~/.claude/desk/bin/bench-calibrate.mjs run --tasks <tasks.json> --max-budget-usd <usd> [--total-budget-usd 5] \

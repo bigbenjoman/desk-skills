@@ -353,6 +353,15 @@ r = run(['--tasks', taskSet('cap', [task('one', 'FIX'), task('two', 'FIX')]), '-
 t('a run past the total is not started', calls().length, 1);
 t('and is listed', /two a: not run/.test(r.stdout), true);
 
+// A failed run never holds up the ones with no result: a resume starts those first, and where the budget
+// then has no room for the failed one again, it stays failed rather than not run.
+const resume = ['--tasks', taskSet('resume', [task('crash', 'CRASH now'), task('two', 'FIX')]), '--arm', 'a', '--max-budget-usd', '1', '--total-budget-usd', '1', '--out', join(dir, 'out-resume'), '--seed', '7'];
+const outcomes = () => JSON.parse(readFileSync(join(dir, 'out-resume', 'run.json'), 'utf8')).tasks.map((x) => `${x.task} ${x.runs[0].status}`).join(', ');
+run(resume);
+t('a failed run that spent the budget leaves the next not run', `${calls().length} ${outcomes()}`, '1 crash failed, two not run');
+run(resume);
+t('a resume starts the run with no result first, and the failed one stands', `${calls().length} ${outcomes()}`, '1 crash failed, two accepted');
+
 // The arm's own change is kept whether it committed or not; a new file counts.
 const newOut = join(dir, 'out-new');
 r = run(['--tasks', taskSet('new', [task('new', 'NEW-FILE FIX', ['tests/deep/new.sh'])]), '--arm', 'a', ...flags('out-new')]);
@@ -469,6 +478,9 @@ const v1 = join(dir, 'calibrated', 'v1.json');
 t('DS-2065 AC1 the task it passed is saved in version 1', `${loadBenchTasks(v1).map((x) => x.id).join(' ')} ${/^Set v1: 1 task\(s\) kept, 0 left out$/m.test(r.stdout)}`, 'fixed true');
 r = run(['compare', '--tasks', v1, '--arm', 'sonnet=sonnet', '--max-budget-usd', '1'], calEnv, CALIBRATE);
 t('DS-2065 AC3 a comparison on one task says the bench cannot judge, and runs nothing', `${/The bench cannot judge: 1 task\(s\) remain/.test(r.stdout)} ${calls().length}`, 'true 0');
+const calRuns = join(dir, 'calibrated', readdirSync(join(dir, 'calibrated')).find((f) => f.startsWith('runs-')));
+r = run(['--tasks', calSet, '--out', calRuns], calEnv, join(dirname(SCRIPT), 'bench-report.mjs'));
+t('DS-2065 AC5 the report on what the bench itself wrote knows it for a calibration', /^A calibration run: /m.test(r.stdout), true);
 t('DS-2065 AC5 the results file the gate reads is unchanged', readFileSync(gateFile, 'utf8'), '{"at":"2026-12-01T00:00:00Z","arms":[]}\n');
 
 if (fails) { console.log(`FAIL ${fails} check(s) failed`); process.exit(1); }
