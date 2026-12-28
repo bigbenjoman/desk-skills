@@ -767,6 +767,10 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
 // DS-2035 AC2: a stopped arm's choice reads as clearing it, not as a value to set the lever to.
 t('DS-2035 AC2 a clear choice says what it does', j(P.choiceWords('worker-model', { repo: 'desk-skills', baseline: 'config' }, 'clear sonnet')),
   j({ title: 'Clear sonnet', does: 'New tickets in desk-skills can run on sonnet again, its checks counted from now. Any other stopped arm stays stopped.' }));
+// Triage's model picks a repo's lanes, so its choices never say every ticket runs on it.
+t('triage-model’s choices are about lanes', j(['config', 'sonnet'].map((c) => P.choiceWords('triage-model', { repo: 'desk-skills', baseline: 'config' }, c))),
+  j([{ title: 'Keep it on config', does: 'Lanes are picked on the usual model in desk-skills. You can set it again whenever you like.' },
+    { title: 'Set it to sonnet', does: 'Lanes in desk-skills are picked on sonnet again, its comparisons counted afresh.' }]));
 
 // Show more hides only its own summary once open, never a nested fold's.
 {
