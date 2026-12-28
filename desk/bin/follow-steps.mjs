@@ -652,7 +652,7 @@ export function foundText(found) {
 // posted one failed or broke. A step reading a LEDGER_REPORTS report says how it went and no more: what
 // was found in it is on the ticket's record, which needs-you lists.
 const ON_THIS_COMPUTER = 'in a report whose figures stay on this computer';
-const forPr = (c) => (new RegExp(reportNamed(LEDGER_REPORTS), 'i').test(c.step)
+const forPr = (c) => (namesReport(c.step, LEDGER_REPORTS)
   ? { ...c, found: ON_THIS_COMPUTER, evidence: ON_THIS_COMPUTER, ...(c.tried ? { tried: ON_THIS_COMPUTER } : {}), ...(c.source ? { source: 'the report' } : {}) } : c);
 export function followComment(key, results, { left = results.some((c) => c.result === 'fail' || c.result === 'broken') } = {}) {
   const listed = results.some((c) => c.result === 'fail' || c.result === 'broken' || c.result === 'unchecked');
