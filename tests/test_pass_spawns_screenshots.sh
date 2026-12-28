@@ -293,7 +293,7 @@ cat > "$T/stub/claude" <<EOF
 #!/bin/sh
 case "\$1 \$2" in
   "-p You are the autopilot follow-step checker for "*)
-    echo started >> "$T/follow-prompts"
+    printf '%s\n' "\$2" >> "$T/follow-prompts"
     case "\$2" in *"FS-2's PR"*) r=fail ;; *"FS-4's PR"*) r=broken; [ -e "$T/fs4-pending" ] && r=pending ;; *"FS-5's PR"*) r=unchecked ;; *) r=pass ;; esac
     $NODE -e 'const r = process.argv[1]; console.log(JSON.stringify({ type: "result", total_cost_usd: 0.03, result: "FOLLOW_RESULT: " + JSON.stringify({ steps: [{ n: 0, result: r, found: r === "pass" ? "run 9 is green" : r === "broken" ? "the a11y scan crashed loading, 0 pages scanned" : "run 9 failed lint", evidence: "https://github.com/acme/widgets/actions/runs/9", ...(r === "broken" ? { source: "E2E (advisory) › a11y scan", issue: 812 } : {}), ...(r === "unchecked" ? { tried: "gh run view 9: denied" } : {}) }] }) }))' "\$r"
     exit 0 ;;
@@ -375,8 +375,8 @@ cp "$T/stub/claude" "$T/claude-fs"
 cat > "$T/stub/claude" <<EOF
 #!/bin/sh
 case "\$1 \$2" in
-  "-p You are the autopilot follow-step checker for "*"FS-6's PR"*) echo started >> "$T/follow-prompts"; cat "$S/fixtures/follow-no-verdict.json"; exit 0 ;;
-  "-p You are the autopilot follow-step checker for "*"FS-7's PR"*) echo started >> "$T/follow-prompts"; cat "$S/fixtures/follow-login-refused.json"; exit 1 ;;
+  "-p You are the autopilot follow-step checker for "*"FS-6's PR"*) printf '%s\n' "\$2" >> "$T/follow-prompts"; cat "$S/fixtures/follow-no-verdict.json"; exit 0 ;;
+  "-p You are the autopilot follow-step checker for "*"FS-7's PR"*) printf '%s\n' "\$2" >> "$T/follow-prompts"; cat "$S/fixtures/follow-login-refused.json"; exit 1 ;;
   "-p You are the autopilot follow-step checker for "*"FS-8's PR"*) printf '%s\n' "\$2" > "$T/fs8-prompt" ;;
 esac
 exec "$T/claude-fs" "\$@"
@@ -408,7 +408,11 @@ check "DS-2024 AC2 a later pass starts another checker" '[ "$(field FS-7 follow_
 fs_wait '[ -s "$T/fs8-prompt" ]'
 check "DS-2024 AC4 once it has ended the checker starts, told where its output is" \
   '[ "$(field FS-8 follow_run.report)" = null ] && f=$(sed -n "s/.*All it printed is in \(.*\): judge.*/\1/p" "$T/fs8-prompt") && [ "$(cat "$f")" = "spent in the window: 5 --days 7" ]'
-fs_ended FS-6; fs_ended FS-8; fs_pass
+fs_ended FS-6; fs_ended FS-8
+# follow-prompts holds every checker's prompt since FS-6 to FS-8 merged.
+check "DS-2024 AC4 only the checker of a step naming a report is told desk has run one" \
+  'grep -qF "FS-6'"'"'s PR" "$T/follow-prompts" && grep -qF "FS-7'"'"'s PR" "$T/follow-prompts" && [ "$(grep -F "desk has already run" "$T/follow-prompts" | cut -d, -f1)" = "desk has already run phase0-report --days 7 for these steps" ]'
+fs_pass
 check "DS-2024 AC6 a second run with no verdict is the last, and says could not check on the PR" \
   '[ "$(field FS-6 follow_checks | jq -c "[.[] | [.result, .retried]]")" = "[[\"unchecked\",true]]" ] && grep -q "^pr comment 806 " "$T/gh-calls" && grep -qF "**couldn'"'"'t check**: the CI run on main" "$T/gh-calls"'
 check "DS-2024 AC4 and what the checker found on the report is recorded" '[ "$(field FS-8 follow_on_done)" != null ] && [ "$(field FS-8 follow_checks | jq -r ".[0].result")" = pass ]'
