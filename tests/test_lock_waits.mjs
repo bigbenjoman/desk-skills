@@ -41,11 +41,15 @@ const rotate = (d, text, now) => { writeFileSync(logFile(d), text); return rotat
   t('the span runs from the log\'s first line, whatever it is, and is open-ended', waitLog(d).spans.map((s) => [s.from, s.to === Infinity]), [[at(0), true]]);
   rotateLog(d, CAP, at(3, 9));
   rotate(d, wait(at(4), 'c'), at(4, 9));
-  t('rotations that follow one another join their spans', JSON.parse(readFileSync(join(waitsDir(d), 'spans.json'), 'utf8')), [{ from: at(0), to: at(4) }]);
+  t('rotations that follow one another join their spans', JSON.parse(readFileSync(join(waitsDir(d), 'spans.json'), 'utf8')), [{ from: at(0), to: at(4, 9) }]);
+  // One rotation by an older release, which keeps nothing: the log that followed the last one kept is still held.
+  writeFileSync(rotatedLogFile(d), wait(at(4, 10), 'c2') + wait(at(6), 'c3'));
+  writeFileSync(logFile(d), wait(at(7), 'c4'));
+  t('one rotation by an older release leaves no gap', waitLog(d).spans.map((s) => [s.from, s.to === Infinity]), [[at(0), true]]);
   // Two rotations by an older release: the first's file is replaced with nothing kept from it.
   writeFileSync(rotatedLogFile(d), wait(at(8), 'd'));
   writeFileSync(logFile(d), wait(at(9), 'e'));
-  t('waits lost between two spans leave a gap', waitLog(d).spans.map((s) => [s.from, s.to === Infinity ? 'open' : s.to]), [[at(0), at(4)], [at(8), 'open']]);
+  t('waits lost between two spans leave a gap', waitLog(d).spans.map((s) => [s.from, s.to === Infinity ? 'open' : s.to]), [[at(0), at(4, 9)], [at(8), 'open']]);
 }
 {
   const d = dirOf('again');

@@ -44,18 +44,22 @@ const readSpans = (dir) => {
   const spans = parse(read(spansFile(dir)));
   return Array.isArray(spans) ? spans.filter((s) => Number.isFinite(s?.from) && Number.isFinite(s?.to)) : [];
 };
-// `spans` in order, joined where they touch or overlap.
+// How far apart two spans may be and still follow one another: a kept span ends as the log rotates, and the
+// process that rotates it writes the next log's first line straight after. A log lost between two holds far more.
+const JOIN_MS = 60_000;
+// `spans` in order, joined where they touch, overlap or follow one another.
 function joined(spans) {
   const out = [];
   for (const s of [...spans].sort((a, b) => a.from - b.from)) {
     const last = out.at(-1);
-    if (last && s.from <= last.to) last.to = Math.max(last.to, s.to);
+    if (last && s.from <= last.to + JOIN_MS) last.to = Math.max(last.to, s.to);
     else out.push({ ...s });
   }
   return out;
 }
 
-// Keeps the waits the log files `files` hold, before a rotation replaces one of them. A line already kept
+// Keeps the waits the log files `files` hold, before a rotation at `now` replaces one of them, under the
+// store lock, so they are whole up to `now` however long ago their last line was. A line already kept
 // is not kept again, so a rotation cut short is made again whole; the spans are written last. Throws where
 // a file cannot be read or written, so the caller does not rotate.
 export function keepWaits(dir, files, now = Date.now()) {
@@ -71,7 +75,7 @@ export function keepWaits(dir, files, now = Date.now()) {
     if (fresh.length) writeTextAtomic(file, `${had}${fresh.map((w) => `${w.line}\n`).join('')}`);
   }
   const start = Date.parse(oldest);
-  const spans = joined([...readSpans(dir), span]).filter((s) => s.to > start).map((s) => ({ from: Math.max(s.from, start), to: s.to }));
+  const spans = joined([...readSpans(dir), { from: span.from, to: Math.max(span.to, now) }]).filter((s) => s.to > start).map((s) => ({ from: Math.max(s.from, start), to: s.to }));
   writeJsonAtomic(spansFile(dir), spans);
   for (const f of readdirSync(waitsDir(dir))) {
     if (DAY_FILE.test(f) && f < `${oldest}.jsonl`) try { unlinkSync(join(waitsDir(dir), f)); } catch { /* gone, or tried again next time */ }
