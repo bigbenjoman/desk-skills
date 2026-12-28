@@ -446,7 +446,7 @@ export const INTERNAL = Object.freeze({
   'decisions.mjs log': 'workers and skills log a call they took',
   'decisions.mjs check': 'workers and skills log a step they checked',
   'dep-install.mjs add': 'the pass adds the packages the person approved to a ticket branch',
-  'dependabot.mjs tap':"the merge driver raises a Dependabot PR's ask",
+  'dependabot.mjs tap': "the merge driver raises a Dependabot PR's ask",
   'dependabot.mjs drop': "the merge driver drops a Dependabot PR's ask",
   'desk-app.mjs install': 'install.sh builds Desk.app',
   'desk-app.mjs install-ui': 'install.sh builds the desk app the desk-ui server serves',
