@@ -82,6 +82,7 @@ import {
   treeOf,
 } from './base-merge.mjs';
 import { pairs } from './desk-env.mjs';
+import { draftReleased } from './draft-hold.mjs';
 import {
   dragCells,
   dragFiles,
@@ -972,7 +973,9 @@ export function redraftAsk(t, redrafts, posts, { session = null, marked = null }
 }
 // What the person does for PR #n once a fresh merge ref is all that is left to try.
 export const freshMergeRef = (n) => `push a new commit to #${n} (an empty one will do) for a fresh merge ref; if it still has no answer, open a new PR from its branch`;
+// A hold the person recorded until another PR merges, which a pass has released (draft-hold.mjs), holds nothing more.
 export function personHold(t, n, redrafts = []) {
+  if (draftReleased(t, n, redrafts)) return null;
   const was = t.undraft?.pr == null || t.undraft.pr === n ? t.undraft ?? {} : {};
   if (was.call === 'held') return { why: was.why, action: was.action };
   const last = redrafts.at(-1);

@@ -19,6 +19,7 @@
 //   fetch {key, branch}                -> whether origin's default branch and the branch were fetched
 //   child-renames {key, head}          -> the migrations the base renumbered under the head
 //   events {key, t, pr}                -> { hold } as personHold gives it, or { unread } with why the PR's events could not say
+//   first-pr {key, pr, repo}           -> { state } of the PR a held draft waits for (draft-hold.mjs), or { error } unread
 //   apply-fix {key, t, pr, head, fix}  carry out a fix-tries answer (pass.mjs applyFix)
 //   take {key, list, entry}            take the entry out of the pass's drafts or undrafted list
 //   pr-view {key, pr}                  -> the draft's gh pr view (from the supervisor tick's read where it holds
@@ -45,6 +46,7 @@
 //   evidence-failures {items}          settle the drafts whose evidence run failed, together
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding (pass/shared.mjs judgeDisputes)
 import { cutText } from '../cut-text.mjs';
+import { draftHoldOn, draftHoldPast, draftReleased, mergeFirstIn, overWords, refOf, unreadWords } from '../draft-hold.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
 import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
@@ -67,7 +69,7 @@ export function undraftWrite(t, rec, { dry, at: now }) {
   const was = t.undraft ?? {};
   // unknown_since too, so a record from before it was kept gains one on its first pass with no answer;
   // failing, act and held_by too, so a draft's red set is kept current and a record from before one was kept gains it.
-  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'failing', 'act', 'held_by', 'repo_step', 'offline'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
+  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'failing', 'act', 'held_by', 'repo_step', 'offline', 'first'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
   // at: when this call began on this PR, kept while both stay the same, so a person's step is aged from
   // when it became theirs, not from each pass that rewords it.
   const at = was.call === rec.call && (was.pr ?? null) === (rec.pr ?? null) ? was.at ?? now : now;
@@ -148,7 +150,8 @@ export function* decideRenames(snap) {
 //   repo, base    §0 GitHub repo; the default branch
 //   cfg           undraftCall's configuration values: perm, permKey, approved, rerun, updateBranch, localReview,
 //                 clean, judgement, conflictUnreviewed, conflictReviewed, handle, required, advisory,
-//                 stateChecks, builds, evidence, upload
+//                 stateChecks, builds, evidence, upload; and holdRelease: §3 standing-undraft is yes, so a
+//                 hold recorded until another PR merges lets its draft go on once that PR has
 //   gates         { required, advisory } (gateLists), for the protected-files try
 //   evidenceErrors, buildErrors   why §4 Evidence workflow and §4 Check builds do not parse, or null
 //   fixRowErrors  the rows the fix tries read that do not parse (none parse: no checks fix this pass)
@@ -168,6 +171,7 @@ export function* decideRenames(snap) {
 //                 evidenceHold(n) (why PR n, having a preview database, takes no evidence run, or null:
 //                 preview-db.mjs evidenceHold), uploadHold(n, t, shots) (why those files in t's
 //                 screenshot directory may not be uploaded to PR n, or null: preview-db.mjs uploadHold),
+//                 repos() (the configured repos, [owner/name], a held draft's body may name a PR of),
 //                 nonUi(t) (t's triage record is there and its `renders` is not true: it changes no UI),
 //                 uploadBroken(t, names) (where t's upload job waits in a queue its uploader found
 //                 GitHub's page changed for: { why, files }, the paths of the files `names` (cells) name)
@@ -233,15 +237,23 @@ export function* decideUndraft(snap) {
     // fix try with that reason, not a hold only the person releases, and one a fix try has had holds no
     // more.
     let hold = personHold(t, n);
-    let asked = null;
+    let asked = null, until = null;
     if (hold || UNDRAFT_ACTS.includes(c.call) || gateFix) {
       const ev = yield { type: 'events', key: t.key, t, pr: n };
       if (ev.unread != null) { yield out(`undraft: PR #${n} (${t.key}) stays draft for now: its events, which say whether a person put it back to draft, could not be read (${ev.unread}); the next pass tries again`); continue; }
-      asked = redraftAsk(t, ev.redrafts, [...(v.comments ?? []), ...(v.reviews ?? [])], { session: sessionLogin(t, n, cfg.handle), marked: ev.marked });
-      hold = asked || redraftAnswered(t, ev.redrafts) ? null : hold ?? ev.hold;
+      const past = draftHoldPast(t, n, ev.redrafts);
+      if (past && !snap.dry) yield set(t.key, `draft_hold.past=${past.at}`);
+      // A hold recorded on that redraft until another PR merges, in force or released, is the person's answer to it.
+      const recorded = draftHoldOn(t, n, ev.redrafts), released = draftReleased(t, n, ev.redrafts);
+      asked = recorded || released ? null : redraftAsk(t, ev.redrafts, [...(v.comments ?? []), ...(v.reviews ?? [])], { session: sessionLogin(t, n, cfg.handle), marked: ev.marked });
+      hold = asked || released || redraftAnswered(t, ev.redrafts) ? null : hold ?? ev.hold;
+      if (hold && recorded) until = yield* holdUntilMerged(t, n, recorded, snap);
+      if (until?.over === 'MERGED' && cfg.holdRelease) hold = null;
     }
     let noteWait = null;
-    let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n }
+    // The PR its body says to merge first, which needs-you recommends a hold until.
+    const first = hold && !until ? mergeFirstIn(v.body, { here: snap.repo, own: n, repos: reads.repos?.() ?? [] }) : null;
+    let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n, ...(first ? { first: refOf(first) } : {}) }
       : asked ? { call: 'wait', why: `it was put back to draft${asked.by ? ` by ${asked.by}` : ''} with a reason, which a fix try carries out`, action: null, sha: head ?? null, carried_from: null, pr: n }
       : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, ...(c.act ? { act: c.act } : {}), ...(c.held_by ? { held_by: c.held_by } : {}), sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}), ...(c.offline ? { offline: c.offline } : {}),
         // The gate's code-red checks at a `checks` call, and the §4 State checks red beside them that a person
@@ -323,7 +335,9 @@ export function* decideUndraft(snap) {
       : c.range ? `; its review verdict is carried from ${String(c.carried).slice(0, 12)}, as its own diff is unchanged and ${snap.base}'s range ${c.range} changed none of the files the review rests on`
         : `; its review verdict is carried from ${String(c.carried).slice(0, 12)}, as only clean merges of ${snap.base} and empty commits came since`;
     const act = (type) => ({ type, key: t.key, t, pr: n, head, c, rec });
-    if (hold) yield waiting('step', `${t.key}: HELD — PR #${n} stays draft: ${hold.why}. ${cap(hold.action)} (gh pr ready ${n} --repo ${snap.repo})`);
+    if (hold && until && !until.over) yield out(`${t.key}: HELD — PR #${n} stays draft until ${refOf(until.hold)} merges${unreadWords(until.unread)}`);
+    else if (hold && until) yield waiting('step', `${t.key}: HELD — PR #${n} stays draft, and its hold is over: ${overWords(until)}. ${cap(hold.action)} (gh pr ready ${n} --repo ${snap.repo})`);
+    else if (hold) yield waiting('step', `${t.key}: HELD — PR #${n} stays draft: ${hold.why}. ${cap(hold.action)} (gh pr ready ${n} --repo ${snap.repo})`);
     else if (rf) {
       yield { type: 'apply-fix', key: t.key, t, pr: n, head, fix: rf, undraft: rec };
       if (rf.call === 'rerun' || rf.call === 'wait') rec = { ...rec, call: rf.call, why: rf.why, action: null };
@@ -402,6 +416,21 @@ export function* decideUndraft(snap) {
   if (evidenceFailed.length) yield { type: 'evidence-failures', items: evidenceFailed };
 }
 
+// The PR that hold `h` on ticket t's PR #n waits for, read now: { hold, over, unread }, as draftHoldNow
+// gives it, kept on the ticket for desk-q and needs-you. One not readable keeps what was last read of it, so
+// a hold already over stays over. Merged where §3 standing-undraft is yes (cfg.holdRelease), the hold
+// is recorded released, before anything acts on the draft.
+function* holdUntilMerged(t, n, h, snap) {
+  const was = h.seen?.for === h.at ? h.seen : null;
+  const r = yield { type: 'first-pr', key: t.key, pr: h.n, repo: h.repo };
+  const state = r?.state ?? was?.state ?? null, unread = r?.state ? null : lastLine(r?.error) || 'no answer';
+  const over = ['MERGED', 'CLOSED'].includes(state) ? state : null;
+  const seen = { for: h.at, state, unread }, release = over === 'MERGED' && snap.cfg.holdRelease;
+  if (!snap.dry && (release || JSON.stringify(was) !== JSON.stringify(seen))) yield set(t.key, `draft_hold.seen=${JSON.stringify(seen)}`, ...(release ? [`draft_hold.released=${h.at}`] : []));
+  if (release) yield out(`${snap.dry ? 'undraft (dry run): would release' : 'released'}: PR #${n} (${t.key}) was held until ${refOf(h)} merged, and it has; its own checks and review decide when it leaves draft`);
+  return { hold: h, over, unread };
+}
+
 const pastStep = (t, n, past, left) => (past.queued ? queuedPast(t, n, past, left) : crashedPast(t, n, past, left));
 
 // A draft leaving with the cells whose files wait in the upload queue while its uploader is broken
@@ -454,6 +483,7 @@ export function* decideRelease(snap) {
   for (const { t, s } of snap.undrafted) {
     if (t.undraft?.call !== 'held' || (t.undraft.pr != null && t.undraft.pr !== s.pr)) continue;
     yield out(`released: PR #${s.pr} (${t.key}) was undrafted by a person; the merge driver merges it once it is green`);
-    if (!snap.dry) yield set(t.key, `undraft=${JSON.stringify({ call: 'ready', why: 'a person undrafted it', action: null, sha: s.head, pr: s.pr, at: snap.at })}`);
+    // A hold recorded until another PR merges goes with it, so putting it back later is a hold of its own.
+    if (!snap.dry) yield set(t.key, `undraft=${JSON.stringify({ call: 'ready', why: 'a person undrafted it', action: null, sha: s.head, pr: s.pr, at: snap.at })}`, ...(t.draft_hold ? ['draft_hold=null'] : []));
   }
 }

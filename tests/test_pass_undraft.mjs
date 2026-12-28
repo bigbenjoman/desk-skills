@@ -1,8 +1,11 @@
 // suite: pass phase: reopen and undraft (the decisions)
 // layer: L1
+// covers: desk/bin/draft-hold.mjs desk/bin/pass/undraft.mjs
 import { readFileSync } from 'node:fs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReopen, decideRenames, decideUndraft, decideRelease, undraftWrite, uploadPush } from '../desk/bin/pass/undraft.mjs';
+import { mergeFirstIn } from '../desk/bin/draft-hold.mjs';
+import { personHold } from '../desk/bin/undraft.mjs';
 import { conflictFilesIn, fixTryQuote, cloudHead, cloudPoster, sessionLogin, verdictHandle, verdictPosted } from '../desk/bin/pass/shared.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { flakyWaiver, notesIn, parseFlaky, normaliseRollup } from '../desk/bin/gate.mjs';
@@ -40,7 +43,7 @@ const undraftSnap = (drafts, fields = {}) => ({
 });
 
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the action).
-const READS = { 'pr-close': { ok: true, out: '' }, 'pr-reopen': { ok: true, out: '' }, fetch: true, 'child-renames': [], events: { hold: null }, 'pr-view': null, 'pr-files': [], 'conflict-files': null, 'base-at': null, ready: { ok: true, out: '' }, comment: { ok: true, out: '' }, 'update-branch': { ok: true, out: '' } };
+const READS = { 'pr-close': { ok: true, out: '' }, 'pr-reopen': { ok: true, out: '' }, fetch: true, 'child-renames': [], events: { hold: null }, 'first-pr': null, 'pr-view': null, 'pr-files': [], 'conflict-files': null, 'base-at': null, ready: { ok: true, out: '' }, comment: { ok: true, out: '' }, 'update-branch': { ok: true, out: '' } };
 const RECS = ['cancel', 'build', 'rebuilt', 'evidence'];
 const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note', 'forget-tries'];
 function drive(decide, s, answers = {}) {
@@ -347,6 +350,69 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   }).actions;
   t('AC3 one its events say was put back gets no fix try either', j(acts(byEvent)), '[]');
   t('AC3 and is recorded held', JSON.parse(sets(byEvent).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'held');
+}
+
+// DS-2019: a draft the person put back and holds until another PR merges (draft-hold.mjs).
+{
+  const REDRAFT = '2026-11-18T09:00:00Z', HELD_AT = '2026-11-18T10:00:00.000Z', WEB = { pr: 701, repo: 'acme/web', n: 9, reason: 'web first', at: HELD_AT };
+  const heldRec = { call: 'held', why: 'it was put back to draft by sam', action: 'undraft #701 to release it', pr: 701 };
+  const back = (hold = WEB, fields = {}) => ticket('A', { undraft: heldRec, ...(hold ? { draft_hold: hold } : {}), ...fields });
+  const run = (tk, first, { release = true, redrafts = [{ at: REDRAFT, by: 'sam' }], dry = false, v = {}, comments, repos = ['o/r', 'acme/web'] } = {}) => {
+    const s = undraftSnap([{ t: tk, s: status() }], { dry });
+    s.cfg.holdRelease = release; s.reads.repos = () => repos;
+    return drive(decideUndraft, s, { 'pr-view': view([review(marker(ALL_ZERO))], { ...v, ...(comments ? { comments } : {}) }), 'first-pr': first,
+      events: () => ({ hold: personHold(tk, 701, redrafts), redrafts, marked: '2026-01-01T00:00:00Z' }) }).actions;
+  };
+  const recOf = (as) => JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
+  const seenOf = (as) => JSON.parse(sets(as).find((f) => f.startsWith('draft_hold.seen='))?.slice(16) ?? 'null');
+
+  const open = run(back(), { state: 'OPEN' });
+  t('DS-2019 AC1 while the named PR is open, the held one is left alone and is no wait on the person', j([acts(open), waits(open)]), '[[],[]]');
+  t('DS-2019 AC1 the pass says what it waits for', lines(open).includes('A: HELD — PR #701 stays draft until acme/web#9 merges'), true);
+  t('DS-2019 AC1 the read asked is of that PR in its repo', j(open.filter((a) => a.type === 'first-pr').map((a) => [a.repo, a.pr])), j([['acme/web', 9]]));
+  t('DS-2019 the next pass, nothing changed, writes nothing of the hold again', sets(run(back({ ...WEB, seen: seenOf(open) }), { state: 'OPEN' })).some((f) => f.startsWith('draft_hold')), false);
+
+  const merged = run(back(), { state: 'MERGED' });
+  t('DS-2019 AC2 once it has merged, a clean green one leaves draft in that same pass', j(acts(merged)), '["ready","comment"]');
+  t('DS-2019 AC2 the hold is recorded released before the PR is undrafted', `${sets(merged).includes(`draft_hold.released=${HELD_AT}`)} ${types(merged).indexOf('set') < types(merged).indexOf('ready')}`, 'true true');
+  const p1 = run(back(), { state: 'MERGED' }, { v: { reviews: [review(marker(ALL_ZERO.replace('p1=0', 'p1=1')))] } });
+  t('DS-2019 AC2 its usual review applies: one with a P1 at its head does not leave draft', acts(p1).includes('ready'), false);
+  const freed = { ...WEB, released: HELD_AT, seen: { for: HELD_AT, state: 'MERGED', unread: null } };
+  const later = run(back(freed, { undraft: { call: 'wait', why: 'checks still running (tests)', pr: 701 } }), { state: 'MERGED' });
+  t('DS-2019 AC2 released while its checks ran, a later pass undrafts it and does not hold it on the same redraft', `${acts(later).includes('ready')} ${types(later).includes('first-pr')}`, 'true false');
+  const again = run(back(freed, { undraft: { call: 'wait', why: 'x', pr: 701 } }), { state: 'MERGED' }, { redrafts: [{ at: REDRAFT, by: 'sam' }, { at: '2026-11-19T08:00:00Z', by: 'sam' }] });
+  t('DS-2019 AC7 put back to draft again after the release, it is the person\'s hold once more', j([acts(again), recOf(again).call]), '[[],"held"]');
+  t('DS-2019 and one put back after desk undrafted it is held before its event is read', personHold(back(freed, { undraft: { call: 'ready', pr: 701 } }), 701)?.action, 'undraft #701 to release it; the merge driver then merges it once it is green');
+  const newer = run(back(), { state: 'MERGED' }, { redrafts: [{ at: '2026-11-19T08:00:00Z', by: 'sam' }] });
+  t('DS-2019 AC7 a redraft newer than the recorded hold is not released by it', j([acts(newer), types(newer).includes('first-pr')]), '[[],false]');
+  t('DS-2019 AC7 and that hold is recorded past, for desk-q and needs-you, which read no events', j([sets(newer).includes(`draft_hold.past=${HELD_AT}`), sets(open).some((f) => f.startsWith('draft_hold.past'))]), '[true,false]');
+  t('DS-2019 AC7 a released one put back again is past too, and stays held on the next pass while its checks run', j([sets(again).includes(`draft_hold.past=${HELD_AT}`), !!personHold(back({ ...freed, past: HELD_AT }), 701)]), '[true,true]');
+  const dry = run(back(), { state: 'MERGED' }, { dry: true });
+  t('DS-2019 a dry run releases and writes nothing', j([sets(dry), acts(dry)]), '[[],[]]');
+
+  const ask = run(back(), { state: 'MERGED' }, { release: false });
+  t('DS-2019 AC3 with §3 standing-undraft not yes it stays draft, and the line says the hold is over', `${j(acts(ask))} ${waits(ask)[0]}`,
+    '[] A: HELD — PR #701 stays draft, and its hold is over: acme/web#9 merged. Undraft #701 to release it (gh pr ready 701 --repo o/r)');
+  const closed = run(back(), { state: 'CLOSED' });
+  t('DS-2019 AC4 closed without merging, it comes back to the person saying so', `${j(acts(closed))} ${/its hold is over: acme\/web#9 closed without merging/.test(waits(closed)[0])} ${seenOf(closed)?.state}`, '[] true CLOSED');
+  const unread = run(back(), { error: 'gh pr view 9\nHTTP 502: Bad Gateway' });
+  t('DS-2019 AC5 not readable, it stays held and the line says why', j([acts(unread), waits(unread), lines(unread).at(-1)]), j([[], [], 'A: HELD — PR #701 stays draft until acme/web#9 merges, which could not be read (HTTP 502: Bad Gateway)']));
+  t('DS-2019 AC5 and the reason is kept for desk-q', j(seenOf(unread)), j({ for: HELD_AT, state: null, unread: 'HTTP 502: Bad Gateway' }));
+
+  const note = [{ author: { login: 'sam' }, body: 'Held for web.', createdAt: '2026-11-18T09:05:00Z' }];
+  t('DS-2019 a comment saying why does not send a held one to a fix worker', j(acts(run(back(), { state: 'OPEN' }, { comments: note }))), '[]');
+  t('DS-2019 control: with no hold recorded, that comment is a fix try\'s reason', j(acts(run(back(null), null, { comments: note }))), '["apply-fix"]');
+
+  const BODY = { body: 'Intro.\n\n**Do not merge before the web change, acme/web 9, merges.** Until then it breaks.' };
+  const plain = run(back(null), null, { v: BODY });
+  t('DS-2019 AC6 a held draft whose body names a PR to merge first keeps it on its record', j([recOf(plain).call, recOf(plain).first, waits(plain).length]), '["held","acme/web#9",1]');
+  t('DS-2019 AC7 its body alone releases nothing, though that PR has merged', j([acts(plain), types(plain).includes('first-pr')]), '[[],false]');
+  t('DS-2019 AC7 one whose body names none stays the person\'s', `${recOf(run(back(null), null, { v: { mergeable: 'MERGEABLE' } })).first} ${j(acts(run(back(null), null)))}`, 'undefined []');
+
+  const said = (body, repos = ['o/r', 'acme/web', 'other/api', 'more/api']) => { const f = mergeFirstIn(body, { here: 'o/r', own: 701, repos }); return f ? `${f.repo}#${f.n}` : null; };
+  t('DS-2019 AC6 the ways a body names that PR', j(['Do not merge before acme/web#9.', 'Don\'t merge until https://github.com/acme/web/pull/9 lands', 'This must not be merged before web PR #9', 'Do not merge this before #12 merges', 'Never merge before PR 12', 'Merge only after acme/web#9', '- must not merge before the\nweb PR 9 merges'].map((b) => said(b))),
+    j(['acme/web#9', 'acme/web#9', 'acme/web#9', 'o/r#12', 'o/r#12', 'acme/web#9', 'acme/web#9']));
+  t('DS-2019 AC6 and what is none: no PR, its own, a repo desk does not have, a name two repos share, another sentence, a comment', j(['Do not merge before 2027', 'Do not merge before #701', 'Do not merge before nope/web#9 (see #12)', 'Do not merge before api#9', 'Do not merge yet. It came before #12.', '<!-- do not merge before #12 -->', ''].map((b) => said(b))), j(Array(7).fill(null)));
 }
 
 // AC4: the call would act but the events could not be read: it stays draft, with the next-pass line.

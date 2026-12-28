@@ -100,6 +100,7 @@ function ticketWaits(b, t, label) {
     case 'base-push': return person(allowPush(m.base, label));
     case 'feedback': return desk(label, 'review feedback');
     case 'shadow': return desk(label, 'shadow review');
+    case 'first-pr': return desk(label, `held in draft until ${m.first} merges`);
     default:
   }
   // A review round no try is due for until the PR changes: nothing of desk's moves it.
