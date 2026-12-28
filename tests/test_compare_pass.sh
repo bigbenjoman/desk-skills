@@ -285,6 +285,19 @@ fieldtree held3 'hold: { cause: "test-lock", holders: [{ cmd: "bash tests/run.sh
 cmp "$T/held1" "$T/held3"
 check "issue-1598 a test-lock holder's age read on one tree only is listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 hold.holders.0.heldS: base <STAMP:number>, head null"'
 
+# A parked Codex patch's git config digest covers the config files' paths, in each run's scratch dir.
+d1=$(printf '1a%.0s' {1..32}); d2=$(printf '2b%.0s' {1..32}); d3=$(printf '3c%.0s' {1..32})
+digests(){ fieldtree "$1" "park: { codex_config: '$2' }, prev: { codex_config: '$3' }" 'A-1 running'; }
+digests conf1 "sha256:$d1" "sha256:$d1"; digests conf2 "sha256:$d2" "sha256:$d2"
+cmp "$T/conf1" "$T/conf2"
+check "a Codex patch's git config digest that differs between runs is not reported" "$same0"
+digests conf3 "sha256:$d2" "sha256:$d3"
+cmp "$T/conf1" "$T/conf3"
+check "two git config digests where the base had one is still listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 prev.codex_config: base sha256:<SHA1>, head sha256:<SHA2>"'
+fieldtree conf4 "park: { codex_config: null }, prev: { codex_config: 'sha256:$d2' }" 'A-1 running'
+cmp "$T/conf1" "$T/conf4"
+check "a git config digest recorded on one tree only is listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 park.codex_config: base sha256:<SHA1>, head null"'
+
 # A shared usage probe's age in seconds alone, a second older on one tree, as a pass reads it under load;
 # and one a hundred seconds older.
 probeage(){ fieldtree "$1" "why: \"the shared probe, started $2s ago, gave no answer\"" "usage: the shared probe, started $2s ago, gave no answer"; }

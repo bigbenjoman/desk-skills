@@ -406,11 +406,15 @@ const show = (x, others) => (others.some((y) => y.shape === x.shape) ? x.text : 
 // string. The memory a held pass read (pass.hold.numbers.availGB) is the machine's, as a printed
 // avail= is, so it is compared as <MEM>. How long a test-lock holder had held it (the hold's `heldS`,
 // each holder's under holders and under numbers.queues) is a stamp as well: its age when the pass read
-// it, which the load of the machine moves.
+// it, which the load of the machine moves. A Codex patch's git config digest (park.codex_config) covers
+// the paths of the config files, which are in each run's scratch dir, so it is cut to a SHA's length and
+// compared as one is: two tickets with one digest on one tree and two on the other still differ.
 const STAMP = /(?:^|[ .])(?:updated_at|spawned_at|last_start|cloud\.started|heldS)$/;
+const CONFIG_DIGEST = /^(sha256:[0-9a-f]{40})[0-9a-f]{24}$/;
 const flatten = (rec, norm, rn) => flattenQueue(rec, {
   key: (k) => rn(norm(k)),
-  leaf: (v, path) => (Number.isInteger(v) && /(?:^|\.)pid$/.test(path) ? '<PID>'
+  leaf: (v, path) => (/(?:^|[ .])codex_config$/.test(path) && CONFIG_DIGEST.test(v) ? CONFIG_DIGEST.exec(v)[1]
+    : Number.isInteger(v) && /(?:^|\.)pid$/.test(path) ? '<PID>'
     : typeof v === 'number' && /(?:^|[ .])availGB$/.test(path) ? '<MEM>'
     : Number.isInteger(v) && /(?:^|[ .])port$/.test(path) ? `port ${v}`
       : v != null && STAMP.test(path) ? `<STAMP:${typeof v}>` : norm(JSON.stringify(v))),
