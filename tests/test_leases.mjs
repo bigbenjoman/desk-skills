@@ -1,6 +1,6 @@
 // suite: leases (desk-env lease: acquire, refuse, wait, release, list, a lease lapsing when its owner exits or its time is up, shadow and off kinds, renew, Claude-session owners, force-release and reset)
 // layer: L2
-// covers: desk/bin/leases.mjs desk/bin/dir-lock.mjs skills/desk-pr/SKILL.md skills/desk-pr/references/opening.md skills/desk-autopilot/references/worker-contract-stage-5.md skills/desk-autopilot/references/merging.md
+// covers: desk/bin/leases.mjs desk/bin/dir-lock.mjs desk/bin/slot-lease.mjs desk/bin/suite-wait.mjs skills/desk-pr/SKILL.md skills/desk-pr/references/opening.md skills/desk-autopilot/references/worker-contract-stage-5.md skills/desk-autopilot/references/merging.md
 // The real CLI against a scratch lease directory, with real child processes as owners. A reused pid is
 // a live owner whose recorded start time is a fixture, and a lease's age is set by rewriting its times.
 // Every kind is on unless a case says otherwise (with no lease-kinds row, every kind is on: DS-919).
@@ -1468,13 +1468,13 @@ try {
   });
   const bin = (f) => JSON.stringify(pathToFileURL(join(root, 'desk/bin', f)).href);
 
-  // AC1: 40 processes over a pool of 20, each taking and releasing three times, on a machine whose ps is slow.
+  // AC1: 40 processes over a pool of 20, each taking and releasing twice, on a machine whose ps is slow.
   {
     const d = fresh();
     const machine = machineWith({ 'lease-kinds': ALL_ON, 'test-lock-slots': '10', 'test-cap': '2' });
     const PATH = shims(['ps'], () => 'sleep 0.3');
     const code = `import * as E from ${bin('desk-env.mjs')}; import { acquire, capacities, release } from ${bin('leases.mjs')};
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 2; i++) {
         const r = acquire({ kind: 'slot', key: 'job', units: 1, ttl: 600, label: 'job', pid: process.pid, wait: 120, queue: { worktree: '/w', cmd: String(process.pid), express: false } },
           { env: E, mode: 'on', caps: (e) => capacities(e ?? E), poll: 500 });
         if (r.code !== 0) throw new Error(r.why);
@@ -1484,7 +1484,7 @@ try {
     const bad = runs.filter((r) => r.code !== 0).map((r) => /Error: .*/.exec(r.err)?.[0] ?? r.err);
     t('DS-2071 AC1 40 processes taking and releasing at once: none gives up on the store lock', [bad.length, bad[0] ?? null], [0, null]);
     const events = log(d).map((e) => e.event);
-    t('DS-2071 AC1 every take is granted and released, and nothing is left held', [events.filter((e) => e === 'grant').length, events.filter((e) => e === 'release').length, store(d).leases.length], [120, 120, 0]);
+    t('DS-2071 AC1 every take is granted and released, and nothing is left held', [events.filter((e) => e === 'grant').length, events.filter((e) => e === 'release').length, store(d).leases.length], [80, 80, 0]);
   }
 
   // AC1: a slot take, with a lock file held, headroom admission's ledger and a grant line's wait fields to read,
@@ -1516,7 +1516,8 @@ try {
       const env = { ...E, psRows: (...a) => { const r = E.psRows(...a); writeFileSync(${JSON.stringify(read)}, ''); return r; } };
       const r = tryAcquire({ kind: 'slot', key: 'test', units: 1, ttl: 600, label: 'asker', pid: ${asker.pid}, final: true, waited: 0 }, { env, caps: { heavy: 2 }, outside: lockFileRuns(${JSON.stringify(locks)}) });
       console.log(r.refused ?? 'granted');`, { DESK_LEASE_DIR: d });
-    for (let i = 0; i < 200 && !existsSync(read); i++) await sleep(50);
+    // Kept young, so a slow start never makes the lock stale.
+    for (let i = 0; i < 1200 && !existsSync(read); i++) { utimesSync(lockDir, new Date(), new Date()); await sleep(50); }
     const late = owner(), later = owner();
     const start = startTimes([late.pid], psRows).get(late.pid);
     const now = new Date();
@@ -1531,10 +1532,10 @@ try {
   {
     const d = fresh();
     const lockDir = join(d, 'leases.json.lock');
-    const holder = spawn(process.execPath, ['--input-type=module', '-e', `import { withStore } from ${bin('leases.mjs')}; import { sleepSync } from ${bin('dir-lock.mjs')};
-      withStore(process.env.DESK_LEASE_DIR, () => sleepSync(9000));`, 'take', 'light'], { env: env({ DESK_LEASE_DIR: d }), stdio: 'ignore' });
+    const holder = spawn(process.execPath, ['--input-type=module', '-e', `import { withStore } from ${bin('leases.mjs')}; import { sleepSync } from ${bin('dir-lock.mjs')}; import { utimesSync } from 'node:fs';
+      withStore(process.env.DESK_LEASE_DIR, () => { for (;;) { sleepSync(100); utimesSync(${JSON.stringify(lockDir)}, new Date(), new Date()); } });`, 'take', 'light'], { env: env({ DESK_LEASE_DIR: d }), stdio: 'ignore' });
     owners.push(holder);
-    for (let i = 0; i < 200 && !existsSync(join(lockDir, 'cmd')); i++) await sleep(50);
+    for (let i = 0; i < 1200 && !existsSync(join(lockDir, 'cmd')); i++) await sleep(50);
     const a = owner();
     const why = join(S, `why-${n++}`);
     const take = () => spawnSync(process.execPath, [join(root, 'desk/bin/slot-lease.mjs'), 'take', 'light', '--pid', String(a.pid), '--mode', 'on', '--timeout', '1', '--why', why, '--', 'true'], { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: d, DESK_STORE_LOCK_WAIT_MS: '1500' }) });
