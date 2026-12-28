@@ -267,7 +267,8 @@ t('AC8 the task forbids every tracker write', /no Jira ticket, comment or transi
   const W6 = 'acme__weigh6';
   const w6 = repo(W6);
   const row = (ticket, on, p0, own) => ({ v: 1, at: iso(NOW), ticket, pr: 1, merge_commit: 'a'.repeat(40), lever: own ? 'codex' : 'effort', arm: on ? 'on' : 'off', arms: { codex: on ? 'on' : 'off' }, trial_id: own ? w6 : `${W6}/effort/initial`, trial_ids: { codex: w6 }, p0 });
-  const replay = (rows) => { mkdirSync(dirname(A.auditFile(W6)), { recursive: true }); writeFileSync(A.auditFile(W6), jsonl(rows)); return A.auditP0Replay({ slug: W6, events: read(W6).events, states: AUTO, at: iso(NOW) }).map((e) => e.kind); };
+  // What the audits do to the codex trial: the trial that took another's audit weighs it too.
+  const replay = (rows) => { mkdirSync(dirname(A.auditFile(W6)), { recursive: true }); writeFileSync(A.auditFile(W6), jsonl(rows)); return A.auditP0Replay({ slug: W6, events: read(W6).events, states: AUTO, at: iso(NOW) }).filter((e) => e.lever === 'codex').map((e) => e.kind); };
   const two = [row('a', true, 1, true), row('b', true, 1, true)];
   t('DS-2067 off-arm audits another trial sampled: extra ones do not hold the sides uneven, and one fills a missing own one',
     [replay([row('x', false, 0, false), row('y', false, 0, false), row('z', false, 0, false), row('c', false, 0, true), ...two]), replay([row('c', false, 0, true), ...two])], [['trip', 'needs_you'], ['ramp', 'needs_you', 'needs_you']]);
