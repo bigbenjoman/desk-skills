@@ -172,7 +172,9 @@ export function latePosts(pr, since, own = () => false) {
 // head's is its only review there): { head, body, at }, else null. `replies` are what anyone else, bots aside, posted
 // after `prior` and before the head's commit was made: each conversation comment and an edit of the PR's
 // body ({ by, at, what: 'comment' | 'body edit' }), [] with no prior or no time for the head's commit.
-// payload: THREADS_QUERY's response. -> { head, reviewed, state, body, threads, last, prior, replies } | null.
+// `posts` are its reviews of the head, oldest first, dismissed ones left out: { id, state, body }. Each thread's
+// `review` is the id of the review that began it.
+// payload: THREADS_QUERY's response. -> { head, reviewed, state, body, posts, threads, last, prior, replies } | null.
 export function externalReview(payload, login) {
   const pr = payload?.data?.repository?.pullRequest;
   if (!pr) return null;
@@ -180,11 +182,13 @@ export function externalReview(payload, login) {
   const mine = (pr.reviews?.nodes ?? []).filter((r) => loginIn(r.author?.login, login));
   const at = [...mine].reverse().find((r) => r.commit?.oid === head) ?? null;
   const ids = new Set(mine.map((r) => r.id));
-  const threads = (pr.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved && ids.has(t.comments?.nodes?.[0]?.pullRequestReview?.id)).map(threadOf);
+  const began = (t) => t.comments?.nodes?.[0]?.pullRequestReview?.id;
+  const threads = (pr.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved && ids.has(began(t))).map((t) => ({ ...threadOf(t), review: began(t) }));
+  const posts = mine.filter((r) => r.commit?.oid === head && r.state !== 'DISMISSED').map((r) => ({ id: r.id, state: r.state ?? null, body: String(r.body ?? '').trim() }));
   const last = mine.map((r) => r.submittedAt).filter(Boolean).sort().at(-1) ?? null;
   const before = at ? mine[mine.indexOf(at) - 1] : null;
   const prior = before?.commit?.oid && before.commit.oid !== head ? { head: before.commit.oid, body: String(before.body ?? '').trim(), at: before.submittedAt ?? null } : null;
-  return { head, reviewed: !!at, state: at?.state ?? null, body: String(at?.body ?? '').trim(), threads, last, prior, replies: repliesBetween(pr, prior?.at, login) };
+  return { head, reviewed: !!at, state: at?.state ?? null, body: String(at?.body ?? '').trim(), posts, threads, last, prior, replies: repliesBetween(pr, prior?.at, login) };
 }
 // What a person other than `login` (gate.mjs isHuman) posted on the PR after `since` and before its head
 // commit was made (the push): its conversation comments and the last edit of its body, as externalReview's `replies`.

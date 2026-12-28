@@ -212,6 +212,12 @@ it needs the whole branch. A round or finding whose records do not match exactly
 nothing outside the spans does not show the shorter range is safe. It is read-only, and live reviews
 pick their range as before.
 
+**Which second review repairs went back to the file the one before was sent for** is
+`node ~/.claude/desk/bin/shared-cause-replay.mjs [--days <n>]` (21 by default): the past repairs whose
+brief asks, under §3b "Shared cause in a second repair", for the cause the two share, those with missing
+records, how often the next review found another P0 or P1 in that file, and what the repairs cost. It is
+read-only and applies the brief's own rule.
+
 **What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
 `--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
 caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`. It also counts the

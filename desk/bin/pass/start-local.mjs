@@ -47,7 +47,9 @@ import {
 } from '../dir-lock.mjs';
 import {
   EMPTY_STAGES,
+  SHARED_CAUSE,
   fixBrief,
+  sharedCauseOn,
 } from '../fix-tries.mjs';
 import { loginIn } from '../gate.mjs';
 import {
@@ -94,6 +96,7 @@ import {
 import { whyOf } from './spawn-loop.mjs';
 import { startCall } from './start-lane.mjs';
 import {
+  defaultMoved,
   goResumeHitLimit,
   limitPreflight,
   loginVars,
@@ -136,12 +139,14 @@ function parkRefused(ctx, key, what, out, { sets = [], stage = null } = {}) {
 }
 
 // The spawn loop's start of ticket `key` whose preflight `pre` failed, on `pick` with spawn variables `env`.
-// Its route held (route-holds-run.mjs heldStart) or an environment outage (pass/env-outage.mjs) keeps the
-// ticket as it was for a later pass; a `later` session refused before any worker ran parks (parkRefused);
-// anything else fails it.
-//   -> 'route_held' | 'env_outage', which stops the loop | 'preflight_failed'
+// Refused as the coding default changed since the pass began (defaultMoved, asked first, as the route it left is
+// not at fault), its route held (route-holds-run.mjs heldStart) or an environment outage (pass/env-outage.mjs)
+// keeps the ticket as it was for a later pass; a `later` session refused before any worker ran parks
+// (parkRefused); anything else fails it.
+//   -> 'not_recorded' | 'route_held' | 'env_outage', which stops the loop | 'preflight_failed'
 export async function preflightFailed(ctx, key, pre, { later, env = {}, pick = {} }) {
   ctx.logPreflight(key, pre.cost);
+  if (defaultMoved(ctx, key, pre.failure)) return 'not_recorded';
   if (await heldStart(ctx, key, pre.failure, env, { on: pick })) return 'route_held';
   // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
   if (later && parkRefused(ctx, key, 'its next session', pre.failure, { sets: ['spawn_failed=true'] })) return 'preflight_failed';
@@ -149,20 +154,24 @@ export async function preflightFailed(ctx, key, pre, { later, env = {}, pick = {
   ctx.markFailed(key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`] });
   return 'preflight_failed';
 }
-// Ticket `t`'s start was recorded running and then refused by its route, now held: its row goes back to what
-// it was. A start from Stage 0 moved its last round's files aside, so that round is not put back to resume.
-// `ctx.ranWith` holds each ticket's own recorded pairs by key, as starts overlap (start-lane.mjs).
+// Ticket `t`'s start was recorded running and then refused by its route, now held, or as the coding default
+// changed: its row goes back to what it was. A start from Stage 0 moved its last round's files aside, so that
+// round is not put back to resume. `ctx.ranWith` holds each ticket's own recorded pairs by key, as starts
+// overlap (start-lane.mjs).
 function putBack(ctx, t, { fresh = false } = {}) {
   const wrote = (ctx.ranWith?.[t.key] ?? []).filter((p) => !(fresh && p.startsWith('last_round=')));
   ctx.q('set', t.key, ...runningBack(t, wrote));
 }
 // The spawn loop's start of ticket `t` that spawn-worker.sh refused, saying `refused`, on `pick` with spawn
-// variables `env`: with its route held it goes back as it was; a `later` session's refusal parks at `stage`
-// where the start check or its endpoint gave it (parkRefused), and any other fails the ticket. `tried`: it
-// had recorded a fix try as started, which is still unrun, as no worker ran.
-//   -> 'route_held' | 'spawn_refused'
+// variables `env`: a start from Stage 0 refused as the coding default changed (defaultMoved), one that starts
+// over with a PR behind it included, and any start with its route held go back as they were; a `later`
+// session's refusal parks at `stage` where the start check or its endpoint gave it (parkRefused), and any other
+// fails the ticket. `tried`: it had recorded a fix try as started, which is still unrun, as no worker ran.
+//   -> 'not_recorded' | 'route_held' | 'spawn_refused'
 export async function spawnFailed(ctx, t, refused, { later, stage, tried, env = {}, pick = {} }) {
-  if (await heldStart(ctx, t.key, refused, env, { on: pick })) { putBack(ctx, t, { fresh: stage == null }); return 'route_held'; }
+  const fresh = stage == null;
+  if (fresh && defaultMoved(ctx, t.key, refused)) { putBack(ctx, t, { fresh }); return 'not_recorded'; }
+  if (await heldStart(ctx, t.key, refused, env, { on: pick })) { putBack(ctx, t, { fresh }); return 'route_held'; }
   const sets = ['session_id=null', 'port=null', 'spawn_failed=true', ...(tried ? ['fix.started=null'] : [])];
   if (!later || !parkRefused(ctx, t.key, 'its next session', refused, { sets, stage })) ctx.markFailed(t.key, refused, { sets });
   return 'spawn_refused';
@@ -390,7 +399,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, setup =
     // notes, or to the end of the file, so nothing but answers may follow one.
     h,
     ownedBrief(t, wt),
-    fixBrief(t, reviewRun()),
+    fixBrief(t, reviewRun(), { sharedCause: t.fix?.kind === 'review' && sharedCauseOn(E.configValue(SHARED_CAUSE)) }),
     baselineBrief(),
     triageBrief(t),
     mergeGateBrief(t),
@@ -659,6 +668,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
+    if (defaultMoved(ctx, t.key, pre.failure)) return { outcome: 'not_recorded' };
     if (await heldStart(ctx, t.key, pre.failure, workerEnv, { on: pick })) return { outcome: 'route_held' };
     // An environment outage (pass/env-outage.mjs): what it starts from is kept, for once a probe start succeeds.
     if (!startRefusal(pre.failure) && ctx.envOutage(t.key, { pre, stage: outageStage })) return { outcome: 'env_outage' };

@@ -8,11 +8,11 @@
 //   subs           the subscriptions file as read, so a start line names its subscription (subTitle)
 //   health         this pass's health check (health.mjs); `checkLogin(login)` a login's sign-in state
 //   personStall    reports a stall the person must clear
-//   repoCheck, noLoginWhy  the repo login's check and the stall said for it, each once a pass
+//   loginChecks    each Claude login's check, by its folder, once a pass; `noLoginWhy` the stall said for the repo's
 // and, for the preflight, `shOut`, `bin`, `main` and `models` (§3b Worker models), and for a limit it
 // meets, `logPreflight`, `onRepoLogin`, `probeOnce`, `loginReading` (a login's newest usage reading),
 // `usageHold` and `usageStop`.
-import { nativeModel, HOLD } from '../worker-policy.mjs';
+import { nativeModel, routeMoved, startRefusal, HOLD } from '../worker-policy.mjs';
 import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
 import { slowHold, slowWhy } from '../codex-holds.mjs';
@@ -58,24 +58,15 @@ export function repoLogin(ctx) {
     noLogin(ctx, `${sub.from} names ${sub.email}, which is not one of this computer's subscriptions, so nothing new starts for this repo; it never falls back to another. Sign that account in and add it in desk-q view 6 (Usage), or change ${sub.fix}`);
     return null;
   }
-  ctx.repoCheck ??= ctx.checkLogin(login);
-  const email = sub.email ?? ctx.repoCheck.email ?? null;
-  const no = loginUnusable(login, ctx.repoCheck);
-  if (no?.kind === 'signed out') {
-    noLogin(ctx, `this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) is signed out, so nothing new starts for this repo; it never falls back to another. Sign it in, in another terminal: ${signInCommand(login)}`);
+  const gate = loginGate(ctx, login);
+  const email = sub.email ?? gate.email;
+  if (gate.why) {
+    noLogin(ctx, `this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) ${gate.is}, so nothing new starts for this repo; it never falls back to another${gate.fix}`);
     return null;
   }
-  if (no) {
-    noLogin(ctx, `this repo's subscription ${login.account} (login ${login.name}, ${login.folder}) is signed in to ${no.live} instead, so nothing new starts for this repo; it never falls back to another. Sign it back in to ${login.account}, in another terminal: ${signInCommand(login)}`);
-    return null;
-  }
-  const refused = refusedOf(ctx, login);
-  if (refused) {
-    noLogin(ctx, `this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) failed its health check, ${refused}, so nothing new starts for this repo; it never falls back to another`);
-    return null;
-  }
-  return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email })}`, line: ` login=${login.name}${onSubscription(ctx, login)}` };
+  return claudePick(ctx, login, email);
 }
+const claudePick = (ctx, login, email) => ({ login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email })}`, line: ` login=${login.name}${onSubscription(ctx, login)}` });
 // A repo that codes on an endpoint subscription (`ctx.repoGo`, go-usage.mjs goStartGate), OpenCode Go
 // or any other kind in endpoint-subscriptions.mjs's table: its new sessions run claude on that kind's
 // endpoint with that subscription's model and key file (spawn-worker.sh AUTOPILOT_GO_KEY, which carries
@@ -154,20 +145,56 @@ export function movedPick(ctx, moved) {
   const pick = moved.vendor === 'codex' ? codexPick(ctx, moved.sub, moved.from) : goPick(ctx, moved.gate);
   return pick && { ...pick, moved: moved.from, line: `${pick.line} (moved from ${moved.from})` };
 }
-// A later session of ticket `key`, which started on another endpoint provider than its repo's Token Pass pin
-// (pass/limit-chain-run.mjs laterStart): that provider's own pick by its start gate, whether or not the
-// pin has credit again. While the provider refuses a start, that ticket alone waits, with the reason.
+// A later session of ticket `key`, which started on another subscription than its repo codes on now
+// (pass/limit-chain-run.mjs laterStart): that subscription's own pick by its start gate, whatever the coding
+// default or a Token Pass pin's credit is now. While it refuses a start, that ticket alone waits, with the reason.
 export function recordedPick(ctx, gate, key) {
-  const label = subTitle(gate.sub);
+  if (gate.login) return recordedLogin(ctx, gate, key);
+  const label = gate.label ?? subTitle(gate.sub);
   if (gate.kind === 'limit') { recordedWait(ctx, key, `waits for ${label}, which is ${gate.why}`, goHold(gate)); return null; }
-  if (gate.why) {
-    const why = `its next session runs on ${label}, where it started, which ${gate.kind === 'start' ? 'cannot start it' : 'refuses its key'}: ${gate.why}`;
-    turnBack(ctx, key, `no login could start a new session: ${why}`);
-    ctx.personStall(`${key}: ${why}; it waits until that is put right`);
-    return null;
-  }
+  if (gate.why) return recordedRefused(ctx, key, label, gate);
   const pick = goPick(ctx, gate);
-  return pick && { ...pick, recorded: key, line: `${pick.line} (where its ticket started)` };
+  return pick && whereStarted(pick, key);
+}
+const whereStarted = (pick, key) => ({ ...pick, recorded: key, line: `${pick.line} (where its ticket started)` });
+// The same on a Claude login, by its gate (loginGate).
+function recordedLogin(ctx, { login, label, why, email }, key) {
+  if (why) return recordedRefused(ctx, key, label, { why: `${label} ${why}`, kind: 'start' });
+  return whereStarted(claudePick(ctx, login, email), key);
+}
+// Whether Claude login `login`, the repo's or one a ticket started on, takes a new session. Its sign-in is
+// checked once a pass.
+//   -> { why: what keeps it from a start, `is` then `fix`, or null, is, fix: '' where there is none, email: the
+//        account it is on, where known }
+export function loginGate(ctx, login) {
+  ctx.loginChecks ??= new Map();
+  if (!ctx.loginChecks.has(login.dir)) ctx.loginChecks.set(login.dir, ctx.checkLogin(login));
+  const check = ctx.loginChecks.get(login.dir), no = loginUnusable(login, check);
+  const email = login.account ?? check.email ?? null;
+  const signIn = (how) => `. Sign it ${how}, in another terminal: ${signInCommand(login)}`;
+  const refused = no ? null : refusedOf(ctx, login);
+  const [is, fix] = no?.kind === 'signed out' ? ['is signed out', signIn('in')]
+    : no ? [`is signed in to ${no.live} instead`, signIn(`back in to ${login.account}`)]
+      : refused ? [`failed its health check, ${refused}`, ''] : [null, ''];
+  return { why: is && is + fix, is, fix, email };
+}
+// A later session its recorded subscription `label` refuses until a person puts that right.   -> null
+function recordedRefused(ctx, key, label, { why: is, kind }) {
+  const why = `its next session runs on ${label}, where it started, which ${kind === 'start' ? 'cannot start it' : 'refuses its key'}: ${is}`;
+  turnBack(ctx, key, `no login could start a new session: ${why}`);
+  ctx.personStall(`${key}: ${why}; it waits until that is put right`);
+  return null;
+}
+// Whether the start of `key` whose output is `out` was refused by the start check while the repo's coding
+// subscription is no longer the one this pass read as it began: said, and `key` waits for the next pass, which
+// starts it on the new one. The caller leaves it as it was, nothing failed, parked or spent.
+export function defaultMoved(ctx, key, out) {
+  const refused = startRefusal(out);
+  if (!refused?.startsWith(HOLD) || !routeMoved(ctx.repoSub)) return false;
+  const why = `the subscription this repo codes on changed after this pass planned its start (${refused})`;
+  turnBack(ctx, key, why);
+  ctx.sayWait('rerun', `${key}: ${why}; it stays ready, and the next pass starts it on the new one`);
+  return true;
 }
 // The wait of a later session at its recorded provider's limit (`hold`, goHold's), a hold set on purpose for
 // its ticket alone.   -> its line

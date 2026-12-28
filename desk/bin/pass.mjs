@@ -234,7 +234,6 @@ import {
 import {
   loginKey,
   loginOf,
-  workerLoginDir,
 } from './claude-logins.mjs';
 import {
   RESTATE_MS,
@@ -931,6 +930,10 @@ import {
   withFlakyNote,
 } from './pass/repair-flaky.mjs';
 import {
+  repairHold,
+  repairPause,
+} from './pass/repair-holds.mjs';
+import {
   noteFlakyPr,
   noteFlakyTicket,
   supersededRead,
@@ -1095,6 +1098,7 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import * as PL from './pass/start-login.mjs';
+import { keptPark } from './pass/stuck-prs.mjs';
 import * as SH from './pass/sync-hold-run.mjs';
 import {
   claimCause,
@@ -1917,9 +1921,7 @@ const putOff = (t) => t.state === 'parked' && !!t.park?.question && !isHeld(t)
 // The probe runs on the login the hold is on, its reading kept as that login's (usage-probe.mjs): a
 // worker's login is the one its session lives in, and a preflight's the one it ran on.
 const OWN_LOGIN = loginOf(process.env.CLAUDE_CONFIG_DIR);
-// The folder a worker's session lives in: its row's, or what spawn-worker.sh recorded for a worker
-// whose row names none.
-const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, t.key, OWN_LOGIN.configDir));
+const loginDirOf = (t) => E.rowLoginDir(STATE, t, OWN_LOGIN.configDir);
 // A new session starts on the repo's subscription: DESK_SUBSCRIPTION, else config §3b Subscription,
 // else this computer's Claude default (logins.mjs repoSubscription), read once a pass, so a default
 // changed since reaches the next new session. A resumed one stays on the login it started on, because
@@ -3634,7 +3636,7 @@ PASS_CLOCK.mark('reconcile'); // -----------------------------------------------
 // The decision is pass/reconcile.mjs decideReconcile: the typed waits code settles each pass, under
 // config §3b "Reconcile typed waits" and a row per rule. Its reads and verbs are the handlers below.
 // What it remembers is <state>/reconcile.json, and every line it says is logged in reconcile.jsonl.
-// The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row.
+// The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row. With every row off it runs for a kept park question alone (keptPark).
 const RECONCILE_MODES = { ...ruleModes((id) => E.configValue(id)), ...settleModes((id) => E.configValue(id)) };
 const DEAD_ROOTS = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
 // The wait graph over every batch of every repo, this batch read as `q`: { graph, unread }.
@@ -3667,14 +3669,13 @@ const putOffsHere = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..
   return reg.ok ? [...reg.entries.values()].filter((e) => e.ticket && e.question && !e.claim).map((e) => ({ ticket: e.ticket, question: e.question, cause: e.cause ?? null, subject: e.subject ?? null, at: e.at ?? null, dir })) : [];
 });
 const stepPutOffs = (all) => all.filter((e) => String(e.ticket).startsWith('step:'));
-// The asks a session recorded (asks.mjs), read on the standing batch only, as pruneAsks reads them, with
-// the tickets a ticket in their `until` counts as finished by (holdThrough, its archive too).
-// An archive or asks file that cannot be read gives none this pass, and the report says so, as the ask sweep does.
+// The asks (asks.mjs, one kept from a cleared park as keptPark has it), read on the standing batch only, with the tickets a ticket in
+// their `until` counts as finished by (holdThrough, its archive too). An archive or asks file that cannot be read gives none this pass, and the report says so.
 const askSnapshot = () => {
   if (E.batchName() != null) return { asks: [], finished: new Set() };
   try {
     const tickets = { ...readArchive(QUEUE_FILE).tickets, ...queue().tickets };
-    return { asks: readAsks(STATE).map((a) => ({ ...a, dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
+    return { asks: readAsks(STATE).map((a) => ({ ...keptPark(a, (x, until) => DRY || addAsk(STATE, x.text, Date.now(), { until })), dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
   } catch (e) {
     report.failed.push(`reconcile ${KEYED_WAITS}: the asks were not read this pass (${lastLine(e.message)})`);
     return { asks: [], finished: new Set() };
@@ -3763,7 +3764,7 @@ const worktreeSnapshot = () => {
     .map((e) => ({ name: e.name, path: join(WORKTREES, e.name).replace(/\/+$/, ''), tracker: tracker(e.name) }));
   return { worktreeDirs, root: MAIN, owned: new Set(tickets.map((t) => t.key)), ownersUnread: unread.length > 0 };
 };
-if (anyRule(RECONCILE_MODES)) {
+if (anyRule(RECONCILE_MODES) || (E.batchName() == null && readAsks(STATE).some((a) => keptPark(a)?.always))) {
   const file = join(STATE, 'reconcile.json');
   const via = String(E.configValue('default-branch') ?? '').trim() || 'main';
   const revParse = (cwd, ref) => { const r = shOut('git', ['-C', cwd, 'rev-parse', '--verify', '-q', `${ref}^{commit}`]); return r.ok ? r.out.trim() : null; };
@@ -3779,7 +3780,7 @@ if (anyRule(RECONCILE_MODES)) {
         try { prs = openPrList().prs.filter((p) => p.baseRefName === DEFAULT_BRANCH && !p.isCrossRepository); } catch { prs = []; }
       }
       const putOffs = putOffsHere();
-      const keyed = RECONCILE_MODES[KEYED_WAITS] !== 'off' ? askSnapshot() : { asks: [], finished: new Set() };
+      const keyed = askSnapshot();
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, deadRoots: DEAD_ROOTS, ledger, passAt: PASS_AT,
         base: DEFAULT_BRANCH, ownerOf: (key) => ownedCause(key, null)?.who ?? null, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(putOffs), putOffs, putOffDir: STATE, ...keyed,
         prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT), ...worktreeSnapshot(),
@@ -5146,7 +5147,7 @@ function admitBaseRepair(key, was, closed, qB, note, after = null) {
   if (headWaits(key)) return;
   // Dropped first, so one that refuses leaves its round's files as they were.
   const dropped = closed && !isArchived(qB, key) ? qTry(['drop', key]) : { ok: true };
-  if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true };
+  if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true, held: true };
   else admitRepairAs(key, note, after);
 }
 // Repair ticket `key` for this red written and admitted: the spell's own, one after a merged repair
@@ -5176,11 +5177,11 @@ function replaceStalled(repair, second) {
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
   else if (d.exhausted) {
-    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true };
+    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true, held: true };
   } else if (d.follow) {
     const p = d.follow;
-    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}` };
-  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true };
+    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}`, held: true };
+  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true, held: true };
   return d;
 }
 // Whether repair `t`'s PR closed unmerged for good: not closed by the pass to reopen it for its CI.
@@ -7706,7 +7707,8 @@ const REPAIR_WAIT = (() => {
   if (!BASE_RED) return null;
   const t = Object.values(fresh.tickets).find((x) => isBaseRedRepair(x) && ['queued', 'triaged'].includes(x.state) && !runningKeys.has(x.key));
   if (!t) return null;
-  const why = REPAIR_HELD.get(t.key)
+  // A start the loop gave it that did not run (a limit, the memory share, a refused login) says why itself.
+  const why = REPAIR_HELD.get(t.key) ?? CTX.turnedBack[t.key] ?? DEC.startLost(t)
     ?? (softStop && spawnable.includes(t) ? 'the pass ran out of time before it reached it' : null)
     ?? (t.state === 'queued' ? 'it is queued, not yet admitted' : null)
     ?? ((t.open_questions ?? 0) > 0 ? `it has ${t.open_questions} open question(s)` : null)
@@ -8498,7 +8500,7 @@ runSteps({
     },
     // A ticket whose PR is not its own parks, and the steps after this one in the pass see it parked.
     park: (a) => { q('park', a.key, ...kindArgs(a), a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
-    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
+    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key, until: [`#${a.pr}`] }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
       const lost = (why) => UNREADS.note(a, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost, failed: lost });
@@ -10055,16 +10057,22 @@ let baseRedNotice = null;
 let capDropFailed = false, spellFailed = false;
 {
   const kept = readBaseRed(STATE);
+  const repairStands = (qx) => {
+    const rows = Object.values(everyTicket(qx)).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH));
+    return { repairRows: rows, hold: BASE_RED ? repairHold({ repair: baseRedRepair, rows, start: REPAIR_WAIT, said: driverSaid(DRIVER_DIR), now: Date.parse(PASS_AT) }) : null,
+      pause: repairPause({ hold: USAGE_HOLD || usageStop ? qx.usage_hold ?? {} : null, moved: !!CHAIN, waiting: !!REPAIR_WAIT, row: rows.find((x) => x.usage_paused && !x.merged_at) }) };
+  };
   runPhase({
     name: 'red base',
     snapshot: () => ({
+      ...repairStands(queue()),
       recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
       liveRepair: !!BASE_RED && baseRedLive(),
       capAsks: capAsksOf(queue().tickets, readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH))),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
-      repairStart: REPAIR_WAIT, repairRows: Object.values(everyTicket(queue())).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH)),
+      repairStart: REPAIR_WAIT,
       at: PASS_AT, dry: DRY, greenRead: BASE_RED ? spellGreenAfter(E.repoStateOf(STATE), BASE_RED.branch, BASE_RED.since, PASS_AT) : null, readNow: BASE_NOW?.state ?? null,
     }),
     decide: decideBaseRed,

@@ -202,8 +202,12 @@ records the reviewer's vendor, so a Claude reviewer's verdict reads `same-vendor
 The next worker a pass starts for a repo runs on its coding subscription: a Claude login, or, on an
 OpenCode Go subscription, claude on OpenCode's endpoint with that subscription's model and its own key
 file, behind the proxy that alone reads the key. The model needs a bench result, not a pass of the
-levers acceptance gate. A worker already running, and one that resumes, stays on the subscription it
-started on when the default or a pin changes. While an OpenCode Go subscription is at one of its own
+levers acceptance gate. When the default or a pin changes, a ticket already under way stays on the Claude
+or OpenCode Go subscription it started on: its running worker, a resume, a handoff and a fix try. If that
+subscription has since been removed, set off or disallowed for the repo, the ticket's next session does not
+start, and the reason names it. In a repo pinned to Token Pass, only a ticket that started on another
+API-key subscription stays there; any other's next new session takes the pin. A start a pass planned just before the change stays queued, and the next
+pass makes it on the new default. While an OpenCode Go subscription is at one of its own
 limits, the repo's new work waits for its reset; while its key is refused or missing, nothing new
 starts and the pass says why. Neither moves the work to another subscription, and no cloud session
 runs on OpenCode Go, so that repo's cloud-eligible tickets run on this computer.
@@ -233,6 +237,16 @@ Without either, nothing is sent, and the supervisor's log says what is missing. 
 fails leaves the last good copy in force. `/desk-needs-you` lists each model that is new to the list
 under `For your information`, and says there when the coding scores were read 7 days ago or more, since
 the free list does not carry those.
+
+The daily run then reads Arena's coding scores from its public dataset on Hugging Face
+(`models-arena.mjs`), which needs no key. The Models screen's 8 local agents view shows each score, with
+the range it is within, beside the coding index. They are for information: no rank and no verdict goes by
+them. A score is given only to a model whose name matches exactly, leaving out the effort Arena puts after
+it, and the supervisor's log lists every name that matched none. An open model only Artificial Analysis's
+list holds is listed in that view too. Desk uses the scores under the dataset's own licence, CC BY 4.0. An
+entry of your own for `arena-coding` in `sources.json` replaces that, and one with an empty `licence` stops
+the read; its `url` is the one `models-arena.mjs` gives. To read them now, run
+`node ~/.claude/desk/bin/models-catalogue.mjs refresh arena-coding --owner <owner>`.
 
 Once a week the supervisor looks for coding scores in Common Crawl's public archive, in its newest copy
 of Artificial Analysis's page (`models-archive.mjs`). It asks Common Crawl only, never Artificial

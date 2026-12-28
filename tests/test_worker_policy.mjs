@@ -15,7 +15,7 @@ import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
 import { preflight } from '../desk/bin/pass/start-login.mjs';
 import { usageLimit } from '../desk/bin/usage-limit.mjs';
 import { probeNow } from '../desk/bin/usage-probe.mjs';
-import { HOLD, workerHold, nativeModel, fixedExec } from '../desk/bin/worker-policy.mjs';
+import { HOLD, fixedExec, holdDetail, nativeModel, routeMoved, workerHold } from '../desk/bin/worker-policy.mjs';
 import { claudeModel, fixedClaude } from '../desk/bin/claude-policy.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -240,6 +240,7 @@ echo ok > "$HOME/last"
     record(null);
     const onGo = { name: 'own', go: { key_file: '/ignored', model: go.AUTOPILOT_MODEL } };
     row(onGo);
+    const cxNow = () => ({ source: 'default', login: null, codex: { tool: 'codex', name: 'cx', dir: join(dir, 'cx2'), rule: 'default' } });
     const held = (env, ticket = 'DS-1', route = tpRoute) => workerHold(env, route, at, ticket);
     for (const x of [...LATER, { AUTOPILOT_PREFLIGHT: '1' }]) {
       const [k] = Object.keys(x);
@@ -259,6 +260,85 @@ echo ok > "$HOME/last"
     writeFileSync(process.env.DESK_SUBSCRIPTIONS, readFileSync(process.env.DESK_SUBSCRIPTIONS, 'utf8').replace(/^\| opencode-go .*\n/m, ''));
     row(onGo);
     assert.equal(held({ ...go, ...LATER[0] }), HOLD, 'AC4 no longer set up');
+
+    // DS-2051: the coding default changes under tickets already under way. Each row of the ticket's table, by
+    // the route the default gives now: a later session stays on the subscription its queue row records.
+    {
+      const claudeDir = join(dir, 'c1'), other = join(dir, 'c2'), key = go.AUTOPILOT_GO_KEY;
+      const listed = ({ c1 = 'unused', removed = false } = {}) => writeFileSync(process.env.DESK_SUBSCRIPTIONS,
+        `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| claude | c2 | ${other} | default |\n${removed ? '' : `| claude | c1 | ${claudeDir} | ${c1} |\n| opencode-go | plus | ${key} | unused |\n`}
+## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n${removed ? '' : `| plus | - | Go Plus | ${go.AUTOPILOT_MODEL} |\n`}`);
+      listed();
+      config();
+      const onClaude = { AUTOPILOT_LOGIN_DIR: claudeDir, AUTOPILOT_MODEL: 'opus' };
+      const claudeNow = { source: 'default', login: { tool: 'claude', name: 'c1', dir: claudeDir }, go: null }, otherNow = { source: 'default', login: { tool: 'claude', name: 'c2', dir: other }, go: null };
+      const goNow = { source: 'default', login: null, go: { tool: 'opencode-go', name: 'plus', dir: key, model: go.AUTOPILOT_MODEL } };
+      const claudeWas = { name: 'c1', config_dir: claudeDir }, goWas = { name: 'own', config_dir: null, go: { name: 'plus', key_file: key, model: go.AUTOPILOT_MODEL, label: '#3 Go Plus' } };
+      row(claudeWas);
+      assert.equal(held(onClaude, 'DS-1', claudeNow), null, 'a fresh start on Claude, the default');
+      assert.equal(held(go, 'DS-1', goNow), null, 'a fresh start on OpenCode Go, the default');
+      assert.equal(held(onClaude, 'DS-1', goNow), HOLD, 'a fresh start planned on Claude, the default OpenCode Go now');
+      for (const x of LATER) {
+        const [k] = Object.keys(x);
+        row(claudeWas);
+        assert.equal(held({ ...onClaude, ...x }, 'DS-1', goNow), null, `DS-2051 AC1 ${k} on Claude, the default OpenCode Go now`);
+        assert.equal(held({ ...onClaude, ...x }, 'DS-1', otherNow), null, `DS-2051 AC1 ${k} on its Claude login, the default another now`);
+        assert.equal(held({ ...onClaude, ...x }, 'DS-1', cxNow()), null, `DS-2051 AC1 ${k} on Claude, the default Codex now`);
+        assert.equal(held({ ...onClaude, ...x, AUTOPILOT_LOGIN_DIR: other }, 'DS-1', goNow), HOLD, `DS-2051 AC3 ${k} on a login neither configured nor recorded`);
+        assert.equal(held({ ...onClaude, ...x, AUTOPILOT_MODEL: 'fable' }, 'DS-1', goNow), HOLD, `DS-2051 AC3 ${k} on Fable`);
+        assert.equal(held({ ...onClaude, ...x }, 'DS-2', goNow), HOLD, `DS-2051 AC3 ${k} of a ticket with no row`);
+        assert.equal(held({ ...onClaude, ...x }), HOLD, `${k} on its Claude login in a repo pinned to Token Pass since`);
+        row(goWas);
+        assert.equal(held({ ...go, ...x }, 'DS-1', claudeNow), null, `DS-2051 AC1 ${k} on OpenCode Go, the default Claude now`);
+        assert.equal(held({ ...go, ...x, AUTOPILOT_GO_KEY: join(dir, 'other.key') }, 'DS-1', claudeNow), HOLD, `DS-2051 AC3 ${k} on another key`);
+        assert.equal(held({ ...go, ...x, AUTOPILOT_MODEL: 'opencode-go/glm-5.3' }, 'DS-1', claudeNow), HOLD, `DS-2051 AC3 ${k} on another model`);
+      }
+      // AC4, AC5: what the refusal says, for a subscription removed, set off or no longer allowed.
+      const later = LATER[0];
+      const refusal = (env, was, route) => { row(was); return [held({ ...env, ...later }, 'DS-1', route), holdDetail({ ...env, ...later }, route, 'DS-1')]; };
+      const saysNow = (what, got, ...parts) => { assert.equal(got[0], HOLD, what); for (const p of parts) assert.ok(got[1].includes(p), `${what}: ${p} in ${got[1]}`); };
+      listed({ removed: true });
+      saysNow('AC4 Go removed', refusal(go, goWas, claudeNow), `for ${go.AUTOPILOT_MODEL}`, 'expected Claude c1', "DS-1 started on #3 Go Plus, which is no longer one of this computer's subscriptions");
+      saysNow('AC4 Claude removed', refusal(onClaude, claudeWas, goNow), 'expected OpenCode Go plus', "DS-1 started on Claude c1, which is no longer one of this computer's subscriptions");
+      listed({ c1: 'off' });
+      saysNow('AC4 Claude off', refusal(onClaude, claudeWas, goNow), 'it asked for Claude c1 for opus', 'expected OpenCode Go plus', 'DS-1 started on Claude c1, which is off');
+      listed();
+      // The folder signed in to another account since: a pin to the ticket's own account names no login now.
+      mkdirSync(claudeDir, { recursive: true });
+      const signedIn = (emailAddress) => writeFileSync(join(claudeDir, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress } }));
+      const lost = { source: 'unknown email', email: 'a@x.test', login: null, go: null };
+      signedIn('b@x.test');
+      saysNow('AC3 another account', refusal(onClaude, { ...claudeWas, email: 'a@x.test' }, lost), 'DS-1 started on Claude c1, which is signed in to b@x.test, not a@x.test');
+      // Bound to the new account since (logins.mjs pinLogin), it is still not the ticket's.
+      writeFileSync(process.env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n| claude | c1 | ${claudeDir} | b@x.test | default |\n`);
+      for (const x of LATER) {
+        row({ ...claudeWas, email: 'a@x.test' });
+        assert.equal(held({ ...onClaude, ...x }, 'DS-1', cxNow()), HOLD, `AC3 ${Object.keys(x)[0]} on a folder bound to another account since`);
+        row({ ...claudeWas, email: 'b@x.test' });
+        assert.equal(held({ ...onClaude, ...x }, 'DS-1', cxNow()), null, `AC1 ${Object.keys(x)[0]} on a folder bound to its account`);
+      }
+      listed();
+      signedIn('A@x.test');
+      assert.equal(refusal(onClaude, { ...claudeWas, email: 'a@x.test' }, goNow)[0], null, 'AC1 signed in to its own account');
+      rmSync(claudeDir, { recursive: true });
+      // A cloud session's login is on its cloud record, not the row's.
+      writeFileSync(process.env.DESK_QUEUE, JSON.stringify({ version: 1, tickets: { 'DS-1': { key: 'DS-1', session_id: null, cloud: { login: claudeWas } } } }));
+      assert.equal(held({ ...onClaude, ...later }, 'DS-1', goNow), null, 'DS-2051 AC1 a ticket whose first session was a cloud one');
+      config({ models: 'glm-5.3 eu zero-retention' });
+      saysNow('AC4 Go not allowed', refusal(go, goWas, claudeNow), 'it asked for OpenCode Go plus', 'expected Claude c1', 'DS-1 started on OpenCode Go plus, which is not allowed for this repo (config §3 opencode-go');
+      config();
+      row(claudeWas);
+      saysNow('AC5 neither', [HOLD, holdDetail({ ...onClaude, ...later, AUTOPILOT_LOGIN_DIR: other }, goNow, 'DS-1')], 'it asked for Claude c2', 'expected OpenCode Go plus', 'or Claude c1, where DS-1 started');
+      // A session whose row names no login goes by the one spawn-worker.sh recorded for it.
+      writeFileSync(process.env.DESK_QUEUE, JSON.stringify({ version: 1, tickets: { 'DS-1': { key: 'DS-1', session_id: 'sid', login: null } } }));
+      mkdirSync(join(dir, 'workers'), { recursive: true });
+      const recorded = join(dir, 'workers', 'DS-1.login.json');
+      writeFileSync(recorded, JSON.stringify({ login: 'c1', config_dir: claudeDir }));
+      assert.equal(held({ ...onClaude, ...later }, 'DS-1', goNow), null, 'DS-2051 AC1 a session with no login on its row');
+      assert.equal(held({ ...onClaude, ...later }, 'DS-1', cxNow()), HOLD, 'and on a Codex repo it still needs its approval');
+      rmSync(recorded);
+      assert.deepEqual([routeMoved(claudeNow, goNow), routeMoved(claudeNow, otherNow), routeMoved(goNow, { ...goNow }), routeMoved(claudeNow, null)], [true, true, false, false]);
+    }
 
     // DS-1970: a Codex repo runs one Claude session of a ticket, on the login its owner approved for that
     // ticket's checkpoint, as its queue row says; every other Claude start there stays held.
