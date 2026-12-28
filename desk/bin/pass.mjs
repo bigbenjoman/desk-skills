@@ -566,6 +566,11 @@ import {
   spendLedger,
   ticketCallFacts,
 } from './host-actions.mjs';
+import {
+  jobStep,
+  readJob,
+  sweepJobs,
+} from './host-jobs.mjs';
 import * as HK from './housekeeping.mjs';
 import {
   DEFAULT_PASS_INTERVAL_S,
@@ -3216,7 +3221,9 @@ PASS_CLOCK.mark('host actions'); // --------------------------------------------
 // handleRequest): no shell, a fresh folder under HOST_DIR, only the binaries the handler names. What it
 // printed is saved as the ticket's fixture host-<id>-<head>.json and the ticket requeued; a refusal or a run
 // that did not finish puts the park to the person, and nothing is requeued. A park a session has
-// claimed is the session's.
+// claimed is the session's. A `job` handler's run is longer than a pass, so it is started here and
+// collected by a later pass (host-jobs.mjs jobStep), and its ticket stays parked on it meanwhile.
+if (!DRY) sweepJobs(HOST_DIR, { state: STATE, bootMs, waiting: (r) => { const w = queue().tickets[r.key]?.park?.clears_when; return w?.kind === HOST_ACTION && w.handler === r.handler && w.head === r.head; } });
 for (const t of Object.values(queue().tickets)) {
   if (!waitingOnRead(t) || t.park.clears_when.kind !== HOST_ACTION || t.park?.claim?.session) continue;
   const c = t.park.clears_when;
@@ -3225,8 +3232,10 @@ for (const t of Object.values(queue().tickets)) {
     report.parked.push(`${t.key}: ${why}`);
   };
   if (DRY) { report.clears.push(`${t.key}: host action ${c.handler} would run (dry run): left parked`); continue; }
+  const req = { key: t.key, head: c.head, handler: c.handler, params: c.params };
+  const job = !!HOST_REGISTRY.get(c.handler)?.job;
   const done = actionRecord(HOST_DIR, t.key, c.head, c.handler);
-  if (done) {
+  if (done && !(job && readJob(HOST_DIR, req))) {
     // Desk handles a request once per head: a ran, refused or asked one is the person's from then on.
     const how = !done.outcome || done.outcome === 'ran' || done.outcome === 'failed' ? 'already ran' : `was already ${done.outcome === 'asked' ? 'asked about' : done.outcome}, without running,`;
     toPerson(`host action ${c.handler} ${how} at ${String(c.head).slice(0, 9)}`);
@@ -3242,8 +3251,10 @@ for (const t of Object.values(queue().tickets)) {
     paid = { ticket: ticketCallFacts(text, ticketCriteria), smokeTier: parseSmokeTier(E.configValues('smoke-tier')),
       spend: spendLedger({ repo: GH_REPO, key: t.key, ceiling: E.machineValue(SPEND_CEILING_KEY) }) };
   }
-  const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params },
-    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, slug: GH_REPO, ...paid });
+  const opts = { enabled: hostRow.ids, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, slug: GH_REPO };
+  const step = job ? jobStep(HOST_DIR, req, { opts, state: STATE, bootMs }) : null;
+  if (step?.wait) { report.clears.push(`${t.key}: ${step.wait}: left parked`); continue; }
+  const r = step?.result ?? handleRequest(req, { ...opts, dir: HOST_DIR, ...paid });
   // A paid call the spend ledger refused stops here: one ask naming the budget, and desk never runs it
   // again at this head (actionRecord above) or raises a budget on its own.
   const ask = hostActionAsk(c.handler, r);

@@ -75,6 +75,7 @@ export function definitionError(d) {
   for (const [name, ref] of Object.entries(d.secrets ?? {})) {
     if (!ENV_NAME.test(name) || !SECRET_REF.test(String(ref))) return `handler ${d.id} secret ${JSON.stringify(name)} is not NAME: resolve:secretsmanager:<id>`;
   }
+  if (d.job && (d.capability === 'capped-call' || d.hold)) return `handler ${d.id} is a job, which neither a paid call nor a merge hold check can be`;
   if (d.capability === 'capped-call') {
     if (!CALL_CLASSES.includes(d.class)) return `handler ${d.id} makes a paid call of class ${JSON.stringify(d.class)}, not one of ${CALL_CLASSES.join(', ')}`;
     if (typeof d.priced !== 'boolean') return `handler ${d.id} makes a paid call and does not say whether its provider has a priced run (priced: true or false)`;
@@ -239,18 +240,22 @@ export function createRegistry(defs) {
 // (DESK_NO_KEYS, with-lock.sh). The worker names only the suite; the head is the one the pass read.
 const HEAD_RUN = join(DESK_CODE, 'bin', 'host-head-run.mjs');
 // The longest a head run waits for the test lock, and then the longest it runs (host-head-run.mjs).
-export const HEAD_LOCK_WAIT_S = 600;
+// Together they are longer than a pass, so each is a `job`: the pass starts it and a later one collects it
+// (host-jobs.mjs).
+export const HEAD_LOCK_WAIT_S = 2 * 60 * 60;
 export const HEAD_RUN_LIMIT_MS = 20 * 60 * 1000;
+// What a `job` handler's run exits with when the test lock stayed busy, so nothing ran.
+export const BUSY_EXIT = 75;
 // The pass's own lock and lease settings, so a head run queues on the same test lock as every worker
 // (with-lock.sh, leases.mjs) rather than on the defaults. None of them is a key.
 export const LOCK_ENV = ['DESK_LOCK_DIR', 'DESK_LEASE_DIR', 'DESK_TEST_LOCK_SLOTS'];
 const lockEnv = () => Object.fromEntries(LOCK_ENV.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
-const headRun = (mode) => (p, { dir, head, repo, base } = {}) => {
+const headRun = (mode) => (p, { dir, head, repo, base, lockWait = HEAD_LOCK_WAIT_S } = {}) => {
   if (!/^[0-9a-f]{40}$/.test(String(head ?? ''))) throw new Error('it was given no head commit');
   if (!repo || !base) throw new Error('it was given no repo or base');
   return {
     bin: 'node',
-    args: [HEAD_RUN, mode, '--repo', repo, '--head', head, '--base', base, '--out', dir, '--lock-wait', String(HEAD_LOCK_WAIT_S), '--limit-ms', String(HEAD_RUN_LIMIT_MS), ...(p.suite ? ['--suite', p.suite] : [])],
+    args: [HEAD_RUN, mode, '--repo', repo, '--head', head, '--base', base, '--out', dir, '--lock-wait', String(lockWait), '--limit-ms', String(HEAD_RUN_LIMIT_MS), ...(p.suite ? ['--suite', p.suite] : [])],
     env: { DESK_NO_KEYS: '1', ...lockEnv() },
   };
 };
@@ -292,9 +297,9 @@ export const GATEWAY_BROKER = Object.freeze({
 });
 
 const SHIPPED = [
-  { id: 'compare-pass', capability: 'read', bins: ['node'], params: {}, timeoutMs: headTimeout, run: headRun('compare-pass') },
-  { id: 'replay', capability: 'read', bins: ['node'], params: { suite: { type: 'string', max: 100 } }, timeoutMs: headTimeout, run: headRun('replay') },
-  { id: 'cpu-profile', capability: 'read', bins: ['node'], params: { suite: { type: 'string', max: 100 } }, timeoutMs: headTimeout, run: headRun('cpu-profile') },
+  { id: 'compare-pass', capability: 'read', job: true, bins: ['node'], params: {}, timeoutMs: headTimeout, run: headRun('compare-pass') },
+  { id: 'replay', capability: 'read', job: true, bins: ['node'], params: { suite: { type: 'string', max: 100 } }, timeoutMs: headTimeout, run: headRun('replay') },
+  { id: 'cpu-profile', capability: 'read', job: true, bins: ['node'], params: { suite: { type: 'string', max: 100 } }, timeoutMs: headTimeout, run: headRun('cpu-profile') },
   GATEWAY_BROKER,
 ];
 // DESK_HOST_ACTIONS_REGISTRY, set only by desk's tests, names a module whose `handlers` stand in for
@@ -463,7 +468,7 @@ export function spawnRefusal(def, spec, deskCode = DESK_CODE) {
 // nothing; so does a paid run whose own environment holds a key, which only its secrets may carry.
 // `started` is true once the process was spawned.
 // `ctx` is what the pass knows of the request and passes on to the handler's run: { head, repo, base,
-// slug (the repo as owner/name) }.
+// slug (the repo as owner/name), lockWait (a job's longest wait for the test lock, in seconds) }.
 export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecret = awsSecret, reservation = null, ctx = {} } = {}) {
   const paid = def.capability === 'capped-call';
   if (paid && !reservation?.id) return { code: null, out: '', err: '', error: `handler ${def.id} makes a paid call and has no spend reservation, so it was given no key and nothing ran` };
@@ -519,12 +524,13 @@ export function spendRefusal(r) {
 export function hostActionAsk(handler, r) {
   if (r.ask) return `${r.ask}: say whether to make it`;
   if (r.spend) return `host action ${handler} stopped on the spend budget, so no paid call was made: ${r.spend}`;
+  if (r.busy) return `host action ${handler} waited ${r.waited} for a test lock slot and got none, so nothing ran`;
   if (!r.ok) return `host action ${handler} did not run to the end: ${r.error}`;
   return null;
 }
 
 // The repo's host action log, one JSON line per request: { at, key, head, handler, capability, outcome
-// (refused | asked | ran | failed | spend-refused), why }, the capability always the handler definition's.
+// (refused | asked | ran | failed | busy | spend-refused), why }, the capability always the handler definition's.
 export const logFile = (dir) => join(dir, 'host-actions.jsonl');
 export function logAction(file, rec) {
   mkdirSync(dirname(file), { recursive: true });
@@ -533,7 +539,10 @@ export function logAction(file, rec) {
 
 // The record of handler `id` run for ticket `key` at `head`, so a park asking again at that head is the
 // person's: <dir>/<key>-<head>-<id>.json, or null.
-const recordPath = (dir, key, head, id) => join(dir, `${key}-${head}-${id}.json`);
+export const requestStem = (key, head, id) => `${key}-${head}-${id}`;
+const recordPath = (dir, key, head, id) => join(dir, `${requestStem(key, head, id)}.json`);
+// The folder that request's handler runs in.
+export const runFolder = (dir, key, head, id) => join(dir, 'run', requestStem(key, head, id));
 export function actionRecord(dir, key, head, id) {
   try { return JSON.parse(readFileSync(recordPath(dir, key, head, id), 'utf8')); } catch { return null; }
 }
@@ -550,8 +559,11 @@ export function actionRecord(dir, key, head, id) {
 // error, and neither reserves anything. Then its cents are reserved through `spend` (spendLedger); a
 // refusal comes back as `spend` and no key is resolved. A run that never started settles its
 // reservation at nothing; one that started settles it itself, or it counts at its reserved size.
-// -> { ok, handler, capability, out, outFile, error, spend?, ask?, capped? }.
-export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE, resolveSecret = awsSecret, repo, base: baseRef, slug, ticket = {}, smokeTier = [], spend: ledger = null }) {
+//
+// A `job` handler whose run exits BUSY_EXIT never got the test lock: it comes back as `busy`, logged but
+// not recorded, so the request is still to be handled.
+// -> { ok, handler, capability, out, outFile, error, spend?, ask?, capped?, busy? }.
+export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE, resolveSecret = awsSecret, repo, base: baseRef, slug, ticket = {}, smokeTier = [], spend: ledger = null, lockWait }) {
   const c = admitRequest(req, { enabled, dir, registry });
   const base = { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null };
   if (c.error) return { ok: false, handler: req.handler, capability: base.capability, out: '', outFile: null, error: c.error };
@@ -575,11 +587,15 @@ export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode
     if (res?.refused || !res?.id) return stop('spend-refused', res?.refused ?? 'the spend ledger granted no reservation', { spend: res?.refused ?? 'the spend ledger granted no reservation' });
     reservation = res;
   }
-  const runDir = join(dir, 'run', `${req.key}-${req.head}-${c.def.id}`);
-  let r = { code: null, out: '', err: '', error: `handler ${c.def.id} stopped before it started` };
-  try { r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation, ctx: { head: req.head, repo, base: baseRef, slug } }); } finally {
+  const runDir = runFolder(dir, req.key, req.head, c.def.id);
+  let r ={ code: null, out: '', err: '', error: `handler ${c.def.id} stopped before it started` };
+  try { r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation, ctx: { head: req.head, repo, base: baseRef, slug, lockWait } }); } finally {
     // A ledger that cannot be written now leaves the reservation to count at its size until it expires.
     if (reservation && !r.started) try { ledger.settle(reservation.id, 0); } catch { /* counted until UNSETTLED_MS */ }
+  }
+  if (c.def.job && r.code === BUSY_EXIT) {
+    logAction(logFile(dir), { ...base, outcome: 'busy', why: r.error });
+    return { ok: false, busy: true, handler: c.def.id, capability: c.def.capability, out: '', outFile: null, error: r.error };
   }
   const ok = r.code === 0 && !r.error;
   const spent = ok ? null : spendRefusal(r);
