@@ -39,9 +39,12 @@ _drag s-$k-before.png_ | _drag s-$k-after.png_"; done
 q set S-2 'fix_tries=[{"try":1,"head":"'"$H1"'","kind":"capture","what":"take 2 screenshot(s) never taken"}]' \
   'fix={"try":1,"of":1,"pr":762,"head":"'"$H1"'","kind":"capture","what":"take 2","files":["s-2-before.png","s-2-after.png"],"finished":"x"}' \
   'result.summary=pr=762 jira=Done said=s-2-before.png: the page needs a signed-in admin; s-2-after.png: same'
-# S-3: its worker took both, but config §3 pr-images was not yes when it finished, so they wait for the person.
+# S-3: its worker took both, but config §3 pr-images was not yes when it finished. While the row stays
+# at ask (this first pass, config-a) they wait for the person; at yes (the next pass) the pass uploads them.
 : > "$T/state-s/images/S-3/s-3-before.png"; q set S-3 images_uploaded=null images_reported=true
-: > "$T/spawns"; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
+node -e 'const fs = require("fs"); const [a, b] = process.argv.slice(1);
+  fs.writeFileSync(b, fs.readFileSync(a, "utf8").replace(/^\| `pr-images` .*$/m, "| `pr-images` | Upload PR screenshots | `yes` | `ask` |"));' "$T/config-s.md" "$T/config-a.md"
+: > "$T/spawns"; : > "$T/uploads"; : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-a.md" node "$B/pass.mjs" 2>&1)
 check "DS-379 AC1 cells with no screenshot file send the draft to a capture worker, naming the files" \
   '[ "$(field S-1 state)" = "\"triaged\"" ] && [ "$(field S-1 fix | jq -c "[.kind, .pr, .files]")" = "[\"capture\",761,[\"s-1-before.png\",\"s-1-after.png\"]]" ] && echo "$out" | grep -qF "capture try: S-1 requeued for PR #761 — take 2 screenshot(s) never taken: s-1-before.png, s-1-after.png"'
 check "DS-379 AC1 and nothing is put to the person, and it is not undrafted" \
@@ -49,9 +52,11 @@ check "DS-379 AC1 and nothing is put to the person, and it is not undrafted" \
 check "DS-379 AC1 the capture try is not one of the fix tries" '[ "$(field S-1 fix_tries | jq -c "[.[].kind]")" = "[\"capture\"]" ]'
 check "DS-379 AC3 still missing after the capture try, it is the person's, naming each screen and why" \
   '[ "$(field S-2 state)" = "\"done\"" ] && [ "$(field S-2 stuck.why | jq -r .)" = "2 screenshot(s) still not taken after a capture try: s-2-before.png, s-2-after.png; the capture try said: s-2-before.png: the page needs a signed-in admin; s-2-after.png: same" ] && echo "$out" | grep -qF "S-2: STUCK — PR #762: 2 screenshot(s) still not taken"'
-check "DS-379 AC4 screenshots taken but not approved for upload wait for the person, as before" \
-  '[ "$(field S-3 state)" = "\"done\"" ] && [ "$(field S-3 fix)" = null ] && echo "$out" | grep -qF "S-3: DRAFT — PR #763 stays draft: 2 screenshot cell(s) left: s-3-before.png, s-3-after.png, whose files are saved, but config §3 pr-images leaves their upload to a person"'
-out=$(node "$B/pass.mjs" 2>&1)
+check "DS-379 AC4 screenshots taken but not approved for upload wait for the person while the row is ask" \
+  '[ "$(field S-3 state)" = "\"done\"" ] && [ "$(field S-3 fix)" = null ] && ! grep -q "^763 " "$T/uploads" && echo "$out" | grep -qF "S-3: DRAFT — PR #763 stays draft: 2 screenshot cell(s) left: s-3-before.png, s-3-after.png, whose files are saved, but config §3 pr-images leaves their upload to a person"'
+: > "$T/upload-fills"; out=$(node "$B/pass.mjs" 2>&1); rm -f "$T/upload-fills"
+check "DS-2013 once the row is yes, the pass uploads the screenshots that waited for approval, with nothing for the person" \
+  '[ "$(grep -c "^763 $T/state-s/images/S-3/*$" "$T/uploads")" = 1 ] && [ "$(field S-3 images_uploaded)" = true ] && ! echo "$out" | grep -q "S-3: DRAFT"'
 check "DS-379 AC1 the capture worker's task is to take them and print AUTOPILOT_IMAGES" \
   'grep -q "^S-1 .*Your task is the capture try on PR #761.*print AUTOPILOT_IMAGES" "$T/spawns" && grep -q "^- s-1-after.png$" "$T/state-s/briefings/S-1.md"'
 # Its worker took both: the next pass uploads them into the body (the stub swaps the cells) and undrafts it.

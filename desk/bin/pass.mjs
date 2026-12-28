@@ -439,6 +439,7 @@ import {
   recordFindings,
 } from './findings.mjs';
 import {
+  OUTAGE_HOLD_FILE,
   acceptedFix,
   awaitsAcceptance,
   baseSpells,
@@ -673,6 +674,7 @@ import { readsOn } from './mirror/reads.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import { pilotStart } from './model-router-pilot.mjs';
+import { askNarrowed } from './narrowed-rows.mjs';
 import {
   followGateHeld,
   itemOwner,
@@ -8867,7 +8869,7 @@ const UNDRAFT_HANDLERS = {
 // and fix tries steps hold each PR it covers. Its reruns are `gh run rerun --failed`, under §3 ci-rerun
 // and behind the preview-build lease, and not rerun.sh, whose two reruns per head the driver has spent
 // by the time a hold reruns anything.
-const OUTAGE_FILE = join(STATE, 'outage-hold.json');
+const OUTAGE_FILE = join(STATE, OUTAGE_HOLD_FILE);
 // A rerun the ci-rerun class took, listed under Taken for you where its standing row is yes (standing.mjs).
 function takenRerun(what, { pr = null, ticket = null } = {}) {
   try { logTaken(STATE, 'ci-rerun', E.standingAnswer('ci-rerun'), { what, pr, ticket }); } catch { /* the log never undoes the rerun */ }
@@ -8929,7 +8931,7 @@ runSteps({
 runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(CTX), now: Date.now(), unread: UNREADS.unread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
-    baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.classPerm('ci-rerun'),
+    baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.classPerm('ci-rerun'), ciRerunKey: E.classKey('ci-rerun'),
     staleOf: (t, p, names) => { const r = baseReads(p?.head); return r.refreshBase ? staleChecks(t, p.head, names, r.baseRead) : []; } }),
   decide: decideOutage,
   handlers: {
@@ -9254,6 +9256,10 @@ if (!DRY && E.batchName() == null) {
     // A config-drift ask (drift-asks.mjs) stops asking about a row for each repo whose config now has it.
     out.push(...recheckDrift({ slug: REPO_SLUG, state: STATE, config: E.configPathOrNull() }));
   } catch (e) { out.push(`needs-you: the recorded asks could not be rechecked (${String(e?.message ?? e).split('\n')[0]})`); }
+}
+// The §3 standing rows an earlier release set to no over the person's yes (narrowed-rows.mjs): one ask for the repo.
+if (!DRY && REPO_SLUG != null) {
+  try { out.push(...askNarrowed({ slug: REPO_SLUG, config: E.configPathOrNull(), state: E.repoStateOf(STATE) })); } catch (e) { out.push(`needs-you: the §3 standing rows could not be checked (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 
 PASS_CLOCK.mark('held tickets and releases'); // -------------------------------------------
