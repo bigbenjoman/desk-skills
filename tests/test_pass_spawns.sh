@@ -59,7 +59,7 @@ check "DS-1827 AC1 the next pass's decision record has SD-1 started, and no room
 check "pass soft deadline: its heartbeat records when the supervisor kills it, about the limit after the pass, so its batch reads live until then" \
   'node -e "const b = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const d = Date.parse(b.until) - Date.parse(b.pass); process.exit(d > 1100e3 && d <= 1200e3 ? 0 : 1)" "$T"/state-sd/orchestrators/*.json'
 
-# ---- DS-2052: starts overlap, with their checks made as they are one at a time, and stop in time for
+# ---- Starts overlap, with their checks made as they are one at a time, and stop in time for
 # the later steps. The stub says when each preflight and spawn began and ended, and OV-2's preflight lasts
 # until OV-4's begins, for up to 60 seconds, so a slow machine never reads as one start at a time.
 export DESK_QUEUE="$T/queue-ov.json" DESK_AUTOPILOT_STATE="$T/state-ov"

@@ -155,7 +155,7 @@ for lock in supervisor.lock orchestrator.lock; do
 done
 check "a finished run releases its lock" '[ ! -f "$T/state/supervisor.lock" ]'
 
-# ---- DS-2052: a pass killed at its limit is recorded, and its batch passes again before the pages refresh
+# ---- A pass killed at its limit is recorded, and its batch passes again before the pages refresh
 # The refresh says how many passes had begun when it ran.
 cp "$T/bin/unblock-refresh.mjs" "$T/unblock-refresh.saved"
 cat > "$T/bin/unblock-refresh.mjs" <<EOF

@@ -4,6 +4,7 @@
 // DESK_PASS_LIMIT_MS, and past SOFT_SHARE of it the pass starts no new work that can wait: each such
 // section asks `defer(what)` before it starts, which says `deferred: past soft deadline` once for it and
 // leaves the work to the next pass. A pass run by hand has no limit, so nothing is deferred.
+import { quantile } from '../quantile.mjs';
 import { took } from '../since.mjs';
 
 // The environment variable the supervisor names the pass's hard limit in, in milliseconds.
@@ -53,7 +54,7 @@ export function softGate({ deadline, now = Date.now, say = () => {} }) {
 // from this pass's own so far.
 const STARTS = 'starting workers: the tickets not yet started stay queued';
 const longest = (xs) => Math.max(0, ...xs);
-const middle = (xs) => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)] ?? 0;
+const middle = (xs) => quantile(xs, 0.5) ?? 0;
 
 // The later steps of a batch with no pass to go by: as long as the slowest measured in a busy one.
 export const UNTIMED_LATER_MS = 8 * 60 * 1000;

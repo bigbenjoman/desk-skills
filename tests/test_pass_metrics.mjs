@@ -143,7 +143,7 @@ t('DS-1703 AC2 a git call is named by its subcommand, its -C value skipped', cal
 t('DS-1703 AC2 a node script is named by its file', callName(process.execPath, ['/a/b/queue.mjs', 'set', 'K-1']), 'queue.mjs set');
 // The subprocess timing cases start real processes, so they sit in test_pass_slow_calls.mjs (L2).
 
-// DS-2052: a killed pass's line, from the progress it kept.
+// A killed pass's line, from the progress it kept.
 {
   const ks = join(root, 'killed'), T0 = Date.parse('2026-12-27T12:28:44.000Z'), started = new Date(T0).toISOString();
   let now = T0;

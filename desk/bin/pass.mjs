@@ -7475,8 +7475,10 @@ const LANE = CTX.LANE = SL.startLane({ onDropped: (key, got) => {
   if (got) logPreflight(key, PL.preflightCost(got.out), { resume: toResume(t) });
   startedNow.delete(key); DEC.undecided(t); giveSlotBack(t);
 } });
-// Whether a start under way may change the loop's answer on `t`: by naming a fronted ticket passed over, by the slot it may give back (which a cloud-able one takes only past those the local-only tickets `ahead` need), by its files, or by the hold it has on a lower priority.
-const awaitsStarts = ({ item: t, ahead }) => FRONT_SLOTS.owes || !!priorityHeldBy(t, ahead) ||attempts + (cloudStartable(t) ? localOnlyAhead(ahead) : 0) >= Math.min(resumeFor(t), localFor(t)) || SL.collidesOnceRun(LANE.keys, runningKeys, () => collidesWithRunning(t));
+// Whether `t` goes to a cloud session, which nothing takes back once sent: it starts outside the lane, so a stop met by a start ahead of it must come first.
+const goesToCloud = (t) => cloudFixOf(t) === 'send' || (cloudStartable(t) && CTX.cloudAttempts < cloudSlots);
+// Whether a start under way may change the loop's answer on `t`: by stopping the loop before a cloud start, by naming a fronted ticket passed over, by the slot it may give back (which a cloud-able one takes only past those the local-only tickets `ahead` need), by its files, or by the hold it has on a lower priority.
+const awaitsStarts = ({ item: t, ahead }) => goesToCloud(t) || FRONT_SLOTS.owes || !!priorityHeldBy(t, ahead) || attempts + (cloudStartable(t) ? localOnlyAhead(ahead) : 0) >= Math.min(resumeFor(t), localFor(t)) || SL.collidesOnceRun(LANE.keys, runningKeys, () => collidesWithRunning(t));
 const HARD_END = SD.softDeadline(process.env[SD.PASS_LIMIT_ENV], performance.timeOrigin, 1), RECENT = PM.recentTimes(STATE);
 /* eslint-disable no-await-in-loop */
 for await (const step of LANE.take(deferringOrder(spawnable, (x) => x.key), awaitsStarts)) {
