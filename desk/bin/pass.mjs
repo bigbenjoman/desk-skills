@@ -2800,7 +2800,7 @@ const SPEND = spendFile(STATE);
 // installed handler in its "host actions" section below.
 const HOST_ACTIONS = hostActionsRun({
   env: E, dir: join(E.repoStateOf(STATE), 'host-actions'), dry: DRY, q, qRun, report, main: MAIN, base: () => `origin/${DEFAULT_BRANCH}`,
-  slug: GH_REPO, ticketText: (key) => cloudTicketText(CTX, key), isSpine, requeueWithFixtures,
+  slug: GH_REPO, ticketText: (key) => cloudTicketText(CTX, key), isSpine, ticketNow: (key) => queue().tickets[key], requeueWithFixtures,
 });
 if (HOST_ACTIONS.unparsed) sayWait('step', HOST_ACTIONS.unparsed);
 

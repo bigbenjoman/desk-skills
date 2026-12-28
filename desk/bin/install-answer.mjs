@@ -4,6 +4,7 @@
 // answer applied again records none, and a later park starts with none, so each set is asked about.
 import { approvesStep } from './batch-state.mjs';
 import { INSTALL_ID, packagesText } from './dep-install.mjs';
+import { alive } from './dir-lock.mjs';
 
 const requestKey = (params) => JSON.stringify([params?.packages ?? [], params?.dir ?? '.', params?.dev === true]);
 export const installPark = (t) => t?.state === 'parked' && t.park?.clears_when?.kind === 'host-action' && t.park.clears_when.handler === INSTALL_ID;
@@ -30,10 +31,24 @@ export function installAnswer({ t, text, approve = false, by, who, at }) {
 // The person's answer to the request ticket `t` is parked on now, or null.
 export const installSaid = (t) => (installPark(t) && t.park.install?.for === requestKey(t.park.clears_when.params) ? t.park.install : null);
 
+// Whether a pass is adding ticket `t`'s packages now, so an answer comes too late to stop it. The pass
+// marks the yes it acts on (`install.adding`: { pid, at }) in the queue, under its lock, before it starts.
+// A mark whose pass has died, or older than any add takes, is no add under way.
+const ADDING_MAX_MS = 15 * 60 * 1000;
+export const installAdding = (t, now = Date.now()) => {
+  const a = installSaid(t)?.adding;
+  return !!a && alive(a.pid) && now - Date.parse(a.at) < ADDING_MAX_MS;
+};
+// queue.mjs set's conditions that hold only while ticket `t`'s answer is the one read, and no pass has
+// started on it since.
+export const installUnchanged = (t) => ['--if', `park.since=${t.park.since ?? ''}`, '--if', `park.install.at=${t.park.install?.at ?? ''}`,
+  '--if', `park.install.adding.at=${t.park.install?.adding?.at ?? ''}`];
+
 // What is said once it is answered, and what an answer does while it is not; null for any other park.
 export function installSaidText(t) {
   const said = installSaid(t);
   if (!said) return null;
+  if (installAdding(t)) return `a pass is already adding ${packagesText(t.park.clears_when.params)} on your earlier yes, so this came too late to stop it. If they are added, its next worker can take them out again.`;
   return said.yes ? `approved: the next pass adds ${packagesText(t.park.clears_when.params)} to its branch with package scripts off, then sends it back to a worker.`
     : 'answer recorded. It is not a plain yes, so nothing is installed: the next pass sends it back to a worker with your answer.';
 }

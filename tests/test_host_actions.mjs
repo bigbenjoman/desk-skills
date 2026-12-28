@@ -1,7 +1,7 @@
 // suite: host-actions (§4 Host actions: the handler registry, its config row, and how the pass runs a request)
 // layer: L2
 // budget: 120 DS-2003 (about 25 installs, each through answer.mjs, queue.mjs and git; 75 measured on a Mac)
-import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -686,7 +686,8 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const root = scratch('host-install-');
   const pmDir = join(root, 'pm');
   mkdirSync(pmDir);
-  const SCRIPT_RAN = join(root, 'SCRIPT-RAN'), CALLS = join(root, 'calls');
+  // DURING, where it exists, is a command the stand-in npm runs as it adds: an answer given mid-install.
+  const SCRIPT_RAN = join(root, 'SCRIPT-RAN'), CALLS = join(root, 'calls'), DURING = join(root, 'during.json');
   writeFileSync(join(pmDir, 'npm'), `#!/usr/bin/env node
 const fs = require('fs');
 const args = process.argv.slice(2), pkgs = args.slice(1).filter((a) => !a.startsWith('-'));
@@ -699,6 +700,7 @@ if (pkgs.includes('sneaky')) m.dependencies.uninvited = '1.0.0';
 fs.writeFileSync('package.json', JSON.stringify(m, null, 2) + '\\n');
 let up = process.cwd(); while (!fs.existsSync(up + '/package-lock.json')) up = require('path').dirname(up);
 fs.appendFileSync(up + '/package-lock.json', pkgs.join(' ') + '\\n');
+if (fs.existsSync(${j(DURING)})) { const c = JSON.parse(fs.readFileSync(${j(DURING)}, 'utf8')); const r = require('child_process').spawnSync(process.execPath, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8' }); fs.writeFileSync(${j(DURING)}, JSON.stringify({ ...c, status: r.status, out: r.stdout + r.stderr })); }
 if (pkgs.includes('stray')) fs.writeFileSync('left-behind.txt', 'x');
 if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the registry'); process.exit(1); }
 `, { mode: 0o755 });
@@ -734,25 +736,39 @@ fs.appendFileSync('yarn.lock', 'added\\n');
   // Nothing here reaches GitHub, Jira or a Claude session.
   mkdirSync(join(root, 'stub'));
   for (const cmd of ['gh', 'desk-jira', 'claude']) writeFileSync(join(root, 'stub', cmd), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  // Every supervisor reads as loaded, so passes run wherever a batch's heartbeat is recent.
+  writeFileSync(join(root, 'stub', 'launchctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   env.PATH = `${join(root, 'stub')}:${env.PATH}`;
 
   let n = 0;
   // A ticket parked by its worker on `question`, as the pass harvests it, in a worktree of its own.
-  function parked(question, { perm = 'ask', managers = ['npm'], files = {}, spine = false } = {}) {
-    const key = `HI-${++n}`, dir = join(root, key), wt = join(dir, 'wt'), file = join(dir, 'queue.json');
+  function parked(question, { perm = 'ask', managers = ['npm'], files = {}, spine = false, listed = false } = {}) {
+    const key = `HI-${++n}`, dir = join(root, key), wt = join(dir, 'wt'), SLUG = 'acme__widgets';
+    // `listed`: its queue, state, config and heartbeat are where needs-you finds a supervised repo's.
+    const home = listed ? join(dir, 'home') : join(root, 'home'), deskHome = listed ? join(dir, 'desk') : join(root, 'desk');
+    const state = listed ? join(home, '.desk-autopilot', SLUG) : join(dir, 'state');
+    const file = listed ? join(deskHome, 'repos', SLUG, 'queue.json') : join(dir, 'queue.json');
+    const config = listed ? join(dir, 'cfg', 'repos', SLUG, 'config.md') : join(root, 'config.md');
     mkdirSync(join(wt, 'apps', 'web'), { recursive: true });
-    mkdirSync(join(dir, 'state'));
+    mkdirSync(state, { recursive: true });
+    if (listed) {
+      for (const d of [join(deskHome, 'repos', SLUG), join(dir, 'cfg', 'repos', SLUG), join(state, 'orchestrators')]) mkdirSync(d, { recursive: true });
+      symlinkSync(BIN, join(deskHome, 'bin'));
+      writeFileSync(config, `${readFileSync(join(root, 'config.md'), 'utf8')}\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${wt}\` |\n\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Batches run by | \`supervisor\` | \`supervisor\` |\n`);
+      writeFileSync(join(state, 'orchestrators', 'q.json'), j({ queue: file, batch: 'b', pid: 1, at: new Date().toISOString() }));
+    }
     const all = { 'package.json': '{\n  "name": "w"\n}\n', 'apps/web/package.json': '{\n  "name": "web"\n}\n', 'package-lock.json': 'lock\n', 'src.txt': 'src\n', ...files };
     for (const [f, text] of Object.entries(all)) writeFileSync(join(wt, f), text);
     git(wt, 'init', '-q', '-b', 'main');
     git(wt, 'config', 'user.email', 't@example.com'); git(wt, 'config', 'user.name', 't');
     git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'init'); git(wt, 'tag', 'base');
     const head = () => git(wt, 'rev-parse', 'HEAD');
-    const qEnv = { ...env, HOME: join(root, 'home'), DESK_CONFIG: join(root, 'config.md'), DESK_HOME: join(root, 'desk'), DESK_CONFIG_ROOT: join(root, 'cfg'), DESK_REPO_DIR: wt, DESK_REPO_ROOT: wt, DESK_QUEUE: file, DESK_AUTOPILOT_STATE: join(dir, 'state') };
+    const qEnv = { ...env, HOME: home, DESK_CONFIG: config, DESK_HOME: deskHome, DESK_CONFIG_ROOT: join(listed ? dir : root, 'cfg'), DESK_REPO_DIR: wt, DESK_REPO_ROOT: wt, DESK_QUEUE: file, DESK_AUTOPILOT_STATE: state, DESK_PLATFORM: 'darwin' };
     const node = (script, args, more = {}) => { const r = spawnSync(process.execPath, [join(BIN, script), ...args], { cwd: wt, encoding: 'utf8', env: { ...qEnv, ...more } }); return { ok: r.status === 0, out: `${r.stdout}${r.stderr}`.trim() }; };
     const ticket = () => JSON.parse(readFileSync(file, 'utf8')).tickets[key];
     const report = { parked: [], clears: [] };
-    const run = hostActionsRun({ env: { configValues: (id) => (id === 'package-manager' ? managers : ['none']), permission: () => perm }, dir: join(dir, 'host'), dry: false,
+    let read = ticket;
+    const run = hostActionsRun({ ticketNow: () => read(), env: { configValues: (id) => (id === 'package-manager' ? managers : ['none']), permission: () => perm }, dir: join(dir, 'host'), dry: false,
       q: (cmd, ...a) => { const r = node('queue.mjs', [cmd, ...a]); if (!r.ok) throw new Error(r.out); }, qRun: (a) => node('queue.mjs', a), report,
       main: wt, base: () => 'base', slug: 'acme/widgets', ticketText: () => '', isSpine: () => spine, requeueWithFixtures: () => { throw new Error('an install saves no fixture'); }, registry });
     // The worker parks, and the pass records what its park waits on and its gate, as advance.mjs does.
@@ -765,9 +781,16 @@ fs.appendFileSync('yarn.lock', 'added\\n');
       if (host) { const { gate, ...request } = host; node('queue.mjs', ['set', key, `park.clears_when=${j({ kind: 'host-action', ...request })}`, `park.gate=${j(gate)}`]); }
       return host;
     };
-    writeFileSync(file, j({ version: 1, batch: 'b', tickets: { [key]: { key, lane: 'A', branch: 'main', worktree: wt, worker_head: { sha: head() } } } }));
+    writeFileSync(file, j({ version: 1, batch: 'b', supervised: true, tickets: { [key]: { key, lane: 'A', branch: 'main', worktree: wt, worker_head: { sha: head() } } } }));
     const host = park(question);
-    return { key, wt, state: join(dir, 'state'), head, host, park, ticket, report, start: head(),
+    return { key, wt, state, head, host, park, ticket, report, start: head(),
+      // needs-you's record, as the needs-you list runs it.
+      record: (...args) => node('needs-you.mjs', ['record', 'widgets', key, ...args]),
+      set: (...pairs) => node('queue.mjs', ['set', key, ...pairs]),
+      // A pass that read the queue as `snap`, and where `now` is given reads the ticket again as that.
+      passFrom: (snap, now = null) => { read = now ? () => now : ticket; run.step([snap]); read = ticket; },
+      // The pass, with `args` answered as it adds the packages: what that answer said.
+      passDuring: (...args) => { writeFileSync(DURING, j({ args: [join(BIN, 'answer.mjs'), key, ...args], cwd: wt, env: qEnv })); run.step([ticket()]); const r = JSON.parse(readFileSync(DURING, 'utf8')); rmSync(DURING); return r; },
       answer: (args, more) => node('answer.mjs', [key, ...args], more), taken: (call) => node('answer.mjs', ['--taken', key, j(call)]), gateYes: () => node('queue.mjs', ['gate-yes', key]),
       pass: () => run.step([ticket()]), clean: () => git(wt, 'status', '--porcelain') === '' };
   }
@@ -831,6 +854,55 @@ fs.appendFileSync('yarn.lock', 'added\\n');
   taken.answer(['yes']);
   taken.pass();
   t('DS-2003 a yes given again after it adds them', `${taken.head() !== taken.start} ${taken.ticket().state}`, 'true triaged');
+
+  // The same through needs-you's record, by each verb that says "not now", with passes running: the yes
+  // leaves the ticket with no row there, and the "not now" still has to reach it.
+  for (const said of [['resume', 'not now'], ['answer', 'not now'], ['not-now'], ['not-now', '30d Grace Hopper']]) {
+    const x = parked(ASK, { listed: true }), what = said.join(' ');
+    const yes = x.record('resume', 'yes');
+    t(`DS-2003 a yes recorded from the needs-you list is approved (${what})`, `${yes.ok} ${yes.out.includes('approved: the next pass adds')} ${x.ticket().park.install?.yes} ${yes.out.includes('Passes are stopped')}`, 'true true true false');
+    const no = x.record(...said);
+    t(`DS-2003 "${what}" from the needs-you list after a yes takes it back`, `${no.ok} ${no.out.includes('nothing is installed until you say yes again')}`, 'true true');
+    x.pass();
+    t(`DS-2003 and the next pass installs nothing (${what})`, `${x.head() === x.start} ${x.clean()} ${x.ticket().state} ${x.ticket().park?.install ?? null} ${x.ticket().park?.gate.asked}`, 'true true parked null true');
+    const reg = readdirSync(x.state).filter((f) => f.startsWith('not-now')).map((f) => readFileSync(join(x.state, f), 'utf8')).join('');
+    t(`DS-2003 and its question is put off (${what})`, `${reg.includes(x.key)} ${reg.includes('Grace Hopper')}`, `true ${what.includes('Grace')}`);
+  }
+
+  // An answer given while a pass runs: its copy of the queue still holds the yes.
+  for (const [text, state] of [['not now', 'parked'], ['no, write it by hand', 'triaged']]) {
+    const x = parked(ASK);
+    x.answer(['yes']);
+    const snap = x.ticket();
+    x.answer([text]);
+    x.passFrom(snap);
+    t(`DS-2003 a pass that read the yes before "${text}" was said installs nothing`, `${x.head() === x.start} ${x.clean()} ${x.ticket().state}`, `true true ${state}`);
+    const y = parked(ASK);
+    y.answer(['yes']);
+    const yes = y.ticket();
+    y.answer([text]);
+    y.passFrom(yes, yes);
+    t(`DS-2003 nor where "${text}" lands between its last read and the install`, `${y.head() === y.start} ${y.clean()} ${y.ticket().state} ${y.report.parked.some((l) => l.includes('could not be confirmed as still standing'))}`, 'true true parked true');
+  }
+  // One given once the install has started is told so, never that nothing is installed.
+  const late = parked(ASK);
+  late.answer(['yes']);
+  const tooLate = late.passDuring('not now');
+  t('DS-2003 a "not now" while the packages are being added says it came too late, and records nothing',
+    `${tooLate.status !== 0} ${tooLate.out.includes('a pass is already adding')} ${tooLate.out.includes('nothing is installed')} ${readdirSync(late.state).some((f) => f.startsWith('not-now'))}`, 'true true false false');
+  t('DS-2003 and that pass finishes the add and sends the ticket back', `${late.head() !== late.start} ${late.ticket().state}`, 'true triaged');
+  const lateNo = parked(ASK);
+  lateNo.answer(['yes']);
+  t('DS-2003 so does a "no" then, which its worker still reads', lateNo.passDuring('no, write it by hand').out.includes('a pass is already adding'), true);
+  t('DS-2003 and it leaves the add to finish', `${lateNo.head() !== lateNo.start} ${lateNo.ticket().state}`, 'true triaged');
+  // A pass that died part way holds nothing: the yes can still be taken back.
+  const died = parked(ASK);
+  died.answer(['yes']);
+  const gone = spawnSync(process.execPath, ['-e', '']).pid;
+  died.set(`park.install.adding=${j({ pid: gone, at: new Date().toISOString() })}`);
+  t('DS-2003 a "not now" after a pass died adding them takes the yes back', died.answer(['not now']).out.includes('is withdrawn'), true);
+  died.pass();
+  t('DS-2003 and nothing is installed', `${died.head() === died.start} ${died.ticket().park.install ?? null}`, 'true null');
 
   // AC5: at no, it is no request to approve, and a yes to the park adds nothing.
   for (const perm of ['no', 'yes']) {

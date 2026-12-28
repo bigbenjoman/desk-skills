@@ -33,7 +33,10 @@ import {
   spendLedger,
   ticketCallFacts,
 } from '../host-actions.mjs';
-import { installSaid } from '../install-answer.mjs';
+import {
+  installSaid,
+  installUnchanged,
+} from '../install-answer.mjs';
 import { worktreeHead } from '../live-read.mjs';
 import { SPEND_CEILING_KEY } from '../machine.mjs';
 import {
@@ -49,9 +52,9 @@ const short = (sha) => String(sha).slice(0, 9);
 // `env` is desk-env.mjs, `dir` where the repo's host actions run and are logged, `dry` a dry run,
 // `q(...)` and `qRun([...])` its queue writes, `report` its report, `main` the main checkout, `base()` the
 // ref a merge base is taken with, `slug` the repo as owner/name, `ticketText(key)` a ticket's text,
-// `isSpine(t)` whether it is its batch's spine, and `requeueWithFixtures` what sends a ticket back with a
-// handler's output.
-export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slug, ticketText, isSpine, requeueWithFixtures, registry = REGISTRY }) {
+// `isSpine(t)` whether it is its batch's spine, `ticketNow(key)` the ticket as the queue file holds it now,
+// and `requeueWithFixtures` what sends a ticket back with a handler's output.
+export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slug, ticketText, isSpine, ticketNow, requeueWithFixtures, registry = REGISTRY }) {
   const row = parseHostActions(env.configValues('host-actions'), registry);
   const enabled = () => enabledIds(row.errors.length ? [] : row.ids, env.permission, registry);
   const managers = () => managersOf(env.configValues('package-manager'));
@@ -85,6 +88,11 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
     if (!said.yes) { back(`${said.by} did not approve adding ${what}, so nothing was installed: their answer is in this briefing`); return; }
     const head = t.worktree && existsSync(t.worktree) ? worktreeHead(t.worktree) : null;
     if (!head) { askAgain(`desk could not add ${what}: the ticket's worktree is gone or unreadable`); return; }
+    // The yes is marked as acted on in the queue, under its lock and only while it still stands, so one
+    // taken back up to here installs nothing, and one taken back later is told it came too late.
+    const mark = qRun(['set', t.key, `park.install.adding=${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}`,
+      ...installUnchanged(t), '--if', 'park.install.yes=true', '--if', 'state=parked', '--if', 'park.gate.asked=false', '--if', 'park.claim.session=']);
+    if (!mark.ok) { report.parked.push(`${t.key}: the yes to adding ${what} could not be confirmed as still standing, so nothing was installed this pass: ${mark.out.split('\n').pop()}`); return; }
     const r = handleRequest({ key: t.key, head, handler: INSTALL_ID, params },
       { enabled: enabled(), dir, registry, repo: t.worktree, base: base(), managers: managers(), added: t.deps_added, approval: said });
     if (!r.ok) { askAgain(`desk could not add ${what}, so nothing was installed and the worktree is as it was: ${r.error.replace(/^handler \S+ exited \d+: /, '')}`); return; }
@@ -133,9 +141,13 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
     // Settles each park of `tickets` waiting on a host action. What a handler printed is saved as the
     // ticket's fixture host-<id>-<head>.json and the ticket requeued; a refusal or a run that did not finish
     // puts the park to the person. A park a session has claimed is the session's.
+    // Each is read again as its turn comes: an action before it can take minutes, in which the person may
+    // answer, or take an answer back.
     step(tickets) {
-      for (const t of tickets) {
-        if (!waitingOnRead(t) || t.park.clears_when.kind !== HOST_ACTION || t.park?.claim?.session || isHeld(t)) continue;
+      const waits = (t) => waitingOnRead(t) && t.park.clears_when.kind === HOST_ACTION && !t.park.claim?.session && !isHeld(t);
+      for (const { key } of tickets.filter(waits)) {
+        const t = ticketNow(key);
+        if (!waits(t)) continue;
         const c = t.park.clears_when;
         if (dry) { report.clears.push(`${t.key}: host action ${c.handler} would run (dry run): left parked`); continue; }
         if (c.handler === INSTALL_ID) { settleInstall(t); continue; }

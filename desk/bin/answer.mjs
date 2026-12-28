@@ -55,8 +55,10 @@ import {
 } from './desk-env.mjs';
 import { gapsOnOpenPr } from './fix-tries.mjs';
 import {
+  installAdding,
   installAnswer,
   installSaidText,
+  installUnchanged,
 } from './install-answer.mjs';
 import { readSettled } from './moved-out.mjs';
 import {
@@ -253,11 +255,13 @@ if (questionNo !== null) {
   }
 }
 
+const stamp = new Date().toISOString();
+const putOffAnswer = NOT_NOW.test(text);
+if (putOffAnswer) takeBackInstall(ticket);
+
 mkdirSync(join(STATE, 'answers'), { recursive: true });
 mkdirSync(join(STATE, 'briefings'), { recursive: true });
 
-const stamp = new Date().toISOString();
-const putOffAnswer = NOT_NOW.test(text);
 // Is a worker actually live for this ticket right now? Only then does the mailbox make sense.
 let waiting = false;
 let sessionId = null;
@@ -489,6 +493,32 @@ function keepIssueRead(ticket, file, before) {
   }
 }
 
+// A "not now" takes back an earlier answer on the packages a park asks for, so no pass adds them and the
+// person is asked again. Done before anything is recorded, and before the put-off, which records the
+// actions the asked park offers. Where it cannot be taken back (a pass is adding them now, or the queue
+// refused the write), nothing is recorded and the person is told so, never that nothing is installed.
+function takeBackInstall(ticket) {
+  const read = () => (existsSync(queueFile()) ? readQueue(queueFile()).tickets?.[ticket] : null);
+  let t = null;
+  try { t = read(); } catch { /* no queue */ }
+  if (!t?.park?.install) return;
+  let why = installAdding(t) ? installSaidText(t) : null;
+  if (!why) {
+    try {
+      execFileSync('node', [QUEUE, 'set', ticket, 'park.install=null', 'park.gate.asked=true', ...installUnchanged(t)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      console.log(`${ticket}: its earlier answer on the packages it asks for is withdrawn: nothing is installed until you say yes again.`);
+      return;
+    } catch (e) {
+      let after = null;
+      try { after = read(); } catch { /* said below */ }
+      why = installAdding(after) ? installSaidText(after)
+        : `its earlier answer on the packages it asks for could not be taken back, so a pass may still add them (${String(e.stderr || e.message).trim()}). Say "not now" again.`;
+    }
+  }
+  console.error(`${ticket}: ${why} Nothing recorded`);
+  process.exit(EXIT.SHOW_PERSON);
+}
+
 // What an answer does to the ticket's park, where it holds one: an answer given now, or one given before
 // the pass recorded the park, replayed onto it (--replay). Each part reads the queue as it stands.
 async function parkEffects(ticket, STATE, { text, approve, by, session, stamp }) {
@@ -504,17 +534,6 @@ async function parkEffects(ticket, STATE, { text, approve, by, session, stamp })
     }
   } catch (e) {
     console.error(`${ticket}: answer recorded in the briefing, but not as its ask's answer: ${e.message}`);
-  }
-
-  // A "not now" takes back an earlier answer on the packages a park asks for, so the next pass adds none
-  // and the person is asked again. Done before the put-off, which records the actions the asked park offers.
-  try {
-    if (putOffAnswer && now()?.park?.install) {
-      execFileSync('node', [QUEUE, 'set', ticket, 'park.install=null', 'park.gate.asked=true'], { stdio: 'ignore' });
-      console.log(`${ticket}: its earlier answer on the packages it asks for is withdrawn: nothing is installed until you say yes again.`);
-    }
-  } catch (e) {
-    console.error(`${ticket}: "not now" recorded in the briefing, but its earlier answer on the packages it asks for still stands, so the next pass may add them: ${e.message}`);
   }
 
   // A "not now" answer to a park puts its question off: it goes in the register with the inputs it
@@ -575,14 +594,18 @@ async function parkEffects(ticket, STATE, { text, approve, by, session, stamp })
   }
 
   // The person's answer to a park asking desk to add packages, kept on it for the next pass, which adds
-  // them on a yes and otherwise sends the ticket back with the answer (pass/host-actions-run.mjs).
+  // them on a yes and otherwise sends the ticket back with the answer (pass/host-actions-run.mjs). One
+  // given while a pass is adding them changes nothing there, and says so.
   try {
     const t = now();
     let who = null;
     try { who = configValue('name') ?? null; } catch { /* outside a repo */ }
     const said = putOffAnswer || isHeld(t) ? null : installAnswer({ t, text, approve, by, who, at: stamp });
     if (said) {
-      execFileSync('node', [QUEUE, 'set', ticket, `park.install=${JSON.stringify(said)}`, 'park.gate.asked=false'], { stdio: 'ignore' });
+      if (!installAdding(t)) {
+        try { execFileSync('node', [QUEUE, 'set', ticket, `park.install=${JSON.stringify(said)}`, 'park.gate.asked=false', ...installUnchanged(t)], { stdio: 'ignore' }); }
+        catch (e) { if (!installAdding(now())) throw e; }
+      }
       console.log(`${ticket}: ${installSaidText(now())}`);
     }
   } catch (e) {
