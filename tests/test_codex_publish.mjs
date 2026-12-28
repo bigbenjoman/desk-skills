@@ -21,12 +21,15 @@ import {
   envRows,
   fixCommitMessage,
   gitConfigDigest,
+  movedFrom,
+  movedQuestion,
   patchPaths,
   prBody,
   prePushFailure,
   prePushQuestion,
   probeCommand,
   probeFault,
+  putBack,
   sandboxQuestion,
   secretQuestion,
   secretsIn,
@@ -250,6 +253,55 @@ mkdirSync(other);
   const included = (execFileSync('git', ['-C', wt, 'config', 'include.path', join(wt, 'inc.cfg')]), gitConfigDigest(wt));
   writeFileSync(join(wt, 'inc.cfg'), '[core]\n\tsshCommand = worse\n');
   t('... and so does a change to a file it includes', gitConfigDigest(wt) === included, false);
+}
+
+// ---- DS-2000: tracked files the pre-push checks rewrote are put back to the commit -----------------------
+{
+  const wt = tree('put-back');
+  const odd = ':(glob)*.txt';
+  for (const f of ['gen.js', 'gone.js', 'staged.js', odd]) writeFileSync(join(wt, 'src', f), 'committed\n');
+  writeFileSync(join(wt, '.env.local'), 'API_KEY=setup-copied-value-0001\n');
+  const setup = setupFiles(wt).filter((s) => s.path === '.env.local');
+  git(wt, 'add', '-A', '--', ...addSpecs(['.env.local']));
+  git(wt, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'patch');
+  const sha = git(wt, 'rev-parse', 'HEAD').trim();
+  t('DS-2000 an unchanged worktree has nothing to put back', j(putBack(wt, sha, { keep: setup })), j({ ok: true, back: [], left: [] }));
+
+  const hook = join(dir, 'post-checkout-ran');
+  mkdirSync(join(dir, 'hooks'));
+  writeFileSync(join(dir, 'hooks', 'post-checkout'), `#!/bin/sh\ntouch ${hook}\n`, { mode: 0o755 });
+  git(wt, 'config', 'core.hooksPath', join(dir, 'hooks'));
+  const rewrite = () => {
+    writeFileSync(join(wt, 'src', 'gen.js'), 'regenerated\n');
+    writeFileSync(join(wt, 'src', odd), 'regenerated\n');
+    writeFileSync(join(wt, 'src', 'staged.js'), 'regenerated\n');
+    git(wt, 'add', 'src/staged.js');
+    git(wt, 'rm', '-q', 'src/gone.js');
+  };
+  rewrite();
+  const r = putBack(wt, sha, { keep: setup });
+  t('DS-2000 AC1 AC2 each tracked file rewritten, staged or deleted is put back, and named', `${r.ok} ${j([...r.back].sort())} ${j(r.left)}`, `true ${j([`src/${odd}`, 'src/gen.js', 'src/gone.js', 'src/staged.js'].sort())} []`);
+  t('... to what the commit has, setup\'s env file untouched', git(wt, 'status', '--porcelain').trim(), '?? .env.local');
+  t('... with no hook run', existsSync(hook), false);
+
+  rewrite();
+  writeFileSync(join(wt, 'src', 'new.js'), 'new\n');
+  const n = putBack(wt, sha, { keep: setup });
+  t('DS-2000 AC4 with a new file there nothing is put back, and that file alone is named', `${j(n)} ${readFileSync(join(wt, 'src', 'gen.js'), 'utf8').trim()}`, `${j({ ok: false, back: [], left: ['src/new.js'] })} regenerated`);
+  git(wt, 'add', 'src/new.js');
+  t('... nor with one the checks staged', j(putBack(wt, sha, { keep: setup })), j({ ok: false, back: [], left: ['src/new.js'] }));
+  git(wt, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'sneak');
+  t('DS-2000 AC3 nor once HEAD is another commit', `${j(putBack(wt, sha, { keep: setup }))} ${readFileSync(join(wt, 'src', 'gen.js'), 'utf8').trim()}`, `${j({ ok: false, back: [], left: [] })} regenerated`);
+
+  const q = movedQuestion('DS-9', sha, sha, ['src/new.js']);
+  t('DS-2000 AC4 the park names the file', q.includes(`(HEAD ${sha.slice(0, 12)}, files that are not as it has them: src/new.js)`), true);
+  t('... and a long list is cut, saying how many more', movedQuestion('DS-9', sha, sha, Array.from({ length: 12 }, (_, i) => `f${i}`)).includes('f9, and 2 more)'), true);
+  t('DS-2000 AC7 the commit is read from that park, and from one worded before files were named',
+    [q, movedQuestion('DS-9', sha, sha)].map((x) => movedFrom(x) === sha.slice(0, 12)).join(' '), 'true true');
+  t('... and from no other park', j([prePushQuestion('DS-9', 'pnpm typecheck', sha), null].map(movedFrom)), '[null,null]');
+  const body = prBody({ key: 'DS-9', rec: { n: 4 }, final: 'x', paths: ['src/a.txt'], back: ['src/gen.js'] });
+  t('DS-2000 AC2 the PR body names the files put back, under Testing', /### Testing\n\nThe repo's pre-push checks passed, and rewrote these tracked files[^\n]*:\n\n- `src\/gen\.js`\n\nCodex's final message/.test(body), true);
+  t('... and says nothing of them with none', prBody({ key: 'DS-9', rec: { n: 4 }, final: 'x', paths: ['a'] }).includes('put back'), false);
 }
 
 // ---- AC4: the subscription by number and plan ------------------------------------------------------

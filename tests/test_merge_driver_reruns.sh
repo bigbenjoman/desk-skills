@@ -387,7 +387,7 @@ check "DS-1934: red another way at the same head, the record is cleared and it i
 jq '."2934".checks |= map(.[2] = 29340)' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rm -f "$SD/cooldown-2934"
 git -C "$T/repo" rm -q .github/desk-ci.yml; git -C "$T/repo" commit -q -m none; git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
 : > "$T/gh.log"; frloop T-2934
-check "DS-1934: a repo that lists no step is rerun as before, with no read of its jobs" 'grep -q "run rerun 29340 --repo acme/widgets --failed" "$T/gh.log" && ! grep -q "actions/runs/29340/jobs" "$T/gh.log"'
+check "DS-1934: a repo that lists no step is rerun as before, with no read of its latest jobs for the list" 'grep -q "run rerun 29340 --repo acme/widgets --failed" "$T/gh.log" && ! grep -qF "actions/runs/29340/jobs?filter=latest" "$T/gh.log"'
 rm -f "$T/api-out.json" "$T/annotations.json"
 
 finish merge_driver_reruns

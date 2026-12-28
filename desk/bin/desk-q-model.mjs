@@ -428,6 +428,8 @@ import { andList } from './needs-you-contract.mjs';
 import {
   TEXT_ACTIONS,
   followCheckText,
+  housekeepingCount,
+  housekeepingHome,
   itemKey,
   leaseTrialCount,
   liveClaim,
@@ -791,9 +793,10 @@ export function holdContext(r) {
   // standing-base-push, where set).
   let basePush = 'no';
   try { basePush = repoClassPerm(r.slug, 'base-push'); } catch { /* a row that cannot be read is no */ }
-  // An outside gate reviewer's open outage (gate-reviewer.mjs, the repo's record) and the §4 State checks
-  // of kind external that read it: a PR red only on those waits on that reviewer, not on a rerun.
-  const stateChecks = parseStateChecks(list('state-checks')).checks.filter((c) => c.kind === 'external');
+  // The §4 State checks, which are never rerun, and an outside gate reviewer's open outage
+  // (gate-reviewer.mjs, the repo's record): a PR red only on those of kind external waits on that reviewer.
+  let stateChecks = [];
+  try { stateChecks = parseStateChecks(repoConfigValues(r.slug, 'state-checks')).checks; } catch { /* a row that cannot be read names none */ }
   let outages = [];
   if (stateChecks.length && r.stateDir) { try { outages = gateReviewerRecord(repoStateOf(r.stateDir)).outages ?? []; } catch { /* none recorded */ } }
   // With passes stopped nothing merges, but a PR the grant covers merges by itself once they resume.
@@ -1052,8 +1055,12 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // records it stuck once the new head's reruns are spent (t.stuck, above); until then the driver may merge it.
     if ((!ctx.rerunsRun || red.every((n) => noRerunAt(t, ps.head).has(n))) && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t, ctx)}`, null]);
     if (!ctx.rerunsRun) return needs({ code: 'red', names: red }, [checksFailed(red.length), FAIL], [' · fix or re-run it', null]);
-    const names = red.length > 2 ? `${red[0]} +${red.length - 1}` : red.join(', ');
+    const listed = (l) => (l.length > 2 ? `${l[0]} +${l.length - 1}` : l.join(', ')), names = listed(red);
     // The driver reruns no check more than RERUNS_MAX times at a head, so past that it is red, not flaky.
+    // Nor a second time where the first rerun failed as the run before it did (ps.rerun_skips, second-rerun.mjs),
+    // which never lists a §4 State check: no rerun is for one.
+    const ran = red.filter((n) => !ctx.stateChecks?.some((c) => c.name === n));
+    if (ran.length && ran.every((n) => ps.rerun_skips?.includes(n))) return merging([`failed the same way when rerun: ${listed(ran)}`, FAIL], [` · ${triesLeft ? 'a worker repairs it next' : 'no fix tries left'}`, null]);
     if (rerunsTried(ps, red) >= RERUNS_MAX) return merging([`red after ${RERUNS_MAX} reruns: ${names}`, FAIL], [` · ${triesLeft ? 'a worker repairs it next' : 'no fix tries left'}`, null]);
     return merging([red.length > 2 ? `${checksFailed(red.length)}: ${names}` : `${names} failed`, FAIL], [` · ${rerunStep(ps, red, triesLeft, now)}`, null]);
   }
@@ -1901,13 +1908,15 @@ export const hasBatch = (r) => r.q != null || r.error != null || r.asks?.length 
 // count and the machine cap include, or something for the user (a ticket, a
 // supervisor to turn back on or that cannot start, a session's loop that stopped, an idle one with a
 // ticket admitted since, failing passes, or an unfinished batch to hand over), most first.
+// Last, a repo with one of desk's own housekeeping PRs that wait on the person, where none before it has one.
 export function shownRepos(repos, all) {
   const b = repos.filter(hasBatch);
   const live = b.filter((r) => r.live).sort((a, c) => c.last - a.last);
   const you = new Map(b.map((r) => [r, r.live ? 0 : attention(r)]));
   const quiet = b.filter((r) => !r.live && (all || r.error || workersRunning(r) > 0 || you.get(r) > 0 || supervisorOff(r) || sessionStalled(r) || (idleStopped(r) && movable(r)) || r.stall?.cannotStart || r.stall?.errors || (handsOver(r) && unfinished(r))))
     .sort((a, c) => you.get(c) - you.get(a));
-  return [...live, ...quiet];
+  const list = [...live, ...quiet], home = housekeepingHome(b, list);
+  return home ? [...list, home] : list;
 }
 
 // One repo's batches as one: named with the repo, its counts their sums, its last pass the latest of
@@ -4725,11 +4734,11 @@ function handOverNote(r) {
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
 // Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question, the wait on
-// macOS and the subscriptions with no owner, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
+// macOS, the subscriptions with no owner and desk's own housekeeping PRs, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
 // put off as it lists it. Each row is counted once per call of this, so the header, the table, the key
 // line and the JSON drawn from one call agree. -> (r) -> needsCount's figures
 export function homeNeeds(repos, now) {
-  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now), loginOwnerCount(repos, now)].filter(Boolean);
+  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now), loginOwnerCount(repos, now), housekeepingCount(repos, now)].filter(Boolean);
   const seen = new Map();
   return (r) => {
     if (!seen.has(r.slug)) {
@@ -5338,7 +5347,7 @@ function runningStage(r, x) {
 // An open PR's checks, as the last pass read them (pr_status). A check queued this long with
 // no runner reads as stalled for want of one.
 const NO_RUNNER_MS = 10 * MINUTE;
-const checkFailed = (c) => c.status === 'completed' && FAILED.has(c.conclusion);
+export const checkFailed = (c) => c.status === 'completed' && FAILED.has(c.conclusion);
 const startedMs = (c) => Date.parse(c.started ?? '') || null;
 // "tests (macos-latest)" waits for a macOS runner; a check with no runner label is named itself.
 /** @type {[RegExp, string][]} */
