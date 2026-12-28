@@ -50,7 +50,7 @@ starts the feature batch on start, applies an edit and starts it, or on discard 
 and frees the children. One it cannot apply comes back as a new `plan` item naming why), `triage`
 (open triage questions), `held` (a hold only you can let start, or `admit` a blocker in no batch, or `promote` its other branch, or move it `onto` that branch), `stopped`/`handoff` (worker ended), `pr`
 (an unmerged PR only the user's step on GitHub moves; one closed unmerged recommends `drop`),
-`worktree` (no worker spawns into its worktree until it is clean), `base-push` (approve the sync), `remind` (remind a colleague of unanswered requests) or `follow`, or any under `For a session:` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
+`worktree` (no worker spawns into its worktree until it is clean), `base-push` (approve the sync), `remind` (chase unanswered requests) or `follow`, or any under `For a session:` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
 outside GitHub has none: its need names the step, and it leaves once its check is green. A need starting `queued for` is a browser read: do it here.
 
 ## 2. Ask, four at a time

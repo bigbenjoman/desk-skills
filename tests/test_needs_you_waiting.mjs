@@ -1,5 +1,5 @@
 // suite: needs-you: what waits on a colleague is listed as waiting, and one reminder goes out on the person's yes
-// layer: L2
+// layer: L1
 // covers: desk/bin/needs-you-waiting.mjs desk/bin/pass/ticketless-prs.mjs
 // needs-you's list, count and record over one fixture queue under a throwaway HOME, DESK_HOME and config root.
 // GitHub and Jira are stand-ins given as its reads, so nothing leaves this process.

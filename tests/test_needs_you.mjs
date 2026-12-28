@@ -1,7 +1,7 @@
 // suite: needs-you, part 1 (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
 // budget: 135 DS-1858 (110 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
-// covers: desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs desk/bin/needs-you-moving.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/needs-you-waiting.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
+// covers: desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs desk/bin/needs-you-moving.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake
 // that logs each call and then runs the real one. Nothing touches your real ~/.claude or state.
@@ -5512,7 +5512,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
       whole.tickets['F-1'].pr_status = { ...q.pr_status, approvals: ['review-bot'] };
       writeFileSync(file, JSON.stringify(whole));
       const s = split('form2010'), i = s.of('F-1');
-      return { mine: s.mine, fyi: s.fyi, shown: s.shown, owner: i?.owner ?? null, need: i?.need ?? '', hands: i?.actions.map(([a]) => a).filter((a) => a.startsWith('hand')).join(), advised: i?.actions.some(([, why]) => why != null) };
+      return { mine: s.mine, fyi: s.fyi, waits: s.waits, shown: s.shown, owner: i?.owner ?? null, need: i?.need ?? '', hands: i?.actions.map(([a]) => a).filter((a) => a.startsWith('hand')).join(), advised: i?.actions.some(([, why]) => why != null) };
     };
     for (const cell of forms) {
       const { owner, hands, need } = asks(cell, 'yes');
@@ -5521,7 +5521,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
     const may = asks(forms[0], 'ask');
     t('DS-2010 AC2 at ask, the item says which row stopped the request, a bot\'s approval or not', `${may.fyi} | ${may.need.endsWith('Desk has not asked them, as config §3 pr-request-review is "ask": hand asks them.')}`, 'F-1 | true');
     const found = asks(forms[0], 'ask', { approval_asked: { pr: 291, head: 'h291', to: ['sam-reviewer'], at: minsAgo(3), found: true } });
-    t('DS-2010 AC3 AC5 a review already requested on GitHub is the reviewer\'s step, in no count', `${found.mine} | ${found.fyi} | ${found.shown} | ${found.owner} | ${found.need.endsWith('A review from @sam-reviewer is requested on GitHub.')}`, ' | F-1 | 0 | Sam Reviewer | true');
+    t('DS-2010 AC3 AC5 a review already requested on GitHub is the reviewer\'s step, in waiting and in no count', `${found.mine} | ${found.fyi} | ${found.waits} | ${found.shown}`, ' |  | F-1 | 0');
     for (const cell of ['`Sam Reviewer`', '`Sam Reviewer` (confirmed)', '`Sam Reviewer` (GitHub)']) {
       const none = asks(cell, 'yes');
       t(`DS-2010 AC4 with no login in ${cell}, it is the person's to add one, and says how`, `${none.mine} | ${none.shown} | ${none.hands} | ${none.advised} | ${none.need.split('is not yours to give: ')[1]}`,
