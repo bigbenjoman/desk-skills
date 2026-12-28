@@ -339,6 +339,15 @@ mktree leasehead running running 1 ' (lease L-3a9f0c2e17, 34 units)'
 cmp "$T/leasebase" "$T/leasehead"
 check "DS-763 AC4 a lease id that is all digits matches the other tree's" '[ $rc = 0 ] && [ "$out" = "compare_pass: 2 pass run(s) compared, 0 differ, 0 not compared" ]'
 
+# Two parks' git config digests, which hash each tree's scratch paths: one shared digest on both trees,
+# then one on the base where the head has two.
+digests(){ fieldtree "$1" "park: { codex_config: \"sha256:$(printf "%064d" 0 | tr 0 "$2")\" }, other: { codex_config: \"sha256:$(printf "%064d" 0 | tr 0 "$3")\" }" 'A-1 running'; }
+digests digest1 a a; digests digest2 7 7; digests digest3 b c
+cmp "$T/digest1" "$T/digest2"
+check "a sha256 digest that differs between the trees is not reported" "$same0"
+cmp "$T/digest1" "$T/digest3"
+check "two sha256 digests where the base had one are still listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 park.codex_config: base \"sha256:<SHA1>\", head \"sha256:<SHA2>\""'
+
 # A tree whose suite leaves the usage probe start stamp in its own usage dir ($CMP_PROBE_USAGE when
 # set) ten minutes old before its first pass and 90 seconds old before its second, and whose pass
 # prints how old it reads that stamp as: the base's prints what a suite run in under five minutes
