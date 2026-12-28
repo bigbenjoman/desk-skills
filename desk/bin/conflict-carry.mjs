@@ -22,8 +22,7 @@ import { readQueue } from './batch-state.mjs';
 import { runBatches } from './batches.mjs';
 import * as E from './desk-env.mjs';
 import { findingsPath, readJsonl } from './findings.mjs';
-import { conflictTries } from './fix-tries.mjs';
-import { loginIn } from './gate.mjs';
+import { conflictTries, verdictReviewAt } from './fix-tries.mjs';
 import { isMain } from './is-main.mjs';
 import { prView } from './needs-you-mirror.mjs';
 import { DESK_REVIEW_CLEAN, firstParentChain, parseVerdict, verdictAt } from './undraft.mjs';
@@ -42,8 +41,7 @@ export function conflictCarry({ sha, ticket, reviews, lines, logins, git }) {
   if (!repair) return { why: `${short(sha)} is not a recorded conflict repair's head with its base merged in` };
   const from = repair.head;
 
-  const posted = (reviews ?? []).filter((r) => loginIn(r.author?.login, logins)).map((r) => parseVerdict(r.body)).filter(Boolean);
-  const at = (head) => posted.findLast((v) => v.sha === head) ?? null;
+  const at = (head) => parseVerdict(verdictReviewAt(reviews, logins, head)?.body);
   const between = chainOf(repair).map(([c]) => c).filter((c) => c !== sha);
   const earlier = between.find((c) => at(c) || (lines ?? []).some((l) => l?.head && c.startsWith(l.head)));
   if (earlier) return { why: `${short(earlier)} was already reviewed after the conflict repair, so this is not the first review after it` };

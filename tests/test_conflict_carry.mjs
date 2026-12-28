@@ -146,6 +146,7 @@ t('AC5 a try whose head is not under the reviewed one', refusedFor({ tries: [con
 t('AC5 a branch no ticket has', cliRefusedFor({ branch: 'feat/T-2' }), 'no queue ticket has the branch feat/T-1');
 const SEEN = `${FIXED.slice(0, 9)} was already reviewed after the conflict repair, so this is not the first review after it`;
 t('AC5 a later round 1, the resolved head already reviewed on the PR', refusedFor({ sha: LATER, reviews: [review(START), review(FIXED)] }), SEEN);
+t('AC5 or by a verdict that names it by a short SHA', refusedFor({ sha: LATER, reviews: [review(START), review(FIXED.slice(0, 9))] }), SEEN);
 t('AC5 or in the findings record', refusedFor({ sha: LATER, lines: [{ ticket: 'T-1', round: 1, reviewer: 'self', head: FIXED, carried: false }] }), SEEN);
 t('AC1 a fix the merge needed, committed after it, is part of that first review', refusedFor({ sha: LATER }), 'clean');
 t('AC5 nothing in the results file can claim it', verdictOf(results({ after_conflict: START })), 'unknown field results.after_conflict');
