@@ -454,7 +454,7 @@ const howDesk = () => {
   const low = DECISION_RULE.min_per_arm['low-risk'];
   const high = DECISION_RULE.min_per_arm['quality-risk'];
   return `<details class="fold" id="how-h"><summary><svg class="ic sm muted chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg><span class="t">How desk decides</span><span class="hd">Half of new tickets get a lever, half don’t, until each side has ${low}.</span><span class="cue"><span class="fold-show">Show</span><span class="fold-hide">Hide</span></span></summary>`
-    + `<div class="fb">A lever being tested is on for half of new tickets and off for the other half. Once ${low} tickets on each side have finished (${high} for levers that touch review), desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse: tickets accepted, fix tries, failed CI runs, serious review findings, problems after merge and hours parked. If any of those gets worse, desk turns the lever off. A check with no estimate yet never turns a lever off.</div></details>`;
+    + `<div class="fb">A lever being tested is on for half of new tickets and off for the other half. Once ${low} tickets on each side have finished (${high} for levers that touch review), desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse: tickets accepted, fix tries, failed CI runs, serious review findings, problems after merge and hours parked. If any of those gets worse, desk turns the lever off. A check with no estimate yet never turns a lever off.</div></details>`;
 };
 
 function overviewBody(s, changes, view, nowMs) {
@@ -497,6 +497,7 @@ const WHAT = Object.freeze({
   ledger: 'Records every queue change in a ticket log beside queue.json.',
   'liveness-lock-aware': 'Stops flagging a worker as not progressing while it only waits on its tests.',
   'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
+  'triage-model': 'Picks a ticket’s lane on another model, one ticket in five checked on the usual one.',
   'admission-model': 'Asks Codex whether a ticket fits the code and repeats earlier work, beside the usual model or in its place.',
 });
 const sampled = (c) => c.n !== undefined || c.min !== undefined;
@@ -645,6 +646,7 @@ const OFF = Object.freeze({
   'ledger-record': 'queue.json is not restored from the ticket log',
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
   'progress-budget': 'Fix tries stop at their fixed counts, whether or not each made progress',
+  'triage-model': 'Lanes are picked on the usual model',
   'admission-model': 'The usual model alone checks a ticket before it is admitted',
 });
 const decideId = (a) => `decide-${idPart(a.lever)}-${idPart(a.repo)}`;
@@ -667,6 +669,11 @@ function choiceCard(lever, a, { choice, command }) {
   if (choice === 'trial') {
     const times = a.reverts === 1 ? ' This is the first time desk turned it off.' : a.reverts > 1 ? ` desk has turned it off ${a.reverts} times.` : '';
     return choiceHtml(choice, 'Test it again', `Starts a new test${a.min ? ` at 0 of ${a.min} tickets` : ''}.${times}${a.freezes_next ? ' If desk turns it off again, it stays off until you turn it back on.' : ''}`, command);
+  }
+  // Triage's model is a repo's setting, never a ticket's.
+  if (lever === 'triage-model') {
+    return choice === a.baseline ? choiceHtml(choice, `Keep it on ${choice}`, `${OFF[lever]} in ${a.repo}. You can set it again whenever you like.`, command)
+      : choiceHtml(choice, `Set it to ${choice}`, `Lanes in ${a.repo} are picked on ${choice} again, its comparisons counted afresh.`, command);
   }
   if (choice === a.baseline) return choiceHtml(choice, `Keep it on ${choice}`, `Every ticket in ${a.repo} runs on ${choice}, as it does with no test. You can test it again whenever you like.`, command);
   return choiceHtml(choice, `Set it to ${choice}`, `Every ticket in ${a.repo} runs on ${choice}.`, command);
@@ -853,7 +860,9 @@ function leverStats(c, text = false) {
   const onOff = (lbl, on, off, f, words) => st.push(`<div class="stat"><span class="lb">${lbl}</span><span class="sv">${on == null ? DASH : `${esc(f(on))} <small>on</small>`} · ${off == null ? DASH : `${esc(f(off))} <small>off</small>`}</span><span class="note">${esc(words)}</span></div>`);
   const pctWords = (ratio, less, more) => (ratio == null ? 'too early for a figure' : Math.round((1 - ratio) * 100) === 0 ? 'the same with it on' : `${Math.abs(Math.round((1 - ratio) * 100))}% ${ratio < 1 ? less : more} with it on`);
   if (c.cost) onOff(text ? 'Stage 7 cost per ticket' : 'Cost per ticket', c.cost.usd_per_admitted?.on, c.cost.usd_per_admitted?.off, (x) => `$${x.toFixed(2)}`, pctWords(c.cost.ratio, 'less', 'more'));
-  if (c.time) onOff('Time per ticket', c.time.hours?.on, c.time.hours?.off, (x) => `${x.toFixed(1)}h`, pctWords(c.time.ratio, 'faster', 'slower'));
+  // On the balanced time test the words say how likely the lever is to be too slow (levers-view.mjs timeView).
+  const chance = /likely_slower$/.test(c.time?.verdict ?? '') ? ` · ${c.time.label}` : '';
+  if (c.time) onOff('Time per ticket', c.time.hours?.on, c.time.hours?.off, (x) => `${x.toFixed(1)}h`, `${pctWords(c.time.ratio, 'faster', 'slower')}${chance}`);
   if (c.effect) st.push(`<div class="stat"><span class="lb">What it changes</span><span class="sv">${esc(cap(c.effect.label ?? DASH))}</span><span class="note">${esc(c.effect.metric ?? '')}${c.effect.est != null && c.effect.unit === 'ratio' ? ` · ${Math.round(Math.abs(c.effect.est) * 100)}% ${c.effect.est < 0 ? 'lower' : 'higher'}` : ''}</span></div>`);
   if (c.cost?.lo90 != null && c.cost?.hi90 != null) {
     const lo = Math.round((1 - c.cost.hi90) * 100);
@@ -915,12 +924,15 @@ function modeSection(s, tz) {
     + `<div class="tbox"><table class="dtable"><thead><tr><th scope="col">Repo</th><th scope="col">Mode now</th><th scope="col">Effect</th></tr></thead><tbody>${rows.join('')}</tbody></table></div></section>`;
 }
 
+// The line on a lever whose registry entry sets no minimum saving, which the rule never adopts.
+const noMinimum = (lever) => (REGISTRY[lever] && REGISTRY[lever].mechanism.minimum == null ? '<p class="note">No minimum saving is set for this lever, so it can’t be adopted until one is.</p>' : '');
+
 function leverBody(s, view) {
   const tz = s.tz;
   const waiting = s.waiting ?? [];
   const r = leverRow({ lever: s.lever, layer: s.layer, min: s.min, cells: (s.cells ?? []).map((c) => ({ ...c, ...(c.sample ?? {}) })) }, waiting);
   const holds = standingHolds(r);
-  const intro = `<section class="verdict" aria-labelledby="vh">${WHAT[s.lever] ? `<p class="lead">${esc(WHAT[s.lever])}</p>` : ''}<h2 id="vh">${esc(holds ? leverHeadline(s, r) : modeSentence(r.cells))}</h2></section>`;
+  const intro = `<section class="verdict" aria-labelledby="vh">${WHAT[s.lever] ? `<p class="lead">${esc(WHAT[s.lever])}</p>` : ''}<h2 id="vh">${esc(holds ? leverHeadline(s, r) : modeSentence(r.cells))}</h2>${noMinimum(s.lever)}</section>`;
   const stats = leverStats(r.main, REGISTRY[s.lever]?.model === 'text');
   const measured = `<section aria-labelledby="mr"><div class="sec-h"><h2 id="mr">Measured results</h2>${stats && r.main?.repo ? `<span class="sub">in ${esc(r.main.repo)}</span>` : ''}</div>${stats ? `<div class="verdict">${stats}</div>` : '<p class="note">Nothing measured yet.</p>'}</section>`;
   const decide = waiting.map((a) => decisionPanel(s.lever, s.layer, a)).join('');

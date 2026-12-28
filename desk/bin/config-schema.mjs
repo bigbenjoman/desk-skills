@@ -322,7 +322,7 @@ export function parseCloudEnv(raw) {
 // the caller to name, and is never on.
 //   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], arms: { <lever>: [arm] }, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['admission-model', 'codex', 'command-chaining', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'meter', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['admission-model', 'codex', 'command-chaining', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'meter', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'triage-model', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -806,6 +806,7 @@ export const TYPES = Object.freeze({
   'queue-priority': oneOf('strict', 'soft', 'off'),
   'placed-order': oneOf('keep', 'move-and-say'),
   'overlap-holds': oneOf('merge', 'start'),
+  'lever-time-test': oneOf('current', 'balanced'),
   'done-when': oneOf('merge', 'production'),
   'off-shadow-on': oneOf('off', 'shadow', 'on'),
   'off-dry-on': oneOf('off', 'dry', 'on'),
@@ -1039,6 +1040,7 @@ export const ROWS = Object.freeze([
   v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', dflt('yes')),
   v('checkin-times', '3b', 'Check-in times', 'times', '08:00, 17:00', dflt('08:00, 17:00')),
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
+  v('lever-time-test', '3b', 'Lever time test', 'lever-time-test', 'balanced', dflt('current')),
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=default:medium refuter=default:low timeout=600', dflt('none')),
   l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),

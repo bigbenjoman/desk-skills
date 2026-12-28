@@ -5,7 +5,10 @@
 //   ready   every fact holds and config §3 pr-ready allows it: gh pr ready, then the merge driver
 //           merges it once it is green
 //   wait    nothing for anyone to do yet: checks still running, or GitHub has not worked out whether
-//           the head conflicts with its base (it reports UNKNOWN until it has, after every base move)
+//           the head conflicts with its base (it reports UNKNOWN until it has, after every base move), or
+//           only checks waiting on an offline self-hosted runner, and review gates, are not green
+//           (runnerChecks): a queued one is left queued and a cancelled one re-run once the runner is
+//           back. Any call names those checks as `offline`, for needs-you's item on the runner
 //   rerun   every red check was cancelled, timed out or ended by the runner (out of memory, killed or
 //           lost), so it never tested the code: where §3 ci-rerun is yes the pass reruns `runs` through
 //           rerun.sh, within the merge driver's per-head cap and cooldown, once for one the runner ended
@@ -98,15 +101,18 @@ import {
   syncSaid,
 } from './fix-tries.mjs';
 import {
+  OFFLINE_RUNNER_MS,
   PENDING_LIMIT_MS,
   SKIPPED_ON_DRAFT,
   evaluateGate,
   ghTime,
+  isAdvisory,
   isHuman,
   latestPerCheck,
   loginIn,
   since,
   skippedOnly,
+  utcMinute,
 } from './gate.mjs';
 import {
   parkClauses,
@@ -491,17 +497,24 @@ export function undraftComment(verdict, head, clean, carried = null, range = nul
 // A check the runner ended is the person's once its rerun ran, once RERUNS_MAX were tried and refused, or
 // with ci-rerun not yes, since no change on its branch clears it. A rerun call carries the gate as
 // rerun.sh reads it.
+// A red review gate beside them reads the review, not the code, so it is left out; `idle` names the
+// failed checks no runner ever took, which tested nothing either. GitHub refuses to re-run a run still in
+// progress, so the checks of one with a job queued on an offline runner (`off`) wait for that runner.
 const INTERRUPTED = new Set(['cancelled', 'timed_out']);
 export const RUNNER_FIX = 'give that job a bigger runner, or cap the memory it uses (fewer test workers, a lower heap limit)';
-function rerunCall(gate, cfg, n) {
-  const failing = gate.failing;
-  if (!failing.length) return null;
+function rerunCall(gate, cfg, n, { off, idle }) {
+  const gates = reviewGates(cfg.stateChecks);
+  const red = gate.failing.filter((f) => !gates.has(f.name));
+  if (!red.length) return null;
   const faults = new Map();
-  for (const f of failing) {
+  for (const f of red) {
     const why = cfg.fault?.(f) ?? null;
     if (why) faults.set(f.name, why);
-    else if (!INTERRUPTED.has(f.conclusion)) return null;
+    else if (!INTERRUPTED.has(f.conclusion) && !idle.has(checkId(f))) return null;
   }
+  const open = new Set([...off.values()].filter((o) => o.status === 'queued' && o.runId).map((o) => String(o.runId)));
+  const failing = red.filter((f) => !open.has(String(f.runId)));
+  if (!failing.length) return { call: 'wait', why: offlineSaid(off) };
   const ended = failing.filter((f) => faults.has(f.name));
   const endedWhat = ended.map((f) => `"${f.name}" (${faults.get(f.name)})`).join('; ');
   const endedNames = ended.map((f) => `"${f.name}"`).join(', ');
@@ -528,6 +541,45 @@ function rerunCall(gate, cfg, n) {
     call: 'rerun', why: ended.length ? `its checks were ended by the runner, not their code, so they are re-run once: ${what}` : `its checks were cancelled or timed out, so they are re-run: ${what}`, runs: rerun.runs, gate: rerun.gate,
   };
 }
+
+// The checks of a draft that wait on an offline self-hosted runner, by cfg.runnerWait(check)
+// (offline-runners.mjs runnerWait), as `off` (check -> { name, runId, labels, since, status, rerun, after }): one
+// queued OFFLINE_RUNNER_MS or longer, or one that ended with no runner ever taking it while the repo has
+// that runner registered, offline. Any other ended one is re-run now, since a runner that boots for each
+// job is online only once a job is queued for it: with none, the rerun waits here as a queued one.
+// `idle` holds the failed ones no runner took that are re-run now (checkId). A check that failed after one
+// of these in its run (cfg.runsAfter(head, job, check, workflow), as a gate job reading the others' results
+// does) failed for it, not for the code: it is that one's `after` while it waits, and else in `idle`.
+// `aside` is every check that waits, those `after` one too. Each is told from another of its name, as two
+// workflows may each have one.
+const checkId = (c) => `${c.runId ?? ''} ${c.name}`;
+function runnerChecks(checks, cfg, head) {
+  const off = new Map(), idle = new Set(), aside = new Set();
+  if (!cfg.runnerWait) return { off, idle, aside };
+  const now = cfg.now ?? Date.now(), adv = new Set(cfg.advisory ?? []);
+  const latest = latestPerCheck(checks ?? []).filter((c) => !isAdvisory(c, adv)), own = [];
+  for (const c of latest) {
+    const queued = c.status === 'queued', failed = c.conclusion === 'failure';
+    if (!c.jobId || !(queued || failed || INTERRUPTED.has(c.conclusion))) continue;
+    if (queued && now - (isoMs(c.startedAt) ?? 0) < OFFLINE_RUNNER_MS) continue;
+    const w = cfg.runnerWait(c);
+    if (!w || (failed && w.ran) || (queued && now - Date.parse(w.since) < OFFLINE_RUNNER_MS)) continue;
+    if (w.offline && (queued || (w.registered && !w.ran))) off.set(c, { name: c.name, runId: c.runId ?? null, labels: w.labels, since: w.since, status: queued ? 'queued' : c.conclusion, ...(queued ? {} : { rerun: cfg.rerun === 'yes' }) });
+    else if (queued) continue;
+    else if (failed) idle.add(checkId(c));
+    if (off.has(c)) aside.add(c);
+    own.push(c);
+  }
+  for (const c of latest) {
+    if (c.conclusion !== 'failure' || !c.runId || own.includes(c)) continue;
+    const before = own.filter((o) => String(o.runId) === String(c.runId) && cfg.runsAfter?.(head, o.name, c.name, c.workflow ?? null));
+    const waits = before.map((o) => off.get(o)).find(Boolean);
+    if (waits) { waits.after = [...(waits.after ?? []), c.name]; aside.add(c); }
+    else if (before.length) idle.add(checkId(c));
+  }
+  return { off, idle, aside };
+}
+const offlineSaid = (off) => [...off.values()].map((o) => `"${o.name}" waits on the self-hosted runner labelled ${o.labels}, which has taken no job since ${utcMinute(o.since)}, so it ${o.status === 'queued' ? 'stays queued' : o.rerun ? 'is re-run once that runner is online' : 'waits for that runner'}`).join('; ');
 
 // A pending check that will never finish on its own: its run completed without it (an orphaned job, no
 // runner), or it has been pending past PENDING_LIMIT_MS. cfg.runOf(runId) -> { status, startedAt, jobs:
@@ -946,10 +998,21 @@ export function personHold(t, n, redrafts = []) {
 // for a check stuck pending (stuckCall), fault(check) -> gate.mjs runnerFault's why for a red check the
 // runner killed or lost, or null, rerunsOk(name), the reruns GitHub accepted at this head, and passAt,
 // the pass's ISO time, from which a head with no mergeability answer is aged, and updateBranch (§3
-// pr-update-branch), whether that head may be repaired once }.
+// pr-update-branch), whether that head may be repaired once, and runnerWait(check), whether a check's
+// self-hosted runner is offline, and runsAfter(head, job, check, workflow), whether that check of the
+// job's run finishes only after it (runnerChecks) }. Beside `offline`, `untested` names the checks whose
+// tries at this head do not count, kept by name: none that a check not waiting on a runner shares.
 export function undraftCall(t, pr, cfg) {
-  const n = pr.number;
   if (cfg.spine) return null;
+  const waits = runnerChecks(pr.checks, cfg, pr.head);
+  const c = draftCall(t, pr, cfg, waits);
+  if (!c || !waits.off.size) return c;
+  const others = new Set(latestPerCheck(pr.checks ?? []).filter((x) => !waits.aside.has(x)).map((x) => x.name));
+  const untested = [...new Set([...waits.aside].map((x) => x.name))].filter((name) => !others.has(name));
+  return { ...c, offline: [...waits.off.values()], untested };
+}
+function draftCall(t, pr, cfg, { off, idle, aside }) {
+  const n = pr.number;
   // `act`: what the person does, as its code (step-acts.mjs), which the unblock map joins steps by.
   const person = (act, why, action) => ({ call: 'person', act, why, action });
   if (/^none$/i.test(String(cfg.localReview ?? '').trim())) {
@@ -1007,14 +1070,29 @@ export function undraftCall(t, pr, cfg) {
     if (repair.ok && minsFrom(repair.at) * 60000 < UNKNOWN_LIMIT_MS) return { ...wait, why: `${wait.why}, after desk updated its branch from its base for a fresh merge ref` };
     return { ...person('push', `${stuck}; ${repairSaid(repair)}`, fresh), ...keep };
   }
-  let gate = evaluateGate(pr.checks ?? [], { required: cfg.required ?? [], advisory: cfg.advisory ?? [] });
+  // §4 State checks read the PR's reviews or approvals, not its code, so no fix turns them green.
+  const stateNames = reviewGates(cfg.stateChecks);
+  // A check waiting on an offline runner is set aside: alone, or with review gates, it is the runner's to
+  // clear, and beside anything else not green, the rest is what the draft waits on now. While one is still
+  // queued, a check that never reported may be one that runs after it.
+  const checks = latestPerCheck(pr.checks ?? []).filter((c) => !aside.has(c));
+  const waiting = new Set([...aside].map((c) => c.name).filter((name) => !checks.some((c) => c.name === name)));
+  const required = (cfg.required ?? []).filter((c) => !waiting.has(c));
+  const gateOf = (o = {}) => evaluateGate(checks, { required, advisory: cfg.advisory ?? [], ...o });
+  const runnerWait = { call: 'wait', why: offlineSaid(off) };
+  if (off.size) {
+    const rest = gateOf({ required: required.filter((c) => !stateNames.has(c)), waived: [...stateNames] });
+    const queued = [...off.values()].some((o) => o.status === 'queued') && !rest.failing.length && !rest.pending.length;
+    if (queued || rest.reasons.length === (rest.succeeded ? 0 : 1)) return runnerWait;
+  }
+  let gate = gateOf();
   // A required check that never reported may be one its workflow never runs on this PR's base.
   if (gate.state === 'absent' && pr.base && cfg.untriggered) {
     const untriggered = cfg.untriggered(pr.base, pr.head, pr.branch ?? null) ?? {};
-    if (Object.keys(untriggered).length) gate = evaluateGate(pr.checks ?? [], { required: cfg.required ?? [], advisory: cfg.advisory ?? [], untriggered });
+    if (Object.keys(untriggered).length) gate = gateOf({ untriggered });
   }
   // A wait on a check that will never finish is no wait: it is re-run, or put to the person.
-  const stuck = () => stuckCall(gate, pr.checks, cfg, n);
+  const stuck = () => stuckCall(gate, checks, cfg, n);
   const running = () => stuck() ?? { call: 'wait', why: `checks still running (${gate.pending.join(', ')})` };
   if (gate.state === 'pending') return running();
   // One the base's or the default branch's copy of the workflow runs waits for the pass, which syncs the
@@ -1038,7 +1116,7 @@ export function undraftCall(t, pr, cfg) {
   const reviewOwed = !v.clean && !v.settle && absentReviewGates({ checks: pr.checks, untriggered: Object.fromEntries((gate.untriggered ?? []).map((c) => [c, true])) }, cfg).length > 0;
   const red = gate.state !== 'pass' && !skipped && !reviewOwed;
   if (red) {
-    const rr = rerunCall(gate, cfg, n);
+    const rr = rerunCall(gate, cfg, n, { off, idle });
     if (rr) return (rr.call === 'wait' && stuck()) || rr;
     const bc = buildCall(gate, cfg, n, pr.head, t);
     if (bc) return (bc.call === 'wait' && stuck()) || bc;
@@ -1047,22 +1125,20 @@ export function undraftCall(t, pr, cfg) {
   // far: a gate that reads the others (a review or CI gate) is red until they finish, so a fix worker or
   // the person gets the draft only once every check has finished. Only a check with an Actions run, which
   // stuckCall can time out, holds it: a status or app check with no run could pend forever unseen.
-  const watched = latestPerCheck(pr.checks ?? []).some((c) => c.status !== 'completed' && c.runId && gate.pending.includes(c.name));
+  const watched = checks.some((c) => c.status !== 'completed' && c.runId && gate.pending.includes(c.name));
   if (red && watched) return running();
   const unbuilt = red ? unbuiltCall(gate, cfg, n, pr.head) : null;
   if (unbuilt) return unbuilt;
-  // §4 State checks read the PR's reviews or approvals, not its code, so no fix turns them green.
-  const stateNames = reviewGates(cfg.stateChecks);
   const codeRed = gate.failing.filter((f) => !stateNames.has(f.name));
   const stateRed = gate.failing.filter((f) => stateNames.has(f.name)).map((f) => f.name);
   // Red on state checks alone: the gate passes once they are set aside as advisory, with nothing else
   // missing or failing. Kept in the list, a green one still counts as the gate's one success.
   // Red only on checks the merge driver waives (§4 Known flaky checks, cfg.waived): no fix worker, and the
   // draft goes on as a green one does, for the driver to rerun them and waive them as it would out of draft.
-  const waived = red && codeRed.length > 0 && !stateRed.length && !codeRed.some((f) => (cfg.required ?? []).includes(f.name))
+  const waived = red && codeRed.length > 0 && !stateRed.length && !codeRed.some((f) => required.includes(f.name))
     && !!cfg.waived?.([...new Set(codeRed.map((f) => f.name))]);
-  const stateOnly = stateRed.length > 0 && evaluateGate(pr.checks ?? [],
-    { required: (cfg.required ?? []).filter((c) => !stateNames.has(c)), advisory: [...(cfg.advisory ?? []), ...stateNames] }).state === 'pass';
+  if (waived && off.size) return runnerWait;
+  const stateOnly = stateRed.length > 0 && gateOf({ required: required.filter((c) => !stateNames.has(c)), advisory: [...(cfg.advisory ?? []), ...stateNames] }).state === 'pass';
   // No run exists to re-run: the workflow's trigger has to take the base, a change to the repo.
   if (red && gate.untriggered?.length && !codeRed.length) {
     return person('trigger', `its checks are not green: ${gate.reasons.join('; ')}`,
@@ -1071,8 +1147,7 @@ export function undraftCall(t, pr, cfg) {
   if (red && !waived && (codeRed.length || !gate.failing.length || (!stateOnly && !stateRed.includes(VERDICT_CHECK)))) {
     const spent = cfg.rerun === 'yes' && gate.failing.some((f) => (cfg.reruns?.(f.name) ?? 0) >= RERUNS_MAX) ? `, still after ${RERUNS_MAX} reruns at this head` : '';
     // Red only on code checks §4 Required checks does not name: the gate passes once §4 Advisory checks names them.
-    const optional = codeRed.length === gate.failing.length && evaluateGate(pr.checks ?? [],
-      { required: cfg.required ?? [], advisory: [...(cfg.advisory ?? []), ...codeRed.map((f) => f.name)] }).state === 'pass'
+    const optional = codeRed.length === gate.failing.length && gateOf({ advisory: [...(cfg.advisory ?? []), ...codeRed.map((f) => f.name)] }).state === 'pass'
       ? [...new Set(codeRed.map((f) => `"${f.name}"`))] : [];
     const one = optional.length === 1;
     const notGreen = optional.length

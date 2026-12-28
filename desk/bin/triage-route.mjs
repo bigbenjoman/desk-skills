@@ -12,11 +12,12 @@ import { KIND_LABEL, checkLogin, signInCommand } from './logins.mjs';
 import { catalogPath } from './codex-catalog.mjs';
 import { codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
 import { CODEX_EFFORT, outcome, workerEnv } from './codex-worker.mjs';
+import { claudeModel, otherModel } from './claude-policy.mjs';
 import { codexCallLogin, reviewHold } from './codex-login.mjs';
 import { codexHome, codexReading, reviewCallEvidence } from './codex-usage.mjs';
 import { claudeTriageCall, claudeTriageRoute, claudeTriageUsage } from './triage-claude.mjs';
 import { noteRouteResolved, noteTriageHold, routeFault } from './triage-hold.mjs';
-import { keepFresh, logCall, logLimit } from './triage-log.mjs';
+import { keepFresh, logCall, logGoesOn, logLimit } from './triage-log.mjs';
 import { profileFault, triageProfile } from './triage-profile.mjs';
 import { resetText } from './usage-limit.mjs';
 import { configuredRoute, nativeConfig } from './worker-policy.mjs';
@@ -207,6 +208,26 @@ async function claudeCall(route, prompt, timeout) {
   } finally { stopTouching(); }
 }
 
+// One call on `route`'s Claude login with `model` in place of its own (triage-lane.mjs). The route's own model
+// answers where it fails, so its failure is neither the route's hold nor the triage's usage limit.
+//   -> { message, models: the models it reports } | { why }
+export async function claudeTry(route, model, prompt, timeout) {
+  const stopTouching = keepFresh();
+  try {
+    if (JSON.stringify(triageRoute()) !== JSON.stringify(route)) return { why: 'the coding route changed during triage' };
+    const { message, limit, ran } = await claudeTriageCall({ ...route, model }, prompt, timeout);
+    if (limit) return { why: limit.why };
+    const { models } = ran;
+    return otherModel(models, claudeModel(model)) ? { why: `it ran on ${models.join(', ') || 'a model it did not name'}` } : { message, models };
+  } catch (e) { return { why: e.message }; } finally { stopTouching(); logGoesOn(); }
+}
+
+// A failed call or route, as triage.sh reads it from the log: a usage limit's line and exit 3, else a FAIL line.
+export function sayFailure(e) {
+  console.error(e.usageLimit ? `USAGE LIMIT: ${process.env.DESK_TRIAGE_TICKET} ${e.message}` : `FAIL: triage route: ${e.message}`);
+  process.exitCode = e.usageLimit ? 3 : 1;
+}
+
 // What each subcommand runs, given its arguments.
 export const SUBCOMMANDS = {
   resolve(after) {
@@ -224,7 +245,6 @@ if (isMain(import.meta.url, process.argv[1])) {
   } catch (e) {
     // An override in the caller's environment is no setting of the repo's.
     if (cmd === 'resolve' && !overridden()) { if (e.usageLimit) noteRouteResolved(); else noteTriageHold(holdFor(e)); }
-    console.error(e.usageLimit ? `USAGE LIMIT: ${process.env.DESK_TRIAGE_TICKET} ${e.message}` : `FAIL: triage route: ${e.message}`);
-    process.exitCode = e.usageLimit ? 3 : 1;
+    sayFailure(e);
   }
 }

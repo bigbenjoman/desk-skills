@@ -693,6 +693,7 @@ import {
   refreshInputs,
   resurfacedLine,
 } from './not-now.mjs';
+import { runsAfter } from './offline-runners.mjs';
 import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { decisionLog } from './pass-decisions.mjs';
@@ -1127,13 +1128,13 @@ import {
 } from './pass/unblock.mjs';
 import {
   baseMovesOf,
-  cancelStuck,
+  checkRunnerWait,
   formatOnMerge,
   markGateHold,
   outageRerunRun,
   readOutageHold,
   rerunBuilt,
-  rerunDraft,
+  rerunHandlers,
   reviewComments,
   settleEvidenceFailures,
   startCheckBuild,
@@ -8853,8 +8854,7 @@ const UNDRAFT_HANDLERS = {
   'conflict-files': (a) => conflictFiles(CTX, a.branch), 'base-at': (a) => baseAtOf(a.head),
   'first-pr': (a) => { try { return { state: clearsRead.pr(a.pr, a.repo).state }; } catch (e) { return { error: String(e?.message ?? e).trim() }; } },
   upload: (a) => uploadShots(CTX, a.t, a.pr, a.dir),
-  'rerun-draft': (a) => rerunDraft(CTX, a.t, a.pr, a.head, a.c),
-  cancel: (a) => cancelStuck(CTX, a.t, a.pr, a.head, a.c, a.rec),
+  ...rerunHandlers(CTX),
   build: (a) => startCheckBuild(CTX, a.t, a.pr, a.head, a.c, a.rec),
   rebuilt: (a) => rerunBuilt(CTX, a.t, a.pr, a.head, a.c, a.rec),
   evidence: (a) => startEvidence(CTX, a.t, a.pr, a.head, a.c, a.rec),
@@ -8994,7 +8994,7 @@ runSteps({
     gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
     causeOf: (t, w) => whoseStep(t, 'step', w), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
-      untriggered: untriggeredOf, runOf, fault: faultOf,
+      untriggered: untriggeredOf, runOf, fault: faultOf, runnerWait: (c) => checkRunnerWait(CTX, c), runsAfter: (head, job, check, workflow) => runsAfter(job, check, workflow, workflowsAt(head)),
       // A reopen already made at this base head is not waited on again: the check is the person's then.
       stale: (base, head, branch, baseHead) => {
         let x;
@@ -9089,7 +9089,7 @@ const cleanNow = new Set();
     name: 'fix tries',
     snapshot: () => ({
       undrafted, rowErrors: fixRowErrors, dry: DRY, base: DEFAULT_BRANCH, reviewer: HEALTH.reviewer ?? null, gate: gateLists(), stateChecks: stateRow.checks,
-      clean: E.configValue('clean-verdict'),
+      clean: E.configValue('clean-verdict'), handle: conflictHandle, gateReviewers: gateHandle(),
       conflictRows: Object.fromEntries(['pr-conflict-reviewed', 'pr-conflict-unreviewed'].map((r) => [r, { perm: E.permission(r), key: E.permissionKey(r) }])),
       feedbackFirst: E.permissionOrUnset('merge-feedback-first') !== 'no',
       judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',

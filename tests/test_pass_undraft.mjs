@@ -45,7 +45,7 @@ const undraftSnap = (drafts, fields = {}) => ({
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the action).
 const READS = { 'pr-close': { ok: true, out: '' }, 'pr-reopen': { ok: true, out: '' }, fetch: true, 'child-renames': [], events: { hold: null }, 'first-pr': null, 'pr-view': null, 'pr-files': [], 'conflict-files': null, 'base-at': null, ready: { ok: true, out: '' }, comment: { ok: true, out: '' }, 'update-branch': { ok: true, out: '' } };
 const RECS = ['cancel', 'build', 'rebuilt', 'evidence'];
-const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note'];
+const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note', 'forget-tries'];
 function drive(decide, s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...RECS, ...WRITES].map((type) => [type, (a) => {
     if (Object.hasOwn(answers, type)) return typeof answers[type] === 'function' ? answers[type](a) : answers[type];
@@ -88,6 +88,21 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   snap.cfg.stateChecks = [{ name: 'PR title' }, { name: 'verdict', kind: 'verdict' }];
   const stated = drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: [...rollup, ...['PR title', 'verdict'].map((name) => ({ name, status: 'COMPLETED', conclusion: 'FAILURE' }))] }) }).actions;
   t('DS-1567 AC5 a red state check a person clears is kept with them, one a review clears is not', j(rec(stated).failing), j([{ name: 'lint' }, { name: 'PR title' }]));
+}
+
+// DS-2012: a draft waiting on an offline runner keeps the runner on its record, with no DRAFT line, and
+// the tries spent on its check meanwhile are dropped.
+{
+  const rollup = [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'VERA', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/78' }];
+  const run = (spent, dry = false) => {
+    const snap = undraftSnap([{ t: ticket('A'), s: status() }], { dry });
+    Object.assign(snap.reads, { runnerWait: () => ({ labels: 'self-hosted, vera', since: AT, offline: true, registered: true, ran: false }), driver: () => ({ reruns: () => spent, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }) });
+    return drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: rollup }) }).actions;
+  };
+  const as = run(2), rec = JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
+  t('DS-2012 AC5 the draft waits under the runner, asking nobody anything', j([rec.call, rec.offline?.map((o) => [o.name, o.labels, o.status]), acts(as), waits(as)]), j(['wait', [['VERA', 'self-hosted, vera', 'cancelled']], [], []]));
+  t('DS-2012 the tries spent while it was offline are dropped', j(as.filter((a) => a.type === 'forget-tries').map((a) => [a.pr, a.checks])), j([[701, ['VERA']]]));
+  t('DS-2012 none spent, or a dry run, drops nothing', [run(0), run(2, true)].some((x) => types(x).includes('forget-tries')), false);
 }
 
 // DS-1861: a DRAFT line is put to whoever the snapshot's causeOf says takes ticket t's step.
