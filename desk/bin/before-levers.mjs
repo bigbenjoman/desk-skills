@@ -12,6 +12,7 @@ import { bootstrap, interval, seedOf } from './lever-stats.mjs';
 import { mean, quantile } from './quantile.mjs';
 import { seededRandom } from './seeded-random.mjs';
 
+// How long after its admission a ticket is followed, here and in the weekly spend (admission-weeks.mjs).
 export const FOLLOW_DAYS = 7;
 // The fewest merges with a complete cost each side needs before the two are compared.
 export const MIN_COSTED = 30;

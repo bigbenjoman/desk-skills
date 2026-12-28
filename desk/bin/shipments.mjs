@@ -12,6 +12,7 @@
 import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { onOpenPr, readQueue, reworked, shippedElsewhereOf } from './batch-state.mjs';
+import { FOLLOW_DAYS } from './before-levers.mjs';
 import { ranInCloud } from './cloud-worker.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { slugOf } from './desk-env.mjs';
@@ -174,8 +175,7 @@ const withEarlier = (row, more) => more.reduce((r, m) => ({
   preflight_cost: r.preflight_cost + m.preflight_cost, run_costs: [...m.run_costs, ...r.run_costs], cost_split: addSplits([m.cost_split, r.cost_split]),
 }), row);
 
-// How long after an admission its spend is followed, and how many finished weeks of admissions are.
-export const FOLLOW_DAYS = 7;
+// How many finished weeks of admissions have their spend followed.
 export const FOLLOWED_WEEKS = 6;
 const followedFrom = (now) => now - ((FOLLOWED_WEEKS + 1) * 7 + 1) * DAY_MS;
 
