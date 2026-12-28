@@ -2,10 +2,10 @@
 // layer: L1
 // covers: desk/bin/route-holds.mjs desk/bin/pass/route-holds-run.mjs desk/bin/pass/start-local.mjs desk/bin/pass/start-login.mjs desk/bin/pass/spawn-loop.mjs desk/bin/pass/start-basefix.mjs desk/bin/needs-you-logins.mjs desk/bin/worker-policy.mjs desk/bin/worker-endpoint.mjs
 import { scratch } from './scratch.mjs';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-// The machine's own desk is never read: a repo with no subscriptions, in a scratch home.
+// The machine's own desk is never read: a repo in a scratch home.
 const T = scratch('desk-route-holds-');
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|CODEX_|ANTHROPIC_|CLAUDE_|OPENAI_)/.test(k)) delete process.env[k];
 Object.assign(process.env, { HOME: T, DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'), DESK_REPO_OVERRIDE: 'acme/widgets', DESK_CONFIG: join(T, 'config.md') });
@@ -20,7 +20,13 @@ const { decideSpawn } = await import('../desk/bin/pass/spawn-loop.mjs');
 const { launchOutcome, whyCode } = await import('../desk/bin/pass-decisions.mjs');
 const { routeHoldItems } = await import('../desk/bin/needs-you-logins.mjs');
 const { launchGate, runWorker } = await import('../desk/bin/worker-endpoint.mjs');
-const { HOLD, policyRefusal, startRefusal } = await import('../desk/bin/worker-policy.mjs');
+const { HOLD, configuredRoute, holdDetail, policyRefusal, startRefusal } = await import('../desk/bin/worker-policy.mjs');
+const { readSubscriptions } = await import('../desk/bin/logins.mjs');
+// Unless a case writes its own, the subscriptions file cannot be read: the policy refuses every start, and no
+// coding default reads as changed since the pass began.
+const TABLE = '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n';
+const unreadable = () => writeFileSync(process.env.DESK_SUBSCRIPTIONS, `${TABLE}| no-such-tool | x | /x | default |\n`);
+unreadable();
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -209,10 +215,14 @@ for (const [mode, checks, logged] of [['report', 1, ['would_hold']], ['off', 0, 
 // the check finds are one reason.
 {
   const p = pass(newRepo(), [row('DS-50')], { routeCheck: undefined });
-  const out = `FAIL: ${policyRefusal({ ...process.env, ...GO_ENV })}`;
-  t('AC1 the real check refuses a route the repo is not on for the reason its start gave', [startRefusal(out), await heldStart(p.ctx, 'DS-50', out, GO_ENV, { on: GO_PICK }), only(p.ctx.state).reason], [REFUSED, true, REFUSED]);
+  const why = policyRefusal({ ...process.env, ...GO_ENV });
+  const out = `FAIL: ${why}`;
+  t('AC1 the real check refuses a route the repo is not on for the reason its start gave', [why.startsWith(`${HOLD}; it asked for an unlisted subscription for ${MODEL} with the key file ${GO.key_file}; expected `), startRefusal(out), await heldStart(p.ctx, 'DS-50', out, GO_ENV, { on: GO_PICK }), only(p.ctx.state).reason], [true, why, true, why]);
+  // With no subscriptions file, the repo is on this computer's own Claude login.
+  rmSync(process.env.DESK_SUBSCRIPTIONS);
   const claude = pass(newRepo(), [row('DS-51')], { routeCheck: undefined });
-  t('AC6 and passes the login the repo is on', await heldStart(claude.ctx, 'DS-51', `FAIL: ${HOLD}`, { AUTOPILOT_MODEL: 'opus' }, { on: { login: { name: 'own' } } }), false);
+  const opus = { AUTOPILOT_MODEL: 'opus' };
+  t('AC6 and passes the login the repo is on', await heldStart(claude.ctx, 'DS-51', `FAIL: ${HOLD}${holdDetail({ ...process.env, ...opus }, configuredRoute(), 'DS-51')}`, opus, { on: { login: { name: 'own' } } }), false);
   // A review setting's hold, in a repo that does not send reviews to Codex: no start asks that check, so nor does this.
   const at = newRepo();
   const asked = [];
@@ -227,6 +237,7 @@ for (const [mode, checks, logged] of [['report', 1, ['would_hold']], ['off', 0, 
   console.error = (l) => said.push(l);
   try { await runWorker({ ticket: 'DS-52', session: 's', model: MODEL, configDir: join(T, 'cfg'), command: 'false', keyFile: '/keys/none.key' }); } finally { console.error = error; }
   t('a run says the reason the check reads', said, [`worker-endpoint: refusing to start DS-52 on ${MODEL}: ${gate.why}`]);
+  unreadable();
 }
 
 // The person changes the model a hold is of: its tickets, free to start on the new one, leave the hold.
@@ -243,6 +254,30 @@ for (const [what, env, before, after] of [
   const moved = pass(at, [row('DS-70')], after);
   await openRoutes(moved.ctx);
   t(`AC4 a change to the ${what} takes the ticket off the hold and its item away`, [named, Object.keys(only(at).tickets), items(at, [moved]).length], [['DS-70'], [], 0]);
+}
+// DS-2051: the coding default changes. A hand-off stays on the subscription it started on, so it keeps its place
+// on that route's hold, and a first start leaves it. A start refused only for that change makes no hold.
+{
+  const at = newRepo();
+  const tickets = [row('DS-90'), row('DS-91', { handoff: 'pending', handoff_stage: '4b', login: { name: 'old', config_dir: '/logins/old' } })];
+  const p = pass(at, tickets);
+  for (const x of tickets) await heldStart(p.ctx, x.key, PRE.failure, { AUTOPILOT_LOGIN_DIR: '/logins/old', AUTOPILOT_MODEL: 'opus' }, { on: { login: { name: 'old' } } });
+  t('DS-2051 both wait for the login the repo coded on', Object.keys(only(at).tickets), ['DS-90', 'DS-91']);
+  writeFileSync(process.env.DESK_SUBSCRIPTIONS, `${TABLE}| claude | work | /logins/work | default |\n| claude | old | /logins/old | unused |\n`);
+  const moved = pass(at, tickets, { repoSub: { login: { tool: 'claude', name: 'work', dir: '/logins/work' } }, subs: readSubscriptions(process.env.DESK_SUBSCRIPTIONS) });
+  await openRoutes(moved.ctx);
+  t('DS-2051 a hand-off stays named on the hold of the route it started on', Object.keys(only(at).tickets), ['DS-91']);
+  const old = { repoSub: { go: { tool: 'opencode-go', dir: GO.key_file, model: MODEL } } };
+  const first = pass(newRepo(), [row('DS-92')], old);
+  t('DS-2051 a start refused as the default changed is left as it was, its old route not held',
+    [await preflightFailed(first.ctx, 'DS-92', PRE, { later: false, env: GO_ENV, pick: GO_PICK }), first.rec.q, first.rec.failed, first.rec.checks, anyHeld(first.ctx)], ['not_recorded', [], [], 0, false]);
+  const tk = row('DS-93', { session_id: 'sid-old', last_round: { stage: '5', at: 'x' }, fix: { try: 1, started: null } });
+  const spawned = pass(newRepo(), [tk], old);
+  spawned.ctx.ranWith = { 'DS-93': ['session_id=sid-new', 'last_round=null', 'fix.started=now'] };
+  t('DS-2051 nor one refused so at its spawn, its row put back and its try unspent',
+    [await spawnFailed(spawned.ctx, tk, `spawn refused — FAIL: ${REFUSED}`, { later: true, stage: null, tried: true, env: GO_ENV, pick: GO_PICK }), spawned.rec.q.length, spawned.rec.q[0].slice(2, 5), spawned.rec.failed, anyHeld(spawned.ctx)],
+    ['not_recorded', 1, ['state=triaged', 'session_id=sid-old', 'fix.started=null'], [], false]);
+  unreadable();
 }
 // A blind audit or shadow review, in no queue's tickets, is named on the hold it waits for until its next check.
 {
@@ -270,8 +305,9 @@ for (const [what, env, before, after] of [
   const own = { login: { name: 'own' }, vars: { AUTOPILOT_LOGIN_DIR: dir } };
   const at = newRepo();
   const p = pass(at, [tied, approved], { routeCheck: undefined, repoSub: { codex: { dir: join(T, 'cx') } } });
+  const why = policyRefusal({ ...process.env, AUTOPILOT_MODEL: 'opus', ...own.vars, AUTOPILOT_RESUME: 'x' }, 'DS-60');
   t('AC3 a refused resume holds its login, and the approved ticket after it still starts there',
-    [await heldStart(p.ctx, 'DS-60', `FAIL: ${HOLD}`, { AUTOPILOT_MODEL: 'opus', ...own.vars }, { on: own }), !!candidateHeld(p.ctx, tied, own), candidateHeld(p.ctx, approved, own)], [true, true, null]);
+    [await heldStart(p.ctx, 'DS-60', `FAIL: ${why}`, { AUTOPILOT_MODEL: 'opus', ...own.vars }, { on: own }), !!candidateHeld(p.ctx, tied, own), candidateHeld(p.ctx, approved, own)], [true, true, null]);
   changeRouteHolds(at, (all) => { for (const h of Object.values(all)) h.tickets['DS-61'] = { batch: null }; });
   age(at, ROUTE_CHECK_MS);
   await openRoutes(p.ctx);
