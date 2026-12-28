@@ -70,6 +70,43 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   t('a dry run writes no record', j(decideTicketless(snap({ dry: true })).map((a) => a.type)), '["out","out"]');
 }
 
+// DS-2020: when each reviewer was first seen asked, on a PR no ticket owns and on a ticket's own.
+{
+  const [T1, T2] = ['2026-12-01T10:00:00.000Z', '2026-12-02T10:00:00.000Z'];
+  const user = (login) => ({ __typename: 'User', login });
+  const lone = (...rr) => pr(20, { reviewRequests: rr });
+  const first = ticketlessPrs(snap({ prs: [lone(user('mousedown'), { __typename: 'Team', slug: 'acme/web' }, { __typename: 'Bot', login: 'copilot' })], passAt: T1 }));
+  const seen = { mousedown: T1, 'acme/web': T1, copilot: T1 };
+  t('DS-2020 AC1 a request is kept with when it was first seen, and AC4 a team\'s and a bot\'s as no one person\'s', j([first[0].waiting_on, first[0].asked_at, first[0].no_person]), j([['mousedown', 'acme/web', 'copilot'], seen, ['acme/web', 'copilot']]));
+  t('DS-2020 AC1 a team keeps that time when a read names it by its bare slug', j(ticketlessPrs(snap({ prs: [lone({ __typename: 'Team', slug: 'web' })], passAt: T2, recorded: first }))[0].asked_at), j({ web: T1 }));
+  const next = ticketlessPrs(snap({ prs: [lone(user('mousedown'), user('joni-p'))], passAt: T2, recorded: first }));
+  t('DS-2020 AC4 a later pass keeps that time, and gives one newly asked its own', j(next[0].asked_at), j({ mousedown: T1, 'joni-p': T2 }));
+  t('DS-2020 AC4 requests gh could not read keep all three', j(ticketlessPrs(snap({ prs: [lone()], passAt: T2, recorded: first, reviewsUnread: true })).map((p) => [p.waiting_on, p.asked_at, p.no_person])), j([[first[0].waiting_on, seen, first[0].no_person]]));
+  const owned = pr(15, { reviewRequests: [user('mousedown'), user('DeskBot')] });
+  const run = (o) => decideTicketless(snap({ prs: [owned], own: TICKETS, passAt: T1, ...o }));
+  const keptFor = (key) => [{ pr: 15, key, waiting_on: ['mousedown'], asked_at: { mousedown: T1 } }], kept = keptFor('DS-7');
+  t('DS-2020 AC1 a ticket\'s PR with a review requested from someone else is recorded, never a request to the person', j(run({})), j([{ type: 'set-batch', fields: [`review_requests=${j(kept)}`] }]));
+  t('DS-2020 AC1 it is written again only when it changes, never on a dry run, nor for another batch\'s ticket', j([run({ requested: kept, passAt: T2 }), run({ dry: true }), run({ own: [] })]), '[[],[],[]]');
+  const again = { key: 'DS-9', merged_at: T1, merged_pr: [{ pr: 9, url: null }] };
+  t('DS-2020 AC1 so is a PR its worker is still on, a rework\'s new one, running or done, and one a new spawn took off its ticket, which keeps its branch',
+    j([{ key: 'DS-9', state: 'running', draft_pr: 15 }, { ...again, state: 'running', draft_pr: 15 }, { ...again, state: 'done', result: { pr: 15 } }, { key: 'DS-9', state: 'running', branch: 'fix/change-15' }].map((x) => run({ own: [x], tickets: [x] })[0]?.fields)), j(Array(4).fill([`review_requests=${j(keptFor('DS-9'))}`])));
+  // An earlier ticket the PR only mentions, in queue order before the one that records it.
+  const follows = pr(15, { title: 'fix(DS-9): follows DS-5', reviewRequests: [user('mousedown')] });
+  const keyFor = (p, mine, others = []) => decideTicketless(snap({ prs: [p], own: mine, tickets: [...mine, ...others], passAt: T1 })).map((a) => JSON.parse(a.fields[0].replace('review_requests=', ''))[0].key);
+  t('DS-2020 AC1 it is kept under the ticket that records the PR, by number or branch, not an earlier one its title mentions',
+    j([{ result: { pr: 15 } }, { draft_pr: 15 }, { branch: 'fix/change-15' }].map((x) => keyFor({ ...follows, title: 'fix: DS-5 then DS-9' }, [{ key: 'DS-5' }, { key: 'DS-9', ...x }])[0])), j(Array(3).fill('DS-9')));
+  t('DS-2020 AC1 with none recording it, under the one it names first', j(keyFor(follows, [{ key: 'DS-5' }, { key: 'DS-9' }])), '["DS-9"]');
+  t('DS-2020 AC1 a PR another batch\'s ticket records is not kept for one of this batch\'s it mentions', j(keyFor(follows, [{ key: 'DS-5' }], [{ key: 'DS-9', result: { pr: 15 } }])), '[]');
+  // Another person's PR, or a fork's, that only names a ticket; and theirs that a ticket records.
+  const theirs = { ...follows, author: { login: 'someone' } }, fork = { ...follows, isCrossRepository: true };
+  t('DS-2020 AC3 another person\'s PR, or a fork\'s, that only names a queued ticket is not that ticket\'s, nor is a fork\'s on a branch of its name',
+    j([keyFor(theirs, [{ key: 'DS-9' }]), keyFor(fork, [{ key: 'DS-9' }]), keyFor(fork, [{ key: 'DS-9', branch: 'fix/change-15' }])]), '[[],[],[]]');
+  t('DS-2020 AC1 but one a ticket records is, whoever opened it: by its number, a cloud session\'s included, or its branch',
+    j([{ result: { pr: 15 } }, { cloud: { pr: 15 } }, { branch: 'fix/change-15' }].map((x) => keyFor(theirs, [{ key: 'DS-9', ...x }])[0])), j(Array(3).fill('DS-9')));
+  t('DS-2020 AC7 the review answered, or the PR closed, the next pass drops it', j([run({ prs: [pr(15, { reviewRequests: [] })], requested: kept }), run({ prs: [], requested: kept })]),
+    j(Array(2).fill([{ type: 'set-batch', fields: ['review_requests=null'] }])));
+}
+
 // DS-1154: with another batch's queue unread, the record only shrinks.
 {
   const rec = ticketlessPrs(snap());

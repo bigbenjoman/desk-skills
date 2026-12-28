@@ -9975,7 +9975,7 @@ runPhase({
     if (handle) {
       try { ({ prs, reviewsUnread } = openPrList()); } catch { prs = null; }
     }
-    return withHousekeeping({ prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY }, GH_REPO, { ...gateLists(), extra: mergeExtra() },
+    return withHousekeeping({ prs, tickets, heads, own: Object.values(qx.tickets), requested: qx.review_requests ?? null, passAt: PASS_AT, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY }, GH_REPO, { ...gateLists(), extra: mergeExtra() },
       { run: (args) => shOut('gh', args), rows: [E.configValues('merge-holds') ?? [], routinePerm(E)], heldAt: (n) => heldAt(n, '--any-base'), approvals: () => { try { return HK.readApprovals(E.repoStateOf(STATE)); } catch { return {}; /* unread: none is carried */ } } });
   },
   decide: decideTicketless,

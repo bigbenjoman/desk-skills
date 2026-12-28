@@ -121,6 +121,14 @@ world('alpha', [design(11, B, green)], { merge: 'yes' });
 t('under §3\'s own grant it is still asked, as nobody has reviewed it', `${list('alpha')[0]?.need.includes('You are asked because no one has reviewed them in acme/alpha')} ${list('alpha')[0]?.approves.length}`, 'true 1');
 world('alpha', [{ ...design(11, D, green), waiting_on: ['mousedown'] }]);
 t('one waiting on its requested reviewer is theirs, as any other is', `${list('alpha').length} ${all('alpha').waiting.map((w) => w.t.key).join()}`, '0 ticketless:11');
+{
+  // GitHub's answer for a PR whose reviewer has reviewed it since the last pass.
+  const waits = { pr: () => ({ v: { state: 'OPEN', reviewRequests: [], reviews: [] } }) };
+  const fresh = NY.collect({ word: 'alpha', reads: null, waits });
+  const item = fresh.items.find((i) => i.kind === 'housekeeping');
+  t('one whose reviewer has just answered is back in the item before the next pass', `${item?.approves.map((a) => a.pr).join()} ${fresh.waiting.length}`, '11 0');
+  t('and an answer naming that item finds it', NY.record({ word: 'alpha', ticket: item.t.key, action: 'not-now', reads: { ...NY.READS, ...waits } }).ok, true);
+}
 world('alpha', [{ pr: 14, title: 'fix: x', branch: 'fix/desk-templates', since: minsAgo(9), fence: false }]);
 t('any other PR no ticket owns stays its own item, naming standing-merge as why at tap', all('alpha').items.find((i) => i.t.key === 'ticketless:14')?.need,
   'PR #14 ("fix: x") from fix/desk-templates into main is under your handle with no desk fence, and no ticket owns it, but config §3 standing-merge is "tap", so desk does not merge it: review it, then merge or close it yourself');

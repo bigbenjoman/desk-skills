@@ -8,6 +8,7 @@ import { batchSkip, lightLoopRuns, sweptRecords } from './driver-sweep.mjs';
 import { approve, covers, housekeepingKind, readApprovals, refsRelease } from './housekeeping.mjs';
 import { baseOf, defaultOf } from './needs-you-reads.mjs';
 import { finite, one, readable, standingDir } from './needs-you-shared.mjs';
+import * as WT from './needs-you-waiting.mjs';
 import { plural } from './page-words.mjs';
 
 // ---- a PR no ticket owns: one item a PR ----------------------------------------------------------
@@ -84,26 +85,28 @@ const isHousekeeping = (p) => !!housekeepingKind(p?.branch) && !reviewersOf(p).l
 // that move without the person, so one held red, in conflict or with no clean review at its head is
 // still in sight. So is a housekeeping PR the person approved. -> [{ r, key, pr, text }], as `moving` lists them.
 const ADOPTED = 'no ticket owns it, so desk adopted it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds (no worker is sent, so a red check, a conflict or no clean review there holds it; its log says which)';
-export function adoptedTicketless(batches) {
+export function adoptedTicketless(prs) {
   const moves = ({ r, p }, text) => ({ r, key: `${TICKETLESS}${p.pr}`, pr: p.pr, text });
   return [
-    ...ticketlessOnce(batches).filter(({ r, p }) => !isHousekeeping(p) && !reviewersOf(p).length && ticketlessHold(r, p) == null).map((x) => moves(x, ADOPTED)),
-    ...housekeepingPrs(batches).filter((e) => !asked(e)).map((e) => moves(e, `desk's own housekeeping, which you approved at ${short(e.p.head)}: the merge driver takes it out of draft and merges it once it is green at that commit (its log says what holds it)`)),
+    ...prs.filter(({ r, p }) => !isHousekeeping(p) && !reviewersOf(p).length && ticketlessHold(r, p) == null).map((x) => moves(x, ADOPTED)),
+    ...housekeepingPrs(prs).filter((e) => !asked(e)).map((e) => moves(e, `desk's own housekeeping, which you approved at ${short(e.p.head)}: the merge driver takes it out of draft and merges it once it is green at that commit (its log says what holds it)`)),
   ];
 }
 // It is put off for the repo, in the standing batch's register, on words that name no batch, title or
 // base, so a put-off holds whichever of its batches a list reads it from.
-export function ticketlessItems(batches) {
-  return ticketlessOnce(batches).filter(({ p }) => !isHousekeeping(p))
+// `prs`, here and in adoptedTicketless, is ticketlessNow's, so one whose reviewer has just answered is in one list or the other.
+export const ticketlessNow = (batches, readsOf = () => null) => ticketlessOnce(batches).map(({ r, p }) => ({ r, p: WT.freshTicketless(readsOf(`${TICKETLESS}${p.pr}`), r, p) })).filter(({ p }) => p);
+export function ticketlessItems(prs) {
+  return prs.filter(({ p }) => !isHousekeeping(p))
     .map(({ r, p }) => ({ r, p, hold: ticketlessHold(r, p) }))
     // One the merge driver merges by itself needs nothing of the person: no item (DS-1460 AC2).
     .filter(({ p, hold }) => reviewersOf(p).length || hold)
     .map(({ r, p, hold }) => ({ r, dir: standingDir(r), t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
-      ...(reviewersOf(p).length ? { waitingOn: reviewersOf(p) } : {}),
+      ...(reviewersOf(p).length ? { waitingOn: reviewersOf(p), requests: WT.ticketlessRequests(r, p) } : {}),
       need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${baseOf(r)} ${reviewersOf(p).length ? `waits on ${andList(reviewersOf(p))}, its requested reviewer${reviewersOf(p).length === 1 ? '' : 's'}: it is yours again once the review is answered` : hold.need}`,
       ...(hold ? { putOffNeed: `PR #${p.pr} is yours to merge or close: ${hold.why}` } : {}),
       actions: [['done', 'once it is merged or closed, the next pass drops this item; done records nothing'], ['not-now']],
-      since: timeOf(p.since) } }));
+      since: reviewersOf(p).length ? WT.askedSince(p) : timeOf(p.since) } }));
 }
 
 // ---- desk's own housekeeping PRs (housekeeping.mjs): one item for every repo ------------------------
@@ -130,14 +133,14 @@ function byHand(r, p) {
   if (hold) return `it is under §4 Merge holds (${one(hold).replace(/^merge hold: /, '')})`;
   return unsweptWhy(r, p);
 }
-// Every housekeeping PR `batches` record: [{ r, p, kind, target, approved, hand }].
-function housekeepingPrs(batches) {
+// Every housekeeping PR of `prs` (ticketlessNow's): [{ r, p, kind, target, approved, hand }].
+function housekeepingPrs(prs) {
   const kept = new Map();
   const approvals = (r) => {
     if (!kept.has(r.slug)) { try { kept.set(r.slug, readApprovals(repoStateOf(r.stateDir))); } catch { kept.set(r.slug, {}); /* asked again, and approve says why it is refused */ } }
     return kept.get(r.slug);
   };
-  return ticketlessOnce(batches).filter(({ p }) => isHousekeeping(p)).map(({ r, p }) => ({ r, p, kind: housekeepingKind(p.branch), target: baseOf(r),
+  return prs.filter(({ p }) => isHousekeeping(p)).map(({ r, p }) => ({ r, p, kind: housekeepingKind(p.branch), target: baseOf(r),
     approved: covers(approvals(r), p.pr, p.head, baseOf(r)).ok, hand: byHand(r, p) }));
 }
 const isRed = (e) => e.p.checks?.state === 'red';
@@ -165,10 +168,10 @@ function askedText(entries) {
 
 // The item, or none. `repos` are the batches a list loaded, `named` the repo it is scoped to or null, and
 // `every()` every repo's batches. It is listed under a repo one of its PRs is in, the named one or the first
-// `shown(repos)` gives, whose row is `row(repos, slug)`, and put off in desk's home. `release()` is refsRelease.
-export function housekeepingItems(repos, named, { every, shown, row, release = refsRelease }) {
-  if (!repos.some((b) => readable(b) && (!named || b.slug === named.slug) && (b.q.ticketless_prs ?? []).some(isHousekeeping))) return [];
-  const entries = housekeepingPrs(every()).filter(asked);
+// `shown(repos)` gives, whose row is `row(repos, slug)`, and put off in desk's home. `release()` is refsRelease and `readsOf` ticketlessNow's.
+export function housekeepingItems(repos, named, { every, shown, row, release = refsRelease, readsOf }) {
+  if (!repos.some((b) => readable(b) && (!named || b.slug === named.slug) && (b.q.ticketless_prs ?? []).some((p) => housekeepingKind(p?.branch)))) return [];
+  const entries = housekeepingPrs(ticketlessNow(every(), readsOf)).filter(asked);
   const has = (b) => entries.some((e) => e.r.slug === b.slug);
   const home = named ? [named].find(has) : shown(repos).find(has) ?? repos.find(has);
   const r = home && row(repos, home.slug);

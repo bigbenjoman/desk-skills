@@ -11,6 +11,19 @@ export function findingPlace(text, wt = null) {
   return { file: relative(m[1]), line: Number(m[2]), end: Number(m[3] ?? m[2]) };
 }
 
+const FILES_READ = /^[\s`*_>-]*FILES READ[`*_\s]*:[`*_\s]*(.*)$/i;
+// An entry that is no one path: a glob, a brace list, a folder, an ellipsis or words.
+const LOOSE = /[*?{}…]|\.\.\.|\/$|\S\s+\S/;
+// The files a seat's answer says it opened, from its FILES READ line. -> { files, exact }, `exact` false where
+// an entry is no one path, so the list may stand for files it does not name; null with no such line, or an empty one.
+export function filesRead(text, wt = null) {
+  const list = String(text ?? '').split('\n').map((l) => FILES_READ.exec(l)?.[1]).findLast((l) => l != null)
+    ?.replace(/`/g, '').replace(/\*\*\s*$/, '').split(',').map((e) => e.trim()).filter(Boolean);
+  if (!list?.length) return null;
+  const files = list.map((e) => findingPlace(e.split(/\s/)[0].replace(/\.$/, ''), wt).file);
+  return { files: /^none\.?$/i.test(list.join()) ? [] : files, exact: !list.some((e) => LOOSE.test(e)) };
+}
+
 // A seat's answer. -> { findings } ([] for NO FINDINGS), or null when it holds neither form.
 export function parseFindings(text, wt = null) {
   const lines = String(text).split('\n');
