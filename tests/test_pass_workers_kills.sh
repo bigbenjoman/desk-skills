@@ -336,8 +336,8 @@ check "a paused worker already on the default stays paused at the default's limi
 q set M-2 state=done
 cp "$T/claude.saved" "$T/stub/claude"
 
-# AC2: P-1's preflight is refused at the limit. It is not failed, P-2 is not preflighted, and the
-# batch holds until a probe succeeds; then both spawn. AC4: P-3's preflight fails for another reason.
+# AC2: P-1's preflight is refused at the limit. It is not failed, P-2, whose preflight overlaps it, is
+# dropped with nothing spawned, and the batch holds until a probe succeeds; then both spawn. AC4: P-3's preflight fails for another reason.
 # The probe's limit names no reset time, so the hold lifts on a probe (DS-1127: a known reset is not
 # probed before it).
 resets_passed; probe_says limited 0 seven_day; : > "$T/preflights"
@@ -345,7 +345,7 @@ echo P-1 > "$T/limit-preflight"
 for k in P-1 P-2; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 a preflight refused at the limit leaves its ticket as it was, not failed" '[ "$(field P-1 state)" = "\"triaged\"" ] && [ "$(field P-1 spawn_failed)" = null ] && ! echo "$out" | grep -q "P-1: preflight failed"'
-check "DS-344 AC2 nothing else is preflighted or spawned that pass, and the batch is held on the limit" '[ "$(cat "$T/preflights")" = P-1 ] && [ "$(field P-2 state)" = "\"triaged\"" ] && [ "$(bfield usage_hold.preflight)" = "\"P-1\"" ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ] && echo "$out" | grep -q "P-1: its preflight was refused at the weekly usage limit"'
+check "DS-344 AC2 nothing is spawned that pass, a start overlapping the refused one included, and the batch is held on the limit" '[ "$(sort "$T/preflights" | tr "\n" " ")" = "P-1 P-2 " ] && [ "$(field P-2 state)" = "\"triaged\"" ] && [ "$(field P-2 spawn_failed)" = null ] && ! spawned_for P-1 && ! spawned_for P-2 && [ "$(bfield usage_hold.preflight)" = "\"P-1\"" ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ] && echo "$out" | grep -q "P-1: its preflight was refused at the weekly usage limit"'
 check "DS-1259 AC1 an attempt refused at the limit records the route its preflight ran on" \
   '[ "$(jq -c "[.outcome, .routes.preflight, .session]" "$DESK_AUTOPILOT_STATE/workers/P-1.launch.jsonl")" = "[\"usage_limit\",\"opus\",null]" ]'
 : > "$T/preflights"
