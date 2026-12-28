@@ -122,7 +122,8 @@ t('under §3\'s own grant it is still asked, as nobody has reviewed it', `${list
 world('alpha', [{ ...design(11, D, green), waiting_on: ['mousedown'] }]);
 t('one waiting on its requested reviewer is theirs, as any other is', `${list('alpha').length} ${all('alpha').waiting.map((w) => w.t.key).join()}`, '0 ticketless:11');
 {
-  // GitHub's answer for a PR whose reviewer has reviewed it since the last pass.
+  // GitHub's answer for a PR whose reviewer has reviewed it since the last pass, at a head not put off above.
+  world('alpha', [{ ...design(11, C, green), waiting_on: ['mousedown'] }]);
   const waits = { pr: () => ({ v: { state: 'OPEN', reviewRequests: [], reviews: [] } }) };
   const fresh = NY.collect({ word: 'alpha', reads: null, waits });
   const item = fresh.items.find((i) => i.kind === 'housekeeping');
