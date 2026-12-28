@@ -106,7 +106,7 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   const q = (...args) => qWrite(args);
   const triageRec = (key) => { try { return JSON.parse(readFileSync(join(state, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };
   let Q, fresh;
-  // `repoCheck` is the repo login's sign-in check and `noLoginWhy` the stall said for it, each set once a
+  // `loginChecks` is each Claude login's sign-in check and `noLoginWhy` the stall said for the repo's, each made once a
   // pass by pass/start-login.mjs, and `loginHeld` that stall again where the person set it on purpose (a
   // login set off, a subscription waiting at its usage limit), else null. `subscriptionHolds` is the limit
   // of each such subscription with its reading (pass/hold-reading.mjs), in the order met, and `slowStartWait`
@@ -126,7 +126,7 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // read the first time it is needed (pass/cloud-advance.mjs).
   return {
     state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, flushLeaving, qRun, qTry, qWrite, q, triageRec,
-    repoCheck: null, noLoginWhy: null, loginHeld: null, subscriptionHolds: [], slowStartWait: false, pinStays: null, loginRefused: [], heldKeys: [], limitStop: null, turnedBack, cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
+    loginChecks: null, noLoginWhy: null, loginHeld: null, subscriptionHolds: [], slowStartWait: false, pinStays: null, loginRefused: [], heldKeys: [], limitStop: null, turnedBack, cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
     uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, uploadFaults: [], selfTested: false, nudgeWindow: null,
     get Q() { return (Q ??= queue()); },
     get fresh() { return (fresh ??= queue()); },

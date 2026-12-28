@@ -10,13 +10,13 @@
 import { cutText } from './cut-text.mjs';
 import { andList } from './desk-q-model.mjs';
 import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
-import { DAY_MS, addDays } from './day-keys.mjs';
+import { DAY_MS, addDays, monthOf, weekStart } from './day-keys.mjs';
 import { money } from './bench-report.mjs';
 import { tilde } from './costs.mjs';
 import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, repoId, repoNames, trendsSlice } from './levers-slices.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { fmtHours as hrs } from './stuck-time.mjs';
-import { ageWords, cap, esc, plural } from './page-words.mjs';
+import { ageWords, cap, changeRange, changeWords, esc, plural } from './page-words.mjs';
 
 export { ageWords, cap, esc, plural };
 
@@ -85,46 +85,41 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3)} ${m.slice(0, 4)}`; // cut-ok: a month key
 
 // ---- the metrics, as the pages title and format them ----------------------------------------------------
-// `less` and `more` word a figure below and above before levers; every metric is lower-is-better.
 export const MET = Object.freeze({
-  cost: { title: 'Cost per ticket', short: 'cost', v: (x) => `$${x.toFixed(2)}`, axis: (v, dp) => `$${v.toFixed(dp)}`, scale: 1, less: 'less', more: 'more', missing: 'a cost' },
-  time: { title: 'Time per ticket', short: 'time', v: (x) => `${x.toFixed(1)}h`, axis: (v, dp) => `${v.toFixed(dp)}h`, scale: 1, less: 'faster', more: 'slower', sub: 'median, first start to merge', missing: 'a first-start time' },
-  tokens: { title: 'Tokens per ticket', short: 'tokens', v: (x) => `${x.toFixed(1)}M`, axis: (v, dp) => `${v.toFixed(dp)}M`, scale: 1e-6, less: 'fewer', more: 'more', sub: 'input tokens including cache reads', missing: 'a token count' },
-  fixes: { title: 'Fix tries per ticket', short: 'fix tries', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, less: 'fewer', more: 'more', minStep: 0.05, missing: 'a fix-try count' },
-  prompts: { title: 'Permission prompts per start', short: 'permission prompts', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, less: 'fewer', more: 'more', missing: 'a prompt count' },
+  cost: { title: 'Cost per ticket', v: (x) => `$${x.toFixed(2)}`, axis: (v, dp) => `$${v.toFixed(dp)}`, scale: 1, missing: 'a cost' },
+  time: { title: 'Time per ticket', v: (x) => `${x.toFixed(1)}h`, axis: (v, dp) => `${v.toFixed(dp)}h`, scale: 1, sub: 'median, first start to merge', missing: 'a first-start time' },
+  tokens: { title: 'Tokens per ticket', v: (x) => `${x.toFixed(1)}M`, axis: (v, dp) => `${v.toFixed(dp)}M`, scale: 1e-6, sub: 'input tokens including cache reads', missing: 'a token count' },
+  fixes: { title: 'Fix tries per ticket', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, minStep: 0.05, missing: 'a fix-try count' },
+  prompts: { title: 'Permission prompts per start', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, missing: 'a prompt count' },
 });
 export const TILES = ['cost', 'tokens', 'time', 'fixes'];
 const TREND_ORDER = ['cost', 'time', 'tokens', 'fixes', 'prompts'];
 const scaled = (m, v) => (v == null ? null : v * m.scale);
-const limitOf = (metric) => metric.limit?.value ?? null;
 export const figure = (key, v) => (v == null ? DASH : MET[key].v(scaled(MET[key], v)));
+// What a series grouped by merge day says it is, where a comparison with before levers would stand.
+const BY_MERGE_DAY = '<span class="st s-grey"><span class="dot"></span>By merge day</span>';
 
-// Which side of its line a metric is on to date: over or under its limit where it has one, else over,
-// under or the same as before levers, within 1% of which it is the same. -> 'over' | 'under' | 'same' | null
-export function sideOf(metric) {
-  const c = metric?.callouts ?? {};
-  const limit = limitOf(metric ?? {});
-  if (limit != null && c.to_date != null) return c.to_date > limit ? 'over' : 'under';
-  const pct = c.to_date_vs_before_pct;
-  if (pct == null) return null;
-  return Math.abs(pct) < 1 ? 'same' : pct < 0 ? 'under' : 'over';
+// A repo's cost since its levers started against before (before-levers.mjs compareCost), in a sentence.
+export const costRange = (c) => `90% interval: ${changeRange(c.lo90, c.hi90, 'less', 'more')}`;
+export function costChange(c) {
+  const words = changeWords(c.ratio, 'less', 'more');
+  return words === 'the same' ? 'about the same as' : c.ratio >= 2 ? `${words} as much as` : `${words} than`;
 }
-
-// How a metric stands since desk started recording: over its limit, or better, worse or the same as
-// before levers. -> { cls, mark, words, over }
-function standing(key, metric) {
-  const m = MET[key];
-  const limit = limitOf(metric);
-  const side = sideOf(metric);
-  if (limit != null && metric.callouts?.to_date != null) {
-    return side === 'over' ? { cls: 's-fail', mark: '✕', words: `Over the ${limit.toFixed(2)} limit`, over: true } : { cls: 's-done', words: `Under the ${limit.toFixed(2)} limit` };
-  }
-  if (side == null) return { cls: 's-grey', words: 'No comparison yet' };
-  if (side === 'same') return { cls: 's-grey', words: 'About the same as before levers' };
-  const pct = metric.callouts.to_date_vs_before_pct;
-  return side === 'under' ? { cls: 's-done', words: `${Math.round(-pct)}% ${m.less} than before levers` } : { cls: 's-fail', mark: '✕', words: `${Math.round(pct)}% ${m.more} than before levers` };
+function comparedWords(c) {
+  if (c.state === 'ready') return `In ${c.repo}, tickets admitted since levers started cost ${costChange(c)} before (${costRange(c)}).`;
+  if (c.state === 'maturing') return `In ${c.repo}, the cost comparison with before levers is maturing: its tickets have not all had ${c.follow_days} days to merge.`;
+  return `In ${c.repo}, too few tickets have a complete cost to compare with before levers: ${c.before.costed} from before and ${c.since.costed} since, and each side needs ${c.min}.`;
 }
-const statusHtml = (s) => `<span class="st ${s.cls}">${s.mark ? `<span class="g">${s.mark}</span>` : '<span class="dot"></span>'}${esc(s.words)}</span>`;
+// Each repo's comparison with the figures behind it, and the days still maturing, which give counts alone.
+function comparedCard(list) {
+  if (!list?.length) return '';
+  const days = (x) => (x.from == null ? '' : ` <span class="note">admitted ${esc(x.from === x.to ? dayLabel(x.from) : `${dayLabel(x.from)} to ${dayLabel(x.to)}`)}</span>`);
+  const side = (label, x) => [`${label}${days(x)}`, String(x.admissions), String(x.merges), String(x.costed), usd(x.mean), usd(x.median)];
+  const groups = list.map((c) => ({ head: comparedWords(c), rows: [side('Before levers', c.before), side('Since levers started', c.since),
+    ...(c.maturing ? [[`Maturing${days(c.maturing)}`, String(c.maturing.admissions), `${c.maturing.merges} so far`, DASH, DASH, DASH]] : [])] }));
+  return dataTable('Cost before and since levers', `By the day each ticket was admitted, counted only if it merged within ${list[0].follow_days} days`,
+    [{ label: 'Tickets' }, { label: 'Admitted', num: true }, { label: `Merged within ${list[0].follow_days} days`, num: true }, { label: 'With complete cost', num: true }, { label: 'Mean', num: true }, { label: 'Median', num: true }], groups, 'cmp-h');
+}
 
 // Why a figure desk does not have is missing, as a tile says it: its short status and the line under it.
 function missingWords(key, reason) {
@@ -238,28 +233,35 @@ function chartSvg(key, metric, range, { w = 968, h = 220, id = key, repo = null 
   const pts = range === 'days' ? daily : [...weekly, ...monthly];
   const vals = pts.map((p) => scaled(m, p.value)).filter((v) => v != null);
   const base = scaled(m, metric.baseline?.value);
-  const limit = scaled(m, limitOf(metric));
-  const span = [...vals, ...(base == null ? [] : [base]), ...(limit == null ? [] : [limit])];
+  const span = [...vals, ...(base == null ? [] : [base])];
   const r = nice(0, span.length ? Math.max(...span) * 1.1 : 1, m.minStep);
   const y = (v) => bot - ((scaled(m, v) - r.lo) / (r.hi - r.lo || 1)) * (bot - top);
   const yv = (v) => bot - ((v - r.lo) / (r.hi - r.lo || 1)) * (bot - top);
-  const o = { axes: [], xl: [], hatch: [], notes: [], segs: [], dots: [], marks: [] };
+  const o = { axes: [], xl: [], hatch: [], notes: [], segs: [], dots: [], marks: [], recounted: [] };
   const mk = metric.markers ?? {};
+  // The point holding the day the metric's counting changed, in the panel from `a` to `b`, where it has one.
+  const recountAt = (keys, of, a, b) => {
+    const i = metric.recounted ? keys.indexOf(of(metric.recounted)) : -1;
+    if (i >= 0) o.recounted.push({ x: a + ((b - a) / keys.length) * (i + 0.5), left: i >= keys.length / 2 });
+  };
   const panels = [];
   if (range === 'days') {
     panels.push({ x0, x1 });
     panel(o, { pts: daily, labels: daily.map((p) => dayLabel(p.date)), x0, x1, y, every: 5, sofar: false, marks: placeMarkers(mk.daily, daily.map((p) => p.date), 'date') });
+    recountAt(daily.map((p) => p.date), (d) => d, x0, x1);
   } else {
     const mid = x0 + (x1 - x0) * 0.44;
     panels.push({ x0, x1: mid - 8, cap: 'Last 6 weeks' }, { x0: mid + 8, x1, cap: `Last 12 months${monthly.length ? ` · ${monthName(monthly[0].month)} to ${monthName(monthly.at(-1).month)}` : ''}` });
     panel(o, { pts: weekly, labels: weekly.map((p) => `W${isoWeek(p.week)}`), x0, x1: mid - 8, y, every: 1, sofar: false, marks: placeMarkers(mk.weekly, weekly.map((p) => p.week), 'week') });
     panel(o, { pts: monthly, labels: monthly.map((p) => MONTHS[Number(p.month.slice(5, 7)) - 1][0]), x0: mid + 8, x1, y, every: 1, sofar: true, marks: placeMarkers(mk.monthly, monthly.map((p) => p.month), 'month') });
+    recountAt(weekly.map((p) => p.week), weekStart, x0, mid - 8);
+    recountAt(monthly.map((p) => p.month), monthOf, mid + 8, x1);
   }
   const dp = decimals(r.st);
   const grid = [];
   for (let v = r.lo; v <= r.hi + 1e-9; v += r.st) grid.push(v);
   const pid = `hatch-${idPart(id)}-${range}`;
-  const aria = `${m.title}${repo ? ` in ${repo}` : ''}: ${range === 'days' ? 'each of the last 30 days' : 'the last 6 weeks on the left, the last 12 months on the right'}${base == null ? '' : `, against ${m.v(base)} before levers`}${limit == null ? '' : `, with a limit of ${m.v(limit)}`}.${o.marks.length ? ` ${plural(o.marks.length, 'marker')} for changes.` : ''}`;
+  const aria = `${m.title}${repo ? ` in ${repo}` : ''}: ${range === 'days' ? 'each of the last 30 days' : 'the last 6 weeks on the left, the last 12 months on the right'}${base == null ? '' : `, against ${m.v(base)} before levers`}.${o.recounted.length ? ` A line marks ${dayLabel(metric.recounted)}, when the way they are counted changed.` : ''}${o.marks.length ? ` ${plural(o.marks.length, 'marker')} for changes.` : ''}`;
   const svg = [`<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${esc(aria)}" class="csvg">`,
     `<defs><pattern id="${pid}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="6" class="hatch-line"></rect></pattern></defs>`,
     ...o.hatch.map((b) => `<rect x="${f1(b.x)}" y="${top}" width="${f1(b.w)}" height="${f1(bot - top)}" fill="url(#${pid})" class="hatch"></rect>`),
@@ -272,8 +274,7 @@ function chartSvg(key, metric, range, { w = 968, h = 220, id = key, repo = null 
     ...o.notes.map((nt) => `<text x="${f1(nt.x)}" y="${f1((top + bot) / 2)}" text-anchor="middle" class="tl tnote">${esc(nt.s)}</text>`),
     ...(base == null ? [] : panels.map((p) => `<line x1="${f1(p.x0)}" y1="${f1(yv(base))}" x2="${f1(p.x1)}" y2="${f1(yv(base))}" class="base"></line>`)),
     ...(base == null || range !== 'days' ? [] : [`<text x="${f1(x1 - 4)}" y="${f1(yv(base) - 6)}" text-anchor="end" class="tl">before levers ${esc(m.v(base))}</text>`]),
-    ...(limit == null ? [] : panels.map((p) => `<line x1="${f1(p.x0)}" y1="${f1(yv(limit))}" x2="${f1(p.x1)}" y2="${f1(yv(limit))}" class="lim"></line>`)),
-    ...(limit == null ? [] : [`<text x="${f1(x1 - 4)}" y="${f1(yv(limit) - 6)}" text-anchor="end" class="tl tlim">limit ${esc(m.v(limit))}</text>`]),
+    ...o.recounted.map((c) => `<line x1="${f1(c.x)}" y1="${top}" x2="${f1(c.x)}" y2="${f1(bot)}" class="recount"></line><text x="${f1(c.x + (c.left ? -4 : 4))}" y="${top + 10}" text-anchor="${c.left ? 'end' : 'start'}" class="tl">${esc(dayLabel(metric.recounted))}</text>`),
     ...o.marks.map((k) => `<line x1="${f1(k.x)}" y1="30" x2="${f1(k.x)}" y2="${f1(bot)}" class="mline"></line>`),
     ...o.segs.map((p) => `<polyline points="${p}" class="now"></polyline>`),
     ...o.dots.map((d) => `<circle cx="${f1(d.x)}" cy="${f1(d.y)}" r="${d.hollow ? 3.5 : 3}" class="${d.hollow ? 'pt sofar' : 'pt'}"></circle>`),
@@ -313,26 +314,14 @@ function askHead(a) {
 const leverItems = (items) => (items ?? []).filter((i) => i.kind === 'lever');
 const leverFile = (name) => `lever-${idPart(name)}.html`;
 
-// A problem the verdict must not leave out, in words: "fix tries have doubled to 0.30 a ticket, over
-// the 0.16 limit", or a breached check.
-function problemWords(p) {
-  if (p.kind === 'metric') {
-    const m = MET[p.metric] ?? { short: String(p.title ?? p.metric).toLowerCase(), v: (x) => String(x), scale: 1 };
-    const ratio = p.baseline ? p.value / p.baseline : null;
-    const verb = ratio >= 2.95 ? 'have tripled to' : ratio >= 1.95 ? 'have doubled to' : ratio > 1 ? 'have risen to' : 'are at';
-    return `${m.short} ${verb} ${m.v(scaled(m, p.value))} a ticket, over the ${m.v(scaled(m, p.limit))} limit`;
-  }
-  return `the ${checkName(p.name).toLowerCase()} check on ${p.lever}${p.repo ? ` in ${p.repo}` : ''} went over its limit`;
-}
-const problemBadge = (p) => (p.kind === 'metric' ? `${cap(MET[p.metric]?.short ?? String(p.title ?? p.metric).toLowerCase())} over their limit` : 'A check over its limit');
+// A problem the verdict must not leave out, a breached check, in a sentence.
+const problemWords = (p) => `The ${checkName(p.name).toLowerCase()} check on ${p.lever}${p.repo ? ` in ${p.repo}` : ''} went over its limit.`;
 
-// The verdict card's badges, its problem link and the sentence naming an unreadable file, which the
-// start card shows too.
+// The verdict card's badges and the sentence naming an unreadable file, which the start card shows too.
 function verdictBadges(v, waiting) {
-  return [...(v.problem ? [`<span class="badge b-fail"><span class="g">✕</span>${esc(problemBadge(v.problem))}</span>`] : []),
+  return [...(v.problem ? ['<span class="badge b-fail"><span class="g">✕</span>A check over its limit</span>'] : []),
     ...(waiting.length ? [`<span class="badge b-needs"><span class="g">◆</span>${waiting.length} need${waiting.length === 1 ? 's' : ''} you</span>`] : [])];
 }
-const problemLink = (v) => (v.problem?.kind === 'metric' ? `<div class="acts"><a class="btn out sm" href="trends.html">See ${esc(MET[v.problem.metric]?.short ?? 'it')} by day</a></div>` : '');
 const brokenWords = (l) => `${l.error?.line ? `Line ${esc(l.error.line)} of ` : ''}<span class="mono">${esc(basename(l.error?.file))}</span> can’t be read. Each page says what it left out.`;
 
 // The overview's verdict: where testing stands in one sentence naming every problem, then the lever
@@ -351,25 +340,19 @@ function verdictCard(s) {
     head = 'Not started yet.';
     body = `${s.status?.baseline ? 'desk has recorded what a ticket costs with no levers on.' : 'desk has no record yet of what a ticket costs with no levers on.'} Testing starts with the next tickets desk admits.`;
   } else {
-    const parts = [];
-    if (l.cheaper_pct != null && Math.round(Math.abs(l.cheaper_pct)) >= 1) parts.push(`cost ${Math.round(Math.abs(l.cheaper_pct))}% ${l.cheaper_pct >= 0 ? 'less' : 'more'}`);
-    if ((l.time === 'faster' || l.time === 'slower') && l.faster_pct != null) parts.push(`finish ${Math.round(Math.abs(l.faster_pct))}% ${l.time}`);
-    // The headline uses last week's comparison and the cost tile the to-date one, so each sentence names
-    // its own period: a metric over its limit says which figure broke it, and a breached check is a
-    // status with no period, never joined to last week's sentence.
-    const good = parts.length ? `Last week, tickets ${parts.join(' and ')} than before levers` : null;
-    const p = v.problem;
-    const bad = !p ? null : p.kind === 'metric' ? `${p.over === 'to_date' ? 'to date' : 'last week'}, ${problemWords(p)}` : problemWords(p);
-    // With nothing to name, the headline says why: no merge yet, merges with no cost to read, a trial
-    // too early to tell, or costs within 1% of before levers. Merges are read from the cost tile, never
-    // from the missing figures: a null cost whose reason says tickets merged is still a merge.
+    // The comparison with before levers, or why there is none yet, which a breached check goes ahead of.
+    const compared = l.compared ? comparedWords(l.compared) : null;
+    const bad = v.problem ? problemWords(v.problem) : null;
+    // With no comparison to name, the headline says why: no merge yet, merges with no cost to read, or a
+    // trial too early to tell. Merges are read from the cost tile, never from the missing figures: a null
+    // cost whose reason says tickets merged is still a merge.
     const cost = s.tiles?.cost;
     const costWhy = String(cost?.reasons?.to_date ?? '');
     const merged = cost?.callouts?.to_date != null || /^tickets merged/.test(costWhy);
     const none = !merged ? 'No ticket has merged since desk started recording, so there is nothing to compare yet.'
       : cost?.callouts?.to_date == null ? `Tickets have merged, but ${/every one left out/.test(costWhy) ? 'every one was left out of the cost figures' : 'none has its cost recorded'}, so there is nothing to compare yet.`
-      : l.state !== 'early' && l.cheaper_pct != null ? 'Last week, tickets cost about what they did before levers.' : 'Too early to tell.';
-    head = good && bad ? `${good}. ${cap(bad)}.` : good ? `${good}.` : bad ? `${cap(bad)}.` : none;
+      : 'Too early to tell.';
+    head = bad && l.compared?.state === 'ready' ? `${compared} ${bad}` : bad ?? compared ?? none;
     const lead = v.lead;
     const leadText = !lead ? '' : lead.hold
       ? `${lead.lever} has enough tickets, ${lead.on} with it on and ${lead.off} with it off, but the latest check held it: ${holdWhy(lead)}`
@@ -385,7 +368,7 @@ function verdictCard(s) {
     ];
     body = `${esc(leadText)}${counts.length ? ` ${esc(sentence(cap(andList(counts))))}` : ''}`.trim();
   }
-  return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">${esc(head)}</h2>${body ? `<p>${body}</p>` : ''}${asksList(waiting, s.tz)}${problemLink(v)}</section>`;
+  return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">${esc(head)}</h2>${body ? `<p>${body}</p>` : ''}${asksList(waiting, s.tz)}</section>`;
 }
 // Why the latest check held a lever whose arms are both past the minimum, as a sentence's end.
 const holdWhy = (x) => sentence(x.hold.reason ?? 'no reason was recorded');
@@ -435,10 +418,10 @@ function startCard(s, repos) {
   const names = andList(repos.map((r) => r.name));
   const rows = andList(repos.map((r) => `<span class="mono">${esc(tilde(r.row_at ?? r.config))}</span>`));
   const each = repos.map((r) => `<li><span>${esc(r.name)}: ${esc(rowWords(r))}.</span></li>`).join('');
-  const problem = v.problem ? `<p>${esc(cap(problemWords(v.problem)))}.</p>` : '';
+  const problem = v.problem ? `<p>${esc(problemWords(v.problem))}</p>` : '';
   const broken = v.state === 'broken' ? `<p>${brokenWords(s.line ?? {})}</p>` : '';
   return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">No lever trial is running in ${esc(names)}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${rows}.</h2>`
-    + `${problem}${broken}<p>With auto, desk tests the levers the row doesn’t name on half of new tickets, and any it names stay on for every ticket.</p><ul class="asks">${each}</ul>${asksList(waiting, s.tz)}${problemLink(v)}</section>`;
+    + `${problem}${broken}<p>With auto, desk tests the levers the row doesn’t name on half of new tickets, and any it names stay on for every ticket.</p><ul class="asks">${each}</ul>${asksList(waiting, s.tz)}</section>`;
 }
 
 const INFO_ICON = '<svg class="ic muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>';
@@ -463,11 +446,10 @@ function tileHtml(key, metric) {
     const [st, why] = missingWords(key, metric?.reasons?.to_date);
     return `<a class="card tile" href="trends.html" data-place="tile-${key}"><span class="lb">${esc(m.title)}</span><span class="v muted">${DASH}</span><span class="st s-grey">${esc(st)}</span><span class="cmp">${esc(why)}</span></a>`;
   }
-  const s = standing(key, metric);
   const base = metric.baseline?.value;
   const parts = [key === 'tokens' ? cap(m.sub) : null, `Before levers ${figure(key, base)}`, ...(c.last_week == null ? [] : [`last week ${figure(key, c.last_week)}`]),
-    key === 'time' ? m.sub : metric.counts?.to_date != null && metric.first_recorded ? `${plural(metric.counts.to_date, 'ticket')} since ${dayLabel(metric.first_recorded)}${metric.excluded?.total ? `, ${metric.excluded.total} left out` : ''}` : null].filter(Boolean);
-  return `<a class="card tile${s.over ? ' bad' : ''}" href="trends.html" data-place="tile-${key}"><span class="lb">${esc(m.title)}</span><span class="v${s.over ? ' s-fail' : ''}">${esc(figure(key, c.to_date))}</span>${statusHtml(s)}<span class="cmp">${esc(parts.join(' · '))}</span></a>`;
+    key === 'time' ? m.sub : metric.counts?.to_date != null && metric.first_recorded ? `${plural(metric.counts.to_date, 'ticket')} since ${dayLabel(metric.first_recorded)}${metric.excluded?.total ? `, ${metric.excluded.total} left out` : ''}` : null, metric.recounted ? `counted differently before ${dayLabel(metric.recounted)}` : null].filter(Boolean);
+  return `<a class="card tile" href="trends.html" data-place="tile-${key}"><span class="lb">${esc(m.title)}</span><span class="v">${esc(figure(key, c.to_date))}</span>${BY_MERGE_DAY}<span class="cmp">${esc(parts.join(' · '))}</span></a>`;
 }
 
 // One change as a row of the Overview's last five: its kind, when, title and before-and-after so far.
@@ -520,7 +502,7 @@ function overviewBody(s, changes, view, nowMs) {
   }
   // With no repo on auto the setting that starts a trial is the first line, above any note.
   const lead = start ? `${startCard(s, repos)}${notes(s.status, s.trends, s.change_log)}` : `${notes(s.status, s.trends, s.change_log)}${verdictCard(s)}`;
-  return `${lead}${measuredNote(s.trends?.measured, s.tiles)}${tiles}${chart}${lastChanges(changes, tz, nowMs)}${howDesk()}`;
+  return `${lead}${measuredNote(s.trends?.measured, s.tiles)}${tiles}${comparedCard(s.trends?.compared)}${chart}${lastChanges(changes, tz, nowMs)}${howDesk()}`;
 }
 
 // ---- the levers table -----------------------------------------------------------------------------------
@@ -622,9 +604,8 @@ function seesBase(r) {
   const reg = REGISTRY[r.lever];
   if (r.group === 'pinned') return 'On for every ticket, so desk shows before and after, not a test.';
   if (r.group === 'error') { const e = r.cells.find((x) => x.error)?.error; return `Couldn’t read ${basename(e?.file)}${e?.line ? ` line ${e.line}` : ''}.`; }
-  const cheaper = c?.cost?.ratio != null ? Math.round((1 - c.cost.ratio) * 100) : null;
-  const faster = c?.time?.ratio != null ? Math.round((1 - c.time.ratio) * 100) : null;
-  const so = [...(cheaper ? [`${Math.abs(cheaper)}% ${cheaper > 0 ? 'cheaper' : 'dearer'}`] : []), ...(faster ? [`${Math.abs(faster)}% ${faster > 0 ? 'faster' : 'slower'}`] : [])];
+  const so = [[c?.cost?.ratio, 'cheaper', 'dearer', 'cost'], [c?.time?.ratio, 'faster', 'slower', 'time']].filter(([ratio]) => ratio != null)
+    .map(([ratio, less, more, what]) => `${changeWords(ratio, less, more)}${ratio >= 2 ? ` the ${what}` : ''}`).filter((w) => w !== 'the same');
   if (r.group === 'testing') {
     if (r.ready || r.hold) return `Both sides have enough.${so.length ? ` So far ${so.join(' and ')} with it on.` : ''} ${r.hold ? `The latest check held it: ${holdWhy(r)}` : 'desk decides at the next check.'}`;
     const side = c.on != null && c.off != null ? (c.on <= c.off ? 'with it on' : 'with it off') : 'on the smaller side';
@@ -786,11 +767,7 @@ function checkName(name) {
   if (/park/.test(n)) return 'Hours parked per ticket';
   return cap(n.replace(/[_-]+/g, ' '));
 }
-const ratioWords = (x) => {
-  if (x == null) return DASH;
-  const p = Math.round((x - 1) * 100);
-  return p === 0 ? 'same' : `${Math.abs(p)}% ${p > 0 ? 'more' : 'fewer'}`;
-};
+const ratioWords = (x) => (x == null ? DASH : changeWords(x, 'fewer', 'more'));
 const pointWords = (d) => {
   if (d == null) return DASH;
   const p = Math.round(d * 100);
@@ -833,10 +810,11 @@ const tokenCount = (x) => (x == null ? DASH : Math.round(x).toLocaleString('en-U
 // What a check decided for one arm, in words; `stopped` is an arm stopped for harm.
 const DECISION = Object.freeze({ adopt: 'Keep it', revert: 'Turn it off', hold: 'Still testing', stopped: 'Stopped for harm' });
 
+// With an `id`, its scroll box is a named stop, so a table wider than the page can be scrolled from the keyboard.
 function dataTable(title, intro, cols, groups, id = null) {
   const head = `<tr>${cols.map((c) => `<th scope="col"${c.num ? ' class="n"' : ''}>${esc(c.label)}</th>`).join('')}</tr>`;
   const body = groups.map((g) => `<tr class="grp"><th colspan="${cols.length}" scope="rowgroup">${esc(g.head)}</th></tr>${g.rows.map((r) => `<tr>${r.map((v, i) => (i === 0 ? `<th scope="row">${v}</th>` : `<td${cols[i].num ? ' class="n"' : ''}>${v}</td>`)).join('')}</tr>`).join('')}`).join('');
-  return `<section${id ? ` aria-labelledby="${id}"` : ''}><div class="sec-h"><h2${id ? ` id="${id}"` : ''}>${esc(title)}</h2><span class="sub">${esc(intro)}</span></div><div class="tbox"><table class="dtable">${`<thead>${head}</thead>`}<tbody>${body}</tbody></table></div></section>`;
+  return `<section${id ? ` aria-labelledby="${id}"` : ''}><div class="sec-h"><h2${id ? ` id="${id}"` : ''}>${esc(title)}</h2><span class="sub">${esc(intro)}</span></div><div class="tbox"${id ? ` role="group" aria-labelledby="${id}" tabindex="0"` : ''}><table class="dtable">${`<thead>${head}</thead>`}<tbody>${body}</tbody></table></div></section>`;
 }
 // A per-arm report's rows, the baseline first and labelled so: `cells(x, vs)` gives the columns after
 // the arm, where `vs(key)` is the arm's change on `key` against the baseline (a dash for the baseline).
@@ -932,7 +910,7 @@ function leverStats(c, text = false) {
   if (!c) return '';
   const st = [];
   const onOff = (lbl, on, off, f, words) => st.push(`<div class="stat"><span class="lb">${lbl}</span><span class="sv">${on == null ? DASH : `${esc(f(on))} <small>on</small>`} · ${off == null ? DASH : `${esc(f(off))} <small>off</small>`}</span><span class="note">${esc(words)}</span></div>`);
-  const pctWords = (ratio, less, more) => (ratio == null ? 'too early for a figure' : Math.round((1 - ratio) * 100) === 0 ? 'the same with it on' : `${Math.abs(Math.round((1 - ratio) * 100))}% ${ratio < 1 ? less : more} with it on`);
+  const pctWords = (ratio, less, more) => (ratio == null ? 'too early for a figure' : `${changeWords(ratio, less, more)} with it on`);
   if (c.cost) onOff(text ? 'Stage 7 cost per ticket' : 'Cost per ticket', c.cost.usd_per_admitted?.on, c.cost.usd_per_admitted?.off, (x) => `$${x.toFixed(2)}`, pctWords(c.cost.ratio, 'less', 'more'));
   // On the balanced time test the words say how likely the lever is to be too slow (levers-view.mjs timeView).
   const chance = /likely_slower$/.test(c.time?.verdict ?? '') ? ` · ${c.time.label}` : '';
@@ -1026,7 +1004,6 @@ function leverBody(s, view) {
 // ---- trends -----------------------------------------------------------------------------------------------
 function trendCard(key, metric, repo, marksOut) {
   const m = MET[key];
-  const s = standing(key, metric);
   const c = metric.callouts ?? {};
   const left = leftOutWords(key, metric);
   const views = RANGES.map(([k]) => {
@@ -1034,9 +1011,9 @@ function trendCard(key, metric, repo, marksOut) {
     if (key === 'cost') marksOut[k] = ch.marks;
     return rangeView(k, ch.svg);
   }).join('');
-  const cell = (lbl, v, grey) => `<div class="cell"><span class="lb">${lbl}</span><span class="cv${grey ? ' muted' : s.over ? ' s-fail' : ''}">${esc(figure(key, v))}</span></div>`;
-  return `<section class="card tcard${s.over ? ' bad' : ''}" aria-labelledby="t-${key}"><div class="ch"><h3 id="t-${key}">${esc(m.title)}</h3>${repo ? `<span class="sub">${esc(repo)}</span>` : ''}${statusHtml(s)}${m.sub ? `<span class="sub end">${esc(m.sub)}</span>` : ''}</div>${views}`
-    + `${left ? `<p class="note">Leaves out ${esc(left)}.</p>` : ''}<div class="cells">${cell('Yesterday', c.yesterday)}${cell('Last week', c.last_week)}${cell('This month', c.mtd)}${cell('Before levers', metric.baseline?.value, true)}</div></section>`;
+  const cell = (lbl, v, grey) => `<div class="cell"><span class="lb">${lbl}</span><span class="cv${grey ? ' muted' : ''}">${esc(figure(key, v))}</span></div>`;
+  return `<section class="card tcard" aria-labelledby="t-${key}"><div class="ch"><h3 id="t-${key}">${esc(m.title)}</h3>${repo ? `<span class="sub">${esc(repo)}</span>` : ''}${BY_MERGE_DAY}${m.sub ? `<span class="sub end">${esc(m.sub)}</span>` : ''}</div>${views}`
+    + `${metric.recounted ? `<p class="note">On ${esc(dayLabel(metric.recounted))}, review repairs and conflicts became separate tries, so figures from before then don’t compare with later ones.</p>` : ''}${left ? `<p class="note">Leaves out ${esc(left)}.</p>` : ''}<div class="cells">${cell('Yesterday', c.yesterday)}${cell('Last week', c.last_week)}${cell('This month', c.mtd)}${cell('Before levers', metric.baseline?.value, true)}</div></section>`;
 }
 
 // What the charts count: the merges, each once, and the admissions behind them; the red bases' repairs, whose
@@ -1067,7 +1044,7 @@ function trendsBody(s) {
   const head = `<div class="thead">${rangeControl(true)}${repoControl(s.repos ?? [], repo)}<span class="note">One choice drives every chart.${repo ? ` Every figure covers ${esc(repo)} alone.` : ''}${first ? ` desk started recording on ${esc(dayLabel(first))}, so earlier weeks and months are empty.` : ' desk hasn’t recorded a ticket yet, so every chart is empty.'}</span></div>`
     + '<div class="legend lrow"><span><i class="sw"></i>Now</span><span><i class="sw before"></i>Before levers</span><span><span class="mk lev">1</span>A lever changed</span><span><span class="mk">1</span>Another change</span><span><span class="mk lev">2 +1</span>Several in one week or month</span><span><i class="sw sofar"></i>So far</span><span><i class="sw nodata"></i>No data</span></div>';
   const list = RANGES.map(([k]) => rangeView(k, marks[k]?.length ? `<section class="card mlist">${markList(marks[k], k, tz)}</section>` : '')).join('');
-  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.coverage ? countsCard(s.coverage, repo, tz) : ''}${s.cost_split ? splitCards(s, repo) : ''}${s.idle_work ? idleCard(s.idle_work, repo) : ''}${s.hold_hours ? holdCards(s.hold_hours, repo) : ''}${s.quota ? quotaCards(s.quota, repo) : ''}`;
+  return `${notes(s)}${head}${comparedCard(s.compared)}<div class="tgrid">${cards}${explain}</div>${list}${s.coverage ? countsCard(s.coverage, repo, tz) : ''}${s.cost_split ? splitCards(s, repo) : ''}${s.idle_work ? idleCard(s.idle_work, repo) : ''}${s.hold_hours ? holdCards(s.hold_hours, repo) : ''}${s.quota ? quotaCards(s.quota, repo) : ''}`;
 }
 
 // ---- hold hours, your minutes and other subscriptions' allowance (hold-hours.mjs), on this computer only ----
@@ -1100,7 +1077,7 @@ function splitCards(s, repo = null) {
     ['Tickets covered', ...periods.map(covered)],
   ];
   const empty = periods.filter((p) => p.cost == null).map((p) => ` ${esc(p.label)}: ${esc(p.reason)}.`).join('');
-  const split = cardTable('t-split', 'Cost per ticket by token kind', 'Each run at its own model’s list prices', ['Per ticket', ...periods.map((p) => p.label)], rows,
+  const split = cardTable('t-split', 'Cost per ticket by token kind', 'By merge day. Each run at its own model’s list prices', ['Per ticket', ...periods.map((p) => p.label)], rows,
     `<p class="note">Desk never guesses a price, so what the unknown tokens cost is in the line not explained. That line is above zero where tickets cost more than the lines above it, and below zero where they cost less. A ticket is covered when its cost and every run’s tokens were read.${empty}</p>`);
   const m = s.sessions;
   const unread = m ? m.both.unread + m.log_only.unread + m.ledger_only.unread : 0;
@@ -1190,7 +1167,7 @@ function quotaCards(q, repo = null) {
   const weeks = trend.weeks.slice(-QUOTA_WEEKS);
   const trendRows = weeks.length ? weeks.map((w) => [esc(dayLabel(w.week)), String(w.n), p1(w.raw), `${p1(w.standardised)}${w.missing.length ? ` <span class="note">(no ${esc(w.missing.join(', '))})</span>` : ''}`])
     : [['All weeks', noData(q.note ?? (q.tickets?.length ? 'no shipped ticket has a weekly figure yet' : 'no ticket has shipped since the usage ledger started'))]];
-  const trendCard = cardTable('t-qtrend', 'Weekly limit per shipped ticket', mix ? `Standardised to the whole record’s mix of sizes: ${mix}` : 'Raw and standardised to the mix of sizes',
+  const trendCard = cardTable('t-qtrend', 'Weekly limit per shipped ticket', `By merge day. ${mix ? `Standardised to the whole record’s mix of sizes: ${mix}` : 'Raw and standardised to the mix of sizes'}`,
     ['Week', 'Tickets', 'Raw', 'Standardised'], trendRows, '<p class="note">Points of the weekly limit each ticket used, on average. The standardised series weighs each size by its share of every ticket recorded, so a week of larger tickets does not read as dearer.</p>');
   const tickets = [...(q.tickets ?? [])].sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at))).slice(0, QUOTA_TICKETS); // cut-ok: a list
   const reason = (t, w) => Object.values(t.accounts).map((a) => a[w]?.reason).find(Boolean) ?? 'no session of it is on the usage ledger';
@@ -1237,7 +1214,7 @@ function sideBox(e, side, page, nowMs) {
   // The median is over the merged tickets with a cost recorded (desk-changes.mjs), so that is its count.
   const value = x.median_usd != null ? `<span class="bv">${esc(usd(x.median_usd))}</span> a ticket · ${plural(x.costed ?? x.accepted ?? 0, 'ticket')}` : `${DASH} ${esc(x.why?.median_usd ?? 'not recorded')}`;
   const b = e.before?.median_usd;
-  const vs = side === 'after' && x.median_usd != null && b ? `<span class="note">${Math.abs(Math.round((x.median_usd / b - 1) * 100))}% ${x.median_usd <= b ? 'less' : 'more'}${open ? ' so far' : ''}</span>` : '';
+  const vs = side === 'after' && x.median_usd != null && b ? `<span class="note">${changeWords(x.median_usd / b, 'less', 'more')}${open ? ' so far' : ''}</span>` : '';
   // p0 is serious findings per audited PR (desk-changes.mjs), a rate, not a count.
   const audit = x.p0 != null ? `<span class="note">${x.p0 ? `${Number(x.p0.toFixed(2))} serious review findings a PR` : 'No serious review findings'} in ${plural(x.audited ?? 0, 'checked PR')}</span>` : '';
   const fin = open ? `<span class="note">Fills in as tickets finish; final on ${esc(dayMonth(x.final_on, page.tz))}.</span>` : '';
@@ -1408,7 +1385,7 @@ body[data-age=old] .pb{opacity:.45}
 .btn.sm{height:32px;padding:0 12px;font-size:13px}.btn.xs{height:28px;padding:0 10px;font-size:12.5px}
 .btn.out{background:var(--background);border-color:var(--border);color:var(--foreground);box-shadow:var(--sh-sm)}.btn.out:hover{background:var(--muted)}
 .btn.dis{color:var(--muted-fg);cursor:default;box-shadow:none}
-.btn:focus-visible,.utabs a:focus-visible,a:focus-visible,summary:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.btn:focus-visible,.utabs a:focus-visible,a:focus-visible,summary:focus-visible,button:focus-visible,input:focus-visible,.tbox:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .lnk{color:var(--foreground);text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--ring);font-weight:500;font-size:13px}
 .lnk:hover{text-decoration-color:var(--foreground)}
 kbd{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;border-radius:4px;border:1px solid var(--border);background:var(--muted);font:500 11px/1 var(--font-mono);color:var(--muted-fg)}
@@ -1432,7 +1409,6 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .verdict h2{font-size:20px;line-height:28px;font-weight:600;letter-spacing:-.015em;max-width:62ch}
 .verdict p{font-size:14px;line-height:21px;color:var(--muted-fg);max-width:72ch}
 .verdict .lead{color:var(--foreground)}
-.verdict .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
 .asks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .asks li{display:flex;gap:8px;font-size:14px;line-height:21px}
 .checks{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:2px}
@@ -1444,19 +1420,18 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .tile .v{font-size:30px;line-height:36px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .st{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500}
 .tile .cmp{font-size:12.5px;line-height:18px;color:var(--muted-fg);font-variant-numeric:tabular-nums}
-.tile.bad,.tcard.bad{border-color:var(--fail-bd);box-shadow:inset 3px 0 0 var(--fail)}
 .chart{padding:16px 16px 12px;display:flex;flex-direction:column;gap:8px}
 .ch{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .ch h3{font-size:14px;line-height:20px;font-weight:600}
 .ch .sub{font-size:12.5px;color:var(--muted-fg)}
 .csvg{display:block;height:auto}
 .csvg .grid{stroke:var(--chart-grid)}.csvg .axis{stroke:var(--chart-axis)}.csvg .divider{stroke:var(--border)}
-.csvg .base{stroke:var(--chart-before);stroke-width:1.5}.csvg .lim{stroke:var(--fail);stroke-width:1.5;stroke-dasharray:5 4}
+.csvg .base{stroke:var(--chart-before);stroke-width:1.5}.csvg .recount{stroke:var(--needs);stroke-width:1.5;stroke-dasharray:5 4}
 .csvg .now{fill:none;stroke:var(--chart-now);stroke-width:2.5;stroke-linejoin:round}
 .csvg .pt{fill:var(--chart-now)}.csvg .pt.sofar{fill:var(--background);stroke:var(--chart-now);stroke-width:2}
 .csvg .mline{stroke:#71717a;stroke-dasharray:3 3}
 .csvg .hatch-line{fill:var(--chart-grid)}
-.csvg .tl{font:11px var(--font-sans);fill:var(--muted-fg)}.csvg .tnote{fill:var(--muted-fg)}.csvg .tlim{fill:var(--fail)}.csvg .tcap{font-size:11px}
+.csvg .tl{font:11px var(--font-sans);fill:var(--muted-fg)}.csvg .tnote{fill:var(--muted-fg)}.csvg .tcap{font-size:11px}
 .csvg .mkg rect{fill:var(--background);stroke:#71717a}.csvg .mkg text{font:600 11px var(--font-sans);fill:#3f3f46}
 .csvg .mkg.lev rect{fill:var(--primary);stroke:var(--primary)}.csvg .mkg.lev text{fill:var(--primary-fg)}
 .legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--muted-fg);align-items:center}
@@ -1521,7 +1496,7 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .dtable td,.dtable tbody th{padding:10px 16px;border-bottom:1px solid var(--border);vertical-align:top;text-align:left;font-weight:400}
 .dtable .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dtable thead th:first-child{padding-left:16px}
-[aria-labelledby=t-idle] .dtable th{white-space:nowrap}
+[aria-labelledby=t-idle] .dtable th,[aria-labelledby=cmp-h] .dtable tr:not(.grp) th{white-space:nowrap}
 [aria-labelledby=wm] .tgrid{grid-template-columns:minmax(0,1fr)}
 [aria-labelledby=wm] .dtable th:first-child{min-width:130px;overflow-wrap:break-word}
 [aria-labelledby=t-admitted] .dtable td{padding:10px 12px}

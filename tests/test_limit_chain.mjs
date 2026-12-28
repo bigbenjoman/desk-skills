@@ -205,7 +205,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const own = { tool: 'claude', name: 'own', dir: '/own', configDir: '/own' };
   const stalls = [];
   const ctx = { inherits: false, ownLogin: own, repoSub: { login: claudeRow, email: null, source: 'default', from: 'x', fix: 'the row' }, subs, health: {},
-    checkLogin: () => ({ state: 'signed in' }), personStall: (l) => stalls.push(l), sayWait: () => {}, codexReading: () => ({ until: null }), repoCheck: null, noLoginWhy: null };
+    checkLogin: () => ({ state: 'signed in' }), personStall: (l) => stalls.push(l), sayWait: () => {}, codexReading: () => ({ until: null }), noLoginWhy: null };
   const w = await walk(['go']);
   const p = chainPick(ctx, w.pick);
   t('DS-1856 the Go fallback cannot replace the configured coding subscription', p, null);
