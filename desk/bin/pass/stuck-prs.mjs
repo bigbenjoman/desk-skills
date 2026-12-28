@@ -7,7 +7,8 @@
 // its recorded one, else the one open PR whose title or head branch names it, on its branch where it has
 // one) and reads it; one in conflict or red is recorded done on it (batch-state.mjs doneOnPr), as
 // queue.mjs finish and a hand handback record one, so that step lists it and the same pass's fix tries
-// take it (adoptOwnPr). A park is cleared with it, its question kept on needs-you. A triaged ticket
+// take it (adoptOwnPr). A park is cleared with it, its question kept on needs-you until that PR merges
+// (keptPark). A triaged ticket
 // handed to a worker at Stage 4b or later whose own PR is green with a clean verdict at its head is
 // recorded done on it too, so it reaches the merge without a worker slot (routeOf, readyToMerge).
 //
@@ -203,6 +204,18 @@ export function* adoptOwnPr(t, s, read) {
     // pr_status is this read, for the PR status step's own read to keep its red_since (keptStatus).
     record: { state: 'done', park: null, handoff_stage: null, result: { ...(t.result ?? {}), pr: n, summary }, pr_status: st, ...(draft ? { draft_pr: n } : {}), ...branch, ...(t.stuck_pr != null ? { stuck_pr: null } : {}), ...tracker },
     ask };
+}
+
+// Ask `a` as the reconcile step reads it. A park's question kept by adoptOwnPr is `always`: the step closes
+// it once its PR merges whatever the config says. One raised before its PR was kept in `until` takes the PR
+// its text names, given to `record(a, until)`. Any other ask is returned as it is.
+const KEPT_ASK = /^\S+ was (?:parked on|requeued after its park) ".*" when the pass recorded it done on its PR (#\d+) .*: (?:answer|give) it here if it still stands$/;
+export function keptPark(a, record = () => {}) {
+  const pr = KEPT_ASK.exec(String(a?.text ?? ''))?.[1];
+  if (!pr) return a;
+  if (a.until?.length) return { ...a, always: true };
+  record(a, [pr]);
+  return { ...a, until: [pr], always: true };
 }
 
 // The head of each PR the pass read (noteCleanAt) that has a clean review verdict at it, by PR number.
