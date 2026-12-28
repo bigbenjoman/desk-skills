@@ -142,9 +142,10 @@ export function behavioursView() {
 }
 
 // Sets `name` to `want` through `run(args)`, a desk-env run ({ exit, stdout, stderr }), one at a time: in the
-// machine profile, or with `slugs` in each of those repos' configs that reads another value. Each write is
-// read back. -> [{ slug, was, exit, ok, said }], one per write made
-export async function setBehaviour(name, want, slugs, run) {
+// machine profile, or with `slugs` in each of those repos' configs that reads another value, each in that repo's
+// turn (`inTurn(slug, job)`), as another write to its config would lose this one or be lost. Each write is read
+// back. -> [{ slug, was, exit, ok, said }], one per write made
+export async function setBehaviour(name, want, slugs, run, inTurn) {
   const write = async (slug, was) => {
     const r = await run(switchArgs(name, want, slug));
     return { slug, was, exit: r.exit, ...switchResult(name, want, { code: r.exit, out: r.stdout, err: r.stderr }, { slug }) };
@@ -152,9 +153,11 @@ export async function setBehaviour(name, want, slugs, run) {
   if (!slugs) { E.forgetMachineProfile(); return [await write(null, E.machineBehaviour(name).value)]; }
   const out = [];
   for (const { slug, config } of E.configuredRepos(undefined, { tolerant: true }).filter((r) => slugs.includes(r.slug))) {
-    const was = repoValueOf(name, config);
-    if (was === want) continue;
-    try { out.push(await write(slug, was)); } catch (e) { out.push({ slug, was, exit: null, ok: false, said: `Not turned ${want}: ${String(e?.message ?? e).split('\n')[0]}` }); }
+    await inTurn(slug, async () => {
+      const was = repoValueOf(name, config);
+      if (was === want) return;
+      try { out.push(await write(slug, was)); } catch (e) { out.push({ slug, was, exit: null, ok: false, said: `Not turned ${want}: ${String(e?.message ?? e).split('\n')[0]}` }); }
+    });
   }
   return out;
 }

@@ -100,6 +100,22 @@ const no = await put('job-tokens/machine', { value: 'off' });
 delete process.env.DESK_AUTOPILOT_WORKER;
 t('AC13 desk\'s refusal is 409 with its own words, and the value still stored', [no.status, no.results[0].ok, /worker/.test(no.error.message), setting(no.view, 'job-tokens').value, profile('job-tokens')], [409, false, true, 'on', 'on']);
 
+// ---- another write to the same repo's config. Stand-ins for both commands log when each starts and ends.
+const STUBS = join(T, 'stubs'), LOG = join(T, 'order.log');
+mkdirSync(STUBS);
+const logs = (word) => `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(LOG)}, '${word}\\n');\n`;
+writeFileSync(join(STUBS, 'levers.mjs'), `${logs('levers starts')}await new Promise((r) => setTimeout(r, 600));\nappendFileSync(${JSON.stringify(LOG)}, 'levers ends\\n');\n`);
+writeFileSync(join(STUBS, 'desk-env.mjs'), logs('repo set'));
+writeFileSync(LOG, '');
+const order = () => readFileSync(LOG, 'utf8').trim().split('\n');
+process.env.DESK_UI_TEST_BIN = STUBS;
+const levers = callPort(PORT, 'POST', '/api/repos/acme__beta/levers', { headers: { ...signed, ...JSON_TYPE }, body: JSON.stringify({ op: 'decide', lever: 'codex', choice: 'keep' }) });
+for (let i = 0; i < 400 && order()[0] !== 'levers starts'; i++) await new Promise((r) => setTimeout(r, 25));
+await put('slot-candidates/repos', { value: 'off', repos: ['acme__beta'] });
+const ranLevers = (await levers).status;
+delete process.env.DESK_UI_TEST_BIN;
+t('a repo\'s config is written in that repo\'s turn, never beside another write to it', [ranLevers, order()], [200, ['levers starts', 'levers ends', 'repo set']]);
+
 // ---- what a request may ask
 const kept = [files(), readFileSync(MACHINE, 'utf8')];
 const bad = [['nope/machine', { value: 'on' }], ['job-tokens/machine', { value: 'shadow' }], ['job-tokens/machine', { value: 'on', repos: [] }], ['job-tokens/repos', { value: 'on', repos: ALL }],

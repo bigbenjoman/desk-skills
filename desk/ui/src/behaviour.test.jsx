@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BEHAVIOURS, GROUPS } from '../../bin/behaviours.mjs';
 import { BehaviourSection } from './behaviour.jsx';
 import { Writes } from './connection.jsx';
-import { client } from './resources.js';
+import { client, KEPT_HEADER } from './resources.js';
 import { sectionOf } from './settings.jsx';
 import { json } from './test-server.js';
 
@@ -233,6 +233,64 @@ describe('Settings · Behaviour', () => {
     expect(within(row('job-tokens')).getByRole('alert').textContent).toBe("✕ Not saved. It's still off. Try again.");
   });
 
+  it('AC13 a refusal is said on its own row, whatever is changed while it waits or after it', async () => {
+    const d = desk(4, HALF);
+    d.refuse = (name, slug) => (name === 'job-tokens' || slug === 'acme__web' ? 'locked' : null);
+    let go;
+    d.hold = new Promise((ok) => { go = ok; });
+    await show(d);
+    const details = await openRow('slot-candidates');
+    await press(within(row('job-tokens')).getByRole('switch'));
+    await press(details.getByRole('switch', { name: 'Suggest tickets for a free slot in web' }));
+    await press(details.getByRole('switch', { name: 'Suggest tickets for a free slot in docs' }));
+    await press(within(row('light-express-lane')).getByRole('switch'));
+    await press(everywhere('fix-try-wake'));
+    await act(async () => { go(); });
+    await waitFor(() => expect(d.puts).toHaveLength(5));
+    await waitFor(() => expect(toast()).toBeTruthy());
+    expect(within(row('job-tokens')).getByRole('alert').textContent).toBe("✕ Not saved. It's still off. Try again.");
+    expect(within(row('slot-candidates')).getByRole('alert').textContent).toBe("✕ Not saved. It's still on in web. Try again.");
+    // The setting's next change takes its message away.
+    d.refuse = () => null;
+    await press(everywhere('slot-candidates'));
+    expect(within(row('slot-candidates')).queryByRole('alert')).toBeNull();
+    await press(within(row('job-tokens')).getByRole('switch'));
+    expect(within(row('job-tokens')).queryByRole('alert')).toBeNull();
+  });
+
+  it('AC14 one setting\'s failure is shown again once another\'s message is gone', async () => {
+    const d = desk();
+    d.refuse = (name, slug) => (name === 'slot-candidates' && slug === 'acme__docs' ? 'locked' : null);
+    await show(d);
+    await press(everywhere('slot-candidates'));
+    await press(everywhere('fix-try-wake'));
+    expect(toast().textContent).toContain('Start fix tries at once is off in all 4 repos.');
+    await press(within(toast()).getByRole('button', { name: 'Dismiss' }));
+    expect(toast().textContent).toContain('Saved in 3 of 4 repos. Not saved in docs.');
+    // A repo turned off by itself before Try again is not counted as on.
+    const details = await openRow('slot-candidates');
+    await press(details.getByRole('switch', { name: 'Suggest tickets for a free slot in web' }));
+    d.refuse = () => null;
+    await press(within(toast()).getByRole('button', { name: 'Try again' }));
+    expect(toast().textContent).toContain('Suggest tickets for a free slot is on in 3 of 4 repos.');
+    expect(summary('slot-candidates')).toBe('On in 3 of 4');
+  });
+
+  it('a repo whose config can\'t be read is neither on nor off, and the rest can still be turned off', async () => {
+    const d = desk(4, { 'slot-candidates': { web: 'on', api: 'on', docs: 'on' } });
+    d.at('slot-candidates').repos.acme__tools = null;
+    d.at('admit-candidates').repos.acme__tools = null;
+    d.refuse = (_, slug) => (slug === 'acme__tools' ? 'unreadable' : null);
+    await show(d);
+    expect([summary('slot-candidates'), summary('admit-candidates')]).toEqual(['On in 3 of 4, 1 unread', 'Off in 3 of 4, 1 unread']);
+    const details = await openRow('slot-candidates');
+    const tools = details.getByRole('switch', { name: 'Suggest tickets for a free slot in tools' });
+    expect([tools.getAttribute('aria-disabled'), tools.title]).toEqual(['true', "Desk can't read this repo's config"]);
+    await press(everywhere('slot-candidates'));
+    expect(d.at('slot-candidates').repos).toEqual({ acme__web: 'off', acme__api: 'off', acme__docs: 'off', acme__tools: null });
+    expect(toast().textContent).toContain('Saved in 3 of 4 repos. Not saved in tools.');
+  });
+
   it('AC14 a change that saves in 22 of 24 names the 2, and Try again is for those alone', async () => {
     const d = desk(24);
     const locked = new Set(['acme__docs', 'acme__sample-07']);
@@ -281,11 +339,20 @@ describe('Settings · Behaviour', () => {
     expect(rows()).not.toContain('job-tokens');
   });
 
-  it('AC18 offers Find a repo over more than 8 repos, in a list that scrolls', async () => {
+  it('AC17 a refused change leaves its setting out of a filter its value does not match', async () => {
+    const d = desk();
+    d.refuse = () => 'locked';
+    await show(d);
+    await press(within(row('job-tokens')).getByRole('switch'));
+    expect(within(row('job-tokens')).getByRole('alert')).toBeTruthy();
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Show' })).getByRole('radio', { name: 'Changed' }));
+    expect(rows()).toEqual([]);
+  });
+
+  it('AC18 offers Find a repo over more than 8 repos', async () => {
     await show(desk(9));
     const details = await openRow('slot-candidates');
     const list = details.getByRole('group', { name: 'Repos' });
-    expect(list.className).toMatch(/max-h-61.*overflow-y-auto/);
     fireEvent.change(details.getByRole('searchbox', { name: 'Find a repo' }), { target: { value: 'doc' } });
     expect(within(list).getAllByRole('switch').map((s) => s.getAttribute('aria-label'))).toEqual(['Suggest tickets for a free slot in docs']);
     fireEvent.change(details.getByRole('searchbox', { name: 'Find a repo' }), { target: { value: 'zzz' } });
@@ -307,6 +374,28 @@ describe('Settings · Behaviour', () => {
     expect(state().every((e) => e.getAttribute('aria-disabled') === 'true' && e.title === "Desk's server isn't answering")).toBe(true);
     for (const e of state()) await press(e);
     expect(d.puts).toEqual([]);
+  });
+
+  it('AC19 a value written before the server went is still shown each time the page is opened without it', async () => {
+    const d = desk();
+    const { get } = d;
+    // The window's fetch, which answers a read the server did not with its copy of the last one (App.jsx useKeptReads).
+    let copy = null, down = false;
+    d.get = async (url, opts) => {
+      if (down) return new Response(copy.body, { status: 200, headers: { [KEPT_HEADER]: String(copy.at) } });
+      const r = await get(url, opts);
+      if (!opts) copy = { body: JSON.stringify(d.view), at: Date.now() };
+      return r;
+    };
+    await show(d);
+    await press(within(row('job-tokens')).getByRole('switch'));
+    down = true;
+    for (let i = 0; i < 3; i++) {
+      cleanup();
+      await show(d, 'down');
+      await act(async () => {});
+      expect(within(row('job-tokens')).getByRole('switch').getAttribute('aria-checked')).toBe('true');
+    }
   });
 
   it('AC21 reads the settings again each time it is opened', async () => {

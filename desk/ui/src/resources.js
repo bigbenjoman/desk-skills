@@ -131,7 +131,7 @@ export function useResource(get, url, again, { keep = false, fresh = 0, read = r
   now.current = get;
   const q = useQuery({
     queryKey: [url],
-    queryFn: url ? () => read(now.current, url) : skipToken,
+    queryFn: url ? async () => notOlder(url, await read(now.current, url)) : skipToken,
     placeholderData: keep ? keepPreviousData : undefined,
     staleTime: fresh,
   }, client);
@@ -182,10 +182,15 @@ export function readAgain(url) {
 export const savedBody = (url, c = client) => { const d = c.getQueryData([url]); return d?.ok ? d.body : null; };
 export const remember = (url, body, c = client) => c.setQueryData([url], { ok: true, body, at: started });
 // remember for a write's answer that holds `url`'s new body: a read of it already out may predate the write,
-// so it is dropped first.
+// so it is dropped first. `wroteAt` says when, as the window's kept copy of the last read does not have it.
 export async function replaceHeld(url, body) {
   await client.cancelQueries({ queryKey: [url], exact: true });
-  remember(url, body);
+  client.setQueryData([url], { ok: true, body, at: started, wroteAt: Date.now() });
+}
+// A read's answer `d`, or what a write left for `url` where `d` is a kept copy read before that write.
+function notOlder(url, d) {
+  const held = d.kept ? client.getQueryData([url]) : null;
+  return held?.wroteAt >= d.readAt ? { ...held, kept: true, readAt: held.wroteAt } : d;
 }
 // remember for a screen that read `url` itself: the body of its answer `r`, never saved when the window's
 // fetch gave it from its kept copy (KEPT_HEADER), as readUrl's answers are not.

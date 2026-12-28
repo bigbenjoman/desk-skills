@@ -2521,7 +2521,8 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
     }
     let ran, view;
     try {
-      [ran, view] = await inLane(SUBS_LANE, async () => [await S.setBehaviour(name, body.value, slugs, (args) => deskEnvRun(path, args)), S.behavioursView()]);
+      // A repo's lane is taken inside this one, and nothing holding a repo's lane waits for this one.
+      [ran, view] = await inLane(SUBS_LANE, async () => [await S.setBehaviour(name, body.value, slugs, (args) => deskEnvRun(path, args), inLane), S.behavioursView()]);
     } catch (e) { console.error(`desk-ui: ${name}: ${e.message}`); return refuse(res, 500, 'write', "Could not run desk's command; see the server log."); }
     const failed = ran.filter((r) => !r.ok);
     const status = !failed.length ? 200 : failed.every((r) => r.exit === 0 || SUB_STATUS[r.exit]) ? 409 : 500;

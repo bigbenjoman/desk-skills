@@ -54,7 +54,7 @@ and limits, so a change must never quietly change how someone else's desk behave
   that set the setting itself keeps its value.
 
 For example, a new `quiet-merges` setting ships as
-`{ name: 'quiet-merges', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: true, what: '…' }`
+`{ name: 'quiet-merges', where: 'repo', label: 'Quiet merges', short: '…', shipped: '2026-12-01', default: 'off', isNew: true, what: '…' }`
 with an on/off row in the config template. On an early computer, `desk-env get quiet-merges` reads
 `on`; on a stable one it reads as unset, which is off, until a repo sets it.
 

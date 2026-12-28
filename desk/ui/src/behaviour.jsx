@@ -7,9 +7,9 @@ import { useRead, useWritesBlocked } from './connection.jsx';
 import { Icon } from './icons.jsx';
 import { Hold, ResourceStamp, useDelay } from './loading.jsx';
 import { readAgain, replaceHeld } from './resources.js';
-import { GROUP_TITLE, Saved, Unread, useSaved } from './settings-parts.jsx';
+import { GROUP_TITLE, Radios, Saved, Unread, useSaved } from './settings-parts.jsx';
 import { Button, Switch, Toast } from './system.jsx';
-import { capital, listed } from './words.js';
+import { listed } from './words.js';
 
 const VIEW_URL = '/api/settings/behaviours';
 const UNDO_MS = 10_000;
@@ -17,6 +17,12 @@ const UNDO_MS = 10_000;
 const FEW_REPOS = 8;
 const FILTERS = ['All', 'On', 'Off', 'Changed'];
 const DOWN = "Desk's server isn't answering";
+const UNREAD = "Desk can't read this repo's config";
+// The setting a change's id is for: `<name>` in the machine profile, `<name>@<slug>` in one repo's config and
+// `<name>@` in every repo's.
+const nameIn = (id) => id.split('@')[0];
+// A setting's value as the server last read it, with no change still running: null where a repo's can't be read.
+const stored = (s, slug = null) => (slug ? s.repos[slug] : s.value);
 const BOX = 'rounded-md border border-input bg-background text-[13px] placeholder:text-muted-fg';
 const LIST = 'flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-subtle';
 const SMALL = 'text-[12.5px] leading-[18px]';
@@ -42,8 +48,8 @@ function useBehaviours(get) {
   const [asked, setAsked] = useState({});
   const line = useRef(Promise.resolve());
   const key = (name, slug) => (slug ? `${name}@${slug}` : name);
-  const valueOf = (s, slug = null) => asked[key(s.name, slug)]?.value ?? (slug ? s.repos[slug] : s.value);
-  const waiting = (s) => Object.keys(asked).some((k) => k.split('@')[0] === s.name);
+  const valueOf = (s, slug = null) => asked[key(s.name, slug)]?.value ?? stored(s, slug);
+  const waiting = (s) => Object.keys(asked).some((k) => nameIn(k) === s.name);
   const write = (s, value, slugs = null) => {
     const keys = slugs ? slugs.map((slug) => key(s.name, slug)) : [s.name];
     const mark = {};
@@ -61,33 +67,24 @@ function useBehaviours(get) {
   return { data: read?.body ?? null, failed: !!read?.error, valueOf, waiting, write };
 }
 
-function Radios({ label, options, value, onPick, locked = false, title }) {
-  return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-border bg-muted p-0.5">
-      {options.map((o) => (
-        <button key={o} type="button" role="radio" aria-checked={o === value} aria-disabled={locked || undefined} title={title} onClick={locked ? undefined : () => onPick(o)}
-          className={`h-7 rounded-[5px] px-3 text-[13px] ${o === value ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'} ${locked ? 'cursor-not-allowed opacity-60' : ''}`}>{capital(o)}</button>
-      ))}
-    </div>
-  );
-}
-
 // Beside a setting whose change is still running after a second: one over many repos writes each in turn.
 function Saving() {
   return useDelay(true, 1000) ? <span role="status" className="shrink-0 text-[12.5px] text-muted-fg">Saving…</span> : null;
 }
 
 // A setting's row: the switch changes it, and a press anywhere else on the row opens or closes its details.
-function Row({ s, short, control, note, saving, where, refused, summary = null, open, onToggle, children }) {
+// `saved` is the change just saved, { id, where } with every result in `notes`, and `refused` each one that was
+// not, { id, why, text }.
+function Row({ s, short, control, notes, saved, saving, refused, summary = null, open, onToggle, children }) {
   return (
     <div data-setting={s.name}>
       <div data-row-head="" onClick={(e) => { if (!e.target.closest('[data-control]')) onToggle(); }}
         className="group relative flex items-start gap-3 py-2.5 pr-2 pl-4 hover:bg-muted">
         <span data-control="" className="flex">{control}</span>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex items-center gap-2"><span className="text-[13.5px]">{s.label}</span>{note?.ok && <Saved of={note} id={note.id} where={where} className="shrink-0" />}{saving && <Saving />}</span>
+          <span className="flex items-center gap-2"><span className="text-[13.5px]">{s.label}</span>{saved && <Saved of={notes} id={saved.id} where={saved.where} className="shrink-0" />}{saving && <Saving />}</span>
           <span className={`${SMALL} text-muted-fg`}>{short}</span>
-          {note && !note.ok && <span role="alert" title={note.why ?? undefined} className={`${SMALL} text-fail`}><span aria-hidden="true">✕ </span>{refused}</span>}
+          {refused.map((r) => <span key={r.id} role="alert" title={r.why ?? undefined} className={`${SMALL} text-fail`}><span aria-hidden="true">✕ </span>{r.text}</span>)}
         </span>
         {summary && <span data-summary="" className="shrink-0 text-[12.5px] leading-5 text-muted-fg tabular-nums">{summary}</span>}
         <button type="button" aria-expanded={open} aria-label={`Details of ${s.label}`} title="Details"
@@ -125,11 +122,15 @@ function RepoList({ repos, cell }) {
     <div className="flex flex-col gap-2">
       {repos.length > FEW_REPOS && <input type="search" aria-label="Find a repo" placeholder="Find a repo" value={q} onChange={(e) => setQ(e.target.value)} className={`${BOX} h-7.5 w-55 px-2.5`} />}
       <div role="group" aria-label="Repos" className="grid max-h-61 grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-4 overflow-y-auto p-0.5">
-        {shown.map((r) => (
-          <div key={r.slug} data-repo={r.slug} className="flex h-8 items-center gap-2.5 text-[13px]">
-            <Switch {...cell(r)} /><span className="min-w-0 truncate" title={r.name}>{r.name}</span>
-          </div>
-        ))}
+        {shown.map((r) => {
+          const { unread, ...props } = cell(r);
+          return (
+            <div key={r.slug} data-repo={r.slug} className="flex h-8 items-center gap-2.5 text-[13px]">
+              <Switch {...props} /><span className="min-w-0 truncate" title={r.name}>{r.name}</span>
+              {unread && <span className="shrink-0 text-[12.5px] text-muted-fg">unread</span>}
+            </div>
+          );
+        })}
       </div>
       {!shown.length && <span className="text-[13px] text-muted-fg">No repo matches.</span>}
     </div>
@@ -155,12 +156,14 @@ function Loading() {
 
 export function BehaviourSection({ get }) {
   const { data, failed, valueOf, waiting, write } = useBehaviours(get);
-  const [note, save, clearNote] = useSaved();
-  const [toast, setToast] = useState(null);
+  const [notes, save, clearNotes] = useSaved();
+  // The messages of all-repos changes, { name, text, failed, onUndo, onRetry }, the newest last and shown.
+  const [toasts, setToasts] = useState([]);
   const [q, setQ] = useState('');
   const [show, setShow] = useState('All');
   const [scope, setScope] = useState('');
   const [open, setOpen] = useState({});
+  const toast = toasts.at(-1);
   const locked = !!useWritesBlocked();
   const title = locked ? DOWN : undefined;
 
@@ -169,64 +172,83 @@ export function BehaviourSection({ get }) {
   const nameOf = (slug) => repos.find((r) => r.slug === slug)?.name ?? slug;
   // The one repo the page is about: the one Show names, or the only one there is.
   const one = total === 1 ? repos[0] : repos.find((r) => r.slug === scope) ?? null;
-  const countOn = (s) => repos.filter((r) => valueOf(s, r.slug) === 'on').length;
-  const countText = (s) => { const on = countOn(s); return on === total ? `On in all ${total}` : on ? `On in ${on} of ${total}` : `Off in all ${total}`; };
+  // How many repos a setting is on in and how many could be read, their values from `of` (valueOf or stored).
+  const counts = (s, of = valueOf) => { const vs = repos.map((r) => of(s, r.slug)).filter((v) => v != null); return { on: vs.filter((v) => v === 'on').length, read: vs.length }; };
+  const countText = (s, of) => {
+    const { on, read } = counts(s, of);
+    if (!read && total) return `Unread in all ${total}`;
+    if (read < total) return `${on ? `On in ${on}` : `Off in ${read}`} of ${total}, ${total - read} unread`;
+    return !on ? `Off in all ${total}` : on === total ? `On in all ${total}` : `On in ${on} of ${total}`;
+  };
 
   // One switch flipped, in the machine profile or, with `slug`, in one repo's config.
-  const set = (s, value, slug = null) => save(slug ? `${s.name}@${slug}` : s.name, write(s, value, slug ? [slug] : null).then((a) => a.ok || { why: a.why ?? 'The change was refused.' }));
+  const set = (s, value, slug = null) => save(slug ? `${s.name}@${slug}` : s.name, write(s, value, slug ? [slug] : null).then((a) => a.ok || refusalOf(a.why, value)));
+  const refusalOf = (why, want) => ({ why: why ?? 'The change was refused.', want });
   const flipped = (s, slug = null) => (valueOf(s, slug) === 'on' ? 'off' : 'on');
-  const cell = (s, slug, label) => ({ on: valueOf(s, slug) === 'on', locked, title, label, onFlip: () => set(s, flipped(s, slug), slug) });
+  const cell = (s, slug, label) => {
+    const unread = valueOf(s, slug) == null;
+    return { on: valueOf(s, slug) === 'on', locked: locked || unread, unread, title: title ?? (unread ? UNREAD : undefined), label, onFlip: () => set(s, flipped(s, slug), slug) };
+  };
 
+  // A change of a setting takes away its own last message and any that only said another saved: another's
+  // failure stays, to be shown again after this one's.
+  const dropToasts = (name, next = []) => setToasts((was) => [...was.filter((t) => t.failed && t.name !== name), ...next]);
+  const say = (s, toast) => dropToasts(s.name, [{ name: s.name, ...toast }]);
   // `value` in every repo of `slugs`. `changed` holds the repos earlier tries of the same change wrote, for Undo.
   const setAll = async (s, value, slugs = repos.map((r) => r.slug), changed = []) => {
-    setToast(null);
-    clearNote();
-    const { results, why } = await write(s, value, slugs);
-    const wrote = [...changed, ...(results ?? []).filter((r) => r.ok).map((r) => r.slug)];
+    dropToasts(s.name);
+    clearNotes((id) => nameIn(id) === s.name);
+    const { results, view, why } = await write(s, value, slugs);
+    const wrote = [...changed, ...(results ?? []).filter((r) => r.ok && r.was != null).map((r) => r.slug)];
     const missed = results ? results.filter((r) => !r.ok).map((r) => r.slug) : slugs;
     if (!missed.length) {
-      setToast({ text: `${s.label} is ${value} in all ${total} repos.`, onUndo: wrote.length ? () => undo(s, value === 'on' ? 'off' : 'on', wrote) : null });
-    } else if (!results || !wrote.length) save(`${s.name}@`, { why: why ?? 'The change was refused.' });
-    else setToast({ text: partly(total, missed), failed: true, onRetry: () => setAll(s, value, missed, wrote) });
+      // A repo changed by itself between two tries may read another value again.
+      const now = Object.values(view?.settings.find((x) => x.name === s.name)?.repos ?? {});
+      const there = now.filter((v) => v === value).length;
+      say(s, { text: `${s.label} is ${value} in ${there === now.length ? `all ${total}` : `${there} of ${total}`} repos.`, onUndo: wrote.length ? () => undo(s, value === 'on' ? 'off' : 'on', wrote) : null });
+    } else if (!results || !wrote.length) save(`${s.name}@`, refusalOf(why, value));
+    else say(s, { text: partly(total, missed), failed: true, onRetry: () => setAll(s, value, missed, wrote) });
   };
   // Only repos that read the other value were written, so each read `value` before.
   const undo = async (s, value, slugs, of = slugs.length) => {
-    setToast(null);
+    dropToasts(s.name);
     const { results } = await write(s, value, slugs);
     const missed = results ? results.filter((r) => !r.ok).map((r) => r.slug) : slugs;
-    if (missed.length) setToast({ text: partly(of, missed), failed: true, onRetry: () => undo(s, value, missed, of) });
+    if (missed.length) say(s, { text: partly(of, missed), failed: true, onRetry: () => undo(s, value, missed, of) });
   };
   const partly = (of, missed) => `Saved in ${of - missed.length} of ${of} repos. Not saved in ${listed(missed.map(nameOf))}.`;
 
-  // What a refused change left, from the note's id: a machine value, one repo's, or every repo's.
-  const refusedText = (s) => {
-    const [, slug] = note.id.split('@');
-    const still = slug === '' ? countText(s).replace(/^O/, 'o')
-      : slug ? `${valueOf(s, slug) ?? 'unread'}${one?.slug === slug ? '' : ` in ${nameOf(slug)}`}`
-        : `${valueOf(s)}${s.repos ? ' for repos that leave it unset' : ''}`;
-    return `Not saved. It's still ${still}. Try again.`;
-  };
+  // The refused changes of `s` that what is stored still differs from, each with what it left.
+  const refusals = (s, mine) => mine.filter((n) => !n.ok).flatMap((n) => {
+    const [, slug] = n.id.split('@');
+    if ((slug === '' ? repos.map((r) => stored(s, r.slug)) : [stored(s, slug)]).every((v) => v === n.want)) return [];
+    const still = slug === '' ? countText(s, stored).replace(/^./, (c) => c.toLowerCase())
+      : slug ? `${stored(s, slug) ?? 'unread'}${one?.slug === slug ? '' : ` in ${nameOf(slug)}`}`
+        : `${stored(s)}${s.repos ? ' for repos that leave it unset' : ''}`;
+    return [{ id: n.id, why: n.why, text: `Not saved. It's still ${still}. Try again.` }];
+  });
 
   const word = q.trim().toLowerCase();
-  const values = (s) => (s.repos ? (one ? [one] : repos).map((r) => valueOf(s, r.slug)) : [valueOf(s)]);
+  const values = (s) => (s.repos ? (one ? [one] : repos).map((r) => valueOf(s, r.slug)).filter((v) => v != null) : [valueOf(s)]);
   const picked = (s) => show === 'All' || (show === 'Changed' ? values(s).some((v) => v !== s.default) : values(s).includes(show.toLowerCase()));
-  // A row whose change is running, or was just answered, stays to say so when the filter no longer takes it.
-  const busy = (s) => waiting(s) || note?.id.split('@')[0] === s.name;
+  const notesOf = (s) => Object.values(notes).filter((n) => nameIn(n.id) === s.name);
+  // A row whose change is running, or was just saved, stays to say so when the filter no longer takes it. A
+  // refused one reads as it did before, so the filter takes it as it did.
+  const busy = (s) => waiting(s) || notesOf(s).some((n) => n.ok);
   const list = (data?.settings ?? []).filter((s) => (!word || `${s.label}\n${s.short}\n${s.name}`.toLowerCase().includes(word)) && (picked(s) || busy(s)));
   const row = (s) => {
-    const mine = note?.id.split('@')[0] === s.name ? note : null;
-    const slug = mine?.id.split('@')[1];
-    return { s, note: mine, saving: waiting(s), where: slug ? ` in ${nameOf(slug)}` : '', refused: mine && !mine.ok ? refusedText(s) : null,
+    const mine = notesOf(s), saved = mine.findLast((n) => n.ok), slug = saved?.id.split('@')[1];
+    return { s, notes, saved: saved ? { id: saved.id, where: slug ? ` in ${nameOf(slug)}` : '' } : null, saving: waiting(s), refused: refusals(s, mine),
       open: !!open[s.name], onToggle: () => setOpen((was) => ({ ...was, [s.name]: !was[s.name] })) };
   };
 
   const repoRow = (s) => {
-    const on = countOn(s), all = total > 0 && on === total;
+    const { on, read } = counts(s), all = read > 0 && on === read;
     const main = one ? <Switch {...cell(s, one.slug, `${s.label} in ${one.name}`)} className={ROOMY} />
-      : <Switch role="checkbox" on={all ? true : on ? 'mixed' : false} locked={locked || !total} label={`${s.label} in all repos`} title={title ?? `Turn ${all ? 'off' : 'on'} in all ${total} repos`}
+      : <Switch role="checkbox" on={all ? true : on ? 'mixed' : false} locked={locked || !read} label={`${s.label} in all repos`} title={title ?? `Turn ${all ? 'off' : 'on'} in all ${total} repos`}
         className={ROOMY} onFlip={() => setAll(s, all ? 'off' : 'on')} />;
     return (
-      <Row key={s.name} {...row(s)} short={s.short} control={main} summary={one ? null : countText(s)}>
+      <Row key={s.name} {...row(s)} short={s.short} control={main} summary={!one ? countText(s) : valueOf(s, one.slug) == null ? 'Unread' : null}>
         <RepoList repos={repos} cell={(r) => cell(s, r.slug, `${s.label} in ${r.name}`)} />
         <div className="flex items-start gap-3 rounded-md border border-border px-3 py-2.5">
           <Switch {...cell(s, null, `${s.label}, for repos that leave it unset`)} />
@@ -305,7 +327,7 @@ export function BehaviourSection({ get }) {
           {list.length > 0 && <p className={`pb-2 ${SMALL} text-muted-fg`}>Each change keeps the file's previous copy as .bak.</p>}
         </>
       )}
-      <Toast text={toast?.text} failed={toast?.failed} ms={toast?.failed ? 0 : UNDO_MS} onUndo={toast?.onUndo} onRetry={toast?.onRetry} onDismiss={() => setToast(null)} />
+      <Toast text={toast?.text} failed={toast?.failed} ms={toast?.failed ? 0 : UNDO_MS} onUndo={toast?.onUndo} onRetry={toast?.onRetry} onDismiss={() => setToasts((was) => was.slice(0, -1))} />
     </>
   );
 }

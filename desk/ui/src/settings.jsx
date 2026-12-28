@@ -8,9 +8,9 @@ import { Hold, repoCount, ResourceStamp } from './loading.jsx';
 import { DENSITIES, PLACES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
 import { useRead as useServerRead } from './connection.jsx';
 import { fullName } from './frame.jsx';
-import { GROUP_TITLE, Saved, Unread, useSaved } from './settings-parts.jsx';
+import { GROUP_TITLE, Radios, Saved, Unread, useSaved } from './settings-parts.jsx';
 import { Button, clock, dayClock as day, Switch } from './system.jsx';
-import { capital, plural, short } from './words.js';
+import { plural, short } from './words.js';
 
 // One read of a settings route: { data, failed }, read again when `url` changes (connection.jsx useRead).
 function useRead(get, url) {
@@ -55,12 +55,7 @@ function Choice({ label, value, options, onPick, names = {} }) {
   return (
     <div className="flex items-center gap-4 px-4 py-3">
       <span id={id} className="w-32 text-[13px] font-medium">{label}</span>
-      <div role="radiogroup" aria-labelledby={id} className="inline-flex rounded-md border border-border bg-muted p-0.5">
-        {options.map((o) => (
-          <button key={o} type="button" role="radio" aria-checked={o === value} onClick={() => pick(o)}
-            className={`h-7 rounded-[5px] px-3 text-[13px] ${o === value ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{names[o] ?? capital(o)}</button>
-        ))}
-      </div>
+      <Radios labelledby={id} options={options} names={names} value={value} onPick={pick} />
       <Saved of={saved} id={label} className="" />
     </div>
   );
