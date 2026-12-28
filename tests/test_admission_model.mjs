@@ -143,6 +143,10 @@ t('AC5 with the evidence there codex is set', [levers('decide', 'widgets', LEVER
 {
   const runsAt = () => cli('status').stdout.split('\n')[0];
   t('AC5 and admission runs at codex', runsAt(), `${LEVER}: codex`);
+  const whole = log();
+  writeFileSync(logFile(SLUG), `${whole}not json\n`);
+  t('DS-2061 a lever log with a line that does not parse runs at config, saying why', /^admission-model: config \(.*could not be read \(line \d+ of its lever log does not parse\)/.test(runsAt()), true);
+  writeFileSync(logFile(SLUG), whole);
   configure('gpt-6.1-sol');
   t('AC3 a finder model changed after that has no pairs, so admission runs as paired, saying why', /^admission-model: paired \(.*no longer stands: 0 of 40 complete scope pairs on gpt-6\.1-sol/.test(runsAt()), true);
   configure('gpt-6.2-astra');
