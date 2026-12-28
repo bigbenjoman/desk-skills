@@ -16,6 +16,7 @@ import { SHIM_DIR } from '../desk/bin/gh-calls.mjs';
 import { LEDGER_BEGIN } from '../desk/bin/ledger.mjs';
 import { ACCEPT_TEXT } from '../desk/bin/accept-gaps.mjs';
 import { commentBody, handBody } from '../desk/bin/feedback-options.mjs';
+import { remind } from '../desk/bin/needs-you-waiting.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -223,17 +224,23 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
   const FINDING = { body: true, text: 'ben\'s review: "the guard is missing"' };
   Object.assign(built, { 'acceptance of a finding as built through desk-needs-you': commentBody(FINDING, ACCEPT_TEXT),
     'hand-off of review feedback through desk-needs-you': handBody('carol', 701, [FINDING]), 'hand-off of changes requested through desk-needs-you': handBody('carol', 701, []) });
+  // Its reminder to a reviewer who has not answered, as it is posted.
+  const waits = { slug: 'acme__remind', batch: null, stateDir: scratch('desk-remind-') };
+  remind({ r: waits, person: 'Carol', requests: [{ r: waits, id: '#701', pr: 701, login: 'carol', name: 'Carol', at: '2026-12-01T09:00:00Z', reminded: null }] },
+    { say: (ok, line) => ({ ok, line }), reads: { pr: () => ({ v: { state: 'OPEN', reviewRequests: [{ login: 'carol' }] } }), gh: (args) => { built['reminder to a reviewer through desk-needs-you'] = args.at(-1); return { ok: true, out: '' }; } } });
+  t('desk-needs-you\'s reminder is posted, naming the reviewer', String(built['reminder to a reviewer through desk-needs-you']).startsWith('@carol, a reminder: PR #701 '), true);
   for (const [what, body] of Object.entries(built)) t(`AC2 desk's ${what} after a silent redraft is no reason`, ask({}, silentBy, [later(body)]), null);
   t('DS-1521 a reply the person posts through desk-needs-you is their reason', ask({}, silentBy, [later(commentBody(FINDING, 'Back to draft: the guard goes first'))])?.why, commentBody(FINDING, 'Back to draft: the guard goes first'));
   t('AC2 a person quoting one of desk\'s posts above their reason is read', ask({}, silentBy, [later(`> ${GRANTED}\n\nNo: back to draft, AC2 is not met`)])?.why, `> ${GRANTED}\n\nNo: back to draft, AC2 is not met`);
   // Every place desk's own code posts a PR comment. A new one is a new kind of desk post: make redraftAsk
   // know it as desk's (undraft.mjs deskPost) and prove it above before counting it here. pass.mjs's are the
   // gap acceptance, the undraft comment and the follow-step comment, which goes on a merged PR only;
-  // feedback-options.mjs's are desk-needs-you's reply or acceptance with no thread, and its hand-off.
+  // feedback-options.mjs's are desk-needs-you's reply or acceptance with no thread, and its hand-off;
+  // needs-you-waiting.mjs's is its reminder to a reviewer.
   const BIN = fileURLToPath(new URL('../desk/bin/', import.meta.url));
   const posts = Object.fromEntries(readdirSync(BIN, { recursive: true }).filter((f) => /\.(mjs|sh)$/.test(f)).sort()
     .map((f) => [f, (readFileSync(join(BIN, f), 'utf8').match(/\['pr', 'comment'|gh pr comment "\$/g) ?? []).length]).filter(([, n]) => n));
-  t('AC2 desk\'s own code posts PR comments from these places only', j(posts), j({ 'feedback-options.mjs': 2, 'ledger.mjs': 1, 'merge-driver.sh': 1, 'needs-you.mjs': 1, 'pass.mjs': 3 }));
+  t('AC2 desk\'s own code posts PR comments from these places only', j(posts), j({ 'feedback-options.mjs': 2, 'ledger.mjs': 1, 'merge-driver.sh': 1, 'needs-you-waiting.mjs': 1, 'needs-you.mjs': 1, 'pass.mjs': 3 }));
   // A cloud ticket's session runs outside desk's gh wrapper and writes as the login that opened its PR.
   const cloud = ticket({ location: 'cloud', cloud: { pr: 701, opener: 'cloud-session' } });
   const sessionSaid = later('I took the narrower fix and pushed it.', 'cloud-session');

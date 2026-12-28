@@ -1028,7 +1028,7 @@ export const outOfReviewTries = (t, head) => !!head && t?.stuck?.head === head &
 // `[id]` or `(shop)` is not another file's, and its claim, the text with the markup, `F1 ·` label,
 // severity, that file:line, the seat in brackets after it and spacing taken out.
 const AT = /[\w./\-[\]()]+:\d+/;
-const firstAt = (text) => AT.exec(text)?.[0].replace(/^\((?![^)]*\))/, '') ?? null;
+export const firstAt = (text) => AT.exec(text)?.[0].replace(/^\((?![^)]*\))/, '') ?? null;
 const plain = (text) => String(text).replace(/[`*]/g, '').replace(AT, '').replace(/^[\s>-]*(F\d+\s*·\s*)?(P[0-3]\b[:\s·—-]*)?(\([^)]*\)\s*)?/, '').replace(/\s+/g, ' ').trim().toLowerCase();
 // The same finding ({ text, claim }): the same file:line and the same claim, so one at a new line is a
 // new finding. The claim is the text's, else the `claim` reviewFindings read after it; one with

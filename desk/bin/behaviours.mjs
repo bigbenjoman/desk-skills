@@ -46,6 +46,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'a cloud session starts with --permission-mode auto, so it runs in Auto rather than Accept edits; turn it off to start them in the default mode' },
   { name: 'gap-places', where: 'repo', shipped: '2026-12-27', default: 'on', isNew: false,
     what: 'a review gap that covers many places carries the search and every place found, and the fix worker\'s brief quotes them, so one fix settles the criterion; turn it off for reviews and briefs as they were' },
+  { name: 'fix-try-wake', where: 'repo', shipped: '2026-12-27', default: 'on', isNew: false,
+    what: 'a pass that ends with a fix try waiting for a worker wakes its own batch at once; turn it off to leave the try to the next timed pass' },
   // opt-in: 2026-12-09 desk (DS-1463): its go runs the repo's production promotion, which each repo opts into itself, so no channel turns it on
   { name: 'promotion-standing-item', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: false,
     what: 'one standing production promotion item per repo while main is ahead and green, whose go runs §4 Promotion command for exactly the SHA it showed' },
