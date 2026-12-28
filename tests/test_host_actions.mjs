@@ -1,6 +1,6 @@
 // suite: host-actions (§4 Host actions: the handler registry, its config row, and how the pass runs a request)
 // layer: L2
-// budget: 120 DS-2003 (about 25 installs, each through answer.mjs, queue.mjs and git; 75 measured on a Mac)
+// budget: 200 DS-2003 (about 35 installs, each through answer.mjs, queue.mjs and git, four through needs-you.mjs; 170 measured on a loaded Mac)
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
