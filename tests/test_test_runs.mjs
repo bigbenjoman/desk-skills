@@ -204,9 +204,9 @@ await thirdDone;
   TR.queued({ pid: 4, cls: 'test', ticket: 'Q-4', run: what, now: T0, dir });
   TR.closed({ wrapper: 4, outcome: 'gave-up', keepsPlace: true, now: T0, dir });
   t('one that keeps its place for its ticket\'s resume is not kept', readSkips(dir).some((x) => x.ticket === 'Q-4'), false);
-  const later = T0 + 160 * 24 * 60 * MIN;
-  logClosed({ ticket: 'Q-5', run: what, cls: 'test', outcome: 'gave-up' }, { now: later, dir });
-  t('a new month\'s file drops those over four months old', readdirSync(join(dir, 'test-skips')), [`${iso(later).slice(0, 7)}.jsonl`]);
+  // November's file, as March begins and then April.
+  const kept = (day) => { logClosed({ ticket: 'Q-5', run: what, cls: 'test', outcome: 'gave-up' }, { now: Date.parse(`${day}T00:00:00Z`), dir }); return readdirSync(join(dir, 'test-skips')).sort(); };
+  t('a new month\'s file drops those over four months old', [kept('2027-03-01'), kept('2027-04-01')], [['2026-11.jsonl', '2027-03.jsonl'], ['2027-03.jsonl', '2027-04.jsonl']]);
 
   const g = (suites, o = {}) => ({ dir: '.', cmd: 'run', suites, ...o });
   t('a give-up is made good by its suites run by name, together or apart, or by a run of the same command or of every suite, in its directory',

@@ -18,17 +18,17 @@ import { execFile, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { addMonths, monthOf } from './day-keys.mjs';
 import * as E from './desk-env.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 
 // The classes that run test suites: a typecheck or a lint that gave up is logged, and counts for nothing.
 export const SUITE_CLASSES = Object.freeze(['test', 'light']);
-// A month's file is dropped once this many later months have begun: past any gate's window, extended.
+// How many whole months are kept beside the current one: past any gate's window, extended.
 const KEEP_MONTHS = 4;
 
 const skipsDir = (dir) => join(dir, 'test-skips');
-const MONTH = /^(\d{4})-(\d{2})\.jsonl$/;
-const monthNo = (y, m) => Number(y) * 12 + Number(m);
+const MONTH = /^\d{4}-\d{2}\.jsonl$/;
 
 // ---- what a run runs ---------------------------------------------------------------------------------
 const TEST_FILE = /^(?:\S*\/)?(?:test_[^/\s]+|[^/\s]+(?:_test|[._-](?:test|spec)))\.[A-Za-z0-9]+$/;
@@ -97,18 +97,15 @@ export function logClosed(rec, { now = Date.now(), dir }) {
     const ran = rec.outcome === 'exited' && [0, 1].includes(rec.code) && SUITE_CLASSES.includes(rec.cls);
     if (!waited && !ran) return;
     const at = new Date(now).toISOString();
-    const file = join(skipsDir(dir), `${at.slice(0, 7)}.jsonl`); // cut-ok: a date's month
+    const file = join(skipsDir(dir), `${monthOf(at)}.jsonl`);
     if (!existsSync(file)) { mkdirSync(dirname(file), { recursive: true }); prune(now, dir); }
     appendFileSync(file, `${JSON.stringify({ at, kind: ran ? 'ran' : 'gave-up', cls: rec.cls, ticket: rec.ticket, ...rec.run })}\n`);
   } catch { /* not logged */ }
 }
 const months = (dir) => { try { return readdirSync(skipsDir(dir)).filter((n) => MONTH.test(n)).sort(); } catch { return []; } };
 function prune(now, dir) {
-  const d = new Date(now), current = monthNo(d.getUTCFullYear(), d.getUTCMonth() + 1);
-  for (const n of months(dir)) {
-    const [, y, m] = MONTH.exec(n);
-    if (current - monthNo(y, m) > KEEP_MONTHS) try { unlinkSync(join(skipsDir(dir), n)); } catch { /* gone meanwhile */ }
-  }
+  const oldest = addMonths(monthOf(new Date(now).toISOString()), -KEEP_MONTHS);
+  for (const n of months(dir)) if (monthOf(n) < oldest) try { unlinkSync(join(skipsDir(dir), n)); } catch { /* gone meanwhile */ }
 }
 // Every line kept under lease directory `dir`, oldest month first.
 export const readSkips = (dir) => months(dir).flatMap((n) => jsonlRows(join(skipsDir(dir), n)));
