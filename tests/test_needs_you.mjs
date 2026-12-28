@@ -7147,6 +7147,16 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1235 AC3 and the idle unblock push may choose it again', pickUnblock(a.items, 'acme__answered1235', Date.now())?.t.key, 'ticketless:3907');
 }
 
+// ---- desk's own housekeeping PRs are one item (test_needs_you_housekeeping.mjs checks it whole)
+{
+  const rec = { pr: 11, title: 'chore: desk scripts', branch: 'chore/desk-templates-2026-01-01', since: minsAgo(60), head: 'a'.repeat(40), checks: { state: 'green', why: [] } };
+  put('house2018', { port: 7611, beat: 1, supervised: true, deploysProd: 'no', rows: { 'standing-merge': 'tap' }, batch: { ticketless_prs: [rec] }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });
+  t('DS-2018 a housekeeping PR is in the housekeeping item, which offers one approval', N.collect({ word: 'house2018' }).items.filter((i) => /^(housekeeping|ticketless)$/.test(i.kind)).map((i) => `${i.kind} ${i.actions.map(([a]) => a).join()}`).join(' | '), 'housekeeping approve,not-now');
+  put('house2018', { port: 7611, beat: 1, supervised: true, deploysProd: 'yes', rows: { 'standing-merge': 'tap' }, batch: { ticketless_prs: [rec] }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });
+  t('DS-2018 and one a person merges by hand offers done', N.collect({ word: 'house2018' }).items.find((i) => i.kind === 'housekeeping')?.actions.map(([a]) => a).join(), 'done,not-now');
+  put('house2018', { port: 7611, beat: 1, batch: { ticketless_prs: null }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });
+}
+
 // ---- #1311: a batch's finished cloud sessions are one item, naming each with its URL, until done
 {
   const cloud = (id, extra = {}) => ({ session: `session_${id}`, url: `https://claude.ai/code/session_${id}?from=cli`, started: minsAgo(300), ...extra });
@@ -7656,6 +7666,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'repair-wait': 'a repair slot freeing, which desk waits on',
     reviewer: 'fixing the review account',
     ticketless: 'merging or closing a PR desk did not open',
+    housekeeping: 'fixing the red check on a PR already approved, or merging one desk may not merge',
     routed: 'another person answering on the ticket',
     'cloud-archive': 'archiving a session in claude.ai/code',
     step: 'a Jira step another team owns',
@@ -7701,7 +7712,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
       'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-fault', 'upload-page', 'worktree'],
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
-      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr'],
+      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr', 'housekeeping'],
   };
   // login-trust, login-owner, codex-stop, triage-route and route-hold are built from their builders above, in either part.
   BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route', 'route-hold');
@@ -7711,7 +7722,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   // Every kind the code returns, written out (`kind: 'x'`) or through a constant (`kind: NAME`, with
   // `const NAME = 'x'`): a constant the scan cannot resolve fails rather than being passed over. The
   // modules that build items of their own are read with it.
-  const code = ['needs-you', 'needs-you-logins', 'needs-you-models', 'needs-you-uploads', 'needs-you-waiting'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
+  const code = ['needs-you', 'needs-you-logins', 'needs-you-models', 'needs-you-ticketless', 'needs-you-uploads', 'needs-you-waiting'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
   const consts = new Map([...code.matchAll(/\bconst ([A-Z][A-Z\d_]*) = '([a-z-]+)'/g)].map((m) => [m[1], m[2]]));
   const named = [...code.matchAll(/\bkind: ([A-Z][A-Z\d_]*)\b/g)].map((m) => m[1]);
   t('DS-1521 AC5 every kind a constant names is read', named.filter((n) => !consts.has(n)).join(), '');

@@ -276,7 +276,7 @@ const isEmptyCommit = ([c, parent], git) => { const t = treeOf(c, git); return !
 
 // The first-parent chain from `from` down to `head`, newest first, as [commit, ours, theirs, …] each;
 // null when `head` does not descend from `from` that way, or whenever git cannot say.
-function firstParentChain({ from, head, base, git }) {
+export function firstParentChain({ from, head, base, git }) {
   if (!from || !head || !base) return null;
   const at = git(['rev-parse', '--verify', '--quiet', `${from}^{commit}`]);
   if (!at.ok || !git(['merge-base', '--is-ancestor', at.out, head]).ok) return null;

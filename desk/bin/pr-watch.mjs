@@ -151,10 +151,11 @@ export async function main(argv, { root = S.mirrorRoot(), log = (l) => console.e
         }
         woke = false;
         let r;
-        try { r = await refresh(slug, Number(n), { root, timeoutMs: MIRROR_WAIT_MS, why: 'pr-watch' }); }
+        // `aged`: prRead has just asked, saying why; this joins that request without making it more urgent.
+        try { r = await refresh(slug, Number(n), { root, timeoutMs: MIRROR_WAIT_MS, why: 'pr-watch', aged: true }); }
         catch (e) { r = { refreshed: false, why: e.message }; } // its request could not be written
         if (r.refreshed) { degraded = false; continue; }
-        // The mirror cannot fetch it (it does not keep the repo, its daemon is gone, its bucket is empty):
+        // The mirror cannot fetch it (it does not keep the repo, its daemon is gone, its budget is spent):
         // degraded for this PR, so this pass polls rather than asking again at once.
         md = { mode: 'degraded', why: `the mirror cannot fetch PR #${n}: ${r.why}` };
       }

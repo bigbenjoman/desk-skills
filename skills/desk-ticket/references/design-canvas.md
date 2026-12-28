@@ -31,7 +31,7 @@ not rendered (slides are a fixed 1920×1080). An `advisory` that says `a single 
 canvas or deck` needs nothing saved before the build.
 
 **Two kinds of file a board needs are not among the published files.** Its images are `/_blob/<id>`
-asset ids, in its attributes or in strings in its script: read each by its id, one `read` with
+asset ids, in its attributes, in strings in its script or in a stylesheet asset it loads: read each by its id, one `read` with
 `path: "/_blob/<id>"` apiece (a `paths` read refuses asset ids), into the same `out_dir` as the files
 below. And the `./support.js` a board loads is the type's runtime, which the artifact serves rather <!-- prose-ok: a design artifact's file, not desk's -->
 than publishes: read `artifact-type/dc-runtime.js` instead. The save finds an asset by its id as the <!-- prose-ok: a design artifact's file, not desk's -->

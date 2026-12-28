@@ -68,7 +68,7 @@ taking the base's side and runs the command again rather than sending a conflict
 
 **Carried review findings** are the P2s a second or third self-review round carried rather than fixed
 (`desk-ticket` Stage 4b, "Three rounds, then stop"), or a first round split to a follow-up ticket
-under autopilot (`desk-autopilot`'s `ask-or-take.md`). Print the section with `node <desk-review>/bin/verdict.mjs
+under autopilot (`desk-autopilot`'s `ask-or-take.md`) or carried after a resolved conflict. Print the section with `node <desk-review>/bin/verdict.mjs
 --carried <results>` and paste it as printed, so every finding keeps its `file:line`. **More than
 five**, with §3 `jira-create` `yes` and §4 Tracker `jira`: create **one** follow-up ticket via
 `desk-jira create` whose body is that list, and in place of the list the section holds one line,
