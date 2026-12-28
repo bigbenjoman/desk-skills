@@ -1,5 +1,5 @@
 // suite: DS-2053 a route no worker can start on is held once, and its tickets stay ready to run
-// layer: L2
+// layer: L1
 // covers: desk/bin/route-holds.mjs desk/bin/pass/route-holds-run.mjs desk/bin/pass/start-local.mjs desk/bin/pass/start-login.mjs desk/bin/pass/spawn-loop.mjs desk/bin/pass/start-basefix.mjs desk/bin/needs-you-logins.mjs desk/bin/worker-policy.mjs desk/bin/worker-endpoint.mjs
 import { scratch } from './scratch.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -63,6 +63,12 @@ function pass(repo, tickets, { batch = null, mode = null, check = same, ...extra
     ...extra,
   };
   return { ctx, rec, q };
+}
+// The repo's named batches, as batches.mjs listBatches finds them: a hold keeps a ticket of no other.
+for (const b of ['DS-900', 'DS-901']) {
+  const dir = join(process.env.DESK_HOME, 'repos', 'acme__widgets', 'batches', b);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'queue.json'), '{"version":1,"tickets":{}}');
 }
 const row = (key, more = {}) => ({ key, state: 'triaged', branch: `feat/${key}`, ...more });
 const age = (repo, ms) => changeRouteHolds(repo, (all) => { for (const h of Object.values(all)) h.checked_at = new Date(Date.parse(h.checked_at) - ms).toISOString(); });
