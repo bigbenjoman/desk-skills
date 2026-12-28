@@ -416,14 +416,15 @@ t('DS-2068 the base sync is called for by one due and waiting, not by a ticket\'
   t('DS-2068 AC1 a ticket\'s worktree behind main, in a batch with no base, owes no base sync', syncRow(['2026-12-07T10:00:00Z', drift]).state, 'n/a');
   t('DS-2068 AC1 a sync that waited and then ran keeps the promise', syncRow(['2026-12-07T10:00:00Z', waits], ['2026-12-07T10:30:00Z', merged], ['2026-12-09T11:00:00Z', drift]).state, 'ok');
   t('DS-2068 AC1 one still waiting past the window, said again by each pass, is broken',
-    syncRow(['2026-12-07T09:00:00Z', merged], ['2026-12-07T10:00:00Z', waits], ['2026-12-09T11:50:00Z', waits]).state, 'late');
-  const waited = [['2026-12-07T09:00:00Z', merged], ['2026-12-07T10:00:00Z', waits]], again = ['2026-12-09T11:50:00Z', waits];
+    syncRow(['2026-12-07T09:00:00Z', merged], ['2026-12-07T10:00:00Z', waits], ['2026-12-08T09:00:00Z', waits], ['2026-12-09T08:00:00Z', waits]).state, 'late');
+  const waited = [['2026-12-07T09:00:00Z', merged], ['2026-12-07T10:00:00Z', waits], ['2026-12-08T09:00:00Z', waits], ['2026-12-09T08:00:00Z', waits]], again = ['2026-12-09T11:50:00Z', waits];
   t('DS-2068 a wait a later pass hands on or puts off is no longer owed, nor one no pass repeats', [
     '  base sync: merging main into feat/x conflicts, nothing pushed. Conflicting files: a.js: resolve it by hand in /w and push',
     'base sync: conflict fix try 1 of 2 is merging main into feat/x in /w (session s); the base is synced once it pushes',
     'base sync: skipped while the base gate runs in /w; spawning carries on from feat/x as it stands',
     'base sync: deferred, feat/x is 1 commit(s) behind main and was last synced 1h00m ago',
-  ].map((l) => syncRow(...waited, ['2026-12-07T11:00:00Z', waits], ['2026-12-09T11:00:00Z', waits], ['2026-12-09T11:10:00Z', l]).state).concat(syncRow(...waited, ['2026-12-09T11:00:00Z', drift]).state), Array(5).fill('n/a'));
+  ].map((l) => syncRow(...waited, ['2026-12-09T11:10:00Z', l]).state).concat(syncRow(...waited.slice(0, 2), ['2026-12-09T11:00:00Z', drift]).state), Array(5).fill('n/a'));
+  t('DS-2068 a wait after a silence longer than the window is timed from itself', syncRow(...waited.slice(0, 2), again).state, 'ok');
   t('DS-2068 a wait after a conflict is timed from itself', syncRow(...waited, ['2026-12-09T11:00:00Z', 'base sync: merging main into feat/x conflicts, nothing pushed'], again).state, 'ok');
   t('DS-2068 the lag said beside a wait leaves it owed', [
     'base sync: feat/x is 60 commit(s) behind main, more than the 50 it may lag, and not synced this pass; config §3b "Feature main first" on would start no new ticket until it syncs (shadow, so spawning carries on)',

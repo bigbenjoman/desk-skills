@@ -544,15 +544,16 @@ function firstCall(t, ctx, since) {
   return first;
 }
 
-// The first call after `since` of the run repeating trigger `t` still logs: a `settled` line ends the run in its
-// own log, and so does no call newer than `fresh`. Null with none.
-function firstUnsettled(t, ctx, since, fresh) {
+// The first call after `since` of the run repeating trigger `t` still logs at `now`: a `settled` line ends the run
+// in its own log, and so does a silence longer than `gap` ms. Null with none.
+function firstUnsettled(t, ctx, since, now, gap) {
   const runs = new Map();
   for (const { p, at, k } of logMatches(t, ctx, [t.pattern, t.settled])) {
+    const run = runs.get(p);
     if (k === 1) runs.delete(p);
-    else if (at != null && (since == null || at > since)) runs.set(p, { first: runs.get(p)?.first ?? at, last: at });
+    else if (at != null && (since == null || at > since)) runs.set(p, { first: run && at - run.last <= gap ? run.first : at, last: at });
   }
-  const live = [...runs.values()].filter((r) => r.last >= fresh).map((r) => r.first);
+  const live = [...runs.values()].filter((r) => now - r.last <= gap).map((r) => r.first);
   return live.length ? Math.min(...live) : null;
 }
 
@@ -965,7 +966,7 @@ function rowsOf(flows, ctx, now) {
         // Owed from the first call since the evidence, and never from one before the evidence read starts.
         const from = Math.max(e.at ?? -Infinity, readSince(f.evidence, ctx) ?? -Infinity);
         const since = Number.isFinite(from) ? from : null;
-        called = f.trigger.settled ? firstUnsettled(f.trigger, ctx, since, now - parseSpan(f.window)) : firstCall(f.trigger, ctx, since);
+        called = f.trigger.settled ? firstUnsettled(f.trigger, ctx, since, now, parseSpan(f.window)) : firstCall(f.trigger, ctx, since);
         if (called == null && f.trigger.settled) return { ...base, ...seen, state: 'n/a', why: `nothing calls for it now: ${f.trigger.settledWords}` };
         if (called == null) return { ...base, ...seen, state: 'n/a', why: `nothing has called for it since ${new Date(from).toISOString()}, where its evidence read starts` };
       }
