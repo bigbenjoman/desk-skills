@@ -59,7 +59,7 @@ export const REASONS = [
   'slots', 'machine-cap', 'repo-cap', 'cloud-slots', 'soft-deadline',
   // one ticket's own
   'priority', 'collision', 'worktree', 'preview-build', 'test-lock', 'upload', 'fix-try-stale', 'archive', 'database', 'origin',
-  'read-repos', 'no-login', 'login-hold', 'preflight', 'spawn-refused', 'setup-failed', 'not-recorded', 'shipped', 'handed-away', 'question',
+  'read-repos', 'no-login', 'login-hold', 'route-hold', 'preflight', 'spawn-refused', 'setup-failed', 'not-recorded', 'shipped', 'handed-away', 'question',
   'unknown',
 ];
 export const HOLD_CHARS = 120;
@@ -92,6 +92,8 @@ export function holdCode(text) {
 // A skip verdict's `why` (pass/spawn-loop.mjs) as a code, through its words: the loop's whys are fixed
 // sentences, and one not listed here is `unknown` with its text.
 const WHY_CODES = [
+  // First, as it quotes the refusal, whose words may hold another's.
+  [/^its route is held/, 'route-hold'],
   [/per-file budget/, 'collision'],
   [/fix try ended with no worker/, 'fix-try-stale'],
   [/local database/, 'database'],
@@ -127,12 +129,13 @@ const LAUNCH = {
   pool_held: ['held', 'pool'],
   writer_held: ['held', 'worktree'],
   env_outage: ['held', 'environment'],
+  route_held: ['held', 'route-hold'],
   no_login: ['held', 'no-login'],
   not_recorded: ['held', 'not-recorded'],
 };
-// The outcomes that held a ticket for its own account, branch or recorded provider's limit alone, so the local slot its start took is
-// the next ticket's.
-const GIVES_SLOT_BACK = new Set(['pool_held', 'writer_held', 'own_limit']);
+// The outcomes that held a ticket for its own account, branch or recorded provider's limit alone, or for its
+// route, which another ticket may not be on, so the local slot its start took is the next ticket's.
+const GIVES_SLOT_BACK = new Set(['pool_held', 'writer_held', 'own_limit', 'route_held']);
 export function launchOutcome(outcome) {
   const [verdict, reason] = LAUNCH[outcome] ?? ['held', 'unknown'];
   return { verdict, reason, ...(LAUNCH[outcome] ? {} : { hold: scrub(outcome) }) };
@@ -286,6 +289,8 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned, l
   };
   return {
     decided,
+    // Takes back `t`'s row: a start ahead of its own stopped the loop, so it reads as not reached.
+    undecided(t) { rows.delete(t.key); },
     // The spawn loop's verdict on `t`, `busy` the cause its worktree was held for. A skip that stops the
     // loop is recorded with the rest it left unreached, by `write`: -> whether it is that skip.
     verdict(t, v, busy) {

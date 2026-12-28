@@ -685,13 +685,14 @@ const heldAtFront = (t) => (syncStart(t) ? 'as the sync try of the PR next to me
 //   priorityExempt(t)  whether a priority hold may hold t: never a resume, a handoff or a fronted start
 //   verdict(t, v)      record the loop's verdict on t: a fronted start not started is passed over
 //   gaveBack(key)      that ticket's start was held and its slot given back: a swap it made is undone
+//   owes               whether settle waits on the last start to name a fronted one passed over
 //   settle(running)    once the ticket last given a local start verdict is running (in `running`): the
 //                      lines naming each fronted start passed over before it, and they are cleared; one
 //                      that never ran (a preflight or its memory share refused) leaves them for the next
 export function frontSlotLedger({ slotless = () => false } = {}) {
   let swaps = 0;
   let swapping = false;
-  let swapped = null;
+  const swapped = new Set();
   const passed = new Map();
   let taker = null;
   const pendingAhead = (t, ahead) => ahead.filter((x) => x.key !== t.key && (toResume(x) || toHandoff(x)) && !slotless(x)).length;
@@ -712,17 +713,16 @@ export function frontSlotLedger({ slotless = () => false } = {}) {
     priorityExempt: (t) => toResume(t) || toHandoff(t) || frontFirst(t),
     verdict(t, v) {
       const local = v?.type === 'start' && v.how !== 'cloud' && v.how !== 'send';
-      swapped = local && swapping ? t.key : null;
-      if (swapped) swaps += 1;
+      if (local && swapping) { swapped.add(t.key); swaps += 1; }
       swapping = false;
       if (frontFirst(t) && v?.type !== 'start') passed.set(t.key, { t, why: frontHeldWhy(v) });
       if (local) taker = t.key;
     },
     gaveBack(key) {
-      if (key !== swapped) return;
-      swaps -= 1;
-      swapped = null;
+      if (swapped.delete(key)) swaps -= 1;
     },
+    // Whether settle has a line to say once the last start given a local verdict runs or fails to.
+    get owes() { return taker != null && passed.size > 0; },
     settle(running) {
       if (taker == null || !running.has(taker)) { taker = null; return []; }
       const lines = [...passed.values()].filter((p) => p.t.key !== taker).map((p) => passedOverLine(p.t, taker, p.why));
@@ -872,6 +872,17 @@ export const startsSoon = (t, collides) => readyToStart(t) && !waitsForCredit(t)
 // tickets (pass.mjs budgetHolds): ready by its own record, no unmerged blocker, and its batch not held
 // on a usage limit (`usageHeld`). One that cannot start fills none until it can.
 export const handoffCanStart = (t, usageHeld) => toHandoff(t) && readyToStart(t) && !blockersOf(t).length && !usageHeld;
+// The pairs that put back what a start's recordRunning wrote (`running`, plus the state and clocks it adds,
+// pass.mjs), from ticket `t` as it was read, when an environment outage or its route's hold keeps the start
+// from being the ticket's failure. No stored location is location=auto (queue-writer.mjs locationOf takes no
+// null), and a pin's reason, which a location write drops, goes back with it.
+export function runningBack(t, running) {
+  const keys = ['state', ...running.map((p) => p.slice(0, p.indexOf('='))), 'progress_at', 'progress_sha', 'output_at', 'running_at'];
+  const was = (k) => k.split('.').reduce((v, part) => v?.[part], t);
+  return [...keys.map((k) => (k === 'location' ? `location=${t.location ?? 'auto'}`
+    : `${k}=${was(k) == null ? 'null' : typeof was(k) === 'object' ? JSON.stringify(was(k)) : String(was(k))}`)),
+  ...(t.pinned != null ? [`pinned=${t.pinned}`] : [])];
+}
 // The `failed=` field pass.mjs markFailed sets on a failed ticket: why, when, and the error subtype its
 // session ended with where there is one, which the ticket ledger's failed event records.
 export const failedField = (why, { subtype = null, at = new Date().toISOString() } = {}) =>

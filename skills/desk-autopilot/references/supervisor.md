@@ -14,7 +14,9 @@ repo, once per repo) writes the agent `com.desk-skills.supervisor.<slug>` (on Li
 and every 3 minutes (`--interval <s>` to change it), and within seconds of a worker exiting: the exit
 file a worker leaves in the repo's state folder wakes a tick, which deletes the exit files its passes
 saw. Exits landing while it runs get one more round, at least 20 seconds after the last, so a burst of
-exits runs at most two passes, and a pass an exit woke counts no quiet pass toward stopping a worker. On Linux, ticks stop at logout unless lingering is
+exits runs at most two passes, and a pass an exit woke counts no quiet pass toward stopping a worker. A pass
+that recorded a fix, sync or re-review try no worker has started wakes its own batch the same way, for at
+most three rounds in a row (§3b "Fix try: wake its batch", on unless set to `off`). On Linux, ticks stop at logout unless lingering is
 on (`loginctl enable-linger`), and install says when it is off. On WSL, ticks run only while WSL is up,
 and lingering does not keep it up: WSL stops once every terminal closes. Keep a terminal open, or add a
 Windows Task Scheduler entry at logon that runs `wsl.exe --exec sleep infinity` (with `-d <distro>` if
@@ -273,12 +275,25 @@ repo, `triage-route:repo`, naming the route and the setting to change, and intak
 however many tickets wait. The next triage
 that runs drops the item.
 
+**A route no worker can start on** (a model the policy refuses, a key its provider refuses, a Codex
+setting desk cannot verify) is held once for the repo, not once a ticket (config §3b "Hold a refused
+route"). Its tickets stay ready to run, needs-you lists one item, `route-hold:<id>`, naming the reason and
+each ticket with its batch, and a pass checks the route every 10 minutes. Put the subscription right and
+leave the tickets alone: the first check that passes lets them start. Never requeue them one by one, or
+move them to another login.
+
 On Claude, triage runs only the reads it needs. A hook, `triage-tool-check.mjs`, decides every tool call:
 one plain git read at a time, from a short list of subcommands and options, on revisions that are plain names
 of commits, and the Read tool on the files git tracks, the triage records, the design snapshots and the routing
 rules, never an env file. An `@path` in ticket text stays text: the CLI attaches no file for it. The hook is checked
 before each call, and triage holds where it does not work. The refusals `worker-settings.mjs` writes for triage
 stand behind it.
+
+The `triage-model` lever puts the call that writes the record, and no other, on a cheaper model on a Claude
+route: `levers decide <repo> triage-model sonnet`. One ticket in five, picked by its key, is triaged on the usual
+model too. The usual model's whole record stands where the lanes differ or Sonnet gives no valid one, and
+the record's `lane_model` says which model wrote it and why. A fourth difference in the first 20
+comparisons stops it: triage runs on the usual model, with one item in the Inbox, until the lever is set again.
 
 On Codex, every one of those calls runs under a Codex permission profile (`triage-profile.mjs`) that denies the
 home folder, desk's state, the credentials and the checkout's env files, and opens only the checkout,

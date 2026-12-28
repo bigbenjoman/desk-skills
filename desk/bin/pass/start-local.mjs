@@ -83,13 +83,16 @@ import { startRefusal } from '../worker-policy.mjs';
 import { writerHeld, writerRecord } from '../worker-stop.mjs';
 import { resumeGate, sayResumeWait } from './credit-waits.mjs';
 import { independentWait, withAnswers } from './independent-run.mjs';
+import { heldStart } from './route-holds-run.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
   keysOf,
   reviewOnlyTry,
+  runningBack,
 } from './shared.mjs';
 import { whyOf } from './spawn-loop.mjs';
+import { startCall } from './start-lane.mjs';
 import {
   goResumeHitLimit,
   limitPreflight,
@@ -132,23 +135,37 @@ function parkRefused(ctx, key, what, out, { sets = [], stage = null } = {}) {
   return true;
 }
 
-// The spawn loop's start of ticket `key` whose preflight `pre` failed. A `later` session refused before any
-// worker ran parks (parkRefused); an environment outage (pass/env-outage.mjs) keeps the ticket for a later
-// pass; anything else fails it.  -> whether it was an outage, which stops the loop
-export function preflightFailed(ctx, key, pre, { later }) {
+// The spawn loop's start of ticket `key` whose preflight `pre` failed, on `pick` with spawn variables `env`.
+// Its route held (route-holds-run.mjs heldStart) or an environment outage (pass/env-outage.mjs) keeps the
+// ticket as it was for a later pass; a `later` session refused before any worker ran parks (parkRefused);
+// anything else fails it.
+//   -> 'route_held' | 'env_outage', which stops the loop | 'preflight_failed'
+export async function preflightFailed(ctx, key, pre, { later, env = {}, pick = {} }) {
   ctx.logPreflight(key, pre.cost);
+  if (await heldStart(ctx, key, pre.failure, env, { on: pick })) return 'route_held';
   // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
-  if (later && parkRefused(ctx, key, 'its next session', pre.failure, { sets: ['spawn_failed=true'] })) return false;
-  if (ctx.envOutage(key, { pre })) return true;
+  if (later && parkRefused(ctx, key, 'its next session', pre.failure, { sets: ['spawn_failed=true'] })) return 'preflight_failed';
+  if (ctx.envOutage(key, { pre })) return 'env_outage';
   ctx.markFailed(key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`] });
-  return false;
+  return 'preflight_failed';
 }
-// The spawn loop's start of ticket `key` that spawn-worker.sh refused, saying `refused`: a `later` session's
-// refusal parks at `stage` where the start check or its endpoint gave it (parkRefused), and any other fails
-// the ticket. `tried`: it had recorded a fix try as started, which is still unrun, as no worker ran.
-export function spawnFailed(ctx, key, refused, { later, stage, tried }) {
+// Ticket `t`'s start was recorded running and then refused by its route, now held: its row goes back to what
+// it was. A start from Stage 0 moved its last round's files aside, so that round is not put back to resume.
+// `ctx.ranWith` holds each ticket's own recorded pairs by key, as starts overlap (start-lane.mjs).
+function putBack(ctx, t, { fresh = false } = {}) {
+  const wrote = (ctx.ranWith?.[t.key] ?? []).filter((p) => !(fresh && p.startsWith('last_round=')));
+  ctx.q('set', t.key, ...runningBack(t, wrote));
+}
+// The spawn loop's start of ticket `t` that spawn-worker.sh refused, saying `refused`, on `pick` with spawn
+// variables `env`: with its route held it goes back as it was; a `later` session's refusal parks at `stage`
+// where the start check or its endpoint gave it (parkRefused), and any other fails the ticket. `tried`: it
+// had recorded a fix try as started, which is still unrun, as no worker ran.
+//   -> 'route_held' | 'spawn_refused'
+export async function spawnFailed(ctx, t, refused, { later, stage, tried, env = {}, pick = {} }) {
+  if (await heldStart(ctx, t.key, refused, env, { on: pick })) { putBack(ctx, t, { fresh: stage == null }); return 'route_held'; }
   const sets = ['session_id=null', 'port=null', 'spawn_failed=true', ...(tried ? ['fix.started=null'] : [])];
-  if (!later || !parkRefused(ctx, key, 'its next session', refused, { sets, stage })) ctx.markFailed(key, refused, { sets });
+  if (!later || !parkRefused(ctx, t.key, 'its next session', refused, { sets, stage })) ctx.markFailed(t.key, refused, { sets });
+  return 'spawn_refused';
 }
 
 // A killed worker resumes in its own session, worktree, branch and log, through spawn-worker.sh and
@@ -161,7 +178,7 @@ export function spawnFailed(ctx, key, refused, { later, stage, tried }) {
 // instruction to commit, push and finish its stage, not counted either; the advance step parks a
 // second stop in that session.
 export async function resumeKilled(ctx, t) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, textModel, fixStarted } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, spawnRefusal, textModel, fixStarted } = ctx;
   const usage = t.resume === 'usage';
   const maint = t.resume === 'maintenance';
   const budget = t.resume === 'budget';
@@ -219,7 +236,7 @@ export async function resumeKilled(ctx, t) {
   const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model, ...textEffort, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}),
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
-  const pre = preflight(ctx,t.key, t.worktree, workerEnv);
+  const pre = await preflight(ctx,t.key, t.worktree, workerEnv);
   model = workerEnv.AUTOPILOT_MODEL;
   if (pre.limit) {
     if (go) goResumeHitLimit(ctx, t, pre.cost, go, pre.limitWhy);
@@ -228,6 +245,7 @@ export async function resumeKilled(ctx, t) {
   }
   if (pre.failure) {
     logPreflight(t.key, pre.cost, { resume: true });
+    if (await heldStart(ctx, t.key, pre.failure, workerEnv, { on: { login, go } })) return 'route_held';
     // An environment outage (pass/env-outage.mjs): it keeps its resume for the pass a probe start succeeds.
     if (!startRefusal(pre.failure) && ctx.envOutage(t.key, { pre, stage: t.stage ?? null })) return 'env_outage';
     return fail(`preflight failed —\n${pre.failure}`, 'preflight_failed');
@@ -261,13 +279,14 @@ export async function resumeKilled(ctx, t) {
   if (recordUnlessTalk(t.key, t.worktree, () => recordRunning(t.key, ['resume=null', 'usage_paused=null', `model=${model}`, `resumes=${n}`, `port=${port}`, 'idle_passes=0', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
     `log_bytes=${logBytes}`, `resumed_as=${JSON.stringify({ resume: t.resume ?? null, resumes: t.resumes ?? null, log_bytes: logBytes })}`],
   'no worker was resumed; it waits to resume on the next pass')) !== true) return 'not_recorded';
-  const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, t.session_id, ...(existsSync(briefPath) ? [briefPath] : [])], {
+  const spawned = await startCall(ctx, t.key, 'spawn', 'bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, t.session_id,...(existsSync(briefPath) ? [briefPath] : [])], {
     cwd: MAIN,
     // A fix try resumed is still a task worker, which never hands off (spawn-worker.sh's DESK_HANDOFF_FILE).
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_RESUME: prompt, ...budgetEnv, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}),
       ...(t.fix && !t.fix.finished ? { AUTOPILOT_NO_HANDOFF: '1' } : {}) },
   });
   const refused = spawnRefusal(spawned.out);
+  if (refused && await heldStart(ctx, t.key, refused, workerEnv, { on: { login, go } })) { putBack(ctx, t); return 'route_held'; }
   if (refused) return fail(refused, 'spawn_refused');
   leaseToWorker(t.key, port, spawned.out);
   refreshDelivered(ctx, t, refreshed);
@@ -616,7 +635,7 @@ export async function startFromCheckpoint(ctx, t, pick) {
 //               starting, which returns how the start ended
 //   onMemHeld, onRecorded  run where its memory share is refused, and once it is recorded running
 async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage, what, fail, sets = () => [], guard = () => null, onMemHeld = () => {}, onRecorded = () => {} }) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, E, actedOn, fixStarted, freePort, leaseToWorker, logPreflight, memHeld, models, preflightStart, recordRunning, recordUnlessTalk, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, E, actedOn, fixStarted, freePort, leaseToWorker, logPreflight, memHeld, models, preflightStart, recordRunning, recordUnlessTalk, reviewKeys, runningKeys, sayWait, spawnRefusal, startModel, textModel, tierFor } = ctx;
   // The ticket's tier as the fresh spawn reads it, so a tier a requeue raised reaches this session too.
   // A Stage 7 session runs on §3b Worker models' text model where one is set, which the worker-model
   // lever leaves alone; the tier is kept, so a requeue raises the same tier it would have.
@@ -631,8 +650,8 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
   const launch = launchAttempt(STATE, t, { kind: t.fix && !t.fix.finished ? 'fix' : 'resumed', path, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   // Refused at the usage limit, it waits (limitPreflight).
-  const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
-  if (started.wait) { ctx.heldBy(t.key, started.wait); launch.end('usage_limit', { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick }); return { outcome: started.pool ? 'pool_held' : pick.recorded ? 'own_limit' : 'usage_limit' }; }
+  const started = await limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text), baseEnv.AUTOPILOT_MODEL);
+  if (started.wait) { ctx.heldBy(t.key, started.wait); launch.end('usage_limit', { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick }); return { outcome: started.route ? 'route_held' : started.pool ? 'pool_held' : pick.recorded ? 'own_limit' : 'usage_limit' }; }
   ({ pick } = started);
   const { pre } = started;
   const model = workerEnv.AUTOPILOT_MODEL;
@@ -640,6 +659,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
+    if (await heldStart(ctx, t.key, pre.failure, workerEnv, { on: pick })) return { outcome: 'route_held' };
     // An environment outage (pass/env-outage.mjs): what it starts from is kept, for once a probe start succeeds.
     if (!startRefusal(pre.failure) && ctx.envOutage(t.key, { pre, stage: outageStage })) return { outcome: 'env_outage' };
     fail(`preflight failed —\n${pre.failure}`);
@@ -662,12 +682,13 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   if (recorded === 'held' || instead) logPreflight(t.key, pre.cost);
   if (recorded !== true) { ended('not_recorded'); return { outcome: instead?.() ?? 'not_recorded' }; }
   onRecorded();
-  const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, sid, briefPath], {
+  const spawned = await startCall(ctx, t.key, 'spawn', 'bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, sid, briefPath], {
     cwd: MAIN,
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_START_STAGE: stage, AUTOPILOT_ATTEMPT: launch.attempt, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });
   const spawnRefused = spawnRefusal(spawned.out);
   ended(spawnRefused ? 'spawn_refused' : 'spawned', sid);
+  if (spawnRefused && await heldStart(ctx, t.key, spawnRefused, workerEnv, { on: pick })) { putBack(ctx, t); return { outcome: 'route_held' }; }
   if (spawnRefused) { fail(spawnRefused); return { outcome: 'spawn_refused' }; }
   leaseToWorker(t.key, port, spawned.out);
   runningKeys.add(t.key);

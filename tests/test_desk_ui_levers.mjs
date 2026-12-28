@@ -61,13 +61,17 @@ t('overview: its age, 3 minutes after the build', [ov.body.age.state, ov.body.ag
 // AC10: the body is the static page's, byte for byte, so every number and status word is the same.
 t('overview: the body is the static index.html’s', ov.body.body === mainOf(pages['index.html']), true);
 t('overview: the Levers tab counts the levers', ov.body.levers, view.panels.board.levers.length);
-for (const [page, file] of [['levers', 'levers.html'], ['trends', 'trends.html'], ['changes', 'changes.html'], ['lever-preflight', 'lever-preflight.html']]) {
+for (const [page, file] of [['levers', 'levers.html'], ['trends', 'trends.html'], ['trends-ai-agents', 'trends-ai-agents.html'], ['changes', 'changes.html'], ['lever-preflight', 'lever-preflight.html']]) {
   const r = await get(`/api/levers/${page}`);
   t(`${page}: the body is the static ${file}’s`, r.status === 200 && r.body.body === mainOf(pages[file]), true);
 }
 const lever = await get('/api/levers/lever-preflight');
 t('a lever: titled by its name, with the crumb’s badges', [lever.body.title, lever.body.crumb.name, /Kept/.test(lever.body.crumb.badges)], ['preflight', 'preflight', true]);
 t('a lever the view does not have: 404', (await get('/api/levers/lever-nope')).status, 404);
+const oneRepo = await get('/api/levers/trends-ai-agents');
+t('DS-2033 AC2 one repo’s trends: under the Trends tab, its own slice', [oneRepo.body.tab, oneRepo.body.slice.repo, oneRepo.body.slice.coverage.shipments], ['trends', 'ai-agents', 9]);
+const noRepo = await get('/api/levers/trends-nope');
+t('DS-2033 a repo the view does not have: 404', [noRepo.status, noRepo.body.error.message], [404, 'desk has no repo named nope.']);
 t('a page name that is no page: 404', (await get('/api/levers/..%2Fview')).status, 404);
 
 // ---- AC8 (A, B): late and out of date, as the static page's banner words them
@@ -109,6 +113,24 @@ t('DS-712 AC6 codex waiting in desk-skills is an Inbox lever item, named by when
 t('DS-712 the item is told apart from another question on the same lever', /^lever:desk-skills:codex:\d{4}-/.test(codex?.id ?? ''), true);
 t('DS-712 AC6 its choices are levers decide commands', codex?.choices.map((c) => c.command), ['levers decide desk-skills codex off', 'levers decide desk-skills codex trial']);
 t('DS-712 AC6 its question and evidence', [codex?.question, codex?.text], ['codex in desk-skills needs your decision', 'codex turned off twice']);
+
+// ---- DS-2035: a lever's card is one Inbox item, a choice that is not a levers decide offered to copy
+{
+  const RESET = 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset';
+  const two = structuredClone(view);
+  const card = two.panels.waiting.items.find((i) => i.lever === 'codex');
+  const older = '2026-12-18T09:00:00.000Z';
+  Object.assign(card, { since: older, asks: [{ at: card.at, text: 'counted again' }, { at: older, text: 'held for harm' }], check: { at: card.at, decision: 'hold', reason: 'too few audits' },
+    choices: [{ choice: 'accept-reset', command: RESET }, ...card.choices] });
+  const dir = join(T, 'two');
+  F.writeBuild(dir, two);
+  const [item, ...more] = makeLevers({ dir: () => dir, now: () => now }).inboxItems().filter((i) => i.lever === 'codex');
+  t('DS-2035 AC1 one Inbox item, named and dated by its oldest question', [more.length, item.id, item.since], [0, `lever:desk-skills:codex:${older}`, older]);
+  t('DS-2035 AC2 it holds each question', item.asks.map((a) => a.text), ['counted again', 'held for harm']);
+  t('DS-2035 AC2 its buttons are the levers decide choices, and the rest are commands to copy', [item.choices.map((c) => c.choice), item.commands.map((c) => [c.title, c.command])], [['off', 'trial'], [['Count it on today’s code', RESET]]]);
+  t('DS-2035 its latest check, as the static page words it', item.checks, [{ head: 'Latest check, 20 Dec', text: 'Held. Too few audits.' }]);
+  t('DS-2035 an item with nothing else to run has no commands', codex.commands, []);
+}
 
 // ---- AC13: a slice that can't be read answers with the last good copy and why
 renameSync(join(DIR, 'view', 'trends.json'), join(DIR, 'view', 'trends.json.away'));

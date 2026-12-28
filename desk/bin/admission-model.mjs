@@ -22,9 +22,9 @@ import { dirname, join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
-import { logFile, read } from './lever-log.mjs';
+import { logFile } from './lever-log.mjs';
 import { REGISTRY } from './lever-registry.mjs';
-import { leverStatesIn } from './levers-auto.mjs';
+import { setByHand } from './levers-auto.mjs';
 import { KINDS, VERDICTS, promptId } from './semantic-question.mjs';
 import { appendRows } from './session-cost.mjs';
 import { modelFamily } from './worker-cost.mjs';
@@ -47,9 +47,8 @@ export const codexModel = (finder) => ({ model: finder.model ?? FIXED_MODEL, eff
 export function admissionMode() {
   const { baseline } = REGISTRY[LEVER];
   try {
-    if (E.leverStates({}).states[LEVER] !== 'auto') return { mode: baseline, why: null };
-    const s = leverStatesIn(read(E.repoSlug()).events)[LEVER];
-    if (s.state !== 'overridden' || !s.value || s.value === baseline) return { mode: baseline, why: null };
+    const s = setByHand(LEVER);
+    if (!s) return { mode: baseline, why: null };
     const refused = codexRefused();
     if (refused) return { mode: baseline, why: `the ${LEVER} lever is ${s.value}, but Codex ${refused}` };
     const need = s.value === 'codex' ? missing(readPairs(E.repoSlug()), codexModel(E.codexReview().finder)) : [];

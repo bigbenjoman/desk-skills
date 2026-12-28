@@ -576,16 +576,44 @@ check "DS-812 AC3 no worker starts on it"                     '[ "$(field H-30 s
 check "DS-812 AC3 one notification names it"                  '[[ "$(pushes)" =~ ^health:[^\ ]+:claude:b$ ]] && [[ "$json" == *"Claude login b is refused by the Claude API"* ]]'
 dec=$(node --input-type=module -e 'const { startDecider } = await import(process.argv[1]); const r = startDecider({ state: process.argv[2], slug: "acme__widgets", bin: process.argv[3], report: "", items: [], rules: "", cwd: process.argv[2] }); console.log(JSON.stringify(r))' "$B/decider.mjs" "$T/state" "$B")
 check "DS-812 AC3 nor a decider: it waits, naming the login"  '[[ "$dec" == *"\"wait\":\"its login b failed its health check, a real call was refused: the Claude API refused the call with HTTP 401"* ]] && [ ! -d "$T/state/decider" ]'
+# DS-2024: Claude Code finds a login past its time limit itself, and makes no call: no HTTP status.
+rm -f "$T/state/health.json"; echo null > "$HOME/.claude-logins/b/refused"
+pj
+check "DS-2024 AC3 a login refused with no HTTP status fails its health check, and no worker starts on it" '[ "$(field H-30 state)" = triaged ] && grep -qF "health: Claude login b (~/.claude-logins/b) is refused by the Claude API (a real call was refused: Claude Code refused the login before any call (Failed to authenticate" <<< "$out"'
 rm -f "$HOME/.claude-logins/b/refused" "$T/state/health.json"
 before=$(calls claude-p)
 pj
 check "DS-812 both logins answer: the ticket spawns"          '[ "$(field H-30 state)" = running ] && [ "$(calls claude-p)" = $((before + 2)) ] && grep -q "health: all checks pass" <<< "$out"'
+# DS-2024 AC3: a session on login b refused after that passing call holds the login until a later call answers.
+held(){ node --input-type=module -e 'const [dec, h, state, dir, at] = process.argv.slice(1); const { headlessCall } = await import(dec); const { noteRefused } = await import(h); if (at) noteRefused(state, dir, { at, why: "Failed to authenticate" }); console.log(headlessCall({ state, kind: "follow", id: "x", settings: {}, prompt: "p", addDirs: [], effort: "low" }).wait ?? "starts")' "$B/decider.mjs" "$B/health.mjs" "$T/state" "${2:-$HOME/.claude-logins/b}" "${1:-}"; }
+check "DS-2024 AC3 a login refused since its health check passed takes no new session" '[[ "$(held 2099-01-01T00:00:00.000Z)" == "its login b was refused at 2099-01-01T00:00:00.000Z and has passed no health check since: Failed to authenticate" ]]'
+check "DS-2024 AC3 and takes one once a check passed after the refusal" '[ "$(held 2020-01-01T00:00:00.000Z)" = starts ]'
 before=$(calls claude-p)
 hj
 check "DS-812 AC2 checks run again under 15 minutes after a passing call: no new call" '[ "$(calls claude-p)" = "$before" ] && [ "$(calls claude)" -gt 0 ] && grep -q "health: all checks pass (checked now" <<< "$out"'
 node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); for (const c of Object.values(h.calls)) c.at = new Date(Date.now() - 16 * 60000).toISOString(); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"
 hj
 check "DS-812 AC2 a call older than 15 minutes is made again" '[ "$(calls claude-p)" = $((before + 2)) ]'
+# DS-2024 AC3: a pass running on login b while the repo works on the default login checks the default too.
+rm -f "$T/state/health.json"; mkdir -p "$HOME/.claude"; config yes yes; mode api null
+CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" pj
+check "DS-2024 AC3 the default login refused under a pass on login b is named, and no session starts on it" \
+  'grep -qF "health: Claude login default (~/.claude) is refused by the Claude API" <<< "$out" && [[ "$(CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" held)" == "its login default failed its health check, a real call was refused"* ]]'
+rm -f "$T/mode.api" "$T/state/health.json"
+CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" pj
+check "DS-2024 AC3 a refusal of it since its check passed holds it, and one before does not" \
+  '[[ "$(CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" held 2099-01-01T00:00:00.000Z "$HOME/.claude")" == "its login default was refused at 2099-"* ]] && [ "$(CLAUDE_CONFIG_DIR="$HOME/.claude-logins/b" held 2020-01-01T00:00:00.000Z "$HOME/.claude")" = starts ]'
+# DS-2024 AC3: so is the login sessions start on where the file does not list its folder, or DESK_SUBSCRIPTION
+# has the pass work on another.
+cp "$DESK_SUBSCRIPTIONS" "$T/subs.both"; SUBROW=b@example.com config yes yes; echo 401 > "$HOME/.claude-logins/b/refused"
+rm -f "$T/state/health.json"; DESK_SUBSCRIPTION=default pj
+check "DS-2024 AC3 the repo's login is checked under a DESK_SUBSCRIPTION naming another, and held while refused" \
+  'grep -qF "health: Claude login b (~/.claude-logins/b) is refused by the Claude API" <<< "$out" && [[ "$(DESK_SUBSCRIPTION=default held)" == "its login b failed its health check, a real call was refused"* ]]'
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `default` |\n' > "$DESK_SUBSCRIPTIONS"
+rm -f "$T/state/health.json"; pj
+check "DS-2024 AC3 and where the subscriptions file does not list its folder" \
+  'grep -qF "(~/.claude-logins/b) is refused by the Claude API" <<< "$out" && [[ "$(held)" == *"failed its health check, a real call was refused"* ]]'
+rm -f "$HOME/.claude-logins/b/refused"; mv "$T/subs.both" "$DESK_SUBSCRIPTIONS"; config yes yes
 rm -f "$T/state/health.json"
 unset DESK_SUBSCRIPTIONS
 
@@ -1135,6 +1163,65 @@ check "DS-1129 a job waiting on a GitHub-hosted runner is no item"           '! 
 rm -f "$T/state/health.json"; queued 40 '["self-hosted","linux","arm64"]'; runners online; ha
 check "DS-1129 an online runner with the job'\''s labels, busy, is no item"  '! [[ "$keys" =~ :runner ]]'
 rm -f "$T/actions.queued.json"
+
+# ---- DS-2012: only a runner a §4 Required check needs pauses the repo ------------------------------
+# The stub also answers the run's workflow file at its commit from $T/wf.yml, and none once that is gone.
+WF_SHA=0123456789abcdef0123456789abcdef01234567; WF_BLOB=89abcdef0123456789abcdef0123456789abcdef
+cp "$T/stub/gh" "$T/stub/gh.actions"
+cat > "$T/stub/gh" <<EOF
+#!/bin/sh
+case "\$*" in
+  *contents/.github/workflows/ci.yml*) cat "$T/wf.yml"; exit ;;
+  *contents/.github/workflows*) [ -f "$T/wf.yml" ] && echo "\$(cat "$T/wf.blob") .github/workflows/ci.yml"; exit 0 ;;
+esac
+exec "$T/stub/gh.actions" "\$@"
+EOF
+wf_blob(){ echo "$1" > "$T/wf.blob"; }
+wf_blob "$WF_BLOB"
+# waits_for <job> <sha>: PR 4933's run of ci.yml at that commit, queued 40 minutes, whose <job> waits on vera.
+waits_for(){
+  printf '{"workflow_runs":[{"id":77,"name":"CI","path":".github/workflows/ci.yml","head_sha":"%s","pull_requests":[{"number":4933}],"created_at":"%s"}]}\n' "$2" "$(ago 40)" > "$T/actions.queued.json"
+  printf '{"jobs":[{"name":"%s","status":"queued","labels":["self-hosted","vera"],"created_at":"%s"}]}\n' "$1" "$(ago 40)" > "$T/actions.jobs.json"
+}
+EXTRA='| Required checks | `tests` |' config yes yes
+cat > "$T/wf.yml" <<'EOF'
+on: pull_request
+jobs:
+  build:
+    runs-on: [self-hosted, vera]
+  tests:
+    needs: [build]
+    runs-on: ubuntu-latest
+  walk:
+    name: VERA walks the preview
+    runs-on: [self-hosted, vera]
+EOF
+rm -f "$T/state/health.json" "$T/state/runner.json"; runners offline
+waits_for 'VERA walks the preview' "$WF_SHA"; ha
+check "DS-2012 AC1 a missing runner no required check needs pauses nothing and pushes nothing" '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]] && ! grep -q "paused" <<< "$out" && grep -qF "no online self-hosted runner labelled self-hosted, vera (no runner registered on acme/widgets with those labels), which no §4 Required check needs: only the PRs waiting on it hold" <<< "$out"'
+check "DS-2012 AC4 it is recorded with its labels, since when, and the PR waiting on it" 'jq -e --arg s "$(jq -r .jobs[0].created_at "$T/actions.jobs.json")" ".offline == [{labels: \"self-hosted, vera\", required: false, runner: \"no runner registered on acme/widgets with those labels\", names: [], since: \$s, jobs: [{job: \"VERA walks the preview\", workflow: \"CI\", run: 77, prs: [4933], since: \$s}]}] and .offline_at == .checked" "$T/state/runner.json" >/dev/null'
+first=$(jq -r '.offline[0].since' "$T/state/runner.json"); waits_for 'VERA walks the preview' "$WF_SHA"
+jq --arg a "$(ago 20)" '.jobs[0].created_at = $a' "$T/actions.jobs.json" > "$T/jobs.later" && mv "$T/jobs.later" "$T/actions.jobs.json"; rm -f "$T/state/health.json"; ha
+check "DS-2012 AC4 a newer job on the same missing runner keeps the earlier time" '[ "$(jq -r .offline[0].since "$T/state/runner.json")" = "$first" ]'
+waits_for build "$WF_SHA"; rm -f "$T/state/health.json"; ha
+check "DS-2012 AC3 a stuck job a required check needs through needs: pauses the repo" '[ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ] && [[ "$keys" =~ :runner ]] && grep -qF "merges in this repo paused" <<< "$out" && [ "$(jq -r .offline[0].required "$T/state/runner.json")" = true ]'
+waits_for tests "$WF_SHA"; rm -f "$T/state/health.json"; ha
+check "DS-2012 AC3 so does the required check'\''s own job" '[ "$(runner_rec)" = false ]'
+mv "$T/wf.yml" "$T/wf.away"; waits_for 'VERA walks the preview' "fedcba9876543210fedcba9876543210fedcba98"; rm -f "$T/state/health.json" "$T/state/runner.json"; ha
+check "DS-2012 AC3 a job whose workflow cannot be read pauses the repo, as before" '[ "$(runner_rec)" = false ] && [[ "$keys" =~ :runner ]]'
+mv "$T/wf.away" "$T/wf.yml"
+# More runs waiting than the check reads jobs for: the read is cut short, yet the runner it found is listed.
+waits_for 'VERA walks the preview' "$WF_SHA"
+jq -c '.workflow_runs = [range(70; 78) as $i | .workflow_runs[0] + {id: $i}]' "$T/actions.queued.json" > "$T/queued.many" && mv "$T/queued.many" "$T/actions.queued.json"
+cp "$T/actions.jobs.json" "$T/actions.jobs.other.json"; rm -f "$T/state/health.json" "$T/state/runner.json"; ha
+check "DS-2012 AC4 a read cut short still lists the runner, and pauses nothing" '[ "$(runner_ok)" = null ] && [ "$(jq -r "(.ok | tostring), .offline[0].labels, (.offline[0].jobs | length)" "$T/state/runner.json" | tr "\n" "|")" = "null|self-hosted, vera|5|" ]'
+check "DS-2012 AC4 it says how many waiting runs it left unread, and the PRs they are for" '[ "$(jq -c ".offline[0].unread" "$T/state/runner.json")" = "{\"runs\":3,\"prs\":[4933]}" ]'
+rm -f "$T/actions.jobs.other.json" "$T/actions.queued.json" "$T/state/health.json"; ha
+check "DS-2012 AC4 a whole read with no job waiting drops it" '[ "$(runner_rec)" = true ] && [ "$(jq -r ".offline // \"gone\"" "$T/state/runner.json")" = gone ]'
+mv "$T/stub/gh.actions" "$T/stub/gh"
+EXTRA='| Priority | `customfield_10207` `P0=10089` `P1=10090` `P2=10091` `P3=10092` |
+| Priorities only you set | `P0` `P1` |' config yes yes
+rm -f "$T/state/health.json" "$T/state/runner.json"
 
 # AC3: the latest run of a deploy workflow on the default branch failed.
 deploys(){ printf '{"workflow_runs":[%s]}\n' "$1" > "$T/actions.deploys.json"; }

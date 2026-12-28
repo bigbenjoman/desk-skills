@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { scratch } from './scratch.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, startScoped, repoValuesOf } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, BALANCED_TIME, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, decideChoices, startScoped, repoValuesOf } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, leverRow, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -15,7 +15,7 @@ const without = (name, drop) => ({ ...ENTRIES, [name]: drop({ ...ENTRIES[name], 
 
 // AC1: all seven, in their layers, and the same names desk-env levers parses.
 const byLayer = (layer) => Object.values(REGISTRY).filter((l) => l.layer === layer).map((l) => l.name).sort().join(' ');
-t('AC1 low-risk layer', byLayer('low-risk'), 'admission-model failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight progress-budget question-handling start-text wrappers');
+t('AC1 low-risk layer', byLayer('low-risk'), 'admission-model failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight progress-budget question-handling start-text triage-model wrappers');
 t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex command-chaining effort finder-model meter rereview-seats review-reuse text-model worker-model');
 const mt = REGISTRY.meter;
 t('DS-1601 AC4 the meter is an on/off quality-risk lever on trial, weighed on dollars per ticket', `${mt.layer} ${isValued(mt)} ${mt.trialled} ${mt.mechanism.metric} ${mt.mechanism.minimum}`, 'quality-risk false true dollars per ticket 0.1');
@@ -35,10 +35,14 @@ const dropCodex = Object.fromEntries(Object.entries(ENTRIES).filter(([n]) => n !
 t('AC1 a lever desk-env knows with no entry fails loading, by name', loadError(dropCodex), 'lever-registry: no entry for "codex", which desk-env knows as a lever');
 t('AC1 an entry desk-env does not know fails loading, by name', loadError({ ...ENTRIES, turbo: ENTRIES.memory }), 'lever-registry: entry "turbo" is not a lever desk-env knows (add it to LEVERS in desk-env.mjs)');
 t('AC1 the quality-risk layer is trialled (DS-646)', Object.values(REGISTRY).filter((l) => l.layer === 'quality-risk').every((l) => l.trialled === true), true);
-t('AC1 the low-risk layer is trialled, but the ledger levers', Object.values(REGISTRY).filter((l) => l.layer === 'low-risk' && !['admission-model', 'ledger', 'ledger-record', 'liveness-lock-aware', 'progress-budget'].includes(l.name)).every((l) => l.trialled === true), true);
+t('AC1 the low-risk layer is trialled, but the ledger levers', Object.values(REGISTRY).filter((l) => l.layer === 'low-risk' && !['admission-model', 'ledger', 'ledger-record', 'liveness-lock-aware', 'progress-budget', 'triage-model'].includes(l.name)).every((l) => l.trialled === true), true);
 t('AC1 the ledger is declared but not trialled (DS-893)', REGISTRY.ledger.trialled, false);
 t('the ledger-record lever is declared but not trialled', REGISTRY['ledger-record'].trialled, false);
-const am = REGISTRY['admission-model'];
+// Triage's lane call on another model, set by hand and never trialled.
+const tl = REGISTRY['triage-model'];
+t('DS-2061 triage-model is config or sonnet, config the baseline, never trialled', `${tl.model} ${tl.values.join(',')} ${tl.baseline} ${tl.trialled}`, 'triage config,sonnet config false');
+t('DS-2061 so levers decide takes its values alone, and trial for one that is trialled', `${decideChoices('triage-model').join(',')} ${decideChoices('text-model').join(',')}`, 'config,sonnet config,sonnet,trial');
+const am= REGISTRY['admission-model'];
 t('DS-2062 AC7 admission-model is set by hand among config, paired and codex, config the baseline, never trialled', `${isValued(am)} ${am.values.join(',')} ${am.baseline} ${am.trialled} ${am.row_value ?? 'none'}`, 'true config,paired,codex config false none');
 const ht = REGISTRY['handoff-threshold'];
 t('DS-1037 handoff-threshold is a low-risk lever of four values on trial, config the baseline', `${ht.layer} ${isValued(ht)} ${ht.values.join(',')} ${ht.baseline} ${ht.trialled}`, 'low-risk true config,20,30,45 config true');
@@ -110,7 +114,7 @@ t('DS-1036 AC3 finder-model carries sonnet and haiku against config, the row\'s 
 t('DS-1000 each model is one the finder= check takes', fm.values.filter((v) => v !== fm.baseline).map((v) => parseWorkerModels(`default finder=${v}`).finder).join(' '), 'sonnet haiku');
 t('DS-1000 a lever with no model carries none', 'model' in lever('effort'), false);
 t('DS-1036 a finder model that is no alias fails loading', loadError(without('finder-model', (e) => { e.values = ['config', 'claude-sonnet-5-5']; return e; })), 'lever-registry: lever "finder-model" has finder model "claude-sonnet-5-5"; want an Agent tool alias');
-t('DS-1036 a model kind desk has not got fails loading', loadError(without('finder-model', (e) => { e.model = 'sonnet'; return e; })), 'lever-registry: lever "finder-model" has model "sonnet"; want finder, worker or text');
+t('DS-1036 a model kind desk has not got fails loading', loadError(without('finder-model', (e) => { e.model = 'sonnet'; return e; })), 'lever-registry: lever "finder-model" has model "sonnet"; want finder, worker, text or triage');
 t('DS-1036 a model lever with no values fails loading', loadError(without('finder-model', (e) => { delete e.values; delete e.baseline; return e; })), 'lever-registry: lever "finder-model" is missing "values"');
 t('DS-1036 a model lever\'s baseline is config', loadError(without('finder-model', (e) => { e.baseline = 'sonnet'; return e; })), 'lever-registry: lever "finder-model" has model "finder" and baseline "sonnet"; a model lever\'s baseline is config');
 t('DS-1000 quality-risk, dollars per start, minimum unset', `${fm.layer} ${fm.mechanism.metric} ${fm.mechanism.minimum}`, 'quality-risk dollars per start null');
@@ -177,10 +181,11 @@ t('AC5 fix tries and parks rate ratio below 1.25', GUARDRAILS['fix-tries-parks']
 t('AC5 fix tries and parks exclude quota and dependency wait', GUARDRAILS['fix-tries-parks'].excludes.join(', '), 'quota, dependency wait');
 t('AC5 the other guardrails', ['ci-reds', 'review-p0-p1', 'post-merge'].every((k) => GUARDRAILS[k].margin.max_rate_ratio === 1.25), true);
 t('AC5 decision rule', `${DECISION_RULE.probability} ${DECISION_RULE.cost_ratio_max} ${DECISION_RULE.min_per_arm['low-risk']} ${DECISION_RULE.min_per_arm['quality-risk']} ${DECISION_RULE.max_per_arm}`, '0.9 1 30 40 150');
+t('DS-2060 AC2 the balanced time test holds from a 90% chance of more than 25% longer, and the rule\'s own bound stays 1.05', `${BALANCED_TIME.probability} ${BALANCED_TIME.slower_ratio} ${DECISION_RULE.time_ratio_max}`, '0.9 1.25 1.05');
 
 // The rest of each entry: trips and ramps.
 t('every lever reverts on a post-merge revert', Object.values(REGISTRY).every((l) => l.trips.some((x) => x.id === 'post-merge-revert')), true);
-t('every lever with a step of its own reverts on it failing', Object.values(REGISTRY).filter((l) => !['admission-model', 'worker-model', 'text-model', 'start-text', 'command-chaining', 'meter'].includes(l.name)).every((l) => l.trips.some((x) => x.id === 'own-step-error' && x.step)), true);
+t('every lever with a step of its own reverts on it failing', Object.values(REGISTRY).filter((l) => !['admission-model', 'worker-model', 'text-model', 'triage-model', 'start-text', 'command-chaining', 'meter'].includes(l.name)).every((l) => l.trips.some((x) => x.id === 'own-step-error' && x.step)), true);
 t('preflight trips on a skipped preflight failing', lever('preflight').trips.some((x) => x.id === 'skipped-preflight-failure'), true);
 t('failure-class trips after 48 hours waiting', lever('failure-class').trips.find((x) => x.id === 'stale-wait')?.hours, 48);
 t('low-risk ramp: a factorial at one half', `${lever('memory').ramp.on_share} ${lever('memory').ramp.exclusive}`, '0.5 false');
