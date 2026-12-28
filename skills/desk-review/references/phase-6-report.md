@@ -74,6 +74,20 @@ settled by its saved check (`fix-tries.mjs --verify`, below the review try's bri
 failing is `"checked": true`, `CONFIRMED` with its `check` and no `refuted_by`. `verdict.mjs` puts
 them on the checks line, which the autopilot pass saves on the fix try.
 
+## The first review after a conflict
+
+A PR that had reviewed clean and then met a merge conflict does not owe a second full round of small
+fixes. The first review after an autopilot conflict fix try is still round 1: the whole branch, every
+routed reviewer, no `since`. Where confirmed P2s are all it leaves outstanding, mark each
+`"carried": true` with no `follow_up`, and put the section `verdict.mjs --carried <results>` prints in
+the PR body. Run `verdict.mjs` from the ticket's checkout: it reads desk's own records, never the
+results file, for the recorded conflict try and a clean, complete verdict at the head that try started
+from, and refuses the carry, saying why, where they do not show both. Then the usual round 1 rule
+applies: each P2 is fixed, or split to a filed ticket. So it does with config §3b "Carry P2s after a
+conflict" (`desk-env get conflict-carry`) `off`, and beside a P0, a P1, a requirement gap, an unrefuted
+finding or a reviewer that did not finish. A P0 or P1 it finds has the loop's three rounds. A conflict
+resolved in a worker's own rebase, with no fix try recorded, gets no exception.
+
 ## The round's findings line
 
 **When a round ends, print its findings line.** A round ends once its fixes are committed, or at once

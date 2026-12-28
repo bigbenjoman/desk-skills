@@ -244,8 +244,9 @@ export function conflictFilesIn(o) {
 }
 // What a fix try's record on the ticket keeps beside its try, kind and head: a review try what it quoted,
 // so a later review can tell a finding it cleared from one that survived it; a protected-files try the
-// files it judged, so none is sent to a worker twice; a renames try its renames; a conflict try the base
-// it was read against; a red-checks try the checks it was sent for (and, as `own`, those failing tests
+// files it judged, so none is sent to a worker twice; a renames try its renames; a conflict try its PR and
+// base, whether it was a merged-tree failure (`check`) and the base it was read against, so the review after
+// it can be told from any other (conflict-carry.mjs); a red-checks try the checks it was sent for (and, as `own`, those failing tests
 // of the PR's own where the base is red too, and, as `seen` and `base_sha`, the failing lines it was sent at
 // and the base's tip, so the next try can tell a repeat: fix-tries.mjs repeatOf), and a feedback try on an outside
 // reviewer's review that reviewer (and, one the person sent, `person`, as a review try keeps it), so a try failed while the base was red on those checks, or while that
@@ -259,7 +260,7 @@ export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing
 const gapsTried = (f) => (f.gaps ?? []).filter((g) => !f.gaps_untried?.includes(g));
 const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(gapsTried(f).length ? { gaps: gapsTried(f) } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
-    : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
+    : f.kind === 'conflict' ? { pr: f.pr, base: f.base, ...(f.check ? { check: true } : {}), ...(f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base } : {}) }
       : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length || c.own_steps?.length) ? { own: f.checks.filter((c) => c.own_tests?.length || c.own_steps?.length).map((c) => c.name) } : {}), ...(f.seen ? { seen: f.seen } : {}), ...(f.base_sha ? { base_sha: f.base_sha } : {}) }
         : f.kind === 'feedback' ? { ...(f.external?.login ? { external: { login: f.external.login } } : {}), ...(f.person ? { person: true } : {}) }
           : f.kind === 'instruction' ? { ...(f.from ? { from: f.from } : {}), ...(f.sources?.length ? { sources: f.sources } : {}), ...(f.redraft_at ? { redraft_at: f.redraft_at } : {}) } : {});

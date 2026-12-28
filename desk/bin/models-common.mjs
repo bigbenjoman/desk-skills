@@ -17,6 +17,10 @@ export const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
 export const within = (o, keys) => isObject(o) && Object.keys(o).every((k) => keys.includes(k));
 export const text = (v) => typeof v === 'string' && v !== '' && v === v.trim();
 export { isUtcTime as time } from './costs.mjs';
+// What a source writes for a licence it does not name.
+export const NO_LICENCE = /^(unknown|unlicen[sc]ed|none|n\/?a|tbc|tbd|todo|-|\?)$/i;
+// Names that differ only in case, spaces, hyphens or underscores are one name.
+export const nameKey = (v) => v.toLowerCase().replace(/[\s_-]+/g, ' ');
 export const over = (t, now) => t != null && Date.parse(t) <= now;
 // The site an address is on, or null for one that is no address.
 export const site = (url) => { try { return new URL(url).hostname || null; } catch { return null; } };
@@ -43,6 +47,9 @@ export function checkedDir(owner, usage) {
   if (!NAME.test(owner ?? '')) throw new Error('an owner is lower-case letters, digits and dashes');
   return modelsDir(owner, usage);
 }
+// The folder in an owner's that holds the catalogues, and the file in it saying what source `id`'s last refresh came to.
+export const CATALOGUE = 'catalogue';
+export const attemptPath = (dir, id) => join(dir, CATALOGUE, `${id}.attempt.json`);
 // fn(dir) with the owner's folder and each of `subs` in it made, private to this user, and its writer lock held.
 export function writing(owner, usage, subs, fn) {
   const dir = checkedDir(owner, usage);

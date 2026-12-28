@@ -1430,6 +1430,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'full-lint|4|Full lint before push', // DS-1644
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'shadow-hold-limit|3b|Shadow review hold limit', // DS-1516
+    'conflict-carry|3b|Carry P2s after a conflict', // DS-2055
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
     'ask-gate|3b|Ask gate', // DS-1101
