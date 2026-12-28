@@ -170,6 +170,17 @@ export function leverStatesIn(events, registry = REGISTRY) {
   return out;
 }
 
+// What a lever no ticket draws was set to by hand in this repo: { slug, value, id }, `id` the event that set
+// it, or null at its baseline. Throws where the lever log cannot be read whole.
+export function setByHand(lever) {
+  if (leverStates({}).states[lever] !== 'auto') return null;
+  const slug = repoSlug();
+  const log = read(slug);
+  if (log.bad.length) throw new Error(`line ${log.bad[0].line} of its lever log does not parse`);
+  const s = leverStatesIn(log.events)[lever];
+  return s.state === 'overridden' && s.value && s.value !== REGISTRY[lever].baseline ? { slug, value: s.value, id: s.id } : null;
+}
+
 // The size a ticket is blocked by: its triage size on desk's scale, or null.
 const blockSize = (size) => {
   const s = String(size ?? '').trim().toUpperCase();
@@ -326,6 +337,12 @@ export const tripHeldFor = (events, lever, id) => events.some((e) => e.kind === 
 export const harmHeld = (events, t, byLever) => events.find((e, i) => e.kind === 'needs_you' && e.reason_code === 'held_for_harm'
   && (isPairKey(t.key) ? e.pair === t.key && e.trial_id === t.id : e.lever === t.key && (e.state_id ?? null) === (byLever[t.key]?.id ?? null))
   && !events.slice(i + 1).some((x) => spendsNeedsYou(e, x)));
+
+// The needs-you event that stopped the triage-model lever's model (triage-lane.mjs) since the lever was last
+// set, or undefined: `byLever` the repo's lever states (leverStatesIn).
+export const TRIAGE_LEVER = 'triage-model';
+export const laneStop = (events, byLever) => events.find((e) => e.kind === 'needs_you' && e.reason_code === 'lane_differences'
+  && e.lever === TRIAGE_LEVER && (e.state_id ?? null) === (byLever[TRIAGE_LEVER]?.id ?? null));
 
 // The arms of `lever` (one that stops arms alone, lever-registry.mjs stopsArms) stopped for harm in the
 // run of its state in `byLever` (leverStatesIn), each with the `arm_stop` event that stopped it. An arm

@@ -30,7 +30,7 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import { passCap } from './desk-q-cap.mjs';
-import { parseHoldNote } from './desk-q-merge-holds.mjs';
+import { mergeNote, parseHoldNote } from './desk-q-merge-holds.mjs';
 import {
   AFTER,
   FAIL,
@@ -596,7 +596,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
     failed_why: k === 'failed' ? failedWhy(t) : null,
     merged_at: isoOrNull(mergedAtOf(t, prN, ps)), merged_by: t.merge?.by ?? null,
     pr: link ? { number: prN, url: link.url, state: ps?.state ?? null, draft: ps?.isDraft === true,
-      head: ps?.head ?? null, at: isoOrNull(ps?.at), need: ps && prRow(t) ? segText(prNeed(r.q, t, r.ctx, now).segs) : null, hold: parseHoldNote(t.merge_blocked)?.why ?? null } : null,
+      head: ps?.head ?? null, at: isoOrNull(ps?.at), need: ps && prRow(t) ? segText(prNeed(r.q, t, r.ctx, now).segs) : null, hold: parseHoldNote(mergeNote(t))?.why ?? null } : null,
     passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), merges: !!r.ctx?.merges, workers: r.workers ?? null },
     schedule: x && !x.pr ? timingFields(r, forecastOf(r, { now, checkin }), x, h, now, needsOnce).map(field) : [],
     lane_reason: tr.lane_reason ?? null, files: tr.files_in_scope ?? [],

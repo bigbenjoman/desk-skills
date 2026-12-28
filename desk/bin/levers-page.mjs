@@ -497,6 +497,7 @@ const WHAT = Object.freeze({
   ledger: 'Records every queue change in a ticket log beside queue.json.',
   'liveness-lock-aware': 'Stops flagging a worker as not progressing while it only waits on its tests.',
   'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
+  'triage-model': 'Picks a ticket’s lane on another model, one ticket in five checked on the usual one.',
   'admission-model': 'Asks Codex whether a ticket fits the code and repeats earlier work, beside the usual model or in its place.',
 });
 const sampled = (c) => c.n !== undefined || c.min !== undefined;
@@ -645,6 +646,7 @@ const OFF = Object.freeze({
   'ledger-record': 'queue.json is not restored from the ticket log',
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
   'progress-budget': 'Fix tries stop at their fixed counts, whether or not each made progress',
+  'triage-model': 'Lanes are picked on the usual model',
   'admission-model': 'The usual model alone checks a ticket before it is admitted',
 });
 const decideId = (a) => `decide-${idPart(a.lever)}-${idPart(a.repo)}`;
@@ -667,6 +669,11 @@ function choiceCard(lever, a, { choice, command }) {
   if (choice === 'trial') {
     const times = a.reverts === 1 ? ' This is the first time desk turned it off.' : a.reverts > 1 ? ` desk has turned it off ${a.reverts} times.` : '';
     return choiceHtml(choice, 'Test it again', `Starts a new test${a.min ? ` at 0 of ${a.min} tickets` : ''}.${times}${a.freezes_next ? ' If desk turns it off again, it stays off until you turn it back on.' : ''}`, command);
+  }
+  // Triage's model is a repo's setting, never a ticket's.
+  if (lever === 'triage-model') {
+    return choice === a.baseline ? choiceHtml(choice, `Keep it on ${choice}`, `${OFF[lever]} in ${a.repo}. You can set it again whenever you like.`, command)
+      : choiceHtml(choice, `Set it to ${choice}`, `Lanes in ${a.repo} are picked on ${choice} again, its comparisons counted afresh.`, command);
   }
   if (choice === a.baseline) return choiceHtml(choice, `Keep it on ${choice}`, `Every ticket in ${a.repo} runs on ${choice}, as it does with no test. You can test it again whenever you like.`, command);
   return choiceHtml(choice, `Set it to ${choice}`, `Every ticket in ${a.repo} runs on ${choice}.`, command);

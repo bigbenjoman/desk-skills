@@ -9089,7 +9089,7 @@ const cleanNow = new Set();
     name: 'fix tries',
     snapshot: () => ({
       undrafted, rowErrors: fixRowErrors, dry: DRY, base: DEFAULT_BRANCH, reviewer: HEALTH.reviewer ?? null, gate: gateLists(), stateChecks: stateRow.checks,
-      clean: E.configValue('clean-verdict'),
+      clean: E.configValue('clean-verdict'), handle: conflictHandle, gateReviewers: gateHandle(),
       conflictRows: Object.fromEntries(['pr-conflict-reviewed', 'pr-conflict-unreviewed'].map((r) => [r, { perm: E.permission(r), key: E.permissionKey(r) }])),
       feedbackFirst: E.permissionOrUnset('merge-feedback-first') !== 'no',
       judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
