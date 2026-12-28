@@ -815,10 +815,11 @@ const tokenCount = (x) => (x == null ? DASH : Math.round(x).toLocaleString('en-U
 // What a check decided for one arm, in words; `stopped` is an arm stopped for harm.
 const DECISION = Object.freeze({ adopt: 'Keep it', revert: 'Turn it off', hold: 'Still testing', stopped: 'Stopped for harm' });
 
+// With an `id`, its scroll box is a named stop, so a table wider than the page can be scrolled from the keyboard.
 function dataTable(title, intro, cols, groups, id = null) {
   const head = `<tr>${cols.map((c) => `<th scope="col"${c.num ? ' class="n"' : ''}>${esc(c.label)}</th>`).join('')}</tr>`;
   const body = groups.map((g) => `<tr class="grp"><th colspan="${cols.length}" scope="rowgroup">${esc(g.head)}</th></tr>${g.rows.map((r) => `<tr>${r.map((v, i) => (i === 0 ? `<th scope="row">${v}</th>` : `<td${cols[i].num ? ' class="n"' : ''}>${v}</td>`)).join('')}</tr>`).join('')}`).join('');
-  return `<section${id ? ` aria-labelledby="${id}"` : ''}><div class="sec-h"><h2${id ? ` id="${id}"` : ''}>${esc(title)}</h2><span class="sub">${esc(intro)}</span></div><div class="tbox"><table class="dtable">${`<thead>${head}</thead>`}<tbody>${body}</tbody></table></div></section>`;
+  return `<section${id ? ` aria-labelledby="${id}"` : ''}><div class="sec-h"><h2${id ? ` id="${id}"` : ''}>${esc(title)}</h2><span class="sub">${esc(intro)}</span></div><div class="tbox"${id ? ` role="group" aria-labelledby="${id}" tabindex="0"` : ''}><table class="dtable">${`<thead>${head}</thead>`}<tbody>${body}</tbody></table></div></section>`;
 }
 // A per-arm report's rows, the baseline first and labelled so: `cells(x, vs)` gives the columns after
 // the arm, where `vs(key)` is the arm's change on `key` against the baseline (a dash for the baseline).
@@ -1364,7 +1365,7 @@ body[data-age=old] .pb{opacity:.45}
 .btn.sm{height:32px;padding:0 12px;font-size:13px}.btn.xs{height:28px;padding:0 10px;font-size:12.5px}
 .btn.out{background:var(--background);border-color:var(--border);color:var(--foreground);box-shadow:var(--sh-sm)}.btn.out:hover{background:var(--muted)}
 .btn.dis{color:var(--muted-fg);cursor:default;box-shadow:none}
-.btn:focus-visible,.utabs a:focus-visible,a:focus-visible,summary:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.btn:focus-visible,.utabs a:focus-visible,a:focus-visible,summary:focus-visible,button:focus-visible,input:focus-visible,.tbox:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .lnk{color:var(--foreground);text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--ring);font-weight:500;font-size:13px}
 .lnk:hover{text-decoration-color:var(--foreground)}
 kbd{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;border-radius:4px;border:1px solid var(--border);background:var(--muted);font:500 11px/1 var(--font-mono);color:var(--muted-fg)}
