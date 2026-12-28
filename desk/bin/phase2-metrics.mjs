@@ -331,12 +331,13 @@ export function gather(repo, { waits = null, spans = null, mergeLog = null, ledg
 
 // Each batch's promotion record (queue.promotion), of the batches `batches` that have one.
 export const promotionRecords = (batches) => batches.flatMap((b) => { try { return readQueue(b.queue)?.promotion ?? []; } catch { return []; } });
-// Repo `slug` (GitHub `gh`) as gather reads it, its archived batches' tickets and promotions included.
+// Repo `slug` (GitHub `gh`) as gather reads it, its archived batches' tickets and promotions included. `base` is
+// the config's own default branch, never the batch's this process may be running for (desk-env defaultBranch).
 export function repoRecords(slug = E.repoSlug(), gh = E.ghRepo()) {
   const standing = E.batchPaths(slug).state;
   const read = (f) => { try { return f(); } catch { return []; } };
   const all = read(() => allBatches(slug));
-  return { slug, gh, root: E.repoRoot(), base: E.defaultBranch(), states: [standing, ...all.map((b) => b.state)], repoState: E.repoStateOf(standing),
+  return { slug, gh, root: E.repoRoot(), base: E.configValue('default-branch') || 'main', states: [standing, ...all.map((b) => b.state)], repoState: E.repoStateOf(standing),
     batches: read(() => listBatches(slug)), tickets: read(() => repoTickets(slug, all)), promotions: promotionRecords(all),
     checks: read(() => [].concat(E.configValues('required-checks') ?? []).filter((v) => v && !E.isNone(v))) };
 }

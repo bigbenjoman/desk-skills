@@ -144,6 +144,11 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     ['red', 'none', 'none', 'unread', 'unread']);
   t('DS-2078 AC7: a merge into a batch\'s branch is one CI did not run the full suites on, whatever checks its commit has', read([gave], { view: () => ({ ...pr, baseRefName: 'feat/epic' }) }),
     { began: T - 2 * H, asked: [1], counted: [['A-1', 1, 'none']], n: 2 });
+  const home = scratch('phase2-home-'), config = join(home, 'config.md');
+  writeFileSync(config, '# Config\n\n## 0. Repo\n\n| Field | Value |\n|---|---|\n| Default branch | `trunk` |\n');
+  const baseOf = (extra) => execFileSync(process.execPath, ['--input-type=module', '-e', `import { repoRecords } from ${JSON.stringify(new URL('../desk/bin/phase2-metrics.mjs', import.meta.url).href)}; console.log(repoRecords('o__r', 'o/r').base);`],
+    { cwd: root, encoding: 'utf8', env: { ...process.env, HOME: home, DESK_CONFIG: config, DESK_REPO_OVERRIDE: 'o/r', DESK_BATCH: '', DESK_DEFAULT_BRANCH: '', ...extra } }).trim();
+  t('DS-2078 AC7: the default branch is the repo\'s own, whatever batch the gate is decided for', [baseOf({}), baseOf({ DESK_DEFAULT_BRANCH: 'feat/epic' })], ['trunk', 'trunk']);
   let lost = '';
   try { read([gave], { view: () => null }); } catch (err) { lost = err.message; }
   t('DS-2078: a PR GitHub does not give stops the read, naming it', /^PR #1, which A-1 merged as, could not be read from GitHub/.test(lost), true);
