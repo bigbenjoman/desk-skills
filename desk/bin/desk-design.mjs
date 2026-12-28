@@ -114,7 +114,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, normalize, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
@@ -187,8 +187,14 @@ function assetExt(path) {
   const font = { wOF2: '.woff2', wOFF: '.woff', OTTO: '.otf', true: '.ttf', '\0\x01\0\0': '.ttf' }[b.subarray(0, 4).toString('latin1')];
   if (font) return font;
   if (/<svg\b/i.test(b.toString('utf8'))) return '.svg';
-  return '';
+  return isCss(readFileSync(path, 'utf8')) ? '.css' : '';
 }
+
+// Whether a text opens as a stylesheet does, past any comments: an at-rule, or a selector and its
+// first declaration. A script, whose opening can look like a rule (`export default{name:"x"}`), is not
+// one: renamed .css, it would be served as a stylesheet and never run.
+const CSS_OPENING = /^(?:@(?:charset|import|namespace|layer|font-face|media|supports|container|property|(?:-webkit-)?keyframes)\b|(?:\*|::?[a-z]|[.#][a-z_-])[^;{}=]*\{|(?!(?:export|import|do|try|class|return)\b)[a-z][^;{}=()]*\{\s*-{0,2}[a-z][\w-]*\s*:)/i;
+const isCss = (text) => CSS_OPENING.test(text.replace(/^(?:\s|\/\*[\s\S]*?\*\/)+/, ''));
 
 const isRemote = (r) => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(r);
 const isInline = (r) => /^(?:data|blob|about|javascript|mailto|tel):/i.test(r) || r.startsWith('#');
@@ -223,13 +229,13 @@ function walkFiles(dir, base = dir) {
 }
 
 // What to copy out of a snapshot: canvas.json, every HTML file beside it, and every local file
-// those reference, followed through CSS. A Slides deck has deck.json in its place (`deck`), and
+// those reference, followed through CSS, a stylesheet asset's included. A Slides deck has deck.json in its place (`deck`), and
 // each slide deck.json orders is slides/<id>.html beside it. A single-page artifact has neither
 // (`canvas` and `deck` null): its pages are the HTML files beside the shallowest one. `kind` says
 // which of the three it is. A reference that leaves <src> or names a file the
 // snapshot lacks is `missing`; one to another host, or a file a saved script loads from one, is
 // `remote` (it needs the network to render).
-// `blobs` maps each asset id the boards use to its saved path, and `copyFrom` maps a saved path to
+// `blobs` maps each asset id the boards and stylesheets use to its saved path, and `copyFrom` maps a saved path to
 // the snapshot file it comes from where the two differ: an asset, or support.js from dc-runtime.js.
 // `lacks` is the part of `missing` only the artifact serves, never among its published files: each
 // support.js path with no dc-runtime.js beside it ({runtime}) and each asset id ({asset}), once
@@ -270,7 +276,8 @@ export function collect(src) {
   const { assetAt, runtime } = artifactFiles(all);
   queue.forEach((f) => files.add(f));
   for (let i = 0; i < queue.length; i++) {
-    const from = queue[i];
+    // Where the snapshot holds it, which a stylesheet asset's own relative links start from.
+    const from = copyFrom[queue[i]] ?? queue[i];
     const text = readFileSync(join(src, from), 'utf8');
     for (const id of blobIds(text)) {
       if (blobs[id]) continue;
@@ -280,6 +287,7 @@ export function collect(src) {
         continue;
       }
       const rel = join(home, 'assets', `${id}${assetExt(join(src, at))}`);
+      if (extname(rel) === '.css' && !files.has(rel)) queue.push(rel);
       blobs[id] = rel; files.add(rel);
       if (rel !== at) copyFrom[rel] = at;
     }
@@ -398,7 +406,20 @@ export function deckViewer(deck, slides) {
   ].join('\n');
 }
 
-// A board's text with each /_blob/<id> pointing at the asset's saved path, relative to the board.
+// A stylesheet's text moved from one path to another in the folder: each url() and quoted @import
+// that names a file by relative path still names the same one.
+function moveLinks(css, from, to) {
+  const up = relative(dirname(to), dirname(from)).split(sep).map(encodeURIComponent).join('/');
+  if (!up) return css;
+  return css.replace(/(url\(\s*)("[^"]*"|'[^']*'|[^)'"\s]+)(?=\s*\))|(@import\s+)("[^"]*"|'[^']*')/gi, (m, url, u, imp, q) => {
+    const ref = (u ?? q).replace(/^(["'])([\s\S]*)\1$/, '$2').trim();
+    if (!ref || ref.startsWith('/') || isInline(ref) || isRemote(ref)) return m;
+    const [, path, rest] = /^([^?#]*)([\s\S]*)$/.exec(ref);
+    return `${url ?? imp}"${`${posix.join(up, path)}${rest}`.replace(/"/g, '%22')}"`;
+  });
+}
+
+// A board's or stylesheet's text with each /_blob/<id> pointing at the asset's saved path, relative to it.
 export function localiseBlobs(text, file, blobs) {
   return text.replace(BLOB, (m, id) => {
     const to = blobs[id.toLowerCase()];
@@ -625,7 +646,7 @@ export function save(src, { root, dir, tickets, epic, url, version, fetchedAt, n
     const from = join(src, copyFrom[f] ?? f);
     if (TEXT.has(extname(f).toLowerCase())) {
       const text = readFileSync(from, 'utf8');
-      const local = localiseBlobs(text, f, blobs);
+      const local = localiseBlobs(copyFrom[f] && extname(f) === '.css' ? moveLinks(text, copyFrom[f], f) : text, f, blobs);
       if (local !== text) { writeFileSync(join(dest, f), local); continue; }
     }
     copyFileSync(from, join(dest, f));
@@ -702,7 +723,8 @@ export function fillCopy(dir, { runtime = null, assets = {} } = {}) {
   for (const [rel, from] of Object.entries(copyFrom)) {
     if (existsSync(join(dir, rel))) continue;
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
-    copyFileSync(join(dir, from), join(dir, rel));
+    if (extname(rel) === '.css') writeFileSync(join(dir, rel), moveLinks(readFileSync(join(dir, from), 'utf8'), from, rel));
+    else copyFileSync(join(dir, from), join(dir, rel));
     wrote.push(rel);
   }
   for (const f of files.filter((x) => TEXT.has(extname(x).toLowerCase()))) {
