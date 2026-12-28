@@ -46,13 +46,16 @@ export function isModel(want, launched) {
     .some((l) => l === w || (ALIAS.test(w) ? l.split(/[-.]/).includes(w) : l.startsWith(`${w}-`) && /^\d{8}$/.test(l.slice(w.length + 1))));
 }
 
+// Whether `want` names one release, not an alias, of a model the worker policy fixes for `cli`. Claude's CLI is asked
+// for a family and picks the release, so only the session's own report (launchIdentity) proves which one ran.
+export const namesRelease = (cli, want) => !ALIAS.test(splitModel(String(want)).model) && modelSelection(cli, want) === 'fixed';
+
 // Whether a session of the CLI `cli` proved the one model it was approved to run on: 'unproven' where it named
-// none, 'matched', or 'mismatch' where it named another, a Fable, or no readable name, or where `want` is itself
-// an alias or a model the CLI could swap.
+// none, 'matched', or 'mismatch' where it named another, a Fable, or no readable name, or where `want` names no
+// one release.
 export function launchIdentity(cli, want, launched) {
   if (launched == null) return 'unproven';
-  const pinned = !ALIAS.test(splitModel(String(want)).model) && modelSelection(cli, want) === 'fixed';
-  return pinned && MODEL_ID.test(launched) && !isFable(launched) && isModel(want, launched) ? 'matched' : 'mismatch';
+  return namesRelease(cli, want) && MODEL_ID.test(launched) && !isFable(launched) && isModel(want, launched) ? 'matched' : 'mismatch';
 }
 
 // Which model and route of a Models snapshot (models-store.mjs) a start recorded as `{ model, runner, effort,

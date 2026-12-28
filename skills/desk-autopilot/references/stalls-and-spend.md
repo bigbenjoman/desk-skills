@@ -382,8 +382,9 @@ A pilot is one frozen plan (one repo, one activity, one route, its matched ticke
 and its thresholds) and an approval of it signed by a person whose public key is on this computer; the
 formats are at the top of the file. `simulate <TICKET> --activity <activity>` prints the one route that
 fits, with why each other one does not, or a typed refusal, and writes nothing. `replay` settles the attempts
-the pilot owns. An expired or revoked approval, a ticket that left its commit, an attempt on another model or
-too many failures stops every new start until a person signs again; an attempt already running on the approved
+the pilot owns. An expired or revoked approval, a ticket that left its commit, or an attempt on another
+model or over its limit stops every new start until a person signs a new approval. Too many failures end the
+plan: only a new plan, approved in its turn, starts again. An attempt already running on the approved
 model finishes, an unknown cost keeps its whole reservation, and all of its work stays held. A ticket with
 `pilot` set in the queue is parked by the pass with the gate's answer, never started on another route.
 

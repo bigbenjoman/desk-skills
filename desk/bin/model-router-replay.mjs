@@ -34,7 +34,7 @@
 import { createHash } from 'node:crypto';
 import { stable } from './desk-ci.mjs';
 import { bootstrap, middle95, seedOf } from './lever-stats.mjs';
-import { only, plain } from './model-router-classify.mjs';
+import { has, plain } from './model-router-classify.mjs';
 import { isoTime, parseRoute } from './model-router.mjs';
 import { isFable } from './models-common.mjs';
 import { wilson } from './quantile.mjs';
@@ -75,7 +75,6 @@ export function digestOf({ digest, ...body }) {
 }
 
 // ---- the evidence ---------------------------------------------------------------------------------
-const has = (o, keys) => only(o, keys) && keys.every((k) => Object.hasOwn(o, k));
 const pickOk = (p) => has(p, ['route', 'reason']) && CODE.test(p.reason ?? '') && (p.route === null || (!!parseRoute(p.route) && !isFable(p.route)));
 const caseOk = (c) => has(c, ['id', 'kind', 'size', 'ready', 'start', 'ran', 'settled', 'accepted', 'first_time', 'elapsed_ms', 'usd', 'picks'])
   && /^c\d+$/.test(c.id) && CODE.test(c.kind) && CODE.test(c.size) && (c.ready === null || (time(c.ready) && c.ready <= c.start)) && time(c.start)

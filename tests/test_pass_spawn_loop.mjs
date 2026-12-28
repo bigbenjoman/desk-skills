@@ -199,7 +199,7 @@ const { threw, calls } = withNoIo(() => {
     t('a Claude worker\'s resume still starts', claude.verdict.how, 'resume');
   }
 
-  // DS-1898: a ticket on the model pilot is parked with the gate's answer, whatever that is and however it would start.
+  // A ticket on the model pilot is parked with the gate's answer, whatever that is and however it would start.
   {
     const asked = { pilot: { activity: 'build' } };
     const ways = [{}, { resume: true }, { handoff: true }, { cloudFix: 'send' }, { cloudFix: 'new' }].map((more) => step(snap(ticket('A', asked), more)));

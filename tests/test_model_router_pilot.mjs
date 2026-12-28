@@ -84,6 +84,7 @@ const spend = (p) => ledgerState(p.ledger()).total;
     ['a plan with no abort threshold', { plan: { thresholds: { ...FX.plan.thresholds, abort: {} } } }, 'plan_invalid'],
     ['a plan on a Fable route', { plan: { route: 'claude/claude-fable-5-2@claude-code:high' } }, 'plan_invalid'],
     ['a plan on an alias', { plan: { route: 'claude/sonnet@claude-code:high' } }, 'plan_invalid'],
+    ['a plan on a route with a key file of its own', { plan: { route: 'opencode-go/kimi-k3.1-pro@claude-code:high' } }, 'plan_invalid'],
     ['a plan whose control is also a pilot ticket', { plan: { cases: FX.plan.cases.map((c, i) => (i ? c : { ...c, control: 'AC-2' })) } }, 'plan_invalid'],
     ['a plan for work software does', { plan: { activity: 'release' }, approval: { activity: 'release' } }, 'plan_invalid'],
   ];
@@ -204,6 +205,68 @@ const SONNET = 'claude-sonnet-5-6';
   torn.start('AC-1');
   append(torn.out, { kind: 'attempt', attempt_id: A1, record: { status: 'completed', identity: 'matched' } });
   t('AC3 an attempt recorded but not settled keeps its reservation', [spend(torn), told(torn.start('AC-1'))], [4, 'attempt_open']);
+}
+{
+  // An attempt that ended on another model, and settled: only the recorded stop still says so.
+  const strayed = () => {
+    const p = pilot();
+    p.start('AC-1');
+    p.launcher.runs[A1] = { live: false, launched: 'claude-opus-5-5', ok: true, usd: 1 };
+    return p;
+  };
+  const p = strayed();
+  p.replay();
+  const signedOnce = readFileSync(approvalPath(p.out), 'utf8');
+  writeFileSync(approvalPath(p.out), JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(signedOnce)).reverse())));
+  t('AC3 the same approval saved in another layout does not lift a stop', told(p.start('AC-2')), 'identity_mismatch');
+  p.approve({ approved_at: '2026-12-21T11:00:00.000Z' });
+  t('AC3 a new signature does', told(p.start('AC-2')), 'admitted');
+
+  const back = pilot();
+  back.start('AC-1');
+  back.launcher.runs[A1] = { live: true, launched: SONNET };
+  const good = JSON.parse(readFileSync(approvalPath(back.out), 'utf8'));
+  put(approvalPath(back.out), { ...good, revoked_at: '2026-12-21T12:00:00.000Z' });
+  back.replay();
+  put(approvalPath(back.out), good);
+  t('AC3 a revocation taken back does not open starts again', told(back.start('AC-2')), 'approval_revoked');
+
+  const away = strayed();
+  const kept = readFileSync(approvalPath(away.out), 'utf8');
+  writeFileSync(approvalPath(away.out), 'not json');
+  away.replay();
+  writeFileSync(approvalPath(away.out), kept);
+  t('AC3 what is found while the approval cannot be read still holds against it', told(away.start('AC-2')), 'identity_mismatch');
+
+  const other = pilot();
+  other.start('AC-1');
+  other.launcher.runs[A1] = { live: true, launched: SONNET };
+  const elsewhere = other.replay({ repo: 'acme__other', facts: () => ({ head: '9'.repeat(40) }) });
+  t('a replay from another repo starts nothing there, and stops nothing in the pilot\'s own', [elsewhere.starts, elsewhere.stops.map((s) => s.type), told(other.start('AC-2'))], ['stopped', ['scope_mismatch'], 'admitted']);
+
+  const over = pilot();
+  over.start('AC-1');
+  over.launcher.runs[A1] = { live: false, launched: SONNET, ok: true, usd: 4.5 };
+  t('an attempt that cost more than its limit stops new starts', [told(over.start('AC-2')), spend(over)], ['attempt_over_limit', 4.5]);
+
+  const tight = pilot({ plan: { limits: { attempt_usd: 0.1, total_usd: 0.3, retries: 1 } }, approval: { cap_usd: 0.3 } });
+  t('AC2 attempts that add up to exactly the ceiling all fit', ['AC-1', 'AC-2', 'AC-3'].map((k) => told(tight.start(k))), ['admitted', 'admitted', 'admitted']);
+
+  const ended = pilot({ plan: { thresholds: { ...FX.plan.thresholds, abort: { failed_attempts: 1, unknown_costs: 2 } } } });
+  ended.start('AC-1');
+  ended.launcher.runs[A1] = { live: false, launched: SONNET, ok: false, usd: 1 };
+  ended.replay();
+  ended.approve({ approved_at: '2026-12-21T11:00:00.000Z' });
+  t('an abort count reached ends the plan, a new signature or not', told(ended.start('AC-2')), 'abort_threshold');
+}
+{
+  // The real probes, in an adapter that refuses every one: a fresh pilot has no ledger folder for them to try.
+  mkdirSync(process.env.DESK_USAGE_DIR, { recursive: true });
+  const adapters = { [FX.approval.adapter]: { role: 'worker', worker: () => [], wrap: () => [process.execPath, '-e', 'process.exit(3)'] } };
+  const p = pilot();
+  const files = readdirSync(p.out).sort();
+  t('AC2 an adapter that passes the probes is admitted before the first attempt, and the simulation writes nothing', [told(p.ask('AC-1', { contained: undefined, adapters })), readdirSync(p.out).sort()], ['admitted', files]);
+  t('AC2 and so is the first start', told(p.start('AC-1', { contained: undefined, adapters })), 'admitted');
 }
 
 // ---- identity ------------------------------------------------------------------------------------------

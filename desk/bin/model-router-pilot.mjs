@@ -26,31 +26,33 @@
 //   paid/ledger.jsonl  each reservation, attempt, settlement and `stop`.
 //
 // Costs are in dollars at API prices, a plan's allowance included, so the ceiling holds where nothing is
-// charged. A route paid per use never qualifies, and neither does one whose allowance was not read.
+// charged. A route paid per use never qualifies, and neither does one whose allowance was not read. An OpenCode
+// Go or Token Pass route cannot be a pilot's: it runs on a key file the containment probes are not given.
 //
-// A stop (the approval no longer good, a case's head moved, another model proven or none, an abort count
-// reached) is recorded against that approval's digest once the pilot owns an attempt, and holds until a
-// person signs another. An attempt already running on its approved model drains; one on another model is
+// A stop (the approval expired or revoked, a case's head moved, another model proven or none, an attempt over its
+// limit) is recorded against what the person signed once the pilot owns an attempt, and holds until they sign
+// something else: the same approval saved again, or its revocation taken back, does not lift it. An abort count
+// reached ends the plan, whoever signs it again. Any other refusal holds only while it is true.
+// An attempt already running on its approved model drains; one on another model is
 // stopped; one that cannot be seen, or whose cost is unknown, keeps its whole reservation. The commits of an attempt
 // stay in its own workspace, so a case's head moving is always someone else's change. The work of every attempt is
 // `held`: nothing here verifies or accepts it.
 import { createPublicKey, verify } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readQueue } from './batch-state.mjs';
 import { providersPath } from './bench-endpoint.mjs';
 import { resultsPath } from './bench-report.mjs';
-import { ALIAS } from './config-schema.mjs';
 import { stable } from './desk-ci.mjs';
-import { SAFE_ID, endpointModelWhy, queueFile, repoSlug, stateDir } from './desk-env.mjs';
+import { SAFE_ID, queueFile, repoSlug, stateDir } from './desk-env.mjs';
 import { isEndpointKind } from './endpoint-subscriptions.mjs';
 import { runningVersion } from './installed.mjs';
 import { isMain } from './is-main.mjs';
-import { launchIdentity, modelSelection } from './launched-model.mjs';
+import { launchIdentity, namesRelease } from './launched-model.mjs';
 import { evaluateActivities } from './model-router-activity.mjs';
-import { only, plain } from './model-router-classify.mjs';
+import { has, plain } from './model-router-classify.mjs';
 import { factsNow } from './model-router-observe.mjs';
-import { PAID_ADAPTERS, adapterRefusal, append, approvalPath, ledgerFile, ledgerState, nextAttempt, readApproval, readLedger, refusal, reserve, withLedgerLock } from './model-router-paid.mjs';
+import { PAID_ADAPTERS, adapterRefusal, append, bindingRefusal, fits, ledgerFile, ledgerState, nextAttempt, paidDir, readApproval, readLedger, refusal, reserve, revokedRefusal, withLedgerLock } from './model-router-paid.mjs';
 import { planDigest } from './model-router-report.mjs';
 import { planPath } from './model-router-trial.mjs';
 import { ACTIVITIES, isoTime, leverOf, loadPolicy, parseRoute, takeSnapshot } from './model-router.mjs';
@@ -61,13 +63,12 @@ const ARM = 'pilot';
 const COMMIT = /^[0-9a-f]{40}$/;
 const positive = (n) => Number.isFinite(n) && n > 0;
 const count = (n, least) => Number.isInteger(n) && n >= least;
-const has = (o, keys) => only(o, keys) && keys.every((k) => Object.hasOwn(o, k));
 
 const cliOf = (route) => (route.provider === 'codex' ? 'codex' : 'claude');
-// Whether a route names one release its CLI cannot swap, which no Fable is.
+// Whether a route names one release of a model the worker policy fixes, which no Fable is.
 function pinned(id) {
   const r = parseRoute(id);
-  return !!r && !ALIAS.test(r.model) && modelSelection(cliOf(r), leverOf(r)) === 'fixed';
+  return !!r && namesRelease(cliOf(r), leverOf(r));
 }
 
 // ---- the plan and its approval --------------------------------------------------------------------
@@ -77,7 +78,7 @@ function planProblem(p) {
   if (p.digest !== planDigest(p)) return 'digest';
   if (typeof p.repo !== 'string' || !p.repo || !isoTime(p.frozen_at)) return 'repo or frozen_at';
   if (!Object.hasOwn(ACTIVITIES, p.activity) || ACTIVITIES[p.activity].software === 'only') return 'activity';
-  if (!pinned(p.route) || !pinned(p.control_route) || p.route === p.control_route) return 'routes';
+  if (!pinned(p.route) || isEndpointKind(parseRoute(p.route).provider) || !pinned(p.control_route) || p.route === p.control_route) return 'routes';
   const { limits: l, thresholds: t } = p;
   if (!has(l, ['attempt_usd', 'total_usd', 'retries']) || !positive(l.attempt_usd) || !positive(l.total_usd) || l.attempt_usd > l.total_usd || !count(l.retries, 0)) return 'limits';
   if (!has(t, ['min_pairs', 'quality_min_diff', 'throughput_min_ratio', 'cost_max_ratio', 'abort']) || !count(t.min_pairs, 1)
@@ -107,75 +108,78 @@ function signatureRefusal({ signature, ...body }, out) {
 
 function approvalProblem(a, plan, { out, repo, revision, now }) {
   if (!plain(a)) return refusal('approval_invalid', 'the approval is not an object');
-  if (a.revoked_at != null) return refusal('approval_revoked', `the approval was revoked at ${a.revoked_at}`);
+  const revoked = revokedRefusal(a);
+  if (revoked) return revoked;
   if (!has(a, SIGNED) || a.v !== VERSION || !['approved_by', 'adapter', 'signature'].every((k) => typeof a[k] === 'string' && a[k])
     || !isoTime(a.approved_at) || !isoTime(a.expires_at) || !positive(a.cap_usd)) return refusal('approval_invalid', 'the approval has a missing, unknown or unreadable field');
-  const unsigned = signatureRefusal(a, out);
-  if (unsigned) return unsigned;
-  if (a.plan_digest !== plan.digest) return refusal('approval_mismatch', `the approval is for plan ${a.plan_digest}, not ${plan.digest}`);
+  const no = signatureRefusal(a, out) ?? bindingRefusal(a, plan, revision);
+  if (no) return no;
   if (a.repo !== plan.repo || a.activity !== plan.activity) return refusal('approval_mismatch', `the approval is for ${a.activity} in ${a.repo}, and the plan is ${plan.activity} in ${plan.repo}`);
   if (a.repo !== repo) return refusal('scope_mismatch', `the approval is for ${a.repo}, not ${repo}`);
-  if (!revision || a.repo_revision !== revision) return refusal('approval_mismatch', `the approval is for desk ${a.repo_revision}, and this desk is ${revision ?? 'of no recorded commit'}`);
   if (Date.parse(a.approved_at) < Date.parse(plan.frozen_at) || Date.parse(a.approved_at) > now()) return refusal('approval_invalid', 'the approval was not given between the plan being frozen and now');
   if (Date.parse(a.expires_at) <= now()) return refusal('approval_expired', `the approval expired at ${a.expires_at}`);
   return null;
 }
 
+// The digest of what a person signed, the same however the file is laid out and whether or not it is revoked.
+const consentOf = (a) => (plain(a) ? planDigest({ ...a, signature: null, revoked_at: null }) : null);
+
 // The plan and approval in force now, read afresh.
-//   -> { plan (null where not readable), approval, digest (the approval's, null with none), refusal (null where both are good) }
+//   -> { plan (null where not readable), approval, digest (of the approval's bytes, null with none), consent (consentOf it),
+//        refusal (null where both are good) }
 function gate(c) {
   const ap = readApproval(c.out);
-  const none = { plan: null, approval: null, digest: ap.digest ?? null };
+  const consent = consentOf(ap.approval);
+  const none = { plan: null, approval: null, digest: ap.digest ?? null, consent };
   if (ap.refusal) return { ...none, refusal: ap.refusal };
   let plan;
   try { plan = JSON.parse(readFileSync(planPath(c.out), 'utf8')); } catch { return { ...none, refusal: refusal('plan_invalid', 'there is no readable plan for the approval') }; }
   const bad = planProblem(plan);
   if (bad) return { ...none, refusal: refusal('plan_invalid', `the plan's ${bad} cannot be used`) };
-  return { plan, approval: ap.approval, digest: ap.digest, refusal: approvalProblem(ap.approval, plan, c) };
+  return { plan, approval: ap.approval, digest: ap.digest, consent, refusal: approvalProblem(ap.approval, plan, c) };
 }
 
 // ---- this computer, unless a caller says otherwise -------------------------------------------------
 // opts: out (the pilot's folder), repo (its slug), revision (desk's commit), now, policy (loadPolicy's), standing
-// (takeSnapshot's), config (the repo's parsed config), facts (`(key) -> { head, moved, sensitivity, authors }`),
+// (takeSnapshot's), facts (`(key) -> { head, moved, sensitivity, authors }`), adapters (PAID_ADAPTERS),
 // contained (`(adapter) -> refusal | null`), launcher
 function context(opts) {
   const out = opts.out ?? join(usageDir(), 'model-router-pilot');
   return {
     out, repo: opts.repo ?? repoSlug(), revision: opts.revision === undefined ? runningVersion() : opts.revision, now: opts.now ?? Date.now,
-    policy: opts.policy ?? loadPolicy(), standing: opts.standing, config: opts.config, launcher: opts.launcher ?? null,
+    policy: opts.policy ?? loadPolicy(), standing: opts.standing, launcher: opts.launcher ?? null,
     facts: opts.facts ?? ((key) => { const t = readQueue(queueFile()).tickets?.[key]; return t ? factsNow(stateDir(), t) : { head: null }; }),
-    contained: opts.contained ?? ((name) => adapterRefusal(name, 'worker', PAID_ADAPTERS, { keyFile: null, live: providersPath(), shared: dirname(resultsPath()), out })),
+    contained: opts.contained ?? ((name) => adapterRefusal(name, 'worker', opts.adapters ?? PAID_ADAPTERS, { keyFile: null, live: providersPath(), shared: dirname(resultsPath()), out })),
   };
 }
 
 // ---- which route fits ------------------------------------------------------------------------------
 // Every route of the router's policy judged for the plan's activity, each with all that rules it out.
 //   -> [{ route, fits, reasons }]; at most one fits, as only the approved route is authorised
-function candidatesFor(c, plan, facts, room) {
+function candidatesFor(c, plan, facts, affordable) {
   if (c.policy.invalid) return [];
   const snapshot = takeSnapshot(c.policy, { now: c.now(), ...(c.standing ? { standing: c.standing } : {}) });
   const { policy } = c.policy;
   const [judged] = evaluateActivities({ policy, snapshot, activities: [plan.activity], facts });
   const ruled = new Map(judged.rejections.map((r) => [r.route, r.reasons]));
-  return policy.candidates.map(({ route, provider, model }) => {
+  return policy.candidates.map(({ route }) => {
     const reasons = [...(ruled.get(route) ?? [])];
     if (route !== plan.route) reasons.push('not_authorised');
     if (snapshot.routes[route]?.allowance === 'unread') reasons.push('allowance_unread');
-    if (isEndpointKind(provider) && endpointModelWhy(provider, model, c.config)) reasons.push('endpoint_not_granted');
-    if (plan.limits.attempt_usd > room) reasons.push('over_cap');
+    if (!affordable) reasons.push('over_cap');
     return { route, fits: !reasons.length, reasons };
   });
 }
 
-const roomOf = ({ plan, approval }, rows) => Math.min(plan.limits.total_usd, approval.cap_usd) - ledgerState(rows).total;
+const ceilingOf = ({ plan, approval }) => Math.min(plan.limits.total_usd, approval.cap_usd);
 const unsettled = (rows) => [...ledgerState(rows).attempts].filter(([, a]) => a.reserve && !a.settle);
-const stopsOf = (rows, digest) => rows.filter((r) => r.kind === 'stop' && r.approval_digest === digest).map((r) => refusal(r.reason, r.why));
+const stopsOf = (rows, consent) => rows.filter((r) => r.kind === 'stop' && r.consent === consent).map((r) => refusal(r.reason, r.why));
 
 // ---- a start ---------------------------------------------------------------------------------------
 // What a start of `ticket` for `activity` is told. With no launcher it is a simulation: nothing is written.
 // With one, the attempt's limit is reserved, under the ledger's lock and on a second reading of the approval, before
-// `launcher.start({ attempt_id, ticket, activity, route, head, adapter })`; a launch that throws keeps its reservation
-// until a replay can say what became of it.
+// `launcher.start({ attempt_id, ticket, activity, route, head, adapter, attempt_usd })`, which must hold the attempt to
+// `attempt_usd`; a launch that throws keeps its reservation until a replay can say what became of it.
 //   -> { admitted: false, refusal: { type, why }, candidates? }
 //    | { admitted: true, started: <bool>, route, attempt_usd, candidates, attempt_id?, why? }
 export function pilotStart(request, opts = {}) {
@@ -199,30 +203,34 @@ function startOf({ ticket, activity }, c) {
   const open = openFor(rows);
   if (open) return no(open);
   const spent = refusal('attempts_spent', `${ticket} has no attempt left`);
-  if (nextAttempt(ledgerState(rows), plan, ticket, ARM).done) return no(spent);
-  const candidates = candidatesFor(c, plan, facts, roomOf(g, rows));
+  const st = ledgerState(rows);
+  if (nextAttempt(st, plan, ticket, ARM).done) return no(spent);
+  const { attempt_usd } = plan.limits;
+  const candidates = candidatesFor(c, plan, facts, fits(st.total, attempt_usd, ceilingOf(g)));
   const [fit] = candidates.filter((x) => x.fits);
   if (!fit) {
     const why = candidates.find((x) => x.route === plan.route)?.reasons ?? [c.policy.invalid ?? 'not_in_policy'];
-    return no(why.every((r) => r === 'over_cap') ? refusal('total_exhausted', `an attempt at ${plan.limits.attempt_usd} USD does not fit what is left of the limit`)
+    return no(why.every((r) => r === 'over_cap') ? refusal('total_exhausted', `an attempt at ${attempt_usd} USD does not fit what is left of the limit`)
       : refusal('route_unqualified', `${plan.route}: ${why.join(', ')}`), { candidates });
   }
+  // A start's probes try the ledger's own folder, so it is there before they run.
+  if (c.launcher) mkdirSync(paidDir(c.out), { recursive: true });
   const loose = c.contained(approval.adapter);
   if (loose) return no(loose, { candidates });
-  const yes = { admitted: true, started: false, route: fit.route, attempt_usd: plan.limits.attempt_usd, candidates };
+  const yes = { admitted: true, started: false, route: fit.route, attempt_usd, candidates };
   if (!c.launcher) return yes;
 
-  const res = reserve({ out: c.out, plan: { limits: plan.limits }, provider: parseRoute(fit.route).provider, acct: { hard_cap_usd: approval.cap_usd }, kase: ticket, arm: ARM,
-    extra: { route: fit.route, head: kase.head, plan_digest: plan.digest, approval_digest: g.digest },
+  const res = reserve({ out: c.out, plan: { limits: { ...plan.limits, total_usd: ceilingOf(g) } }, provider: parseRoute(fit.route).provider, acct: { hard_cap_usd: approval.cap_usd }, kase: ticket, arm: ARM,
+    extra: { route: fit.route, head: kase.head, plan_digest: plan.digest, consent: g.consent },
     guard: (all) => {
       const again = gate(c);
       if (again.refusal) return again.refusal;
       if (again.digest !== g.digest) return refusal('approval_changed', 'the approval changed while the start was being decided');
-      return stopsOf(all, g.digest)[0] ?? openFor(all) ?? (plan.limits.attempt_usd > roomOf(g, all) ? refusal('total_exhausted', 'another attempt took what was left of the limit') : null);
+      return stopsOf(all, g.consent)[0] ?? openFor(all);
     } });
   if (res.refusal || res.done) return no(res.refusal ?? spent, { candidates });
   const { attempt_id } = res.row;
-  try { c.launcher.start({ attempt_id, ticket, activity, route: fit.route, head: kase.head, adapter: approval.adapter }); } catch (e) {
+  try { c.launcher.start({ attempt_id, ticket, activity, route: fit.route, head: kase.head, adapter: approval.adapter, attempt_usd }); } catch (e) {
     return { ...yes, attempt_id, why: `the launch did not confirm, so its reservation stands: ${e.message}` };
   }
   return { ...yes, started: true, attempt_id };
@@ -244,27 +252,37 @@ function replayOf(c, { record }) {
   return record ? withLedgerLock(c.out, () => reviewOf(c, (row) => append(c.out, row))) : reviewOf(c, () => {});
 }
 
+// The refusals of an approval that a stop records: the others are of where or when it was read.
+const LASTING = ['approval_revoked', 'approval_expired'];
+
 function reviewOf(c, write) {
   const rows = readLedger(c.out);
   const g = gate(c);
-  const stops = stopsOf(rows, g.digest);
-  const stop = (r) => {
-    if (stops.some((s) => s.type === r.type)) return;
-    stops.push(r);
-    write({ kind: 'stop', approval_digest: g.digest, reason: r.type, why: r.why });
+  const stops = stopsOf(rows, g.consent);
+  // Stops starts now, and for good under each of `consents`: the approval in force and, for an attempt, the one it
+  // ran under, which may not be the file there now.
+  const stop = (r, consents) => {
+    if (!stops.some((s) => s.type === r.type)) stops.push(r);
+    for (const consent of new Set(consents)) {
+      if (!consent || stopsOf(rows, consent).some((s) => s.type === r.type)) continue;
+      const row = { kind: 'stop', consent, reason: r.type, why: r.why };
+      rows.push(row);
+      write(row);
+    }
   };
-  if (g.refusal) stop(g.refusal);
-  for (const [id, { reserve: r }] of unsettled(rows)) {
+  if (g.refusal) stop(g.refusal, LASTING.includes(g.refusal.type) ? [g.consent] : []);
+  // Another repo's queue says nothing of these tickets' heads.
+  for (const [id, { reserve: r }] of g.refusal?.type === 'scope_mismatch' ? [] : unsettled(rows)) {
     const f = c.facts(r.case);
-    if (f.head && (f.moved || f.head !== r.head)) stop(refusal('head_moved', `${r.case} left ${r.head} while ${id} was open`));
+    if (f.head && (f.moved || f.head !== r.head)) stop(refusal('head_moved', `${r.case} left ${r.head} while ${id} was open`), [g.consent, r.consent]);
   }
   const owned = [...ledgerState(rows).attempts].filter(([, a]) => a.reserve).map(([id, a]) => ({ plan_digest: a.reserve.plan_digest,
-    ...(a.settle ? { attempt_id: id, record: a.record, usd: a.settle.usd } : { attempt_id: id, ...openAttempt(c, id, a.reserve, { stop, write }) }) }));
+    ...(a.settle ? { attempt_id: id, record: a.record, usd: a.settle.usd } : { attempt_id: id, ...openAttempt(c, id, a.reserve, { stop: (r) => stop(r, [g.consent, a.reserve.consent]), write }) }) }));
   if (g.plan) {
     const ended = owned.filter((a) => a.record && a.plan_digest === g.plan.digest);
     const { failed_attempts, unknown_costs } = g.plan.thresholds.abort;
     const failed = ended.filter((a) => a.record.status === 'failed').length, unknown = ended.filter((a) => a.usd == null).length;
-    if (failed >= failed_attempts || unknown >= unknown_costs) stop(refusal('abort_threshold', `${failed} attempt(s) failed and ${unknown} have no known cost`));
+    if (failed >= failed_attempts || unknown >= unknown_costs) stop(refusal('abort_threshold', `${failed} attempt(s) failed and ${unknown} have no known cost`), [g.consent]);
   }
   const shown = ({ attempt_id, action, identity, record, usd }) => ({ attempt_id, identity: record?.identity ?? identity ?? 'unproven', usd: usd ?? null, work: 'held',
     action: action === 'run' && stops.length ? 'drain' : action ?? (usd == null ? 'reconcile' : 'settled') });
@@ -286,6 +304,7 @@ function openAttempt(c, id, r, { stop, write }) {
   }
   if (identity === 'unproven') stop(refusal('identity_unproven', `${id} ended without naming the model it ran on`));
   const usd = Number.isFinite(o.usd) && o.usd >= 0 ? o.usd : null;
+  if (usd !== null && !fits(0, usd, r.usd)) stop(refusal('attempt_over_limit', `${id} cost ${usd} USD against its limit of ${r.usd}`));
   const record = { status: o.ok === true && identity === 'matched' ? 'completed' : 'failed', identity, launched: o.launched ?? null, head: r.head };
   // The attempt's line goes first: a crash between the two leaves it unsettled, and so its reservation whole.
   write({ kind: 'attempt', attempt_id: id, record });

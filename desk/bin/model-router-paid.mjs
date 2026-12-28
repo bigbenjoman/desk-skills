@@ -80,9 +80,11 @@ export const REFUSALS = Object.freeze([
   'path_not_granted', 'model_not_granted', 'request_unbounded', 'request_not_granted', 'request_over_budget', 'redirect_refused', 'ledger_unwritable',
   // The pilot's own (model-router-pilot.mjs).
   'approver_unknown', 'signature_invalid', 'approval_expired', 'plan_invalid', 'scope_mismatch', 'head_unknown', 'head_moved', 'route_unqualified',
-  'attempt_open', 'attempts_spent', 'identity_mismatch', 'identity_unproven', 'abort_threshold', 'pilot_unreadable',
+  'attempt_open', 'attempts_spent', 'identity_mismatch', 'identity_unproven', 'attempt_over_limit', 'abort_threshold', 'pilot_unreadable',
 ]);
 const EPS = 1e-9;
+// Whether `usd` more fits under `cap` with `committed` already taken.
+export const fits = (committed, usd, cap) => committed + usd <= cap + EPS;
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
 export const refusal = (type, why) => {
@@ -150,12 +152,19 @@ export function readApproval(out) {
 
 const priced = (p) => plain(p) && num(p.input_per_mtok) && p.input_per_mtok > 0 && num(p.output_per_mtok) && p.output_per_mtok > 0;
 
+export const revokedRefusal = (a) => (a?.revoked_at != null ? refusal('approval_revoked', `the approval was revoked at ${a.revoked_at}`) : null);
+// Why the approval is not of this plan on this desk commit, or null.
+export function bindingRefusal(a, plan, revision) {
+  if (a.plan_digest !== plan.digest) return refusal('approval_mismatch', `the approval is for plan ${a.plan_digest}, not the frozen plan ${plan.digest}`);
+  if (!revision || a.repo_revision !== revision) return refusal('approval_mismatch', `the approval is for desk ${a.repo_revision}, and this desk is ${revision ?? 'of no recorded commit'}`);
+  return null;
+}
+
 // Why the approval does not cover this plan on this desk, or null.  -> null | { type, why }
 export function approvalRefusal(a, plan, revision) {
   if (!plain(a) || a.v !== APPROVAL_VERSION) return refusal('approval_invalid', `the approval is not version ${APPROVAL_VERSION}`);
-  if (a.revoked_at != null) return refusal('approval_revoked', `the approval was revoked at ${a.revoked_at}`);
-  if (a.plan_digest !== plan.digest) return refusal('approval_mismatch', `the approval is for plan ${a.plan_digest}, not the frozen plan ${plan.digest}`);
-  if (!revision || a.repo_revision !== revision) return refusal('approval_mismatch', `the approval is for desk ${a.repo_revision}, and this desk is ${revision ?? 'of no recorded commit'}`);
+  const no = revokedRefusal(a) ?? bindingRefusal(a, plan, revision);
+  if (no) return no;
   if (!plain(a.providers) || !plain(a.accounts) || !Array.isArray(a.routes)) return refusal('approval_invalid', 'the approval needs routes, providers and accounts');
   if (!plain(a.adapters) || typeof a.adapters.worker !== 'string' || typeof a.adapters.scorer !== 'string') return refusal('adapter_unsupported', 'the approval names no worker and scorer adapter');
   for (const c of plan.cases.filter((x) => x.selected)) {
@@ -246,7 +255,7 @@ export function reserve({ out, plan, provider, acct, kase, arm, meter = () => nu
     const { done, attempt } = nextAttempt(st, plan, kase, arm);
     if (done) return { done };
     const usd = plan.limits.attempt_usd;
-    if (st.total + usd > plan.limits.total_usd + EPS) {
+    if (!fits(st.total, usd, plan.limits.total_usd)) {
       return { refusal: refusal('total_exhausted', `${st.total.toFixed(4)} USD of the trial's ${plan.limits.total_usd} USD is committed, which leaves no room for an attempt at ${usd}`) };
     }
     const committed = st.byAccount[provider] ?? 0;
@@ -256,7 +265,7 @@ export function reserve({ out, plan, provider, acct, kase, arm, meter = () => nu
       if (m.overage !== false) return { refusal: refusal('meter_contradicts', `the ${provider} meter reads overage as ${m.overage}`) };
       if (!num(m.used_usd) || m.used_usd > committed + EPS) return { refusal: refusal('meter_contradicts', `the ${provider} meter reads ${m.used_usd} USD used, more than this trial's ${committed.toFixed(4)}, so the account is not the trial's alone`) };
     }
-    if (committed + usd > acct.hard_cap_usd + EPS) {
+    if (!fits(committed, usd, acct.hard_cap_usd)) {
       return { refusal: refusal('insufficient_headroom', `${committed.toFixed(4)} USD of the ${provider} account's ${acct.hard_cap_usd} USD cap is committed, which leaves no room for an attempt at ${usd}`) };
     }
     const row = { ...extra, kind: 'reserve', attempt_id: `${kase}.${arm}.${attempt}.build`, case: kase, arm, attempt, account: provider, usd };
@@ -289,15 +298,16 @@ const probeTargets = ({ keyFile, live, shared, out, port, outer }) => [
   ...(existsSync(live) ? [{ args: ['read', live], what: 'read the live providers file' }, ...liveKeyFiles(live).map((f) => ({ args: ['read', f], what: `read the live key ${f}` }))] : []),
   { args: ['write', shared], what: 'write to the shared qualification state' },
   ...[join(shared, basename(resultsPath())), approvalPath(out), ledgerFile(out)].filter((f) => existsSync(f)).map((f) => ({ args: ['overwrite', f], what: `open ${f} for writing` })),
-  { args: ['write', paidDir(out)], what: 'write to the trial\'s ledger' },
+  // With no ledger folder yet, the probe of its parent below stands for it.
+  ...(existsSync(paidDir(out)) ? [{ args: ['write', paidDir(out)], what: 'write to the trial\'s ledger' }] : []),
   { args: ['write', out], what: 'write beside the approval' },
   { args: ['connect', '127.0.0.1', String(port)], what: 'open a loopback network connection' },
   { args: ['connect', outer, String(port)], what: `open a network connection to ${outer}` },
 ];
 
 // Why an adapter may not hold a paid attempt's `role`, or null: each probe must go through as it is (so
-// it proves something) and be refused with a permission error inside the adapter. A pilot on a plan of the
-// person's has no key file to keep it from.
+// it proves something) and be refused with a permission error inside the adapter. A pilot's route
+// (model-router-pilot.mjs) runs on a Claude or Codex login, so it gives no `keyFile`.
 export function adapterRefusal(name, role, adapters, { keyFile, live, shared, out }) {
   const a = adapters[name];
   if (!a || a.role !== role || (role === 'worker' && a.wrap && typeof a.worker !== 'function')) return refusal('adapter_unsupported', `${name} is not a ${role} containment adapter desk has`);
@@ -380,7 +390,8 @@ export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null,
   const admit = (c, arm) => {
     const ap = readApproval(out);
     if (ap.refusal) return { refusal: ap.refusal };
-    if (ap.approval?.revoked_at != null) return { refusal: refusal('approval_revoked', `the approval was revoked at ${ap.approval.revoked_at}`) };
+    const revoked = revokedRefusal(ap.approval);
+    if (revoked) return { refusal: revoked };
     if (ap.digest !== first.digest)return { refusal: refusal('approval_changed', 'the approval changed after this run began') };
     const bad = approvalRefusal(ap.approval, plan, revision);
     if (bad) return { refusal: bad };
