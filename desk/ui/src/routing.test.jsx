@@ -298,6 +298,15 @@ describe('Routing & capacity', () => {
     expect((await stages('Shadow decisions by stage · none')).textContent).toContain('The shadow router is off, so it is recording nothing new.None recorded yet.');
   });
 
+  it('DS-2082 AC5 a router that is on and has recorded nothing for a day says so in the open, with its last error or that there was none', async () => {
+    const silent = [{ repo: 'acme__web', since: AT, error: 'the observer store cannot be made: EACCES', error_at: AT }, { repo: 'acme__app', since: AT, error: null, error_at: null }];
+    await show(snap([repo('desk', 'empty')]), { stages: stagesBody([], { silent }) });
+    await waitFor(() => expect(document.querySelectorAll('[data-silent]')).toHaveLength(2));
+    expect([...document.querySelectorAll('[data-silent]')].map((p) => [p.textContent, p.closest('details')])).toEqual([
+      ['The shadow router has recorded nothing for acme__web since 22 Dec 2026, 07:50 UTC, though workers have started. Last error, 22 Dec 2026, 07:50 UTC: the observer store cannot be made: EACCES', null],
+      ['The shadow router has recorded nothing for acme__app since 22 Dec 2026, 07:50 UTC, though workers have started. No error was recorded.', null]]);
+  });
+
   it('DS-1897 a software stage and a hold say so, more than ten tickets wait to be asked for, and no control changes the router', async () => {
     const many = Array.from({ length: 12 }, (_, i) => judged(AT, { id: `r${i}`, ticket: `B-${i}`, stage: '7', decisions: [recommended('release', 'software'), recommended('recovery', 'software', { escalation: OPUS })] }));
     await show(snap([repo('desk', 'empty')]), { stages: stagesBody(many, { total: 60 }) });

@@ -317,10 +317,14 @@ gives each merged PR once at the head that merged. It reads this repo's records 
 prompt, login or account. An attempt's `held` list says why it may not count as verified work: no init event
 (`model_unverified`), a result that came after a later start (`stale_result`), a cost or result not
 recorded. The ticket's cost is unknown while any part of it is. Terminal only: it holds ledger figures.
-`node ~/.claude/desk/bin/model-router-observe.mjs`, run on its own and never by a pass, reads those
+`node ~/.claude/desk/bin/model-router-observe.mjs` reads those
 lines and records the model router's assessment and both recommendations beside each fresh local build,
 once `model-router.json` has an `observe` block naming its activation and retention. Every other
 start gets a skip, and so does every start while it is off, before its activation or past its window.
+While it is on, the supervisor runs it for the repo once passes have ended (`model-router-observer-run.mjs`):
+detached, one run at a time, each batch's part stopped after 10 minutes, and waited for by nothing.
+`<repo state>/model-router-observer.json` keeps when a run last began and ended and the last error. Routing
+in the desk app says so, with that error, where it has recorded nothing for a day while workers started.
 Each run also reads the passes recorded since the last, those that started nothing included, and records
 a route for every activity from intake to recovery (`desk/bin/model-router-activity.mjs`): software where
 it needs no model, else the first route `model-router.json`'s `router.activities` approves for it that

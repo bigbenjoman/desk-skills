@@ -415,10 +415,13 @@ export const baseRedWait = (rec, at) => batchWait(rec, at, (w, mins, limit) =>
 // said while it lasts, led by the base and its class so the decider keys it as one item. `runnable`:
 // an Actions run reports a held check, so the pass re-runs it; otherwise nothing desk re-runs turns it green.
 // `spent`: its runs have been re-run §3b "Outage re-runs per run" times at their head, so the pass stopped.
+// `ungranted`: the §3 row that lets it re-run nothing, in words, or null.
 export const OUTAGE_MS = 120 * MIN;
-export const outageWait = (rec, at, base, { runnable = true, spent = false } = {}) => batchWait(rec, at, (w, mins, limit) =>
+export const outageWait = (rec, at, base, { runnable = true, spent = false, ungranted = null } = {}) => batchWait(rec, at, (w, mins, limit) =>
   `${base}: PLATFORM OUTAGE — ${w.check} has been red on every open PR with a run of it for ${mins} minutes, since ${w.since}, ` +
-  `past its ${limit}-minute deadline: no fix try is spent on it${runnable
+  `past its ${limit}-minute deadline: no fix try is spent on it${runnable && ungranted
+    ? `, and the pass re-runs nothing while ${ungranted}: check the deploy platform's status, and once it is back set that row to yes, or re-run it on one PR yourself`
+    : runnable
     ? ' and the pass keeps re-running it, so check the deploy platform\'s status, and once it is back redeploy or re-run it on one PR'
     : spent
       ? ', and its run has been re-run as often as config §3b "Outage re-runs per run" allows and stayed red, so the pass re-runs it no more: check the deploy platform\'s status, and once it is back re-run it or push to the PRs'
