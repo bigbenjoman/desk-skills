@@ -229,14 +229,14 @@ function walkFiles(dir, base = dir) {
 }
 
 // What to copy out of a snapshot: canvas.json, every HTML file beside it, and every local file
-// those reference, followed through CSS, a stylesheet asset's included. A Slides deck has deck.json in its place (`deck`), and
-// each slide deck.json orders is slides/<id>.html beside it. A single-page artifact has neither
-// (`canvas` and `deck` null): its pages are the HTML files beside the shallowest one. `kind` says
+// those reference, followed through CSS, a stylesheet asset's included. A Slides deck has deck.json in
+// its place (`deck`), and each slide deck.json orders is slides/<id>.html beside it. A single-page
+// artifact has neither (`canvas` and `deck` null): its pages are the HTML files beside the shallowest one. `kind` says
 // which of the three it is. A reference that leaves <src> or names a file the
 // snapshot lacks is `missing`; one to another host, or a file a saved script loads from one, is
 // `remote` (it needs the network to render).
-// `blobs` maps each asset id the boards and stylesheets use to its saved path, and `copyFrom` maps a saved path to
-// the snapshot file it comes from where the two differ: an asset, or support.js from dc-runtime.js.
+// `blobs` maps each asset id the boards and stylesheets use to its saved path, and `copyFrom` maps a
+// saved path to the snapshot file it comes from where the two differ: an asset, or support.js from dc-runtime.js.
 // `lacks` is the part of `missing` only the artifact serves, never among its published files: each
 // support.js path with no dc-runtime.js beside it ({runtime}) and each asset id ({asset}), once
 // apiece; `alsoMissing` is whether anything else is missing.
