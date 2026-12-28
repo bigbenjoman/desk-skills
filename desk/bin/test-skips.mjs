@@ -1,0 +1,99 @@
+// A worker's runs that gave up waiting for their lock, and its suite runs that ran, kept for the phase
+// gates (phase2-metrics.mjs), which look back further than the lease log or the run records are kept.
+//
+//   <lease dir>/test-skips/<YYYY-MM>.jsonl     one line a run, by the UTC month it was logged in
+//
+// test-runs.mjs logs each as it closes the run's record, for a run a worker's DESK_EXIT_KEY names:
+//   gave-up  a run of any recorded class that waited and never started: at --timeout, stopped in the
+//            queue (desk-wait.mjs), or its process gone while it waited. Not one that keeps its place for
+//            the ticket's resume (with-lock.sh exit 76).
+//   ran      a test or light run whose command finished, exit 0 or 1 (a killed run finished nothing).
+// A line: { at, kind, cls, repo (its slug), ticket, worktree, dir (the command's, from the worktree's
+// root), commit (HEAD as it started to wait, or for a run that ran as it started), clean (no tracked
+// file changed then), suites (the test files the command names, else the command itself), cmd (the
+// command without them or its worker caps), full (it is a §4 Unit tests item, so every suite) }.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import * as E from './desk-env.mjs';
+import { jsonlRows } from './jsonl-rows.mjs';
+
+// The classes that run test suites: a typecheck or a lint that gave up is logged, and counts for nothing.
+export const SUITE_CLASSES = Object.freeze(['test', 'light']);
+// A month's file is dropped once this many later months have begun: past any gate's window, extended.
+const KEEP_MONTHS = 4;
+
+const skipsDir = (dir) => join(dir, 'test-skips');
+const MONTH = /^(\d{4})-(\d{2})\.jsonl$/;
+const monthNo = (y, m) => Number(y) * 12 + Number(m);
+
+// ---- what a run runs ---------------------------------------------------------------------------------
+const TEST_FILE = /^(?:\S*\/)?(?:test_[^/\s]+|[^/\s]+(?:_test|[._-](?:test|spec)))\.[A-Za-z0-9]+$/;
+const CAPS = /(^| )(?:--maxWorkers(?:=| )\S+|-j ?\d+)(?= |$)/g;
+// A command line as { cmd, suites } (the header). with-lock.sh's own wrapper (local-gate.mjs), an `env`
+// with its settings and §4 Command prefix are taken off, so one command reads alike however it is run.
+export function suitesOf(line, prefix = '') {
+  let s = String(line).replace(/^\S*node \S*local-gate\.mjs run --key .*? -- /s, '').trim().replace(/\s+/g, ' ');
+  s = s.replace(/^env (?:[A-Za-z_]\w*=\S* )+/, '');
+  if (prefix && s.startsWith(`${prefix} `)) s = s.slice(prefix.length + 1);
+  const words = s.replace(CAPS, '').trim().split(' ');
+  const files = words.filter((w) => TEST_FILE.test(w)).map((w) => w.replace(/^\.\//, ''));
+  const cmd = words.filter((w) => !TEST_FILE.test(w)).join(' ').replace(/ --$/, '');
+  return { cmd, suites: files.length ? files : [cmd] };
+}
+
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
+// What the run of `line` in `cwd` tests, as a run record keeps it: the header's fields but at, kind, cls
+// and ticket. Null outside a git worktree, or in one with no commit.
+export function runOf(line, cwd = process.cwd()) {
+  try {
+    const [worktree, prefix, commit] = git(cwd, 'rev-parse', '--show-toplevel', '--show-prefix', 'HEAD').split('\n');
+    const dir = prefix.replace(/\/$/, '') || '.';
+    const clean = git(cwd, 'status', '--porcelain', '--untracked-files=no') === '';
+    let pre = '', items = [];
+    try {
+      pre = E.commandPrefix();
+      items = [].concat(E.configValues('test-cmd') ?? []).filter((v) => !E.isNone(v)).map((v) => E.parseCommandItem(v));
+    } catch { /* no config here: no run is known to be every suite */ }
+    const what = suitesOf(line, pre);
+    const full = what.suites[0] === what.cmd && items.some((i) => (i.dir || '.') === dir && suitesOf(i.cmd, pre).cmd === what.cmd);
+    return { repo: E.repoSlug(), worktree, dir, commit, clean, ...what, full };
+  } catch { return null; }
+}
+
+// ---- the log -----------------------------------------------------------------------------------------
+// Logs the closed run record `rec` (test-runs.mjs) under lease directory `dir`, where it is one the
+// header names. Never throws: the log is a measurement.
+export function logClosed(rec, { now = Date.now(), dir }) {
+  try {
+    if (!rec.ticket || !rec.run) return;
+    const waited = rec.started_at == null && !rec.keeps_place && ['gave-up', 'orphaned'].includes(rec.outcome);
+    const ran = rec.outcome === 'exited' && [0, 1].includes(rec.code) && SUITE_CLASSES.includes(rec.cls);
+    if (!waited && !ran) return;
+    const at = new Date(now).toISOString();
+    const file = join(skipsDir(dir), `${at.slice(0, 7)}.jsonl`); // cut-ok: a date's month
+    if (!existsSync(file)) { mkdirSync(dirname(file), { recursive: true }); prune(now, dir); }
+    appendFileSync(file, `${JSON.stringify({ at, kind: ran ? 'ran' : 'gave-up', cls: rec.cls, ticket: rec.ticket, ...rec.run })}\n`);
+  } catch { /* not logged */ }
+}
+const months = (dir) => { try { return readdirSync(skipsDir(dir)).filter((n) => MONTH.test(n)).sort(); } catch { return []; } };
+function prune(now, dir) {
+  const d = new Date(now), current = monthNo(d.getUTCFullYear(), d.getUTCMonth() + 1);
+  for (const n of months(dir)) {
+    const [, y, m] = MONTH.exec(n);
+    if (current - monthNo(y, m) > KEEP_MONTHS) try { unlinkSync(join(skipsDir(dir), n)); } catch { /* gone meanwhile */ }
+  }
+}
+// Every line kept under lease directory `dir`, oldest month first.
+export const readSkips = (dir) => months(dir).flatMap((n) => jsonlRows(join(skipsDir(dir), n)));
+
+// ---- which give-ups were made good ---------------------------------------------------------------------
+const sameFile = (a, b) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+const whole = (r) => r.suites[0] === r.cmd;
+// Whether the runs `ran` ran every suite the give-up `g` did not: by name, or in a run of the same
+// command naming none, or one of every suite, in the same directory.
+export function madeGood(g, ran) {
+  const here = ran.filter((r) => r.dir === g.dir);
+  if (here.some((r) => whole(r) && (r.full || r.cmd === g.cmd))) return true;
+  return !whole(g) && g.suites.every((s) => here.some((r) => !whole(r) && r.suites.some((x) => sameFile(x, s))));
+}
