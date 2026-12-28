@@ -504,6 +504,7 @@ import {
   parseStateChecks,
   prFilesAt,
   readWorkflows,
+  routinePerm,
   runnerFault,
   staleTriggers,
   stateFailing,
@@ -565,6 +566,7 @@ import {
   spendLedger,
   ticketCallFacts,
 } from './host-actions.mjs';
+import * as HK from './housekeeping.mjs';
 import {
   DEFAULT_PASS_INTERVAL_S,
   installedInterval,
@@ -833,6 +835,7 @@ import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
+import { withHousekeeping } from './pass/housekeeping-checks.mjs';
 import { independentStep } from './pass/independent-run.mjs';
 import { scanWorker } from './pass/key-scan.mjs';
 import * as LC from './pass/limit-chain-run.mjs';
@@ -8608,14 +8611,14 @@ PASS_CLOCK.mark('new merge holds'); // -----------------------------------------
 // made its merge the person's: it is kept on the ticket as new_holds for desk-q and the check-in
 // digest, said in the report, and put to the person as one ask recommending keeping the change. Asks
 // are the repo's (asks.mjs), in the standing batch's folder, and one whose files are held no more goes.
+const heldAt = (n, ...more) => {
+  let handle = null; try { handle = E.githubHandle(); } catch { /* none set */ }
+  const r = shOut('node', [join(BIN, 'gate.mjs'), 'held', String(n), '--repo', GH_REPO, ...(handle ? ['--merger', handle] : []), '--files-cache', join(DRIVER_DIR, 'pr-files.json'), ...more]);
+  if (!r.ok) return null;
+  try { return JSON.parse(r.out); } catch { return null; }
+};
 {
   const askFailed = (t, what, e) => report.failed.push(`${t.key}: the ask that PR #${t.result?.pr ?? '?'} now needs ${((o) => (o.who ? `${o.who}'s` : 'your'))(whoseStep(t))} merge could not be ${what} (${String(e?.message ?? e).split('\n')[0]})`);
-  let handle = null; try { handle = E.githubHandle(); } catch { /* none set */ }
-  const heldAt = (n) => {
-    const r = shOut('node', [join(BIN, 'gate.mjs'), 'held', String(n), '--repo', GH_REPO, ...(handle ? ['--merger', handle] : []), '--files-cache', join(DRIVER_DIR, 'pr-files.json')]);
-    if (!r.ok) return null;
-    try { return JSON.parse(r.out); } catch { return null; }
-  };
   for (const { t, s } of [...drafts, ...undrafted]) {
     const r = newHolds(t, s, { defaultBranch: REPO_DEFAULT, read: () => heldAt(s.pr), waitOf: (hold, held) => SO.heldWait(REPO_SLUG, { hold, t: held, rec: triageRec(t.key) }) });
     if (!r || DRY) continue;
@@ -9942,15 +9945,17 @@ runPhase({
     // The pass's one open-PR list (openPrList), shared with the tracker Done step: decideTicketless keeps
     // the handle's PRs into the base. Where the review requests could not be read with it (DS-1235), each
     // PR keeps the wait recorded for it.
-    let prs = null;
-    let reviewsUnread = false;
+    let prs = null, reviewsUnread = false;
     if (handle) {
       try { ({ prs, reviewsUnread } = openPrList()); } catch { prs = null; }
     }
-    return { prs, tickets, heads, own: Object.values(qx.tickets), requested: qx.review_requests ?? null, passAt: PASS_AT, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY };
+    return withHousekeeping({ prs, tickets, heads, own: Object.values(qx.tickets), requested: qx.review_requests ?? null, passAt: PASS_AT, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY }, GH_REPO, { ...gateLists(), extra: mergeExtra() },
+      { run: (args) => shOut('gh', args), rows: [E.configValues('merge-holds') ?? [], routinePerm(E)], heldAt: (n) => heldAt(n, '--any-base'), approvals: () => { try { return HK.readApprovals(E.repoStateOf(STATE)); } catch { return {}; /* unread: none is carried */ } } });
   },
   decide: decideTicketless,
-  handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) },
+  handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields), carry: (a) => {
+    try { HK.carry(E.repoStateOf(STATE), a.pr, a.head, a.target, (args) => shOut('git', ['-C', MAIN, ...args])); } catch (e) { report.failed.push(`the approval of housekeeping PR #${a.pr} could not be carried to its new head (${lastLine(e.message)}); the next pass tries again`); }
+  } },
   report,
 });
 
