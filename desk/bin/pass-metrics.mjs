@@ -34,13 +34,20 @@
 //
 // A line also carries where the pass's time went: `phases` { name: ms } for each phase it ran, which add
 // up to duration_ms (phaseClock), and `slow_calls` [{ cmd, ms, phase }] for each subprocess that ran past
-// SLOW_CALL_MS (watchSlowCalls), with `slow_calls_total` where there were more than it keeps.
+// SLOW_CALL_MS (watchSlowCalls), with `slow_calls_total` where there were more than it keeps. `starts`
+// [{ key, ms }] is how long each start the spawn loop made took (pass/start-lane.mjs).
+//
+// A pass the supervisor killed at its limit wrote no line, so the supervisor writes one for it
+// (killedLine), from the progress the pass kept as it went (keepProgress): `killed` true, `killed_in` the
+// step it was in, and the phases so far. It says nothing of the batch, so what reads the last pass's
+// state (latestLine) and the stall sentinel pass over it.
 import {
   archivedStates,
   namedBatches,
 } from './batches.mjs';
 import { clipText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
+import { writeTextAtomic } from './dir-lock.mjs';
 import { tailText } from './harvest.mjs';
 import { quantile } from './quantile.mjs';
 import cp from 'node:child_process';
@@ -131,19 +138,67 @@ export function capExceeded(cap) {
   return cap.started > 0 && cap.running + cap.started > cap.effective + above;
 }
 
-// The batch's last whole metrics line, or null.
-export const latestLine = (state) => lastJsonLine(metricsPath(state));
+// The batch's last whole metrics line that a pass wrote itself, or null.
+export const latestLine = (state) => lastJsonLine(metricsPath(state), (e) => !e.killed);
 // A JSONL file's last whole line, or null: a pass writing the last line now leaves it torn, so the one
-// before stands in.
+// before stands in. A line `counts` refuses is passed over.
 const TAIL_BYTES = 256 * 1024;
-export function lastJsonLine(path) {
+export function lastJsonLine(path, counts = () => true) {
   let raw;
   try { raw = tailText(path, TAIL_BYTES); } catch { return null; }
   const lines = raw.split('\n').filter((l) => l.trim());
-  for (const l of lines.slice(-2).reverse()) {
-    try { const e = JSON.parse(l); if (e && typeof e === 'object') return e; } catch { /* a torn line */ }
+  let torn = 0;
+  for (let i = lines.length - 1; i >= 0 && torn < 2; i -= 1) {
+    let e = null;
+    try { e = JSON.parse(lines[i]); } catch { /* a torn line */ }
+    if (!e || typeof e !== 'object') { torn += 1; continue; }
+    if (counts(e)) return e;
   }
   return null;
+}
+
+// How long starts and the steps after them took in the last RECENT_PASSES passes that timed their phases,
+// for pass/soft-deadline.mjs startNeed: { starts, later }, each a list of ms, one per pass. `starts` is a
+// pass's longest start, or for a line from before starts were timed its spawn loop shared among them, and
+// `later` the phases after the spawn loop. A killed pass's later steps count as far as they got; one
+// killed before them says nothing of them.
+export const RECENT_PASSES = 10;
+const SPAWN_LOOP = 'spawn loop';
+export function recentTimes(state) {
+  let raw = '';
+  try { raw = tailText(metricsPath(state), 4 * TAIL_BYTES); } catch { /* no passes yet */ }
+  const starts = [], later = [];
+  let seen = 0;
+  for (const l of raw.split('\n').reverse()) {
+    if (seen >= RECENT_PASSES) break;
+    let e = null;
+    try { e = JSON.parse(l); } catch { /* blank, or torn */ }
+    const phases = Object.entries(e?.phases ?? {}), at = phases.findIndex(([name]) => name === SPAWN_LOOP);
+    if (at < 0) continue;
+    seen += 1;
+    const own = (Array.isArray(e.starts) ? e.starts : []).map((s) => s?.ms).filter(Number.isFinite);
+    if (own.length) starts.push(Math.max(...own));
+    else if (!e.starts && e.spawned > 0) starts.push(Math.round(phases[at][1] / e.spawned));
+    if (!(e.killed && at === phases.length - 1)) later.push(phases.slice(at + 1).reduce((sum, [, ms]) => sum + (Number(ms) || 0), 0));
+  }
+  return { starts, later };
+}
+
+// ---- a killed pass
+// Where a pass keeps its progress as it runs, { at, pid, phases, step, since }: `phases` those it
+// finished, `step` the one it is in and `since` (epoch ms) when that began.
+export const progressPath = (state) => join(state, 'pass-progress.json');
+export function keepProgress(state, progress) {
+  try { mkdirSync(state, { recursive: true }); writeTextAtomic(progressPath(state), `${JSON.stringify(progress)}\n`); } catch { /* a kill now is recorded without its steps */ }
+}
+// The metrics line of the supervisor's pass `pid`, started at `at` (ISO) and killed at `now`, from the
+// progress it kept. A pass killed before it kept any was still loading.
+export function killedLine(state, { at, pid, repo, batch = null, now = Date.now() }) {
+  let p = null;
+  try { p = JSON.parse(readFileSync(progressPath(state), 'utf8')); } catch { /* none kept */ }
+  if (pid == null || p?.pid !== pid) p = { at, phases: {}, step: 'load', since: Date.parse(at) };
+  const phases = { ...p.phases, [p.step]: (p.phases[p.step] ?? 0) + Math.max(0, now - p.since) };
+  return { at: p.at, repo, batch, by: 'supervisor', killed: true, killed_in: p.step, duration_ms: Math.max(0, now - Date.parse(p.at)), phases };
 }
 
 // Does this line meet the warning's condition?
@@ -297,6 +352,8 @@ export function phaseClock(start, { now = Date.now } = {}) {
   const close = (at) => { ms[current] = (ms[current] ?? 0) + Math.max(0, at - from); from = Math.max(from, at); };
   return {
     get current() { return current; },
+    // The phases finished, the one running and when it began.
+    get sofar() { return { phases: { ...ms }, step: current, since: from }; },
     mark(name) { close(now()); current = name; },
     end(at = now()) { close(at); return { ...ms }; },
   };
@@ -380,15 +437,17 @@ export function watchSlowCalls({ phase = () => null, over = SLOW_CALL_MS, now = 
 
 // A pass's clock. Made, it watches every subprocess (watchSlowCalls), one run before `start()` under the
 // phase `load`; `start()` starts the phases (phaseClock, its first `setup`) and gives that moment as an
-// ISO string; `mark(name)` starts phase `name`. `fields(at)` ends the last phase at `at` and gives the
+// ISO string; `mark(name)` starts phase `name`. `keep(write)` hands `write` the phases so far (phaseClock
+// sofar) now and as each phase starts. `fields(at)` ends the last phase at `at` and gives the
 // metrics line's duration_ms, its phases, which add up to it, and its slow_calls, with slow_calls_total
 // where more were slow than were kept.
 export function passClock({ now = Date.now, over = SLOW_CALL_MS } = {}) {
-  let clock = null, from = null;
+  let clock = null, from = null, kept = () => {};
   const calls = watchSlowCalls({ phase: () => clock?.current ?? 'load', over, now });
   return {
     start() { from = now(); clock = phaseClock(from, { now }); return new Date(from).toISOString(); },
-    mark(name) { clock.mark(name); },
+    mark(name) { clock.mark(name); kept(clock.sofar); },
+    keep(write) { kept = write; kept(clock.sofar); },
     fields(at = now()) {
       const c = calls.calls(), n = calls.total();
       return { duration_ms: at - from, phases: clock.end(at), ...(c.length ? { slow_calls: c, ...(n > c.length ? { slow_calls_total: n } : {}) } : {}) };

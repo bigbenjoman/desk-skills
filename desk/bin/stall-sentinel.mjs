@@ -176,9 +176,10 @@ export function releaseOf(prev, mode) {
   return mode === 'on' && r && r.mode === 'on' && !r.taken ? { key: r.key, rule: r.rule, reason: r.reason } : null;
 }
 
-// The metrics line in text `l`, or null for a blank or torn one.
+// The metrics line in text `l`, or null for a blank or torn one, or a killed pass's (pass-metrics.mjs
+// killedLine), which does not say what was ready or started.
 function lineIn(l) {
-  try { const e = JSON.parse(l); return e && typeof e === 'object' && e.at ? e : null; } catch { return null; }
+  try { const e = JSON.parse(l); return e && typeof e === 'object' && e.at && !e.killed ? e : null; } catch { return null; }
 }
 // The metrics lines that can hold the current stall: the file's tail, a torn line skipped. Parsed again
 // only once the file changes (parse-cache.mjs): read the list, never change it.

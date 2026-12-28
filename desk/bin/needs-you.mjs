@@ -140,7 +140,7 @@
 // machine's: a browser profile's GitHub login failing, which every repo's screenshot uploads with it wait on
 // (done records nothing; the next pass checks again). `codex-stop:<login>` is the machine's: a Codex login
 // blocked after a call reported another model, naming the command that clears it, or held after slow starts
-// (done records nothing; it goes once the login is clear). `codex-stop:policy` is the repo's: desk's own policy refused its reviews' Codex call. `triage-route:repo` is the repo's: its coding subscription cannot run triage. `upload-page` is the machine's too: the upload queue
+// (done records nothing; it goes once the login is clear). `codex-stop:policy` is the repo's: desk's own policy refused its reviews' Codex call. `triage-route:repo` is the repo's: its coding subscription cannot run triage. `route-hold:<id>` is the repo's: a subscription no worker can start on, naming each ticket that waits for it. `upload-page` is the machine's too: the upload queue
 // paused because the uploader found no comment composer on GitHub's PR page, a desk fault every repo's
 // screenshot uploads wait on (done records nothing; an upload after desk is installed again clears it).
 // `upload-fault` is the repo's: its last pass could not run the upload queue, add a job to it or read its
@@ -422,6 +422,7 @@ import {
 import {
   ANSWERED_ITEM,
   DIAGNOSED,
+  acceptsAll,
   conflictTriesMade,
   draftHasGaps,
   gapsFix,
@@ -444,14 +445,14 @@ import {
 } from './follow-git.mjs';
 import {
   FOLLOW_BROKEN_RETRY_MS,
-  FOLLOW_TIMEOUT_MS,
-  FOLLOW_WAIT_MS,
   broken,
   checkOf,
   followDelayMs,
   followDue,
   followDueAt,
   followKind,
+  followRunning,
+  followWaited,
   followWho,
   settled,
 } from './follow-steps.mjs';
@@ -512,12 +513,7 @@ import {
   savedOnBase,
   uncopied,
 } from './needs-you-copies.mjs';
-import {
-  draftReviewOf,
-  offHeadNeed,
-  offHeadNow,
-  offHeadResume,
-} from './needs-you-draft.mjs';
+import * as DR from './needs-you-draft.mjs';
 import {
   CLAIM_MAX_DAYS,
   claimAfter,
@@ -767,7 +763,7 @@ const digestList = (r) => [{ slug: r.slug, batch: r.batch ?? null, state: r.stat
 // The requirement gaps a draft's review lists (fix-tries.mjs reviewGaps). null when the review, or a
 // gap under its gaps heading, cannot be read.
 function draftGapsOf(r, t, reads) {
-  const review = draftReviewOf(r, t, reads);
+  const review = DR.draftReviewOf(r, t, reads);
   const gaps = review ? reviewGapLines(review.body) : [];
   // A measurement asks for its command's number, and one the ticket file's Decisions settle is not asked again.
   const settled = () => { try { return settledCriteria(readFileSync(join(r.stateDir, 'tickets', `${t.key}.md`), 'utf8')); } catch { return []; } };
@@ -815,7 +811,7 @@ const prShows = (v) => (v.state === 'CLOSED' ? 'closed without merging' : `unmer
 // it again here. A read that fails is null, and the item stays as it was.
 // What it reads, from GitHub and the checkout: needs-you-reads.mjs READS, re-exported for the suites.
 export { READS };
-export { codexRefusedItem, codexStopItem, codexStopItems, loginOwnerItem, loginOwnerItems, triageRouteItem, trustItem, trustItems } from './needs-you-logins.mjs';
+export { codexRefusedItem, codexStopItem, codexStopItems, loginOwnerItem, loginOwnerItems, routeHoldItem, triageRouteItem, trustItem, trustItems } from './needs-you-logins.mjs';
 export const OTHERS_PRS_MAX = 200;
 export const mergedRead = new Map();
 // The ticket's own PR merged in a configured repo other than r's, where it was built: that repo's
@@ -1059,6 +1055,8 @@ function stuckPlain(r, n, s, t, reads = null) {
   const yours = [settleYours, toAccept && (settleYours ? `It also left ${toAccept}` : toAccept)].filter(Boolean).join(' ');
   // Out of review tries, it says which tickets it holds in any batch of its repo, or that it holds none.
   const holds = t?.key && r.q ? ` ${holdsLine(heldInRepo(r.q, t.key), t.key)}` : '';
+  const unreadable = DR.unreadableStuck(r, t, reads, n, why, yours);
+  if (unreadable) return `${unreadable}${holds}`;
   if (yours && !/^review not clean/.test(why)) return `${n}'s code review left ${yours}${holds}`;
   // Before the conflict test: a review reason names the conflict tries it was made after.
   if (/^review not clean/.test(why)) {
@@ -1099,32 +1097,34 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
     const settle = `Say how to settle ${gaps === 1 && !found.length ? 'it' : 'them'}; a worker on the PR carries out your call.`;
     // Gaps only the person's own comment accepts are given the ready comment, not a call to say.
     const accepts = t?.result?.pr ? (gapLines ?? []).filter(acceptOnly) : [];
+    const review = found.length || gaps ? DR.draftReviewOf(r, t, reads) : null;
+    const unreadable = DR.unreadableDraft(r, t, reads, review, `${n} is a draft, and its code review left ${what}`, (gapLines ?? []).map((g) => one(g).replace(/[.;]$/, '')));
+    if (unreadable.desk || (unreadable.need && gaps && !accepts.length)) return unreadable.need;
     if (gaps && accepts.length) {
       const rest = gapLines.filter((g) => !accepts.includes(g)).map((g) => one(g).replace(/[.;]$/, ''));
       const toAccept = `${accepts.length === 1 ? 'The gap' : 'Gaps'} only you can accept: ${acceptNeed(t.result.pr, ghRepoOf(r), accepts.map(one), prEvidence(r, t, reads, accepts))}`;
-      return `${n} is a draft, and its code review left ${what}${rest.length ? `: ${rest.join('; ')}. ${settle}` : '.'} ${toAccept}`;
+      return `${unreadable.need ?? `${n} is a draft, and its code review left ${what}${rest.length ? `: ${rest.join('; ')}. ${settle}` : '.'}`} ${toAccept}`;
     }
     // Gaps all answered already in the ticket's Decisions ask nothing: a worker posts the verdict again.
     const answered = gapLines?.length && gapLines.every((g) => g.endsWith(ANSWERED_ITEM));
     if (gaps && gapLines?.length) return `${n} is a draft, and its code review left ${what}: ${gapLines.map((g) => one(g).replace(/[.;]$/, '')).join('; ')}.${answered ? '' : ` ${settle}`}`;
-    if (gaps) return `${n} is a draft, and its code review left ${what}. Desk could not read the review to quote ${gaps === 1 ? 'the gap' : 'the gaps'}, so read ${gaps === 1 ? 'it' : 'them'} on the PR. ${settle}`;
-    // No stuck record is on these, so the review's own findings say why: read as the pass reads them
-    // (fix-tries.mjs reviewFix, on the review's body), with a try left they go to a fix worker, and with
-    // none left they are stuck (stuckPlain). Only a review read and found to list none at a file:line
-    // is said to.
+    if (gaps) return `${n} is a draft, and its code review left ${what}. ${review ? `The review lists nothing desk can read for ${gaps === 1 ? 'the gap' : 'the gaps'}` : `The review could not be fetched from GitHub to quote ${gaps === 1 ? 'the gap' : 'the gaps'}, so desk sends no worker for ${gaps === 1 ? 'it' : 'them'}`}: read ${gaps === 1 ? 'it' : 'them'} on the PR. ${settle}`;
+    // With no stuck record, the findings say why, as the pass reads them (fix-tries.mjs reviewFix): with a
+    // try left they go to a fix worker, else they are stuck (stuckPlain). Whether the review is posted again
+    // is settled above (`relist` false); one still unread then gets no diagnosis try, so it is the person's.
     const it = found.length === 1 && found[0].startsWith('1 ') ? 'it' : 'them';
-    const review = found.length ? draftReviewOf(r, t, reads) : null;
-    const rf = review ? reviewFix(t, { pr: t.result.pr, head: parseVerdict(review.body)?.sha ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: null }) : null;
+    const rf = review ? reviewFix(t, { pr: t.result.pr, head: t.undraft?.sha ?? parseVerdict(review.body)?.sha ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: unreadable.comments ?? null }, { relist: false }) : null;
+    if (unreadable.need && (rf?.call !== 'requeue' || rf.fix.kind === 'diagnosis')) return unreadable.need;
     if (rf?.call === 'stuck') return stuckPlain(r, n, { why: rf.why }, t, reads);
     if (rf?.call === 'requeue') {
-      const named = rf.fix.findings.map((f) => `${f.sev} ${one(f.text)}`).join('; ');
+      const named = rf.fix.findings?.length ? `which it lists with a file:line: ${rf.fix.findings.map((f) => `${f.sev} ${one(f.text)}`).join('; ')}` : 'which it does not list with a file:line';
       const left = rf.fix.of ? `${rf.fix.of - rf.fix.try + 1} of its ${rf.fix.of} repairs` : 'a repair';
-      return `${n} is a draft, and its code review found ${what}, which it lists with a file:line: ${named}. Desk still has ${left} left for ${it}, so nothing is needed from you yet; the next pass sends ${it} to a worker on its branch, and the review of its new head says whether ${it === 'it' ? 'it is' : 'they are'} gone.`;
+      return `${n} is a draft, and its code review found ${what}, ${named}. Desk still has ${left} left for ${it}, so nothing is needed from you yet; the next pass sends ${it} to a worker on its branch, and the review of its new head says whether ${it === 'it' ? 'it is' : 'they are'} gone.`;
     }
     const p01 = found.some((f) => /P[01]$/.test(f));
-    const unsent = kv.some(([k]) => k === 'deferred') && !p01 ? `which it marks deferred, so desk sends no worker to ${it}`
+    const unsent = review && kv.some(([k]) => k === 'deferred') && !p01 ? `which it marks deferred, so desk sends no worker to ${it}`
       : review ? `which it does not list with a file:line a worker can fix, so desk sends no worker to ${it}`
-        : `but desk could not read the review to see where it lists ${it}, so read ${it} on the PR`;
+        : `but the review could not be fetched from GitHub to see where it lists ${it}, so desk sends no worker to ${it}: read ${it} on the PR`;
     if (what) return `${n} is a draft, and its code review found ${what}, ${unsent}. Fix ${it} on its branch and post a fresh review; the next pass then takes it out of draft.`;
   }
   // A check the runner ended (undraft.mjs rerunCall): no change on its branch clears it.
@@ -1222,7 +1222,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'spine': return `${n} is the feature spine, still a draft. Approve its acceptance specs; desk then takes it out of draft.`;
     case 'skipped': return `${n} is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; ${thenMerge(r)}.`;
     // Held on a verdict off its head: read again, as a later review may be at the head (needs-you-draft.mjs).
-    case 'draft': return offHeadNeed(n, offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
+    case 'draft': return DR.offHeadNeed(n, DR.offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
     case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads));
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
     case 'approval': return `${n} waits on ${own ? SO.approverOf(r.slug, t) : "a person's approval"}: ${SO.approvalReason(plainWords(w.text))}. ${own ? 'Only their approving review on GitHub clears it' : 'Review and approve it on GitHub'}; desk then merges it.`;
@@ -1730,13 +1730,13 @@ export const followGateHeld = (slug, q, t, s) => gateHeld({ slug, q }, t, s).hel
 // A ticket's steps split by their gates: `ready` listed now (each with its note, `checked` where it is a
 // checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet, and `later`
 // ({ s, due, on }) one its delay (follow-steps.mjs followDelayMs) or condition (follow-waits.mjs) holds back. A step
-// a checker passed is none, nor a runnable one not yet passed or failed while its checker runs (up to
-// FOLLOW_TIMEOUT_MS) or, for FOLLOW_WAIT_MS after it fell due, is still to.
+// a checker passed is none, nor a runnable one not yet passed or failed while its checker or its report runs
+// (followRunning) or, until it has waited too long for one (followWaited), is still to.
 function followSplit(r, t, now = Date.now(), reads = null) {
   const ready = [], waiting = [], later = [];
   const labels = personStepLabels(r.slug);
   const out = timeOf(outAt(r.q, t)) ?? now;
-  const running = !!t.follow_run && now - Date.parse(t.follow_run.started) < FOLLOW_TIMEOUT_MS;
+  const running = followRunning(t, now);
   for (const s of t.follow_on) {
     // An upload step for a PR the ticket has since moved off never falls due (harvest.mjs staleUpload).
     if (staleUpload(s, t.result?.pr)) continue;
@@ -1745,7 +1745,7 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
     const found = settled(c) || broken(c), hold = found ? null : FW.followHold(t, s, out, now), due = followDue(s, out, now);
     if (!found && (!due || hold?.waiting)) { later.push({ s, due: due ? null : followDueAt(s, out), on: hold?.on }); continue; }
-    const waited = now - followDueAt(s, out, FW.metAt(t, s)) >= FOLLOW_WAIT_MS;
+    const waited = followWaited(t, s, out, now);
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
     // A step a checker ran stays its own, whatever the labels read now.
@@ -2982,7 +2982,7 @@ function itemFor(r, x, reads, finds) {
     // the person's own comment accepts take no answer desk would post: the need gives the ready comment,
     // and the pass reads it from the PR once it is there.
     const tagged = draftHasGaps(t) ? gapLines ?? [] : personGapsIn(stuck?.why);
-    if (reviewGapsHeld(t, stuck) && tagged.length && tagged.every(acceptOnly)) {
+    if (reviewGapsHeld(t, stuck) && acceptsAll(tagged, stuck?.why)) {
       // Only the person's own comment settles it, so no action is recommended.
       return { kind: 'pr', need, note, actions: [...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', null, 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your comment']] : []), SEND_BACK,
         ['not-now', null, 'post the ready comment from your own GitHub account: not-now keeps it off this list, and the next pass reads your comment and sends the PR to a worker that records the acceptance']] };
@@ -3023,7 +3023,7 @@ function itemFor(r, x, reads, finds) {
     const w = prWhy(r, t);
     if (w?.code === 'hold' && holdConfigGap(w)) return openPr(['done', `the hold needs a check in the config; say done once it has one, and the PR is checked on GitHub there and then${UNCHANGED}`]);
     // A draft whose verdict at its head is not clean goes to a worker on the PR, never to another review.
-    const fixAt = w?.code === 'draft' ? offHeadResume(offHeadNow(r, t, w.undraft, reads)) : null;
+    const fixAt = w?.code === 'draft' ? DR.offHeadResume(DR.offHeadNow(r, t, w.undraft, reads)) : null;
     if (fixAt) return { kind: 'pr', need, note, actions: [[...fixAt, SEND_BACK[2]], ['done', null, PR_DONE], ['not-now']] };
     return openPr(['done', `only a person can do this step; say done once it is done, and the PR is checked on GitHub there and then${UNCHANGED}`]);
   }
@@ -3332,7 +3332,7 @@ export function needsCount(r) {
   for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...epicReviewItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir, undefined, forInfo(f.item) ? fyi : items);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...reviewerItems(own), ...faultItems(own), ...OH.outageHoldItems(own), ...offlineRunnerItems(own)]) place(s, s.dir);
-  for (const s of [...NL.signinItems(own), ...NL.trustItems(own), ...NL.codexStopItems(own), ...NL.codexRefusedItems(own), ...NL.triageRouteItems(own), ...pageItems(own, { home: true })]) place(s, s.dir);
+  for (const s of [...NL.signinItems(own), ...NL.trustItems(own), ...NL.codexStopItems(own), ...NL.codexRefusedItems(own), ...NL.triageRouteItems(own), ...NL.routeHoldItems(own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...mergeStalls(own), ...unblockStops(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own), ...PUN.unreadPrItems(own, ghRepoOf)]) {
@@ -3497,7 +3497,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of personHoldItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);
   const loginRow = (mine) => loginHome(repos, named, mine, now);
-  for (const s of [...NL.signinItems(inScope, loginRow), ...NL.trustItems(inScope, loginRow), ...NL.codexStopItems(inScope, loginRow), ...NL.codexRefusedItems(inScope), ...NL.triageRouteItems(inScope), ...ownerUnsetItems(repos, named, now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of [...NL.signinItems(inScope, loginRow), ...NL.trustItems(inScope, loginRow), ...NL.codexStopItems(inScope, loginRow), ...NL.codexRefusedItems(inScope), ...NL.triageRouteItems(inScope), ...NL.routeHoldItems(inScope), ...ownerUnsetItems(repos, named, now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of [...macosWaitItems(repos, named, now), ...MI.modelsItems(loginRow, now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -3649,7 +3649,7 @@ export function causeOf(i) {
 // ticket's PR, and `approve` the write its park waits for the person to approve, its body verbatim.
 // A key record answers through recordRepoItem: an item of the repo's own, not a queue ticket's.
 function repoItem(ticket) {
-  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(EPIC_REVIEW) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === OH.OUTAGE_HOLD ||ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket.startsWith(`${MERGE_STALL}:`) || ticket.startsWith(`${UNBLOCK_STOP}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || MI.isModelsKey(ticket) || ticket === NL.OWNER_UNSET ||ticket.startsWith(`${NL.SIGNIN}:`) || ticket.startsWith(`${NL.TRUST}:`) || ticket.startsWith(`${NL.CODEX_STOP}:`) || ticket.startsWith(`${NL.TRIAGE_ROUTE}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith(STUCK) || ticket.startsWith(`${PUN.PR_UNREAD}:`);
+  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(EPIC_REVIEW) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === OH.OUTAGE_HOLD ||ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket.startsWith(`${MERGE_STALL}:`) || ticket.startsWith(`${UNBLOCK_STOP}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || MI.isModelsKey(ticket) || ticket === NL.OWNER_UNSET ||ticket.startsWith(`${NL.SIGNIN}:`) || ticket.startsWith(`${NL.TRUST}:`) || ticket.startsWith(`${NL.CODEX_STOP}:`) || ticket.startsWith(`${NL.TRIAGE_ROUTE}:`) || ticket.startsWith(`${NL.ROUTE_HOLD}:`) ||ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith(STUCK) || ticket.startsWith(`${PUN.PR_UNREAD}:`);
 }
 // Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
 // item's only for an ask's answer (never a choice, whose options are named by the session that asked)

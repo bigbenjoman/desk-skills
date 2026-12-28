@@ -14,8 +14,10 @@ number, with the transcripts linked to read) or **drop** (fewer). A run that fai
 marked failed and counted neither way. It refuses to start without `--max-budget-usd`, each run's
 spend ceiling. `--total-budget-usd` (default 5) caps the whole eval: a task starts only while both
 its runs fit under what is left, and any task left unstarted is named in the report, which then
-gives no verdict. The figures are claude's reported cost, so on a claude.ai subscription they are
-plan usage, not a charge:
+gives no verdict. `--model` is Opus (the default), Sonnet or Haiku; Fable, or a name of no known
+family, is refused before any run. The report gives the model each run reported, and a run on another
+family's model is failed. The figures are claude's reported cost, so on a claude.ai subscription they
+are plan usage, not a charge:
 
 ```
 node ~/.claude/desk/bin/skill-eval.mjs --skill <name|dir> --tasks <tasks.json> --max-budget-usd <usd> \
@@ -32,9 +34,11 @@ an eval file with no rule is refused). A seat is `<agent>=<model>[:<effort>]` (a
 effort when none is named), `<agent>=<provider>/<model>[:<effort>]` (the same seat on an endpoint from
 the bench's providers file) or `codex` (`desk-codex finder` at config §3b Codex review's finder row).
 Each runs its Phase 3 prompt in a worktree at the PR's head with the review agents file. The report
-lists each seat's effort, its result against the rule (none for a seat with a run not finished), the
-finds no other seat made, and the misses slice apart; the same `--seed` picks the same PRs in the same
-order. A run claude stops at `--max-budget-usd` is reported as not run:
+lists each seat's effort, the model each Claude seat ran on, its result against the rule (none for a
+seat with a run not finished), the finds no other seat made, and the misses slice apart; the same
+`--seed` picks the same PRs in the same order. A run claude stops at `--max-budget-usd` is reported as not run. Claude seats and the refuter
+run on Opus, Sonnet or Haiku, checked as above; an endpoint seat is held for now, so its runs are
+reported as failed:
 
 ```
 node ~/.claude/desk/bin/skill-eval.mjs --finders --eval evals/finders/<set>.json --repo <checkout> \

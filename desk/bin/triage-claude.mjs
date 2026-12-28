@@ -123,7 +123,7 @@ export async function claudeTriageCall(route, prompt, timeout) {
     if (r.timedOut) throw new Error(`claude timed out after ${timeout}s`);
     const refused = apiRefusal(r.stdout);
     if (refused) {
-      throw routeFault(`the Claude API refused the login with HTTP ${refused.status}. That is the login, not a usage limit`, `Sign it in, in a terminal: ${signInCommand(claudeLogin())}`);
+      throw routeFault(`${refused.status ? `the Claude API refused the login with HTTP ${refused.status}` : refused.why}. That is the login, not a usage limit`, `Sign it in, in a terminal: ${signInCommand(claudeLogin())}`);
     }
     const said = r.tail.trim().split('\n').pop() || result?.subtype || 'no result';
     throw new Error(`claude exited ${r.code} with no answer: ${said}`);

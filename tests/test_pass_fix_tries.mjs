@@ -30,6 +30,7 @@ const {
   answeredOpen,
   ANSWER_LEAD,
   personGapsIn,
+  UNFETCHED,
 } = coded(FIX_TRIES_MOD);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -184,7 +185,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   t('DS-1668 AC1 a ready PR\'s review try reads its reviews fresh before it goes out', j([asked.filter((a) => a.type === 'feedback').map((a) => a.fresh ?? false), applied(asked)[0]?.call?.fix?.kind]), j([[false, true], 'rereview']));
   const posted = live({ ...fb, verdict: HEAD });
   t('DS-1668 AC1 a clean verdict the live read finds at the head sends no review try', j([applied(posted).length, lines(posted)]), j([0, [`fix tries: PR #697 (T-1) is out of draft: ${RECORDED}`]]));
-  t('DS-1668 AC1 so does an unclean one', applied(live({ ...fb, review: { id: 'R2', verdict: { p1: '1' }, body: 'x' } })).length, 0);
+  t('DS-1668 AC1 an unclean one listing nothing sends no review of the head but its own, posted again (DS-2016)', j(applied(live({ ...fb, review: { id: 'R2', verdict: { p1: '1' }, body: 'x' } })).map((a) => a.call?.fix?.relist)), j([true]));
   t('DS-1668 AC1 a live read that fails sends none', applied(live(null)).length, 0);
   t('DS-1668 AC1 nor does a head that moved', applied(live({ ...fb, head: 'd'.repeat(40) })).length, 0);
 }
@@ -227,7 +228,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
     t(`DS-1668 F1 ${route}: a review that is not clean, found live, goes to its findings fix in the same pass`, j([fx?.call, fx?.fix?.kind, fx?.fix?.ready, found.recorded, applied(found.as).length]), j(['requeue', 'review', true, ['live'], 1]));
     t(`DS-1668 F1 ${route}: off the live read, with no kept read after it`, found.as.filter((a) => a.type === 'feedback').at(-1)?.fresh, true);
     const unlisted = pass(tk(), kept, { ...clean, verdict: null, review: { ...P1, body: 'x' } });
-    t(`DS-1668 F1 ${route}: one no fix worker takes is recorded and waits for the next pass's answer`, j([applied(unlisted.as).length, unlisted.recorded, lines(unlisted.as).length]), j([0, ['live'], 1]));
+    t(`DS-1668 F1 ${route}: one listing nothing is recorded, and posted again by a review worker (DS-2016)`, j([applied(unlisted.as).map((a) => a.call?.fix?.relist), unlisted.recorded]), j([[true], ['live']]));
   }
   const { cfg, checks } = routes['gateTry\'s stale line'];
   const unread = [];
@@ -338,8 +339,25 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   const personOnly = { id: 'R2', verdict: { p0: '0', p1: '0', gaps: '1' }, body: "### Requirement gaps\n- PERSON'S CALL · AC2: \"x\" — only the person can settle it\n" };
   const toPerson = drive(s, { feedback: { ...fb, review: personOnly }, reads: () => reads() });
   t('#902 a review whose only gap is the person\'s goes to them, and the hold lifts', j([applied(toPerson)[0]?.call?.call, toPerson.find((a) => a.type === 'gate-hold')?.on]), j(['stuck', false]));
-  const noList = drive(s, { feedback: { ...fb, review: { id: 'R3', verdict: { p0: '1' }, body: 'no list' } }, reads: () => reads() });
-  t('#902 a review that yields no call keeps its hold', j([applied(noList).length, noList.find((a) => a.type === 'gate-hold')?.on]), j([0, true]));
+  const unlisted = { feedback: { ...fb, review: { id: 'R3', verdict: { p0: '1' }, body: 'no list' } } };
+  const noList = drive(s, { ...unlisted, reads: () => reads({ reads: { comments: () => null } }) });
+  t('#902 a review that yields no call keeps its hold, as one whose inline comments GitHub did not give does (DS-2016 AC4)', j([applied(noList).length, noList.find((a) => a.type === 'gate-hold')?.on]), j([0, true]));
+  const again = drive(s, { ...unlisted, reads: () => reads() });
+  t('DS-2016 AC1 one listing nothing is posted again by a review worker, out of draft, read live first', j([applied(again)[0]?.call?.fix?.relist, applied(again)[0]?.call?.fix?.ready, again.some((a) => a.type === 'feedback' && a.fresh)]), j([true, true, true]));
+  const twice = drive(snap([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), verdictPr]], { ...base, reviewer: s.reviewer }), { ...unlisted, reads: () => reads() });
+  t('DS-2016 AC3 after that try it is the person\'s, saying so', applied(twice)[0]?.call?.why, 'its review was posted again and still lists nothing desk can read for 1 P0');
+  const ungated = drive(snap([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), pr([ok('tests')])]]), { ...unlisted, reads: () => reads() });
+  t('DS-2016 AC3 so is a green ready PR\'s, with no merge grant', applied(ungated)[0]?.call?.why, 'its review was posted again and still lists nothing desk can read for 1 P0');
+  // The person's gap is listed; its deferred P2s are not, before the relist try or after it.
+  const beside = { feedback: { ...fb, review: { ...personOnly, verdict: { p0: '0', p1: '0', p2: '2', deferred: '2', gaps: '1' } } }, reads: () => reads() };
+  const besideOf = (s1) => applied(drive(s1, beside))[0]?.call?.why;
+  const both = "its review was posted again and still lists nothing desk can read for 2 P2; review gaps only you can settle: PERSON'S CALL · AC2: \"x\" — only the person can settle it";
+  t('DS-2016 AC3 beside a gap only the person settles, a ready PR\'s reason says both, held by its reviewer check or not',
+    j([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), verdictPr], [tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), pr([ok('tests')])]].map((x, i) => besideOf(i ? snap([x]) : snap([x], { ...base, reviewer: s.reviewer })))), j([both, both]));
+  const gateOnly = drive(s, { feedback: { ...fb, review: null, gateReview: unlisted.feedback.review }, reads: () => reads() });
+  t('DS-2016 a gate reviewer\'s own review is never posted again by desk', applied(gateOnly).length, 0);
+  const gateAfter = drive(snap([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), verdictPr]], { ...base, reviewer: s.reviewer }), { feedback: { ...fb, review: null, gateReview: unlisted.feedback.review }, reads: () => reads() });
+  t('DS-2016 nor said to have been, where desk posted its own again at that head, and the hold stays', j([applied(gateAfter).length, gateAfter.find((a) => a.type === 'gate-hold')?.on]), j([0, true]));
   const p0 = { id: 'R4', verdict: { p0: '1', p1: '0' }, body: '### P0 (1)\n- src/a.ts:3 the refund rollback deletes the event' };
   const masked = drive(s, { feedback: { ...fb, review: null, gateReview: p0 }, reads: () => reads() });
   t('#902 a gate reviewer\'s review is worked though desk\'s own later verdict is clean', applied(masked)[0]?.call?.fix?.kind, 'review');
@@ -1180,9 +1198,9 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const P2 = ['### P2 (1)', '- `src/a.ts:4` names the wrong row'];
   const TWO_GAPS = ['### Requirement gaps', '- AC1: "a" — src/a.ts:1 lacks it', '- AC2: "b" — src/b.ts:2 lacks it'];
   const mine = review('ben', {}, [], { at: 1 });
-  const run = (errors, reviews, { t: tt = tk(), more = {}, fb = {} } = {}) => drive(snap([[tt, pr([ok('tests'), { ...red(GATE, '9'), errors }])]], { ...cfg, ...more }), {
+  const run = (errors, reviews, { t: tt = tk(), more = {}, fb = {}, comments = () => [] } = {}) => drive(snap([[tt, pr([ok('tests'), { ...red(GATE, '9'), errors }])]], { ...cfg, ...more }), {
     feedback: { decision: null, head: HEAD, verdict: HEAD, review: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: reviews } } } } }, ...fb },
-    reads: () => reads({ ctx: { ...cfg.gate, stateChecks: cfg.stateChecks } }) });
+    reads: () => reads({ ctx: { ...cfg.gate, stateChecks: cfg.stateChecks }, reads: { comments } }) });
   const callOf = (as) => applied(as)[0]?.call;
   const theirs = review(BOT, { p2: 1 }, P2, { at: 2 });
 
@@ -1211,6 +1229,23 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2011 AC2 one in desk\'s own review is still the person\'s to accept', personGapsIn(acceptIt('ben')).length, 1);
   const unjudged = callOf(run([GAPS], [mine, gapReview], { more: { judgement: 'no' } }));
   t('DS-2011 AC2 without autopilot-judgement they are the person\'s, as gaps and not as an approval', j([unjudged?.call, unjudged?.why.includes(GAPS), /approv/i.test(unjudged?.why ?? '')]), j(['stuck', true, false]));
+
+  // DS-2016: a counted review that counts P2s its body lists nowhere.
+  const bare = (login) => review(login, { p2: 1 }, [], { at: 2 });
+  const asReview = (r, verdict) => ({ verdict: null, review: { id: r.id, verdict, body: r.body } });
+  t('DS-2016 AC1 desk\'s own review a gate counts, listing nothing, is posted again by a review worker, desk\'s latest verdict there clean or it',
+    j([{}, asReview(bare('ben'), { p2: '1' })].map((fb) => callOf(run([FINDING], [bare('ben')], { fb }))?.fix?.relist)), j([true, true]));
+  const inlineOnly = review('ben', { p1: 1 }, [], { at: 2 });
+  const P1_LINE = `1 outstanding finding(s) at ${HEAD.slice(0, 9)} (P0=0 P1=1 P2=0).`;
+  t('DS-2016 AC4 where GitHub did not give its inline comments, no worker is sent and it is not said to list nothing',
+    j([{}, asReview(inlineOnly, { p1: '1' })].map((fb) => callOf(run([P1_LINE], [inlineOnly], { fb, comments: () => null }))).map((c) => [c?.call, c?.why])), j([['stuck', UNFETCHED], ['stuck', UNFETCHED]]));
+  const foreign = callOf(run([FINDING], [mine, bare(BOT)]));
+  t('DS-2016 another account\'s is never posted again by desk, and is put to the person in the gate\'s words', j([foreign?.call, foreign?.fix ?? null, foreign?.why.includes(`${BOT}'s review at the head lists nothing a fix worker may take`)]), j(['stuck', null, true]));
+  const mixedGap = review('ben', { p2: 1, gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 });
+  mixedGap.body = mixedGap.body.replace('deferred=0', 'deferred=1');
+  const relisted = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] });
+  t('DS-2016 AC3 beside a gap only the person settles, a counted gate\'s reason says both', callOf(run(['1 open requirement gap(s).'], [mixedGap], { t: relisted }))?.why,
+    "its review was posted again and still lists nothing desk can read for 1 P2; review gaps only you can settle: PERSON'S CALL · AC2: \"x\" — only the person can settle it");
 
   // AC3: the fix worker ended with desk's clean verdict, which the gate does not count.
   const worked = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'review', gaps: ['AC1: "a"'] }] });

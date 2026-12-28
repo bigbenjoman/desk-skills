@@ -44,7 +44,8 @@
 //           autopilot-judgement is yes (cfg.judgement): the pass sends those to a fix worker
 //           (fix-tries.mjs reviewFix), and only once no try is left, or the review lists none of them
 //           (a P0 or P1 by file:line in its body or inline comments, a gap under its gaps heading), does
-//           it put them to the person (`why` and `action` say what for)
+//           it put them to the person (`why` and `action` say what for). A count the review lists nowhere
+//           goes once to a review worker first, which posts it again (fix-tries.mjs relistFix)
 //   conflict  the head conflicts with its base and §3 pr-conflict-unreviewed (no one but the person's
 //           handle has reviewed or commented) or pr-conflict-reviewed (someone has) is `yes`: the pass
 //           sends it to a fix worker (fix-tries.mjs conflictFix), and to the person once no try is left
@@ -94,6 +95,7 @@ import {
   captureTry,
   openFindings,
   prInConflict,
+  relistFix,
   rerunGate,
   reviewGates,
   runnerRerunsSpent,
@@ -1059,7 +1061,10 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
   const v = gapsCarried ? verdictAt(found, pr.head, clean) : atHead.v;
   const carried = gapsCarried ? null : atHead.carried;
   const withCarried = (c) => (carried ? { ...c, carried, ...(range ? { range } : {}) } : c);
-  if (v.settle && found && (Number(found.p0) > 0 || Number(found.p1) > 0 || p2s || gaps)) {
+  // One counting a P2, deferred or not, or a gap it lists nowhere desk can read goes there once too, to be
+  // posted again (relistFix).
+  const relist = !!v.settle && !!found && relistFix(t, { pr: n, head: pr.head, verdict: found, body: review?.body }) != null;
+  if (v.settle && found && (Number(found.p0) > 0 || Number(found.p1) > 0 || p2s || gaps || relist)) {
     return { ...person('settle', v.why, `settle the ${gaps ? 'findings or gaps' : 'findings'} on #${n}`), call: 'findings', verdict: found, review: review.body, reviewId: review.id };
   }
   if (prInConflict(pr)) {

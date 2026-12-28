@@ -43,7 +43,9 @@ If any parked ticket names a row answered here, say that `/desk-needs-you` (its 
 
 Every install (`install.sh`, by hand or the pass's auto-release) settles each configured repo's
 `MISSING` rows itself where it has a considered value (`drift-asks.mjs`): a §3 permission as `no`,
-which the missing row already reads as; a row whose template default already applies (never one that falls back to the machine profile while absent, which stays absent); §3b Unblock pass
+which the missing row already reads as; a row whose template default, of one value or several, already
+applies (never one that falls back to the machine profile while absent, which stays absent); §4 Related
+lint, Timezone tests and Format as `none`, its note saying how to turn each on; §3b Unblock pass
 as `report`, since missing it still sends the message that nothing is running, which its default `off`
 stops (an `off` an earlier install wrote with its own note is changed to `report` too, and one you set
 is left alone). A row that missing does something its default, or a §3 `no`, does not stays absent, and
@@ -54,9 +56,11 @@ sign-in as a user the repo's seed files create, where it runs one app; §4 Stale
 `none`, what desk did before the row existed, its note naming any lockfile or generated schema the
 repo has where the branch need not be up to date, so listing them stays the person's. Each is written noted
 `set by desk: <why>` and logged as a taken decision, so the check-in digest lists it with how to
-change it. Only the rest go to the person, as one `config drift: …` ask pointing at `/desk-setup`,
-which puts each as a choice. A pass drops that ask once the config has those rows. Any answer to it
-settles its rows: a later install asks about one still missing only once the template's text for that
+change it. Only the rest go to the person, as one `config drift: …` ask for every repo, each row with
+the repos that lack it, pointing at `/desk-setup`, which puts each as a choice. It is on the list of the
+first repo it named. A pass takes a repo off it once that config has the row, and drops it once none is
+left; a repo that cannot be read keeps its rows on it. An answer to it, or `done`, settles its rows in
+every repo it names: a later install asks about one still missing only once the template's text for that
 row changes, and says what changed. A `standing-` row an earlier release set to `no` that way over older
 rows at `yes` is narrower than what the person allowed, so a pass puts every such row to them as one ask,
 restore or keep (`narrowed-rows.mjs`); no row changes until they answer. Before a ticket
