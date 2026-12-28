@@ -31,6 +31,7 @@ const S = scratch('second-rerun-');
   t('AC3 so does one its runner ended', rule({ a: at(['x failed'], { stopped: 'exit code 137' }) }).skip, false);
   t('AC3 so does one whose log may name more errors than were read', rule({ a: at(['x failed'], { more: true }) }).skip, false);
   t('AC3 so does a known flaky check', rule({ a: at(['x failed']) }, ['a']).skip, false);
+  t('AC3 so does one name red in two runs, whose attempts it cannot tell apart', secondRerun(['a', 'a'], new Map([['a', at(['x failed'])]])).why, '"a" is red in more than one run');
   t('a check that only reports another job follows that job', rule({ 'shard 1': at(['x failed']), tests: at(['shards: failure']) }).skip, true);
   t('and alone, or beside only another run\'s job, it keeps the rerun', [rule({ tests: at(['shards: failure']) }).skip, rule({ tests: at(['shards: failure']), lint: at(['y failed'], { run: '2' }) }).skip], [false, false]);
 }

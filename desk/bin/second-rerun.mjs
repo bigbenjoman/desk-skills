@@ -139,11 +139,14 @@ const keyOf = (lines) => JSON.stringify([...new Set(lines.map((l) => normaliseLi
 
 // Whether a second rerun of `names` would only repeat what their attempts show. attempts: Map name -> its
 // finished attempts (recordRun); flaky: the checks §4 Known flaky checks names. A check whose lines only
-// report another job's result says nothing of its own, so it follows a check of its run that does.
+// report another job's result says nothing of its own, so it follows a check of its run that does. A name
+// given twice is a check red in two runs, which one name's attempts cannot tell apart.
 // -> { skip, why }, `why` naming the check that keeps the rerun.
 export function secondRerun(names, attempts, flaky = []) {
   const go = (why) => ({ skip: false, why });
   if (!names.length) return go('no check to compare');
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  if (twice) return go(`"${twice}" is red in more than one run`);
   const own = new Set(), reports = [];
   for (const name of names) {
     const got = attempts.get(name) ?? [];
@@ -167,7 +170,7 @@ export function secondRerun(names, attempts, flaky = []) {
 // -> the exit code: 0 skipped, 3 it would be at `on`, 1 rerun.
 function weigh([dir, repo, n, head]) {
   const pr = Number(n);
-  const rows = [...new Map(readFileSync(0, 'utf8').split('\n').filter(Boolean).map((l) => { const [name, runId] = l.split('\t'); return [name, { name, runId }]; })).values()];
+  const rows = [...new Set(readFileSync(0, 'utf8').split('\n').filter(Boolean))].map((l) => { const [name, runId] = l.split('\t'); return { name, runId }; });
   const names = rows.map((r) => r.name);
   const attempts = new Map();
   for (const runId of new Set(rows.map((r) => r.runId).filter(Boolean))) {

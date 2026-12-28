@@ -57,6 +57,10 @@ check "AC3: the log says what kept each rerun" 'echo "$out" | grep -q "#2062 .*g
 : > "$T/gh.log"; seloop on
 check "AC5: a loop later the skipped one is still not rerun, and its run is not read again" '[ -z "$(reran)" ] && ! grep -q "runs/20610/" "$T/gh.log" && echo "$out" | grep -q "#2061 red at f20610000 on what its first rerun repeated — no rerun"'
 
+once
+out=$(printf 'build\t20620\nbuild\t20610\n' | DESK_CONFIG="$T/config-on.md" node "$B/second-rerun.mjs" weigh "$SD" acme/widgets 2061 "$(sha 2061)" 2>&1); rc=$?
+check "AC3: one check name red in two runs keeps the rerun, though the run read last repeats itself" '[ $rc -eq 1 ] && echo "$out" | grep -q "\"build\" is red in more than one run" && [ ! -e "$SD/rerun-skips-2061-$(sha 2061)" ]'
+
 once; seloop report
 check "AC4: at report the same check is still rerun, and the log says it would be skipped" '[ "$(reran)" = "$ALL" ] && echo "$out" | grep -q "#2061 .*would be skipped with the config row on" && [ ! -e "$SD/rerun-skips-2061-$(sha 2061)" ]'
 check "AC1: the accepted rerun is watched until it finishes" '[ "$(cat "$SD"/rerun-watch-2061-*)" = "$(printf "20610\tbuild")" ]'
