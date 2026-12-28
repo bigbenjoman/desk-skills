@@ -129,21 +129,9 @@ export function leverTally(repos, levers) {
   };
 }
 
-// Every metric over its limit, judged on the figure since desk started recording and then on last week,
-// and every breached guardrail: what the verdict must not leave out.
-function problemsOf(view) {
-  const out = [];
-  for (const [metric, m] of Object.entries(view.panels.trends.metrics ?? {})) {
-    const limit = m.limit?.value;
-    if (limit == null) continue;
-    const over = ['to_date', 'last_week'].find((k) => m.callouts[k] != null && m.callouts[k] > limit);
-    if (over) out.push({ kind: 'metric', metric, title: m.title, value: m.callouts[over], over, limit, baseline: m.baseline.value, counts: m.counts[over] });
-  }
-  for (const g of view.panels.guardrails.rows ?? []) {
-    if (g.status === 'breached') out.push({ kind: 'guardrail', lever: g.lever, repo: g.repo, name: g.name, est: g.est ?? null, margin: g.margin ?? null });
-  }
-  return out;
-}
+// Every breached guardrail: what the verdict must not leave out.
+const problemsOf = (view) => (view.panels.guardrails.rows ?? []).filter((g) => g.status === 'breached')
+  .map((g) => ({ kind: 'guardrail', lever: g.lever, repo: g.repo, name: g.name, est: g.est ?? null, margin: g.margin ?? null }));
 
 // What the overview leads with: the lever nearest a decision (the largest share of its minimum in the
 // smaller arm; `hold` is why the latest evaluation held one past it), how many levers are being tested, kept, turned off by desk and on by hand, and every
@@ -200,7 +188,7 @@ export function overviewSlice(view) {
   return {
     ...head(view, 'overview'),
     status: view.panels.status, line: view.line, verdict: verdictOf(view), cost: view.panels.cost,
-    trends: { ...panelHead(trends), first_recorded: trends.first_recorded ?? null, measured: trends.measured ?? null },
+    trends: { ...panelHead(trends), first_recorded: trends.first_recorded ?? null, measured: trends.measured ?? null, compared: trends.compared ?? [] },
     tiles: Object.fromEntries(Object.entries(metrics).map(([k, m]) => [k, tileOf(m)])),
     chart: metrics.cost ? { metric: 'cost', ...overviewChart(view, metrics.cost) } : null,
     change_log: { ...panelHead(log), total: (log.entries ?? []).length, entries: [...(log.entries ?? [])].reverse().slice(0, LAST_CHANGES).map(changeEntry) },
@@ -250,6 +238,7 @@ export function trendsSlice(view, repo = null) {
   return {
     ...head(view, 'trends'), repo, repos: repoNames(view), ...panelHead(trends), first_recorded: own?.first_recorded ?? null, coverage: own?.coverage ?? null,
     cost_split: own?.cost_split ?? null, admitted_weeks: own?.admitted_weeks ?? null, sessions: (repo ? sessions?.by_repo[repo] : sessions?.all) ?? null,
+    compared: (trends.compared ?? []).filter((c) => !repo || c.repo === repo),
     // Every chart here has the same days, weeks and months, so the markers are held once for them all.
     metrics: own?.metrics ?? {}, ...(own?.metrics?.cost ? chartMarkers(view, own.metrics.cost, { repo }) : {}),
     ...(idle ? { idle_work: repo ? { ...idle, repos: (idle.repos ?? []).filter((r) => r.name === repo) } : idle } : {}),
