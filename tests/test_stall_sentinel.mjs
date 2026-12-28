@@ -128,6 +128,8 @@ t('stall-sentinel unset or unknown is shadow; on and off are read', [stallMode(u
   const state = scratch('stall-sentinel-');
   const lines = series({ 'E-1': 'priority', 'E-2': 'memory' }, 61);
   for (const l of lines) appendMetrics(state, l);
+  // A pass killed at its limit says nothing of the batch, so it ends no stall.
+  appendMetrics(state, { at: at(60 * 3 + 1), killed: true, killed_in: 'spawn loop', phases: {} });
   const now = at(61 * 3);
   const r = runSentinel(state, pass(61 * 3, { 'E-1': 'priority', 'E-2': 'memory' }), { now, hours: 3, mode: 'on', slug: 'o__r' });
   t('runSentinel diagnoses and releases over the file and this pass\'s line', r.lines.length, 2);

@@ -80,6 +80,14 @@ appendFileSync('$T/pass.limit', \`\${process.env.DESK_PASS_LIMIT_MS ?? '-'}\\n\`
 // Whether the keep-awake was held as this pass began (DS-1202 AC4).
 appendFileSync('$T/pass.awake', \`\${existsSync('$T/state/keep-awake.json') ? 'held' : 'none'}\\n\`);
 appendFileSync('$T/pass.woken', \`\${process.env.DESK_BATCH ?? '-'} \${process.argv.includes('--woken')}\\n\`);
+// pass.hangs: the pass never ends, for as many passes as the file has lines, having kept its progress as a
+// real one does: 100 ms in its liveness step, then into its spawn loop.
+if (existsSync('$T/pass.hangs')) {
+  const left = readFileSync('$T/pass.hangs', 'utf8').split('\\n').filter(Boolean).slice(1), now = Date.now();
+  if (left.length) writeFileSync('$T/pass.hangs', left.join('\\n')); else rmSync('$T/pass.hangs');
+  writeFileSync(\`\${E.stateDir()}/pass-progress.json\`, JSON.stringify({ at: new Date(now - 100).toISOString(), pid: process.pid, phases: { liveness: 100 }, step: 'spawn loop', since: now }));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+}
 // pass.outlasts: the pass is still running as the time in it comes, once.
 if (existsSync('$T/pass.outlasts')) {
   const at = Date.parse(readFileSync('$T/pass.outlasts', 'utf8')); rmSync('$T/pass.outlasts');
