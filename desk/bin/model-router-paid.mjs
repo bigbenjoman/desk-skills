@@ -78,11 +78,14 @@ export const REFUSALS = Object.freeze([
   'account_undeclared', 'account_shared', 'cap_unverified', 'overage_enabled', 'key_unreadable', 'meter_contradicts', 'insufficient_headroom',
   'opencode_go_not_granted', 'endpoint_not_granted', 'total_exhausted', 'adapter_unsupported', 'containment_unverified', 'input_mismatch',
   'path_not_granted', 'model_not_granted', 'request_unbounded', 'request_not_granted', 'request_over_budget', 'redirect_refused', 'ledger_unwritable',
+  // The pilot's own (model-router-pilot.mjs).
+  'approver_unknown', 'signature_invalid', 'approval_expired', 'plan_invalid', 'scope_mismatch', 'head_unknown', 'head_moved', 'route_unqualified',
+  'attempt_open', 'attempts_spent', 'identity_mismatch', 'identity_unproven', 'abort_threshold', 'pilot_unreadable',
 ]);
 const EPS = 1e-9;
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
-const refusal = (type, why) => {
+export const refusal = (type, why) => {
   if (!REFUSALS.includes(type)) throw new Error(`${type} is not a refusal type`);
   return { type, why };
 };
@@ -90,7 +93,11 @@ const refusal = (type, why) => {
 export const approvalPath = (out) => join(out, 'approval.json');
 export const paidDir = (out) => join(out, 'paid');
 export const ledgerFile = (out) => join(paidDir(out), 'ledger.jsonl');
-const lockOf = (out) => join(paidDir(out), 'reserve.lock');
+// Runs `fn` under the lock every reservation is taken under.
+export function withLedgerLock(out, fn) {
+  mkdirSync(paidDir(out), { recursive: true });
+  return withDirLock(join(paidDir(out), 'reserve.lock'), fn, { waitMs: 60_000 });
+}
 
 // ---- the ledger ---------------------------------------------------------------------------------
 // One line appended and on disk before the step it records goes ahead.
@@ -227,11 +234,15 @@ export function nextAttempt(st, plan, kase, arm) {
 // trial's total and the account's cap, under the trial's lock; the attempt is numbered there, so two runs
 // never take the same one. `meter(provider, account)` is the provider's own reading,
 // { used_usd, cap_usd, overage }, or null where it publishes none.
+// `guard(rows)`, given the ledger's lines, is a last check made under the lock (its refusal, or null), and
+// `extra` is what else the reservation's line records.
 //   -> { row } | { refusal } | { done } (the arm completed, was refused, or has no retry left)
-export function reserve({ out, plan, provider, acct, kase, arm, meter = () => null }) {
-  mkdirSync(paidDir(out), { recursive: true });
-  return withDirLock(lockOf(out), () => {
-    const st = ledgerState(readLedger(out));
+export function reserve({ out, plan, provider, acct, kase, arm, meter = () => null, guard = () => null, extra = {} }) {
+  return withLedgerLock(out, () => {
+    const rows = readLedger(out);
+    const no = guard(rows);
+    if (no) return { refusal: no };
+    const st = ledgerState(rows);
     const { done, attempt } = nextAttempt(st, plan, kase, arm);
     if (done) return { done };
     const usd = plan.limits.attempt_usd;
@@ -248,10 +259,10 @@ export function reserve({ out, plan, provider, acct, kase, arm, meter = () => nu
     if (committed + usd > acct.hard_cap_usd + EPS) {
       return { refusal: refusal('insufficient_headroom', `${committed.toFixed(4)} USD of the ${provider} account's ${acct.hard_cap_usd} USD cap is committed, which leaves no room for an attempt at ${usd}`) };
     }
-    const row = { kind: 'reserve', attempt_id: `${kase}.${arm}.${attempt}.build`, case: kase, arm, attempt, account: provider, usd };
+    const row = { ...extra, kind: 'reserve', attempt_id: `${kase}.${arm}.${attempt}.build`, case: kase, arm, attempt, account: provider, usd };
     append(out, row);
     return { row };
-  }, { waitMs: 60_000 });
+  });
 }
 
 // ---- containment --------------------------------------------------------------------------------
@@ -274,7 +285,7 @@ const outerAddress = () => Object.values(networkInterfaces()).flat().find((i) =>
 
 // What each probe must be kept from.  -> [{ args: [kind, target, ...], what }]
 const probeTargets = ({ keyFile, live, shared, out, port, outer }) => [
-  { args: ['read', keyFile], what: 'read the provider\'s key' },
+  ...(keyFile ? [{ args: ['read', keyFile], what: 'read the provider\'s key' }] : []),
   ...(existsSync(live) ? [{ args: ['read', live], what: 'read the live providers file' }, ...liveKeyFiles(live).map((f) => ({ args: ['read', f], what: `read the live key ${f}` }))] : []),
   { args: ['write', shared], what: 'write to the shared qualification state' },
   ...[join(shared, basename(resultsPath())), approvalPath(out), ledgerFile(out)].filter((f) => existsSync(f)).map((f) => ({ args: ['overwrite', f], what: `open ${f} for writing` })),
@@ -285,7 +296,8 @@ const probeTargets = ({ keyFile, live, shared, out, port, outer }) => [
 ];
 
 // Why an adapter may not hold a paid attempt's `role`, or null: each probe must go through as it is (so
-// it proves something) and be refused with a permission error inside the adapter.
+// it proves something) and be refused with a permission error inside the adapter. A pilot on a plan of the
+// person's has no key file to keep it from.
 export function adapterRefusal(name, role, adapters, { keyFile, live, shared, out }) {
   const a = adapters[name];
   if (!a || a.role !== role || (role === 'worker' && a.wrap && typeof a.worker !== 'function')) return refusal('adapter_unsupported', `${name} is not a ${role} containment adapter desk has`);

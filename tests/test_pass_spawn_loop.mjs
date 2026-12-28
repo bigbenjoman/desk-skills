@@ -20,7 +20,7 @@ const SET_UP = { wt: '/wt/A', kept: false, renamed: '', ok: true, exitOk: true, 
 // What each read answers when a case gives nothing: the ticket spawns as nothing holds it.
 const READS = {
   'file-budget': false, 'fix-try-stale': false, shipped: null, fresh: true, placement: null, 'rows-needed': null, busy: null, 'lock-queue': false,
-  'claim-upload': { ok: true, up: null }, 'read-repos': [], login: PICK, setup: SET_UP, 'cloud-archive-wait': 'its session is recorded abandoned', 'archive-watch': { ok: true },
+  'pilot-gate': { admitted: false, refusal: { type: 'approval_missing', why: 'there is no approval' } }, 'claim-upload': { ok: true, up: null }, 'read-repos': [], login: PICK, setup: SET_UP, 'cloud-archive-wait': 'its session is recorded abandoned', 'archive-watch': { ok: true },
 };
 const WRITES = ['set', 'report', 'busy-held', 'lock-queue-held', 'place', 'take-slot', 'take-cloud-slot', 'remote-hung', 'db-down', 'skip', 'record-done', 'park', 'park-ask', 'hand-away', 'start'];
 const handlersFor = (answers = {}, extra = {}) => Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -197,6 +197,19 @@ const { threw, calls } = withNoIo(() => {
     t('DS-1870 rollback: its checkpoint taken away, the build is held again', step(snap(ticket('A', { resume: 'pending', ...codex, checkpoint: null }), { resume: true }), { fresh: false }).verdict.type, 'park-ask');
     const claude = step(snap(ticket('A', { resume: 'pending', login: { name: 'a' } }), { resume: true }), { fresh: false });
     t('a Claude worker\'s resume still starts', claude.verdict.how, 'resume');
+  }
+
+  // DS-1898: a ticket on the model pilot is parked with the gate's answer, whatever that is and however it would start.
+  {
+    const asked = { pilot: { activity: 'build' } };
+    const ways = [{}, { resume: true }, { handoff: true }, { cloudFix: 'send' }, { cloudFix: 'new' }].map((more) => step(snap(ticket('A', asked), more)));
+    t('DS-1898 AC1 with no approval nothing starts, on the pilot or the ordinary route', j(ways.map((r) => types(r.actions))), j(ways.map(() => ['pilot-gate', 'park-ask'])));
+    t('DS-1898 AC1 and the park says why and how to work it as usual', ways[0].verdict.line,
+      'the model pilot started nothing and spent nothing: there is no approval (approval_missing). To work it as usual: queue.mjs set A pilot=null, then queue.mjs requeue A');
+    const yes = step(snap(ticket('A', asked)), { 'pilot-gate': { admitted: true, route: 'claude/claude-sonnet-5-6@claude-code:high' } });
+    t('DS-1898 AC2 one the gate would admit is not started either', j([types(yes.actions), /would admit claude\/claude-sonnet-5-6@claude-code:high/.test(yes.verdict.line)]), j([['pilot-gate', 'park-ask'], true]));
+    t('DS-1898 a gate that gives no answer holds it too', j(types(step(snap(ticket('A', asked)), { 'pilot-gate': undefined }).actions)), j(['pilot-gate', 'park-ask']));
+    t('DS-1898 with pilot cleared it starts as any ticket does, the gate not asked', j([step(snap(ticket('A', { pilot: null }))).verdict.how, types(step(snap(ticket('A', { pilot: null }))).actions).includes('pilot-gate')]), j(['local', false]));
   }
 
   // AC8: a fresh candidate, and a read-only repo that could not be refreshed.

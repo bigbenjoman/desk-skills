@@ -377,6 +377,15 @@ usage figure, refusal and attempt goes to the trial's own `paid/ledger.jsonl`, a
 keeps its reservation. The worker and scorer run only inside containment adapters that pass
 denied-operation probes. None of desk's own adapters passes them yet, so on this computer a paid run
 is refused as `containment_unverified`.
+`desk/bin/model-router-pilot.mjs` is the gate of a live pilot, and is off: desk has nothing that starts one.
+A pilot is one frozen plan (one repo, one activity, one route, its matched tickets and commits, a spend limit
+and its thresholds) and an approval of it signed by a person whose public key is on this computer; the
+formats are at the top of the file. `simulate <TICKET> --activity <activity>` prints the one route that
+fits, with why each other one does not, or a typed refusal, and writes nothing. `replay` settles the attempts
+the pilot owns. An expired or revoked approval, a ticket that left its commit, an attempt on another model or
+too many failures stops every new start until a person signs again; an attempt already running on the approved
+model finishes, an unknown cost keeps its whole reservation, and all of its work stays held. A ticket with
+`pilot` set in the queue is parked by the pass with the gate's answer, never started on another route.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is

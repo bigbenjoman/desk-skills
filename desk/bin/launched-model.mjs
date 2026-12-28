@@ -7,11 +7,13 @@
 //   effortProof   the effort lever's arms' worker starts, each launched on its arm or not (below)
 //   legacyIdentity which model and route of a Models snapshot a recorded name is (models-store.mjs)
 //   modelSelection whether a start's model is fixed by the worker policy (host-eligibility.mjs)
+//   launchIdentity whether a session proved the model a pilot approved (model-router-pilot.mjs)
 import { claudeModel } from './claude-policy.mjs';
 import { ALIAS, MODEL_BASELINE } from './config-schema.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
 import { REGISTRY } from './lever-registry.mjs';
 import { PROVIDER_OF } from './logins.mjs';
+import { isFable } from './models-common.mjs';
 import { isFixedEndpointModel, isFixedNativeModel } from './worker-policy.mjs';
 
 export const WORKER_LEVER = 'worker-model';
@@ -42,6 +44,15 @@ export function isModel(want, launched) {
   const w = bare(splitModel(String(want)).model);
   return [String(launched), splitModel(String(launched)).model].map(bare)
     .some((l) => l === w || (ALIAS.test(w) ? l.split(/[-.]/).includes(w) : l.startsWith(`${w}-`) && /^\d{8}$/.test(l.slice(w.length + 1))));
+}
+
+// Whether a session of the CLI `cli` proved the one model it was approved to run on: 'unproven' where it named
+// none, 'matched', or 'mismatch' where it named another, a Fable, or no readable name, or where `want` is itself
+// an alias or a model the CLI could swap.
+export function launchIdentity(cli, want, launched) {
+  if (launched == null) return 'unproven';
+  const pinned = !ALIAS.test(splitModel(String(want)).model) && modelSelection(cli, want) === 'fixed';
+  return pinned && MODEL_ID.test(launched) && !isFable(launched) && isModel(want, launched) ? 'matched' : 'mismatch';
 }
 
 // Which model and route of a Models snapshot (models-store.mjs) a start recorded as `{ model, runner, effort,
