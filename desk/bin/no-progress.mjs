@@ -17,6 +17,7 @@ import { clipText } from './cut-text.mjs';
 import { normaliseLine } from './evidence.mjs';
 import { lastStage } from './harvest.mjs';
 import { commandWords, gitPushArgs, outcomes, runsScript, shellCommands } from './log-tool-calls.mjs';
+import { mean } from './quantile.mjs';
 import { runId, runStart } from './worker-cost.mjs';
 import { join } from 'node:path';
 
@@ -135,7 +136,6 @@ export function cohorts(sessions, flags) {
   }).sort((a, b) => a.size.localeCompare(b.size) || a.stage.localeCompare(b.stage));
 }
 
-const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 const known = (xs) => xs.filter((x) => x != null);
 
 // What a cohort's sessions did after their point. `greens` gives each run's { at: [ms], unread }: when

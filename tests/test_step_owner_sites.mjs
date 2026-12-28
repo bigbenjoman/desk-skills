@@ -115,7 +115,7 @@ const ASKS = {
   'maintenance.mjs': [['addAsk(state, text, +at)', MACHINE]],
   'narrowed-rows.mjs': [['addAsk(state, text, now, {', MACHINE]],
   'needs-you.mjs': [['addAsk(r.stateDir, what, now', TEXT]],
-  'pass.mjs': [['addAsk(E.repoStateOf(STATE), text);', BASE], ['function scanTranscript(', MACHINE], ['ENV_HOLD.ask', MACHINE], ["until: [key], settles: 'admit'", ADMIT], ['ask: (text) => addAsk(E.repoStateOf(STATE), text),', 'filing a follow-up under a §3 grant the person holds']],
+  'pass.mjs': [['addAsk(E.repoStateOf(STATE), text);', BASE], ['function scanTranscript(', MACHINE], ['ENV_HOLD.ask', MACHINE], ["until: [key], settles: 'admit'", ADMIT], ['ask: (text) => addAsk(E.repoStateOf(STATE), text),', 'filing a follow-up under a §3 grant the person holds'], ['...keptPark(a, ', 'fills in the PR of an ask already on the list: it raises none, and leaves whose step it is as recorded']],
   'phase-gate.mjs': [['addAsk(state, text, now, { contract', ADMIT]],
   'promises.mjs': [["settles: 'promise'", MACHINE]],
   'queue.mjs': [['Close PR #${original.number}', 'closing another author\'s PR, which the person approves']],
