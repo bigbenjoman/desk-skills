@@ -1,6 +1,6 @@
 // suite: host-actions (§4 Host actions: the handler registry, its config row, and how the pass runs a request)
 // layer: L2
-// budget: 120 DS-2003 (about 20 installs, each through answer.mjs, queue.mjs and git; an estimate, to set from CI's first run)
+// budget: 120 DS-2003 (about 25 installs, each through answer.mjs, queue.mjs and git; 75 measured on a Mac)
 import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -120,7 +120,7 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('a handler naming no binaries is refused', bad({ bins: [] }).includes('names no binaries'), true);
   t('a handler naming a binary with a path or arguments is refused', bad({ bins: ['./x sh'] }).includes('names no binaries'), true);
   t('a parameter with a bad name is refused', bad({ params: { 'a-b': { type: 'string' } } }), 'handler fixture-echo has a parameter named "a-b"');
-  t('a parameter of an unknown type is refused', bad({ params: { a: { type: 'json' } } }), 'handler fixture-echo parameter a has type "json", not string, integer or boolean');
+  t('a parameter of an unknown type is refused', bad({ params: { a: { type: 'json' } } }), 'handler fixture-echo parameter a has type "json", not string, strings, integer or boolean');
   const spec = (s) => spawnRefusal(echo, s, code);
   t('a handler returning nothing to run is refused', spec(null), 'handler fixture-echo returned nothing to run');
   t('arguments that are not all strings are refused', spec({ bin: 'node', args: [join(code, 'echo.mjs'), 3] }), 'handler fixture-echo gave arguments that are not all strings');
@@ -836,11 +836,13 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
   }
 
   // What the branch changed before it asked is shown to nobody, so it is refused, not resolved unseen.
+  const own = parked(ASK);
   const onBranch = (change) => {
-    const x = parked(ASK);
-    change(x.wt);
-    git(x.wt, 'add', '-A'); git(x.wt, 'commit', '-q', '-m', 'the worker\'s');
-    return installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: ['npm'], repo: x.wt, head: x.head(), base: 'base' });
+    change(own.wt);
+    git(own.wt, 'add', '-A'); git(own.wt, 'commit', '-q', '-m', 'the worker\'s');
+    const why = installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: ['npm'], repo: own.wt, head: own.head(), base: 'base' });
+    git(own.wt, 'reset', '-q', '--hard', 'base');
+    return why;
   };
   const put = (file, text) => (wt) => writeFileSync(join(wt, file), text);
   for (const [what, change, why] of [
