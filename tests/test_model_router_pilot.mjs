@@ -222,14 +222,19 @@ const SONNET = 'claude-sonnet-5-6';
   p.approve({ approved_at: '2026-12-21T11:00:00.000Z' });
   t('AC3 a new signature does', told(p.start('AC-2')), 'admitted');
 
-  const back = pilot();
-  back.start('AC-1');
-  back.launcher.runs[A1] = { live: true, launched: SONNET };
-  const good = JSON.parse(readFileSync(approvalPath(back.out), 'utf8'));
-  put(approvalPath(back.out), { ...good, revoked_at: '2026-12-21T12:00:00.000Z' });
-  back.replay();
-  put(approvalPath(back.out), good);
-  t('AC3 a revocation taken back does not open starts again', told(back.start('AC-2')), 'approval_revoked');
+  for (const [name, edit] of [['', {}], [' that also changed other fields', { reason: 'changed my mind', expires_at: '2026-12-21T12:00:00.000Z' }]]) {
+    const back = pilot();
+    back.start('AC-1');
+    back.launcher.runs[A1] = { live: true, launched: SONNET };
+    const good = JSON.parse(readFileSync(approvalPath(back.out), 'utf8'));
+    put(approvalPath(back.out), { ...good, revoked_at: '2026-12-21T12:00:00.000Z', ...edit });
+    back.replay();
+    put(approvalPath(back.out), good);
+    const taken = told(back.start('AC-2'));
+    back.at.now = Date.parse('2026-12-21T13:00:00.000Z');
+    back.approve({ approved_at: '2026-12-21T12:30:00.000Z' });
+    t(`AC3 a revocation${name}, taken back, does not open starts again, and an approval given after it does`, [taken, told(back.start('AC-2'))], ['approval_revoked', 'admitted']);
+  }
 
   const away = strayed();
   const kept = readFileSync(approvalPath(away.out), 'utf8');

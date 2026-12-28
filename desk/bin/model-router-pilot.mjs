@@ -31,8 +31,8 @@
 //
 // A stop (the approval expired or revoked, a case's head moved, another model proven or none, an attempt over its
 // limit) is recorded against what the person signed once the pilot owns an attempt, and holds until they sign
-// something else: the same approval saved again, or its revocation taken back, does not lift it. An abort count
-// reached ends the plan, whoever signs it again. Any other refusal holds only while it is true.
+// something else: the same approval saved again, or its revocation taken back, does not lift it. After a revocation
+// that must be approved later than the stop was recorded. An abort count reached ends the plan, whoever signs it again. Any other refusal holds only while it is true.
 // An attempt already running on its approved model drains; one on another model is
 // stopped; one that cannot be seen, or whose cost is unknown, keeps its whole reservation. The commits of an attempt
 // stay in its own workspace, so a case's head moving is always someone else's change. The work of every attempt is
@@ -126,17 +126,17 @@ const consentOf = (a) => (plain(a) ? planDigest({ ...a, signature: null, revoked
 
 // The plan and approval in force now, read afresh.
 //   -> { plan (null where not readable), approval, digest (of the approval's bytes, null with none), consent (consentOf it),
-//        refusal (null where both are good) }
+//        approvedAt (when it was given, in ms), refusal (null where both are good) }
 function gate(c) {
   const ap = readApproval(c.out);
-  const consent = consentOf(ap.approval);
-  const none = { plan: null, approval: null, digest: ap.digest ?? null, consent };
+  const signed = { consent: consentOf(ap.approval), approvedAt: Date.parse(ap.approval?.approved_at) };
+  const none = { plan: null, approval: null, digest: ap.digest ?? null, ...signed };
   if (ap.refusal) return { ...none, refusal: ap.refusal };
   let plan;
   try { plan = JSON.parse(readFileSync(planPath(c.out), 'utf8')); } catch { return { ...none, refusal: refusal('plan_invalid', 'there is no readable plan for the approval') }; }
   const bad = planProblem(plan);
   if (bad) return { ...none, refusal: refusal('plan_invalid', `the plan's ${bad} cannot be used`) };
-  return { plan, approval: ap.approval, digest: ap.digest, consent, refusal: approvalProblem(ap.approval, plan, c) };
+  return { plan, approval: ap.approval, digest: ap.digest, ...signed, refusal: approvalProblem(ap.approval, plan, c) };
 }
 
 // ---- this computer, unless a caller says otherwise -------------------------------------------------
@@ -173,7 +173,10 @@ function candidatesFor(c, plan, facts, affordable) {
 
 const ceilingOf = ({ plan, approval }) => Math.min(plan.limits.total_usd, approval.cap_usd);
 const unsettled = (rows) => [...ledgerState(rows).attempts].filter(([, a]) => a.reserve && !a.settle);
-const stopsOf = (rows, consent) => rows.filter((r) => r.kind === 'stop' && r.consent === consent).map((r) => refusal(r.reason, r.why));
+// The stops that hold against an approval (its consent and approvedAt, from gate). A revocation holds against all that
+// was approved by then, since the file that carried it need not match, in its other fields, the one that was signed.
+const stopsOf = (rows, { consent, approvedAt }) => rows.filter((r) => r.kind === 'stop' && (r.consent === consent || (r.reason === 'approval_revoked' && approvedAt <= Date.parse(r.at))))
+  .map((r) => refusal(r.reason, r.why));
 
 // ---- a start ---------------------------------------------------------------------------------------
 // What a start of `ticket` for `activity` is told. With no launcher it is a simulation: nothing is written.
@@ -226,7 +229,7 @@ function startOf({ ticket, activity }, c) {
       const again = gate(c);
       if (again.refusal) return again.refusal;
       if (again.digest !== g.digest) return refusal('approval_changed', 'the approval changed while the start was being decided');
-      return stopsOf(all, g.consent)[0] ?? openFor(all);
+      return stopsOf(all, g)[0] ?? openFor(all);
     } });
   if (res.refusal || res.done) return no(res.refusal ?? spent, { candidates });
   const { attempt_id } = res.row;
@@ -258,14 +261,14 @@ const LASTING = ['approval_revoked', 'approval_expired'];
 function reviewOf(c, write) {
   const rows = readLedger(c.out);
   const g = gate(c);
-  const stops = stopsOf(rows, g.consent);
+  const stops = stopsOf(rows, g);
   // Stops starts now, and for good under each of `consents`: the approval in force and, for an attempt, the one it
   // ran under, which may not be the file there now.
   const stop = (r, consents) => {
     if (!stops.some((s) => s.type === r.type)) stops.push(r);
     for (const consent of new Set(consents)) {
-      if (!consent || stopsOf(rows, consent).some((s) => s.type === r.type)) continue;
-      const row = { kind: 'stop', consent, reason: r.type, why: r.why };
+      if (!consent || stopsOf(rows, { consent }).some((s) => s.type === r.type)) continue;
+      const row = { kind: 'stop', consent, reason: r.type, why: r.why, at: new Date(c.now()).toISOString() };
       rows.push(row);
       write(row);
     }
