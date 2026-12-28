@@ -327,7 +327,7 @@ function LocalRow({ m, limits: { agents, memory_gb } }) {
     <tr data-row={m.id}>
       <th scope="row" className={`${cell} text-left font-semibold`}>{m.release}<Sub>{m.weight_licence}</Sub></th>
       <td className={`${cell} text-right text-[15px] font-semibold`}>{m.coding_index == null ? <Quiet>No score</Quiet> : indexText(m)}</td>
-      <td className={`${cell} text-right`} data-arena="">{arena ? <><span className="text-[15px] font-semibold">{arena.score}</span><Sub>{arena.range}</Sub></> : <Quiet>No score</Quiet>}</td>
+      <td className={`${cell} text-right`} data-arena="">{arena ? <><div className="text-[15px] font-semibold">{arena.score}</div><Sub>{arena.range}</Sub></> : <Quiet>No score</Quiet>}</td>
       <td className={cell} data-memory="">{memoryText(l, memory_gb)}<Bar className="mt-1.5 mb-[5px] h-2" parts={big ? [['bg-needs', 100]] : [['bg-bar', share(l.weights_gb)], ['bg-muted-fg', share(l.context_gb)]]} />
         {l.build && <Sub>{l.build}</Sub>}</td>
       <td className={`${cell} text-right`} data-each="">{total == null ? <Quiet>{big ? 'Won’t load' : 'No test found'}</Quiet> : <>
