@@ -3595,7 +3595,7 @@ if (PART === 1) {
   t('DS-2030 AC1 a step a session is to run is not listed', 'E-1' in on, process.platform !== 'darwin');
   t('DS-2030 AC8 where §3 autopilot-workers is not yes it is listed as today', /\. Check: stop a running worker and check the next pass resumes it\. Then say done\.$/.test(off['E-1']?.need ?? ''), true);
   t('DS-2030 AC5 a step typed person is listed', 'E-3' in on, true);
-  t('DS-2030 AC4 one needing live work is the person\'s, saying what it would touch', `${on['E-2']?.who}${/A desk session read it and changed nothing: checking it would touch the running supervisor \(only it shows this\)\. Then say done\.$/.test(on['E-2']?.need ?? '')}`, 'person true');
+  t('DS-2030 AC4 one needing live work is the person\'s, saying what it would touch', `${on['E-2']?.who} ${/A desk session read it and changed nothing: checking it would touch the running supervisor \(only it shows this\)\. Then say done\.$/.test(on['E-2']?.need ?? '')}`, 'person true');
 }
 
 // ---- DS-929 AC1 for part 1: its collects and refreshes started no gh, git, desk-jira or launchctl process.
