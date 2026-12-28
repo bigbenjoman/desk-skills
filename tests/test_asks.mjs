@@ -1,10 +1,12 @@
 // suite: asks (what a session handed the person; an ask whose tickets are all finished waits on nothing)
 // layer: L1
 // covers: desk/bin/asks.mjs
-import { addAsk, readAsks, pruneAsks, settleAdmitted, answerAsk, answerOf, dueAsks, isDue, unlogged, markLogged } from '../desk/bin/asks.mjs';
 import { scratch } from './scratch.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+process.env.HOME = scratch('asks-home-');
+const { addAsk, readAsks, rewordAsk, pruneAsks, settleAdmitted, answerAsk, answerOf, dueAsks, isDue, unlogged, markLogged, removeAsk, reviseDrift, settledNow } = await import('../desk/bin/asks.mjs');
+const { batchPaths } = await import('../desk/bin/desk-env.mjs');
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -57,6 +59,14 @@ const adm = scratch('asks-');
   t('#1359 one with a ticket not yet admitted, or a wait on its merge, stays', readAsks(adm).map((a) => a.id).join(), '2,3');
 }
 
+const rew = scratch('asks-');
+{
+  const { id } = addAsk(rew, 'DS-1, DS-2 wait', Date.now(), { until: ['DS-1', 'DS-2'], settles: 'admit' });
+  t('DS-1996 AC8 an ask takes new words and a shorter wait under its id', `${rewordAsk(rew, id, { text: 'DS-2 waits', until: ['DS-2'], from: ['DS-2', 'DS-1'] })} ${JSON.stringify(readAsks(rew).map((a) => [a.id, a.text, a.until, a.settles]))}`,
+    `true ${JSON.stringify([[id, 'DS-2 waits', ['DS-2'], 'admit']])}`);
+  t('DS-1996 one asked again on another wait since is left alone', `${rewordAsk(rew, id, { text: 'x', until: [], from: ['DS-1', 'DS-2'] })} ${readAsks(rew)[0].text}`, 'false DS-2 waits');
+}
+
 // A choice: its options and recommendation kept, due at its deadline, answered once.
 const ch = scratch('asks-');
 {
@@ -84,6 +94,19 @@ const ch = scratch('asks-');
   }
   markLogged(ch, 1);
   t('#1366 marked logged, it is not retried', JSON.stringify([unlogged(ch).length, answerOf(ch, 1)?.chose]), JSON.stringify([0, 'merge']));
+}
+
+// A config-drift ask that names several repos settles each one's rows, and only those, in that repo's file.
+{
+  const at = (slug) => batchPaths(slug).state;
+  const row_text = { '§3 a': 'text a', '§4 "B"': 'text b' };
+  const { id } = addAsk(at('ask__one'), 'config drift: two repos', Date.now(), { settles: 'drift', rows: Object.keys(row_text), rowText: row_text, repos: { ask__one: ['§3 a'], ask__two: ['§3 a', '§4 "B"'] } });
+  const a = answerAsk(at('ask__one'), id, { chose: 'leave it' });
+  t('DS-1998 AC4 the answer settles each named repo\'s rows in its own file', JSON.stringify([a.chose, settledNow(at('ask__one')), settledNow(at('ask__two')), readAsks(at('ask__one')).length]),
+    JSON.stringify(['leave it', { '§3 a': 'text a' }, row_text, 0]));
+  const done = addAsk(at('ask__one'), 'config drift: done', Date.now(), { settles: 'drift', rows: ['§3 c'], rowText: { '§3 c': 'text c' }, repos: { ask__one: ['§3 c'], ask__two: ['§3 c'] } });
+  t('DS-1998 AC4 done settles each named repo\'s rows too', JSON.stringify([removeAsk(at('ask__one'), done.id), ...['ask__one', 'ask__two'].map((s) => settledNow(at(s))['§3 c'])]), '[true,"text c","text c"]');
+  t('DS-1998 a revised drift ask keeps its id, and one no longer there is not added back', JSON.stringify([reviseDrift(at('ask__one'), id, { text: 'x', rows: ['§3 a'] }), readAsks(at('ask__one')).length]), '[false,0]');
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

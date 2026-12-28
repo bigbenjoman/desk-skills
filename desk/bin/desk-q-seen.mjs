@@ -10,7 +10,7 @@ import { forgetParsed, parsedFile } from './parse-cache.mjs';
 import * as PM from './pass-metrics.mjs';
 import { attachArchive, readArchiveSeen } from './queue-store.mjs';
 import { diskStore, settled } from './seen-disk.mjs';
-import { triageEnded } from './triage-log.mjs';
+import { sinceGoesOn, triageEnded } from './triage-log.mjs';
 import { usageLimit } from './usage-limit.mjs';
 
 // After a change desk-q made itself: every held read is stale, and every parsed file and the session
@@ -31,7 +31,7 @@ const ENDS = diskStore('triage-ends', { max: 10_000,
 // true where a usage limit stopped it. triage.sh writes how it ended (triage-log.mjs); a log from before it
 // did is read for the event Claude ended on.
 function triageEnd(file) {
-  const text = tailText(file, TRIAGE_TAIL);
+  const text = sinceGoesOn(tailText(file, TRIAGE_TAIL));
   const end = triageEnded(text);
   if (end) return end;
   const l = /** @type {{ kind: string, resumed?: boolean, resetsAt?: number | null } | null} */ (usageLimit(text).last);

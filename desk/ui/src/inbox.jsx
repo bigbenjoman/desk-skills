@@ -530,10 +530,12 @@ function Gone({ gone, next, step }) {
   );
 }
 
-// A question's own key for its kept answer: an item parked again with a new question starts empty.
+// A question's own key for its kept answer: an item parked again with a new question starts empty. A lever's
+// item is named by its oldest question, so any asked since are part of its key.
 const questionKey = (item) => {
   let h = 0;
-  for (const c of String(item.question ?? '')) h = (Math.imul(h, 31) + c.codePointAt(0)) | 0;
+  const since = (item.asks ?? []).slice(0, -1).map((q) => q.at).join(' ');
+  for (const c of `${item.question ?? ''}${since}`) h = (Math.imul(h, 31) + c.codePointAt(0)) | 0;
   return `${item.id}:${(h >>> 0).toString(36)}`;
 };
 
