@@ -42,12 +42,12 @@ const lastPassMs = (batches) => Math.max(0, ...batches.map((b) => { try { return
 
 // Starts a run over `batches` where one is due. `ended`: a pass ended that recorded no decisions, as one
 // killed at its limit does.  -> whether it started one
-export function startObserver(batches, { ended = false, now = Date.now(), script = fileURLToPath(import.meta.url) } = {}) {
-  if (!recordsNow(observeSettings(), now)) return false;
+export function startObserver(batches, { ended = false } = {}) {
+  if (!recordsNow(observeSettings(), Date.now())) return false;
   const repoState = repoStateOf(batches[0].state);
   if (!ended && lastPassMs(batches) <= (Date.parse(readRun(repoState).started_at) || 0)) return false;
   if (isHeld(lockDir(repoState))) return false;
-  const child = spawn(process.execPath, [script], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'ignore' });
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'ignore' });
   child.on('error', () => {});
   child.unref();
   return true;
@@ -87,14 +87,16 @@ export function runObserver() {
 }
 
 // Each repo of `slugs` whose observer is on and has recorded nothing for SILENT_MS though a worker started in
-// that time: when it last recorded (else when it was switched on), and the last error a run met, if any.
+// that time: when it last recorded (else when it was switched on, or as far back as records are kept if that is
+// later, as a start from before then may have been recorded and pruned), and the last error a run met, if any.
 //   -> [{ repo, since, error, error_at }]
 export function silentRepos(slugs, { dir = usageDir(), now = Date.now() } = {}) {
   const cfg = observeSettings(dir);
   if (!recordsNow(cfg, now) || now - cfg.observe.activatedAt < SILENT_MS) return [];
+  const from = Math.max(cfg.observe.activatedAt, now - cfg.observe.retentionDays * 24 * HOUR_MS);
   return slugs.flatMap((repo) => {
     const recorded = [...auditLines(repo, dir).filter((l) => !l.dry_run), ...activityLines(repo, dir)].map((l) => Date.parse(l.at)).filter(Number.isFinite);
-    const since = recorded.reduce((a, b) => Math.max(a, b), cfg.observe.activatedAt);
+    const since = recorded.reduce((a, b) => Math.max(a, b), from);
     if (now - since < SILENT_MS) return [];
     const missed = (l) => l.outcome === 'spawned' && Date.parse(l.at) > since && Date.parse(l.at) <= now - START_GRACE_MS;
     if (!listBatches(repo).some((b) => launchKeys(b.state).some((k) => launchLines(b.state, k).some(missed)))) return [];

@@ -276,6 +276,7 @@ t('DS-1897 AC3 off, on, past its end or misconfigured, what was recorded is stil
   const told = { repo: 'acme__web', since, error: 'the observer store cannot be made: EACCES', error_at: '2026-12-23T10:05:00.000Z' };
   t('DS-2082 AC5 on, a day with nothing recorded while a worker started is said of the owner\'s repo, with the last error', said, [[{ ...told, error: null, error_at: null }], [told], [told]]);
   t('DS-2082 AC5 and not where no worker started, before the day is up, or while a new start may still be reached', [quiet, silentAt('2026-12-23T10:59:00Z'), silentAt('2026-12-23T11:01:00Z')], [[], [], [since]]);
+  t('DS-2082 AC5 nor for a start from before the records kept, which may have been recorded and pruned since', [silentAt('2027-01-22T09:00:00Z'), silentAt('2027-01-22T11:00:00Z')], [['2026-12-23T09:00:00.000Z'], []]);
   turn({ ...on, activated_at: '2026-12-23T09:00:00Z' });
   const justOn = silentAt('2026-12-23T12:00:00Z');
   turn(undefined);
