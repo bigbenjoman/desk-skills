@@ -33,7 +33,6 @@ import {
   pruneAsks,
   readAsks,
   removeAsk,
-  settleDrift,
   unlogged,
 } from './asks.mjs';
 import {
@@ -410,6 +409,7 @@ import { doneWhen } from './done-when.mjs';
 import {
   considered,
   devDirsIn,
+  recheckDrift,
   takeRows,
 } from './drift-asks.mjs';
 import {
@@ -476,10 +476,14 @@ import {
 } from './fix-tries.mjs';
 import {
   FOLLOW_TIMEOUT_MS,
-  failedRun,
-  followComment,
   harvestFollow,
+  reportFault,
+  reportLate,
   startFollow,
+  startReport,
+  stopReport,
+  uncheckedReport,
+  uncheckedRun,
 } from './follow-steps.mjs';
 import * as Full from './full-use.mjs';
 import * as GR from './gate-reviewer.mjs';
@@ -536,8 +540,6 @@ import {
   keepReviewResults,
   prBodyIn,
   readLog,
-  sameStep,
-  settleSteps,
   workerMarkers,
   workerSaidDone,
 } from './harvest.mjs';
@@ -547,6 +549,7 @@ import {
   ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
+  noteRefused,
   serverDelay,
 } from './health.mjs';
 import {
@@ -824,6 +827,7 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
+import { recordFollow as recordRun } from './pass/follow-record.mjs';
 import {
   decideFollowSteps,
   followAwaits,
@@ -8630,8 +8634,9 @@ PASS_CLOCK.mark('follow steps'); // --------------------------------------------
 // settles one, in the same write, and the PR is told under §3 pr-self-review-comment; one it failed
 // stays, and needs-you lists it with what it found; one still pending is checked again later; one it
 // could not read the evidence of (unchecked) is run again on the next pass, once, and only a second
-// unchecked (retried) reaches needs-you. A run is still the same run only while its process carries
-// the run's id. The checker reads this repo's state and queue directories, never another repo's, and
+// unchecked (retried) reaches needs-you, as does one whose checker gave no verdict. A step naming a desk
+// report has it run first, on its own, and its checker started on what it printed. A run is still the
+// same run only while its process carries the run's id. The checker reads this repo's state and queue directories, never another repo's, and
 // the machine's maintenance log, where the release watch records main's tests check. Its lines go in this section's `out`, as the report's
 // lists were printed before it.
 const followAlive = (run) => {
@@ -8642,11 +8647,12 @@ const followAlive = (run) => {
 const followDirs = [...new Set([STATE, E.repoStateOf(STATE), dirname(QUEUE_FILE), maintDir()])];
 const FOLLOW_HANDLERS = {
   ...PHASE_HANDLERS,
+  // `a.ran` is the ended report run the steps are judged on, which only `report-ended` sets.
   start: (a) => {
-    const t = queue().tickets[a.key];
+    const t =queue().tickets[a.key];
     const n = t.result?.pr;
     if (DRY) { out.push(`${a.key} follow steps (dry run): would start a follow-step checker on ${a.steps.length} step(s) PR #${n ?? '?'} left for after its merge`); return; }
-    const run = startFollow({ state: STATE, slug: E.repoSlug(), repo: GH_REPO, bin: BIN, t, steps: a.steps, dirs: followDirs, creds: E.credsDir(), cwd: MAIN });
+    const run = startFollow({ state: STATE, slug: E.repoSlug(), repo: GH_REPO, bin: BIN, t, steps: a.steps, dirs: followDirs, creds: E.credsDir(), cwd: MAIN, ran: a.ran ?? null });
     if (run.wait) { out.push(`${a.key} follow steps: no checker started yet, ${run.wait}; the next pass tries again`); return; }
     q('set', a.key, `follow_run=${JSON.stringify(run)}`);
     out.push(`${a.key} follow steps: a follow-step checker started (pid ${run.pid}${run.login ? `, login ${run.login}` : ''}) on ${a.steps.length} step(s) PR #${n ?? '?'} left for after its merge; its output is ${run.out}`);
@@ -8655,7 +8661,29 @@ const FOLLOW_HANDLERS = {
   stop: (a) => {
     if (DRY) { out.push(`${a.key} follow steps (dry run): would stop its follow-step checker, past ${FOLLOW_MINUTES} minutes`); return; }
     try { process.kill(a.run.pid); } catch { /* it ended meanwhile: the next pass reads it */ }
-    out.push(`${a.key} follow steps: its follow-step checker ran past ${FOLLOW_MINUTES} minutes and was stopped; the next pass records its steps as failed`);
+    out.push(`${a.key} follow steps: its follow-step checker ran past ${FOLLOW_MINUTES} minutes and was stopped; the next pass records its steps as not checked`);
+  },
+  report: (a) => {
+    if (DRY) { out.push(`${a.key} follow steps (dry run): would run ${a.report}, which ${a.steps.length} step(s) name`); return; }
+    const run = startReport({ state: STATE, bin: BIN, t: queue().tickets[a.key], steps: a.steps, report: a.report, cwd: MAIN });
+    q('set', a.key, `follow_run=${JSON.stringify(run)}`);
+    out.push(`${a.key} follow steps: ${a.report} started (pid ${run.pid}) for ${a.steps.length} step(s), and a follow-step checker starts once it has ended; its output is ${run.out}`);
+  },
+  'report-ended': (a) => {
+    const why = reportFault(a.run, STATE);
+    if (!why) FOLLOW_HANDLERS.start({ ...a, steps: a.run.steps, ran: a.run });
+    else if (DRY) out.push(`${a.key} follow steps (dry run): would record its steps as not checked: ${why}`);
+    else recordFollow(a, uncheckedReport(a.run, why));
+  },
+  'report-stop': (a) => {
+    if (DRY) { out.push(`${a.key} follow steps (dry run): would stop ${a.run.report}, past its time`); return; }
+    stopReport(a.run);
+    recordFollow(a, uncheckedReport(a.run, reportLate(a.run)));
+  },
+  'report-drop': (a) => {
+    if (DRY) return;
+    if (followAlive(a.run)) stopReport(a.run);
+    q('set', a.key, 'follow_run=null');
   },
   harvest: (a) => {
     if (DRY) { out.push(`${a.key} follow steps (dry run): would record what its follow-step checker found`); return; }
@@ -8666,56 +8694,33 @@ const FOLLOW_HANDLERS = {
       out.push(`${a.key} follow steps: its follow-step checker stopped at the usage limit, so nothing was recorded; a later pass starts another`);
       return;
     }
-    const at = new Date().toISOString();
-    const n = t.result?.pr;
-    const before = (c) => (t.follow_checks ?? []).filter((x) => sameStep(x, c) && String(x.pr ?? '') === String(n ?? '')).pop();
-    // A step found broken stays broken through a re-check that finds the run still going: pending
-    // would put it back on the short retries, long over, and it would read as never checked.
-    const found = (r.error ? failedRun(a.run, r.error) : r.results).map((c) => {
-      const was = before(c);
-      if (c.result === 'pending' && was?.result === 'broken') return { ...was, at };
-      return { ...c, at, pr: n ?? null, ...(r.cost != null ? { cost: r.cost } : {}), ...(c.result === 'unchecked' && was?.result === 'unchecked' ? { retried: true } : {}) };
-    });
-    const kept = (t.follow_checks ?? []).filter((c) => !found.some((x) => sameStep(x, c) && String(c.pr ?? '') === String(n ?? '')));
-    // The record and the settling of what passed are one write (queue-writer.mjs, as harvest.mjs
-    // settleSteps settles them for needs-you's done), made only while the run and the steps are as read,
-    // or as this write leaves them, which is what the check under the lock sees when nobody else wrote.
-    // Refused or skipped, follow_run stays, and the next pass reads the run again.
-    const { left, fields } = settleSteps(t.follow_on, found.filter((c) => c.result === 'pass'), at);
-    const stateOf = (x) => JSON.stringify([x.follow_run?.id ?? null, x.follow_on ?? null, x.follow_on_done ?? null]);
-    const after = fields.length ? { follow_on: left.length ? left : t.follow_on, follow_on_done: left.length ? t.follow_on_done : at } : t;
-    const ok = [stateOf(t), stateOf({ ...after, follow_run: null })];
-    const args = ['set', a.key, 'follow_run=null', `follow_checks=${JSON.stringify([...kept, ...found])}`, ...fields];
-    const w = QW.apply(args, { when: (x) => ok.includes(stateOf(x)) });
-    const f = w.ok && !w.skipped ? flushQueue() : null;
-    if (!f?.ok || f.skipped.includes(a.key)) {
-      if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
-      out.push(`${a.key} follow steps: what its follow-step checker found was not recorded (${f && !f.ok ? 'the queue write was refused' : 'the ticket changed since it was read'}); the next pass reads it again`);
+    if (r.refused) {
+      if (a.run.login_dir) noteRefused(STATE, a.run.login_dir, { at: r.at, why: r.refused });
+      q('set', a.key, 'follow_run=null');
+      out.push(`${a.key} follow steps: its follow-step checker's login${a.run.login ? ` ${a.run.login}` : ''} was refused (${r.refused}), so nothing was recorded; a later pass starts another once that login passes its health check`);
       return;
     }
-    const count = (k) => found.filter((c) => c.result === k).length;
-    // A step still broken, with the same issue tracking it, is not said on the PR again: it was told
-    // when it first broke. `source` is the checker's own words, which vary run to run, so only the
-    // issue tells a new break from the same one.
-    const sameBreak = (c) => { const was = before(c); return c.result === 'broken' && was?.result === 'broken' && was.issue === c.issue; };
-    const done = found.filter((c) => c.result !== 'pending' && !sameBreak(c) && !(c.result === 'unchecked' && !c.retried));
-    let told = '';
-    if (!done.length) { /* nothing settled to say */ } else if (n == null) told = '; it has no PR to comment on';
-    else if (E.permission('pr-self-review-comment') !== 'yes') told = `; not said on PR #${n}, as config §3 ${E.permissionKey('pr-self-review-comment')} is not "yes"`;
-    else {
-      const c = shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', followComment(a.key, done, { left: left.length > 0 })]);
-      told = c.ok ? `; said on PR #${n}` : `; its comment on PR #${n} was not posted (${c.out.split('\n').pop()})`;
-    }
-    const brokenAt = found.filter((c) => c.result === 'broken').map((c) => `${c.source}${c.issue ? ` (#${c.issue})` : ', no issue tracks it'}`);
-    const once = found.filter((c) => c.result === 'unchecked' && !c.retried).length;
-    const twice = count('unchecked') - once;
-    const couldNot = [once && `${once} it could not check, run again on the next pass`, twice && `${twice} it could not check a second time, listed in needs-you`].filter(Boolean).join(', ');
-    out.push(`${a.key} follow steps: its follow-step checker passed ${count('pass')} and failed ${count('fail')}${count('fail') ? ', each listed in needs-you' : ''}${couldNot ? `, ${couldNot}` : ''}${count('pending') ? `, and found ${count('pending')} still pending, checked again later` : ''}${brokenAt.length ? `, and found the evidence source of ${brokenAt.length} broken, ran but produced nothing to judge: ${brokenAt.join('; ')}; listed in needs-you and checked again later` : ''}${told}`);
+    recordFollow(a, r.error ? uncheckedRun(a.run, r.error, r.said) : r.results, r.cost);
   },
 };
+// Records what run `a.run` found (pass/follow-record.mjs), `results` being one per step.
+const recordFollow = (a, results, cost = null) => recordRun(a, results, {
+  t: queue().tickets[a.key], cost, apply: (args, when) => QW.apply(args, { when }), flush: flushQueue, report, out,
+  mayComment: E.permission('pr-self-review-comment') === 'yes', row: E.permissionKey('pr-self-review-comment'),
+  comment: (n, body) => shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', body]),
+});
 const FOLLOW_MINUTES = FOLLOW_TIMEOUT_MS / 60000;
 // The keys of queue `qx`'s tickets whose code is out, to when it went out, in ms.
 const followOut = (qx) => new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at)));
+const followSnapshot = () => {
+  const qx = queue();
+  return {
+    tickets: qx.tickets, now: Date.now(), labels: E.personStepLabels(), out: followOut(qx),
+    // Each gate a ticket's runnable steps wait on (production's never runs), as needs-you judges it.
+    held: new Set(Object.values(qx.tickets).filter((t) => followOnPending(t) && outAt(qx, t)).flatMap((t) => ['merge', 'main']
+      .filter((g) => t.follow_on.some((s) => (s.after ?? 'merge') === g && followGateHeld(E.repoSlug(), qx, t, s))).map((g) => `${t.key}:${g}`))),
+  };
+};
 // First the conditions steps wait on (pass/follow-waits.mjs), so one that holds makes its step due below.
 runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
@@ -8725,24 +8730,12 @@ runSteps({
 });
 const followActs = runPhase({
   name: 'follow steps',
-  snapshot: () => {
-    const qx = queue();
-    const tickets = qx.tickets;
-    return {
-      tickets, now: Date.now(), labels: E.personStepLabels(),
-      out: followOut(qx),
-      // Each gate a ticket's runnable steps wait on (production's never runs), as needs-you judges it.
-      held: new Set(Object.values(tickets).filter((t) => followOnPending(t) && outAt(qx, t)).flatMap((t) => ['merge', 'main']
-        .filter((g) => t.follow_on.some((s) => (s.after ?? 'merge') === g && followGateHeld(E.repoSlug(), qx, t, s))).map((g) => `${t.key}:${g}`))),
-      alive: new Set(Object.values(tickets).filter((t) => followAlive(t.follow_run)).map((t) => t.key)),
-    };
-  },
+  snapshot: () => ({ ...followSnapshot(), alive: new Set(Object.values(queue().tickets).filter((t) => followAlive(t.follow_run)).map((t) => t.key)) }),
   decide: decideFollowSteps, handlers: FOLLOW_HANDLERS, report,
 });
 // A checker running, owed and not yet started, or due again for a step it found pending, keeps the
 // batch from idling, so a pass reads it.
-const followPending = followActs.some((a) => a.type === 'start')
-  || followAwaits({ tickets: queue().tickets, labels: E.personStepLabels(), out: followOut(queue()), now: Date.now() });
+const followPending = followActs.some((a) => a.type === 'start') || followAwaits(followSnapshot());
 
 PASS_CLOCK.mark('reopen'); // --------------------------------------------------------------
 // The decision is pass/undraft.mjs decideReopen: a PR whose required checks never reported, though its
@@ -9249,13 +9242,8 @@ if (!DRY && E.batchName() == null) {
     for (const a of pruneAsks(STATE, { known: (k) => tickets[k] != null, finished: (k) => holdThrough(tickets, k) })) {
       out.push(`needs-you: ask ${a.id} dropped, as every ticket it names (${a.keys.join(', ')}) is merged or done: "${a.text}"`);
     }
-    // A config-drift ask (drift-asks.mjs) whose rows the config now has: nothing is missing.
-    if (readAsks(STATE).some((a) => a.settles === 'drift')) {
-      const missing = new Set(E.configDrift({ config: E.configPathOrNull() }).missing.map((m) => `§${m.section} ${m.label}`));
-      for (const a of settleDrift(STATE, (x) => x.rows.every((r) => !missing.has(r)))) {
-        out.push(`needs-you: ask ${a.id} dropped, as the config now has the rows it named (${a.keys.join(', ')})`);
-      }
-    }
+    // A config-drift ask (drift-asks.mjs) stops asking about a row for each repo whose config now has it.
+    out.push(...recheckDrift({ slug: REPO_SLUG, state: STATE, config: E.configPathOrNull() }));
   } catch (e) { out.push(`needs-you: the recorded asks could not be rechecked (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 

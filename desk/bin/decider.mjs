@@ -75,7 +75,7 @@ import {
 } from './decisions.mjs';
 import { takeableGap } from './fix-tries.mjs';
 import { answerEntriesSince } from './handoff.mjs';
-import { refusedLogin } from './health.mjs';
+import { refusedLogin, refusedSince } from './health.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import {
   lookup,
@@ -905,8 +905,9 @@ export function startDecider({ state, slug, bin, report, items, rules, webRead =
 
 // Starts one short headless session detached, on the login new work starts on (call-login.mjs), its settings,
 // prompt and `--output-format json` result written to <state>/<kind>/<id>.*. -> { id, pid, started, out,
-// login }, or { wait }, starting nothing, when no login can take it now or the pass's last health check
-// found the API refusing its login (health.mjs refusedLogin).
+// login }, or { wait }, starting nothing, when no login can take it now, the pass's last health check
+// found the API refusing its login (health.mjs refusedLogin), or a session on it was refused and no
+// health check of it has passed since (refusedSince).
 export function startHeadless({ state, kind, id, settings, prompt, addDirs, effort, cwd, env: callerEnv = process.env, claude = 'claude', now = new Date() }) {
   const call = headlessCall({ state, kind, id, settings, prompt, addDirs, effort, env: callerEnv, now });
   if (call.wait) return call;
@@ -924,8 +925,11 @@ export function startHeadless({ state, kind, id, settings, prompt, addDirs, effo
 export function headlessCall({ state, kind, id, settings, prompt, addDirs, effort, env: callerEnv = process.env, now = new Date() }) {
   const { login, env, wait } = callLogin({ env: callerEnv, now: now.getTime(), fixed: true });
   if (wait) return { wait };
-  const refused = refusedLogin(state, login, login ? loginOf(callerEnv.CLAUDE_CONFIG_DIR) : null);
+  const own = loginOf(callerEnv.CLAUDE_CONFIG_DIR);
+  const refused = refusedLogin(state, login, login ? own : null);
   if (refused) return { wait: `its login${login ? ` ${login.name}` : ''} failed its health check, ${refused}` };
+  const since = refusedSince(state, login, own);
+  if (since) return { wait: `its login${login ? ` ${login.name}` : ''} was refused at ${since.at} and has passed no health check since: ${since.why}` };
   const dir = join(state, kind);
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${id}.settings.json`);
