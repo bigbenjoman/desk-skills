@@ -6718,6 +6718,28 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1213 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once none waits on that runner')} ${offline('vera1213', 4213, rec).length}`, 'true true 1');
 }
 
+// ---- DS-2012 AC4, AC5: one item per runner, from the health check, the merge driver and the drafts
+{
+  const HEAD = 'a'.repeat(40), a = minsAgo(3000), b = minsAgo(50), m = (x) => `${x.slice(0, 16).replace('T', ' ')}Z`;
+  const world = (word, port, { required, unread, offlineAt = minsAgo(1), offline = true, driver = false, ps = {} } = {}) => {
+    put(word, { port, beat: 1, tickets: { 'V-1': { state: 'done', lane: 'A', result: { pr: 4933 }, pr_status: { pr: 4933, state: 'OPEN', isDraft: true, head: HEAD, checks: [], ...ps },
+      undraft: { call: 'wait', why: 'waits', pr: 4933, sha: HEAD, offline: [{ name: 'VERA', runId: '77', labels: 'self-hosted, vera', since: b, status: 'cancelled', rerun: true }] } } } });
+    const dir = join(env.HOME, '.desk-autopilot', `acme__${word}`);
+    if (offline) writeFileSync(join(dir, 'runner.json'), JSON.stringify({ ok: !required, checked: offlineAt, offline_at: offlineAt, offline: [{ labels: 'self-hosted, vera', required, runner: 'vera-1 (offline)', names: ['vera-1'], since: a, unread, jobs: [{ job: 'VERA', workflow: 'CI', run: 90, prs: [4940], since: b }, { job: 'VERA', workflow: 'CI', run: 91, prs: [], since: b }] }] }));
+    if (driver) writeFileSync(join(dir, 'offline-runners.json'), JSON.stringify({ at: minsAgo(1), runners: [{ labels: 'self-hosted, VERA', since: b, runs: [{ pr: 4940, check: 'VERA', runId: '90', since: b }] }] }));
+    return N.collect({ word }).items;
+  };
+  const items = world('vera2012', 4312, { required: false, driver: true });
+  t('DS-2012 AC4 AC5 one item for the runner, and none for the draft waiting on it', items.map((i) => i.t.key).join(), 'offline-runner:self-hosted, vera');
+  t('DS-2012 AC4 it names the runner, since when, and each PR waiting once', items[0]?.need,
+    `the self-hosted runner labelled self-hosted, vera (vera-1) has started none of the jobs queued on it since ${m(a)}: "VERA" on #4940 (run 90), queued since ${m(b)}, "VERA" on #4933 (run 77), queued since ${m(b)} and now cancelled and "VERA" (run 91), queued since ${m(b)}. Whoever runs that runner brings it back online, or the workflow stops asking for it; each of those PRs holds until then, but the red base's repair. desk re-runs each draft's ended check once the runner is online. Then say done`);
+  t('DS-2012 AC4 desk-q counts it once too', N.needsCount(loadRepos().find((r) => r.slug === 'acme__vera2012')).shown, 1);
+  t('DS-2012 AC4 a runner a required check needs says every merge is paused', world('vera2012b', 4313, { required: true })[0]?.need.includes('a §4 Required check needs it, so every merge in the repo is paused until then'), true);
+  t('DS-2012 AC4 runs whose jobs were not read are named as ones that may wait on it', world('vera2012e', 4316, { required: true, unread: { runs: 3, prs: [4950, 4951] } })[0]?.need.includes('. 3 more waiting runs, for #4950 and #4951, may wait on it too: desk has not read their jobs. Whoever runs that runner'), true);
+  t('DS-2012 AC5 the draft alone still names its runner', world('vera2012c', 4314, { offline: false }).map((i) => i.t.key).join(), 'offline-runner:self-hosted, vera');
+  t('DS-2012 a health record over 30 minutes old, and a draft out of draft, name none', world('vera2012d', 4315, { offlineAt: minsAgo(40), ps: { isDraft: false } }).filter((i) => i.kind === 'offline-runner').length, 0);
+}
+
 // ---- DS-959 AC9: the end of the lease trial is one machine item, whose answer sets lease-kinds
 {
   const DAY = 86_400_000;
