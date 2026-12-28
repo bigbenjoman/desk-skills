@@ -431,6 +431,8 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('DS-2074 AC1 AC2 the spell\'s line names each hold, its start ended by the spawn and its merge by the merge', j(heldEnd?.line.holds),
     j([{ ...startHold, from: minsOn(5), to: minsOn(45), minutes: 40 }, { ...mergeHold, from: minsOn(70), to: minsOn(130), minutes: 60 }]));
   t('DS-2074 AC2 and its report line names the longest', /; longest hold, on its repair's merge, 60m: the merge driver: #901 HELD: merges paused$/.test(heldEnd?.words ?? ''), true);
+  const brief = [step(null, 5, { hold: startHold }), 5.1, 5.3].reduce((r, m) => step(r, m, { hold: { ...startHold, why: `at ${m}` } }));
+  t('DS-2074 holds the same length to the minute name the first of them', /; longest hold, on its repair's start, [^:]+: the maintenance window/.test(decide({ recorded: brief, red: null, line: null, at: minsOn(5.5) }).find((a) => a.type === 'spell')?.words ?? ''), true);
   t('DS-2074 a spell with no hold and no pause has neither on its line', j([sp.line.holds, sp.line.pauses, sp.line.paused_minutes]), j([undefined, undefined, undefined].map((x) => x ?? null)));
 
   const secs = (m) => Date.parse(minsOn(m)) / 1000;

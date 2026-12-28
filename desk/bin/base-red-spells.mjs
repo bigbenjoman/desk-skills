@@ -133,7 +133,8 @@ export function spellLine(rec0, green) {
 
 // The spell in a line, for the pass's report. A line with `green_by: 'next red'` was ended by a new spell
 // no pass saw the green before, so its green is the new spell's start, the latest it can have been.
-const longestHold = (l) => (l.holds ?? []).reduce((m, h) => (m == null || h.minutes > m.minutes ? h : m), null);
+// Its longest hold by the whole minute, the first of equals, so seconds between two never change the line.
+const longestHold = (l) => (l.holds ?? []).reduce((m, h) => (m == null || Math.round(h.minutes) > Math.round(m.minutes) ? h : m), null);
 const holdWords = (h) => (h ? `; longest hold, on its ${h.step === 'start' ? 'repair\'s start' : 'repair\'s merge'}, ${fmt(h.minutes)}: ${h.why}` : '');
 export const spellWords = (l) => `${l.branch}: RED BASE spell over, red ${fmt(l.minutes)} from ${l.detected}: ${l.phases.map((p) => `${p.from} → ${p.to} ${fmt(p.minutes)}`).join(', ')}`
   + `${l.longest ? ` (longest: ${l.longest})` : ''}${holdWords(longestHold(l))}${l.paused_minutes ? `; ${fmt(l.paused_minutes)} of it at a usage limit` : ''}${l.green_by === 'next red' ? `; no pass read its green, so it is taken as the next spell's start, ${l.green}` : ''}`;
