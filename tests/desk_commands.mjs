@@ -512,7 +512,7 @@ export const INTERNAL = Object.freeze({
   'installed.mjs prune': 'install.sh removes old releases',
   'installed.mjs rollback': "install.sh --rollback's step; in desk-q, desk-q rollback does the same",
   'host-jobs.mjs run': 'the pass starts a host action too long for it to wait on',
-  'independent-activity.mjs run':'the pass starts a review or checks of a ticket a usage limit holds',
+  'independent-activity.mjs run': 'the pass starts a review or checks of a ticket a usage limit holds',
   'independent-activity.mjs work': 'independent-activity.mjs run starts it under its claim',
   'intake.mjs run': 'the supervisor every 15 minutes',
   'intake.mjs push': 'the Sentry investigator and other producers admit a ticket now',

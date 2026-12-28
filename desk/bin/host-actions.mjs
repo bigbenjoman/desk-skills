@@ -588,7 +588,7 @@ export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode
     reservation = res;
   }
   const runDir = runFolder(dir, req.key, req.head, c.def.id);
-  let r ={ code: null, out: '', err: '', error: `handler ${c.def.id} stopped before it started` };
+  let r = { code: null, out: '', err: '', error: `handler ${c.def.id} stopped before it started` };
   try { r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation, ctx: { head: req.head, repo, base: baseRef, slug, lockWait } }); } finally {
     // A ledger that cannot be written now leaves the reservation to count at its size until it expires.
     if (reservation && !r.started) try { ledger.settle(reservation.id, 0); } catch { /* counted until UNSETTLED_MS */ }
