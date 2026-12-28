@@ -7,6 +7,7 @@
 import { acceptOnly } from './accept-gaps.mjs';
 import {
   errorLinesOf,
+  nothingToWork,
   openFindings,
   personGapsIn,
   reviewGaps,
@@ -17,6 +18,7 @@ import {
   evaluateGate,
   loginIn,
   reviewFrom,
+  stateFailing,
 } from './gate.mjs';
 import {
   markerClean,
@@ -54,9 +56,11 @@ function verdictsAt(reviews, head) {
   }
   return [...last.values()];
 }
-// A review of `head` with no verdict marker, its counts read from what its body lists.
+// A review of `head` with no verdict marker, its counts read from what its body lists. One its account
+// followed with a verdict there is left out: that verdict stands for it.
 function unmarkedAt(reviews, head) {
-  return (reviews ?? []).filter((r) => r.author?.login && r.state !== 'DISMISSED' && r.commit?.oid === head && !parseVerdict(r.body)).map((r) => {
+  const followed = (r, i) => verdictsAt((reviews ?? []).slice(i + 1), head).some((x) => loginIn(x.login, r.author.login));
+  return (reviews ?? []).filter((r, i) => r.author?.login && r.state !== 'DISMISSED' && r.commit?.oid === head && !parseVerdict(r.body) && !followed(r, i)).map((r) => {
     const listed = openFindings(r.body, SEVS), of = (sev) => String(listed.filter((f) => f.sev === sev).length);
     return { id: r.id ?? null, login: r.author.login, at: r.submittedAt ?? null, body: r.body, verdict: { sha: head, p0: of('P0'), p1: of('P1'), p2: of('P2'), gaps: String(reviewGaps(r.body).length) } };
   });
@@ -76,6 +80,19 @@ export function countedReview(counts, reviews, { head, reviewers = null }) {
 const WORKS_REVIEW = new Set(['review', 'gaps', 'instruction', 'diagnosis']);
 const workedAt = (t, head) => [t.fix?.finished ? t.fix : null, ...(t.fix_tries ?? [])].some((x) => x && x.head === head && !x.withdrawn && !x.refunded && WORKS_REVIEW.has(x.kind));
 const clean = (v, head) => verdictAt(v, head, markerClean(v)).clean;
+// The accounts a gate reads: the one its line names, else §4 Gate reviewers'; [] where neither says.
+const readBy = (gate, reviewers) => { const named = reviewFrom(gate.line); return named ? [named] : String(reviewers ?? '').split(',').map((x) => x.trim()).filter(Boolean); };
+// The stuck call where the red review gate of `s` that reads the verdict at the head already has a clean one
+// there from an account it reads that is not desk's (nothingToWork: no finding, deferral or gap), so its runs
+// ended before that review and no review try is owed; else null. gate: { required, advisory, stateChecks }.
+export function reviewerPassed(s, gate, { head, reviews, handle, reviewers = null }) {
+  const verdictRed = stateFailing(evaluateGate(s.checks ?? [], gate).failing, gate.stateChecks).find((x) => x.kind === 'verdict');
+  const red = staleGate(s, gate) ?? (verdictRed ? { name: verdictRed.name, line: '' } : null);
+  const who = red ? readBy(red, reviewers).filter((l) => !loginIn(l, handle)) : [];
+  const theirs = who.length ? verdictsAt(reviews, head).findLast((x) => loginIn(x.login, who)) : null;
+  if (!nothingToWork(theirs?.verdict)) return null;
+  return { call: 'stuck', act: 'checks', why: `its "${red.name}" check is red though ${theirs.login}'s latest verdict at its head ${short(head)} lists no finding, deferral or gap: re-run the check if its run started before that review` };
+}
 // The stuck call for a gate (`gate`, countedGate's or staleGate's) that reads only another account's review
 // while desk's own verdict at the head is clean, or null. That account is the one the gate's line names, else
 // §4 Gate reviewers', else the one that posted `review`, the review it counts. Where that account has a
@@ -84,8 +101,8 @@ const clean = (v, head) => verdictAt(v, head, markerClean(v)).clean;
 export function otherAccount(t, { gate, head, reviews, handle, reviewers = null, review = null }) {
   const at = verdictsAt(reviews, head), desk = at.findLast((x) => loginIn(x.login, handle));
   if (!gate || !desk || !clean(desk.verdict, head)) return null;
-  const named = reviewFrom(gate.line);
-  const who = named ? [named] : reviewers ? String(reviewers).split(',').map((x) => x.trim()).filter(Boolean) : review ? [review.login] : [];
+  const read = readBy(gate, reviewers);
+  const who = read.length ? read : review ? [review.login] : [];
   if (!who.length || who.some((l) => loginIn(l, handle))) return null;
   const theirs = review ?? at.findLast((x) => loginIn(x.login, who));
   if (theirs && !(!clean(theirs.verdict, head) && workedAt(t, head) && Date.parse(desk.at) > Date.parse(theirs.at))) return null;

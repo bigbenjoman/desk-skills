@@ -1250,6 +1250,21 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2011 AC3 with no clean verdict of desk\'s there, the head still gets its review try', callOf(run([NAMED], [], { fb: { verdict: null } }))?.fix?.kind, 'rereview');
   t('DS-2011 AC3 nor is a gate that counts desk\'s own account read as another\'s', callOf(run([NAMED.replace(BOT, 'ben')], [mine], { fb: { verdict: null } }))?.fix?.kind, 'rereview');
 
+  // DS-2073: a gate red from before that account's clean review of the head gets no review or fix try.
+  const early = `No PullBot review at ${HEAD.slice(0, 9)} yet.`;
+  const passedCall = (errors, reviews, o = {}) => callOf(run(errors, reviews, { fb: { verdict: null }, ...o }));
+  const cleanOne = review(BOT, {}, [], { at: 3 });
+  t('DS-2073 AC3 the account the gate\'s line names has a clean verdict at the head: no review try, the check is to be re-run',
+    j([passedCall([NAMED], [theirs, cleanOne])].map((c) => [c?.call, c?.why.includes(`${BOT}'s latest verdict at its head ${HEAD.slice(0, 9)} lists no finding, deferral or gap: re-run the check`)])), j([['stuck', true]]));
+  t('DS-2073 AC3 nor where §4 Gate reviewers names it', passedCall([early], [cleanOne], { more: { gateReviewers: BOT } })?.call, 'stuck');
+  const verdictKind = drive(snap([[tk(), pr([ok('tests'), red(GATE, '9')])]], { ...cfg, stateChecks: [{ name: GATE, kind: 'verdict' }], gateReviewers: BOT }), {
+    feedback: { decision: null, head: HEAD, verdict: null, review: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: [cleanOne] } } } } } },
+    reads: () => reads({ ctx: { ...cfg.gate, stateChecks: [{ name: GATE, kind: 'verdict' }] } }) });
+  t('DS-2073 AC3 nor on a gate that reads the verdict alone', callOf(verdictKind)?.call, 'stuck');
+  t('DS-2073 AC4 a clean verdict of an older head stops no review try', passedCall([NAMED], [review(BOT, {}, [], { sha: OLD })])?.fix?.kind, 'rereview');
+  t('DS-2073 a clean verdict from an account the gate does not name stops none', passedCall([NAMED], [review('mallory', {}, [], { at: 3 })])?.fix?.kind, 'rereview');
+  t('DS-2073 AC3 a review without a marker that its account followed with a clean verdict gets no fix try', callOf(run([FINDING], [plainBody, cleanOne]))?.call, 'stuck');
+
   // AC4: the approval itself gets no worker once the protected-files try has judged the files.
   const judged = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'protected', paths: ['db/schema.sql'] }] });
   t('DS-2011 AC4 a line asking an approval for protected files sends no worker for the approval', applied(run([PROTECTED], [mine], { t: judged })).length, 0);

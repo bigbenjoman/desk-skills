@@ -25,7 +25,7 @@ import {
 } from '../desk/bin/evidence.mjs';
 import { failingSuites } from '../desk/bin/failure-class.mjs';
 import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
-import { externalPassed } from '../desk/bin/gate.mjs';
+import { externalPassed, statusChecks } from '../desk/bin/gate.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import {
   fixTryQuote,
@@ -1613,6 +1613,44 @@ t('DS-1711 an approval asking for a change in prose is still feedback', external
 t('DS-1711 AC1 PullBot\'s own approval body at the head starts no feedback try', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, PULLBOT_APPROVAL, 'APPROVED')])))?.call, 'stuck');
 t('DS-1711 cleanApprovalText reads a quoted or labelled clean approval, and nothing else', [PULLBOT_APPROVAL, approved1711, `"${approved1711}"`, `agent-pullbot's review body: ${approved1711}`, 'p0=0 p1=0 p2=0', 'Approved by PullBot', 'Found no P0, P1, or P2 findings. Approved.', 'Please rename the helper.', 'Approved.\n- P1 `src/a.ts:3` drops the row', 'Approved: p0=0 p1=1'].map(cleanApprovalText).join(), 'true,true,true,true,true,true,true,false,false,false');
 t('DS-1711 cleanApprovalText reads no refusal or request in prose as a clean approval', ['This cannot be approved yet: the migration drops users.email with no backfill.', 'Not approved.', 'Approved, but please rename the helper.', 'Approved. Please rename the helper.', 'Approved. Found no findings; 1 P2 deferred.', 'Approved. No issues found, but please rename the helper before it merges.', 'No issues. Approved. Please add a test for the null case.', 'Approved. No issues apart from the missing null check in parse.', 'Approved. I found no issues in the parser, the retry loop never exits.'].map(cleanApprovalText).join(), 'false,false,false,false,false,false,false,false,false');
+// DS-2073: the reviewer's latest verdict at the head decides whether a red review gate gets a fix try.
+{
+  const GATE = '🔐 Review gate', CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0';
+  const node = (id, conclusion, startedAt) => ({ __typename: 'CheckRun', name: GATE, workflowName: 'Review gate', status: 'COMPLETED', conclusion, startedAt, completedAt: startedAt, detailsUrl: `https://github.com/o/r/actions/runs/${id}/job/${id}1` });
+  const early = [node(100, 'FAILURE', '2026-12-27T10:00:00Z'), node(101, 'FAILURE', '2026-12-27T10:05:00Z')];
+  const gated = (...nodes) => pr([ok('tests'), ...statusChecks(nodes)]);
+  const at = (s, reviews, threads, o = {}) => externalTry(tk(o), s, extCtx(extPl(reviews, threads)));
+  const clean = bot(HEAD, pullbotRound(HEAD, CLEAN), 'COMMENTED', 'R2');
+  const approval = bot(HEAD, 'Approved. Every criterion holds, and the retry path is covered by the new spec.', 'APPROVED', 'R3');
+  const dirty = (counts, line) => bot(HEAD, [pullbotRound(HEAD, counts), '', line].join('\n'), 'COMMENTED', 'R4');
+  const oldThread = thread('T1', 'R0', 'P1 drops the row'), was = bot(OLD_737, 'P1: src/a.ts:3 drops the row', 'COMMENTED', 'R0');
+
+  t('DS-2073 AC9 before the review is posted, the failed gate runs only wait for it', at(gated(...early), [was], [oldThread])?.call, 'wait');
+  t('DS-2073 AC9 a clean review then arrives with the runs still red: no fix try, an old thread and the approval after it included', at(gated(...early), [was, clean, approval], [oldThread])?.call, 'stuck');
+  t('DS-2073 AC9 the re-run of the older run passes, the newer still red: no fix try', at(gated(...early, node(100, 'SUCCESS', '2026-12-27T10:20:00Z')), [was, clean, approval], [oldThread])?.call, 'stuck');
+  const passed = gated(...early, node(101, 'SUCCESS', '2026-12-27T10:20:00Z'));
+  t('DS-2073 AC1 AC2 the re-run of the latest run passes: the gate is not red', `${passed.checks.filter((c) => c.name === GATE).map((c) => c.conclusion)} ${at(passed, [was, clean, approval], [oldThread])}`, 'success undefined');
+  t('DS-2073 AC1 an earlier pass does not hide a later red run', at(gated(node(100, 'SUCCESS', '2026-12-27T10:00:00Z'), early[1]), [dirty('p0=0 p1=1 p2=0 deferred=0 gaps=0', '- [ ] **P1** `src/a.ts:3` drops the row')])?.call, 'requeue');
+
+  const red2 = gated(...early);
+  const desk = (o) => `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${o.sha ?? HEAD} p0=0 p1=0 p2=0 deferred=${o.deferred ?? 0} gaps=0 unrefuted=2 partial=1 vendor=codex round=1 -->\nNo findings`;
+  t('DS-2073 AC3 a verdict whose only counts are of how the review ran starts no fix try', at(red2, [bot(HEAD, desk({}))])?.call, 'stuck');
+  t('DS-2073 AC3 nor does a clean approval posted as a comment', at(red2, [bot(HEAD, PULLBOT_APPROVAL)])?.call, 'stuck');
+  t('DS-2073 AC3 nor an empty reply review after a clean verdict', at(red2, [clean, bot(HEAD, '', 'COMMENTED', 'R5')], [oldThread])?.call, 'stuck');
+  t('DS-2073 AC4 a clean verdict for an older head leaves the open thread its fix try', [at(red2, [bot(OLD_737, pullbotRound(OLD_737, CLEAN), 'COMMENTED', 'R1'), bot(HEAD, 'P1: src/a.ts:3 drops the row', 'COMMENTED', 'R2')]), at(red2, [was, bot(HEAD, pullbotRound(OLD_737, CLEAN), 'COMMENTED', 'R2')], [oldThread])].map((c) => c?.call).join(), 'requeue,requeue');
+
+  const quotes = [
+    ['p0=0 p1=0 p2=1 deferred=0 gaps=0', '- [ ] **P2** `src/a.ts:3` drops the row'],
+    ['p0=0 p1=0 p2=0 deferred=1 gaps=0', 'Deferred: the retry cap is left for a later change'],
+    ['p0=0 p1=0 p2=0 deferred=0 gaps=1', '### Requirement gaps\n- AC2 has no test'],
+  ].map(([counts, line]) => { const c = at(red2, [clean, dirty(counts, line), approval]); return c?.call === 'requeue' && fixBrief(tk({ fix: c.fix })).includes(line.split('\n').at(-1).replace('- [ ] ', '')) && !fixBrief(tk({ fix: c.fix })).includes('Every criterion holds'); });
+  t('DS-2073 AC5 AC6 a finding, a deferral or a gap still gets its try, whose brief quotes that verdict and not the approval after it', quotes.join(), 'true,true,true');
+  t('DS-2073 AC5 counts written in words name a deferral or a gap too', ['p0=0 p1=0 p2=0 deferred=1 gaps=0', 'P0: 0, P1: 0, P2: 0. Requirement gaps (2)', 'p0=0 p1=0 p2=0 deferred=0 gaps=0'].map((x) => bodyFeedback(x)).join(), 'true,true,false');
+  const since = at(red2, [was, clean, bot(HEAD, '', 'COMMENTED', 'R5')], [oldThread, { ...thread('T2', 'R5', 'P1 loses the cursor'), path: 'src/b.ts' }]);
+  t('DS-2073 a thread the reviewer began after its clean verdict is still worked, alone', since?.fix?.threads.map((x) => x.id).join(), 'T2');
+  t('DS-2073 so is a comment it posted after it', at(red2, [clean, bot(HEAD, 'Please rename the helper.', 'COMMENTED', 'R5')])?.call, 'requeue');
+  t('DS-2073 AC7 a skipped try leaves every fix try for a later head', (() => { const o = tk(); externalTry(o, red2, extCtx(extPl([clean]))); return `${o.fix_tries ?? 'none'} ${at(red2, [dirty('p0=0 p1=1 p2=0 deferred=0 gaps=0', '- [ ] **P1** `src/a.ts:3` x')])?.fix.try}`; })(), 'none 1');
+}
 t('DS-422 a red verdict check beside an unclean review at the head is reviewFix\'s, as before', verdictTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE, settled: true }), null);
 
 // DS-433 AC2: a green PR the merge driver holds for want of a clean review at its head goes back for review.

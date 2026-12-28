@@ -2899,31 +2899,59 @@ export function absentReviewGates(s, { required = [], advisory = [], stateChecks
 
 // A review body's counts written as text (`p0=0 p1=0 p2=0`, `P1: 0`): { p0, p1, … } as numbers.
 const textCounts = (body) => Object.fromEntries([...String(body ?? '').matchAll(/\b(p[0-3])\s*[=:]\s*(\d+)\b/gi)].map(([, k, n]) => [k.toLowerCase(), Number(n)]));
+// Deferrals or gaps such a body counts in text (`deferred=1`, `Gaps: 2`, `Requirement gaps (1)`).
+const LEFT_COUNT = /\b(?:deferred|gaps)\s*(?:[=:]\s*|\(\s*)0*[1-9]\d*\b/i;
+// Whether a verdict marker (parseVerdict's, its counts numbers or strings) leaves a fix worker nothing: no
+// finding, deferral or gap. Its `unrefuted` and `partial` say how the review ran, not what to fix.
+const TO_WORK = ['p0', 'p1', 'p2', 'deferred', 'gaps'];
+export const nothingToWork = (v) => !!v && TO_WORK.every((k) => !(Number(v[k]) > 0));
 
 // Whether an outside reviewer's review body is feedback a fix worker can act on: false for a clean
 // review, true otherwise. Its counts decide: a verdict marker, or counts written out (`p0=0 p1=0 p2=0`,
-// `P1: 0`), is feedback when any count is above 0, so findings it lists only as refuted start no try.
+// `P1: 0`), is feedback when a finding, deferral or gap count is above 0, so findings it lists only as
+// refuted start no try.
 // With no counts, a body stating the §4 Clean review verdict (when it is a phrase) with nothing left
 // after it is clean; any other review text is feedback, as it was before.
 export function bodyFeedback(body, clean = null) {
   const text = String(body ?? '');
   const m = markerOf(text.trim());
-  if (m) return COUNTS.some((k) => k in m && m[k] !== 0);
+  if (m) return !nothingToWork(m);
   const c = textCounts(text);
-  if (Object.keys(c).length) return Object.values(c).some((n) => n !== 0) || !['p0', 'p1', 'p2'].every((k) => k in c);
+  if (Object.keys(c).length) return Object.values(c).some((n) => n !== 0) || !['p0', 'p1', 'p2'].every((k) => k in c) || LEFT_COUNT.test(text);
   // A plain §4 Clean review verdict (no counts in it) stated as the body's outcome, leaving nothing open,
   // as undraft.mjs plainVerdictAt reads one (review-plain.mjs).
   const phrase = String(clean ?? '').trim();
   return !(phrase && !Object.keys(pairs(phrase)).length && !/^(?:none|todo)\b/i.test(phrase)
     && statesPhrase(text, phrase) != null && !leftOver(text).length);
 }
-// Whether a review body lists nothing to fix: no count above 0 in its verdict marker or its counts written
-// out, and no P0 to P2 finding it lists (a PullBot body's open checklist items, else reviewFindings).
+// Whether a review body lists nothing to fix: no finding, deferral or gap count above 0 in its verdict marker
+// or written out, and no P0 to P2 finding it lists (a PullBot body's open checklist items, else reviewFindings).
 function findingless(body) {
   const text = String(body ?? '').trim();
   const m = markerOf(text);
-  if (m && COUNTS.some((k) => k in m && m[k] !== 0)) return false;
-  return !Object.values(textCounts(text)).some((n) => n !== 0) && !openFindings(text, BODY_SEVS).length;
+  if (m && !nothingToWork(m)) return false;
+  return !Object.values(textCounts(text)).some((n) => n !== 0) && !LEFT_COUNT.test(text) && !openFindings(text, BODY_SEVS).length;
+}
+// An outside reviewer's latest verdict at the head, among `posts` (externalReview's): { body, clean, later },
+// `later` the ids of its review and the ones after it, or null with none. The newest review that says something
+// decides, but an approval in words, listing nothing, does not stand over the verdict marker before it.
+// `clean` is a verdict for this head that lists no finding, deferral or gap; a marker for an older commit
+// is never clean here. `phrase`: §4 Clean review verdict.
+function headVerdict({ head, posts }, phrase) {
+  const from = (i, clean) => ({ body: posts[i].body, clean, later: new Set(posts.slice(i).map((p) => p.id)) });
+  let approval = null;
+  for (let i = posts.length - 1; i >= 0; i--) {
+    const { body, state } = posts[i];
+    const m = markerOf(body);
+    if (m) return from(i, head.startsWith(m.sha) && nothingToWork(m));
+    if (approval != null) continue;
+    if (state === 'CHANGES_REQUESTED') return from(i, false);
+    if (!body) continue;
+    if (cleanApprovalText(body) || !bodyFeedback(body, phrase)) return from(i, true);
+    if (state !== 'APPROVED' || !findingless(body) || leftOver(body).length) return from(i, false);
+    approval = i;
+  }
+  return approval == null ? null : from(approval, false);
 }
 // The clauses a clean approval is made of: "Approved" or "Approved by <name>" alone; a no-findings
 // statement and nothing else; and a signature ("— PullBot"). Each clause is read after any emoji or bullet
@@ -2997,19 +3025,18 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
   const r = ctx.external?.(f.login);
   // No review of theirs at the head: the PR waits for one, whatever the check's text names, and says so.
   if (!r?.reviewed || r.head !== s.head) return { call: 'wait', external: true, login: f.login, why: `its "${f.name}" check reads ${f.login}'s review, so it waits for ${f.login} to review the head` };
-  // A clean review body, its counts all 0 whatever findings it lists as refuted, is no feedback (bodyFeedback).
+  // Its latest verdict at the head decides (headVerdict), whatever the gate's runs say. A clean one is no
+  // feedback, nor is any thread an earlier review began: only one begun with it or since is still worked.
   // Any other body goes to the worker as review feedback: each P0 to P2 finding it lists, with its
   // file:line, as an item of its own marked as the body's (`body`: no thread to answer it on), since one on
   // a line outside the diff has no thread; a body listing none the parser reads goes as its text.
-  // An approval whose body says outright it is clean (cleanApprovalText) is no feedback either; one that
-  // also asks for anything in prose still goes to the worker.
-  const approved = r.state === 'APPROVED' && cleanApprovalText(r.body);
-  const body = r.body && !approved && bodyFeedback(r.body, ctx.clean) ? bodyItems(r.body, f.login) : [];
+  const v = headVerdict(r, ctx.clean);
+  const body = v?.body && !v.clean && bodyFeedback(v.body, ctx.clean) ? bodyItems(v.body, f.login) : [];
   // A thread the pass resolved this pass (ctx.resolvedNow) is read open still in the payload it read first.
-  const threads = r.threads.filter((x) => !(ctx.resolvedNow ?? []).includes(x.id));
+  const threads = r.threads.filter((x) => !(ctx.resolvedNow ?? []).includes(x.id) && (!v?.clean || v.later.has(x.review)));
   const carried = body.length && !threads.length ? carriedAnswered(r, ctx) : null;
   if (carried) return { call: 'stuck', act: 'review', why: `its "${f.name}" check reads ${f.login}'s review at the head, which carries its review of ${r.prior.head.slice(0, 12)} forward through a merge from the base alone, with the same findings, and ${carried} posted after that review already answers them: ask ${f.login} for a fresh review of the head rather than spend a fix try` };
-  const c = feedbackFix(t, { pr: s.pr, head: s.head, decision: r.state, threads: [...threads, ...body], external: { login: f.login, check: f.name } });
+  const c = v?.clean && !threads.length ? null : feedbackFix(t, { pr: s.pr, head: s.head, decision: r.state, threads: [...threads, ...body], external: { login: f.login, check: f.name } });
   if (c) return c;
   // Red with nothing of theirs to work, on an error line asking a person's approval for protected files:
   // that approval is what it waits on, which needs-you asks for (approvalAsk reads the check's line).

@@ -67,7 +67,7 @@
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
 import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
-import { countedGate, countedReview, countedStuck, otherAccount, outsideGaps, staleGate } from '../counted-gate.mjs';
+import { countedGate, countedReview, countedStuck, otherAccount, outsideGaps, reviewerPassed, staleGate } from '../counted-gate.mjs';
 import { reviewerGated, set, say, waitOn, stepOn, judgeDisputes, verdictHandle } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
@@ -437,7 +437,7 @@ function* fixTry(t, p, s) {
   if (!c || c.setup) c = (yield* feedbackCall(t, p, s, ctx.waived, reads, settled)) ?? c;
   if (!c) { if (t.stuck && !s.dry) yield set(t.key, 'stuck=null'); return; }
   // A review at the head the live read finds goes the review's own way in this pass, off that read.
-  c = yield* liveReviewHold(t, p, c, reads, (fb) => feedbackCall(t, p, s, ctx.waived, reads, settled, fb));
+  c = yield* liveReviewHold(t, p, c, s, reads, (fb) => feedbackCall(t, p, s, ctx.waived, reads, settled, fb));
   // Waiting on an outside reviewer or a rerun leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
     if ((c.external || c.answered || c.setup) && t.stuck && !s.dry) yield set(t.key, 'stuck=null');
@@ -585,7 +585,7 @@ function* heldTry(t, p, s) {
     c = r?.call === 'requeue' ? r : null;
   }
   // A review at the head the live read finds is worked as one the kept read held is, and lifts the hold.
-  if (c) c = yield* liveReviewHold(t, p, c, reads, function* (live) {
+  if (c) c = yield* liveReviewHold(t, p, c, s, reads, function* (live) {
     const w = live.review ? yield* findings(live, live.review) : null;
     if (w) yield { type: 'gate-hold', key: t.key, on: false };
     return w;
@@ -607,12 +607,16 @@ function* heldTry(t, p, s) {
 // its own way in this pass, off the live read (`findings(fb)`: a findings fix, or the person's step),
 // since the try picked in its place kept it from that route.
 // Only a read that failed or a head that moved waits with nothing recorded: neither has a verdict to settle.
-// -> c, a wait, or what `findings` answers.
-function* liveReviewHold(t, p, c, reads, findings) {
+// Where a red review gate reads another account's verdict and that one is clean at the head, no try goes for
+// that gate either (counted-gate.mjs reviewerPassed); one the merge driver's own hold owes (`held`, `owed`) does.
+// -> c, a wait, that stuck call, or what `findings` answers.
+function* liveReviewHold(t, p, c, s, reads, findings) {
   if (c?.call !== 'requeue' || c.fix?.kind !== 'rereview') return c;
   const fb = yield { type: 'feedback', key: t.key, pr: p.pr, fresh: true };
   if (!fb) return { call: 'wait', why: 'its reviews could not be read live before a review try; the next pass tries again' };
   if (fb.head !== p.head) return { call: 'wait', why: `its head moved to ${String(fb.head ?? '').slice(0, 12) || '(unread)'} since it was read; the next pass reads that head` };
+  const passed = c.fix.relist || c.fix.held || c.fix.owed ? null : reviewerPassed(p, { ...s.gate, stateChecks: s.stateChecks }, reviewsOf(t, p, s, fb));
+  if (passed) return passed;
   if (!fb.verdict && !fb.review) return c;
   reads.posted(fb.payload);
   // A relist try may be for a review a gate counts (countedCall) that is not desk's latest at the head, so
