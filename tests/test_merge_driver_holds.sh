@@ -25,6 +25,9 @@ cat > "$T/prs.json" <<EOF
   "152": { "head": "fix/T-52", "base": "main", "sha": "$SHA52", "state": "open", "draft": false, "files": ["infra/main.tf", "src/a.ts"], "checks": [["test", "SUCCESS"]] }
 }
 EOF
+held_on(){ DESK_CONFIG="$T/config-holds.md" node "$B/gate.mjs" held 151 --repo acme/widgets "$@" | jq -r '[.holds[].glob] | join(",")'; }
+check "DS-2018 gate.mjs held reads no hold on a PR into a feature base, and with --any-base, as for a PR no ticket owns, it does" \
+  '[ -z "$(held_on)" ] && [ "$(held_on --any-base)" = "infra/**" ]'
 hloop(){ out=$(DESK_CONFIG="$T/config-holds.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$1" 2>&1); rc=$?; }
 # set-batch asks origin for the base, and this repo has none, so the base is written as set-batch would.
 q init merge-holds-feature; jq '.base = "feat/epics"' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"

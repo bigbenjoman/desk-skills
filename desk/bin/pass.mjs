@@ -503,6 +503,7 @@ import {
   parseStateChecks,
   prFilesAt,
   readWorkflows,
+  routinePerm,
   runnerFault,
   staleTriggers,
   stateFailing,
@@ -552,6 +553,7 @@ import {
   serverDelay,
 } from './health.mjs';
 import { hostActionPark } from './host-actions.mjs';
+import * as HK from './housekeeping.mjs';
 import {
   DEFAULT_PASS_INTERVAL_S,
   installedInterval,
@@ -820,6 +822,7 @@ import {
   spawnAudit,
 } from './pass/holds-run.mjs';
 import { hostActionsRun } from './pass/host-actions-run.mjs';
+import { withHousekeeping } from './pass/housekeeping-checks.mjs';
 import { independentStep } from './pass/independent-run.mjs';
 import { scanWorker } from './pass/key-scan.mjs';
 import * as LC from './pass/limit-chain-run.mjs';
@@ -1078,6 +1081,7 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import * as PL from './pass/start-login.mjs';
+import { keptPark } from './pass/stuck-prs.mjs';
 import * as SH from './pass/sync-hold-run.mjs';
 import {
   claimCause,
@@ -1285,6 +1289,7 @@ import {
   outOfScope,
   triagedScope,
 } from './scope-report.mjs';
+import { recordReruns } from './second-rerun.mjs';
 import {
   alreadyFiled as shadowFiledAlready,
   enroll as shadowEnroll,
@@ -3556,7 +3561,7 @@ PASS_CLOCK.mark('reconcile'); // -----------------------------------------------
 // The decision is pass/reconcile.mjs decideReconcile: the typed waits code settles each pass, under
 // config §3b "Reconcile typed waits" and a row per rule. Its reads and verbs are the handlers below.
 // What it remembers is <state>/reconcile.json, and every line it says is logged in reconcile.jsonl.
-// The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row.
+// The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row. With every row off it runs for a kept park question alone (keptPark).
 const RECONCILE_MODES = { ...ruleModes((id) => E.configValue(id)), ...settleModes((id) => E.configValue(id)) };
 const DEAD_ROOTS = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
 // The wait graph over every batch of every repo, this batch read as `q`: { graph, unread }.
@@ -3589,14 +3594,13 @@ const putOffsHere = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..
   return reg.ok ? [...reg.entries.values()].filter((e) => e.ticket && e.question && !e.claim).map((e) => ({ ticket: e.ticket, question: e.question, cause: e.cause ?? null, subject: e.subject ?? null, at: e.at ?? null, dir })) : [];
 });
 const stepPutOffs = (all) => all.filter((e) => String(e.ticket).startsWith('step:'));
-// The asks a session recorded (asks.mjs), read on the standing batch only, as pruneAsks reads them, with
-// the tickets a ticket in their `until` counts as finished by (holdThrough, its archive too).
-// An archive or asks file that cannot be read gives none this pass, and the report says so, as the ask sweep does.
+// The asks (asks.mjs, one kept from a cleared park as keptPark has it), read on the standing batch only, with the tickets a ticket in
+// their `until` counts as finished by (holdThrough, its archive too). An archive or asks file that cannot be read gives none this pass, and the report says so.
 const askSnapshot = () => {
   if (E.batchName() != null) return { asks: [], finished: new Set() };
   try {
     const tickets = { ...readArchive(QUEUE_FILE).tickets, ...queue().tickets };
-    return { asks: readAsks(STATE).map((a) => ({ ...a, dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
+    return { asks: readAsks(STATE).map((a) => ({ ...keptPark(a, (x, until) => DRY || addAsk(STATE, x.text, Date.now(), { until })), dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
   } catch (e) {
     report.failed.push(`reconcile ${KEYED_WAITS}: the asks were not read this pass (${lastLine(e.message)})`);
     return { asks: [], finished: new Set() };
@@ -3685,7 +3689,7 @@ const worktreeSnapshot = () => {
     .map((e) => ({ name: e.name, path: join(WORKTREES, e.name).replace(/\/+$/, ''), tracker: tracker(e.name) }));
   return { worktreeDirs, root: MAIN, owned: new Set(tickets.map((t) => t.key)), ownersUnread: unread.length > 0 };
 };
-if (anyRule(RECONCILE_MODES)) {
+if (anyRule(RECONCILE_MODES) || (E.batchName() == null && readAsks(STATE).some((a) => keptPark(a)?.always))) {
   const file = join(STATE, 'reconcile.json');
   const via = String(E.configValue('default-branch') ?? '').trim() || 'main';
   const revParse = (cwd, ref) => { const r = shOut('git', ['-C', cwd, 'rev-parse', '--verify', '-q', `${ref}^{commit}`]); return r.ok ? r.out.trim() : null; };
@@ -3701,7 +3705,7 @@ if (anyRule(RECONCILE_MODES)) {
         try { prs = openPrList().prs.filter((p) => p.baseRefName === DEFAULT_BRANCH && !p.isCrossRepository); } catch { prs = []; }
       }
       const putOffs = putOffsHere();
-      const keyed = RECONCILE_MODES[KEYED_WAITS] !== 'off' ? askSnapshot() : { asks: [], finished: new Set() };
+      const keyed = askSnapshot();
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, deadRoots: DEAD_ROOTS, ledger, passAt: PASS_AT,
         base: DEFAULT_BRANCH, ownerOf: (key) => ownedCause(key, null)?.who ?? null, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(putOffs), putOffs, putOffDir: STATE, ...keyed,
         prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT), ...worktreeSnapshot(),
@@ -8266,17 +8270,6 @@ function waivedAt(n, head, checks, names) {
   const files = prFiles(n, head);
   return !!files && flakyWaiver(checks, { ...gateLists(), flaky: flakyRow.flaky, files, notes: notesIn(checks) })?.applies === true;
 }
-// What desk-q reads of a PR without a network call, beyond GitHub's own: the reruns the merge driver
-// tried per check at this head and when it last reran one (its reruns-<n>-<sha> and cooldown-<n>), and
-// when the head or a check result last changed, kept from the last read while neither has.
-function withHistory(s, was) {
-  const seen = (x) => JSON.stringify([x?.head ?? null, (x?.checks ?? []).map((c) => [c.name, c.status, c.conclusion]).sort()]);
-  const reruns = {};
-  if (s.head) for (const l of driverLines(`reruns-${s.pr}-${s.head}`)) if (l) reruns[l] = (reruns[l] ?? 0) + 1;
-  const last = Number(driverLines(`cooldown-${s.pr}`)[0]) || 0;
-  const kept = was?.pr === s.pr && was.changed_at && seen(was) === seen(s);
-  return { ...s, reruns, rerun_at: last ? new Date(last * 1000).toISOString() : null, changed_at: kept ? was.changed_at : s.at };
-}
 // An open PR's failed checks each keep the errors their job gave (`errors`, the first as `error`), for
 // needs-you, which makes no network call, and the gate tries: read once per job, and left unset where its
 // annotations could not be read, so the next pass reads them again. `error_notes` keeps each failure's
@@ -8412,6 +8405,8 @@ function landRebuild(t, to = { said: sayWait, done: (line) => out.push(line) }) 
   return false;
 }
 let unknownMergers = 0;
+// What each rerun that has finished came to, whatever has become of its PR since (second-rerun.mjs).
+if (!DRY) recordReruns(DRIVER_DIR, GH_REPO, { run: (args) => readOrThrow('rerun attempts', 'gh', args, { fresh: true, maxBuffer: 64 * 1024 * 1024 }) });
 runSteps({
   name: 'PR status',
   snapshot: () => ({ ...phaseSnapshot({ tickets: qNow.tickets, registry: REGISTRY, now: Date.now() }), dry: DRY, passAt: PASS_AT, archived: archivedOf(qNow), repo: GH_REPO, logins: conflictHandle, previews: !!PREVIEW_TEAM,
@@ -8428,13 +8423,13 @@ runSteps({
     },
     // A ticket whose PR is not its own parks, and the steps after this one in the pass see it parked.
     park: (a) => { q('park', a.key, ...kindArgs(a), a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
-    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
+    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key, until: [`#${a.pr}`] }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
       const lost = (why) => UNREADS.note(a, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost, failed: lost });
       // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
       if (!s) { lost('GitHub gave no status for it'); const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
-      UNREADS.got(a); return withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
+      UNREADS.got(a); return withErrors(withUntriggered(RERUNS.withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => { const t = qNow.tickets[a.key]; q('set', a.key, `pr_status=${JSON.stringify(a.status)}`, ...(a.seen ? [`fix.seen=${JSON.stringify(a.seen)}`] : [])); if (a.seen && t?.fix) t.fix.seen = a.seen; },
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
@@ -8535,14 +8530,14 @@ PASS_CLOCK.mark('new merge holds'); // -----------------------------------------
 // made its merge the person's: it is kept on the ticket as new_holds for desk-q and the check-in
 // digest, said in the report, and put to the person as one ask recommending keeping the change. Asks
 // are the repo's (asks.mjs), in the standing batch's folder, and one whose files are held no more goes.
+const heldAt = (n, ...more) => {
+  let handle = null; try { handle = E.githubHandle(); } catch { /* none set */ }
+  const r = shOut('node', [join(BIN, 'gate.mjs'), 'held', String(n), '--repo', GH_REPO, ...(handle ? ['--merger', handle] : []), '--files-cache', join(DRIVER_DIR, 'pr-files.json'), ...more]);
+  if (!r.ok) return null;
+  try { return JSON.parse(r.out); } catch { return null; }
+};
 {
   const askFailed = (t, what, e) => report.failed.push(`${t.key}: the ask that PR #${t.result?.pr ?? '?'} now needs ${((o) => (o.who ? `${o.who}'s` : 'your'))(whoseStep(t))} merge could not be ${what} (${String(e?.message ?? e).split('\n')[0]})`);
-  let handle = null; try { handle = E.githubHandle(); } catch { /* none set */ }
-  const heldAt = (n) => {
-    const r = shOut('node', [join(BIN, 'gate.mjs'), 'held', String(n), '--repo', GH_REPO, ...(handle ? ['--merger', handle] : []), '--files-cache', join(DRIVER_DIR, 'pr-files.json')]);
-    if (!r.ok) return null;
-    try { return JSON.parse(r.out); } catch { return null; }
-  };
   for (const { t, s } of [...drafts, ...undrafted]) {
     const r = newHolds(t, s, { defaultBranch: REPO_DEFAULT, read: () => heldAt(s.pr), waitOf: (hold, held) => SO.heldWait(REPO_SLUG, { hold, t: held, rec: triageRec(t.key) }) });
     if (!r || DRY) continue;
@@ -9869,15 +9864,17 @@ runPhase({
     // The pass's one open-PR list (openPrList), shared with the tracker Done step: decideTicketless keeps
     // the handle's PRs into the base. Where the review requests could not be read with it (DS-1235), each
     // PR keeps the wait recorded for it.
-    let prs = null;
-    let reviewsUnread = false;
+    let prs = null, reviewsUnread = false;
     if (handle) {
       try { ({ prs, reviewsUnread } = openPrList()); } catch { prs = null; }
     }
-    return { prs, tickets, heads, own: Object.values(qx.tickets), requested: qx.review_requests ?? null, passAt: PASS_AT, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY };
+    return withHousekeeping({ prs, tickets, heads, own: Object.values(qx.tickets), requested: qx.review_requests ?? null, passAt: PASS_AT, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY }, GH_REPO, { ...gateLists(), extra: mergeExtra() },
+      { run: (args) => shOut('gh', args), rows: [E.configValues('merge-holds') ?? [], routinePerm(E)], heldAt: (n) => heldAt(n, '--any-base'), approvals: () => { try { return HK.readApprovals(E.repoStateOf(STATE)); } catch { return {}; /* unread: none is carried */ } } });
   },
   decide: decideTicketless,
-  handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) },
+  handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields), carry: (a) => {
+    try { HK.carry(E.repoStateOf(STATE), a.pr, a.head, a.target, (args) => shOut('git', ['-C', MAIN, ...args])); } catch (e) { report.failed.push(`the approval of housekeeping PR #${a.pr} could not be carried to its new head (${lastLine(e.message)}); the next pass tries again`); }
+  } },
   report,
 });
 
