@@ -166,7 +166,7 @@ await thirdDone;
   waitFor(() => existsSync(started), 'the holder to start');
   const line = { kind: 'gave-up', cls: 'test', ticket: 'S-1', repo: 'o__r', worktree: top, dir: '.', commit: head };
   t('AC1 a test run that gave up is kept with its ticket, commit, suites and time', [run('S-1', ['test', '--timeout', '1', '--', 'bash', 'tests/run.sh', 'test_a.mjs', 'test_b.sh']), rows('S-1'),
-    Math.abs(Date.now() - Date.parse(readSkips(skipLeases)[0]?.at)) < MIN], [75, [{ ...line, suites: ['test_a.mjs', 'test_b.sh'], cmd: 'bash tests/run.sh', full: false }], true]);
+    Math.abs(Date.now() - Date.parse(readSkips(skipLeases)[0]?.at)) < MIN], [75, [{ ...line, cmd: 'bash tests/run.sh', suites: ['test_a.mjs', 'test_b.sh'], full: false }], true]);
   t('AC1 a typecheck that gave up is kept as one', [run('S-2', ['tsc', '--timeout', '1', '--', 'true']), rows('S-2').map((x) => [x.kind, x.cls])], [75, [['gave-up', 'tsc']]]);
   t('a run outside a worker is not', [run(null, ['test', '--timeout', '1', '--', 'true']), readSkips(skipLeases).length], [75, 2]);
   writeFileSync(go, '');
