@@ -61,7 +61,7 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
   const enabled = () => enabledIds(row.errors.length ? [] : row.ids, env.permission, registry);
   const managers = () => managersOf(env.configValues('package-manager'));
   const toPerson = (t, why) => {
-    q('set', t.key, `park.question=${JSON.stringify(`${why}. The park: ${t.park.question}`)}`, 'park.clears_when={"kind":"none"}');
+    q('set', t.key, `park.question=${why}. The park: ${t.park.question}`, 'park.clears_when={"kind":"none"}');
     report.parked.push(`${t.key}: ${why}`);
   };
 
@@ -117,8 +117,8 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
       if (c.error) {
         report.parked.push(`${t.key}: host action ${req.handler} refused, so nothing ran: ${c.error}`);
         if (install) {
-          const off = env.permission(INSTALL_ROW) !== 'ask';
-          q('set', t.key, `park.question=${JSON.stringify(`desk will not add the packages: ${off ? `config §3 ${INSTALL_ROW} is \`${env.permission(INSTALL_ROW)}\`` : c.error}. The park: ${question}`)}`);
+          const perm = env.permission(INSTALL_ROW);
+          q('set', t.key, `park.question=desk will not add the packages: ${perm === 'ask' ? c.error : `config §3 ${INSTALL_ROW} is \`${perm}\``}. The park: ${question}`);
         }
         return null;
       }

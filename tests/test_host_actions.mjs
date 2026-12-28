@@ -1,5 +1,6 @@
 // suite: host-actions (§4 Host actions: the handler registry, its config row, and how the pass runs a request)
 // layer: L2
+// budget: 120 DS-2003 (about 20 installs, each through answer.mjs, queue.mjs and git; an estimate, to set from CI's first run)
 import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -853,7 +854,7 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
   const gy = byDecider.gateYes();
   byDecider.pass();
   t('DS-2003 AC9 nor does the decider\'s, which cannot release the gate either', `${byDecider.head() === byDecider.start} ${byDecider.ticket().park.install ?? null} ${gy.ok} ${gy.out.includes('only the person\'s own yes')}`, 'true null false true');
-  const direct = handleRequest({ key: 'HI-0', head: a.start, handler: 'dependency-install', params: { packages: ['zod'] } }, { enabled: ['dependency-install'], dir: join(root, 'direct'), registry, repo: sub.wt, managers: ['npm'] });
+  const direct = handleRequest({ key: 'HI-0', head: a.start, handler: 'dependency-install', params: { packages: ['zod'] } }, { enabled: ['dependency-install'], dir: join(root, 'direct'), registry, repo: a.wt, managers: ['npm'] });
   t('DS-2003 AC9 the handler itself runs nothing with no approval', direct.error, 'handler dependency-install has no approval from the person, so nothing ran');
 
   // The row alone switches it on.
