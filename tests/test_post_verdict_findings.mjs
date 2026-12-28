@@ -158,13 +158,15 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
     gates: { required: ['tests'], advisory: [] }, evidenceErrors: null, buildErrors: [], fixRowErrors: [], clearsRows: {}, failureClass: false, gatedByReviewer: () => false,
     reads: { untriggered: () => ({}), runOf: () => null, fault: () => null, stale: () => ({}), baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false, behind: () => null }),
       driver: () => ({ reruns: () => 0, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }), built: () => null, evidenceRun: () => null, missingShots: () => [], shotDir: () => '/s', baseReads: () => ({}), reviewComments: () => ({ comments: [] }) } });
-  const drive = (tk, events, seen = view, cfg = {}) => {
+  const drive = (tk, events, seen = view, cfg = {}, carry = () => false) => {
     const TYPES = ['pr-view', 'events', 'cancel', 'build', 'rebuilt', 'evidence', 'ready', 'comment', 'update-branch', 'pr-files', 'conflict-files', 'base-at',
       'set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note'];
     const answer = (type, a) => (type === 'pr-view' ? seen : type === 'events' ? events : ['cancel', 'build', 'rebuilt', 'evidence'].includes(type) ? a.rec
       : ['ready', 'comment', 'update-branch'].includes(type) ? { ok: true, out: '' } : null);
     const handlers = Object.fromEntries(TYPES.map((type) => [type, (a) => answer(type, a)]));
-    return runSteps({ name: 'undraft', snapshot: () => ({ ...snap(tk), cfg: { ...snap(tk).cfg, ...cfg } }), decide: decideUndraft, handlers, report: { failed: [] } });
+    const s = snap(tk);
+    const reads = { ...s.reads, baseMoves: (...a) => ({ ...s.reads.baseMoves(...a), carry }) };
+    return runSteps({ name: 'undraft', snapshot: () => ({ ...s, reads, cfg: { ...s.cfg, ...cfg } }), decide: decideUndraft, handlers, report: { failed: [] } });
   };
   const held = { hold: { why: 'it was put back to draft by orchestrator', action: 'undraft #701' }, redrafts, marked: MARKED };
   const as = drive(ticket(), held);
@@ -174,6 +176,13 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
   const gapView = { ...view, reviews: [{ ...view.reviews[0], body: GAP_BODY }] };
   const redraftLists = (cfg, seen = gapView) => drive(ticket(), held, seen, cfg).find((a) => a.type === 'apply-fix')?.fix?.fix;
   for (const judgement of ['yes', 'no']) t(`DS-2056 AC2 with judgement ${judgement} the redraft's try carries the gap, its search and every place`, j([redraftLists({ gapPlaces: true, judgement })].map((f) => [f?.from, f?.gap_lists])), j([['redraft', GAP_LISTS]]));
+  // A base merge moved the head past the reviewed commit, whose verdict still holds, whatever else holds the draft.
+  const MERGED = 'c'.repeat(40);
+  const afterMerge = (cfg, seen = {}, carry = (sha) => sha === HEAD) => drive(ticket(), held, { ...gapView, headRefOid: MERGED, ...seen }, { gapPlaces: true, ...cfg }, carry).find((a) => a.type === 'apply-fix')?.fix?.fix?.gap_lists;
+  const RED = { statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'FAILURE' }] };
+  for (const judgement of ['yes', 'no']) t(`DS-2056 AC2 with judgement ${judgement} so it does for a review carried past a base merge, on a green draft, a red one and one in conflict`,
+    j([afterMerge({ judgement }), afterMerge({ judgement }, RED), afterMerge({ judgement }, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' })]), j([GAP_LISTS, GAP_LISTS, GAP_LISTS]));
+  t('a review that no longer holds names no gap of its own', j(afterMerge({}, {}, () => false) ?? null), 'null');
   t('DS-2056 AC3 a review with no list: the gap goes without places, for the brief to ask for them', j(redraftLists({ gapPlaces: true }, { ...gapView, reviews: [{ ...gapView.reviews[0], body: GAP_BODY.replace(/^<!-- desk-review:places.*\n/m, '') }] })?.gap_lists), j([{ gap: 'AC1', texts: [EVERY] }]));
   t('DS-2056 AC7 with the row off it names no places', 'gap_lists' in redraftLists({ gapPlaces: false }), false);
   t('AC2 nothing is put to the person and it is not undrafted',as.filter((a) => (a.type === 'report' && a.list === 'waiting') || a.type === 'ready').length, 0);
@@ -273,10 +282,10 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
     mkdirSync(join(T, 'bin')); writeFileSync(join(T, 'bin', 'gh'), `#!/bin/sh\ncase "$*" in "pr view 2410 "*) cat '${join(T, 'pr.json')}';; *) exit 1;; esac\n`, { mode: 0o755 });
     env.PATH = `${join(T, 'bin')}:${process.env.PATH}`;
     const config = readFileSync(join(T, 'config.md'), 'utf8');
-    const back = (row, pr) => {
+    const back = (row, pr, ...more) => {
       writeFileSync(join(T, 'config.md'), `${config}\n## 1. Who you are\n| Field | Value |\n|---|---|\n| GitHub handle | \`me\` |\n\n## 3b. Machine limits\n| Field | Value |\n|---|---|\n| Review: gap place lists | \`${row}\` |\n`);
       writeFileSync(join(T, 'pr.json'), pr ? JSON.stringify(pr) : 'unread');
-      q('set', 'D-1', 'fix=null', 'state=done', 'result.pr=2410', `pr_status={"pr":2410,"state":"OPEN","isDraft":true,"head":"${HEAD}"}`, 'undraft={"call":"person","pr":2410,"why":"its review verdict is not clean (gaps=1)"}');
+      q('set', 'D-1', 'fix=null', 'state=done', 'result.pr=2410', `pr_status={"pr":2410,"state":"OPEN","isDraft":true,"head":"${HEAD}"}`, 'undraft={"call":"person","pr":2410,"why":"its review verdict is not clean (gaps=1)"}', ...more);
       const r2 = q('handback', 'D-1', 'fix AC1 everywhere');
       return j([r2.status, tk().fix?.from, tk().fix?.gap_lists]);
     };
@@ -284,6 +293,18 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
     t('DS-2056 AC2 handback sends the gap, its search and every place', back('on', gapPr), j([0, 'handback', GAP_LISTS]));
     t('DS-2056 AC3 a review it cannot read is said, the gaps marked unread', back('on', null), j([0, 'handback', [{ unread: true }]]));
     t('DS-2056 AC7 with the row off it names no places', back('off', gapPr), j([0, 'handback', undefined]));
+    // The reviewed commit, then an empty commit it is carried past, as the PR's head on the repo's own origin.
+    const g = (...a) => execFileSync('git', ['-C', join(T, 'repo'), '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['init', '-q', '--bare', join(T, 'origin.git')]);
+    g('remote', 'add', 'origin', join(T, 'origin.git'));
+    g('commit', '-q', '--allow-empty', '-m', 'base'); g('push', '-q', 'origin', 'HEAD:refs/heads/main');
+    g('commit', '-q', '--allow-empty', '-m', 'reviewed'); const reviewed = g('rev-parse', 'HEAD');
+    g('commit', '-q', '--allow-empty', '-m', 'moved'); g('push', '-q', 'origin', 'HEAD:refs/pull/2410/head');
+    env.DESK_REPO_ROOT = join(T, 'repo');
+    const movedPr = { headRefOid: g('rev-parse', 'HEAD'), baseRefName: 'main', reviews: [{ ...gapPr.reviews[0], body: GAP_BODY.replace(HEAD, reviewed) }] };
+    t('DS-2056 AC2 handback sends them for a review carried to a newer head', back('on', movedPr), j([0, 'handback', GAP_LISTS]));
+    const sessionPr = { ...gapPr, reviews: [{ ...gapPr.reviews[0], author: { login: 'session' } }] };
+    t('DS-2056 AC2 and for one its cloud session posted', back('on', sessionPr, 'location=cloud', 'cloud={"pr":2410,"opener":"session"}'), j([0, 'handback', GAP_LISTS]));
   }
 }
 

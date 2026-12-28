@@ -654,6 +654,26 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   const saidGaps = { ...heldOn(null), t: tk({ ...heldOn(null).t, undraft: { call: 'person', why: 'its review verdict at aaaa is not clean (gaps=1)' } }) };
   t('AC3 an instruction on a PR whose gaps could not be read has its worker read them first', JSON.stringify(instructionFix(tk(), { pr: 702, head: HEAD, answer: 'x', places: saidGaps }).gap_lists), '[{"unread":true}]');
 
+  // A verdict that counts more gaps than its review lists, still so after the one try to post it again.
+  const relisted = [{ relist: true, head: HEAD, kind: 'rereview' }];
+  const UNREAD = '{"unread":true}';
+  const lastOf = (f) => JSON.stringify(f?.gap_lists?.at(-1) ?? null);
+  const none = personBody(1), oneOfTwo = withList([LIST], personBody(2, `- ${EVERY}`));
+  const READ_FIRST = /^- The review's (?:other )?gaps could not be read when this try was made, so read them first .*Before you change any code, search for every place/m;
+  t('AC3 an instruction on a review that counts a gap it does not list has its worker read it first', `${lastOf(toldOf(none))} ${READ_FIRST.test(fixBrief(tk({ fix: toldOf(none) })))}`, `${UNREAD} true`);
+  t('AC3 with one of two listed, that one keeps its places and the other is to be read', JSON.stringify([toldOf(oneOfTwo), callOf(oneOfTwo)].map((f) => [f.gap_lists[0].places, f.gap_lists.slice(1)])), JSON.stringify([[LIST.places, [{ unread: true }]], [LIST.places, [{ unread: true }]]]));
+  t('AC3 its brief says it is another gap', fixBrief(tk({ fix: toldOf(oneOfTwo) })).includes("- The review's other gaps could not be read"), true);
+  t('an instruction on a review that counts no gap names no places', 'gap_lists' in toldOf(none.replace('gaps=1', 'gaps=0')), false);
+  const besideP1 = fixOf(both(none), {}, relisted, counts);
+  const bb = briefOf(besideP1);
+  t('AC3 a review fix for a finding beside such a gap has its worker read the gap first, and close it', `${besideP1?.fix?.kind} ${lastOf(besideP1?.fix)} ${READ_FIRST.test(bb)} ${bb.includes('Close each requirement gap it lists.')}`, `review ${UNREAD} true true`);
+  t('AC3 so does a cloud session\'s', READ_FIRST.test(cloudFixMsg({ pr: 702, branch: 'b', fix: besideP1.fix })), true);
+  t('AC3 one listed beside it keeps its own places', JSON.stringify(fixOf(oneOfTwo, {}, relisted, { gaps: '2' })?.fix?.gap_lists.map((x) => x.places ?? x)), JSON.stringify([LIST.places, { unread: true }]));
+  t('a gap that is not a worker\'s to close is not asked for', JSON.stringify([fixOf(both(none), { judgement: 'no' }, relisted, counts), fixOf(both(personBody(1, PERSON_GAP)), {}, relisted, counts), fixOf(both(old), { accepted: [EVERY] }, relisted, counts)].map((c) => [c?.fix?.kind, 'gap_lists' in (c?.fix ?? {})])), '[["review",false],["review",false],["review",false]]');
+  t('AC7 nor is any with the row off', 'gap_lists' in fixOf(both(none), { gapPlaces: false }, relisted, counts).fix, false);
+  const twoWhy = stuckWhy.replace('1 P1, 1 gap', '1 P1, 2 gaps');
+  t('AC3 the person\'s fix: a gap the reason counts and does not name is to be read, whether the review was read or not', JSON.stringify([sentOn(null, {}, twoWhy), sentOn(oneOfTwo.replace('\n### Requirement gaps', `\n${P1}\n\n### Requirement gaps`), {}, twoWhy)].map((f) => [f.gaps, f.gap_lists.slice(1)])), JSON.stringify([[[EVERY], [{ unread: true }]], [[EVERY], [{ unread: true }]]]));
+
   const off = fixOf(withList([LIST]), { gapPlaces: false });
   const today = reviewFix(tk(), { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: old }, { judgement: 'yes' });
   t('DS-2056 AC7 with the row off the fix, brief and task are as with no list', JSON.stringify([off, briefOf(off), fixTask(tk({ fix: off.fix }))]), JSON.stringify([today, briefOf(today), fixTask(tk({ fix: today.fix }))]));

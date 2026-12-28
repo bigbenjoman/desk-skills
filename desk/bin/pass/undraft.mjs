@@ -46,7 +46,8 @@
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding (pass/shared.mjs judgeDisputes)
 import { cutText } from '../cut-text.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
-import { acceptedGaps, draftHasGaps, verdictReviewAt, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { gapPlacesAt } from '../gap-places.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
@@ -271,11 +272,8 @@ export function* decideUndraft(snap) {
     // A red required check goes to a fix worker, and a head with no verdict to read to a review worker.
     let rf = null;
     if (hold) rf = null;
-    // Ahead of the review fix below, so gaps the review at its head left go with it, each with its places.
-    else if (asked) {
-      const body = c.review ?? verdictReviewAt(v.reviews, handle, c.carried ?? head)?.body ?? null;
-      rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at, places: cfg.gapPlaces ? { t, body } : null }) };
-    }
+    // Ahead of the review fix below, so gaps the review that holds at its head left go with it, each with its places.
+    else if (asked) rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at, places: cfg.gapPlaces ? gapPlacesAt(t, v, { logins: cfg.handle, carry }) : null }) };
     else if (gated) rf = null;
     else if (gateFix) rf = gateFix;
     else if (c.call === 'findings') {

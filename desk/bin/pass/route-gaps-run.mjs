@@ -3,18 +3,19 @@
 // worker on the PR as the call on them. What they decide is route-steps.mjs's.
 import { fixClass } from '../failure-class.mjs';
 import {
-  gapPlacesAt,
   gapPlacesOn,
   gapsFix,
   gapsOnOpenPr,
   routableGaps,
   verdictReviewAt,
 } from '../fix-tries.mjs';
+import { gapPlacesAt } from '../gap-places.mjs';
 
 // `ticket(key)` is the ticket as it stands, `logins` desk's verdict logins, `view(pr)` the PR's
 // { headRefOid, reviews } read from GitHub (throws unread), `gapPlaces` config §3b "Review: gap place
-// lists" as desk-env gives it, `at` the pass's time, and `qTry` and `qRun` the pass's queue.mjs runners.
-export function routedGaps({ ticket, logins, view, gapPlaces, at, qTry, qRun }) {
+// lists" as desk-env gives it, `carryOf(t, head)` whether a verdict holds at that head (undraft-run.mjs
+// baseMovesOf's `carry`), `at` the pass's time, and `qTry` and `qRun` the pass's queue.mjs runners.
+export function routedGaps({ ticket, logins, view, gapPlaces, carryOf, at, qTry, qRun }) {
   return {
     // The routable review gaps of ticket `key` (fix-tries.mjs routableGaps): a draft's from desk's own
     // review at the PR's head. -> {gaps} or {why}.
@@ -33,8 +34,9 @@ export function routedGaps({ ticket, logins, view, gapPlaces, at, qTry, qRun }) 
     fix(key, answer) {
       const t = ticket(key);
       let v = null;
-      if (gapPlacesOn(gapPlaces)) try { v = view(t.result.pr); } catch { /* unread: callLists */ }
-      const places = gapPlacesAt(t, v, { row: gapPlaces, logins });
+      const on = gapPlacesOn(gapPlaces);
+      if (on) try { v = view(t.result.pr); } catch { /* unread: callLists */ }
+      const places = on ? gapPlacesAt(t, v, { logins, carry: (sha, body) => carryOf(t, v.headRefOid)(sha, body) }) : null;
       const fix = gapsFix({ pr: t.result.pr, head: t.pr_status?.head, ready: t.pr_status?.isDraft === false, answer, places });
       const fc = fixClass(fix, t);
       const w = qTry(['set', key, `fix=${JSON.stringify({ ...fix, class: fc.class, class_rule: fc.class_rule, at })}`]);

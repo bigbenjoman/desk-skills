@@ -778,6 +778,29 @@ const GAP2 = 'PERSON\'S CALL · AC2: "totals match the invoice" — rounding dif
   const gf = N.record({ word: 'gpf', ticket: 'GF-1', action: 'fix' }), ff = queueOf('gpf').tickets['GF-1'].fix;
   t('DS-2056 AC2 fix sends the finding and the gap apart, the gap with its search and every place', JSON.stringify([gf.ok, ff?.findings, ff?.gaps, ff?.gap_lists]),
     JSON.stringify([true, [{ sev: 'P1', text: P1 }], [GAP], [{ gap: 'AC1', texts: [GAP], search: PLACES.search, places: PLACES.places }]]));
+  // The same three where the review is on an older commit it is carried from, or is a cloud session's own.
+  const root = join(T, 'repos', 'gpc'), bare = join(T, 'gpc.git');
+  const g = (...a) => { const r = spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
+  const doneOn = (pr, head, more = {}) => ({ ...draftPr(pr, passed, { call: 'person', why: 'its review verdict is not clean (gaps=1)', action: `settle the findings or gaps on #${pr}` }), ...more, pr_status: { pr, state: 'OPEN', url: null, isDraft: true, mergeable: 'MERGEABLE', head, checks: passed, at: minsAgo(1) } });
+  const stuckAt = (pr, head) => ({ stuck: { pr, head, at: minsAgo(30), why: `review not clean after 2 fix tries (2 review): 1 P1, 1 gap — P1: ${P1}; ${GAP}` } });
+  put('gpc', { handle: 'me', port: 4210, beat: 1, supervised: true });
+  spawnSync('git', ['init', '-q', '--bare', bare]);
+  g('remote', 'set-url', 'origin', bare);
+  g('commit', '-q', '--allow-empty', '-m', 'base'); g('push', '-q', 'origin', 'HEAD:refs/heads/main');
+  g('commit', '-q', '--allow-empty', '-m', 'reviewed'); const was = g('rev-parse', 'HEAD');
+  g('commit', '-q', '--allow-empty', '-m', 'moved'); const now = g('rev-parse', 'HEAD');
+  const cloudOn = (pr) => ({ location: 'cloud', cloud: { pr, opener: 'session' } });
+  const readsAs = (review, sha, login) => ({ ...review, author: { login }, body: review.body.replace(/ sha=\S+/, ` sha=${sha}`) });
+  const cases = { 'GC-1': [321, 'answer', listed, was, 'me'], 'GC-2': [322, 'resume', listed, was, 'me'], 'GC-3': [323, 'fix', withP1, was, 'me'],
+    'GC-4': [324, 'answer', listed, now, 'session'], 'GC-5': [325, 'resume', listed, now, 'session'], 'GC-6': [326, 'fix', withP1, now, 'session'] };
+  put('gpc', { handle: 'me', port: 4210, beat: 1, supervised: true, tickets: Object.fromEntries(Object.entries(cases).map(([k, [pr, action, , , login]]) => [k, doneOn(pr, now, { ...(login === 'session' ? cloudOn(pr) : {}), ...(action === 'fix' ? stuckAt(pr, now) : {}) })])) });
+  for (const [key, [pr, action, review, sha, login]] of Object.entries(cases)) {
+    g('push', '-q', 'origin', `HEAD:refs/pull/${pr}/head`);
+    onGitHub(pr, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: now, baseRefName: 'main', reviews: [readsAs(review, sha, login)], comments: [] });
+    const r = N.record({ word: 'gpc', ticket: key, action, text: action === 'fix' ? '' : 'count refunded orders too' });
+    const lists = queueOf('gpc').tickets[key].fix?.gap_lists;
+    t(`DS-2056 AC2 ${action} carries the gap, its search and every place from ${sha === was ? 'a review carried to a newer head' : 'a cloud session\'s own review'}`, JSON.stringify([r.ok, lists?.map((x) => [x.gap, x.search, x.places])]), JSON.stringify([true, [['AC1', PLACES.search, PLACES.places]]]));
+  }
   const c = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gpl', 'config.md');
   writeFileSync(c, `${readFileSync(c, 'utf8')}\n## 3b. Machine limits\n\n| Field | Value |\n|---|---|\n| Review: gap place lists | \`off\` |\n`);
   const [ok4, f4] = sent('GL-4', 'answer');

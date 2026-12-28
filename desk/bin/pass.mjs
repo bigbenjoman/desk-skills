@@ -3562,7 +3562,7 @@ runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, gate: gate
 // The decision is pass/route-steps.mjs decideRouteSteps: a park, or the review gaps of a done ticket's open
 // PR, whose step config §4 People gives another role is routed to that person under §3 jira-route, and their
 // answer on the ticket brings it back. Every Jira read and write is one of the handlers below (route-step.mjs).
-const ROUTED_GAPS = routedGaps({ ticket: (key) => queue().tickets[key], logins: conflictHandle, gapPlaces: E.configValue('gap-places'), at: PASS_AT, qTry, qRun,
+const ROUTED_GAPS = routedGaps({ ticket: (key) => queue().tickets[key], logins: conflictHandle, gapPlaces: E.configValue('gap-places'), carryOf: (t, head) => baseMovesOf(CTX, t, head).carry, at: PASS_AT, qTry, qRun,
   view: (pr) => JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'])) });
 if (onJira) {
   const me = personName();

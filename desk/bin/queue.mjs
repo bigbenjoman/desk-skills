@@ -193,7 +193,6 @@ import {
   workerFindings,
 } from './findings-log.mjs';
 import {
-  gapPlacesAt,
   gapPlacesOn,
   gapsOnOpenPr,
   instructionFix,
@@ -202,6 +201,10 @@ import {
   stuckAtHead,
   stuckFindings,
 } from './fix-tries.mjs';
+import {
+  carryIn,
+  gapPlacesAt,
+} from './gap-places.mjs';
 import {
   fetchPrHead,
   handoffTarget,
@@ -1972,11 +1975,12 @@ if (['handback', 'requeue', 'step-done', 'reject'].includes(cmd) && args[0] && e
     prePr = { key: args[0], worktree: t.worktree, branch: t.branch, recordedPr: ownPr(t), pr, fetchError: fetchPrHead({ worktree: t.worktree, pr }) };
   }
   const done = cmd === 'handback' && t ? doneOnOpenPr(t) : null;
-  const row = configValue('gap-places');
-  if (done != null && gapPlacesOn(row)) {
+  if (done != null && gapPlacesOn(configValue('gap-places'))) {
     const { prView } = await import('./needs-you-mirror.mjs');
-    const { v } = hereRepo() ? prView(hereRepo(), done, 'headRefOid,reviews', { fresh: true }) : { v: null };
-    preReview = { pr: done, body: gapPlacesAt(t, v, { row, logins: verdictLogins() }).body };
+    const { v } = hereRepo() ? prView(hereRepo(), done, 'headRefOid,baseRefName,reviews', { fresh: true }) : { v: null };
+    const root = () => { try { return repoRoot(); } catch { return null; } };
+    const dir = t.worktree && existsSync(t.worktree) ? t.worktree : root();
+    preReview = { pr: done, body: gapPlacesAt(t, v, { logins: verdictLogins(), carry: carryIn(dir, t, v) }).body };
   }
 }
 // finish's gh read, like handback's, runs before the lock.

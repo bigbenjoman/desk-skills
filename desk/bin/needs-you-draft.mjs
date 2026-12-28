@@ -4,9 +4,11 @@
 // off-head verdict, needs-you reads the review again, as the pass does: at the head and not clean, the item
 // names what it found and offers a worker to fix it, never another review; still off the head, it names
 // both commits.
-import { repoConfigValue, repoVerdictLogins } from './desk-env.mjs';
+import { parseLevers } from './config-schema.mjs';
+import { repoConfigValue, repoConfigValues, repoDirs, repoVerdictLogins } from './desk-env.mjs';
 import { ghRepoOf } from './desk-q-model.mjs';
-import { UNFETCHED, acceptedGaps, gapPlacesAt, relistFix, relistedAt, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { UNFETCHED, acceptedGaps, gapPlacesOn, relistFix, relistedAt, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { carryIn, gapPlacesAt } from './gap-places.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { DESK_REVIEW_CLEAN, parseVerdict, verdictAtHead } from './undraft.mjs';
 
@@ -21,13 +23,14 @@ export function draftReviewOf(r, t, reads) {
   return verdictReviewAt(v?.reviews, logins, at);
 }
 
-// The places a fix on ticket t's PR takes its gap lists from (fix-tries.mjs gapPlacesAt), from `v`, the PR
-// as GitHub has it now with its reviews (null unread), and `accepted`, the gaps the person accepted there,
-// where `v` holds its comments. null where config §3b "Review: gap place lists" is off.
+// The places a fix on ticket t's PR takes its gap lists from (gap-places.mjs gapPlacesAt), from `v`, the PR
+// as GitHub has it now with its base and reviews (null unread), and `accepted`, the gaps the person
+// accepted there, where `v` holds its comments. null where config §3b "Review: gap place lists" is off.
 export function gapPlacesOf(r, t, v) {
+  if (!gapPlacesOn(repoConfigValue(r.slug, 'gap-places'))) return null;
   const logins = repoVerdictLogins(r.slug);
-  const places = gapPlacesAt(t, v, { row: repoConfigValue(r.slug, 'gap-places'), logins });
-  return places && { ...places, accepted: acceptedGaps(t, v, { logins }) };
+  const carry = carryIn(repoDirs(r.slug).root, t, v, () => parseLevers(repoConfigValues(r.slug, 'levers')));
+  return { ...gapPlacesAt(t, v, { logins, carry }), accepted: acceptedGaps(t, v, { logins }) };
 }
 
 // A review's own page on GitHub, which the mirror's copy of it holds, or its PR's where that could not be read.

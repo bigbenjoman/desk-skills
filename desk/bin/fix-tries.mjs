@@ -1829,31 +1829,34 @@ export function reviewPlaces(body) {
 const criterionOf = (text) => measuredCriterion(text) ?? gapParts(text).criterion ?? String(text).trim();
 // What a fix brief says of the places of these gaps, one entry a criterion: { gap, texts, search, places },
 // `texts` the gaps on it as the review states them, with no search or places where the review gave it no
-// list to read, or two.
-function gapLists(body, gaps) {
+// list to read, or two. `more`: the review leaves gaps that are not among these, so a last entry has the
+// worker read them on the PR.
+function gapLists(body, gaps, more = false) {
   const lists = reviewPlaces(body);
-  return [...new Set(gaps.map(criterionOf))].map((gap) => {
+  return [...[...new Set(gaps.map(criterionOf))].map((gap) => {
     const own = lists.filter((x) => criterionOf(x.gap) === gap);
     return { gap, texts: gaps.filter((g) => criterionOf(g) === gap), ...(own.length === 1 ? { search: own[0].search, places: own[0].places } : {}) };
-  });
+  }), ...(more ? [{ unread: true }] : [])];
 }
+// How many requirement gaps the verdict of review `body` counts, which may be more than reviewGaps lists.
+const gapsCounted = (body) => Number(markerOf(String(body ?? '').trim())?.gaps) || 0;
 // The gap_lists of a fix that carries out a call on a PR's gaps (gapsFix, instructionFix), as its fields.
-// `places`: { t, body }, the ticket and the body of desk's review at the PR's head (null unread or none),
-// or null with config §3b "Review: gap place lists" off, which adds nothing. With no gap in the body, the
-// ticket's stuck record names the person's; with none there either, a gaps call (`gapsCall`) says so, and
-// so does any other whose review was not read though the ticket's records say it left gaps.
+// `places`: { t, body }, the ticket and the body of desk's review that holds at the PR's head (null unread
+// or none), as gap-places.mjs gapPlacesAt gives them, or null with config §3b "Review: gap place lists"
+// off, which adds nothing. With no gap in the body, the ticket's stuck record names the person's. Where the
+// verdict counts gaps not named in either, or the review was not read and the ticket's records say it left
+// some, the worker is told to read them; a gaps call (`gapsCall`) with none named always says so.
 function callLists(places, gapsCall) {
   if (!places) return {};
-  const why = stuckAtHead(places.t)?.why;
-  const gaps = [reviewGaps(places.body), personGapsIn(why)].find((x) => x.length);
-  if (gaps) return { gap_lists: gapLists(places.body, gaps) };
-  return gapsCall || (places.body == null && (draftHasGaps(places.t) || countsGaps(why))) ? { gap_lists: [{ unread: true }] } : {};
+  const { t, body } = places;
+  const why = stuckAtHead(t)?.why;
+  const gaps = [reviewGaps(body), personGapsIn(why)].find((x) => x.length) ?? [];
+  const more = body == null ? countsGaps(why) || (!gaps.length && draftHasGaps(t)) : gapsCounted(body) > gaps.length;
+  const lists = gapLists(body, gaps, more || (gapsCall && !gaps.length));
+  return lists.length ? { gap_lists: lists } : {};
 }
-// The `places` a fix on ticket t's PR takes its gap lists from (callLists, personReviewFix): `v` is the PR
-// as GitHub has it now, { headRefOid, reviews } (null unread), `row` config §3b "Review: gap place lists"
-// as set, `logins` desk's verdict logins. null with the row off.
+// Whether config §3b "Review: gap place lists", as set, is on.
 export const gapPlacesOn = (row) => !/^off$/i.test(String(row ?? '').trim());
-export const gapPlacesAt = (t, v, { row, logins }) => (gapPlacesOn(row) ? { t, body: verdictReviewAt(v?.reviews, logins, v?.headRefOid)?.body ?? null } : null);
 export { recommendedOf };
 // What a recommendation may need that §3 can deny workers: the row, what it reads like, and the action.
 // A worker under a row that is not yes cannot carry it out, so no try is spent on it.
@@ -2079,8 +2082,10 @@ export function reviewFix(t, review, opts = {}) {
   const blind = done.some((x) => isReviewTry(x) && !quoted(x) && x.head === review.head);
   const checks = reviewChecks(review.body);
   // The places of the gaps a try is sent, for its brief alone, with config §3b "Review: gap place lists"
-  // on (opts.gapPlaces): no try's record keeps them (pass/shared.mjs fixTryQuote).
-  const listsOf = (gaps) => (opts.gapPlaces && gaps.length ? gapLists(review.body, gaps) : null);
+  // on (opts.gapPlaces): no try's record keeps them (pass/shared.mjs fixTryQuote). Where the verdict counts
+  // more gaps for code than the body lists, the worker is told to read the rest.
+  const unlistedGaps = codeGaps > allGaps.filter((g) => !persons(g)).length + taken.length;
+  const listsOf = (gaps) => (opts.gapPlaces && (gaps.length || unlistedGaps) ? gapLists(review.body, gaps, unlistedGaps) : null);
   // Once the review fix tries are spent, one fresh-context worker diagnoses why before the person gets
   // the PR (diagnosisFix): once per PR, and after it the PR is stuck as before, saying it ran.
   const diagnosed = diagnosedIn(done);
@@ -2598,7 +2603,7 @@ export function stuckFindings(why) {
 // (desk-needs-you `fix`), marked `person`: not one of the pass's tries, so the review of its new head
 // that still lists one goes back to the person; numbered as the last of the tries made, for the views
 // that show a try's number. null for a reason that is not a review's, or quotes no finding.
-// `places` as gapPlacesAt gives them, with `accepted`, the gaps the person accepted: the gaps the review
+// `places` as gap-places.mjs gapPlacesAt gives them, with `accepted`, the gaps the person accepted: the gaps the review
 // left code to close then go with the try as gaps, each with its places (gapsBeside).
 export function personReviewFix(t, { pr, head, why, places = null }) {
   const findings = stuckFindings(why);
@@ -2607,7 +2612,8 @@ export function personReviewFix(t, { pr, head, why, places = null }) {
 }
 // Whether a review stuck reason counts gaps among what is open (reviewFix's `what`: `1 P1, 2 gaps`): it
 // counts only those code can close.
-const countsGaps = (why) => /^review not clean\b/.test(String(why ?? '')) && /\b\d+ gaps?\b/.test(String(why).split(' — ')[0]);
+const gapsInReason = (why) => (/^review not clean\b/.test(String(why ?? '')) ? Number(/\b(\d+) gaps?\b/.exec(String(why).split(' — ')[0])?.[1] ?? 0) : 0);
+const countsGaps = (why) => gapsInReason(why) > 0;
 // A stuck reason quotes such gaps after its last finding with nothing to tell them from its text, so that
 // finding is cut where the first one starts: by the gaps the review `body` lists or, with no body read, at
 // the first criterion label an item opens with. -> { findings, gaps?, gaps_untried?, gap_lists? }: `gaps`
@@ -2625,9 +2631,11 @@ function gapsBeside(why, findings, { body, accepted = [] }) {
   const gaps = !all.length ? (named ? named.split(LABELLED) : [])
     : all.filter((g) => !accepted.includes(g)).flatMap((g) => (personsCall(g) ? (named.includes(answered(g)) ? [answered(g)] : []) : String(why).includes(`PERSON'S CALL · ${g}`) ? [] : [g]));
   const untried = all.length ? gaps.filter((g) => !named.includes(g)) : [];
-  const lists = gaps.length ? gapLists(body, gaps) : all.length ? null : [{ unread: true }];
+  // Gaps left for code that are not among these: the reason counts them, or the verdict does past the body's list.
+  const more = !all.length ? !gaps.length || gapsInReason(why) > gaps.length : gapsCounted(body) > all.length;
+  const lists = gapLists(body, gaps, more);
   return { findings: [...findings.slice(0, -1), { ...last, text: last.text.slice(0, at) }],
-    ...(gaps.length ? { gaps } : {}), ...(untried.length ? { gaps_untried: untried } : {}), ...(lists ? { gap_lists: lists } : {}) };
+    ...(gaps.length ? { gaps } : {}), ...(untried.length ? { gaps_untried: untried } : {}), ...(lists.length ? { gap_lists: lists } : {}) };
 }
 
 // A review feedback stuck reason's findings as the feedback fix the person sends back for one more try
@@ -3551,7 +3559,7 @@ export const gapListLines = (lists, where, { quote = false, call = null } = {}) 
     'So work through every place listed, then run the search again for any it missed.', '',
   ...lists.flatMap((x) => (x.places
     ? [`- ${x.gap}, searched with: ${x.search}`, ...x.places.map((p) => `  - ${p}`)]
-    : [`- ${x.unread ? 'The review\'s gaps could not be read when this try was made, so read them first in desk\'s newest review on the PR (gh pr view --json reviews), its places line included' : `${x.gap}: the review gave no list`}. Before you change any code, search for every place the criterion covers and list them, then work through that list.`])),
+    : [`- ${x.unread ? `The review's ${lists.length > 1 ? 'other gaps' : 'gaps'} could not be read when this try was made, so read them first in desk's newest review on the PR (gh pr view --json reviews), its places line included` : `${x.gap}: the review gave no list`}. Before you change any code, search for every place the criterion covers and list them, then work through that list.`])),
   '', `When you finish, say for each place, listed or found by you, whether you fixed it or why it does not apply, ${where}.`, '',
 ] : []);
 const SAID = 'in the said= field of your AUTOPILOT_DONE line';
@@ -3725,13 +3733,12 @@ export function fixBrief(t, review = null) {
       lines.push(DISPUTE_LINE, '');
     }
     if (f.upheld?.length) lines.push(...upheldLines(f.upheld), '');
-    if (f.gaps?.length) {
+    if (f.gaps?.length || f.gap_lists?.some((x) => x.unread)) {
       lines.push('Close each requirement gap it lists. Config §3 autopilot-judgement is yes, so an engineering call a gap needs is yours to make: change the code so the criterion holds, or, where the code should stand as it is, say why. ' +
         'Log each call with an AUTOPILOT_DECISION line, list it under Decisions taken in the PR body (desk-pr), and comment it on the ticket (worker contract Stage 8). ' +
         'A call that leaves the code as it is still needs a new head for the fresh review to read it: commit it on its own with git commit --allow-empty, the call and its reason as the message. ' +
         'A gap that needs a product ruling or another person\'s, as the worker contract\'s Ask or take sorts it (an ask category such as a fact only the person holds, a call you have no recommendation for, or one a person has already ruled on the ticket), is not yours: park with that question (AUTOPILOT_PARK).', '');
-      for (const g of f.gaps) lines.push(`- Gap: ${g}`);
-      lines.push('');
+      if (f.gaps?.length) lines.push(...f.gaps.map((g) => `- Gap: ${g}`), '');
     }
     if (f.taken?.length) {
       lines.push('The review marks these requirement gaps as the person\'s call and recommends how to settle each. Config §3 autopilot-judgement is yes and none reads as an ask category, so the recommendation is the answer: carry out each one as written. ' +
