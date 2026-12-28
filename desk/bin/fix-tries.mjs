@@ -1178,7 +1178,8 @@ const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), wh
 // t: the queue ticket. s: its pr_status. ctx: { repo, base, required, advisory, stateChecks (§4 State
 // checks, parsed: never sent to a fix worker nor waited on for reruns), operator, builds and
 // premerge (§4 Checks workers can't fix, Check builds and Pre-merge steps, parsed), steps(check) ->
-// the step names its run failed at, reruns(name) -> reruns tried at s.head, cooledDown (the last rerun
+// the step names its run failed at, reruns(name) -> reruns tried at s.head, rerunSkipped(name) -> its second
+// rerun was skipped there, cooledDown (the last rerun
 // has had its gap to report), rerunsRun (false: no merge driver the grant covers runs, nor a supervisor
 // to start one, or §3 ci-rerun is not yes, so nothing reruns a red check and no try waits for reruns), waived(names) -> the driver merges past these as known flaky checks,
 // conflictFiles() -> [file] | null, baseRead (failure-class.mjs baseSplit's reads, which the pass
@@ -1287,7 +1288,9 @@ export function fixCall(t, s, ctx) {
     };
     // Nor on a red the driver found no rerun can change, which it never reruns (noRerunAt).
     const fixedRed = mine.length > 0 && mine.every((f) => noRerunAt(t, s.head).has(f.name));
-    if (!fixedRed && !releasedIn(t, s.head, base) && ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
+    // A check whose second rerun was skipped at this head (ctx.rerunSkipped, second-rerun.mjs) has none left.
+    const rerunLeft = (f) => !ctx.rerunSkipped?.(f.name) && (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX;
+    if (!fixedRed && !releasedIn(t, s.head, base) && ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some(rerunLeft))) {
       const c = setupRerun(mine);
       if (!noTryLeft) return c ? { call: 'wait', setup: true, why: c.why } : null;
       waiting = true;
@@ -1302,6 +1305,7 @@ export function fixCall(t, s, ctx) {
     const sync = redSync(t, s, ctx, base?.mine ?? mine);
     if (sync) return waiting && sync.call === 'requeue' ? settling(s.head) : withRecord(sync, base?.record);
     fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base, s.checks, ctx);
+    if (mine.some((f) => ctx.rerunSkipped?.(f.name))) fix = { ...fix, rerun_skipped: true };
     if (fixedRed) {
       const lines = withLines(base?.mine ?? mine, s.checks).flatMap((f) => f.lines.map((line) => ({ name: f.name, line })));
       fix = { ...fix, no_rerun: true, ...(lines.length ? { lines } : {}) };
@@ -1384,7 +1388,7 @@ const completedOf = (x) => Date.parse(x?.completed ?? x?.completedAt ?? '');
 const RESULT_LINE = /^[^:]{1,80}:\s*(?:failure|failed|cancelled|timed_out|action_required|startup_failure)\.?$/i;
 const RECOVERED_LINE = /\bflaked\b|\bthen passed\b|\bpassed (?:its|on) (?:retry|re-?run)\b/i;
 // A line that only reports: a job's or a step's result, or something that failed and then passed its retry.
-const reportsOnly = (l) => RESULT_LINE.test(String(l).trim()) || RECOVERED_LINE.test(String(l));
+export const reportsOnly = (l) => RESULT_LINE.test(String(l).trim()) || RECOVERED_LINE.test(String(l));
 export function outageSource(c, checks) {
   if (c?.runId == null) return c;
   const start = startedOf(c);
@@ -3655,7 +3659,7 @@ export function fixBrief(t, review = null) {
   } else {
     lines.push(f.draft
       ? `Your PR #${f.pr} is a draft on this branch, and these checks are red at ${String(f.head).slice(0, 12)}, so it cannot leave draft:`
-      : `Your PR #${f.pr} is open and out of draft on this branch, and these checks are ${f.no_rerun ? `red at ${String(f.head).slice(0, 12)} on a check of your branch against its base, which no rerun changes` : `still red at ${String(f.head).slice(0, 12)} after the merge driver's two reruns`}:`, '');
+      : `Your PR #${f.pr} is open and out of draft on this branch, and these checks are ${f.no_rerun ? `red at ${String(f.head).slice(0, 12)} on a check of your branch against its base, which no rerun changes` : `still red at ${String(f.head).slice(0, 12)} after ${f.rerun_skipped ? "the merge driver's rerun, which failed the same way as the first run, so it made no second" : "the merge driver's two reruns"}`}:`, '');
     const listed = (c) => (c.required === true ? ' (in §4 Required checks)'
       : c.extra ? ' (in §4 Merge extra checks)'
       : c.required === false ? ' (not in §4 Required checks: it holds the PR only because §4 Advisory checks does not name it either. If your fix try does not clear it, it goes to the person as a config question rather than to another try)' : '');
