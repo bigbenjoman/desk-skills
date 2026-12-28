@@ -440,10 +440,11 @@ for (const [parent, child] of [
   }
 }
 
-// DS-1418: both parts of a split suite claim its modules and its file, so a pull request reaching either part runs both.
-t('DS-1418 both intake suites claim desk/bin/intake.mjs and tests/test_intake.sh', ['desk/bin/intake.mjs', 'tests/test_intake.sh'].map((p) => ['test_intake.sh', 'test_intake_features.sh'].filter((s) => real.claims.get(p)?.has(s) || `tests/${s}` === p)), [['test_intake.sh', 'test_intake_features.sh'], ['test_intake.sh', 'test_intake_features.sh']]);
+// DS-1418: every part of a split suite claims its modules and its file, so a pull request reaching one part runs them all.
+const INTAKE_PARTS = ['test_intake.sh', 'test_intake_admit.sh', 'test_intake_features.sh'];
+t('DS-1418 every intake suite claims desk/bin/intake.mjs and tests/test_intake.sh', ['desk/bin/intake.mjs', 'tests/test_intake.sh'].map((p) => INTAKE_PARTS.filter((s) => real.claims.get(p)?.has(s) || `tests/${s}` === p)), [INTAKE_PARTS, INTAKE_PARTS]);
 t('DS-1418 both needs-you suites claim desk/bin/needs-you.mjs, and editing test_needs_you.mjs runs both', [['test_needs_you.mjs', 'test_needs_you_part2.mjs'].filter((s) => real.claims.get('desk/bin/needs-you.mjs')?.has(s)), ['test_needs_you.mjs', 'test_needs_you_part2.mjs'].filter((s) => decide(M('tests/test_needs_you.mjs'), real).suites.includes(s))], [['test_needs_you.mjs', 'test_needs_you_part2.mjs'], ['test_needs_you.mjs', 'test_needs_you_part2.mjs']]);
-t('DS-1418 editing a part-2 case of test_intake.sh runs both intake suites', ['test_intake.sh', 'test_intake_features.sh'].filter((s) => decide(M('tests/test_intake.sh'), real).suites.includes(s)), ['test_intake.sh', 'test_intake_features.sh']);
+t('DS-1418 editing a case of any part of test_intake.sh runs every intake suite', INTAKE_PARTS.filter((s) => decide(M('tests/test_intake.sh'), real).suites.includes(s)), INTAKE_PARTS);
 // A suite that walks the repo tree must say what it reads with a covers: line, or what it reads is unclaimed.
 const walks = /\b(readdirSync|readdir|walk|markdownFiles)\s*\(\s*(\[?\s*join\(\s*(root|R|ROOT|SRC)\b|refs\b|skill\b)|git ls-files/;
 const uncovered = real.suites.filter((s) => !ALWAYS.includes(s.file) && !s.importsOnly && !s.covers.length && walks.test(readFileSync(join(R, 'tests', s.file), 'utf8'))).map((s) => s.file);

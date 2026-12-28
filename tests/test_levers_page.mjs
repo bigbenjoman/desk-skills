@@ -6,12 +6,14 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { scratch } from './scratch.mjs';
+import { shippedFrom } from './shipped-fixture.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 const j = (v) => JSON.stringify(v);
 process.env.HOME = scratch('levers-page-home-');
 const V = await import('../desk/bin/levers-view.mjs');
 const P = await import('../desk/bin/levers-page.mjs');
+const { REGISTRY } = await import('../desk/bin/lever-registry.mjs');
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -60,7 +62,7 @@ function machine({ repos = REPOS, files = {}, now }) {
   }
   w(join(root, DS, 'phase0-baseline-2026-11-13.txt'), BASELINE);
   for (const [p, body] of Object.entries(files)) w(join(root, p), body);
-  return { root, configRoot, base };
+  return { root, configRoot, base, shippedInputs: shippedFrom(files) };
 }
 
 // Today: no repo on auto, preflight pinned by hand in desk-skills, nothing evaluated.
@@ -235,7 +237,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const lc = sec(h, 'lc');
   t('AC3 the last 5 changes', `${lc.includes('<h2 id="lc">Last 5 changes</h2>')} ${count(lc, /<a class="li" href="changes(-\d+)?\.html#change-/g)}`, 'true 5');
   t('AC3 How desk decides, folded', /<details class="fold" id="how-h"><summary>.*How desk decides/.test(h) && !/<details class="fold" id="how-h" open/.test(h), true);
-  t('AC3 and it keeps the rule', h.includes('desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse'), true);
+  t('AC3 and it keeps the rule', h.includes('desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse'), true);
 }
 
 // AC4: a metric over its limit leads the verdict.
@@ -390,24 +392,27 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
     location: 'local', tokens: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, starts: 2, denials: 1, fix_tries: 0, start_records: [{ at: at(d) }], ...o });
   const merged = [
     tk('DS-1', 9, { cost: 10 }), tk('DS-2', 10, { cost: 12 }), tk('DS-3', 11, { cost: 14 }),
-    // A cloud ticket with its usage captured: counted, but not in cost.
+    // A cloud ticket with its usage captured: counted, but not in cost. Each ticket after it is out of cost and
+    // tokens alone.
     tk('DS-4', 11, { location: 'cloud', cost: 0, cost_complete: false, input: 0, tokens: { input: 1_000_000, output: 1, cache_read: 2_000_000, cache_write: 0 } }),
-    // A cloud ticket whose usage was never captured: left out.
+    // A cloud ticket whose usage was never captured.
     tk('DS-5', 11, { location: 'cloud', cost: 0, cost_complete: false, input: 0, tokens: { input: null, output: null, cache_read: null, cache_write: null } }),
-    // A local ticket whose cost was not fully read: left out, and said so.
-    tk('DS-6', 11, { cost: 3, cost_complete: false }),
+    // A local ticket whose cost was not fully read, its fix tries and time still counted.
+    tk('DS-6', 11, { cost: 3, cost_complete: false, fix_tries: 3 }),
   ];
+  const shippedInputs = (r) => ({ rows: r.slug === DS ? merged : [], admissions: r.slug === DS ? merged.length : 0, gaps: [], errors: [] });
   const m = machine({ now: NOW1 });
-  const v = V.buildView({ ...m, now: NOW1, tz: 'UTC', generatedAt: NOW1, measuredInputs: (r) => (r.slug === DS ? merged : []) });
+  const v = V.buildView({ ...m, now: NOW1, tz: 'UTC', generatedAt: NOW1, shippedInputs });
   const h = mainOf(P.renderPages(v)['index.html']);
   const tile = (title) => new RegExp(`<span class="lb">${title}</span><span class="v[^"]*">([^<]*)<`).exec(h)?.[1];
   t('DS-1493 AC1 cost per ticket: the local tickets with their cost', tile('Cost per ticket'), '$12.00');
   t('DS-1493 AC1 tokens per ticket: the captured cloud ticket counted', tile('Tokens per ticket'), '16.5M');
-  t('DS-1493 AC1 fix tries per ticket', tile('Fix tries per ticket'), '0.00');
+  t('DS-2033 AC8 fix tries per ticket: the ticket with an incomplete cost counted', tile('Fix tries per ticket'), '0.50');
   t('DS-1493 AC1 time per ticket', tile('Time per ticket'), '24.0h');
   t('DS-1493 AC1 the chart draws the days with tickets', count(/<section class="card chart"[^]*?<\/section>/.exec(h)?.[0] ?? '', /<circle [^>]*class="pt"/g) > 0, true);
-  t('DS-1493 AC1 named as not a trial, the pinned lever and both kinds of cloud ticket', /<div class="inote"><svg[^]*?<\/svg><span>([^<]*)<\/span><\/div>/.exec(h)?.[1],
-    'Not a trial: these figures are every ticket merged in the last 180 days, with preflight on by hand in desk-skills. 1 cloud ticket counts in every figure but cost: a cloud session reports no cost. 1 cloud ticket is left out of every figure: its usage is unknown. 1 other ticket is left out of every figure: desk couldn’t read its full cost, or it ran with other levers than desk set.');
+  t('DS-1493 AC1 named as not a trial, the pinned lever, and what cost and tokens each leave out', /<div class="inote"><svg[^]*?<\/svg><span>([^<]*)<\/span><\/div>/.exec(h)?.[1],
+    'Not a trial: these figures are every ticket merged in the last 180 days, with preflight on by hand in desk-skills. Cost per ticket leaves out 3 of 6 tickets: 1 that ran in the cloud with no usage captured; 1 that ran in the cloud, which reports no cost; 1 whose cost desk couldn’t read in full. Tokens per ticket leaves out 2 of 6 tickets: 1 that ran in the cloud with no usage captured; 1 whose runs desk couldn’t read in full.');
+  t('DS-2033 AC8 the cost tile says how many it leaves out', /3 tickets since 9 Nov, 3 left out/.test(h), true);
   const names = v.repos.map((r) => r.name);
   const rowAt = { 'desk-skills': `${join(m.configRoot, 'repos', DS, 'config.md')}:11`, 'ai-agents': `${join(m.configRoot, 'repos', 'acme__ai-agents', 'config.md')}:11`, 'studia-web': join(m.configRoot, 'repos', 'acme__studia-web', 'config.md') };
   const at3 = names.map((n) => rowAt[n]);
@@ -419,17 +424,54 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
   t('DS-1493 AC2 no more "once a repo is set to auto"', h.includes('set to auto'), false);
   // A problem the verdict names, and a result desk can't read, stay on the start card.
   const card = (view) => /<section class="verdict"[^]*?<\/section>/.exec(mainOf(P.renderPages(view)['index.html']))?.[0] ?? '';
-  const breached = card({ ...v, panels: { ...v.panels, guardrails: { ...v.panels.guardrails, rows: [{ status: 'breached', lever: 'preflight', repo: 'desk-skills', name: 'parks' }] } } });
+  // No fix tries here: DS-6's put that figure over its limit, which the card would name first.
+  const calm = V.buildView({ ...m, now: NOW1, tz: 'UTC', generatedAt: NOW1, shippedInputs: (r) => { const s = shippedInputs(r); return { ...s, rows: s.rows.map((x) => ({ ...x, fix_tries: 0 })) }; } });
+  const breached = card({ ...calm, panels: { ...calm.panels, guardrails: { ...calm.panels.guardrails, rows: [{ status: 'breached', lever: 'preflight', repo: 'desk-skills', name: 'parks' }] } } });
   t('DS-1493 a breached check an earlier trial left: badge, words and the setting on the start card',
     `${breached.includes('A check over its limit')} ${/<p>The [^<]* check on preflight in desk-skills went over its limit\./.test(breached)} ${breached.includes('No lever trial is running')}`, 'true true true');
   const broken = card({ ...v, line: { ...v.line, state: 'broken', error: { file: '/x/lever-evals.jsonl', line: 3 } } });
   t('DS-1493 a result desk can’t read: the start card still leads, naming the file', `${broken.includes('No lever trial is running')} ${broken.includes('lever-evals.jsonl</span> can’t be read')}`, 'true true');
   // Evidence an earlier trial left, with no repo on auto now: the measured tickets, still not a trial.
-  const leftover = V.buildView({ ...machine({ now: NOW2, files: sixFiles }), now: NOW2, tz: 'UTC', generatedAt: NOW2, measuredInputs: (r) => (r.slug === DS ? merged : []) });
+  const leftover = V.buildView({ ...machine({ now: NOW2, files: sixFiles }), now: NOW2, tz: 'UTC', generatedAt: NOW2, shippedInputs });
   t('DS-1493 evidence on record, no repo on auto: the figures are the measured tickets', `${leftover.panels.trends.measured?.days} ${leftover.panels.trends.metrics.cost.counts.to_date}`, '180 3');
-  // A repo on auto keeps the trial figures alone.
-  const auto = V.buildView({ ...machine({ repos: autoRepos, now: NOW2, files: sixFiles }), now: NOW2, tz: 'UTC', generatedAt: NOW2, measuredInputs: () => { throw new Error('read with a repo on auto'); } });
-  t('DS-1493 a repo on auto: trends read the evaluations’ evidence, not every merged ticket', `${auto.panels.trends.measured ?? 'none'} ${auto.panels.trends.metrics.cost.counts.to_date}`, `none ${six.panels.trends.metrics.cost.counts.to_date}`);
+  // A repo on auto reads the same merged tickets, never its evidence; it is no longer said not to be a trial.
+  const auto = V.buildView({ ...machine({ repos: autoRepos, now: NOW2, files: sixFiles }), now: NOW2, tz: 'UTC', generatedAt: NOW2, shippedInputs });
+  t('DS-2033 AC1 a repo on auto: the same merged tickets, not the evaluations’ evidence', `${auto.panels.trends.measured ?? 'none'} ${j(auto.panels.trends.metrics) === j(leftover.panels.trends.metrics)}`, 'none true');
+  // One repo's records can't be read: the page says so and draws the rest.
+  const torn = V.buildView({ ...m, now: NOW1, tz: 'UTC', generatedAt: NOW1, shippedInputs: (r) => { if (r.slug !== DS) throw new Error('its queue is torn'); return shippedInputs(r); } });
+  t('DS-2033 a repo whose records can’t be read is named, and the others are still drawn', `${torn.panels.trends.errors?.length} ${torn.panels.trends.metrics.cost.counts.to_date}`, '2 3');
+}
+
+// DS-2033 AC2: the Trends page's repo control, beside the time range and drawn as it is, opens a page of one
+// repo's figures; the machine's own usage figures are only on the page of every repo.
+{
+  const AI = 'acme__ai-agents';
+  const files = { ...sixFiles, [`${AI}/levers-evidence/evl_1.jsonl`]: jsonl(rows.slice(0, 9).map((r, i) => ({ ...r, slug: AI, key: `AI-${i + 1}`, cost: 40 }))) };
+  const v = V.buildView({ ...machine({ repos: autoRepos, now: NOW2, files }), now: NOW2, tz: 'UTC', generatedAt: NOW2, changeLogs });
+  const pages = P.renderPages(v);
+  const control = (h) => /<div class="rng lg"[^>]*>.*?<\/div><nav class="rng lg repos" aria-label="Repo">(.*?)<\/nav>/.exec(h)?.[1] ?? '';
+  const links = (h) => [...control(h).matchAll(/<a href="([^"]+)"[^>]*?( aria-current="page")?>([^<]+)<\/a>/g)].map((m) => `${m[3]}>${m[1]}${m[2] ? '*' : ''}`);
+  const names = v.repos.map((r) => r.name);
+  t('DS-2033 AC2 the control sits beside the time range, every repo first and chosen', j(links(pages['trends.html'])), j(['All repos>trends.html*', ...names.map((n) => `${n}>trends-${n}.html`)]));
+  t('DS-2033 AC2 on one repo’s page, that repo is chosen', links(pages['trends-ai-agents.html']).filter((x) => x.endsWith('*')).join(), 'ai-agents>trends-ai-agents.html*');
+  const cell = (h, k) => sec(h, `t-${k}`).split('This month</span><span class="cv')[1]?.split('>')[1]?.split('<')[0];
+  const ai = pages['trends-ai-agents.html'];
+  t('DS-2033 AC2 its charts are its own, named', `${sec(ai, 't-cost').includes('<span class="sub">ai-agents</span>')} ${sec(ai, 't-cost').includes('aria-label="Cost per ticket in ai-agents: ')} ${sec(ai, 't-cost').includes('Before levers</span><span class="cv muted">—')}`, 'true true true');
+  t('DS-2033 AC2 a month with none of its merges shows no figure, where every repo’s shows one', `${cell(ai, 'cost')} ${/^\$/.test(cell(pages['trends.html'], 'cost'))}`, '— true');
+  t('DS-2033 AC2 its charts mark no other repo’s change', `${/Worker change/.test(mainOf(ai))} ${/Worker change/.test(mainOf(pages['trends-desk-skills.html']))}`, 'false true');
+  const cards = (h) => ['t-idle', 't-hold', 't-person', 't-allow', 't-qtrend', 't-qticket', 't-qcal', 't-qout'].filter((id) => sec(h, id));
+  t('DS-2033 AC2 the calibration and the use not explained are the machine’s, so only on every repo’s page', j([cards(pages['trends.html']).length, cards(ai)]), j([8, ['t-idle', 't-hold', 't-person', 't-allow', 't-qtrend', 't-qticket']]));
+  t('DS-2033 AC2 the idle hours are its row alone', j([...sec(ai, 't-idle').matchAll(/<th scope="row">([^<]+)</g)].map((m) => m[1])), '["ai-agents"]');
+  t('DS-2033 AC2 each section under the charts names it', count(mainOf(ai), /<span class="sub">ai-agents alone[.,]/g), 3);
+  const r = run(ai, { store: { 'desk-levers-range': 'wbr' } });
+  t('DS-2033 the time range kept from another page is the one a repo’s page opens on', r.views.every((x) => x.hidden === (x.attrs['data-range-view'] !== 'wbr')), true);
+  const dir = scratch('levers-page-repos-');
+  w(join(dir, 'view.json'), JSON.stringify(v));
+  w(join(dir, 'trends-gone.html'), 'old');
+  V.render({ dir });
+  t('DS-2033 a repo no longer set up loses its page', `${existsSync(join(dir, 'trends-gone.html'))} ${existsSync(join(dir, 'trends-ai-agents.html'))}`, 'false true');
+  const alone = V.buildView({ ...machine({ repos: [autoRepos[0]], now: NOW2, files: sixFiles }), now: NOW2, tz: 'UTC', generatedAt: NOW2 });
+  t('DS-2033 with one repo set up there is nothing to pick', control(P.renderPages(alone)['trends.html']), '');
 }
 
 // AC8: an old anchor lands on the page that now holds it.
@@ -691,6 +733,20 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('DS-1437 AC7 no other lever page has the table', Object.entries(pages).filter(([f, h]) => f !== 'lever-start-text.html' && h.includes('id="start-text-h"')).length, 0);
 }
 {
+  // A lever with no minimum saving registered says it cannot be adopted, tested here or not.
+  const line = 'No minimum saving is set for this lever, so it can’t be adopted until one is.';
+  const unset = Object.values(REGISTRY).filter((l) => l.mechanism.minimum == null).map((l) => `lever-${l.name}.html`).sort();
+  const saying = (pages) => Object.entries(pages).filter(([f, h]) => f.startsWith('lever-') && mainOf(h).includes(line)).map(([f]) => f).sort();
+  t('DS-2060 AC6 each lever with no minimum says so on its page, and no other does', [saying(pSix).join(' ') === unset.join(' '), saying(pToday).join(' ') === unset.join(' '), unset.includes('lever-failure-class.html'), unset.includes('lever-memory.html')].join(' '), 'true true true false');
+}
+{
+  const time = { ratio: 1.4, lo90: 0.98, hi90: 1.9, hours: { on: 8.4, off: 6 }, n: { on: 34, off: 33 }, scope: 'repo' };
+  const noteOf = (o) => /<span class="lb">Time per ticket<\/span>[^]*?<span class="note">([^<]*)<\/span>/.exec(P.renderPages(withEval({ ...ev('failure-class', { state: 'trial', on: 34, off: 33 }), time: { ...time, ...o } }))['lever-failure-class.html'])?.[1];
+  t('DS-2060 AC2 on the balanced test a lever\'s time says whether it is likely too slow, and on the current one nothing more',
+    j([{ margin: 1.25, test: 'balanced', p_slower: 0.93 }, { margin: 1.25, test: 'balanced', p_slower: 0.4 }, { margin: 1.05 }].map(noteOf)),
+    j(['40% slower with it on · likely over 25% slower', '40% slower with it on · not shown to be over 25% slower', '40% slower with it on']));
+}
+{
   // DS-1453 AC10: each check shows its sequential statistic against its boundary.
   const built = withEval(ev('failure-class', { state: 'trial', on: 34, off: 33, guardrails: [
     { name: 'ci-reds', est: 1.6, lo90: 1.1, hi90: 2.4, margin: 1.25, p_worse: 0.9, sprt: { rule: 'sprt', statistic: 3.41, boundary: 4.09, crossed: false } },
@@ -751,12 +807,26 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   };
   const want = j([`off|Leave it ended|Codex and review-reuse stay on, each alone, in desk-skills.|levers decide desk-skills ${KEY} off`,
     `trial|Test it again|Starts a new trial of codex and review-reuse together in desk-skills.|levers decide desk-skills ${KEY} trial`]);
-  t('DS-1084 the codex page shows the pair\'s two choices, each with its command', j(cardsOn('lever-codex.html', 'codex')), want);
-  t('DS-1084 the review-reuse page shows them too', j(cardsOn('lever-review-reuse.html', 'review-reuse')), want);
+  t('DS-1084 the codex page shows the pair\'s two choices, each with its command', j(cardsOn('lever-codex.html', 'codex-review-reuse')), want);
+  t('DS-1084 the review-reuse page shows them too', j(cardsOn('lever-review-reuse.html', 'codex-review-reuse')), want);
   const ask = mainOf(pages['index.html']).split('<ul class="asks">')[1]?.split('</ul>')[0] ?? '';
   t('DS-1084 AC5 the Overview line gives both commands', [ask.includes(`<code class="mono">levers decide desk-skills ${KEY} off</code> or <code class="mono">levers decide desk-skills ${KEY} trial</code>`), ask.includes('needs-you list')].join(' '), 'true false');
-  t('DS-1084 AC5 and links the codex page\'s decision', ask.includes('href="lever-codex.html#decide-codex-desk-skills"'), true);
+  t('DS-1084 AC5 and links the pair\'s decision on the codex page', ask.includes('href="lever-codex.html#decide-codex-review-reuse-desk-skills"'), true);
+  // DS-2035 AC3: beside each lever's own card the pair keeps its own, each linked to its own panel.
+  const own = ['codex', 'review-reuse'].map((lever) => ({ kind: 'lever', repo: 'desk-skills', lever, text: `${lever} asks`, command: 'needs-you list desk-skills', choices: [{ choice: 'off', command: `levers decide desk-skills ${lever} off` }] }));
+  paired.panels.waiting.items.push(...own);
+  const all = P.renderPages(paired);
+  const links = [...mainOf(all['index.html']).split('<ul class="asks">')[1].split('</ul>')[0].matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+  t('DS-2035 AC3 a pair and its two levers are three cards', j(links), j(['lever-codex.html#decide-codex-review-reuse-desk-skills', 'lever-codex.html#decide-codex-desk-skills', 'lever-review-reuse.html#decide-review-reuse-desk-skills']));
+  t('DS-2035 AC3 and each link lands on one panel', links.every((l) => { const [f, id] = l.split('#'); return count(all[f], new RegExp(`id="${id}"`, 'g')) === 1; }), true);
 }
+// DS-2035 AC2: a stopped arm's choice reads as clearing it, not as a value to set the lever to.
+t('DS-2035 AC2 a clear choice says what it does', j(P.choiceWords('worker-model', { repo: 'desk-skills', baseline: 'config' }, 'clear sonnet')),
+  j({ title: 'Clear sonnet', does: 'New tickets in desk-skills can run on sonnet again, its checks counted from now. Any other stopped arm stays stopped.' }));
+// Triage's model picks a repo's lanes, so its choices never say every ticket runs on it.
+t('triage-model’s choices are about lanes', j(['config', 'sonnet'].map((c) => P.choiceWords('triage-model', { repo: 'desk-skills', baseline: 'config' }, c))),
+  j([{ title: 'Keep it on config', does: 'Lanes are picked on the usual model in desk-skills. You can set it again whenever you like.' },
+    { title: 'Set it to sonnet', does: 'Lanes in desk-skills are picked on sonnet again, its comparisons counted afresh.' }]));
 
 // Show more hides only its own summary once open, never a nested fold's.
 {

@@ -9,6 +9,8 @@ import { actCodes, coded } from './act_codes.mjs';
 
 const {
   cancelStuck,
+  checkRunnerWait,
+  forgetTries,
   markGateHold,
   outageRerunRun,
   readOutageHold,
@@ -146,6 +148,39 @@ const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1'
   const no = fakeCtx({ sh: () => ({ ok: false, out: 'refused' }) });
   cancelStuck(no.ctx, ticket(), 701, HEAD, { runs: ['7'], checks: ['tests'], why: 'w' }, {});
   t('DS-1267 AC5 a refused cancel is not', j(no.log.wrote), j([]));
+}
+
+// DS-2012: a check's job read against the repo's runners, and the tries spent while one was offline dropped.
+{
+  const read = (labels, status, runners) => {
+    const { ctx, log } = fakeCtx({ sh: (cmd, args) => (args[1].includes('/actions/jobs/') ? { ok: true, out: JSON.stringify({ status, labels, created_at: AT, runner_name: '' }) } : runners) });
+    ctx.E.cacheDir = () => scratch('undraft-offline-wait-');
+    ctx.cached = (_key, get) => get();
+    return { wait: checkRunnerWait(ctx, { jobId: '78' }), calls: log.sh.length };
+  };
+  const runners = (status) => ({ ok: true, out: JSON.stringify({ runners: [{ name: 'vera-1', status, labels: [{ name: 'self-hosted' }, { name: 'VERA' }] }] }) });
+  const vera = { labels: 'self-hosted, vera', since: AT };
+  t('DS-2012 a cancelled job no online runner takes is offline', j(read(['self-hosted', 'vera'], 'completed', runners('offline')).wait), j({ ...vera, offline: true, registered: true, ran: false }));
+  t('DS-2012 one whose runner is back is not', j(read(['self-hosted', 'vera'], 'completed', runners('online')).wait), j({ ...vera, offline: false, registered: true, ran: false }));
+  {
+    // Kept while it was queued, the job is read again once its check has ended.
+    let n = 0;
+    const { ctx } = fakeCtx({ sh: (cmd, args) => (args[1].includes('/actions/jobs/') ? { ok: true, out: JSON.stringify({ status: n++ ? 'completed' : 'queued', labels: ['self-hosted', 'vera'], created_at: AT, runner_name: n > 1 ? 'vera-1' : '' }) } : runners('offline')) });
+    const dir = scratch('undraft-offline-wait-');
+    ctx.E.cacheDir = () => dir;
+    ctx.cached = (_key, get) => get();
+    checkRunnerWait(ctx, { jobId: '78', status: 'queued' });
+    t('DS-2012 a job kept from before its check ended is read again', j([checkRunnerWait(ctx, { jobId: '78', status: 'completed' })?.ran, n]), j([true, 2]));
+  }
+  t('DS-2012 runners that cannot be read say nothing', read(['self-hosted', 'vera'], 'completed', { ok: false, out: 'HTTP 403' }).wait, null);
+  t('DS-2012 a GitHub-hosted job reads no runners', j(read(['ubuntu-latest'], 'completed', runners('offline'))), j({ wait: null, calls: 1 }));
+  const { ctx } = fakeCtx();
+  const file = (kind) => join(ctx.DRIVER_DIR, `${kind}-702-${HEAD}`);
+  mkdirSync(ctx.DRIVER_DIR, { recursive: true });
+  writeFileSync(file('reruns'), 'VERA\ntests\nVERA\n');
+  writeFileSync(file('cancels'), 'VERA\n');
+  forgetTries(ctx, 702, HEAD, ['VERA']);
+  t('DS-2012 only that check\'s tries are dropped, a file not there left so', j([readFileSync(file('reruns'), 'utf8'), readFileSync(file('cancels'), 'utf8'), ctx.out]), j(['tests\n', '', []]));
 }
 
 // DS-1861: each DRAFT line for a step that could not start is the person's on their ticket, and another's,

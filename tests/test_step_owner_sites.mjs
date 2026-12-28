@@ -134,15 +134,16 @@ const PUSHES = {
 const REPO = 'the repo\'s default branch or its production, which no ticket\'s assignee has';
 const ITEMS = {
   'needs-you-checkpoint.mjs': [['checkpointItem(', 'handed on by needs-you.mjs itemOf, through itemFor, its only caller']],
-  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['loginOwnerItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexRefusedItem(', MACHINE], ['triageRouteItem(', MACHINE], ['codexStopItem(', MACHINE]],
+  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['loginOwnerItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexRefusedItem(', MACHINE], ['triageRouteItem(', MACHINE], ['routeHoldItem(', MACHINE],['codexStopItem(', MACHINE]],
   'needs-you-models.mjs': [['newModel(', 'for information: no step'], ['scoresDue(', MACHINE]],
   'needs-you-promotion.mjs': [['promotionItems(', BASE], ['epicReviewItems(', BASE]],
+  'needs-you-runners.mjs': [['runnerItem(', MACHINE]],
   'needs-you-unblock.mjs': [['stopItems(', 'handed on by needs-you.mjs unblockStops, its only caller']],
   'needs-you-uploads.mjs': [['pageItems(', MACHINE], ['faultItems(', MACHINE]],
   'needs-you.mjs': [
     ['unsetItem(', MACHINE], ['gapItem(', MACHINE], ['artifactsItem(', 'only the person\'s own: collect lists one handed to its assignee on its own row'], ['templatesItem(', MACHINE], ['noPrItem(', QUEUE],
     ['planFirstItems(', 'only the person\'s own: planFirstHeld leaves another person\'s to its own row'], ['followItem(', 'handed on by ownedFollow, which makes every one'], ['itemFor(', 'handed on by itemOf, its only caller'],
-    ['prodGateItems(', BASE], ['standingPromotionItems(', REPO], ['baseRedItems(', REPO], ['baseNoCiItems(', REPO], ['repairWaitItems(', REPO], ['offlineRunnerItems(', MACHINE],
+    ['prodGateItems(', BASE], ['standingPromotionItems(', REPO], ['baseRedItems(', REPO], ['baseNoCiItems(', REPO], ['repairWaitItems(', REPO],
     ['duplicateItem(', QUEUE], ['unpromotedItem(', QUEUE], ['reviewerItems(', MACHINE], ['macosWaitItems(', MACHINE], ['leaseTrialItems(', MACHINE], ['proposalItems(', 'the priority of the person\'s own queue'],
     ['ciRedItems(', 'an issue assigned to the person'], ['ticketlessItems(', 'a PR no ticket owns, under the person\'s account'], ['othersPrItems(', 'for information: no step'], ['cloudItems(', MACHINE], ['routedItems(', 'names who it was routed to'],
     ['stalledItems(', QUEUE], ['repoStalledItems(', QUEUE], ['personHoldItems(', MACHINE], ['deadRootItems(', QUEUE],
@@ -174,7 +175,7 @@ const WORDS = {
   'pass/ticketless-prs.mjs': [['no ticket owns it', 'a PR no ticket owns, under the person\'s account']],
   'merge-driver.sh': [["for the person's instruction", 'an instruction the person gave'], ["the person's merge or leave on ask", 'a Dependabot PR no ticket owns']],
   'needs-you.mjs': [
-    ['only you can accept: ', GAPS], ['only you can settle: ', GAPS], ['const yours = [settleYours', GAPS], ['code review left ${yours}', GAPS], ['It also left ${yours}', GAPS],
+    ['only you can accept: ', GAPS], ['only you can settle: ', GAPS], ['const yours = [settleYours', GAPS], ['code review left ${yours}', GAPS], ['It also left ${yours}', GAPS], ['DR.unreadableStuck(', GAPS],
     ["yours = str.endsWith('+yours')", VARIABLE], ['str.length - yours.length', VARIABLE], ['}${yours}`;', VARIABLE], ["? '+yours' : ''", VARIABLE], ['${yours(o)}', VARIABLE],
     ['The queue commands here are yours', QUEUE], ['const ASK_USAGE', 'a command\'s usage'], ['it is yours again once the review', NO_TICKET], ['is yours to merge or close', NO_TICKET],
     ['desk-env subscription set ${r.slug} for you', MACHINE], ['unused for you and shows', MACHINE], ['you put it back to draft', 'a draft the person put back'], ['not yours to queue here', QUEUE], ["['done', 'only you can do this step; once you have", QUEUE],

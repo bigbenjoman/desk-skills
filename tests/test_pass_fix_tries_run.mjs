@@ -347,6 +347,8 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
   t('DS-1834 AC1 the same round is logged once, however many passes read it', j([again2.r, again2.lines.length]), j(['requeued', 0]));
 
   const on = round('on');
+  const relist = fakeCtx({ rounds: 'on' });
+  t('DS-2016 AC1 at on, a relist try answers the review already there, so it is not held', applyFix(relist.ctx, reviewed(), 702, HEAD, { call: 'requeue', fix: { ...again.fix, fresh: true, relist: true } }, { status: PS }), 'requeued');
   const wait = on.log.q.find((x) => String(x[2]).startsWith('round_wait='));
   t('DS-1834 AC2 at on, an unchanged round queues no try', j([on.r, on.log.run, on.log.q.some((x) => String(x[2]).startsWith('fix='))]), j([undefined, [], false]));
   t('DS-1834 AC2 it waits on nobody, naming the three things it watches', j(on.log.waits), j([['rerun', `K-2: PR #702 waits for a change before another review try at ${HEAD.slice(0, 12)}: ${ROUND_WATCH}; its last review try ended ${ENDED} and nothing has changed since`]]));

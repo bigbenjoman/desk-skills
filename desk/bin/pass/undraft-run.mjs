@@ -17,6 +17,10 @@ import {
 } from '../evidence.mjs';
 import { mergeFixRows } from '../config-schema.mjs';
 import { cutText } from '../cut-text.mjs';
+import {
+  cachedJob,
+  jobsCache,
+} from '../gate.mjs';
 import { MISMATCH_WORDS } from '../health.mjs';
 import { isProgress } from '../intake.mjs';
 import {
@@ -24,9 +28,15 @@ import {
   readsRunning,
 } from '../live-read.mjs';
 import {
+  lowered,
+  runnerWait,
+  selfHosted,
+} from '../offline-runners.mjs';
+import {
   unlessFailed,
   unreadFailure,
 } from '../read-cache.mjs';
+import { readInline } from '../review-threads.mjs';
 import { whoseSteps } from '../step-owner.mjs';
 import {
   mergedOnly,
@@ -320,18 +330,42 @@ export function cancelStuck(ctx, t, n, head, c, rec) {
   return refused.length ? { ...rec, why: `${c.why}; the cancel was refused (${refused.join('; ')})` } : rec;
 }
 
-// A review's inline comments as fix-tries.mjs inlineFindings reads them, by the review's GraphQL node
-// id (gh pr view's `id`), as { comments } or { comments: null, error }. The review is on PR `pr` of ticket `key`.
+// Whether check `c`'s job waits on an offline self-hosted runner (offline-runners.mjs runnerWait): its job
+// from the gate's own cache, read again where that was kept before the check ended (its runner may have
+// taken it since), and the repo's runners read once a pass, only for a self-hosted job.
+export function checkRunnerWait(ctx, c) {
+  const read = (args) => { const r = ctx.shOut('gh', args); if (!r.ok) throw new Error(r.out); return r.out; };
+  const jobs = jobsCache(ctx.E.cacheDir);
+  let job = cachedJob(jobs, ctx.GH_REPO, c.jobId, read);
+  if (job && c.status === 'completed' && job.status !== 'completed') job = cachedJob({ get: () => undefined, set: (k, v) => jobs.set(k, v) }, ctx.GH_REPO, c.jobId, read);
+  jobs.save();
+  if (!job || !selfHosted(lowered(job.labels))) return null;
+  return runnerWait(job, ctx.cached('runners', () => {
+    try { return JSON.parse(read(['api', `repos/${ctx.GH_REPO}/actions/runners?per_page=100`])).runners.map((r) => ({ status: r.status, labels: lowered(r.labels) })); } catch { return null; }
+  }));
+}
+// The reruns and cancels tried for `checks` at PR n's head, taken out of the driver's record.
+export function forgetTries(ctx, n, head, checks) {
+  for (const kind of ['reruns', 'reruns-ok', 'cancels']) {
+    const file = join(ctx.DRIVER_DIR, `${kind}-${n}-${head}`);
+    try { writeFileSync(file, readFileSync(file, 'utf8').split('\n').filter((l) => !checks.includes(l)).join('\n')); }
+    catch (e) { if (e.code !== 'ENOENT') ctx.out.push(`undraft: PR #${n}: the tries of ${checks.join(', ')} while its runner was offline could not be cleared (${e.message}), so they still count`); }
+  }
+}
+// The undraft step's handlers for a draft's reruns and cancels, and for the tries of either to drop.
+export const rerunHandlers = (ctx) => ({
+  'rerun-draft': (a) => rerunDraft(ctx, a.t, a.pr, a.head, a.c),
+  'forget-tries': (a) => forgetTries(ctx, a.pr, a.head, a.checks),
+  cancel: (a) => cancelStuck(ctx, a.t, a.pr, a.head, a.c, a.rec),
+});
+
+// A review's inline comments (review-threads.mjs readInline), by the review's GraphQL node id, a failed
+// read recorded as unread. The review is on PR `pr` of ticket `key`.
 export function reviewComments(ctx, id, { key, pr }) {
   if (!id) return { comments: null, error: 'the review has no id' };
-  const query = 'query($id: ID!) { node(id: $id) { ... on PullRequestReview { comments(first: 100) { nodes { path line originalLine body } } } } }';
   return ctx.UNREADS.next({ key, pr, type: 'review-comments' }, (unread) => {
-    const r = ctx.shOut('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `id=${id}`, '--jq', '.data.node.comments.nodes']);
-    let nodes;
-    try { nodes = r.ok ? JSON.parse(r.out) : null; } catch { nodes = null; }
-    if (Array.isArray(nodes)) return { comments: nodes.map((x) => ({ path: x.path, line: x.line ?? x.originalLine ?? null, body: x.body })) };
-    const error = r.ok ? 'gh api graphql returned no comments list' : r.out.split('\n').pop();
-    unread(error);
-    return { comments: null, error };
+    const r = readInline((args) => ctx.shOut('gh', args), id);
+    if (r.error) unread(r.error);
+    return r;
   });
 }

@@ -1470,6 +1470,11 @@ export function shownNames(slugs) {
   const short = slugs.map(shortName);
   return slugs.map((s, i) => (short.filter((n) => n === short[i]).length > 1 ? s.replace('__', '/') : short[i]));
 }
+// A function giving a slug's name as shownNames has it among `slugs`, or without its owner where it is not one of them.
+export function namesAmong(slugs) {
+  const shown = shownNames(slugs);
+  return (slug) => shown[slugs.indexOf(slug)] ?? shortName(slug);
+}
 // The configured repos as the rows desk-q-model.mjs resolveRepo picks from, without reading a queue.
 export function namedRepos(root = deskConfigRoot()) {
   const repos = configuredRepos(root), names = shownNames(repos.map((r) => r.slug));

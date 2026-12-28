@@ -223,6 +223,8 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('a dry run does not put it back', j(types(back({ dry: true }, noDriver))), '["merger","out"]');
   t('AC4 with no person step it stays as it was: nothing is undone', j(types(back({}, { merger: { driver: true }, 'driver-running': true }))), '["merger","driver-running","out"]');
   t('a merge the driver holds is said',j(out({ promotion: { pr: 7, url: 'https://x/7', merge_blocked: 'a merge hold' } }, { merger: { driver: true } })), j(['EPIC PR: #7 is out of draft, but the merge driver holds it: a merge hold. https://x/7']));
+  const noted = (at) => out({ promotion: { pr: 7, url: 'https://x/7', merge_blocked: `approval: "gate" needs approval from a human reviewer at ${at}: a person approves it before desk merges it`, review: { pr: 7, head: 'abc1234def' } } }, { merger: { driver: true }, 'driver-running': true });
+  t('DS-2011 AC5 a note naming a commit the epic PR has moved past is not used', j(['abc1234', 'fff1234'].map((at) => noted(at)[0].includes('the merge driver holds it'))), '[true,false]');
   const approval = { cause: 'others-step', who: 'Chris Anthony', said: 'Its approval is not yours to give.' };
   const causes = (more) => drive(decideEpicPr, epicSnap({ epicPr: { pr: 7, state: 'OPEN', isDraft: false, head: 'abc' }, promotion: { pr: 7, url: 'https://x/7', merge_blocked: 'a merge hold' }, ...more }), { merger: { driver: true } }).actions.filter((a) => a.type === 'report').map((a) => [a.cause, a.line]);
   t('DS-1861 AC1 held for an approval the person cannot give, the epic PR is its reviewer\'s step, and says why', j([causes({ approval }), causes({})[0][0]]),

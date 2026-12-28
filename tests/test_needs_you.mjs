@@ -54,6 +54,8 @@ writeFileSync(join(T, 'bin', 'gh-pr-view'), fakeScript(prView, JSON.stringify(GH
 writeFileSync(join(T, 'bin', 'gh'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(GH_LOG)}\n` +
   `if [ "$1 $2" = "pr view" ]; then exec "$(dirname "$0")/gh-pr-view" "$3"; fi\n` +
   `if [ "$1 $2 $5" = "pr list --state" ]; then f=${JSON.stringify(GH_PRS)}/list-"$6".json; [ -f "$f" ] && cat "$f"; fi\n` +
+  // A review's inline comments: none, but for the review PRR_unread, whose read fails.
+  `if [ "$1 $2" = "api graphql" ]; then case "$*" in *"comments(first: 100)"*PRR_unread*) echo "HTTP 502" >&2; exit 1;; *"comments(first: 100)"*) echo "[]";; esac; fi\n` +
   `if [ "$1 $2" = "pr create" ]; then echo "https://github.com/$4/pull/931"; fi\nexit 0\n`, { mode: 0o755 });
 const onGitHub = (pr, v) => writeFileSync(join(GH_PRS, `${pr}.json`), JSON.stringify(v));
 const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
@@ -621,7 +623,7 @@ put('iota', { port: 3900, beat: 1, supervised: true, tickets: {
 } });
 const iota = N.collect({ word: 'iota' }).items;
 const i1 = iota.find((i) => i.t.key === 'I-1');
-t('DS-323 AC1 a draft with review gaps offers answer first, then done and not-now', `${i1?.need} | ${i1?.actions.map((a) => a[0]).join()}`, 'PR #71 is a draft, and its code review left 2 requirement gaps. Desk could not read the review to quote the gaps, so read them on the PR. Say how to settle them; a worker on the PR carries out your call. | answer,done,resume,not-now');
+t('DS-323 AC1 a draft with review gaps offers answer first, then done and not-now', `${i1?.need} | ${i1?.actions.map((a) => a[0]).join()}`, 'PR #71 is a draft, and its code review left 2 requirement gaps. The review could not be fetched from GitHub to quote the gaps, so desk sends no worker for them: read them on the PR. Say how to settle them; a worker on the PR carries out your call. | answer,done,resume,not-now');
 t('DS-323 AC1 its listed line recommends the answer', here('list', 'iota').out.split('\n').some((l) => l.startsWith('iota I-1 pr') && l.includes('| 1. answer (recommended:')), true);
 const i2 = iota.find((i) => i.t.key === 'I-2');
 t('DS-323 AC3 a draft an older pass recorded as not green, whose only red checks were skipped, says CI does not run on a draft, and to undraft it', i2?.need, 'PR #72 is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; then merge it on GitHub once its checks are green.');
@@ -764,7 +766,7 @@ t('DS-586 AC1 negative: an older round\'s gaps and another login\'s review are n
 t('DS-586 AC2 a gap\'s recommendation is shown beside it', gq['GQ-1']?.need,
   'PR #301 is a draft, and its code review left 2 requirement gaps: PERSON\'S CALL · AC1: "the export lists every order" — the ticket does not say whether refunded orders count; PERSON\'S CALL · AC2: "totals match the invoice" — rounding differs by a cent on multi-currency orders. Recommended: round per line, as the invoice does. Say how to settle them; a worker on the PR carries out your call.');
 t('DS-586 AC3 a review that cannot be read gives the count and says so', gq['GQ-2']?.need,
-  'PR #302 is a draft, and its code review left 2 requirement gaps. Desk could not read the review to quote the gaps, so read them on the PR. Say how to settle them; a worker on the PR carries out your call.');
+  'PR #302 is a draft, and its code review left 2 requirement gaps. The review could not be fetched from GitHub to quote the gaps, so desk sends no worker for them: read them on the PR. Say how to settle them; a worker on the PR carries out your call.');
 t('DS-586 the item still offers answer first', gq['GQ-1']?.actions.map((a) => a[0]).join(), 'answer,done,resume,not-now');
 
 // ---- DS-1233: a draft whose verdict lists its P0s at a path:line is never said to lack one. The body is
@@ -784,7 +786,7 @@ put('r1233', { handle: 'me', port: 4233, beat: 1, supervised: true, tickets: {
 onGitHub(1944, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9 }] });
 onGitHub(1945, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9 }] });
 // The same verdict with its findings' lines cut to prose: no finding line carries a file:line.
-onGitHub(1946, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9.split('\n').slice(0, 3).join('\n') }] });
+onGitHub(1946, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ id: 'PRR_1946', author: { login: 'me' }, body: R9.split('\n').slice(0, 3).join('\n') }] });
 const r1233 = Object.fromEntries(N.collect({ word: 'r1233' }).items.map((i) => [i.t.key, i]));
 const NO_LINE = /does not list with a file:line/;
 t('DS-1233 AC1 with a repair left, the draft is not said to lack a file:line, and the next pass sends a worker', r1233['R-1']?.need,
@@ -794,7 +796,64 @@ t('DS-1233 AC2 with no tries left, it says the tries ran out and names both find
 t('DS-1233 AC2 negative: neither says the review lacks a file:line', `${NO_LINE.test(r1233['R-1']?.need ?? '')} ${NO_LINE.test(r1233['R-2']?.need ?? '')}`, 'false false');
 t('DS-1233 AC3 a review read and found to list no finding at a file:line still says so', NO_LINE.test(r1233['R-3']?.need ?? ''), true);
 t('DS-1233 AC3 a review desk could not read is not said to lack one', r1233['R-4']?.need,
-  'PR #1947 is a draft, and its code review found 2 P0 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+  'PR #1947 is a draft, and its code review found 2 P0 findings, but the review could not be fetched from GitHub to see where it lists them, so desk sends no worker to them: read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+
+// ---- DS-2016: a review counting what it lists nowhere desk can read. U-1's relist try is still to come;
+// U-2's and U-3's (out of draft) ran and left it as it was.
+const DR2016 = await import('../desk/bin/needs-you-draft.mjs');
+const { UNFETCHED } = await import('../desk/bin/fix-tries.mjs');
+const HEAD2016 ='475200000a1b2c3d4e5f60718293a4b5c6d7e8f9';
+const unread2016 = { id: 'PRR_x', author: { login: 'me' }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${HEAD2016} p0=0 p1=0 p2=4 deferred=0 gaps=1 unrefuted=0 partial=0 vendor=codex round=2 -->\n\n### Carried P2s\n| # | Where | What |\n| --- | --- | --- |\n| F1 | src/a.ts:12 | first |\n\n### Gaps and unproven premises\n- AC4: "plays on a phone" — a check for after the merge\n` };
+const draft2016 = (pr, extra = {}) => ({ ...draftPr(pr, passed, { call: 'findings', why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p2=4 gaps=1)`, action: `settle the findings or gaps on #${pr}`, sha: HEAD2016 }), ...extra });
+const relisted2016 = [{ try: 1, head: HEAD2016, kind: 'rereview', relist: true }];
+const stuck2016 = draft2016(4754, { undraft: null, fix_tries: relisted2016, stuck: { why: 'its review was posted again and still lists nothing desk can read for 4 P2, 1 gap', act: 'settle', pr: 4754, head: HEAD2016, at: minsAgo(1) } });
+put('u2016', { handle: 'me', port: 4216, beat: 1, supervised: true, tickets: {
+  'U-1': draft2016(4752), 'U-2': draft2016(4753, { fix_tries: relisted2016 }), 'U-3': { ...stuck2016, pr_status: { ...stuck2016.pr_status, isDraft: false, head: HEAD2016 } },
+  'U-4': draft2016(4755, { undraft: { ...draft2016(4755).undraft, why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p1=1)` } }), 'U-5': draft2016(4756, { fix_tries: relisted2016 }),
+} });
+// U-4's P1 is in neither the body nor, as GitHub did not give them, its inline comments. U-5's one gap is listed, and only the person accepts it.
+onGitHub(4755, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD2016, reviews: [{ ...unread2016, id: 'PRR_unread', body: unread2016.body.replace('p1=0 p2=4 deferred=0 gaps=1', 'p1=1 p2=0 deferred=0 gaps=0') }] });
+onGitHub(4756, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD2016, reviews: [{ ...unread2016, body: unread2016.body.replace(/### Gaps and[\s\S]*$/, '### Requirement gaps\n- PERSON\'S CALL · AC4: "plays on a phone" — only a phone shows it. Recommended: accept AC4 as built\n') }] });
+for (const n of [4752, 4753, 4754]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: n !== 4754, headRefOid: HEAD2016, reviews: [unread2016] });
+const u2016 = Object.fromEntries(N.collect({ word: 'u2016' }).items.map((i) => [i.t.key, i.need]));
+// STUB reads no inline comments, so U-4 is collected on the real read of them, which fails on PRR_unread.
+const unfetched2016 = N.collect({ word: 'u2016', reads: { ...STUB, reviewComments: NY.READS.reviewComments } }).items.find((i) => i.t.key === 'U-4')?.need ?? '';
+t('DS-2016 AC1 before the review is posted again, nothing is asked of the person', /does not list .*4 P2, 1 gap its verdict counts: https:\/\/github\.com\/\S+\/pull\/4752\. Nothing is needed from you yet; the next pass sends one review worker to post it again/.test(u2016['U-1'] ?? ''), true);
+t('DS-2016 AC3 after it, the item links the review and says it lists nothing desk can read', /^PR #4753 is a draft, .*The review lists nothing desk can read for 4 P2, 1 gap, even after a review worker posted it again: https:\/\/github\.com\/\S+\/pull\/4753\./.test(u2016['U-2'] ?? ''), true);
+t('DS-2016 AC3 so does a ready PR\'s', /^PR #4754's code review is not clean\. The review lists nothing desk can read for 4 P2, 1 gap, .*\/pull\/4754\./.test(u2016['U-3'] ?? ''), true);
+t('DS-2016 AC3 the link is the review\'s own page where GitHub gives it', DR2016.unreadableDraft({ slug: 'acme__widgets' }, draft2016(4753, { fix_tries: relisted2016 }), { reviewUrl: (_, id) => `https://github.com/acme/widgets/pull/4753#${id}` }, unread2016, 'x')?.need.includes('/pull/4753#PRR_x'), true);
+t('DS-2016 AC3 or where the mirror\'s copy of it holds it', DR2016.unreadableDraft({ slug: 'acme__widgets' }, draft2016(4753, { fix_tries: relisted2016 }), { reviewUrl: null }, { ...unread2016, url: 'https://github.com/acme/widgets/pull/4753#pullrequestreview-9' }, 'x')?.need.includes('#pullrequestreview-9'), true);
+// U-6 to U-8: a verdict on an older commit, carried to the PR's head, where its relist try was made, made
+// after the fix tries were spent, or withdrawn.
+const carried2016 = 'c'.repeat(40), at2016 = [{ ...relisted2016[0], head: carried2016 }];
+const p1Carried = (pr, fix_tries) => draft2016(pr, { fix_tries, undraft: { ...draft2016(pr).undraft, sha: carried2016, why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p1=1)` } });
+put('c2016', { handle: 'me', port: 4217, beat: 1, supervised: true, tickets: { 'U-6': p1Carried(4757, at2016), 'U-7': p1Carried(4758, [...spent1233, ...at2016]), 'U-8': p1Carried(4759, [{ ...at2016[0], withdrawn: true }]),
+  // U-9 and U-10: U-7 and U-8 with the fix tries spent and no diagnosis try made yet, so reviewFix answers with that try, quoting no finding.
+  'U-9': p1Carried(4760, [...spent1233.slice(0, 2), ...at2016]), 'U-10': p1Carried(4761, [...spent1233.slice(0, 2), { ...at2016[0], withdrawn: true }]) } });
+for (const n of [4757, 4758, 4759, 4760, 4761]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: carried2016, reviews: [{ ...unread2016, body: unread2016.body.replace('p1=0 p2=4 deferred=0 gaps=1', 'p1=1 p2=0 deferred=0 gaps=0') }] });
+const c2016 = Object.fromEntries(N.collect({ word: 'c2016' }).items.map((i) => [i.t.key, i.need]));
+t('DS-2016 AC3 a carried verdict\'s relist try is read at the PR\'s head, its fix tries spent or not', ['U-6', 'U-7'].map((k) => /lists nothing desk can read for 1 P1, even after .*\/pull\/475[78]\./.test(c2016[k] ?? '')).join(), 'true,true');
+t('DS-2016 one withdrawn is listed as the person\'s, with no worker promised', /sends no worker to it/.test(c2016['U-8'] ?? ''), true);
+t('DS-2016 AC3 so is one whose fix tries are spent with no diagnosis try made, and the list still builds', /lists nothing desk can read for 1 P1, even after .*\/pull\/4760\./.test(c2016['U-9'] ?? ''), true);
+t('DS-2016 with the relist try withdrawn there, it says the diagnosis try is next and quotes no finding', /found 1 P1 finding, which it does not list with a file:line\. Desk still has 1 of its 1 repairs left for it, so nothing is needed from you yet/.test(c2016['U-10'] ?? ''), true);
+// A ready PR stuck on the person's gap beside P2s desk cannot read (fix-tries.mjs withUnread).
+const beside2016 = (pr, gap) => ({ ...draft2016(pr), undraft: null, fix_tries: relisted2016, pr_status: { ...draft2016(pr).pr_status, isDraft: false, head: HEAD2016 },
+  stuck: { why: `its review was posted again and still lists nothing desk can read for 2 P2; review gaps only you can settle: ${gap}`, act: 'settle', pr, head: HEAD2016, at: minsAgo(1) } });
+put('b2016', { handle: 'me', port: 4218, beat: 1, supervised: true, tickets: { 'U-1': beside2016(4762, 'PERSON\'S CALL · AC2: "x" — only the person can settle it'), 'U-2': beside2016(4763, 'PERSON\'S CALL · AC4: "plays on a phone" — only a phone shows it. Recommended: accept AC4 as built') } });
+for (const n of [4762, 4763]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: HEAD2016, reviews: [unread2016] });
+const b2016 = Object.fromEntries(N.collect({ word: 'b2016' }).items.map((i) => [i.t.key, i]));
+const says2016 = (k, pr, gap) => new RegExp(`^PR #${pr}'s code review is not clean\\. The review lists nothing desk can read for 2 P2, .*/pull/${pr}\\..* It also left ${gap}`).test((b2016[k]?.need ?? '').replace(/\n/g, ' '));
+t('DS-2016 AC3 beside a gap only the person settles, a ready PR\'s item links the review, says what desk cannot read and asks the gap', says2016('U-1', 4762, 'requirement gaps only you can settle: PERSON\'S CALL · AC2'), true);
+t('DS-2016 AC3 so does one whose gap only their comment accepts, and both take an answer', `${says2016('U-2', 4763, 'a requirement gap only you can accept: ')} ${['U-1', 'U-2'].map((k) => b2016[k]?.actions[0]?.[0]).join()}`, 'true answer,answer');
+// A deferred P2 its review lists: said to be deferred only where that review was read (Q-8 below has one unread).
+put('d2016', { handle: 'me', port: 4219, beat: 1, supervised: true, tickets: { 'U-1': draft2016(4764, { undraft: { ...draft2016(4764).undraft, why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p2=1 deferred=1)` } }) } });
+onGitHub(4764, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD2016, reviews: [{ ...unread2016, body: `${unread2016.body.split('\n### ')[0].replace('p2=4 deferred=0 gaps=1', 'p2=1 deferred=1 gaps=0')}\n### P2 (1)\n- **P2** src/a.ts:12 first\n` }] });
+t('DS-2016 AC4 a deferred P2 is said to be deferred where its review was read', N.collect({ word: 'd2016' }).items[0]?.need,
+  'PR #4764 is a draft, and its code review found 1 P2 finding, which it marks deferred, so desk sends no worker to it. Fix it on its branch and post a fresh review; the next pass then takes it out of draft.');
+t('DS-2016 AC4 inline comments GitHub did not give are said to be unfetched, with no worker sent', /The review's inline comments could not be fetched from GitHub, so desk sends no worker for what only they may list\. Read it on the PR, \S+\/pull\/4755, or wait; the next pass tries GitHub again\.$/.test(unfetched2016) && !/sends one review worker/.test(unfetched2016), true);
+t('DS-2016 AC4 so are a ready PR\'s, in the same words', DR2016.unreadableStuck({ slug: 'acme__u2016' }, stuck2016, null, 'PR #4754', UNFETCHED),
+  `PR #4754's code review is not clean. ${/The review's inline comments .*$/.exec(unfetched2016)?.[0].replace('/4755', '/4754')}`);
+t('DS-2016 AC3 beside a gap only the person accepts, the item still says what could not be read, and how to accept it', /lists nothing desk can read for 4 P2, even after .*\/pull\/4756\..*The gap only you can accept: /.test((u2016['U-5'] ?? '').replace(/\n/g, ' ')), true);
 
 // ---- DS-1782: a draft recorded as held on a verdict off its head is read again. PR #2810 on 19 Dec: the
 // record said the verdict was off the head, while round 3's verdict at the head 782aeae had p0=1, and the
@@ -1155,9 +1214,9 @@ t('DS-378 it is no longer held', N.collect({ word: 'iota' }).items.find((i) => i
 
 // ---- DS-347 AC3: a green PR the merge driver has held on two loops for an unresolved thread, with no
 // fix try left (DS-419), is the person's, naming the thread; a green PR it merges is not, and nor is
-// one held for a thread a fix try is still left for.
+// one held for a thread a fix try is still left for. Its head is the commit its merge note names, where it names one.
 const greenPr = (pr, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, ...more,
-  pr_status: { pr, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: `h${pr}`, checks: passed, at: minsAgo(1) } });
+  pr_status: { pr, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: /\bat ([0-9a-f]{9})\b/.exec(more.merge_blocked ?? '')?.[1] ?? `h${pr}`, checks: passed, at: minsAgo(1) } });
 const held347 = 'review feedback: 1 unresolved thread on a green PR, first desk/bin/pass.mjs:970 "Why does this hold not show in desk-q?"';
 const spentTries = [{ try: 1, head: 'h0', kind: 'feedback' }, { try: 2, head: 'h1', kind: 'feedback' }];
 put('xi', { port: 4300, beat: 1, supervised: true, merge: 'yes', tickets: {
@@ -1445,7 +1504,7 @@ const gateTickets = {
   'V-4': gateStuck(124, deskLine),
   'V-5': gateStuck(125, otherLine),
   'V-6': stuckPr(126, [lintRed, gateRed(protectedLine), ...passed], why375([{ name: LINT, step: 'Run eslint' }, { name: GATE, step: GATE_STEP }])),
-  'V-7': { ...greenPr(127), merge_blocked: `approval: "${GATE}" needs approval from a human reviewer at abc123456: a person approves it before desk merges it`, pr_status: { ...greenPr(127).pr_status, head: 'h127', checks: [gateRed(protectedLine), ...passed] } },
+  'V-7': { ...greenPr(127), merge_blocked: `approval: "${GATE}" needs approval from a human reviewer at abc123456: a person approves it before desk merges it`, pr_status: { ...greenPr(127).pr_status, head: 'abc123456127', checks: [gateRed(protectedLine), ...passed] } },
   'V-8': gateStuck(128, protectedLine),
 };
 put('phi', { port: 4620, beat: 1, supervised: true, merge: 'yes', people: { 'Code reviewer': 'Chris Anthony (@mousedown)', 'Product owner': 'Sam' }, tickets: gateTickets });
@@ -1801,7 +1860,7 @@ t('DS-378 every PR item is listed', Object.keys(p0).sort().join(), 'Q-1,Q-2,Q-3,
 t('DS-384 AC3 a review stuck after its tries names how many repairs of which kind desk made', p0['Q-7']?.need,
   'PR #147\'s code review still has findings after desk\'s 3 repairs (1 conflict fix, 1 re-review, 1 review fix): P0 desk/bin/evidence.mjs:40 a code span splits the cell. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; desk then merges it once its checks are green. It holds no tickets behind Q-7.');
 t('DS-436 AC3 a P2 no fix try ran on does not say repairs failed', p0['Q-8']?.need,
-  'PR #148 is a draft, and its code review found 1 P2 finding, which it marks deferred, so desk sends no worker to it. Fix it on its branch and post a fresh review; the next pass then takes it out of draft.');
+  'PR #148 is a draft, and its code review found 1 P2 finding, but the review could not be fetched from GitHub to see where it lists it, so desk sends no worker to it: read it on the PR. Fix it on its branch and post a fresh review; the next pass then takes it out of draft.');
 t('DS-436 AC4 a P2 left after the review fix tries names the finding and the tries made', p0['Q-9']?.need,
   'PR #149\'s code review still has findings after desk\'s 2 repairs (2 review fixes): P2 src/pager.ts:1 no consumer outside its own story. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; desk then merges it once its checks are green. It holds no tickets behind Q-9.');
 t('DS-436 AC4 and it can go back to a worker for one more try', p0['Q-9']?.actions[0][0], 'fix');
@@ -1859,7 +1918,7 @@ t('DS-583 AC7 a gate listed as approval stuck on its verdict step names that ste
   writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(q)); return need; })(),
   'PR #144 has no code review desk can read for its latest commit: desk\'s review ran on it twice and posted none it can read. Its "🔐 Review gate" check failed its verdict step: "No PullBot review at f93b2f8a0 yet". Post one (run /desk-review on it); the next pass then takes it on. It holds no tickets behind Q-4.');
 t('DS-378 AC4 a draft with findings counts them in words (DS-1233 AC3: its review unread, it is not said to lack a file:line)', p0['Q-5']?.need,
-  'PR #145 is a draft, and its code review found 2 P1 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+  'PR #145 is a draft, and its code review found 2 P1 findings, but the review could not be fetched from GitHub to see where it lists them, so desk sends no worker to them: read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
 t('DS-378 AC4 a conflict names the base', p0['Q-6']?.need,
   'PR #146 is in conflict with main, and desk\'s own repairs did not fix it. Resolve the conflict on its branch; desk then merges it once its checks are green.');
 // ---- DS-435: a conflict says repairs failed only once a conflict try ran, and then what it said.
@@ -2035,7 +2094,7 @@ delete qhl.tickets['Q-7']; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi
 const migr = 'merge hold: apply the migration to staging and production first — prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql';
 qhl.tickets['Q-7'] = { key: 'Q-7', ...withHead(psiPr(147, { merge_blocked: migr })) };
 qhl.tickets['Q-8'] = { key: 'Q-8', ...withHead(psiPr(148, { merge_blocked: `${migr}; check \`migrations-applied\` not run: §3 merge-hold-routine is no` })) };
-qhl.tickets['Q-9'] = { key: 'Q-9', ...withHead(psiPr(149, { merge_blocked: `${migr}; check \`migrations-applied\` failed at 575fa8c51: handler migrations-applied exited 2: P3009 failed migration` })) };
+qhl.tickets['Q-9'] = { key: 'Q-9', ...withHead(psiPr(149, { merge_blocked: `${migr}; check \`migrations-applied\` failed at ${sha(149).slice(0, 9)}: handler migrations-applied exited 2: P3009 failed migration` })) };
 qhl.tickets['Q-10'] = { key: 'Q-10', ...withHead(psiPr(150, { merge_blocked: `${migr}; check \`migrations-applied\` not run: it also touches a hold no check clears: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf` })) };
 writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(qhl));
 const p411 = psi();
@@ -2046,7 +2105,7 @@ t('DS-411 AC3 a hold with no check names the step from its reason, not only a me
 t('DS-411 AC3 with §3 merge-hold-routine off, it names the step, the check and the row',
   p411['Q-8']?.need, 'PR #148 touches files under a merge hold (prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql), and its step comes before the merge: apply the migration to staging and production first. Its checks are green. desk can run its check, `migrations-applied`, but §3 merge-hold-routine is no. Take that step yourself, then merge it on GitHub (or set that row to yes with /desk-setup, and desk runs the check and merges); the ticket is then done.');
 t('DS-1157 AC3 a check that failed is named with why, and the PR is the person\'s as before',
-  p411['Q-9']?.need, 'PR #149 touches files under a merge hold (prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql), and desk ran its check, `migrations-applied`, at 575fa8c51: it failed: "handler migrations-applied exited 2: P3009 failed migration". Its checks are green. Settle that and take the hold\'s step yourself, then merge it on GitHub; the ticket is then done.');
+  p411['Q-9']?.need, 'PR #149 touches files under a merge hold (prisma/migrations/**, 1 file(s), e.g. prisma/migrations/2026_brand/migration.sql), and desk ran its check, `migrations-applied`, at 575fa8c5c: it failed: "handler migrations-applied exited 2: P3009 failed migration". Its checks are green. Settle that and take the hold\'s step yourself, then merge it on GitHub; the ticket is then done.');
 t('DS-411 AC3 no hold item says only to merge it on GitHub', ['Q-7', 'Q-8', 'Q-9'].filter((k) => !/apply the migration|it failed:/.test(p411[k]?.need ?? '')).join(), '');
 for (const k of ['Q-7', 'Q-8', 'Q-9', 'Q-10']) delete qhl.tickets[k];
 // ---- DS-503: a hold with no routine whose step an agent can check is a gap in the config, not the person's step.
@@ -3928,6 +3987,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     // #1599: a checker that could not read the evidence; once, it waits on the next pass's retry.
     'K-17': merged(107, 5, { follow_on: [CI], follow_checks: [failed(107, { result: 'unchecked', found: 'could not read the run', tried: 'gh run view 9: denied' })] }),
     'K-18': merged(108, 5, { follow_on: [CI], follow_checks: [failed(108, { result: 'unchecked', found: 'could not read the run', tried: 'gh run view 9: denied', retried: true })] }),
+    // DS-2024: no verdict once (long after it fell due), no verdict twice, and a report still running.
+    'K-19': merged(109, 300, { follow_on: [CI], follow_checks: [failed(109, { result: 'unchecked', found: 'the follow-step checker gave no output', tried: 'x' })] }),
+    'K-20': merged(110, 300, { follow_on: [CI], follow_checks: [failed(110, { result: 'unchecked', found: 'the follow-step checker gave no FOLLOW_RESULT: line', tried: 'a checker started 2026-12-21T10:00:00.000Z, which ended saying "Step 0 is not judged yet"', retried: true })] }),
+    'K-21': merged(111, 300, { follow_on: [CI], follow_run: { ...run(50), report: 'phase0-report --days 7' } }),
+    'K-22': merged(112, 300, { follow_on: [CI], follow_checks: [failed(112, { found: 'the follow-step checker gave no FOLLOW_RESULT: line' })] }),
   } });
   const byKey = () => Object.fromEntries(N.collect({ word: 'follow798' }).items.filter((i) => i.kind === 'follow').map((i) => [i.t.key, i]));
   // A checker's step is an item of its own, keyed by the ticket and the step.
@@ -3952,6 +4016,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('#1599 AC3 could not check a second time, it is listed as that, with what was tried, not as failed',
     (checked(g, 'K-18')[0]?.need ?? '').replace(/^.*? or less\. /, ''),
     'A follow-step checker could not check it, twice: could not read the run (tried: gh run view 9: denied; evidence: https://github.com/acme/x/actions/runs/9). Then say done.');
+  t('DS-2024 a step with no verdict once, or whose report is running, stays desk\'s', ['K-19', 'K-21'].map((k) => checked(g, k).length).join(), '0,0');
+  t('DS-2024 AC6 a step with no verdict twice is listed as could not check, with what was tried, never as failed',
+    (checked(g, 'K-20')[0]?.need ?? '').replace(/^.*? or less\. /, ''),
+    'A follow-step checker could not check it, twice: the follow-step checker gave no FOLLOW_RESULT: line (tried: a checker started 2026-12-21T10:00:00.000Z, which ended saying "Step 0 is not judged yet"; evidence: https://github.com/acme/x/actions/runs/9). Then say done.');
+  t('DS-2024 AC7 one an older release recorded as failed for want of a verdict is not said to have failed', /it failed/.test(checked(g, 'K-22')[0]?.need ?? ''), false);
   t('DS-798 AC3 a step carrying a person-step label is listed as today', /Check: needs-ben: read audit\.jsonl/.test(g['follow:K-3']?.need ?? ''), true);
   t('DS-798 AC4 a step the classifier cannot tell is runnable is listed as today', /Check: check the invoice totals look right\. Then say done\.$/.test(g['follow:K-4']?.need ?? ''), true);
   t('DS-798 a runnable step no checker ran once the wait is over is listed, saying so',
@@ -6664,6 +6733,28 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1213 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once none waits on that runner')} ${offline('vera1213', 4213, rec).length}`, 'true true 1');
 }
 
+// ---- DS-2012 AC4, AC5: one item per runner, from the health check, the merge driver and the drafts
+{
+  const HEAD = 'a'.repeat(40), a = minsAgo(3000), b = minsAgo(50), m = (x) => `${x.slice(0, 16).replace('T', ' ')}Z`;
+  const world = (word, port, { required, unread, offlineAt = minsAgo(1), offline = true, driver = false, ps = {} } = {}) => {
+    put(word, { port, beat: 1, tickets: { 'V-1': { state: 'done', lane: 'A', result: { pr: 4933 }, pr_status: { pr: 4933, state: 'OPEN', isDraft: true, head: HEAD, checks: [], ...ps },
+      undraft: { call: 'wait', why: 'waits', pr: 4933, sha: HEAD, offline: [{ name: 'VERA', runId: '77', labels: 'self-hosted, vera', since: b, status: 'cancelled', rerun: true }] } } } });
+    const dir = join(env.HOME, '.desk-autopilot', `acme__${word}`);
+    if (offline) writeFileSync(join(dir, 'runner.json'), JSON.stringify({ ok: !required, checked: offlineAt, offline_at: offlineAt, offline: [{ labels: 'self-hosted, vera', required, runner: 'vera-1 (offline)', names: ['vera-1'], since: a, unread, jobs: [{ job: 'VERA', workflow: 'CI', run: 90, prs: [4940], since: b }, { job: 'VERA', workflow: 'CI', run: 91, prs: [], since: b }] }] }));
+    if (driver) writeFileSync(join(dir, 'offline-runners.json'), JSON.stringify({ at: minsAgo(1), runners: [{ labels: 'self-hosted, VERA', since: b, runs: [{ pr: 4940, check: 'VERA', runId: '90', since: b }] }] }));
+    return N.collect({ word }).items;
+  };
+  const items = world('vera2012', 4312, { required: false, driver: true });
+  t('DS-2012 AC4 AC5 one item for the runner, and none for the draft waiting on it', items.map((i) => i.t.key).join(), 'offline-runner:self-hosted, vera');
+  t('DS-2012 AC4 it names the runner, since when, and each PR waiting once', items[0]?.need,
+    `the self-hosted runner labelled self-hosted, vera (vera-1) has started none of the jobs queued on it since ${m(a)}: "VERA" on #4940 (run 90), queued since ${m(b)}, "VERA" on #4933 (run 77), queued since ${m(b)} and now cancelled and "VERA" (run 91), queued since ${m(b)}. Whoever runs that runner brings it back online, or the workflow stops asking for it; each of those PRs holds until then, but the red base's repair. desk re-runs each draft's ended check once the runner is online. Then say done`);
+  t('DS-2012 AC4 desk-q counts it once too', N.needsCount(loadRepos().find((r) => r.slug === 'acme__vera2012')).shown, 1);
+  t('DS-2012 AC4 a runner a required check needs says every merge is paused', world('vera2012b', 4313, { required: true })[0]?.need.includes('a §4 Required check needs it, so every merge in the repo is paused until then'), true);
+  t('DS-2012 AC4 runs whose jobs were not read are named as ones that may wait on it', world('vera2012e', 4316, { required: true, unread: { runs: 3, prs: [4950, 4951] } })[0]?.need.includes('. 3 more waiting runs, for #4950 and #4951, may wait on it too: desk has not read their jobs. Whoever runs that runner'), true);
+  t('DS-2012 AC5 the draft alone still names its runner', world('vera2012c', 4314, { offline: false }).map((i) => i.t.key).join(), 'offline-runner:self-hosted, vera');
+  t('DS-2012 a health record over 30 minutes old, and a draft out of draft, name none', world('vera2012d', 4315, { offlineAt: minsAgo(40), ps: { isDraft: false } }).filter((i) => i.kind === 'offline-runner').length, 0);
+}
+
 // ---- DS-959 AC9: the end of the lease trial is one machine item, whose answer sets lease-kinds
 {
   const DAY = 86_400_000;
@@ -7479,6 +7570,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   }
   if (kr) { const ri = NY.codexRefusedItem(kr, { at: null, policy: 'p.mjs', why: 'w', fix: null, text: 'p.mjs refused the Codex call: w; arguments: exec' }); SEEN.push({ r: ri.r, t: ri.t, ...ri.item }); }
   if (kr) { const hi = NY.triageRouteItem(kr, { at: null, route: 'Claude work', why: 'it is signed out', fix: 'Sign it in' }); SEEN.push({ r: hi.r, t: hi.t, ...hi.item }); }
+  if (kr) { const oi = NY.routeHoldItem(kr, 'claude-1', { label: 'Claude work', reason: 'w', since: null }, [['K-1', { batch: null }]]); SEEN.push({ r: oi.r, t: oi.t, ...oi.item }); }
   const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)|its text was not recorded/;
   const SETTLES = ['fix', 'reply', 'accept', 'hand'];
   // done names what desk reads, or that it reads nothing, and what follows when the step does not show.
@@ -7514,6 +7606,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'login-owner': 'saying whose each Claude account is, which only the person knows',
     'codex-stop': 'checking a Codex login\'s settings and removing the file that blocks it',
     'triage-route': 'signing a coding login in, or choosing another subscription',
+    'route-hold': 'putting a subscription, its model or its config row right',
     'repair-wait': 'a repair slot freeing, which desk waits on',
     reviewer: 'fixing the review account',
     ticketless: 'merging or closing a PR desk did not open',
@@ -7564,8 +7657,8 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
       'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr'],
   };
-  // login-trust, login-owner, codex-stop and triage-route are built from their builders above, in either part.
-  BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route');
+  // login-trust, login-owner, codex-stop, triage-route and route-hold are built from their builders above, in either part.
+  BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route', 'route-hold');
   // A usage hold is the list's note, never an item (DS-1300), so collect lists no item of its kind.
   const NOT_LISTED = ['usage'];
   t(`DS-1521 AC5 part ${PART} builds every kind it lists (it built ${[...kinds].sort().join(', ')})`, BUILT[PART].filter((k) => !kinds.has(k)).join(), '');

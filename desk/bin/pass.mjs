@@ -33,7 +33,6 @@ import {
   pruneAsks,
   readAsks,
   removeAsk,
-  settleDrift,
   unlogged,
 } from './asks.mjs';
 import {
@@ -207,15 +206,13 @@ import {
 } from './briefing.mjs';
 import { callLogin } from './call-login.mjs';
 import {
-  admitCandidatesOn,
   admitRun,
-  ownWaitLines,
   passPrs,
   priorityOf,
   runList,
+  slotAskLines,
   slotCandidatesOn,
   slotLines,
-  slotOwn,
   slotRoute,
 } from './candidates.mjs';
 import {
@@ -411,6 +408,7 @@ import { doneWhen } from './done-when.mjs';
 import {
   considered,
   devDirsIn,
+  recheckDrift,
   takeRows,
 } from './drift-asks.mjs';
 import {
@@ -477,10 +475,14 @@ import {
 } from './fix-tries.mjs';
 import {
   FOLLOW_TIMEOUT_MS,
-  failedRun,
-  followComment,
   harvestFollow,
+  reportFault,
+  reportLate,
   startFollow,
+  startReport,
+  stopReport,
+  uncheckedReport,
+  uncheckedRun,
 } from './follow-steps.mjs';
 import * as Full from './full-use.mjs';
 import * as GR from './gate-reviewer.mjs';
@@ -537,8 +539,6 @@ import {
   keepReviewResults,
   prBodyIn,
   readLog,
-  sameStep,
-  settleSteps,
   workerMarkers,
   workerSaidDone,
 } from './harvest.mjs';
@@ -548,6 +548,7 @@ import {
   ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
+  noteRefused,
   serverDelay,
 } from './health.mjs';
 import {
@@ -693,6 +694,7 @@ import {
   refreshInputs,
   resurfacedLine,
 } from './not-now.mjs';
+import { runsAfter } from './offline-runners.mjs';
 import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { decisionLog } from './pass-decisions.mjs';
@@ -825,6 +827,7 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
+import { recordFollow as recordRun } from './pass/follow-record.mjs';
 import {
   decideFollowSteps,
   followAwaits,
@@ -969,6 +972,7 @@ import {
   parseStatus,
   parseTransitions,
 } from './pass/review-move.mjs';
+import * as RH from './pass/route-holds-run.mjs';
 import { decideRouteSteps } from './pass/route-steps.mjs';
 import {
   runPhase,
@@ -1128,13 +1132,13 @@ import {
 } from './pass/unblock.mjs';
 import {
   baseMovesOf,
-  cancelStuck,
+  checkRunnerWait,
   formatOnMerge,
   markGateHold,
   outageRerunRun,
   readOutageHold,
   rerunBuilt,
-  rerunDraft,
+  rerunHandlers,
   reviewComments,
   settleEvidenceFailures,
   startCheckBuild,
@@ -1810,7 +1814,7 @@ const kindArgs = (a) => [...(a.kind ? ['--kind', a.kind] : []), ...(a.act ? ['--
 const recordRunning = (key, pairs, what = 'no worker was started') => {
   // Never over a try withdrawn since this pass read it (queue.mjs withdraw puts it back to done).
   const args = ['set', key, 'state=running', ...pairs, 'progress_at=null', 'progress_sha=null', 'output_at=null', `running_at=${new Date().toISOString()}`, '--unless', 'state=done'];
-  const r = qRun(args);
+  const r = qRun(args); CTX.ranWith = pairs;
   return r.ok || startNotRecorded(CTX, args, what, r.out);
 };
 process.on('exit', () => { try { if (RECORDS && QW.pending()) QW.flush(); } catch { /* nothing more to report to */ } });
@@ -2015,7 +2019,7 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN, modelLimits: queue().model_limits ?? [],
-  poolHeld: (sub) => poolNow(CTX, sub),
+  poolHeld: (sub) => poolNow(CTX, sub), routeWhy: (key, env) => RH.routeWhy(CTX, key, env),
   goStanding: (go, check) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionStanding(a.sub, a.limit, { check }); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin, loginReading,
   get health() { return HEALTH; },
@@ -6950,6 +6954,7 @@ if (ENV_HOLD) {
     report.stalled.push(h.line);
   }
 }
+await RH.openRoutes(CTX);
 // A base conflict fix try this pass starts (pass/start-basefix.mjs).
 const attemptsBeforeBase = attempts;
 if (baseFix && !envStop) await spawnBaseFix(CTX, baseFix);
@@ -7349,6 +7354,7 @@ const SPAWN_HANDLERS = {
     const fields = placeTicket(s.t, { where: a.where, why: a.why, cloudFix: a.cloudFix ?? s.cloudFix, at: PASS_AT, pushed: !!a.pushed });
     if (!DRY) q('set', a.key, ...fields);
   },
+  'route-held': (a, s) => RH.candidateHeld(CTX, s.t, a.pick),
   setup: (a, s) => setUpWorktree(CTX, s.t),
   'remote-hung': (a) => { markRemoteHung(a.why); },
   'db-down': (a) => {
@@ -7507,7 +7513,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || (usageStop && !CHAIN) || envStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
       cloudAttempts: CTX.cloudAttempts, cloudSlots, cloudRunning: cloudRunning + CTX.cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: gap?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
-      rerun: rerunAllowed.has(t.key), resume: toResume(t), pool: toResume(t) ? resumePool(CTX, t) : null, handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
+      rerun: rerunAllowed.has(t.key), resume: toResume(t), pool: toResume(t) ? resumePool(CTX, t) : null, routesHeld: RH.anyHeld(CTX), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),
     decide: decideSpawn,
     handlers: SPAWN_HANDLERS,
@@ -7558,20 +7564,17 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // The branch this ticket's PR must come from: recorded so the merge driver matches the PR by
   // branch, never by a fuzzy key search.
   const branch = [...setup.matchAll(/\[setup-worktree\] branch=(\S+)/g)].pop()?.[1] ?? t.branch;
-  // setup-worktree.sh names the per-ticket database it created, or says `none` (every database
-  // variable blanked). One source, never re-derived here.
+  // setup-worktree.sh names the per-ticket database it created, or says `none` (every database variable blanked). One source, never re-derived here.
   const database = [...setup.matchAll(/\[setup-worktree\] database=(\S+)/g)].pop()?.[1] ?? 'none';
-  // The preflight runs on the worker's own model, so a model the CLI rejects fails it here: one the
-  // worker-model lever drew falls back to the tier's (preflightStart).
+  // The preflight runs on the worker's own model, so a model the CLI rejects fails it here: one the worker-model lever drew falls back to the tier's (preflightStart).
   const tier = tierFor(t);
   const base = models[tier];
   const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: startModel(t, base) };
   let workerEnv = { ...baseEnv, ...pick.vars };
 
   // A fix try keeps its own task (fixTask); any other ticket with a PR whose Decisions changed since its
-  // last review restarts at Stage 3, after the last round's summary where one resumes. A round whose
-  // worktree or resume file is refused starts at Stage 0 with the entries, and its resume file is
-  // moved aside below as for any round not resumed.
+  // last review restarts at Stage 3, after the last round's summary where one resumes. A round whose worktree or resume file is refused
+  // starts at Stage 0 with the entries, and its resume file is moved aside below as for any round not resumed.
   const round = resumeRound(CTX, t, { wt, kept, branch });
   const resumable = kept && resumeCheck({ worktree: wt, key: t.key, branch, stateDir: STATE }).ok;
   const refreshed = refreshTicketFile(CTX, t);
@@ -7597,13 +7600,12 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const at = { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) }, own = LC.stageGate(CTX, CHAIN_IN.pin, t, pick, at);
   pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, at);
   if (!pick) { launch.end(own?.kind === 'limit' ? 'usage_limit' : 'no_login', { preflight: null, pre: null }); if (!own) { CW.pinRefused(CTX, t); loginRefused.push(t.key); } if (own || PIN_MOVED) giveSlotBack(t); continue; }
-  // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
-  // (limitPreflight).
-  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
+  // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds (limitPreflight).
+  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text), baseEnv.AUTOPILOT_MODEL);
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
-  // Held by its account's owner, or by the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.
-  if (started.pool || (started.wait && pick.recorded)) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); if (DEC.launched(t, started.pool ? 'pool_held' : 'own_limit')) giveSlotBack(t); continue; }
+  // Held by its account's owner, its route's hold, or the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.
+  if (started.pool || started.route || (started.wait && pick.recorded)) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); if (DEC.launched(t, started.route ? 'route_held' : started.pool ? 'pool_held' : 'own_limit')) giveSlotBack(t); continue; }
   if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = t.key; break; }
   ({ pick } = started);
   const { pre } = started;
@@ -7612,12 +7614,13 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session, reservation: memLeases.get(t.key) });
   if (pre.failure) {
     ended('preflight_failed');
-    if (preflightFailed(CTX, t.key, pre, { later: kind !== 'fresh' })) { DEC.launched(t, 'env_outage'); break; } // held by the outage, not refused
+    const how = await preflightFailed(CTX, t.key, pre, { later: kind !== 'fresh', env: workerEnv, pick });
+    if (DEC.launched(t, how)) giveSlotBack(t);
+    if (how === 'env_outage') break; // held by the outage, not refused
     continue;
   }
 
-  // The mem kind on refused its share since the slots were counted: it stays queued, and so does every
-  // ticket after it, since the same share fits no better for them this pass.
+  // The mem kind on refused its share since the slots were counted: it stays queued, and so does every ticket after it, since the same share fits no better for them this pass.
   const memWhy = memHeld(t.key);
   if (memWhy) {
     ended('memory_held');
@@ -7694,7 +7697,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) {
     // A refused spawn ran no worker, so its try is still unrun.
-    spawnFailed(CTX, t.key, refused, { later: kind !== 'fresh', stage: resumed.stage, tried: tryStart.length > 0 });
+    if (DEC.launched(t, await spawnFailed(CTX, t, refused, { later: kind !== 'fresh', stage: resumed.stage, tried: tryStart.length > 0, env: workerEnv, pick }))) giveSlotBack(t);
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);
@@ -8130,8 +8133,8 @@ if (FREE_SLOT) {
   // routeIdle), so none sits in no batch with nothing moving it.
   epicLines.push(...routeIdle({ state: STATE, left: slotRoute(STATE), perm: E.permission('jira-route'), people: peopleRows(), me: personName(), meAccount: personAccount(), dry: DRY, now: PASS_NOW,
     io: { record: (key, a, by) => recordAnswer(key, a.text, a.at, by), ask: (text, key) => addAsk(E.repoStateOf(STATE), text, PASS_NOW, { until: [key], settles: 'admit' }) } }).map((l) => `routed steps: ${l}`));
-  // The person's own listed there a day with nothing admitting them: one needs-you item says so.
-  epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
+  // Items whose reason has gone go; the person's own listed there a day with nothing admitting them get one.
+  epicLines.push(...slotAskLines({ state: STATE, now: PASS_NOW, dry: DRY }));
   epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate, list: listing(true),
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
@@ -8658,8 +8661,9 @@ PASS_CLOCK.mark('follow steps'); // --------------------------------------------
 // settles one, in the same write, and the PR is told under §3 pr-self-review-comment; one it failed
 // stays, and needs-you lists it with what it found; one still pending is checked again later; one it
 // could not read the evidence of (unchecked) is run again on the next pass, once, and only a second
-// unchecked (retried) reaches needs-you. A run is still the same run only while its process carries
-// the run's id. The checker reads this repo's state and queue directories, never another repo's, and
+// unchecked (retried) reaches needs-you, as does one whose checker gave no verdict. A step naming a desk
+// report has it run first, on its own, and its checker started on what it printed. A run is still the
+// same run only while its process carries the run's id. The checker reads this repo's state and queue directories, never another repo's, and
 // the machine's maintenance log, where the release watch records main's tests check. Its lines go in this section's `out`, as the report's
 // lists were printed before it.
 const followAlive = (run) => {
@@ -8670,11 +8674,12 @@ const followAlive = (run) => {
 const followDirs = [...new Set([STATE, E.repoStateOf(STATE), dirname(QUEUE_FILE), maintDir()])];
 const FOLLOW_HANDLERS = {
   ...PHASE_HANDLERS,
+  // `a.ran` is the ended report run the steps are judged on, which only `report-ended` sets.
   start: (a) => {
-    const t = queue().tickets[a.key];
+    const t =queue().tickets[a.key];
     const n = t.result?.pr;
     if (DRY) { out.push(`${a.key} follow steps (dry run): would start a follow-step checker on ${a.steps.length} step(s) PR #${n ?? '?'} left for after its merge`); return; }
-    const run = startFollow({ state: STATE, slug: E.repoSlug(), repo: GH_REPO, bin: BIN, t, steps: a.steps, dirs: followDirs, creds: E.credsDir(), cwd: MAIN });
+    const run = startFollow({ state: STATE, slug: E.repoSlug(), repo: GH_REPO, bin: BIN, t, steps: a.steps, dirs: followDirs, creds: E.credsDir(), cwd: MAIN, ran: a.ran ?? null });
     if (run.wait) { out.push(`${a.key} follow steps: no checker started yet, ${run.wait}; the next pass tries again`); return; }
     q('set', a.key, `follow_run=${JSON.stringify(run)}`);
     out.push(`${a.key} follow steps: a follow-step checker started (pid ${run.pid}${run.login ? `, login ${run.login}` : ''}) on ${a.steps.length} step(s) PR #${n ?? '?'} left for after its merge; its output is ${run.out}`);
@@ -8683,7 +8688,29 @@ const FOLLOW_HANDLERS = {
   stop: (a) => {
     if (DRY) { out.push(`${a.key} follow steps (dry run): would stop its follow-step checker, past ${FOLLOW_MINUTES} minutes`); return; }
     try { process.kill(a.run.pid); } catch { /* it ended meanwhile: the next pass reads it */ }
-    out.push(`${a.key} follow steps: its follow-step checker ran past ${FOLLOW_MINUTES} minutes and was stopped; the next pass records its steps as failed`);
+    out.push(`${a.key} follow steps: its follow-step checker ran past ${FOLLOW_MINUTES} minutes and was stopped; the next pass records its steps as not checked`);
+  },
+  report: (a) => {
+    if (DRY) { out.push(`${a.key} follow steps (dry run): would run ${a.report}, which ${a.steps.length} step(s) name`); return; }
+    const run = startReport({ state: STATE, bin: BIN, t: queue().tickets[a.key], steps: a.steps, report: a.report, cwd: MAIN });
+    q('set', a.key, `follow_run=${JSON.stringify(run)}`);
+    out.push(`${a.key} follow steps: ${a.report} started (pid ${run.pid}) for ${a.steps.length} step(s), and a follow-step checker starts once it has ended; its output is ${run.out}`);
+  },
+  'report-ended': (a) => {
+    const why = reportFault(a.run, STATE);
+    if (!why) FOLLOW_HANDLERS.start({ ...a, steps: a.run.steps, ran: a.run });
+    else if (DRY) out.push(`${a.key} follow steps (dry run): would record its steps as not checked: ${why}`);
+    else recordFollow(a, uncheckedReport(a.run, why));
+  },
+  'report-stop': (a) => {
+    if (DRY) { out.push(`${a.key} follow steps (dry run): would stop ${a.run.report}, past its time`); return; }
+    stopReport(a.run);
+    recordFollow(a, uncheckedReport(a.run, reportLate(a.run)));
+  },
+  'report-drop': (a) => {
+    if (DRY) return;
+    if (followAlive(a.run)) stopReport(a.run);
+    q('set', a.key, 'follow_run=null');
   },
   harvest: (a) => {
     if (DRY) { out.push(`${a.key} follow steps (dry run): would record what its follow-step checker found`); return; }
@@ -8694,56 +8721,33 @@ const FOLLOW_HANDLERS = {
       out.push(`${a.key} follow steps: its follow-step checker stopped at the usage limit, so nothing was recorded; a later pass starts another`);
       return;
     }
-    const at = new Date().toISOString();
-    const n = t.result?.pr;
-    const before = (c) => (t.follow_checks ?? []).filter((x) => sameStep(x, c) && String(x.pr ?? '') === String(n ?? '')).pop();
-    // A step found broken stays broken through a re-check that finds the run still going: pending
-    // would put it back on the short retries, long over, and it would read as never checked.
-    const found = (r.error ? failedRun(a.run, r.error) : r.results).map((c) => {
-      const was = before(c);
-      if (c.result === 'pending' && was?.result === 'broken') return { ...was, at };
-      return { ...c, at, pr: n ?? null, ...(r.cost != null ? { cost: r.cost } : {}), ...(c.result === 'unchecked' && was?.result === 'unchecked' ? { retried: true } : {}) };
-    });
-    const kept = (t.follow_checks ?? []).filter((c) => !found.some((x) => sameStep(x, c) && String(c.pr ?? '') === String(n ?? '')));
-    // The record and the settling of what passed are one write (queue-writer.mjs, as harvest.mjs
-    // settleSteps settles them for needs-you's done), made only while the run and the steps are as read,
-    // or as this write leaves them, which is what the check under the lock sees when nobody else wrote.
-    // Refused or skipped, follow_run stays, and the next pass reads the run again.
-    const { left, fields } = settleSteps(t.follow_on, found.filter((c) => c.result === 'pass'), at);
-    const stateOf = (x) => JSON.stringify([x.follow_run?.id ?? null, x.follow_on ?? null, x.follow_on_done ?? null]);
-    const after = fields.length ? { follow_on: left.length ? left : t.follow_on, follow_on_done: left.length ? t.follow_on_done : at } : t;
-    const ok = [stateOf(t), stateOf({ ...after, follow_run: null })];
-    const args = ['set', a.key, 'follow_run=null', `follow_checks=${JSON.stringify([...kept, ...found])}`, ...fields];
-    const w = QW.apply(args, { when: (x) => ok.includes(stateOf(x)) });
-    const f = w.ok && !w.skipped ? flushQueue() : null;
-    if (!f?.ok || f.skipped.includes(a.key)) {
-      if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
-      out.push(`${a.key} follow steps: what its follow-step checker found was not recorded (${f && !f.ok ? 'the queue write was refused' : 'the ticket changed since it was read'}); the next pass reads it again`);
+    if (r.refused) {
+      if (a.run.login_dir) noteRefused(STATE, a.run.login_dir, { at: r.at, why: r.refused });
+      q('set', a.key, 'follow_run=null');
+      out.push(`${a.key} follow steps: its follow-step checker's login${a.run.login ? ` ${a.run.login}` : ''} was refused (${r.refused}), so nothing was recorded; a later pass starts another once that login passes its health check`);
       return;
     }
-    const count = (k) => found.filter((c) => c.result === k).length;
-    // A step still broken, with the same issue tracking it, is not said on the PR again: it was told
-    // when it first broke. `source` is the checker's own words, which vary run to run, so only the
-    // issue tells a new break from the same one.
-    const sameBreak = (c) => { const was = before(c); return c.result === 'broken' && was?.result === 'broken' && was.issue === c.issue; };
-    const done = found.filter((c) => c.result !== 'pending' && !sameBreak(c) && !(c.result === 'unchecked' && !c.retried));
-    let told = '';
-    if (!done.length) { /* nothing settled to say */ } else if (n == null) told = '; it has no PR to comment on';
-    else if (E.permission('pr-self-review-comment') !== 'yes') told = `; not said on PR #${n}, as config §3 ${E.permissionKey('pr-self-review-comment')} is not "yes"`;
-    else {
-      const c = shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', followComment(a.key, done, { left: left.length > 0 })]);
-      told = c.ok ? `; said on PR #${n}` : `; its comment on PR #${n} was not posted (${c.out.split('\n').pop()})`;
-    }
-    const brokenAt = found.filter((c) => c.result === 'broken').map((c) => `${c.source}${c.issue ? ` (#${c.issue})` : ', no issue tracks it'}`);
-    const once = found.filter((c) => c.result === 'unchecked' && !c.retried).length;
-    const twice = count('unchecked') - once;
-    const couldNot = [once && `${once} it could not check, run again on the next pass`, twice && `${twice} it could not check a second time, listed in needs-you`].filter(Boolean).join(', ');
-    out.push(`${a.key} follow steps: its follow-step checker passed ${count('pass')} and failed ${count('fail')}${count('fail') ? ', each listed in needs-you' : ''}${couldNot ? `, ${couldNot}` : ''}${count('pending') ? `, and found ${count('pending')} still pending, checked again later` : ''}${brokenAt.length ? `, and found the evidence source of ${brokenAt.length} broken, ran but produced nothing to judge: ${brokenAt.join('; ')}; listed in needs-you and checked again later` : ''}${told}`);
+    recordFollow(a, r.error ? uncheckedRun(a.run, r.error, r.said) : r.results, r.cost);
   },
 };
+// Records what run `a.run` found (pass/follow-record.mjs), `results` being one per step.
+const recordFollow = (a, results, cost = null) => recordRun(a, results, {
+  t: queue().tickets[a.key], cost, apply: (args, when) => QW.apply(args, { when }), flush: flushQueue, report, out,
+  mayComment: E.permission('pr-self-review-comment') === 'yes', row: E.permissionKey('pr-self-review-comment'),
+  comment: (n, body) => shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', body]),
+});
 const FOLLOW_MINUTES = FOLLOW_TIMEOUT_MS / 60000;
 // The keys of queue `qx`'s tickets whose code is out, to when it went out, in ms.
 const followOut = (qx) => new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at)));
+const followSnapshot = () => {
+  const qx = queue();
+  return {
+    tickets: qx.tickets, now: Date.now(), labels: E.personStepLabels(), out: followOut(qx),
+    // Each gate a ticket's runnable steps wait on (production's never runs), as needs-you judges it.
+    held: new Set(Object.values(qx.tickets).filter((t) => followOnPending(t) && outAt(qx, t)).flatMap((t) => ['merge', 'main']
+      .filter((g) => t.follow_on.some((s) => (s.after ?? 'merge') === g && followGateHeld(E.repoSlug(), qx, t, s))).map((g) => `${t.key}:${g}`))),
+  };
+};
 // First the conditions steps wait on (pass/follow-waits.mjs), so one that holds makes its step due below.
 runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
@@ -8753,24 +8757,12 @@ runSteps({
 });
 const followActs = runPhase({
   name: 'follow steps',
-  snapshot: () => {
-    const qx = queue();
-    const tickets = qx.tickets;
-    return {
-      tickets, now: Date.now(), labels: E.personStepLabels(),
-      out: followOut(qx),
-      // Each gate a ticket's runnable steps wait on (production's never runs), as needs-you judges it.
-      held: new Set(Object.values(tickets).filter((t) => followOnPending(t) && outAt(qx, t)).flatMap((t) => ['merge', 'main']
-        .filter((g) => t.follow_on.some((s) => (s.after ?? 'merge') === g && followGateHeld(E.repoSlug(), qx, t, s))).map((g) => `${t.key}:${g}`))),
-      alive: new Set(Object.values(tickets).filter((t) => followAlive(t.follow_run)).map((t) => t.key)),
-    };
-  },
+  snapshot: () => ({ ...followSnapshot(), alive: new Set(Object.values(queue().tickets).filter((t) => followAlive(t.follow_run)).map((t) => t.key)) }),
   decide: decideFollowSteps, handlers: FOLLOW_HANDLERS, report,
 });
 // A checker running, owed and not yet started, or due again for a step it found pending, keeps the
 // batch from idling, so a pass reads it.
-const followPending = followActs.some((a) => a.type === 'start')
-  || followAwaits({ tickets: queue().tickets, labels: E.personStepLabels(), out: followOut(queue()), now: Date.now() });
+const followPending = followActs.some((a) => a.type === 'start') || followAwaits(followSnapshot());
 
 PASS_CLOCK.mark('reopen'); // --------------------------------------------------------------
 // The decision is pass/undraft.mjs decideReopen: a PR whose required checks never reported, though its
@@ -8854,8 +8846,7 @@ const UNDRAFT_HANDLERS = {
   'conflict-files': (a) => conflictFiles(CTX, a.branch),
   'base-at': (a) => baseAtOf(a.head),
   upload: (a) => uploadShots(CTX, a.t, a.pr, a.dir),
-  'rerun-draft': (a) => rerunDraft(CTX, a.t, a.pr, a.head, a.c),
-  cancel: (a) => cancelStuck(CTX, a.t, a.pr, a.head, a.c, a.rec),
+  ...rerunHandlers(CTX),
   build: (a) => startCheckBuild(CTX, a.t, a.pr, a.head, a.c, a.rec),
   rebuilt: (a) => rerunBuilt(CTX, a.t, a.pr, a.head, a.c, a.rec),
   evidence: (a) => startEvidence(CTX, a.t, a.pr, a.head, a.c, a.rec),
@@ -8995,7 +8986,7 @@ runSteps({
     gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
     causeOf: (t, w) => whoseStep(t, 'step', w), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
-      untriggered: untriggeredOf, runOf, fault: faultOf,
+      untriggered: untriggeredOf, runOf, fault: faultOf, runnerWait: (c) => checkRunnerWait(CTX, c), runsAfter: (head, job, check, workflow) => runsAfter(job, check, workflow, workflowsAt(head)),
       // A reopen already made at this base head is not waited on again: the check is the person's then.
       stale: (base, head, branch, baseHead) => {
         let x;
@@ -9090,7 +9081,7 @@ const cleanNow = new Set();
     name: 'fix tries',
     snapshot: () => ({
       undrafted, rowErrors: fixRowErrors, dry: DRY, base: DEFAULT_BRANCH, reviewer: HEALTH.reviewer ?? null, gate: gateLists(), stateChecks: stateRow.checks,
-      clean: E.configValue('clean-verdict'),
+      clean: E.configValue('clean-verdict'), handle: conflictHandle, gateReviewers: gateHandle(),
       conflictRows: Object.fromEntries(['pr-conflict-reviewed', 'pr-conflict-unreviewed'].map((r) => [r, { perm: E.permission(r), key: E.permissionKey(r) }])),
       feedbackFirst: E.permissionOrUnset('merge-feedback-first') !== 'no',
       judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
@@ -9278,13 +9269,8 @@ if (!DRY && E.batchName() == null) {
     for (const a of pruneAsks(STATE, { known: (k) => tickets[k] != null, finished: (k) => holdThrough(tickets, k) })) {
       out.push(`needs-you: ask ${a.id} dropped, as every ticket it names (${a.keys.join(', ')}) is merged or done: "${a.text}"`);
     }
-    // A config-drift ask (drift-asks.mjs) whose rows the config now has: nothing is missing.
-    if (readAsks(STATE).some((a) => a.settles === 'drift')) {
-      const missing = new Set(E.configDrift({ config: E.configPathOrNull() }).missing.map((m) => `§${m.section} ${m.label}`));
-      for (const a of settleDrift(STATE, (x) => x.rows.every((r) => !missing.has(r)))) {
-        out.push(`needs-you: ask ${a.id} dropped, as the config now has the rows it named (${a.keys.join(', ')})`);
-      }
-    }
+    // A config-drift ask (drift-asks.mjs) stops asking about a row for each repo whose config now has it.
+    out.push(...recheckDrift({ slug: REPO_SLUG, state: STATE, config: E.configPathOrNull() }));
   } catch (e) { out.push(`needs-you: the recorded asks could not be rechecked (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 
@@ -9912,7 +9898,7 @@ const handoffHoldOf = (key) => (CREDIT_WAITS.has(key) ? `its subscription refuse
     : USAGE_HOLD || usageStop ? `${limitName(USAGE_HOLD?.type)} holds every spawn and resume`
     : envStop ? 'claude cannot start on this computer (an environment outage), so nothing spawns'
     : lowMemory || memStop ? 'available memory holds new workers'
-    : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
+    : handoffMemHeld.get(key) ?? CTX.routeWaits?.[key] ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
 // A ready PR clean and green for 15 minutes that the merge driver neither merged nor held is a serious
 // desk finding. Three wakes that move nothing give way to a live read, then a worker or a Needs-you root.
 // It runs before the unread PRs step, which saves a read of its that failed; its lines go in the verdict.

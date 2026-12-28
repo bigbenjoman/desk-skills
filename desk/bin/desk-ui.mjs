@@ -197,8 +197,8 @@
 //   a new revision is in force, or a source of it was read or refused.
 //
 // Levers (desk-ui-levers.mjs), read from the slices the Levers build writes, running nothing:
-//   GET /api/levers/<page>          one Levers page (overview, levers, trends, changes, changes-<n>,
-//                                   lever-<name>): its slice, the parts the static page draws from it and
+//   GET /api/levers/<page>          one Levers page (overview, levers, trends, trends-<repo>, changes,
+//                                   changes-<n>, lever-<name>): its slice, the parts the static page draws from it and
 //                                   its age; an unreadable slice answers with the last good copy and why
 //   GET /api/levers/ops             the Repos screen's merge time by stage and time parked by cause
 //
