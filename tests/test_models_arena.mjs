@@ -1,5 +1,5 @@
 // suite: Models Arena scores (its coding board read whole once a day, matched by exact name, shown and never ranked by)
-// layer: L2
+// layer: L1
 // covers: desk/bin/models-arena.mjs desk/bin/models-catalogue.mjs desk/bin/models-general.mjs desk/bin/models-owner.mjs desk/bin/models-routes.mjs desk/bin/desk-ui-models.mjs desk/bin/bounded-fetch.mjs
 // Under a throwaway HOME with a fake fetch, so nothing reaches a network. The board's rows are eight real ones of Arena's
 // dataset (fixtures/arena-agent-task-outcome.json: lmarena-ai/leaderboard-dataset, config agent_task_outcome, split latest,
