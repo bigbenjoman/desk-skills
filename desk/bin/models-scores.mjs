@@ -22,8 +22,8 @@ import { shellQuote } from './desk-env.mjs';
 import { isMain } from './is-main.mjs';
 import { isRealDay } from './machine.mjs';
 import { importBenchmarks, readBenchmarks } from './models-benchmarks.mjs';
-import { MAX_BYTES, NO_LICENCE } from './models-catalogue.mjs';
-import { isObject, over, text } from './models-common.mjs';
+import { MAX_BYTES } from './models-catalogue.mjs';
+import { NO_LICENCE, isObject, nameKey, over, text } from './models-common.mjs';
 import { plural } from './page-words.mjs';
 
 // The one site whose saved readings this takes.
@@ -41,8 +41,6 @@ const refuse = (why) => { throw new Refusal(why); };
 // ---- values ------------------------------------------------------------------------------------------------
 const absent = (v) => v == null || v === '';
 const shown = (v) => JSON.stringify(v);
-// Names that differ only in case, spaces, hyphens or underscores are one name.
-const nameKey = (v) => v.toLowerCase().replace(/[\s_-]+/g, ' ');
 const harnessKey = (v) => (v == null ? null : HARNESS[nameKey(v)] ?? nameKey(v));
 const bare = (version) => version.replace(/^v/i, '');
 const micro = (usd) => Math.round(usd * 1e6);

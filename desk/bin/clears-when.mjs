@@ -334,8 +334,9 @@ export function condPath(c, { worktree, state }) {
   return join(dir, c.path);
 }
 
-// Whether a GitHub login is `want`: case aside, and with or without an app's [bot] suffix.
-const sameLogin = (a, want) => String(a ?? '').toLowerCase().replace(/\[bot\]$/, '') === String(want).toLowerCase().replace(/\[bot\]$/, '');
+// The one account a GitHub login names: case aside, and with or without an app's [bot] suffix.
+export const accountOf = (login) => String(login ?? '').toLowerCase().replace(/\[bot\]$/, '');
+const sameLogin = (a, want) => accountOf(a) === accountOf(want);
 // Whether a desk slug (owner__name) is the repo a condition names, as name or owner/name. A GitHub
 // owner holds no underscore, so the slug's first `__` ends the owner and the rest is the whole name:
 // `web` is not the repo `foo__web`, nor `acme/web` the repo `other/acme__web`. A name with no `/` is
@@ -737,8 +738,10 @@ export async function runCheck(args) {
   process.exit(r.ok ? 0 : 1);
 }
 
-// A worker's check: its settings allow this, and never queue.mjs.
+// A worker's check: its settings allow this, and never queue.mjs. Never a top-level await: runCheck imports
+// gate.mjs, which reaches this file again (desk-ci.mjs, moved-out.mjs), so it would wait on itself and the
+// command would exit 13.
 if (isMain(import.meta.url, process.argv[1])) {
   if (process.argv[2] !== '--check') { console.error('usage: clears-when.mjs --check "<condition>"'); process.exit(2); }
-  await runCheck(process.argv.slice(3));
+  runCheck(process.argv.slice(3));
 }

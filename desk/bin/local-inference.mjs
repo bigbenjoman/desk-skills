@@ -24,20 +24,23 @@
 //   node local-inference.mjs simulate <scenario.json>  { worker, host, steps } played on a made-up host (playScenario)
 import { readFileSync } from 'node:fs';
 import { isMain } from './is-main.mjs';
-import { NO_LICENCE } from './models-catalogue.mjs';
-import { isFable, isObject, site, text } from './models-common.mjs';
+import { NO_LICENCE, isFable, isObject, site, text } from './models-common.mjs';
 import { jobReservations, reservationWhy } from './worker-cap.mjs';
 
 // ---- the assessment ------------------------------------------------------------------------------------
 export const LOCAL = { agents: 8, memory_gb: 256, min_tokens_per_second: 20 };
 export const sourceOf = (o) => ({ site: site(o.source.url), licence: o.source.licence, attribution: o.source.attribution ?? null });
 
+// The memory of the Mac a run's `host` names, in GB, or null where it gives none.
+export const hostMemory = (host) => Number(/(\d+) GB\b/.exec(host ?? '')?.[1]) || null;
+
 // One local run's verdict. A test with more agents than asked for gives the most each of the fewer could
 // have, which can show it too slow and never that it passes, and its context counts for their share alone;
 // one with fewer shows nothing. A run that does not name its build, its context per agent and its source
-// never passes.
-export function localVerdict(o, scored) {
-  const { agents, weights_gb, build, context_per_agent, host } = o.run;
+// never passes. `size` is the observation that gives its build's published size, where the run itself does not.
+export function localVerdict(o, scored, size = null) {
+  const { agents, build, context_per_agent, host } = o.run, sized = o.run.weights_gb == null ? size : o;
+  const weights_gb = sized?.run.weights_gb ?? null;
   const context_gb = o.run.context_gb != null && agents > LOCAL.agents ? o.run.context_gb * LOCAL.agents / agents : o.run.context_gb;
   const memory = weights_gb == null ? null : weights_gb + (context_gb ?? 0);
   const total = o.value, source = sourceOf(o);
@@ -46,10 +49,10 @@ export function localVerdict(o, scored) {
   const named = build != null && context_per_agent != null && source.site != null;
   const verdict = memory > LOCAL.memory_gb ? 'too_big'
     : each != null && each < LOCAL.min_tokens_per_second ? 'too_slow'
-      : !fast || weights_gb == null ? 'not_tested'
-        : !scored ? 'fast_no_score' : context_gb == null || !named ? 'not_tested' : 'passes';
+      : !fast ? 'not_tested'
+        : !scored ? 'fast_no_score' : weights_gb == null || context_gb == null || !named ? 'not_tested' : 'passes';
   return { verdict, memory_gb: memory, weights_gb, context_gb, total_tokens_per_second: total, tokens_per_second_each: each, at_most: each != null && agents > LOCAL.agents,
-    tested_agents: total == null ? null : agents, context_per_agent, build, host, as_of: o.as_of, source };
+    tested_agents: total == null ? null : agents, context_per_agent, build, host, host_gb: hostMemory(host), as_of: o.as_of, source, size_source: weights_gb == null ? null : sourceOf(sized) };
 }
 
 // ---- a local route's own facts -------------------------------------------------------------------------

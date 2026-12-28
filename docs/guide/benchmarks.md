@@ -14,8 +14,10 @@ number, with the transcripts linked to read) or **drop** (fewer). A run that fai
 marked failed and counted neither way. It refuses to start without `--max-budget-usd`, each run's
 spend ceiling. `--total-budget-usd` (default 5) caps the whole eval: a task starts only while both
 its runs fit under what is left, and any task left unstarted is named in the report, which then
-gives no verdict. The figures are claude's reported cost, so on a claude.ai subscription they are
-plan usage, not a charge:
+gives no verdict. `--model` is Opus (the default), Sonnet or Haiku; Fable, or a name of no known
+family, is refused before any run. The report gives the model each run reported, and a run on another
+family's model is failed. The figures are claude's reported cost, so on a claude.ai subscription they
+are plan usage, not a charge:
 
 ```
 node ~/.claude/desk/bin/skill-eval.mjs --skill <name|dir> --tasks <tasks.json> --max-budget-usd <usd> \
@@ -28,19 +30,27 @@ node ~/.claude/desk/bin/skill-eval.mjs --skill <name|dir> --tasks <tasks.json> -
 recorded heads through review seats, each on a model and effort you name, and scores each seat's
 recall of the PRs' known P0 and P1 findings and its false positives after refutation, each with a 95%
 interval, against the pass rule the eval file under `evals/finders/` records (`evals/finders/README.md`;
-an eval file with no rule is refused). A seat is `<agent>=<model>[:<effort>]` (a Claude seat, at high
-effort when none is named), `<agent>=<provider>/<model>[:<effort>]` (the same seat on an endpoint from
+an eval file with no rule is refused). A known bug counts as found only by a finding near it that the
+refuter confirms and calls the same bug. A seat is `<agent>=<model>[:<effort>]` (a Claude seat, or
+`simplicity` on the installed desk-kiss, at high effort when none is named), `<agent>=<provider>/<model>[:<effort>]` (the same seat on an endpoint from
 the bench's providers file) or `codex` (`desk-codex finder` at config §3b Codex review's finder row).
 Each runs its Phase 3 prompt in a worktree at the PR's head with the review agents file. The report
-lists each seat's effort, its result against the rule (none for a seat with a run not finished), the
-finds no other seat made, and the misses slice apart; the same `--seed` picks the same PRs in the same
-order. A run claude stops at `--max-budget-usd` is reported as not run:
+lists each seat's effort, the model each Claude seat ran on, its result against the rule (none for a
+seat with a run not finished), the finds no other seat made, and the misses slice apart; the same
+`--seed` picks the same PRs in the same order. A run claude stops at `--max-budget-usd` is reported as not run. Claude seats and the refuter
+run on Opus, Sonnet or Haiku, checked as above; an endpoint seat is held for now, so its runs are
+reported as failed:
 
 ```
 node ~/.claude/desk/bin/skill-eval.mjs --finders --eval evals/finders/<set>.json --repo <checkout> \
   --seat lena-code-reviewer=opus --seat lena-code-reviewer=sonnet --seat codex --max-budget-usd 2 \
   [--total-budget-usd 20] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout 1200] [--refuter-model opus]
 ```
+
+With `--compare-reading`, each Claude seat runs twice on every PR, on the live prompt and on the same
+prompt told to read less, and the report compares the two. With `--compare-models`, each seat runs on
+Opus and on Sonnet, and the report says for each whether Sonnet passed. `finder-set.mjs` builds an eval
+file from a repo's merged PRs and the reviews desk posted on them. All are in `evals/finders/README.md`.
 
 **`bench.mjs`** runs named arms over frozen tasks taken from real merged tickets. Each run gets a
 throwaway checkout of the task's repo at the commit the ticket started from: a repository of its

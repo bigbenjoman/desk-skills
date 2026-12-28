@@ -129,8 +129,9 @@ for (const [lever, call] of [['none', review], ['codex', refute]]) {
 }
 const pin = join(T, 'claude-reviews.md');
 writeFileSync(pin, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | main | ${login} | default |\n| claude | rev | ${join(T, 'claude-rev')} | unused |\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| acme__widgets | - | claude rev |\n`);
-r = review({ DESK_SUBSCRIPTIONS: pin, DESK_REPO_OVERRIDE: 'acme/widgets' });
-t('AC2 lever none: so is a reviews subscription that is not a Codex one', [r.status, r.ran, r.err.includes("config fault: codex-exec.mjs refused the Codex call: the repo's reviews subscription is not a Codex one"), items().length], [78, false, true, 1]);
+r = run('codex-exec.mjs', ['review', '--cd', repo, '--codex-only', PROMPT], { DESK_SUBSCRIPTIONS: pin, DESK_REPO_OVERRIDE: 'acme/widgets' });
+t('DS-2045 a call for Codex alone is refused where the reviews subscription is not a Codex one, and leaves the item as it was',
+  [r.status, r.ran, r.err.includes("config fault: codex-exec.mjs refused the Codex call: the repo's reviews subscription is not a Codex one"), readRefusal(state).policy], [78, false, true, 'worker-policy.mjs']);
 
 for (const [lever, call] of [['off', review], ['on', refute]]) {
   r = call({ OPENAI_BASE_URL: 'https://SECRET.example' });

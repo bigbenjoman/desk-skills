@@ -240,11 +240,39 @@ t('no checkout known finds no evidence', tby['no-checkout'].state, 'never');
   const handoffAt = (dir, iso) => { const f = join(dir, '.handoffs', '2026-12-01.md'); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, '# h\n'); utimesSync(f, ...at(iso)); };
   const handoff = () => { const r = check([FLOWS.find((f) => f.id === 'handoff-file')], { ...ctx, dirs: { ...dirs, checkout: co, worktrees: wts } })[0]; return [r.state, r.last]; };
   handoffAt(co, '2026-11-20T00:00:00Z');
-  t('DS-1945 a main checkout whose last handoff is past the window, with no worktree, is late', handoff(), ['late', '2026-11-20T00:00:00.000Z']);
+  const HOOK = join(dirs.desk, 'handoff');
+  mkdirSync(HOOK, { recursive: true });
+  // A session's state as hooks/desk-handoff.py leaves it once it fired, its handoff `name` in checkout `dir`.
+  const session = (id, dir, iso, over = {}) => {
+    const file = join(dir, '.handoffs', `${id}.md`);
+    writeFileSync(join(HOOK, `${id}.json`), JSON.stringify({ root: dir, pid: '41', fired_at: Date.parse(iso) / 1000, handoff: file, ...over }));
+    return file;
+  };
+  const reserve = (file, iso) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, '<!-- desk handoff placeholder: reserved by session x, not written yet -->\n'); utimesSync(file, ...at(iso)); };
+  t('DS-1997 AC1 with no session past its threshold since the last handoff, none is owed', handoff()[0], 'n/a');
+  session('elsewhere', join(S, 'another-repo'), '2026-11-22T00:00:00Z');
+  session('worker', co, '2026-11-22T00:00:00Z', { handoff: undefined, worker_file: '/x/handoffs/DS-1.json' });
+  t('DS-1997 AC1 nor is one owed for another repo\'s session or a worker\'s', handoff()[0], 'n/a');
+  session('gone', join(wts, 'DS-0'), '2026-11-22T00:00:00Z');
+  session('taken', co, '2026-11-22T00:00:00Z', { pid: undefined });
+  t('DS-1997 AC1 nor for one whose checkout has gone, or whose handoff a /clear took', handoff()[0], 'n/a');
+  reserve(session('unwritten', co, '2026-11-24T00:00:00Z'), '2026-12-08T00:00:00Z');
+  t('DS-1997 AC2 a session past its threshold that left only the placeholder is broken', handoff(), ['late', '2026-11-20T00:00:00.000Z']);
+  session('later', co, '2026-12-08T00:00:00Z');
+  const owed = check([FLOWS.find((f) => f.id === 'handoff-file')], { ...ctx, dirs: { ...dirs, checkout: co, worktrees: wts } })[0];
+  t('DS-1997 AC2 a later session past it hides no older one, and the call names the unwritten file', [owed.state, owed.calls],
+    ['late', [{ at: '2026-11-24T00:00:00.000Z', why: `${join(co, '.handoffs', 'unwritten.md')} was not written` }]]);
+  reserve(session('kept', co, '2026-11-24T00:00:00Z', { handoff: undefined, fired_at: undefined, kept: join(co, '.handoffs', 'kept.md'), kept_at: Date.parse('2026-11-23T00:00:00Z') / 1000 }), '2026-11-23T00:00:00Z');
+  t('DS-1997 AC2 one that compacted with its handoff unwritten is owed too',
+    check([FLOWS.find((f) => f.id === 'handoff-file')], { ...ctx, dirs: { ...dirs, checkout: co, worktrees: wts } })[0].calls[0].at, '2026-11-23T00:00:00.000Z');
+  for (const id of ['unwritten', 'later', 'kept']) rmSync(join(HOOK, `${id}.json`));
+  session('recent', co, '2026-12-01T00:00:00Z');
+  t('DS-1997 AC2 one inside the window is not owed yet', handoff()[0], 'ok');
   handoffAt(join(wts, 'DS-1'), '2026-12-05T00:00:00Z');
   t('DS-1945 a handoff in a ticket worktree keeps the promise', handoff(), ['ok', '2026-12-05T00:00:00.000Z']);
   handoffAt(join(co, '.claude', 'worktrees', 'a-session'), '2026-12-08T00:00:00Z');
   t('DS-1945 a handoff in a session worktree keeps the promise', handoff(), ['ok', '2026-12-08T00:00:00.000Z']);
+  rmSync(HOOK, { recursive: true });
 }
 t('a triggered flow\'s finding says what called for it', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].what,
   'desk promises "t-late" (docs/guide/autopilot.md \"every 3 minutes\"), but it was called for 20m ago (<state>/trig.log /called/), and no <state>/trig.log /done/ since');
@@ -370,6 +398,39 @@ t('the baseline is called for by a base that moved and met by its record (batch-
   matches('baseline-checks', 'baseline: recorded feat/x at abc123456789: 2 typecheck, 0 lint'),
   // A "not recorded" is a wait (report.mjs), printed indented under "waiting, nothing for you to do:".
   matches('baseline-checks', '  baseline: not recorded for feat/x at abc: dirty — workers run the full Typecheck and Lint')], [true, false, true, true]);
+t('DS-2068 the base sync is called for by one due and waiting, not by a ticket\'s drift, a deferral or a conflict (batch-base.mjs decideBaseSync)', [
+  matches('base-sync', 'base sync: held until 2026-12-09 12:50 UTC, since merging main into feat/x would restart PR #7\'s checks', 'trigger'),
+  matches('base-sync', 'base sync: skipped while the base gate runs in /w; spawning carries on from feat/x as it stands', 'trigger'),
+  matches('base-sync', 'base sync: waits for the preview-build slot (x); nothing pushed, and a later pass syncs it', 'trigger'),
+  matches('base-sync', 'base drift: DS-1 is 5 behind main', 'trigger'),
+  matches('base-sync', 'base sync: deferred, feat/x is 1 commit(s) behind main and was last synced 1h00m ago', 'trigger'),
+  matches('base-sync', 'base sync: merging main into feat/x conflicts, nothing pushed', 'trigger'),
+  matches('base-sync', 'base sync: merged 3 commit(s) from main into feat/x and pushed', 'trigger')], [true, false, true, false, false, false, false]);
+{
+  const own = scratch('promises-base-sync-');
+  const syncRow = (...passes) => {
+    writeFileSync(join(own, 'supervisor.log'), passes.map(([iso, l]) => `== ${iso} pass: exit 0\n${l}\n`).join(''));
+    return check([{ ...flow('base-sync'), when: undefined }], { ...ctx, dirs: { ...dirs, state: own } })[0];
+  };
+  const drift = 'base drift: DS-1 is 5 behind main', waits = 'base sync: waits for the preview-build slot (x); nothing pushed', merged = 'base sync: merged 3 commit(s) from main into feat/x and pushed';
+  t('DS-2068 AC1 a ticket\'s worktree behind main, in a batch with no base, owes no base sync', syncRow(['2026-12-07T10:00:00Z', drift]).state, 'n/a');
+  t('DS-2068 AC1 a sync that waited and then ran keeps the promise', syncRow(['2026-12-07T10:00:00Z', waits], ['2026-12-07T10:30:00Z', merged], ['2026-12-09T11:00:00Z', drift]).state, 'ok');
+  t('DS-2068 AC1 one still waiting past the window, said again by each pass, is broken',
+    syncRow(['2026-12-07T09:00:00Z', merged], ['2026-12-07T10:00:00Z', waits], ['2026-12-08T09:00:00Z', waits], ['2026-12-09T08:00:00Z', waits]).state, 'late');
+  const waited = [['2026-12-07T09:00:00Z', merged], ['2026-12-07T10:00:00Z', waits], ['2026-12-08T09:00:00Z', waits], ['2026-12-09T08:00:00Z', waits]], again = ['2026-12-09T11:50:00Z', waits];
+  t('DS-2068 a wait a later pass hands on or puts off is no longer owed, nor one no pass repeats', [
+    '  base sync: merging main into feat/x conflicts, nothing pushed. Conflicting files: a.js: resolve it by hand in /w and push',
+    'base sync: conflict fix try 1 of 2 is merging main into feat/x in /w (session s); the base is synced once it pushes',
+    'base sync: skipped while the base gate runs in /w; spawning carries on from feat/x as it stands',
+    'base sync: deferred, feat/x is 1 commit(s) behind main and was last synced 1h00m ago',
+  ].map((l) => syncRow(...waited, ['2026-12-09T11:10:00Z', l]).state).concat(syncRow(...waited.slice(0, 2), ['2026-12-09T11:00:00Z', drift]).state), Array(5).fill('n/a'));
+  t('DS-2068 a wait after a silence longer than the window is timed from itself', syncRow(...waited.slice(0, 2), again).state, 'ok');
+  t('DS-2068 a wait after a conflict is timed from itself', syncRow(...waited, ['2026-12-09T11:00:00Z', 'base sync: merging main into feat/x conflicts, nothing pushed'], again).state, 'ok');
+  t('DS-2068 the lag said beside a wait leaves it owed', [
+    'base sync: feat/x is 60 commit(s) behind main, more than the 50 it may lag, and not synced this pass; config §3b "Feature main first" on would start no new ticket until it syncs (shadow, so spawning carries on)',
+    '  base sync: feat/x is 60 commit(s) behind main, more than the 50 it may lag, and not synced this pass, so no new ticket spawns until it syncs (config §3b "Feature main first" on)',
+  ].map((l) => syncRow(...waited, ['2026-12-09T11:50:00Z', `${waits}\n${l}`]).state), ['late', 'late']);
+}
 t('the resume is called for by a kill and met by the resumed spawn (advance.mjs, start-local.mjs)', [
   matches('worker-resume', 'advanced: DS-1 killed before it finished (exit 137): queued to resume', 'trigger'),
   matches('worker-resume', 'spawned: DS-2 port=3101 | DS-1 resumed after it was killed (1 of 2) — exit 137; session s port=3102'),
@@ -498,7 +559,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
 
   t('DS-1753 merge-on-green: the trigger names its PR and waits for it to be green', [flow('merge-on-green').trigger.green, rowErrors(flow('merge-on-green'))], [true, []]);
   t('DS-1753 merge-on-green: a green open PR left unmerged past the window is broken', on({ 4490: open('CLEAN'), 4492: open('CLEAN') }).state, 'late');
-  t('DS-1753 merge-on-green: the PRs are read with their merge state', asked.slice(0, 1), ['pr view 4492 --repo o/r --json state,isDraft,mergeStateStatus']);
+  t('DS-1753 merge-on-green: the PRs are read with their merge state', asked.slice(0, 1), ['pr view 4492 --repo o/r --json state,isDraft,mergeStateStatus,headRefOid,statusCheckRollup']);
   t('DS-1753 merge-on-green: calls whose PRs merged or closed are settled', [on({ 4490: { state: 'MERGED' }, 4492: { state: 'CLOSED' } })].map((r) => [r.state, r.why])[0], ['n/a', 'each PR it was called for merged or closed since']);
   const held = on({ 4490: open('DIRTY'), 4492: open('BLOCKED') });
   t('DS-1753 merge-on-green: open PRs a review gate or a conflict blocks are n/a naming the newest', [held.state, held.why.startsWith(blocked), held.due], ['n/a', true, undefined]);
@@ -523,6 +584,82 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1922 AC1 the finding carries the raising repo\'s slug', findingsFor([two], mflows)[0].raised_in, 'o__r');
   t('DS-1922 AC1 and none where that repo is unknown', 'raised_in' in findingsFor([{ ...two, raised_in: { ...two.raised_in, repo: null } }], mflows)[0], false);
   t('DS-1753 a green trigger must name its PR', rowErrors({ ...flow('merge-on-green'), trigger: { kind: 'log', path: '<state>/x.log', pattern: '^undrafted: ', green: true } }), ['merge-on-green: only a log trigger naming its PR waits for it to be green']);
+}
+
+// DS-1997: a flow whose call waits on something else is not owed, and an item raised for it before is taken
+// off the list by the next check.
+{
+  const O = join(S, 'not-owed'), Q = join(O, 'queue');
+  mkdirSync(Q, { recursive: true });
+  const H = 3600_000, T = Date.parse('2026-12-09T12:00:00Z'), HEAD = 'a'.repeat(40);
+  const header = (time) => `== 2026-12-0${time}Z pass: exit 0\n`;
+  const log = (s, name = 'supervisor.log') => writeFileSync(join(O, name), s);
+  const lists = { 'state-checks': ['review gate: approval'], 'advisory-checks': ['lighthouse'] };
+  const on = (id, prs = {}) => check([{ ...flow(id), when: undefined }], { ...ctx, list: (k) => lists[k] ?? null, dirs: { ...dirs, state: O, queue: Q }, gh: (args) => prs[args[2]] ?? null })[0];
+  const run = (name, conclusion) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion });
+  const pr = (over = {}, ...checks) => ({ state: 'OPEN', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: HEAD, statusCheckRollup: [run('tests', 'SUCCESS'), ...checks], ...over });
+  // The item raised while the flow read `broken`, and what is left of it once it reads `now`.
+  const clearsOn = async (id, was, now) => {
+    const W = join(O, `watch-${id}`), asks = new Map();
+    mkdirSync(W, { recursive: true });
+    let r = was;
+    const deps = { flows: [flow(id)], rows: () => [r], addFindings: () => {}, ask: (x) => { asks.set(asks.size + 1, x); return asks.size; }, unask: (x) => asks.delete(x), filedAs: () => null, comment: async () => ({ ok: true }) };
+    await watchTick(W, deps, { now: T });
+    const raised = asks.size;
+    r = now;
+    await watchTick(W, deps, { now: T + H });
+    return [raised, asks.size, Object.keys(readWatch(W).open)];
+  };
+
+  const done = 'SV-1: "Actions run 77 completed, concluded success" holds';
+  log(`${header('9T07:00:00')}cleared: ${done}, but it is lane A: left parked for a person, never requeued for a headless worker\n`);
+  const left = on('run-requeue');
+  t('DS-1997 AC3 a finished run whose park is left for a person calls for no requeue', left.state, 'n/a');
+  log(`${header('9T07:00:00')}cleared: ${done}, but whether its own PR merged could not be read (x): left parked | ${done.replace('SV-1', 'SV-2')}, but it is lane C: left parked for a person, never requeued for a headless worker\n`);
+  const requeue = on('run-requeue');
+  t('DS-1997 AC3 one not requeued beside it on the line is still owed', requeue.state, 'never');
+  t('DS-1997 AC8 the run-requeue item goes', await clearsOn('run-requeue', requeue, left), [1, 0, []]);
+
+  log(`${header('6T07:00:00')}undrafted: PR #50 (DS-1) at abcdef123456; the merge driver merges it once it is green\n`);
+  const green = on('merge-on-green', { 50: pr() });
+  t('DS-1997 AC7 a green PR nothing holds, unmerged past the window, is raised', green.state, 'never');
+  const gated = on('merge-on-green', { 50: pr({ mergeStateStatus: 'UNSTABLE' }, run('review gate', 'FAILURE')) });
+  t('DS-1997 AC4 a failed approval gate reads not owed, naming the approval', [gated.state, gated.why.startsWith('PR #50 is not green: "review gate" waits on a person\'s approval, so no merge is owed yet: ')], ['n/a', true]);
+  const status = (head, error = '2 protected file(s): `a`, `b` need approval') => writeFileSync(join(Q, 'queue.json'), JSON.stringify({ tickets: { 'DS-1': { key: 'DS-1', state: 'done', pr_status: { pr: 50, head, checks: [{ name: 'gate', error }] } } } }));
+  const byLine = () => on('merge-on-green', { 50: pr({ mergeStateStatus: 'UNSTABLE' }, run('gate', 'FAILURE')) }).why.split(', so ')[0];
+  status(HEAD);
+  t('DS-1997 AC4 a gate §4 does not name is known by its error line in the queue', byLine(), 'PR #50 is not green: "gate" waits on a person\'s approval');
+  status(HEAD, 'TypeError: approveOrder is not a function');
+  t('DS-1997 AC4 an error that only mentions approving is a failure', byLine(), 'PR #50 is not green: "gate" failed');
+  status('b'.repeat(40));
+  t('DS-1997 AC4 but not by one read at another head', byLine(), 'PR #50 is not green: "gate" failed');
+  t('DS-1997 AC7 a failed advisory check holds no merge', on('merge-on-green', { 50: pr({ mergeStateStatus: 'UNSTABLE' }, run('lighthouse', 'FAILURE')) }).state, 'never');
+  t('DS-1997 AC8 the merge-on-green item goes', await clearsOn('merge-on-green', green, gated), [1, 0, []]);
+
+  const PAUSE = 'merges are paused: job "test" has waited 40 min for a self-hosted runner';
+  log(`10:00:00Z merges paused: job "test" has waited 40 min for a self-hosted runner (health check; they resume once a runner is online)\n10:00:00Z #50 not merging it this loop: ${PAUSE}\n`, 'merge-driver.log');
+  t('DS-1997 AC7 a pause only the driver\'s log still holds excuses nothing', on('merge-on-green', { 50: pr() }).state, 'never');
+  const SAID = join(O, 'merge-driver', 'said.9');
+  mkdirSync(SAID, { recursive: true });
+  const said = (line, iso) => { const f = join(SAID, '50'); writeFileSync(f, `12\n#50 ${line}\n`); utimesSync(f, ...at(iso)); return on('merge-on-green', { 50: pr() }); };
+  const held = said(`not merging it this loop: ${PAUSE}`, '2026-12-09T11:58:00Z');
+  t('DS-1997 AC5 a green PR while the driver has paused merges reads not owed, naming the pause', [held.state, held.why.startsWith(`PR #50 waits on the merge driver: ${PAUSE}, so no merge is owed yet: `)], ['n/a', true]);
+  t('DS-1997 AC7 a pause the driver has not said again for over 15 minutes excuses nothing', said(`not merging it this loop: ${PAUSE}`, '2026-12-09T11:40:00Z').state, 'never');
+  t('DS-1997 AC7 nor does one that lifted', said('at abcdef123 has no clean review', '2026-12-09T11:58:00Z').state, 'never');
+
+  log(`${header('5T07:00:00')}undraft: PR #60 (DS-2) stays draft for now: checks still running (tests)\n`);
+  const draft = (...checks) => pr({ isDraft: true, mergeStateStatus: 'DRAFT' }, ...checks);
+  const stuck = on('pr-ready', { 60: draft() });
+  t('DS-1997 a green draft left in draft past the window is raised', stuck.state, 'never');
+  const red = on('pr-ready', { 60: draft(run('lint', 'FAILURE')) });
+  t('DS-1997 AC6 a draft with a failed check reads not owed, naming it', [red.state, red.why.startsWith('PR #60 is red: "lint" failed, so no undraft is owed yet: ')], ['n/a', true]);
+  t('DS-1997 AC6 nor is one that merged, closed or left draft', [{ 60: { state: 'MERGED' } }, { 60: { state: 'CLOSED' } }, { 60: pr() }].map((x) => on('pr-ready', x).why), Array(3).fill('each PR it was called for merged, closed or left draft since'));
+  t('DS-1997 AC8 the pr-ready item goes', await clearsOn('pr-ready', stuck, red), [1, 0, []]);
+
+  const base = { id: 'handoff-file', what: 'x', window: '14d', ticket: null, last: null, age: null };
+  t('DS-1997 AC8 the handoff-file item goes', await clearsOn('handoff-file', { ...base, state: 'late', why: 'last 24d ago, window 14d', due: 'desk promises it on every machine' }, on('handoff-file')), [1, 0, []]);
+  t('DS-1997 a crossed or draft trigger of the wrong kind is malformed', [{ crossed: true }, { draft: true }].flatMap((x) => rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'log', path: 'q', pattern: 'y', ...x } }))),
+    ['x: only a file trigger is crossed', 'x: only a log trigger naming its PR waits on its draft']);
 }
 
 // A fix try the pass ended with no worker (pass.mjs fixTryStale) while its PR stays open is settled too.
@@ -983,7 +1120,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const asked = await raisedBy('pr-images', T25);
   t('DS-1592 AC3 the ask names the call that made it due', [asked.length, asked[0]?.includes('It was due because <state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z: SV-1682\'s for PR #1700 (no queue holds SV-1682, so no pass uploads them), but it was called for')], [1, true]);
   t('DS-1592 AC3 a flow owed under its config names those conditions', check([flow('supervisor-pass')], dctx, T0 + 3 * H)[0].due, 'batches-run-by is supervisor, supervisor.json\'s idle is unset');
-  t('DS-1592 AC3 a flow owed everywhere says so', check([flow('handoff-file')], dctx, T0)[0].due, 'desk promises it on every machine');
+  t('DS-1592 AC3 a flow owed everywhere says so', check([flow('update-check')], dctx, T0)[0].due, 'desk promises it on every machine');
   const W = join(D, 'watch-no-due'), none = [];
   mkdirSync(W, { recursive: true });
   const bare = { id: 'x-flow', what: 'x-flow', window: '1h', ticket: null, state: 'late', last: '2026-12-11T10:00:00.000Z', age: 7 * H, why: null };
@@ -1043,6 +1180,28 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1614 AC2 its item does not call the ticket open, and says it broke again', [said.includes('is open for it'), said.includes('DS-1462, which covered it, is done, so it has broken again. Serious desk finding promise-cov-x')], [false, true]);
   t('DS-1614 AC2 the report says the ticket is done', reportLines([gone]).find((l) => l.startsWith('cov')).includes('BROKEN (DS-1462 is done)'), true);
   t('DS-1614 AC2 a ticket open, or unread, still covers it', [check([cov], doneCtx(false))[0].ticket, check([cov], doneCtx(null))[0].ticket, check([cov], ctx)[0].ticket], ['DS-1462', 'DS-1462', 'DS-1462']);
+  // Only a repo whose §3 desk-file-findings is yes files the finding, and the item says which.
+  const NOT_FILED = (v) => `records it, but nothing files it by itself, as config §3 desk-file-findings is "${v}".`;
+  t('DS-2001 AC3 the item says a finding that is not filed is not, naming the row', ['no', 'ask', undefined].map((v) => watchAskText(gone, cov, 'f', v).includes(NOT_FILED(v ?? 'no'))), [true, true, true]);
+  t('DS-2001 AC3 and at yes that it is recorded for filing', [watchAskText(gone, cov, 'f', 'yes').includes('Serious desk finding f records it for filing.'), watchAskText(gone, cov, 'f', 'yes').includes('desk-file-findings')], [true, false]);
+  {
+    const { liveWatchDeps } = await import('../desk/bin/promises.mjs');
+    const { readAsks } = await import('../desk/bin/asks.mjs');
+    const raised = [];
+    for (const v of ['no', 'yes']) {
+      const d = join(N, `filing-${v}`);
+      mkdirSync(d);
+      const live = await liveWatchDeps({ repoStateOf: (x) => x, permission: (k) => (k === 'desk-file-findings' ? v : 'no') }, d);
+      await watchTick(d, { ...live, machineDir: null, flows: [cov], rows: () => [gone] }, { now: T });
+      raised.push(readAsks(d)[0]?.text.includes(NOT_FILED('no')));
+    }
+    t('DS-2001 AC3 the hourly check reads the repo\'s own row for it', raised, [true, false]);
+    // A machine-wide flow repo a raised, its ticket now done, and repo b checking: the finding goes to a's log.
+    const a = join(N, 'acme__a'), b = join(N, 'acme__b');
+    const { filing } = await liveWatchDeps({ repoStateOf: (x) => x, permission: () => 'yes', repoPermission: (slug) => (slug === 'acme__a' ? 'no' : 'yes') }, b);
+    const plan = watchPlan([gone], [cov], { open: { cov: { since: '2026-12-12T07:20:00.000Z', finding: null, ask: 1, dir: a } }, recovered: [], unclear: [], held: [] }, new Date(T).toISOString(), b, T, filing);
+    t('DS-2001 AC3 the item names the row of the repo whose log holds the finding', [plan.findings.map((x) => x.dir === a), plan.raise.map((x) => x.text.includes(NOT_FILED('no')))], [[true], [true]]);
+  }
 
   // AC2: a flow raised while its ticket covered it gets its finding, and its item retold, once the ticket is done.
   const W = join(N, 'watch');
@@ -1376,7 +1535,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1675 a settled pattern on a ticket\'s flow must name the ticket', [
     rowErrors({ ...flow('handoff-spawn'), trigger: { ...flow('handoff-spawn').trigger, settled: 'recorded it done' } }),
     rowErrors({ ...flow('epic-close-out'), trigger: { ...flow('epic-close-out').trigger, settled: '(?<key>\\S+) done' } })],
-  [['handoff-spawn: only a log trigger naming its PR, or a spawn\'s naming its ticket, is settled, by a pattern naming the same'], ['epic-close-out: only a log trigger naming its PR, or a spawn\'s naming its ticket, is settled, by a pattern naming the same']]);
+  ['handoff-spawn', 'epic-close-out'].map((id) => [`${id}: only a log trigger that repeats, or one naming its PR, or a spawn's naming its ticket, is settled, the last two by a pattern naming the same`]));
   // DS-1751: no usable worker login, set so on purpose (a login set off, a subscription waiting at its
   // usage limit: the pass records it as `login_held`), is the hold for each flow needing a spawn whose
   // ticket it refused a new session, and is said once. A login off by accident records no hold.

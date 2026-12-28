@@ -219,6 +219,26 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('AC3 with no queue write of its own and nothing run', `${rec.q.length} ${rec.calls.length}`, '0 0');
 }
 
+// On a held route a paused try ends rather than waiting with the base worktree: unspent on the login the repo is
+// on, and for the person on one it has left. A new try waits, asking on the model it starts on.
+{
+  const bf = { tries: [{ try: 2, head: 'abc123', at: AT }], running: 'sid-old', port: null };
+  const resumed = async (extra) => {
+    const { state, wt } = dirs();
+    const { ctx, rec } = baseCtx(state, { bf, routeWhy: () => 'its route is held', landed: () => false, ...extra });
+    ctx.report.advanced = [];
+    await resumeBaseFix(ctx, { wt, why: null, ended: 'was stopped', clear: {} });
+    return [rec.calls.length, rec.ended.length, ctx.report.advanced.length, ctx.report.failed.length];
+  };
+  t('DS-2053 AC3 a paused try on a held route ends unspent, with nothing run', j(await resumed({})), j([0, 1, 1, 0]));
+  t('DS-2053 AC5 and one on a login the repo has left ends for the person', j(await resumed({ REPO_LOGIN: { name: 'other', dir: '/other', configDir: '/other' }, inherits: false, onRepoLogin: () => false })), j([0, 1, 0, 1]));
+  const { state, wt } = dirs();
+  const asked = [];
+  const { ctx, rec } = baseCtx(state, { routeWhy: (key, env) => { asked.push(env.AUTOPILOT_MODEL); return 'its route is held'; } });
+  await spawnBaseFix(ctx, { wt, fix: mergeFix });
+  t('DS-2053 AC3 a new try on a held route runs nothing', j([asked, rec.calls.length, ctx.attempts]), j([['opus'], 0, 0]));
+}
+
 // While the last try's session is not known to have ended, no try starts or resumes on the base.
 {
   const left = [{ pid: 4180, ppid: 1, pgid: 4100, args: 'node build.mjs' }];
@@ -236,7 +256,8 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('DS-1870 AC1 and spends no failed start', j([s.ctx.bf.start.failed, s.ctx.bf.start.why]), j([0, says]));
   t('DS-1870 AC1 it says why, and that the base stays held', j(s.rec.waits), j([['step', `${KEY}: the next conflict fix try waits: ${says}. feature/x stays held and nothing is started on it. End what is left of that session; the next pass looks again`]]));
   const review = held();
-  await spawnBaseFix(review.ctx, { wt: review.wt, fix: { kind: 'review', try: 1, of: 2, head: 'abc123', pr: 12 } });
+  const back = await spawnBaseFix(review.ctx, { wt: review.wt, fix: { kind: 'review', try: 1, of: 2, head: 'abc123', pr: 12 } });
+  t('DS-2014 and its caller is told what holds it', j(back), j({ held: says }));
   t('DS-1870 AC1 a review try waits too, not counted as made at this head', j([review.rec.calls, review.rec.q, review.rec.waits.length]), j([[], [], 1]));
   const ended = held({}, 0);
   await spawnBaseFix(ended.ctx, { wt: ended.wt, fix: mergeFix });

@@ -2390,6 +2390,9 @@ t('DS-280 AC4 (issue-1419 AC2) WAITING says how long a PR has been in Merging, a
   t('#1417 AC1 red only on the down reviewer\'s gate: waiting on it, since when, not "failed"', need('G-1'), `#951 · waiting on agent-pullbot (down since ${when1417})`);
   t('#1417 AC2 no rerun is named for it, and each PR waiting on it reads the same', `${/rerun|failed/.test(need('G-1'))} ${/^#952 · waiting on agent-pullbot \(down/.test(need('G-2'))}`, 'false true');
   t('#1417 a PR red on its own code too reads as before', need('G-3'), '#953 · 🔐 Review gate, Lint failed · rerun 1 of 2 next');
+  // The gate is a state check, never rerun, so it is on no list of skipped reruns.
+  const skipped = (rerun_skips) => { const r = Q.loadRepos(NOW).find((x) => x.name === 'ds1417'), p = r.prs.find((x) => x.t.key === 'G-3'); return Q.needText(r, { ...p, t: { ...p.t, pr_status: { ...p.t.pr_status, reruns: { Lint: 1 }, rerun_skips } } }); };
+  t('DS-2059 AC5 a state check red beside a check whose second rerun was skipped promises no rerun', `${skipped(['Lint'])} | ${skipped([])}`, '#953 · failed the same way when rerun: Lint · a worker repairs it next | #953 · 🔐 Review gate, Lint failed · rerun 2 of 2 next');
   // With passes stopped the row reads prNeed with no clock of its own, and says the same time.
   { const r = Q.loadRepos(NOW).find((x) => x.name === 'ds1417');
     t('#1417 passes stopped: the same "down since" time', Q.needText({ ...r, live: false }, r.prs.find((p) => p.t.key === 'G-1')).endsWith(`: waiting on agent-pullbot (down since ${when1417})`), true); }
@@ -2404,7 +2407,7 @@ const thread420 = 'review feedback: 1 unresolved thread on a red PR, first src/a
 const need420 = (t) => Q.needText(r280, { t, k: 'merging', pr: true });
 t('DS-420 AC1 a red PR declined for an unresolved thread gives that reason, never its failed checks',
   need420(red420(921, { merge_blocked: thread420 })), '#921 · 1 unresolved thread on a red PR, first src/a.ts:3 "P0 drops the row" · the next pass sends it to a worker, try 1 of 2');
-const approval420 = red420(922, { merge_blocked: 'approval: an approving review is required at abc123456: a person approves it before desk merges it' });
+const approval420 = red420(922, { merge_blocked: 'approval: an approving review is required at abc123456: a person approves it before desk merges it' }, { head: 'abc123456' });
 t('DS-420 AC2 a red PR declined for an approving review is in Needs you, as needing an approval',
   `${Q.prWhy(r280, approval420)?.code} | ${need420(approval420)}`, 'approval | #922 · an approving review is required at abc123456: a person approves it before desk merges it · approve it');
 t('DS-420 AC3 a red PR in conflict says it has a conflict',
@@ -2416,6 +2419,8 @@ t('DS-420 AC4 a PR the driver stopped rerunning says it is red after that many r
   need420(red420(924, {}, { reruns: { Lint: 2, 'Backend tests': 2, 'CI gate': 2 } })), '#924 · red after 2 reruns: Lint +2 · a worker repairs it next');
 // needText reads the clock, so its running check started 30 minutes before this call.
 const m420 = { ...ds280['M-4'], pr_status: { ...ds280['M-4'].pr_status, checks: ds280['M-4'].pr_status.checks.map((c, i) => (i ? c : { ...c, started: clockAgo(30) })) } };
+t('DS-2059 AC5 one whose second rerun was skipped goes to a worker, naming no rerun to come',
+  need420(red420(924, {}, { reruns: { Lint: 1, 'Backend tests': 1, 'CI gate': 1 }, rerun_skips: ['Lint', 'Backend tests', 'CI gate'] })), '#924 · failed the same way when rerun: Lint +2 · a worker repairs it next');
 t('DS-420 AC5 a PR being merged with no decline reads as merging', `${Q.prWhy(r280, m420)} | ${need420(m420)}`, 'null | #904 · check 1 running, 30m · 2 of 3 done');
 t('issue-1530 AC2 a PR a later change put under a merge hold says it now needs the person\'s merge, after its reason',
   need420({ ...m420, new_holds: ['infra/main.tf'] }), '#904 · check 1 running, 30m · 2 of 3 done · now needs your merge: infra/main.tf');
@@ -2958,11 +2963,13 @@ const wait490 = { call: 'wait', why: 'checks still running (Cookie Notice (local
 put(I.T, I.env, 'stuck490', { port: 5690, conc: '3 / 5', beat: 1, perms: { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' }, queue: { batch: 'stuck490', concurrency: 3, supervised: true, tickets: {
   'V-697': { ...prOn(697, [okCheck('tests'), pending490(76)], { isDraft: true }), undraft: wait490 },
   'V-699': { ...prOn(699, [okCheck('tests'), pending490(1)], { isDraft: true }), undraft: wait490 },
+  'V-2012': { ...prOn(2012, [okCheck('tests')], { isDraft: true }), undraft: { call: 'wait', why: '"VERA" waits on the self-hosted runner labelled self-hosted, vera, which has taken no job since 2026-12-25 07:00Z, so it stays queued' } },
 } } });
 const r490 = Q.loadRepos(NOW).find((r) => r.name === 'stuck490');
 r490.machine = { running: 0, cap: 10 };
 t('DS-490 AC3 a draft on a check pending past the limit says how long it has been pending', railText(Q.ticketScreen(r490, 'V-697', { now: NOW })).includes('Cookie Notice (local build) pending 3d 4h · stuck: the next pass re-runs it'), true);
 t('DS-490 AC3 negative control: one pending under the limit reads as checks running', railText(Q.ticketScreen(r490, 'V-699', { now: NOW })).includes('draft · checks running, out of draft once green'), true);
+t('DS-2012 a draft on an offline runner says so', railText(Q.ticketScreen(r490, 'V-2012', { now: NOW })).includes('draft · waiting on an offline self-hosted runner'), true);
 
 // ---- A draft whose red checks' logs name no file it changes, re-run once, waits on checks.
 const rerun1640 = { call: 'rerun', why: 'its "CI (shard 6/6)" check\'s failed log names no file this PR changes, so its run is re-run once at this head, every job, before any fix worker' };

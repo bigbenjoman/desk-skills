@@ -7,7 +7,7 @@ import { Models } from './models.jsx';
 import { CREDIT_SITES, dayText, effortWhy, FIELDS, inScope, linkOf, readText, rowsOf } from './models-catalogue.js';
 import { eligibility, factsOf, rationale } from './models-route.js';
 import { ageText, commandOf, nextCheck, recoveredText, sourceNotice } from './models-sources.js';
-import { model, modelsAt, open, route, SOURCE, unmeasured } from './models.fixture.js';
+import { ARENA, model, modelsAt, open, route, SOURCE, unmeasured } from './models.fixture.js';
 import { client, KEPT_HEADER, readPages } from './resources.js';
 import { json, stubServer } from './test-server.js';
 
@@ -31,7 +31,7 @@ const LOCALS = () => [
   open('Vague', 35, run('not_tested', { context_gb: null, memory_gb: 59 })),
   open('Huge', 49, run('too_big', { total_tokens_per_second: null, tokens_per_second_each: null, tested_agents: null, weights_gb: 552, context_gb: null, memory_gb: 552 })),
 ];
-const localBody = (items = LOCALS()) => bodies.localBody(items);
+const localBody = (items = LOCALS(), arena = null) => bodies.localBody(items, arena);
 
 // One model as GET /api/models/<id> gives it: Pro 5 on two efforts of a plan and through a gateway no plan covers.
 const GATEWAY = () => full('gateway', 'claude', { provider: 'vercel-ai-gateway', path: 'glint/models/pro-5', effort: 'medium', region: null, context: null, harness_version: null, covered: false, runnable: false, plans: [], quota: null, held: ['no_entitlement'],
@@ -313,39 +313,82 @@ describe('AC7 eight agents on one Mac', () => {
   it('each open-weight model shows its licence, memory, speeds and verdict, and only one tested at 8 passes', async () => {
     await show('/models/local');
     const got = Object.fromEntries(rows().map((r) => [r.dataset.row, cells(r)]));
-    expect(got.Nano).toEqual(['NanoMIT', '31', '59 GB + 12 GB context of 2564-bit · on M5 Ultra', '1958 at once', '24', 'Passes']);
-    expect(got['Swift 2'].slice(3)).toEqual(['114.764 at once', 'Under 15', 'Too slow']);
-    expect(got.Four.slice(3)).toEqual(['116.64 at once', '29 with 4', 'Not tested at 8']);
-    expect(got.Untried.slice(3)).toEqual(['No test found', '–', 'Not tested']);
-    expect(got.Vague.slice(4)).toEqual(['24', 'Memory not known']);
-    expect(got.Quick.slice(1)).toEqual(['No score', '100 GB of 2564-bit · on M5 Ultra', '6948 at once', '86', 'Fast, no score']);
-    expect(got.Huge.slice(2)).toEqual(['552 GB, over 2564-bit', 'Won’t load', '–', 'Too big']);
+    expect(got.Nano).toEqual(['NanoMIT', '31', 'No score', '59 GB + 12 GB context of 2564-bit', '24195 in total', 'Passes']);
+    expect(got['Swift 2'].slice(4)).toEqual(['Under 15115 in total, 64 at once', 'Too slow']);
+    expect(got.Four.slice(4)).toEqual(['29 with 4117 in total, 4 at once', 'Not tested at 8']);
+    expect(got.Untried.slice(4)).toEqual(['No test found', 'Not tested']);
+    expect(got.Vague.slice(4)).toEqual(['24195 in total', 'Memory not known']);
+    expect(got.Quick.slice(1)).toEqual(['No score', 'No score', '100 GB of 2564-bit', '86694 in total', 'Fast, no index']);
+    expect(got.Huge.slice(3)).toEqual(['552 GB, over 2564-bit', 'Won’t load', 'Too big']);
     const said = document.querySelector('[data-said]').textContent;
-    expect(said).toContain('Nano is the only scored model that passes');
-    expect(said).toContain('It gives 8 agents about 24 tokens a second each. Its coding index is 31, against 58 for Pro 5 at Medium. Swift 2 scores 49 and fits in 256 GB, but is too slow for 8 agents.');
-    expect(document.querySelector('[data-credit]').textContent).toContain('Sizes and speeds from Speed Lab.');
+    expect(said).toContain('Nano is the only model that passes');
+    expect(said).toContain('It gives 8 agents about 24 tokens a second each. Its coding index is 31, against 58 for Pro 5 at Medium. Quick is faster but has no index.');
+  });
+
+  it('DS-2043 a speed measured on another Mac names it, under the speed and in the headline', async () => {
+    const elsewhere = { host: 'Mac Studio M5 Ultra 512 GB', host_gb: 512 };
+    await show('/models/local', { local: () => localBody([open('Nano', 31, run('passes', elsewhere)), open('Bare Host', 30, run('too_slow', { host: 'A borrowed Mac', host_gb: null })), open('Untested', 29, run('not_tested', { ...elsewhere, total_tokens_per_second: null, tokens_per_second_each: null, tested_agents: null }))]) });
+    expect(['Nano', 'Bare Host', 'Untested'].map((id) => cells(rowOf(id))[4])).toEqual(['24195 in totalOn a 512 GB Mac', '24195 in totalOn A borrowed Mac', 'No test found']);
+    expect(document.querySelector('[data-said]').textContent).toContain('about 24 tokens a second each, tested on a 512 GB Mac. Its coding index');
+  });
+
+  it('DS-2043 the fast models with no index are counted, by their family where they share one', async () => {
+    const fast = (id, each) => open(id, null, run('fast_no_score', { tokens_per_second_each: each }));
+    const said = async (items) => { client.clear(); await show('/models/local', { local: () => localBody(items) }); const text = document.querySelector('[data-said]').textContent; cleanup(); return text; };
+    expect(await said([open('Nano', 31, run('passes')), fast('Qwen4-35B', 64), fast('Qwen3.8-27B', 58), fast('Qwen Slow', 21)])).toContain('Two Qwen models are faster but have no index.');
+    expect(await said([open('Nano', 31, run('passes')), fast('Qwen4-35B', 64), fast('Other 2', 58)])).toContain('Two models are faster but have no index.');
+    expect(await said([fast('Qwen4-35B', 64)])).toContain('No model passes yetQwen4-35B is fast enough but has no index.');
+  });
+
+  it('DS-2043 the credit line names whose sizes and speeds they are, links to each, and gives the context each agent had', async () => {
+    window.desk = { openExternal: vi.fn() };
+    const from = { source: { site: 'github.com', licence: 'Apache 2.0', attribution: 'inferd' }, size_source: { site: 'huggingface.co', licence: 'x', attribution: 'Hugging Face' }, context_per_agent: 16384 };
+    const untested = { ...from, source: from.size_source, total_tokens_per_second: null, tokens_per_second_each: null, tested_agents: null, context_per_agent: null };
+    await show('/models/local', { local: () => localBody([open('Nano', 31, run('passes', from)), open('Huge', 49, run('too_big', { ...untested, weights_gb: 397, context_gb: null, memory_gb: 397 }))]) });
+    const credit = document.querySelector('[data-credit]');
+    expect(credit.textContent).toContain('Sizes from Hugging Face, speeds from inferd. The speed tests gave each agent 16,384 tokens of context. Coding agents usually hold more, so expect less. Where no context is shown, it comes on top.');
+    fireEvent.click(within(credit).getByRole('link', { name: 'inferd' }));
+    expect(window.desk.openExternal).toHaveBeenCalledWith('https://github.com/Incept5-AI/inferd');
   });
 
   it('a run that does not say how many agents it had shows its total alone, and never a speed for each', async () => {
     await show('/models/local', { local: () => localBody([open('Loose', 30, run('not_tested', { tested_agents: null, tokens_per_second_each: null }))]) });
-    expect(cells(rowOf('Loose')).slice(3)).toEqual(['195Agents not given', '–', 'Not tested at 8']);
+    expect(cells(rowOf('Loose')).slice(4)).toEqual(['–195 in total, agents not given', 'Not tested at 8']);
   });
 
   it('a run with its memory known that names no build says its details are not given', async () => {
     await show('/models/local', { local: () => localBody([open('Unnamed', 30, run('not_tested', { build: null }))]) });
-    expect(cells(rowOf('Unnamed')).slice(4)).toEqual(['24', 'Details not given']);
+    expect(cells(rowOf('Unnamed')).slice(4)).toEqual(['24195 in total', 'Details not given']);
+  });
+
+  it('DS-2042 Arena\'s score and its range have a column of their own, and the credit names Arena, links to it and dates its board', async () => {
+    window.desk = { openExternal: vi.fn() };
+    const score = { score: 1101.73, low: 1079.78, high: 1123.69, rank: 50 };
+    await show('/models/local', { local: () => localBody([open('Both', 31, run('passes'), score), open('Quick', null, run('fast_no_score'), score), open('Neither', null, run('not_tested'))], ARENA) });
+    expect([...document.querySelectorAll('th[scope="col"]')].slice(1, 3).map((h) => h.textContent)).toEqual(['Coding indexHigher is better', 'Arena codingScore and range']);
+    expect(['Both', 'Quick', 'Neither'].map((id) => cells(rowOf(id)).slice(1, 3))).toEqual([['31', '11021080–1124'], ['No score', '11021080–1124'], ['No score', 'No score']]);
+    expect(cells(rowOf('Quick')).at(-1)).toBe('Fast, no index');
+    const credit = document.querySelector('[data-credit]');
+    expect(credit.textContent).toContain('Arena is for information. Compare scores down a column, never across: each has its own scale. Coding index from Example Bench, for the hosted models. Arena coding from Arena’s board of 23 December 2026, for the hosted models. A compressed copy may score lower.');
+    fireEvent.click(within(credit).getByRole('link', { name: 'Arena' }));
+    expect(window.desk.openExternal).toHaveBeenCalledWith('https://arena.ai/');
+  });
+
+  it('DS-2042 with no board kept the credit says nothing of Arena', async () => {
+    await show('/models/local');
+    expect(document.querySelector('[data-credit]').textContent).not.toContain('Arena');
   });
 
   it('its coding indexes are credited from its own read, whatever became of the ranked one', async () => {
     const get = vi.fn(async (url) => (url.includes('view=local') ? json(localBody()) : json({ error: { code: 'read', message: 'no' } }, 500)));
     render(<Models path="/models/local" go={() => {}} get={get} snapshot={snap(1)} />);
-    await screen.findByText('Nano is the only scored model that passes');
-    expect(document.querySelector('[data-credit]').textContent).toContain('Coding index from Example Bench, for the hosted model.');
+    await screen.findByText('Nano is the only model that passes');
+    expect(document.querySelector('[data-credit]').textContent).toContain('Coding index from Example Bench, for the hosted models.');
   });
 
   it('with none passing it says so, and with no open-weight model it says what is missing', async () => {
     await show('/models/local', { local: () => localBody(LOCALS().slice(3)) });
-    expect(document.querySelector('[data-said]').textContent).toContain('No scored model passes yet');
+    expect(document.querySelector('[data-said]').textContent).toContain('No model passes yet');
     cleanup();
     const { client } = await import('./resources.js');
     client.clear();
@@ -630,6 +673,15 @@ describe('DS-1890 AC3 what is announced', () => {
     expect(say('gateway', 'failed', 'unreadable')).toBe('Vercel AI Gateway prices: refresh failed, because the saved copy doesn’t match its own record. Desk holds no copy it can use. Its routes stay held until it is restored from a backup.');
     expect(commandOf(source('gateway', 'tariffs', { status: 'failed', code: 'unreadable' }), 'acme', NOW)).toBeNull();
     expect(say('gateway', 'stale', 'rights_changed')).toContain('its recorded licence changed after this copy was read.');
+  });
+
+  it('DS-2042 AC7 what failed of Arena\'s scores is said without a word of routes or sign-ins, which none of them has', () => {
+    const arena = (status, code = null) => source('arena-coding', 'ratings', { status, code, attribution: 'Arena', site: 'arena.ai' }), read = when(inHours(-1));
+    const say = (status, code) => { const { text, action } = sourceNotice(arena(status, code), NOW); return [text, action.to]; };
+    expect(say('failed', 'invalid_schema')).toEqual([`Arena coding scores: refresh failed, because the feed’s format changed. The last good copy, read ${read}, is still shown.`, '/models/sources']);
+    expect(say('offline', 'timeout')).toEqual([`Arena coding scores: the provider is offline. Showing the last good copy, read ${read}.`, '/models/sources']);
+    for (const [status, code] of [['stale', 'catalogue_stale'], ['refused', 'rights_missing'], ['refused', 'http_refused'], ['failed', 'unreadable']]) expect(say(status, code)[0]).not.toMatch(/route|sign-in|harness/);
+    expect(commandOf(arena('failed', 'invalid_schema'), 'acme', NOW)).toBe('node ~/.claude/desk/bin/models-catalogue.mjs refresh arena-coding --owner acme');
   });
 
   it('a price that moved on a route no plan covers is still said, on its row and over the view', async () => {
@@ -931,7 +983,7 @@ describe('Models in the frame', () => {
     s.send('models.changed', { v: 1, rev: 2, scope: 'acme' });
     await waitFor(() => expect(models.mock.calls.length).toBeGreaterThan(before));
     fireEvent.click(screen.getByRole('link', { name: '8 local agents' }));
-    expect(await screen.findByText('Nano is the only scored model that passes')).toBeTruthy();
+    expect(await screen.findByText('Nano is the only model that passes')).toBeTruthy();
     expect(screen.getByRole('link', { name: '8 local agents' }).getAttribute('aria-current')).toBe('page');
   });
 

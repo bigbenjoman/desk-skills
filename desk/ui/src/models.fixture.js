@@ -9,8 +9,9 @@ export const route = (kind, more = {}) => ({ id: `${kind}-route`, provider: { cl
   region: 'eu', tools: ['Bash'], covered: true, runnable: true, plans: [{ kind, plan: 'Example plan' }], held: [], quota: 'read', price_changed_at: null, ...more });
 export const model = (id, efforts, more = {}) => ({ id, publisher: 'Glint', release: id, lifecycle: 'active', weights: 'closed', weight_licence: null, runnable: true, prohibited: false, desk_default: null, best_effort: efforts[0]?.effort ?? null,
   efforts, routes: [route('claude')], rank: 1, ...more });
-// A model of the local view, with how it runs on one Mac.
-export const open = (id, index, local) => ({ id, publisher: 'Glint', release: id, lifecycle: 'active', weights: 'open', weight_licence: 'MIT', runnable: false, prohibited: false, coding_index: index, coding_source: index == null ? null : SOURCE, local });
+// A model of the local view, with how it runs on one Mac and Arena's score of it, if any.
+export const open = (id, index, local, arena = null) => ({ id, publisher: 'Glint', release: id, lifecycle: 'active', weights: 'open', weight_licence: 'MIT', runnable: false, prohibited: false, coding_index: index, coding_source: index == null ? null : SOURCE, arena, local });
+export const ARENA = { site: 'arena.ai', attribution: 'Arena', licence: 'CC BY 4.0', board_at: '2026-12-23' };
 
 // The bodies and rows that carry times, all counted from `now`. `listed` is when a route was last read, and `resets` when
 // its allowance starts again.
@@ -27,9 +28,9 @@ export function modelsAt(now, { listed = new Date(now - HOUR).toISOString(), res
       fx: { USD: { gbp: 0.78, as_of: '2026-12-23' } }, ...more });
   };
 
-  const run = (verdict, more = {}) => ({ verdict, memory_gb: 71, weights_gb: 59, context_gb: 12, total_tokens_per_second: 195, tokens_per_second_each: 24.375, at_most: false, tested_agents: 8, context_per_agent: 16000, build: '4-bit', host: 'M5 Ultra', as_of: ago(1),
-    source: { site: 'speed.example', licence: 'Example terms', attribution: 'Speed Lab' }, ...more });
-  const localBody = (items) => page(items, { local: { agents: 8, memory_gb: 256, min_tokens_per_second: 20 } });
+  const run = (verdict, more = {}) => ({ verdict, memory_gb: 71, weights_gb: 59, context_gb: 12, total_tokens_per_second: 195, tokens_per_second_each: 24.375, at_most: false, tested_agents: 8, context_per_agent: 16000, build: '4-bit', host: 'Mac Studio M5 Ultra 256 GB', host_gb: 256, as_of: ago(1),
+    source: { site: 'speed.example', licence: 'Example terms', attribution: 'Speed Lab' }, size_source: { site: 'sizes.example', licence: 'Example terms', attribution: 'Size Lab' }, ...more });
+  const localBody = (items, arena = null) => page(items, { local: { agents: 8, memory_gb: 256, min_tokens_per_second: 20 }, arena });
 
   // The sources, every one sound; `wrong` replaces fields of the one of that id.
   const source = (id, kind, more = {}) => ({ id, kind, status: 'ok', code: null, good_at: inHours(-1), until: inHours(35), retry_at: null, attribution: null, licence: null, site: null, ...more });

@@ -15,6 +15,7 @@ const ACTS = {
   checks: 'one round of failing checks',
   feedback: 'one round of review feedback',
   review: 'one round of PR reviews',
+  chase: 'one round of reviews to chase', // another account's, which a ticket is parked on
   settle: 'one round of reviews to settle',
   push: 'one round of fresh merge refs',
   update: 'one round of branches to update',

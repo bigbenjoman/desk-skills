@@ -3,9 +3,14 @@
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { scratch } from './scratch.mjs';
+import { shippedFrom } from './shipped-fixture.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 const j = (v) => JSON.stringify(v);
+// The card of page `html` labelled `id`, and its table's rows as [heading, ...cells], their text alone.
+const cardOf = (html, id) => new RegExp(`aria-labelledby="${id}"[^]*?</section>`).exec(html)[0];
+const cells = (html, id) => [...cardOf(html, id).matchAll(/<tr><th scope="row">(.*?)<\/th>(.*?)<\/tr>/g)]
+  .map((m) => [m[1], ...[...m[2].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((c) => c[1])].map((x) => x.replace(/<br>/g, ' ').replace(/<[^>]+>/g, '')));
 process.env.HOME = scratch('levers-view-home-');
 const V = await import('../desk/bin/levers-view.mjs');
 
@@ -69,9 +74,9 @@ function machine({ repos = REPOS, files = {}, supervisorAge = {} } = {}) {
   }
   w(join(root, 'bigbenjoman__desk-skills', 'phase0-baseline-2026-11-13.txt'), BASELINE);
   for (const [p, body] of Object.entries(files)) w(join(root, p), body);
-  return { root, configRoot, out: join(base, 'out') };
+  return { root, configRoot, out: join(base, 'out'), shippedInputs: shippedFrom(files) };
 }
-const view = (m, extra = {}) => V.buildView({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', ...extra });
+const view = (m, extra = {}) => V.buildView({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', shippedInputs: m.shippedInputs, ...extra });
 
 const DS = 'bigbenjoman__desk-skills';
 const evalRow = (lever, o = {}) => ({
@@ -411,6 +416,68 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('DS-1069 AC5 the lever page offers counting it on today’s code', [(html['lever-codex.html'] ?? '').includes('Count it on today’s code'), (html['lever-codex.html'] ?? '').includes('It also counts on today’s code every other trial a recount is holding, in every repo')].join(), 'true,true');
 }
 
+// DS-2035: each lever has one card in a repo for everything open on it, with its latest check, and a lever
+// testing more than two arms each arm's; a pair trial keeps a card of its own.
+{
+  const P = await import('../desk/bin/levers-page.mjs');
+  const ask = (id, daysAgo, o) => ({ v: 1, id, at: iso(daysAgo * DAY), repo: DS, kind: 'needs_you', actor: 'levers-evaluate', ...o });
+  const cards = (v) => v.panels.waiting.items.filter((i) => i.kind === 'lever');
+  const text = (h) => h.replace(/<[^>]+>/g, '');
+  const verdict = (pages) => pages['index.html'].split('<section class="verdict"')[1].split('</section>')[0];
+  const build = (levers, log, evals = []) => view(machine({ repos: REPOS.map((r) => (r.slug === DS ? { ...r, levers } : r)), files: { [`${DS}/levers.jsonl`]: jsonl(log), [`${DS}/lever-evals.jsonl`]: jsonl(evals) } }));
+
+  // A trial held for harm, then a recount that would leave it under half its tickets.
+  const two = [
+    ask('h', 2, { lever: 'memory', reason_code: 'held_for_harm', reason: 'memory in desk-skills is held for harm: fix tries read worse' }),
+    ask('r', 1, { lever: 'memory', reason_code: 'recount_review', lever_state: 'trial', reason: 'memory is on trial; count it on today\'s code or turn it off' }),
+  ];
+  const held = { ...evalRow('memory', { on: 45, off: 41 }), reason_code: 'adopt_conditions_unmet', reason: 'cost ratio 0.98× does not rule out 1.05×' };
+  const v = build('`auto`', two, [held]);
+  const [card, ...rest] = cards(v);
+  t('DS-2035 AC1 two open items on one lever are one card', j([card.lever, rest.length, v.panels.waiting.items.filter((i) => i.kind === 'lever').length, v.line.needs_you]), '["memory",0,1,1]');
+  t('DS-2035 AC2 it holds both questions, newest first, since the oldest was asked', j([card.asks.map((a) => a.reason_code), card.since]), j([['recount_review', 'held_for_harm'], iso(2 * DAY)]));
+  t('DS-2035 AC2 and every choice of either, once', j(card.choices.map((c) => c.choice)), '["accept-reset","off","trial"]');
+  t('DS-2035 it carries its latest check', j(card.check), j({ at: held.at, decision: 'hold', reason: held.reason }));
+  const pages = P.renderPages(v);
+  const top = verdict(pages);
+  t('DS-2035 AC1 the overview lists it once, and says one needs you', j([(top.match(/<li><span class="g s-needs">/g) ?? []).length, top.includes('1 needs you')]), '[1,true]');
+  t('DS-2035 the overview card gives the latest check and its reason', text(top).includes('Latest check, 15 Nov: Held. Cost ratio 0.98× does not rule out 1.05×.'), true);
+  const panel = pages['lever-memory.html'].split('id="decide-memory-desk-skills"')[1]?.split('</section>')[0] ?? '';
+  t('DS-2035 AC2 the open card reads both questions', two.every((a) => panel.includes(a.reason.slice(1).replace('\'', '&#39;'))), true);
+  t('DS-2035 AC2 and gives each choice its command', card.choices.every((c) => panel.includes(`data-copy="${c.command}"`)), true);
+  t('DS-2035 AC2 saying which commands answer them all', text(panel).includes('A levers decide command answers both questions, and any other answers only its own.'), true);
+
+  // AC5: both arms past the minimum, and the latest check held it.
+  t('DS-2035 AC5 the overview says the lever was held and why', text(top).includes('memory has enough tickets, 45 with it on and 41 with it off, but the latest check held it: cost ratio 0.98× does not rule out 1.05×.'), true);
+  t('DS-2035 AC5 no page calls it ready', Object.values(pages).some((h) => /Ready to decide|is ready to decide|decides at the next check/.test(h)), false);
+  t('DS-2035 AC5 the Levers table says held too', text(pages['levers.html']).includes('The latest check held it: cost ratio 0.98× does not rule out 1.05×.'), true);
+  const short = P.renderPages(build('`auto`', [], [{ ...held, n: { on: 45, off: 29 } }]));
+  t('DS-2035 AC5 one short of the minimum is still nearest a decision, not held', j([text(verdict(short)).includes('memory is nearest a decision: 29 of 30'), verdict(short).includes('held it')]), '[true,false]');
+  const unweighed = P.renderPages(build('`auto`', [], [{ ...held, reason_code: 'not_evaluated', reason: 'memory is not enrolled in desk-skills\'s trials' }]));
+  t('DS-2035 AC5 a row that weighed nothing held nothing', j([text(verdict(unweighed)).includes('memory is ready to decide'), Object.values(unweighed).some((h) => h.includes('held it'))]), '[true,false]');
+
+  // AC4: a worker model lever with an arm held, one stopped for harm and one never weighed.
+  const [a, b] = (await import('../desk/bin/lever-registry.mjs')).REGISTRY['worker-model'].values.filter((x) => x !== 'config');
+  const arm = (decision, reason) => ({ decision, reason_code: 'x', reason });
+  const wm = (o) => ({ ...evalRow('worker-model', { on: 45, off: 41 }), ...o });
+  const stopped = { v: 1, id: 's', at: iso(3 * DAY), repo: DS, lever: 'worker-model', kind: 'arm_stop', arm: b, actor: 'levers-evaluate', reason_code: 'arm_stopped_for_harm', state_id: null, eval_id: 'evl_old', reason: 'stopped. The other arms keep drawing' };
+  const armed = build('`auto` `trial:worker-model`', [stopped, ask('w', 1, { lever: 'worker-model', reason_code: 'held_for_harm', reason: 'worker-model is held for harm' })], [
+    wm({ at: iso(3 * DAY), eval_id: 'evl_old', reason: 'older', values: { [a]: arm('hold', 'older sonnet reason'), [b]: arm('hold', 'acceptance reads worse on the lever\'s arm') } }),
+    wm({ at: iso(2 * HOUR), eval_id: 'evl_new', reason: `${a} against config: cost does not rule out 1.05×`, values: { [a]: arm('hold', 'cost does not rule out 1.05×') } }),
+  ]);
+  t('DS-2035 AC4 each arm has its latest result and reason, a stopped one the check that stopped it', j(cards(armed)[0].arms), j([
+    { arm: 'config', baseline: true }, { arm: a, at: iso(2 * HOUR), decision: 'hold', reason: 'cost does not rule out 1.05×' },
+    { arm: b, at: iso(3 * DAY), decision: 'stopped', reason: 'acceptance reads worse on the lever\'s arm' }]));
+  t('DS-2035 AC4 the overview card reads each arm\'s line, its reason once', j([...verdict(P.renderPages(armed)).split('<ul class="checks">')[1].split('</ul>')[0].matchAll(/<li>(.*?)<\/li>/g)].map((m) => text(m[1]))), j([
+    'Latest check, 15 Nov: Held.', 'config: The baseline the other arms are measured against.', `${a}: Still testing, 15 Nov. Cost does not rule out 1.05×.`, `${b}: Stopped for harm, 12 Nov. Acceptance reads worse on the lever&#39;s arm.`]));
+  const wrapped = `would adopt (${a} against config: cost fell), but a trip held for your call is open on it`;
+  const trip = cards(build('`auto` `trial:worker-model`', [ask('w', 1, { lever: 'worker-model', reason_code: 'trip_held', reason: 'a trip is held' })], [wm({ reason_code: 'trip_held', reason: wrapped, values: { [a]: arm('adopt', 'cost fell') } })]))[0];
+  t('DS-2035 AC4 a hold that quotes an arm\'s reason still says why the lever was held', j(P.checkLines(trip, 'UTC').filter((l) => l.head !== 'config' && l.head !== b).map((l) => l.text)), j([`Held. W${wrapped.slice(1)}.`, 'Keep it, 15 Nov. Cost fell.']));
+  const threshold = cards(build('`auto`', [ask('t', 1, { lever: 'handoff-threshold', reason_code: 'held_for_harm', reason: 'held' })]))[0];
+  t('DS-2035 AC4 an arm no check has weighed says there is no result', j(P.checkLines(threshold, 'UTC').map((l) => `${l.head}: ${l.text}`)), j(['config: The baseline the other arms are measured against.', '20: No result yet.', '30: No result yet.', '45: No result yet.']));
+  t('DS-2035 a trial drawing two arms has no arm lines', cards(build(`\`auto\` \`trial:worker-model=${a}\``, [ask('w', 1, { lever: 'worker-model', reason_code: 'held_for_harm', reason: 'held' })]))[0].arms, undefined);
+}
+
 // An auto repo whose lever log cannot be read as far as the assignment's item is one item saying the
 // repo cannot be assigned trial arms.
 {
@@ -483,8 +550,8 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 }
 
 // A ticket in several levers' evidence files is one row, its ticket-level fields from the newest
-// evaluation's copy, and never a lever's own exclusion: the fleet-wide trends and the cost panel leave
-// out only a ticket-wide reason (a pin mismatch, an incomplete cost).
+// evaluation's copy, and never a lever's own exclusion: the cost panel leaves out only a ticket-wide reason
+// (a pin mismatch, an incomplete cost).
 {
   const rows = [row('DS-1', 2, { cost: 10 }), row('DS-2', 2, { cost: 20 }), row('DS-3', 2, { cost: 30 })];
   const m = machine({ repos: autoRepos, files: {
@@ -494,12 +561,12 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
     ...evidence(DS, [{ ...row('DS-4', 2, { cost: 99 }), pin_mismatch: true, excluded: 'pin_mismatch' }], 'evl_2026-11-14_b.jsonl'),
   } });
   const v = view(m);
-  const c = v.panels.trends.metrics.cost.callouts;
-  t('dedupe: a lever\'s fp_reset leaves no ticket out of the cost trend', c.to_date, 20);
-  t('dedupe: nor out of the fix tries trend', v.panels.trends.metrics.fixes.callouts.to_date, 0);
-  t('dedupe: a pin mismatch is still left out', v.panels.cost.this_week.usd_per_admitted, 20);
+  t('dedupe: a lever\'s fp_reset leaves no ticket out of the cost panel, and a pin mismatch is still left out', v.panels.cost.this_week.usd_per_admitted, 20);
   t('dedupe: the data quality tally counts ticket-wide reasons only', j(v.panels.data_quality.excluded), '{"cost_incomplete":0,"pin_mismatch":1,"cloud usage missing":0,"other":0}');
   t('dedupe: each ticket once', v.panels.data_quality.tickets, 4);
+  // The evidence holds a ticket still open for acceptance alone.
+  const withOpen = view(machine({ repos: autoRepos, files: evidence(DS, [...rows, { ...row('DS-5', 2, { cost: 1, merged: null }), open: true }, { ...row('DS-6', 2, { complete: false, merged: null }), open: true }]) })).panels;
+  t('DS-2031 an open ticket is in no cost, count or exclusion', j([withOpen.cost.this_week.usd_per_admitted, withOpen.data_quality.tickets, withOpen.data_quality.excluded.cost_incomplete]), '[20,3,0]');
   // An older evaluation's copy sorts after the newer one by name: the newer copy still wins.
   const m2 = machine({ repos: autoRepos, files: {
     ...evidence(DS, [row('DS-1', 2, { cost: 12 })], 'evl_new.jsonl'),
@@ -508,7 +575,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   const ev = (n) => join(m2.root, DS, 'levers-evidence', n);
   utimesSync(ev('evl_old.jsonl'), new Date(NOW - 2 * DAY), new Date(NOW - 2 * DAY));
   utimesSync(ev('evl_new.jsonl'), new Date(NOW - HOUR), new Date(NOW - HOUR));
-  t('dedupe: the newest evaluation\'s copy of a ticket wins, not the last file read', view(m2).panels.trends.metrics.cost.callouts.to_date, 12);
+  t('dedupe: the newest evaluation\'s copy of a ticket wins, not the last file read', view(m2).panels.cost.this_week.usd_per_admitted, 12);
 }
 
 // The per accepted ticket trends are keyed by the day each ticket merged, so a slow ticket counts on
@@ -622,12 +689,13 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const m = machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } });
     mkdirSync(join(m.out, 'view'), { recursive: true });
     writeFileSync(join(m.out, 'view', 'lever-gone.json'), '{}\n');
+    writeFileSync(join(m.out, 'view', 'trends-gone.json'), '{}\n');
     writeFileSync(join(m.out, 'view', 'changes-1.json'), '{}\n');
     const { files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out: m.out, generatedAt: NOW });
     const names = readdirSync(join(m.out, 'view')).sort();
-    const want = ['overview.json', 'levers.json', 'trends.json', ...Object.keys(REGISTRY).map((l) => `lever-${l}.json`)];
+    const want = ['overview.json', 'levers.json', 'trends.json', ...['desk-skills', 'ai-agents', 'studia-web', 'studia-zendesk'].map((r) => `trends-${r}.json`), ...Object.keys(REGISTRY).map((l) => `lever-${l}.json`)];
     t('DS-1068 AC1 a file per page and per lever', want.every((n) => names.includes(n)), true);
-    t('DS-1068 AC1 a lever the view no longer has loses its file; the changes slices are left alone', j([names.includes('lever-gone.json'), names.includes('changes-1.json')]), '[false,true]');
+    t('DS-1068 AC1 a lever or repo the view no longer has loses its file; the changes slices are left alone', j([names.includes('lever-gone.json'), names.includes('trends-gone.json'), names.includes('changes-1.json')]), '[false,false,true]');
     const heads = want.map((n) => JSON.parse(readFileSync(join(m.out, 'view', n), 'utf8')));
     t('DS-1068 AC1 each carries v, generated_at and the input ages', heads.every((s) => s.v === V.VERSION && s.generated_at === new Date(NOW).toISOString() && s.inputs?.supervisor?.length === 4 && 'evaluation' in s.inputs), true);
     t('DS-1068 AC1 view.json is still written', existsSync(files.view), true);
@@ -644,7 +712,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
       { v: 1, id: 'ei', at: day(3), repo: DS, lever: 'memory', kind: 'evidence_incomplete', actor: 'levers-auto', reason_code: 'evidence_incomplete' },
     ];
     const v = view(machine({ repos: autoRepos, files: { [`${DS}/levers.jsonl`]: jsonl(log), ...evidence(DS, [row('DS-1', 3)]) } }), { changeLogs: logs([claude(day(5), '2.4.1'), claude(day(13), '2.4.2')]) });
-    const m = S.trendsSlice(v).metrics.cost;
+    const slice = S.trendsSlice(v);
+    const m = { ...slice.metrics.cost, markers: slice.markers, markers_left_out: slice.markers_left_out };
     const d = m.markers.daily;
     t('DS-1068 AC2 at most 5 markers on the 30 days', d.length, 5);
     t('DS-1068 AC2 the newest kept, oldest first', d.map((x) => x.date).join(), '2026-11-06,2026-11-09,2026-11-10,2026-11-11,2026-11-13');
@@ -655,7 +724,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const w = m.markers.weekly;
     t('DS-1068 AC6 the weeks hold lever changes only, one per week with a count', w.map((x) => `${x.week}:${x.count}:${x.kinds.join('+')}`).join(), '2026-09-28:1:transition,2026-10-26:1:trip,2026-11-02:2:transition');
     t('DS-1068 AC6 this week, which has no point, is not marked', w.some((x) => x.week === '2026-11-09'), false);
-    t('DS-1068 AC6 the months too', S.trendsSlice(v).metrics.cost.markers.monthly.map((x) => `${x.month}:${x.count}:${x.kinds.join('+')}`).join(), '2026-10:2:transition+trip,2026-11:6:transition');
+    t('DS-1068 AC6 the months too', m.markers.monthly.map((x) => `${x.month}:${x.count}:${x.kinds.join('+')}`).join(), '2026-10:2:transition+trip,2026-11:6:transition');
     t('DS-1068 AC2 the overview chart carries the same markers', j(S.overviewSlice(v).chart.markers), j(m.markers));
     // DS-1069 AC3: the Overview draws the weeks beside the months, so the two share one budget of 5.
     const busy = structuredClone(v);
@@ -664,13 +733,13 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const both = (mk) => mk.weekly.length + mk.monthly.length;
     const ov = S.overviewSlice(busy).chart.markers;
     t('DS-1069 AC3 a busy 6 weeks · 12 months: Trends marks more than 5, the Overview 5 in all, the weeks first',
-      `${both(S.trendsSlice(busy).metrics.cost.markers) > 5} ${both(ov)} ${ov.weekly.length}`, 'true 5 5');
+      `${both(S.trendsSlice(busy).markers) > 5} ${both(ov)} ${ov.weekly.length}`, 'true 5 5');
   }
   {
     // In the week of 2 Nov, which has a weekly point, so the weeks would mark them if they took them.
     const pr = { kind: 'pr', at: iso(9 * DAY), pr: 9, ticket: 'DS-9', title: 'x', sha: 'a', paths: [] };
     const cfg = { kind: 'config', at: iso(10 * DAY), row: 'Worker models', from: [], to: ['opus'] };
-    const mk = S.trendsSlice(view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3)]) }), { changeLogs: logs([pr, cfg]) })).metrics.cost.markers;
+    const mk = S.trendsSlice(view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3)]) }), { changeLogs: logs([pr, cfg]) })).markers;
     t('DS-1068 AC2 the 30 days mark worker-facing PRs and settings changes too', mk.daily.map((x) => `${x.date}:${x.kinds.join()}`).join(), '2026-11-05:config,2026-11-06:pr');
     t('DS-1068 AC6 but the weeks and months do not', `${mk.weekly.length} ${mk.monthly.length}`, '0 0');
   }
@@ -681,7 +750,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const files = Object.fromEntries(REPOS.map((r) => [`${r.slug}/levers.jsonl`, jsonl([fz(r.slug)])]));
     const v = view(machine({ repos: autoRepos, files: { ...files, ...evidence(DS, [row('DS-1', 3)]) } }));
     t('DS-1068 AC2 a machine-wide freeze is one change, not one per repo', v.panels.changes.all.filter((e) => e.kind === 'freeze').length, 1);
-    const mk = S.trendsSlice(v).metrics.cost.markers;
+    const mk = S.trendsSlice(v).markers;
     t('DS-1068 AC2 and one marker counting 1 on every chart', ['daily', 'weekly', 'monthly'].map((r) => mk[r].map((x) => `${x.count}:${x.items.length}`).join()).join(' '), '1:1 1:1 1:1');
   }
 
@@ -768,9 +837,9 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
       before: { accepted: 9, costed: 9, median_usd: 15.2, audited: 3, p0: 0, p1: 0.3, p2: 1 }, after: { accepted: 9, costed: 9, median_usd: 14.2, audited: 3, p0: 0, p1: 0.3, p2: 1 },
     }));
     const m = machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl(evals), [`${DS}/levers.jsonl`]: jsonl(log), ...evidence(DS, rows) } });
-    const { files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out: m.out, changeLogs: logs(changes) });
+    const { files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out: m.out, changeLogs: logs(changes), shippedInputs: m.shippedInputs });
     const slices = files.slices.reduce((n, f) => n + statSync(f).size, 0);
-    t('DS-1068 the slices are under 300 KB together', slices < 300 * 1024, true);
+    t(`DS-1068 the slices are under 300 KB together (${Math.round(slices / 1024)} KB)`, slices < 300 * 1024, true);
     t('DS-1068 and far smaller than view.json', slices < statSync(files.view).size, true);
   }
 }
@@ -786,7 +855,6 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     row('DS-2', 9, { merged: at(6), start_records: [{ at: at(0) }] }),
     row('DS-3', 9, { start_records: [{ claude_version: '2.4.1' }] }),
     row('DS-4', 9, { merged: null }),
-    row('DS-5', 9, { reworked: true }),
     // A first start after its merge is no time, never a negative one.
     row('DS-6', 9, { merged: at(6), start_records: [{ at: at(7) }] }),
   ];
@@ -796,7 +864,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const m = v.panels.trends.metrics.time;
   t('DS-1070 AC1 time is the median hours from first start to merge, per accepted ticket', `${m.callouts.to_date} ${m.unit} ${m.baseline.basis}`, '5 hours, first start to merge (median) per accepted ticket');
   t('DS-1070 AC1 keyed by the day each ticket merged', `${m.keyed_by} ${m.counts.to_date}`, 'merged_at 2');
-  t('DS-1070 AC2 no start, no merge or reworked is left out and counted, never 0 hours', j(m.excluded), '{"total":4,"by_reason":{"no_start":2,"not_merged":1,"reworked":1}}');
+  t('DS-1070 AC2 a merged ticket with no start before its merge is left out and counted, never 0 hours', j(m.excluded), '{"total":2,"of":4,"by_reason":{"no_start":2}}');
   t('DS-1070 AC3 the baseline carries the before-levers median time', `${v.baseline.time_hours} ${m.baseline.value} ${m.baseline.why}`, '8 8 null');
   t('DS-1070 AC4 time has 30 daily, 6 weekly and 12 monthly points', `${m.daily.length} ${m.weekly.length} ${m.monthly.length}`, '30 6 12');
   t('DS-1070 AC4 last week\'s point and the comparison with before levers', `${m.callouts.last_week} ${m.callouts.last_week_vs_before_pct}`, '5 -37.5');
@@ -804,11 +872,13 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1070 AC5 a lever\'s evidence carries median time on each side', `${c.hours.on} ${c.hours.off} ${c.label} ${c.n}`, '5.4 6 no slower than off 31');
   t('DS-1070 AC5 below the minimum sample, as cost', `${V.timeView({ ratio: 1.2, lo90: 1.1, hi90: 1.3, n: { on: 12, off: 40 } }, 30).label}`, 'too early: 12 of 30');
   t('DS-1070 AC5 a time interval over the margin can\'t rule out slower', V.timeView({ lo90: 0.98, hi90: 1.12, n: { on: 31, off: 31 } }, 30).verdict, 'cant_rule_out_slower');
+  t('DS-2060 AC2 an estimate on the balanced test is worded by its chance of being slower', [0.4, 0.9, null].map((p_slower) => V.timeView({ lo90: 0.98, hi90: 1.4, margin: 1.25, test: 'balanced', p_slower, n: { on: 31, off: 31 } }, 30).label).join(' | '),
+    'not shown to be over 25% slower | likely over 25% slower | no interval recorded');
   t('DS-1070 AC6 the verdict line names time', `${v.line.state} ${v.line.time} ${v.line.faster_pct}`, 'working faster 37.5');
   // The Overview's verdict, as DS-1069 words it: whole percentages, from the line's figures.
   const page = renderPage(v);
   t('DS-1070 AC6 and the Overview says it', page.includes('<h2 id="vh">Last week, tickets cost 4% less and finish 38% faster than before levers.</h2>'), true);
-  t('DS-1070 AC8 How desk decides says kept only if cheaper and no slower', page.includes('desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse'), true);
+  t('DS-1070 AC8 How desk decides says kept only if cheaper and past the time test', page.includes('desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse'), true);
   const slower = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 4.00') } }));
   const slowerPage = renderPage(slower);
   t('DS-1070 AC6 slower than before levers is named too', `${slower.line.time} ${slowerPage.includes('finish 25% slower than before levers')}`, 'slower true');
@@ -1143,6 +1213,320 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1446 the Trends slice carries it', S.trendsSlice(view(machine(), { quotaInputs })).quota?.tickets.length, 2);
   t('DS-1446 with no weights on record the panel says so', view(machine(), { quotaInputs: { ...quotaInputs, weights: {} } }).panels.quota.note, Q.NO_WEIGHTS);
   t('DS-1446 transcripts still being read: the panel says so', view(machine(), { quotaInputs: { ...quotaInputs, pending: 2 } }).panels.quota.note, Q.READING);
+}
+
+// DS-2033: the trends read every repo's queues and merge records, one repo on auto and three not, each merge
+// once, and never lever evidence.
+{
+  const { shippedRows } = await import('../desk/bin/shipments.mjs');
+  const { trendsSlice } = await import('../desk/bin/levers-slices.mjs');
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const WEB = 'acme__studia-web', AI = 'acme__ai-agents', ZD = 'acme__studia-zendesk';
+  const base = scratch('levers-view-shipped-');
+  const at = (d, h = 0) => iso(d * DAY - h * HOUR);
+  const batch = (slug, name = null) => { const dir = join(base, slug, name ?? 'standing'); return { name, queue: join(dir, 'queue.json'), state: dir }; };
+  const queue = (b, live, archived = {}) => {
+    const keyed = (ts) => ({ tickets: Object.fromEntries(Object.entries(ts).map(([key, x]) => [key, { key, state: 'done', ...x }])) });
+    w(b.queue, JSON.stringify(keyed(live)));
+    w(join(b.state, 'queue.archive.json'), JSON.stringify(keyed(archived)));
+  };
+  // One worker round of `key`, started at `start` and last written at `end`. No `usd` is a run with no result line.
+  const round = (b, key, n, { start, end, usd }) => {
+    const session = `${key}-${n}`;
+    const file = join(b.state, 'logs', n ? `${key}.log.round${n}` : `${key}.log`);
+    w(file, [{ type: 'desk_spawn', session, at: start }, { type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } },
+      ...(usd == null ? [] : [{ type: 'result', total_cost_usd: usd, duration_ms: 1000, modelUsage: { m: { inputTokens: 1000, outputTokens: 10 } } }])].map((x) => `${JSON.stringify(x)}\n`).join(''));
+    utimesSync(file, new Date(end), new Date(end));
+    const runs = join(b.state, 'workers', `${key}.runs.jsonl`);
+    mkdirSync(dirname(runs), { recursive: true });
+    writeFileSync(runs, `${JSON.stringify({ ticket: key, session, at: start })}\n`, { flag: 'a' });
+  };
+  // A ticket admitted, run once for `usd` and merged, the merge an hour after its admission and 30 minutes
+  // after its start.
+  const shippedAs = (pr, d, o = {}) => ({ added_at: at(d), merged_at: at(d, 1), result: { pr }, merge: { pr, at: at(d, 1), base: 'main' }, ...o });
+  const shipped = (b, key, d, pr, { usd = 10, ...o } = {}) => {
+    round(b, key, 0, { start: at(d, 0.5), end: at(d, 0.8), usd });
+    return shippedAs(pr, d, o);
+  };
+
+  const ds = batch(DS), dsEpic = batch(DS, 'epic (archived)'), web = batch(WEB), ai = batch(AI), zd = batch(ZD);
+  const once = shipped(ds, 'DS-1', 5, 101);
+  // Admitted again after merging, and merged a second PR: the live row's; the first is only in the archive.
+  round(ds, 'DS-3', 1, { start: at(9, 0.5), end: at(9, 0.8), usd: 4 });
+  round(ds, 'DS-3', 0, { start: at(4, 0.5), end: at(4, 0.8), usd: 6 });
+  // Sent round again in one admission: three PRs kept, one dated by the row, one by merge-stages, one never merged.
+  round(ds, 'DS-4', 1, { start: at(8, 0.5), end: at(8, 0.8), usd: 3 });
+  round(ds, 'DS-4', 2, { start: at(7, 0.5), end: at(7, 0.8), usd: 5 });
+  round(ds, 'DS-4', 0, { start: at(6, 0.5), end: at(6, 0.8), usd: 7 });
+  queue(ds, {
+    'DS-1': once,
+    'DS-2': { state: 'triaged', added_at: at(2), first_added_at: at(5), earlier_added_at: [at(5)] },
+    'DS-3': { added_at: at(4), first_added_at: at(9), earlier_added_at: [at(9)], merged_at: at(4, 1), result: { pr: 104 }, merge: { pr: 104, at: at(4, 1) }, fix_tries: [{ at: at(4, 0.7), kind: 'checks' }] },
+    'DS-4': { added_at: at(8), merged_at: at(8, 1), merged_pr: [105, 106, 107], result: { pr: 108 }, merge: { pr: 108, at: at(6, 1) }, fix_tries: [{ at: at(8, 0.7), kind: 'checks' }, { at: at(6, 0.7), kind: 'review' }] },
+    'DS-5': shipped(ds, 'DS-5', 5, 109, { admitted_by: 'base-red', usd: 2.5 }),
+    // A repair still at work: it has merged nothing, and what it spent is a repair's all the same.
+    'DS-11': (() => { round(ds, 'DS-11', 0, { start: at(1, 0.5), end: at(1, 0.8), usd: 1.5 }); return { state: 'running', added_at: at(1), admitted_by: 'base-red' }; })(),
+    'DS-6': { ...shipped(ds, 'DS-6', 5, 110), added_at: at(3) },
+    'DS-7': shipped(ds, 'DS-7', 5, 111, { usd: null, fix_tries: [{ at: at(5, 0.6), kind: 'checks' }] }),
+    'DS-8': { added_at: at(6), merged_at: at(6, 1), merged_pr: 112, result: { pr: 113 }, done_by: null },
+    'DS-9': { added_at: at(6), merged_at: at(5, 1), done_by: { pr: 101 } },
+    'DS-10': { added_at: at(9), merged_at: at(9, 1), merged_pr: [114, 115], result: { pr: 116 }, merge: { pr: 116, at: at(7, 1) } },
+  }, {
+    'DS-2': shipped(ds, 'DS-2', 5, 102),
+    'DS-3': { added_at: at(9), merged_at: at(9, 1), result: { pr: 103 }, merge: { pr: 103, at: at(9, 1) } },
+  });
+  w(join(ds.state, 'merge-stages.jsonl'), jsonl([
+    { key: 'DS-4', pr: 106, merged: at(7, 1) }, { key: 'DS-4', pr: 107, unmerged: true }, { key: 'DS-99', pr: 199, merged: at(5) },
+  ]));
+  queue(dsEpic, {}, { 'DS-1': once });
+  queue(web, { 'WEB-1': shipped(web, 'WEB-1', 5, 201, { usd: 20 }), 'WEB-2': shipped(web, 'WEB-2', 3, 202, { usd: 30 }) });
+  queue(ai, { 'AI-1': shipped(ai, 'AI-1', 5, 301, { usd: 40 }) });
+  queue(zd, {}, { 'ZD-1': shipped(zd, 'ZD-1', 5, 401, { usd: 50 }) });
+  const batches = { [DS]: [ds, dsEpic], [WEB]: [web], [AI]: [ai], [ZD]: [zd] };
+  const read = (slug) => { const memo = V.spendMemo(join(base, `${slug}.json`)); const got = shippedRows(slug, batches[slug], NOW, memo); memo.save(); return got; };
+  const m = machine({ repos: autoRepos });
+  const v = view(m, { shippedInputs: (r) => read(r.slug) });
+  const by = (name) => v.panels.trends.by_repo.find((r) => r.repo === name);
+  const own = read(DS);
+  const prsOf = (key) => own.rows.filter((r) => r.key === key).map((r) => r.pr);
+  const rowOf = (pr) => own.rows.find((r) => r.pr === pr);
+
+  t('DS-2033 AC1 one repo on auto and three not: merged tickets of all four are in the trends', j(v.panels.trends.by_repo.map((r) => [r.repo, r.coverage.shipments > 0]).sort()),
+    j([['ai-agents', true], ['desk-skills', true], ['studia-web', true], ['studia-zendesk', true]]));
+  t('DS-2033 AC1 every repo\'s together are each repo\'s added up', v.panels.trends.coverage.shipments, v.panels.trends.by_repo.reduce((n, r) => n + r.coverage.shipments, 0));
+  const none = view(machine({ repos: REPOS.map((r) => ({ ...r, levers: '`none`' })) }), { shippedInputs: (r) => read(r.slug) });
+  t('DS-2033 AC1 enrolling a repo changes no figure', j(none.panels.trends.metrics), j(v.panels.trends.metrics));
+  const evidenced = view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-900', 2, { cost: 999 })]) }), { shippedInputs: (r) => read(r.slug) });
+  t('DS-2033 AC1 nor does lever evidence', j(evidenced.panels.trends.metrics), j(v.panels.trends.metrics));
+
+  t('DS-2033 AC2 a repo\'s figures are its own tickets\' alone', j([by('studia-web').metrics.cost.callouts.to_date, by('studia-web').metrics.cost.counts.to_date]), '[25,2]');
+  t('DS-2033 AC2 against its own baseline, never another repo\'s', j([by('desk-skills').metrics.cost.baseline.value, by('studia-web').metrics.cost.baseline.value, by('studia-web').metrics.cost.baseline.reason]), '[17.52,null,"no baseline recorded"]');
+  t('DS-2033 AC2 the page of one repo names it on every chart', (renderPages(v)['trends-studia-web.html'].match(/<h3 id="t-(cost|time|tokens|fixes|prompts)">[^<]+<\/h3><span class="sub">studia-web<\/span>/g) ?? []).length, 5);
+
+  t('DS-2033 AC3 a ticket in a live batch and an archived copy of it is one shipment', j(prsOf('DS-1')), '[101]');
+  t('DS-2033 AC4 admitted again after merging, with no second merge: one shipment', j(prsOf('DS-2')), '[102]');
+  const two = shippedRows(DS, [(() => { const b = batch(DS, 'two'); queue(b, { 'DS-2': { state: 'triaged', added_at: at(2), earlier_added_at: [at(5)] } }, { 'DS-2': shipped(b, 'DS-2', 5, 102) }); return b; })()], NOW, V.spendMemo(join(base, 'two.json')));
+  t('DS-2033 AC4 and two admissions', j([two.rows.length, two.admissions]), '[1,2]');
+
+  t('DS-2033 AC5 two merges of different PRs over two admissions are two shipments, each its own spend', j(prsOf('DS-3').map((pr) => [pr, rowOf(pr).cost])), '[[103,4],[104,6]]');
+  t('DS-2033 AC5 each with its own fix tries', j([rowOf(103).fix_tries, rowOf(104).fix_tries]), '[0,1]');
+  t('DS-2033 AC5 three merges in one admission: the middle one dated by merge-stages, a kept PR that never merged left out', j(prsOf('DS-4').map((pr) => [pr, rowOf(pr).cost, rowOf(pr).fix_tries])), '[[105,3,1],[106,5,0],[108,7,1]]');
+
+  const gaps = own.gaps.map((g) => [g.key, g.pr, g.merged_at, g.why]);
+  t('DS-2033 AC6 a merge before any admission, one with no ticket and one with no date are gaps, each saying why', j(gaps.sort((a, b) => a[1] - b[1])), j([
+    ['DS-6', 110, at(5, 1), 'no admission is recorded before it merged'], ['DS-10', 115, null, 'the queue kept its PR but no merge date'], ['DS-99', 199, at(5), 'no queue record of the ticket is left']]));
+  t('DS-2033 AC6 and none is counted', j([prsOf('DS-6'), prsOf('DS-99'), prsOf('DS-10')]), '[[],[],[114,116]]');
+  t('DS-2033 AC6 the page lists them', /<ul class="gaps">[^]*?<li>DS-6, PR #110, merged 10 Nov: no admission is recorded before it merged<\/li>/.test(renderPages(v)['trends-desk-skills.html']), true);
+  t('DS-2033 a ticket finished by another\'s PR is no shipment of its own', j(prsOf('DS-9')), '[]');
+  t('DS-2033 a PR opened since the merge is not the one that merged', j(prsOf('DS-8')), '[112]');
+
+  const d = by('desk-skills');
+  t('DS-2033 AC7 a red-base repair is in no per-ticket figure', j([own.rows.some((r) => r.key === 'DS-5'), d.coverage.shipments]), j([true, own.rows.length - 2]));
+  t('DS-2033 AC7 and its spend is on its own line, with that of one not merged', j(d.coverage.repairs), '{"tickets":2,"usd":4,"unknown":0}');
+  t('DS-2033 AC7 on the page too', renderPages(v)['trends.html'].includes('Red-base repairs: $4.00 on 2 repairs, merged or not. They are in no chart.'), true);
+  // The cards under the charts: a ticket two batches hold is one, and a repair is none.
+  const copies = [{ key: 'DS-1', merged_at: at(5, 1), added_at: at(5), band: 'M' }, { key: 'DS-1', merged_at: at(5, 1), added_at: at(5), band: 'M' }, { key: 'DS-5', merged_at: at(5, 1), added_at: at(5), admitted_by: 'base-red' }];
+  const mineOnly = (slug) => (slug === DS ? copies : []);
+  const cards = view(m, { shippedInputs: (r) => read(r.slug), holdInputs: { tickets: mineOnly, lines: [] }, quotaInputs: { lines: [], requests: [], weights: {}, shipped: mineOnly } }).panels;
+  t('DS-2033 AC3, AC7 the hold hours and usage limits count a ticket once and no repair', j([cards.hold_hours.shipped, cards.quota.tickets.map((x) => x.key)]), '[1,["DS-1"]]');
+
+  // DS-7's run left no result, so its cost is not whole.
+  const merged = own.rows.filter((r) => !r.base_red_repair);
+  t('DS-2033 AC8 a ticket with an incomplete cost counts for fix tries and time', j([d.metrics.fixes.excluded.total, merged.filter((r) => r.fix_tries > 0).some((r) => r.key === 'DS-7'), d.metrics.time.excluded.by_reason]), j([0, true, { no_start: 3 }]));
+  t('DS-2033 AC8 and cost says how many it leaves out', j(d.metrics.cost.excluded.by_reason), '{"cost_incomplete":1,"cost_not_recorded":3}');
+  t('DS-2033 AC8 on its chart', renderPages(v)['trends-desk-skills.html'].includes(`Leaves out 4 of ${merged.length} tickets: 3 with no cost recorded; 1 whose cost desk couldn’t read in full.`), true);
+
+  // The cards under the charts narrow to the picked repo, and the machine's own figures are left off its page.
+  const only = trendsSlice(v, 'studia-web');
+  t('DS-2033 AC2 the idle hours are the picked repo\'s', j(only.idle_work.repos.map((r) => r.name)), '["studia-web"]');
+  t('DS-2033 AC2 a slice of one repo carries no machine-wide usage figure', j(['calibration', 'days', 'weeks'].filter((k) => k in only.quota)), '[]');
+  // Tickets whose records name another repo's PR, a cloud session of another round, a batch they were moved
+  // from, or a PR still open.
+  {
+    const slug = 'acme__edge';
+    const src = batch(slug, 'src'), dest = batch(slug), old = { ...batch(slug, 'old (archived)'), archived: 'old' };
+    const other = 'https://github.com/acme/other/pull/120';
+    round(dest, 'E-2', 1, { start: at(9, 0.5), end: at(9, 0.8), usd: 1 });
+    round(dest, 'E-2', 0, { start: at(7, 0.5), end: at(7, 0.8), usd: 6 });
+    round(dest, 'E-3', 0, { start: at(6, 0.5), end: at(6, 0.8), usd: 8 });
+    round(src, 'E-4', 0, { start: at(5, 0.1), end: at(5, 0.3), usd: 20 });
+    round(dest, 'E-4', 0, { start: at(5, 0.6), end: at(5, 0.8), usd: 1 });
+    queue(src, {});
+    queue(dest, {
+      'E-1': { added_at: at(5), merged_at: at(5, 1), result: { pr: 120 }, merge: { pr: 120, at: at(5, 1) }, pr_status: { pr: 120, state: 'MERGED', merged_at: at(5, 1), url: other } },
+      'E-2': { added_at: at(9), merged_at: at(9, 1), merged_pr: 121, result: { pr: 122 }, merge: { pr: 122, at: at(7, 1) }, location: 'cloud', cloud: { session: 's2', started: at(9, 0.2) } },
+      'E-3': { state: 'running', added_at: at(6), merged_at: at(6, 1), merged_pr: 123, merge: { pr: 123, at: at(6, 1) }, location: 'cloud', cloud: { session: 's3', started: at(2) } },
+      'E-4': shippedAs(124, 5, { moved_from: { batch: 'src', at: at(5, 0.5), admitted: [at(5)] } }),
+      'E-5': { state: 'running', added_at: at(5), merged_at: at(5, 1), merged_pr: [125, 126], result: { pr: 126 }, merge: { pr: 125, at: at(5, 1) }, pr_status: { pr: 126, state: 'OPEN' } },
+      'E-6': shippedAs(127, 4, { moved_from: { batch: 'src', at: at(4), admitted: [at(8), at(6)] } }),
+      'E-7': shipped(dest, 'E-7', 3, 128, { usd: 9, moved_from: { batch: 'old', at: at(3), admitted: [at(4)] } }),
+      'E-8': shipped(dest, 'E-8', 3, 129, { usd: 9, moved_from: { batch: 'gone', at: at(3), admitted: [at(4)] } }),
+    });
+    queue(old, {});
+    w(join(dest.state, 'merge-stages.jsonl'), jsonl([{ key: 'E-1', pr: 120, merged: at(20) }]));
+    w(join(dest.state, 'ledger', 'events.jsonl'), jsonl([
+      { type: 'moved', data: { from: 'a', to: 'src' } }, { type: 'legacy_set', data: { fields: { added_at: at(6) } } },
+    ].map((e, i) => ({ v: 1, seq: i + 1, id: `e${i}`, at: at(6), batch: 'src', key: 'E-6', by: 'test', ...e }))));
+    const got = shippedRows(slug, [src, dest, old], NOW, V.spendMemo(join(base, 'edge.json')));
+    const of = (pr) => got.rows.find((r) => r.pr === pr);
+    t('DS-2033 a ticket finished on another repo\'s PR keeps its own date, not that of this repo\'s PR of the number', of(120).merged_at, at(5, 1));
+    t('DS-2033 a cloud session is the merge\'s it ran for, and the later one\'s local cost is whole', j([121, 122].map((pr) => [of(pr).location, of(pr).cost_complete, of(pr).cost])), '[["cloud",false,1],["local",true,6]]');
+    t('DS-2033 a session of a later round is not this merge\'s, whose own may be gone, so its cost is not called whole', j([of(123).location, of(123).cost_complete, of(123).cost]), '["local",false,8]');
+    t('DS-2033 a ticket moved with its PR keeps what it spent and when it started in the batch it left', j([of(124).cost, of(124).cost_complete, of(124).starts, of(124).start_records.map((s) => s.at)]), j([21, true, 2, [at(5, 0.1), at(5, 0.6)]]));
+    t('DS-2033 one moved from a batch since archived keeps its whole cost; from a batch that is gone, what it ran there is not known', j([128, 129].map((pr) => [of(pr).cost, of(pr).cost_complete])), '[[9,true],[9,false]]');
+    t('DS-2036 a ticket moved between batches keeps every run\'s session and dollars, and the span they are counted over', j([of(124).run_costs, of(121).counted]),
+      j([[{ session: 'E-4-0', usd: 20 }, { session: 'E-4-0', usd: 1 }], { from: at(9), until: at(9, 1) }]));
+    t('DS-2036 AC5 its runs on a model with no price are in the split, unpriced', j(of(124).cost_split.no_price), '{"tokens":2020,"models":["m"]}');
+    t('DS-2033 a PR still open is no merge desk can\'t date', j(got.gaps), '[]');
+    t('DS-2033 a ticket moved twice was admitted once', j([of(127).admitted_at, got.admissions]), j([at(8), 8]));
+  }
+
+  // The week of 2 November's admissions, whatever became of them, each over the 7 days after its own.
+  {
+    const { admissionWeeks } = await import('../desk/bin/admission-weeks.mjs');
+    const b = batch(DS, 'weeks');
+    const run = (key, n, d, usd, end = at(d, 0.8)) => round(b, key, n, { start: at(d, 0.5), end, usd });
+    run('K-1', 1, 12, 10); run('K-1', 0, 4, 99);
+    run('K-2', 1, 11, 4); run('K-2', 0, 10, null);
+    run('K-3', 0, 11, 6);
+    run('K-4', 1, 13, 5); run('K-4', 0, 4, 20);
+    run('K-5', 0, 10, 2);
+    run('K-6', 0, 10, 3);
+    run('K-7', 1, 12, 1); run('K-7', 0, 9, 7);
+    run('K-8', 0, 10, 8);
+    run('K-9', 0, 10, 30, at(1));
+    run('K-10', 0, 2, 9);
+    queue(b, {
+      'K-1': { added_at: at(12), merged_at: at(12, 1), result: { pr: 501 }, merge: { pr: 501, at: at(12, 1) } },
+      'K-2': { added_at: at(11), state: 'running' },
+      'K-3': { added_at: at(11), state: 'failed', failed: { at: at(9) } },
+      'K-4': { added_at: at(13), merged_at: at(4, 1), result: { pr: 504 }, merge: { pr: 504, at: at(4, 1) } },
+      'K-6': { added_at: at(10), state: 'running', admitted_by: 'base-red' },
+      'K-7': { added_at: at(9), earlier_added_at: [at(12)], state: 'triaged' },
+      'K-8': { added_at: at(10), state: 'failed', failed: { at: at(2) } },
+      'K-9': { added_at: at(10), state: 'running' },
+      'K-10': { added_at: at(2), merged_at: at(2, 1), result: { pr: 510 }, merge: { pr: 510, at: at(2, 1) } },
+    }, { 'K-5': { added_at: at(10), archived_at: at(9) } });
+    const call = (d, usd, o = {}) => ({ repo: DS, ticket: null, at: at(d), usd, ...o });
+    const holdInputs = {
+      tickets: () => [], lines: [{ repo: DS, ticket: 'GONE', run: 'r1', usd: 1.1, preflight_usd: 0.1, ended_at: at(8) }, { repo: DS, ticket: 'K-1', run: 'r2', usd: 70, ended_at: at(8) }],
+      calls: [call(14, 5, { ticket: 'K-0' }), call(10, 0.4), call(9, null), call(9, 5, { ticket: 'K-1' }), call(9, 50, { of_run: 'r2' })],
+    };
+    const got = shippedRows(DS, [b], NOW, V.spendMemo(join(base, 'weeks.json')));
+    const wv = view(m, { shippedInputs: (r) => (r.slug === DS ? got : { rows: [], admissions: 0, gaps: [], errors: [] }), holdInputs });
+    const weeks = wv.panels.trends.by_repo.find((r) => r.repo === 'desk-skills').admitted_weeks;
+    const wk = weeks.at(-2), nu = (x) => [x.n, x.usd];
+    t('DS-2037 AC1 a week\'s merged, open and failed tickets, each with its count and its dollars in its first 7 days', j([wk.week, nu(wk.merged), nu(wk.open), nu(wk.failed)]), '["2026-11-02",[1,10],[6,25],[1,6]]');
+    t('DS-2037 AC1 one finished with no merge is on its own', j(nu(wk.finished)), '[1,2]');
+    const ends = (key) => got.followed.filter((x) => x.key === key).map((x) => [x.end, x.cost]);
+    t('DS-2037 AC1 merged or failed after its 7 days: it was open at the end of them, and later spend is left out', j([ends('K-4'), ends('K-8')]), '[[["open",5]],[["open",8]]]');
+    t('DS-2037 AC2 every admission counts, a ticket admitted twice as two, no dollar in both', j([nu(wk.all), wk.per_admission, ends('K-7')]), '[[9,43],4.78,[["open",1],["open",7]]]');
+    t('DS-2037 AC3 a run with no cost, or one still going at the end of the 7 days, leaves a cost incomplete', j([wk.all.incomplete, got.followed.filter((x) => !x.cost_complete).map((x) => x.key)]), '[2,["K-2","K-9"]]');
+    t('DS-2037 AC4 a red-base repair is in no ticket\'s line', j(nu(wk.repairs)), '[1,3]');
+    t('DS-2037 AC4 runs tied to no ticket: calls about none, and sessions of one no queue holds', j(wk.untied), '{"n":3,"usd":1.6,"unknown":1,"partial":false}');
+    t('DS-2037 AC4 before the ledger recorded calls they are not known, never none', j(weeks.at(-3).untied) + j(weeks.at(-4).untied), '{"n":0,"usd":0,"unknown":0,"partial":true}{"n":null}');
+    t('DS-2037 AC5 this week is maturing, last week is not', j([weeks.at(-1).maturing, wk.maturing, weeks.at(-1).all.n]), '[true,false,1]');
+    const late = admissionWeeks({ followed: [{ key: 'L', at: at(6.9), end: 'open', cost: 1, cost_complete: true }], untied: [], first: '2026-11-08', callsFrom: null, now: NOW, tz: 'UTC' });
+    t('DS-2037 AC5 a finished week matures only once its last ticket has had its 7 days', j([late.at(-2).week, late.at(-2).maturing]), '["2026-11-02",true]');
+    t('DS-2037 a week before desk recorded a ticket has no figure', j([weeks.length, weeks[0].reason]), j([7, 'before desk’s first recorded ticket']));
+    t('DS-2037 one repo\'s slice carries its own weeks', j([trendsSlice(wv, 'studia-web').admitted_weeks[0].reason, trendsSlice(wv).admitted_weeks.at(-2).all.n]), '["no ticket recorded yet",9]');
+
+    const page = renderPages(wv)['trends-desk-skills.html'];
+    const heads = [...cardOf(page, 't-admitted').matchAll(/<th scope="col"[^>]*>(.*?)<\/th>/g)].map((x) => x[1]);
+    const rowAt = (name) => cells(page, 't-admitted').find((r) => r[0].startsWith(name));
+    const line = (name) => rowAt(name).at(-2);
+    t('DS-2037 AC5 the page labels a maturing week', j(heads.slice(-2)), '["2 Nov","9 Nov, maturing"]');
+    t('DS-2037 AC1, AC2 the page shows each group and the spend per admission', j(['Merged', 'Still open', 'Failed', 'Every admission', 'Spend per admission'].map(line)),
+      '["$10.00 1 ticket","≥ $25.00 6 tickets","$6.00 1 ticket","≥ $43.00 9 admissions","≥ $4.78"]');
+    t('DS-2037 AC3 the page says how many costs are incomplete and that the total is a minimum', j([line('Cost not known in full'), rowAt('Cost not known in full')[0].endsWith('≥ marks a total that is a minimum')]), '["2 of 9",true]');
+    t('DS-2037 AC4 the page gives repairs and runs tied to no ticket a line each', j(['Red-base repairs', 'Runs tied to no ticket'].map(line)), '["$3.00 1 repair","≥ $1.60 3 runs 1 not priced"]');
+  }
+
+  // Where each ticket admitted on 5 November stood 7 days on, where its row has been written since.
+  {
+    const slug = 'acme__stood', b = batch(slug);
+    const pr = (n, state) => ({ result: { pr: n }, pr_status: { pr: n, state } });
+    queue(b, {
+      'S-1': { added_at: at(10), state: 'done', updated_at: at(9), ...pr(601, 'OPEN') },
+      'S-2': { added_at: at(10), state: 'done', updated_at: at(1), result: { pr: 602 } },
+      'S-3': { added_at: at(10), state: 'done', updated_at: at(9), ...pr(603, 'CLOSED') },
+      'S-4': { added_at: at(10), state: 'done', updated_at: at(1) },
+      'S-5': { added_at: at(10), state: 'triaged', requeued_at: at(1), failed: null },
+      'S-6': { added_at: at(10), state: 'failed', requeued_at: at(2), failed: { at: at(1) } },
+      'S-7': { added_at: at(10), state: 'triaged', requeued_at: at(1), failed: null },
+      'S-8': { added_at: at(10), state: 'failed', requeued_at: at(9), failed: { at: at(8) } },
+      'S-9': { ...shippedAs(609, 10), merged_at: at(1), merge: { pr: 609, at: at(1) }, state: 'done', updated_at: at(1), failed: { at: at(8) } },
+      'S-10': { added_at: at(10), state: 'done', updated_at: at(1), failed: { at: at(8) } },
+      'S-11': { added_at: at(10), state: 'done', updated_at: at(1), failed: { at: at(8) }, ...pr(611, 'OPEN') },
+      'S-12': { added_at: at(10), state: 'done', updated_at: at(5), failed: { at: at(8) } },
+    });
+    const ev = (d, key, type, data = {}) => ({ at: at(d), key, type, data });
+    w(join(b.state, 'ledger', 'events.jsonl'), jsonl([
+      ev(9, 'S-4', 'finished', { pr: null, fields: null }), ev(8, 'S-5', 'failed', { subtype: 'x' }), ev(8, 'S-6', 'legacy_set', { fields: { state: 'failed' } }),
+      ev(7, 'S-5', 'pr_opened', { pr: 605, head_sha: 'abcdef1' }), ev(1, 'S-5', 'requeued'), ev(2, 'S-6', 'requeued'),
+      ev(8, 'S-9', 'failed', { subtype: 'x' }), ev(1, 'S-9', 'legacy_set', { fields: { state: 'done' } }), ev(8, 'S-11', 'failed', { subtype: 'x' }), ev(5, 'S-11', 'legacy_set', { fields: { state: 'done' } }),
+    ].map((e, i) => ({ v: 1, seq: i + 1, id: `s${i}`, batch: null, by: 'test', ...e }))));
+    const got = shippedRows(slug, [b], NOW, V.spendMemo(join(base, 'stood.json')));
+    const end = (...keys) => j(keys.map((k) => got.followed.find((x) => x.key === k).end));
+    t('DS-2037 AC1 a done ticket is still open while its PR is, whenever its row was written', end('S-1', 'S-2'), '["open","open"]');
+    t('DS-2037 AC1 one with no PR left to merge is finished, by the ledger where its row was written since', end('S-3', 'S-4'), '["finished","finished"]');
+    t('DS-2037 AC1 a failure sent round again after its 7 days is still a failure, where the ledger holds it', end('S-5', 'S-6', 'S-7'), '["failed","failed","open"]');
+    t('DS-2037 AC1 one sent round again within them that failed again is a failure', end('S-8'), '["failed"]');
+    t('DS-2037 AC1 a failure a person shipped or closed out after its 7 days is one, by the ledger or else its row', end('S-9', 'S-10'), '["failed","failed"]');
+    t('DS-2037 AC1 one recorded done within them is what it became', end('S-11', 'S-12'), '["open","finished"]');
+  }
+
+  // A second read takes each row from the cache and gives the same shipments.
+  t('DS-2033 a second read gives the same shipments', j(read(DS).rows.map((r) => [r.pr, r.cost])), j(own.rows.map((r) => [r.pr, r.cost])));
+}
+
+// The cost per ticket split by token kind for each period, what the parts leave unexplained, and the
+// merged tickets' sessions in the worker logs against the usage ledger's.
+{
+  const { trendsSlice } = await import('../desk/bin/levers-slices.mjs');
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const WEB = 'acme__studia-web';
+  const kinds = (o) => ({ input: 0, cache_read: 0, cache_write_5m: 0, cache_write_1h: 0, output: 0, ...o });
+  const split = (tokens, usd, o = {}) => ({ tokens: kinds(tokens), usd: kinds(usd), no_lifetime: 0, no_price: { tokens: 0, models: [] }, ...o });
+  // Merged on 5 November, in the last full week before Sunday 15 November.
+  const ticket = (slug, key, cost, o = {}) => ({ slug, key, admitted_at: iso(10.5 * DAY), merged_at: iso(10 * DAY), location: 'local', cost, cost_complete: true, input: 5e6, start_records: [], starts: 1, denials: 0, fix_tries: 0,
+    preflight_cost: 0, run_costs: [{ session: `s-${key}`, usd: cost }], counted: { from: iso(10.5 * DAY), until: null }, ...o });
+  const rows = {
+    [DS]: [
+      ticket(DS, 'DS-1', 10, { preflight_cost: 0.5, cost_split: split({ cache_read: 9e6, output: 3e5 }, { cache_read: 2, output: 6 }, { no_lifetime: 40000, no_price: { tokens: 1000, models: ['claude-fable-5'] } }) }),
+      ticket(DS, 'DS-2', 6, { cost_split: null }),
+      ticket(DS, 'DS-3', 3, { cost_complete: false, cost_split: null }),
+      ticket(DS, 'DS-4', 50, { base_red_repair: true, cost_split: null }),
+    ],
+    [WEB]: [ticket(WEB, 'WEB-1', 4, { cost_split: split({ cache_write_5m: 1e6 }, { cache_write_5m: 5 }) })],
+  };
+  const line = (repo, key, usd, o = {}) => ({ repo, ticket: key, session: `s-${key}`, usd, ended_at: iso(10 * DAY), ...o });
+  const lines = [line(DS, 'DS-1', 10.25), line(WEB, 'WEB-1', 4), line(DS, 'DS-2', 2, { session: 'lost' }), line(DS, 'DS-9', 99), line(DS, 'DS-4', 50)];
+  const v = view(machine(), { shippedInputs: (r) => ({ rows: rows[r.slug] ?? [], admissions: 0, gaps: [], errors: [] }), holdInputs: { tickets: () => [], lines } });
+  const of = (repo) => v.panels.trends.by_repo.find((r) => r.repo === repo).cost_split;
+  const ds = of('desk-skills').last_week, web = of('studia-web').last_week, all = v.panels.trends.cost_split.last_week;
+  t('DS-2036 AC6 the parts and the gap add up to the period\'s cost, per ticket with a cost', j([ds.cost, ds.parts.cache_read.usd, ds.parts.output.usd, ds.preflight_usd, ds.gap]), '[8,1,3,0.25,3.75]');
+  t('DS-2036 AC6 a gap below zero where the parts come to more', j([web.cost, web.parts.cache_write_5m.usd, web.gap]), '[4,5,-1]');
+  t('DS-2036 AC6 the tickets merged, with a cost, and covered; a red-base repair is none of them', j([ds.tickets, all.tickets]), '[{"merged":3,"costed":2,"covered":1},{"merged":4,"costed":3,"covered":2}]');
+  t('DS-2036 AC5 tokens with no lifetime or no price are counted apart', j([ds.no_lifetime, ds.no_price]), '[20000,{"tokens":500,"models":["claude-fable-5"]}]');
+  t('DS-2036 AC6 the split is of the cost the chart shows', all.cost.toFixed(2), v.panels.trends.metrics.cost.callouts.last_week.toFixed(2));
+  t('DS-2036 AC6 a period with no merge has no split, saying why', j(of('desk-skills').mtd.cost == null ? 'none' : of('ai-agents').last_week), j({ cost: null, reason: 'no data yet', tickets: { merged: 0, costed: 0, covered: 0 } }));
+
+  const s = v.panels.data_quality.sessions;
+  t('DS-2036 AC1 a session in both is matched, its difference in dollars shown', j(s.by_repo['desk-skills'].both), '{"sessions":1,"unread":0,"log_usd":10,"ledger_usd":10.25,"difference":0.25,"differ":1,"apart_usd":0.25}');
+  t('DS-2036 AC2 one in only one of them is unmatched, with its dollars', j([s.by_repo['desk-skills'].log_only, s.by_repo['desk-skills'].ledger_only]), '[{"sessions":2,"unread":0,"usd":9},{"sessions":1,"unread":0,"usd":2,"cloud":0}]');
+  t('DS-2036 every repo\'s sessions together', j([s.all.both.sessions, s.all.log_only.sessions, s.all.ledger_only.sessions]), '[2,2,1]');
+  t('DS-2036 one repo\'s slice carries its own', j([trendsSlice(v, 'studia-web').sessions.both.sessions, trendsSlice(v, 'studia-web').cost_split.last_week.cost]), '[1,4]');
+
+  const pages = renderPages(v);
+  const cell = (page, name) => cells(pages[page], 't-split').find((r) => r[0].startsWith(name))?.[1];
+  const page = 'trends-desk-skills.html';
+  t('DS-2036 AC4 the page shows 5-minute and 1-hour cache writes on their own rows', j(['Cache writes kept 5 minutes', 'Cache writes kept 1 hour'].map((n) => cell('trends-studia-web.html', n))), '["$5.00 1.0M tokens","$0.00 0 tokens"]');
+  t('DS-2036 AC5 what has no lifetime or no price reads unknown, never a dollar figure', j(['Cache writes with no lifetime', 'Tokens with no known price'].map((n) => cell(page, n))), '["Unknown 20,000 tokens","Unknown 500 tokens"]');
+  t('DS-2036 AC6 the gap is a line of its own, above or below zero', j([cell(page, 'Not explained'), cell('trends-studia-web.html', 'Not explained')]), '["+$3.75","−$1.00"]');
+  t('DS-2036 AC6 with the share of tickets covered', cell(page, 'Tickets covered'), '1 of 3 (33%)');
+  t('DS-2036 AC1, AC2 the page lists the matched and unmatched sessions', j(cells(pages[page], 't-sessions')), j([['Both', '1', '$10.00', '$10.25', '+$0.25'], ['Worker logs only, unmatched', '2', '$9.00', '—', '—'], ['Usage ledger only, unmatched', '1', '—', '$2.00', '—']]));
+  t('DS-2036 AC7 the tokens figure says what it counts, on its tile and its chart', j([/data-place="tile-tokens">.*?<\/a>/.exec(pages['index.html'])[0].includes('Input tokens including cache reads'), /aria-labelledby="t-tokens">.*?<\/div>/.exec(pages['trends.html'])[0].includes('input tokens including cache reads'), v.panels.trends.metrics.tokens.title]), '[true,true,"Tokens per ticket"]');
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

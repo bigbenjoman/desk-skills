@@ -188,8 +188,8 @@ judged against a few fix commits most of them would read as unmet.
 
 **From round 2 a P2 can be carried** instead of blocking: `"carried": true` on its finding, which
 counts it on the carried line, not in `p2`. Carry one when fixing it would mean another round. A P0
-or P1 is never carried (verdict.mjs refuses one), and a P2 on round 1 is fixed rather than carried,
-unless split to the filed ticket its `follow_up` names. A carried finding needs `where` as `file:line`.
+or P1 is never carried, and a P2 on round 1 is fixed rather than carried,
+unless split to the filed ticket its `follow_up` names or after a conflict (`phase-6-report.md`). It needs `where` as `file:line`.
 `node verdict.mjs --carried <results>` prints the PR body's `### Carried review findings` section,
 `file:line` each (desk-pr places it).
 
@@ -213,9 +213,9 @@ worker: at its worktree root, left in place, `phase-7-post.md`):
 
 - `codex`: with the codex lever on, `{"finder": "<model>:<effort>", "refuter": "<model>:<effort>"}`
   as `desk-codex settings` prints them, `login` and `subscription` (Phase 0), and `ran`, the model
-  each role's calls ran (Phases 3 and 4); left out otherwise.
+  each role's calls ran (Phases 3 and 4); else as Phase 0 says.
 - `seats`: every seat dispatched, Bea and simplicity included, each `ran`, `died` or `shadow` (Phase 3). The
-  `codex` seat's `vendor` is the `<v>` of any `vendor <v>` desk-codex printed.
+  `codex` seat's `vendor` is the `<v>` of any `vendor <v>` its calls printed.
 - `reason`, on a seat that died, says why, where known (`"timed out"`).
   `"fallback": true` where its named agent did not resolve and general-purpose ran its brief (not
   simplicity or domain: general-purpose by design).

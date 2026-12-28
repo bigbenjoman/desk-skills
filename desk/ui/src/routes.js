@@ -35,7 +35,7 @@ export const SCREENS = [
   // /models/performance is what your own attempts came to. Its shortcut is the next one free, so the screens after
   // it keep theirs.
   { id: 'models', path: '/models', label: 'Models', key: '9', icon: 'layers' },
-  // /levers is the Overview; /levers/levers, /levers/trends and /levers/changes[/<n>] its other tabs, and
+  // /levers is the Overview; /levers/levers, /levers/trends[/<repo>] and /levers/changes[/<n>] its other tabs, and
   // /levers/<lever> one lever's page, titled by its name.
   { id: 'levers', path: '/levers', label: 'Levers', key: '6', icon: 'settings-2',
     title: (path) => (leversPage(path).startsWith('lever-') ? leversPage(path).slice(6) : 'Levers') },

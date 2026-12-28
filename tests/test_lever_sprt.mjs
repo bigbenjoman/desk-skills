@@ -15,7 +15,7 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome
 mkdirSync(join(T, 'home'), { recursive: true });
 
 const { BOUNDARY, NEAR_ZERO_HOLD, rateLlr, binomialLlr, sequentialTest, binomialTest, bandTest, breakEven } = await import('../desk/bin/lever-sprt.mjs');
-const { guardTest, bandSignals, stopBoundary, GUARDS } = await import('../desk/bin/levers-evaluate.mjs');
+const { guardTest, guardrailEstimates, bandSignals, stopBoundary, acceptanceOf, GUARDS } = await import('../desk/bin/levers-evaluate.mjs');
 const { GUARDRAILS, REGISTRY, SHADOW_MISSES } = await import('../desk/bin/lever-registry.mjs');
 const { seededRandom } = await import('../desk/bin/seeded-random.mjs');
 
@@ -63,8 +63,10 @@ const identical = (shape = null) => (on, random) => ({
   review_p0_p1: count(random, 1.2, shape), post_merge: count(random, 0.05, shape), parked_hours: count(random, 2, shape),
 });
 const SHARED = Object.keys(GUARDRAILS);
-// The tickets with their acceptance as the guardrail reads it: an unaccepted one has no merge.
-const accepted = (rows) => rows.map((r) => (r.merged_at_ok ? r : { ...r, merged_at: null, outcome_at: r.merged_at }));
+// The tickets with their acceptance as the guardrail reads it, every one old enough to be scored: an
+// unaccepted one has no merge.
+const LATER = START + 1000 * DAY;
+const accepted = (rows) => rows.map((r) => (r.merged_at_ok ? r : { ...r, merged_at: null, outcome_at: r.merged_at })).map((r) => ({ ...r, acceptance: acceptanceOf(r, LATER) }));
 // The share of `trials` in which any of `names` crossed, and the tests' largest dispersion.
 function holdShare(seed, make, names = SHARED) {
   const random = seededRandom(seed);
@@ -125,6 +127,28 @@ t('break-even: no saving has none', breakEven({ saving: -1, ncCost: 30, ncRate: 
   const rows = [{ key: 'A', on: true, merged_at: '2026-10-02', k: 1, n: 1 }, { key: 'B', on: true, merged_at: '2026-10-03', k: 2, n: 3 }, { key: 'C', on: false, merged_at: '2026-10-01', k: 5, n: 5 }];
   const x = binomialTest(rows, { k: (r) => r.k, n: (r) => r.n, p0: 0.05, p1: 0.2 });
   t('a binomial test reads only the lever arm', [x.checks, Math.round(x.statistic * 1000) / 1000], [2, Math.round(binomialLlr(3, 4, 0.05, 0.2) * 1000) / 1000]);
+}
+
+// ---- DS-2031: acceptance's test reads the tickets its estimate does -----------------------------------------
+for (const slow of [true, false]) {
+  // 40 tickets an arm: one arm's all merged on day 2, the other's (`slow`) on day 9 or still open. Beside
+  // them, 40 more on it admitted 6 days ago, which are pending whether they merged or not.
+  const now = START + 60 * DAY;
+  const mk = (on, i, admitted, days) => ({ key: `${on ? 'N' : 'F'}${i}`, on, slug: 'a', state: 'running', admitted_at: new Date(admitted).toISOString(), merged_at: days == null ? null : new Date(admitted + days * DAY).toISOString() });
+  const old = Array.from({ length: 40 }, (_, i) => [mk(slow, i, START + i * DAY, i % 2 ? 9 : null), mk(!slow, i, START + i * DAY, 2)]).flat();
+  const young = Array.from({ length: 40 }, (_, i) => mk(slow, 100 + i, now - 6 * DAY, i % 2 ? 1 : null));
+  const scored = (rows) => rows.map((r) => ({ ...r, acceptance: acceptanceOf(r, now) }));
+  const b = stopBoundary(old, { names: ['acceptance'] }).shared;
+  const x = guardTest(scored([...old, ...young]), 'acceptance', b);
+  const [g] = guardrailEstimates(scored([...old, ...young]), { seed: 's', minN: 30, names: ['acceptance'] });
+  const arm = slow ? 'on' : 'off';
+  t(`DS-2031 AC5 the test and the estimate read the same 40 scored tickets an arm, the late ones on the ${arm} arm`,
+    [x.n, g.tickets[arm], g.tickets[slow ? 'off' : 'on'], g.est, g.sprt.checks, g.sprt.crossed],
+    [{ on: 40, off: 40 }, { accepted: 0, not_accepted: 40, pending: 40, failures: 0 }, { accepted: 40, not_accepted: 0, pending: 0, failures: 0 }, slow ? -1 : 1, 80, slow]);
+  t(`DS-2031 AC5 so the pending tickets move nothing (${arm} arm)`, guardTest(scored(old), 'acceptance', b), x);
+  // Tickets are read in admission order: a late merge does not move its ticket behind younger ones.
+  const swapped = old.map((r) => (r.merged_at && r.on === slow ? { ...r, merged_at: new Date(now - DAY).toISOString() } : r));
+  t(`DS-2031 AC5 when a late ticket merged changes nothing (${arm} arm)`, guardTest(scored(swapped), 'acceptance', b), x);
 }
 
 // ---- AC1 and AC3: identical arms -------------------------------------------------------------------------

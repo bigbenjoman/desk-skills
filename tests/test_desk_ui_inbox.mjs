@@ -69,10 +69,15 @@ let now = Date.now();
 const { makeServer, githubState } = await import('../desk/bin/desk-ui.mjs');
 const { listItems } = await import('../desk/bin/needs-you.mjs');
 const { loadWire } = await import('../desk/bin/desk-ui-events.mjs');
+// A flow of desk's own that stopped, as the hourly promises check records it: a session's to take.
+const { addAsk } = await import('../desk/bin/asks.mjs');
+const STOPPED = `ask:${addAsk(join(HOME, '.desk-autopilot', 'acme__desk-skills'), "desk's promised flow m-flow has stopped on this machine", Date.now() - 3600_000, { settles: 'promise', flow: 'm-flow', window: 3600_000 }).id}`;
 // A preload's model read, run here in place of its low-priority child.
 const loader = async (...args) => ({ value: await loadWire(...args), cpu_ms: 0 });
+// `roots`: neither server watches the state folders, as a Mac can report the fixtures' own writes after a
+// server has started, and that model read would move the held list between two checks.
 const PORT = await freePort();
-const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now }, github: async () => { probes++; return gh; }, preload: { loader } });
+const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now, roots: () => [] }, github: async () => { probes++; return gh; }, preload: { loader } });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -87,7 +92,8 @@ t('the Inbox needs the window signed in', (await call('GET', '/api/inbox')).stat
 const before = files();
 const first = await inbox();
 const after = files();
-const all = listItems({ settle: false, reads: null }), want = { ...all, items: all.items.filter((i) => !i.theirs) };
+const all = listItems({ settle: false, reads: null }), want = { ...all, items: all.items.filter((i) => !i.theirs && i.key !== STOPPED) };
+t('DS-2001 AC1 a stopped flow is in needs-you\'s list for a session, and not in the Inbox', [all.items.filter((i) => i.for_session).map((i) => i.key), first.items?.some((i) => i.key === STOPPED), first.count === first.items?.length], [[STOPPED], false, true]);
 t('DS-1861 AC2 another person\'s step is in needs-you\'s list, and not in the Inbox', [all.items.filter((i) => i.theirs).map((i) => i.key), first.items?.some((i) => i.key === 'DS-9')], [['DS-9'], false]);
 t('AC1 the Inbox lists needs-you\'s items, in its order', first.items?.map((i) => i.id), want.items.map((i) => i.id));
 t('AC1 each item carries its key, kind, repo and waited time', first.items?.map((i) => [i.key, i.kind, i.repo, i.waited_s > 0]),
@@ -104,7 +110,7 @@ const again = await inbox();
 t('DS-1727 AC1 a second read is the held list, with the time it was made', again.generated_at, first.generated_at);
 // A second server on the same state is the restart.
 const PORT2 = await freePort();
-const fresh = makeServer({ p: PORT2, log: () => {}, events: { now: () => now }, github: async () => { probes++; return gh; } });
+const fresh = makeServer({ p: PORT2, log: () => {}, events: { now: () => now, roots: () => [] }, github: async () => { probes++; return gh; } });
 await new Promise((r) => fresh.listen(PORT2, '127.0.0.1', r));
 const ex2 = await callPort(PORT2, 'POST', '/api/auth/exchange', { headers: { Origin: `http://127.0.0.1:${PORT2}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
 const signed2 = { Cookie: String(ex2.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex2.text).loadToken };

@@ -9,7 +9,7 @@ import {
   snapshotOf,
 } from './desk-design.mjs';
 import { repoConfigValue } from './desk-env.mjs';
-import { defaultOf } from './needs-you-reads.mjs';
+import { baseOf } from './needs-you-reads.mjs';
 
 // Batch `r`'s repo's own checkout (config repo-root), or the repo the batch names.
 export const rootOf = (r) => repoConfigValue(r.slug, 'repo-root') ?? r.repo;
@@ -21,7 +21,7 @@ export function savedOnBase(r) {
   if (!dir) return [];
   let published = [];
   try { published = publishedDesigns(rootOf(r), dir).designs; } catch { /* no clone to read */ }
-  const base = r.q?.base ?? defaultOf(r);
+  const base = baseOf(r);
   for (const ref of [`origin/${base}`, base]) { try { return [...published, ...savedAt(rootOf(r), dir, ref)]; } catch { /* no such ref */ } }
   return published;
 }

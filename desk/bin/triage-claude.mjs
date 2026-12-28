@@ -19,7 +19,7 @@ import { routeFault } from './triage-hold.mjs';
 import { logStream } from './triage-log.mjs';
 import { apiRefusal, limitName, usageLimit } from './usage-limit.mjs';
 import { readUsage } from './usage-probe.mjs';
-import { lastResult } from './worker-cost.mjs';
+import { lastResult, logTokenUse, tokenRecord } from './worker-cost.mjs';
 
 const script = (name) => fileURLToPath(new URL(`./${name}`, import.meta.url));
 const TOOLS = 'Bash,Read';
@@ -84,8 +84,10 @@ function checkFault(settings, root, env) {
 const budget = (prompt) => (prompt.startsWith(SEMANTIC_OPENING) ? process.env.DESK_TRIAGE_CHECKER_BUDGET_USD || '1' : process.env.DESK_TRIAGE_BUDGET_USD || '2');
 
 // One call on `route` in the current checkout, its stream-json kept in the triage log.
-//   -> { message } | { limit: { until, why } } at the login's usage limit; throws on any other failure
+//   -> { message, ran: { model, models, tokens, usd } } | { limit: { until, why } } at the login's usage limit; throws on any
+//      other failure. `models` is every model it reports, `model` the one that used the most tokens.
 export async function claudeTriageCall(route, prompt, timeout) {
+  if (!claudeModel(route.model)) throw new Error(`${route.model} is not a Claude model triage may use`);
   const dir = mkdtempSync(join(tmpdir(), 'desk-triage-'));
   const settings = join(dir, 'settings.json');
   try {
@@ -108,7 +110,9 @@ export async function claudeTriageCall(route, prompt, timeout) {
     const result = lastResult(r.stdout);
     if (r.code === 0 && !r.timedOut && result?.is_error !== true && typeof result?.result === 'string' && result.result.trim()) {
       // The model may put a code fence or a sentence round the JSON it was asked for.
-      return { message: /\{[\s\S]*\}/.exec(result.result)?.[0] ?? result.result };
+      const { model, why, ...tokens } = tokenRecord([logTokenUse(JSON.stringify(result))]);
+      return { message: /\{[\s\S]*\}/.exec(result.result)?.[0] ?? result.result,
+        ran: { model, models: Object.keys(result.modelUsage ?? {}), tokens: why ? null : tokens, usd: result.total_cost_usd ?? null } };
     }
     const l = usageLimit(r.stdout).last;
     if (l?.kind === 'limit' && !l.resumed) return { limit: { until: l.resetsAt, why: `at ${limitName(l.type)}` } };
@@ -119,7 +123,7 @@ export async function claudeTriageCall(route, prompt, timeout) {
     if (r.timedOut) throw new Error(`claude timed out after ${timeout}s`);
     const refused = apiRefusal(r.stdout);
     if (refused) {
-      throw routeFault(`the Claude API refused the login with HTTP ${refused.status}. That is the login, not a usage limit`, `Sign it in, in a terminal: ${signInCommand(claudeLogin())}`);
+      throw routeFault(`${refused.status ? `the Claude API refused the login with HTTP ${refused.status}` : refused.why}. That is the login, not a usage limit`, `Sign it in, in a terminal: ${signInCommand(claudeLogin())}`);
     }
     const said = r.tail.trim().split('\n').pop() || result?.subtype || 'no result';
     throw new Error(`claude exited ${r.code} with no answer: ${said}`);

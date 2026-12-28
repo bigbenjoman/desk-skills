@@ -15,7 +15,7 @@ import { Icon } from './icons.jsx';
 import { useKept } from './kept.js';
 import { ResourceStamp, Unanswered } from './loading.jsx';
 import {
-  activeFilters, byEffort, costText, creditsOf, daysOld, dayText, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, localBrief, localSaid, memoryText, nameAt,
+  activeFilters, arenaText, byEffort, costText, creditsOf, daysOld, dayText, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, localBrief, localSaid, macText, memoryText, nameAt,
   OLD_DAYS, optionsOf, pickOf, pickWhy, planNames, readText, rowsOf, runsOn, SCOPE_SAID, SCOPES, scoreText, timeText, verdictOf,
 } from './models-catalogue.js';
 import { Compare, useCompared } from './models-compare.jsx';
@@ -320,30 +320,33 @@ function EffortLevels({ body, local, kept }) {
 const Quiet = ({ children }) => <span className="text-xs font-normal text-muted-fg">{children}</span>;
 function LocalRow({ m, limits: { agents, memory_gb } }) {
   const l = m.local, big = l.verdict === 'too_big', share = (n) => ((n ?? 0) / memory_gb) * 100;
-  const each = eachText(l), total = l.total_tokens_per_second, tested = l.tested_agents;
+  const each = eachText(l), arena = arenaText(m.arena), total = l.total_tokens_per_second, tested = l.tested_agents, mac = macText(l, memory_gb);
   const fewer = total != null && tested != null && tested < agents;
   const cell = 'border-b border-border px-3 py-[13px] align-top';
   return (
     <tr data-row={m.id}>
       <th scope="row" className={`${cell} text-left font-semibold`}>{m.release}<Sub>{m.weight_licence}</Sub></th>
       <td className={`${cell} text-right text-[15px] font-semibold`}>{m.coding_index == null ? <Quiet>No score</Quiet> : indexText(m)}</td>
+      <td className={`${cell} text-right`} data-arena="">{arena ? <><div className="text-[15px] font-semibold">{arena.score}</div><Sub>{arena.range}</Sub></> : <Quiet>No score</Quiet>}</td>
       <td className={cell} data-memory="">{memoryText(l, memory_gb)}<Bar className="mt-1.5 mb-[5px] h-2" parts={big ? [['bg-needs', 100]] : [['bg-bar', share(l.weights_gb)], ['bg-muted-fg', share(l.context_gb)]]} />
-        <Sub>{[l.build, total != null && l.host && `on ${l.host}`].filter(Boolean).join(' · ')}</Sub></td>
-      <td className={`${cell} text-right`} data-total="">{total != null ? <><span className="text-[15px]">{total}</span><Sub>{tested == null ? 'Agents not given' : `${tested} at once`}</Sub></> : <Quiet>{big ? 'Won’t load' : 'No test found'}</Quiet>}</td>
-      <td className={`${cell} text-right text-[15px]`} data-each="">{each ?? <Quiet>{fewer ? `${Math.floor(total / tested)} with ${tested}` : '–'}</Quiet>}</td>
+        {l.build && <Sub>{l.build}</Sub>}</td>
+      <td className={`${cell} text-right`} data-each="">{total == null ? <Quiet>{big ? 'Won’t load' : 'No test found'}</Quiet> : <>
+        <div className="text-[15px]">{each ?? <Quiet>{fewer ? `${Math.floor(total / tested)} with ${tested}` : '–'}</Quiet>}</div>
+        <Sub>{Math.round(total)} in total{tested == null ? ', agents not given' : tested !== agents && `, ${tested} at once`}{mac && <><br />On {mac}</>}</Sub></>}</td>
       <td className={cell}><Tag {...verdictOf(l, agents)} /></td>
     </tr>
   );
 }
 
 function LocalAgents({ body, ranked }) {
-  const { items, local: limits } = body;
+  const { items, local: limits, arena } = body;
   if (!items.length) return <Notice data-state="no-local" title="No open-weight models yet">Desk can’t say what a Mac Studio could run until the catalogue holds a model with open weights.</Notice>;
   const pick = ranked ? pickOf(inScope(ranked.items, 'mine', new Map()), 'mine') : null;
   const { head, why } = localSaid(items, pick && { m: pick, best: pick.efforts[0] }, limits);
-  const contexts = [...new Set(items.filter((m) => m.local.total_tokens_per_second != null).map((m) => m.local.context_per_agent).filter((n) => n != null))].sort((a, b) => a - b);
+  const tested = items.filter((m) => m.local.total_tokens_per_second != null);
+  const contexts = [...new Set(tested.map((m) => m.local.context_per_agent).filter((n) => n != null))].sort((a, b) => a - b);
   const scores = creditsOf([...items.map((m) => m.coding_source), pick?.efforts[0].source]);
-  const runs = creditsOf(items.map((m) => m.local.source));
+  const sizes = creditsOf(items.map((m) => m.local.size_source)), speeds = creditsOf(tested.map((m) => m.local.source));
   return (
     <>
       <section data-said="" className="mb-[18px] rounded-lg bg-needs-bg px-5 py-[18px] text-[13px] text-needs">
@@ -353,17 +356,21 @@ function LocalAgents({ body, ranked }) {
       </section>
       <Table label="Open-weight models on one Mac" min="min-w-[760px] min-[1200px]:min-w-[860px]">
         <thead><tr>
-          <Th width="19%" sub="Licence">Open-weight model</Th><Th width="11%" right sub="Higher is better">Coding index</Th><Th width="28%" sub="One copy, shared by every agent">Memory</Th>
-          <Th width="15%" right sub="Tokens/s, every agent">Total speed</Th><Th width="13%" right sub={`Tokens/s, ${limits.agents} at once`}>Per agent</Th><Th width="14%" sub={`At least ${limits.min_tokens_per_second} tokens/s each`}>{limits.agents} agents</Th>
+          <Th width="20%" sub="Licence">Open-weight model</Th><Th width="11%" right sub="Higher is better">Coding index</Th><Th width="12%" right sub="Score and range">Arena coding</Th>
+          <Th width="30%" sub="One copy, shared by every agent">Memory</Th><Th width="13%" right sub={`Tokens/s, ${limits.agents} at once`}>Per agent</Th><Th width="14%" sub={`At least ${limits.min_tokens_per_second} tokens/s each`}>{limits.agents} agents</Th>
         </tr></thead>
         <tbody>{items.map((m) => <LocalRow key={m.id} m={m} limits={limits} />)}</tbody>
       </Table>
       <p data-credit="" className="mt-3 mb-0 text-xs leading-[17px] text-muted-fg">
-        {scores.length > 0 && <>Coding index from <Sites credits={scores} />, for the hosted model. A compressed copy may score lower. </>}
-        {runs.length > 0 && <>Sizes and speeds from <Sites credits={runs} />. </>}
-        Context is what {limits.agents} agents need together; where none is shown, it comes on top.
-        {contexts.length > 0 && ` The tests gave each agent ${listed(contexts.map((n) => n.toLocaleString('en-GB')))} tokens of context. Coding agents usually hold more, so expect less.`}
-        {' '}A test with more than {limits.agents} agents sets the most each of {limits.agents} could get. The pass mark is {limits.min_tokens_per_second} tokens/s for each agent.
+        {arena && 'Only the coding index and speed decide what passes. Arena is for information. Compare scores down a column, never across: each has its own scale. '}
+        {scores.length > 0 && <>Coding index from <Sites credits={scores} />, for the hosted models. </>}
+        {arena && <>Arena coding from <Sites credits={creditsOf([arena])} />’s board of {dayText(arena.board_at)}, for the hosted models. </>}
+        {(scores.length > 0 || arena) && 'A compressed copy may score lower. '}
+        {sizes.length > 0 && <>Sizes from <Sites credits={sizes} />{speeds.length > 0 ? ', ' : '. '}</>}
+        {speeds.length > 0 && <>{sizes.length > 0 ? 'speeds' : 'Speeds'} from <Sites credits={speeds} />. </>}
+        {contexts.length > 0 && `The speed tests gave each agent ${listed(contexts.map((n) => n.toLocaleString('en-GB')))} tokens of context. Coding agents usually hold more, so expect less. `}
+        Where no context is shown, it comes on top.
+        {tested.some((m) => m.local.at_most) && ` A test with more than ${limits.agents} agents sets the most each of ${limits.agents} could get.`}
       </p>
     </>
   );

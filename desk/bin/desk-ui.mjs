@@ -191,14 +191,14 @@
 //
 // Models (desk-ui-models.mjs, which gives each one's parameters and answer), a page at a time, running nothing:
 //   GET /api/models, /api/models/<id>, /api/compare?ids=, /api/performance, /api/policy,
-//   /api/sources and /api/decisions?of=routing: { v, rev, asOf, stale, state, items, next, total }. A parameter a read does not
+//   /api/sources, /api/decisions?of=routing and ?of=stages: { v, rev, asOf, stale, state, items, next, total }. A parameter a read does not
 //   take is 400, another owner or an unknown id 404, a cursor the list has moved past 409. A session is
 //   answered MODELS_PER_S of them in any second and 429 past it. `models.changed` on the change stream says
 //   a new revision is in force, or a source of it was read or refused.
 //
 // Levers (desk-ui-levers.mjs), read from the slices the Levers build writes, running nothing:
-//   GET /api/levers/<page>          one Levers page (overview, levers, trends, changes, changes-<n>,
-//                                   lever-<name>): its slice, the parts the static page draws from it and
+//   GET /api/levers/<page>          one Levers page (overview, levers, trends, trends-<repo>, changes,
+//                                   changes-<n>, lever-<name>): its slice, the parts the static page draws from it and
 //                                   its age; an unreadable slice answers with the last good copy and why
 //   GET /api/levers/ops             the Repos screen's merge time by stage and time parked by cause
 //
@@ -2001,8 +2001,8 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
         try { grants[r.word] = { merge: mergeGrantState(r).state }; } catch { /* a grant that cannot be read is offered nowhere */ }
       }
       // An action the record route takes only with the repo's name typed says so, as confirm: 'typed'.
-      // Another person's step is not the person's to act on, so the Inbox leaves it out, as its count does.
-      const items = (list.items ?? []).filter((i) => !i.theirs).map((i) => ({ ...i, actions: (i.actions ?? []).map((a) => (grantsBatch(i, a.action) ? { ...a, confirm: 'typed' } : a)) }));
+      // Another person's step, or an item a session can take, is not the person's to act on, so the Inbox leaves it out, as its count does.
+      const items = (list.items ?? []).filter((i) => !i.theirs && !i.for_session).map((i) => ({ ...i, actions: (i.actions ?? []).map((a) => (grantsBatch(i, a.action) ? { ...a, confirm: 'typed' } : a)) }));
       // The levers waiting on Ben, from the last Levers build: needs-you neither lists nor counts them.
       let leverItems = [];
       try { leverItems = (await leversOf()).inboxItems(); } catch (e) { console.error(`desk-ui: inbox: levers: ${e.message}`); }

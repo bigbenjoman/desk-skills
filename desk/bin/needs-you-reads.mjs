@@ -28,12 +28,15 @@ import { raiseLine } from './raise-holds.mjs';
 import { prsNaming } from './recoveries.mjs';
 import {
   THREADS_QUERY,
+  readInline,
   readThreads,
 } from './review-threads.mjs';
 import { execFileSync } from 'node:child_process';
 
 // Batch `r`'s repo's default branch (§0), never a named batch's base.
 export const defaultOf = (r) => repoConfigValue(r.slug, 'default-branch') ?? 'main';
+// The branch batch `r` merges into: its own base, else the default branch.
+export const baseOf = (r) => r.q?.base ?? defaultOf(r);
 const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 export const READS = {
   // The line saying what raising `key` to `to` holds in batch `r`'s repo, or null where it is no raise.
@@ -50,6 +53,13 @@ export const READS = {
     try { read = readThreads(JSON.parse(g.out), { handle: null, clean: null }); } catch { /* unreadable: said below */ }
     return read ? { threads: [...read.resolve, ...read.left], err: '' } : { threads: null, err: 'GitHub answered with no pull request' };
   },
+  // The page of the review with GraphQL node id `id` (gh pr view gives no link), or null where unread.
+  reviewUrl: (r, id) => {
+    const g = READS.gh(['api', 'graphql', '-f', 'query=query($id: ID!) { node(id: $id) { ... on PullRequestReview { url } } }', '-f', `id=${id}`, '--jq', '.data.node.url']);
+    return g.ok && /^https:\/\/\S+$/.test(g.out) ? g.out : null;
+  },
+  // That review's inline comments, as fix-tries.mjs inlineFindings reads them, or null where unread.
+  reviewComments: (r, id) => (id ? readInline(READS.gh, id).comments : null),
   // A gh command the person's choice carries out (a reply, a resolve, a PR comment, a review request): { ok, out }.
   gh: (args) => {
     try { return { ok: true, out: execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim() }; }

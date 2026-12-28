@@ -43,6 +43,11 @@ import {
   usesNoBoard,
 } from '../desk-design.mjs';
 import {
+  SHARED_CAUSE,
+  sharedCauseBrief,
+  sharedCauseOn,
+} from '../fix-tries.mjs';
+import {
   branchCommits,
   readHandoff,
   renderHandoff,
@@ -70,6 +75,7 @@ import {
   cloudPrHere,
   effortDrawn,
   reviewOnlyTry,
+  runningBack,
 } from './shared.mjs';
 import {
   refreshDelivered,
@@ -230,16 +236,6 @@ function noOwnEnvironment(ctx, env) {
   ctx.cliNamesEnv ??= cliNamesEnvironment();
   return ctx.cliNamesEnv ? null : CLOUD_NO_ENV_FLAG;
 }
-// The pairs that put back what a cloud start's recordRunning wrote (`running`, plus the state and clocks it
-// adds, pass.mjs), from ticket `t` as it was read, when an environment outage holds the start. No stored
-// location is location=auto (queue-writer.mjs locationOf takes no null), and a pin's reason, which a
-// location write drops, goes back with it.
-function runningBack(t, running) {
-  const keys = ['state', ...running.map((p) => p.slice(0, p.indexOf('='))), 'progress_at', 'progress_sha', 'output_at', 'running_at'];
-  return [...keys.map((k) => (k === 'location' ? `location=${t.location ?? 'auto'}`
-    : `${k}=${t[k] == null ? 'null' : typeof t[k] === 'object' ? JSON.stringify(t[k]) : String(t[k])}`)),
-  ...(t.pinned != null ? [`pinned=${t.pinned}`] : [])];
-}
 // With `handoff`, the session takes over ticket `t`'s handoff (decideSpawn's cloud-handoff): it checks
 // out the ticket's pushed branch and carries on from the handoff briefing, which its prompt carries.
 export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
@@ -347,7 +343,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const setup = cloudEnvRow ? cloudSetupRows() : null;
   const lfs = lfsInUse(MAIN, `origin/${DEFAULT_BRANCH}`);
   const { designs, dir: designDir } = links;
-  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, desk: desk.commit, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs, usage: readUsageKey()?.installer ?? null })
+  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, desk: desk.commit, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs, usage: readUsageKey()?.installer ?? null, cause: causeLines(ctx, t) })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
       desk: desk.commit, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, designs, designDir, usage: readUsageKey()?.installer ?? null });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
@@ -412,6 +408,10 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
 function cloudFixOut(f, at, head) {
   return { try: f.try ?? null, of: f.of ?? null, kind: f.kind, pr: f.pr, head, sent_at: at };
 }
+
+// The shared-cause section ticket `t`'s fix try carries, as a local worker's brief does (start-local.mjs
+// writeBrief), [] with config §3b "Shared cause in a second repair" off.
+const causeLines = (ctx, t) => (sharedCauseOn(ctx.E.configValue(SHARED_CAUSE)) ? sharedCauseBrief(t) : []);
 
 // Whether ticket `t`'s PR branch has an abandoned session still on watch (lateCloudPush), so whoever
 // writes it now must lease and claim its pushes (cloud-worker.mjs cloudFixMsg `lease`).
@@ -542,7 +542,7 @@ export function sendCloudFix(ctx, t) {
   const launch = launchAttempt(STATE, t, { kind: 'fix', path: 'cloud', configured: '', drawn: '', effective: UNOBSERVED });
   // There, the session is told again to lease against the head read now and claim its pushes, so a later
   // try's push is not taken for that one's.
-  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), relay, lease: claim ? head.head : null, claim, desk: behind ? desk.commit : null }), { env: cloudEnv(c) });
+  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), relay, lease: claim ? head.head : null, claim, desk: behind ? desk.commit : null, cause: causeLines(ctx, t) }), { env: cloudEnv(c) });
   launch.end(sent.error ? 'spawn_refused' : 'spawned', { session: sent.error ? null : c.session });
   if (sent.error) {
     // Back to queued as it was, its try unstarted.
