@@ -101,6 +101,14 @@ export function codexTurns(text, { from, to }) {
   }
   return { id, cwd, turns };
 }
+// What one whole Codex session log cost, its turns' dollars added up.
+//   -> { usd, why }: `usd` null, with why, where a turn has no price or the log dates none
+export function codexSessionUsd(text) {
+  const { turns } = codexTurns(text, { from: -Infinity, to: Infinity });
+  const unpriced = [...new Set(turns.filter((x) => x.usd == null).map((x) => x.model ?? 'a model its session log does not name'))];
+  const why = unpriced.length ? `no API price is known for ${unpriced.join(', ')}` : turns.length ? null : 'the run\'s Codex session log dates none of its turns, so they have no price';
+  return { usd: why ? null : turns.reduce((n, x) => n + x.usd, 0), why };
+}
 // Every Codex session log under login folders `dirs` written to since the window opened, read one at a
 // time.  -> { login, session: its own id, else its log's name, cwd, turns }
 export function* codexSessions(dirs, w) {

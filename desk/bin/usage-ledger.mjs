@@ -38,7 +38,8 @@
 //   attempt        the pass's launch attempt it started as (model-router-evidence.mjs), null where its start
 //                  names none
 //   actual_model   the model its init event named, null with none: `model` may be only the one asked for
-//   seats          its desk-review finder seats' tokens (seat-usage.mjs seatRows), absent with none
+//   seats          its desk-review finder seats' tokens (seat-usage.mjs seatRows), absent with none; a line
+//                  written before a seat's cache figures, tool calls and model were recorded lacks those fields
 //   escalated, escalation   the escalation step a fix try started as (fix-tries.mjs escalationStep)
 //   stopped_mid    the session ended part way through a stage: it said neither done nor parked
 //   allowance      for a Codex review or start, the reading of the Codex login it ran on (every Codex
@@ -555,8 +556,8 @@ function appendNew(path, lines) {
 // queue `queue`'s batch at `at`, about the one ticket `ticket` or none. With `id`, the file is one call's
 // `--output-format json` result, and a file with none is that call's line all the same, its cost unknown.
 // Without one it is a stream-json log, a call for each session it starts; one that died before its session
-// began sent nothing and has no line. A log holding desk's own `desk_call` lines (triage-log.mjs) is a
-// Codex caller's: a line for each, a failed one too, its dollars unknown since Codex reports none. Its caller reads the file this once, with no later pass to write a
+// began sent nothing and has no line. Each of desk's own `desk_call` lines (triage-log.mjs) is a Codex
+// call's: a line for each, a failed one too, its dollars unknown since Codex reports none. Its caller reads the file this once, with no later pass to write a
 // line a held lock refused, so it takes no lock: one append never splits a line, and a line two writers
 // both wrote is read once (readCallLog). -> the report lines, never a figure. Never throws.
 export function recordCalls({ queue, caller, ticket = null, admitted_at = null, id = null, out, at, path = usageLogPath() }) {
@@ -566,18 +567,15 @@ export function recordCalls({ queue, caller, ticket = null, admitted_at = null, 
     let log = '';
     try { log = readFileSync(out, 'utf8'); } catch { /* the call left no output */ }
     const codex = id ? [] : callEvents(log);
-    if (codex.length) {
-      appendNew(path, codex.map((c) => callLine({ at, repo, batch: batch === STANDING ? null : batch, ticket, admitted_at, caller, call: `${caller}:${c.session_id ?? c.call_id}`,
-        session: c.session_id, runner: c.runner, login: c.login, model: c.model, tokens: c.tokens, usd: null, why: CODEX_CALL_WHY })));
-      return [];
-    }
+    appendNew(path, codex.map((c) => callLine({ at, repo, batch: batch === STANDING ? null : batch, ticket, admitted_at, caller, call: `${caller}:${c.session_id ?? c.call_id}`,
+      session: c.session_id, runner: c.runner, login: c.login, model: c.model, tokens: c.tokens, usd: null, why: CODEX_CALL_WHY })));
     const calls = new Map();
     if (id) {
       const result = lastResult(log);
       calls.set(`${caller}:${repo}:${batch}:${id}`, { session: text(result?.session_id), result });
     } else {
       for (const d of jsonEvents(log)) {
-        const session = text(d.session_id);
+        const session = d.type === 'desk_call' ? null : text(d.session_id);
         if (session) calls.set(`${caller}:${session}`, { session, result: d.type === 'result' ? d : calls.get(`${caller}:${session}`)?.result ?? null });
       }
     }

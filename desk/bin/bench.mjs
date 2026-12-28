@@ -58,7 +58,7 @@
 // entry for it: Claude Code on that provider's Anthropic-compatible endpoint (bench-endpoint.mjs).
 // An OpenCode Go arm runs a task only where the config §3 opencode-go row of the task's repo names its
 // model: otherwise the bench is refused before any run.
-import { CLAUDE_FAMILIES, NO_FILE_MENTIONS, claudeModel, fixedClaude } from './claude-policy.mjs';
+import { NO_FILE_MENTIONS, claudeModel, fixedClaude, modelRefused } from './claude-policy.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, mkdtempSync, rmSync, cpSync, openSync, closeSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -191,14 +191,8 @@ export function ranAt(transcript) {
   return { model, effort, why: !init ? 'the session\'s log has no init event' : missing.length ? `the session's log names no ${missing.join(' or ')}` : null };
 }
 
-// Why an arm may not run on its model, or null: Fable on any vendor, and on a Claude login any model
-// that is not of a family claude-policy.mjs allows. An arm that names no model runs on Opus.
-export function modelRefusal(arm) {
-  const what = `arm ${arm.name}'s model ${arm.model}`;
-  if (/fable/i.test(arm.model ?? '')) return `${what} is Fable, which no desk session may run on`;
-  if (Q.armVendor(arm) !== 'claude' || claudeModel(arm.model ?? undefined)) return null;
-  return `${what} is of no family a Claude arm may run on (${CLAUDE_FAMILIES.join(', ')})`;
-}
+// Why an arm may not run on its model (claude-policy.mjs modelRefused), or null.
+export const modelRefusal = (arm) => modelRefused(`arm ${arm.name}'s model ${arm.model}`, arm.model, { claude: Q.armVendor(arm) === 'claude' });
 
 // A claude command line with its model fixed to a family (claude-policy.mjs fixedClaude) and its settings
 // written to `file`, since an arm's can be past what one argument may hold. Throws on a model it refuses.

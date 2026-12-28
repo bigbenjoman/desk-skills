@@ -259,8 +259,9 @@ export async function recordedBase({ E, repo = null, branch, gh }) {
   const [pr, number] = r.status === 0 ? r.stdout.trim().split(' ') : [];
   if (pr) return { base: pr, why: `the base of PR #${number}`, note: null };
   const note = r.status === 0 ? null : 'gh could not say whether the branch has an open pull request';
+  const { readSettled } = E ? await import('./moved-out.mjs') : {};
   const queueBase = (file) => {
-    try { const q = JSON.parse(readFileSync(file, 'utf8')); return Object.values(q.tickets ?? {}).some((t) => t?.branch === branch) ? String(q.base ?? '').trim() : ''; } catch { return ''; }
+    try { const q = readSettled(file); return Object.values(q.tickets ?? {}).some((t) => t?.branch === branch) ? String(q.base ?? '').trim() : ''; } catch { return ''; }
   };
   const base = process.env.DESK_DEFAULT_BRANCH || (E?.repoQueueFiles({ archived: false }) ?? []).map(queueBase).find(Boolean) || null;
   return { base, why: base && 'the base desk recorded for its batch', note };

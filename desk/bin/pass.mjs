@@ -207,15 +207,13 @@ import {
 } from './briefing.mjs';
 import { callLogin } from './call-login.mjs';
 import {
-  admitCandidatesOn,
   admitRun,
-  ownWaitLines,
   passPrs,
   priorityOf,
   runList,
+  slotAskLines,
   slotCandidatesOn,
   slotLines,
-  slotOwn,
   slotRoute,
 } from './candidates.mjs';
 import {
@@ -693,6 +691,7 @@ import {
   refreshInputs,
   resurfacedLine,
 } from './not-now.mjs';
+import { runsAfter } from './offline-runners.mjs';
 import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { decisionLog } from './pass-decisions.mjs';
@@ -858,6 +857,10 @@ import {
   syncWaits,
 } from './pass/merge-stall.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
+import {
+  mergedOf,
+  ownMerge,
+} from './pass/own-merge.mjs';
 import {
   decideClaimRelease,
   decideClears,
@@ -1123,13 +1126,13 @@ import {
 } from './pass/unblock.mjs';
 import {
   baseMovesOf,
-  cancelStuck,
+  checkRunnerWait,
   formatOnMerge,
   markGateHold,
   outageRerunRun,
   readOutageHold,
   rerunBuilt,
-  rerunDraft,
+  rerunHandlers,
   reviewComments,
   settleEvidenceFailures,
   startCheckBuild,
@@ -3313,31 +3316,24 @@ const clearsRead = {
   // The config file as it is now, so a row /desk-setup has just set is read by this pass.
   row: (key) => E.permission(key),
   // Read after the base sync ("parks waiting on the base"), from origin as fetched now. With no batch base, the
-  // default branch is the base.
-  baseContains: (branch) => {
+  // default branch is the base. `synced` false is a read before that sync: not kept, so the one after it reads afresh.
+  baseContains: (branch, synced = true) => {
     const source = E.configValue('default-branch');
     const base = E.batchBase() ?? source;
     if (base === branch) return { holds: true };
-    const why = branch === source && baseNotSynced ? `, and the base did not sync this pass: ${baseNotSynced}` : '';
+    const why = synced && branch === source && baseNotSynced ? `, and the base did not sync this pass: ${baseNotSynced}` : '';
     // A branch deleted after its PR merged is read through that PR.
     const merged = (b) => JSON.parse(readOrThrow(`gh pr list --head ${b}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', b, '--state', 'merged', '--json', 'number,mergeCommit,headRefOid']) || '[]');
-    return cached(`base-contains:${base}:${branch}`, () => baseHasBranch((args) => shOut('git', ['-C', MAIN, ...args]), base, branch, { merged, why }));
+    const read = () => baseHasBranch((args) => shOut('git', ['-C', MAIN, ...args]), base, branch, { merged, why });
+    return synced ? cached(`base-contains:${base}:${branch}`, read) : read();
   },
   link: (l) => linkThere(cached(`links:${l.key}`, () => JSON.parse(readOrThrow(`desk-jira get ${l.key}`, 'desk-jira', ['get', l.key, '--json']))?.fields?.issuelinks), l),
   reviews: (n) => cached(`reviews:${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,reviews']))),
   queued: (ticket, repo) => queuedIn(ticket, repo, cached('queues', () => otherQueues({ self: QUEUE_FILE })), (o) => queueLive(o)),
 };
-// The ticket's own PR, if it merged: the one it recorded, else a merged PR from its branch.
-function ownMergedPr(t) {
-  const known = [...new Set([t.result?.pr, t.draft_pr].filter((n) => n != null).map(Number))];
-  for (const n of known) if (clearsRead.pr(n).state === 'MERGED') return n;
-  if (known.length || !t.branch) return null;
-  // One found on its branch is its own only when desk's account opened it (shared.mjs notOwnPr): a
-  // collaborator's on the same branch is another's PR, which the clears step settles as done by it.
-  const found = JSON.parse(readOrThrow(`gh pr list --head ${t.branch}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'merged', '--json', 'number,author', '-q', '.[0]']) || 'null');
-  if (!/^\d+$/.test(String(found?.number ?? ''))) return null;
-  return notOwnPr(t, { pr: found.number, branch: t.branch, author: found.author?.login ?? null }, conflictHandle) ? null : Number(found.number);
-}
+// The ticket's own PR, if it merged (own-merge.mjs mergedOf).
+const ownMergedPr = (t) => mergedOf(t, { view: clearsRead.pr, logins: conflictHandle,
+  onBranch: (b) => JSON.parse(readOrThrow(`gh pr list --head ${b}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', b, '--state', 'merged', '--json', 'number,author', '-q', '.[0]']) || 'null') });
 // PR n as notOwnPr and namesOthers read it. Throws where GitHub cannot be read.
 function prOwner(n) {
   const v = JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefName,author,state,title,body']));
@@ -3503,7 +3499,9 @@ const CLEARS_HANDLERS = {
     return checkCond(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })),
       lock: (pool) => LOCK_REQUESTS.parkFree(t.key, pool) });
   },
-  'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
+  'own-merged': (a, s) => ownMerge(s.tickets[a.key], { mergedPr: ownMergedPr, view: clearsRead.pr, openList: (pick) => prListsNow().openConfirmed((l) => pick(l.prs)) }),
+  'assign-back': (a) => assignBack(a.key),
+  'post-once': (a) => postOnce(a.key, a.mark, a.body),
   // Whether a park's "ticket <KEY> done" has a PR of KEY still open, as the reconcile step reads it.
   landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, String(E.configValue('default-branch') ?? '').trim() || 'main'),
   wait: sayWaitOnce,
@@ -3553,7 +3551,7 @@ const runClears = (onBase) => runSteps({
   name: onBase ? 'parks waiting on the base' : 'parks whose condition cleared',
   snapshot: () => {
     const { tickets } = queue();
-    return { tickets, onBase, dry: DRY, passAt: PASS_AT, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
+    return { tickets, onBase, dry: DRY, passAt: PASS_AT, routeNote: ['jira-others', 'jira-comment'].some((k) => E.permission(k) === 'yes'), putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
       answered: new Set(Object.values(tickets).filter(answeredPark).map((t) => t.key)) };
   },
   decide: decideClears,
@@ -3622,6 +3620,7 @@ if (onJira) {
     decide: decideRouteSteps,
     handlers: {
       ...PHASE_HANDLERS,
+      check: (a, s) => (a.cond.kind === 'base-contains' ? checkCond(a.cond, { baseContains: (b) => clearsRead.baseContains(b, false) }) : CLEARS_HANDLERS.check(a, s)),
       assignee: (a) => assignedToPerson(a.key),
       'ticket-text': (a) => readTicketText(a.key),
       'resolve-user': (a) => resolveAccount(a.name),
@@ -8129,8 +8128,8 @@ if (FREE_SLOT) {
   // routeIdle), so none sits in no batch with nothing moving it.
   epicLines.push(...routeIdle({ state: STATE, left: slotRoute(STATE), perm: E.permission('jira-route'), people: peopleRows(), me: personName(), meAccount: personAccount(), dry: DRY, now: PASS_NOW,
     io: { record: (key, a, by) => recordAnswer(key, a.text, a.at, by), ask: (text, key) => addAsk(E.repoStateOf(STATE), text, PASS_NOW, { until: [key], settles: 'admit' }) } }).map((l) => `routed steps: ${l}`));
-  // The person's own listed there a day with nothing admitting them: one needs-you item says so.
-  epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
+  // Items whose reason has gone go; the person's own listed there a day with nothing admitting them get one.
+  epicLines.push(...slotAskLines({ state: STATE, now: PASS_NOW, dry: DRY }));
   epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate, list: listing(true),
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
@@ -8853,8 +8852,7 @@ const UNDRAFT_HANDLERS = {
   'conflict-files': (a) => conflictFiles(CTX, a.branch),
   'base-at': (a) => baseAtOf(a.head),
   upload: (a) => uploadShots(CTX, a.t, a.pr, a.dir),
-  'rerun-draft': (a) => rerunDraft(CTX, a.t, a.pr, a.head, a.c),
-  cancel: (a) => cancelStuck(CTX, a.t, a.pr, a.head, a.c, a.rec),
+  ...rerunHandlers(CTX),
   build: (a) => startCheckBuild(CTX, a.t, a.pr, a.head, a.c, a.rec),
   rebuilt: (a) => rerunBuilt(CTX, a.t, a.pr, a.head, a.c, a.rec),
   evidence: (a) => startEvidence(CTX, a.t, a.pr, a.head, a.c, a.rec),
@@ -8994,7 +8992,7 @@ runSteps({
     gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
     causeOf: (t, w) => whoseStep(t, 'step', w), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
-      untriggered: untriggeredOf, runOf, fault: faultOf,
+      untriggered: untriggeredOf, runOf, fault: faultOf, runnerWait: (c) => checkRunnerWait(CTX, c), runsAfter: (head, job, check, workflow) => runsAfter(job, check, workflow, workflowsAt(head)),
       // A reopen already made at this base head is not waited on again: the check is the person's then.
       stale: (base, head, branch, baseHead) => {
         let x;
@@ -9089,7 +9087,7 @@ const cleanNow = new Set();
     name: 'fix tries',
     snapshot: () => ({
       undrafted, rowErrors: fixRowErrors, dry: DRY, base: DEFAULT_BRANCH, reviewer: HEALTH.reviewer ?? null, gate: gateLists(), stateChecks: stateRow.checks,
-      clean: E.configValue('clean-verdict'),
+      clean: E.configValue('clean-verdict'), handle: conflictHandle, gateReviewers: gateHandle(),
       conflictRows: Object.fromEntries(['pr-conflict-reviewed', 'pr-conflict-unreviewed'].map((r) => [r, { perm: E.permission(r), key: E.permissionKey(r) }])),
       feedbackFirst: E.permissionOrUnset('merge-feedback-first') !== 'no',
       judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',

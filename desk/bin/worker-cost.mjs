@@ -274,11 +274,21 @@ export function stageUsage(logText) {
   return { first: first.input, stages: [...stages.values()] };
 }
 
+// One assistant line's cache writes by how long they are kept, by the split its usage reports; without one
+// they go under the TTL the line asked for, the 1-hour one where it names none.  -> { w5m, w1h }
+export function cacheWrites(d) {
+  const n = (v) => Number(v) || 0;
+  const { cache_creation: split, cache_creation_input_tokens: write } = d.message.usage;
+  if (split) return { w5m: n(split.ephemeral_5m_input_tokens), w1h: n(split.ephemeral_1h_input_tokens) };
+  return d.promptCacheRequested === '5m' ? { w5m: n(write), w1h: 0 } : { w5m: 0, w1h: n(write) };
+}
+
 // One log's model messages, each once (stageUsage, seat-usage.mjs): input is fresh input plus cache
 // writes and cache reads, output the message's final output where its message_delta is logged, else
 // the most any of its events reports. `tagOf(d)` is called on every assistant event in order and
-// names what the message counts toward; a message it tags undefined is left out.
-//   -> Map(message id -> { tag, input, output, main })
+// names what the message counts toward; a message it tags undefined is left out. cache_write and
+// cache_read are parts of input, and cache_write_1h the part of cache_write kept for an hour (cacheWrites).
+//   -> Map(message id -> { tag, model, input, output, cache_write, cache_write_1h, cache_read, main })
 export function messageUsage(logText, tagOf) {
   const n = (v) => Number(v) || 0;
   const msgs = new Map();
@@ -295,10 +305,16 @@ export function messageUsage(logText, tagOf) {
     const u = d.message?.usage;
     if (!u || tag === undefined) continue;
     const id = d.message?.id ?? `line-${msgs.size}`;
+    const cache_write = n(u.cache_creation_input_tokens);
+    const cache_read = n(u.cache_read_input_tokens);
     msgs.set(id, {
       tag,
-      input: n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens),
+      model: d.message.model ?? null,
+      input: n(u.input_tokens) + cache_write + cache_read,
       output: Math.max(msgs.get(id)?.output ?? 0, n(u.output_tokens)),
+      cache_write,
+      cache_write_1h: cacheWrites(d).w1h,
+      cache_read,
       main: !d.parent_tool_use_id,
     });
   }
@@ -404,15 +420,18 @@ export function logUsage(logText) {
 // A ticket's logs in this batch: the current `<KEY>.log` and every round a respawn or requeue moved
 // aside (`<KEY>.log.round<n>`, gzipped or not), less
 // any last written before the ticket joined this queue (`added_at`): the logs directory outlives a
-// batch, so an earlier batch's rounds of the same ticket are still there.
-export function workerLogs(stateDir, key, since = null) {
+// batch, so an earlier batch's rounds of the same ticket are still there. `until`, given, leaves out those
+// last written from then on (shipments.mjs, a ticket that merged more than once).
+export function workerLogs(stateDir, key, since = null, until = null) {
   const dir = join(stateDir, 'logs');
   let names = [];
   try { names = readdirSync(dir); } catch { return []; }
   const from = since ? Date.parse(since) : NaN;
+  const to = until ? Date.parse(until) : NaN;
+  const within = (at) => !(at < from) && !(at >= to);
   return names.filter((n) => n === `${key}.log` || (n.startsWith(`${key}.log.round`) && /^\d+(\.gz)?$/.test(n.slice(`${key}.log.round`.length))))
     .map((n) => join(dir, n))
-    .filter((f) => { try { return Number.isNaN(from) || statSync(f).mtimeMs >= from; } catch { return false; } });
+    .filter((f) => { try { return (Number.isNaN(from) && Number.isNaN(to)) || within(statSync(f).mtimeMs); } catch { return false; } });
 }
 
 // A log holding nothing but preflights: the spawn after them was refused, so no worker ran in it. A
@@ -456,7 +475,7 @@ export function ticketCost(stateDir, ticket) {
 }
 
 function localCost(stateDir, ticket) {
-  const logs = workerLogs(stateDir, ticket.key, ticket.added_at).sort((a, b) => logRound(a) - logRound(b));
+  const logs = workerLogs(stateDir, ticket.key, ticket.added_at, ticket.counted_until).sort((a, b) => logRound(a) - logRound(b));
   if (!logs.length) return null;
   const total = { input: 0, output: 0, cost: 0, ms: 0 };
   const preflight = { n: 0, cost: 0, unknown: 0 };
