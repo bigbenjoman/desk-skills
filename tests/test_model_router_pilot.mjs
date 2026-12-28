@@ -110,7 +110,7 @@ const spend = (p) => ledgerState(p.ledger()).total;
     ['claude/claude-opus-5-5@claude-code:high', ['not_authorised']],
     ['claude/claude-sonnet-5-6@claude-code:low', ['evidence_expired', 'not_authorised']],
     ['gateway/glm-5@claude-code:high', ['context_unknown', 'spend_unapproved', 'not_authorised']],
-    ['claude/claude-fable-5-2@claude-code:high', ['context_unknown', 'model_prohibited', 'not_authorised']]]);
+    ['claude/claude-fable-5-2@claude-code:high', ['model_prohibited', 'not_authorised']]]);
   t('AC2 another repo, another activity and a ticket outside the plan are out of scope', [told(p.ask('AC-1', { repo: 'acme__other' })), told(p.ask('AC-1', {}, 'review')), told(p.ask('AC-9')), told(p.ask('AC-11'))],
     ['scope_mismatch', 'scope_mismatch', 'scope_mismatch', 'scope_mismatch']);
   const spent = p.ask('AC-1', { standing: (c) => ({ allowance: c.model === 'claude-sonnet-5-6' ? 'exhausted' : 'ok' }) });
