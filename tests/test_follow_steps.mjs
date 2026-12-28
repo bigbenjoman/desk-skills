@@ -439,7 +439,8 @@ t('one whose gate holds is', j(decideFollowSteps(snap([merged('A', { follow_on: 
   t('DS-2023 AC9 a step short of the runs it asks for is checked again after FOLLOW_WAIT_MS', j(decideFollowSteps(snap([short(new Date(NOW - FOLLOW_BROKEN_RETRY_MS).toISOString())], day)).map((a) => a.type)), '["start"]');
   none('DS-2023 but no sooner than FOLLOW_BROKEN_RETRY_MS', short(new Date(NOW - HOUR).toISOString()), day);
   none('DS-2023 nor once FOLLOW_RUNS_WAIT_MS has passed', short('2026-11-20T01:00:00.000Z'), { outAt: NOW - FOLLOW_RUNS_WAIT_MS });
-  t('DS-2023 it lets the batch idle, which is woken for its next check', j([followAwaits(snap([short('2026-11-20T01:00:00.000Z')], day)), followDueSince({ A: short(new Date(NOW - FOLLOW_BROKEN_RETRY_MS).toISOString()) }, NOW - 1, () => day.outAt, NOW)]), '[false,true]');
+  t('DS-2023 it lets the batch idle until its next check is due, and is waited on once it is', j([HOUR, FOLLOW_BROKEN_RETRY_MS].map((ms) => followAwaits(snap([short(new Date(NOW - ms).toISOString())], day)))), '[false,true]');
+  t('DS-2023 an idle batch is woken for its next check', j([followDueSince({ A: short(new Date(NOW - HOUR).toISOString()) }, NOW - 1, () => day.outAt, NOW), followDueSince({ A: short(new Date(NOW - FOLLOW_BROKEN_RETRY_MS).toISOString()) }, NOW - 1, () => day.outAt, NOW)]), '[false,true]');
   t('while it may still be, the batch waits on it', followAwaits(snap([found('2026-11-20T11:55:00.000Z')])), true);
   t('and not after', followAwaits(snap([found('2026-11-20T11:55:00.000Z')], { outAt: NOW - FOLLOW_WAIT_MS })), false);
   t('a running checker keeps the batch waiting too', followAwaits(snap([merged('A', { follow_run: run() })])), true);
