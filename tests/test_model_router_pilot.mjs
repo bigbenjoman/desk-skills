@@ -136,6 +136,8 @@ const spend = (p) => ledgerState(p.ledger()).total;
 // ---- AC3: a stop, and what the pilot already owns -------------------------------------------------------
 const A1 = 'AC-1.pilot.1.build', A2 = 'AC-2.pilot.1.build';
 const SONNET = 'claude-sonnet-5-6';
+// An hour on, an approval given half an hour after the stops recorded until now.
+const approveLater = (p) => { p.at.now += 3600e3; p.approve({ approved_at: new Date(p.at.now - 1800e3).toISOString() }); };
 {
   for (const [name, change, want] of [
     ['a changed head', (p) => { p.heads['AC-1'] = '9'.repeat(40); }, 'head_moved'],
@@ -170,8 +172,8 @@ const SONNET = 'claude-sonnet-5-6';
   t('AC3 a replay repeated records nothing twice', p.ledger().length, lines);
   t('AC3 rollback: with no launcher to see them, the open attempt is held to reconcile and nothing is released',
     [replayPilot({ ...p.opts }).attempts.map((a) => [a.action, a.work]), spend(p)], [[['reconcile', 'held'], ['reconcile', 'held']], 8]);
-  p.approve({ approved_at: '2026-12-21T11:00:00.000Z' });
-  t('AC3 only a new signature opens starts again, and what is committed still counts against its ceiling', told(p.start('AC-3')), 'total_exhausted');
+  approveLater(p);
+  t('AC3 only an approval given later opens starts again, and what is committed still counts against its ceiling', told(p.start('AC-3')), 'total_exhausted');
 }
 {
   const p = pilot();
@@ -220,7 +222,70 @@ const SONNET = 'claude-sonnet-5-6';
   writeFileSync(approvalPath(p.out), JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(signedOnce)).reverse())));
   t('AC3 the same approval saved in another layout does not lift a stop', told(p.start('AC-2')), 'identity_mismatch');
   p.approve({ approved_at: '2026-12-21T11:00:00.000Z' });
-  t('AC3 a new signature does', told(p.start('AC-2')), 'admitted');
+  t('AC3 nor does another approval given before the stop', told(p.start('AC-2')), 'identity_mismatch');
+  approveLater(p);
+  t('AC3 one given after it does', told(p.start('AC-2')), 'admitted');
+
+  // Each stop recorded under a second approval, C1, then the first, C0, put back: still signed and in date.
+  for (const [want, cause] of [
+    ['identity_mismatch', (q) => { q.launcher.runs[A1] = { live: false, launched: 'claude-opus-5-5', ok: true, usd: 1 }; }],
+    ['identity_unproven', (q) => { q.launcher.runs[A1] = { live: false, launched: null, ok: true, usd: 1 }; }],
+    ['attempt_over_limit', (q) => { q.launcher.runs[A1] = { live: false, launched: SONNET, ok: true, usd: 4.5 }; }],
+    ['head_moved', (q) => { q.heads['AC-1'] = '9'.repeat(40); }],
+    ['approval_expired', (q) => { q.at.now = Date.parse('2026-12-21T12:30:00.000Z'); }],
+  ]) {
+    const q = pilot();
+    const c0 = readFileSync(approvalPath(q.out), 'utf8');
+    q.approve({ approved_at: '2026-12-21T11:00:00.000Z', expires_at: '2026-12-21T12:30:00.000Z' });
+    q.start('AC-1');
+    cause(q);
+    q.replay();
+    q.heads['AC-1'] = FX.plan.cases[0].head;
+    writeFileSync(approvalPath(q.out), c0);
+    const putBack = told(q.start('AC-2'));
+    approveLater(q);
+    t(`AC3 ${want}: an earlier approval put back does not lift it, and one given after it does`, [putBack, told(q.start('AC-2'))], [want, 'admitted']);
+  }
+
+  // The same thing happening again after a later approval, seen with the file it was first seen with.
+  const twice = pilot();
+  twice.start('AC-1');
+  twice.launcher.runs[A1] = { live: true, launched: SONNET };
+  const bare = { revoked_at: '2026-12-21T12:00:00.000Z' };
+  put(approvalPath(twice.out), bare);
+  twice.replay();
+  approveLater(twice);
+  const y = readFileSync(approvalPath(twice.out), 'utf8');
+  const open = twice.replay().starts;
+  put(approvalPath(twice.out), bare);
+  twice.replay();
+  writeFileSync(approvalPath(twice.out), y);
+  const again = told(twice.start('AC-2'));
+  approveLater(twice);
+  t('AC3 a second revocation in the same words holds against the approval given between them', [open, again, told(twice.start('AC-2'))], ['open', 'approval_revoked', 'admitted']);
+
+  const strays = pilot();
+  const first = readFileSync(approvalPath(strays.out), 'utf8');
+  strays.start('AC-1'); strays.start('AC-2');
+  strays.launcher.runs[A2] = { live: true, launched: SONNET };
+  strays.launcher.runs[A1] = { live: false, launched: 'claude-opus-5-5', ok: true, usd: 1 };
+  strays.replay();
+  approveLater(strays);
+  const later = readFileSync(approvalPath(strays.out), 'utf8');
+  writeFileSync(approvalPath(strays.out), first);
+  strays.launcher.runs[A2] = { live: false, launched: 'claude-opus-5-5', ok: true, usd: 1 };
+  strays.replay();
+  writeFileSync(approvalPath(strays.out), later);
+  t('AC3 so does a second attempt on another model, seen under the first approval', strays.replay().stops.map((s) => s.type), ['identity_mismatch', 'abort_threshold']);
+
+  const old = pilot();
+  old.start('AC-1');
+  old.launcher.runs[A1] = { live: true, launched: SONNET };
+  old.at.now = Date.parse('2026-12-22T10:00:00.000Z');
+  old.replay();
+  const recorded = old.ledger().length;
+  old.replay();
+  t('AC3 an expiry is recorded once, however often it is read', old.ledger().length, recorded);
 
   for (const [name, edit] of [['', {}], [' that also changed other fields', { reason: 'changed my mind', expires_at: '2026-12-21T12:00:00.000Z' }]]) {
     const back = pilot();
@@ -261,8 +326,8 @@ const SONNET = 'claude-sonnet-5-6';
   ended.start('AC-1');
   ended.launcher.runs[A1] = { live: false, launched: SONNET, ok: false, usd: 1 };
   ended.replay();
-  ended.approve({ approved_at: '2026-12-21T11:00:00.000Z' });
-  t('an abort count reached ends the plan, a new signature or not', told(ended.start('AC-2')), 'abort_threshold');
+  approveLater(ended);
+  t('an abort count reached ends the plan, a later approval or not', told(ended.start('AC-2')), 'abort_threshold');
 }
 {
   // The real probes, in an adapter that refuses every one: a fresh pilot has no ledger folder for them to try.

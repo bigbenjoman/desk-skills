@@ -30,9 +30,9 @@
 // Go or Token Pass route cannot be a pilot's: it runs on a key file the containment probes are not given.
 //
 // A stop (the approval expired or revoked, a case's head moved, another model proven or none, an attempt over its
-// limit) is recorded against what the person signed once the pilot owns an attempt, and holds until they sign
-// something else: the same approval saved again, or its revocation taken back, does not lift it. After a revocation
-// that must be approved later than the stop was recorded. An abort count reached ends the plan, whoever signs it again. Any other refusal holds only while it is true.
+// limit) is recorded once the pilot owns an attempt, and holds against every approval given by then: only one given
+// later than the last such stop was recorded lifts it, never the same approval, or an earlier one, put back. An abort
+// count reached ends the plan, whoever signs it again. Any other refusal holds only while it is true.
 // An attempt already running on its approved model drains; one on another model is
 // stopped; one that cannot be seen, or whose cost is unknown, keeps its whole reservation. The commits of an attempt
 // stay in its own workspace, so a case's head moving is always someone else's change. The work of every attempt is
@@ -173,9 +173,9 @@ function candidatesFor(c, plan, facts, affordable) {
 
 const ceilingOf = ({ plan, approval }) => Math.min(plan.limits.total_usd, approval.cap_usd);
 const unsettled = (rows) => [...ledgerState(rows).attempts].filter(([, a]) => a.reserve && !a.settle);
-// The stops that hold against an approval (its consent and approvedAt, from gate). A revocation holds against all that
-// was approved by then, since the file that carried it need not match, in its other fields, the one that was signed.
-const stopsOf = (rows, { consent, approvedAt }) => rows.filter((r) => r.kind === 'stop' && (r.consent === consent || (r.reason === 'approval_revoked' && approvedAt <= Date.parse(r.at))))
+// The stops that hold against an approval (its consent and approvedAt, from gate): those recorded against it, and all
+// recorded since it was given, whichever approval was in force then.
+const stopsOf = (rows, { consent, approvedAt }) => rows.filter((r) => r.kind === 'stop' && (r.consent === consent || approvedAt <= Date.parse(r.at)))
   .map((r) => refusal(r.reason, r.why));
 
 // ---- a start ---------------------------------------------------------------------------------------
@@ -257,6 +257,9 @@ function replayOf(c, { record }) {
 
 // The refusals of an approval that a stop records: the others are of where or when it was read.
 const LASTING = ['approval_revoked', 'approval_expired'];
+// The stops that happen once to an approval, so one line each. Any other can happen again after a later approval was
+// given, with nothing in the file to tell the two apart, so it is recorded each time it is seen.
+const ONCE = ['approval_expired', 'abort_threshold'];
 
 function reviewOf(c, write) {
   const rows = readLedger(c.out);
@@ -267,7 +270,7 @@ function reviewOf(c, write) {
   const stop = (r, consents) => {
     if (!stops.some((s) => s.type === r.type)) stops.push(r);
     for (const consent of new Set(consents)) {
-      if (!consent || stopsOf(rows, { consent }).some((s) => s.type === r.type)) continue;
+      if (!consent || (ONCE.includes(r.type) && rows.some((s) => s.kind === 'stop' && s.consent === consent && s.reason === r.type))) continue;
       const row = { kind: 'stop', consent, reason: r.type, why: r.why, at: new Date(c.now()).toISOString() };
       rows.push(row);
       write(row);
