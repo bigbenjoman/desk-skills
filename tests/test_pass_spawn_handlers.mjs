@@ -14,13 +14,15 @@ import {
   startsFresh,
 } from '../desk/bin/pass/spawn-handlers.mjs';
 import { scratch } from './scratch.mjs';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
 
 const T = scratch('desk-spawn-handlers-');
+// Desk's home and configs are scratch, and the repo is named, so no handler asks git which it is.
+Object.assign(process.env, { DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_REPO_OVERRIDE: 'o/r' });
 let n = 0;
 const AT = '2026-12-01T10:00:00.000Z';
 const [HEAD, TIP, OTHER] = ['a', 'b', 'c'].map((c) => c.repeat(40));
@@ -204,6 +206,51 @@ const step = (ctx, type, ticket, a = {}) => SPAWN_HANDLERS(ctx)[type]({ type, ke
   t('AC3 a live session waited on is recorded abandoned', j([step(live.ctx, 'cloud-archive-wait', y), !!y.cloud.abandoned_at, live.rec.q.length]), j(['its cloud session c1 is recorded abandoned', true, 1]));
   const dry = loopCtx({ dry: true });
   t('AC3 a dry run abandons none', j([step(dry.ctx, 'cloud-archive-wait', cloud()), dry.rec.q.length]), j(['its session would be recorded abandoned (dry run: nothing recorded)', 0]));
+}
+// The steps before a start: its budget, where its code is, its worktree, upload, login, route and setup.
+{
+  const { ctx, rec } = loopCtx({ holdsOnBudget: (x) => x.key === 'DS-1' });
+  t('AC3 the file budget, a fresh start and the lock queue are read for the candidate', j(['file-budget', 'fresh', 'lock-queue'].map((s) => step(ctx, s, { key: 'DS-1' }))), '[true,true,true]');
+  step(ctx, 'place', { key: 'DS-1' }, { where: 'local', why: 'pinned here' });
+  t('AC3 where it starts is recorded on the ticket', j(rec.q), j([['set', 'DS-1', 'location=auto', `start_place=${j({ where: 'local', why: 'pinned here', at: AT })}`]]));
+  const dry = loopCtx({ dry: true });
+  step(dry.ctx, 'place', { key: 'DS-1' }, { where: 'local', why: 'pinned here' });
+  t('AC3 a dry run places nothing', j(dry.rec.q), '[]');
+  const busy = loopCtx({ git: ahead() });
+  t('AC3 a candidate\'s own unpushed commits are pushed as its worktree is checked', j([step(busy.ctx, 'busy', fixing()), busy.ctx.report.recovered.length]), '[null,1]');
+}
+{
+  mkdirSync(join(T, 'config', 'repos', 'o__two'), { recursive: true });
+  writeFileSync(join(T, 'config', 'repos', 'o__two', 'config.md'), '## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | `o/two` |\n');
+  const placed = (files) => step(loopCtx({ triageRec: () => ({ files_in_scope: files }) }).ctx, 'placement', { key: 'DS-1' });
+  t('AC3 a ticket whose files are all in another repo is placed there, any other here', j([placed(['two: a.mjs'])?.ghRepo, placed(['two: a.mjs', 'b.mjs'])]), '["o/two",null]');
+}
+{
+  const file = join(T, 'desk', 'upload-queue.json');
+  mkdirSync(join(T, 'desk'), { recursive: true });
+  writeFileSync(file, j({ jobs: [{ queue: '/queue.json', key: 'DS-1' }, { queue: '/queue.json', key: 'DS-2' }] }));
+  const jobs = () => JSON.parse(readFileSync(file, 'utf8')).jobs.map((x) => x.key);
+  t('AC3 a dry run leaves its last round\'s upload queued', j([step(loopCtx({ dry: true }).ctx, 'claim-upload', { key: 'DS-1' }), jobs()]), j([{ ok: true, up: null }, ['DS-1', 'DS-2']]));
+  t('AC3 a start takes it off, and no other ticket\'s', j([step(loopCtx().ctx, 'claim-upload', { key: 'DS-1' }), jobs()]), j([{ ok: true, up: null }, ['DS-2']]));
+}
+{
+  const own = { name: 'own', dir: '/own' };
+  const { ctx } = loopCtx({ inherits: true, ownLogin: own });
+  t('AC3 it starts on the pass\'s login where the repo names none', j([step(ctx, 'login', { key: 'DS-1' }).login, ctx.loginRefused]), j([own, []]));
+  const off = loopCtx({ inherits: false, ownLogin: own, repoSub: { login: null, email: 'a@b.c', from: 'the row', fix: 'the row' } });
+  t('AC3 one with no login to start on is refused there, the person told', j([step(off.ctx, 'login', { key: 'DS-1' }), off.ctx.loginRefused, off.rec.waits.map(([c]) => c)]), j([null, ['DS-1'], ['stall']]));
+  const asked = [];
+  const route = loopCtx({ inherits: true, ownLogin: own, models: { high: 'opus' }, tierFor: () => 'high', startModel: (x, base) => { asked.push([x.key, base]); return base; } });
+  t('AC3 a route no refusal holds is open to it, asked on its pick\'s model', j([step(route.ctx, 'route-held', { key: 'DS-1' }, { pick: { vars: {} } }), asked, route.rec.waits]), j([null, [['DS-1', 'opus']], []]));
+}
+// Last, as a remote found hung stays so for the rest of the process.
+{
+  const held = [];
+  const { ctx, rec, wt } = loopCtx({ conversationHold: () => 'a conversation works in it', holdForTalk: (...a) => held.push(a) });
+  ctx.E.HOME = T;
+  t('AC3 a worktree taken since the check is not set up', j([step(ctx, 'setup', { key: 'DS-1' }).held, held, rec.calls]), j(['a conversation works in it', [['DS-1', 'a conversation works in it', 'step']], []]));
+  step(ctx, 'remote-hung', { key: 'DS-1' }, { why: 'git fetch hung' });
+  t('AC3 after a remote hung, no worktree is set up', j([step(ctx, 'setup', { key: 'DS-1' }), rec.calls]), j([{ wt, kept: true, renamed: '', hung: 'git fetch hung' }, []]));
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');

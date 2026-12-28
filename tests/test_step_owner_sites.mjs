@@ -118,6 +118,7 @@ const ASKS = {
   'maintenance.mjs': [['addAsk(state, text, +at)', MACHINE]],
   'needs-you.mjs': [['addAsk(r.stateDir, what, now', TEXT]],
   'pass.mjs': [['addAsk(E.repoStateOf(STATE), text);', BASE], ['ENV_HOLD.ask', MACHINE], ["until: [key], settles: 'admit'", ADMIT], ['ask: (text) => addAsk(E.repoStateOf(STATE), text),', 'filing a follow-up under a §3 grant the person holds'], ['...keptPark(a, ', 'fills in the PR of an ask already on the list: it raises none, and leaves whose step it is as recorded']],
+  'pass/spawn-handlers.mjs': [['scanWorker({ stateDir: state', MACHINE]],
   'phase-gate.mjs': [['addAsk(state, text, now, { contract', ADMIT]],
   'promises.mjs': [["settles: 'promise'", MACHINE]],
   'queue.mjs': [['Close PR #${original.number}', 'closing another author\'s PR, which the person approves']],
@@ -205,7 +206,7 @@ const passFiles = read(['pass.mjs', ...mjs('pass')]);
 const HOW = 'read whose step it is where it is made (step-owner.mjs: stepOn, stepWait, whoseStep, whoseKey; an ask\'s `on`; handItem), or list it in this suite with why it is always the person\'s';
 for (const [what, files, find, known] of [
   ['pass line', passFiles, saidLines, LINES],
-  ['ask', read(mjs('')), askLines, ASKS],
+  ['ask', { ...read(mjs('')), ...passFiles }, askLines, ASKS],
   ['push', passFiles, pushLines, PUSHES],
   ['needs-you item', read([...mjs('').filter((f) => f.startsWith('needs-you')), 'desk-q-owner.mjs']), itemMakers, ITEMS],
   // One class of site a file: the pass's report, the supervisor's log, the merge driver's, and the lines the

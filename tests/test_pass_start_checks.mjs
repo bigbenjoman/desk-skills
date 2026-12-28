@@ -16,6 +16,7 @@ import {
   textModel,
   unreadableQueues,
 } from '../desk/bin/pass/start-checks.mjs';
+import { append, read as readLedger } from '../desk/bin/ticket-ledger.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
@@ -160,9 +161,21 @@ const pin = (values, arms) => ({ key: 'DS-1', levers: { set: [], values, ...(arm
   t('AC3 a skipped one adds nothing', logPreflight(ctx, 'DS-1', { usd: null, turns: null, skipped: true }), size);
   t('AC3 a spawn that printed its start line was not refused', spawnRefusal('x\n[spawn] ticket=DS-1 pid=1'), null);
   t('AC3 one that did not is, with its last three lines', spawnRefusal('a\nb\nc\nd'), 'spawn refused — b c d');
+}
+// An answer acted on goes in the ticket ledger, with the ledger lever on and the batch named there.
+{
+  process.env.DESK_LEVERS = 'ledger';
+  const { ctx } = checksCtx();
+  ctx.QUEUE_FILE = join(ctx.state, 'queue.json');
+  append(ctx.state, { type: 'admitted', batch: 'standing', key: 'DS-1', data: {} }, { by: 'test' });
+  const acted = () => readLedger(ctx.state).events.filter((e) => e.type === 'ask_acted').map((e) => [e.key, e.data.ask, e.data.round]);
+  const back = { key: 'DS-1', prev_park: { since: '2026-12-01T00:00:00Z', round: 1 } };
   actedOn(ctx, { key: 'DS-1' });
-  actedOn({ ...ctx, dry: true }, { key: 'DS-1', prev_park: { since: '2026-12-01T00:00:00Z', round: 1 } });
-  t('AC3 no park behind it, or a dry run, records no answer acted on', j(ctx.askLines), '[]');
+  actedOn({ ...ctx, dry: true }, back);
+  t('AC3 no park behind it, or a dry run, records no answer acted on', j(acted()), '[]');
+  actedOn(ctx, back);
+  t('AC3 a start after a park\'s requeue records its answer acted on', j([acted(), ctx.askLines]), j([[['DS-1', 'DS-1:2026-12-01T00:00:00Z', 1]], []]));
+  delete process.env.DESK_LEVERS;
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
