@@ -53,9 +53,14 @@ t('credit that cannot be read moves nothing', [started('Y-1'), calls('Y-1'), /on
 
 // Later sessions of tickets an earlier one left.
 writeFileSync(goKey, 'sk-go\n', { mode: 0o600 });
-// The credit is back, so no move is recorded. X-1 ran on a model its subscription no longer codes with.
+// The credit is back, so no move is recorded. X-1 ran on a model its subscription no longer codes with, and
+// with no hold on a refused route its refusal is its own.
+const X1 = [own({ go: { ...TP_LOGIN.go, model: `${TP}/zai/glm-5.2` } }), RESUME];
+const holding = readFileSync(CONFIG, 'utf8');
+writeFileSync(CONFIG, `${holding.trimEnd()}\n| Hold a refused route | \`on\` | \`off\` |\n`);
 await later('active', { 'P-1': [TP_LOGIN, HANDOFF], 'P-2': [TP_LOGIN, FIX], 'P-3': [TP_LOGIN, RESUME], 'M-1': [GO_LOGIN, HANDOFF], 'M-2': [GO_LOGIN, FIX], 'M-3': [GO_LOGIN, RESUME],
-  'C-1': [CX_LOGIN, HANDOFF], 'X-1': [own({ go: { ...TP_LOGIN.go, model: `${TP}/zai/glm-5.2` } }), RESUME] });
+  'C-1': [CX_LOGIN, HANDOFF], 'X-1': X1 });
+writeFileSync(CONFIG, holding);
 went('P-1', 'stage 4b', TP_MODEL, tpKey, 'AC1 a handoff of a ticket on the pin starts on its key and model');
 went('P-2', 'task', TP_MODEL, tpKey, 'AC2 so does a fix try');
 went('P-3', 'resume', TP_MODEL, tpKey, 'AC3 and a resume');
@@ -64,6 +69,8 @@ went('M-2', 'task', GO_MODEL, goKey, 'AC4 so does its fix try');
 went('M-3', 'resume', GO_MODEL, goKey, 'AC4 and its resume');
 went('C-1', 'stage 4b', TP_MODEL, tpKey, 'a ticket that moved to Codex hands off to the pin');
 stayed('X-1', 'parked', /X-1: .* its session was not started: Worker held: .*glm-5\.2/, 'AC9 a resume the start check refuses parks with the reason, not failed');
+await later('active', { 'X-1': X1 });
+t('DS-2053 AC1 by default that resume holds its route and keeps its place', [queue().tickets['X-1'].state, queue().tickets['X-1'].resume, calls('X-1'), /X-1: its route is held: #2 Token Pass can start no worker \(.*glm-5\.2/.test(out) || about('X-1')], ['triaged', 'usage', [], true]);
 
 await later('exhausted', { 'P-1': [TP_LOGIN, HANDOFF], 'P-3': [TP_LOGIN, RESUME], 'M-1': [GO_LOGIN, HANDOFF], 'C-1': [CX_LOGIN, HANDOFF] });
 went('M-1', 'stage 4b', GO_MODEL, goKey, 'a ticket that moved carries on there while the credit is out');
