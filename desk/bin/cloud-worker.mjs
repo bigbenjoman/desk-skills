@@ -28,7 +28,7 @@ import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAG
 import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
-import { closesGaps, disputeLine, fixItems, formatScope, gapListLines, upheldLines } from './fix-tries.mjs';
+import { closesGaps, disputeLine, fixItems, formatScope, gapListLines, gateVerdictLines, upheldLines } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 import { LFS_PULL } from './lfs.mjs';
@@ -971,6 +971,7 @@ function fixAsks(fix, cause = []) {
     lines.push('', `git fetch origin, then merge origin/${base} into the branch (git merge, never a rebase or a force push) and resolve the conflicts, keeping both sides' intent: this try is your authority to resolve them. ` +
       `A conflicting file a generator writes is not resolved by hand: take ${base}'s version of it and run the generator once the other conflicts are resolved, committing what it regenerates with the merge.${mergeFixes(base)}`);
   }
+  lines.push(...gateVerdictLines(f, 'in a PR comment'));
   return lines;
 }
 

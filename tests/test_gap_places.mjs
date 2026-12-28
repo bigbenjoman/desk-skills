@@ -80,6 +80,8 @@ t('not on another PR of that ticket\'s', read({ ...cloud({ opener: 'session' }),
   t('DS-2056 AC2 the review a red gate counts is read, whoever posted it', of([clean('me'), theirs], gates('approval')), want);
   t('DS-2056 AC2 so is §4 Gate reviewers\', where a verdict check is red', of([clean('me'), theirs], gates('verdict', BOT), status()), want);
   t('DS-2056 AC2 and the outside reviewer\'s an external check reads', of([clean('me'), theirs], gates('external'), status()), want);
+  t('an approval in words after it leaves the outside reviewer\'s gaps standing, as the pass reads them', of([clean('me'), theirs, { ...theirs, body: 'Approved.', state: 'APPROVED' }], gates('external'), status()), want);
+  t('DS-2056 AC2 so is one a gate calls not clean in no count', of([clean('me'), theirs], gates('approval'), status([`The desk-review verdict at ${B.slice(0, 9)} is not clean: gaps=1.`])), want);
   t('DS-2056 AC2 ahead of desk\'s own, which the pass works after it', of([by('me', B), theirs], gates('approval')), want);
   t('a gate counting desk\'s own review reads that one, as desk\'s', of([by('me', B)], gates('approval')), j({ body: body(B) }));
   t('another account\'s with no gap leaves desk\'s', of([by('me', B), clean(BOT)], gates('verdict', BOT), status()), j({ body: body(B) }));

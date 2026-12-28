@@ -25,7 +25,7 @@ import {
 } from '../desk/bin/evidence.mjs';
 import { failingSuites } from '../desk/bin/failure-class.mjs';
 import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
-import { externalPassed } from '../desk/bin/gate.mjs';
+import { externalPassed, statusChecks } from '../desk/bin/gate.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import {
   fixTryQuote,
@@ -675,6 +675,24 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   t('AC3 with one of two listed, that one keeps its places and the other is to be read', JSON.stringify([toldOf(oneOfTwo), callOf(oneOfTwo)].map((f) => [f.gap_lists[0].places, f.gap_lists.slice(1)])), JSON.stringify([[LIST.places, [{ unread: true }]], [LIST.places, [{ unread: true }]]]));
   t('AC3 its brief says it is another gap', fixBrief(tk({ fix: toldOf(oneOfTwo) })).includes("- The review's other gaps could not be read"), true);
   t('an instruction on a review that counts no gap names no places', 'gap_lists' in toldOf(none.replace('gaps=1', 'gaps=0')), false);
+
+  // A red gate's verdict quoted whole beside a try for something else (quoteVerdicts): the text quoted has no places line.
+  const beside = (kind, o = {}) => ({ call: 'requeue', fix: { try: 1, of: 2, kind, pr: 702, head: HEAD, ready: true, ...(kind === 'instruction' ? { from: 'review', answer: 'P1: x' } : kind === 'review' ? { findings: [{ sev: 'P1', text: 'src/c.ts:4 x', semantic: true }] } : kind === 'diagnosis' ? { stuck_why: 'x' } : { threads: [{ id: 'T', text: 'src/c.ts:4 x' }] }), ...o } });
+  const gateOf = (body, own = false) => [{ name: 'Review gate', review: { id: 'R', login: 'bot', body }, own }];
+  const quoted = (kind, body, { on = true, said = null, ...o } = {}) => FIX_TRIES_MOD.quoteVerdicts(beside(kind, o), gateOf(body), said, on);
+  for (const kind of ['instruction', 'feedback', 'review', 'diagnosis']) {
+    const c = quoted(kind, withList([LIST])), b = briefOf(c).split('\n');
+    t(`AC2 AC5 a ${kind} try that quotes a gate's verdict has its gap's search and places, and is asked to report on each`,
+      `${[`> - ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => b.includes(x))} ${/each place of each gap, fixed,? or why it does not apply/.test(fixTask(tk({ fix: c.fix })))}`, 'true true');
+    t(`AC3 a ${kind} try that quotes one with no list asks for the places first`, briefOf(quoted(kind, old)).split('\n').includes(LIST_FIRST), true);
+  }
+  t('AC2 a cloud session\'s too, reporting in a PR comment', ['  - src/b.mjs:9 (in a retry)', 'whether you fixed it or why it does not apply, in a PR comment.'].every((x) => cloudFixMsg({ pr: 702, branch: 'b', fix: quoted('review', withList([LIST])).fix }).includes(x)), true);
+  t('AC3 a gap the quoted verdict counts and does not list is read in that account\'s review', JSON.stringify(quoted('feedback', `${none}\nmore`).fix.gate_verdicts[0].gap_lists), JSON.stringify([{ unread: true, from: "bot's newest review" }]));
+  const placesIn = (c) => 'gap_lists' in c.fix.gate_verdicts[0];
+  t('a quoted gap the try lists already, one accepted and the person\'s own are not listed again', JSON.stringify([quoted('review', withList([LIST]), { gap_lists: listed.fix.gap_lists }), quoted('review', withList([LIST]), { said: () => [EVERY] }), quoted('review', onlyPerson)].map(placesIn)), '[false,false,false]');
+  t('AC7 with the row off a quoted verdict has no places', placesIn(quoted('review', withList([LIST]), { on: false })), false);
+  const asBody = (o) => FIX_TRIES_MOD.reviewerFeedback(tk(), { pr: 702, head: HEAD, check: 'Review gate', review: { login: 'bot', body: withList([LIST]) }, ...o })?.fix;
+  t('AC2 a verdict sent as feedback has its places too, and none with the row off', JSON.stringify([asBody({ places: true })?.gap_lists?.[0]?.places, 'gap_lists' in asBody({})]), JSON.stringify([LIST.places, false]));
   const besideP1 = fixOf(both(none), {}, relisted, counts);
   const bb = briefOf(besideP1);
   t('AC3 a review fix for a finding beside such a gap has its worker read the gap first, and close it', `${besideP1?.fix?.kind} ${lastOf(besideP1?.fix)} ${READ_FIRST.test(bb)} ${bb.includes('Close each requirement gap it lists.')}`, `review ${UNREAD} true true`);
@@ -1789,6 +1807,46 @@ t('DS-1711 an approval asking for a change in prose is still feedback', external
 t('DS-1711 AC1 PullBot\'s own approval body at the head starts no feedback try', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, PULLBOT_APPROVAL, 'APPROVED')])))?.call, 'stuck');
 t('DS-1711 cleanApprovalText reads a quoted or labelled clean approval, and nothing else', [PULLBOT_APPROVAL, approved1711, `"${approved1711}"`, `agent-pullbot's review body: ${approved1711}`, 'p0=0 p1=0 p2=0', 'Approved by PullBot', 'Found no P0, P1, or P2 findings. Approved.', 'Please rename the helper.', 'Approved.\n- P1 `src/a.ts:3` drops the row', 'Approved: p0=0 p1=1'].map(cleanApprovalText).join(), 'true,true,true,true,true,true,true,false,false,false');
 t('DS-1711 cleanApprovalText reads no refusal or request in prose as a clean approval', ['This cannot be approved yet: the migration drops users.email with no backfill.', 'Not approved.', 'Approved, but please rename the helper.', 'Approved. Please rename the helper.', 'Approved. Found no findings; 1 P2 deferred.', 'Approved. No issues found, but please rename the helper before it merges.', 'No issues. Approved. Please add a test for the null case.', 'Approved. No issues apart from the missing null check in parse.', 'Approved. I found no issues in the parser, the retry loop never exits.'].map(cleanApprovalText).join(), 'false,false,false,false,false,false,false,false,false');
+// DS-2073: the reviewer's latest verdict at the head decides whether a red review gate gets a fix try.
+{
+  const GATE = '🔐 Review gate', CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0';
+  const node = (id, conclusion, startedAt) => ({ __typename: 'CheckRun', name: GATE, workflowName: 'Review gate', status: 'COMPLETED', conclusion, startedAt, completedAt: startedAt, detailsUrl: `https://github.com/o/r/actions/runs/${id}/job/${id}1` });
+  const early = [node(100, 'FAILURE', '2026-12-27T10:00:00Z'), node(101, 'FAILURE', '2026-12-27T10:05:00Z')];
+  const gated = (...nodes) => pr([ok('tests'), ...statusChecks(nodes)]);
+  const at = (s, reviews, threads, o = {}) => externalTry(tk(o), s, extCtx(extPl(reviews, threads)));
+  const clean = bot(HEAD, pullbotRound(HEAD, CLEAN), 'COMMENTED', 'R2');
+  const approval = bot(HEAD, 'Approved. Every criterion holds, and the retry path is covered by the new spec.', 'APPROVED', 'R3');
+  const dirty = (counts, line) => bot(HEAD, [pullbotRound(HEAD, counts), '', line].join('\n'), 'COMMENTED', 'R4');
+  const oldThread = thread('T1', 'R0', 'P1 drops the row'), was = bot(OLD_737, 'P1: src/a.ts:3 drops the row', 'COMMENTED', 'R0');
+
+  t('DS-2073 AC9 before the review is posted, the failed gate runs only wait for it', at(gated(...early), [was], [oldThread])?.call, 'wait');
+  t('DS-2073 AC9 a clean review then arrives with the runs still red: no fix try, an old thread and the approval after it included', at(gated(...early), [was, clean, approval], [oldThread])?.call, 'stuck');
+  t('DS-2073 AC9 the re-run of the older run passes, the newer still red: no fix try', at(gated(...early, node(100, 'SUCCESS', '2026-12-27T10:20:00Z')), [was, clean, approval], [oldThread])?.call, 'stuck');
+  const passed = gated(...early, node(101, 'SUCCESS', '2026-12-27T10:20:00Z'));
+  t('DS-2073 AC1 AC2 the re-run of the latest run passes: the gate is not red', `${passed.checks.filter((c) => c.name === GATE).map((c) => c.conclusion)} ${at(passed, [was, clean, approval], [oldThread])}`, 'success undefined');
+  t('DS-2073 AC1 an earlier pass does not hide a later red run', at(gated(node(100, 'SUCCESS', '2026-12-27T10:00:00Z'), early[1]), [dirty('p0=0 p1=1 p2=0 deferred=0 gaps=0', '- [ ] **P1** `src/a.ts:3` drops the row')])?.call, 'requeue');
+
+  const red2 = gated(...early);
+  const desk = (o) => `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${o.sha ?? HEAD} p0=0 p1=0 p2=0 deferred=${o.deferred ?? 0} gaps=0 unrefuted=2 partial=1 vendor=codex round=1 -->\nNo findings`;
+  t('DS-2073 AC3 a verdict whose only counts are of how the review ran starts no fix try', at(red2, [bot(HEAD, desk({}))])?.call, 'stuck');
+  t('DS-2073 AC3 nor does a clean approval posted as a comment', at(red2, [bot(HEAD, PULLBOT_APPROVAL)])?.call, 'stuck');
+  t('DS-2073 AC3 nor an empty reply review after a clean verdict', at(red2, [clean, bot(HEAD, '', 'COMMENTED', 'R5')], [oldThread])?.call, 'stuck');
+  t('DS-2073 AC4 a clean verdict for an older head leaves the open thread its fix try', [at(red2, [bot(OLD_737, pullbotRound(OLD_737, CLEAN), 'COMMENTED', 'R1'), bot(HEAD, 'P1: src/a.ts:3 drops the row', 'COMMENTED', 'R2')]), at(red2, [was, bot(HEAD, pullbotRound(OLD_737, CLEAN), 'COMMENTED', 'R2')], [oldThread])].map((c) => c?.call).join(), 'requeue,requeue');
+
+  const quotes = [
+    ['p0=0 p1=0 p2=1 deferred=0 gaps=0', '- [ ] **P2** `src/a.ts:3` drops the row'],
+    ['p0=0 p1=0 p2=0 deferred=1 gaps=0', 'Deferred: the retry cap is left for a later change'],
+    ['p0=0 p1=0 p2=0 deferred=0 gaps=1', '### Requirement gaps\n- AC2 has no test'],
+  ].map(([counts, line]) => { const c = at(red2, [clean, dirty(counts, line), approval]); return c?.call === 'requeue' && fixBrief(tk({ fix: c.fix })).includes(line.split('\n').at(-1).replace('- [ ] ', '')) && !fixBrief(tk({ fix: c.fix })).includes('Every criterion holds'); });
+  t('DS-2073 AC5 AC6 a finding, a deferral or a gap still gets its try, whose brief quotes that verdict and not the approval after it', quotes.join(), 'true,true,true');
+  const bare = (body) => at(red2, [dirty('p0=0 p1=1 p2=0 deferred=0 gaps=0', '- [ ] **P1** `src/a.ts:3` drops the row'), bot(HEAD, body, 'APPROVED', 'R5')], [thread('T3', 'R4', 'P1 drops the row')]);
+  t('DS-2073 AC5 a bare approval after that verdict hides neither its finding nor its thread', ['Approved.', 'Approved by PullBot'].map((x) => { const c = bare(x); return `${c?.call} ${c?.fix?.threads?.some((y) => y.id === 'T3')} ${c?.fix?.threads?.some((y) => y.whole)}`; }).join(), 'requeue true true,requeue true true');
+  t('DS-2073 AC5 counts written in words name a deferral or a gap too', ['p0=0 p1=0 p2=0 deferred=1 gaps=0', 'P0: 0, P1: 0, P2: 0. Requirement gaps (2)', 'p0=0 p1=0 p2=0 deferred=0 gaps=0'].map((x) => bodyFeedback(x)).join(), 'true,true,false');
+  const since = at(red2, [was, clean, bot(HEAD, '', 'COMMENTED', 'R5')], [oldThread, { ...thread('T2', 'R5', 'P1 loses the cursor'), path: 'src/b.ts' }]);
+  t('DS-2073 a thread the reviewer began after its clean verdict is still worked, alone', since?.fix?.threads.map((x) => x.id).join(), 'T2');
+  t('DS-2073 so is a comment it posted after it', at(red2, [clean, bot(HEAD, 'Please rename the helper.', 'COMMENTED', 'R5')])?.call, 'requeue');
+  t('DS-2073 AC7 a skipped try leaves every fix try for a later head', (() => { const o = tk(); externalTry(o, red2, extCtx(extPl([clean]))); return `${o.fix_tries ?? 'none'} ${at(red2, [dirty('p0=0 p1=1 p2=0 deferred=0 gaps=0', '- [ ] **P1** `src/a.ts:3` x')])?.fix.try}`; })(), 'none 1');
+}
 t('DS-422 a red verdict check beside an unclean review at the head is reviewFix\'s, as before', verdictTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE, settled: true }), null);
 
 // DS-433 AC2: a green PR the merge driver holds for want of a clean review at its head goes back for review.
