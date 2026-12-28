@@ -188,6 +188,11 @@ t('else the newest fit on record', Q.accountWeights({ logins: { old: { fitted_at
   t('an unchanged file comes from the cache', j([again.pending, again.requests.length]), j([0, got.requests.length]));
   const cold = Q.localRequests({ logins: [{ dir, account: A }], from: NOW - 2 * HOUR, cache: { files: {} }, budgetMs: -1 });
   t('past the read budget, the rest is pending', cold.pending, 4);
+  // A clock 3 s on at each look, so a save comes due as the transcripts are read.
+  let tick = 0;
+  const saves = [];
+  Q.localRequests({ logins: [{ dir, account: A }], from: NOW - 2 * HOUR, cache: { files: { '/kept.jsonl': { mtimeMs: 1 } } }, clock: () => (tick += 3000), save: (c) => saves.push(Object.keys(c.files)) });
+  t('DS-2075 what is read is saved as it goes, the entries already kept with it', j([saves.length > 0, saves[0]?.length < 5, saves.every((f) => f.includes('/kept.jsonl'))]), j([true, true, true]));
 }
 
 // AC8: desk-ui's usage view (desk-q-model.mjs usageViewJson) shows none of the quota figures, with the

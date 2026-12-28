@@ -1072,9 +1072,10 @@ function quotaPanel(repos, configRoot, now, inputs) {
     let requests = inputs?.requests ?? [], pending = inputs?.pending ?? 0;
     if (!inputs) {
       const cache = readJsonOr(requestsCachePath(), { files: {} });
-      const got = localRequests({ logins: logins.map((l) => ({ dir: l.dir, account: loginAccount(l).key })), from: now - CALIBRATION_DAYS * DAY_MS, worktrees: read(() => worktreeDirs(configRoot), []), cache });
+      const save = (c) => read(() => writeJsonAtomic(requestsCachePath(), c));
+      const got = localRequests({ logins: logins.map((l) => ({ dir: l.dir, account: loginAccount(l).key })), from: now - CALIBRATION_DAYS * DAY_MS, worktrees: read(() => worktreeDirs(configRoot), []), cache, save, saveEveryMs: SPEND_SAVE_MS });
       ({ requests, pending } = got);
-      read(() => { mkdirSync(join(requestsCachePath(), '..'), { recursive: true }); writeJsonAtomic(requestsCachePath(), cache); });
+      save(cache);
     }
     const shippedOf = inputs?.shipped ?? ((slug) => allBatches(slug).flatMap((b) => repoTickets(slug, [b]).map((t) => ({ ...t, band: sizeOf(b.state, t.key) }))));
     // Each shipped ticket once, by its latest merge, however many batches hold a copy of it, and no red base's repair.

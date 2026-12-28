@@ -373,11 +373,12 @@ function readTranscript(file, worktrees) {
 // session, interactive for an interactive one, a subagent's its session's. The usage probe's, tiny and
 // on a model no calibration weighs, are left out. A transcript is read again only once its size or time
 // has changed since `cache` ({ files: { <path>: { mtimeMs, size, session, caller, buckets } } }, updated
-// in place); new reads stop once `budgetMs` has passed, the rest `pending` for the next build.
+// in place); new reads stop once `budgetMs` has passed, the rest `pending` for the next build. `save`, given,
+// is called with the cache so far every `saveEveryMs` of reading, so a build stopped here keeps what it read.
 //   -> { requests: [{ at, account, mode, model, tokens }], files, pending }
-export function localRequests({ logins, from, worktrees = [], cache = { files: {} }, budgetMs = 30_000, clock = Date.now }) {
+export function localRequests({ logins, from, worktrees = [], cache = { files: {} }, budgetMs = 30_000, clock = Date.now, save = null, saveEveryMs = 5000 }) {
   const start = clock(), keep = {}, out = [];
-  let files = 0, pending = 0;
+  let files = 0, pending = 0, saved = start;
   for (const l of logins) {
     const mine = transcripts(join(l.dir, 'projects')).flatMap((f) => { try { const s = statSync(f); return s.mtimeMs >= from ? [{ f, s }] : []; } catch { return []; } })
       .sort((a, b) => Number(isSubagentFile(a.f)) - Number(isSubagentFile(b.f)));
@@ -388,6 +389,7 @@ export function localRequests({ logins, from, worktrees = [], cache = { files: {
       if (!e || e.mtimeMs !== s.mtimeMs || e.size !== s.size) {
         if (clock() - start > budgetMs) { pending += 1; continue; }
         try { e = { mtimeMs: s.mtimeMs, size: s.size, ...readTranscript(f, worktrees) }; } catch { continue; }
+        if (save && clock() - saved > saveEveryMs) { save({ files: { ...cache.files, ...keep, [f]: e } }); saved = clock(); }
       }
       keep[f] = e;
       read.push(e);
