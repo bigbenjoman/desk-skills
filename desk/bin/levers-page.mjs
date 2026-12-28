@@ -1078,7 +1078,7 @@ function splitCards(s, repo = null) {
     ['Tickets covered', ...periods.map(covered)],
   ];
   const empty = periods.filter((p) => p.cost == null).map((p) => ` ${esc(p.label)}: ${esc(p.reason)}.`).join('');
-  const split = cardTable('t-split', 'Cost per ticket by token kind', 'Each run at its own model’s list prices', ['Per ticket', ...periods.map((p) => p.label)], rows,
+  const split = cardTable('t-split', 'Cost per ticket by token kind', 'By merge day. Each run at its own model’s list prices', ['Per ticket', ...periods.map((p) => p.label)], rows,
     `<p class="note">Desk never guesses a price, so what the unknown tokens cost is in the line not explained. That line is above zero where tickets cost more than the lines above it, and below zero where they cost less. A ticket is covered when its cost and every run’s tokens were read.${empty}</p>`);
   const m = s.sessions;
   const unread = m ? m.both.unread + m.log_only.unread + m.ledger_only.unread : 0;
