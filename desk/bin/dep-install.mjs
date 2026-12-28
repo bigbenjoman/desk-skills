@@ -13,9 +13,10 @@
 // The ticket's head is exported to a fresh folder and the package manager resolves the new lockfile
 // there with every package script off, writing no node_modules or virtualenv. Only then are the manifest
 // and lockfile copied to the ticket's worktree and committed, so a run that fails leaves it untouched. A
-// manager with no such add (MANAGERS) is refused, and so is a branch whose own files hold code the
-// manager would run (`code`).
+// manager with no such add (MANAGERS) is refused, and so is a repo whose settings name code the manager
+// would run (`code`) or a branch that changed its settings, manifests or lockfiles (branchRefusal).
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,23 +53,39 @@ const MANAGERS = {
     // prepares one with a second npm, which takes these over that file.
     env: { npm_config_ignore_scripts: 'true', npm_config_git: 'git' } },
   pnpm: { ...NODE_MANAGER, locks: ['pnpm-lock.yaml'],
-    add: (dev) => ['add', '--lockfile-only', '--ignore-scripts', '--ignore-pnpmfile', ...(dev ? ['--save-dev'] : [])],
+    add: (dev) => ['add', '--lockfile-only', '--ignore-scripts', '--ignore-pnpmfile', '--ignore-workspace-root-check', ...(dev ? ['--save-dev'] : [])],
     code: [['.pnpmfile.cjs'], ['.pnpmfile.mjs']] },
   yarn: { ...NODE_MANAGER, locks: ['yarn.lock'],
     // Yarn 1 has no lockfile-only add, so it installs into the export, which is thrown away.
-    add: (dev, major) => ['add', ...(major === 1 ? ['--ignore-scripts', '--non-interactive'] : ['--mode=update-lockfile']), ...(dev ? ['--dev'] : [])],
+    add: (dev, major) => ['add', ...(major === 1 ? ['--ignore-scripts', '--non-interactive', '--ignore-workspace-root-check'] : ['--mode=update-lockfile']), ...(dev ? ['--dev'] : [])],
     env: { YARN_ENABLE_SCRIPTS: 'false' }, versioned: true,
     // Matched anywhere, and any escape with it, as a key may be quoted.
     code: [['.yarnrc.yml', /yarnPath|plugins|\\/], ['.yarnrc', /yarn-path|\\/]] },
   bun: { ...NODE_MANAGER, locks: ['bun.lock', 'bun.lockb'],
-    add: (dev) => ['add', '--lockfile-only', '--ignore-scripts', ...(dev ? ['--dev'] : [])] },
+    add: (dev) => ['add', '--lockfile-only', '--ignore-scripts', ...(dev ? ['--dev'] : [])],
+    code: [['bunfig.toml', /scanner|\\/]] },
   uv: { manifest: 'pyproject.toml', locks: ['uv.lock'], spec: PY_SPEC, name: pyName,
     // A source distribution runs its own build code to be read, so only wheels are resolved.
-    add: (dev) => ['add', '--no-sync', '--no-build', ...(dev ? ['--dev'] : [])],
-    // uv runs the Python these name to read its version, and a line may be a path to one.
-    code: ['.python-version', '.python-versions'].map((f) => [f, /^(?!\s*(?:#.*|(?:(?:cpython|pypy|graalpy)[@-]?)?\d[\w.+-]*)?\s*$)/im]) },
+    add: (dev) => ['add', '--no-sync', '--no-build', ...(dev ? ['--dev'] : [])] },
 };
 const SUPPORTED = Object.keys(MANAGERS);
+
+// The files that decide what an add resolves and runs, by name in any case, wherever they sit: the
+// settings a manager, Corepack or git's export reads, the manifests and the lockfiles.
+const SETTINGS = new Set(['.npmrc', '.pnpmrc', '.pnpmfile.cjs', '.pnpmfile.mjs', 'pnpm-workspace.yaml', '.yarnrc', '.yarnrc.yml', 'bunfig.toml', '.bunfig.toml',
+  'uv.toml', '.python-version', '.python-versions', '.corepack.env', '.gitattributes']);
+const ENV_FILE = /^\.env(?:\.(?:local|development|production|test|yarn))*$/;
+const SETTINGS_FOLDERS = new Set(['node_modules', '.yarn', '.venv']);
+const MANIFESTS = new Set(Object.values(MANAGERS).map((m) => m.manifest));
+const LOCKS = new Set(Object.values(MANAGERS).flatMap((m) => m.locks));
+function kindOf(path) {
+  const folders = path.toLowerCase().split('/');
+  const name = folders.pop();
+  if (SETTINGS.has(name) || ENV_FILE.test(name) || folders.some((f) => SETTINGS_FOLDERS.has(f))) return 'settings';
+  return MANIFESTS.has(name) ? 'manifest' : LOCKS.has(name) ? 'lockfile' : null;
+}
+// The package.json fields no add reads, which a worker may change without asking.
+const FREE_FIELDS = new Set(['name', 'version', 'description', 'private', 'type', 'main', 'module', 'types', 'exports', 'files', 'bin', 'scripts', 'keywords']);
 
 const inDir = (dir, file) => (dir === '.' ? file : `${dir}/${file}`);
 // `dir` and each folder above it, up to the repo root.
@@ -77,18 +94,46 @@ const upFrom = (dir) => { const parts = dir === '.' ? [] : dir.split('/'); retur
 const git = (cwd, args, env = {}) => spawnSync('git', ['-C', cwd, '--literal-pathspecs', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
   { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
 const lastLine = (r) => cutText(String(r.stderr || r.stdout || r.error?.message || '').trim().split('\n').pop(), 300);
-const treeEntry = (repo, head, path) => git(repo, ['ls-tree', head, '--', path]).stdout ?? '';
-const isLink = (repo, head, path) => treeEntry(repo, head, path).startsWith('120000 ');
 // File `path` as committed at `head`, or null where it is not a plain file there (a symlink included).
 function committed(repo, head, path) {
-  if (!/^100(?:644|755) blob /.test(treeEntry(repo, head, path))) return null;
+  if (!/^100(?:644|755) blob /.test(git(repo, ['ls-tree', head, '--', path]).stdout ?? '')) return null;
   const r = git(repo, ['cat-file', 'blob', `${head}:${path}`]);
   return r.status === 0 ? r.stdout : null;
 }
 
+// What manifest or lockfile `path` holding `text` asks an add to resolve, as a hash.
+function asksFor(path, text) {
+  let said = text ?? '';
+  if (/package\.json$/i.test(path)) {
+    try { said = JSON.stringify(Object.entries(JSON.parse(text ?? '{}')).filter(([k, v]) => !FREE_FIELDS.has(k) && JSON.stringify(v) !== '{}').sort()); } catch { /* read as text */ }
+  }
+  return createHash('sha256').update(said).digest('hex');
+}
+// What `files` ask for as desk committed them at `head`: { path: hash }, kept on the ticket (deps_added).
+export const addedAt = (repo, head, files) => Object.fromEntries(files.map((f) => [f, asksFor(f, committed(repo, head, f))]));
+
+// Why an add on the branch at `head` could run or resolve something the person was not shown, or null: the
+// branch changed, since it left `base`, a file kindOf names, by anything but desk's own adds (`added`).
+function branchRefusal({ repo, base, head, added }) {
+  const from = git(repo, ['merge-base', head, base ?? '']).stdout?.trim();
+  const r = from ? git(repo, ['diff-tree', '-r', '-z', '--no-renames', from, head]) : null;
+  if (r?.status !== 0) return `what the ticket's branch changed since ${base ?? 'its base'} could not be read`;
+  const parts = r.stdout.split('\0');
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const mode = parts[i].split(' ')[1], path = parts[i + 1], kind = kindOf(path);
+    if (mode === '120000' || mode === '160000') return `${path} is a symlink or submodule the ticket's branch changed`;
+    if (!kind || (kind === 'manifest' && mode === '000000')) continue;
+    if (kind === 'settings') return `the ticket's branch changed ${path}, which decides what a package manager runs or where it looks`;
+    const now = asksFor(path, committed(repo, head, path));
+    if (now !== asksFor(path, committed(repo, from, path)) && now !== added?.[path]) return `the ticket's branch changed the packages or settings in ${path}, beyond what you approved`;
+  }
+  return null;
+}
+
 // Why the request `params` ({ packages, dir, dev }) may not be put to the person, or null. `managers` is
-// config §4 Package manager's items; `repo` and `head` the ticket's worktree and its commit.
-export function installRefusal(params, { managers = [], repo, head }) {
+// config §4 Package manager's items; `repo` and `head` the ticket's worktree and its commit; `base` the
+// ref its branch left; `added` what desk's own adds left on it (addedAt).
+export function installRefusal(params, { managers = [], repo, head, base, added }) {
   const bad = params.packages.find((p) => !(JS_SPEC.test(p) || PY_SPEC.test(p)) || ARCHIVE.test(p));
   if (bad !== undefined) return `${JSON.stringify(bad)} is not a package name with an optional version: a path, a URL, a git address and a command option are never added`;
   if (params.dir !== '.' && !params.dir.split('/').every((s) => FOLDER.test(s))) return `its folder ${JSON.stringify(params.dir)} is not a path inside the ticket's worktree`;
@@ -103,9 +148,6 @@ export function installRefusal(params, { managers = [], repo, head }) {
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice) return `it names ${twice} twice`;
   for (const folder of upFrom(params.dir)) {
-    // Read or written through, a symlink reaches a file outside the export.
-    const link = [...m.locks, ...(m.code ?? []).map(([f]) => f), 'node_modules'].map((f) => inDir(folder, f)).find((f) => isLink(repo, head, f));
-    if (link) return `${link} is a symlink on the ticket's branch`;
     for (const [file, re] of m.code ?? []) {
       const text = committed(repo, head, inDir(folder, file));
       if (text != null && (!re || re.test(text))) return `${inDir(folder, file)} holds code ${pm} runs as it adds a package, which desk cannot keep from running`;
@@ -114,7 +156,7 @@ export function installRefusal(params, { managers = [], repo, head }) {
     const pinned = m.manifest === 'package.json' ? packageManagerOf(committed(repo, head, inDir(folder, 'package.json'))) : null;
     if (pinned != null && !/^[a-z]+@\d[\w.+-]*$/.test(pinned)) return `${inDir(folder, 'package.json')} pins its package manager to ${JSON.stringify(pinned)}, which is not a released version`;
   }
-  return null;
+  return branchRefusal({ repo, base, head, added });
 }
 const packageManagerOf = (text) => { try { const v = JSON.parse(text)?.packageManager; return v == null ? null : String(v); } catch { return null; } };
 // The first of `managers` whose manifest is committed in the request's folder.
@@ -177,8 +219,6 @@ function findManager(pm, path) {
 // Throws, with the worktree as it was, on anything that stops it.
 export function addPackages({ pm, packages, dir, dev, worktree, head, out, by, ticket, path }) {
   if (git(worktree, ['rev-parse', 'HEAD']).stdout?.trim() !== head) throw new Error('the ticket\'s worktree has moved to another commit');
-  const refused = installRefusal({ packages, dir, dev }, { managers: [pm], repo: worktree, head });
-  if (refused) throw new Error(refused);
   const m = MANAGERS[pm];
   const names = packages.map(m.name);
   const manifest = inDir(dir, m.manifest);
@@ -201,9 +241,14 @@ export function addPackages({ pm, packages, dir, dev, worktree, head, out, by, t
     const status = () => new Set(inTree(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all']).split('\0').filter(Boolean));
     inTree(['read-tree', head]);
     const before = status();
+    // git archive may fill in or leave out a file (export-subst, export-ignore), and a Mac's disk folds two
+    // names into one, so what the request's checks read must be what the manager will. A .gitattributes
+    // left out is no matter: no manager reads it.
+    const odd = [...before].filter((x) => !/^ D (?:.*\/)?\.gitattributes$/.test(x)).map((x) => x.slice(3)).find(kindOf); // cut-ok: git's two status letters and a space
+    if (odd) throw new Error(`${odd} is not the same once exported as it is on the ticket's branch`);
 
-    const env = { PATH: path.join(delimiter), HOME, LANG: 'C.UTF-8', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
-      // A folder that is not there, so uv never runs the Python of a .venv the branch committed.
+    const env = { PATH: path.join(delimiter), HOME, LANG: 'C.UTF-8', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', COREPACK_ENV_FILE: '0',
+      // A folder that is not there, so uv never runs the Python of a committed .venv.
       UV_PROJECT_ENVIRONMENT: join(out, 'no-venv'), ...m.env };
     const bin = findManager(pm, path);
     const run = (args) => {

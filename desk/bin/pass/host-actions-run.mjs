@@ -15,6 +15,7 @@ import {
 import {
   INSTALL_ID,
   INSTALL_ROW,
+  addedAt,
   managersOf,
   packagesText,
 } from '../dep-install.mjs';
@@ -33,6 +34,7 @@ import {
   ticketCallFacts,
 } from '../host-actions.mjs';
 import { installSaid } from '../install-answer.mjs';
+import { worktreeHead } from '../live-read.mjs';
 import { SPEND_CEILING_KEY } from '../machine.mjs';
 import {
   listTail,
@@ -40,16 +42,9 @@ import {
 } from '../park-words.mjs';
 import { criteria } from '../ticket-refresh.mjs';
 import { parkOnlyNames } from '../undraft.mjs';
-import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
-const SHA = /^[0-9a-f]{40}$/;
 const short = (sha) => String(sha).slice(0, 9);
-function headOf(worktree) {
-  const r = spawnSync('git', ['-C', worktree, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
-  const sha = r.status === 0 ? r.stdout.trim() : '';
-  return SHA.test(sha) ? sha : null;
-}
 
 // `env` is desk-env.mjs, `dir` where the repo's host actions run and are logged, `dry` a dry run,
 // `q(...)` and `qRun([...])` its queue writes, `report` its report, `main` the main checkout, `base()` the
@@ -76,23 +71,29 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
       report.parked.push(`${t.key}: nobody has said yes to adding ${what}, so nothing was installed: left parked`);
       return;
     }
+    // A new question, dated now, so the yes already given is no answer to it.
+    const askAgain = (why) => {
+      toPerson(t, why);
+      q('set', t.key, `park.since=${new Date().toISOString()}`, 'park.gate.asked=true', 'park.install=null');
+    };
     const back = (done, fields = []) => {
       const rq = qRun(['requeue', t.key]);
-      if (!rq.ok) { toPerson(t, `${done}, but the requeue was refused (${rq.out.split('\n').pop()})`); return; }
+      if (!rq.ok) { askAgain(`${done}, but the requeue was refused (${rq.out.split('\n').pop()})`); return; }
       q('set', t.key, `cleared=${JSON.stringify({ what: done })}`, ...fields);
       report.clears.push(`${t.key}: ${done}: requeued`);
     };
     if (!said.yes) { back(`${said.by} did not approve adding ${what}, so nothing was installed: their answer is in this briefing`); return; }
-    const head = t.worktree && existsSync(t.worktree) ? headOf(t.worktree) : null;
-    if (!head) { toPerson(t, `desk could not add ${what}: the ticket's worktree is gone or unreadable`); return; }
+    const head = t.worktree && existsSync(t.worktree) ? worktreeHead(t.worktree) : null;
+    if (!head) { askAgain(`desk could not add ${what}: the ticket's worktree is gone or unreadable`); return; }
     const r = handleRequest({ key: t.key, head, handler: INSTALL_ID, params },
-      { enabled: enabled(), dir, registry, repo: t.worktree, managers: managers(), approval: said });
-    if (!r.ok) { toPerson(t, `desk could not add ${what}, so nothing was installed and the worktree is as it was: ${r.error.replace(/^handler \S+ exited \d+: /, '')}`); return; }
-    const { commit } = JSON.parse(r.out);
+      { enabled: enabled(), dir, registry, repo: t.worktree, base: base(), managers: managers(), added: t.deps_added, approval: said });
+    if (!r.ok) { askAgain(`desk could not add ${what}, so nothing was installed and the worktree is as it was: ${r.error.replace(/^handler \S+ exited \d+: /, '')}`); return; }
+    const { commit, files } = JSON.parse(r.out);
     if (!commit) { back(`${what} is already on the branch at ${short(head)}, so nothing was added`); return; }
     // The commit is desk's own on the worker's head, so a fix try pushes it as the worker's (pass.mjs busyWorktree).
     back(`desk added ${what} in ${short(commit)}, approved by ${said.by}: the manifest and lockfile only, with package scripts off. Run config §4 Install to bring them into the worktree`,
-      t.worker_head?.sha === head ? [`worker_head=${JSON.stringify({ sha: commit, at: new Date().toISOString() })}`] : []);
+      [`deps_added=${JSON.stringify({ ...t.deps_added, ...addedAt(t.worktree, commit, files) })}`,
+        ...(t.worker_head?.sha === head ? [`worker_head=${JSON.stringify({ sha: commit, at: new Date().toISOString() })}`] : [])]);
   }
 
   return {
@@ -110,9 +111,9 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
       // A worker asks for packages mid-build, so every step may still be ahead of it.
       const alone = install ? parkClauses(req.rest).every((s) => names(s) || listTail(s)) : parkOnlyNames(req.rest, names);
       if (!alone && !install) return null;
-      const head = headOf(t.worktree);
+      const head = worktreeHead(t.worktree);
       if (!head) return null;
-      const c = alone ? admitRequest({ ...req, key: t.key, head }, { enabled: enabled(), dir, registry, ctx: { repo: t.worktree, head, managers: managers() } })
+      const c = alone ? admitRequest({ ...req, key: t.key, head }, { enabled: enabled(), dir, registry, ctx: { repo: t.worktree, head, base: base(), managers: managers(), added: t.deps_added } })
         : { def: registry.get(INSTALL_ID), error: 'its park asks for something else beside the packages, so no answer to it adds them: they are asked for alone' };
       if (c.error) {
         report.parked.push(`${t.key}: host action ${req.handler} refused, so nothing ran: ${c.error}`);

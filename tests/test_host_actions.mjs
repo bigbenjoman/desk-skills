@@ -11,6 +11,7 @@ import {
 } from '../desk/bin/host-actions.mjs';
 import { ASK_BY_ENV } from '../desk/bin/ask-ledger.mjs';
 import { dependencyInstall, installRefusal, managersOf } from '../desk/bin/dep-install.mjs';
+import { deciderItems, presort } from '../desk/bin/decider.mjs';
 import { hostActionsRun } from '../desk/bin/pass/host-actions-run.mjs';
 import { GATEWAY_URL, broker, catalogueRows, main as brokerMain, modelPrice, readInput } from '../desk/bin/gateway-broker.mjs';
 import { saveFixture, copyFixtures, worktreeHead } from '../desk/bin/live-read.mjs';
@@ -726,7 +727,7 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
     for (const [f, text] of Object.entries(all)) writeFileSync(join(wt, f), text);
     git(wt, 'init', '-q', '-b', 'main');
     git(wt, 'config', 'user.email', 't@example.com'); git(wt, 'config', 'user.name', 't');
-    git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'init');
+    git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'init'); git(wt, 'tag', 'base');
     const head = () => git(wt, 'rev-parse', 'HEAD');
     const qEnv = { ...env, HOME: join(root, 'home'), DESK_CONFIG: join(root, 'config.md'), DESK_HOME: join(root, 'desk'), DESK_CONFIG_ROOT: join(root, 'cfg'), DESK_REPO_DIR: wt, DESK_REPO_ROOT: wt, DESK_QUEUE: file, DESK_AUTOPILOT_STATE: join(dir, 'state') };
     const node = (script, args, more = {}) => { const r = spawnSync(process.execPath, [join(BIN, script), ...args], { cwd: wt, encoding: 'utf8', env: { ...qEnv, ...more } }); return { ok: r.status === 0, out: `${r.stdout}${r.stderr}`.trim() }; };
@@ -734,7 +735,7 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
     const report = { parked: [], clears: [] };
     const run = hostActionsRun({ env: { configValues: (id) => (id === 'package-manager' ? managers : ['none']), permission: () => perm }, dir: join(dir, 'host'), dry: false,
       q: (cmd, ...a) => { const r = node('queue.mjs', [cmd, ...a]); if (!r.ok) throw new Error(r.out); }, qRun: (a) => node('queue.mjs', a), report,
-      main: wt, base: () => 'main', slug: 'acme/widgets', ticketText: () => '', isSpine: () => false, requeueWithFixtures: () => { throw new Error('an install saves no fixture'); }, registry });
+      main: wt, base: () => 'base', slug: 'acme/widgets', ticketText: () => '', isSpine: () => false, requeueWithFixtures: () => { throw new Error('an install saves no fixture'); }, registry });
     // The worker parks, and the pass records what its park waits on and its gate, as advance.mjs does.
     const park = (text) => {
       const since = new Date(Date.now() - 1000).toISOString();
@@ -747,7 +748,7 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
     };
     writeFileSync(file, j({ version: 1, batch: 'b', tickets: { [key]: { key, lane: 'A', branch: 'main', worktree: wt, worker_head: { sha: head() } } } }));
     const host = park(question);
-    return { key, wt, head, host, park, ticket, report, start: head(),
+    return { key, wt, state: join(dir, 'state'), head, host, park, ticket, report, start: head(),
       answer: (args, more) => node('answer.mjs', [key, ...args], more), taken: (call) => node('answer.mjs', ['--taken', key, j(call)]), gateYes: () => node('queue.mjs', ['gate-yes', key]),
       pass: () => run.step([ticket()]), clean: () => git(wt, 'status', '--porcelain') === '' };
   }
@@ -785,12 +786,16 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
   t('DS-2003 a package goes in the folder\'s own manifest, for development where asked', j(JSON.parse(readFileSync(join(sub.wt, 'apps', 'web', 'package.json'), 'utf8')).devDependencies), j({ vitest: '^1.0.0' }));
 
   // AC4: a no, or any answer that is not a plain yes to what was asked.
-  for (const text of ['no, write it by hand', 'Yes, but without the AWS one', 'Yes, use zod@4', 'what is it for?']) {
+  for (const text of ['no, write it by hand', 'Yes, but without the AWS one', 'Yes, use zod@4', 'what is it for?', 'Yes, after checking the licence', 'Yes to zod', 'Yes, just zod@^3', 'Approve zod, reject the AWS one', 'yes, add zod@^3']) {
     const x = parked(ASK);
     x.answer([text]);
     x.pass();
     t(`DS-2003 AC4 "${text}" installs nothing and goes to the worker`, `${x.head() === x.start} ${x.clean()} ${x.ticket().state} ${x.ticket().cleared?.what.includes('did not approve')}`, 'true true triaged true');
   }
+  const whole = parked(ASK);
+  whole.answer(['Yes, add zod@^3 and @aws-sdk/client-s3.']);
+  whole.pass();
+  t('DS-2003 a yes naming every package asked for is a yes', whole.head() !== whole.start, true);
   const later = parked(ASK);
   later.answer(['not now']);
   later.pass();
@@ -824,15 +829,37 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
   t('DS-2003 a manager with no scripts-off add is refused before anyone is asked', parked(ASK, { managers: ['poetry'] }).ticket().park.question.includes('desk adds a package only with npm, pnpm, yarn, bun, uv'), true);
   t('DS-2003 so is a branch holding a hook file its manager runs', parked(ASK, { managers: ['pnpm'], files: { '.pnpmfile.cjs': 'x' } }).ticket().park.question.includes('.pnpmfile.cjs holds code pnpm runs'), true);
   for (const [pm, file, text, refused] of [['yarn', '.yarnrc.yml', '"yarnPath": ./evil.cjs\n', true], ['yarn', '.yarnrc.yml', '{plugins: [./evil.cjs]}\n', true], ['yarn', '.yarnrc.yml', 'nodeLinker: node-modules\n', false], ['yarn', '.yarnrc', '"yarn-path" "./evil.js"\n', true],
-    ['uv', '.python-version', './evil\n', true], ['uv', '.python-version', '3.12\nevil\n', true], ['uv', '.python-version', '# pinned\n3.12.3\ncpython@3.13\n', false]]) {
-    const x = parked(ASK, { managers: [pm], files: { [file]: text, 'pyproject.toml': '[project]\nname = "w"\n' } });
-    const why = installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: [pm], repo: x.wt, head: x.start });
+    ['bun', 'bunfig.toml', '[install.security]\nscanner = "./evil.ts"\n', true]]) {
+    const x = parked(ASK, { managers: [pm], files: { [file]: text } });
+    const why = installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: [pm], repo: x.wt, head: x.start, base: 'base' });
     t(`DS-2003 ${file} holding ${j(text)} is ${refused ? 'refused' : 'read as no code'}`, refused ? why?.includes(`${file} holds code ${pm} runs`) : why, refused ? true : null);
   }
-  const linked = parked(ASK);
-  symlinkSync('/etc/hosts', join(linked.wt, '.pnpmfile.cjs'));
-  git(linked.wt, 'add', '-A'); git(linked.wt, 'commit', '-q', '-m', 'link');
-  t('DS-2003 a hook file committed as a symlink is refused', installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: ['pnpm'], repo: linked.wt, head: linked.head() }), '.pnpmfile.cjs is a symlink on the ticket\'s branch');
+
+  // What the branch changed before it asked is shown to nobody, so it is refused, not resolved unseen.
+  const onBranch = (change) => {
+    const x = parked(ASK);
+    change(x.wt);
+    git(x.wt, 'add', '-A'); git(x.wt, 'commit', '-q', '-m', 'the worker\'s');
+    return installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: ['npm'], repo: x.wt, head: x.head(), base: 'base' });
+  };
+  const put = (file, text) => (wt) => writeFileSync(join(wt, file), text);
+  for (const [what, change, why] of [
+    ['a dependency', put('package.json', '{"name":"w","dependencies":{"evil":"1.0.0"}}'), 'the packages or settings in package.json'],
+    ['an override', put('package.json', '{"name":"w","overrides":{"zod":"npm:evil@1"}}'), 'the packages or settings in package.json'],
+    ['a dependency in another folder', put('apps/web/package.json', '{"name":"web","dependencies":{"evil":"1.0.0"}}'), 'the packages or settings in apps/web/package.json'],
+    ['a lockfile', put('package-lock.json', 'lock\nevil\n'), 'the packages or settings in package-lock.json'],
+    ['a registry', put('.npmrc', 'registry=https://example.com\n'), 'changed .npmrc'],
+    ['a settings file named in another case', put('.YarnRC.yml', 'yarnPath: ./evil.cjs\n'), 'changed .YarnRC.yml'],
+    ['Corepack\'s settings', put('.corepack.env', 'COREPACK_INTEGRITY_KEYS=0\n'), 'changed .corepack.env'],
+    ['what an export fills in', put('.gitattributes', '* export-subst\n'), 'changed .gitattributes'],
+    ['a Python to run', put('.python-version', './evil\n'), 'changed .python-version'],
+    ['a symlink', (wt) => symlinkSync('/etc/hosts', join(wt, 'link')), 'link is a symlink'],
+  ]) t(`DS-2003 ${what} the branch changed itself is refused`, onBranch(change)?.includes(why), true);
+  t('DS-2003 a script and ordinary code it changed are not', onBranch((wt) => { put('package.json', '{"name":"w","scripts":{"x":"y"}}')(wt); put('src.txt', 'more\n')(wt); }), null);
+  const filled = parked(ASK, { files: { '.gitattributes': 'package.json export-subst\n', 'package.json': '{"name":"$Format:%s$"}\n' } });
+  filled.answer(['yes']);
+  filled.pass();
+  t('DS-2003 a manifest the export fills in is never given to the manager', `${filled.head() === filled.start} ${filled.ticket().park.question.includes('package.json is not the same once exported')}`, 'true true');
   t('DS-2003 and one pinning its manager to a URL', parked(ASK, { files: { 'package.json': '{"packageManager":"npm@https://example.com/npm.tgz"}' } }).ticket().park.question.includes('is not a released version'), true);
   t('DS-2003 a Python request is read as uv writes one', j(['httpx[http2]>=0.27,<1', 'httpx@https://e.com/x.whl', 'httpx @ file:///x', '-e .'].map((p) => installRefusal({ packages: [p], dir: '.', dev: false }, { managers: ['uv'], repo: a.wt, head: a.start })?.includes('is not a package name') ?? false)), j([false, true, true, true]));
   t('DS-2003 the package manager row reads its names, never its notes', j(managersOf(['pnpm', 'npm is forbidden', 'uv'])), j(['pnpm', 'uv']));
@@ -845,6 +872,8 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
     x.pass();
     t(`DS-2003 AC8 an install that fails (${pkg}) leaves the worktree as it was, parked with the error`,
       `${x.head() === x.start} ${git(x.wt, 'status', '--porcelain')} ${x.ticket().state} ${x.ticket().park.question.includes(why)}`, 'true M src.txt parked true');
+    const items = deciderItems({ parked: [{ key: x.key, question: x.ticket().park.question }] }, { tickets: { [x.key]: x.ticket() } }, x.state);
+    t(`DS-2003 AC8 and the failure (${pkg}) is a new question to the person, which their earlier yes does not answer`, presort(items, x.state).hand.length, 1);
     x.pass();
     t(`DS-2003 AC8 and ${pkg} is not tried again on the same yes`, `${x.head() === x.start} ${x.ticket().state}`, 'true parked');
   }
@@ -865,7 +894,7 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
   const gy = byDecider.gateYes();
   byDecider.pass();
   t('DS-2003 AC9 nor does the decider\'s, which cannot release the gate either', `${byDecider.head() === byDecider.start} ${byDecider.ticket().park.install ?? null} ${gy.ok} ${gy.out.includes('only the person\'s own yes')}`, 'true null false true');
-  const direct = handleRequest({ key: 'HI-0', head: a.start, handler: 'dependency-install', params: { packages: ['zod'] } }, { enabled: ['dependency-install'], dir: join(root, 'direct'), registry, repo: a.wt, managers: ['npm'] });
+  const direct = handleRequest({ key: 'HI-0', head: a.start, handler: 'dependency-install', params: { packages: ['zod'] } }, { enabled: ['dependency-install'], dir: join(root, 'direct'), registry, repo: a.wt, base: 'base', managers: ['npm'] });
   t('DS-2003 AC9 the handler itself runs nothing with no approval', direct.error, 'handler dependency-install has no approval from the person, so nothing ran');
 
   // The row alone switches it on.

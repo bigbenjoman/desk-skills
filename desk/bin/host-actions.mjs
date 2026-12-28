@@ -482,7 +482,7 @@ export function spawnRefusal(def, spec, deskCode = DESK_CODE) {
 // nothing; so does a paid run whose own environment holds a key, which only its secrets may carry.
 // `started` is true once the process was spawned.
 // `ctx` is what the pass knows of the request and passes on to the handler's run: { head, repo, base,
-// slug (the repo as owner/name) }, and for an `install` handler { managers, key, approval } too, which
+// slug (the repo as owner/name) }, and for an `install` handler { managers, added, key, approval } too, which
 // without a yes in `approval` is refused before anything runs.
 export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecret = awsSecret, reservation = null, ctx = {} } = {}) {
   const paid = def.capability === 'capped-call';
@@ -571,10 +571,10 @@ export function actionRecord(dir, key, head, id) {
 // error, and neither reserves anything. Then its cents are reserved through `spend` (spendLedger); a
 // refusal comes back as `spend` and no key is resolved. A run that never started settles its
 // reservation at nothing; one that started settles it itself, or it counts at its reserved size.
-// `managers` and `approval` are for an `install` handler (runHandler), whose `repo` is the ticket's worktree.
+// `managers`, `added` and `approval` are for an `install` handler (runHandler), whose `repo` is the ticket's worktree.
 // -> { ok, handler, capability, out, outFile, error, spend?, ask?, capped? }.
-export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE, resolveSecret = awsSecret, repo, base: baseRef, slug, ticket = {}, smokeTier = [], spend: ledger = null, managers, approval = null }) {
-  const ctx = { head: req.head, repo, base: baseRef, slug, managers, key: req.key, approval };
+export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE, resolveSecret = awsSecret, repo, base: baseRef, slug, ticket = {}, smokeTier = [], spend: ledger = null, managers, added, approval = null }) {
+  const ctx = { head: req.head, repo, base: baseRef, slug, managers, added, key: req.key, approval };
   const c = admitRequest(req, { enabled, dir, registry, ctx });
   const base = { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null };
   if (c.error) return { ok: false, handler: req.handler, capability: base.capability, out: '', outFile: null, error: c.error };

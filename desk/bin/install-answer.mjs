@@ -2,20 +2,21 @@
 // `install`: { yes, by, at, for }, `for` being the request it answered. The pass adds the packages only on
 // a yes recorded here, and only for that request. An answer by the decider, a default, or an earlier
 // answer applied again records none, and a later park starts with none, so each set is asked about.
-import { approves, approvesStep } from './batch-state.mjs';
+import { approvesStep } from './batch-state.mjs';
 import { INSTALL_ID, packagesText } from './dep-install.mjs';
 
 const requestKey = (params) => JSON.stringify([params?.packages ?? [], params?.dir ?? '.', params?.dev === true]);
 export const installPark = (t) => t?.state === 'parked' && t.park?.clears_when?.kind === 'host-action' && t.park.clears_when.handler === INSTALL_ID;
 
-// A yes to the packages as asked: nothing but a yes, or one that redirects nothing and names no other
-// version or package ("Yes, use zod@4" is an answer for the worker, not an approval).
-const REDIRECTS = /\b(?:use|using|switch|swap|prefer|try|replace)\b|\?/i;
+// A yes to the packages as asked: one that opens with a yes and holds nothing else but these words and
+// the packages themselves, all of them where it names any. Any other word may be a condition or a
+// refusal ("Yes, after checking the licence", "Yes to zod"), so it is an answer for the worker.
+const YES_WORDS = /^(?:yes|yep|y|approved?|ok|okay|go|ahead|do|confirm|confirmed|granted|sure|please|thanks|thank|you|add|install|it|them|these|those|both|all|the|packages?|and)$/i;
 function saysYes(text, params) {
-  if (approves(text)) return true;
-  if (!approvesStep(text) || REDIRECTS.test(text)) return false;
-  const versioned = String(text).match(/[^\s,;()`'"]*[@\d][^\s,;()`'"]*/g) ?? [];
-  return versioned.every((w) => params.packages.includes(w.replace(/[.!]+$/, '')));
+  if (!approvesStep(text)) return false;
+  const words = String(text).split(/[\s,;:()`'"]+/).map((w) => w.replace(/[.!]+$/, '')).filter(Boolean);
+  const named = new Set(words.filter((w) => params.packages.includes(w)));
+  return words.every((w) => named.has(w) || YES_WORDS.test(w)) && (!named.size || named.size === params.packages.length);
 }
 
 // What an answer to ticket `t`'s park says of the packages it asks for, or null where it is no such park

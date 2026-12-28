@@ -45,8 +45,9 @@ Your settings are an **allow-list**: anything not named here is refused.
   path. At `ask`, park for the packages alone, never naming the row:
   `AUTOPILOT_PARK: host action dependency-install {"packages": ["zod@^3"], "dir": "apps/web", "dev": true}. Not reached: …`
   (`dir`, the manifest's folder, and `dev` may be left out). On the person's yes the pass commits the
-  manifest and lockfile to your branch; run §4 Install to use them. Otherwise a ticket that needs a
-  new dependency parks naming the row. `remove`, the one-off
+  manifest and lockfile to your branch; run §4 Install (`desk-env cmds install-cmd`) to use them.
+  Never edit a dependency, a lockfile or a package manager's settings yourself: desk then refuses
+  the request. Otherwise a ticket that needs a new dependency parks naming the row. `remove`, the one-off
   runners (`npx`, `npm exec`/`x`, `pnpm exec`/`dlx`, `yarn dlx`, `bunx`, `uvx`) and the §4 Command
   prefix (`desk-env get command-prefix`) run on its own (`<prefix> <anything>`) are refused. Run a TS script
   with the worktree's installed runner, e.g. `node <worktree>/node_modules/tsx/dist/cli.mjs <file>.ts`.
