@@ -749,8 +749,9 @@ rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-view.json" "$T/cloud-prs.jso
 
 # ---- Local starts overlap, but a cloud session can't be taken back once started: it waits for the local
 # start ahead of it, whose preflight may yet meet the usage limit. The first batch's preflight passes, which
-# shows its second ticket does go to the cloud. The second batch's is refused a few seconds in.
-cp "$T/desk/bin/spawn-worker.sh" "$T/spawn-worker.saved"
+# shows its second ticket does go to the cloud. The second batch's is refused a few seconds in. X-1's batch
+# goes first: its running X-9 leaves this pass one local slot, and with that taken the loop waits anyway.
+rm "$X1Q"
 cat > "$T/desk/bin/spawn-worker.sh" <<'EOF'
 if [ "$3" = preflight ]; then
   sleep 3
@@ -767,6 +768,5 @@ check "DS-2052 AC3 a cloud ticket behind a local start goes to the cloud once th
 cloud_behind cr CL-3 CL-4
 check "DS-2052 AC3 with that preflight refused at the usage limit, no cloud session starts and both tickets stay ready" \
   '[ ! -e "$T/cloud-prompt" ] && [ "$(field CL-3 state)$(field CL-4 state)" = "\"triaged\"\"triaged\"" ] && [ "$(field CL-4 cloud)" = null ] && echo "$out" | grep -q "CL-3: its preflight was refused at"'
-cp "$T/spawn-worker.saved" "$T/desk/bin/spawn-worker.sh"
 
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
