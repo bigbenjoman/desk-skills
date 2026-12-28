@@ -46,6 +46,10 @@ node ~/.claude/desk/bin/skill-eval.mjs --finders --eval evals/finders/<set>.json
   [--total-budget-usd 20] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout 1200] [--refuter-model opus]
 ```
 
+With `--compare-reading`, each Claude seat runs twice on every PR, on the live prompt and on the same
+prompt told to read less, and the report compares the two. `finder-set.mjs` builds an eval file from a
+repo's merged PRs and the reviews desk posted on them. Both are in `evals/finders/README.md`.
+
 **`bench.mjs`** runs named arms over frozen tasks taken from real merged tickets. Each run gets a
 throwaway checkout of the task's repo at the commit the ticket started from: a repository of its
 own with no remote and no later history, so the merged fix is not there to read and there is

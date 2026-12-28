@@ -5,6 +5,7 @@
 //   node skill-eval.mjs --finders --eval <evals/finders/x.json> --repo <checkout> --seat <spec> [--seat <spec>]…
 //                       --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>]
 //                       [--out <dir>] [--timeout <seconds>] [--refuter-model <model>] [--providers <file>]
+//                       [--compare-reading]
 //
 // A seat is one of:
 //   <agent>=<model>[:<effort>]           a Claude finder seat (worker-agents.mjs REVIEW_AGENTS, Bea and Ada
@@ -44,8 +45,14 @@
 // one --total-budget-usd (default 20) cannot fit at its cap. Only metered claude runs (Claude seats and
 // the refuter) are budgeted: an endpoint or codex seat spends none of it, so it still runs once the
 // budget is spent (a finding it raises still needs the refuter). A seat with any run not finished gets no
-// result against the pass rule. <out>/report.md and <out>/results.json hold the report, which is also
-// printed.
+// result against the pass rule.
+//
+// --compare-reading runs each seat, Claude seats alone, twice on every PR: `current`, the live prompt, and
+// `shorter`, the same prompt with READ_LESS after it. The seed draws which goes first on each PR, since the
+// second can read the first's prompt cache. A pair starts only while both its runs fit the budget, and a pair with
+// either run not finished is left out of the comparison and counted. The live prompt never holds READ_LESS.
+//
+// <out>/report.md and <out>/results.json hold the report, which is also printed.
 import { claudeHold } from './worker-policy.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -55,15 +62,16 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { FILE_SAFE, USD, claudeArgs, needModel, readFamilyRun, readRun } from './skill-eval.mjs';
 import { reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
-import { parseFindings } from './seat-answer.mjs';
+import { filesRead, parseFindings } from './seat-answer.mjs';
 import { REVIEW_AGENTS, buildAgents } from './worker-agents.mjs';
 import { sampleOf } from './bench-replay.mjs';
-import { armEnv, fixedCall } from './bench.mjs';
+import { armEnv, armOrder, fixedCall } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, providersPath } from './bench-endpoint.mjs';
 import { EFFORTS, skillsDir } from './desk-env.mjs';
 import { credentialDenies } from './worker-endpoint.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
 import { wilson } from './quantile.mjs';
+import { lastResult, resultTokens } from './worker-cost.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DESK_CODEX = join(HERE, 'desk-codex.mjs');
@@ -76,12 +84,15 @@ export const CODEX = 'codex';
 export const DEFAULT_EFFORT = 'high';
 export const LINE_SLACK = 10;
 export const SEVERE = Object.freeze(['P0', 'P1']);
+// The one paragraph the shorter version of a seat's prompt adds.
+const READ_LESS = 'Read the diff and the changed files; open another file only to prove or disprove a specific claim. The rule above on a value an API or server state sets still holds: read where that value is set.';
+const MIN_PAIRS = 20;
 const RULE_KEYS = Object.freeze(['min_recall', 'max_false_positive_share']);
 const DEFAULT_TOTAL_USD = 20;
 const SHA = /^[0-9a-f]{7,40}$/;
 const READ_TOOLS = 'Read,Grep,Glob,Bash';
 const ALLOWED = 'Read,Grep,Glob,Bash(git diff:*),Bash(git grep:*),Bash(git show:*),Bash(git log:*)';
-const USAGE = 'usage: skill-eval.mjs --finders --eval <file.json> --repo <checkout> --seat <spec> [--seat <spec>]… --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout <seconds>] [--refuter-model <model>] [--providers <file>]';
+const USAGE = 'usage: skill-eval.mjs --finders --eval <file.json> --repo <checkout> --seat <spec> [--seat <spec>]… --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout <seconds>] [--refuter-model <model>] [--providers <file>] [--compare-reading]';
 
 // One --seat spec. Throws, naming it, on a seat or effort desk does not know.
 export function parseSeat(spec) {
@@ -105,6 +116,7 @@ export function parseArgs(argv) {
     '--out': 'out', '--timeout': 'timeout', '--refuter-model': 'refuterModel', '--providers': 'providers' };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--finders') continue;
+    if (argv[i] === '--compare-reading') { o.compare = true; continue; }
     const key = argv[i] === '--seat' ? 'seat' : names[argv[i]];
     if (!key) throw new Error(`unknown argument ${argv[i]}\n${USAGE}`);
     if (i + 1 >= argv.length) throw new Error(`${argv[i]} needs a value`);
@@ -124,7 +136,12 @@ export function parseArgs(argv) {
   const seats = o.seats.map(parseSeat);
   const dup = seats.find((s, i) => seats.findIndex((x) => x.label === s.label) !== i);
   if (dup) throw new Error(`seat ${dup.label} is named twice`);
-  return { ...o, seats, timeout: Number(o.timeout), sample: o.sample == null ? null : Number(o.sample) };
+  if (o.compare) {
+    const other = seats.find((s) => s.kind !== 'claude');
+    if (other) throw new Error(`--compare-reading takes Claude seats alone, not ${other.label}`);
+    if (2 * Number(o.budget) > Number(o.total)) throw new Error(`--total-budget-usd ${o.total} cannot fit one pair: --compare-reading runs each seat twice at up to --max-budget-usd ${o.budget}`);
+  }
+  return { ...o, seats: o.compare ? seats.flatMap((s) => [s, { ...s, label: `${s.label} (shorter)`, shorterOf: s.label }]) : seats, timeout: Number(o.timeout), sample: o.sample == null ? null : Number(o.sample) };
 }
 
 // The eval file, checked. Throws before any run, naming what is wrong; first of all a missing pass rule.
@@ -179,13 +196,13 @@ export function pickPrs(prs, seed, sample = null) {
 // ---- the prompts ---------------------------------------------------------------------------------
 // A seat's Phase 3 prompt for one PR: bench-arm2.mjs seatBrief, with Phase 3's head-line rule and its
 // server-set value paragraph. Only the codex seat is given the cold finder's task. `asks` and `learned`
-// are the eval file's house asks and learned checks.
-function seatPrompt({ pr, files, bar, parts, tracing, codex, asks, learned, instructions }) {
+// are the eval file's house asks and learned checks. `shorter` adds READ_LESS and changes nothing else.
+function seatPrompt({ pr, files, bar, parts, tracing, codex, asks, learned, instructions, shorter }) {
   return seatBrief({ bar, asks: asks?.trim(), learned: learned?.trim(), files, instructions: instructions.join('\n'), parts,
     diff: `git diff ${pr.base}...HEAD`,
     intent: `${pr.title ? `${pr.title}${pr.pr ? ` (PR #${pr.pr})` : ''}` : 'No title.'}\n\n${pr.description?.trim() || 'No author-written description.'}`,
     task: codex ? parts.argue : null,
-    rules: ['Every `file:` is a line at HEAD. A finding about removed code cites the head line where it was.', tracing] });
+    rules: ['Every `file:` is a line at HEAD. A finding about removed code cites the head line where it was.', tracing, ...(shorter ? [READ_LESS] : [])] });
 }
 
 // The refuter's prompt: every finding a seat raised that matches no known one (Phase 4, one Ada call).
@@ -273,6 +290,44 @@ export function uniqueFinds(prs, results, labels) {
   return out;
 }
 
+// --compare-reading's pairs, [current, shorter] per seat; none without it.
+const pairsOf = (seats) => seats.filter((s) => s.shorterOf).map((s) => [seats.find((c) => c.label === s.shorterOf), s]);
+
+// What a finished run's own FILES READ line (seat-answer.mjs filesRead) says of `file`.
+const readOf = (run, file) => (run.read?.files.includes(file) ? 'read' : run.read?.exact ? 'not read' : 'unknown');
+
+// One pair's figures over the PRs both versions finished, and each known finding the shorter one missed.
+function readingFigures([current, shorter], prs, results) {
+  const at = (s, p) => results[s.label][p.id];
+  const done = prs.filter((p) => [current, shorter].every((s) => at(s, p)?.status === 'ok'));
+  const side = (s) => {
+    const runs = done.map((p) => at(s, p)), score = seatScore(done, results[s.label]);
+    const sum = (f) => runs.reduce((n, r) => n + f(r), 0);
+    return { found: score.hits, refuted: sum((r) => r.extra.length) - score.fps, confirmed: score.fps,
+      cacheWrites: runs.some((r) => r.cacheWrites == null) ? null : sum((r) => r.cacheWrites), cost: sum((r) => r.cost), refuterCost: sum((r) => r.refuterCost) };
+  };
+  return { seat: current.label, pairs: done.length, flagged: done.filter((p) => p.known.length).length, unfinished: prs.length - done.length,
+    known: seatScore(done, results[current.label]).known, current: side(current), shorter: side(shorter),
+    missed: done.flatMap((p) => p.known.filter((k) => !at(shorter, p).hits.includes(k.id))
+      .map((k) => ({ pr: p.id, ...k, read: readOf(at(shorter, p), k.file), currentFound: at(current, p).hits.includes(k.id) }))) };
+}
+
+function readingSection(figures) {
+  const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const READ = { read: 'it read the file', 'not read': 'it did not read the file', unknown: 'whether it read the file is unknown' };
+  return ['## Reading comparison', '',
+    'Each seat ran twice on each PR, the same but for one paragraph the shorter version adds:', '', `> ${READ_LESS}`, '',
+    'The seed drew which version went first on each PR. This compares the two and claims no saving.', '',
+    ...figures.flatMap((f) => [`### ${f.seat}`, '',
+      `${count(f.pairs, 'finished pair')}, ${f.flagged} with a known P0 or P1. ${count(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
+      ...(f.pairs < MIN_PAIRS ? [`**Too few to judge**: ${count(f.pairs, 'finished pair')}, and a seat needs ${MIN_PAIRS}.`, ''] : []),
+      '| Version | Known P0/P1 found | Refuted findings | New confirmed findings | Cache writes (tokens) | Cost | Refuter cost |', '|---|---|---|---|---|---|---|',
+      ...['current', 'shorter'].map((v) => `| ${v} | ${f[v].found}/${f.known} | ${f[v].refuted} | ${f[v].confirmed} | ${f[v].cacheWrites ?? 'not reported'} | $${f[v].cost.toFixed(2)} | $${f[v].refuterCost.toFixed(2)} |`), '',
+      'Known P0s and P1s the shorter version missed:', '',
+      ...(f.missed.length ? f.missed.map((k) => `- ${k.pr}: ${k.id} (${k.severity} ${k.file}:${k.line}): ${READ[k.read]}; the current version ${k.currentFound ? 'found it' : 'missed it too'}`) : ['None.']), '']),
+    'Findings are P0s and P1s. Cache writes and cost are the finder\'s own run. Whether a file was read is the finder\'s own account, its FILES READ line, and is unknown where it gives none or names more than single files.', ''];
+}
+
 const pct = (x) => (x == null ? '—' : `${Math.round(x * 100)}%`);
 const ci = (c) => (c ? `${pct(c[0])}–${pct(c[1])}` : '—');
 const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
@@ -318,19 +373,28 @@ export function renderReport(run) {
     }
     out.push('');
   }
+  const reading = pairsOf(seats).map((pair) => readingFigures(pair, [...picked.main, ...picked.misses], results));
+  if (reading.length) out.push(...readingSection(reading));
   const notFinished = labels.flatMap((l) => Object.entries(results[l]).filter(([, r]) => r.status !== 'ok').map(([id, r]) => `- ${l} on ${id}: ${r.status}${r.why ? `: ${cell(r.why)}` : ''}`));
   out.push('## Runs not finished', '', ...(notFinished.length ? notFinished : ['None.']), '');
   out.push(`A finding matches a known one at P0 or P1 in the same file within ${LINE_SLACK} lines. Every other P0 or P1 finding citing a line that exists at head went to one refuter call with its mechanism and evidence (a Claude refuter for every seat, so a Claude seat's findings are refuted same-vendor); one citing no such line is rejected unrefuted, as Phase 4's anchor check does. Those the refuter confirmed are false positives; a run whose refuter gave a finding no verdict, asked twice, is not finished. Intervals are 95% Wilson intervals.`);
-  return { text: `${out.join('\n')}\n`, verdicts, unique: uniq };
+  return { text: `${out.join('\n')}\n`, verdicts, unique: uniq, reading };
 }
 
 // ---- running -------------------------------------------------------------------------------------
-const git = (repo, ...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8', env: armEnv(), maxBuffer: 64 * 1024 * 1024 });
+export const git = (repo, ...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8', env: armEnv(), maxBuffer: 64 * 1024 * 1024 });
 
 // The settings every claude session runs with.
 const credentialSettings = (seats) => ({ permissions: { deny: credentialDenies(seats.filter((s) => s.endpoint).map((s) => s.endpoint.keyFile)) } });
 
-// One claude -p call in `cwd`.  -> { status, why?, reply?, cost, ran? }, `ran` the model a Claude login's call reported
+// The tokens a claude result wrote to the prompt cache, or null where it reports none.
+function cacheWritesOf(stdout) {
+  const r = lastResult(stdout);
+  const told = [r?.usage?.cache_creation_input_tokens, ...Object.values(r?.modelUsage ?? {}).map((m) => m.cacheCreationInputTokens)].some((n) => n != null);
+  return told ? resultTokens(r).cacheWrite : null;
+}
+
+// One claude -p call in `cwd`.  -> { status, why?, reply?, cost, cacheWrites?, ran? }, `ran` the model a Claude login's call reported
 function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, settingsFile, budget, timeout, cwd, dir, name }) {
   if (endpoint && claudeHold()) return { status: 'failed', why: claudeHold(), cost: null };
   const args = claudeArgs({ prompt, arm: 'base', budget, model: endpoint ? endpoint.model : model, effort,
@@ -351,7 +415,7 @@ function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, settin
   const ran = r.model;
   // An endpoint run spends nothing of the budget (bench-endpoint.mjs); a claude run that reports no cost counts as its cap.
   const cost = endpoint ? null : r.cost ?? budget;
-  if (r.ok) return { status: 'ok', reply: r.reply, cost, ran };
+  if (r.ok) return { status: 'ok', reply: r.reply, cost, cacheWrites: cacheWritesOf(p.stdout), ran };
   if (/budget/i.test(r.why)) return { status: 'not run', why: `stopped at its $${budget} per-run cap (${r.why})`, cost, ran };
   return { status: 'failed', why: r.why, cost, ran };
 }
@@ -408,7 +472,7 @@ export function runFinderEval(o, log = () => {}) {
   const deskRepo = { name: repo, root: repo, env: armEnv() };
   const budget = Number(o.budget), total = Number(o.total);
   let spent = 0;
-  const fits = () => spent + budget <= total + 1e-9;
+  const fits = (runs = 1) => spent + runs * budget <= total + 1e-9;
   const charge = (r) => { spent += r.cost ?? 0; };
   const results = Object.fromEntries(seats.map((s) => [s.label, {}]));
   for (const pr of [...picked.main, ...picked.misses]) {
@@ -423,14 +487,18 @@ export function runFinderEval(o, log = () => {}) {
       const bar = reviewBar(deskRepo, wt, parts);
       // The repo's own instructions files at head (§5 Repo instructions), named in every seat's prompt.
       const instructions = INSTRUCTION_FILES.filter((f) => git(wt, 'cat-file', '-e', `HEAD:${f}`).status === 0);
-      for (const s of seats) {
+      // Each seat's turn, with the other half of its pair where that ran before it.
+      const pairs = pairsOf(seats).map((pair) => armOrder(pair, seed, `${pr.id}:${pair[0].label}`));
+      const turns = pairs.length ? pairs.flatMap(([a, b]) => [[a], [b, a]]) : seats.map((s) => [s]);
+      for (const [s, before] of turns) {
+        if (before && results[before.label][pr.id].status !== 'ok') { results[s.label][pr.id] = { status: 'not run', why: `the other half of its pair, ${before.label}, did not finish` }; continue; }
         const dir = join(out, 'work', pr.id, s.label.replace(/[^A-Za-z0-9._-]/g, '-'));
         mkdirSync(dir, { recursive: true });
-        const prompt = seatPrompt({ pr, files, bar, parts, tracing, codex: s.kind === 'codex', asks: ev.asks, learned: ev.learned, instructions });
+        const prompt = seatPrompt({ pr, files, bar, parts, tracing, codex: s.kind === 'codex', asks: ev.asks, learned: ev.learned, instructions, shorter: Boolean(s.shorterOf) });
         let r;
         if (s.kind === 'codex') { log(`run ${pr.id} (${s.label})`); r = codexCall({ prompt, pr, wt, timeout: o.timeout, dir }); }
         // Only a metered (claude) seat is budgeted: an endpoint run spends nothing, so a spent budget never stops it.
-        else if (!s.endpoint && !fits()) r ={ status: 'not run', why: `the $${total} whole-run budget cannot fit it at its $${budget} cap ($${spent.toFixed(2)} spent)` };
+        else if (!s.endpoint && !fits(pairs.length && !before ? 2 : 1)) r = { status: 'not run', why: `the $${total} whole-run budget cannot fit ${pairs.length && !before ? 'its pair' : 'it'} at its $${budget} cap ($${spent.toFixed(2)} spent)` };
         else {
           log(`run ${pr.id} (${s.label})`);
           r = claudeCall({ prompt, agent: s.seat, model: s.model, effort: s.effort, endpoint: s.endpoint, agentsFile, settingsFile, budget, timeout: o.timeout, cwd: wt, dir, name: 'seat' });
@@ -444,7 +512,7 @@ export function runFinderEval(o, log = () => {}) {
         for (const f of m.extra) if (!anchored(wt, f)) f.verdict = 'REJECTED';
         const toRefute = m.extra.filter((f) => !f.verdict);
         // A refuter that did not finish, or that twice gave a finding no verdict, leaves the run unfinished.
-        let stop = null;
+        let stop = null, refuterCost = 0;
         for (const name of ['refute', 'refute-again']) {
           const open = toRefute.filter((f) => !f.verdict);
           if (!open.length || stop) break;
@@ -452,6 +520,7 @@ export function runFinderEval(o, log = () => {}) {
           log(`${name} ${pr.id} (${s.label}): ${open.length} finding(s)`);
           const ref = claudeCall({ prompt: refutePrompt(open), agent: REFUTER, model: o.refuterModel, effort: DEFAULT_EFFORT, agentsFile, settingsFile, budget, timeout: o.timeout, cwd: wt, dir, name });
           charge(ref);
+          refuterCost += ref.cost;
           if (ref.status !== 'ok') { stop = ref; break; }
           const v = parseVerdicts(ref.reply, open.length);
           open.forEach((f, i) => { f.verdict = v[i]; });
@@ -459,7 +528,7 @@ export function runFinderEval(o, log = () => {}) {
         const silent = toRefute.filter((f) => !f.verdict).length;
         if (!stop && silent) stop = { status: 'failed', why: `it gave ${silent} finding(s) no verdict, asked twice` };
         if (stop) { results[s.label][pr.id] = { ...stop, why: `its refutation: ${stop.why}`, at: r.at, ran: r.ran }; continue; }
-        results[s.label][pr.id] = { status: 'ok', at: r.at, ran: r.ran, findings, hits: m.hits, extra: m.extra };
+        results[s.label][pr.id] = { status: 'ok', at: r.at, ran: r.ran, findings, hits: m.hits, extra: m.extra, read: filesRead(r.reply, wt), cost: r.cost, cacheWrites: r.cacheWrites ?? null, refuterCost };
       }
     } finally {
       git(repo, 'worktree', 'remove', '--force', wt);
@@ -469,7 +538,7 @@ export function runFinderEval(o, log = () => {}) {
   }
   const run = { evalFile: o.eval, seed, rule: ev.rule, seats, picked, results, budget: o.budget, total: o.total, spent };
   const report = renderReport(run);
-  writeFileSync(join(out, 'results.json'), `${JSON.stringify({ ...run, seats: seats.map(({ endpoint, ...s }) => s), verdicts: report.verdicts, unique: report.unique }, null, 2)}\n`);
+  writeFileSync(join(out, 'results.json'), `${JSON.stringify({ ...run, seats: seats.map(({ endpoint, ...s }) => s), verdicts: report.verdicts, unique: report.unique, ...(report.reading.length ? { reading: report.reading } : {}) }, null, 2)}\n`);
   const path = join(out, 'report.md');
   writeFileSync(path, report.text);
   return { ...report, path, picked, seed };

@@ -33,3 +33,40 @@ file per replay set:
   are scored apart from the main set and the pass rule does not judge them.
 - `title` and `description` are the seat prompt's intent paragraph, as a review gives it.
 - `base` and `head` must be commits in the `--repo` checkout the eval runs against.
+
+## Building a set
+
+`finder-set.mjs` writes one from a repo's merged PRs and the reviews desk posted on them, and from
+`review-misses.jsonl` for the misses slice. Run it in the checkout the eval will use:
+
+```
+node ~/.claude/desk/bin/finder-set.mjs --out evals/finders/<set>.json [--prs 200]
+```
+
+A PR is flagged where a review confirmed every P0 and P1 it counts, each at a line its reviewed commit
+holds. As many PRs whose reviews found none are taken as clean. A PR whose commits are not in the
+checkout, or whose findings cannot be placed, is left out and named in the output and in the file's
+`left_out`. `known` is what desk confirmed at the time, not every bug there was. The pass rule written
+is the example above.
+
+`desk-skills.json` is this repo's set, from its 200 newest merged PRs on 2026-12-28: 24 with a known P0
+or P1 and 24 clean. The repo had no `review-misses.jsonl`, so its misses slice is empty.
+
+## Comparing how much a finder reads
+
+`--compare-reading` runs each Claude seat twice on every PR: the live prompt, and the same prompt with
+one paragraph more, telling it to read the diff and the changed files and to open another file only to
+prove or disprove a specific claim. The report adds a section per seat: known P0s and P1s found, refuted
+and new confirmed findings, cache writes and cost for each version, and for each known finding the
+shorter version missed, whether that version read its file. A pair with either run unfinished is left
+out and counted, and under 20 finished pairs the section says there are too few to judge. It claims no
+saving, and no live review reads the shorter prompt.
+
+`--sample 10` draws 10 flagged and 10 clean PRs, exactly 20 pairs a seat, so one unfinished pair leaves
+too few; take a few more.
+
+```
+node ~/.claude/desk/bin/skill-eval.mjs --finders --compare-reading --eval evals/finders/desk-skills.json \
+  --repo <checkout> --seat lena-code-reviewer=opus --seat nadia-security-auditor=opus --sample 12 \
+  --max-budget-usd <usd> --total-budget-usd <usd>
+```

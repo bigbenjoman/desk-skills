@@ -5338,7 +5338,7 @@ function runningStage(r, x) {
 // An open PR's checks, as the last pass read them (pr_status). A check queued this long with
 // no runner reads as stalled for want of one.
 const NO_RUNNER_MS = 10 * MINUTE;
-const checkFailed = (c) => c.status === 'completed' && FAILED.has(c.conclusion);
+export const checkFailed = (c) => c.status === 'completed' && FAILED.has(c.conclusion);
 const startedMs = (c) => Date.parse(c.started ?? '') || null;
 // "tests (macos-latest)" waits for a macOS runner; a check with no runner label is named itself.
 /** @type {[RegExp, string][]} */
