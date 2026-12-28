@@ -777,10 +777,10 @@ export function triageConcurrency({ raw = E.configValue('triage-concurrency'), m
   return { k, why: null };
 }
 // What the person does next about a triage that left no record.
-const triageAgain = (t, key) => (t.held ? `needs-you names the setting to change; then run /desk-admit ${key} again` : t.limit ? `run /desk-admit ${key} again once the limit lifts` : `fix it and run /desk-admit ${key} again`);
+const triageAgain = (t, key) => (t.held ? `${t.held.fix}. Then run /desk-admit ${key} again` : t.limit ? `run /desk-admit ${key} again once the limit lifts` : `fix it and run /desk-admit ${key} again`);
 
 // The one line for the tickets `keys` a route that cannot run triage leaves untriaged.
-const heldLine = (keys, held) => `intake: ${keys.length} ticket(s) not triaged (${keys.join(', ')}): ${holdText(held)}; needs-you names the setting to change, and the next intake tries again`;
+const heldLine = (keys, held) => `intake: ${keys.length} ticket(s) not triaged (${keys.join(', ')}): ${holdText(held)}. ${held.fix}. The next intake tries again`;
 
 // Every reason a triaged ticket stays out of this batch, given its holds (holdsFor): [] admits it. A
 // blocker that failed in the batch leaves nothing to release the ticket.

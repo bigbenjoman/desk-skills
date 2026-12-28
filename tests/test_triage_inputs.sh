@@ -520,6 +520,8 @@ for box in leak none; do
   check "DS-1864: with the read limits not holding ($box), no model is called and the ticket is held" \
     '[ $rc -eq 1 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && cmp -s "$EARLY" "$T/old-triage.json" && [[ "$out" == *"triage is held: "* ]]'
 done
+check "DS-2079 AC2: the hold names what failed and its own step, and no setting to change" \
+  '[[ "$out" == *"triage route: triage is held: Codex would not run a command under the desk-triage profile (it exited 1)"* ]] && hold .fix | grep -q "^Update Codex" && ! hold .fix | grep -q "desk-env subscription"'
 printf 'model = "gpt-6.1-sol"\nsandbox_mode = "workspace-write"\n' > "$T/home/.codex/config.toml"
 out=$(LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
 check "DS-1864: a config that sets sandbox_mode, which switches the limits off, holds triage and names it" \

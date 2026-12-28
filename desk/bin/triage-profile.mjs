@@ -2,7 +2,7 @@
 // that carries ticket and comment text anyone may have written, and Codex's `read-only` sandbox limits
 // writes, not reads. So the call runs under a Codex permission profile instead
 // (https://learn.chatgpt.com/docs/permissions): read-only with no network, the home folder, the desk
-// state and the credentials denied, and only the checkout, its triage records, its design snapshots and
+// state and the credentials denied (on macOS as closedBeside has it), and only the checkout, its triage records, its design snapshots and
 // the desk skills opened again inside them, the checkout's env files still denied. A narrower path wins
 // over a wider one there, and `deny` over `read` on the same path.
 //
@@ -27,11 +27,30 @@ const isFile = (p) => { try { return statSync(p).isFile(); } catch { return fals
 const inside = (p, dir) => { const r = relative(dir, p); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };
 const toml = (v) => (typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}=${toml(x)}`).join(',')}}` : JSON.stringify(v));
 
+// What denies folder `dir` and still lets git run in the checkout. On macOS a denied folder refuses even a
+// lookup of itself, and git looks up every folder above a repository (https://github.com/openai/codex/issues/65298).
+// So a folder above the repository is not denied itself: everything in it beside the way down is. Its
+// entries' names can then be listed, and one made while a call runs is not denied. A link is left out: the
+// file it leads to is held to that file's own path. A folder that cannot be listed, or holds a name Codex
+// would read as a pattern, is denied whole.
+// `down` is the repository's folders, `opened` every folder the profile opens.
+//   -> { deny: the paths to deny, whole: the folders above the checkout denied whole }
+function closedBeside(dir, down, opened) {
+  const below = down.filter((p) => p !== dir && inside(p, dir));
+  if (!below.length) return { deny: [dir], whole: [] };
+  let entries = null;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { /* denied whole */ }
+  if (!entries || entries.some((e) => /[*?[\]{}]/.test(e.name))) return { deny: [dir], whole: [dir] };
+  const parts = entries.filter((e) => !e.isSymbolicLink() && !opened.includes(join(dir, e.name))).map((e) => closedBeside(join(dir, e.name), below, opened));
+  return { deny: parts.flatMap((x) => x.deny), whole: parts.flatMap((x) => x.whole) };
+}
+
 // The profile for a call in checkout `root` on the Codex folder `codexHome`: `states` are the state
 // folders whose triage records and designs it reads, `creds` the desk credentials folder, `envFiles`
 // the §4 Env files.
-//   -> { root, reads, denied, overrides }: `overrides` the `-c` items that define and select it, `reads`
-//      the folders opened beside the checkout, `denied` the files that exist which it must refuse
+//   -> { root, reads, denied, whole, filesystem, overrides }: `overrides` the `-c` items that define and
+//      select it, `filesystem` its file rules, `reads` the folders opened beside the checkout, `denied` the
+//      files that exist which it must refuse, `whole` closedBeside's
 export function triageProfile({ root, codexHome, home, states, skills, creds, envFiles = [], platform = process.platform }) {
   const at = real(root);
   let git = null;
@@ -40,11 +59,14 @@ export function triageProfile({ root, codexHome, home, states, skills, creds, en
   const reads = [...new Set([...states.flatMap((s) => [join(s, 'triage'), join(s, 'designs')]), skills].filter((p) => p && existsSync(p)).map(real)
     .concat(git && !inside(git, at) ? [git] : []))];
   const rels = envFileRels(envFiles);
+  const down = [at, git].filter(Boolean);
+  const shut = platform === 'darwin' ? closed.map((p) => closedBeside(p, down, [...down, ...reads])) : [{ deny: closed, whole: [] }];
+  const whole = [...new Set(shut.flatMap((x) => x.whole))];
   const filesystem = {
     ...(platform === 'darwin' ? {} : { glob_scan_max_depth: GLOB_DEPTH }),
     ...Object.fromEntries(reads.map((p) => [p, 'read'])),
     // After the opened ones, so a path that is both stays denied.
-    ...Object.fromEntries(closed.map((p) => [p, 'deny'])),
+    ...Object.fromEntries(shut.flatMap((x) => x.deny).map((p) => [p, 'deny'])),
     ':workspace_roots': { '.': 'read', '**/.env': 'deny', '**/.env.*': 'deny',
       ...Object.fromEntries(rels.filter((r) => existsSync(join(at, r))).map((r) => [r, 'deny'])) },
   };
@@ -54,25 +76,60 @@ export function triageProfile({ root, codexHome, home, states, skills, creds, en
     ...(creds && existsSync(creds) ? readdirSync(creds).map((f) => join(creds, f)) : []),
     ...[...ENV_FILE_NAMES.filter((n) => !n.includes('*')), ...rels].map((r) => join(at, r)),
   ].filter(isFile);
-  return { root: at, reads, denied: [...new Set(denied)], overrides: [
+  return { root: at, reads, denied: [...new Set(denied)], whole, filesystem, overrides: [
     `default_permissions=${JSON.stringify(TRIAGE_PROFILE)}`,
     `permissions.${TRIAGE_PROFILE}=${toml({ extends: ':read-only', filesystem, network: { enabled: false } })}`,
     'web_search="disabled"',
   ] };
 }
 
-// Prints `reads` when the checkout could be read, and `leaked <file>` for each denied file that could be.
-const PROBE = 'git -C "$1" rev-parse HEAD >/dev/null 2>&1 && ls "$1" >/dev/null 2>&1 && echo reads; shift; for f do head -c 1 "$f" >/dev/null 2>&1 && echo "leaked $f"; done; exit 0';
+// Prints `reads` when the checkout could be read, else `failed <git|ls> <exit code> <git's words>` for each
+// read that could not, and `leaked <file>` for each denied file that could be.
+const PROBE = `said=$(LC_ALL=C git -C "$1" rev-parse HEAD 2>&1 >/dev/null); g=$?; ls "$1" >/dev/null 2>&1; l=$?
+[ $g = 0 ] || echo "failed git $g $(echo "$said" | tr '\\n' ' ')"
+[ $l = 0 ] || echo "failed ls $l"
+[ "$g $l" = "0 0" ] && echo reads
+shift; for f do head -c 1 "$f" >/dev/null 2>&1 && echo "leaked $f"; done; exit 0`;
 export const probeArgs = (p) => ['sandbox', '-P', TRIAGE_PROFILE, '-C', p.root, ...p.overrides.flatMap((c) => ['-c', c]),
   '--', '/bin/sh', '-c', PROBE, 'desk-triage-probe', p.root, ...p.denied];
 
+// Why git failed, from its exit code and its words, which can hold private paths and so are never repeated.
+const GIT_SAYS = [
+  [/Invalid path/, 'it could not look up a folder above the checkout'],
+  [/unable to access/, 'it could not read a config file'],
+  [/dubious ownership/, 'the checkout belongs to another user'],
+  [/not a git repository/, 'it found no repository there'],
+  [/ambiguous argument 'HEAD'/, 'the checkout has no commit'],
+];
+const gitWhy = (code, said) => (code === '127' ? 'git was not found' : GIT_SAYS.find(([re]) => re.test(said))?.[1] ?? `it exited ${code}`);
+const REPORT = 'file it as a bug in desk with this line';
+const UPDATE = `Update Codex; if triage still stops here, ${REPORT}`;
+
 // Why Codex cannot hold a call to profile `p` in environment `env`, or null when the probe shows it does.
+//   -> { why, fix, said }: `why` names what failed and `fix` the person's step; `said`, the tool's own
+//      words, is for the triage log alone
 export function profileFault(p, env) {
   let out;
   try { out = execFileSync('codex', probeArgs(p), { cwd: p.root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }); }
-  catch (e) { return `Codex would not run a command under the ${TRIAGE_PROFILE} profile (${String(e.stderr || e.message).trim().split('\n').pop()})`; }
+  catch (e) {
+    const how = { ETIMEDOUT: 'it took over a minute', ENOENT: 'codex was not found' }[e.code] ?? `it exited ${e.status ?? e.signal ?? e.code}`;
+    return { why: `Codex would not run a command under the ${TRIAGE_PROFILE} profile (${how})`, fix: UPDATE, said: String(e.stderr || e.message).trim() };
+  }
   const lines = out.split('\n');
   const leaked = lines.filter((l) => l.startsWith('leaked ')).map((l) => l.slice(7));
-  if (leaked.length) return `the ${TRIAGE_PROFILE} profile did not stop a read of ${leaked.join(', ')}`;
-  return lines.includes('reads') ? null : `the ${TRIAGE_PROFILE} profile stopped triage reading the checkout ${p.root}`;
+  if (leaked.length) return { why: `the ${TRIAGE_PROFILE} profile did not stop a read of ${leaked.join(', ')}`, fix: UPDATE, said: '' };
+  if (lines.includes('reads')) return null;
+  const failed = (op) => lines.map((l) => /^failed (\w+) (\d+) ?(.*)$/.exec(l)).find((m) => m?.[1] === op);
+  const git = failed('git');
+  if (git) {
+    return { why: `git could not read the checkout under the ${TRIAGE_PROFILE} profile (git rev-parse HEAD: ${gitWhy(git[2], git[3])})`, said: git[3],
+      fix: p.whole.length ? `A folder above the checkout cannot be listed, or holds a name with one of * ? [ ] { } in it, which desk cannot close on its own: rename that file or folder, or move the checkout`
+        : `Run \`git rev-parse HEAD\` in the main checkout: where it fails, put that right; where it prints a commit, ${REPORT}` };
+  }
+  const ls = failed('ls');
+  if (ls) {
+    return { why: `the checkout could not be listed under the ${TRIAGE_PROFILE} profile (ls exited ${ls[2]})`, said: '',
+      fix: `Run \`ls\` in the main checkout: where it fails, put the folder's permissions right; where it lists the files, ${REPORT}` };
+  }
+  return { why: `the check of the ${TRIAGE_PROFILE} profile gave no result`, fix: UPDATE, said: out.trim() };
 }
