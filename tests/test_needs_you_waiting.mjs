@@ -100,6 +100,23 @@ const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW })
   t('AC1 each waits on its reviewer, and the merged one on nobody', l.waiting.map((i) => [i.key, i.pr, i.waiting_on.join(), i.since]),
     [['W-1', 401, 'joni-p', fresh], ['W-2', 402, 'joni-p', fresh], ['W-3', 403, 'mousedown', fresh], ['W-4', 404, 'joni-p', fresh], ['W-5', 405, 'joni-p', fresh], ['W-7', 408, 'joni-p', fresh]]);
   t('AC1 and none is in items, but for the one whose own PR no one was asked to review', keys(l.items), 'W-7');
+
+  // One ticket with two open PRs, each waiting on a review, and one with two and none recorded as its own.
+  world({ remind: '3', tickets: { 'W-1': own(401, asked(401, old)), 'W-2': running }, batch: { review_requests: [[409, 'W-1'], [410, 'W-2'], [411, 'W-2']].map(([pr, key]) => ({ pr, key, waiting_on: ['mousedown'], asked_at: { mousedown: old } })) } });
+  const two = list();
+  t('AC1 every PR of a ticket that waits on a review is in waiting, and none in items as the ticket\'s', [two.waiting.map((i) => [i.key, i.pr]), two.items.filter((i) => i.key.startsWith('W-')).length], [[['W-1', 401], ['W-1', 409], ['W-2', 410], ['W-2', 411]], 0]);
+  t('AC4 and the reminder names each', two.items.map((i) => [i.key, i.contract.blocked]), [['remind:chris-anthony', '#401, #409, #410 and #411']]);
+  t('AC1 each is said to be off the person\'s list where the ticket is', two.waiting.every((i) => i.question.includes('off your list')), true);
+}
+
+// ---- a list of one item's key reads GitHub for that key's PRs alone
+{
+  const waits = (pr, more) => ({ pr, waiting_on: ['mousedown'], asked_at: { mousedown: old }, ...more });
+  world({ tickets: { 'W-1': own(401, asked(401, old)), 'W-2': own(402, asked(402, old)) }, batch: { ticketless_prs: [waits(406, { title: 'x', branch: 'feat/x', since: old }), waits(407, { title: 'y', branch: 'feat/y', since: old })] } });
+  GH.clear();
+  for (const pr of [401, 402, 406, 407]) openOn(pr);
+  const readFor = (only) => { const seen = new Set(); N.listItems({ word: 'wait', now: NOW, ...(only ? { only } : {}), reads: { ...READS, pr: (r, pr) => { seen.add(pr); return READS.pr(r, pr); } } }); return [...seen].sort(); };
+  t('a list of one key reads that ticket\'s PR, or that ticketless PR, and no other; the whole list reads each', [readFor('W-1'), readFor('ticketless:406'), readFor('ask:1'), readFor(null)], [[401], [406], [], [401, 402, 406, 407]]);
 }
 
 // ---- AC1: since when, where a pass saw the request before desk's own record of it, and where one of two has answered

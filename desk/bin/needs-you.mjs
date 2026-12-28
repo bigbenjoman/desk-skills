@@ -2594,8 +2594,8 @@ const adoptedTicketless = (batches) => ticketlessOnce(batches).filter(({ r, p })
   .map(({ r, p }) => ({ r, key: `${TICKETLESS}${p.pr}`, pr: p.pr, text: ADOPTED }));
 // It is put off for the repo, in the standing batch's register, on words that name no batch, title or
 // base, so a put-off holds whichever of its batches a list reads it from.
-function ticketlessItems(batches, reads = null) {
-  return ticketlessOnce(batches).map(({ r, p }) => ({ r, p: WT.freshTicketless(reads, r, p) })).filter(({ p }) => p).map(({ r, p }) => ({ r, p, hold: ticketlessHold(r, p) }))
+function ticketlessItems(batches, readsOf = () => null) {
+  return ticketlessOnce(batches).map(({ r, p }) => ({ r, p: WT.freshTicketless(readsOf(`${TICKETLESS}${p.pr}`), r, p) })).filter(({ p }) => p).map(({ r, p }) => ({ r, p, hold: ticketlessHold(r, p) }))
     // One the merge driver merges by itself needs nothing of the person: no item (DS-1460 AC2).
     .filter(({ p, hold }) => reviewersOf(p).length || hold)
     .map(({ r, p, hold }) => ({ r, dir: standingDir(r), t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
@@ -3414,7 +3414,9 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     if (behind > 0 && say) item.need = `${item.need} (${(holding ? holdingWords : behindWords)(behind)})`;
     items.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since, broken: false, ...(behind > 0 ? { behind } : {}) });
   };
-  const inScope = scope.filter((x) => !x.error && x.q), theirRepos = repos.filter((x) => !x.error && x.q && inScope.some((y) => y.slug === x.slug)), asked = WT.reviewWaiting(theirRepos, reads);
+  // A list of one item's key reads GitHub for the PRs of that key alone, and has the others as the last pass did.
+  const readsOf = (key) => (only == null || key === only ? reads : null);
+  const inScope = scope.filter((x) => !x.error && x.q), theirRepos = repos.filter((x) => !x.error && x.q && inScope.some((y) => y.slug === x.slug)), asked = WT.reviewWaiting(theirRepos, readsOf);
   for (const r of inScope) {
     const register = readRegister(r.stateDir);
     for (const x of [...batchRows(r), ...needsRows(r)].map((y) => asked.row(r, y)).filter(Boolean)) {
@@ -3503,13 +3505,13 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of askItems(scope, now)) claimable(s, s.item.claim);
   for (const s of [...proposalItems(inScope), ...stuckItems(inScope, now), ...PUN.unreadPrItems(inScope, ghRepoOf)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // What waits on a colleague, a review asked of them or a step routed to them, is listed in `waiting`, never as the person's item. A routed step put off stays so.
-  const waiting = asked.entries().filter((i) => inScope.includes(i.r)), unowned = ticketlessItems(inScope, reads), routed = routedItems(inScope), rest = theirRepos.filter((x) => !inScope.includes(x));
+  const waiting = asked.entries().filter((i) => inScope.includes(i.r)), unowned = ticketlessItems(inScope, readsOf), routed = routedItems(inScope), rest = theirRepos.filter((x) => !inScope.includes(x));
   for (const s of [...unowned, ...routed]) {
     const key = putOffKey(s.r, s.t, s.item), off = s.item.kind === 'routed' && ['put_off', 'dismissed'].includes(lookupItem(readRegister(s.dir), key).status);
     if (s.item.waitingOn && !off) waiting.push({ r: s.r, t: s.t, ...s.item, putOffKey: key, putOffDir: s.dir, broken: false });
     else repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
-  for (const s of [...cloudItems(inScope), ...WT.reminderItems([...asked.entries(), ...unowned, ...routed, ...ticketlessItems(rest, reads),...routedItems(rest)], now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of [...cloudItems(inScope), ...WT.reminderItems([...asked.entries(), ...unowned, ...routed, ...ticketlessItems(rest, readsOf), ...routedItems(rest)], now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // Unscoped, every configured repo: a quiet repo, which the home screen does not show, is where a lane goes stale.
   if (ciRed) for (const s of ciRedItems(repos, word ? scope : repos, ciRed)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   if (othersPrs) for (const s of othersPrItems(repos, word ? scope : repos, othersPrs, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);

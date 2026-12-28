@@ -51,22 +51,24 @@ export const REMIND = 'remind';
 const REMINDED_FILE = 'reminders.json';
 
 // ---- the review requests standing on tickets' PRs --------------------------------------------------
-// The PR of ticket t of batch r that waits on a review, and on whom: { pr, by }, `by` each { login, at, person },
-// `at` null where no pass saw it asked and `person` false for a team or a bot. It is result.pr, on which alone desk
-// asks, where that waits on anyone, else another open PR of its that a pass recorded a request on. A merge note
-// (merged_at) stays through a rework, so it is of result.pr only where no earlier PR is kept as merged.
+// The PRs of ticket t of batch r that wait on a review, and on whom: [{ pr, by }], `by` each { login, at, person },
+// `at` null where no pass saw it asked and `person` false for a team or a bot. They are result.pr, on which alone desk
+// asks, and each other open PR of its that a pass recorded a request on. A merge note (merged_at) stays through a
+// rework, so it is of result.pr only where no earlier PR is kept as merged.
 function askedOn(r, t) {
   const last = t.result?.pr, first = t.merged_at && !mergedPrs(t).length ? last : null;
   const over = (n) => samePr(n, first) || (samePr(n, t.pr_status?.pr) && ['MERGED', 'CLOSED'].includes(t.pr_status.state));
   const desks = t.state === 'done' && samePr(t.pr_status?.pr, last) && !over(last) ? stillAsked(t) : [];
   const recs = (r.q.review_requests ?? []).filter((p) => p?.key === t.key && !over(p.pr));
-  const rec = recs.find((p) => samePr(p.pr, last)) ?? (desks.length ? null : recs[0]);
-  const pr = rec?.pr ?? last, ps = samePr(t.pr_status?.pr, pr) ? t.pr_status : null;
-  const all = [...desks, ...(rec ? recordedAsks(rec) : [])];
-  // Asked twice with no answer between, a reviewer has waited since the first.
-  const answered = (p) => (ps?.answers ?? []).some((a) => sameReviewer(a.by, p.login) && Date.parse(a.at) > Date.parse(p.at));
-  const since = (p) => { const asks = all.filter((x) => sameReviewer(x.login, p.login)); return asks.filter((x) => x.at && !answered(x)).map((x) => x.at).sort()[0] ?? p.at; };
-  return { pr, by: all.filter((p, n) => all.findIndex((x) => sameReviewer(x.login, p.login)) === n).map((p) => ({ ...p, at: since(p) })) };
+  const prs = [...(desks.length ? [last] : []), ...recs.map((p) => p.pr)];
+  return prs.filter((pr, n) => prs.findIndex((x) => samePr(x, pr)) === n).map((pr) => {
+    const ps = samePr(t.pr_status?.pr, pr) ? t.pr_status : null;
+    const all = [...(samePr(pr, last) ? desks : []), ...recs.filter((p) => samePr(p.pr, pr)).flatMap(recordedAsks)];
+    // Asked twice with no answer between, a reviewer has waited since the first.
+    const answered = (p) => (ps?.answers ?? []).some((a) => sameReviewer(a.by, p.login) && Date.parse(a.at) > Date.parse(p.at));
+    const since = (p) => { const asks = all.filter((x) => sameReviewer(x.login, p.login)); return asks.filter((x) => x.at && !answered(x)).map((x) => x.at).sort()[0] ?? p.at; };
+    return { pr, by: all.filter((p, n) => all.findIndex((x) => sameReviewer(x.login, p.login)) === n).map((p) => ({ ...p, at: since(p) })) };
+  }).filter((x) => x.by.length);
 }
 // The same from a pass's record of a PR's requests (pass/ticketless-prs.mjs waitingField).
 const recordedAsks = (p) => (p.waiting_on ?? []).map((login) => ({ login, at: p.asked_at?.[login] ?? null, person: !(p.no_person ?? []).includes(login) }));
@@ -105,32 +107,33 @@ function approvalMet(t, v) {
 //                      is not listed, put off or not (handing it to a reviewer puts it off, and it is theirs
 //                      until they answer); the item is kept for the entry
 //   entries()          the PRs waiting, as `waiting` lists them
-export function reviewWaiting(batches, reads = null) {
+// `readsOf(key)` are the reads the item keyed `key` is read with, null for none.
+export function reviewWaiting(batches, readsOf = () => null) {
   const id = (r, t) => `${r.stateDir}\t${t.key}`, held = new Map();
   for (const r of batches) {
     for (const t of Object.values(r.q.tickets ?? {})) {
-      const { pr, by } = askedOn(r, t);
-      if (!by.length) continue;
-      // The ticket's row is about result.pr, so what another PR of its waits on says nothing of the row.
-      const now = onGitHub(reads, r, pr), row = samePr(pr, t.result?.pr), met = now && row ? approvalMet(t, now.v) : null;
-      const read = now && row ? withReviews(met ?? t, now.v) : t;
-      held.set(id(r, t), { r, t: read, pr, row, beside: false, moves: !!met && !prWhy(r, read), merged: now?.v.state === 'MERGED', by: now?.logins ? by.filter((p) => now.logins.some((l) => sameReviewer(l, p.login))) : by, item: null });
+      held.set(id(r, t), askedOn(r, t).map(({ pr, by }) => {
+        // The ticket's row is about result.pr, so what another PR of its waits on says nothing of the row.
+        const now = onGitHub(readsOf(t.key), r, pr), row = samePr(pr, t.result?.pr), met = now && row ? approvalMet(t, now.v) : null;
+        const read = now && row ? withReviews(met ?? t, now.v) : t;
+        return { r, t: read, pr, row, beside: false, moves: !!met && !prWhy(r, read), merged: now?.v.state === 'MERGED', by: now?.logins ? by.filter((p) => now.logins.some((l) => sameReviewer(l, p.login))) : by, item: null };
+      }));
     }
   }
+  const heldFor = (r, t) => held.get(id(r, t)) ?? [];
   return {
-    row: (r, x) => { const h = x.pr ? held.get(id(r, x.t)) : null; return !h ? x : h.moves ? null : { ...x, t: h.t }; },
+    row: (r, x) => { const h = x.pr ? heldFor(r, x.t).find((y) => y.row) : null; return !h ? x : h.moves ? null : { ...x, t: h.t }; },
     takes(r, x, item) {
-      const h = held.get(id(r, x.t));
-      if (!h) return false;
-      h.beside = !item.fyi;
-      if (!h.row || !x.pr || item.kind !== 'pr') return false;
+      const all = heldFor(r, x.t), h = all.find((y) => y.row);
+      for (const y of all) y.beside = !item.fyi;
+      if (!h || !x.pr || item.kind !== 'pr') return false;
       const logins = h.by.map((p) => p.login), handed = item.actions.find(([, why]) => why != null)?.[0] ?? '';
       // Handing it to someone already asked is no step either.
       const waits = h.merged || (logins.length > 0 && (reviewWaits(r.slug, h.t, prWhy(r, h.t), logins) || logins.some((l) => sameReviewer(handed, `hand ${l}`))));
-      if (waits) Object.assign(h, { item, beside: false });
+      if (waits) { h.item = item; for (const y of all) y.beside = false; }
       return waits;
     },
-    entries: () => [...held.values()].filter((h) => h.by.length).map(prEntry),
+    entries: () => [...held.values()].flat().filter((h) => h.by.length).map(prEntry),
   };
 }
 // `beside`: the ticket has another step, which the list gives the person as an item.

@@ -95,6 +95,12 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
     j([{ result: { pr: 15 } }, { draft_pr: 15 }, { branch: 'fix/change-15' }].map((x) => keyFor({ ...follows, title: 'fix: DS-5 then DS-9' }, [{ key: 'DS-5' }, { key: 'DS-9', ...x }])[0])), j(Array(3).fill('DS-9')));
   t('DS-2020 AC1 with none recording it, under the one it names first', j(keyFor(follows, [{ key: 'DS-5' }, { key: 'DS-9' }])), '["DS-9"]');
   t('DS-2020 AC1 a PR another batch\'s ticket records is not kept for one of this batch\'s it mentions', j(keyFor(follows, [{ key: 'DS-5' }], [{ key: 'DS-9', result: { pr: 15 } }])), '[]');
+  // Another person's PR, or a fork's, that only names a ticket; and theirs that a ticket records.
+  const theirs = { ...follows, author: { login: 'someone' } }, fork = { ...follows, isCrossRepository: true };
+  t('DS-2020 AC3 another person\'s PR, or a fork\'s, that only names a queued ticket is not that ticket\'s, nor is a fork\'s on a branch of its name',
+    j([keyFor(theirs, [{ key: 'DS-9' }]), keyFor(fork, [{ key: 'DS-9' }]), keyFor(fork, [{ key: 'DS-9', branch: 'fix/change-15' }])]), '[[],[],[]]');
+  t('DS-2020 AC1 but one a ticket records is, whoever opened it: by its number, a cloud session\'s included, or its branch',
+    j([{ result: { pr: 15 } }, { cloud: { pr: 15 } }, { branch: 'fix/change-15' }].map((x) => keyFor(theirs, [{ key: 'DS-9', ...x }])[0])), j(Array(3).fill('DS-9')));
   t('DS-2020 AC7 the review answered, or the PR closed, the next pass drops it', j([run({ prs: [pr(15, { reviewRequests: [] })], requested: kept }), run({ prs: [], requested: kept })]),
     j(Array(2).fill([{ type: 'set-batch', fields: ['review_requests=null'] }])));
 }

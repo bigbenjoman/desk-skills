@@ -26,13 +26,15 @@ import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
 // opened under the same handle.
 export { DESK_PR_FENCE };
 
+const onBranch = (t, pr) => !!t.branch && t.branch === pr.headRefName;
+const numbered = (t, pr) => [t.result?.pr, t.draft_pr, t.cloud?.pr].some((x) => x != null && Number(x) === Number(pr.number));
+const byHandle = (s, p) => p.author?.login?.toLowerCase() === s.handle?.toLowerCase();
+
 // The key of the ticket that owns `pr`: the one whose recorded branch is the PR's head or whose PR is this
 // one; only where no ticket records it, the one the PR names first of its key's family (namedFirst), else any
 // its title or head names. Null when none does.
 export function ownerOf(pr, tickets) {
-  const n = Number(pr.number);
-  const recorded = tickets.find((t) => (t.branch && t.branch === pr.headRefName)
-    || [t.result?.pr, t.draft_pr].some((x) => x != null && Number(x) === n));
+  const recorded = tickets.find((t) => onBranch(t, pr) || numbered(t, pr));
   if (recorded) return recorded.key;
   const named = tickets.filter((t) => prNames(t.key)(pr));
   return (named.find((t) => namedFirst(t.key, pr)) ?? named[0])?.key ?? null;
@@ -71,7 +73,7 @@ export function waitingOn(p, handle) {
 export function ticketlessPrs(s) {
   if (!s.handle || !Array.isArray(s.prs)) return [];
   return s.prs
-    .filter((p) => p.baseRefName === s.base && p.author?.login?.toLowerCase() === s.handle.toLowerCase()
+    .filter((p) => p.baseRefName === s.base && byHandle(s, p)
       && !(s.heads ?? []).includes(p.headRefName) && !ownerOf(p, s.tickets))
     .map((p) => ({ pr: Number(p.number), title: p.title ?? '', branch: p.headRefName ?? '', since: p.createdAt ?? null,
       ...(String(p.body ?? '').includes(DESK_PR_FENCE) ? {} : { fence: false }),
@@ -100,8 +102,11 @@ export const sameReviewer = (a, b) => bareName(a) === bareName(b);
 // The open PRs of this batch's tickets (`own`) with a review requested from someone other than the handle,
 // as the queue's `review_requests`: [{ pr, key, waiting_on, asked_at, no_person }], in PR order. `key` is the
 // ticket's (ownerOf, over every batch's tickets, so a PR another batch's ticket records is never this batch's
-// for naming one of its keys), as a spawn takes the PR's number off a ticket whose PR is still open.
-export const reviewRequests = (s) => s.prs
+// for naming one of its keys), as a spawn takes the PR's number off a ticket whose PR is still open. Anyone can name
+// a ticket in a PR, so one no ticket records by number is a ticket's only where it is no fork's and is on its
+// branch or opened by the handle: another person's PR is theirs, and no reminder goes on it.
+const ticketsOwn = (s, p) => s.tickets.some((t) => numbered(t, p)) || (!p.isCrossRepository && (byHandle(s, p) || s.tickets.some((t) => onBranch(t, p))));
+export const reviewRequests = (s) => s.prs.filter((p) => ticketsOwn(s, p))
   .map((p) => ({ pr: Number(p.number), key: ownerOf(p, s.tickets), ...waitingField(s, p, s.requested) }))
   .filter((p) => p.waiting_on && (s.own ?? []).some((t) => t.key === p.key))
   .sort((a, b) => a.pr - b.pr);
