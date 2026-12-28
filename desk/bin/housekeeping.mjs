@@ -6,21 +6,26 @@
 //              repo's committed desk scripts up to date
 // needs-you lists every one, in every repo, as one item (needs-you-ticketless.mjs). Approving it records
 // each PR here at the head and into the target shown, in <repo state>/housekeeping.json:
-//   { approved: { <pr>: { head, target, at } } }
-// The merge driver takes a PR so approved out of draft and merges it once green, at that head only. The
+//   { approved: { <pr>: { head, target, at, from? } } }
+// The merge driver takes a PR so approved out of draft and merges it once green, at that head only. A clean
+// update from the target keeps the approval: `carry` moves it to the new head, `from` being the head the
+// person approved, and both the pass and `covers` ask it to. At any other head the PR is asked again. The
 // approval stands in for a clean review there. It is kept for the repo and not on a batch's queue, so a
 // batch that ends before the PR is green does not lose it.
 //
 //   housekeeping.mjs covers <pr> <head sha> <target>   exit 0 where the approval covers this PR at this head
-//                                                      into this target; 3 where it was approved at another
-//                                                      head or target, saying so; 1 where it was not approved
+//                                                      into this target, or carries to it; 3 where it was
+//                                                      approved at another head or target, saying so; 1 where
+//                                                      it was not approved
 // Exit 2 on usage, or where the approvals cannot be read.
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { gitIn, readInstalled } from './installed.mjs';
 import { isMain } from './is-main.mjs';
-import { approvalCovers } from './standing.mjs';
+import { approvalCovers, sameSha } from './standing.mjs';
+import { verdictCarries } from './undraft.mjs';
 
 // The branch each design-folder PR comes from is this followed by the branch it deletes from.
 export const MIGRATE_BRANCH = 'desk-design-migrate/';
@@ -33,7 +38,8 @@ export function housekeepingKind(branch) {
 
 // ---- the person's approval ----------------------------------------------------------------------
 const FILE = 'housekeeping.json';
-// Every approval kept in repo state folder `state`: { <pr>: { head, target, at } }. A file that cannot be
+const short = (sha) => String(sha ?? '').slice(0, 9); // cut-ok: a sha
+// Every approval kept in repo state folder `state`: { <pr>: { head, target, at, from? } }. A file that cannot be
 // read throws, so a caller about to merge or approve stops on it.
 export function readApprovals(state) {
   const file = join(state, FILE);
@@ -44,7 +50,25 @@ export function readApprovals(state) {
 export function covers(all, pr, sha, target) {
   const a = all?.[String(pr)];
   if (!a) return { ok: false, known: false, why: `#${pr} is not among the housekeeping PRs approved` };
-  return { known: true, ...approvalCovers({ approved: { merge: { target: a.target, heads: { [pr]: a.head } } } }, pr, sha, target) };
+  const r = approvalCovers({ approved: { merge: { target: a.target, heads: { [pr]: a.head } } } }, pr, sha, target);
+  return { known: true, ok: r.ok, why: r.ok && a.from ? `approved at ${short(a.from)}, before only clean updates from ${target}, into ${target}` : r.why };
+}
+// Moves the approval of PR `pr` to `sha` where only clean merges of `target` (and empty commits) came since
+// the head approved (undraft.mjs verdictCarries). -> whether it did. git(args) runs git in the repo's
+// checkout -> { ok, out }; what git cannot say carries nothing.
+export function carry(state, pr, sha, target, git) {
+  const was = readApprovals(state)[String(pr)];
+  if (!was || was.target !== target || sameSha(was.head, sha)) return false;
+  if (!git(['fetch', '-q', 'origin', target, `pull/${pr}/head`]).ok) return false;
+  if (!verdictCarries({ from: was.head, head: sha, base: `origin/${target}`, git })) return false;
+  const file = join(state, FILE);
+  return withDirLock(`${file}.lock`, () => {
+    // The person may have approved it at another head while git was asked.
+    const all = readApprovals(state), now = all[String(pr)];
+    if (now?.head !== was.head || now.target !== target) return false;
+    writeJsonAtomic(file, { approved: { ...all, [pr]: { ...now, head: sha, from: now.from ?? now.head } } });
+    return true;
+  });
 }
 // Records PRs `prs` ([{ pr, head, target }]) as approved, and drops the approval of each PR not in `open`,
 // the numbers of the repo's housekeeping PRs still open.
@@ -77,11 +101,14 @@ export function refsRelease(installed = readInstalled()) {
   return { release, here: r.status === 0 ? true : r.status === 1 ? false : null };
 }
 
+const git = (args) => { const r = spawnSync('git', args, { encoding: 'utf8', timeout: 60000 }); return { ok: r.status === 0, out: String(r.stdout ?? '').trim() }; };
 const usage = () => { console.error('usage: housekeeping.mjs covers <pr> <head sha> <target>'); return 2; };
 export const SUBCOMMANDS = {
   covers(rest, E) {
     if (rest.length !== 3) return usage();
-    const r = covers(readApprovals(E.repoStateOf(E.stateDir())), ...rest);
+    const state = E.repoStateOf(E.stateDir());
+    let r = covers(readApprovals(state), ...rest);
+    if (r.known && !r.ok && carry(state, ...rest, git)) r = covers(readApprovals(state), ...rest);
     (r.ok ? console.log : console.error)(r.why);
     return r.ok ? 0 : r.known ? 3 : 1;
   },

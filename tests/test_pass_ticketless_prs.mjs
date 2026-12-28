@@ -1,7 +1,7 @@
 // suite: pass phase: ticketless PRs (the open PRs a desk session opened that no ticket owns)
 // layer: L1
 import { decideTicketless, ticketlessPrs, ownerOf, repoOwners, waitingOn, DESK_PR_FENCE } from '../desk/bin/pass/ticketless-prs.mjs';
-import { checksState, housekeepingChecks, withHousekeeping } from '../desk/bin/pass/housekeeping-checks.mjs';
+import { checksState, holdAt, housekeepingChecks, withHousekeeping } from '../desk/bin/pass/housekeeping-checks.mjs';
 import { housekeepingKind } from '../desk/bin/housekeeping.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -100,11 +100,26 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   const states = housekeepingChecks([...PRS, move], 'acme/w', lists, run);
   t('DS-2018 they are read in one call, for the housekeeping PRs alone', `${asked.length} ${/p30:/.test(asked[0].join(' '))} ${/p10:/.test(asked[0].join(' '))}`, '1 true false');
   t('DS-2018 with no housekeeping PR nothing is asked', `${housekeepingChecks(PRS, 'acme/w', lists, run).size} ${asked.length}`, '0 1');
-  const whole = snap({ prs: [...PRS, move] }), withStates = withHousekeeping(whole, 'acme/w', lists, run);
-  t('DS-2018 the snapshot keeps its fields and gains the housekeeping PRs\' states', `${j([...withStates.states])} ${withStates.prs === whole.prs} ${asked.length}`, `${j([...states])} true 2`);
-  const owned = withHousekeeping({ ...whole, heads: [move.headRefName] }, 'acme/w', lists, run);
-  t('DS-2018 one a batch owns is not read', `${owned.states.size} ${asked.length}`, '0 2');
-  t('DS-2018 with the open PRs unread there are none', `${withHousekeeping(snap({ prs: null }), 'acme/w', lists, run).states.size} ${asked.length}`, '0 2');
+  const heldReads = [], rows = [['scripts/**: a person checks it'], 'no'];
+  const heldAt = (n) => { heldReads.push(n); return { head: B, base: 'main', holds: [{ glob: 'scripts/**', why: 'a person checks it', files: ['scripts/x'] }] }; };
+  const reads = { run, rows, heldAt, approvals: () => ({ 30: { head: A, target: 'main' } }) };
+  const whole = snap({ prs: [...PRS, move] }), withStates = withHousekeeping(whole, 'acme/w', lists, reads);
+  const held = withStates.states.get(30).hold;
+  t('DS-2018 the snapshot keeps its fields and gains the housekeeping PRs\' states', `${j([...withStates.states].map(([n, { hold, ...x }]) => [n, x]))} ${withStates.prs === whole.prs} ${asked.length}`, `${j([...states])} true 2`);
+  t('DS-2018 each with the merge holds it is under, from the first pass that reads it', `${held.why} ${heldReads.join()}`, 'a person checks it (scripts/**) 30');
+  const recorded = ticketlessPrs(withStates).filter((p) => p.pr === 30);
+  t('DS-2018 the record keeps the hold', j(recorded[0].hold), j(held));
+  t('DS-2018 which is not read again at the same head under the same rows', `${withHousekeeping({ ...whole, recorded }, 'acme/w', lists, reads).states.get(30).hold === recorded[0].hold} ${heldReads.length}`, 'true 1');
+  t('DS-2018 a changed row reads it again, one under none has no reason, and one unread or read at another head has no hold',
+    j([holdAt(30, B, held, [[], 'no'], () => ({ head: B, holds: [] }))?.why, holdAt(30, B, null, rows, () => null), holdAt(30, A, held, rows, heldAt)]), '[null,null,null]');
+  const carries = (more) => decideTicketless({ ...withStates, recorded, ...more }).filter((a) => a.type === 'carry');
+  t('DS-2018 AC5 an approval at another head is asked to carry to the new one, before the head is recorded',
+    j([carries(), decideTicketless(withStates)[0].type]), j([[{ type: 'carry', pr: 30, head: B, target: 'main' }], 'carry']));
+  t('DS-2018 none is asked at the head approved, into another target, with none approved or on a dry run',
+    [{ approvals: { 30: { head: B, target: 'main' } } }, { approvals: { 30: { head: A, target: 'feat/x' } } }, { approvals: {} }, { dry: true }].map((m) => carries(m).length).join(), '0,0,0,0');
+  const owned = withHousekeeping({ ...whole, heads: [move.headRefName] }, 'acme/w', lists, reads);
+  t('DS-2018 one a batch owns is not read', `${owned.states.size} ${asked.length}`, '0 3');
+  t('DS-2018 with the open PRs unread there are none', `${withHousekeeping(snap({ prs: null }), 'acme/w', lists, reads).states.size} ${asked.length}`, '0 3');
   const rec = ticketlessPrs(snap({ prs: [move], states }))[0];
   t('DS-2018 the record holds the head its checks were read at', j([rec.head, rec.checks]), j([B, { state: 'green', why: [] }]));
   t('DS-2018 checks unread keep those recorded at the same head', j(ticketlessPrs(snap({ prs: [{ ...move, headRefOid: B }], recorded: [rec] }))[0].checks), j({ state: 'green', why: [] }));

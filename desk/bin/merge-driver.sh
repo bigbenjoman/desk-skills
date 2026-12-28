@@ -39,7 +39,8 @@
 # afresh at the merge: at `yes`, or unset, it is held, and one needs-you item asks the person to merge it.
 # One desk opened for its own housekeeping (housekeeping.mjs: a design-folder move, or desk's scripts brought up
 # to date) that the person approved in needs-you is taken out of draft and goes through the same gate at the
-# head approved alone, where that approval stands in for the clean review and for §3's own grant.
+# head approved, or one only clean updates from its base brought it to, where that approval stands in for the
+# clean review and for §3's own grant.
 # And, in the standing batch's loop only, the open Dependabot PRs into its base, where §4 Dependabot merge
 # admits their bump (dependabot.mjs: `patch`, or `minor` for patch and minor; a major bump, a grouped
 # update or a title with no plain "from X to Y" never), or §3b "Unblock: untended Dependabot PRs" is on
@@ -1936,9 +1937,9 @@ ticketless_prs(){
 }
 
 # The person's approval of desk's own housekeeping PRs (housekeeping.mjs), kept for the repo beside the exits
-# folder. housekeeping <n> <sha> <target> sets HK to its words where it covers #n at <sha> into <target>, and
-# HK_MOVED to why where #n was approved at another head or target, or the approvals could not be read; both are
-# empty for a PR never approved.
+# folder. housekeeping <n> <sha> <target> sets HK to its words where it covers #n at <sha> into <target>, or
+# carries there over clean updates from <target>, and HK_MOVED to why where #n was approved at another head or
+# target, or the approvals could not be read; both are empty for a PR never approved.
 HK_FILE="$(dirname "$DESK_EXITS_DIR")/housekeeping.json"; HK=""; HK_MOVED=""
 housekeeping(){
   local out rc=0
@@ -2538,7 +2539,7 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   [ -n "$EPIC_KEY" ] && want=$(printf '%s' "$g" | jq -r .defaultBranch)
   [ "$(printf '%s' "$g" | jq -r .base)" = "$want" ] || { log "#$n is not based on $want — not the batch's to merge"; return 1; }
   # One of desk's own housekeeping PRs merges at the head the person approved, their approval standing in for a
-  # clean review there; approved at another head, it waits to be asked again, whatever else would merge it.
+  # clean review there; moved from it by more than clean updates, it waits to be asked again, whatever else would merge it.
   HK=""; HK_MOVED=""
   if [ -n "$TICKETLESS" ] && [ -z "$DEPENDABOT_PR" ]; then housekeeping "$n" "$sha" "$want"; fi
   if [ -n "$HK_MOVED" ]; then

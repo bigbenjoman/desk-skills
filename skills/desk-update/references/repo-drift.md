@@ -137,8 +137,8 @@ was not applied, so a person decides it. The body also says, per file, what the 
 nothing where the row is `none`, and exits 3 saying why where §3 `pr-edit` is not `yes`, so open it
 without one and say so. Keep the branch name as above, as needs-you knows the PR by it: while it is
 open it is in the one item for desk's own housekeeping PRs, where approving merges it once green, and
-the repo's `templates` item is not listed. These paths usually sit under a merge hold, and then a
-person merges it. On no, nothing is written.
+the repo's `templates` item is not listed. These paths usually sit under a merge hold, and then the
+item says a person merges it. On no, nothing is written.
 
 A `BEHIND` file is also what the supervisor records each hour (`repo-templates.mjs check`), which
 needs-you shows as one `templates` item for the repo until a PR for it is open.

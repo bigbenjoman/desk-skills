@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: desk PRs no ticket owns (offline, fake gh)
 # layer: L3
-# budget: 190 DS-2018 (155 CPU s on one CI run, 2026-12-27, with its housekeeping loops, plus 20%)
+# budget: 300 DS-2018 (242 CPU s on a slow CI runner, 2026-12-27, with its housekeeping loops, plus two more loops and 20%)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: a PR the
 # pass recorded on the queue's ticketless_prs, with desk's fence or without it (DS-1460), merges when it is green and
 # clean-reviewed at its head, outside §4 Merge holds; red or with open
@@ -170,6 +170,18 @@ check "DS-2018 the approval does not cover a merge that deploys production" '[ -
 echo 'not json' > "$HK"; RV_CONFIG="$T/config-tap.md"
 tl_prs hk_unread "301|$SHA301|no|false|SUCCESS"; rvloop; rvloop
 check "DS-2018 approvals that cannot be read merge nothing" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 desk.s own housekeeping at e30111111, HELD: housekeeping: "'
+
+# Last, as it gives the scratch repo an origin: a clean update of #301's branch from main, as gh pr update-branch makes.
+git init -q --bare "$T/origin.git"; git clone -q "$T/repo" "$T/pr"
+g(){ git -C "$T/pr" "$@"; }
+g checkout -q -b pr; echo x > "$T/pr/x"; g add x; g commit -q -m x; SHOWN=$(g rev-parse HEAD)
+g checkout -q main; g commit -q --allow-empty -m next; g checkout -q pr; g merge -q --no-edit main; UPDATED=$(g rev-parse HEAD)
+g push -q "$T/origin.git" main pr:refs/pull/301/head; git -C "$T/repo" remote add origin "$T/origin.git"
+vp 301 "$UPDATED" 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'
+tl_prs hk_updated "301|$UPDATED|no|false|SUCCESS"; hk_ok "$SHOWN"
+rvloop; rvloop
+check "DS-2018 AC5 one only a clean update from main moved since the approval merges at its new head, with no second approval" \
+  '[ "$(cat "$T/merges.log")" = "301 main $UPDATED" ] && echo "$out" | grep -qF "approved at ${SHOWN:0:9}, before only clean updates from main, into main by the person"'
 rm -f "$HK"
 RV_CONFIG=""
 

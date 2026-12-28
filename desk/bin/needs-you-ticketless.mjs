@@ -109,7 +109,8 @@ export function ticketlessItems(batches) {
 // ---- desk's own housekeeping PRs (housekeeping.mjs): one item for every repo ------------------------
 // Each is shown at the head and with the checks the last pass read. Approving pins every one shown at that
 // head: the merge driver takes it out of draft and merges it once green there. One approved leaves the item
-// unless a check is red, and one whose head moves since is back in it. One desk may not merge whatever the
+// unless a check is red, and one whose head moves since is back in it, unless only clean updates from its base
+// moved it (housekeeping.mjs carry). One desk may not merge whatever the
 // person approves (`hand`) stays, saying why, until a person merges it.
 export const HOUSEKEEPING = 'housekeeping:';
 const WHAT = { designs: 'moves design folders to design refs', templates: 'updates the repo\'s desk scripts' };
@@ -123,8 +124,10 @@ function byHand(r, p) {
   }
   const prod = prodRow(r);
   if (prod) return `merging it into ${baseOf(r)} deploys production (§4 Main deploys production is ${prod})`;
+  // The pass reads its holds when it records it; the merge driver's own record adds a hold check that failed.
   const held = r.q.ticketless_hold_green?.[p.pr];
-  if (held?.hold && held.head === p.head) return `it is under a §4 Merge holds row (${one(held.hold).replace(/^merge hold: /, '')})`;
+  const hold = p.hold?.why ?? (held?.head === p.head ? held.hold : null);
+  if (hold) return `it is under §4 Merge holds (${one(hold).replace(/^merge hold: /, '')})`;
   return unsweptWhy(r, p);
 }
 // Every housekeeping PR `batches` record: [{ r, p, kind, target, approved, hand }].
@@ -186,7 +189,7 @@ export function housekeepingItems(repos, named, { every, shown, row, release = r
   return [{ r, dir: deskHome(), t: { key: `${HOUSEKEEPING}${createHash('sha256').update(pins).digest('hex').slice(0, 8)}` }, item: { kind: 'housekeeping', repoLevel: true, // cut-ok: a digest
     need: lines.join('. '), putOffNeed: pins,
     approves: approves.map(({ r: b, p, target }) => ({ slug: b.slug, repo: ghRepoOf(b), stateDir: b.stateDir, pr: p.pr, head: p.head, target, open: all.filter((e) => e.r.slug === b.slug).map((e) => e.p.pr) })),
-    actions: [...(approves.length ? [['approve', `takes ${approves.length === 1 ? 'it' : 'each'} out of draft and merges it once its required checks are green, only at the commit shown; one that is red stays here until it is green, and one whose head moves is asked again`]]
+    actions: [...(approves.length ? [['approve', `takes ${approves.length === 1 ? 'it' : 'each'} out of draft and merges it once its required checks are green, only at the commit shown or after clean updates of it from its base; one that is red stays here until it is green, and one changed in any other way is asked again`]]
       : [['done', 'the next pass that finds each one merged, closed or green drops it from this item; until then it stays, and done records nothing']]), ['not-now']],
     since: finite(Math.min(...entries.map((e) => timeOf(e.p.since) ?? Infinity))) } }];
 }

@@ -16,7 +16,8 @@
 //   recorded  the queue's `ticketless_prs`, or null
 //   reviewsUnread  the PRs' review requests could not be read: each PR keeps the `waiting_on` recorded for it
 //   ownersUnread   another batch's queue could not be read: the record may lose PRs but gains none
-//   states         each housekeeping PR's head and checks (housekeeping-checks.mjs), by number
+//   states         each housekeeping PR's head, checks and hold (housekeeping-checks.mjs), by number
+//   approvals      the housekeeping PRs the person approved (housekeeping.mjs readApprovals), by number
 //   dry       a dry run
 import { housekeepingKind } from '../housekeeping.mjs';
 import { prNames } from '../recoveries.mjs';
@@ -77,14 +78,14 @@ export function ticketlessPrs(s) {
 }
 
 const recordOf = (s, p) => (Array.isArray(s.recorded) ? s.recorded : []).find((w) => Number(w?.pr) === Number(p.number));
-// A housekeeping PR's `head` and `checks` ({ state, why }), which its needs-you item shows and an approval
-// pins. With its checks unread, those recorded at the same head stand, else it has none.
+// A housekeeping PR's `head`, which an approval pins, and its `checks` ({ state, why }) and `hold` ({ at, why }),
+// which its needs-you item shows. With either unread, the one recorded at the same head stands, else it has none.
 function headFields(s, p) {
   if (!housekeepingKind(p.headRefName)) return {};
   const read = s.states?.get(Number(p.number)), was = recordOf(s, p);
   const head = read?.head ?? p.headRefOid ?? was?.head;
-  const checks = read?.checks ?? (was?.head === head ? was?.checks : null);
-  return { ...(head ? { head } : {}), ...(checks ? { checks } : {}) };
+  const kept = was?.head === head ? was : null, checks = read?.checks ?? kept?.checks, hold = read?.hold ?? kept?.hold;
+  return { ...(head ? { head } : {}), ...(checks ? { checks } : {}), ...(hold ? { hold } : {}) };
 }
 
 // A PR's `waiting_on` field: its reviewers other than the person, or, with the requests unread, what
@@ -96,6 +97,7 @@ function waitingField(s, p) {
 }
 
 // -> actions:
+//   { type: 'carry', pr, head, target }  a housekeeping PR approved at another head: housekeeping.mjs carry
 //   { type: 'set-batch', fields }  the queue's `ticketless_prs`, written only when it changed
 //   { type: 'out', line }          a report line for each PR listed for the first time
 // An unread PR list leaves the record as it is, so a gh failure neither lists nor drops anything.
@@ -106,7 +108,9 @@ export function decideTicketless(s) {
   const was = Array.isArray(s.recorded) ? s.recorded : [];
   const all = ticketlessPrs(s);
   const now = s.ownersUnread ? all.filter((p) => was.some((w) => Number(w?.pr) === p.pr)) : all;
-  const out = [];
+  // Before the record gains the new head, so needs-you does not ask again for a PR a clean update moved.
+  const moved = (p) => { const a = s.approvals?.[p.pr]; return a && p.head && a.target === s.base && a.head !== p.head; };
+  const out = s.dry ? [] : now.filter(moved).map((p) => ({ type: 'carry', pr: p.pr, head: p.head, target: s.base }));
   if (!s.dry && JSON.stringify(now) !== JSON.stringify(was)) {
     out.push({ type: 'set-batch', fields: [`ticketless_prs=${now.length ? JSON.stringify(now) : 'null'}`] });
   }

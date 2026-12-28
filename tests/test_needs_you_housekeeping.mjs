@@ -26,7 +26,7 @@ writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|--
 const NY = await import('../desk/bin/needs-you.mjs');
 const { loadRepos } = await import('../desk/bin/desk-q.mjs');
 const { homeNeeds, shownRepos } = await import('../desk/bin/desk-q-model.mjs');
-const { readApprovals } = await import('../desk/bin/housekeeping.mjs');
+const { approve, carry, covers, readApprovals } = await import('../desk/bin/housekeeping.mjs');
 
 // One repo's config and queue: its open PRs no ticket owns, as a pass records them, and what merging needs.
 // A `quiet` one is run by a session that stopped, with no ticket left.
@@ -108,6 +108,11 @@ world('alpha', [design(11, D, green)], { prod: 'yes' });
 t('where merging deploys production the item says that PR is merged by hand, and approving does not cover it',
   `${/#11 .*; merge this one yourself: merging it into main deploys production \(§4 Main deploys production is yes\)/.test(list('alpha')[0]?.need ?? '')} ${list('alpha')[0]?.approves.length}`, 'true 0');
 t('AC3 and still names the release and asks the person to confirm the other computers', /needs desk release \w+ or later .*This computer has it\. Confirm the other computers have it before you approve or merge one/.test(list('alpha')[0]?.need ?? ''), true);
+world('alpha', [{ ...design(11, D, green), hold: { at: 'x', why: 'a person checks it (scripts/**)' } }]);
+t('one under a merge hold is listed as the person\'s to merge before any approval, and approving does not cover it',
+  `${/#11 .*; merge this one yourself: it is under §4 Merge holds \(a person checks it \(scripts\/\*\*\)\)/.test(list('alpha')[0]?.need ?? '')} ${list('alpha')[0]?.approves.length}`, 'true 0');
+world('alpha', [{ ...design(11, C, green), hold: { at: 'x', why: null } }]);
+t('one the holds were read for and leave to desk is not', list('alpha')[0]?.approves.length, 1);
 world('alpha', [design(11, D, green)], { merge: 'ask' });
 t('nor where §3 lets desk merge nothing', `${/merge this one yourself: config §3 standing-merge is "ask", so desk merges nothing there/.test(list('alpha')[0]?.need ?? '')} ${list('alpha')[0]?.approves.length}`, 'true 0');
 world('alpha', [design(11, B, green)], { merge: 'yes' });
@@ -127,6 +132,40 @@ t('AC7 with no such PR open the desk scripts\' item is listed again', all('alpha
 }
 world('beta', null);
 t('with none open there is no item', list().length, 0);
+
+// ---- an approval carried over clean updates from the base, on a scratch origin that keeps the PR's head
+{
+  const origin = join(T, 'origin.git'), wt = join(T, 'pr'), state = join(T, 'carry-state');
+  const run = (dir, ...a) => { const r = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }); return { ok: r.status === 0, out: r.stdout.trim() }; };
+  const at = (...a) => run(wt, ...a), inRepo = (args) => run(wt, ...args);
+  mkdirSync(state);
+  spawnSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  spawnSync('git', ['init', '-q', '-b', 'main', wt]);
+  at('remote', 'add', 'origin', origin);
+  const write = (file, text) => { writeFileSync(join(wt, file), text); at('add', '-A'); at('commit', '-q', '-m', text); return at('rev-parse', 'HEAD').out; };
+  const push = () => { at('push', '-q', '-f', 'origin', 'main', 'pr:refs/pull/7/head'); return at('rev-parse', 'pr').out; };
+  const onMain = (file, text) => { at('checkout', '-q', 'main'); write(file, text); at('checkout', '-q', 'pr'); };
+  write('a', 'one'); at('checkout', '-q', '-b', 'pr');
+  const shown = write('b', 'the PR'); push();
+  const reset = () => { at('reset', '-q', '--hard', shown); approve(state, [{ pr: 7, head: shown, target: 'main' }], { open: [7] }); };
+  const kept = () => readApprovals(state)[7], to = (sha, target = 'main') => `${carry(state, 7, sha, target, inRepo)} ${kept().head === sha} ${kept().from ?? null}`;
+  reset();
+  t('AC5 an approval at the head it was given at has nothing to carry', to(shown), 'false true null');
+  onMain('c', 'main moved'); at('merge', '-q', '--no-edit', 'main'); const once = push();
+  t('AC5 a clean update from main carries it, keeping the head the person approved', to(once), `true true ${shown}`);
+  t('AC5 and it covers the new head, saying where it was given', covers(readApprovals(state), 7, once, 'main').why, `approved at ${shown.slice(0, 9)}, before only clean updates from main, into main`);
+  onMain('d', 'main moved again'); at('merge', '-q', '--no-edit', 'main'); const twice = push();
+  t('AC5 so does a second one', to(twice), `true true ${shown}`);
+  t('AC5 into another target it does not', to(once, 'feat/x'), `false false ${shown}`);
+  const own = write('b', 'the PR changed'); push();
+  t('AC5 a commit of the PR\'s own is asked again', to(own), `false false ${shown}`);
+  reset(); onMain('b', 'main took the same file'); at('merge', '-q', 'main'); const settled = write('b', 'settled by hand'); push();
+  t('AC5 and so is a merge that resolved a conflict', `${at('rev-list', '--parents', '-1', settled).out.split(' ').length} ${to(settled)}`, '3 false false null');
+  reset(); at('merge', '-q', '--no-commit', '--no-ff', 'main~1'); const slipped = write('e', 'slipped into the merge'); push();
+  t('AC5 and one that adds a change of its own', `${at('rev-list', '--parents', '-1', slipped).out.split(' ').length} ${to(slipped)}`, '3 false false null');
+  at('remote', 'set-url', 'origin', join(T, 'gone.git'));
+  t('AC5 with GitHub unread nothing is carried', to(once), 'false false null');
+}
 rmSync(join(stateOf('alpha'), 'templates.json'));
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
