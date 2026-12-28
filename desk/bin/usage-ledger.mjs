@@ -671,9 +671,10 @@ export function holdsStart(l, s) {
   return !(timeOf(s.at) < timeOf(l.started_at) - START_SLACK_MS || timeOf(s.at) > timeOf(l.ended_at) + START_SLACK_MS);
 }
 
-// A run's dollars, or null where they are not known. A Codex build's line written before runFacts read a
-// result event with no cost as unknown holds 0.
-export const runUsd = (l) => (Number.isFinite(l.usd) && !(l.runner === 'codex' && l.usd === 0) ? l.usd + (l.preflight_usd ?? 0) : null);
+// A run's dollars before its preflights, and with them, or null where they are not known. A Codex build's line
+// written before runFacts read a result event with no cost as unknown holds 0.
+const ownUsd = (l) => (Number.isFinite(l.usd) && !(l.runner === 'codex' && l.usd === 0) ? l.usd : null);
+export const runUsd = (l) => { const usd = ownUsd(l); return usd == null ? null : usd + (l.preflight_usd ?? 0); };
 
 // Each run's reading among ledger entries `entries`, by run: its latest line, whose place the use cache's
 // reading of it (tokens with no `usd` field) never takes.
@@ -1022,6 +1023,45 @@ export function reconcile({ lines, logs = new Map(), use = null, month = null, t
     }
   }
   return { ok: problems.length === 0, sessions, month: m, problems };
+}
+
+// The sessions the worker logs of shipments `rows` (shipments.mjs shippedRows) hold against those of ledger
+// lines `lines` (readLines'), matched by repo, ticket and session, in dollars before preflights. A ledger
+// session counts where a row holds it or it ended in the span a row's logs are counted over, so work on a
+// ticket that has not merged is on neither side. `unread` sessions have no dollars recorded, on either side for
+// one in both, and are left out of the dollars; `cloud` ones leave no worker log.
+//   -> { both: { sessions, unread, log_usd, ledger_usd, difference, differ, apart_usd },
+//        log_only: { sessions, unread, usd }, ledger_only: { sessions, unread, usd, cloud } }
+//   `difference` is the ledger's dollars less the logs', `differ` how many sessions are a cent or more apart
+//   and `apart_usd` what those add up to, whichever side is higher
+export function matchSessions(rows, lines) {
+  const logs = new Map(), held = new Map(), spans = new Map();
+  const put = (map, k, usd, cloud = false) => {
+    const had = map.get(k);
+    map.set(k, { usd: had ? known([had.usd, usd]) : usd, cloud });
+  };
+  for (const r of rows) {
+    const ticket = `${r.slug}\0${r.key}`;
+    for (const c of r.run_costs ?? []) put(logs, `${ticket}\0${c.session}`, c.usd);
+    if (r.counted) spans.set(ticket, [...(spans.get(ticket) ?? []), r.counted]);
+  }
+  for (const l of lines) {
+    const ticket = `${l.repo}\0${l.ticket}`, k = `${ticket}\0${l.session}`, at = timeOf(l.ended_at ?? l.at);
+    if (logs.has(k) || spans.get(ticket)?.some((s) => at >= timeOf(s.from) && !(at >= timeOf(s.until)))) put(held, k, ownUsd(l), l.location === 'cloud');
+  }
+  const cents = (list) => Math.round(sumOf(list) * 100) / 100;
+  const alone = (map, other) => {
+    const its = [...map].filter(([k]) => !other.has(k)).map(([, s]) => s);
+    const read = its.filter((s) => s.usd != null);
+    return { sessions: its.length, unread: its.length - read.length, usd: cents(read.map((s) => s.usd)), cloud: its.filter((s) => s.cloud).length };
+  };
+  const both = [...logs].filter(([k]) => held.has(k)).map(([k, s]) => ({ log: s.usd, ledger: held.get(k).usd }));
+  const read = both.filter((s) => s.log != null && s.ledger != null);
+  const apart = read.map((s) => Math.abs(s.ledger - s.log)).filter((d) => Math.round(d * 100) >= 1);
+  const [log_usd, ledger_usd] = [cents(read.map((s) => s.log)), cents(read.map((s) => s.ledger))];
+  const { cloud: _none, ...log_only } = alone(logs, held);
+  return { both: { sessions: both.length, unread: both.length - read.length, log_usd, ledger_usd, difference: cents([ledger_usd, -log_usd]), differ: apart.length, apart_usd: cents(apart) },
+    log_only, ledger_only: alone(held, logs) };
 }
 
 // The worker logs of queue `queue`'s batch by run, for reconcile.

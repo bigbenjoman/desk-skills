@@ -54,7 +54,7 @@ function pass(repo, tickets, { batch = null, mode = null, check = same, ...extra
     markFailed: (key) => rec.failed.push(key), envOutage: () => { rec.outages += 1; return false; }, logPreflight: () => 0,
     sayWait: (cause, line) => rec.waits.push([cause, line]),
     loginDirOf: () => null, checkLogin: () => ({ state: 'signed in' }), processRows: () => [], recordUnlessTalk: (key, wt, record) => record(), memHeld: () => null, freePort: async () => 3300, fixStarted: () => [],
-    recordRunning: (key, pairs) => { ctx.ranWith = pairs; return true; },
+    recordRunning: (key, pairs) => { (ctx.ranWith ??= {})[key] = pairs; return true; },
     spawnRefusal: (out) => (/\[spawn\] ticket=/.test(out) ? null : `spawn refused — ${out}`), leaseToWorker: () => {}, actedOn: () => {},
     runningKeys: new Set(), reviewKeys: new Set(), handoffMemHeld: new Map(), RESUME: { limit: 2 }, resumeRefusal: () => null, rebootReady: () => ({ why: null }), conflictHandle: null,
     ownedBrief: () => '', reviewRun: () => null, baselineBrief: () => '', triageBrief: () => '', handoffPr: () => null,
@@ -105,7 +105,8 @@ t('AC2 one item names the route, the reason, and each ticket with its batch',
   const wrote = ['session_id=sid-new', 'stage=0/9', 'last_round=null', 'port=3300', 'fix.started=now'];
   for (const [what, stage, rest] of [['resumed at a stage', '5', ['last_round={"stage":"5","at":"x"}']], ['from Stage 0, whose old round was moved aside', null, []]]) {
     const p = pass(newRepo(), [tk]);
-    p.ctx.ranWith = wrote;
+    // Another ticket's start, recorded running while this one's spawn was under way (pass/start-lane.mjs).
+    p.ctx.ranWith = { 'DS-4': wrote, 'DS-5': ['session_id=sid-other', 'handoff=null'] };
     const how = await spawnFailed(p.ctx, tk, `spawn refused — FAIL: ${REFUSED}`, { later: true, stage, tried: true, env: GO_ENV, pick: GO_PICK });
     const [cmd, key, ...set] = p.rec.q[0];
     t(`AC1 a start refused at its spawn goes back as it was, ${what}`, [how, p.rec.q.length, cmd, key, set, p.rec.failed],
