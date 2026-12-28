@@ -1257,10 +1257,24 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2073 AC3 the account the gate\'s line names has a clean verdict at the head: no review try, the check is to be re-run',
     j([passedCall([NAMED], [theirs, cleanOne])].map((c) => [c?.call, c?.why?.includes(`${BOT}'s latest verdict at its head ${HEAD.slice(0, 9)} lists no finding, deferral or gap: re-run the check`)])), j([['stuck', true]]));
   t('DS-2073 AC3 nor where §4 Gate reviewers names it', passedCall([early], [cleanOne], { more: { gateReviewers: BOT } })?.call, 'stuck');
-  const verdictKind = drive(snap([[tk(), pr([ok('tests'), red(GATE, '9')])]], { ...cfg, stateChecks: [{ name: GATE, kind: 'verdict' }], gateReviewers: BOT }), {
-    feedback: { decision: null, head: HEAD, verdict: null, review: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: [cleanOne] } } } } } },
-    reads: () => reads({ ctx: { ...cfg.gate, stateChecks: [{ name: GATE, kind: 'verdict' }] } }) });
-  t('DS-2073 AC3 nor on a gate that reads the verdict alone', callOf(verdictKind)?.call, 'stuck');
+  const verdictCall = (reviews, { t: tt = tk(), fb = {}, checks = [red(GATE, '9')], stateChecks = [{ name: GATE, kind: 'verdict' }], gateReviewers = BOT } = {}) => callOf(drive(snap([[tt, pr([ok('tests'), ...checks])]], { ...cfg, stateChecks, gateReviewers }), {
+    feedback: { decision: null, head: HEAD, verdict: null, review: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: reviews } } } } }, ...fb },
+    reads: () => reads({ ctx: { ...cfg.gate, stateChecks }, reads: { comments: () => [] } }) }));
+  t('DS-2073 AC3 nor on a gate that reads the verdict alone', verdictCall([cleanOne])?.call, 'stuck');
+  const quoted = [passedCall([NAMED], [theirs]), verdictCall([theirs])];
+  t('DS-2073 AC5 where that account\'s verdict has a finding, the fix try quotes it, on either kind of gate',
+    j(quoted.map((c) => [c?.fix?.kind, c?.fix?.findings?.map((x) => x.text.includes('src/a.ts:4')), c?.fix?.verdict?.includes('p2=1')])), j([['review', [true], true], ['review', [true], true]]));
+  t('DS-2073 AC5 its gaps go the same way', j([passedCall([NAMED], [gapReview]), verdictCall([gapReview])].map((c) => c?.fix?.gaps?.length)), j([2, 2]));
+  const deferring = review(BOT, {}, ['Deferred: the retry cap is left for a later change'], { at: 2 });
+  deferring.body = deferring.body.replace('deferred=0', 'deferred=1');
+  const deferral = [passedCall([NAMED], [deferring]), verdictCall([deferring])];
+  t('DS-2073 AC5 a deferral alone goes as that review\'s feedback, quoting it', j(deferral.map((c) => [c?.fix?.kind, c?.fix?.external?.login, c?.fix?.threads?.some((x) => x.text.includes('the retry cap is left'))])), j([['feedback', BOT, true], ['feedback', BOT, true]]));
+  const posted = tk({ verdict_heads: [{ pr: 697, head: HEAD }] });
+  t('DS-2073 AC5 nor does desk\'s own verdict, recorded at the head, keep it from its try', j([passedCall([NAMED], [mine, theirs], { t: posted, fb: { verdict: HEAD } }), verdictCall([mine, theirs], { t: posted, fb: { verdict: HEAD } })].map((c) => c?.fix?.kind)), j(['review', 'review']));
+  const ownP1 = { verdict: null, review: { id: 'R', verdict: { p0: '0', p1: '1', p2: '0' }, body: '### P1 (1)\n- `src/own.ts:7` never ends' } };
+  t('DS-2073 AC8 a clean verdict of theirs hides no finding of desk\'s own review at the head', passedCall([NAMED], [cleanOne], { fb: ownP1 })?.fix?.findings?.[0]?.text.includes('src/own.ts:7'), true);
+  const SECOND = 'Desk review', two = (line, kind) => verdictCall([cleanOne], { gateReviewers: null, checks: [{ ...red(GATE, '9'), errors: [NAMED] }, { ...red(SECOND, '8'), errors: [line] }], stateChecks: [{ name: GATE, kind: 'approval' }, { name: SECOND, kind }] });
+  t('DS-2073 AC8 nor does it stop the review another red gate still wants', j([two(NAMED.replace(BOT, 'ben'), 'approval'), two('', 'verdict')].map((c) => c?.fix?.kind)), j(['rereview', 'rereview']));
   t('DS-2073 AC4 a clean verdict of an older head stops no review try', passedCall([NAMED], [review(BOT, {}, [], { sha: OLD })])?.fix?.kind, 'rereview');
   t('DS-2073 a clean verdict from an account the gate does not name stops none', passedCall([NAMED], [review('mallory', {}, [], { at: 3 })])?.fix?.kind, 'rereview');
   t('DS-2073 AC3 a review without a marker that its account followed with a clean verdict gets no fix try', callOf(run([FINDING], [plainBody, cleanOne]))?.call, 'stuck');

@@ -2944,14 +2944,15 @@ function headVerdict({ head, posts }, phrase) {
     const { body, state } = posts[i];
     const m = markerOf(body);
     if (m) return from(i, head.startsWith(m.sha) && nothingToWork(m));
-    if (approval != null) continue;
+    if (approval) continue;
     if (state === 'CHANGES_REQUESTED') return from(i, false);
     if (!body) continue;
-    if (cleanApprovalText(body) || !bodyFeedback(body, phrase)) return from(i, true);
-    if (state !== 'APPROVED' || !findingless(body) || leftOver(body).length) return from(i, false);
-    approval = i;
+    if (!bodyFeedback(body, phrase)) return from(i, true);
+    const approved = cleanApprovalText(body);
+    if (!approved && (state !== 'APPROVED' || !findingless(body) || leftOver(body).length)) return from(i, false);
+    approval = from(i, approved);
   }
-  return approval == null ? null : from(approval, false);
+  return approval;
 }
 // The clauses a clean approval is made of: "Approved" or "Approved by <name>" alone; a no-findings
 // statement and nothing else; and a signature ("— PullBot"). Each clause is read after any emoji or bullet
@@ -3005,6 +3006,9 @@ function bodyItems(text, login) {
   const items = found.map((x) => { const line = x.text.replace(/^[-*]\s+/, ''); return item(line.startsWith(x.sev) ? line : `${x.sev}: ${line}`); });
   return [...items, whole];
 }
+// The feedback try for what `review` ({ login, body }), the verdict at the head that the red check `check`
+// reads, leaves open: its body quoted, as externalTry quotes an outside reviewer's.
+export const reviewerFeedback = (t, { pr, head, check, review }) => feedbackFix(t, { pr, head, decision: null, threads: bodyItems(review.body, review.login), external: { login: review.login, check } });
 
 // A ready PR red on a §4 State check of kind external, which reads an outside reviewer's review: that
 // reviewer's to clear, so desk posts no review for it, and its review feedback goes ahead of desk's own

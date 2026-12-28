@@ -82,16 +82,23 @@ const workedAt = (t, head) => [t.fix?.finished ? t.fix : null, ...(t.fix_tries ?
 const clean = (v, head) => verdictAt(v, head, markerClean(v)).clean;
 // The accounts a gate reads: the one its line names, else §4 Gate reviewers'; [] where neither says.
 const readBy = (gate, reviewers) => { const named = reviewFrom(gate.line); return named ? [named] : String(reviewers ?? '').split(',').map((x) => x.trim()).filter(Boolean); };
-// The stuck call where the red review gate of `s` that reads the verdict at the head already has a clean one
-// there from an account it reads that is not desk's (nothingToWork: no finding, deferral or gap), so its runs
-// ended before that review and no review try is owed; else null. gate: { required, advisory, stateChecks }.
-export function reviewerPassed(s, gate, { head, reviews, handle, reviewers = null }) {
-  const verdictRed = stateFailing(evaluateGate(s.checks ?? [], gate).failing, gate.stateChecks).find((x) => x.kind === 'verdict');
-  const red = staleGate(s, gate) ?? (verdictRed ? { name: verdictRed.name, line: '' } : null);
-  const who = red ? readBy(red, reviewers).filter((l) => !loginIn(l, handle)) : [];
-  const theirs = who.length ? verdictsAt(reviews, head).findLast((x) => loginIn(x.login, who)) : null;
-  if (!nothingToWork(theirs?.verdict)) return null;
-  return { call: 'stuck', act: 'checks', why: `its "${red.name}" check is red though ${theirs.login}'s latest verdict at its head ${short(head)} lists no finding, deferral or gap: re-run the check if its run started before that review` };
+// What the red review gates of `s` that want a verdict at the head (a stale line's, a verdict check's) have
+// there, each gate's `review` being the latest verdict of the accounts it reads, or null where that is desk's
+// own or none: { open, passed }. `open`: the first gate ({ name, line, review }) whose review leaves a finding,
+// deferral or gap (nothingToWork), or null. `passed`: the stuck call where every one's is clean, so their runs
+// ended before those reviews and no review try is owed; null where one is not, or another gate counts
+// findings (countedGate). gate: { required, advisory, stateChecks }.
+export function reviewerVerdicts(s, gate, { head, reviews, handle, reviewers = null }) {
+  const at = verdictsAt(reviews, head);
+  const verdictRed = stateFailing(evaluateGate(s.checks ?? [], gate).failing, gate.stateChecks).filter((x) => x.kind === 'verdict');
+  const gates = [...staleLines(redLines(s, gate)), ...verdictRed.map(({ name }) => ({ name, line: '' }))].map((x) => {
+    const latest = at.findLast((r) => loginIn(r.login, readBy(x, reviewers)));
+    return { ...x, review: latest && !loginIn(latest.login, handle) ? latest : null };
+  });
+  const open = gates.find((x) => x.review && !nothingToWork(x.review.verdict)) ?? null;
+  if (!gates.length || countedGate(s, gate) || !gates.every((x) => nothingToWork(x.review?.verdict))) return { open, passed: null };
+  const [{ name, review }] = gates;
+  return { open, passed: { call: 'stuck', act: 'checks', why: `its "${name}" check is red though ${review.login}'s latest verdict at its head ${short(head)} lists no finding, deferral or gap: re-run the check if its run started before that review` } };
 }
 // The stuck call for a gate (`gate`, countedGate's or staleGate's) that reads only another account's review
 // while desk's own verdict at the head is clean, or null. That account is the one the gate's line names, else

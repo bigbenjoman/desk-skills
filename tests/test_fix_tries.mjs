@@ -1645,6 +1645,8 @@ t('DS-1711 cleanApprovalText reads no refusal or request in prose as a clean app
     ['p0=0 p1=0 p2=0 deferred=0 gaps=1', '### Requirement gaps\n- AC2 has no test'],
   ].map(([counts, line]) => { const c = at(red2, [clean, dirty(counts, line), approval]); return c?.call === 'requeue' && fixBrief(tk({ fix: c.fix })).includes(line.split('\n').at(-1).replace('- [ ] ', '')) && !fixBrief(tk({ fix: c.fix })).includes('Every criterion holds'); });
   t('DS-2073 AC5 AC6 a finding, a deferral or a gap still gets its try, whose brief quotes that verdict and not the approval after it', quotes.join(), 'true,true,true');
+  const bare = (body) => at(red2, [dirty('p0=0 p1=1 p2=0 deferred=0 gaps=0', '- [ ] **P1** `src/a.ts:3` drops the row'), bot(HEAD, body, 'APPROVED', 'R5')], [thread('T3', 'R4', 'P1 drops the row')]);
+  t('DS-2073 AC5 a bare approval after that verdict hides neither its finding nor its thread', ['Approved.', 'Approved by PullBot'].map((x) => { const c = bare(x); return `${c?.call} ${c?.fix?.threads?.some((y) => y.id === 'T3')} ${c?.fix?.threads?.some((y) => y.whole)}`; }).join(), 'requeue true true,requeue true true');
   t('DS-2073 AC5 counts written in words name a deferral or a gap too', ['p0=0 p1=0 p2=0 deferred=1 gaps=0', 'P0: 0, P1: 0, P2: 0. Requirement gaps (2)', 'p0=0 p1=0 p2=0 deferred=0 gaps=0'].map((x) => bodyFeedback(x)).join(), 'true,true,false');
   const since = at(red2, [was, clean, bot(HEAD, '', 'COMMENTED', 'R5')], [oldThread, { ...thread('T2', 'R5', 'P1 loses the cursor'), path: 'src/b.ts' }]);
   t('DS-2073 a thread the reviewer began after its clean verdict is still worked, alone', since?.fix?.threads.map((x) => x.id).join(), 'T2');
