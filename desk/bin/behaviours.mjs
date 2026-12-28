@@ -46,6 +46,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'the first review after a resolved conflict on a PR that had reviewed clean may carry its P2s into the PR body, so a conflict does not cost a second full round of small fixes; turn it off to fix or split every P2 of that round 1' },
   { name: 'cloud-auto-mode', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
     what: 'a cloud session starts with --permission-mode auto, so it runs in Auto rather than Accept edits; turn it off to start them in the default mode' },
+  { name: 'fix-shared-cause', where: 'repo', shipped: '2026-12-27', default: 'on', isNew: false,
+    what: 'a PR\'s second automatic review repair, where it and the one before both quote a P0 or P1 in one file, is asked for the cause they share, where else it occurs and what test would cover it; turn it off for the brief without that' },
   { name: 'fix-try-wake', where: 'repo', shipped: '2026-12-27', default: 'on', isNew: false,
     what: 'a pass that ends with a fix try waiting for a worker wakes its own batch at once; turn it off to leave the try to the next timed pass' },
   // opt-in: 2026-12-09 desk (DS-1463): its go runs the repo's production promotion, which each repo opts into itself, so no channel turns it on

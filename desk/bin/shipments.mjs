@@ -12,6 +12,7 @@
 import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { onOpenPr, readQueue, reworked, shippedElsewhereOf } from './batch-state.mjs';
+import { FOLLOW_DAYS } from './before-levers.mjs';
 import { ranInCloud } from './cloud-worker.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { slugOf } from './desk-env.mjs';
@@ -174,8 +175,7 @@ const withEarlier = (row, more) => more.reduce((r, m) => ({
   preflight_cost: r.preflight_cost + m.preflight_cost, run_costs: [...m.run_costs, ...r.run_costs], cost_split: addSplits([m.cost_split, r.cost_split]),
 }), row);
 
-// How long after an admission its spend is followed, and how many finished weeks of admissions are.
-export const FOLLOW_DAYS = 7;
+// How many finished weeks of admissions have their spend followed.
 export const FOLLOWED_WEEKS = 6;
 const followedFrom = (now) => now - ((FOLLOWED_WEEKS + 1) * 7 + 1) * DAY_MS;
 
@@ -198,12 +198,13 @@ function endOf({ t, own }, merges, at, until, stateBy) {
 // Every shipment of repo `slug`'s `batches` in the EVIDENCE_KEEP_DAYS before `now`, as its per-ticket row
 // (phase0-report.mjs ticketRow) with its `pr` and the span its logs are `counted` over, and the row of each red base's repair admitted then that ran and
 // has not merged, `merged_at` null, whose spend counts. `admissions` is how often the tickets it holds were
-// admitted, a repair left out. Each row is kept in `memo` (phase0-report.mjs keptRow).
+// admitted, a repair left out, and `admitted` every admission made then, merged or not, a repair's left out too.
+// Each row is kept in `memo` (phase0-report.mjs keptRow).
 // `followed` is each admission since followedFrom, merged or not, with its known spend in the FOLLOW_DAYS after
 // it, or up to the ticket's next admission: a run counts when it ends, and `cost_complete` is false where one
 // started in that time is not in the spend. `tickets` is every ticket the queues hold.
-//   -> { rows, admissions, followed: [{ key, at, end (endOf's), repair, cost, cost_complete }], tickets: [key],
-//        gaps: [{ key, pr, merged_at, why }] newest first, errors }
+//   -> { rows, admissions, admitted: [{ key, at }], followed: [{ key, at, end (endOf's), repair, cost, cost_complete }],
+//        tickets: [key], gaps: [{ key, pr, merged_at, why }] newest first, errors }
 export function shippedRows(slug, batches, now, memo) {
   const inWindow = (at) => at >= now - EVIDENCE_KEEP_DAYS * DAY_MS && at < now;
   const { copies, stages, errors } = readBatches(batches);
@@ -234,6 +235,7 @@ export function shippedRows(slug, batches, now, memo) {
   };
   const rows = [];
   const gaps = [];
+  const everyAdmission = [];
   const toFollow = [];
   const follow = (key, mine, merges, at, next) => {
     const until = Math.min(next ?? Infinity, at + FOLLOW_DAYS * DAY_MS);
@@ -251,6 +253,7 @@ export function shippedRows(slug, batches, now, memo) {
   for (const key of new Set([...copies.keys(), ...stages.keys()])) {
     const mine = copies.get(key) ?? [];
     const admitted = ordered(mine.flatMap((c) => admittedTimes(c.t, ledger.joinedAt)));
+    if (mine.length && !isBaseRedRepair(mine[0].t)) everyAdmission.push(...admitted.filter(inWindow).map((at) => ({ key, at: iso(at) })));
     const { merges, undated } = mergesFor(key, mine, stages.get(key) ?? [], ledger, slug);
     if (!merges.length && mine.length && isBaseRedRepair(mine[0].t) && inWindow(ms(mine[0].t.added_at))) {
       const row = rowIn(mine[0], mine[0].t, '|unmerged');
@@ -283,5 +286,5 @@ export function shippedRows(slug, batches, now, memo) {
   gaps.sort((a, b) => (b.merged_at ?? '').localeCompare(a.merged_at ?? '') || a.key.localeCompare(b.key));
   // After every shipment's row is read, as most admissions' spend is one of those.
   const followed = toFollow.map((x) => follow(...x));
-  return { rows, admissions, followed, tickets: [...copies.keys()], gaps, errors };
+  return { rows, admissions, admitted: everyAdmission, followed, tickets: [...copies.keys()], gaps, errors };
 }

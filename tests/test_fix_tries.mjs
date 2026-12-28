@@ -2695,6 +2695,44 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1777 AC3 a ready PR with no driver to re-run it: the pass re-runs it after the delay', `${readyOwn?.call} ${readyOwn?.ready}`, 'rerun true');
 }
 
+// A second review fix in the file the last one was sent for is asked for the shared cause.
+{
+  const on = { sharedCause: true };
+  const p1 = (text, sev = 'P1') => ({ sev, text });
+  const first = { try: 1, head: 'b'.repeat(40), kind: 'review', at: '2026-12-20T10:00:00Z', findings: [p1('`src/pay.ts:12` the refund skips a held order')] };
+  const second = { try: 2, of: 4, pr: 702, head: HEAD, kind: 'review', at: '2026-12-20T14:00:00Z', findings: [p1('**`src/pay.ts:80`** the credit skips a held order', 'P0'), p1('src/tax.ts:4 rate rounded twice')] };
+  // The pass appends the open try to fix_tries before its worker starts.
+  const at2 = (o = {}, before = [first]) => { const fix = { ...second, ...o }; return tk({ fix, fix_tries: [...before, fix] }); };
+  const heading = '### The last repair was in the same file';
+  const same = (t0) => fixBrief(t0, null, on) === fixBrief(t0);
+  const brief = fixBrief(at2(), null, on);
+  t('DS-2057 AC1 the brief quotes both findings, by file', brief.includes('`src/pay.ts`:\n\n- last repair: P1: `src/pay.ts:12` the refund skips a held order\n- this repair: P0: **`src/pay.ts:80`** the credit skips a held order\n'), true);
+  t('DS-2057 AC1 and asks for the cause, where else it occurs and the test', ['Do they share a cause?', 'Where else does that cause occur', 'What test would cover it?', 'fix the cause and every case of it you found'].every((s) => brief.includes(s)), true);
+  t('DS-2057 AC1 a finding in a file only this repair names is not quoted as shared', brief.includes('this repair: P1: src/tax.ts:4'), false);
+  t('DS-2057 AC1 the rest of the brief is as before', brief.replace(brief.slice(brief.indexOf(heading), brief.indexOf('Its P2 findings')), ''), fixBrief(at2()));
+  t('DS-2057 AC1 a try read before fix_tries holds it gets the same brief', fixBrief(tk({ fix: second, fix_tries: [first] }), null, on), brief);
+  t('DS-2057 AC1 a repair withdrawn or given back between them is not one', ['withdrawn', 'refunded'].map((k) => fixBrief(at2({}, [first, { ...first, head: 'c'.repeat(40), at: '2026-12-20T11:00:00Z', findings: [], [k]: 'x' }]), null, on) === brief).join(), 'true,true');
+  t('DS-2057 AC1 negative: a last repair withdrawn or given back leaves this one the first', ['withdrawn', 'refunded'].map((k) => same(at2({}, [{ ...first, [k]: 'x' }]))).join(), 'true,true');
+  t('DS-2057 AC1 an interrupted worker\'s next brief asks it too', fixBrief(at2({ left_dirty: ['src/pay.ts'] }), null, on).includes(heading), true);
+  t('DS-2057 AC2 findings in different files leave the brief as it was', same(at2({ findings: [p1('src/tax.ts:4 rate rounded twice')] })), true);
+  t('DS-2057 AC2 so does a file of the same name in another folder', same(at2({ findings: [p1('lib/src/pay.ts:80 x')] })), true);
+  t('DS-2057 AC2 so does a P2 in the same file', same(at2({ findings: [p1('src/pay.ts:80 unused export', 'P2')] })), true);
+  t('DS-2057 AC3 a first repair is as it was', same(at2({}, [])), true);
+  t('DS-2057 AC3 so is one after only a checks repair', same(at2({}, [{ try: 1, head: 'b'.repeat(40), kind: 'checks', at: '2026-12-20T09:00:00Z', checks: ['tests'] }])), true);
+  t('DS-2057 AC3 so is a repair the person sent, and one after only theirs', [same(at2({ person: true })), same(at2({}, [{ ...first, person: true }]))].join(), 'true,true');
+  t('DS-2057 AC3 so are a checks repair and an instruction', [c2.fix, { kind: 'instruction', pr: 702, head: HEAD, answer: 'src/pay.ts:80 do it' }].map((fix) => same(tk({ fix, fix_tries: [first] }))).join(), 'true,true');
+  t('DS-2057 AC1 a third repair is not the second', same(at2({ try: 3 }, [first, { ...second, head: 'c'.repeat(40), at: '2026-12-20T12:00:00Z' }])), true);
+  const ticket = at2(), was = JSON.stringify(ticket);
+  FIX_TRIES_MOD.fixBrief(ticket, null, on);
+  t('DS-2057 AC4 the brief records nothing on the ticket, so its head is checked and reviewed as before', JSON.stringify(ticket), was);
+  t('DS-2057 AC6 only off is off', ['off', ' Off ', 'on', '', null, undefined, 'maybe'].map(FIX_TRIES_MOD.sharedCauseOn).join(), 'false,false,true,true,true,true,true');
+  const cause = FIX_TRIES_MOD.sharedCauseBrief(at2());
+  const cloud = (o) => cloudFixMsg({ pr: 702, branch: 'b', fix: second, ...o });
+  t('DS-2057 AC1 a cloud session\'s message asks it too', cloud({ cause }).includes(cause.join('\n').trim()), true);
+  t('DS-2057 AC6 with none it is that message without the section', cloud(), cloud({ cause }).replace(`\n\n${cause.slice(0, -1).join('\n')}`, ''));
+  t('DS-2057 AC6 and does not name it', cloud().includes(heading), false);
+}
+
 {
   const { asked, uncoded } = actCodes();
   t('every call above that puts a PR to the person carries an act code the unblock map knows', JSON.stringify([asked > 0, uncoded]), JSON.stringify([true, []]));

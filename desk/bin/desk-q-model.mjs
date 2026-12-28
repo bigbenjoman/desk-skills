@@ -59,6 +59,7 @@ import {
   mergeAfterKinds,
   repoBatchKeys,
 } from './batches.mjs';
+import { sideOf } from './before-levers.mjs';
 import { billRows } from './bills-rows.mjs';
 import {
   CAP_HOLDS,
@@ -444,6 +445,10 @@ import {
   outsideStatus,
   outsideWait,
 } from './outside-blocker.mjs';
+import {
+  changeRange,
+  changeWords,
+} from './page-words.mjs';
 import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
@@ -3271,6 +3276,18 @@ const LEVERS_ARROW = ' ↗';
 const agoShort = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // What stops the page updating, in words: build.json's failure, else a page built with a broken line.
 export const leversFault = (p) => p.failed?.where ?? (p.view?.line?.state === 'broken' ? whereOf(p.view.line.error, p.view.repos) : null);
+// The Levers line's headline, from the view's comparison with before levers (before-levers.mjs compareCost):
+// what a ticket costs since against before with its 90% interval, coloured only where the whole interval is on
+// one side, or why there is no comparison. `named` says whose it is (the view's `compared_named`).
+function comparedRuns(c, named) {
+  if (!c) return [['○ Levers no cost comparison yet', GREY]];
+  if (c.state === 'maturing') return [['○ Levers cost comparison maturing', GREY]];
+  if (c.state !== 'ready') return [['○ Levers too few tickets to compare cost', GREY]];
+  const words = (x) => changeWords(x, 'cheaper', 'dearer');
+  const text = c.ratio >= 2 ? `cost ${words(c.ratio)} as much per ticket` : `${words(c.ratio)}${words(c.ratio) === 'the same' ? ' cost' : ''} per ticket`;
+  const [mark, sgr] = { over: ['▲', WARN], under: ['▼', STATE_SGR.running], same: ['○', GREY] }[sideOf(c)];
+  return [[`${mark} Levers ${text}${named ? ` in ${c.repo}` : ''}`, sgr], [` (90%: ${changeRange(c.lo90, c.hi90, 'cheaper', 'dearer')})`, GREY]];
+}
 // With `personHeld` (a shown repo's passes run but the person using this computer holds them), a stale
 // page says nothing of the supervisor: the passes show it running, and the repo's note says what holds it.
 /** @param {any} p @param {number} now @param {number | null} [width] @param {{ personHeld?: boolean, origin?: string | null }} [opts] */
@@ -3291,13 +3308,11 @@ function leversLine(p, now, width = null, { personHeld: held = false, origin } =
       segs = [['○ Levers not running yet', GREY], BAR, ...fig('repos on auto ', `${l.on_auto} of ${l.repos}`),
         ...[...byLever].flatMap(([lever, repos]) => [[' · ', GREY], [`${lever} pinned in `, GREY], [repos.join(', '), BOLD]]), ...needs];
     } else if (l.state === 'early') {
-      segs = [['○ Levers too early to say', GREY], BAR, ...fig('testing ', l.testing),
+      segs = [...(l.compared ? comparedRuns(l.compared, l.compared_named) : [['○ Levers too early to say', GREY]]), BAR, ...fig('testing ', l.testing),
         ...(l.smaller_arm ? [[' · ', GREY], ...fig('smaller arm ', `${l.smaller_arm.n} of ${l.smaller_arm.min}`), [' tickets', GREY]] : []), ...needs];
     } else {
-      const pct = l.cheaper_pct;
-      const head = pct == null ? ['○ Levers no cost figure yet', GREY]
-        : pct >= 0 ? [`▼ Levers ${pct.toFixed(1)}% cheaper per ticket`, STATE_SGR.running] : [`▲ Levers ${(-pct).toFixed(1)}% dearer per ticket`, WARN];
-      segs = [head, BAR, ...fig('kept ', l.kept), [' · ', GREY], ...fig('testing ', l.testing), ...needs];
+      // What needs you goes ahead of the counts, so a narrow screen cuts those first.
+      segs = [...comparedRuns(l.compared, l.compared_named), BAR, ...needs.slice(1), ...(needs.length ? [[' · ', GREY]] : []), ...fig('kept ', l.kept), [' · ', GREY], ...fig('testing ', l.testing)];
     }
     // The week's cloud sessions whose usage was never collected (levers-view.mjs cloudCapture).
     const cc = p.view.panels?.data_quality?.cloud_capture;
