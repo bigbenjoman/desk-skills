@@ -10,7 +10,7 @@ import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDu
 import { noteRefused, refusedSince } from '../desk/bin/health.mjs';
 import { forgetParsed } from '../desk/bin/parse-cache.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
-import { decideFollowSessions, followSessions } from '../desk/bin/pass/follow-session.mjs';
+import { decideFollowSessions, followSessions, sessionWanted } from '../desk/bin/pass/follow-session.mjs';
 import { checkWait, decideFollowWaits, waitsOnPass } from '../desk/bin/pass/follow-waits.mjs';
 import { followHold, waitCond } from '../desk/bin/follow-waits.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
@@ -493,6 +493,11 @@ t('the timeout is a quarter of an hour', FOLLOW_TIMEOUT_MS, 15 * 60 * 1000);
   })(), '[["start","B"]]');
   t('DS-2030 AC6 none while one runs in the repo, whichever batch started it', does([tk('A')], { busy: 'Z-1' }), j([{ type: 'wait', key: 'A', why: 'one is running for Z-1' }]));
   t('DS-2030 AC6 none while the tickets have every slot', does([tk('A')], { room: 'no room' }), j([{ type: 'wait', key: 'A', why: 'no room' }]));
+  {
+    const wants = (tickets, opts) => sessionWanted(Object.fromEntries(tickets.map((x) => [x.key, x])), () => s(tickets, opts), T);
+    t('DS-2030 AC1 a step owed a session asks the pass for a slot, and one owed none does not',
+      j([wants([tk('A')]), wants([tk('A')], { sessions: false }), wants([tk('A', { follow_run: run() })]), sessionWanted({ A: merged('A') }, () => { throw new Error('read'); }, T)]), '[true,false,false,false]');
+  }
   t('DS-2030 AC5 AC8 none for a step typed person, nor where no session may run', j([does([tk('A', { follow_on: [{ ...SESSION, type: 'person' }] })]), does([tk('A')], { sessions: false })]), '["[]","[]"]');
   t('DS-2030 a step owed a session keeps the batch from idling, and only where one may run', j([followAwaits(s([tk('A')])), followAwaits(s([tk('A')], { sessions: false }))]), '[true,false]');
   {

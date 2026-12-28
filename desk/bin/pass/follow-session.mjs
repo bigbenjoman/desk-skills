@@ -13,6 +13,12 @@ const sessionsOwed = (s) => Object.values(s.tickets).filter((t) => !t.follow_run
   .flatMap((t) => owedOf(s, t).filter((x) => followKind(x, s.labels, { sessions: s.sessions }) === 'session').map((step) => ({ key: t.key, step })))
   .sort((a, b) => s.out.get(a.key) - s.out.get(b.key));
 
+// Whether a session is owed and none runs in the repo, so the pass's slot count asks for its one slot, as it
+// does for a due blind audit: slots are counted only as far as something wants them. `snapshot()` is
+// pass/follow-steps.mjs's, taken only where some ticket has a marked step.
+export const sessionWanted = (tickets, snapshot, repoState) => Object.values(tickets).some((t) => t.merged_at && !t.follow_on_done && t.follow_on?.some?.((x) => x.session))
+  && sessionsOwed(snapshot()).length > 0 && !sessionRunning(repoState);
+
 // The snapshot is pass/follow-steps.mjs's, with
 //   busy   () -> the key of the ticket whose session is running in the repo, or null
 //   room   () -> why no worker slot is free for one, or null

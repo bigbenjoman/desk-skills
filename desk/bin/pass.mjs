@@ -839,6 +839,7 @@ import { recordFollow as recordRun } from './pass/follow-record.mjs';
 import {
   clearSession,
   followSessions,
+  sessionWanted,
 } from './pass/follow-session.mjs';
 import {
   decideFollowSteps,
@@ -5993,9 +5994,10 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
 // number, where this pass could start it; runAudits defers it under pacing rather than starting it.
 // Audits and shadow reviews start on the login reviewPick gives, whose account another computer may own.
 const REVIEW_POOL = poolNow(CTX, REPO_SUB.go || REPO_SUB.codex ? OWN_LOGIN : REPO_LOGIN);
+// So does a follow step owed a desk session (pass/follow-session.mjs), which starts where an audit leaves room.
 const auditDue = !DRY && REPO_SLUG != null && !REVIEW_POOL && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !CHAIN && !ENV_HOLD && !HEALTH.budgetHold && !TIMED.hold
   && running.length + (baseFixHolds(fresh.base_fix) ? 1 : 0) < concurrency
-  && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
+  && ((() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })() || sessionWanted(fresh.tickets, followSnapshot, E.repoStateOf(STATE)));
 // Whether the person is using this computer, which lowers the local cap to person-use-floor and sends
 // cloud-able tickets only to the cloud, and its load against the machine profile's load-limit-per-core,
 // which holds every new local worker while one runs here (pass/computer-run.mjs).
@@ -8736,8 +8738,9 @@ const recordFollow = (a, results, cost = null) => recordRun(a, results, {
   comment: (n, body) => shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', body]),
 });
 // The keys of queue `qx`'s tickets whose code is out, to when it went out, in ms.
-const followOut = (qx) => new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at)));
-const followSnapshot = () => {
+function followOut(qx) { return new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at))); }
+// Declared as a function, as the slots section reads it before this point.
+function followSnapshot() {
   const qx = queue();
   return {
     tickets: qx.tickets, now: Date.now(), labels: E.personStepLabels(), out: followOut(qx), sessions: sessionsOn(headlessPerm),
@@ -8745,7 +8748,7 @@ const followSnapshot = () => {
     held: new Set(Object.values(qx.tickets).filter((t) => followOnPending(t) && outAt(qx, t)).flatMap((t) => ['merge', 'main']
       .filter((g) => t.follow_on.some((s) => (s.after ?? 'merge') === g && followGateHeld(E.repoSlug(), qx, t, s))).map((g) => `${t.key}:${g}`))),
   };
-};
+}
 // First the conditions steps wait on (pass/follow-waits.mjs), so one that holds makes its step due below.
 runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
