@@ -4,22 +4,31 @@
 // settle, not each PR's. done records nothing: the item goes once desk may re-run them or none is held.
 import { readAsks } from './asks.mjs';
 import { prStatusOf } from './batch-state.mjs';
+import { heldFile } from './build-memo.mjs';
 import { repoClassKey, repoClassPerm } from './desk-env.mjs';
 import {
   WARN,
   prNeed,
 } from './desk-q-model.mjs';
-import { heldByOutage } from './fix-tries.mjs';
+import {
+  OUTAGE_HOLD_FILE,
+  heldByOutage,
+  outageHoldAt,
+} from './fix-tries.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { standingDir } from './needs-you-shared.mjs';
+import { join } from 'node:path';
 
 // The ask that settles that row (narrowed-rows.mjs), as needs-you.mjs words and answers it.
 export { OPTION_SAYS, answerNarrowed } from './narrowed-rows.mjs';
 
 export const OUTAGE_HOLD = 'outage-hold';
 
-// A PR red only on checks an outage holds while config §3 lets the pass re-run none (desk-q-model.mjs
-// holdContext `outageHold`), as prNeed's `merging`: the row holds it, so it is no step of its own. Else null.
+// The checks an outage holds in batch `r`, which desk-q-model.mjs holdContext reads as `outageHold` only where
+// config §3 lets the pass re-run none, or null with no state folder.
+export const outageHoldOf = (r) => (r.stateDir ? heldFile(['outage hold', r.stateDir], () => outageHoldAt(join(r.stateDir, OUTAGE_HOLD_FILE))) : null);
+
+// A PR red only on checks an outage holds while config §3 lets the pass re-run none (`ctx.outageHold`), as prNeed's `merging`: the row holds it, so it is no step of its own. Else null.
 export function outageHeld(ctx, ps, red, merging) {
   const h = ctx.outageHold && heldByOutage(ctx.outageHold, ps?.pr, ps?.head, red);
   return h && { ...merging([`${h.names.join(', ')} red in a platform outage`, WARN], [' · held while config §3 lets desk re-run nothing, one item for the repo', null]), on: OUTAGE_HOLD, names: h.names, since: h.since };

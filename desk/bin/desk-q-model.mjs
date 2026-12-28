@@ -320,7 +320,6 @@ import * as Endpoints from './endpoint-subscriptions.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
-  OUTAGE_HOLD_FILE,
   PROGRESS_CEILING,
   RERUNS_MAX,
   RERUN_COOLDOWN_S,
@@ -329,7 +328,6 @@ import {
   conflictTriesMade,
   fixTriesLeft,
   noRerunAt,
-  outageHoldAt,
   personCall,
   prInConflict,
   repoGate,
@@ -436,7 +434,7 @@ import {
 import * as MS from './merge-stages.mjs';
 import { loginNote } from './move-handoff.mjs';
 import { andList } from './needs-you-contract.mjs';
-import { outageHeld } from './needs-you-outage.mjs';
+import * as OH from './needs-you-outage.mjs';
 import {
   TEXT_ACTIONS,
   followCheckText,
@@ -805,9 +803,6 @@ export function holdContext(r) {
   // The merge driver reruns a red check only where §3 ci-rerun is yes, and a fix try waits for those reruns.
   let reruns = false;
   try { reruns = repoClassPerm(r.slug, 'ci-rerun') === 'yes'; } catch { /* a row that cannot be read is no */ }
-  // The checks a platform outage holds, read only where the pass may re-run none of them: each PR red on
-  // nothing else then waits on that §3 row (needs-you-outage.mjs), not on a step of its own.
-  const outageHold = reruns || !r.stateDir ? null : heldFile(['outage hold', r.stateDir], () => outageHoldAt(join(r.stateDir, OUTAGE_HOLD_FILE)));
   // The pass syncs a batch base behind the default branch only where §3 batch-base-push is yes (or
   // standing-base-push, where set).
   let basePush = 'no';
@@ -842,7 +837,7 @@ export function holdContext(r) {
   // What holds PR `pr` for the repo's shadow review (shadow-review.mjs holdOf), the file read once.
   let shadow;
   const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
-  return { levers: gate.levers, afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, outageHold, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t) => (r.ctx ? OW.needsOwner(r, t) : null), mergeOwner: (t) => SO.mergeTaker(r.slug, t, triageOf(r, t.key)), answeredStep: (t, w) => SO.answeredStep(r.slug, t, triageOf(r, t.key), w), besideStep: (t, w) => SO.besideStep(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: gate.required, advisory: gate.advisory, uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: gate.levers, afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, outageHold: reruns ? null : OH.outageHoldOf(r), rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t) => (r.ctx ? OW.needsOwner(r, t) : null), mergeOwner: (t) => SO.mergeTaker(r.slug, t, triageOf(r, t.key)), answeredStep: (t, w) => SO.answeredStep(r.slug, t, triageOf(r, t.key), w), besideStep: (t, w) => SO.besideStep(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: gate.required, advisory: gate.advisory, uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -1071,7 +1066,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // rerun, so it waits on the reviewer (one repo-level ask on needs-you), its rerun count untouched.
     const down = waitingOnDown(red, ctx.stateChecks, ctx.outages);
     if (down) return { ...merging([`waiting on ${down.login} (down${down.since ? ` since ${todayOrDay(Date.parse(down.since), now)}` : ''})`, WARN]), on: 'outage', login: down.login };
-    const held = outageHeld(ctx, ps, red, merging);
+    const held = OH.outageHeld(ctx, ps, red, merging);
     if (held) return held;
     // Only the merge driver reruns a red check, where the grant runs it, §3 ci-rerun lets it and a rerun could
     // change it (t.no_rerun). Else the pass sends a fix try left at once (fix-tries.mjs fixCall), so the PR waits on
@@ -1270,9 +1265,8 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   if (u?.call === 'checks' && b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head && red?.length && red.every((n) => b.checks.includes(n))) {
     return merging(...baseRedRow(b.checks, ctx.base));
   }
-  const held = u?.call === 'checks' && red?.length ? outageHeld(ctx, prStatusOf(t), red, merging) : null;
-  if (held) return held;
-  return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
+  const held = u?.call === 'checks' && red?.length ? OH.outageHeld(ctx, prStatusOf(t), red, merging) : null;
+  return held ?? needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
 
 // The row of a PR held on `checks`, which its base `base` is red on too.
