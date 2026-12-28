@@ -1370,12 +1370,66 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     t('DS-2033 a session of a later round is not this merge\'s, whose own may be gone, so its cost is not called whole', j([of(123).location, of(123).cost_complete, of(123).cost]), '["local",false,8]');
     t('DS-2033 a ticket moved with its PR keeps what it spent and when it started in the batch it left', j([of(124).cost, of(124).cost_complete, of(124).starts, of(124).start_records.map((s) => s.at)]), j([21, true, 2, [at(5, 0.1), at(5, 0.6)]]));
     t('DS-2033 one moved from a batch since archived keeps its whole cost; from a batch that is gone, what it ran there is not known', j([128, 129].map((pr) => [of(pr).cost, of(pr).cost_complete])), '[[9,true],[9,false]]');
+    t('DS-2036 a ticket moved between batches keeps every run\'s session and dollars, and the span they are counted over', j([of(124).run_costs, of(121).counted]),
+      j([[{ session: 'E-4-0', usd: 20 }, { session: 'E-4-0', usd: 1 }], { from: at(9), until: at(9, 1) }]));
+    t('DS-2036 AC5 its runs on a model with no price are in the split, unpriced', j(of(124).cost_split.no_price), '{"tokens":2020,"models":["m"]}');
     t('DS-2033 a PR still open is no merge desk can\'t date', j(got.gaps), '[]');
     t('DS-2033 a ticket moved twice was admitted once', j([of(127).admitted_at, got.admissions]), j([at(8), 8]));
   }
 
   // A second read takes each row from the cache and gives the same shipments.
   t('DS-2033 a second read gives the same shipments', j(read(DS).rows.map((r) => [r.pr, r.cost])), j(own.rows.map((r) => [r.pr, r.cost])));
+}
+
+// DS-2036: the cost per ticket split by token kind for each period, what the parts leave unexplained, and the
+// merged tickets' sessions in the worker logs against the usage ledger's.
+{
+  const { trendsSlice } = await import('../desk/bin/levers-slices.mjs');
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const WEB = 'acme__studia-web';
+  const kinds = (o) => ({ input: 0, cache_read: 0, cache_write_5m: 0, cache_write_1h: 0, output: 0, ...o });
+  const split = (tokens, usd, o = {}) => ({ tokens: kinds(tokens), usd: kinds(usd), no_lifetime: 0, no_price: { tokens: 0, models: [] }, ...o });
+  // Merged on 5 November, in the last full week before Sunday 15 November.
+  const ticket = (slug, key, cost, o = {}) => ({ slug, key, admitted_at: iso(10.5 * DAY), merged_at: iso(10 * DAY), location: 'local', cost, cost_complete: true, input: 5e6, start_records: [], starts: 1, denials: 0, fix_tries: 0,
+    preflight_cost: 0, run_costs: [{ session: `s-${key}`, usd: cost }], counted: { from: iso(10.5 * DAY), until: null }, ...o });
+  const rows = {
+    [DS]: [
+      ticket(DS, 'DS-1', 10, { preflight_cost: 0.5, cost_split: split({ cache_read: 9e6, output: 3e5 }, { cache_read: 2, output: 6 }, { no_lifetime: 40000, no_price: { tokens: 1000, models: ['claude-fable-5'] } }) }),
+      ticket(DS, 'DS-2', 6, { cost_split: null }),
+      ticket(DS, 'DS-3', 3, { cost_complete: false, cost_split: null }),
+      ticket(DS, 'DS-4', 50, { base_red_repair: true, cost_split: null }),
+    ],
+    [WEB]: [ticket(WEB, 'WEB-1', 4, { cost_split: split({ cache_write_5m: 1e6 }, { cache_write_5m: 5 }) })],
+  };
+  const line = (repo, key, usd, o = {}) => ({ repo, ticket: key, session: `s-${key}`, usd, ended_at: iso(10 * DAY), ...o });
+  const lines = [line(DS, 'DS-1', 10.25), line(WEB, 'WEB-1', 4), line(DS, 'DS-2', 2, { session: 'lost' }), line(DS, 'DS-9', 99), line(DS, 'DS-4', 50)];
+  const v = view(machine(), { shippedInputs: (r) => ({ rows: rows[r.slug] ?? [], admissions: 0, gaps: [], errors: [] }), holdInputs: { tickets: () => [], lines } });
+  const of = (repo) => v.panels.trends.by_repo.find((r) => r.repo === repo).cost_split;
+  const ds = of('desk-skills').last_week, web = of('studia-web').last_week, all = v.panels.trends.cost_split.last_week;
+  t('DS-2036 AC6 the parts and the gap add up to the period\'s cost, per ticket with a cost', j([ds.cost, ds.parts.cache_read.usd, ds.parts.output.usd, ds.preflight_usd, ds.gap]), '[8,1,3,0.25,3.75]');
+  t('DS-2036 AC6 a gap below zero where the parts come to more', j([web.cost, web.parts.cache_write_5m.usd, web.gap]), '[4,5,-1]');
+  t('DS-2036 AC6 the tickets merged, with a cost, and covered; a red-base repair is none of them', j([ds.tickets, all.tickets]), '[{"merged":3,"costed":2,"covered":1},{"merged":4,"costed":3,"covered":2}]');
+  t('DS-2036 AC5 tokens with no lifetime or no price are counted apart', j([ds.no_lifetime, ds.no_price]), '[20000,{"tokens":500,"models":["claude-fable-5"]}]');
+  t('DS-2036 AC6 the split is of the cost the chart shows', all.cost.toFixed(2), v.panels.trends.metrics.cost.callouts.last_week.toFixed(2));
+  t('DS-2036 AC6 a period with no merge has no split, saying why', j(of('desk-skills').mtd.cost == null ? 'none' : of('ai-agents').last_week), j({ cost: null, reason: 'no data yet', tickets: { merged: 0, costed: 0, covered: 0 } }));
+
+  const s = v.panels.data_quality.sessions;
+  t('DS-2036 AC1 a session in both is matched, its difference in dollars shown', j(s.by_repo['desk-skills'].both), '{"sessions":1,"unread":0,"log_usd":10,"ledger_usd":10.25,"difference":0.25,"differ":1,"apart_usd":0.25}');
+  t('DS-2036 AC2 one in only one of them is unmatched, with its dollars', j([s.by_repo['desk-skills'].log_only, s.by_repo['desk-skills'].ledger_only]), '[{"sessions":2,"unread":0,"usd":9},{"sessions":1,"unread":0,"usd":2,"cloud":0}]');
+  t('DS-2036 every repo\'s sessions together', j([s.all.both.sessions, s.all.log_only.sessions, s.all.ledger_only.sessions]), '[2,2,1]');
+  t('DS-2036 one repo\'s slice carries its own', j([trendsSlice(v, 'studia-web').sessions.both.sessions, trendsSlice(v, 'studia-web').cost_split.last_week.cost]), '[1,4]');
+
+  const pages = renderPages(v);
+  const cells = (page, id) => [...new RegExp(`aria-labelledby="${id}"[^]*?</section>`).exec(pages[page])[0].matchAll(/<tr><th scope="row">(.*?)<\/th>(.*?)<\/tr>/g)]
+    .map((m) => [m[1], ...[...m[2].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((c) => c[1])].map((x) => x.replace(/<br>/g, ' ').replace(/<[^>]+>/g, '')));
+  const cell = (page, name) => cells(page, 't-split').find((r) => r[0].startsWith(name))?.[1];
+  const page = 'trends-desk-skills.html';
+  t('DS-2036 AC4 the page shows 5-minute and 1-hour cache writes on their own rows', j(['Cache writes kept 5 minutes', 'Cache writes kept 1 hour'].map((n) => cell('trends-studia-web.html', n))), '["$5.00 1.0M tokens","$0.00 0 tokens"]');
+  t('DS-2036 AC5 what has no lifetime or no price reads unknown, never a dollar figure', j(['Cache writes with no lifetime', 'Tokens with no known price'].map((n) => cell(page, n))), '["Unknown 20,000 tokens","Unknown 500 tokens"]');
+  t('DS-2036 AC6 the gap is a line of its own, above or below zero', j([cell(page, 'Not explained'), cell('trends-studia-web.html', 'Not explained')]), '["+$3.75","−$1.00"]');
+  t('DS-2036 AC6 with the share of tickets covered', cell(page, 'Tickets covered'), '1 of 3 (33%)');
+  t('DS-2036 AC1, AC2 the page lists the matched and unmatched sessions', j(cells(page, 't-sessions')), j([['Both', '1', '$10.00', '$10.25', '+$0.25'], ['Worker logs only, unmatched', '2', '$9.00', '—', '—'], ['Usage ledger only, unmatched', '1', '—', '$2.00', '—']]));
+  t('DS-2036 AC7 the tokens figure says what it counts, on its tile and its chart', j([/data-place="tile-tokens">.*?<\/a>/.exec(pages['index.html'])[0].includes('Input tokens including cache reads'), /aria-labelledby="t-tokens">.*?<\/div>/.exec(pages['trends.html'])[0].includes('input tokens including cache reads'), v.panels.trends.metrics.tokens.title]), '[true,true,"Tokens per ticket"]');
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

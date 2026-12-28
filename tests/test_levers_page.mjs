@@ -462,7 +462,7 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
   const cards = (h) => ['t-idle', 't-hold', 't-person', 't-allow', 't-qtrend', 't-qticket', 't-qcal', 't-qout'].filter((id) => sec(h, id));
   t('DS-2033 AC2 the calibration and the use not explained are the machine’s, so only on every repo’s page', j([cards(pages['trends.html']).length, cards(ai)]), j([8, ['t-idle', 't-hold', 't-person', 't-allow', 't-qtrend', 't-qticket']]));
   t('DS-2033 AC2 the idle hours are its row alone', j([...sec(ai, 't-idle').matchAll(/<th scope="row">([^<]+)</g)].map((m) => m[1])), '["ai-agents"]');
-  t('DS-2033 AC2 each section under the charts names it', count(mainOf(ai), /<span class="sub">ai-agents alone[.,]/g), 3);
+  t('DS-2033 AC2 each section under the charts names it', count(mainOf(ai), /<span class="sub">ai-agents alone[.,]/g), 4);
   const r = run(ai, { store: { 'desk-levers-range': 'wbr' } });
   t('DS-2033 the time range kept from another page is the one a repo’s page opens on', r.views.every((x) => x.hidden === (x.attrs['data-range-view'] !== 'wbr')), true);
   const dir = scratch('levers-page-repos-');
