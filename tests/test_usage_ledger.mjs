@@ -821,7 +821,7 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
     j([{ review: 'abc1234-seat11', role: 'correctness', input: 943, output: 5, cache_write: 900, cache_write_1h: 700, cache_read: 40, tool_calls: 1, model: OPUS }]));
 }
 
-// ---- DS-2036: the worker logs' sessions against the ledger's ---------------------------------------
+// ---- the worker logs' sessions against the ledger's ------------------------------------------------
 {
   const row = (key, run_costs, from = at('10', '00:00'), until = null) => ({ slug: 'q', key, run_costs, counted: { from, until } });
   const line = (ticket, session, usd, o = {}) => ({ repo: 'q', ticket, session, run: `${session}@x`, usd, ended_at: at('11', '08:00'), ...o });

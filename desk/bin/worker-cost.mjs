@@ -405,8 +405,9 @@ export function tokenRecord(runs) {
 // ---- a run's cost by token kind ---------------------------------------------------------------------
 export const SPLIT_KINDS = Object.freeze(Object.keys(PRICE_KEYS));
 const eachKind = (of) => Object.fromEntries(SPLIT_KINDS.map((k) => [k, of(k)]));
-const kindUsd = (p, t) => eachKind((k) => (t[k] ? (t[k] * p[PRICE_KEYS[k]]) / 1e6 : 0));
-const sumKinds = (x) => SPLIT_KINDS.reduce((n, k) => n + x[k], 0);
+// Tokens by kind `t` at the prices `p` (an entry of the tables above), in dollars by kind; and a by-kind record's sum.
+export const kindUsd = (p, t) => eachKind((k) => (t[k] ? (t[k] * p[PRICE_KEYS[k]]) / 1e6 : 0));
+export const sumKinds = (x) => SPLIT_KINDS.reduce((n, k) => n + x[k], 0);
 
 // Each model's cache writes in a log whose lifetime its usage records, each message once.
 //   -> Map(model -> { w5m, w1h })

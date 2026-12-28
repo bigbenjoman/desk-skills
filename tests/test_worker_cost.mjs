@@ -232,7 +232,7 @@ t('anything else is refused', loc('remote'), 'refused: names the row');
   t('a third archive keeps when each admission before it was made', `${third.added_at} ${third.first_added_at} ${third.earlier_added_at}`, `${later} 2025-01-01T00:00:00Z 2025-01-01T00:00:00Z,${joined}`);
   t('which the batch\'s tickets then count from', batchTickets(attachArchive({ version: 1, tickets: {} }, af))[0]?.added_at, '2025-01-01T00:00:00Z');
 }
-// DS-2036: a run's cost by token kind. A message's cache writes carry their lifetime in `cache_creation`; the
+// A run's cost by token kind. A message's cache writes carry their lifetime in `cache_creation`; the
 // result has only their total. The first run's figures are in the shape of a real worker's: its own turns write
 // for an hour, its subagents' for five minutes, and the last few writes are in no message.
 {

@@ -56,7 +56,7 @@ import { answeredAsks } from './asks.mjs';
 import { readAsks } from './ask-ledger.mjs';
 import { fold } from './ticket-ledger.mjs';
 import { matchSessions, readLines, readUsageLog } from './usage-ledger.mjs';
-import { SPLIT_KINDS } from './worker-cost.mjs';
+import { SPLIT_KINDS, addSplits } from './worker-cost.mjs';
 import { holdFigures, repoIntervals } from './hold-hours.mjs';
 import { idleFrom, idleWeeks } from './idle-hours.mjs';
 import { repoStates, runningSince } from './pass-metrics.mjs';
@@ -464,12 +464,13 @@ function splitOf(rows, cost, today) {
     const covered = costedRows.filter((r) => r.cost_split);
     const tickets = { merged: merged.length, costed: costedRows.length, covered: covered.length };
     if (cost.callouts[k] == null) return [k, { cost: null, reason: cost.reasons[k], tickets }];
-    const per = (of, dp) => round(covered.reduce((n, r) => n + of(r.cost_split), 0) / costedRows.length, dp);
-    const parts = Object.fromEntries(SPLIT_KINDS.map((kind) => [kind, { usd: per((s) => s.usd[kind], 2), tokens: per((s) => s.tokens[kind], 0) }]));
+    const sum = addSplits(covered.map((r) => r.cost_split));
+    const per = (total, dp) => round(total / costedRows.length, dp);
+    const parts = Object.fromEntries(SPLIT_KINDS.map((kind) => [kind, { usd: per(sum.usd[kind], 2), tokens: per(sum.tokens[kind], 0) }]));
     const usd = round(cost.callouts[k], 2);
-    const preflight_usd = round(costedRows.reduce((n, r) => n + (r.preflight_cost ?? 0), 0) / costedRows.length, 2);
-    return [k, { cost: usd, parts, preflight_usd, no_lifetime: per((s) => s.no_lifetime, 0),
-      no_price: { tokens: per((s) => s.no_price.tokens, 0), models: [...new Set(covered.flatMap((r) => r.cost_split.no_price.models))].sort() },
+    const preflight_usd = per(costedRows.reduce((n, r) => n + (r.preflight_cost ?? 0), 0), 2);
+    return [k, { cost: usd, parts, preflight_usd, no_lifetime: per(sum.no_lifetime, 0),
+      no_price: { tokens: per(sum.no_price.tokens, 0), models: sum.no_price.models },
       gap: round(usd - preflight_usd - Object.values(parts).reduce((n, p) => n + p.usd, 0), 2), tickets }];
   }));
 }

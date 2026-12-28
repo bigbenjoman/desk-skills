@@ -1381,7 +1381,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-2033 a second read gives the same shipments', j(read(DS).rows.map((r) => [r.pr, r.cost])), j(own.rows.map((r) => [r.pr, r.cost])));
 }
 
-// DS-2036: the cost per ticket split by token kind for each period, what the parts leave unexplained, and the
+// The cost per ticket split by token kind for each period, what the parts leave unexplained, and the
 // merged tickets' sessions in the worker logs against the usage ledger's.
 {
   const { trendsSlice } = await import('../desk/bin/levers-slices.mjs');
