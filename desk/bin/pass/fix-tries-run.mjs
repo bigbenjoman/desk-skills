@@ -430,6 +430,22 @@ export function sendFixTry(t, f, { at, set, requeue, fields = {} }) {
   return null;
 }
 
+// As a pass ends: wakes its batch for the tries it recorded that wait for a worker, which the next pass starts,
+// rather than leaving them to the timer. A pass starts workers before it records most tries. One wake whatever
+// their number, naming the first; none for a try a refused requeue took back, one already started, a dry run, a
+// batch the supervisor does not run, or config §3b TRY_WAKE `off`. The woken pass keeps every hold of its own.
+// -> the wake's file, or null.
+export const TRY_WAKE = 'fix-try-wake';
+export function wakeForTries(ctx) {
+  if (ctx.dry) return null;
+  try {
+    const q = ctx.queue();
+    const t = q.supervised === true && Object.values(q.tickets ?? {}).find((x) => x.state === 'triaged' && x.fix?.at === ctx.PASS_AT && !x.fix.finished);
+    if (!t || ctx.E.configValue(TRY_WAKE) === 'off') return null;
+    return ctx.E.wakeBatch(ctx.E.repoSlug(), t.key, 'fix-try', ctx.E.batchName());
+  } catch { return null; /* the timer's pass starts it */ }
+}
+
 // What ticket t's fix tries so far cost, from its worker logs as rework.mjs ticketTries matches a start to a
 // try: each matched start's dollars and those of the starts that carried it on. -> dollars, or null where
 // no try was matched to a start, any of those starts' cost was not recorded (ticketStarts `known`), or the
