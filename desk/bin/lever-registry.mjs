@@ -38,6 +38,10 @@ export const DECISION_RULE = Object.freeze({
   cooldown_days: 7,
   revert_min_per_arm: 10,
 });
+// The rule's time test, picked per repo by config §3b "Lever time test". `current` needs the time ratio's
+// upper bound below `time_ratio_max`; `balanced` holds a lever for time only where the ratio is above
+// `slower_ratio` with at least this probability. Either needs the layer's minimum of timed tickets per arm.
+export const BALANCED_TIME = Object.freeze({ slower_ratio: 1.25, probability: 0.9 });
 
 // Guardrails, judged per repo. A rate-ratio margin is the lever arm's rate over the off arm's.
 export const GUARDRAILS = Object.freeze({
@@ -101,7 +105,8 @@ const FINDER_MODELS = Object.freeze(['sonnet', 'haiku']);
 // its allowance has room (bench-gate.mjs), and its workers run through the endpoint (worker-endpoint.mjs).
 const WORKER_MODELS = Object.freeze(['sonnet', `${OPENCODE_GO.kind}/kimi-k3.1-pro`]);
 const TEXT_MODELS = Object.freeze(['sonnet']);
-const MODEL_KINDS = Object.freeze(['finder', 'worker', 'text']);
+const TRIAGE_MODELS = Object.freeze(['sonnet']);
+const MODEL_KINDS = Object.freeze(['finder', 'worker', 'text', 'triage']);
 
 // A lever's code: a whole file, or with `part` only the lines its file marks for that part (partBlocks),
 // where the file is shared with code that is not the lever's.
@@ -122,7 +127,7 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // values a low-risk one is drawn on only once it has an evaluation on record in the repo
 // (leverEvaluated). A model
 // lever names in `model` the §3b Worker models model it moves (`worker`, every start's, `finder`,
-// desk-review's Claude finders', or `text`, the Stage 7 start's): its baseline is `config`, that model as the row names it, and each
+// desk-review's Claude finders', `text`, the Stage 7 start's, or `triage`, the lane call's): its baseline is `config`, that model as the row names it, and each
 // other value is a model to run instead (a finder's an Agent tool alias). A lever weighed on
 // only some of its tickets names them in `rows`; one with a guardrail of its own declares it in
 // `guardrails`, beside the shared ones, its breach code `guardrail_` and its key in snake_case. A lever
@@ -360,6 +365,16 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/fix-tries.mjs'), code('desk/bin/diagnose.mjs')],
     preconditions: [],
   },
+  // The model of triage's lane call on a Claude coding route, in place of §3b Worker models' high model
+  // (`config`), one ticket in five also triaged on that model (triage-lane.mjs). It is a repo's setting,
+  // read before a ticket is admitted, so no ticket draws it: `levers decide` alone sets it, never trialled.
+  'triage-model': {
+    layer: 'low-risk', trialled: false, model: 'triage', values: [MODEL_BASELINE, ...TRIAGE_MODELS], baseline: MODEL_BASELINE,
+    mechanism: metric('dollars per lane call', null),
+    trips: [POST_MERGE_REVERT],
+    code: [code('desk/bin/triage-lane.mjs')],
+    preconditions: [],
+  },
   // Which model answers triage's semantic checks (admission-model.mjs): `config`, the coding subscription;
   // `paired`, Codex too, both answers recorded; `codex`, Codex in its place. Read from the repo's lever log
   // before a ticket is admitted, so no ticket draws it: set by hand, never trialled, and `codex` is refused
@@ -431,6 +446,7 @@ export const REASON_CODES = Object.freeze({
   arms_all_stopped: 'every arm but the baseline is stopped for harm, so its tickets run on the baseline and Ben decides',
   arm_model_unproven: 'too few of an arm\'s starts are proven to have run the model it assigned, so the arms cannot be judged',
   arm_launch_mismatch: 'more than 10% of an arm\'s worker starts launched at another effort or model than the arm gave them, so the arms cannot be judged',
+  lane_differences: 'its model chose another lane than the usual one on too many of the tickets both triaged, so triage is back on the usual model until Ben decides',
   instrument_trial_open: 'a worker model lever\'s trial is open in the repo, so a finder lever does not adopt until it adopts or stops',
 });
 
@@ -604,8 +620,8 @@ export const armOff = (l, arm) => (isValued(l) ? valueOf(l, arm) === l.baseline 
 // lever with no band scope.
 export const inBand = (l, size) => !l?.bands || l.bands.includes(size ?? 'unsized');
 // The choices `levers decide` takes for a lever: off or trial, or a lever with more than two arms'
-// values or trial.
-export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, 'trial'] : ['off', 'trial']);
+// values, and trial where it is trialled.
+export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, ...(registry[name].trialled ? ['trial'] : [])] : ['off', 'trial']);
 // The choices it takes for an ended pair trial (levers.mjs decidePair): off leaves it ended, trial tests it again.
 export const PAIR_CHOICES = Object.freeze(['off', 'trial']);
 
@@ -646,9 +662,10 @@ export const NOT_DRAWING = 'eligible, not drawing';
 export const drawWords = (l, { state, trial, arms } = {}) => (notDrawing(l, state, trial) ? NOT_DRAWING : arms?.length ? `drawing ${trialValues(l, arms).join(' and ')}` : null);
 // A lever's state as desk-env levers prints it: `auto` resolves a lever the registry has not trialled
 // to off (levers-auto.mjs leverStatesIn), so it prints as that, with how to turn it on; one
-// the row can give no value prints how it is set, its value being the lever log's.
-export const stateWord = (l, state) => (state !== 'auto' || !l || l.trialled ? state
-  : isValued(l) && !l.row_value && !l.row_set ? 'set with levers decide' : 'off (pin to enable)');
+// the row can give no value prints the value `levers decide` set (`value`), or that it sets it.
+export const stateWord = (l, state, value = null) => (state !== 'auto' || !l || l.trialled ? state
+  : !isValued(l) || l.row_value || l.row_set ? 'off (pin to enable)'
+    : value && value !== l.baseline ? `${value}, set by hand` : 'set with levers decide');
 
 // Which levers in a repo's levers row (its items, read as desk-env's parseLevers reads them) may be
 // trialled: the ones the registry declares. Every other name is refused, and `message` names each
