@@ -440,7 +440,8 @@ function* fixTry(t, p, s) {
   // reviewer has posted there since is still worked.
   if (c.call === 'stuck' && c.act === 'review') {
     const fb = yield { type: 'feedback', key: t.key, pr: n };
-    if (fb && fb.head === p.head) c = (yield* gateVerdictCall(t, p, s, fb, reads)) ?? c;
+    const theirs = fb && fb.head === p.head ? yield* gateVerdictCall(t, p, s, fb, reads) : null;
+    c = theirs?.call ?? theirs?.passed ?? c;
   }
   // A review at the head the live read finds goes the review's own way in this pass, off that read.
   c = yield* liveReviewHold(t, p, c, s, reads, (fb) => feedbackCall(t, p, s, ctx.waived, reads, settled, fb));
@@ -631,7 +632,7 @@ function* liveReviewHold(t, p, c, s, reads, findings) {
   // verdict whose review desk cannot read in full, still goes.
   if (rf && (rf.fix?.kind !== 'rereview' || rf.fix.relist)) return rf;
   const theirs = c.fix.relist || c.fix.held || c.fix.owed ? null : yield* gateVerdictCall(t, p, s, fb, reads);
-  if (theirs) return theirs;
+  if (theirs?.call ?? theirs?.passed) return theirs.call ?? theirs.passed;
   if (!posted) return c;
   return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass goes to needs-you` };
 }
@@ -694,14 +695,15 @@ function* gateReviewCall(t, p, s, fb, reads, of, gate, review) {
   return outside ? outsideGaps(call, gate, review) : call;
 }
 // What another account's verdict at the head gives a red review gate that wants one there (counted-gate.mjs
-// reviewerVerdicts), read off `fb`: a fix try for what it leaves open, quoting it, or the person's step for
-// that; the stuck call where every such gate's verdict is clean; null where neither.
+// reviewerVerdicts), read off `fb`: { call, passed }, `call` a fix try for what it leaves open, quoting it, or
+// the person's step for that, and `passed` the stuck call where every such gate's verdict is clean, each else null.
 function* gateVerdictCall(t, p, s, fb, reads) {
   const of = reviewsOf(t, p, s, fb);
   const { open, passed } = reviewerVerdicts(p, { ...s.gate, stateChecks: s.stateChecks }, of);
-  if (!open) return passed;
-  return (yield* gateReviewCall(t, p, s, fb, reads, of, open, open.review)) ?? unfetched(open.review, reads)
+  if (!open) return { call: null, passed };
+  const call = (yield* gateReviewCall(t, p, s, fb, reads, of, open, open.review)) ?? unfetched(open.review, reads)
     ?? reviewerFeedback(t, { pr: p.pr, head: p.head, check: open.name, review: open.review });
+  return { call, passed: null };
 }
 
 // A ready PR's review, read as the merge driver reads it (review-threads.mjs): a desk-review at its
@@ -728,14 +730,17 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
   // Ahead of a late post's fix try, which takes P0s and P1s alone: one worker gets all the gate counts.
   const counted = yield* countedCall(t, p, s, fb, reads);
   if (counted.call) return counted.call;
-  // A P0 or P1 another reviewer posted after desk's clean verdict at the head (fb.late) goes to a fix try
-  // with each finding quoted, which holds the merge until it is done and its new head reviewed.
-  const late = lateFix(t, { pr: n, head: p.head, posts: fb.late });
-  if (late) return late;
   if (fb.review) {
     const rf = yield* findingsFix(t, p, s, fb, reads);
     if (rf) return rf;
   }
+  // Ahead of a late post's try too, and of the open threads': each would quote only part of that verdict.
+  const theirs = yield* gateVerdictCall(t, p, s, fb, reads);
+  if (theirs.call) return theirs.call;
+  // A P0 or P1 another reviewer posted after desk's clean verdict at the head (fb.late) goes to a fix try
+  // with each finding quoted, which holds the merge until it is done and its new head reviewed.
+  const late = lateFix(t, { pr: n, head: p.head, posts: fb.late });
+  if (late) return late;
   const moves = reads.moves();
   const { carry, scope, baseMerge } = moves;
   const atHead = () => reads.atHead(fb.payload, carry, scope);

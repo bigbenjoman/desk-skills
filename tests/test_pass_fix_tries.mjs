@@ -1271,6 +1271,11 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2073 AC5 a deferral alone goes as that review\'s feedback, quoting it', j(deferral.map((c) => [c?.fix?.kind, c?.fix?.external?.login, c?.fix?.threads?.some((x) => x.text.includes('the retry cap is left'))])), j([['feedback', BOT, true], ['feedback', BOT, true]]));
   const posted = tk({ verdict_heads: [{ pr: 697, head: HEAD }] });
   t('DS-2073 AC5 nor does desk\'s own verdict, recorded at the head, keep it from its try', j([passedCall([NAMED], [mine, theirs], { t: posted, fb: { verdict: HEAD } }), verdictCall([mine, theirs], { t: posted, fb: { verdict: HEAD } })].map((c) => c?.fix?.kind)), j(['review', 'review']));
+  const openThread = { id: 'T1', path: 'src/c.ts', line: 3, first: 'rename it', text: 'src/c.ts:3 rename it' };
+  t('DS-2073 AC5 an open thread or changes requested beside a gap does not send a try that leaves the gap out',
+    j([{ left: [openThread] }, { decision: 'CHANGES_REQUESTED' }].map((fb) => verdictCall([gapReview], { fb })).map((c) => [c?.fix?.kind, c?.fix?.gaps?.length])), j([['review', 2], ['review', 2]]));
+  const lateMixed = verdictCall([mine, mixed], { fb: { verdict: HEAD, late: [{ id: mixed.id, login: BOT, at: mixed.submittedAt, body: mixed.body, inline: [] }] } });
+  t('DS-2073 AC5 nor does a P1 posted after desk\'s clean verdict send one that leaves its P2 out', j([lateMixed?.fix?.kind, lateMixed?.fix?.findings?.map((x) => x.sev)]), j(['review', ['P1', 'P2']]));
   const ownP1 = { verdict: null, review: { id: 'R', verdict: { p0: '0', p1: '1', p2: '0' }, body: '### P1 (1)\n- `src/own.ts:7` never ends' } };
   t('DS-2073 AC8 a clean verdict of theirs hides no finding of desk\'s own review at the head', passedCall([NAMED], [cleanOne], { fb: ownP1 })?.fix?.findings?.[0]?.text.includes('src/own.ts:7'), true);
   const SECOND = 'Desk review', two = (line, kind) => verdictCall([cleanOne], { gateReviewers: null, checks: [{ ...red(GATE, '9'), errors: [NAMED] }, { ...red(SECOND, '8'), errors: [line] }], stateChecks: [{ name: GATE, kind: 'approval' }, { name: SECOND, kind }] });
