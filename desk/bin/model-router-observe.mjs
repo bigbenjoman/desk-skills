@@ -1,8 +1,9 @@
 // The model router's shadow observer: a separately invoked, bounded host process that reads the launch
 // evidence pass.mjs already recorded (model-router-evidence.mjs) and, for each start it has not yet
 // observed, records the classifier's assessment and both recommendations (model-router.mjs) for a later
-// join with the route the start actually ran on. No pass runs it, so nothing it does (a slow
-// classifier, a store it cannot write) can delay or change a launch.
+// join with the route the start actually ran on. The supervisor starts it once passes have ended, on its own
+// and waited for by nothing (model-router-observer-run.mjs), so nothing it does (a slow classifier, a store
+// it cannot write) can delay or change a launch.
 //
 // It is off unless model-router.json (the classifier's settings) carries an `observe` block:
 //   "observe": {"activated_at": "<ISO time>", "until": "<ISO time>" | null, "retention_days": 30,
@@ -15,8 +16,8 @@
 // Its store is under the usage dir, apart from worker state and worker locks: one audit file per repo,
 // <usage>/model-router-observer/<slug>.jsonl, holding codes, routes, ids and figures only. Each start is observed
 // once; a `--dry-run` line is marked so, sends nothing and leaves the start to observe. Each run looks
-// at no more than MAX_PER_RUN starts, and starts older than the retention window not at all; it then
-// prunes this store, the classifier's cache and audit to that window, the request ledger keeping today.
+// at no more than MAX_PER_RUN starts, those before activated_at recorded as skipped and not counted, and
+// starts older than the retention window not at all; it then prunes this store, the classifier's cache and audit to that window, the request ledger keeping today.
 //
 // While it is on, each run also reads the passes this batch recorded since the last (pass-decisions.jsonl)
 // and recommends a route for every activity each candidate's next session goes through
@@ -57,7 +58,7 @@ import {
   MODEL, PROJECTION_VERSION, PROVIDER, QUESTION_VERSION, SCHEMA, assessProjection, keepLines, only, plain, prune, rowsOf, settingsPath,
   validProjection,
 } from './model-router-classify.mjs';
-import { authorsOf, caseOf, launchEvidence, launchKeys } from './model-router-evidence.mjs';
+import { authorsOf, caseOf, classify, launchEvidence, launchKeys, launchLines } from './model-router-evidence.mjs';
 import { prepareRanking, rankRoutes, readEconomics } from './model-router-rank.mjs';
 import { ACTIVITIES, isoTime, leverOf, loadPolicy, parseRoute, recommend, sensitivityOf, takeSnapshot } from './model-router.mjs';
 import { decisionsPath } from './next-activity.mjs';
@@ -123,9 +124,9 @@ export function fallbackRoute(configured, policy, routes = {}) {
 export function auditLines(slug, dir = usageDir()) {
   try { return rowsOf(readFileSync(auditFile(slug, dir), 'utf8')).filter((l) => l.v === AUDIT_VERSION && typeof l.attempt === 'string'); } catch { return []; }
 }
-function appendAudit(slug, dir, line) {
+function appendAudit(slug, dir, ...lines) {
   const path = auditFile(slug, dir);
-  withDirLock(`${path}.lock`, () => appendFileSync(path, `${JSON.stringify(line)}\n`));
+  withDirLock(`${path}.lock`, () => appendFileSync(path, lines.map((l) => `${JSON.stringify(l)}\n`).join('')));
 }
 // Removes every repo's audit lines written before `cutoff`.  -> how many
 function pruneStore(dir, cutoff) {
@@ -136,9 +137,12 @@ function pruneStore(dir, cutoff) {
   return n;
 }
 
-// Each start recorded in `state`, oldest first: its launch line as read, with its ticket.
-function starts(state) {
-  return launchKeys(state).flatMap((k) => launchEvidence(state, k).launches.map((l) => ({ ...l, ticket: k })))
+// A ticket's launch lines without the model each session's log names, which observing a start never reads: every
+// worker log of the repo, after every pass, would be most of a run.
+const unlogged = (state, k) => launchLines(state, k).map((l) => classify(l, new Map()));
+// Each start recorded in `state`, oldest first: its launch line as `read`, with its ticket.
+function starts(state, read = (s, k) => launchEvidence(s, k).launches) {
+  return launchKeys(state).flatMap((k) => read(state, k).map((l) => ({ ...l, ticket: k })))
     .filter((l) => Number.isFinite(Date.parse(l.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
@@ -297,12 +301,17 @@ export async function observe(state = stateDir(), { dir = usageDir(), dry = fals
     const cfg = observeSettings(dir);
     const cutoff = cfg.observe ? now() - cfg.observe.retentionDays * DAY_MS : -Infinity;
     const done = new Set(auditLines(slug, dir).filter((l) => !l.dry_run).map((l) => l.attempt));
-    const todo = starts(state).filter((s) => !done.has(s.attempt) && Date.parse(s.at) >= cutoff);
-    const out = { observed: 0, skipped: 0, left: Math.max(0, todo.length - max), pruned: null };
+    const found = starts(state, unlogged).filter((s) => !done.has(s.attempt) && Date.parse(s.at) >= cutoff);
+    const skipped = (start, skip) => ({ ...baseLine(start, now), status: 'skipped', skip, ...(dry ? { dry_run: true } : {}) });
+    // Those from before it was switched on take one write and none of the run's MAX_PER_RUN.
+    const isEarly = (s) => Boolean(cfg.observe) && !dry && Date.parse(s.at) < cfg.observe.activatedAt;
+    const early = found.filter(isEarly), todo = found.filter((s) => !isEarly(s));
+    if (early.length) appendAudit(slug, dir, ...early.map((s) => skipped(s, skipOf(s, cfg, dry))));
+    const out = { observed: 0, skipped: early.length, left: Math.max(0, todo.length - max), pruned: null };
     for (const start of todo.slice(0, max)) {
       const skip = skipOf(start, cfg, dry);
       const line = skip
-        ? { ...baseLine(start, now), status: 'skipped', skip, ...(dry ? { dry_run: true } : {}) }
+        ? skipped(start, skip)
         // eslint-disable-next-line no-await-in-loop
         : await observeOne(start, { state, cfg, slug, dir, fetch, now, snapshotOpts, economics });
       appendAudit(slug, dir, line);
