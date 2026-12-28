@@ -1,5 +1,5 @@
 // suite: shared-cause replay (past second review repairs in the file the one before was sent for, what the next review found there, and their dollars)
-// layer: L2
+// layer: L1
 // covers: desk/bin/shared-cause-replay.mjs desk/bin/fix-try-inventory.mjs
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
