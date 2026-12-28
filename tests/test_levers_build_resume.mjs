@@ -1,5 +1,5 @@
 // suite: levers build resume (a Levers build stopped at its time limit, carried on by the next)
-// layer: L1
+// layer: L2
 // covers: desk/bin/levers-refresh.mjs desk/bin/levers-view.mjs desk/bin/log-fingerprints.mjs
 // Each build is a process of its own running refresh() on a clock that moves only when it lists a logs folder
 // or reads a worker log, and ends itself with SIGKILL, as the supervisor does, once that clock passes the limit.
