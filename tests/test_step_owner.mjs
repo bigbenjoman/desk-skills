@@ -12,7 +12,7 @@ import { causedReport } from '../desk/bin/pass/causes.mjs';
 import { statusOfView } from '../desk/bin/pass/pr-status.mjs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { ownerOf, peopleRows, rowIsPerson, stepRole } from '../desk/bin/route-step.mjs';
-import { batchPr, batchPrStep, blockerOwner, handAsk, handed, handedAsk, heldWait, keepReview, measureGap, mergeSteps, mergeTaker, peopleIn, prCause, reviewAnswers, stepWords, theirParks, whoseSteps } from '../desk/bin/step-owner.mjs';
+import { batchPr, batchPrStep, blockerOwner, handAsk, handed, handedAsk, heldWait, keepReview, measureGap, mergeSteps, mergeTaker, nameOfLogin, peopleIn, prCause, reviewAnswers, reviewWaits, stepWords, stillAsked, theirParks, whoseSteps } from '../desk/bin/step-owner.mjs';
 import { scratch } from './scratch.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -135,6 +135,24 @@ t('AC2 a line on a PR whose ticket is someone else\'s is theirs, stuck or not; t
   // A draft has no note of the merge driver's: the hold a later push put it under is the one the pass kept.
   const draft = (pr, author) => ({ ...gated(author, []), hold_read: { pr, hold: 'merge hold: code-owner approval — `infra/**`' } });
   t('AC1 whose merge a held draft\'s is goes by the hold the pass read on that PR', [mergeTaker(SLUG, draft(1, 'acme-dev'), null), mergeTaker(SLUG, draft(2, 'acme-dev'), null), mergeTaker(SLUG, draft(1, 'other'), null)], ['Chris Anthony', null, null]);
+}
+// DS-2020: who a ticket's PR still waits on for a review, and whether that wait is all there is on it.
+{
+  const NOTE = { code: 'approval', text: 'approval: GitHub needs an approving review' };
+  const at = '2026-12-20T00:00:00.000Z', later = '2026-12-20T01:00:00Z';
+  const askedOf = (status = {}, more = {}) => ({ ...gated('acme-dev', []), state: 'done', approval_asked: { pr: 1, head: 'h1', to: ['mousedown', 'joni-p'], at }, ...more, pr_status: { ...gated('acme-dev', []).pr_status, ...status } });
+  const comment = { answers: [{ by: 'mousedown', state: 'COMMENTED', at: later }] };
+  t('DS-2020 AC1 a request stands for each reviewer until they approve or submit a review', [askedOf(), askedOf({ approvals: ['mousedown'] }), askedOf(comment), askedOf({}, { approval_asked: { pr: 1, to: ['mousedown'], why: 'refused' } })].map((x) => stillAsked(x).map((p) => p.login).join()),
+    ['mousedown,joni-p', 'joni-p', 'joni-p', '']);
+  t('DS-2020 AC1 an approval alone, asked for, is not the person\'s; one answered with a comment is, until that reviewer is asked again',
+    [reviewWaits(SLUG, askedOf(), NOTE, ['mousedown']), reviewWaits(SLUG, askedOf(comment), NOTE, ['joni-p']), reviewWaits(SLUG, askedOf(comment), NOTE, ['joni-p', 'MouseDown'])], [true, false, true]);
+  t('DS-2020 AC1 a PR with a check of its own red is the person\'s', reviewWaits(SLUG, gated('acme-dev'), { code: 'red', names: ['gate', 'lint'] }, ['mousedown']), false);
+  t('DS-2020 AC1 one with only the merge left waits for the review asked for, but not once a reviewer asked for changes',
+    [reviewWaits(SLUG, askedOf(), { code: 'green' }, ['mousedown']), reviewWaits(SLUG, askedOf(), { code: 'running' }, ['mousedown']), reviewWaits(SLUG, askedOf({ answers: [{ by: 'mousedown', state: 'CHANGES_REQUESTED', at: later }] }), { code: 'green' }, ['joni-p'])], [true, true, false]);
+  t('DS-2020 AC1 nor while a reviewer asked by hand on GitHub wants changes, or a merge hold the pass read wants a step first',
+    [askedOf({ answers: [{ by: 'joni-p', state: 'CHANGES_REQUESTED', at: later }] }, { approval_asked: null }), askedOf({}, { hold_read: { pr: 1, hold: 'merge hold: apply the migration first — `db/**`' } })].map((x) => reviewWaits(SLUG, x, { code: 'green' }, ['mousedown'])), [false, false]);
+  t('DS-2020 AC1 handing the PR to a second reviewer keeps one asked again after an earlier review', handedAsk({ ...askedOf({ answers: [{ by: 'mousedown', state: 'COMMENTED', at: '2026-12-19T00:00:00Z' }] }, { approval_asked: { pr: 1, head: 'h1', to: ['mousedown'], at } }) }, 'joni-p', later).to, ['mousedown', 'joni-p']);
+  t('DS-2020 AC4 a login is named as config §4 People names it', [nameOfLogin(SLUG, 'MouseDown'), nameOfLogin(SLUG, 'someone')], ['Chris Anthony', 'someone']);
 }
 const parkOf = (key, more = {}) => ({ key, state: 'parked', park: { question: 'q', since: '2026-12-20T00:00:00.000Z' }, ...more });
 t('AC2 another person\'s park the person answered is acted on, so it is left out of theirs',

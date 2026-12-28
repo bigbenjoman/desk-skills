@@ -43,7 +43,9 @@ If any parked ticket names a row answered here, say that `/desk-needs-you` (its 
 
 Every install (`install.sh`, by hand or the pass's auto-release) settles each configured repo's
 `MISSING` rows itself where it has a considered value (`drift-asks.mjs`): a §3 permission as `no`,
-which the missing row already reads as; a row whose template default already applies (never one that falls back to the machine profile while absent, which stays absent); §3b Unblock pass
+which the missing row already reads as; a row whose template default, of one value or several, already
+applies (never one that falls back to the machine profile while absent, which stays absent); §4 Related
+lint, Timezone tests and Format as `none`, its note saying how to turn each on; §3b Unblock pass
 as `report`, since missing it still sends the message that nothing is running, which its default `off`
 stops (an `off` an earlier install wrote with its own note is changed to `report` too, and one you set
 is left alone). A row that missing does something its default, or a §3 `no`, does not stays absent, and
@@ -54,9 +56,11 @@ sign-in as a user the repo's seed files create, where it runs one app; §4 Stale
 `none`, what desk did before the row existed, its note naming any lockfile or generated schema the
 repo has where the branch need not be up to date, so listing them stays the person's. Each is written noted
 `set by desk: <why>` and logged as a taken decision, so the check-in digest lists it with how to
-change it. Only the rest go to the person, as one `config drift: …` ask pointing at `/desk-setup`,
-which puts each as a choice. A pass drops that ask once the config has those rows. Any answer to it
-settles its rows: a later install asks about one still missing only once the template's text for that
+change it. Only the rest go to the person, as one `config drift: …` ask for every repo, each row with
+the repos that lack it, pointing at `/desk-setup`, which puts each as a choice. It is on the list of the
+first repo it named. A pass takes a repo off it once that config has the row, and drops it once none is
+left; a repo that cannot be read keeps its rows on it. An answer to it, or `done`, settles its rows in
+every repo it names: a later install asks about one still missing only once the template's text for that
 row changes, and says what changed. Before a ticket
 that renders spawns, the pass checks §4 Test sign-in the same way: with a seeded user it sets the
 row and spawns; with none, the ticket parks at once (`NEEDS ROW — …`) rather than at its screenshots.
@@ -128,8 +132,13 @@ template and this repo changed the same lines; there the repo's lines were kept.
 goes in the PR body, verbatim in a fenced block**, under a line saying the template's version of it
 was not applied, so a person decides it. The body also says, per file, what the template changed
 (the `diff` summary) and that this repo's own edits were kept. Push the branch, open the PR
-(`desk-pr`), and report its URL. These paths usually sit under a merge hold, so a person merges it;
-then needs-you's `templates` item clears on `done`. On no, nothing is written.
+(`desk-pr`), and report its URL. Open it with `--label <label>`, the label
+`desk-env ticketless-label desk-templates-$(date +%F)` prints (§4 Ticketless PR label): it prints
+nothing where the row is `none`, and exits 3 saying why where §3 `pr-edit` is not `yes`, so open it
+without one and say so. Keep the branch name as above, as needs-you knows the PR by it: while it is
+open it is in the one item for desk's own housekeeping PRs, where approving merges it once green, and
+the repo's `templates` item is not listed. These paths usually sit under a merge hold, and then the
+item says a person merges it. On no, nothing is written.
 
 A `BEHIND` file is also what the supervisor records each hour (`repo-templates.mjs check`), which
-needs-you shows as one `templates` item for the repo until the PR has merged.
+needs-you shows as one `templates` item for the repo until a PR for it is open.

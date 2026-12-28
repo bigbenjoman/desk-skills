@@ -16,6 +16,7 @@ import {
   recordPosted,
   scopeOutside,
   triageTitle,
+  wakeForTries,
 } from '../desk/bin/pass/fix-tries-run.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
@@ -346,6 +347,8 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
   t('DS-1834 AC1 the same round is logged once, however many passes read it', j([again2.r, again2.lines.length]), j(['requeued', 0]));
 
   const on = round('on');
+  const relist = fakeCtx({ rounds: 'on' });
+  t('DS-2016 AC1 at on, a relist try answers the review already there, so it is not held', applyFix(relist.ctx, reviewed(), 702, HEAD, { call: 'requeue', fix: { ...again.fix, fresh: true, relist: true } }, { status: PS }), 'requeued');
   const wait = on.log.q.find((x) => String(x[2]).startsWith('round_wait='));
   t('DS-1834 AC2 at on, an unchanged round queues no try', j([on.r, on.log.run, on.log.q.some((x) => String(x[2]).startsWith('fix='))]), j([undefined, [], false]));
   t('DS-1834 AC2 it waits on nobody, naming the three things it watches', j(on.log.waits), j([['rerun', `K-2: PR #702 waits for a change before another review try at ${HEAD.slice(0, 12)}: ${ROUND_WATCH}; its last review try ended ${ENDED} and nothing has changed since`]]));
@@ -371,6 +374,37 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
   t('DS-1834 a try of any other kind is never held', applyFix(fakeCtx({ rounds: 'on' }).ctx, reviewed(), 702, HEAD, { call: 'requeue', fix }, { status: PS }), 'requeued');
 
   t('DS-1834 the mark is owed once a review try has ended, from the first read after it', j([roundSeenOwed(reviewed(HEAD, { fix: { ...reviewed().fix, seen: undefined } }), PS), roundSeenOwed(reviewed(), PS), roundSeenOwed(ticket({ fix: { ...fix, finished: ENDED } }), PS)]), j([roundMark(PS), null, null]));
+}
+
+// As a pass ends, the tries it recorded that still wait for a worker wake their batch, once.
+{
+  const queued = (key, over = {}) => ({ key, state: 'triaged', fix: { ...fix, at: AT }, ...over });
+  const woke = (tickets, { dry = false, row, batch = 'X-1', supervised = true, refuse = false } = {}) => {
+    const calls = [];
+    const file = wakeForTries({ dry, PASS_AT: AT, queue: () => ({ supervised, tickets: Object.fromEntries(tickets.map((x) => [x.key, x])) }),
+      E: { configValue: (id) => (id === 'fix-try-wake' ? row : undefined), repoSlug: () => 'o__r', batchName: () => batch, wakeBatch: (...a) => { calls.push(a); if (refuse) throw new Error('no state folder'); return 'f'; } } });
+    return [file, calls];
+  };
+  const one = ['f', [['o__r', 'K-2', 'fix-try', 'X-1']]], none = [null, []];
+  t('DS-2054 AC1 a fix, sync or re-review try waiting for a worker wakes the batch that recorded it', j(['fix', 'sync', 'rereview'].map((kind) => woke([queued('K-2', { fix: { ...fix, kind, at: AT } })]))), j([one, one, one]));
+  t('DS-2054 AC4 the standing batch\'s wake names it', j(woke([queued('K-2')], { batch: null })), j(['f', [['o__r', 'K-2', 'fix-try', null]]]));
+  t('DS-2054 AC2 several tries in one pass wake it once', j(woke([queued('K-2'), queued('K-3'), queued('K-4')])), j(one));
+  t('DS-2054 AC3 a try already started, finished, or held behind a blocker wakes nothing', j([queued('K-2', { state: 'running' }), queued('K-2', { fix: { ...fix, at: AT, finished: AT } }), queued('K-2', { state: 'parked' })].map((x) => woke([x]))), j([none, none, none]));
+  t('DS-2054 AC3 nor does one an earlier pass recorded, so a held try is woken for once', j(woke([queued('K-2', { fix: { ...fix, at: '2026-12-08T11:57:00.000Z' } })])), j(none));
+  t('DS-2054 AC3 nor a dry run', j(woke([queued('K-2')], { dry: true })), j(none));
+  t('DS-2054 AC8 at off nothing is woken, and unset is on', j([woke([queued('K-2')], { row: 'off' }), woke([queued('K-2')], { row: 'on' })]), j([none, one]));
+  t('DS-2054 a batch the supervisor does not run is not woken', j(woke([queued('K-2')], { supervised: false })), j(none));
+  t('DS-2054 a wake that cannot be written is left to the timer', woke([queued('K-2')], { refuse: true })[0], null);
+
+  // AC3 through applyFix: the queue as its writes leave it, a refused requeue among them.
+  const after = (requeue) => {
+    const { ctx, log } = fakeCtx({ requeue });
+    const tk = ticket();
+    applyFix(ctx, tk, 702, HEAD, { call: 'requeue', fix });
+    for (const [, , ...pairs] of log.q) for (const p of pairs) { const i = p.indexOf('='); tk[p.slice(0, i)] = JSON.parse(p.slice(i + 1)); }
+    return woke([{ ...tk, state: requeue.ok ? 'triaged' : tk.state }]);
+  };
+  t('DS-2054 AC3 a try applyFix recorded wakes its batch, and one whose requeue failed does not', j([after({ ok: true, out: '' }), after({ ok: false, out: 'the queue is locked' })]), j([one, none]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

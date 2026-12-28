@@ -132,7 +132,8 @@ t('AC2 an empty review (a reply to an inline comment) does not hide the verdict'
 t('AC2 a later review at the head that reports findings wins', call('no findings', [review(CLEAN_TEXT), review('2 findings, see inline.')])?.call, 'person');
 // DS-281: and its P0 is a findings call for a fix worker, as under key=value counts.
 t('AC2 the latest verdict wins over an earlier clean one', call('no findings', [review(CLEAN_TEXT), review(marker('p0=1 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'))])?.call, 'findings');
-t('AC2 a marker with only a P2 under "no findings" is the person\'s', call('no findings', [review(marker(ALL_ZERO.replace('p2=0', 'p2=1')))])?.call, 'person');
+// It lists that P2 nowhere, so it goes once to a review worker (DS-2016), then to the person.
+t('AC2 a marker with only a P2 under "no findings" is not clean', call('no findings', [review(marker(ALL_ZERO.replace('p2=0', 'p2=1')))])?.call, 'findings');
 
 // AC3: key=value counts read as before; a review with no marker is no verdict.
 t('AC3 key=value counts still undraft a clean marker', call('p0=0 p1=0 gaps=0', [review(marker(ALL_ZERO))])?.call, 'ready');
@@ -350,16 +351,19 @@ const ran = rerunSh('yes');
 t('DS-330 AC1 rerun.sh reruns each run with --failed', read('gh.log'), 'run rerun 11 --repo o/r --failed\nrun rerun 12 --repo o/r --failed\n');
 t('DS-330 AC1 and records it in the driver\'s files', `${read(`sd/reruns-701-${HEAD}`)}|${read(`sd/reruns-ok-701-${HEAD}`)}|${/^\d+\n$/.test(read('sd/cooldown-701'))}`, 'tests\nlint\n|tests\nlint\n|true');
 t('DS-330 AC1 rerun.sh exits 0', ran.status, 0);
+// It also reads what the first rerun came to (second-rerun.mjs), so only the reruns are counted here.
+const ghCalls = () => read('gh.log').split('\n').filter(Boolean);
 rerunSh('yes');
-t('DS-330 AC1 a second rerun inside the cooldown is not made', read('gh.log').split('\n').filter(Boolean).length, 2);
+t('DS-330 AC1 a second rerun inside the cooldown is not made', ghCalls().filter((l) => l.startsWith('run rerun ')).length, 2);
 // #1417: an outside reviewer's gate (a §4 State check of kind external) the only red check, as while that
 // reviewer is down: the driver's rerun makes no gh call and leaves the PR's rerun count where it was.
 const ext1417 = { gate: { pending: [], failedRuns: [], failedJobs: [], failing: [{ name: '🔐 Review gate', runId: '7' }], reasons: ['"🔐 Review gate" failure'],
   stateFailing: [{ name: '🔐 Review gate', kind: 'external', login: 'agent-pullbot', runId: '7', why: 'no review from agent-pullbot at the head' }] } };
+const before1417 = ghCalls().length;
 const ran1417 = spawnSync('bash', [fileURLToPath(new URL('../desk/bin/rerun.sh', import.meta.url)), join(tmp, 'sd'), 'o/r', '951', HEAD], {
   input: JSON.stringify(ext1417), encoding: 'utf8', env: { ...process.env, PATH: `${join(tmp, 'bin')}:${process.env.PATH}`, RERUN_PERM: 'yes' } });
 t('#1417 AC2 the driver reruns no reviewer\'s gate check, and its rerun count is unchanged',
-  JSON.stringify([ran1417.status, read('gh.log').split('\n').filter(Boolean).length, read(`sd/reruns-951-${HEAD}`), /a state check: a rerun reads the same PR state, so it is not rerun/.test(ran1417.stdout)]), JSON.stringify([0, 2, '', true]));
+  JSON.stringify([ran1417.status, ghCalls().length - before1417, read(`sd/reruns-951-${HEAD}`), /a state check: a rerun reads the same PR state, so it is not rerun/.test(ran1417.stdout)]), JSON.stringify([0, 0, '', true]));
 rmSync(tmp, { recursive: true, force: true });
 
 // DS-490: a check pending with its run completed (an orphaned job), or pending past the limit, is

@@ -45,7 +45,9 @@
 // closed since is settled, not owed, and so is one its `settled` pattern (naming the same PR) logs after
 // it, a try the pass ended with no worker. A `log` trigger with `repeats` is logged on every pass the flow is
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
-// last, and never from a call older than the evidence log's first line read. A `log` trigger naming
+// last, and never from a call older than the evidence log's first line read. With a `settled` pattern
+// too (`settledWords` saying it), a line matching it ends the calls before it in that log, and calls no
+// pass has repeated within the window are over. A `log` trigger naming
 // its PR with `green` calls for a merge: an open PR GitHub reads as a draft, blocked (a required check
 // or review not passed, a review gate waiting on its approval among them), in conflict, or behind its base
 // where §3 pr-update-branch is not yes (the driver then leaves it for a person), or red on a check that
@@ -130,7 +132,7 @@ import {
   everyTicket,
   readQueueAt,
 } from './queue-store.mjs';
-import { archiveGaps } from './models-owner.mjs';
+import { archiveGaps, arenaGaps } from './models-owner.mjs';
 import { prNames } from './recoveries.mjs';
 import { approvalCause } from './step-owner.mjs';
 import {
@@ -233,6 +235,8 @@ export const FLOWS = Object.freeze([
     window: '8d', evidence: { kind: 'file', path: '<desk>/behaviour-on.json' }, when: { machine: ['release-channel', 'early'] }, ticket: 'DS-1463' },
   { id: 'models-routes', what: 'on a computer with Models data, the subscriptions\' model lists are read and the routes built once a day', source: 'docs/guide/configuration.md "supervisor asks each tool for its own model list"',
     window: '2d', evidence: { kind: 'file', path: '<desk>/models-routes-daily.json' }, trigger: { kind: 'file', path: '<autopilot>/usage/models/v1/*/current.json' }, when: SUPERVISED, ticket: 'DS-1979' },
+  { id: 'models-arena', what: 'on a computer with Models data, Arena\'s coding scores are read once a day', source: 'docs/guide/configuration.md "The daily run then reads Arena\'s coding scores from its public dataset"',
+    window: '2d', evidence: { kind: 'live', check: 'arenaGaps', words: 'a read of them once a day' }, when: SUPERVISED, ticket: 'DS-2042' },
   { id: 'models-archive', what: 'on a computer with Models data, Common Crawl\'s archive is looked in for coding scores once a week', source: 'docs/guide/configuration.md "Once a week the supervisor looks for coding scores in Common Crawl\'s public archive"',
     window: '8d', evidence: { kind: 'live', check: 'archiveGaps', words: 'a look in it once a week' }, when: SUPERVISED, ticket: 'DS-1982' },
   // The hook runs only at an interactive session's start (a worker's has no hooks), and touches its stamp
@@ -263,9 +267,13 @@ export const FLOWS = Object.freeze([
   // inputs are built again after 10 minutes, so a quiet machine leaves it too.
   { id: 'unblock-map', what: 'each tick rebuilds the unblock maps when something has changed, and at least every 10 minutes', source: 'docs/guide/desk-q.md "tick rebuilds the maps when something has changed"',
     window: '1h', evidence: { kind: 'file', path: '<autopilot>/unblock/pages/*.json', words: 'a newly built unblock map' }, when: SUPERVISED },
-  { id: 'base-sync', what: 'each pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md "merges §0 Default branch into a batch base that is behind and pushes it"',
+  // Called for by a sync that is due and waits on something the pass clears itself (pass/batch-base.mjs), until a later
+  // line hands it on: a conflict is its fix try's or the person's, one deferred to its interval is not due, and the base
+  // gate syncs the base itself. The line that only says how far a waiting base lags leaves it waiting.
+  { id: 'base-sync', what: 'a pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md "merges §0 Default branch into a batch base that is behind and pushes it"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|\\S+ already has everything|.* recreated at )' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base drift: \\S+ is \\d+ behind' }, when: { ...SUPERVISED, perm: 'batch-base-push' } },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (held until|waits for the preview-build slot) ', repeats: true, words: 'a pass logged a batch base\'s sync as due and waiting',
+      settled: '^\\s*base sync: (?!held until |waits for the preview-build slot |.* and not synced this pass)', settledWords: 'the sync ran, went to a fix try, the base gate or the person, or was put off, or no pass has said it waits within the window' }, when: { ...SUPERVISED, perm: 'batch-base-push' } },
   { id: 'run-requeue', what: 'the first pass after a worker\'s workflow run finishes requeues it', source: 'skills/desk-autopilot/SKILL.md "the first pass after the run finishes requeues it"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed.*: requeued' },
     // A park on a lane only a session takes stays with the person, its run finished or not (pass/parks.mjs settleClear).
@@ -424,7 +432,7 @@ export function rowErrors(f) {
     if (f.trigger.draft && !perPr(f.trigger)) out.push(`${f?.id}: only a log trigger naming its PR waits on its draft`);
     if (f.trigger.settled != null) {
       const by = perPr(f.trigger) ? '(?<pr>' : f.spawns ? '(?<key>' : null;
-      if (!by || !String(f.trigger.settled).includes(by)) out.push(`${f?.id}: only a log trigger naming its PR, or a spawn's naming its ticket, is settled, by a pattern naming the same`);
+      if (by ? !String(f.trigger.settled).includes(by) : !f.trigger.repeats) out.push(`${f?.id}: only a log trigger that repeats, or one naming its PR, or a spawn's naming its ticket, is settled, the last two by a pattern naming the same`);
       else try { new RegExp(f.trigger.settled); } catch { out.push(`${f?.id}: trigger settled pattern does not compile`); }
     }
   }
@@ -536,6 +544,19 @@ function firstCall(t, ctx, since) {
   let first = null;
   for (const { at } of logMatches(t, ctx)) if (at != null && (since == null || at > since) && (first == null || at < first)) first = at;
   return first;
+}
+
+// The first call after `since` of the run repeating trigger `t` still logs at `now`: a `settled` line ends the run
+// in its own log, and so does a silence longer than `gap` ms. Null with none.
+function firstUnsettled(t, ctx, since, now, gap) {
+  const runs = new Map();
+  for (const { p, at, k } of logMatches(t, ctx, [t.pattern, t.settled])) {
+    const run = runs.get(p);
+    if (k === 1) runs.delete(p);
+    else if (at != null && (since == null || at > since)) runs.set(p, { first: run && at - run.last <= gap ? run.first : at, last: at });
+  }
+  const live = [...runs.values()].filter((r) => now - r.last <= gap).map((r) => r.first);
+  return live.length ? Math.min(...live) : null;
 }
 
 // Where the read of log evidence `ev` starts: the first timed line of each file's read, the latest of
@@ -946,7 +967,9 @@ function rowsOf(flows, ctx, now) {
       if (f.trigger.repeats) {
         // Owed from the first call since the evidence, and never from one before the evidence read starts.
         const from = Math.max(e.at ?? -Infinity, readSince(f.evidence, ctx) ?? -Infinity);
-        called = firstCall(f.trigger, ctx, Number.isFinite(from) ? from : null);
+        const since = Number.isFinite(from) ? from : null;
+        called = f.trigger.settled ? firstUnsettled(f.trigger, ctx, since, now, parseSpan(f.window)) : firstCall(f.trigger, ctx, since);
+        if (called == null && f.trigger.settled) return { ...base, ...seen, state: 'n/a', why: `nothing calls for it now: ${f.trigger.settledWords}` };
         if (called == null) return { ...base, ...seen, state: 'n/a', why: `nothing has called for it since ${new Date(from).toISOString()}, where its evidence read starts` };
       }
       let unwritten = null;
@@ -1478,10 +1501,11 @@ export function liveContext(E) {
         try { return unownedBatches({ batches: listBatches(), read: readSettledAt, grant: (q) => E.mergeGrant(q), holder: E.mergeDriverHolder }); }
         catch (e) { return { error: `the batches could not be read: ${String(e?.message ?? e).split('\n')[0]}` }; }
       },
-      archiveGaps: () => {
-        try { return archiveGaps(); }
-        catch (e) { return { error: `the Models data could not be read: ${String(e?.message ?? e).split('\n')[0]}` }; }
-      },
+      archiveGaps: () => modelsGaps(archiveGaps),
+      arenaGaps: () => modelsGaps(arenaGaps),
     },
   };
+}
+function modelsGaps(read) {
+  try { return read(); } catch (e) { return { error: `the Models data could not be read: ${String(e?.message ?? e).split('\n')[0]}` }; }
 }

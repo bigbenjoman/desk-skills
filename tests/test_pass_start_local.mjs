@@ -137,6 +137,15 @@ const seed = (state, key) => {
   t('DS-1615 AC1 a ticket with no merge gate gets no such section', readFileSync(writeBrief(briefCtx(state), { key: 'DS-7' }, wt), 'utf8').includes('Your merge is held'), false);
 }
 
+// Config §3b "Shared cause in a second repair" decides whether a second repair's briefing asks for it.
+{
+  const { state, wt } = dirs();
+  const at = (n, line) => ({ try: n, of: 4, pr: 9, kind: 'review', head: `${n}`.repeat(40), at: `2026-12-20T1${n}:00:00Z`, findings: [{ sev: 'P1', text: `src/pay.ts:${line} skips a held order` }] });
+  const fix = at(2, 80);
+  const asks = (row) => readFileSync(writeBrief(briefCtx(state, { E: { configValue: (id) => (id === 'fix-shared-cause' ? row : null) } }), { key: 'DS-8', fix, fix_tries: [at(1, 12), fix] }, wt), 'utf8').includes('The last repair was in the same file');
+  t('DS-2057 AC1, AC6 the briefing asks for the shared cause unless the row is off', j(['on', null, 'off'].map(asks)), j([true, true, false]));
+}
+
 // The context a spawn reads, with every process and queue write stubbed and recorded.
 const spawnCtx = (state, extra = {}) => {
   const rec = { q: [], running: [], spawns: [], leases: [], logged: [], failed: [], waits: [] };
@@ -178,6 +187,8 @@ const spawnCtx = (state, extra = {}) => {
     preflightStart: () => ({ failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }),
     conflictHandle: null,
     envOutage: () => false,
+    // The route's own check passes, so a refused start is the ticket's (test_route_holds.mjs holds one).
+    routeCheck: async () => null,
     ...extra,
   };
   return { ctx, rec };
@@ -773,22 +784,22 @@ for (const [by, HOLD] of [['the start check', 'Worker held: a fixed non-Fable mo
   const loop = (extra = {}) => { const sets = []; const { ctx, rec } = spawnCtx(dirs().state, { markFailed: (key, why, o) => sets.push([key, why, o.sets]), ...extra }); return { ctx, rec, sets }; };
   const pre = { failure: `FAIL: ${HOLD}`, cost: { usd: null, turns: null, skipped: false } };
   const a = loop(never);
-  t(`DS-1932 AC9 a fix try refused by ${by} at its preflight parks and the loop goes on`, j([preflightFailed(a.ctx, 'DS-32', pre, { later: true }), a.sets, said(a.rec), a.rec.logged.length]),
-    j([false, [], [['set', 'DS-32', 'spawn_failed=true'], ['park', 'DS-32', '--kind', 'failure', true]], 1]));
+  t(`DS-1932 AC9 a fix try refused by ${by} at its preflight parks and the loop goes on`, j([await preflightFailed(a.ctx, 'DS-32', pre, { later: true }), a.sets, said(a.rec), a.rec.logged.length]),
+    j(['preflight_failed',[], [['set', 'DS-32', 'spawn_failed=true'], ['park', 'DS-32', '--kind', 'failure', true]], 1]));
   const b = loop();
-  t(`DS-1932 AC9 a new start refused by ${by} at its preflight fails`, j([preflightFailed(b.ctx, 'DS-33', { ...pre, haikuFallback: 'x' }, { later: false }), b.sets.map(([key, why, sets]) => [key, why === `preflight failed, not spawned —\n${pre.failure}`, sets]), b.rec.q]),
-    j([false, [['DS-33', true, ['spawn_failed=true', 'preflight_fallback=haiku']]], []]));
+  t(`DS-1932 AC9 a new start refused by ${by} at its preflight fails`, j([await preflightFailed(b.ctx, 'DS-33',{ ...pre, haikuFallback: 'x' }, { later: false }), b.sets.map(([key, why, sets]) => [key, why === `preflight failed, not spawned —\n${pre.failure}`, sets]), b.rec.q]),
+    j(['preflight_failed', [['DS-33', true, ['spawn_failed=true', 'preflight_fallback=haiku']]], []]));
   const refused = `spawn refused — FAIL: ${HOLD}`;
   const c = loop();
-  spawnFailed(c.ctx, 'DS-34', refused, { later: true, stage: null, tried: true });
+  await spawnFailed(c.ctx, { key: 'DS-34' }, refused, { later: true, stage: null, tried: true });
   t(`DS-1932 AC9 a fix try refused by ${by} at its spawn parks, its try unspent`, j([c.sets, said(c.rec)]),
     j([[], [['set', 'DS-34', 'session_id=null', 'port=null', 'spawn_failed=true', 'fix.started=null'], ['park', 'DS-34', '--kind', 'failure', true]]]));
   const d = loop();
-  spawnFailed(d.ctx, 'DS-35', refused, { later: true, stage: '5', tried: false });
+  await spawnFailed(d.ctx, { key: 'DS-35' }, refused, { later: true, stage: '5', tried: false });
   t(`DS-1932 AC9 a resumed round refused by ${by} at its spawn keeps its stage`, j([d.sets, said(d.rec)]),
     j([[], [['set', 'DS-35', 'session_id=null', 'port=null', 'spawn_failed=true', ['last_round', '5', true]], ['park', 'DS-35', '--kind', 'failure', true]]]));
   const e = loop();
-  spawnFailed(e.ctx, 'DS-36', refused, { later: false, stage: null, tried: false });
+  await spawnFailed(e.ctx, { key: 'DS-36' }, refused, { later: false, stage: null, tried: false });
   t(`DS-1932 AC9 a new start refused by ${by} at its spawn fails`, j([e.sets.map(([key, why, sets]) => [key, why === refused, sets]), e.rec.q]), j([[['DS-36', true, ['session_id=null', 'port=null', 'spawn_failed=true']]], []]));
 }
 // The key refused between the pass's check and the preflight: the endpoint refuses the preflight's own claude
@@ -796,14 +807,14 @@ for (const [by, HOLD] of [['the start check', 'Worker held: a fixed non-Fable mo
 {
   const why = 'worker-endpoint: refusing to start DS-38 on opencode-go/x: key_unusable: #3 Go Plus: key refused (OpenCode answered 401)';
   const { ctx, rec } = spawnCtx(dirs().state, { envOutage: () => { throw new Error('a refusal is no outage'); } });
-  const stopped = preflightFailed(ctx, 'DS-38', { failure: `  MODEL  FAIL     (no check answered on --model opencode-go/x — config §3b Worker models names "opencode-go/x"; the CLI said: ${why})\npreflight cost unknown`, cost: {} }, { later: true });
-  t('DS-1932 AC9 a later session whose preflight the endpoint refused parks with the reason', j([stopped, rec.failed.length, rec.q.map((a) => a[0]), rec.q[1]?.[4].includes(`: ${why}. Put right`)]), j([false, 0, ['set', 'park'], true]));
+  const stopped = await preflightFailed(ctx, 'DS-38', { failure: `  MODEL  FAIL     (no check answered on --model opencode-go/x — config §3b Worker models names "opencode-go/x"; the CLI said: ${why})\npreflight cost unknown`, cost: {} }, { later: true });
+  t('DS-1932 AC9 a later session whose preflight the endpoint refused parks with the reason', j([stopped, rec.failed.length, rec.q.map((a) => a[0]), rec.q[1]?.[4].includes(`: ${why}. Put right`)]), j(['preflight_failed', 0, ['set', 'park'], true]));
 }
 // Any other failed preflight of a later session is an outage, which stops the loop, or fails it.
 for (const outage of [true, false]) {
   const { ctx, rec } = spawnCtx(dirs().state, { envOutage: () => outage });
   t(`DS-1932 a later session's preflight that fails ${outage ? 'on an outage stops the loop' : 'otherwise fails it'}`,
-    j([preflightFailed(ctx, 'DS-37', { failure: 'FAIL (wanted OK)', cost: {} }, { later: true }), rec.failed.length, rec.q.length]), j([outage, outage ? 0 : 1, 0]));
+    j([await preflightFailed(ctx, 'DS-37', { failure: 'FAIL (wanted OK)', cost: {} }, { later: true }), rec.failed.length, rec.q.length]), j([outage ? 'env_outage' : 'preflight_failed', outage ? 0 : 1, 0]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
