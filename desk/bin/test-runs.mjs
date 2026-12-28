@@ -107,7 +107,8 @@ export function queued({ pid, cls, pool = null, ticket = null, worktree = null, 
 }
 
 // A wrapper's wait, as the lock clients record it (slot-lease.mjs for a slot, job-token.mjs for a job
-// token): wrapper `pid`'s `cls` run of `cmd` in `worktree` queued for the worker DESK_EXIT_KEY names,
+// token): wrapper `pid`'s `cls` run of `cmd` in `worktree` (or what it returns, asked only where the
+// run's own git read did not say) queued for the worker DESK_EXIT_KEY names,
 // with its queue deadline from `report` (gateReport) and the wrapper's start time from `startsOf` (a Map
 // pid -> start); and closed as gave-up `secs` in. A record that cannot be written never holds the run up.
 export function queueWait({ cls, pool = null, pid, cmd = '', worktree = null, report = null, startsOf = null }) {
@@ -117,7 +118,8 @@ export function queueWait({ cls, pool = null, pid, cmd = '', worktree = null, re
     try { start = startsOf?.([pid]).get(pid) ?? null; } catch { /* unread */ }
     const ticket = process.env.DESK_EXIT_KEY || null;
     // The whole command here: the record cuts `cmd` short.
-    queued({ pid, cls, pool, ticket, worktree, cmd, run: ticket ? runOf(cmd) : null, start, ms: queueMsNow(report) });
+    const run = ticket ? runOf(cmd) : null;
+    queued({ pid, cls, pool, ticket, worktree: typeof worktree === 'function' ? run?.worktree ?? worktree() : worktree, cmd, run, start, ms: queueMsNow(report) });
   } catch { /* the record is a measurement */ }
 }
 // `keepsPlace` for a run whose place in the queue is kept for its ticket's resume, so it did not go without.
@@ -127,23 +129,23 @@ export function gaveUp({ cls, pid, secs, keepsPlace = false }) {
 }
 
 // Records wrapper `wrapper`'s run as running, owned by `pid` (whose start time is `start`), with its
-// running deadline `ms` from `now`. A run never queued gets its record here. `run` replaces the queued
-// one: the commit may have moved while it waited. -> the record.
-export function running({ wrapper, pid, start = null, cls, pool = null, ticket = null, worktree = null, cmd = '', run = null, ms = RUN_DEFAULT_MS, now = Date.now(), dir = leaseDir() }) {
+// running deadline `ms` from `now`. A run never queued gets its record here. -> the record.
+export function running({ wrapper, pid, start = null, cls, pool = null, ticket = null, worktree = null, cmd = '', ms = RUN_DEFAULT_MS, now = Date.now(), dir = leaseDir() }) {
   const was = openOf(wrapper, pid === wrapper ? start : null, dir, now);
   return write(openFile(wrapper, dir), {
     ...(was ?? { id: `${wrapper}-${now}`, wrapper, wrapper_start: pid === wrapper ? start : null, queued_at: null, queue_deadline: null }),
     ticket: was?.ticket ?? ticket, worktree: was?.worktree ?? worktree, cls: was?.cls ?? cls, pool: pool ?? was?.pool ?? SLOTS[was?.cls ?? cls] ?? null, cmd: cutText(String(was?.cmd ?? cmd), 160),
-    run: run ?? was?.run ?? null, pid, start, state: 'running', started_at: iso(now), run_deadline: iso(now + ms),
+    run: was?.run ?? null, pid, start, state: 'running', started_at: iso(now), run_deadline: iso(now + ms),
   });
 }
 
 // Closes wrapper `wrapper`'s run: `outcome` exited (with its exit `code`) or gave-up, `secs` how long its
-// command ran (or waited, for a gave-up). Records past KEEP_MS are pruned as it goes. -> the closed
+// command ran (or waited, for a gave-up). `run`, read as the command started, replaces the queued one:
+// the commit may have moved while it waited. Records past KEEP_MS are pruned as it goes. -> the closed
 // record, or null where there is none.
-export function closed({ wrapper, code = null, secs = null, outcome = 'exited', keepsPlace = false, now = Date.now(), dir = leaseDir() }) {
+export function closed({ wrapper, code = null, secs = null, outcome = 'exited', run = null, keepsPlace = false, now = Date.now(), dir = leaseDir() }) {
   const rec = readJson(openFile(wrapper, dir));
-  const done = rec ? closeRec(rec, { code, secs, outcome, ...(keepsPlace ? { keeps_place: true } : {}) }, dir, now) : null;
+  const done = rec ? closeRec(rec, { code, secs, outcome, ...(run ? { run } : {}), ...(keepsPlace ? { keeps_place: true } : {}) }, dir, now) : null;
   prune({ now, dir });
   return done;
 }

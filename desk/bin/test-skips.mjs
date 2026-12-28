@@ -12,9 +12,10 @@
 // root), commit (HEAD as it started to wait, or for a run that ran as it started), clean (on a run that
 // ran: no tracked file was changed as it started), suites (the test files the command names, else the command itself), cmd (the
 // command without them or its worker caps), full (it is a §4 Unit tests item, so every suite) }.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import * as E from './desk-env.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 
@@ -45,24 +46,35 @@ export function suitesOf(line, prefix = '', at = '') {
   return { cmd, suites: files.length ? files : [cmd] };
 }
 
-const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
-// What the run of `line` in `cwd` tests, as a run record keeps it: the header's fields but at, kind, cls
-// and ticket. Null outside a git worktree, or in one with no commit.
-// `clean` is read only for a run that `starts`: git status is slow beside the rest, and a wait should not
-// start late for what a give-up never needs.
-export function runOf(line, { starts = false, cwd = process.cwd() } = {}) {
+const HEAD_ARGS = ['rev-parse', '--show-toplevel', '--show-prefix', 'HEAD'];
+// It runs beside the command, so it takes no index lock the command's own git may want.
+const STATUS_ARGS = ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'];
+const GIT_MS = 10_000;
+const gitLater = async (...args) => (await promisify(execFile)('git', args, { encoding: 'utf8', timeout: GIT_MS })).stdout;
+// The run of `line` from what HEAD_ARGS printed for its directory.
+function described(line, head, more = {}) {
+  const [worktree, prefix, commit] = head.split('\n');
+  const dir = prefix.replace(/\/$/, '') || '.';
+  let pre = '', items = [];
   try {
-    const [worktree, prefix, commit] = git(cwd, 'rev-parse', '--show-toplevel', '--show-prefix', 'HEAD').split('\n');
-    const dir = prefix.replace(/\/$/, '') || '.';
-    const clean = starts ? { clean: git(cwd, 'status', '--porcelain', '--untracked-files=no') === '' } : {};
-    let pre = '', items = [];
-    try {
-      pre = E.commandPrefix();
-      items = [].concat(E.configValues('test-cmd') ?? []).filter((v) => !E.isNone(v)).map((v) => E.parseCommandItem(v));
-    } catch { /* no config here: no run is known to be every suite */ }
-    const what = suitesOf(line, pre, dir === '.' ? worktree : join(worktree, dir));
-    const full = what.suites[0] === what.cmd && items.some((i) => (i.dir || '.') === dir && suitesOf(i.cmd, pre).cmd === what.cmd);
-    return { repo: E.repoSlug(), worktree, dir, commit, ...clean, ...what, full };
+    pre = E.commandPrefix();
+    items = [].concat(E.configValues('test-cmd') ?? []).filter((v) => !E.isNone(v)).map((v) => E.parseCommandItem(v));
+  } catch { /* no config here: no run is known to be every suite */ }
+  const what = suitesOf(line, pre, dir === '.' ? worktree : join(worktree, dir));
+  const full = what.suites[0] === what.cmd && items.some((i) => (i.dir || '.') === dir && suitesOf(i.cmd, pre).cmd === what.cmd);
+  return { repo: E.repoSlug(), worktree, dir, commit, ...more, ...what, full };
+}
+// What the run of `line` in this directory tests, as a run record keeps it while it waits: the header's
+// fields but at, kind, cls, ticket and clean. Null outside a git worktree, or in one with no commit.
+export function runOf(line) {
+  try { return described(line, execFileSync('git', HEAD_ARGS, { encoding: 'utf8', timeout: GIT_MS, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; }
+}
+// The same for a run whose command starts now, with `clean`: a promise, never rejected, so the command
+// does not start late for it.
+export async function startedRunOf(line) {
+  try {
+    const [head, changed] = await Promise.all([gitLater(...HEAD_ARGS), gitLater(...STATUS_ARGS)]);
+    return described(line, head, { clean: changed === '' });
   } catch { return null; }
 }
 

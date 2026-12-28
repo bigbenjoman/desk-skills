@@ -159,7 +159,7 @@ const oneLine = (e) => clipText(String(e?.message ?? e).replace(/\s+/g, ' ').tri
 // The run's record (test-runs.mjs): queued as wrapper `pid` starts to wait for `cls`'s lock, running `words`,
 // with its queue deadline from gate-report.mjs's exports `report`; closed as gave-up `waited` seconds in,
 // `keepsPlace` where its place in the queue is kept for its ticket's resume.
-const recordQueued = (cls, pid, words, report) => TR.queueWait({ cls, pid, cmd: words.join(' '), worktree: worktree(), report, startsOf });
+const recordQueued = (cls, pid, words, report) => TR.queueWait({ cls, pid, cmd: words.join(' '), worktree, report, startsOf });
 const recordGaveUp = (cls, pid, waited, keepsPlace = false) => TR.gaveUp({ cls, pid, secs: waited, keepsPlace });
 
 // `<repo slug>:<ticket>` -> { repo, ticket }, or null where it is not that.
