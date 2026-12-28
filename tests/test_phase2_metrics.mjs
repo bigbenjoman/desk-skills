@@ -101,7 +101,7 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   git('merge', '-q', '--squash', 'pr');
   const merge = commit('squashed');
   const T = WIN.from + DAY, H = 3_600_000;
-  const pr = { state: 'MERGED', mergedAt: iso(T), headRefOid: head, mergeCommit: { oid: merge } };
+  const pr = { state: 'MERGED', mergedAt: iso(T), baseRefName: 'main', headRefOid: head, mergeCommit: { oid: merge } };
   t('DS-2078 AC2: a commit is what merged where it is the PR\'s head or only the base came in after it; an earlier one, or one the checkout lacks, is not',
     [head, c2, c1, 'f'.repeat(40)].map((c) => M.atMerged(root, c, 1, pr)), [true, true, false, false]);
   // A checkout that has neither the PR's head nor its merge commit, as one that has not fetched since.
@@ -120,7 +120,7 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   const merged = (ticket, n1, ms) => ({ event: 'merged', repo: 'o/r', pr: n1, by: 'merge-driver o__r', ticket, at: iso(ms) });
   const read = (skips, { log = [merged('A-1', 1, T), merged('B-1', 2, T)], tickets = [], runs = [{ status: 'completed', conclusion: 'success' }], checks = ['tests'], view = null } = {}) => {
     const asked = [];
-    const r = M.gather({ slug: 'o__r', gh: 'o/r', root, states: [], repoState: root, tickets, checks }, { waits: [], mergeLog: log, ledger: [], skips, since: WIN.from, until: WIN.to,
+    const r = M.gather({ slug: 'o__r', gh: 'o/r', root, base: 'main', states: [], repoState: root, tickets, checks }, { waits: [], mergeLog: log, ledger: [], skips, since: WIN.from, until: WIN.to,
       view: (k) => { asked.push(k); return view ? view(k) : pr; }, runsAt: (sha) => { asked.push(sha === merge ? 'ci' : sha); return runs; } });
     return { began: r.skips.began, asked, counted: r.skips.merges.filter((m) => m.skipped).map((m) => [m.ticket, m.pr, m.ci]), n: r.skips.merges.length };
   };
@@ -142,6 +142,8 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   t('DS-2078 AC7: CI ran the suites where every required check finished on the merge commit, red or not; with none finished it did not; unread, or no check named, is unread',
     [read([gave], { runs: [run('failure')] }), read([gave], { runs: [] }), read([gave], { runs: [run(null, 'in_progress')] }), read([gave], { runs: null }), read([gave], { checks: [] })].map((r) => r.counted[0][2]),
     ['red', 'none', 'none', 'unread', 'unread']);
+  t('DS-2078 AC7: a merge into a batch\'s branch is one CI did not run the full suites on, whatever checks its commit has', read([gave], { view: () => ({ ...pr, baseRefName: 'feat/epic' }) }),
+    { began: T - 2 * H, asked: [1], counted: [['A-1', 1, 'none']], n: 2 });
   let lost = '';
   try { read([gave], { view: () => null }); } catch (err) { lost = err.message; }
   t('DS-2078: a PR GitHub does not give stops the read, naming it', /^PR #1, which A-1 merged as, could not be read from GitHub/.test(lost), true);

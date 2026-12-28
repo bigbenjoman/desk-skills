@@ -264,9 +264,13 @@ export function atMerged(root, commit, pr, v) {
   return own.out === '0';
 }
 
-// What CI made of merge commit `sha`: ran where each of the repo's required checks finished there (red
-// where one failed), none where one did not, unread where that could not be read or the repo names none.
-export function ciAt(sha, checks, runsAt) {
+// What CI made of the merge commit of PR `v` (ghPr): ran where each of the repo's required checks finished
+// there (red where one failed), none where one did not, unread where that could not be read or the repo names
+// none. CI runs every suite only on the default branch `base`, so a merge into any other branch is none: the
+// checks a batch branch's commit has are its promotion PR's, which run only the suites that PR reaches.
+export function ciAt(v, base, checks, runsAt) {
+  const sha = v.mergeCommit?.oid;
+  if (v.baseRefName !== base) return 'none';
   if (!sha || !checks.length) return 'unread';
   const runs = checks.map((name) => runsAt(sha, name));
   if (runs.some((r) => r == null)) return 'unread';
@@ -290,12 +294,12 @@ export function skipsOf(rows, slug, merges, { view, same, ci, since = 0, until =
     if (!v?.headRefOid) throw new Error(`PR #${pr}, which ${ticket} merged as, could not be read from GitHub, so whether the tests it gave up on ran before it merged is not known`);
     const ran = own.filter((r) => r.kind === 'ran' && r.clean && same(r.commit, pr, v));
     if (gave.every((g) => madeGood(g, ran))) return { at, ticket, pr, skipped: false };
-    return { at, ticket, pr, skipped: true, ci: ci(v.mergeCommit?.oid) };
+    return { at, ticket, pr, skipped: true, ci: ci(v) };
   }) };
 }
 
-// Repo `repo`'s records ({ slug, gh, root, states, repoState, batches, tickets, promotions }, repoRecords'
-// shape), with the machine-wide lock waits, merge log, spend ledger, log of test runs given up on, and
+// Repo `repo`'s records ({ slug, gh, root, base, states, repoState, batches, tickets, promotions, checks },
+// repoRecords' shape), with the machine-wide lock waits, merge log, spend ledger, log of test runs given up on, and
 // GitHub's PRs and check runs (`runsAt(sha, name)`, base-reads.mjs checkRunsAt) read unless given. Worker logs no
 // pass has scanned are read for keys where written to since `since` (ms), the window's start, with `until` its
 // end. Throws where a PR it asks GitHub for cannot be read, or exposuresIn does, so the gate is not decided.
@@ -321,7 +325,7 @@ export function gather(repo, { waits = null, spans = null, mergeLog = null, ledg
     hostParks: hostParks(states),
     merges,
     skips: skipsOf(skips ?? readSkips(leaseDir()), repo.slug, ticketMerges(merges, log, repo.gh, tickets), { view: viewOnce, since, until,
-      same: (commit, pr, v) => atMerged(repo.root, commit, pr, v), ci: (sha) => ciAt(sha, repo.checks ?? [], checkRuns) }),
+      same: (commit, pr, v) => atMerged(repo.root, commit, pr, v), ci: (v) => ciAt(v, repo.base, repo.checks ?? [], checkRuns) }),
   };
 }
 
@@ -332,7 +336,7 @@ export function repoRecords(slug = E.repoSlug(), gh = E.ghRepo()) {
   const standing = E.batchPaths(slug).state;
   const read = (f) => { try { return f(); } catch { return []; } };
   const all = read(() => allBatches(slug));
-  return { slug, gh, root: E.repoRoot(), states: [standing, ...all.map((b) => b.state)], repoState: E.repoStateOf(standing),
+  return { slug, gh, root: E.repoRoot(), base: E.defaultBranch(), states: [standing, ...all.map((b) => b.state)], repoState: E.repoStateOf(standing),
     batches: read(() => listBatches(slug)), tickets: read(() => repoTickets(slug, all)), promotions: promotionRecords(all),
     checks: read(() => [].concat(E.configValues('required-checks') ?? []).filter((v) => v && !E.isNone(v))) };
 }
