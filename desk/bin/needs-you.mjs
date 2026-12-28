@@ -179,7 +179,7 @@
 // with work left (done records nothing; the next pass clears it).
 // `others-prs` is the repo's too, listed here only (desk-q does not count it): the open PRs by anyone but
 // §1 GitHub handle that are approved and clean or in conflict, each with its age, read from GitHub on
-// each listing where §3 read-others is yes, for information only (done records nothing; desk takes no action on them). `remind:<person>` is the repo's too: what one colleague has not answered in §3b "Remind a colleague after (working days)" (needs-you-waiting.mjs).
+// each listing where §3 read-others is yes, for information only (done records nothing; desk takes no action on them). `remind:<person>:<id>` is the repo's too, `<id>` standing for the requests it names: what one colleague has not answered in §3b "Remind a colleague after (working days)" (needs-you-waiting.mjs).
 // Items are what desk-q's home screen counts as "◆ needs you", and its follow items it counts apart as
 // checks after merge, in order: a PRODUCTION BROKEN park
 // first, then most held tickets waiting behind it (each item says how many), then the longest waiting,
@@ -2590,12 +2590,14 @@ function ticketlessOnce(batches) {
 // that move without the person, so one held red, in conflict or with no clean review at its head is
 // still in sight. -> [{ r, key, pr, text }], as `moving` lists them.
 const ADOPTED = 'no ticket owns it, so desk adopted it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds (no worker is sent, so a red check, a conflict or no clean review there holds it; its log says which)';
-const adoptedTicketless = (batches) => ticketlessOnce(batches).filter(({ r, p }) => !reviewersOf(p).length && ticketlessHold(r, p) == null)
+const adoptedTicketless = (prs) => prs.filter(({ r, p }) => !reviewersOf(p).length && ticketlessHold(r, p) == null)
   .map(({ r, p }) => ({ r, key: `${TICKETLESS}${p.pr}`, pr: p.pr, text: ADOPTED }));
 // It is put off for the repo, in the standing batch's register, on words that name no batch, title or
 // base, so a put-off holds whichever of its batches a list reads it from.
-function ticketlessItems(batches, readsOf = () => null) {
-  return ticketlessOnce(batches).map(({ r, p }) => ({ r, p: WT.freshTicketless(readsOf(`${TICKETLESS}${p.pr}`), r, p) })).filter(({ p }) => p).map(({ r, p }) => ({ r, p, hold: ticketlessHold(r, p) }))
+// `prs`, here and in adoptedTicketless, is ticketlessNow's, so one whose reviewer has just answered is in one list or the other.
+const ticketlessNow = (batches, readsOf = () => null) => ticketlessOnce(batches).map(({ r, p }) => ({ r, p: WT.freshTicketless(readsOf(`${TICKETLESS}${p.pr}`), r, p) })).filter(({ p }) => p);
+function ticketlessItems(prs) {
+  return prs.map(({ r, p }) => ({ r, p, hold: ticketlessHold(r, p) }))
     // One the merge driver merges by itself needs nothing of the person: no item (DS-1460 AC2).
     .filter(({ p, hold }) => reviewersOf(p).length || hold)
     .map(({ r, p, hold }) => ({ r, dir: standingDir(r), t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
@@ -2713,6 +2715,8 @@ const routedItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap(
     actions: [['done', 'once they have answered, the next pass brings it back; done records nothing'], ['not-now']],
     since: timeOf(h.at) } };
 }));
+// The reminders due on what waits on others in `batches`, by the record alone. `asked` is their reviewWaiting.
+const remindersOf = (batches, asked = WT.reviewWaiting(batches), now = Date.now()) => WT.reminderItems([...asked.entries(), ...ticketlessItems(ticketlessNow(batches)), ...routedItems(batches)], now);
 // Where a park's step is another person's but desk did not route it: who could take it (park.could_do,
 // at §3 jira-route other than yes or ask, or a name Jira did not resolve), or the route it recommends at
 // `ask` (park.route), with the command that makes it. '' for neither.
@@ -3165,6 +3169,7 @@ function putOffKey(r, t, item) {
   if (item.promotionOwner != null) return offAs(t, 'stale', { 'pr-head': item.head, owner: item.owner, next: item.next });
   // A push or a new target brings it back (its key names the head, too).
   if (item.promotionApprove != null) return offAs(t, 'approve', { 'pr-head': item.head, target: String(item.target ?? '') });
+  if (item.kind === WT.REMIND) { const { of, inputs, legacy } = WT.remindPutOff(item); return offAs({ key: of }, WT.REMIND, inputs, { legacy }); }
   // An ask desk keeps up to date itself is the same ask while its id stands: new wording brings nothing back.
   if (item.kind === 'ask' && KEPT_ASKS.includes(item.settles)) return offAs(t, 'ask', { ticket: t.key }, { legacy: ({ need, ...was }) => was });
   const inputs = { ticket: t.key };
@@ -3334,7 +3339,7 @@ export function needsCount(r) {
   for (const s of [...NL.signinItems(own), ...NL.trustItems(own), ...NL.codexStopItems(own), ...NL.codexRefusedItems(own), ...NL.triageRouteItems(own), ...NL.routeHoldItems(own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
-  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...mergeStalls(own), ...unblockStops(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own), ...PUN.unreadPrItems(own, ghRepoOf), ...WT.reminderItems([...asked.entries(), ...ticketlessItems(own), ...routedItems(own)])]) {
+  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...mergeStalls(own), ...unblockStops(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(ticketlessNow(own)), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own), ...PUN.unreadPrItems(own, ghRepoOf), ...remindersOf(own, asked)]) {
     if (!s.item.waitingOn || forInfo(s.item)) place(s, s.dir, undefined, forInfo(s.item) ? fyi : !forSession(s.item) ? items : s.item.claim ? checking : follows);
   }
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows };
@@ -3377,8 +3382,9 @@ const scopeOf = (repos, word) => (word ? batchesNamed(repos, word) : { named: nu
 // `baseState` (READS.baseState) reads a base red item's checks on the base; null goes by the record.
 // `othersPrs` (READS.othersPrs) reads the open PRs for the other-authors item; null reads none.
 // `copies` (READS.copies) reads the design copies on a batch's base; null takes every artifact as unread.
+// `waits` (READS) reads the PRs that wait on a review; null goes by the record.
 // `only` keeps only the items keyed so, and `rows` judges only that ticket's row (needs-you-only.mjs onlyArgs).
-export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null, copies = reads?.copies ?? null, only = null, rows = null } = {}) {
+export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null, copies = reads?.copies ?? null, waits = reads, only = null, rows = null } = {}) {
   const { named, scope } = scopeOf(repos, word);
   // A batch held on a usage limit lifts by itself: shown as a note, never an item (USAGE_ITEM).
   const items = [], off = [], offList = [], usage = [];
@@ -3414,8 +3420,9 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     if (behind > 0 && say) item.need = `${item.need} (${(holding ? holdingWords : behindWords)(behind)})`;
     items.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since, broken: false, ...(behind > 0 ? { behind } : {}) });
   };
-  // A list of one item's key reads GitHub for the PRs of that key alone, and has the others as the last pass did.
-  const readsOf = (key) => (only == null || key === only ? reads : null);
+  // A list of one item's key reads GitHub for the PRs of that key alone, and has the others as the last pass did. A
+  // reminder's key names its requests, so any PR may be one of them.
+  const readsOf = (key) => (only == null || key === only || WT.isRemind(only) ? waits : null);
   const inScope = scope.filter((x) => !x.error && x.q), theirRepos = repos.filter((x) => !x.error && x.q && inScope.some((y) => y.slug === x.slug)), asked = WT.reviewWaiting(theirRepos, readsOf);
   for (const r of inScope) {
     const register = readRegister(r.stateDir);
@@ -3505,13 +3512,13 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of askItems(scope, now)) claimable(s, s.item.claim);
   for (const s of [...proposalItems(inScope), ...stuckItems(inScope, now), ...PUN.unreadPrItems(inScope, ghRepoOf)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // What waits on a colleague, a review asked of them or a step routed to them, is listed in `waiting`, never as the person's item. A routed step put off stays so.
-  const waiting = asked.entries().filter((i) => inScope.includes(i.r)), unowned = ticketlessItems(inScope, readsOf), routed = routedItems(inScope), rest = theirRepos.filter((x) => !inScope.includes(x));
+  const waiting = asked.entries().filter((i) => inScope.includes(i.r)), adopted = ticketlessNow(inScope, readsOf), unowned = ticketlessItems(adopted), routed = routedItems(inScope), rest = theirRepos.filter((x) => !inScope.includes(x));
   for (const s of [...unowned, ...routed]) {
     const key = putOffKey(s.r, s.t, s.item), off = s.item.kind === 'routed' && ['put_off', 'dismissed'].includes(lookupItem(readRegister(s.dir), key).status);
     if (s.item.waitingOn && !off) waiting.push({ r: s.r, t: s.t, ...s.item, putOffKey: key, putOffDir: s.dir, broken: false });
     else repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
-  for (const s of [...cloudItems(inScope), ...WT.reminderItems([...asked.entries(), ...unowned, ...routed, ...ticketlessItems(rest, readsOf), ...routedItems(rest)], now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of [...cloudItems(inScope), ...WT.reminderItems([...asked.entries(), ...unowned, ...routed, ...ticketlessItems(ticketlessNow(rest, readsOf)), ...routedItems(rest)], now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // Unscoped, every configured repo: a quiet repo, which the home screen does not show, is where a lane goes stale.
   if (ciRed) for (const s of ciRedItems(repos, word ? scope : repos, ciRed)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   if (othersPrs) for (const s of othersPrItems(repos, word ? scope : repos, othersPrs, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -3544,7 +3551,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   items.sort((a, b) => (b.broken - a.broken) || (!!b.holdsAll - !!a.holdsAll) || ((b.behind ?? 0) - (a.behind ?? 0)) || heads(a, b) || ((a.since ?? Infinity) - (b.since ?? Infinity)) || a.t.key.localeCompare(b.t.key));
   // Green PRs whoever merges for the batch takes (desk-q batchMerging): shown, never the person's items. So is a
   // repair kept for a flaky check whose row does not need the person.
-  const moving = RF.flakyMoving([...inScope.flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)],
+  const moving = RF.flakyMoving([...inScope.flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(adopted)],
     inScope, [...items, ...inScope.flatMap((r) => needsRows(r).map((x) => ({ r, t: x.t })))]);
   // Any other repair kept for a flaky check, which no item or `moving` row says is flaky.
   const flaky = RF.flakyKept(inScope, [...moving, ...flakyItems]);
@@ -3650,7 +3657,7 @@ export function causeOf(i) {
 // ticket's PR, and `approve` the write its park waits for the person to approve, its body verbatim.
 // A key record answers through recordRepoItem: an item of the repo's own, not a queue ticket's.
 function repoItem(ticket) {
-  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(EPIC_REVIEW) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket.startsWith(`${MERGE_STALL}:`) || ticket.startsWith(`${UNBLOCK_STOP}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || MI.isModelsKey(ticket) || ticket === NL.OWNER_UNSET ||ticket.startsWith(`${NL.SIGNIN}:`) || ticket.startsWith(`${NL.TRUST}:`) || ticket.startsWith(`${NL.CODEX_STOP}:`) || ticket.startsWith(`${NL.TRIAGE_ROUTE}:`) || ticket.startsWith(`${NL.ROUTE_HOLD}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(`${WT.REMIND}:`) || ticket.startsWith(PROPOSAL) || ticket.startsWith(STUCK) || ticket.startsWith(`${PUN.PR_UNREAD}:`);
+  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(EPIC_REVIEW) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket.startsWith(`${MERGE_STALL}:`) || ticket.startsWith(`${UNBLOCK_STOP}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || MI.isModelsKey(ticket) || ticket === NL.OWNER_UNSET ||ticket.startsWith(`${NL.SIGNIN}:`) || ticket.startsWith(`${NL.TRUST}:`) || ticket.startsWith(`${NL.CODEX_STOP}:`) || ticket.startsWith(`${NL.TRIAGE_ROUTE}:`) || ticket.startsWith(`${NL.ROUTE_HOLD}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || WT.isRemind(ticket) || ticket.startsWith(PROPOSAL) || ticket.startsWith(STUCK) || ticket.startsWith(`${PUN.PR_UNREAD}:`);
 }
 // Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
 // item's only for an ask's answer (never a choice, whose options are named by the session that asked)
@@ -4265,7 +4272,7 @@ const READ_OWNERS = { ciRed: (k) => k.startsWith(CI_RED), othersPrs: (k) => k ==
 function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = READS }) {
   // Each item is found as list words it, so a not-now is keyed on the same need; a base red item's done
   // reads the base itself (baseRedDone), so it is found by the record.
-  const c = collect({ word, now, repos, reads: null, ...NO.keyReads(ticket, reads ?? READS, READ_OWNERS),
+  const c = collect({ word, now, repos, reads: null, waits: WT.isRemind(ticket) ? reads ?? READS : null, ...NO.keyReads(ticket, reads ?? READS, READ_OWNERS),
     ...(action.startsWith('done') ? { baseState: null } : {}) });
   let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null || y.epicReview != null || y.promotionOwner != null || y.promotionApprove != null) && y.t.key === ticket)
     ?? [...c.checking, ...c.waiting.filter((y) => y.kind === 'routed')].find((y) => y.t.key === ticket);
@@ -4436,11 +4443,13 @@ export function leftText({ word = null, now = Date.now(), repos = loadRepos(now,
   const where = c.named ? ` in ${c.named.name}` : '';
   const counted = c.scope.filter((x) => !x.error && (x.q || x.asks?.length));
   const counts = counted.map(needsCount);
-  // Each batch counts its repo's person-use hold; collect lists it once a repo, so it is counted so.
-  const hold = (l) => l.filter((s) => s.item.kind === PERSON_HOLD).length;
-  let n = counts.reduce((a, y) => a + y.shown - hold(y.items), 0);
-  let putOff = counts.reduce((a, y) => a + y.putOff - hold(y.offItems), 0);
-  for (const s of personHoldItems(counted.flatMap((x) => (x.batches ?? [x]).filter((b) => b.q)), now)) {
+  // Each batch counts its repo's person-use hold, and the reminders due on its own requests; collect lists the hold
+  // once a repo, and one reminder a person over every batch of it, so they are counted so.
+  const once = (l) => l.filter((s) => [PERSON_HOLD, WT.REMIND].includes(s.item.kind)).length;
+  let n = counts.reduce((a, y) => a + y.shown - once(y.items), 0);
+  let putOff = counts.reduce((a, y) => a + y.putOff - once(y.offItems), 0);
+  const theirs = repos.filter((x) => !x.error && x.q && counted.some((y) => y.slug === x.slug));
+  for (const s of [...personHoldItems(counted.flatMap((x) => (x.batches ?? [x]).filter((b) => b.q)), now), ...remindersOf(theirs, undefined, now)]) {
     const st = lookupItem(readRegister(s.dir), putOffKey(s.r, s.t, s.item)).status;
     if (st === 'put_off') putOff++; else if (st !== 'dismissed') n++;
   }

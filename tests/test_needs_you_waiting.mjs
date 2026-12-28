@@ -36,7 +36,7 @@ function world({ tickets, batch = {}, remind }) {
     + `## 1. Who you are\n\n| Field | Value |\n|---|---|\n${rows({ 'GitHub handle': 'acme-dev', 'Jira display name': 'Avery Dev' })}\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n${rows({ 'Primary repo root': join(T, 'repo') })}\n\n`
     + `## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n${['read-others', 'autopilot-merge', 'pr-merge-green'].map((k) => `| \`${k}\` | x | \`ask\` | \`yes\` |`).join('\n')}\n\n`
     + `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Batches run by | \`supervisor\` | \`session\` |\n${remind === undefined ? '' : `| Remind a colleague after (working days) | \`3\` | \`${remind}\` |\n`}\n`
-    + `## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | \`Avery Dev (@acme-dev), Chris Anthony (@mousedown)\` | \`yes\` |\n| Designer | \`Joni Park (@joni-p)\` | \`yes\` |\n`);
+    + `## 4. Repo\n\n| Field | Value |\n|---|---|\n${rows({ 'Main deploys production': 'no', 'Local review command': '/desk-review' })}\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | \`Avery Dev (@acme-dev), Chris Anthony (@mousedown)\` | \`yes\` |\n| Designer | \`Joni Park (@joni-p)\` | \`yes\` |\n`);
   writeFileSync(q, JSON.stringify({ version: 1, batch: 'wait-batch', concurrency: 2, supervised: false, ...batch, tickets: Object.fromEntries(Object.entries(tickets).map(([key, v]) => [key, { key, added_at: ago(DAY), ...v }])) }));
   writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: 'wait-batch', pid: 1, at: ago(60e3) }));
 }
@@ -51,7 +51,9 @@ const GH = new Map();
 const openOn = (pr, login = 'mousedown', more = {}) => GH.set(pr, { state: 'OPEN', headRefOid: `h${pr}`, reviewRequests: login ? [{ __typename: 'User', login }] : [], reviews: [], ...more });
 const READS = { pr: (_r, pr) => (GH.has(pr) ? { v: GH.get(pr), err: '' } : { v: null, err: 'HTTP 502' }), ticket: () => null, git: () => null, fetch: () => false, merged: () => null, ciRed: () => [] };
 const list = (reads = null, now = NOW) => N.listItems({ word: 'wait', reads, now });
-const keys = (xs) => xs.map((i) => i.key).sort().join();
+// A reminder's key without the id of the requests it names.
+const whose = (key) => key.replace(/^(remind:[^:]+):[0-9a-f]{8}$/, '$1');
+const keys = (xs) => xs.map((i) => whose(i.key)).sort().join();
 const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW });
 
 // ---- AC1: a request desk made, one made by hand on GitHub that a pass read, one on a PR held for a step of the person's, and none
@@ -105,7 +107,7 @@ const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW })
   world({ remind: '3', tickets: { 'W-1': own(401, asked(401, old)), 'W-2': running }, batch: { review_requests: [[409, 'W-1'], [410, 'W-2'], [411, 'W-2']].map(([pr, key]) => ({ pr, key, waiting_on: ['mousedown'], asked_at: { mousedown: old } })) } });
   const two = list();
   t('AC1 every PR of a ticket that waits on a review is in waiting, and none in items as the ticket\'s', [two.waiting.map((i) => [i.key, i.pr]), two.items.filter((i) => i.key.startsWith('W-')).length], [[['W-1', 401], ['W-1', 409], ['W-2', 410], ['W-2', 411]], 0]);
-  t('AC4 and the reminder names each', two.items.map((i) => [i.key, i.contract.blocked]), [['remind:chris-anthony', '#401, #409, #410 and #411']]);
+  t('AC4 and the reminder names each', two.items.map((i) => [whose(i.key), i.contract.blocked]), [['remind:chris-anthony', '#401, #409, #410 and #411']]);
   t('AC1 each is said to be off the person\'s list where the ticket is', two.waiting.every((i) => i.question.includes('off your list')), true);
 }
 
@@ -160,19 +162,19 @@ const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW })
 const full = (remind) => world({ remind, tickets: { 'W-1': own(401, asked(401, old)), 'W-5': own(405, asked(405, fresh)), 'W-6': route('W-6', 'Chris Anthony', old), 'W-7': route('W-7', 'Joni Park', old) },
   batch: { ticketless_prs: [{ pr: 406, title: 'x', branch: 'feat/x', since: old, waiting_on: ['mousedown', 'acme/web'], asked_at: { mousedown: old } }] } });
 const reminders = (now = NOW) => list(null, now).items.filter((i) => i.kind === 'remind');
-const CHRIS = 'remind:chris-anthony', chris = (now) => reminders(now).find((i) => i.key === CHRIS);
+const CHRIS = 'remind:chris-anthony', chris = (now) => reminders(now).find((i) => whose(i.key) === CHRIS);
 {
   full('3');
   t('AC4 one item names each person', keys(reminders()), `${CHRIS},remind:joni-park`);
   t('AC4 and every request to them that has stood that long, and no other', [chris().question.startsWith('Chris Anthony has not answered 3 requests that have stood for 3 working days or more: '), ['#401', '#405', '#406', 'W-6', 'W-7'].filter((x) => chris().question.includes(x))], [true, ['#401', '#406', 'W-6']]);
   t('AC4 it offers the reminder, recommended, and silence posts nothing', [chris().actions.map((a) => [a.action, a.recommended]), chris().contract.if_silent, chris().contract.missing], [[['remind', true], ['not-now', false]], 'nothing is posted, and desk goes on waiting for Chris Anthony', []]);
   const nc = N.needsCount(loadRepos(NOW, 'wait').find((r) => r.slug === SLUG && r.batch == null));
-  t('AC4 desk-q counts it as the list does', [nc.items.map((i) => i.t.key).sort(), nc.shown, list().count], [[CHRIS, 'remind:joni-park'], 2, 2]);
+  t('AC4 desk-q counts it as the list does', [nc.items.map((i) => whose(i.t.key)).sort(), nc.shown, list().count], [[CHRIS, 'remind:joni-park'], 2, 2]);
   t('AC2 the routed steps are in waiting, and not in items', [keys(list().waiting), keys(list().items)], ['W-1,W-5,routed:W-6,routed:W-7,ticketless:406', `${CHRIS},remind:joni-park`]);
 
   // AC6
-  const never = { ...READS, gh: () => { throw new Error('posted'); }, jira: () => { throw new Error('posted'); } };
-  t('AC6 with the row unset, none or 0, nothing is offered or posted, whatever time passes', [undefined, 'none', '0'].map((v) => { full(v); return [reminders(NOW + 400 * DAY).length, remindAfter(SLUG), N.record({ word: 'wait', ticket: CHRIS, action: 'remind', reads: never }).ok]; }), Array(3).fill([0, null, false]));
+  const never = { ...READS, gh: () => { throw new Error('posted'); }, jira: () => { throw new Error('posted'); } }, was = chris().key;
+  t('AC6 with the row unset, none or 0, nothing is offered or posted, whatever time passes', [undefined, 'none', '0'].map((v) => { full(v); return [reminders(NOW + 400 * DAY).length, remindAfter(SLUG), N.record({ word: 'wait', ticket: was, action: 'remind', reads: never }).ok]; }), Array(3).fill([0, null, false]));
 }
 {
   full('3');
@@ -182,18 +184,18 @@ const CHRIS = 'remind:chris-anthony', chris = (now) => reminders(now).find((i) =
   const reads = { ...READS, gh: (args) => { posts.push([args[2], args.at(-1)]); return { ok: true, out: '' }; },
     jira: (_r, args) => { if (args[0] === 'comments') return JSON.stringify(comments); if (refuse) throw new Error('HTTP 500'); posts.push([args[1], args[2]]); return ''; } };
   const say = (ticket) => N.record({ word: 'wait', ticket, action: 'remind', reads });
-  const some = say(CHRIS);
+  const some = say(chris().key);
   t('AC5 one comment goes on each listed PR, naming the reviewer', posts.map(([on, text]) => [on, text.startsWith(`@mousedown, a reminder: PR #${on} has waited for your review since `)]), [['401', true], ['406', true]]);
   t('AC5 one refused is said, and it alone stays listed', [some.ok, some.line.includes('the comment on W-6 was refused (HTTP 500)'), chris()?.contract.blocked], [false, true, 'W-6']);
   posts.length = 0; refuse = false;
-  const rest = say(CHRIS);
+  const rest = say(chris().key);
   t('AC5 then the ticket alone gets its comment, marked as desk\'s', [rest.ok, posts.map(([on, text]) => [on, /^Chris Anthony, a reminder: W-6 [^]*\(W-6\/desk-reminder\)$/.test(text)])], [true, [['W-6', true]]]);
   t('AC5 and the wait starts again: not offered now, and offered once it has stood that long again', [keys(reminders()), chris(NOW + 8 * DAY)?.contract.blocked], ['remind:joni-park', '#401, #405, #406 and W-6']);
   t('AC5 while each still waits on them', keys(list().waiting), 'W-1,W-5,routed:W-6,routed:W-7,ticketless:406');
   // Answered since the last pass read it.
   posts.length = 0;
   comments = [{ author: { accountId: 'acc-W-7' }, created: fresh, body: 'The two-column one.' }];
-  const late = say('remind:joni-park');
+  const late = say(reminders().find((i) => whose(i.key) === 'remind:joni-park').key);
   t('AC5 one answered since the last pass gets none', [late.ok, posts.length, late.line.includes('not needed: Joni Park has answered on W-7')], [true, 0, true]);
 }
 // ---- AC5: names a key cannot spell out are still two people's
@@ -203,6 +205,53 @@ const CHRIS = 'remind:chris-anthony', chris = (now) => reminders(now).find((i) =
   const all = reminders(), olga = all.find((i) => i.question.startsWith('Ольга Смирнова '));
   N.record({ word: 'wait', ticket: olga.key, action: 'remind', reads });
   t('AC5 each has a key of their own, and a yes for one posts to them alone', [new Set(all.map((i) => i.key)).size, posts], [4, [['W-7', 'Ольга Смирнова']]]);
+}
+
+// ---- AC7: a PR no ticket owns, answered since the last pass, is with those the merge driver takes
+{
+  world({ tickets: {}, batch: { ticketless_prs: [{ pr: 406, title: 'x', branch: 'feat/x', since: old, waiting_on: ['mousedown'], asked_at: { mousedown: old } }] } });
+  const where = () => { const c = collected(READS); return [c.items, c.waiting].map((xs) => xs.map((i) => i.t.key).join()).concat(c.moving.map((m) => m.key).join()); };
+  openOn(406);
+  const waits = where();
+  openOn(406, null);
+  t('AC7 while asked it is in waiting, and once answered among the PRs that move without the person', [waits, where()], [['', 'ticketless:406', ''], ['', '', 'ticketless:406']]);
+}
+
+// ---- AC5: a yes answers only the requests that were shown
+{
+  full('3');
+  openOn(401); openOn(405); openOn(406);
+  const shown = chris().key, posts = [], yes = (now) => N.record({ word: 'wait', ticket: shown, action: 'remind', now, reads: { ...READS, gh: (a) => { posts.push(a[2]); return { ok: true, out: '' }; }, jira: (_r, a) => { if (a[0] === 'comments') return '[]'; posts.push(a[1]); return ''; } } });
+  const later = NOW + 8 * DAY;
+  t('AC5 once another request has come due, a yes to the list before it posts nothing', [chris(later).contract.blocked, yes(later).ok, posts], ['#401, #405, #406 and W-6', false, []]);
+  t('AC5 and a yes to the list as it stands posts on what it names', [yes(NOW).ok, posts], [true, ['401', '406', 'W-6']]);
+}
+
+// ---- a not-now holds for the requests it was given on
+const notNow = (ticket, reads) => N.record({ word: 'wait', ticket, action: 'not-now', reads, now: NOW }).ok;
+{
+  world({ remind: '3', tickets: { 'W-1': own(401, asked(401, old)), 'W-2': own(402, asked(402, old)), 'W-3': own(403, asked(403, old)), 'W-4': own(404, asked(404, ago(3600e3))) } });
+  GH.clear();
+  for (const pr of [401, 402, 403, 404]) openOn(pr);
+  // Answered since the last pass, so the list leaves it out while the record still has it.
+  openOn(403, null);
+  const offered = (now) => list(READS, now).items.filter((i) => i.kind === 'remind').map((i) => i.contract.blocked);
+  const [item] = list(READS).items.filter((i) => i.kind === 'remind');
+  t('a not-now is kept on the requests the list showed, and the item leaves it', [item.contract.blocked, notNow(item.key, READS), offered()], ['#401 and #402', true, []]);
+  openOn(402, null);
+  t('it stays off once one of them is answered, and comes back when another request comes due', [offered(), offered(NOW + 8 * DAY)], [[], ['#401 and #404']]);
+}
+
+// ---- one person's requests in two batches of a repo are one item, in the list and in what is left
+{
+  const at = (root) => join(root, SLUG, 'batches', 'X-1'), q = join(at(join(process.env.DESK_HOME, 'repos')), 'queue.json'), state = at(join(process.env.HOME, '.desk-autopilot'));
+  for (const d of [at(join(process.env.DESK_HOME, 'repos')), join(state, 'orchestrators')]) mkdirSync(d, { recursive: true });
+  world({ remind: '3', tickets: { 'W-1': own(411, asked(411, old)) } });
+  writeFileSync(q, JSON.stringify({ version: 1, batch: 'x1-batch', base: 'feat/x', concurrency: 1, supervised: false, tickets: { 'X-2': { key: 'X-2', added_at: old, ...own(412, asked(412, old)) } } }));
+  writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: 'x1-batch', pid: 1, at: ago(60e3) }));
+  const left = () => N.leftText({ word: 'wait', now: NOW }).split('\n')[0], [item, ...more] = reminders();
+  t('it is one item over both, counted once', [item.contract.blocked, more.length, left()], ['#411 and #412', 0, 'desk-q counts 1 item needing you in wait.']);
+  t('put off, neither the list nor the count has it', [notNow(item.key, null), reminders().length, left().startsWith('desk-q counts 0 items needing you in wait.'), loadRepos(NOW, 'wait').filter((r) => r.q).map((r) => N.needsCount(r).shown)], [true, 0, true, [0, 0]]);
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');

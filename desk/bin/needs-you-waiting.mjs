@@ -174,12 +174,23 @@ export function workingDays(from, now) {
 }
 
 const whoKey = (name) => one(name).toLowerCase();
-// The key of the reminder item for `name`, no two people's the same: a name its slug does not spell out in full
-// (an accent, a hyphen, another alphabet) carries a hash of it too.
-function remindKey(name) {
+const shortHash = (s) => createHash('sha256').update(s).digest('hex').slice(0, 8); // cut-ok: a hash
+// The key of the reminder item for `name` on the requests `ids`, `remind:<person>:<id>`. No two people's are the
+// same: a name its slug does not spell out in full (an accent, a hyphen, another alphabet) carries a hash of it
+// too. `<id>` is a hash of the requests, so a yes answers only the list that was shown: once another request joins
+// it or one leaves, the old key is no longer listed and its yes is refused.
+function remindKey(name, ids) {
   const who = whoKey(name), slug = who.normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const whole = slug.replaceAll('-', ' ') === who, id = createHash('sha256').update(who).digest('hex').slice(0, 8); // cut-ok: a hash
-  return `${REMIND}:${whole ? slug : [slug, id].filter(Boolean).join('-')}`;
+  const whole = slug.replaceAll('-', ' ') === who;
+  return `${REMIND}:${whole ? slug : [slug, shortHash(who)].filter(Boolean).join('-')}:${shortHash(ids.join('\n'))}`;
+}
+export const isRemind = (key) => String(key ?? '').startsWith(`${REMIND}:`);
+// What reminder `item` is put off under: its person, and the requests it named. It stays put off while every request
+// it names now was named then, so one answered since, or a batch that holds only some of them, does not bring it back.
+export function remindPutOff(item) {
+  const inputs = { requests: item.requestIds.join(', ') };
+  const covers = (was) => { const then = String(was.requests ?? '').split(', '); return item.requestIds.every((id) => then.includes(id)); };
+  return { of: `${REMIND}:${whoKey(item.person)}`, inputs, legacy: (was) => (covers(was) ? inputs : was) };
 }
 const remindedId = (q) => `${q.id}\t${whoKey(q.name)}`;
 function readReminded(dir) {
@@ -205,11 +216,10 @@ export function reminderItems(entries, now = Date.now()) {
     const due = all.filter((q, n) => all.findIndex((x) => x.id === q.id) === n && workingDays(waitFrom(q, reminded), now) >= days)
       .map((q) => ({ ...q, reminded: reminded[remindedId(q)] ?? null }));
     if (!due.length) return [];
-    const ids = due.map((q) => q.id), n = due.length;
+    const ids = due.map((q) => q.id), n = due.length, sorted = [...ids].sort();
     const said = due.map((q) => `${q.label}, asked for ${utc(q.at)}${q.reminded ? ` and last reminded ${utc(q.reminded)}` : ''}`);
-    return [{ r, dir, t: { key: remindKey(name) }, item: { kind: REMIND, repoLevel: true, person: name, requests: due,
+    return [{ r, dir, t: { key: remindKey(name, sorted) }, item: { kind: REMIND, repoLevel: true, person: name, requests: due, requestIds: sorted,
       need: `${name} has not answered ${n === 1 ? 'a request that has' : `${n} requests that have`} stood for ${days} working day${days === 1 ? '' : 's'} or more: ${said.join('; ')}`,
-      putOffNeed: [...ids].sort().join(', '),
       blocked: andList(ids),
       why_you: `a reminder goes to ${name} in your name, so desk posts one only when you say so`,
       if_silent: `nothing is posted, and desk goes on waiting for ${name}`,

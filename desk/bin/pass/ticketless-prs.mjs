@@ -18,7 +18,10 @@
 //   own       this batch's own tickets, and `requested` the queue's `review_requests` for their PRs, or null
 //   passAt    the pass's start time, ISO: when a review request it had not seen before is kept as asked
 //   dry       a dry run
-import { namedFirst } from '../batch-state.mjs';
+import {
+  namedFirst,
+  recordedPrs,
+} from '../batch-state.mjs';
 import { prNames } from '../recoveries.mjs';
 import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
 
@@ -27,7 +30,7 @@ import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
 export { DESK_PR_FENCE };
 
 const onBranch = (t, pr) => !!t.branch && t.branch === pr.headRefName;
-const numbered = (t, pr) => [t.result?.pr, t.draft_pr, t.cloud?.pr].some((x) => x != null && Number(x) === Number(pr.number));
+const numbered = (t, pr) => recordedPrs(t).includes(Number(pr.number));
 const byHandle = (s, p) => p.author?.login?.toLowerCase() === s.handle?.toLowerCase();
 
 // The key of the ticket that owns `pr`: the one whose recorded branch is the PR's head or whose PR is this
