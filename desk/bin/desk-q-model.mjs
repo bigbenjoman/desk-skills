@@ -793,9 +793,10 @@ export function holdContext(r) {
   // standing-base-push, where set).
   let basePush = 'no';
   try { basePush = repoClassPerm(r.slug, 'base-push'); } catch { /* a row that cannot be read is no */ }
-  // An outside gate reviewer's open outage (gate-reviewer.mjs, the repo's record) and the §4 State checks
-  // of kind external that read it: a PR red only on those waits on that reviewer, not on a rerun.
-  const stateChecks = parseStateChecks(list('state-checks')).checks.filter((c) => c.kind === 'external');
+  // The §4 State checks, which are never rerun, and an outside gate reviewer's open outage
+  // (gate-reviewer.mjs, the repo's record): a PR red only on those of kind external waits on that reviewer.
+  let stateChecks = [];
+  try { stateChecks = parseStateChecks(repoConfigValues(r.slug, 'state-checks')).checks; } catch { /* a row that cannot be read names none */ }
   let outages = [];
   if (stateChecks.length && r.stateDir) { try { outages = gateReviewerRecord(repoStateOf(r.stateDir)).outages ?? []; } catch { /* none recorded */ } }
   // With passes stopped nothing merges, but a PR the grant covers merges by itself once they resume.
@@ -1054,8 +1055,12 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // records it stuck once the new head's reruns are spent (t.stuck, above); until then the driver may merge it.
     if ((!ctx.rerunsRun || red.every((n) => noRerunAt(t, ps.head).has(n))) && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t, ctx)}`, null]);
     if (!ctx.rerunsRun) return needs({ code: 'red', names: red }, [checksFailed(red.length), FAIL], [' · fix or re-run it', null]);
-    const names = red.length > 2 ? `${red[0]} +${red.length - 1}` : red.join(', ');
+    const listed = (l) => (l.length > 2 ? `${l[0]} +${l.length - 1}` : l.join(', ')), names = listed(red);
     // The driver reruns no check more than RERUNS_MAX times at a head, so past that it is red, not flaky.
+    // Nor a second time where the first rerun failed as the run before it did (ps.rerun_skips, second-rerun.mjs),
+    // which never lists a §4 State check: no rerun is for one.
+    const ran = red.filter((n) => !ctx.stateChecks?.some((c) => c.name === n));
+    if (ran.length && ran.every((n) => ps.rerun_skips?.includes(n))) return merging([`failed the same way when rerun: ${listed(ran)}`, FAIL], [` · ${triesLeft ? 'a worker repairs it next' : 'no fix tries left'}`, null]);
     if (rerunsTried(ps, red) >= RERUNS_MAX) return merging([`red after ${RERUNS_MAX} reruns: ${names}`, FAIL], [` · ${triesLeft ? 'a worker repairs it next' : 'no fix tries left'}`, null]);
     return merging([red.length > 2 ? `${checksFailed(red.length)}: ${names}` : `${names} failed`, FAIL], [` · ${rerunStep(ps, red, triesLeft, now)}`, null]);
   }
