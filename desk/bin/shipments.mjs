@@ -21,7 +21,7 @@ import { keptRow, spawnRecords } from './phase0-report.mjs';
 import { isBaseRedRepair } from './queue-states.mjs';
 import { admissionsOf, archivedOf, mergedPrs, recordedPr } from './queue-store.mjs';
 import { joinedAs, mergesIn, movesIn, read as readLedger } from './ticket-ledger.mjs';
-import { workerLogs } from './worker-cost.mjs';
+import { addSplits, workerLogs } from './worker-cost.mjs';
 
 export const GAP = Object.freeze({
   undated: 'the queue kept its PR but no merge date',
@@ -163,10 +163,11 @@ function spanOf({ t, own }, { from, until, merged, last }) {
 const withEarlier = (row, more) => more.reduce((r, m) => ({
   ...r, cost: r.cost + m.cost, cost_complete: r.cost_complete && m.cost_complete, input: r.input + m.input, output: r.output + m.output,
   starts: r.starts + m.starts, denials: r.denials + m.denials, start_records: [...m.start_records, ...r.start_records],
+  preflight_cost: r.preflight_cost + m.preflight_cost, run_costs: [...m.run_costs, ...r.run_costs], cost_split: addSplits([m.cost_split, r.cost_split]),
 }), row);
 
 // Every shipment of repo `slug`'s `batches` in the EVIDENCE_KEEP_DAYS before `now`, as its per-ticket row
-// (phase0-report.mjs ticketRow) with its `pr`, and the row of each red base's repair admitted then that ran and
+// (phase0-report.mjs ticketRow) with its `pr` and the span its logs are `counted` over, and the row of each red base's repair admitted then that ran and
 // has not merged, `merged_at` null, whose spend counts. `admissions` is how often the tickets it holds were
 // admitted, a repair left out. Each row is kept in `memo` (phase0-report.mjs keptRow).
 //   -> { rows, admissions, gaps: [{ key, pr, merged_at, why }] newest first, errors }
@@ -212,7 +213,7 @@ export function shippedRows(slug, batches, now, memo) {
       const lost = !!t.moved_from && !earlier.length && ms(t.moved_from.at) < m.at && !batches.some((x) => (x.archived ?? x.name ?? null) === (t.moved_from.batch ?? null));
       const row = withEarlier(rowIn(holder, span, part), earlier);
       // Its merge is made, whatever round the ticket is on now; the fix tries of a round no row holds are not known.
-      rows.push({ ...row, ...(unsure || lost ? { cost_complete: false } : {}), pr: m.pr, admitted_at: iso(m.admitted), reworked: false, ...(holder.own ? {} : { fix_tries: null }) });
+      rows.push({ ...row, ...(unsure || lost ? { cost_complete: false } : {}), pr: m.pr, admitted_at: iso(m.admitted), counted: { from: span.added_at, until: span.counted_until ?? null }, reworked: false, ...(holder.own ? {} : { fix_tries: null }) });
       if (!row.base_red_repair) counted = true;
     });
     if (counted) admissions += admitted.length;

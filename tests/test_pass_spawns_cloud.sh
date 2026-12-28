@@ -747,4 +747,26 @@ check "issue-1570 AC4 once the PR reads finished it is recorded done, its unfini
 check "issue-1556 AC1 it keeps the PR and who opened it, whose verdict then counts on that PR" '[ "$(field CW-14 cloud.pr)" = 68 ] && [ "$(field CW-14 cloud.opener)" = "\"me\"" ] && [ "$(field CW-14 cloud.head)" = "\"aaaaaaa111\"" ]'
 rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-view.json" "$T/cloud-prs.json"
 
+# ---- Local starts overlap, but a cloud session can't be taken back once started: it waits for the local
+# start ahead of it, whose preflight may yet meet the usage limit. The first batch's preflight passes, which
+# shows its second ticket does go to the cloud. The second batch's is refused a few seconds in. X-1's batch
+# goes first: its running X-9 leaves this pass one local slot, and with that taken the loop waits anyway.
+rm "$X1Q"
+cat > "$T/desk/bin/spawn-worker.sh" <<'EOF'
+if [ "$3" = preflight ]; then
+  sleep 3
+  [ "$1" = CL-3 ] && { echo "[preflight] CL-3"; echo "[preflight] cost=0.01 turns=1"; echo "[preflight] usage-limit: the account is at its usage limit (You've hit your weekly limit)"; exit 1; }
+  echo "[preflight] pass"; exit 0
+fi
+echo "[spawn] ticket=$1"
+EOF
+cloud_behind(){ export DESK_QUEUE="$T/queue-$1.json"; q init "$1"; q set-batch concurrency=2
+  cloud_ticket "$2"; q set "$2" location=local; cloud_ticket "$3"; rm -f "$T/cloud-prompt"; out=$(node "$B/pass.mjs" 2>&1); }
+cloud_behind cb CL-1 CL-2
+check "DS-2052 AC3 a cloud ticket behind a local start goes to the cloud once that start's preflight passes" \
+  '[ "$(field CL-1 state)$(field CL-2 state)" = "\"running\"\"running\"" ] && [ "$(field CL-2 cloud.session)" != null ] && [ -e "$T/cloud-prompt" ]'
+cloud_behind cr CL-3 CL-4
+check "DS-2052 AC3 with that preflight refused at the usage limit, no cloud session starts and both tickets stay ready" \
+  '[ ! -e "$T/cloud-prompt" ] && [ "$(field CL-3 state)$(field CL-4 state)" = "\"triaged\"\"triaged\"" ] && [ "$(field CL-4 cloud)" = null ] && echo "$out" | grep -q "CL-3: its preflight was refused at"'
+
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

@@ -20,6 +20,8 @@
 //   node maintenance.mjs step            one step now, outside a pass (the supervisor's idle tick); prints JSON
 //   node maintenance.mjs release-check   the release watch's check (release-watch.mjs), which a step starts in
 //                                        the background when it is due; its output is release-check.log
+//   node maintenance.mjs macos-warning [<checkout>]   what install.sh says when the macOS tests have not
+//                                        passed the checkout's commit; prints nothing when they have
 //
 // Tests stand in for the clock and the commands: DESK_MAINT_NOW (ISO), DESK_BOOT_TIME (ISO or epoch
 // seconds), DESK_SOURCE_CHECKOUT (the desk-skills checkout), DESK_REBOOT_CHECK_CMD and DESK_RESTART_CMD
@@ -225,7 +227,8 @@ export function updateDesk(dir = releaseSource(), { to = null } = {}) {
   const from = inst && inst !== head && git('merge-base', '--is-ancestor', inst, head).ok ? inst : old;
   const merges = from === head ? 0 : pendingMerges(dir, from, head);
   // Main and ancestry are checked above; `to` may be a tested commit behind an origin that moved since.
-  const done = run(join(dir, 'install.sh'), ['--any-branch'], { cwd: dir, timeout: UPDATE_TIMEOUT_MS });
+  // DESK_RELEASE_INSTALL: install.sh leaves out what it tells a person about the macOS tests (macosWarning).
+  const done = run(join(dir, 'install.sh'), ['--any-branch'], { cwd: dir, timeout: UPDATE_TIMEOUT_MS, env: { ...process.env, DESK_RELEASE_INSTALL: '1' } });
   if (!done.ok) return { ok: false, old, new: head, why: `install.sh failed in ${dir}: ${said(done)}` };
   return { ok: true, old, from, new: head, merges, restarted: restartedDrivers(done.out) };
 }
@@ -566,6 +569,31 @@ function newestMacos(git, src, base, to, memo) {
     if (c.state === 'success') return { sha };
   }
   return { sha: null };
+}
+
+// What install.sh tells a person installing `dir`'s HEAD by hand, or '' where the macOS lane passed it:
+// the newest commit on main the lane has passed, or that GitHub could not be read. release.json's kept
+// verdicts save reads, and nothing is written.
+export function macosWarning(dir) {
+  const git = (...a) => run('git', ['-C', dir, ...a]);
+  const line = (range) => { const r = git('rev-list', '--first-parent', range); return r.ok ? r.out.split('\n').filter(Boolean) : []; };
+  const head = git('rev-parse', '--verify', '-q', 'HEAD');
+  if (!head.ok) return `the macOS tests could not be checked: ${dir} has no commit to look up`;
+  const sha = head.out;
+  const main = 'refs/remotes/origin/main';
+  const memo = { runs: {}, seen: { ...(readRelease(maintDir()).macos_runs ?? {}) }, near: new Set(line(`${sha}..${main}`)) };
+  const m = macosCheck(dir, sha, memo);
+  if (m.error) return `the macOS tests could not be checked on ${short(sha)}, which is installed anyway: ${m.error}`;
+  if (m.state === 'success') return '';
+  const not = `the macOS tests have not passed ${short(sha)}, which is installed anyway; `;
+  for (const c of line(main)) {
+    // Only a run on `c` or a newer commit can have tested it, so older runs' jobs are not read.
+    memo.near.add(c);
+    const p = macosCheck(dir, c, memo);
+    if (p.error) return `${not}the newest commit they have passed could not be read: ${p.error}`;
+    if (p.state === 'success') return `${not}the newest commit they have passed is ${short(c)}`;
+  }
+  return `${not}no commit on main they have passed was found`;
 }
 
 // The newest commit on main's first-parent line after `base` and before `head` whose check passed.
@@ -1203,11 +1231,15 @@ function stepAlone() {
   maintenance({ running, stop, selfQueue: qf }).then((r) => console.log(JSON.stringify(r)), fail);
 }
 // What each subcommand runs.
-export const SUBCOMMANDS = { step: stepAlone, 'release-check': () => { releaseCheckRun().catch(fail); } };
+export const SUBCOMMANDS = {
+  step: stepAlone,
+  'release-check': () => { releaseCheckRun().catch(fail); },
+  'macos-warning': () => { const w = macosWarning(process.argv[3] ?? process.cwd()); if (w) console.log(w); },
+};
 if (isMain(import.meta.url, process.argv[1])) {
   const cmd = process.argv[2];
   if (!Object.hasOwn(SUBCOMMANDS, cmd)) {
-    console.error('usage: maintenance.mjs step | release-check');
+    console.error('usage: maintenance.mjs step | release-check | macos-warning [<checkout>]');
     process.exit(2);
   }
   SUBCOMMANDS[cmd]();

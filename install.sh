@@ -623,6 +623,19 @@ else
   fi
 fi
 
+# The macOS tests: an install by hand says when they have not passed this commit, and goes on. Desk's own
+# release (maintenance.mjs updateDesk) sets DESK_RELEASE_INSTALL and is told nothing; the clone's re-run
+# skips this, as the checkout's run said it.
+if [ -z "${DESK_INSTALL_CHECKOUT:-}" ] && [ -z "${DESK_RELEASE_INSTALL:-}" ]; then
+  if macos="$(DESK_HOME="$DESKDIR" node "$SRC/desk/bin/maintenance.mjs" macos-warning "$SRC" 2>/dev/null)"; then
+    if [ -n "$macos" ]; then warn "$macos"; fi
+  else
+    warn "the macOS tests could not be checked on this commit, which is installed anyway"
+  fi
+fi
+unset DESK_RELEASE_INSTALL   # the merge drivers restarted below would keep it
+# end macOS tests
+
 # The clean clone: desk installs from ~/.claude/desk/src, a clone kept at the checkout's committed
 # HEAD, so a change left uncommitted in the checkout never reaches the install. Run from a checkout,
 # install.sh brings the clone to that commit (cloning it the first time) and re-runs itself from
