@@ -802,6 +802,19 @@ const GAP2 = 'PERSON\'S CALL · AC2: "totals match the invoice" — rounding dif
     const lists = queueOf('gpc').tickets[key].fix?.gap_lists;
     t(`DS-2056 AC2 ${action} carries the gap, its search and every place from ${sha === was ? 'a review carried to a newer head' : 'a cloud session\'s own review'}`, JSON.stringify([r.ok, lists?.map((x) => [x.gap, x.search, x.places])]), JSON.stringify([true, [['AC1', PLACES.search, PLACES.places]]]));
   }
+  // And where the gaps are another account's, whose review a red gate counts, desk's own at the head clean.
+  const gateRed = [...passed, { name: 'gate', status: 'completed', conclusion: 'failure', runId: '9', errors: ['1 open requirement gap(s).'] }];
+  const onGate = { 'GG-1': [331, 'answer', listed, `review gaps only you can settle: ${GAP1}`], 'GG-2': [332, 'resume', listed, 'its "gate" check says: 1 open requirement gap(s).'], 'GG-3': [333, 'fix', withP1, stuckAt(333, AT).stuck.why] };
+  put('gpo', { handle: 'me', port: 4211, beat: 1, supervised: true, tickets: Object.fromEntries(Object.entries(onGate).map(([k, [pr, , , why]]) => [k, { state: 'done', lane: 'A', result: { pr }, stuck: { pr, head: AT, at: minsAgo(30), why },
+    pr_status: { pr, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: AT, checks: gateRed, at: minsAgo(1) } }])) });
+  const cg = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gpo', 'config.md');
+  writeFileSync(cg, `${readFileSync(cg, 'utf8')}\n## 4. Toolchain\n\n| Field | Value |\n|---|---|\n| Required checks | \`gate\` |\n| State checks | \`gate: approval\` |\n`);
+  for (const [key, [pr, action, review]] of Object.entries(onGate)) {
+    const clean = { author: { login: 'me' }, body: review586('me', AT, []).body };
+    onGitHub(pr, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: AT, baseRefName: 'main', reviews: [clean, readsAs(review, AT, 'agent-pullbot')], comments: [] });
+    const r = N.record({ word: 'gpo', ticket: key, action, text: action === 'fix' ? '' : 'count refunded orders too' });
+    t(`DS-2056 AC2 ${action} carries them from another account's review a red gate counts`, JSON.stringify([r.ok, queueOf('gpo').tickets[key].fix?.gap_lists?.map((x) => [x.gap, x.search, x.places])]), JSON.stringify([true, [['AC1', PLACES.search, PLACES.places]]]));
+  }
   const c = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gpl', 'config.md');
   writeFileSync(c, `${readFileSync(c, 'utf8')}\n## 3b. Machine limits\n\n| Field | Value |\n|---|---|\n| Review: gap place lists | \`off\` |\n`);
   const [ok4, f4] = sent('GL-4', 'answer');

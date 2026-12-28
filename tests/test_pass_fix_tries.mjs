@@ -1209,6 +1209,8 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const own = callOf(run([GAPS], [], { fb: { verdict: null, review: { id: 'R', verdict: { p0: '0', p1: '0', p2: '0', gaps: '2' }, body: TWO_GAPS.join('\n') } } }));
   t('DS-2011 AC2 its gaps go to the fix worker desk\'s own review\'s gaps go to', j([g?.fix?.kind, g?.fix?.gaps]), j([own?.fix?.kind, own?.fix?.gaps]));
   t('DS-2011 AC2 both of them', g?.fix?.gaps?.length, 2);
+  const besideP2 = callOf(run([FINDING], [mine, review(BOT, { p2: 1, gaps: 1 }, P2, { at: 2 })], { more: { gapPlaces: true } }));
+  t('DS-2056 AC3 a gap its verdict counts and does not list, beside a finding, is to be read in that account\'s review', j(besideP2?.fix?.gap_lists), j([{ unread: true, from: `${BOT}'s newest review` }]));
   const persons = review(BOT, { gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 });
   t('DS-2011 AC2 a gap only the person can settle is put to them', callOf(run(['1 open requirement gap(s).'], [mine, persons]))?.why.startsWith('review gaps only you can settle: '), true);
   const accepting = ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — takes 90s on the largest tenant. Recommended: accept AC2 as built"];

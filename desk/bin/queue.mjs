@@ -146,6 +146,7 @@ import {
   configValue,
   configValues,
   deskHome,
+  gateReviewers,
   ghRepo,
   githubHandle,
   isBaseRedKey,
@@ -202,8 +203,9 @@ import {
   stuckFindings,
 } from './fix-tries.mjs';
 import {
-  carryIn,
   gapPlacesAt,
+  reviewGates,
+  ticketCarryIn,
 } from './gap-places.mjs';
 import {
   fetchPrHead,
@@ -722,8 +724,8 @@ let unstarted = null;
 // pr, fetchError }, its own open PR (handoff.mjs openPrOf), whether its head could be fetched, and the
 // queue fields that chose it, checked again under the lock.
 let prePr = null;
-// Read there as well, for a `handback` of a ticket done on an open PR: { pr, body }, that PR and the body of
-// desk's review at its head (null unread or none), or null with §3b "Review: gap place lists" off.
+// Read there as well, for a `handback` of a ticket done on an open PR: { pr, body, … }, that PR and the gap
+// places of the review at its head (gap-places.mjs gapPlacesAt), or null with §3b "Review: gap place lists" off.
 let preReview = null;
 // The kept PR reads of the pass that started this command (batches.mjs readAsPass), or null for any other.
 let asPass = null;
@@ -1175,7 +1177,7 @@ function handback(q, key, note) {
 function handbackPr(q, key, t, pr, note) {
   const s = Number(t.pr_status?.pr) === Number(pr) ? t.pr_status : null;
   // The gaps the review at the PR's head left go with it, each with its places, as they do with a resume's.
-  const places = preReview?.pr === pr ? { t, body: preReview.body } : null;
+  const places = preReview?.pr === pr ? { ...preReview, t } : null;
   const fix = instructionFix(t, { pr, head: s?.head ?? null, ready: s?.isDraft === false, answer: note, from: 'handback', places });
   const { class: cls, class_rule } = fixClass(fix, t);
   const was = t.fix;
@@ -1980,7 +1982,7 @@ if (['handback', 'requeue', 'step-done', 'reject'].includes(cmd) && args[0] && e
     const { v } = hereRepo() ? prView(hereRepo(), done, 'headRefOid,baseRefName,reviews', { fresh: true }) : { v: null };
     const root = () => { try { return repoRoot(); } catch { return null; } };
     const dir = t.worktree && existsSync(t.worktree) ? t.worktree : root();
-    preReview = { pr: done, body: gapPlacesAt(t, v, { logins: verdictLogins(), carry: carryIn(dir, t, v) }).body };
+    preReview = { ...gapPlacesAt(t, v, { logins: verdictLogins(), carry: ticketCarryIn(dir, t, v), gates: reviewGates(configValues, gateReviewers) }), pr: done };
   }
 }
 // finish's gh read, like handback's, runs before the lock.

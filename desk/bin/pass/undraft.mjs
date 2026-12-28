@@ -273,7 +273,7 @@ export function* decideUndraft(snap) {
     let rf = null;
     if (hold) rf = null;
     // Ahead of the review fix below, so gaps the review that holds at its head left go with it, each with its places.
-    else if (asked) rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at, places: cfg.gapPlaces ? gapPlacesAt(t, v, { logins: cfg.handle, carry }) : null }) };
+    else if (asked) rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at, places: cfg.gapPlaces ? gapPlacesAt(t, v, { logins: cfg.handle, carry, gates: { ...snap.gates, stateChecks: cfg.stateChecks, reviewers: cfg.gateReviewers }, status: s }) : null }) };
     else if (gated) rf = null;
     else if (gateFix) rf = gateFix;
     else if (c.call === 'findings') {

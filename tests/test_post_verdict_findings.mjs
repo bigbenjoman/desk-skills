@@ -159,13 +159,12 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
     gates: { required: ['tests'], advisory: [] }, evidenceErrors: null, buildErrors: [], fixRowErrors: [], clearsRows: {}, failureClass: false, gatedByReviewer: () => false,
     reads: { untriggered: () => ({}), runOf: () => null, fault: () => null, stale: () => ({}), baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false, behind: () => null }),
       driver: () => ({ reruns: () => 0, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }), built: () => null, evidenceRun: () => null, missingShots: () => [], shotDir: () => '/s', baseReads: () => ({}), reviewComments: () => ({ comments: [] }) } });
-  const drive = (tk, events, seen = view, cfg = {}, carry = () => false) => {
+  const drive = (tk, events, seen = view, cfg = {}, carry = () => false, s = snap(tk)) => {
     const TYPES = ['pr-view', 'events', 'cancel', 'build', 'rebuilt', 'evidence', 'ready', 'comment', 'update-branch', 'pr-files', 'conflict-files', 'base-at',
       'set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note'];
     const answer = (type, a) => (type === 'pr-view' ? seen : type === 'events' ? events : ['cancel', 'build', 'rebuilt', 'evidence'].includes(type) ? a.rec
       : ['ready', 'comment', 'update-branch'].includes(type) ? { ok: true, out: '' } : null);
     const handlers = Object.fromEntries(TYPES.map((type) => [type, (a) => answer(type, a)]));
-    const s = snap(tk);
     const reads = { ...s.reads, baseMoves: (...a) => ({ ...s.reads.baseMoves(...a), carry }) };
     return runSteps({ name: 'undraft', snapshot: () => ({ ...s, reads, cfg: { ...s.cfg, ...cfg } }), decide: decideUndraft, handlers, report: { failed: [] } });
   };
@@ -183,6 +182,11 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
   const RED = { statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'FAILURE' }] };
   for (const judgement of ['yes', 'no']) t(`DS-2056 AC2 with judgement ${judgement} so it does for a review carried past a base merge, on a green draft, a red one and one in conflict`,
     j([afterMerge({ judgement }), afterMerge({ judgement }, RED), afterMerge({ judgement }, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' })]), j([GAP_LISTS, GAP_LISTS, GAP_LISTS]));
+  // Another account's review a red gate counts, desk's own at the head clean.
+  const byBot = { ...view, reviews: [...view.reviews, { id: 'R2', author: { login: 'agent-pullbot' }, body: GAP_BODY, commit: { oid: HEAD } }] };
+  const gateRed = [{ name: 'gate', status: 'completed', conclusion: 'failure', runId: '9', errors: ['1 open requirement gap(s).'] }];
+  const s2 = snap(ticket()); s2.drafts[0].s.checks = gateRed; s2.gates = { required: ['gate'], advisory: [] }; Object.assign(s2.cfg, { gapPlaces: true, stateChecks: [{ name: 'gate', kind: 'approval' }] });
+  t('DS-2056 AC2 so does the redraft\'s try for another account\'s review a red gate counts', j(drive(ticket(), held, byBot, {}, () => false, s2).find((a) => a.type === 'apply-fix')?.fix?.fix?.gap_lists), j(GAP_LISTS));
   t('a review that no longer holds names no gap of its own', j(afterMerge({}, {}, () => false) ?? null), 'null');
   t('DS-2056 AC3 a review with no list: the gap goes without places, for the brief to ask for them', j(redraftLists({ gapPlaces: true }, { ...gapView, reviews: [{ ...gapView.reviews[0], body: GAP_BODY.replace(/^<!-- desk-review:places.*\n/m, '') }] })?.gap_lists), j([{ gap: 'AC1', texts: [EVERY] }]));
   t('DS-2056 AC7 with the row off it names no places', 'gap_lists' in redraftLists({ gapPlaces: false }), false);
@@ -311,6 +315,12 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
     const movedPr = { headRefOid: g('rev-parse', 'HEAD'), baseRefName: 'main', reviews: [{ ...gapPr.reviews[0], body: GAP_BODY.replace(HEAD, reviewed) }] };
     t('DS-2056 AC2 handback sends them for a review carried to a newer head', back('on', movedPr), j([0, 'handback', GAP_LISTS]));
     const sessionPr = { ...gapPr, reviews: [{ ...gapPr.reviews[0], author: { login: 'session' } }] };
+    // The gate's rows come from the repo's config, and its count from the status the last pass read.
+    const gateStatus = `pr_status=${JSON.stringify({ pr: 2410, state: 'OPEN', isDraft: false, head: HEAD, checks: [{ name: 'gate', status: 'completed', conclusion: 'failure', runId: '9', errors: ['1 open requirement gap(s).'] }] })}`;
+    const deskClean = { id: 'R0', author: { login: 'me' }, body: marker(ALL_ZERO), commit: { oid: HEAD } }, botGap = { ...gapPr.reviews[0], author: { login: 'agent-pullbot' } };
+    const counted = (pr) => back('on` |\n\n## 4. Toolchain\n| Field | Value |\n|---|---|\n| Required checks | `gate` |\n| State checks | `gate: approval', pr, gateStatus, 'undraft=null');
+    t('DS-2056 AC2 and for another account\'s review a red gate counts', counted({ ...gapPr, reviews: [deskClean, botGap] }), j([0, 'handback', GAP_LISTS]));
+    t('DS-2056 AC3 gaps that gate counts and no review lists are to be read in the review it counts', counted({ ...gapPr, reviews: [deskClean] }), j([0, 'handback', [{ unread: true, from: 'the review the "gate" check counts' }]]));
     t('DS-2056 AC2 and for one its cloud session posted', back('on', sessionPr, 'location=cloud', 'cloud={"pr":2410,"opener":"session"}'), j([0, 'handback', GAP_LISTS]));
   }
 }

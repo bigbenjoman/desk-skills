@@ -4,11 +4,10 @@
 // off-head verdict, needs-you reads the review again, as the pass does: at the head and not clean, the item
 // names what it found and offers a worker to fix it, never another review; still off the head, it names
 // both commits.
-import { parseLevers } from './config-schema.mjs';
-import { repoConfigValue, repoConfigValues, repoDirs, repoVerdictLogins } from './desk-env.mjs';
+import { repoConfigValue, repoConfigValues, repoDirs, repoGateReviewers, repoVerdictLogins } from './desk-env.mjs';
 import { ghRepoOf } from './desk-q-model.mjs';
-import { UNFETCHED, acceptedGaps, gapPlacesOn, relistFix, relistedAt, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
-import { carryIn, gapPlacesAt } from './gap-places.mjs';
+import { UNFETCHED, acceptedGaps, gapPlacesOn, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { gapPlacesAt, reviewGates, ticketCarryIn } from './gap-places.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { DESK_REVIEW_CLEAN, parseVerdict, verdictAtHead } from './undraft.mjs';
 
@@ -29,8 +28,9 @@ export function draftReviewOf(r, t, reads) {
 export function gapPlacesOf(r, t, v) {
   if (!gapPlacesOn(repoConfigValue(r.slug, 'gap-places'))) return null;
   const logins = repoVerdictLogins(r.slug);
-  const carry = carryIn(repoDirs(r.slug).root, t, v, () => parseLevers(repoConfigValues(r.slug, 'levers')));
-  return { ...gapPlacesAt(t, v, { logins, carry }), accepted: acceptedGaps(t, v, { logins }) };
+  const carry = ticketCarryIn(repoDirs(r.slug).root, t, v, () => repoLevers(r.slug));
+  const gates = reviewGates((id) => repoConfigValues(r.slug, id), () => repoGateReviewers(r.slug));
+  return { ...gapPlacesAt(t, v, { logins, carry, gates }), accepted: acceptedGaps(t, v, { logins }) };
 }
 
 // A review's own page on GitHub, which the mirror's copy of it holds, or its PR's where that could not be read.

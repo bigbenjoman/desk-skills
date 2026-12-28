@@ -3968,7 +3968,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // Review feedback settled as the person picked (feedback-options.mjs feedbackAnswer): hand with no
   // login named hands it to the person the item names. Handed on, it waits on them under their name.
   const feedbackDo = () => feedbackAnswer(verb, verb === 'hand' ? (text.trim() || id || item.actions.find(([a]) => a.startsWith('hand '))?.[0].slice(5) || '') : text, item, {
-    r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix,
+    r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix, places: () => DR.gapPlacesOf(r, x.t, readPr(x.t.result.pr, ',baseRefName,reviews').v),
     // On the person's own PR the request is kept as the pass keeps its own, so the reviewer's answer to it brings the item back.
     waitOn: (login) => {
       const at = new Date(now).toISOString(), m = SO.ownPr(r.slug, x.t) ? queueCmd(r, ['set', ticket, `approval_asked=${JSON.stringify(SO.handedAsk(x.t, login, at))}`]) : { ok: true };

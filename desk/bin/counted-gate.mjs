@@ -17,6 +17,7 @@ import {
   evaluateGate,
   loginIn,
   reviewFrom,
+  stateFailing,
 } from './gate.mjs';
 import {
   markerClean,
@@ -70,6 +71,24 @@ export function countedReview(counts, reviews, { head, reviewers = null }) {
   const mayBe = (xs) => xs.filter((x) => open(x) && (!reviewers || loginIn(x.login, reviewers)));
   const marked = mayBe(verdictsAt(reviews, head));
   return marked.findLast(same) ?? marked.at(-1) ?? mayBe(unmarkedAt(reviews, head)).at(-1) ?? null;
+}
+// The review at `head` that the pass works in place of desk's own where it leaves gaps, read off the red
+// checks of PR status `s` in the order the pass takes them (pass/fix-tries.mjs): the outside reviewer's a
+// check of kind external reads, the one a gate's error line counts, and §4 Gate reviewers' where a check of
+// kind verdict is red. -> { review: { login, body } | null, missing }: `missing` is the gate that counts
+// gaps which no review read here leaves, else null. A login of `handle`'s is desk's own, whose review the
+// caller reads itself. A status of another head says nothing of this one.
+export function otherGapReview(s, reviews, { head, handle, required = [], advisory = [], stateChecks = [], reviewers = null }) {
+  if (!head || s?.head !== head) return { review: null, missing: null };
+  const gate = { required, advisory, stateChecks };
+  const red = stateFailing(evaluateGate(s.checks ?? [], gate).failing, stateChecks);
+  const leaves = (x) => !!x && (n(parseVerdict(x.body)?.gaps) > 0 || reviewGaps(x.body).length > 0);
+  const external = red.filter((x) => x.kind === 'external').map((x) => (reviews ?? []).findLast((r) => loginIn(r.author?.login, x.login) && r.state !== 'DISMISSED' && r.commit?.oid === head))
+    .filter(Boolean).map((r) => ({ login: r.author.login, body: r.body }));
+  const by = countedGate(s, gate), counted = by && countedReview(by.counts, reviews, { head, reviewers });
+  const named = reviewers && red.some((x) => x.kind === 'verdict') ? verdictsAt(reviews, head).findLast((x) => loginIn(x.login, reviewers)) : null;
+  const review = [...external, counted, named].find(leaves);
+  return { review: review && !loginIn(review.login, handle) ? { login: review.login, body: review.body } : null, missing: by?.counts.gaps > 0 && !leaves(counted) ? by.name : null };
 }
 
 // The tries whose worker works a review's findings or gaps, or the person's call on them.

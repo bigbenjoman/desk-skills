@@ -109,6 +109,7 @@ const {
   outageSource,
   outageText,
   parseOperatorChecks,
+  personFeedbackFix,
   personGapsCall,
   personGapsIn,
   personReviewFix,
@@ -667,6 +668,32 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   const besideP1 = fixOf(both(none), {}, relisted, counts);
   const bb = briefOf(besideP1);
   t('AC3 a review fix for a finding beside such a gap has its worker read the gap first, and close it', `${besideP1?.fix?.kind} ${lastOf(besideP1?.fix)} ${READ_FIRST.test(bb)} ${bb.includes('Close each requirement gap it lists.')}`, `review ${UNREAD} true true`);
+  const bt = fixTask(tk({ fix: besideP1.fix }));
+  t('AC3 and its task says the same as its brief: close the gap, and comment the call on the ticket', `${bt.includes('fix each P0 and P1 finding it quotes and close each requirement gap it has you read on the PR by the call it needs, recorded as the briefing says')} ${bt.includes("leave the ticket's Jira status as it is, apart from the comments recording your calls")}`, 'true true');
+  t('a task for a finding alone still leaves the ticket\'s Jira', fixTask(tk({ fix: fixOf(P1, {}, [], { p1: '1' }).fix })).includes("leave the ticket's Jira as it is"), true);
+  const byOther = reviewFixRaw(tk(), { pr: 702, head: HEAD, verdict: counts, body: both(none), by: 'agent-pullbot' }, { judgement: 'yes', gapPlaces: true, relist: false }).fix;
+  t('AC3 one another account\'s verdict counts is to be read in that account\'s review, by a cloud session too', [fixBrief(tk({ fix: byOther })), cloudFixMsg({ pr: 702, branch: 'b', fix: byOther })].map((b) => b.includes("read them first in agent-pullbot's newest review on the PR")).join(), 'true,true');
+  const uncounted = instructionFix(tk(), { pr: 702, head: HEAD, answer: 'x', places: { ...heldOn(none.replace('gaps=1', 'gaps=0')), missing: 'Review gate' } });
+  t('AC3 gaps only a red gate counts are to be read in the review it counts', fixBrief(tk({ fix: uncounted })).includes('read them first in the review the "Review gate" check counts on the PR'), true);
+  const missedFix = sentOn(both(none.replace('gaps=1', 'gaps=0')), { missing: 'Review gate' }, stuckWhy);
+  t('AC3 so are they on the person\'s fix', JSON.stringify(missedFix.gap_lists.at(-1)), JSON.stringify({ unread: true, from: 'the review the "Review gate" check counts' }));
+
+  // An outside reviewer's review a check reads (externalTry): its gaps go to the feedback try with their places.
+  const EXT_CHECK = '🔐 Review gate';
+  const extOn = (body, gapPlaces = true) => externalTry(tk(), pr([ok('tests'), red(EXT_CHECK, '88')]), { required: ['tests'], stateChecks: [{ name: EXT_CHECK, kind: 'external', login: 'agent-pullbot' }], gapPlaces,
+    external: () => ({ reviewed: true, head: HEAD, state: 'COMMENTED', body, threads: [], prior: null, replies: [] }) })?.fix;
+  const feedbackTexts = (fix) => [fixBrief(tk({ fix })), cloudFixMsg({ pr: 702, branch: 'b', fix })];
+  t('AC2 a feedback try on an outside reviewer\'s review quotes its gap, the search and every place, in the cloud too', JSON.stringify(feedbackTexts(extOn(withList([LIST]))).map((b) => [`- Gap: ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => b.split('\n').includes(x)))), '[true,true]');
+  t('AC3 with no list it asks for the places first', JSON.stringify(feedbackTexts(extOn(old)).map((b) => [b.split('\n').includes(`- Gap: ${EVERY}`), b.split('\n').includes(LIST_FIRST)])), '[[true,true],[true,true]]');
+  t('AC3 a gap its verdict counts and its body does not list is to be read in that review', JSON.stringify(feedbackTexts(extOn(none)).map((b) => b.includes("read them first in agent-pullbot's newest review on the PR"))), '[true,true]');
+  const extTask = fixTask(tk({ fix: extOn(old) }));
+  t('AC5 its task asks for the gaps worked and a report on each place', `${extTask.includes('work each requirement gap it names place by place')} ${extTask.includes('said=<for each place of each gap, fixed, or why it does not apply>.')}`, 'true true');
+  t('AC7 with the row off the try, its brief and its task name no places', /gap_lists|list them, then work|place by place/.test(JSON.stringify([extOn(old, false), feedbackTexts(extOn(old, false)), fixTask(tk({ fix: extOn(old, false) }))])), false);
+  const PB = `<!-- pullbot:local -->\n<!-- pullbot:verdict v=1 sha=${HEAD} p0=0 p1=0 p2=1 deferred=0 gaps=1 unrefuted=0 partial=0 vendor=codex round=1 -->\n- [ ] **P2** src/a.ts:3 drops the row\n\n### Requirement gaps\n- ${EVERY}`;
+  t('a PullBot body\'s gap waits while its open findings are all the brief has worked', JSON.stringify([PB, PB.replace(/- \[ \].*\n/, '').replace('p2=1', 'p2=0')].map((b) => 'gap_lists' in extOn(b))), '[false,true]');
+  const again = (places, body = true) => personFeedbackFix(tk(), { pr: 702, head: HEAD, threads: [{ id: body ? null : 'T1', text: "agent-pullbot's review body: x", ...(body ? { body: true, whole: true } : {}) }], external: { login: 'agent-pullbot', check: EXT_CHECK }, places });
+  t('AC2 one more feedback try the person sends has them too, for a review body\'s findings alone', JSON.stringify([again({ ...heldOn(withList([LIST])), by: 'agent-pullbot' }).gap_lists?.[0].places, 'gap_lists' in again({ ...heldOn(withList([LIST])), by: 'agent-pullbot' }, false), 'gap_lists' in again(null)]), JSON.stringify([LIST.places, false, false]));
+
   t('AC3 so does a cloud session\'s', READ_FIRST.test(cloudFixMsg({ pr: 702, branch: 'b', fix: besideP1.fix })), true);
   t('AC3 one listed beside it keeps its own places', JSON.stringify(fixOf(oneOfTwo, {}, relisted, { gaps: '2' })?.fix?.gap_lists.map((x) => x.places ?? x)), JSON.stringify([LIST.places, { unread: true }]));
   t('a gap that is not a worker\'s to close is not asked for', JSON.stringify([fixOf(both(none), { judgement: 'no' }, relisted, counts), fixOf(both(personBody(1, PERSON_GAP)), {}, relisted, counts), fixOf(both(old), { accepted: [EVERY] }, relisted, counts)].map((c) => [c?.fix?.kind, 'gap_lists' in (c?.fix ?? {})])), '[["review",false],["review",false],["review",false]]');

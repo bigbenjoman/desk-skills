@@ -645,7 +645,9 @@ function* findingsFix(t, p, s, fb, reads, gate = false, allP2 = false) {
   // Read once: reviewFix may run twice when a judge upholds a dispute (judgeDisputes' refix).
   let read;
   const comments = () => (read ??= { got: reads.comments(fb.review.id) }).got;
-  const fixFor = (tk) => reviewFix(tk, { pr: p.pr, head: p.head, verdict: fb.review.verdict, body: fb.review.body, comments }, { judgement: s.judgement, workerMay: s.workerMay, gapPlaces: s.gapPlaces, outside: reads.outside, title: reads.title, settled: reads.settled, accepted: reads.accepted, relist: !gate, allP2 });
+  // Who posted another account's review, for a brief that sends its worker to read it.
+  const by = gate ? reviewsOf(t, p, s, fb).reviews.find((r) => r.id === fb.review.id)?.author?.login ?? null : null;
+  const fixFor = (tk) => reviewFix(tk, { pr: p.pr, head: p.head, verdict: fb.review.verdict, body: fb.review.body, comments, by }, { judgement: s.judgement, workerMay: s.workerMay, gapPlaces: s.gapPlaces, outside: reads.outside, title: reads.title, settled: reads.settled, accepted: reads.accepted, relist: !gate, allP2 });
   const rf = yield* judgeDisputes(t, fixFor(t), { pr: p.pr, head: p.head, body: fb.review.body, gate, dry: s.dry, refix: fixFor });
   return rf?.call === 'requeue' ? { ...rf, fix: { ...rf.fix, ready: true } } : rf;
 }
@@ -695,7 +697,7 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
   const seen = [];
   const external = (login) => { const r = externalReview(fb.payload, login); seen.push({ login, r }); return r; };
   // mergedOnly: git is read only for a review carried forward with a reply after it (carriedAnswered).
-  const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, resolvedNow: settled, mergedOnly: (from) => !!reads.moves().mergedOnly?.(from) });
+  const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, gapPlaces: s.gapPlaces, resolvedNow: settled, mergedOnly: (from) => !!reads.moves().mergedOnly?.(from) });
   for (const { login, r } of seen) yield { type: 'external-seen', key: t.key, pr: n, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
   if (ext !== undefined) return ext;
   // Ahead of a late post's fix try, which takes P0s and P1s alone: one worker gets all the gate counts.

@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { scratch } from './scratch.mjs';
-import { carryIn, gapPlacesAt } from '../desk/bin/gap-places.mjs';
+import { gapPlacesAt, reviewGates, ticketCarryIn } from '../desk/bin/gap-places.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -33,7 +33,7 @@ const body = (sha, more = '') => `<!-- desk-review:local -->\n<!-- desk-review:v
 const by = (login, sha, more) => ({ author: { login }, authorAssociation: 'COLLABORATOR', body: body(sha, more) });
 const view = (head, ...reviews) => ({ headRefOid: head, baseRefName: 'main', reviews });
 const local = { key: 'T-1', result: { pr: 7 }, levers: { set: [] } };
-const read = (tk, v, dir = checkout) => gapPlacesAt(tk, v, { logins: 'me', carry: carryIn(dir, tk, v) }).body;
+const read = (tk, v, dir = checkout) => gapPlacesAt(tk, v, { logins: 'me', carry: ticketCarryIn(dir, tk, v) }).body;
 
 const never = () => { throw new Error('git asked'); };
 t('a review at the head is read with no git asked', gapPlacesAt(local, view(B, by('me', B)), { logins: 'me', carry: never }).body, body(B));
@@ -53,7 +53,7 @@ const rests = (file) => `<!-- desk-review:rests-on v=1 files=${JSON.stringify([f
 t('under review-reuse a review resting on files the base left alone is read', read(pinned, view(B, by('me', A, rests('b.txt')))), body(A, rests('b.txt')));
 t('and one resting on a file the base moved is not', read(pinned, view(B, by('me', A, rests('c.txt')))), null);
 const unpinned = { key: 'T-1', result: { pr: 7 } }, moved = view(B, by('me', A, rests('c.txt')));
-const underRow = (on) => gapPlacesAt(unpinned, moved, { logins: 'me', carry: carryIn(checkout, unpinned, moved, () => ({ on })) }).body != null;
+const underRow = (on) => gapPlacesAt(unpinned, moved, { logins: 'me', carry: ticketCarryIn(checkout, unpinned, moved, () => ({ on })) }).body != null;
 t('a ticket with no pin reads the row it is given', `${underRow([])} ${underRow(['review-reuse'])}`, 'true false');
 t('a pin that cannot be read carries nothing', read({ ...local, levers: 'x' }, view(B, by('me', A))), null);
 
@@ -63,6 +63,31 @@ t('DS-2056 AC2 the PR opener\'s review counts on a cloud ticket', read(cloud({ o
 t('DS-2056 AC2 and so does whoever posted it at the cloud head', read(cloud({ head: B }), view(B, by('session', B))), body(B));
 t('DS-2056 AC2 carried past a base merge too', read(cloud({ opener: 'session', head: A }), view(B, by('session', A))), body(A));
 t('not on another PR of that ticket\'s', read({ ...cloud({ opener: 'session' }), result: { pr: 8 } }, view(B, by('session', B))), null);
+
+// Another account's review at the head, where a red review gate has the pass work that one.
+{
+  const j = JSON.stringify, BOT = 'agent-pullbot', GATE = '🔐 Review gate';
+  const clean = (login) => ({ ...by(login, B), body: body(B).replace('gaps=1', 'gaps=0').replace(/\n### Requirement gaps[^]*/, '') });
+  const theirs = { ...by(BOT, B, 'theirs'), state: 'COMMENTED', commit: { oid: B } };
+  const status = (errors = [], head = B) => ({ pr: 7, head, checks: [{ name: GATE, status: 'completed', conclusion: 'failure', runId: '9', errors }] });
+  const COUNTED = '1 open requirement gap(s).';
+  const gates = (kind, reviewers = null) => ({ required: [GATE], advisory: [], stateChecks: [{ name: GATE, kind, ...(kind === 'external' ? { login: BOT } : {}) }], reviewers });
+  const of = (reviews, g, s = status([COUNTED])) => { const { t: _, ...r } = gapPlacesAt({ ...local, pr_status: s }, reviews && view(B, ...reviews), { logins: 'me', carry: () => false, gates: g }); return j(r); };
+  const want = j({ body: theirs.body, by: BOT });
+  t('DS-2056 AC2 the review a red gate counts is read, whoever posted it', of([clean('me'), theirs], gates('approval')), want);
+  t('DS-2056 AC2 so is §4 Gate reviewers\', where a verdict check is red', of([clean('me'), theirs], gates('verdict', BOT), status()), want);
+  t('DS-2056 AC2 and the outside reviewer\'s an external check reads', of([clean('me'), theirs], gates('external'), status()), want);
+  t('DS-2056 AC2 ahead of desk\'s own, which the pass works after it', of([by('me', B), theirs], gates('approval')), want);
+  t('a gate counting desk\'s own review reads that one, as desk\'s', of([by('me', B)], gates('approval')), j({ body: body(B) }));
+  t('another account\'s with no gap leaves desk\'s', of([by('me', B), clean(BOT)], gates('verdict', BOT), status()), j({ body: body(B) }));
+  t('one no red gate reads is not read', of([clean('me'), theirs], gates('approval'), status()), j({ body: clean('me').body }));
+  t('nor one §4 Gate reviewers does not name, whose gate then counts gaps nobody listed', of([clean('me'), theirs], gates('approval', 'other-bot')), j({ body: clean('me').body, missing: GATE }));
+  t('nor any by a status read at another head, or for another PR', j([status([COUNTED], A), { ...status([COUNTED]), pr: 8 }].map((s) => of([clean('me'), theirs], gates('approval'), s))), j([1, 2].map(() => j({ body: clean('me').body }))));
+  t('DS-2056 AC3 with the PR unread, a gate that counts gaps is named for the worker to read', of(null, gates('approval')), j({ body: null, missing: GATE }));
+  const rows = { 'required-checks': ['tests'], 'state-checks': [`${GATE}: approval`] };
+  t('the gates are read from the repo\'s rows', j(reviewGates((id) => rows[id] ?? null, () => [BOT, 'x'])), j({ required: ['tests'], advisory: [], stateChecks: [{ name: GATE, kind: 'approval' }], reviewers: `${BOT},x` }));
+  t('and a row that cannot be read is as unset', j(reviewGates((id) => { if (id !== 'state-checks') throw new Error('bad'); return ['none']; }, () => { throw new Error('bad'); })), j({ required: [], advisory: [], stateChecks: [], reviewers: null }));
+}
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

@@ -28,7 +28,7 @@ import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAG
 import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
-import { disputeLine, fixItems, formatScope, gapListLines, upheldLines } from './fix-tries.mjs';
+import { closesGaps, disputeLine, fixItems, formatScope, gapListLines, upheldLines } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 import { LFS_PULL } from './lfs.mjs';
@@ -931,6 +931,7 @@ function fixAsks(fix) {
     if (it.findings.length) lines.push('', CLOUD_DISPUTE_LINE);
     if (f.upheld?.length) lines.push('', ...upheldLines(f.upheld));
     list('Close each requirement gap it lists, or, where the code should stand, say why in a PR comment:', f.gaps ?? []);
+    if (closesGaps(f) && !f.gaps?.length) lines.push('', 'Close each requirement gap it counts, or, where the code should stand, say why in a PR comment.');
     list('Settle each of these as the review recommends:', (f.taken ?? []).map((g) => `${g.gap} Recommended: ${g.answer}`));
     if (f.gap_lists?.length) lines.push('', ...gapListLines(f.gap_lists, 'in a PR comment').slice(0, -1));
     list('These gaps are only the person\'s call, so they are not part of this try: change nothing for them.', f.person_gaps ?? []);
@@ -951,6 +952,7 @@ function fixAsks(fix) {
         : 'The review body itself, for any finding it states with no file:line:';
     if (it.whole.length) lines.push('', lead, '', ...it.whole.map((x) => `> ${x.text}`));
     if (it.cut) lines.push('', `That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`);
+    if (f.gap_lists?.length) lines.push('', ...gapListLines(f.gap_lists, 'in a PR comment', { quote: true }).slice(0, -1));
     lines.push('', 'Fix what is right, and answer each thread with a PR comment naming it, saying what you changed or why the code stands. Do not resolve threads yourself.');
   } else if (f.kind === 'conflict' && f.check) {
     // A merged-tree check desk runs on this computer (fix-tries.mjs treeTry): the session is told what
