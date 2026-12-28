@@ -384,7 +384,7 @@ export const FLOWS = Object.freeze([
       pattern: `^spawned: .*\\(${FIX_TRY_LABEL} on PR #\\d+[),]|(^spawned: | \\| )\\S+: ${FIX_TRY_LABEL} on PR #\\d+ sent to its cloud session ` },
     trigger: { kind: 'log', path: BATCH_LOGS, words: 'the pass requeued or sent a fix try for a red PR',
       pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ',
-      // pass.mjs fixTryStale: a queued try whose PR merged, closed or moved past its head ends with no worker.
+      // pass/spawn-handlers.mjs fixTryStale: a queued try whose PR merged, closed or moved past its head ends with no worker.
       settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED, spawns: true },
 ]);
 

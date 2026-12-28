@@ -726,8 +726,8 @@ const clearsText = (t) => (restating(t.park.clears_when)
 const answeredText = (q) => `answered: waiting for ${q?.batch ? `session ${q.batch}` : 'the batch session'} to requeue it`;
 // A park routed to another person (pass/route-steps.mjs): who it waits on, and since when.
 export const routedText = (h) => `waiting on ${h.to}${h.role ? ` (${String(h.role).replace(/-/g, ' ')})` : ''} since ${String(h.at ?? '?').slice(0, 16).replace('T', ' ')}Z, routed to them in Jira`;
-// A triaged ticket the last pass would not spawn because its worktree is in use (pass.mjs busyWorktree,
-// recorded as `worktree_busy`): uncommitted changes, unpushed commits or another process working in it.
+// A triaged ticket the last pass would not spawn because its worktree is in use
+// (pass/spawn-handlers.mjs busyWorktree, recorded as `worktree_busy`): uncommitted changes, unpushed commits or another process working in it.
 // No pass clears that, so it needs the person until a pass finds the worktree clean and drops the record.
 // One a Desk conversation holds (desk-ui-sessions.mjs heldFolders) starts its why with CONVERSATION_HOLD,
 // and is released when that conversation ends.

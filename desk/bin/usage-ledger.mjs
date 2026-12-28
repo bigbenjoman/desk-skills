@@ -388,7 +388,7 @@ async function defaultReaders() {
 // What a run's line read from its log, which a later reading of the same run must match for the line
 // to stand: its tokens, its dollars, its last stage, whether it stopped mid-stage and its last window
 // reading (sessionOf), and its preflights' dollars. A start refused after the run ended (a failed
-// preflight, a memory hold) leaves its preflight in the ended run's log (pass.mjs logPreflight).
+// preflight, a memory hold) leaves its preflight in the ended run's log (pass/start-checks.mjs logPreflight).
 const sessionOf = (l) => [l.tokens, l.usd, l.stage, l.stopped_mid, l.windows?.end ?? null];
 const readOf = (l) => JSON.stringify([...sessionOf(l), l.preflight_usd ?? 0]);
 const lineId = (key, run, l) => `usage:${key}:${run}:${createHash('sha256').update(readOf(l)).digest('hex').slice(0, 12)}`;

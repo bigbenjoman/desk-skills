@@ -64,8 +64,8 @@ const LINES = {
     ['host actions: none run this pass', MACHINE], ['waits on the person accepting review gaps', GAP], ['but the PR does not show it from', GAP],
     ['its push was refused at', HERE], ["cause: 'grant' };", HERE], ["return { why: r.why, cause: 'step' };", HERE],
     ['queued beside its triage record and never admitted', QUEUE], ['no idle claim is released until it is fixed', MACHINE], ['cloud sessions: none starts this pass', MACHINE], ["wait: (l) => sayWait('step', l)", BASE],
-    ['could not be put on watch for a push', QUEUE], ['after it was recorded abandoned could not be recorded', QUEUE], ['function holdForTalk(', QUEUE], ['const worktreeHold = ', QUEUE], ['const pushCause = ', QUEUE],
-    ['so the pass does not push them', QUEUE], ['function scanTranscript(', MACHINE], ['cloud sessions: what was ended could not be recorded', MACHINE], ['was not pushed to the PR', QUEUE],
+    ['could not be put on watch for a push', QUEUE], ['after it was recorded abandoned could not be recorded', QUEUE],
+    ['cloud sessions: what was ended could not be recorded', MACHINE], ['was not pushed to the PR', QUEUE],
     ['HELD — ${badLabelText(', QUEUE], ['${admitWords(w.admit)}', QUEUE], ['${admitWords(admit)}', QUEUE], ['RELEASE DUE', QUEUE], ['HELD — ${bareHoldText(', QUEUE], ['stoppedHold(t)', QUEUE], [': CYCLE — ', QUEUE], [': FAILED (', QUEUE],
     ['PROMOTION PR: #${n} is red: ', BASE], ['its check try ${c.fix.try}', BASE], ['read its worker as hung', QUEUE], ['stopped its hung worker', QUEUE],
   ],
@@ -90,6 +90,9 @@ const LINES = {
   'pass/repair-superseded.mjs': [['its worker left a fix while', BASE], ["'s body does not say its check is flaky yet", BASE]],
   'pass/report.mjs': [["waitOn(key ?? null, 'step', l)", QUEUE]],
   'pass/shared.mjs': [],
+  'pass/spawn-handlers.mjs': [
+    ['function holdForTalk(', QUEUE], ['const worktreeHold = ', QUEUE], ['const pushCause = ', QUEUE], ['so the pass does not push them', QUEUE], ['scanWorker({ stateDir: state', MACHINE],
+  ],
   'pass/spawn-loop.mjs': [['may still push to', QUEUE]],
   'pass/start-basefix.mjs': [['its last session is not known to have ended', MACHINE]],
   'pass/start-cloud.mjs': [['since ${desk.why}. It stays queued', MACHINE], ['adapter to be qualified', MACHINE]],
@@ -114,7 +117,8 @@ const ASKS = {
   'intake.mjs': [['could not join batch', ADMIT], ['start /desk-autopilot', ADMIT]],
   'maintenance.mjs': [['addAsk(state, text, +at)', MACHINE]],
   'needs-you.mjs': [['addAsk(r.stateDir, what, now', TEXT]],
-  'pass.mjs': [['addAsk(E.repoStateOf(STATE), text);', BASE], ['function scanTranscript(', MACHINE], ['ENV_HOLD.ask', MACHINE], ["until: [key], settles: 'admit'", ADMIT], ['ask: (text) => addAsk(E.repoStateOf(STATE), text),', 'filing a follow-up under a §3 grant the person holds'], ['...keptPark(a, ', 'fills in the PR of an ask already on the list: it raises none, and leaves whose step it is as recorded']],
+  'pass.mjs': [['addAsk(E.repoStateOf(STATE), text);', BASE], ['ENV_HOLD.ask', MACHINE], ["until: [key], settles: 'admit'", ADMIT], ['ask: (text) => addAsk(E.repoStateOf(STATE), text),', 'filing a follow-up under a §3 grant the person holds'], ['...keptPark(a, ', 'fills in the PR of an ask already on the list: it raises none, and leaves whose step it is as recorded']],
+  'pass/spawn-handlers.mjs': [['scanWorker({ stateDir: state', MACHINE]],
   'phase-gate.mjs': [['addAsk(state, text, now, { contract', ADMIT]],
   'promises.mjs': [["settles: 'promise'", MACHINE]],
   'queue.mjs': [['Close PR #${original.number}', 'closing another author\'s PR, which the person approves']],
@@ -126,10 +130,11 @@ const ASKS = {
 const ENDED = 'a check its `end` just read as the person\'s: one with another owner is pushed to nobody';
 const PUSHES = {
   'pass.mjs': [
-    ['claimPush.push({ key: `claim:${E.repoSlug()}:${t.key}', 'news that a worker has the ticket again, no step'], ['dbDown.push', MACHINE], ['push: (a) => push.push(a.push)', HERE], ['if (u) push.push(u.push)', 'promoting to production, which the person decides for the repo'],
+    ['claimPush.push({ key: `claim:${E.repoSlug()}:${t.key}', 'news that a worker has the ticket again, no step'],['push: (a) => push.push(a.push)', HERE], ['if (u) push.push(u.push)', 'promoting to production, which the person decides for the repo'],
     ['...HEALTH.push, ...claimPush, ...uploadPush(', HERE], ['...CHECK_CLAIMS.push', HERE], ['MAINT.push', MACHINE], ['ENV_PUSH', MACHINE], ['stall.push', MACHINE],
   ],
   'pass/check-claims.mjs': [['key: `claim:${slug}:', ENDED], ['key: `claim-lapsed:${slug}:', ENDED]],
+  'pass/spawn-handlers.mjs': [['dbDown.push', MACHINE]],
 };
 const REPO = 'the repo\'s default branch or its production, which no ticket\'s assignee has';
 const ITEMS = {
@@ -201,7 +206,7 @@ const passFiles = read(['pass.mjs', ...mjs('pass')]);
 const HOW = 'read whose step it is where it is made (step-owner.mjs: stepOn, stepWait, whoseStep, whoseKey; an ask\'s `on`; handItem), or list it in this suite with why it is always the person\'s';
 for (const [what, files, find, known] of [
   ['pass line', passFiles, saidLines, LINES],
-  ['ask', read(mjs('')), askLines, ASKS],
+  ['ask', { ...read(mjs('')), ...passFiles }, askLines, ASKS],
   ['push', passFiles, pushLines, PUSHES],
   ['needs-you item', read([...mjs('').filter((f) => f.startsWith('needs-you')), 'desk-q-owner.mjs']), itemMakers, ITEMS],
   // One class of site a file: the pass's report, the supervisor's log, the merge driver's, and the lines the

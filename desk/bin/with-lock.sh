@@ -288,7 +288,7 @@ watch_caller() {
   [ -z "$outer" ] && [ -z "$watching" ] || return 0
   watching=1
   # Started from /, never from the run's directory: the watch outlives the run by up to a poll, and a
-  # process working in a worktree holds it from a spawn (pass.mjs busyWorktree). $PPID is the parent
+  # process working in a worktree holds it from a spawn (pass/spawn-handlers.mjs busyWorktree). $PPID is the parent
   # this script started under, fixed before the command runs, so a caller that dies before the watch
   # has looked is still seen as gone. The watch names the caller that went in $gone while it ends the run.
   (cd / && exec node "$here/lock-caller-watch.mjs" "$$" "$PPID" "$gone") 9>&- </dev/null >/dev/null 2>&1 &
