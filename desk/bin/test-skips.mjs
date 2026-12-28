@@ -6,7 +6,8 @@
 // test-runs.mjs logs each as it closes the run's record, for a run a worker's DESK_EXIT_KEY names:
 //   gave-up  a run of any recorded class that waited and never started: at --timeout, stopped in the
 //            queue (desk-wait.mjs), or its process gone while it waited. Not one that keeps its place for
-//            the ticket's resume (with-lock.sh exit 76).
+//            the ticket's resume (with-lock.sh exit 76), nor one whose job token the broker failed to
+//            give, which goes on to the light slot (job-token.mjs).
 //   ran      a test or light run whose command finished, exit 0 or 1 (a killed run finished nothing).
 // A line: { at, kind, cls, repo (its slug), ticket, worktree, dir (the command's, from the worktree's
 // root), commit (HEAD as it started to wait, or for a run that ran as it started), clean (on a run that
@@ -92,7 +93,7 @@ export async function startedRunOf(line) {
 export function logClosed(rec, { now = Date.now(), dir }) {
   try {
     if (!rec.ticket || !rec.run) return;
-    const waited = rec.started_at == null && !rec.keeps_place && ['gave-up', 'orphaned'].includes(rec.outcome);
+    const waited = rec.started_at == null && !rec.keeps_place && !rec.goes_on && ['gave-up', 'orphaned'].includes(rec.outcome);
     const ran = rec.outcome === 'exited' && [0, 1].includes(rec.code) && SUITE_CLASSES.includes(rec.cls);
     if (!waited && !ran) return;
     const at = new Date(now).toISOString();
