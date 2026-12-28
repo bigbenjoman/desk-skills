@@ -68,7 +68,9 @@ function levers654({ line = null, age = 5, page = true, pageAge = null, failed =
   writeFileSync(join(LV, 'build.json'), JSON.stringify({ v: 1, attempted_at: minsAgo(failed ? 1 : age), ...(failed ? { failed } : {}) }));
 }
 const TODAY654 = { state: 'today', on_auto: 0, repos: 4, pinned: [{ lever: 'preflight', repo: 'desk-skills' }], needs_you: 0 };
-const WORKING654 = { state: 'working', on_auto: 1, repos: 4, pinned: [], cheaper_pct: 4.1, kept: 3, testing: 2, needs_you: 0 };
+const CHEAPER654 = { repo: 'desk-skills', state: 'ready', ratio: 0.959, lo90: 0.93, hi90: 0.99 };
+const HEAD654 = '▼ Levers 4% cheaper per ticket (90%: 7% to 1% cheaper)';
+const WORKING654 = { state: 'working', on_auto: 1, repos: 4, pinned: [], compared: CHEAPER654, kept: 3, testing: 2, needs_you: 0 };
 const at654 = (m) => new Date(NOW - m * 60000).toTimeString().slice(0, 5);
 // The origin a stubbed serveLevers gives, as desk-q's does once it listens (DS-1492 AC6).
 const AT1492 = 'http://127.0.0.1:4567/';
@@ -88,14 +90,14 @@ t('DS-654 AC5 today: the line under the workers line', `${L654.text} | ${/^● \
 L654 = await leversLine654({ line: { state: 'early', on_auto: 1, repos: 4, pinned: [], testing: 2, smaller_arm: { n: 18, min: 30 } } });
 t('DS-654 AC6 too early', L654.text, '○ Levers too early to say │ testing 2 · smaller arm 18 of 30 tickets │ Open Levers ↗');
 L654 = await leversLine654({ line: WORKING654 });
-t('DS-654 AC7 working: the headline in the workers line\'s running colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;108m▼ Levers 4.1% cheaper per ticket\x1b[39m')}`,
-  '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
+t('DS-654 AC7 working: the headline in the workers line\'s running colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;108m▼ Levers 4% cheaper per ticket\x1b[39m')}`,
+  `${HEAD654} │ kept 3 · testing 2 │ Open Levers ↗ | true`);
 // DS-1445 AC8: the week's share of cloud sessions whose usage was never collected, once there were any.
 L654 = await leversLine654({ line: WORKING654, panels: { data_quality: { cloud_capture: { sessions: 4, missing: 1, missing_share: 0.25 } } } });
 t('DS-1445 AC8 the Levers line shows the share of the week\'s cloud sessions missing their usage', L654.text,
-  '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 · cloud usage missing 25% of 4 this week │ Open Levers ↗');
+  `${HEAD654} │ kept 3 · testing 2 · cloud usage missing 25% of 4 this week │ Open Levers ↗`);
 L654 = await leversLine654({ line: WORKING654, panels: { data_quality: { cloud_capture: { sessions: 0, missing: 0, missing_share: null } } } });
-t('DS-1445 AC8 with no cloud session this week it says nothing of them', L654.text, '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗');
+t('DS-1445 AC8 with no cloud session this week it says nothing of them', L654.text, `${HEAD654} │ kept 3 · testing 2 │ Open Levers ↗`);
 L654 = await leversLine654({ line: WORKING654 });
 t('DS-654 AC11 the link is underlined, and the underline ends with it', `${L654.raw.endsWith('\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07')} ${L654.raw.split('\x1b[4m').length}`, 'true 2');
 // DS-1422 AC1: Open Levers is an OSC 8 hyperlink, so a terminal that does not pass a click through
@@ -105,7 +107,7 @@ t('DS-1492 AC6 Open Levers is an OSC 8 link to the served page\'s http URL, arou
   `${L654.raw.endsWith(`\x1b]8;;${AT1492}index.html\x07\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07`)} ${L654.raw.split('\x1b]8;;').length}`, 'true 3');
 L654 = await leversLine654({ line: { ...WORKING654, state: 'needs_you', needs_you: 1 } });
 t('DS-654 AC8 one lever needs you, in the needs-you magenta', `${L654.text} | ${L654.raw.includes('\x1b[1;38;5;176m1 needs you\x1b[22;39m')}`,
-  '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 · 1 needs you │ Open Levers ↗ | true');
+  `${HEAD654} │ 1 needs you · kept 3 · testing 2 │ Open Levers ↗ | true`);
 L654 = await leversLine654({ line: WORKING654, age: 180 });
 t('DS-654 AC9 a page built 3 hours ago, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m● Levers page built 3h ago\x1b[39m')}`,
   '● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open ↗ | true');
@@ -127,19 +129,31 @@ t('DS-654 AC10 a last build that failed, the headline in red', `${L654.text} | $
   `● Levers couldn't update │ ${WHERE} │ Open the last good page ↗ | true`);
 t('DS-1422 AC1 the last good page is a hyperlink to it, though v tries the build again first',
   L654.raw.includes(`\x1b]8;;${AT1492}index.html\x07`), true);
-L654 = await leversLine654({ line: { ...WORKING654, cheaper_pct: -2.3 } });
-t('DS-654 AC19 dearer than the baseline, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m▲ Levers 2.3% dearer per ticket\x1b[39m')}`,
-  '▲ Levers 2.3% dearer per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
+const compared2034 = (o, more = {}) => leversLine654({ line: { ...WORKING654, ...more, compared: o && { ...CHEAPER654, ...o } } });
+L654 = await compared2034({ ratio: 1.14, lo90: 1.02, hi90: 1.33 });
+t('DS-654 AC19 dearer than before levers, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m▲ Levers 14% dearer per ticket\x1b[39m')}`,
+  '▲ Levers 14% dearer per ticket (90%: 2% to 33% dearer) │ kept 3 · testing 2 │ Open Levers ↗ | true');
+L654 = await compared2034({ ratio: 1.14, lo90: 0.98, hi90: 1.33 }, { compared_named: true });
+t('DS-2034 an interval reaching both sides is in neither colour, and the repo compared is named where the view says so', `${L654.text} | ${/^\x1b\[38;5;(108|180)m/.test(L654.raw)}`,
+  '○ Levers 14% dearer per ticket in desk-skills (90%: 2% cheaper to 33% dearer) │ kept 3 · testing 2 │ Open Levers ↗ | false');
+t('DS-2034 AC7 7.8 times gives the number', (await compared2034({ ratio: 7.8, lo90: 6, hi90: 9.4 })).text.split(' │ ')[0], '▲ Levers cost 7.8 times as much per ticket (90%: 6.0 to 9.4 times)');
+t('DS-2034 AC2, AC4 no percentage while it is maturing, has too few tickets, or has nothing to compare',
+  [await compared2034({ state: 'maturing', ratio: null }), await compared2034({ state: 'too_few', ratio: null }), await compared2034(null)].map((x) => x.text.split(' │ ')[0]).join(' / '),
+  '○ Levers cost comparison maturing / ○ Levers too few tickets to compare cost / ○ Levers no cost comparison yet');
+const early2034 = async (o) => (await leversLine654({ line: { state: 'early', on_auto: 1, repos: 4, pinned: [], compared: { ...CHEAPER654, ...o }, testing: 2, smaller_arm: { n: 18, min: 30 } } })).text;
+t('DS-2034 while every trial is early, the line still gives the comparison, or why there is none',
+  [await early2034({}), await early2034({ state: 'too_few', ratio: null })].join(' / '),
+  `${HEAD654} │ testing 2 · smaller arm 18 of 30 tickets │ Open Levers ↗ / ○ Levers too few tickets to compare cost │ testing 2 · smaller arm 18 of 30 tickets │ Open Levers ↗`);
 L654 = await leversLine654({ line: null, page: false });
 t('DS-654 no page built yet', L654.text, '○ Levers page not built yet │ Build and open ↗');
 // A page just past the 10-minute rebuild, waiting for the next supervisor tick, is no fault.
 L654 = await leversLine654({ line: WORKING654, age: 15 });
-t('DS-654 a page 15 minutes old reads as current, not as a stopped supervisor', L654.text, '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗');
+t('DS-654 a page 15 minutes old reads as current, not as a stopped supervisor', L654.text, `${HEAD654} │ kept 3 · testing 2 │ Open Levers ↗`);
 t('DS-1422 AC1 a page 15 minutes old is still a hyperlink, though v rebuilds it first', L654.raw.includes(`\x1b]8;;${AT1492}`), true);
 // Home at 60, 80 and 120 columns keeps the Levers line whole where it fits, and cuts a
 // longer one after a whole field with " …", never inside one or after a separator.
 {
-  const NEEDS1485 = '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 · 1 needs you │ Open Levers ↗';
+  const NEEDS1485 = `${HEAD654} │ 1 needs you · kept 3 · testing 2 │ Open Levers ↗`;
   const at1485 = async (columns) => {
     levers654({ line: { ...WORKING654, state: 'needs_you', needs_you: 1 } });
     const s = screen({ kind: 'overview', all: false }, columns, () => NOW);
@@ -147,7 +161,7 @@ t('DS-1422 AC1 a page 15 minutes old is still a hyperlink, though v rebuilds it 
     s.ui.finish(0);
     return lastFrame(s).map((l) => l.replace(ANSI, '')).find((l) => /^[○●▼▲] Levers /.test(l)) ?? '';
   };
-  const want1485 = { 60: '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 …', 80: '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 · 1 needs you …', 120: NEEDS1485 };
+  const want1485 = { 60: `${HEAD654} …`, 80: `${HEAD654} │ 1 needs you · kept 3 …`, 120: NEEDS1485 };
   for (const columns of [60, 80, 120]) t(`issue-1485 AC2: home's Levers line at ${columns} columns`, await at1485(columns), want1485[columns]);
 }
 
@@ -201,7 +215,7 @@ t('DS-654 AC17 desk-q levers opens the page as v does and prints the same messag
 t('DS-654 AC17 and rebuilds an old page first, saying so', run654(['levers'], { line: WORKING654, age: 180 }, { line: WORKING654, age: 0 }), 'Updating Levers… Opened Levers in your browser. Built just now. | 1');
 t('DS-654 AC17 a page over 10 minutes old is rebuilt first too', run654(['levers'], { line: WORKING654, age: 15 }, { line: WORKING654, age: 0 }), 'Updating Levers… Opened Levers in your browser. Built just now. | 1');
 t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the page\'s path', run654(['levers', '--plain'], { line: WORKING654 }),
-  `▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers\n${join(LV, 'index.html')} | 0`);
+  `${HEAD654} │ kept 3 · testing 2 │ Open Levers\n${join(LV, 'index.html')} | 0`);
 
 // The system opener, with the computer it runs on stubbed: which command opens a page, and what desk-q says when none does.
 {
@@ -410,8 +424,8 @@ const leversAgree701 = (line) => {
   return `${json.levers.state} | ${shown === `${json.levers.text} ↗`} | ${JSON.stringify(json.levers.figures) === JSON.stringify(line)}`;
 };
 t('DS-701 AC4 working: the levers block is the Levers line and its figures', leversAgree701(WORKING654), 'working | true | true');
-t('DS-701 AC4 the figures are the line\'s', (({ levers: l }) => `${l.text} | ${l.figures.cheaper_pct} ${l.figures.kept} ${l.figures.testing}`)(home701().json),
-  '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers | 4.1 3 2');
+t('DS-701 AC4 the figures are the line\'s', (({ levers: l }) => `${l.text} | ${l.figures.compared.ratio} ${l.figures.kept} ${l.figures.testing}`)(home701().json),
+  `${HEAD654} │ kept 3 · testing 2 │ Open Levers | 0.959 3 2`);
 t('DS-701 AC4 today', leversAgree701(TODAY654), 'today | true | true');
 t('DS-701 AC4 too early', leversAgree701({ state: 'early', on_auto: 1, repos: 4, pinned: [], testing: 2, smaller_arm: { n: 18, min: 30 } }), 'early | true | true');
 levers654({ line: WORKING654, age: 180 });

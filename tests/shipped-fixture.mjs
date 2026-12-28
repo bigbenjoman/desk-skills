@@ -12,11 +12,12 @@ export function shippedFrom(files) {
     if (!bySlug.has(slug)) bySlug.set(slug, new Map());
     for (const line of String(body).split('\n').filter((l) => l.trim())) {
       const row = JSON.parse(line);
-      if (row.merged_at) bySlug.get(slug).set(row.key, row);
+      bySlug.get(slug).set(row.key, row);
     }
   }
   return (r) => {
-    const rows = [...(bySlug.get(r.slug)?.values() ?? [])];
-    return { rows, admissions: rows.length, gaps: [], errors: [] };
+    const every = [...(bySlug.get(r.slug)?.values() ?? [])];
+    const rows = every.filter((x) => x.merged_at);
+    return { rows, admissions: rows.length, admitted: every.map((x) => ({ key: x.key, at: x.admitted_at })), gaps: [], errors: [] };
   };
 }
