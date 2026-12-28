@@ -444,14 +444,14 @@ import {
 } from './follow-git.mjs';
 import {
   FOLLOW_BROKEN_RETRY_MS,
-  FOLLOW_TIMEOUT_MS,
-  FOLLOW_WAIT_MS,
   broken,
   checkOf,
   followDelayMs,
   followDue,
   followDueAt,
   followKind,
+  followRunning,
+  followWaited,
   followWho,
   settled,
 } from './follow-steps.mjs';
@@ -1729,13 +1729,13 @@ export const followGateHeld = (slug, q, t, s) => gateHeld({ slug, q }, t, s).hel
 // A ticket's steps split by their gates: `ready` listed now (each with its note, `checked` where it is a
 // checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet, and `later`
 // ({ s, due, on }) one its delay (follow-steps.mjs followDelayMs) or condition (follow-waits.mjs) holds back. A step
-// a checker passed is none, nor a runnable one not yet passed or failed while its checker runs (up to
-// FOLLOW_TIMEOUT_MS) or, for FOLLOW_WAIT_MS after it fell due, is still to.
+// a checker passed is none, nor a runnable one not yet passed or failed while its checker or its report runs
+// (followRunning) or, until it has waited too long for one (followWaited), is still to.
 function followSplit(r, t, now = Date.now(), reads = null) {
   const ready = [], waiting = [], later = [];
   const labels = personStepLabels(r.slug);
   const out = timeOf(outAt(r.q, t)) ?? now;
-  const running = !!t.follow_run && now - Date.parse(t.follow_run.started) < FOLLOW_TIMEOUT_MS;
+  const running = followRunning(t, now);
   for (const s of t.follow_on) {
     // An upload step for a PR the ticket has since moved off never falls due (harvest.mjs staleUpload).
     if (staleUpload(s, t.result?.pr)) continue;
@@ -1744,7 +1744,7 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
     const found = settled(c) || broken(c), hold = found ? null : FW.followHold(t, s, out, now), due = followDue(s, out, now);
     if (!found && (!due || hold?.waiting)) { later.push({ s, due: due ? null : followDueAt(s, out), on: hold?.on }); continue; }
-    const waited = now - followDueAt(s, out, FW.metAt(t, s)) >= FOLLOW_WAIT_MS;
+    const waited = followWaited(t, s, out, now);
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
     // A step a checker ran stays its own, whatever the labels read now.
