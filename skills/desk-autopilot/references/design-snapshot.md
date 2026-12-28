@@ -15,7 +15,7 @@ on a design ref or tracked on the base yet). List the artifact's files (`Artifac
 load, with `paths` and `out_dir: <state>/designs/<TICKET>/` (they land under
 `<state>/designs/<TICKET>/project/`; triage and workers can read `<state>`, and a named batch's
 workers the repo's own `designs/`, read only). Read too what the
-published files leave out: each `/_blob/<id>` asset a board names, in its attributes or script, one
+published files leave out: each `/_blob/<id>` asset a board names, in its attributes, script or a stylesheet asset it loads, one
 `read` with `path: "/_blob/<id>"` apiece (a `paths` read refuses asset ids), and
 `artifact-type/dc-runtime.js` when a board loads a `support.js` the artifact does not publish <!-- prose-ok: a design artifact's files, not desk's -->
 (desk-ticket `design-canvas.md` has why). The saves need no
