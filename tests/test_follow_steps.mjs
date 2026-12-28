@@ -68,6 +68,9 @@ t('DS-1159 a sign-off is the person\'s, typed ops or person',
     'the CI run on main shows e2e/admin-10.spec.ts passed',
   ];
   for (const s of SUITES) t(`DS-2023 AC3 a suite's file beside its CI run is runnable: ${s}`, kind(s), 'runnable');
+  // A file name the word lists never took for an act: an untyped step naming one needs no sentence form.
+  for (const s of ['check the CI run on main ran Button.test.tsx with 0 failed', 'check the CI run on main ran src/Button.test.jsx with 0 failed', 'check main ran ci.test.tsx with 0 failed']) t(`DS-2023 an untyped step naming a .tsx or .jsx suite is runnable: ${s}`, kind(s), 'runnable');
+  for (const s of ['run Button.test.tsx against staging, then check the CI run is green', 'check the CI run on main ran Button.test.tsx, then push to main']) t(`DS-2023 but not where it also acts: ${s}`, kind(s), 'unknown');
   const E2E = [
     'after the merge, ADMIN-8 passes on two scheduled Journeys E2E runs in a row',
     'read the next two scheduled E2E runs against staging and check ADMIN-10 passes in both',

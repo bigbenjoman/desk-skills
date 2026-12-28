@@ -174,8 +174,8 @@ export const deployStep = (text) => DEPLOY.test(String(text ?? '').replace(/[`*]
 // it is typed ops and is not runnable; and 'unknown' otherwise, a deploy, a step naming a §3 row or one
 // gated on production included. An ops step is runnable only where the whole of it is a read's sentence
 // forms (follow-forms.mjs readsThroughout). So is an untyped one, unless the word lists take it for a read
-// on their own (readsPlainly): one naming a push, a live system or a suite's file only to say which run it
-// reads, an E2E run, a workflow's file or a report outside PLAIN_REPORTS has to be all read.
+// on their own (readsPlainly): one naming a push, a live system or a suite's file ELSEWHERE takes for a
+// script (`.ts` or `.mjs`, not `.tsx`) only to say which run it reads, an E2E run, a workflow's file or a report outside PLAIN_REPORTS has to be all read.
 export function followKind(s, labels = []) {
   const text = String(s?.step ?? '');
   if ((s?.type && s.type !== 'ops') || labels.some((l) => l && carries(text, l))) return 'person';
@@ -183,10 +183,9 @@ export function followKind(s, labels = []) {
 }
 function onlyReads(s, text) {
   if (deployStep(text) || s?.row || (s?.after ?? 'merge') === 'production') return false;
+  if (!s?.type && readsPlainly(text)) return true;
   const rest = wordsOf(text);
-  if (ELSEWHERE.test(rest)) return false;
-  if ((s?.type || rest !== withoutReports(text) || !readsPlainly(text)) && !readsThroughout(rest)) return false;
-  return namesReport(text) || CI.test(rest) || DESK.test(rest);
+  return !ELSEWHERE.test(rest) && readsThroughout(rest) && (namesReport(text) || CI.test(rest) || DESK.test(rest));
 }
 // Whether `text` is a read by the word lists alone, with nothing taken out of it but PLAIN_REPORTS.
 function readsPlainly(text) {
