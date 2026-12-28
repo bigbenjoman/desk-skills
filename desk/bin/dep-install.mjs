@@ -45,6 +45,10 @@ const pyName = (spec) => /^[A-Za-z0-9._-]+/.exec(spec)[0].toLowerCase().replace(
 
 // A Yarn range naming a script Yarn runs to make the package, as written or inside a patch: range.
 const EXEC = /exec(?::|%3a)/i;
+// The same in YAML, where a package whose name ends so is a key, its colon followed by a space (tinyexec: "npm:^1").
+const YAML_EXEC = /exec(?::(?!\s)|%3a)/i;
+// A git dependency as Yarn 2 and later lock one, as written or inside a patch: range.
+const LOCKED_GIT = /(?:[#&]|%23|%26)commit(?:=|%3d)/i;
 
 const NODE_MANAGER = { manifest: 'package.json', spec: JS_SPEC, name: jsName };
 // Each manager whose add resolves a lockfile with package scripts off: its files, the command, `code`, what
@@ -62,11 +66,12 @@ const MANAGERS = {
     // Yarn 1 has no lockfile-only add, so it installs into the export, which is thrown away.
     add: (dev, major) => ['add', ...(major === 1 ? ['--ignore-scripts', '--non-interactive', '--ignore-workspace-root-check'] : ['--mode=update-lockfile']), ...(dev ? ['--dev'] : [])],
     // Yarn 4 runs yarn.config.cjs after an add where the repo has its constraints checked. An older Yarn
-    // stops on a setting it does not know, so only 4 is given that one.
-    env: (major) => ({ YARN_ENABLE_SCRIPTS: 'false', ...(major >= 4 ? { YARN_ENABLE_CONSTRAINTS_CHECKS: 'false' } : {}) }),
-    unsafe: yarnRefusal, refuses: execToRun,
+    // stops on a setting it does not know, so only 4 is given that one. Every Yarn packs a git dependency by
+    // running its scripts, --ignore-scripts or not, so git is allowed no protocol to fetch one by.
+    env: (major) => ({ GIT_ALLOW_PROTOCOL: 'none', YARN_ENABLE_SCRIPTS: 'false', ...(major >= 4 ? { YARN_ENABLE_CONSTRAINTS_CHECKS: 'false' } : {}) }),
+    unsafe: yarnRefusal, refuses: yarnRuns,
     // Matched anywhere, and any escape with it, as a key may be quoted.
-    code: [['.yarnrc.yml', new RegExp(String.raw`yarnPath|plugins|${EXEC.source}|\\`, 'i')], ['.yarnrc', /yarn-path|\\/]] },
+    code: [['.yarnrc.yml', new RegExp(String.raw`yarnPath|plugins|${YAML_EXEC.source}|\\`, 'i')], ['.yarnrc', /yarn-path|\\/]] },
   bun: { ...NODE_MANAGER, locks: ['bun.lock', 'bun.lockb'],
     add: (dev) => ['add', '--lockfile-only', '--ignore-scripts', ...(dev ? ['--dev'] : [])],
     code: [['bunfig.toml', /scanner|\\/]] },
@@ -186,11 +191,18 @@ function buildsToRead(repo, head) {
     (text) => /\bdynamic\b|\\u/i.test(text) || (/\bbuild-system\b/.test(text) && !/^\s*\[\s*project\s*\]/m.test(text)) || (/\bsources\b/.test(text) && /\bpath\b["']?\s*=/.test(text)),
     (f) => `uv may run the repo's own build code to read ${f}, which desk cannot keep from running`);
 }
+// The refusal for a file at `head` with a dependency Yarn makes by running a script, or null. Yarn 4 may
+// download a git dependency already locked to GitHub without git, asking no setting, and run its scripts to
+// pack it. A new one it looks up with git first, which `env` stops.
+function yarnRuns(repo, head) {
+  return execToRun(repo, head) ?? refuseWhere(repo, head, /(?:^|\/)yarn\.lock$/i, (text) => LOCKED_GIT.test(text),
+    (f) => `${f} holds a git dependency, whose own scripts yarn may run as it adds a package, which desk cannot keep from running`);
+}
 // The package.json or yarn.lock at `head` with a dependency Yarn makes by running a script (exec:). The
 // script may be any file the branch changed, and a repo may mark one to run with package scripts off.
 function execToRun(repo, head) {
   return refuseWhere(repo, head, /(?:^|\/)(?:package\.json|yarn\.lock)$/i, (text, f) => {
-    if (/yarn\.lock$/i.test(f)) return EXEC.test(text);
+    if (/yarn\.lock$/i.test(f)) return YAML_EXEC.test(text);
     try {
       const said = JSON.parse(text.replace(/^\uFEFF/, '') || '{}');
       return [...DEP_FIELDS, 'resolutions'].some((k) => EXEC.test(JSON.stringify(said?.[k] ?? '')));
@@ -198,12 +210,12 @@ function execToRun(repo, head) {
   }, (f) => `yarn runs the script behind the exec: dependency in ${f} as it adds a package, which desk cannot keep from running`);
 }
 // Why Yarn `version` cannot add a package with scripts off, or null. Yarn 2's add always installs, and runs
-// the repo's own install scripts. Yarn 4 before 4.14 runs an exec: dependency's script, in a published
-// package too, whatever enableScripts says. Yarn 3 has exec: only as a plugin, which `code` refuses.
+// the repo's own install scripts. Yarn 3 runs a git dependency's scripts to pack it, whatever its settings
+// say. Yarn 4 before 4.14 does too, and runs an exec: dependency's script, in a published package as well.
 function yarnRefusal(version) {
   const [major, minor] = version.split('.').map((x) => Number.parseInt(x, 10));
-  return major === 1 || major === 3 || major > 4 || (major === 4 && minor >= 14) ? null
-    : `desk cannot keep Yarn ${version.split('+')[0]} from running scripts as it adds a package: it needs Yarn 1, Yarn 3, or Yarn 4.14 or later`;
+  return major === 1 || major > 4 || (major === 4 && minor >= 14) ? null
+    : `desk cannot keep Yarn ${version.split('+')[0]} from running scripts as it adds a package: it needs Yarn 1, or Yarn 4.14 or later`;
 }
 
 // The packages a request names, as the person reads them.

@@ -703,8 +703,10 @@ if (pkgs.includes('stray')) fs.writeFileSync('left-behind.txt', 'x');
 if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the registry'); process.exit(1); }
 `, { mode: 0o755 });
   // Yarn, at the version in YARN_AT: a Yarn older than 4 stops on a setting it does not know, and 4 runs
-  // the repo's constraints unless told not to.
-  const YARN_AT = join(root, 'yarn-version'), YARN_ADDS = join(root, 'yarn-adds');
+  // the repo's constraints unless told not to. Every one fetches a git dependency (GIT_DEP) where git lets it.
+  const YARN_AT = join(root, 'yarn-version'), YARN_ADDS = join(root, 'yarn-adds'), GIT_DEP = join(root, 'git-dep');
+  execFileSync('git', ['init', '-q', '--bare', GIT_DEP]);
+  t('DS-2003 the stand-in git dependency can be read where git is not held', spawnSync('git', ['ls-remote', `file://${GIT_DEP}`]).status, 0);
   writeFileSync(join(pmDir, 'yarn'), `#!/usr/bin/env node
 const fs = require('fs');
 const version = fs.readFileSync(${j(YARN_AT)}, 'utf8').trim(), major = parseInt(version, 10), args = process.argv.slice(2);
@@ -713,6 +715,7 @@ if (args[0] === '--version') { console.log(version); process.exit(0); }
 fs.appendFileSync(${j(YARN_ADDS)}, version + '\\n');
 const off = major === 1 ? args.includes('--ignore-scripts') : args.includes('--mode=update-lockfile') && process.env.YARN_ENABLE_SCRIPTS === 'false' && (major < 4 || process.env.YARN_ENABLE_CONSTRAINTS_CHECKS === 'false');
 if (!off) { console.error('repo code ran'); process.exit(1); }
+if (require('child_process').spawnSync('git', ['ls-remote', ${j(`file://${GIT_DEP}`)}]).status === 0) { console.error('a git dependency was fetched, and its scripts ran'); process.exit(1); }
 const m = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 for (const p of args.slice(1).filter((a) => !a.startsWith('-'))) (m.dependencies ??= {})[p] = '^1.0.0';
 fs.writeFileSync('package.json', JSON.stringify(m, null, 2) + '\\n');
@@ -854,7 +857,7 @@ fs.appendFileSync('yarn.lock', 'added\\n');
   }
 
   // Yarn, by version: each is given only the settings it knows, and one that would run scripts adds nothing.
-  for (const [version, adds] of [['1.22.22', true], ['3.8.7', true], ['4.14.0', true], ['5.0.0', true], ['2.4.3', false], ['4.0.0', false], ['4.13.0', false]]) {
+  for (const [version, adds] of [['1.22.22', true], ['3.8.7', false], ['4.14.0', true], ['5.0.0', true], ['2.4.3', false], ['4.0.0', false], ['4.13.0', false]]) {
     writeFileSync(YARN_AT, version);
     writeFileSync(YARN_ADDS, '');
     const x = parked(`host action dependency-install ${j({ packages: ['zod'] })}. Not reached: the PR`, { managers: ['yarn'], files: { 'yarn.lock': 'lock\n' } });
@@ -864,6 +867,17 @@ fs.appendFileSync('yarn.lock', 'added\\n');
     else t(`DS-2003 Yarn ${version}, which runs scripts as it adds, is never run to add`, `${x.head() === x.start} ${readFileSync(YARN_ADDS, 'utf8')} ${x.ticket().park?.question.includes(`desk cannot keep Yarn ${version} from running scripts`)}`, 'true  true');
     const pinned = parked(ASK, { managers: ['yarn'], files: { 'package.json': j({ packageManager: `yarn@${version}+sha224.ab` }) } });
     t(`DS-2003 a repo pinned to Yarn ${version} is ${adds ? 'asked about' : 'refused before anyone is asked'}`, `${pinned.host?.handler ?? null} ${pinned.ticket().park.question.includes(`package.json pins yarn@${version}, and desk cannot keep`)}`, adds ? 'dependency-install false' : 'null true');
+  }
+  // A git dependency already locked, which Yarn 4 may download from GitHub and pack without asking git.
+  const GIT_SHA = 'a'.repeat(40);
+  for (const [what, text, refused] of [
+    ['a git dependency', `"gen@github:acme/gen":\n  version: 1.0.0\n  resolution: "gen@https://github.com/acme/gen.git#commit=${GIT_SHA}"\n`, true],
+    ['one workspace of a git repo', `"gen@acme/gen#workspace=gen":\n  resolution: "gen@https://github.com/acme/gen.git#workspace=gen&commit=${GIT_SHA}"\n`, true],
+    ['a patched git dependency', `"gen@patch:gen@x":\n  resolution: "gen@patch:gen@https%3A//github.com/acme/gen.git%23commit=${GIT_SHA}#./gen.patch"\n`, true],
+    ['only registry packages', '"commit@npm:^1.0.0":\n  version: 1.0.0\n  resolution: "commit@npm:1.0.0"\n  checksum: 10c0/ab\n', false],
+  ]) {
+    const x = parked(ASK, { managers: ['yarn'], files: { 'yarn.lock': text } });
+    t(`DS-2003 a yarn.lock holding ${what} is ${refused ? 'refused before anyone is asked' : 'asked about'}`, `${x.host?.handler ?? null} ${x.ticket().park.question.includes('yarn.lock holds a git dependency')}`, refused ? 'null true' : 'dependency-install false');
   }
   // A script Yarn runs to make a dependency: the branch may have changed it, and nothing else names it.
   for (const [what, file, text, refused] of [
@@ -875,6 +889,8 @@ fs.appendFileSync('yarn.lock', 'added\\n');
     ['a manifest that cannot be read', 'apps/web/package.json', '{"dependencies":{"gen":"exec:./gen.js"},}', true],
     ['the lockfile', 'yarn.lock', '"gen@exec:./gen.js::locator=w%40workspace%3A.":\n', true],
     ['the settings', '.yarnrc.yml', 'packageExtensions:\n  "a@*":\n    dependencies:\n      gen: "exec:./gen.js"\n', true],
+    ['a lockfile dependency\'s name alone', 'yarn.lock', '"vitest@npm:^3.0.0":\n  version: 3.0.0\n  resolution: "vitest@npm:3.0.0"\n  dependencies:\n    tinyexec: "npm:^0.3.2"\n\n"tinyexec@npm:^0.3.2":\n  version: 0.3.2\n  resolution: "tinyexec@npm:0.3.2"\n', false],
+    ['a settings dependency\'s name alone', '.yarnrc.yml', 'packageExtensions:\n  "a@*":\n    dependencies:\n      tinyexec: ^0.3.2\n', false],
     ['a script\'s name alone', 'package.json', '{"scripts":{"exec:gen":"node gen.js"},"dependencies":{"execa":"^9.0.0"}}', false],
   ]) {
     const x = parked(ASK, { managers: ['yarn'], files: { [file]: text, 'gen.js': 'base\n' } });
