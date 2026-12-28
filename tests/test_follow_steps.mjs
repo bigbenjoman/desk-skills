@@ -1,12 +1,12 @@
 // suite: follow steps (which follow steps a checker runs, the pass phase that starts and reads it, and what it found)
 // layer: L2
-// covers: desk/bin/follow-steps.mjs desk/bin/pass/follow-steps.mjs desk/bin/pass/follow-record.mjs desk/bin/follow-waits.mjs desk/bin/pass/follow-waits.mjs desk/bin/follow-tools.mjs desk/bin/follow-read.mjs
+// covers: desk/bin/follow-steps.mjs desk/bin/follow-forms.mjs desk/bin/pass/follow-steps.mjs desk/bin/pass/follow-record.mjs desk/bin/follow-waits.mjs desk/bin/pass/follow-waits.mjs desk/bin/follow-tools.mjs desk/bin/follow-read.mjs
 // Pure functions, plus scratch output files and stand-in reports run under a throwaway directory.
 import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDueSince, followFound, followNews, followRunning, followWaited, foundText, owedSteps, checkOf, noVerdict, readFollow, harvestFollow, reportFault, reportLate, reportOf, startReport, stopReport, uncheckedReport, uncheckedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_REPORT_MS, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
+import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDueSince, followFound, followNews, followRunning, followWaited, foundText, owedSteps, checkOf, noVerdict, readFollow, harvestFollow, reportFault, reportLate, reportOf, startReport, stopReport, uncheckedReport, uncheckedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_REPORTS, FOLLOW_REPORT_MS, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS, FOLLOW_RUNS_WAIT_MS } from '../desk/bin/follow-steps.mjs';
 import { noteRefused, refusedSince } from '../desk/bin/health.mjs';
 import { forgetParsed } from '../desk/bin/parse-cache.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
@@ -50,8 +50,105 @@ t('AC4 a step naming a §3 row is not runnable, however it reads', kind('read au
 t('AC4 a step gated on production is not runnable (DS-785 owns those)', kind('the CI run on production is green', { after: 'production' }), 'unknown');
 t('a step gated on the default branch can be', kind('the CI run on main is green', { after: 'main' }), 'runnable');
 t('AC3 a step carrying a person-step label is the person\'s', kind('needs-ben: read audit.jsonl for the cost', {}, ['needs-ben']), 'person');
-t('DS-1159 a step from a criterion typed ops or person is the person\'s, however it reads',
+t('DS-1159 a sign-off is the person\'s, typed ops or person',
   ['ops', 'person'].map((type) => kind('the release manager reviews the GitHub Actions run on main and signs off', { type })).join(), 'person,person');
+// An ops step is judged by its text, and words that only name a CI run are no act.
+{
+  const ops = { type: 'ops' };
+  const BRANCH = 'feat/DS-1762-token-pass-subscriptions';
+  // Steps as reviews' post-merge lines word them.
+  const UNTYPED = [
+    `read the base tests run that the merge's push to ${BRANCH} starts, and confirm its check base tests / tests concluded success`,
+    `once merged, read the base tests run on GitHub for the push to ${BRANCH} and check that base tests / tests passed`,
+  ];
+  const OPS = [
+    `confirm the base tests run on the push of this merge to ${BRANCH} concludes green on every shard, shard 1/8 included`,
+    `confirm the base tests run on the push of this merge to ${BRANCH} concludes green on every shard, shard 4/8 included`,
+  ];
+  for (const s of [...UNTYPED, 'read the base tests run that the merge push to <branch> starts, and confirm its check concluded success']) t(`DS-2023 AC1 runnable: ${s}`, [kind(s), followWho([{ step: s, row: null }])].join(), 'runnable,agent');
+  for (const s of [...OPS, 'the release workflow run on main is green']) t(`DS-2023 AC2 an ops step that reads a run is runnable: ${s}`, [kind(s, ops), followWho([{ step: s, row: null, ...ops }])[0]].join(), 'runnable,' + (/release/.test(s) ? 'p' : 'a'));
+  const SUITES = [
+    'read the first tests run on main after the merge: every shard reports 0 failed and no failed suites: line names tests/test_bench_arm3.mjs',
+    'the CI run on main shows e2e/admin-10.spec.ts passed',
+  ];
+  for (const s of SUITES) t(`DS-2023 AC3 a suite's file beside its CI run is runnable: ${s}`, kind(s), 'runnable');
+  // A file name the word lists never took for an act: an untyped step naming one needs no sentence form.
+  for (const s of ['check the CI run on main ran Button.test.tsx with 0 failed', 'check the CI run on main ran src/Button.test.jsx with 0 failed', 'check main ran ci.test.tsx with 0 failed']) t(`DS-2023 an untyped step naming a .tsx or .jsx suite is runnable: ${s}`, kind(s), 'runnable');
+  for (const s of ['run Button.test.tsx against staging, then check the CI run is green', 'check the CI run on main ran Button.test.tsx, then push to main']) t(`DS-2023 but not where it also acts: ${s}`, kind(s), 'unknown');
+  const E2E = [
+    'after the merge, ADMIN-8 passes on two scheduled Journeys E2E runs in a row',
+    'read the next two scheduled E2E runs against staging and check ADMIN-10 passes in both',
+    'read two scheduled runs of `journeys-e2e.yml` against staging and confirm ADMIN-10 passed in each',
+    'journeys-e2e.yml passes ADMIN-10 twice in a row on main',
+  ];
+  for (const s of E2E) t(`DS-2023 AC4 scheduled E2E runs are runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
+  t('DS-2023 AC4 but not where the step also reads a site', kind('ADMIN-10 passes on two scheduled Journeys E2E runs, and journeys.studia.io shows it Passed'), 'unknown');
+  t('DS-2023 a GitHub run\'s URL is no other site', kind('the CI run https://github.com/acme/w/actions/runs/9 is green'), 'runnable');
+  const REPORTS = [
+    'run control-plane-report --since 2026-12-20 and check the triage row reads reconciled', 'allowance-runs --days 14 gives a figure for fix runs',
+    'run `node ~/.claude/desk/bin/no-progress-report.mjs --days 14` and check a cohort has a flagged session', 'gate-report --current 2026-12-20..2026-12-27 reads a repair p90 under one cycle',
+    'run the cohort-score report and check the week of 2026-12-06 has a score',
+  ];
+  for (const s of REPORTS) t(`DS-2023 AC5 a step reading a report is runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
+  for (const s of ['run cohort-score and put its figures into the roadmap', 'run allowance-runs and add its figures to the plan']) t(`DS-2023 a step moving a report's figures elsewhere is not: ${s}`, kind(s), 'unknown');
+  t('DS-2023 AC6 a step typed person stays the person\'s, however it reads', [...UNTYPED, ...OPS, ...E2E, ...REPORTS].every((s) => kind(s, { type: 'person' }) === 'person'), true);
+  const ACTS = [
+    'deploy the worker stack and check the CI run is green', 'run the deploy workflow on main',
+    'push the branch and check its tests run', `push to ${BRANCH} and confirm the base tests run is green`, 'check the CI run is green, then do the push to main', 'an operator pushes the release branch and its tests run passes',
+    'add `base tests` to the required checks', 'an operator adds base tests to the required checks', 'turn on the nightly workflow', 'the required checks must be changed to name base tests', 'set the workflow\'s schedule to hourly', 'enable journeys-e2e.yml runs on main',
+    'run the journeys-e2e.yml workflow against staging', 'run the E2E tests against staging and check the CI run', 'an operator starts the nightly workflow', 'trigger the tests workflow on main', 'run `gh workflow run tests.yml`',
+    'once the required checks pass, merge the promotion PR', 'apply the migration, then check the CI run', 'write the flag to the live table and check the workflow run', 'run tests/test_seed.mjs against staging and read the CI run',
+    'delete the Slack DM', 'check the staging page after the CI run',
+    'an operator triggers the nightly workflow on main and confirms it passes', 're-enable the nightly workflow on main', 'turn the nightly workflow off', 'toggle the nightly workflow off',
+    'mark base tests as a required check on main', 'an operator marks base tests as a required check', 'once merged run the nightly workflow on main', 'an operator redeploys the worker, then checks the CI run is green',
+    'seed the live store, then confirm the CI run is green', 'confirm the CI run is green before toggling the workflow off', 'read the CI run to unblock the queue', 'the lead cancels the job that failed', "check PR #81's checks, then merge conflict fixes into main",
+    // An act in the same clause as a read, with no comma, or parted from it by a symbol.
+    'check the CI run is green & toggle the nightly workflow off', 'once the required checks pass merge the promotion PR', 'when the base tests run is green enable the nightly workflow', 'once the CI run is green turn on the nightly workflow',
+    'the lead disables the journeys-e2e workflow once the CI run passes', 'the nightly workflow has to be enabled on main', 'the base tests check has to be added to the required checks',
+    'once the CI checks pass run the nightly workflow', 'after the tests run the nightly workflow', 'once the required checks pass merge PR #81', 'check the CI run is green / Enable E2E runs', 'enable/disable the nightly workflow',
+    // An act in a word that names a thing elsewhere: after an order word, "the merge", "PR" or "this".
+    'first merge PR 81, then check the CI run is green', 'next merge PR 81 and check the CI run is green', 'after the merge fix the failing CI job', 'after this fix the failing CI job',
+    'after this merge PR 82, then check the CI run', 'after the merge commit the report to main, then check the CI run', 'check the CI run is green. First Enable E2E runs',
+    'once the required checks pass on the PR merge it', 'after the CI run passes on the PR merge PR 82', 'check the CI run is green, then the merge of PR 81', 'check the CI run is green, then the release to main',
+    'PR 81 has to be merged once the required checks pass', 'the base tests check has to be required on main', 'base tests is to be required on main once the CI run is green', 'PR 81 is merged once the required checks pass',
+    'once the required checks pass a worker merges PR 81', 'once the CI run is green a worker finishes the merge', 'once merged a worker runs the nightly workflow', 'once the CI run is green a session passes it to main',
+    'a worker takes base tests from the required checks', 'a worker names base tests as a required check', 'once the CI run is green base PR 81 on main', 'end the nightly workflow run', 'merging PR 81 once the required checks pass',
+    'check CI run 9,merge PR 82', 'check CI run 9.merge PR 82', 'check the CI run is green.Merge PR 82', 'a worker reports the CI result on PR 81',
+    // A suite run against a live system, a word joined by an underscore, and a verb with its particle.
+    'first run tests/test_seed.mjs against staging, then check the CI run is green', 'after this run e2e/checkout.spec.ts against production, then check the CI run is green', 'next run against staging, then check the CI run is green',
+    'after the CI run e2e/checkout.spec.ts against production', 'a worker runs against staging, then check the CI run is green',
+    'workflow_dispatch the nightly workflow on main, then check its run is green', 'once merged workflow_dispatch nightly.yml on main, then check its run is green', 'repository_dispatch to main, then check the CI run is green', 'check the CI run is green and cancel_run 9',
+    'see to the failing CI job on main', 'check in the report to main once the CI run is green', 'check the report in to main once the CI run is green', 'see that the base tests check is required on main', 'look after the failing CI job', 'once the CI run is green a worker checks in the report',
+    // An order made only of reading words, known by where it stands or how its clause opens.
+    'lower the required checks count to one on main', 'ticket the failing CI job on main', 'check the CI run is green and ticket the failures', 'shard the tests suite, then check the CI run is green', 'cycle the workers, then check the CI run is green', 'a worker fails the CI job',
+    'one more nightly run on main, then check the CI run is green', 'check the CI run is green, then one nightly E2E run against staging', 'after the merge, one nightly run on main', 'base tests required on main once the CI run is green',
+    // The same with no comma after its opening condition.
+    'after the merge one nightly run on main, then check the CI run is green', 'once the CI run is green one more E2E run against production, then check it is green', 'after the merge two nightly E2E runs on main, then check they passed', 'once the CI run is green base tests on the required checks',
+    'after this shard the tests suite, then check the CI run is green', 'after this build release workflow, then check the CI run is green',
+    // An order in a verb that also says what a log holds, a desk-q command that writes, and a noun before a number.
+    'a worker includes base tests in the required checks on main, then check the CI run is green', 'base tests included in the required checks on main once the CI run is green', 'the required checks on main include base tests, then check the CI run is green',
+    'run `desk-q desk workers 2` and check the CI run on main is green', 'run `desk-q --json desk workers 2` and check the CI run on main is green', 'desk-q desk workers 2, then check the CI run on main is green',
+    'check the CI run is green and cycle 2 workers', 'once the CI run is green cycle 2 workers', 'check the CI run is green and ticket 2 failures', 'check the CI run is green, shard 2 suites', 'once the CI run is green action 3 failures',
+    // What no form has: an agent, a modal, another verb, a symbol.
+    'a session reports the CI result on PR 81', 'the CI run must be green on main', 'check the CI run is green (merge PR 82)', 'read the CI run; PR 82 to main', 'count the required checks to one on main', 'run phase0-report spawn-line and check the CI run is green',
+  ];
+  for (const s of ACTS) t(`DS-2023 AC7 an ops step that acts is the person's: ${s}`, [kind(s, ops), followWho([{ step: s, row: null, ...ops }])].join(), 'person,person');
+  for (const s of ['run the E2E tests against staging and check the CI run', 'run tests/test_seed.mjs against staging and read the CI run', 'check the CI run is green, then do the push to main', 'first run tests/test_seed.mjs against staging, then check the CI run is green', 'after this run e2e/checkout.spec.ts against production, then check the CI run is green', 'workflow_dispatch the nightly workflow on main, then check its run is green']) t(`DS-2023 nor is an untyped step that acts let through by the run it names: ${s}`, kind(s), 'unknown');
+  // An untyped step that is a read only by an E2E run, a workflow's file or a newer report is held to the forms too.
+  for (const s of ['trigger a run of journeys-e2e.yml on main and check it passes', 'trigger two E2E runs on main and confirm both pass', 'run gate-report --current 2026-12-20..2026-12-27 and switch the lock-priority-repair lever on if it passes',
+    'kick off an end-to-end run on main and check it is green', 'journeys-e2e.yml passes on main, so turn its schedule off', 'run control-plane-report and raise the worker cap if it reads reconciled',
+  ]) t(`DS-2023 an untyped step that acts beside an E2E run, a workflow's file or a report is the person's: ${s}`, [kind(s), followWho([{ step: s, row: null }])].join(), 'unknown,person');
+  t('DS-2023 and no checker gets one whose report\'s flag kept it out before, though it names a CI run', kind('run gate-report --current 2026-12-20..2026-12-27, check the CI run is green and switch the lever on'), 'unknown');
+  t('DS-2023 nor does a session take an untyped step that starts a run against a live system', followWho([{ step: 'trigger a CI run against staging and check it passes', row: null }]), 'person');
+  for (const s of ['when this PR merges, check the CI run on main is green', "read the CI run on PR #91's merge commit and confirm it is green", 'once PR #81 is merged, check the CI run on main is green', 'after this merge, check the required checks pass on main', 'after merging, confirm the first nightly CI run on main is green',
+    'after the merge the CI run on main is green', 'the CI run for the merge commit is green and its log reads 0 failed', 'the build job in the release workflow run on main passed', 'since the merge, every scheduled run of tests.yml has finished green']) t(`DS-2023 a step that only names or times a merge is runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
+  for (const s of ['read the first run of nightly.yml after the merge and check it is green', 'check the workflow_dispatch run of nightly.yml on main passed', 'read wait_calls in audit.jsonl and check it is lower than 9', 'look at the CI run on main and see whether every shard passed', 'first check the CI run on main is green, then read its log',
+    'read the cost per ticket in audit.jsonl', 'confirm the CI run on main is green, shard 4/8 included', 'the required checks in PR 81 passed',
+    'once the CI run on main finishes the log reads 0 failed', 'after the merge, read the first nightly CI run on main and check its conclusion is success', 'run `gh run view 9` and check the CI run is green', 'check the lint job in the CI run on main passed. Then read its log and check it shows 0 failed.',
+    "check PR #81's required checks all passed", 'compare the cost per ticket in audit.jsonl with the previous week', 'count the failed runs of nightly.yml since the merge', 'the CI run on main is still green after 3 days']) t(`DS-2023 a read worded near an order is still runnable: ${s}`, [kind(s), kind(s, ops)].join(), 'runnable,runnable');
+  t('DS-2023 AC8 an ops step carrying a person-step label is the person\'s', kind(`needs-ben: ${OPS[0]}`, ops, ['needs-ben']), 'person');
+  t('DS-2023 an ops step naming a §3 row or gated on production is the person\'s', [kind(OPS[0], { ...ops, row: 'staging-write' }), kind(OPS[0], { ...ops, after: 'production' })].join(), 'person,person');
+}
 t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for the cost', {}, ['needs-ben']), 'runnable');
 // DS-1816 AC5: a deploy is only ever the person's, so no checker or session is handed one.
 {
@@ -318,6 +415,12 @@ const snap = (tickets, { out = tickets.map((x) => x.key), outAt = OUT_AT, held =
 });
 const run = (started = '2026-11-20T11:55:00.000Z') => ({ id: 'A-x', pid: 4242, started, out: '/s/follow/A-x.json', steps: [CI] });
 t('AC1 a merged ticket whose code is out gets a checker for its runnable steps only', j(decideFollowSteps(snap([merged('A')]))), j([{ type: 'start', key: 'A', steps: [CI] }]));
+{
+  const read = { step: 'confirm the base tests run on the push of this merge to feat/x concludes green on every shard', row: null, type: 'ops' };
+  const steps = [read, { ...read, step: `${read.step}, shard 1/8 included`, type: 'person' }, { step: 'add `base tests` to the required checks', row: null, type: 'ops' }];
+  t('DS-2023 AC2 AC6 AC7 a pass starts a checker for the ops step that reads a run, and for neither the person step nor the ops step that acts',
+    j(decideFollowSteps(snap([merged('A', { follow_on: steps })]))), j([{ type: 'start', key: 'A', steps: [read] }]));
+}
 const none = (name, tk, opts) => t(name, j(decideFollowSteps(snap([tk], opts))), '[]');
 none('a ticket whose code is not out yet gets none', merged('A'), { out: [] });
 none('a ticket not merged gets none', merged('A', { merged_at: null }));
@@ -330,6 +433,14 @@ t('one whose gate holds is', j(decideFollowSteps(snap([merged('A', { follow_on: 
   const found = (at) => merged('A', { follow_checks: [{ ...CI, pr: 7, result: 'pending', found: 'run 9 in progress', evidence: 'u', at }] });
   t('a step found pending is checked again later', j(decideFollowSteps(snap([found('2026-11-20T11:30:00.000Z')])).map((a) => a.type)), '["start"]');
   none('but not once FOLLOW_WAIT_MS has passed since its code went out', found('2026-11-20T11:30:00.000Z'), { outAt: NOW - FOLLOW_WAIT_MS });
+  const HOUR = 60 * 60 * 1000;
+  const short = (at) => merged('A', { follow_checks: [{ ...CI, pr: 7, result: 'pending', runs: { asked: 2, read: 1 }, found: '1 of the 2', evidence: 'u', at }] });
+  const day = { outAt: NOW - 24 * HOUR };
+  t('DS-2023 AC9 a step short of the runs it asks for is checked again after FOLLOW_WAIT_MS', j(decideFollowSteps(snap([short(new Date(NOW - FOLLOW_BROKEN_RETRY_MS).toISOString())], day)).map((a) => a.type)), '["start"]');
+  none('DS-2023 but no sooner than FOLLOW_BROKEN_RETRY_MS', short(new Date(NOW - HOUR).toISOString()), day);
+  none('DS-2023 nor once FOLLOW_RUNS_WAIT_MS has passed', short('2026-11-20T01:00:00.000Z'), { outAt: NOW - FOLLOW_RUNS_WAIT_MS });
+  t('DS-2023 it lets the batch idle until its next check is due, and is waited on once it is', j([HOUR, FOLLOW_BROKEN_RETRY_MS].map((ms) => followAwaits(snap([short(new Date(NOW - ms).toISOString())], day)))), '[false,true]');
+  t('DS-2023 an idle batch is woken for its next check', j([followDueSince({ A: short(new Date(NOW - HOUR).toISOString()) }, NOW - 1, () => day.outAt, NOW), followDueSince({ A: short(new Date(NOW - FOLLOW_BROKEN_RETRY_MS).toISOString()) }, NOW - 1, () => day.outAt, NOW)]), '[false,true]');
   t('while it may still be, the batch waits on it', followAwaits(snap([found('2026-11-20T11:55:00.000Z')])), true);
   t('and not after', followAwaits(snap([found('2026-11-20T11:55:00.000Z')], { outAt: NOW - FOLLOW_WAIT_MS })), false);
   t('a running checker keeps the batch waiting too', followAwaits(snap([merged('A', { follow_run: run() })])), true);
@@ -394,6 +505,14 @@ const STEPS = [CI, { step: 'read audit.jsonl for the cost', row: null }];
   t('a broken step keeps the step that broke and the issue tracking it, null when none is given',
     j(readFollow(p, STEPS).results.map((x) => [x.result, x.source, x.issue])), j([['broken', 'E2E (advisory) › a11y scan', 812], ['broken', 'the step that makes its evidence', null]]));
   t('only a broken step carries them', 'source' in readFollow(output('two-b', `${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'fail', source: 'x', issue: 3 }] })}`), STEPS).results[0], false);
+}
+{
+  const short = (n, result, read, more = {}) => ({ n, result, found: 'run 9 passed', evidence: 'u', runs: { asked: 2, read }, ...more });
+  const of = (name, ...steps) => readFollow(output(name, `${FOLLOW_RESULT_MARK} ${j({ steps })}`), STEPS).results.map((x) => [x.result, x.found, x.runs?.read]);
+  t('DS-2023 AC9 fewer finished runs than the step asks for is pending, whatever the checker said', j(of('runs-short', short(0, 'pass', 1), short(1, 'fail', 0))),
+    j([['pending', '1 of the 2 finished runs it asks for: run 9 passed', 1], ['pending', '0 of the 2 finished runs it asks for: run 9 passed', 0]]));
+  t('DS-2023 AC9 and a green suite total does not pass it', of('runs-total', short(0, 'pass', 1, { absent: { line: 'ok AC1', conclusion: 'success', total: '9 passed, 0 failed' } }))[0][0], 'pending');
+  t('DS-2023 AC9 enough runs, or a source it could not read, keep the checker\'s result', j(of('runs-enough', short(0, 'pass', 2), short(1, 'unchecked', 0)).map((x) => x[0])), '["pass","unchecked"]');
 }
 // CI logs each suite's total, never its checks, so a named per-check line is decided by the run and the total.
 {
@@ -507,7 +626,19 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
     j(["run phase0-report --days 7: phase0-report's two spend lines agree", 'phase0-report --days 7 and cache-report agree on spend'].map(cmd)), j(['phase0-report --days 7', 'phase0-report --days 7 and cache-report --json']));
   t('DS-2024 AC4 only a report\'s own flags, with a plain value, reach the command', j(['phase0-report --days 7;rm -rf /', 'phase0-report --days $(id)', 'phase0-report spawn-line --ticket X', 'cache-report --root /etc'].map(cmd)),
     j(['phase0-report', 'phase0-report', 'phase0-report', 'cache-report --json']));
-  const REP = { step: 'run phase0-report --days 7: its two spend lines agree', row: null };
+  t('DS-2023 every report a step may name has a command of its own', FOLLOW_REPORTS.filter((r) => r !== 'gate-report').map((r) => cmd(`${r} reads clean`)).join(), 'phase0-report,cache-report --json,control-plane-report,allowance-runs,no-progress-report,cohort-score');
+  t('DS-2023 with the flags it takes', j(['control-plane-report --since 2026-12-20 --until 2026-12-26 reads reconciled', 'allowance-runs --days 14 gives a figure', 'node ~/.claude/desk/bin/no-progress-report.mjs --days 14', 'cohort-score --from 2026-12-06 --to 2026-12-13.',
+    'gate-report --baseline 2026-12-01..2026-12-07 --current 2026-12-20..2026-12-27 --cycle 600 --json passes', 'allowance-runs --root /etc'].map(cmd)),
+  j(['control-plane-report --since 2026-12-20 --until 2026-12-26', 'allowance-runs --days 14', 'no-progress-report --days 14', 'cohort-score --from 2026-12-06 --to 2026-12-13',
+    'gate-report --baseline 2026-12-01..2026-12-07 --current 2026-12-20..2026-12-27 --cycle 600 --json', 'allowance-runs']));
+  const NO_WINDOW = { step: 'gate-report for the week after the merge reads a repair p90 under one cycle', row: null };
+  t('DS-2023 a gate-report step with no window goes to a checker, as the report alone would only print its usage', j(decideFollowSteps(snap([merged('A', { follow_on: [NO_WINDOW] })]))), j([{ type: 'start', key: 'A', steps: [NO_WINDOW] }]));
+  const RUNS = { asked: 2, read: 1 };
+  const shortRun = (more = {}) => merged('A', { follow_on: [CI], follow_checks: [{ ...CI, pr: 7, result: 'pending', runs: RUNS, found: '1 of the 2', at: '2026-11-20T01:00:00.000Z', ...more }] });
+  t('DS-2023 AC9 needs-you leaves a step short of its runs to desk for FOLLOW_RUNS_WAIT_MS', j([FOLLOW_WAIT_MS, FOLLOW_RUNS_WAIT_MS].map((ms) => followWaited(shortRun(), CI, NOW - ms, NOW))), '[false,true]');
+  const again = (c) => followFound(shortRun(), [{ ...CI, ...c }], { at: 'later' }).map((x) => [x.result, x.runs ?? null, x.found, x.at])[0];
+  t('DS-2023 AC9 a re-check that does not count the runs leaves the short record standing', j([again({ result: 'pending', found: 'still going' }), again({ result: 'pass', found: 'both green' })]), j([['pending', RUNS, '1 of the 2', 'later'], ['pass', null, 'both green', 'later']]));
+  const REP= { step: 'run phase0-report --days 7: its two spend lines agree', row: null };
   const tk = (more = {}) => merged('A', { follow_on: [REP], ...more });
   const START = '2026-11-20T11:30:00.000Z';
   const rep = (started = START) => ({ id: 'A-r', pid: 4242, started, out: '/s/r.out', steps: [{ step: REP.step }], report: 'phase0-report --days 7' });
@@ -559,6 +690,8 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
     /- \*\*evidence broken\*\*: the CI run on main is green\. E2E › a11y ran and produced nothing to judge: 0 pages\. Evidence: u\. Tracked in #812; checked again later\n\nEach failed or broken step is listed in needs-you\./.test(followComment('DS-1', [{ ...CI, result: 'broken', found: '0 pages', evidence: 'u', source: 'E2E › a11y', issue: 812 }])), true);
   t('#1318 a comment whose posted steps passed, with other steps still open, does not say nothing is left',
     /Its other follow steps are still open: needs-you lists each one a person has to take\.\n/.test(followComment('DS-1', [{ ...CI, result: 'pass', found: 'ok', evidence: 'u' }], { left: true })), true);
+  const ledger = ['pass', 'fail', 'broken', 'unchecked'].map((result) => followComment('DS-1', [{ step: 'run allowance-runs --days 14', result, found: '4.2 points', evidence: '4.2 points', tried: '4.2 points', source: '4.2 points', issue: null }]));
+  t('DS-2023 a ledger report\'s figures are never on the PR, and how its step went is', ledger.some((x) => x.includes('4.2')) || !ledger[0].includes('- passed: run allowance-runs --days 14.'), false);
   t('a comment with every step passed says nothing is left', /Nothing is left for a person\./.test(followComment('DS-1', [{ ...CI, result: 'pass', found: 'ok', evidence: 'u' }])), true);
 }
 {
@@ -566,6 +699,7 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
   t('the checker reads only: gh run, pr view and checks, issue list and view, desk-gh reads, desk\'s read wrapper, and the files under its directories',
     j(s.permissions.allow), j(['Bash(gh run list:*)', 'Bash(gh run view:*)', 'Bash(gh pr view:*)', 'Bash(gh pr checks:*)', 'Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(node /b/desk-gh.mjs read:*)',
       'Bash(node /b/phase0-report.mjs)', 'Bash(node /b/phase0-report.mjs --*)', 'Bash(node /b/cache-report.mjs:*)',
+      'Bash(node /b/control-plane-report.mjs:*)', 'Bash(node /b/allowance-runs.mjs:*)', 'Bash(node /b/no-progress-report.mjs:*)', 'Bash(node /b/gate-report.mjs:*)', 'Bash(node /b/cohort-score.mjs:*)',
       'Bash(node /b/desk-q.mjs --json:*)', 'Bash(node /b/follow-read.mjs:*)', 'Read(//state/**)', 'Read(//home/**)']));
   t('#1599 AC1 the checker reads files only under its directories (Read), with desk-q\'s JSON views, never a write',
     ['Read(//state/**)', 'Bash(node /b/desk-q.mjs --json:*)'].every((r) => s.permissions.allow.includes(r))
