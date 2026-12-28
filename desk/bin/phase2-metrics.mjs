@@ -4,9 +4,10 @@
 //   key exposures     worker sessions in whose transcript a key showed inside the window (the pass's key
 //                     scan, pass/key-scan.mjs): its <state>/key-exposures.jsonl rows, a security ask, open or
 //                     answered, with no row of its own, and the logs no pass has scanned yet, less those whose
-//                     every key is committed in the repo. Pass at none; one fails the gate whatever the other
-//                     metrics say. With none, a key in the window that could not be settled either way
-//                     leaves the gate undecided.
+//                     every key is committed in the repo and each alert the person answered as a false alarm
+//                     (key-alerts.mjs), which the report lists apart. Pass at none; one fails the gate
+//                     whatever the other metrics say. With none, a key in the window that could not be
+//                     settled either way leaves the gate undecided.
 //   promotion owners  the repo's live batches whose promotion PR GitHub shows open, past OWNER_GRACE_MS from
 //                     when it was opened, with no owner record for that PR (promotion-owner.mjs), read as
 //                     the queues stand. Pass at none. A PR GitHub does not give leaves the gate undecided.
@@ -34,7 +35,7 @@ import { readLedger } from './desk-spend.mjs';
 import { logFile as hostLogFile } from './host-actions.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { readLog } from './merge-log.mjs';
-import { exposureLog, keysOf, unscanned } from './pass/key-scan.mjs';
+import { exposureLog, keysOf, leakIn, unscanned } from './pass/key-scan.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { promotionFinished } from './promotion-owner.mjs';
 import { mergedPrs, recordedPr } from './queue-store.mjs';
@@ -51,10 +52,10 @@ const { MIN_WAITS, fixed, inside, pct } = G;
 // ---- reading -----------------------------------------------------------------------------------------
 const readJson = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
 const ms = (at) => Date.parse(at ?? '');
-const ASK = /^Security: worker session (\S+) \(([^)]*)\) has a key in its transcript/;
 
 // Every time a leaked key showed in a worker session, from the key scan and the logs written since `since`
 // (ms) that it has not read: [{ at, session, key }], times in ms, a session as often as a key showed in it.
+// One the person answered as a false alarm is there too, with `cleared`, { ask, by, at }: it leaked nothing.
 // An ask is dated by its scan, so it counts only where no exposure row names it.
 // `root` is the repo's main checkout, whose commits are searched for each key (key-scan.mjs unscanned).
 // A leak inside `since`..`until` (`until` exclusive) decides the gate by itself. With none there, throws on a
@@ -67,17 +68,18 @@ export function exposuresIn(states, repoState, { since = 0, until = Infinity, ro
   const rows = states.flatMap((s) => jsonlRows(exposureLog(s)).map((e) => ({ ...e,
     stop: `worker session ${e.session} (${e.key}) showed a key (${(e.prefixes ?? []).join(', ')}) ${e.unchecked}, so whether the key is the repo's own is not known: once you have checked it, in that session's ${e.at} line of ${exposureLog(s)} take out "unchecked" and set "committed" to true if every key so printed is the repo's own, or leave it false if one leaked` })));
   const all = [...rows, ...fresh].map((e) => ({ ...e, ...keysOf(e) }));
-  const out = all.flatMap((e) => e.leaked.map((at) => ({ at: ms(at), session: e.session, key: e.key })));
+  const out = all.flatMap((e) => [...e.leaked.map((at) => ({ at: ms(at), session: e.session, key: e.key })),
+    ...(e.cleared ?? []).map((at) => ({ at: ms(at), session: e.session, key: e.key, cleared: { ask: e.ask, by: e.answer.by, at: ms(e.answer.at) } }))]);
   const logged = new Set(rows.map((e) => e.ask).filter((id) => id != null));
   for (const a of [...(f.asks ?? []), ...(f.answered ?? [])]) {
-    const m = a?.kind === 'security' && !logged.has(a.id) ? ASK.exec(String(a.text ?? '')) : null;
-    if (m) out.push({ at: ms(a.at), session: m[1], key: m[2] });
+    const leak = logged.has(a?.id) ? null : leakIn(a);
+    if (leak) out.push({ at: ms(a.at), ...leak });
   }
-  const leaks = out.filter((e) => e.session && Number.isFinite(e.at));
+  const shown = out.filter((e) => e.session && Number.isFinite(e.at));
   // A time that cannot be read may be in the window.
   const open = all.find((e) => e.open.some((at) => !(ms(at) < since || ms(at) >= until)));
-  if (open && !leaks.some((e) => inside(e.at, { from: since, to: until }))) throw new Error(open.stop);
-  return leaks;
+  if (open && !shown.some((e) => !e.cleared && inside(e.at, { from: since, to: until }))) throw new Error(open.stop);
+  return shown;
 }
 
 // PR #n of `repo` as GitHub has it, { state, createdAt, mergedAt, baseRefName }, `state` NONE where the repo
@@ -231,14 +233,18 @@ export function repoRecords(slug = E.repoSlug(), gh = E.ghRepo()) {
 export function figuresOf(r, w) {
   const days = (w.to - w.from) / DAY_MS;
   // A session counts once, at its first key in the window, whatever showed in it before.
-  const exposures = r.exposures.filter((e) => inside(e.at, w)).sort((a, b) => a.at - b.at)
-    .filter((e, i, all) => all.findIndex((x) => x.session === e.session) === i);
+  const shown = r.exposures.filter((e) => inside(e.at, w)).sort((a, b) => a.at - b.at);
+  const exposures = shown.filter((e) => !e.cleared).filter((e, i, all) => all.findIndex((x) => x.session === e.session) === i);
+  // A false alarm is an alert's, not a session's: one session may have several, and a leak beside them.
+  const falseAlarms = [...new Set(shown.filter((e) => e.cleared).map(({ session, key, cleared: c }) =>
+    `${session} (${key}${c.ask != null ? `, ask:${c.ask}` : ''}), answered by ${c.by === 'person' ? 'the person' : c.by}${Number.isFinite(c.at) ? ` on ${E.localDay(c.at)}` : ''}`))];
   const paid = r.paid.filter((p) => inside(p.at, w));
   const parks = r.hostParks.filter((p) => inside(p.at, w));
   const merges = r.merges.filter((m) => inside(m.at, w));
   return {
     days,
     exposures: { n: exposures.length, sessions: exposures.map((e) => `${e.session} (${e.key})`) },
+    falseAlarms,
     promotions: { open: r.promotions.length, unowned: r.promotions.filter((p) => !p.owned && !p.fresh).map((p) => `#${p.pr} (${p.batch})`) },
     standing: G.lockWaits(r.waits, w).all.classes.standing,
     paid: { n: paid.length, unledgered: paid.filter((p) => !p.ledgered).map((p) => `${p.key} ${p.handler}`) },
@@ -250,8 +256,8 @@ export function figuresOf(r, w) {
 // ---- the gate ----------------------------------------------------------------------------------------
 const named = (xs) => (xs.length ? ` (${xs.join(', ')})` : '');
 
-// The checks for `slug` from the baseline's and the current window's figures: { verdict, checks, metrics }.
-// A key exposure fails its check, and one failed check fails the gate whatever the others say.
+// The checks for `slug` from the baseline's and the current window's figures: { verdict, checks, metrics, notes },
+// `notes` lines the report gives beside the checks, none of them judged: the false alarms. A key exposure fails its check, and one failed check fails the gate whatever the others say.
 export function judge({ slug, baseline, current }) {
   const c = current, b = baseline;
   const st = c.standing, was = b.standing;
@@ -277,5 +283,6 @@ export function judge({ slug, baseline, current }) {
     host_parks_per_14_days: { value: c.hostParks.perPeriod, parks: c.hostParks.n, threshold: HOST_MAX, rule: `at most ${HOST_MAX} per ${HOST_DAYS} days` },
     hand_merge_share: { value: share, merges: c.merges.n, hand: c.merges.hand, threshold: HAND_MAX, rule: `under ${pct(HAND_MAX)} of desk PR merges` },
   } };
-  return { verdict: G.verdictOf(checks), checks, metrics };
+  const notes = c.falseAlarms.length ? [`key alerts answered as false alarms, not counted: ${c.falseAlarms.length} (${c.falseAlarms.join('; ')})`] : [];
+  return { verdict: G.verdictOf(checks), checks, metrics, notes };
 }

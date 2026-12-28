@@ -1,6 +1,6 @@
 // suite: key-scan (a key in a finished worker's transcript is one security ask naming the session and the key's prefix)
 // layer: L2
-// covers: desk/bin/pass/key-scan.mjs desk/bin/env-secrets.mjs
+// covers: desk/bin/pass/key-scan.mjs desk/bin/key-alerts.mjs desk/bin/env-secrets.mjs
 // DS-1431: a PEM block with no key material in it (a committed CI placeholder) is no key, and a key read
 // from a file committed in the repo at that content says so.
 // DS-1144 AC6: the pass reads a finished worker's stream-json log once, and a key in it is one security
@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { keyPrefixesIn, keyMaterialIn } from '../desk/bin/env-secrets.mjs';
-import { scanSession, scanWorker, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, fileRead } from '../desk/bin/pass/key-scan.mjs';
+import { scanSession, scanWorker, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, addExposure, fileRead } from '../desk/bin/pass/key-scan.mjs';
 import { rsaKey, ecKey, edKey, pemOf, opensshPem } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -542,6 +542,57 @@ const tracked = join(repo, 'config', 'deploy.pem');
 const readsCommitted = join(state, 'AA-72.log');
 writeFileSync(readsCommitted, init('rd1', repo) + toolUse('toolu_r1', 'Read', { file_path: tracked }) + resultOf('toolu_r1', readFileSync(tracked, 'utf8')));
 const committed = scanSession({ stateDir: state, key: 'AA-72', session: 'rd1', log: readsCommitted, ask });
+{
+  // A repo with a standing batch and a named one, where the scans ran; its asks are the standing batch's.
+  // desk-env.mjs reads its homes when it loads, first here.
+  const home = scratch('key-alerts-'), slug = 'acme__alerts';
+  Object.assign(process.env, { HOME: home, DESK_HOME: join(home, 'desk') });
+  const { batchPaths } = await import('../desk/bin/desk-env.mjs');
+  const { addAsk, answerAsk, readAsks } = await import('../desk/bin/asks.mjs');
+  const { keepAnswer, falseAlarm } = await import('../desk/bin/key-alerts.mjs');
+  const dir = batchPaths(slug).state;
+  if (!dir.startsWith(home)) throw new Error(`the scratch home is not in use: ${dir}`);
+  mkdirSync(join(dir, 'logs'), { recursive: true });
+  const r = { slug, repo: 'alerts', stateDir: dir };
+  const rows = () => readFileSync(exposureLog(dir), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const alert = (key, repo = null, path = null) => {
+    let made;
+    const file = path ?? join(dir, 'logs', `${key}.log`);
+    if (!path) writeFileSync(file, toolResult(`KEY=${GATEWAY}`));
+    scanSession({ stateDir: dir, key, session: `s-${key}`, log: file, repo, ask: (text, choice) => { made = addAsk(dir, text, Date.now(), { kind: 'security', choice }); return made; } });
+    return made.ask;
+  };
+  const one = alert('B-1');
+  t('DS-2002 an alert offers a real key or a false alarm, recommends neither, and says what each does',
+    [one.options, one.recommended ?? null, one.apply_by ?? null, /Answer real-key if .* or false-alarm if /.test(one.text)], [['real-key', 'false-alarm'], null, null, true]);
+  t('DS-2002 a key committed in the repo is no exposure, so its alert is no choice', alert('B-2', repo, readsCommitted).options ?? null, null);
+  const answered = (a, chose, by = 'person') => keepAnswer(r, answerAsk(dir, a.id, { chose, by }));
+  const before = rows();
+  const reply = answered(one, 'false-alarm');
+  const [first, ...rest] = rows();
+  t('DS-2002 AC1 the person\'s answer is kept on its own alert\'s line, every other line as it was',
+    [reply, first.answer.chose, first.answer.by, { ...first, answer: undefined }, rest], [' The phase gate leaves this alert out.', 'false-alarm', 'person', { ...before[0], answer: undefined }, before.slice(1)]);
+  const three = alert('B-3'), four = alert('B-4');
+  answered(three, 'real-key');
+  t('DS-2002 AC5 the decider\'s answer is not kept on the line', [answered(four, 'false-alarm', 'decider'), rows().slice(-2).map((e) => e.answer?.chose ?? null)], ['', ['real-key', null]]);
+  // An alert from before it was a choice: plain, answered in words that quote the key.
+  const five = addAsk(dir, 'Security: worker session s-B-5 (B-5) has a key in its transcript, starting "sk-".', Date.now(), { kind: 'security' }).ask;
+  addExposure(dir, { at: '2026-12-03T00:00:00.000Z', key: 'B-5', session: 's-B-5', prefixes: ['sk-'], committed: false, ask: five.id });
+  const early = falseAlarm(r, five.id);
+  t('DS-2002 AC6 one still open is answered first, and nothing is recorded', [early.ok, /record alerts ask:\d+ answer /.test(early.line), rows().at(-1).answer ?? null], [false, true, null]);
+  answerAsk(dir, five.id, { chose: `false alarm, ${GATEWAY} is a test key` });
+  const marked = falseAlarm(r, five.id);
+  t('DS-2002 AC6 once answered in words, its number marks it a false alarm', [marked.ok, rows().at(-1).answer.chose, keysOf(rows().at(-1))], [true, 'false-alarm', { leaked: [], open: [], cleared: ['2026-12-03T00:00:00.000Z'] }]);
+  const six = addAsk(dir, 'Security: worker session s-B-6 (B-6) has a key in its transcript, starting "sk-".', Date.now(), { kind: 'security' }).ask;
+  answerAsk(dir, six.id, { chose: 'not a key' });
+  t('DS-2002 AC6 an alert with no line of its own is given one', [falseAlarm(r, six.id).ok, rows().at(-1).session, rows().at(-1).ask === six.id, rows().at(-1).at === six.at], [true, 's-B-6', true, true]);
+  const other = addAsk(dir, 'Security: desk stopped git here', Date.now(), { kind: 'security' }).ask;
+  answerAsk(dir, other.id, { chose: 'done' });
+  const count = rows().length;
+  t('DS-2002 AC6 a number that is no key alert\'s is refused', [falseAlarm(r, other.id).ok, falseAlarm(r, 999).ok, rows().length === count], [false, false, true]);
+  t('DS-2002 AC8 no ask still open, log line or reply holds the matched value, though an answer quoted it',
+    [readFileSync(exposureLog(dir), 'utf8'), JSON.stringify(readAsks(dir)), one.text, reply, marked.line].some((s) => s.includes(body.slice(0, 6))), false);
+}
 t('DS-1431 AC3 a key read from a committed file says it is committed in the repo, not leaked to the worker',
   [committed?.prefixes, asks.at(-1)?.includes('committed in the repo, not leaked to the worker'),
     asks.at(-1)?.includes('`, a key committed in the repo ("'), asks.at(-1)?.includes('Rotate it, then find how it reached the worker')],

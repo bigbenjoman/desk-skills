@@ -6125,6 +6125,26 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     writeFileSync(join(standing.stateDir, 'decisions.jsonl'), `${JSON.stringify({ id: 'o1', override_of: 'x1', at: '2026-11-24T18:00:00.000Z', ticket: `ask:${d.id}`, was: 'squash', chose: 'keep', by: 'person' })}\n`, { flag: 'a' });
     t('#1366 the person overriding it from the check-in digest is what ask-status reports', cli('ask-status', 'ask811', d.id).out.trim(), `ask811 ask:${d.id}: keep, chosen by the person at 2026-11-24T18:00:00.000Z, overriding squash, which desk applied by default at 2026-11-24T17:00:05.000Z`);
   }
+  {
+    // A key alert as a pass asks it, with its exposure line.
+    const { addAsk: add, answerOf: answerFor } = await import('../desk/bin/asks.mjs');
+    const { addExposure, exposureLog } = await import('../desk/bin/pass/key-scan.mjs');
+    const alert = (key) => {
+      const { id } = add(standing.stateDir, `Security: worker session s-${key} (${key}) has a key in its transcript, starting "sk-".`, Date.now(), { kind: 'security', choice: { options: ['real-key', 'false-alarm'] } });
+      addExposure(standing.stateDir, { at: new Date().toISOString(), key, session: `s-${key}`, prefixes: ['sk-'], committed: false, ask: id });
+      return id;
+    };
+    const kept = () => readFileSync(exposureLog(standing.stateDir), 'utf8').trim().split('\n').map((l) => JSON.parse(l).answer?.chose ?? null).join();
+    const [x, y] = [alert('X-1'), alert('X-2')];
+    t('DS-2002 a key alert\'s item offers both answers and recommends neither', asks().find((i) => i.t.key === `ask:${x}`)?.actions.map((a) => a[0]).join(), 'real-key,false-alarm,done,not-now');
+    const answered = cli('record', 'ask811', `ask:${x}`, 'false-alarm');
+    t('DS-2002 AC1 record keeps the person\'s false alarm on its line', `${answered.code} ${answered.out.includes('The phase gate leaves this alert out.')} ${kept()}`, '0 true false-alarm,');
+    const taken = cli('record', 'ask811', `ask:${y}`, 'false-alarm', '--by', 'decider');
+    t('DS-2002 AC5 the decider\'s is its own, on the ask and in ask-status, and not kept on the line',
+      `${taken.code} ${answerFor(standing.stateDir, y)?.by} ${/false-alarm, chosen by desk's decider at /.test(cli('ask-status', 'ask811', y).out)} ${kept()}`, '0 decider true false-alarm,');
+    const mark = cli('false-alarm', 'ask811', y);
+    t('DS-2002 AC6 false-alarm marks an answered alert by its number, and refuses one that is none', `${mark.code} ${kept()} ${cli('false-alarm', 'ask811', 9999).code} ${cli('false-alarm', 'ask811').code}`, '0 false-alarm,false-alarm 11 11');
+  }
   const money = cli('ask', 'ask811', 'Upgrade the CI plan to the paid tier?', '--options', 'upgrade|stay', '--recommend', 'upgrade', ...CONTRACT);
   t('#1366 a recommendation that spends money never applies by itself, and says so', money.out.includes('it never applies by itself: it is a money call'), true);
   t('#1366 a choice needs two one-word options, and a recommendation among them', `${cli('ask', 'ask811', 'x', '--options', 'merge', ...CONTRACT).code} ${cli('ask', 'ask811', 'x', '--options', 'merge|two words', ...CONTRACT).code} ${cli('ask', 'ask811', 'x', '--options', 'merge|hold', '--recommend', 'ship', ...CONTRACT).code}`, '11 11 11');
@@ -7502,7 +7522,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started
 // no gh, git, desk-jira or launchctl process.
 t('DS-929 AC1 no collect or refresh on the stubs started a gh, git, desk-jira or launchctl process', startedOnStubs.join(' | '), '');
-t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().join(), 'ask,ask-status,claim,left,list,queued,record');
+t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().join(), 'ask,ask-status,claim,false-alarm,left,list,queued,record');
 
 // DS-1164: the standing promotion item, as the pass left it in the standing batch's promotion.json.
 {

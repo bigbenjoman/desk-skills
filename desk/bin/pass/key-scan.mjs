@@ -16,19 +16,44 @@ import { spawnSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
 import { cutText } from '../cut-text.mjs';
 import { keyPrefixesIn, keyMaterialIn, keyLineRegex, isSecret } from '../env-secrets.mjs';
-import { jsonlRows } from '../jsonl-rows.mjs';
-import { writeJsonAtomic } from '../dir-lock.mjs';
+import { jsonEvents, jsonlRows } from '../jsonl-rows.mjs';
+import { withDirLock, writeJsonAtomic, writeTextAtomic } from '../dir-lock.mjs';
 
 // Sessions kept in the file, newest last; an older one is read again only if its log is still there. More
 // than run in a phase gate's window and its extension, so unscanned() reads few logs a pass already has.
 const KEPT = 5000;
 
 export const keyScanPath = (stateDir) => join(stateDir, 'key-scan.json');
-// One line per ask, { at, key, session, prefixes, committed, times, leaked, unchecked, ask }, kept for good:
+// One line per ask, { at, key, session, prefixes, committed, times, leaked, unchecked, ask, answer }, kept for good:
 // key-scan.json keeps only what each session was read up to, and an answered ask leaves asks.json in time.
-// `at` is when the log was scanned and `ask` the security ask's id; readKeys gives the rest. A line a person
+// `at` is when the log was scanned and `ask` the security ask's id; readKeys gives the rest. `answer` is what
+// the person said of that ask, { chose, by, at } (answerExposures). A line a person
 // adds to settle a log no pass has scanned (unscanned) holds `log`, the { bytes, sha256 } of what it settles.
 export const exposureLog = (stateDir) => join(stateDir, 'key-exposures.jsonl');
+// A line is added, and an answer written to one, under this lock, so neither loses the other.
+const withExposures = (stateDir, change) => withDirLock(`${exposureLog(stateDir)}.lock`, change);
+export const addExposure = (stateDir, row) => withExposures(stateDir, () => appendFileSync(exposureLog(stateDir), `${JSON.stringify(row)}\n`));
+
+// What the person may answer an alert with. Neither is recommended, so no pass ever applies one by default.
+export const REAL_KEY = 'real-key';
+export const FALSE_ALARM = 'false-alarm';
+const ALERT_CHOICE = Object.freeze({ options: Object.freeze([REAL_KEY, FALSE_ALARM]) });
+// Writes `answer` to each line of the log whose ask is `ask`, every other line left as it is. -> how many
+export function answerExposures(stateDir, ask, answer) {
+  const file = exposureLog(stateDir);
+  if (!jsonlRows(file).some((e) => e.ask === ask)) return 0;
+  return withExposures(stateDir, () => {
+    let n = 0;
+    const lines = readFileSync(file, 'utf8').split('\n').map((line) => {
+      const [e] = jsonEvents(line);
+      if (e?.ask !== ask) return line;
+      n++;
+      return JSON.stringify({ ...e, answer });
+    });
+    writeTextAtomic(file, lines.join('\n'));
+    return n;
+  });
+}
 
 // A thinking block's opaque field, which the model's API wrote and nobody printed: a `thinking` block's
 // signature, a `redacted_thinking` block's encrypted data. Its base64 can hold a key's prefix by chance.
@@ -769,8 +794,14 @@ export const securityText = (session, key, prefixes, sources = []) => {
   if (sources.length && sources.every((s) => s.committed)) {
     return `Security: worker session ${session} (${key}) read a key committed in the repo, starting ${quoted(prefixes)}.${printed} It is committed in the repo, not leaked to the worker: if it is a real key, rotate it and take it out of the repo.`;
   }
-  return `Security: worker session ${session} (${key}) has a key in its transcript, starting ${quoted(prefixes)}.${printed} Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected.`;
+  return `Security: worker session ${session} (${key}) has a key in its transcript, starting ${quoted(prefixes)}.${printed} Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected. Answer ${REAL_KEY} if it is one, which fails the phase gate, or ${FALSE_ALARM} if what matched is no key of yours, which the gate then leaves out.`;
 };
+// The worker session and ticket a leak's ask names, or null for any other ask. A committed key's names no leak.
+const LEAK_ASK = /^Security: worker session (\S+) \(([^)]*)\) has a key in its transcript/;
+export function leakIn(ask) {
+  const m = ask?.kind === 'security' ? LEAK_ASK.exec(String(ask.text ?? '')) : null;
+  return m && { session: m[1], key: m[2] };
+}
 
 // Whether `file` is in the worktree `root`.
 const inside = (root, file) => {
@@ -830,11 +861,15 @@ function readKeys(text, whole, fallback, repo = null, history = new Map()) {
   return { prefixes, passed, sources, committed: false, times: times('unchecked'), ...(leaked.length ? { leaked } : {}), unchecked: [...open].join('; and ') };
 }
 
-// What exposure line `e`, the log's or one unscanned() gives, says of its session: { leaked, open }, when the
-// keys known to have leaked showed and when those not settled did.
+// What exposure line `e`, the log's or one unscanned() gives, says of its session: { leaked, open, cleared },
+// when the keys known to have leaked showed, when those not settled did, and when what the person answered was
+// a false alarm did (left out where there is none). Only the person's own answer counts: with any other, the line reads as unanswered.
 export function keysOf(e) {
   const times = e.committed ? [] : e.times ?? [e.at];
-  return { leaked: [...(e.leaked ?? []), ...(e.unchecked ? [] : times)], open: e.unchecked ? times : [] };
+  const said = e.answer?.by === 'person' ? e.answer.chose : null;
+  if (said === FALSE_ALARM) return { leaked: [], open: [], cleared: [...(e.leaked ?? []), ...times] };
+  const open = !!e.unchecked && said !== REAL_KEY;
+  return { leaked: [...(e.leaked ?? []), ...(open ? [] : times)], open: open ? times : [] };
 }
 
 const readSeen = (stateDir) => { try { return JSON.parse(readFileSync(keyScanPath(stateDir), 'utf8')) ?? {}; } catch { return {}; /* none yet */ } };
@@ -891,8 +926,8 @@ export function unscanned(stateDir, since = 0, repo = null) {
   });
 }
 
-// Reads session `session`'s log `log` past where it was last read, and asks once (`ask(text)`) where
-// it holds a key. -> { prefixes, text } when it asked, else null. A log that cannot be read is null,
+// Reads session `session`'s log `log` past where it was last read, and asks once (`ask(text, choice)`, `choice`
+// the options addAsk takes, null for a committed key) where it holds a key. -> { prefixes, text } when it asked, else null. A log that cannot be read is null,
 // and is read again next time. The ask goes before what was read is saved, so an ask that throws leaves
 // the log to be read again rather than lost. Each key is looked for in the commits of the main checkout
 // `repo`, and one that cannot be settled says so on its exposure line (`unchecked`), so the Phase 2 gate
@@ -909,8 +944,9 @@ export function scanSession({ stateDir, key, session, log, ask, say = () => {}, 
   const { prefixes } = found;
   const text = prefixes.length ? securityText(session, key, prefixes, sources) : null;
   if (text) {
-    const asked = ask(text);
-    appendFileSync(exposureLog(stateDir), `${JSON.stringify({ at: new Date(now).toISOString(), key, session, ...found, ...(asked?.id != null ? { ask: asked.id } : {}) })}\n`);
+    // A key committed in the repo is no exposure whatever is said of it, so its ask is no choice.
+    const asked = ask(text, found.committed ? null : ALERT_CHOICE);
+    addExposure(stateDir, { at: new Date(now).toISOString(), key, session, ...found, ...(asked?.id != null ? { ask: asked.id } : {}) });
   }
   delete seen[session];
   seen[session] = { key, bytes: buf.length, ...(prefixes.length ? { prefixes } : {}) };

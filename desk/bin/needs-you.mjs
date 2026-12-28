@@ -113,8 +113,8 @@
 //                                                     recommended one first, and a pass applies it by itself
 //                                                     at --apply-by, else the next §3b check-in, unless it
 //                                                     must never default (ask-defaults.mjs)
-//   needs-you.mjs ask-status <repo> <id>              whether ask <id> is open, or which option was chosen,
-//                                                     by the person or by default, and when
+//   needs-you.mjs ask-status <repo> <id>              whether ask <id> is open, or which option was chosen, by whom and when
+//   needs-you.mjs false-alarm <repo> <id>             the person marks key alert <id>, already answered, a false alarm (key-alerts.mjs)
 //   needs-you.mjs claim [<repo>] <item> --by <session>
 //                                                     a session takes a follow item (`follow:<KEY>…`, a check
 //                                                     after merge) on: desk-q shows it as checking (<session>)
@@ -470,6 +470,7 @@ import {
 } from './harvest.mjs';
 import { reviewerRecord } from './health.mjs';
 import { isMain } from './is-main.mjs';
+import * as KA from './key-alerts.mjs';
 import {
   TRIAL_DAYS,
   heldLog,
@@ -3750,10 +3751,10 @@ const FEEDBACK_VERBS = ['fix', 'reply', 'accept', 'hand'];
 export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs', override: 'needs', move: 'needs', pin: 'needs', reply: 'needs', accept: 'may', promote: 'may', 'not-now': 'may', waiting: 'may' };
 
 // Records one answer: { ok, line, message } where `message` is what a live session must be sent.
-// `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
-// comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
+// `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR comment,
+// ask-ledger entry and fix, or the ask it answers, say so, and answer.mjs keeps it out of the ticket's Decisions.
 export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (repoItem(ticket)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (repoItem(ticket)) return recordRepoItem({ word, ticket, action, text, by, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -4200,7 +4201,7 @@ const READ_OWNERS = { ciRed: (k) => k.startsWith(CI_RED), othersPrs: (k) => k ==
 // A repo-level or step item's answer. Done on an unset row requeues every ticket parked on it once the
 // row is set, each in its own batch (or names the live session to message); done on behind templates
 // checks the copies again now; done on a step records nothing, since the pass reads the step from Jira.
-function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = READS }) {
+function recordRepoItem({ word, ticket, action, text = '', by = null, now, repos, reads = READS }) {
   // Each item is found as list words it, so a not-now is keyed on the same need; a base red item's done
   // reads the base itself (baseRedDone), so it is found by the record.
   const c = collect({ word, now, repos, reads: null, waits: WT.isRemind(ticket) || ticket.startsWith(TL.HOUSEKEEPING) ? reads ?? READS : null, ...NO.keyReads(ticket, reads ?? READS, READ_OWNERS),
@@ -4257,11 +4258,11 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
     return out.ok ? { ...out, line: `${out.line} It leaves Put off (${dismissPutOff(off, now)}).` } : out;
   }
   if (!i) return { ok: false, line: `${c.named?.name ?? word} ${ticket}: desk-q does not count it as needing you, so nothing was recorded.` };
-  return answerRepoItem(i, { ticket, verb, text, now, reads });
+  return answerRepoItem(i, { ticket, verb, text, by, now, reads });
 }
 
 // Answers repo-level or step item `i` with `verb`, as recordRepoItem found it: { ok, line, message }.
-function answerRepoItem(i, { ticket, verb, text, now, reads }) {
+function answerRepoItem(i, { ticket, verb, text, by = null, now, reads }) {
   const say = (ok, line, message = null) => ({ ok, line: `${i.r.repo} ${ticket}: ${line}`, message });
   if (!i.actions.some(([a]) => a === verb)) return say(false, `${verb} is not an action for a ${i.kind} item (${i.actions.map(([a]) => a).join(', ')}).`);
   const offFor = putOffFor(verb === 'not-now' ? text : '');
@@ -4314,13 +4315,13 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
     const said = String(text ?? '').trim();
     if (!said) return say(false, 'answer needs the text to record, so nothing was recorded.');
     let a;
-    try { a = answerAsk(i.r.stateDir, i.id, { chose: said, by: 'person', at: now }); } catch (e) { return say(false, `the answer could not be recorded (${one(e.message)}).`); }
+    try { a = answerAsk(i.r.stateDir, i.id, { chose: said, by: by ?? 'person', at: now }); } catch (e) { return say(false, `the answer could not be recorded (${one(e.message)}).`); }
     return a ? say(true, 'recorded as your answer; the session that asked reads it (needs-you.mjs ask-status), and it is off your list.') : say(false, 'it is no longer open: it was answered or applied already.');
   }
   if (i.kind === 'ask' && i.choice && verb !== 'done') {
     let a;
-    try { a = answerAsk(i.r.stateDir, i.id, { chose: verb, by: 'person', at: now }); } catch (e) { return say(false, `the choice could not be recorded (${one(e.message)}).`); }
-    return a ? say(true, `${verb}, recorded as your choice; the session that asked reads it (needs-you.mjs ask-status), and it is off your list.`) : say(false, 'it is no longer open: it was answered or applied already.');
+    try { a = answerAsk(i.r.stateDir, i.id, { chose: verb, by: by ?? 'person', at: now }); } catch (e) { return say(false, `the choice could not be recorded (${one(e.message)}).`); }
+    return a ? say(true, `${verb}, recorded as your choice; the session that asked reads it (needs-you.mjs ask-status), and it is off your list.${KA.keepAnswer(i.r, a)}`) : say(false, 'it is no longer open: it was answered or applied already.');
   }
   if (i.kind === 'ask') {
     try { removeAsk(i.r.stateDir, i.id); } catch (e) { return say(false, `it could not be taken off the list (${one(e.message)}).`); }
@@ -4494,7 +4495,7 @@ export function askStatus({ word, id, now = Date.now(), repos = loadRepos(now, w
   // A default the person overrode from the check-in digest (digest.mjs override) stands as their choice.
   const o = a.by === 'default' ? readDecisions(r.stateDir).overrides.filter((x) => x.ticket === `${ASK}${id}`).at(-1) : null;
   if (o) return { ok: true, line: `${r.repo} ${ASK}${id}: ${o.chose}, chosen by the person at ${o.at}, overriding ${a.chose}, which desk applied by default at ${a.answered_at}` };
-  return { ok: true, line: `${r.repo} ${ASK}${id}: ${a.chose}, chosen ${a.by === 'default' ? 'by default, nobody having chosen,' : 'by the person'} at ${a.answered_at}` };
+  return { ok: true, line: `${r.repo} ${ASK}${id}: ${a.chose}, chosen ${a.by === 'default' ? 'by default, nobody having chosen,' : a.by === 'decider' ? 'by desk\'s decider' : 'by the person'} at ${a.answered_at}` };
 }
 
 // What each subcommand runs, given its arguments and the run's own: `lines` to print, `end` a result to
@@ -4545,6 +4546,10 @@ export const SUBCOMMANDS = {
     if (rest.length !== 2 || !/^(ask:)?\d+$/.test(rest[1])) return usage();
     lines.push(askStatus({ word: rest[0], id: Number(rest[1].replace(/^ask:/, '')) }).line);
   },
+  'false-alarm'(rest, { lines, end, usage }) { if (rest.length !== 2 || !/^(ask:)?\d+$/.test(rest[1])) return usage();
+    const repos = loadRepos(Date.now(), rest[0]), res = KA.falseAlarm(standingOf(repos, batchesNamed(repos, rest[0]).named), Number(rest[1].replace(/^ask:/, '')));
+    lines.push(res.line); if (!res.ok) return end(EXIT.SHOW_PERSON);
+  },
   claim(rest, { lines, end, usage }) {
     if (rest.length < 3 || rest.length > 4 || !['--by', '--for'].includes(rest.at(-2))) return usage();
     const [word, item] = rest.length === 4 ? rest : [null, rest[0]];
@@ -4568,7 +4573,7 @@ export function run(argv, { reads, asksOf = null } = {}) {
     const { mirror, only, words, how, error } = NO.listFlags(cmd, rest, at.reads, READS);
     NM.setMirror(mirror);
     if (error) return end(EXIT.SHOW_PERSON, error);
-    const usage = () => end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [--live | --mirror] [--item <KEY>] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person> | claimed [<repo>] [--by <session>]\n`);
+    const usage = () => end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [--live | --mirror] [--item <KEY>] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | false-alarm <repo> <id> | claim [<repo>] <item> --by <session> | --for <person> | claimed [<repo>] [--by <session>]\n`);
     const stop = (Object.hasOwn(SUBCOMMANDS, cmd) ? SUBCOMMANDS[cmd] : usage)(rest, { lines, end, usage, at, asksOf, only, words, how });
     if (stop) return stop;
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
