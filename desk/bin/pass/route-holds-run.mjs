@@ -35,9 +35,10 @@ import {
   policyRefusal,
   routeGuard,
   startRefusal,
+  startedOn,
 } from '../worker-policy.mjs';
 import { turnBack } from './ctx.mjs';
-import { toResume } from './shared.mjs';
+import { toHandoff, toResume } from './shared.mjs';
 import { loginVars, onSubscription } from './start-login.mjs';
 import { join } from 'node:path';
 
@@ -225,9 +226,16 @@ const newDir = (ctx) => (ctx.inherits ? ctx.ownLogin : ctx.repoSub?.go ?? ctx.re
 // The models a new session of ticket `t` may start on there now.
 const newModels = (ctx, t) => (ctx.repoSub?.go ? [ctx.repoSub.go.model]
   : [ctx.startModel(t, ctx.models?.[ctx.tierFor(t)]), ...(startsAt7(t) ? [ctx.models?.text] : [])].flatMap((m) => [m, safeWorkerModel(m)]));
-// Whether ticket `t`'s next start would still be on hold `h`: it resumes a session there, or the repo's new
-// sessions start on that login, and on the one model refused where the hold is of one.
-const meets = (ctx, t, h) => toResume(t) || (h.dir === newDir(ctx) && (h.model == null || newModels(ctx, t).includes(h.model)));
+// The folder or key file of the subscription ticket `t`'s hand-off or fix try stays on, where it started on
+// another than the repo's now (limit-chain-run.mjs laterStart) and that may still take it, or null.
+function startedDir(ctx, t) {
+  const was = toHandoff(t) || (t.fix && !t.fix.finished) ? startedOn(t, ctx.repoSub, ctx.subs) : null;
+  return was && !was.why ? (was.go ?? was.login).dir : null;
+}
+// Whether ticket `t`'s next start would still be on hold `h`: it resumes a session there, its hand-off or fix
+// try stays there, or the repo's new sessions start on that login, and on the one model refused where the hold
+// is of one.
+const meets = (ctx, t, h) => toResume(t) || startedDir(ctx, t) === h.dir || (h.dir === newDir(ctx) && (h.model == null || newModels(ctx, t).includes(h.model)));
 // Takes off hold `h` this batch's tickets that wait for it no longer: started, parked or gone, or free to
 // start on the login or model the repo has moved to. A worker of no ticket goes once the hold is `due` a check.
 // A start that meets the hold names itself again.

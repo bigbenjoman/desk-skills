@@ -163,7 +163,8 @@ t('a bad cycle is a usage error', G.parseArgs(['--current', '2026-12-01..2026-12
 const T = scratch('desk-gate-');
 const leases = join(T, 'machine');
 mkdirSync(leases, { recursive: true });
-writeFileSync(join(leases, 'leases.log.jsonl'), `${lines}\n`);
+// The log starts on Nov 1, so both windows' waits were kept whole.
+writeFileSync(join(leases, 'leases.log.jsonl'), `${line({ at: iso(1, 0), event: 'queued' })}\n${lines}\n`);
 const ledgerDir = join(T, 'repos', 'acme__widgets');
 mkdirSync(ledgerDir, { recursive: true });
 ledgerAppend(ledgerDir, [{ type: 'waiting', batch: 'standing', key: 'DS-1', at: iso(3, 10), data: { on: 'progress', since: iso(3, 9), deadline: iso(3, 10), escalate_to: 'person', stage: '4', escalated: iso(3, 10) } },
@@ -187,6 +188,23 @@ t('the report ends with one gate line', text.split('\n').at(-1),
   + 'false stalls 0.20/day against 1.00/day in the baseline, down 80% (pass at 90%): fail; no ticket ledger to read flags from: acme__gadgets');
 t('the report gives false flags per 100 progress spells for both windows',
   text.split('\n').filter((l) => l.startsWith('  NOT PROGRESSING flags:')).map((l) => l.includes('100.00 per 100 progress spells (1 spells)')), [true, true]);
+
+// ---- days whose waits were not kept -------------------------------------------------------------------
+{
+  const w = { from: day(1, 12), to: day(6, 12) };
+  t('a day is kept only where one span holds all of it that is in the window',
+    [G.daysNotKept(w, [{ from: day(1, 12), to: Infinity }]), G.daysNotKept(w, [{ from: day(2, 1), to: day(4, 5) }, { from: day(4, 6), to: Infinity }]), G.daysNotKept(w, []), G.daysNotKept(w, null)],
+    [[], ['2026-11-01', '2026-11-02', '2026-11-04'], ['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06'], []]);
+  const at = (spans) => ({ locks: G.lockWaits(waits, { from: day(1, 0), to: day(8, 0) }, {}, spans), stalls: { false: 7, perDay: 0 } });
+  const g = G.gate({ baseline: base, current: at([{ from: day(4, 0), to: Infinity }]), cycleS: 180, rules: { minWaits: { standing: 20 } } });
+  t('AC6: a window with days not kept is too few to judge for both classes, naming them, whatever a row\'s own minimum',
+    g.checks.slice(0, 2).map((c) => [c.verdict, c.text]),
+    [['too few', 'repair lock wait: 5 waits, too few to judge: the waits of 2026-11-01..2026-11-03 were not kept'],
+      ['too few', 'standing lock wait: 28 waits now, 40 in the baseline, too few to judge: the waits of 2026-11-01..2026-11-03 were not kept']]);
+  let bad = '';
+  try { G.savedWait({ value: 860, gate: '0-1' }); } catch (e) { bad = e.message; }
+  t('a saved baseline that does not say how many waits it is from is refused', /^its saved baseline lock wait needs/.test(bad), true);
+}
 
 // ---- DS-1655 AC1: false stalls divide by readable ledger days --------------------------------------
 const DAY = 86_400_000;

@@ -661,6 +661,8 @@ export function ghRepoOfSlug(slug, root = deskConfigRoot()) {
   try { v = repoConfigValue(slug, 'gh-repo', root); } catch { /* unreadable: the slug's */ }
   return v && !isNone(v) ? v : slug.replace('__', '/');
 }
+// Whether two owner/name values are one GitHub repo, whose name GitHub gives in any case.
+export const sameRepo = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 
 // Where a ticket's Jira Repository field (ticket-facts.mjs `repository`) sends it, matched against each
 // configured repo's GitHub repo by its name, or whole where the field is `owner/name`, case aside, and
@@ -742,7 +744,7 @@ export function triagePlacement(rec, root = deskConfigRoot()) {
   for (const d of calls) {
     const fromSelf = new RegExp(`\\bfrom\\s+(?:this\\s+|the\\s+)?(?:${selfNames.map(escapeRe).join('|')})(?![\\w-])`, 'gi');
     if (selfNames.length && named(d.chose.replace(fromSelf, ''), selfNames)) continue;
-    const hits = repos.filter((r) => r.slug !== self.slug && !selfNames.some((n) => n.toLowerCase() === r.ghRepo.toLowerCase()) && named(d.chose, namesOf(r.slug, r.ghRepo)));
+    const hits = repos.filter((r) => r.slug !== self.slug && !selfNames.some((n) => sameRepo(n, r.ghRepo)) && named(d.chose, namesOf(r.slug, r.ghRepo)));
     if (hits.length !== 1) continue;
     const p = repoPlacement(hits[0].ghRepo, root);
     if (p && !p.unknown) return { ...p, why: `triage decided to run it in ${p.ghRepo} ("${d.chose.trim()}")` };
@@ -1835,8 +1837,18 @@ export function readRepos() {
   return items.map((repo) => ({ repo, path: /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) && !repo.includes('..') ? join(readRepoDir(), slugOf(repo)) : null }));
 }
 
-// The file naming the login a worker runs on (claude-logins.mjs reads it).
+// The login a worker runs on, from the file spawn-worker.sh writes beside its settings at each start
+// (kept out of its log, whose growth is the worker's own output): its config folder, or null for the
+// default. A worker with no such file reads as `none`.
 export const loginFile = (state, key) => join(state, 'workers', `${key}.login.json`);
+export const readLoginFile = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
+export function workerLoginDir(state, key, none = null) {
+  const r = readLoginFile(loginFile(state, key));
+  return r ? r.config_dir || null : none;
+}
+// The folder queue row `t`'s session lives in: its row's login's, or what spawn-worker.sh recorded for a
+// worker whose row names none.
+export const rowLoginDir = (state, t, none = null) => (t.login ? t.login.config_dir : workerLoginDir(state, t.key, none));
 
 // Move a ticket's last round aside so the next worker starts clean: its log (a kept AUTOPILOT_DONE
 // blocks the respawn, and a kept PR line sends screenshots to the old PR), its park record (an old
