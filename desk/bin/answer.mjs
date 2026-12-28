@@ -506,6 +506,17 @@ async function parkEffects(ticket, STATE, { text, approve, by, session, stamp })
     console.error(`${ticket}: answer recorded in the briefing, but not as its ask's answer: ${e.message}`);
   }
 
+  // A "not now" takes back an earlier answer on the packages a park asks for, so the next pass adds none
+  // and the person is asked again. Done before the put-off, which records the actions the asked park offers.
+  try {
+    if (putOffAnswer && now()?.park?.install) {
+      execFileSync('node', [QUEUE, 'set', ticket, 'park.install=null', 'park.gate.asked=true'], { stdio: 'ignore' });
+      console.log(`${ticket}: its earlier answer on the packages it asks for is withdrawn: nothing is installed until you say yes again.`);
+    }
+  } catch (e) {
+    console.error(`${ticket}: "not now" recorded in the briefing, but its earlier answer on the packages it asks for still stands, so the next pass may add them: ${e.message}`);
+  }
+
   // A "not now" answer to a park puts its question off: it goes in the register with the inputs it
   // depends on, and is not asked again until they change (not-now.mjs). Any other answer to it ends an
   // earlier deferral, so the same question parked again is asked. Only a park is put off: a running

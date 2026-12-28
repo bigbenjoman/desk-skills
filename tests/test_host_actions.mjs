@@ -821,6 +821,16 @@ fs.appendFileSync('yarn.lock', 'added\\n');
   later.answer(['not now']);
   later.pass();
   t('DS-2003 a "not now" installs nothing and leaves it parked', `${later.head() === later.start} ${later.ticket().state}`, 'true parked');
+  // The latest answer is the one that stands: a "not now" after a yes takes it back, and a yes after that adds them.
+  const taken = parked(ASK);
+  taken.answer(['yes']);
+  const back = taken.answer(['not now']);
+  t('DS-2003 a "not now" after a yes says the yes is withdrawn', back.out.includes('its earlier answer on the packages it asks for is withdrawn'), true);
+  taken.pass();
+  t('DS-2003 and the next pass installs nothing, leaving it parked and asked', `${taken.head() === taken.start} ${taken.clean()} ${taken.ticket().state} ${taken.ticket().park.install ?? null} ${taken.ticket().park.gate.asked}`, 'true true parked null true');
+  taken.answer(['yes']);
+  taken.pass();
+  t('DS-2003 a yes given again after it adds them', `${taken.head() !== taken.start} ${taken.ticket().state}`, 'true triaged');
 
   // AC5: at no, it is no request to approve, and a yes to the park adds nothing.
   for (const perm of ['no', 'yes']) {
