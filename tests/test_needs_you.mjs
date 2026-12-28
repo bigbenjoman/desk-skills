@@ -54,6 +54,8 @@ writeFileSync(join(T, 'bin', 'gh-pr-view'), fakeScript(prView, JSON.stringify(GH
 writeFileSync(join(T, 'bin', 'gh'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(GH_LOG)}\n` +
   `if [ "$1 $2" = "pr view" ]; then exec "$(dirname "$0")/gh-pr-view" "$3"; fi\n` +
   `if [ "$1 $2 $5" = "pr list --state" ]; then f=${JSON.stringify(GH_PRS)}/list-"$6".json; [ -f "$f" ] && cat "$f"; fi\n` +
+  // A review's inline comments: none, but for the review PRR_unread, whose read fails.
+  `if [ "$1 $2" = "api graphql" ]; then case "$*" in *"comments(first: 100)"*PRR_unread*) echo "HTTP 502" >&2; exit 1;; *"comments(first: 100)"*) echo "[]";; esac; fi\n` +
   `if [ "$1 $2" = "pr create" ]; then echo "https://github.com/$4/pull/931"; fi\nexit 0\n`, { mode: 0o755 });
 const onGitHub = (pr, v) => writeFileSync(join(GH_PRS, `${pr}.json`), JSON.stringify(v));
 const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
@@ -621,7 +623,7 @@ put('iota', { port: 3900, beat: 1, supervised: true, tickets: {
 } });
 const iota = N.collect({ word: 'iota' }).items;
 const i1 = iota.find((i) => i.t.key === 'I-1');
-t('DS-323 AC1 a draft with review gaps offers answer first, then done and not-now', `${i1?.need} | ${i1?.actions.map((a) => a[0]).join()}`, 'PR #71 is a draft, and its code review left 2 requirement gaps. Desk could not read the review to quote the gaps, so read them on the PR. Say how to settle them; a worker on the PR carries out your call. | answer,done,resume,not-now');
+t('DS-323 AC1 a draft with review gaps offers answer first, then done and not-now', `${i1?.need} | ${i1?.actions.map((a) => a[0]).join()}`, 'PR #71 is a draft, and its code review left 2 requirement gaps. The review could not be fetched from GitHub to quote the gaps, so desk sends no worker for them: read them on the PR. Say how to settle them; a worker on the PR carries out your call. | answer,done,resume,not-now');
 t('DS-323 AC1 its listed line recommends the answer', here('list', 'iota').out.split('\n').some((l) => l.startsWith('iota I-1 pr') && l.includes('| 1. answer (recommended:')), true);
 const i2 = iota.find((i) => i.t.key === 'I-2');
 t('DS-323 AC3 a draft an older pass recorded as not green, whose only red checks were skipped, says CI does not run on a draft, and to undraft it', i2?.need, 'PR #72 is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; then merge it on GitHub once its checks are green.');
@@ -796,7 +798,7 @@ t('DS-586 AC1 negative: an older round\'s gaps and another login\'s review are n
 t('DS-586 AC2 a gap\'s recommendation is shown beside it', gq['GQ-1']?.need,
   'PR #301 is a draft, and its code review left 2 requirement gaps: PERSON\'S CALL · AC1: "the export lists every order" — the ticket does not say whether refunded orders count; PERSON\'S CALL · AC2: "totals match the invoice" — rounding differs by a cent on multi-currency orders. Recommended: round per line, as the invoice does. Say how to settle them; a worker on the PR carries out your call.');
 t('DS-586 AC3 a review that cannot be read gives the count and says so', gq['GQ-2']?.need,
-  'PR #302 is a draft, and its code review left 2 requirement gaps. Desk could not read the review to quote the gaps, so read them on the PR. Say how to settle them; a worker on the PR carries out your call.');
+  'PR #302 is a draft, and its code review left 2 requirement gaps. The review could not be fetched from GitHub to quote the gaps, so desk sends no worker for them: read them on the PR. Say how to settle them; a worker on the PR carries out your call.');
 t('DS-586 the item still offers answer first', gq['GQ-1']?.actions.map((a) => a[0]).join(), 'answer,done,resume,not-now');
 
 // ---- DS-1233: a draft whose verdict lists its P0s at a path:line is never said to lack one. The body is
@@ -816,7 +818,7 @@ put('r1233', { handle: 'me', port: 4233, beat: 1, supervised: true, tickets: {
 onGitHub(1944, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9 }] });
 onGitHub(1945, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9 }] });
 // The same verdict with its findings' lines cut to prose: no finding line carries a file:line.
-onGitHub(1946, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9.split('\n').slice(0, 3).join('\n') }] });
+onGitHub(1946, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ id: 'PRR_1946', author: { login: 'me' }, body: R9.split('\n').slice(0, 3).join('\n') }] });
 const r1233 = Object.fromEntries(N.collect({ word: 'r1233' }).items.map((i) => [i.t.key, i]));
 const NO_LINE = /does not list with a file:line/;
 t('DS-1233 AC1 with a repair left, the draft is not said to lack a file:line, and the next pass sends a worker', r1233['R-1']?.need,
@@ -826,7 +828,64 @@ t('DS-1233 AC2 with no tries left, it says the tries ran out and names both find
 t('DS-1233 AC2 negative: neither says the review lacks a file:line', `${NO_LINE.test(r1233['R-1']?.need ?? '')} ${NO_LINE.test(r1233['R-2']?.need ?? '')}`, 'false false');
 t('DS-1233 AC3 a review read and found to list no finding at a file:line still says so', NO_LINE.test(r1233['R-3']?.need ?? ''), true);
 t('DS-1233 AC3 a review desk could not read is not said to lack one', r1233['R-4']?.need,
-  'PR #1947 is a draft, and its code review found 2 P0 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+  'PR #1947 is a draft, and its code review found 2 P0 findings, but the review could not be fetched from GitHub to see where it lists them, so desk sends no worker to them: read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+
+// ---- DS-2016: a review counting what it lists nowhere desk can read. U-1's relist try is still to come;
+// U-2's and U-3's (out of draft) ran and left it as it was.
+const DR2016 = await import('../desk/bin/needs-you-draft.mjs');
+const { UNFETCHED } = await import('../desk/bin/fix-tries.mjs');
+const HEAD2016 ='475200000a1b2c3d4e5f60718293a4b5c6d7e8f9';
+const unread2016 = { id: 'PRR_x', author: { login: 'me' }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${HEAD2016} p0=0 p1=0 p2=4 deferred=0 gaps=1 unrefuted=0 partial=0 vendor=codex round=2 -->\n\n### Carried P2s\n| # | Where | What |\n| --- | --- | --- |\n| F1 | src/a.ts:12 | first |\n\n### Gaps and unproven premises\n- AC4: "plays on a phone" — a check for after the merge\n` };
+const draft2016 = (pr, extra = {}) => ({ ...draftPr(pr, passed, { call: 'findings', why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p2=4 gaps=1)`, action: `settle the findings or gaps on #${pr}`, sha: HEAD2016 }), ...extra });
+const relisted2016 = [{ try: 1, head: HEAD2016, kind: 'rereview', relist: true }];
+const stuck2016 = draft2016(4754, { undraft: null, fix_tries: relisted2016, stuck: { why: 'its review was posted again and still lists nothing desk can read for 4 P2, 1 gap', act: 'settle', pr: 4754, head: HEAD2016, at: minsAgo(1) } });
+put('u2016', { handle: 'me', port: 4216, beat: 1, supervised: true, tickets: {
+  'U-1': draft2016(4752), 'U-2': draft2016(4753, { fix_tries: relisted2016 }), 'U-3': { ...stuck2016, pr_status: { ...stuck2016.pr_status, isDraft: false, head: HEAD2016 } },
+  'U-4': draft2016(4755, { undraft: { ...draft2016(4755).undraft, why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p1=1)` } }), 'U-5': draft2016(4756, { fix_tries: relisted2016 }),
+} });
+// U-4's P1 is in neither the body nor, as GitHub did not give them, its inline comments. U-5's one gap is listed, and only the person accepts it.
+onGitHub(4755, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD2016, reviews: [{ ...unread2016, id: 'PRR_unread', body: unread2016.body.replace('p1=0 p2=4 deferred=0 gaps=1', 'p1=1 p2=0 deferred=0 gaps=0') }] });
+onGitHub(4756, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD2016, reviews: [{ ...unread2016, body: unread2016.body.replace(/### Gaps and[\s\S]*$/, '### Requirement gaps\n- PERSON\'S CALL · AC4: "plays on a phone" — only a phone shows it. Recommended: accept AC4 as built\n') }] });
+for (const n of [4752, 4753, 4754]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: n !== 4754, headRefOid: HEAD2016, reviews: [unread2016] });
+const u2016 = Object.fromEntries(N.collect({ word: 'u2016' }).items.map((i) => [i.t.key, i.need]));
+// STUB reads no inline comments, so U-4 is collected on the real read of them, which fails on PRR_unread.
+const unfetched2016 = N.collect({ word: 'u2016', reads: { ...STUB, reviewComments: NY.READS.reviewComments } }).items.find((i) => i.t.key === 'U-4')?.need ?? '';
+t('DS-2016 AC1 before the review is posted again, nothing is asked of the person', /does not list .*4 P2, 1 gap its verdict counts: https:\/\/github\.com\/\S+\/pull\/4752\. Nothing is needed from you yet; the next pass sends one review worker to post it again/.test(u2016['U-1'] ?? ''), true);
+t('DS-2016 AC3 after it, the item links the review and says it lists nothing desk can read', /^PR #4753 is a draft, .*The review lists nothing desk can read for 4 P2, 1 gap, even after a review worker posted it again: https:\/\/github\.com\/\S+\/pull\/4753\./.test(u2016['U-2'] ?? ''), true);
+t('DS-2016 AC3 so does a ready PR\'s', /^PR #4754's code review is not clean\. The review lists nothing desk can read for 4 P2, 1 gap, .*\/pull\/4754\./.test(u2016['U-3'] ?? ''), true);
+t('DS-2016 AC3 the link is the review\'s own page where GitHub gives it', DR2016.unreadableDraft({ slug: 'acme__widgets' }, draft2016(4753, { fix_tries: relisted2016 }), { reviewUrl: (_, id) => `https://github.com/acme/widgets/pull/4753#${id}` }, unread2016, 'x')?.need.includes('/pull/4753#PRR_x'), true);
+t('DS-2016 AC3 or where the mirror\'s copy of it holds it', DR2016.unreadableDraft({ slug: 'acme__widgets' }, draft2016(4753, { fix_tries: relisted2016 }), { reviewUrl: null }, { ...unread2016, url: 'https://github.com/acme/widgets/pull/4753#pullrequestreview-9' }, 'x')?.need.includes('#pullrequestreview-9'), true);
+// U-6 to U-8: a verdict on an older commit, carried to the PR's head, where its relist try was made, made
+// after the fix tries were spent, or withdrawn.
+const carried2016 = 'c'.repeat(40), at2016 = [{ ...relisted2016[0], head: carried2016 }];
+const p1Carried = (pr, fix_tries) => draft2016(pr, { fix_tries, undraft: { ...draft2016(pr).undraft, sha: carried2016, why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p1=1)` } });
+put('c2016', { handle: 'me', port: 4217, beat: 1, supervised: true, tickets: { 'U-6': p1Carried(4757, at2016), 'U-7': p1Carried(4758, [...spent1233, ...at2016]), 'U-8': p1Carried(4759, [{ ...at2016[0], withdrawn: true }]),
+  // U-9 and U-10: U-7 and U-8 with the fix tries spent and no diagnosis try made yet, so reviewFix answers with that try, quoting no finding.
+  'U-9': p1Carried(4760, [...spent1233.slice(0, 2), ...at2016]), 'U-10': p1Carried(4761, [...spent1233.slice(0, 2), { ...at2016[0], withdrawn: true }]) } });
+for (const n of [4757, 4758, 4759, 4760, 4761]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: carried2016, reviews: [{ ...unread2016, body: unread2016.body.replace('p1=0 p2=4 deferred=0 gaps=1', 'p1=1 p2=0 deferred=0 gaps=0') }] });
+const c2016 = Object.fromEntries(N.collect({ word: 'c2016' }).items.map((i) => [i.t.key, i.need]));
+t('DS-2016 AC3 a carried verdict\'s relist try is read at the PR\'s head, its fix tries spent or not', ['U-6', 'U-7'].map((k) => /lists nothing desk can read for 1 P1, even after .*\/pull\/475[78]\./.test(c2016[k] ?? '')).join(), 'true,true');
+t('DS-2016 one withdrawn is listed as the person\'s, with no worker promised', /sends no worker to it/.test(c2016['U-8'] ?? ''), true);
+t('DS-2016 AC3 so is one whose fix tries are spent with no diagnosis try made, and the list still builds', /lists nothing desk can read for 1 P1, even after .*\/pull\/4760\./.test(c2016['U-9'] ?? ''), true);
+t('DS-2016 with the relist try withdrawn there, it says the diagnosis try is next and quotes no finding', /found 1 P1 finding, which it does not list with a file:line\. Desk still has 1 of its 1 repairs left for it, so nothing is needed from you yet/.test(c2016['U-10'] ?? ''), true);
+// A ready PR stuck on the person's gap beside P2s desk cannot read (fix-tries.mjs withUnread).
+const beside2016 = (pr, gap) => ({ ...draft2016(pr), undraft: null, fix_tries: relisted2016, pr_status: { ...draft2016(pr).pr_status, isDraft: false, head: HEAD2016 },
+  stuck: { why: `its review was posted again and still lists nothing desk can read for 2 P2; review gaps only you can settle: ${gap}`, act: 'settle', pr, head: HEAD2016, at: minsAgo(1) } });
+put('b2016', { handle: 'me', port: 4218, beat: 1, supervised: true, tickets: { 'U-1': beside2016(4762, 'PERSON\'S CALL · AC2: "x" — only the person can settle it'), 'U-2': beside2016(4763, 'PERSON\'S CALL · AC4: "plays on a phone" — only a phone shows it. Recommended: accept AC4 as built') } });
+for (const n of [4762, 4763]) onGitHub(n, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: HEAD2016, reviews: [unread2016] });
+const b2016 = Object.fromEntries(N.collect({ word: 'b2016' }).items.map((i) => [i.t.key, i]));
+const says2016 = (k, pr, gap) => new RegExp(`^PR #${pr}'s code review is not clean\\. The review lists nothing desk can read for 2 P2, .*/pull/${pr}\\..* It also left ${gap}`).test((b2016[k]?.need ?? '').replace(/\n/g, ' '));
+t('DS-2016 AC3 beside a gap only the person settles, a ready PR\'s item links the review, says what desk cannot read and asks the gap', says2016('U-1', 4762, 'requirement gaps only you can settle: PERSON\'S CALL · AC2'), true);
+t('DS-2016 AC3 so does one whose gap only their comment accepts, and both take an answer', `${says2016('U-2', 4763, 'a requirement gap only you can accept: ')} ${['U-1', 'U-2'].map((k) => b2016[k]?.actions[0]?.[0]).join()}`, 'true answer,answer');
+// A deferred P2 its review lists: said to be deferred only where that review was read (Q-8 below has one unread).
+put('d2016', { handle: 'me', port: 4219, beat: 1, supervised: true, tickets: { 'U-1': draft2016(4764, { undraft: { ...draft2016(4764).undraft, why: `its review verdict at ${HEAD2016.slice(0, 9)} is not clean (p2=1 deferred=1)` } }) } });
+onGitHub(4764, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD2016, reviews: [{ ...unread2016, body: `${unread2016.body.split('\n### ')[0].replace('p2=4 deferred=0 gaps=1', 'p2=1 deferred=1 gaps=0')}\n### P2 (1)\n- **P2** src/a.ts:12 first\n` }] });
+t('DS-2016 AC4 a deferred P2 is said to be deferred where its review was read', N.collect({ word: 'd2016' }).items[0]?.need,
+  'PR #4764 is a draft, and its code review found 1 P2 finding, which it marks deferred, so desk sends no worker to it. Fix it on its branch and post a fresh review; the next pass then takes it out of draft.');
+t('DS-2016 AC4 inline comments GitHub did not give are said to be unfetched, with no worker sent', /The review's inline comments could not be fetched from GitHub, so desk sends no worker for what only they may list\. Read it on the PR, \S+\/pull\/4755, or wait; the next pass tries GitHub again\.$/.test(unfetched2016) && !/sends one review worker/.test(unfetched2016), true);
+t('DS-2016 AC4 so are a ready PR\'s, in the same words', DR2016.unreadableStuck({ slug: 'acme__u2016' }, stuck2016, null, 'PR #4754', UNFETCHED),
+  `PR #4754's code review is not clean. ${/The review's inline comments .*$/.exec(unfetched2016)?.[0].replace('/4755', '/4754')}`);
+t('DS-2016 AC3 beside a gap only the person accepts, the item still says what could not be read, and how to accept it', /lists nothing desk can read for 4 P2, even after .*\/pull\/4756\..*The gap only you can accept: /.test((u2016['U-5'] ?? '').replace(/\n/g, ' ')), true);
 
 // ---- DS-1782: a draft recorded as held on a verdict off its head is read again. PR #2810 on 19 Dec: the
 // record said the verdict was off the head, while round 3's verdict at the head 782aeae had p0=1, and the
@@ -1833,7 +1892,7 @@ t('DS-378 every PR item is listed', Object.keys(p0).sort().join(), 'Q-1,Q-2,Q-3,
 t('DS-384 AC3 a review stuck after its tries names how many repairs of which kind desk made', p0['Q-7']?.need,
   'PR #147\'s code review still has findings after desk\'s 3 repairs (1 conflict fix, 1 re-review, 1 review fix): P0 desk/bin/evidence.mjs:40 a code span splits the cell. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; desk then merges it once its checks are green. It holds no tickets behind Q-7.');
 t('DS-436 AC3 a P2 no fix try ran on does not say repairs failed', p0['Q-8']?.need,
-  'PR #148 is a draft, and its code review found 1 P2 finding, which it marks deferred, so desk sends no worker to it. Fix it on its branch and post a fresh review; the next pass then takes it out of draft.');
+  'PR #148 is a draft, and its code review found 1 P2 finding, but the review could not be fetched from GitHub to see where it lists it, so desk sends no worker to it: read it on the PR. Fix it on its branch and post a fresh review; the next pass then takes it out of draft.');
 t('DS-436 AC4 a P2 left after the review fix tries names the finding and the tries made', p0['Q-9']?.need,
   'PR #149\'s code review still has findings after desk\'s 2 repairs (2 review fixes): P2 src/pager.ts:1 no consumer outside its own story. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; desk then merges it once its checks are green. It holds no tickets behind Q-9.');
 t('DS-436 AC4 and it can go back to a worker for one more try', p0['Q-9']?.actions[0][0], 'fix');
@@ -1891,7 +1950,7 @@ t('DS-583 AC7 a gate listed as approval stuck on its verdict step names that ste
   writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(q)); return need; })(),
   'PR #144 has no code review desk can read for its latest commit: desk\'s review ran on it twice and posted none it can read. Its "🔐 Review gate" check failed its verdict step: "No PullBot review at f93b2f8a0 yet". Post one (run /desk-review on it); the next pass then takes it on. It holds no tickets behind Q-4.');
 t('DS-378 AC4 a draft with findings counts them in words (DS-1233 AC3: its review unread, it is not said to lack a file:line)', p0['Q-5']?.need,
-  'PR #145 is a draft, and its code review found 2 P1 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+  'PR #145 is a draft, and its code review found 2 P1 findings, but the review could not be fetched from GitHub to see where it lists them, so desk sends no worker to them: read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
 t('DS-378 AC4 a conflict names the base', p0['Q-6']?.need,
   'PR #146 is in conflict with main, and desk\'s own repairs did not fix it. Resolve the conflict on its branch; desk then merges it once its checks are green.');
 // ---- DS-435: a conflict says repairs failed only once a conflict try ran, and then what it said.
@@ -3960,6 +4019,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     // #1599: a checker that could not read the evidence; once, it waits on the next pass's retry.
     'K-17': merged(107, 5, { follow_on: [CI], follow_checks: [failed(107, { result: 'unchecked', found: 'could not read the run', tried: 'gh run view 9: denied' })] }),
     'K-18': merged(108, 5, { follow_on: [CI], follow_checks: [failed(108, { result: 'unchecked', found: 'could not read the run', tried: 'gh run view 9: denied', retried: true })] }),
+    // DS-2024: no verdict once (long after it fell due), no verdict twice, and a report still running.
+    'K-19': merged(109, 300, { follow_on: [CI], follow_checks: [failed(109, { result: 'unchecked', found: 'the follow-step checker gave no output', tried: 'x' })] }),
+    'K-20': merged(110, 300, { follow_on: [CI], follow_checks: [failed(110, { result: 'unchecked', found: 'the follow-step checker gave no FOLLOW_RESULT: line', tried: 'a checker started 2026-12-21T10:00:00.000Z, which ended saying "Step 0 is not judged yet"', retried: true })] }),
+    'K-21': merged(111, 300, { follow_on: [CI], follow_run: { ...run(50), report: 'phase0-report --days 7' } }),
+    'K-22': merged(112, 300, { follow_on: [CI], follow_checks: [failed(112, { found: 'the follow-step checker gave no FOLLOW_RESULT: line' })] }),
   } });
   const byKey = () => Object.fromEntries(N.collect({ word: 'follow798' }).items.filter((i) => i.kind === 'follow').map((i) => [i.t.key, i]));
   // A checker's step is an item of its own, keyed by the ticket and the step.
@@ -3984,6 +4048,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('#1599 AC3 could not check a second time, it is listed as that, with what was tried, not as failed',
     (checked(g, 'K-18')[0]?.need ?? '').replace(/^.*? or less\. /, ''),
     'A follow-step checker could not check it, twice: could not read the run (tried: gh run view 9: denied; evidence: https://github.com/acme/x/actions/runs/9). Then say done.');
+  t('DS-2024 a step with no verdict once, or whose report is running, stays desk\'s', ['K-19', 'K-21'].map((k) => checked(g, k).length).join(), '0,0');
+  t('DS-2024 AC6 a step with no verdict twice is listed as could not check, with what was tried, never as failed',
+    (checked(g, 'K-20')[0]?.need ?? '').replace(/^.*? or less\. /, ''),
+    'A follow-step checker could not check it, twice: the follow-step checker gave no FOLLOW_RESULT: line (tried: a checker started 2026-12-21T10:00:00.000Z, which ended saying "Step 0 is not judged yet"; evidence: https://github.com/acme/x/actions/runs/9). Then say done.');
+  t('DS-2024 AC7 one an older release recorded as failed for want of a verdict is not said to have failed', /it failed/.test(checked(g, 'K-22')[0]?.need ?? ''), false);
   t('DS-798 AC3 a step carrying a person-step label is listed as today', /Check: needs-ben: read audit\.jsonl/.test(g['follow:K-3']?.need ?? ''), true);
   t('DS-798 AC4 a step the classifier cannot tell is runnable is listed as today', /Check: check the invoice totals look right\. Then say done\.$/.test(g['follow:K-4']?.need ?? ''), true);
   t('DS-798 a runnable step no checker ran once the wait is over is listed, saying so',

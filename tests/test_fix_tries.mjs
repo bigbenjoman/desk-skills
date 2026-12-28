@@ -295,8 +295,8 @@ t('DS-335 AC1 a worker\'s round-3 review with a P1 at the head goes to a fix try
 const r335 = reviewFix(tk({ fix_tries: [{ try: 1, head: 'b'.repeat(40), kind: 'review' }, { try: 2, head: 'c'.repeat(40), kind: 'review' }] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: p1Body });
 t('DS-335 AC2 once the tries are spent, the stuck text names each finding with its file:line', r335?.why, 'review not clean after 2 fix tries (2 review): 1 P1 — P1: packages/core/src/money.ts:12         second currency formatter — packages/core/src/format.ts:8 is the original');
 const p2only = undraftCall(tk(), draft(reviewBody('p0=0 p1=0 p2=2')), ucfg);
-t('DS-281 AC6 only P2s it lists nowhere: not a findings call, the person settles them as today', `${p2only?.call} ${p2only?.action}`, 'person settle the findings or gaps on #702');
-t('DS-433 a review counting P2s it lists nowhere is left to the person', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '0', p2: '2' } }), null);
+t('DS-2016 AC1 only P2s it lists nowhere: a findings call, for its review to be posted again', p2only?.call, 'findings');
+t('DS-433 a review whose body was not read is left as it is', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '0', p2: '2' } }), null);
 const p1p2 = reviewBody('p0=0 p1=1 p2=1', ['P1 (1)', ' src/a.ts:3  second formatter', 'P2 (1)', ' src/pager.ts:1  no consumer']);
 const p2Listed = reviewBody('p0=0 p1=0 p2=1', ['P2 (1)', ' src/pager.ts:1   no consumer outside its own story']);
 const p2Verdict = { p0: '0', p1: '0', p2: '1', deferred: '0' };
@@ -440,7 +440,7 @@ t('DS-299 AC2 a finding in the body and inline is quoted once, and the rest each
 const routeBody = reviewBody('p0=0 p1=1 p2=0', ['- **P1** `app/[id]/(shop)/page.tsx:12` cart total unrounded']);
 t('DS-299 AC2 a path holding brackets or parentheses is quoted once too', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: routeBody, comments: [{ path: 'app/[id]/(shop)/page.tsx', line: 12, body: '**P1** cart total unrounded' }] })?.fix.findings.length, 1);
 t('DS-299 AC3 inline comments that could not be read leave an inline-only review for the person', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: inlineBody, comments: null }), null);
-t('DS-299 AC4 inline comments holding only P2s are not requeued', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: inlineBody, comments: [{ path: 'src/a.ts', line: 3, body: '**P2** naming' }, { path: 'src/b.ts', line: 4, body: 'a reply, no severity' }] }), null);
+t('DS-299 AC4 inline comments holding only P2s are no finding to fix, so the review is posted again (DS-2016)', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: inlineBody, comments: [{ path: 'src/a.ts', line: 3, body: '**P2** naming' }, { path: 'src/b.ts', line: 4, body: 'a reply, no severity' }] })?.fix.unlisted, '1 P1');
 t('DS-299 inline comments are read only once a try is left', reviewFix(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'review' }] }), { pr: 702, head: HEAD, verdict: { p1: '1' }, comments: () => { throw new Error('read'); } })?.call, 'stuck');
 t('DS-299 and read when one is', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: inlineBody, comments: () => [inlineP1] })?.fix.findings.length, 1);
 
@@ -473,7 +473,45 @@ const gapTry = (n) => ({ try: n, head: `${n}`.repeat(40), kind: 'review', gaps: 
 t('issue-1758 AC2 a gap two tries quoted that the review still lists outlasted them', reviewFix(tk({ fix_tries: [gapTry(1), gapTry(2)] }), { pr: 702, head: HEAD, verdict: g1.verdict, body: g1Body }, { judgement: 'yes' })?.why,
   `review not clean after 2 fix tries (2 review): 1 gap — still open after 2 fix tries that quoted it: ${AC2}`);
 t('issue-1758 AC2 after one, it gets its second', reviewFix(tk({ fix_tries: [gapTry(1)] }), { pr: 702, head: HEAD, verdict: g1.verdict, body: g1Body }, { judgement: 'yes' })?.call, 'requeue');
-t('DS-319 a review counting a gap it does not list is left for the person', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: gapBody('p0=0 p1=0 p2=0', 1, ['### Requirement gaps', 'None.']) }, { judgement: 'yes' }), null);
+// ---- DS-2016: a review whose verdict counts what desk cannot list is posted again once, then the person's.
+// The layout of the review it was found on: its P2s in a table, its gap under a heading of its own.
+const unreadBody = gapBody('p0=0 p1=0 p2=4', 1, ['### Carried P2s', '| # | Where | What |', '| --- | --- | --- |', '| F1 | src/a.ts:12 | first |', '| F2 | src/b.ts:3 | second |', '| F3 | src/c.ts:8 | third |', '| F4 | src/d.ts:21 | fourth |', '',
+  '### Gaps and unproven premises', '- AC4: "plays on a phone" — a check for after the merge']);
+const listedBody = gapBody('p0=0 p1=0 p2=4', 0, ['### P2 (4)', '- **P2** src/a.ts:12 first', '- **P2** src/b.ts:3 second', '- **P2** src/c.ts:8 third', '- **P2** src/d.ts:21 fourth', '', '### After the merge', '- AC4 (device): play it on a phone']);
+const unreadAt = (o = {}) => ({ pr: 702, head: HEAD, verdict: { p0: '0', p1: '0', p2: '4', deferred: '0', gaps: '1' }, body: unreadBody, comments: [], ...o });
+const relist = reviewFix(tk(), unreadAt(), { judgement: 'yes' });
+t('DS-2016 AC1 it goes to one review worker, at the same head', JSON.stringify([relist?.call, relist?.fix.kind, relist?.fix.relist, relist?.fix.fresh, relist?.fix.try, relist?.fix.of, relist?.fix.head === HEAD]), '["requeue","rereview",true,true,1,1,true]');
+t('DS-2016 AC1 saying what the verdict counts', relist?.fix.what, 'review its head: its verdict there counts 4 P2, 1 gap that the review lists nowhere desk can read');
+t('DS-2016 AC1 whatever autopilot-judgement says, as the undraft call does', `${reviewFix(tk(), unreadAt())?.fix.relist} ${undraftCall(tk(), draft(unreadBody), ucfg)?.call} ${undraftCall(tk(), draft(unreadBody), judge)?.call}`, 'true findings findings');
+t('DS-2016 AC1 a head with a verdict takes it', reviewOnlyRefusal(tk({ fix: relist?.fix, verdict_heads: [{ pr: 702, head: HEAD }] })), null);
+t('DS-2016 AC1 before the diagnosis try, where the fix tries are spent', reviewFix(tk({ fix_tries: tried }), unreadAt(), { judgement: 'yes' })?.fix.relist, true);
+t('DS-2016 AC1 a gap alone, listed as None', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: gapBody('p0=0 p1=0 p2=0', 1, ['### Requirement gaps', 'None.']) }, { judgement: 'yes' })?.fix.unlisted, '1 gap');
+t('DS-2016 AC1 a P0 and a P1 of which one is listed', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p0: '1', p1: '1' }, body: p1Body, comments: [] })?.fix.unlisted, '1 of 2 P0 and P1');
+t('DS-2016 AC1 negative: a P1 its inline comments list goes to a fix worker', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: 'none here', comments: [{ path: 'src/a.ts', line: 3, body: '**P1** x' }] })?.fix.kind, 'review');
+t('DS-2016 AC1 negative: a review desk did not post is not posted again', reviewFix(tk(), unreadAt(), { relist: false }), null);
+const relisted = [{ ...relist?.fix, finished: true }];
+t('DS-2016 AC2 the review it posts goes to a fix worker, as any does', JSON.stringify([reviewFix(tk({ fix_tries: relisted }), unreadAt({ verdict: { p0: '0', p1: '0', p2: '4', gaps: '0' }, body: listedBody }), { judgement: 'yes' })?.fix].map((f) => [f?.kind, f?.findings.length, f?.try])), '[["review",4,1]]');
+t('DS-2016 AC3 a second it cannot read is the person\'s, with no other try', `${reviewFix(tk({ fix_tries: relisted }), unreadAt(), { judgement: 'yes' })} ${undraftCall(tk({ fix_tries: relisted }), draft(unreadBody), ucfg)?.call}`, 'null person');
+t('DS-2016 AC3 out of draft it is stuck, saying so', FIX_TRIES_MOD.unreadableCall(tk({ fix_tries: relisted }), unreadAt())?.why, 'its review was posted again and still lists nothing desk can read for 4 P2, 1 gap');
+t('DS-2016 AC3 a try given back unrun does not count, and a new head gets its own', `${reviewFix(tk({ fix_tries: [{ ...relisted[0], refunded: true }] }), unreadAt())?.fix.relist} ${reviewFix(tk({ fix_tries: relisted }), unreadAt({ head: 'b'.repeat(40) }))?.fix.relist}`, 'true true');
+t('DS-2016 AC4 inline comments GitHub did not give send no worker', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: 'none here', comments: () => null }), null);
+const spentUnfetched = (fix_tries, o = {}) => reviewFix(tk({ fix_tries }), { pr: 702, head: HEAD, verdict: { p1: '1' }, body: 'none here', comments: () => null, ...o });
+t('DS-2016 AC4 nor a diagnosis worker once the fix tries are spent, or where the last quoted nothing: the reason says they were not fetched', [tried, [{ try: 1, head: HEAD, kind: 'review' }]].map((x) => spentUnfetched(x)?.why === FIX_TRIES_MOD.UNFETCHED).join(), 'true,true');
+t('DS-2016 AC4 one whose body lists a P1 keeps its route, quoting it', /^review not clean after 2 fix tries.*second currency formatter/.test(spentUnfetched(tried, { verdict: { p0: '1', p1: '1' }, body: p1Body })?.why ?? ''), true);
+t('DS-2016 AC1 a deferred P2 it lists nowhere has the review posted again too', `${reviewFix(tk(), unreadAt({ verdict: { p2: '4', deferred: '1' } }))?.fix.unlisted} ${undraftCall(tk(), draft(unreadBody.replace('deferred=0 gaps=1', 'deferred=1 gaps=0')), ucfg)?.call}`, '4 P2 findings');
+t('DS-2016 AC1 and P2s beside a P1 it lists', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p1: '1', p2: '3' }, body: p1Body })?.fix.unlisted, '2 of 3 P2');
+t('DS-2016 AC3 with the fix tries spent too, it is the person\'s, with no diagnosis try and saying why', `${reviewFix(tk({ fix_tries: [...tried, ...relisted] }), unreadAt(), { judgement: 'yes' })?.why} | ${reviewFix(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'review' }, ...relisted] }), unreadAt())?.why}`,
+  Array(2).fill('its review was posted again and still lists nothing desk can read for 4 P2, 1 gap').join(' | '));
+t('DS-2016 a relist try the person withdrew is not sent again, nor read as made', `${reviewFix(tk({ fix_tries: [{ ...relisted[0], withdrawn: true }] }), unreadAt(), { judgement: 'yes' })} ${FIX_TRIES_MOD.relistedAt(tk({ fix_tries: [{ ...relisted[0], withdrawn: true }] }), HEAD)}`, 'null false');
+const relistBrief = fixBrief(tk({ fix: relist?.fix }));
+t('DS-2016 an accepted gap\'s worker takes the relisted copy of a round, never parking on the two', [relistBrief, fixBrief(tk({ fix: gapsFix({ pr: 702, head: HEAD, ready: false, answer: 'accept AC4' }) }))].every((b) => b.includes('where both print that marker, take the `-relisted` one')), true);
+t('DS-2016 its brief lifts the contract\'s rules against the post it is for', relistBrief.includes('do not hold for this post'), true);
+t('DS-2016 AC1 its brief asks for the same round again, in the layout desk reads', ['`--reverdict`', 'run no finder or refuter', '### Requirement gaps', 'Never a table row'].every((x) => relistBrief.includes(x)), true);
+t('DS-2016 AC5 and moves a gap marked for after the merge to post_merge', relistBrief.includes('lower `gaps` by one and add it to `post_merge`'), true);
+t('DS-2016 AC5 a verdict so posted, with nothing else open, leaves draft and keeps the step', JSON.stringify([undraftCall(tk(), draft(gapBody('p0=0 p1=0 p2=0', 0, ['clean']).replace('**desk-review', '<!-- desk-review:post-merge v=1 gaps=1 items=[{"gap":"AC4","needs":"device","step":"play it on a phone"}] -->\n**desk-review')), judge)?.call]), '["ready"]');
+t('DS-2016 the layout the brief asks for is read back', `${reviewFindings(listedBody, ['P2']).length} ${reviewGaps('### Requirement gaps\n- AC4: x').length}`, '4 1');
+t('DS-2016 its task posts the review again and changes no code', /Post the review of its head again with each finding and gap listed as that section says, and change no code/.test(fixTask(tk({ fix: relist?.fix }))), true);
+t('DS-2016 another review command runs again, with no results file to read', fixBrief(tk({ fix: relist?.fix }), '/other-review').includes('--reverdict'), false);
 const p1g = reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1', gaps: '1' }, body: p1Body }, { judgement: 'yes' });
 t('DS-319 a P1 and a gap go in one try, both quoted', `${p1g?.fix.what} | ${p1g?.fix.findings.length} | ${p1g?.fix.gaps}`, 'review not clean: 1 P1, 1 gap | 1 | AC3: src/csv.ts:4 no VAT column');
 t('DS-319 the terminal report\'s gaps are read, and an unverified code claim is not a gap', JSON.stringify(reviewGaps('REQUIREMENT GAPS (2, 1 unverified)  ABC-123\n AC3: "export includes VAT" — no VAT column\n AC1: "keyed per tenant" — UNVERIFIED CODE CLAIM, terminal only\n\nUNPROVEN PREMISES (1)\n src/a.ts:1 assumes retries')), JSON.stringify(['AC3: "export includes VAT" — no VAT column']));
@@ -641,6 +679,14 @@ t('PR files or a triage scope that could not be read leave the try', wideFix(per
 t('a pass that reads no scope leaves the try', wideFix(personBody(1, BROAD2), widened, { outside: undefined })?.call, 'requeue');
 const withPerson = reviewFix(tk({ fix_tries: widened }), { pr: 702, head: HEAD, verdict: { gaps: '2' }, body: personBody(2, BROAD2, PERSON_GAP) }, wideOpts());
 t('a person\'s gap beside the widened one goes to the person with the scope question', JSON.stringify(personGapsIn(withPerson?.why).map((x) => [x.startsWith("PERSON'S CALL: AC2 reads wider"), x === PERSON_GAP.slice(2)])), '[[true,false],[false,true]]');
+const wideUnread = reviewFix(tk({ fix_tries: [...widened, ...relisted] }), { pr: 702, head: HEAD, verdict: { p2: '2', deferred: '2', gaps: '2' }, body: personBody(2, BROAD2, PERSON_GAP) }, wideOpts());
+t('DS-2016 AC3 the scope question says what desk still cannot read too, each part read back', JSON.stringify([wideUnread?.call, FIX_TRIES_MOD.unreadableIn(wideUnread?.why), personGapsIn(wideUnread?.why).map((x) => x.startsWith("PERSON'S CALL: AC2 reads wider") || x === PERSON_GAP.slice(2))]), '["stuck","2 P2",[true,true]]');
+t('DS-2016 AC3 a reason with only one part reads as before', JSON.stringify([FIX_TRIES_MOD.unreadableIn(withPerson?.why), personGapsIn(FIX_TRIES_MOD.unreadableCall(tk({ fix_tries: relisted }), unreadAt())?.why)]), '[null,[]]');
+const acceptGap = `PERSON'S CALL · AC4: "plays on a phone" — only a phone shows it. Recommended: accept AC4 as built`;
+const readyStuck = (why) => tk({ state: 'done', result: { pr: 702 }, pr_status: { pr: 702, state: 'OPEN', isDraft: false, head: HEAD }, stuck: { why, act: 'settle', pr: 702, head: HEAD } });
+const unreadLead = 'its review was posted again and still lists nothing desk can read for 2 P2; ';
+t('DS-2016 AC3 a gap only the person\'s comment accepts takes their answer where desk could not read the rest', ['', unreadLead].map((x) => FIX_TRIES_MOD.gapsOnOpenPr(readyStuck(`${x}review gaps only you can settle: ${acceptGap}`))?.route).join(), 'accept,answer');
+t('DS-2016 AC3 and no gap beside it is routed to another role, as the rest is the person\'s to read', ['', unreadLead].map((x) => FIX_TRIES_MOD.routableGaps(readyStuck(`${x}review gaps only you can settle: ${PERSON_GAP.slice(2)}`)).length).join(), '1,0');
 t('a P1 beside the widened gap gets its try', reviewFix(tk({ fix_tries: widened }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1', gaps: '1' }, body: `${p1Body}\n\n### Requirement gaps\n${BROAD2}` }, wideOpts())?.call, 'requeue');
 t('the same gap still open after its two tries is a survivor, not widening', wideFix(personBody(1, `- ${BROAD1}`), [...widened, { ...widened[0], try: 2, head: 'c'.repeat(40) }])?.why.startsWith('review not clean after 2 fix tries'), true);
 t('one repeating the earlier gap\'s words at a new site is a new site, not a survivor', wideFix(personBody(1, `- ${BROAD1.replace('src/list.tsx:4', 'src/card.tsx:9')}`))?.why.startsWith("review gaps only you can settle: PERSON'S CALL: AC2"), true);
@@ -673,7 +719,7 @@ const recBeside = gapFix(personBody(2, REC_GAP, CODE_GAP), 2);
 t('DS-585 AC1 only a review that leaves nothing else open: beside a code gap the recommended gap stays the person\'s', `${JSON.stringify(recBeside?.fix.gaps)} ${recBeside?.fix.taken} ${JSON.stringify(recBeside?.fix.person_gaps)}`, `${JSON.stringify([CODE_GAP.slice(2)])} undefined ${JSON.stringify([REC_GAP.slice(2)])}`);
 const recBesideP1 = gapFix(`${p1Body}\n\n### Requirement gaps\n${REC_GAP}`, 1, [], { p0: '0', p1: '1' });
 t('DS-585 AC1 nor beside a P1', `${recBesideP1?.fix.taken} ${recBesideP1?.fix.person_gaps?.length}`, 'undefined 1');
-t('DS-585 AC1 nor beside a deferred P2', gapFix(personBody(1, REC_GAP), 1, [], { p2: '1', deferred: '1' }), null);
+t('DS-585 AC1 nor beside a deferred P2', gapFix(`${personBody(1, REC_GAP)}\n\n### P2 (1)\n- **P2** src/a.ts:3 unused, deferred`, 1, [], { p2: '1', deferred: '1' }), null);
 const noRec = personBody(2, REC_GAP, PERSON_GAP);
 t('DS-585 AC2 one gap with no recommendation: no try', gapFix(noRec, 2), null);
 t('DS-585 AC2 and the ready PR goes to the person with every gap named', JSON.stringify(gapsCall(noRec, { gaps: '2' })?.why), JSON.stringify(`review gaps only you can settle: ${REC_GAP.slice(2)}; ${PERSON_GAP.slice(2)}`));
@@ -1617,7 +1663,8 @@ t('#989 the brief says a carried finding keeps the outside reviewer\'s check red
   const ucfgPb = { ...ucfg, clean: PULLBOT_CLEAN_COUNTS };
   t('issue-1730 undraftCall: a PullBot body whose only P2 is an open item goes to a fix worker', undraftCall(tk(), draft(openOnly), ucfgPb)?.call, 'findings');
   const refutedOnly = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '> **P2 · Codex:** `src/a.ts:3` drops the row', '> **Refuted by Claude:** it does not'].join('\n');
-  t('issue-1730 undraftCall: one whose only P2 is refuted lists it nowhere, so it is the person\'s', undraftCall(tk(), draft(refutedOnly), ucfgPb)?.call !== 'findings', true);
+  t('issue-1730 undraftCall: one whose only P2 is refuted lists it nowhere, so once its review was posted again it is the person\'s', undraftCall(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), draft(refutedOnly), ucfgPb)?.call !== 'findings', true);
+  t('DS-2016 AC1 before that, it is posted again', undraftCall(tk(), draft(refutedOnly), ucfgPb)?.call, 'findings');
   t('issue-1730 AC1 a draft review fix from a PullBot body quotes only its open item', JSON.stringify(rf?.fix.findings.map((x) => x.text)), JSON.stringify(['**P2** `a11y/email-fixtures.tsx:335` the fixture skips the dark-mode variant (see `emails.a11y.ts:12`)']));
 }
 // #1249: a clean outside review that lists findings it refuted is no feedback, so no fix try goes.
