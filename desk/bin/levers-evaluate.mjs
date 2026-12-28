@@ -10,7 +10,8 @@
 //
 // The rule (lever-registry.mjs DECISION_RULE): an adopt needs the mechanism better by its registered
 // minimum with 90% probability, the cost ratio's 90% upper bound under 1.00, the time per ticket
-// ratio's (each arm's median hours from first start to merge) 90% upper bound under 1.05 and every repo guardrail
+// ratio's (each arm's median hours from first start to merge) 90% upper bound under 1.05 (or, in a repo whose
+// config §3b "Lever time test" is `balanced`, under a 90% chance that it is above 1.25) and every repo guardrail
 // within its margin, on at least the layer's minimum tickets per arm in the repo. An outcome that was due and
 // not recorded (a review round's findings, a shadow sample's, the post-merge watch's) never drops its ticket:
 // its decision line says how many each arm lacks, and an adopt, revert or settle stands only where counting each
@@ -76,7 +77,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, notDrawing, stopsArms, trialArms, trialValues, inBand } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, BALANCED_TIME, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, notDrawing, stopsArms, trialArms, trialValues, inBand } from './lever-registry.mjs';
 import { bandTest, binomialTest, boundaryOf, breakEven, sequentialTest } from './lever-sprt.mjs';
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, tripHeldFor, trialId, trialIdArms, holdbackEnd, pairAsked, pairTrial, armStops, armClears, sinceClears, ACTOR } from './levers-auto.mjs';
@@ -834,9 +835,12 @@ export function costEstimate(rows, { seed, scope, lever = null, registry = REGIS
 }
 
 // Time per ticket on against off over `rows`: the ratio of each side's median hours from first start to
-// merge, with its interval, over the tickets that have a time; the rest are counted by reason.
+// merge, with its interval, over the tickets that have a time; the rest are counted by reason. `test` is the
+// repo's §3b "Lever time test": `balanced` names itself on the estimate, which the rule reads, with the
+// probability the ratio is above its margin (`p_slower`).
 const medianHours = (rs) => quantile(rs.map((r) => r.hours), 0.5);
-export function timeEstimate(rows, { seed, scope }) {
+export function timeEstimate(rows, { seed, scope, test = 'current' }) {
+  const balanced = test === 'balanced';
   const excluded = {};
   const timed = [];
   for (const r of rows) {
@@ -849,10 +853,11 @@ export function timeEstimate(rows, { seed, scope }) {
     const off = medianHours(rs.filter((r) => !r.on));
     return on == null || off == null || off <= 0 ? null : on / off;
   };
-  const iv = interval(bootstrap(strata(timed), ratio, { random: seededRandom(seedOf(seed)) }));
+  const iv = interval(bootstrap(strata(timed), ratio, { random: seededRandom(seedOf(seed)) }), (x) => x > BALANCED_TIME.slower_ratio);
   const median = (on) => r4(medianHours(timed.filter((r) => r.on === on)));
   return {
-    ratio: r4(ratio(timed)), lo90: r4(iv.lo90), hi90: r4(iv.hi90), margin: DECISION_RULE.time_ratio_max,
+    ratio: r4(ratio(timed)), lo90: r4(iv.lo90), hi90: r4(iv.hi90), margin: balanced ? BALANCED_TIME.slower_ratio : DECISION_RULE.time_ratio_max,
+    ...(balanced ? { test, p_slower: r4(iv.p) } : {}),
     hours: { on: median(true), off: median(false) }, n: { ...counts(timed), excluded }, scope,
   };
 }
@@ -1098,11 +1103,16 @@ function ruled({ state, n, minN, maxN, mechanism, cost, time = null, guardrails,
   if (pair) { /* no mechanism of its own */ } else if (mechanism.min_benefit == null) unmet.push(`${mechanism.metric} has no registered minimum`);
   else if (!(mechanism.p_benefit >= R.probability)) unmet.push(`${mechanism.metric} ${pct(mechanism.est)} (90%: ${pct(mechanism.lo90)} to ${pct(mechanism.hi90)}) is ${pct(mechanism.min_benefit)} or better with only ${Math.round((mechanism.p_benefit ?? 0) * 100)}% probability${probability !== DECISION_RULE.probability ? `, under the ${Math.round(probability * 1000) / 10}% each of its values needs` : ''}`);
   if (!(Number.isFinite(cost.hi90) && cost.hi90 < R.cost_ratio_max)) unmet.push(`cost ratio ${x2(cost.ratio)} (90%: ${x2(cost.lo90)} to ${x2(cost.hi90)}) does not rule out ${x2(R.cost_ratio_max)}`);
-  // Kept only if no slower: a cheaper lever that cannot rule out slower tickets holds.
+  // Kept only if no slower: a cheaper lever that cannot rule out slower tickets holds. On the balanced test it
+  // holds only where its tickets are likely slower than the margin, or the ratio has no figure to judge.
+  const balanced = time?.test === 'balanced';
+  const likely = balanced ? `${x2(BALANCED_TIME.slower_ratio)} with ${time.p_slower == null ? NO_FIGURE : `${Math.round(time.p_slower * 1000) / 10}% probability`}` : null;
   const timedSmaller = time ? Math.min(time.n?.on ?? 0, time.n?.off ?? 0) : 0;
   if (!time) unmet.push('time per ticket is not recorded, so desk cannot rule out slower tickets');
   else if (timedSmaller < minN) unmet.push(`time per ticket has ${timedSmaller} of ${minN} timed tickets in the smaller arm, so desk cannot rule out slower tickets`);
-  else if (!(Number.isFinite(time.hi90) && time.hi90 < R.time_ratio_max)) unmet.push(`time per ticket ratio ${x2(time.ratio)} (90%: ${x2(time.lo90)} to ${x2(time.hi90)}; median ${hrs(time.hours?.on)} on, ${hrs(time.hours?.off)} off) does not rule out ${x2(R.time_ratio_max)} slower`);
+  else if (balanced) {
+    if (!(Number.isFinite(time.p_slower) && time.p_slower < BALANCED_TIME.probability)) unmet.push(`time per ticket ratio ${x2(time.ratio)} (90%: ${x2(time.lo90)} to ${x2(time.hi90)}; median ${hrs(time.hours?.on)} on, ${hrs(time.hours?.off)} off) is above ${likely}`);
+  } else if (!(Number.isFinite(time.hi90) && time.hi90 < R.time_ratio_max)) unmet.push(`time per ticket ratio ${x2(time.ratio)} (90%: ${x2(time.lo90)} to ${x2(time.hi90)}; median ${hrs(time.hours?.on)} on, ${hrs(time.hours?.off)} off) does not rule out ${x2(R.time_ratio_max)} slower`);
   const notOk = guardrails.filter((g) => !['ok', 'not_applicable'].includes(g.status));
   if (notOk.length) unmet.push(`guardrails not within margin: ${notOk.map((g) => `${g.name} ${noFigure(g) ? `has ${NO_FIGURE}` : g.status}`).join(', ')}`);
   const noAudit = !!audits && !(audits.recorded > 0);
@@ -1120,7 +1130,7 @@ function ruled({ state, n, minN, maxN, mechanism, cost, time = null, guardrails,
   }
   if (!unmet.length) {
     const effect = pair ? 'the pair against the kept set' : `${mechanism.metric} ${pct(mechanism.est)} (90%: ${pct(mechanism.lo90)} to ${pct(mechanism.hi90)}) beat the ${pct(mechanism.min_benefit)} minimum`;
-    const why = `${effect}; cost ratio ${x2(cost.ratio)} (${x2(cost.lo90)} to ${x2(cost.hi90)}) under ${x2(R.cost_ratio_max)}; time per ticket ratio ${x2(time.ratio)} (${x2(time.lo90)} to ${x2(time.hi90)}) under ${x2(R.time_ratio_max)}; ${guardrails.length} guardrails within margin${audits ? `; ${audits.recorded} blind audit(s) recorded` : ''}${shadowRounds ? `; ${shadowRounds.have} review rounds run in shadow` : ''}; ${sample}`;
+    const why = `${effect}; cost ratio ${x2(cost.ratio)} (${x2(cost.lo90)} to ${x2(cost.hi90)}) under ${x2(R.cost_ratio_max)}; time per ticket ratio ${x2(time.ratio)} (${x2(time.lo90)} to ${x2(time.hi90)}) ${balanced ? `above ${likely}` : `under ${x2(R.time_ratio_max)}`}; ${guardrails.length} guardrails within margin${audits ? `; ${audits.recorded} blind audit(s) recorded` : ''}${shadowRounds ? `; ${shadowRounds.have} review rounds run in shadow` : ''}; ${sample}`;
     if (cooling) return hold('change_cooldown', `every adopt condition holds, but it changed state less than ${R.cooldown_days} days ago`, `the ${R.cooldown_days}-day wait to pass`);
     return { decision: 'adopt', to: 'adopted', reason_code: 'adopt_all_conditions', reason: why, next: next(null) };
   }
@@ -1190,7 +1200,8 @@ function openWorkerTrial(r, registry) {
 }
 
 // Evaluates every `auto` repo in `repos` and returns what it wrote. Each repo is { slug, name, state,
-// states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever] (its row's `trial:` names), rows, batches }: its per-ticket rows (phase0-report
+// states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever] (its row's `trial:` names), timeTest: its §3b
+// "Lever time test" (unset is `current`), rows, batches }: its per-ticket rows (phase0-report
 // perTicket) and its batches' state folders. Writes nothing for a repo already evaluated `today`.
 //   -> { day, rows: [eval row], events: [event], pooled: [pooled row] }
 export function evaluate({
@@ -1240,11 +1251,14 @@ export function evaluate({
     const rows = trials.flatMap((p) => p.rows.filter((x) => !x.excluded && weighable(registry[lever])(x)));
     const rated = trials.flatMap((p) => p.rows.filter((x) => x.rated));
     const seed = `${today}|${lever}|pooled`;
+    // Each repo judges the pooled time on its own test, so a balanced one adds that estimate beside the other.
+    const balanced = trials.some((p) => p.r.timeTest === 'balanced');
     const pooled = (rs, rd, sd) => ({
       n: sampleOf(rs, rd),
       mechanism: mechanismEstimate(rs, lever, { seed: `${sd}|mechanism`, scope: 'pooled', registry }),
       cost: costEstimate(merged(rs), { seed: `${sd}|cost`, scope: 'pooled', lever, registry }),
       time: timeEstimate(rs, { seed: `${sd}|time`, scope: 'pooled' }),
+      ...(balanced ? { time_balanced: timeEstimate(rs, { seed: `${sd}|time`, scope: 'pooled', test: 'balanced' }) } : {}),
     });
     const reg = registry[lever];
     // A valued lever pools each value a repo's trial drew against its baseline.
@@ -1294,7 +1308,7 @@ export function evaluate({
         missing: missingCases(rd, { ...guardOpts, seed: sd, accepts: ac }),
         mechanism: pl ? pl.mechanism : mechanismEstimate(rs, lever, { seed: `${sd}|mechanism`, scope: 'repo', registry }),
         cost: pl ? pl.cost : costEstimate(merged(rs), { seed: `${sd}|cost`, scope: 'repo', lever, registry }),
-        time: pl ? pl.time : timeEstimate(rs, { seed: `${sd}|time`, scope: 'repo' }),
+        time: pl ? (r.timeTest === 'balanced' ? pl.time_balanced : pl.time) : timeEstimate(rs, { seed: `${sd}|time`, scope: 'repo', test: r.timeTest }),
         guardrails: guardrailEstimates(rd, { ...guardOpts, seed: sd, accepts: ac }),
         n: { ...sampleOf(rs, rd), pooled_on: (pl?.n ?? sampleOf(rs, rd)).on, pooled_off: (pl?.n ?? sampleOf(rs, rd)).off, excluded: excludedCounts(p.rows) },
         // The review rounds the arm ran in shadow, over every ticket of it whose outcome is in.
@@ -1530,7 +1544,7 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
   const used = rows.filter((x) => !x.excluded);
   const rated = rows.filter((x) => x.rated);
   const cost = costEstimate(merged(used), { seed: `${evalId}|cost`, scope: 'repo', registry });
-  const time = timeEstimate(used, { seed: `${evalId}|time`, scope: 'repo' });
+  const time = timeEstimate(used, { seed: `${evalId}|time`, scope: 'repo', test: r.timeTest });
   const paired = pt.levers.map((l) => registry[l]).filter(Boolean);
   const names = [...new Set(paired.flatMap((l) => Object.keys(l.guardrails ?? GUARDRAILS)))];
   const guardOpts = { seed: evalId, minN, names: names.length ? names : Object.keys(GUARDRAILS), lever: paired, accepts: drew.filter((x) => x.accepts) };
@@ -1802,7 +1816,9 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
     try { items = E.repoConfigValues(c.slug, 'levers', configRoot); } catch { /* read as off */ }
     // A lever whose trial names arms it does not have reads as off.
     const t = trialArms({ states: E.rowStates(items), trial: E.rowTrial(items), arms: E.rowArms(items) });
-    return { ...c, states: t.states, trial: t.trial, arms: t.arms };
+    let timeTest = 'current';
+    try { timeTest = String(E.repoConfigValue(c.slug, 'lever-time-test', configRoot) ?? '').trim().toLowerCase() === 'balanced' ? 'balanced' : 'current'; } catch { /* read as current */ }
+    return { ...c, states: t.states, trial: t.trial, arms: t.arms, timeTest };
   }).filter((c) => Object.values(c.states).includes('auto'));
   if (!repos.length) return { status: 'none', line: null };
   const lock = join(leversDir(root), 'evaluate.lock.d');
@@ -1814,7 +1830,7 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
     const full = repos.map((c) => {
       const state = join(root, c.slug);
       const { rows, batches } = rowsFor({ slug: c.slug, ghRepo: c.ghRepo, now, calls });
-      return { slug: c.slug, ghRepo: c.ghRepo ?? null, name: (c.ghRepo ?? c.slug).split('/').pop(), state, states: c.states, trial: c.trial, arms: c.arms, rows, batches };
+      return { slug: c.slug, ghRepo: c.ghRepo ?? null, name: (c.ghRepo ?? c.slug).split('/').pop(), state, states: c.states, trial: c.trial, arms: c.arms, timeTest: c.timeTest, rows, batches };
     });
     const w = evaluate({ repos: full, now, tz, root });
     const changes = w.events.filter((e) => e.kind === 'transition').map((e) => `${e.lever} ${e.from} → ${e.to} in ${e.repo}`);
