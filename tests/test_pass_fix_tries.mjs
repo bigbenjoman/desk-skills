@@ -4,6 +4,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideConflictReads, decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
+import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
 import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { actCodes, coded } from './act_codes.mjs';
@@ -1257,9 +1258,9 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2073 AC3 the account the gate\'s line names has a clean verdict at the head: no review try, the check is to be re-run',
     j([passedCall([NAMED], [theirs, cleanOne])].map((c) => [c?.call, c?.why?.includes(`${BOT}'s latest verdict at its head ${HEAD.slice(0, 9)} lists no finding, deferral or gap: re-run the check`)])), j([['stuck', true]]));
   t('DS-2073 AC3 nor where §4 Gate reviewers names it', passedCall([early], [cleanOne], { more: { gateReviewers: BOT } })?.call, 'stuck');
-  const verdictCall = (reviews, { t: tt = tk(), fb = {}, checks = [red(GATE, '9')], stateChecks = [{ name: GATE, kind: 'verdict' }], gateReviewers = BOT } = {}) => callOf(drive(snap([[tt, pr([ok('tests'), ...checks])]], { ...cfg, stateChecks, gateReviewers }), {
+  const verdictCall = (reviews, { t: tt = tk(), fb = {}, checks = [red(GATE, '9')], stateChecks = [{ name: GATE, kind: 'verdict' }], gateReviewers = BOT, accepted = () => [], more = {} } = {}) => callOf(drive(snap([[tt, pr([ok('tests'), ...checks])]], { ...cfg, stateChecks, gateReviewers, ...more }), {
     feedback: { decision: null, head: HEAD, verdict: null, review: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: reviews } } } } }, ...fb },
-    reads: () => reads({ ctx: { ...cfg.gate, stateChecks }, reads: { comments: () => [] } }) }));
+    reads: () => reads({ ctx: { ...cfg.gate, stateChecks }, reads: { comments: () => [], accepted } }) }));
   t('DS-2073 AC3 nor on a gate that reads the verdict alone', verdictCall([cleanOne])?.call, 'stuck');
   const quoted = [passedCall([NAMED], [theirs]), verdictCall([theirs])];
   t('DS-2073 AC5 where that account\'s verdict has a finding, the fix try quotes it, on either kind of gate',
@@ -1384,6 +1385,25 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2073 AC5 a try for a late post or an open thread quotes it too', j(besideIt.map((c) => holds(c, 'only the person can settle it'))), j([['requeue', 'instruction', true, false], ['requeue', 'feedback', true, false]]));
   const spentMixed = anyVerdict([ownThree], { fb: ownOf(ownThree), t: tk({ fix_tries: spentTries.fix_tries.filter((x) => x.kind === 'review') }) });
   t('DS-2073 AC5 and so does the diagnosis try once the review tries are spent', j(holds(spentMixed, 'names the wrong row', 'the retry cap is left')), j(['requeue', 'diagnosis', true, false]));
+  // A gap the person accepted on the PR, which the quoted body still lists.
+  const AC3 = 'AC3: "c" — src/c.ts:1 lacks it', SETTLED = `there is nothing to change for them, whatever it says of them:\n\n- Accepted: ${AC3}`;
+  const ownWith = (counts, lines) => review('ben', counts, [...lines, '### Requirement gaps', `- ${AC3}`], { at: 2 });
+  const accepting3 = (r, o = {}) => anyVerdict([r], { accepted: () => [AC3], ...o, fb: { ...ownOf(r), ...o.fb } });
+  // [kind, gaps sent, gaps accepted], and whether each briefing names the gap as accepted below the quoted body.
+  const settledIn = (c, quote = `> - ${AC3}`) => [c?.fix?.kind, c?.fix?.gaps ?? null, c?.fix?.accepted ?? null, ...[briefOf(c), cloudFixMsg({ pr: 697, branch: 'b', fix: c?.fix ?? {} })].map((b) => b.includes(quote) && b.indexOf(SETTLED) > b.indexOf(quote))];
+  const p1Gap = ownWith({ p1: 1, gaps: 1 }, ['### P1 (1)', '- `src/b.ts:9` drops the row']);
+  const p1Accepted = accepting3(p1Gap);
+  t('DS-2073 a P1 beside a gap the person accepted: the try is for the P1, and the local and the cloud briefing name the gap as accepted after the quoted review',
+    j([settledIn(p1Accepted), p1Accepted?.fix?.findings?.length, holds(p1Accepted, 'drops the row', ABOVE)]), j([['review', null, [AC3], true, true], 1, ['requeue', 'review', true, false]]));
+  t('DS-2073 with no acceptance the gap is worked, and nothing is named as accepted', j([accepting3(p1Gap, { accepted: () => [] })].map((c) => [c?.fix?.gaps, c?.fix?.accepted ?? null, briefOf(c).includes('- Accepted:')])), j([[[AC3], null, false]]));
+  const gapAlone = ownWith({ gaps: 1 }, []), no = { more: { judgement: 'no' } };
+  t('DS-2073 a try for an open thread or a late post names it too', j([{ left: [openThread] }, { late: [lateP1] }].map((fb) => settledIn(accepting3(gapAlone, { ...no, fb })).slice(0, 4))), j([['feedback', null, [AC3], true], ['instruction', null, [AC3], true]]));
+  t('DS-2073 and so does the diagnosis try', j(settledIn(accepting3(p1Gap, { t: tk({ fix_tries: spentTries.fix_tries.filter((x) => x.kind === 'review') }) })).slice(0, 4)), j(['diagnosis', null, [AC3], true]));
+  const deferredGap = deferredIn(ownWith({ gaps: 1 }, ['Deferred: the retry cap is left for a later change'])), asThread = accepting3(deferredGap, no);
+  t('DS-2073 and a try whose body is quoted as its feedback', j([settledIn(asThread, AC3), asThread?.fix?.gate_verdicts ?? null]), j([['feedback', null, [AC3], true, true], null]));
+  let asked = 0;
+  accepting3(ownThree, { accepted: () => { asked++; return []; } });
+  t('DS-2073 the acceptances are not read where no quoted body lists a gap', asked, 0);
   // A body of markers and headings alone has nothing to quote.
   const empties = [callOf(run([FINDING], [mine, bare(BOT)])), verdictCall([bare(BOT)]), passedCall([UNCLEAN('p2=1')], [bare(BOT)])];
   t('DS-2073 AC5 an empty body stays with the person, on each gate', j(empties.map((c) => [c?.call, c?.why?.includes(`${BOT}'s review at the head lists nothing a fix worker may take`)])), j(Array(3).fill(['stuck', true])));

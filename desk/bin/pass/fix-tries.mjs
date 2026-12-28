@@ -43,7 +43,8 @@
 //   human-seen {key, pr}                -> whether anyone but the user's handle, and not a bot, reviewed or commented on it
 //   reads {key, dirty, dirtyFiles}      -> the reads fix-tries.mjs's calls make, each run only when called: fixCall's
 //                                          ctx, with baseMerge, moves() (the head against the base, read afresh),
-//                                          comments(id) (a review's inline comments), atHead(payload, carry, scope)
+//                                          comments(id) (a review's inline comments), accepted() (the gaps
+//                                          the person accepted on the PR since it: acceptedGaps), atHead(payload, carry, scope)
 //                                          and verdict(payload, carry, scope) (the verdict at the head, read
 //                                          whether or not anything waits on it: mergeOnlyOf)
 //   feedback {key, pr, fresh?}          -> the PR's review threads (review-threads.mjs readThreads, with its payload), or null;
@@ -581,7 +582,7 @@ function* heldTry(t, p, s) {
   const review = atHead ? fb.gateReview ?? fb.review : null;
   const findings = function* (f, r) {
     const gate = r === f.gateReview, gates = quotable(t, p, s, f);
-    return quoteVerdicts((yield* findingsFix(t, p, s, { ...f, review: r }, reads, gate, gate || gates.some((x) => x.own))) ?? reviewLeft(t, p, s, r, reads, gate), gates);
+    return quoteVerdicts((yield* findingsFix(t, p, s, { ...f, review: r }, reads, gate, gate || gates.some((x) => x.own))) ?? reviewLeft(t, p, s, r, reads, gate), gates, reads.accepted);
   };
   // The verdict the red gate reads goes the way it does on a PR the check does not hold: its P2s and
   // deferrals too, so its try quotes all of it.
@@ -705,7 +706,7 @@ function* gateReviewCall(t, p, s, fb, reads, of, gate, review) {
   const left = fix ? null : reviewLeft(t, p, s, review, reads, outside);
   const said = fix || (left && !leavesWork(review)) ? null : bodyFix(t, p, s, reads, gate, review, !outside);
   const call = fix ?? (said?.call === 'requeue' ? said : left ?? said);
-  return quoteVerdicts(outside ? outsideGaps(call, gate, review) : call, [{ name: gate.name, review }]);
+  return quoteVerdicts(outside ? outsideGaps(call, gate, review) : call, [{ name: gate.name, review }], reads.accepted);
 }
 // Whether a review's verdict leaves more than requirement gaps: a finding or a deferral.
 const leavesWork = ({ verdict: v }) => ['p0', 'p1', 'p2', 'deferred'].some((k) => Number(v?.[k]) > 0);
@@ -729,7 +730,7 @@ function* gateVerdictCall(t, p, s, fb, reads) {
   if (!open) return { call: null, passed, review: null };
   const call = (yield* gateReviewCall(t, p, s, fb, reads, of, open, open.review)) ?? unfetched(open.review, reads)
     ?? (open.counted ? null : countedStuck(open, open.review));
-  return { call: quoteVerdicts(call, quote), passed: null, review: open.review };
+  return { call: quoteVerdicts(call, quote, reads.accepted), passed: null, review: open.review };
 }
 // The red review gates of PR `p` whose verdict at the head leaves something open, for a try to quote
 // (reviewerVerdicts' `quote`).
@@ -748,7 +749,7 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
   if (!fb) { yield out(`fix tries: PR #${n} (${t.key}): its review threads could not be read; the next pass tries again`); return null; }
   if (fb.head !== p.head) return null;
   const gates = quotable(t, p, s, fb);
-  return quoteVerdicts(yield* feedbackRoute(t, p, s, fb, gates, waived, reads, settled), gates);
+  return quoteVerdicts(yield* feedbackRoute(t, p, s, fb, gates, waived, reads, settled), gates, reads.accepted);
 }
 // The route feedbackCall picks off `fb`. `gates`: quotable's.
 function* feedbackRoute(t, p, s, fb, gates, waived, reads, settled) {

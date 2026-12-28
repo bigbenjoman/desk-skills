@@ -3070,27 +3070,36 @@ export function workableWords(body) {
 // (counted-gate.mjs reviewerVerdicts' `quote`). A try for something other than a review (another red check, a
 // conflict, an approval for protected files), a review try, one that quotes an outside reviewer's body already
 // (`external`), a verdict carried already and a body with no words are left as they are.
+// `said` returns the gaps of desk's own review the person accepted on the PR since it (acceptedGaps): those a
+// quoted body still lists go on the try as `accepted`. It is called only where a body quoted here lists a gap.
 const QUOTES_VERDICT = new Set(['review', 'feedback', 'diagnosis', 'instruction']);
-export function quoteVerdicts(call, gates) {
+export function quoteVerdicts(call, gates, said) {
   const f = call?.fix;
   if (call?.call !== 'requeue' || !QUOTES_VERDICT.has(f?.kind) || f.external) return call;
-  const kept = [...(f.gate_verdicts ?? [])];
-  const has = (r) => kept.some((x) => x.id === r.id && x.login === r.login) || (f.threads ?? []).some((x) => x.whole && BODY_LABEL.exec(x.text)?.[1] === r.login);
+  const kept = [...(f.gate_verdicts ?? [])], listed = [];
   for (const { name, review } of gates) {
     const text = bodyWords(review.body);
-    if (!text || has(review)) continue;
+    if (!text || kept.some((x) => x.id === review.id && x.login === review.login)) continue;
+    listed.push(...reviewGaps(review.body));
+    if ((f.threads ?? []).some((x) => x.whole && BODY_LABEL.exec(x.text)?.[1] === review.login)) continue;
     kept.push({ check: name, login: review.login, id: review.id, text: text.length > BODY_TEXT_MAX ? cutText(text, BODY_TEXT_MAX) : text, ...(text.length > BODY_TEXT_MAX ? { cut: true } : {}) });
   }
-  return kept.length ? { ...call, fix: { ...f, gate_verdicts: kept } } : call;
+  const theirs = listed.length ? said?.() ?? [] : [];
+  const accepted = [...new Set([...(f.accepted ?? []), ...listed.filter((g) => theirs.includes(g))])];
+  return kept.length || accepted.length ? { ...call, fix: { ...f, ...(kept.length ? { gate_verdicts: kept } : {}), ...(accepted.length ? { accepted } : {}) } } : call;
 }
-// Those verdicts as every fix brief words them (fixBrief, and cloud-worker.mjs fixAsks); [] with none. The
-// brief's own word on a gap it lists (`gaps`, `taken`, `person_gaps`) stands over the tag the body gives it.
+// Those verdicts as every fix brief words them (fixBrief, and cloud-worker.mjs fixAsks), then the gaps in them
+// the person accepted; [] with neither. The brief's own word on a gap it lists (`accepted`, `gaps`, `taken`,
+// `person_gaps`) stands over what the body says of it.
 export function gateVerdictLines(f) {
   const all = f?.gate_verdicts ?? [];
-  return !all.length ? [] : [...all.flatMap((x) => ['', `Its "${x.check}" check is red, and reads ${x.login}'s review of this head. That review in full:`, '', ...x.text.split(/\r?\n/).map((l) => `> ${l}`),
-    ...(x.cut ? ['', `That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`] : [])]), '',
+  // On a gaps fix `accepted` is the link to the person's comment (acceptedFix), not a list.
+  const accepted = Array.isArray(f?.accepted) ? f.accepted : [];
+  const settled = accepted.length ? ['', 'The person accepted these requirement gaps on the PR since that review, so there is nothing to change for them, whatever it says of them:', '', ...accepted.map((g) => `- Accepted: ${g}`)] : [];
+  return !all.length ? settled : [...all.flatMap((x) => ['', `Its "${x.check}" check is red, and reads ${x.login}'s review of this head. That review in full:`, '', ...x.text.split(/\r?\n/).map((l) => `> ${l}`),
+    ...(x.cut ? ['', `That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`] : [])]), ...settled, '',
   'Work all it leaves open in this try, beside anything listed above: each P0, P1 and P2 finding, each deferral and each gap, whatever form it lists them in. Leave a finding it marks refuted or done. ' +
-    (f.gaps?.length || f.taken?.length || f.person_gaps?.length ? "A gap listed above is handled as said there, whether or not that review tags it PERSON'S CALL. Any other gap" : 'A gap') +
+    (accepted.length || f.gaps?.length || f.taken?.length || f.person_gaps?.length ? "A gap listed above is handled as said there, whether or not that review tags it PERSON'S CALL. Any other gap" : 'A gap') +
     " it tags PERSON'S CALL is the person's, and so is any other gap where config §3 autopilot-judgement is not yes: change nothing for those."];
 }
 // The feedback try for what `review` ({ login, body }), the verdict at the head that the red check `check`
