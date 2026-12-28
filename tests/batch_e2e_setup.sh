@@ -33,7 +33,7 @@ git init -q --bare "$T/origin.git"
 git init -q -b main "$T/repo"; git -C "$T/repo" commit -q --allow-empty -m init
 git -C "$T/repo" remote add origin "$T/origin.git"; git -C "$T/repo" push -q origin main
 # config [<Worker models row value>]: no value leaves the row out, which reads as `default`. $SLICE, when
-# set, is the Promotion slice size row. $AUTHOR is the §1 Git author name / email cell.
+# set, is the Promotion slice size row, and $ROUTE_HOLD the Hold a refused route row. $AUTHOR is the §1 Git author name / email cell.
 AUTHOR='`Pat Tester <pat@example.com>` (from recent commits)'
 # The suites that source this file pass config its argument, which shellcheck cannot see from here.
 # shellcheck disable=SC2120
@@ -41,6 +41,8 @@ config(){ local models="" slice=""; [ -n "${1:-}" ] && models="| Worker models |
   [ -n "${SLICE:-}" ] && slice="| Promotion slice size (children) | \`8\` | \`$SLICE\` |"
   [ -n "$slice" ] && models="${models:+$models
 }$slice"
+  [ -n "${ROUTE_HOLD:-}" ] && models="${models:+$models
+}| Hold a refused route | \`on\` | \`$ROUTE_HOLD\` |"
 cat > "$T/config.md" <<EOF
 ## 0. Repo
 | Field | Value |

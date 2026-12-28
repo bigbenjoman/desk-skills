@@ -9,6 +9,7 @@ import {
   mergeMethodOf,
 } from '../merge-landed.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
+import { ROUTE_HELD, heldStart } from './route-holds-run.mjs';
 import {
   limitPreflight,
   preflight,
@@ -51,13 +52,15 @@ export async function spawnAudit(ctx, { key, item, sha, model, task, brief, what
   const limited = limitPreflight(ctx, key, first, (vars) => {
     checkedEnv = { ...baseEnv, ...reviewVars(vars) };
     return preflight(ctx, key, wt, checkedEnv);
-  });
+  }, baseEnv.AUTOPILOT_MODEL);
   const { pre, wait } = limited;
   const pick = reviewOf(ctx, limited.pick);
   const workerEnv = { ...baseEnv, ...pick.vars, AUTOPILOT_MODEL: checkedEnv?.AUTOPILOT_MODEL };
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session, reservation: memLeases.get(key) });
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
-  if (wait) { ended('usage_limit'); return { wait: 'window_tight', why: wait, preflight_usd }; }
+  if (wait) { ended('usage_limit'); return { wait: limited.route ? 'route' : 'window_tight', why: wait, preflight_usd }; }
+  // Its route held (route-holds-run.mjs), it waits untried, here and at its spawn.
+  if (pre.failure && await heldStart(ctx, key, pre.failure, workerEnv, { on: pick })) { ended('preflight_failed'); logPreflight(key, pre.cost); return { wait: 'route', why: ROUTE_HELD, preflight_usd }; }
   if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); logPreflight(key, pre.cost); return { wait: 'environment outage', why: 'claude cannot start on this computer (an environment outage)', preflight_usd }; }
   if (pre.failure) { ended('preflight_failed'); logPreflight(key, pre.cost); return { error: `preflight failed — ${pre.failure.split('\n')[0]}`, preflight_usd }; }
   const memWhy = ctx.memHeld(key);
@@ -72,6 +75,7 @@ export async function spawnAudit(ctx, { key, item, sha, model, task, brief, what
   });
   const refused = ctx.spawnRefusal(spawned.out);
   ended(refused ? 'spawn_refused' : 'spawned', sid);
+  if (refused && await heldStart(ctx, key, refused, workerEnv, { on: pick })) return { wait: 'route', why: ROUTE_HELD, preflight_usd };
   if (refused) return { error: refused, preflight_usd };
   ctx.leaseToWorker(key, port, spawned.out);
   // It takes a slot, as a ticket worker does, so a promotion check try later this pass counts it.
