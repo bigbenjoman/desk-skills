@@ -163,6 +163,17 @@ export function workerHold(env, route = configuredRoute(), modelOf = nativeModel
   const others = [...(starts ? [movedRoute] : []), ...(later || env.AUTOPILOT_PREFLIGHT ? [recordedRoute, approvedRoute] : [])];
   return others.some((of) => { const r = of(route, ticket); return r && !routeHold(env, r, modelOf); }) ? null : hold;
 }
+// workerHold's answer for `ticket`'s start with `env`, on the route configured now, naming what it asked for.
+export function policyRefusal(env, ticket = null) {
+  const why = workerHold(env, configuredRoute(), nativeModel, ticket);
+  if (!why) return null;
+  const asked = env.AUTOPILOT_GO_KEY ? `; it asked for ${env.AUTOPILOT_MODEL} with the key file ${env.AUTOPILOT_GO_KEY}` : '';
+  const model = !env.AUTOPILOT_CODEX_HOME && !env.AUTOPILOT_GO_KEY && [
+    ['worker', env.AUTOPILOT_MODEL], ['finder', env.AUTOPILOT_FINDER_MODEL],
+    ['finder', env.AUTOPILOT_FINDER_DRAWN], ['text', env.AUTOPILOT_TEXT_MODEL],
+  ].find(([, value]) => value && !claudeModel(value));
+  return why + asked + (model ? `; Worker models names ${model[0]}=${JSON.stringify(model[1])}` : '');
+}
 // Why a start was refused before any worker ran, from its output, without its FAIL mark: this check's hold, or
 // spawn-worker.sh's endpoint refusal (worker-endpoint.mjs deny), as where config §3 no longer names the model,
 // or the endpoint's refusal of the preflight's own claude (runWorker), as where the key was refused since the
@@ -290,15 +301,9 @@ export function routeGuard(env) {
 
 // spawn-worker.sh passes its own arguments, so the first is the ticket (desk-env.mjs has taken --batch).
 if (import.meta.main) {
-  const why = workerHold(process.env, configuredRoute(), nativeModel, process.argv[2] ?? null);
+  const why = policyRefusal(process.env, process.argv[2] ?? null);
   if (why) {
-    const env = process.env;
-    const asked = env.AUTOPILOT_GO_KEY ? `; it asked for ${env.AUTOPILOT_MODEL} with the key file ${env.AUTOPILOT_GO_KEY}` : '';
-    const model = !env.AUTOPILOT_CODEX_HOME && !env.AUTOPILOT_GO_KEY && [
-      ['worker', env.AUTOPILOT_MODEL], ['finder', env.AUTOPILOT_FINDER_MODEL],
-      ['finder', env.AUTOPILOT_FINDER_DRAWN], ['text', env.AUTOPILOT_TEXT_MODEL],
-    ].find(([, value]) => value && !claudeModel(value));
-    console.error('FAIL: ' + why + asked + (model ? `; Worker models names ${model[0]}=${JSON.stringify(model[1])}` : ''));
+    console.error('FAIL: ' + why);
     process.exitCode = 1;
   }
   // On a Claude login, the family: the CLI runs its newest model whatever version the row names.

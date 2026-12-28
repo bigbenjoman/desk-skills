@@ -12,5 +12,6 @@ desk/bin/lever-stats.mjs
 desk/bin/lever-time-replay.mjs
 desk/bin/levers-auto.mjs
 desk/bin/levers-evaluate.mjs
+desk/bin/levers-replay.mjs
 desk/bin/levers-trips.mjs
 desk/bin/phase0-report.mjs
