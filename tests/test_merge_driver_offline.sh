@@ -61,6 +61,35 @@ check "DS-1213 AC3: an ordinary PR with the same check queued on the offline run
 check "DS-1213 AC2: the loop keeps the runner once, by its labels, with the run queued on it" \
   'jq -e --arg v "$VERA" --arg s "$OLD" ".runners | length == 1 and .[0].labels == \"self-hosted, vera\" and .[0].since == \$s and .[0].runs == [{pr: 1302, check: \$v, runId: \"9321\", since: \$s}]" "$T/state/offline-runners.json" >/dev/null'
 
+# ---- DS-2012 AC1, AC2: the health check itself finds the vera runner offline, and no required check needs it --
+# health.mjs runs on this suite's config with a gh of its own, and the driver reads the runner.json it
+# writes: a second green PR with no job on that runner merges, and the one waiting on it alone is held.
+mkdir -p "$T/health-gh"
+cat > "$T/health-gh/gh" <<EOF
+#!/bin/sh
+case "\$*" in
+  *runs/9321/jobs*) echo '{"jobs":[{"name":"$VERA","status":"queued","labels":["self-hosted","vera"],"created_at":"$OLD"}]}' ;;
+  *status=queued*) echo '{"workflow_runs":[{"id":9321,"name":"CI","path":".github/workflows/ci.yml","head_sha":"$SHAN","pull_requests":[{"number":1302}],"created_at":"$OLD"}]}' ;;
+  *actions/runs*) echo '{"workflow_runs":[]}' ;;
+  *actions/runners*) echo '{"runners":[{"name":"vera-1","status":"offline","labels":[{"name":"self-hosted"},{"name":"vera"}]}]}' ;;
+  *contents/.github/workflows/ci.yml*) printf 'on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n  vera:\n    name: $VERA\n    runs-on: [self-hosted, vera]\n' ;;
+  *contents/.github/workflows*) echo '89abcdef0123456789abcdef0123456789abcdef .github/workflows/ci.yml' ;;
+  *) echo '{}' ;;
+esac
+EOF
+# No other check of health's reaches a real program: each answers as signed out or not running.
+for c in claude codex docker desk-jira osascript notify-send; do printf '#!/bin/sh\nexit 1\n' > "$T/health-gh/$c"; done
+chmod +x "$T/health-gh/"*; rm -f "$T/state/runner.json"
+PATH="$T/health-gh:$PATH" node --input-type=module -e 'const { health } = await import(process.argv[1]); await health();' "$B/health.mjs" > "$T/health.out" 2>&1
+check "DS-2012 AC1: the health check records the runner, pausing nothing" 'jq -e ".ok == true and .offline[0].labels == \"self-hosted, vera\" and .offline[0].required == false" "$T/state/runner.json" >/dev/null'
+cp "$T/prs.json" "$T/prs.one"; TICKETS="T-1302 T-1306 base-red-main-20261121090000"
+jq '."1306" = {head: "fix/T-1306", base: "main", sha: "1306130613061306130613061306130613061306", state: "open", draft: false, checks: [["test", "SUCCESS", 9360, 9360]]}' "$T/prs.one" > "$T/prs.json"
+: > "$T/merges.log"; dloop; all="$out"; dloop; all="$all$out"
+check "DS-2012 AC1: a green PR with no job on a missing runner no required check needs merges" '[ "$(merged)" = 1306 ] && ! echo "$all" | grep -q "merges paused"'
+check "DS-2012 AC2: the PR waiting on that runner alone is held" 'echo "$all" | grep -qF "#1302 not green yet (pending): \"$VERA\" queued on an offline runner since $OLD_MIN"'
+mv "$T/prs.one" "$T/prs.json"; rm -f "$T/state/runner.json"; : > "$T/merges.log"; TICKETS="T-1302 base-red-main-20261121090000"
+dloop
+
 # A red main's loop reads its repair alone (red here, so it does not merge): the record of the
 # ordinary PR's run on the offline runner is kept as it was, not rewritten from the repair.
 jq --arg s 1304130413041304130413041304130413041304 '."1304" = {head: "fix/base-red-main-20261121090000", base: "main", sha: $s, state: "open", draft: false, checks: [["test", "FAILURE", 9340, 9340]]}' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"

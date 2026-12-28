@@ -207,15 +207,13 @@ import {
 } from './briefing.mjs';
 import { callLogin } from './call-login.mjs';
 import {
-  admitCandidatesOn,
   admitRun,
-  ownWaitLines,
   passPrs,
   priorityOf,
   runList,
+  slotAskLines,
   slotCandidatesOn,
   slotLines,
-  slotOwn,
   slotRoute,
 } from './candidates.mjs';
 import {
@@ -696,6 +694,7 @@ import {
   refreshInputs,
   resurfacedLine,
 } from './not-now.mjs';
+import { runsAfter } from './offline-runners.mjs';
 import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { decisionLog } from './pass-decisions.mjs';
@@ -1131,13 +1130,13 @@ import {
 } from './pass/unblock.mjs';
 import {
   baseMovesOf,
-  cancelStuck,
+  checkRunnerWait,
   formatOnMerge,
   markGateHold,
   outageRerunRun,
   readOutageHold,
   rerunBuilt,
-  rerunDraft,
+  rerunHandlers,
   reviewComments,
   settleEvidenceFailures,
   startCheckBuild,
@@ -8133,8 +8132,8 @@ if (FREE_SLOT) {
   // routeIdle), so none sits in no batch with nothing moving it.
   epicLines.push(...routeIdle({ state: STATE, left: slotRoute(STATE), perm: E.permission('jira-route'), people: peopleRows(), me: personName(), meAccount: personAccount(), dry: DRY, now: PASS_NOW,
     io: { record: (key, a, by) => recordAnswer(key, a.text, a.at, by), ask: (text, key) => addAsk(E.repoStateOf(STATE), text, PASS_NOW, { until: [key], settles: 'admit' }) } }).map((l) => `routed steps: ${l}`));
-  // The person's own listed there a day with nothing admitting them: one needs-you item says so.
-  epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
+  // Items whose reason has gone go; the person's own listed there a day with nothing admitting them get one.
+  epicLines.push(...slotAskLines({ state: STATE, now: PASS_NOW, dry: DRY }));
   epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate, list: listing(true),
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
@@ -8846,8 +8845,7 @@ const UNDRAFT_HANDLERS = {
   'conflict-files': (a) => conflictFiles(CTX, a.branch),
   'base-at': (a) => baseAtOf(a.head),
   upload: (a) => uploadShots(CTX, a.t, a.pr, a.dir),
-  'rerun-draft': (a) => rerunDraft(CTX, a.t, a.pr, a.head, a.c),
-  cancel: (a) => cancelStuck(CTX, a.t, a.pr, a.head, a.c, a.rec),
+  ...rerunHandlers(CTX),
   build: (a) => startCheckBuild(CTX, a.t, a.pr, a.head, a.c, a.rec),
   rebuilt: (a) => rerunBuilt(CTX, a.t, a.pr, a.head, a.c, a.rec),
   evidence: (a) => startEvidence(CTX, a.t, a.pr, a.head, a.c, a.rec),
@@ -8987,7 +8985,7 @@ runSteps({
     gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
     causeOf: (t, w) => whoseStep(t, 'step', w), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
-      untriggered: untriggeredOf, runOf, fault: faultOf,
+      untriggered: untriggeredOf, runOf, fault: faultOf, runnerWait: (c) => checkRunnerWait(CTX, c), runsAfter: (head, job, check, workflow) => runsAfter(job, check, workflow, workflowsAt(head)),
       // A reopen already made at this base head is not waited on again: the check is the person's then.
       stale: (base, head, branch, baseHead) => {
         let x;
