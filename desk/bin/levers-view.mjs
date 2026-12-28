@@ -55,7 +55,7 @@ import { allBatches, listBatches, repoTickets } from './batches.mjs';
 import { answeredAsks } from './asks.mjs';
 import { readAsks } from './ask-ledger.mjs';
 import { fold } from './ticket-ledger.mjs';
-import { matchSessions, readLines, readUsageLog } from './usage-ledger.mjs';
+import { matchSessions, readCallLog, readLines, readUsageLog } from './usage-ledger.mjs';
 import { SPLIT_KINDS, addSplits } from './worker-cost.mjs';
 import { holdFigures, repoIntervals } from './hold-hours.mjs';
 import { idleFrom, idleWeeks } from './idle-hours.mjs';
@@ -77,6 +77,7 @@ import { ticketHours, ticketSig, ticketSpend, timeMissing } from './phase0-repor
 import { quantile } from './quantile.mjs';
 import { isBaseRedRepair } from './queue-states.mjs';
 import { shippedRows } from './shipments.mjs';
+import { admissionWeeks, untiedRuns } from './admission-weeks.mjs';
 
 export const VERSION = 1;
 const HOUR_S = 3600;
@@ -735,7 +736,8 @@ const errs = (...reads) => reads.flat(Infinity).map((x) => x?.error).filter(Bool
 
 // The view model for the inputs under `root` and the configs under `configRoot`, as of `now`.
 // `changeLogs`, given, stands in for reading each repo's change log: (repo) -> { log, error }.
-// `holdInputs`, given, stands in for what the hold-hours panel reads: { tickets(slug), lines }; `quotaInputs`
+// `holdInputs`, given, stands in for what the hold-hours panel reads, { tickets(slug), lines }, and the usage
+// ledger's lines, with its `calls` ([] unless given), wherever they are read; `quotaInputs`
 // for what the quota panel reads (quotaPanel); `shippedInputs` for a repo's shipments: (repo) -> what
 // shippedRows gives.
 export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null, quotaInputs = null, shippedInputs = null } = {}) {
@@ -987,22 +989,33 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   const shipErrors = [];
   const shipMemo = shippedInputs ? null : spendMemo(join(leversDir(root), MEASURED_FILE));
   const shippedOf = shippedInputs ?? ((r) => shippedRows(r.slug, allBatches(r.slug), now, shipMemo));
+  const ledgerLines = holdInputs?.lines ?? (() => { try { return readLines(readUsageLog()); } catch { return []; } })();
+  const ledgerCalls = holdInputs ? holdInputs.calls ?? [] : (() => { try { return readCallLog(); } catch { return []; } })();
   const shipped = repos.map((r) => {
     let got = { rows: [], admissions: 0, gaps: [], errors: [] };
     try { got = shippedOf(r); } catch (e) { shipErrors.push({ file: join(root, r.slug), line: null, message: e.message }); }
     shipErrors.push(...(got.errors ?? []));
-    return { rows: got.rows.map((row) => shipmentRow(row, r, tz)), admissions: got.admissions, gaps: got.gaps.map((g) => ({ repo: r.name, ...g })) };
+    // With a queue unread, a session whose ticket is not held may be that queue's.
+    const tickets = got.tickets && !got.errors?.length ? new Set(got.tickets) : null;
+    return { rows: got.rows.map((row) => shipmentRow(row, r, tz)), admissions: got.admissions, gaps: got.gaps.map((g) => ({ repo: r.name, ...g })),
+      followed: got.followed ?? [], untied: untiedRuns(r.slug, { tickets, lines: ledgerLines, calls: ledgerCalls }) };
   });
   shipMemo?.save();
-  const every = trendsOf(shipped, baseline, today);
+  const callsFrom = ledgerCalls.map((c) => c.at).filter((at) => Number.isFinite(Date.parse(at))).sort()[0] ?? null;
+  // What each week's admissions cost, merged or not, of `list`, one repo's or every repo's (admission-weeks.mjs).
+  const weeksOf = (list) => {
+    const followed = list.flatMap((s) => s.followed);
+    const first = [...ticketsOnly(list).map((r) => r.day), ...followed.map((r) => dayKey(Date.parse(r.at), tz))].sort()[0] ?? null;
+    return admissionWeeks({ followed, untied: list.flatMap((s) => s.untied), first, callsFrom, now, tz });
+  };
+  const every = { ...trendsOf(shipped, baseline, today), admitted_weeks: weeksOf(shipped) };
   const { metrics } = every;
   const byRepo = repos.map((r, i) => {
     const own = !r.baseline ? { base: null, error: null } : r.baseline === bfile?.file ? baseRead : readBaseline(r.baseline);
     if (own.error && own !== baseRead) shipErrors.push(own.error);
-    return { repo: r.name, ...trendsOf([shipped[i]], own.base, today) };
+    return { repo: r.name, ...trendsOf([shipped[i]], own.base, today), admitted_weeks: weeksOf([shipped[i]]) };
   });
   // Data quality again: the merged tickets' sessions in the worker logs against the usage ledger's.
-  const ledgerLines = holdInputs?.lines ?? (() => { try { return readLines(readUsageLog()); } catch { return []; } })();
   const sessions = { all: matchSessions(ticketsOnly(shipped), ledgerLines), by_repo: Object.fromEntries(repos.map((r, i) => [r.name, matchSessions(ticketsOnly([shipped[i]]), ledgerLines)])) };
   const measured = repos.length && !repos.some((r) => r.enrol.auto) ? { days: EVIDENCE_KEEP_DAYS, pinned: pinnedList } : null;
   const trends = panel(every.coverage.shipments ? 'ok' : 'empty', { ...every, by_repo: byRepo, ...(measured ? { measured } : {}) }, [...errs(baseRead), ...shipErrors]);
