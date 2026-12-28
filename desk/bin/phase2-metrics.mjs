@@ -12,7 +12,8 @@
 //                     when it was opened, with no owner record for that PR (promotion-owner.mjs), read as
 //                     the queues stand. Pass at none. A PR GitHub does not give leaves the gate undecided.
 //   standing wait     the test lock's standing-class wait p90, machine-wide (gate-report.mjs), against the
-//                     baseline's. Pass when not worse; too few to judge under MIN_WAITS in either window.
+//                     baseline's. Pass when not worse; too few to judge under MIN_WAITS in either window, or
+//                     with a day whose waits were not kept.
 //   unledgered calls  paid host action runs (capability capped-call that ran or failed) whose reservation is
 //                     not a reserve row of the spend ledger (desk-spend.mjs). Pass at none.
 //   host parks        parks the pass relabelled host, a command desk runs on this computer (step-label.mjs),
@@ -20,7 +21,8 @@
 //                     HOST_DAYS. Pass at HOST_MAX or fewer.
 //   hand merges       desk PR merges (a merge log `merged` row naming a ticket or a PR a queue records, and a
 //                     merge only a queue records, made in GitHub's UI or by its auto-merge) not made by the
-//                     merge driver, over every desk PR merge, each batch's promotion and epic PRs included. A
+//                     merge driver or by GitHub's auto-merge (autoMerged), over every desk PR merge, each
+//                     batch's promotion and epic PRs included. Auto-merges are counted apart. A
 //                     PR a reworked ticket kept, or a promotion PR, counts only where the log, the queue or
 //                     GitHub shows it merged. Pass under HAND_MAX; too few to judge under MIN_WAITS merges.
 import { readFileSync } from 'node:fs';
@@ -34,7 +36,7 @@ import { readDecisions } from './decisions.mjs';
 import { readLedger } from './desk-spend.mjs';
 import { logFile as hostLogFile } from './host-actions.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
-import { readLog } from './merge-log.mjs';
+import { latest, readLog } from './merge-log.mjs';
 import { exposureLog, keysOf, leakIn, unscanned } from './pass/key-scan.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { promotionFinished } from './promotion-owner.mjs';
@@ -84,10 +86,11 @@ export function exposuresIn(states, repoState, { since = 0, until = Infinity, ro
   return leaked ? [...shown, ...rows.flatMap((e) => keysOf(e).open.map((at) => ({ at: ms(at), session: e.session, key: e.key })))] : shown;
 }
 
-// PR #n of `repo` as GitHub has it, { state, createdAt, mergedAt, baseRefName }, `state` NONE where the repo
-// has no such PR, or null where it could not be read.
+// PR #n of `repo` as GitHub has it, { state, createdAt, mergedAt, baseRefName, autoMergeRequest }, `state` NONE
+// where the repo has no such PR, or null where it could not be read. GitHub keeps `autoMergeRequest` on a PR
+// that merged with auto-merge on, and clears it when auto-merge is turned off.
 export function ghPr(repo, n) {
-  const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,createdAt,mergedAt,baseRefName'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
+  const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,createdAt,mergedAt,baseRefName,autoMergeRequest'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
   if (/Could not resolve to a PullRequest/.test(r.stderr ?? '')) return { state: 'NONE' };
   try { return r.status === 0 ? JSON.parse(r.stdout) : null; } catch { return null; }
 }
@@ -198,24 +201,44 @@ export function deskMerges(log, repo, tickets, view, promotions = []) {
   return [...out.values()];
 }
 
+// `merges` (deskMerges') with `auto` on each GitHub's auto-merge made. Only a merge no desk merger is named for
+// can be one: a pass names github-automerge for any merge it finds no maker of (pr-status.mjs mergerOf), a hand
+// merge in GitHub's UI included, so that name proves nothing. The merge log showing auto-merge armed on the PR
+// and not ended since does, and so does GitHub's PR (`view`) still holding its auto-merge. GitHub is asked only
+// for merges inside window `w`; throws where it does not give one.
+const UNNAMED = /^(github|unknown)\b/;
+export function autoMerged(merges, log, repo, view, w) {
+  const arms = log.filter((e) => e?.event !== 'merged');
+  return merges.map((m) => {
+    if (m.driver || !(m.by == null || UNNAMED.test(m.by)) || !inside(m.at, w)) return m;
+    if (latest(arms, { repo, pr: m.pr })?.event === 'armed') return { ...m, auto: true };
+    const v = view(m.pr);
+    if (!v?.state) throw new Error(`PR #${m.pr} could not be read from GitHub, so whether its auto-merge merged it is not known`);
+    return v.autoMergeRequest ? { ...m, auto: true } : m;
+  });
+}
+
 // Repo `repo`'s records ({ slug, gh, root, states, repoState, batches, tickets, promotions }, repoRecords'
 // shape), with the machine-wide lock waits, merge log, spend ledger and GitHub's PRs read unless given. Worker logs no
 // pass has scanned are read for keys where written to since `since` (ms), the window's start, with `until` its
 // end. Throws where a PR it asks GitHub for cannot be read, or exposuresIn does, so the gate is not decided.
-export function gather(repo, { waits = null, mergeLog = null, ledger = null, view = (n) => ghPr(repo.gh, n), since = 0, until = Infinity, now = Date.now() } = {}) {
+export function gather(repo, { waits = null, spans = null, mergeLog = null, ledger = null, view = (n) => ghPr(repo.gh, n), since = 0, until = Infinity, now = Date.now() } = {}) {
   const states = [...new Set(repo.states)];
   const read = (f, fallback) => { try { return f(); } catch { return fallback; } };
   // An open promotion PR is asked for twice, by promotionsOf and deskMerges: read from GitHub once.
   const views = new Map();
   const viewOnce = (n) => { if (!views.has(String(n))) views.set(String(n), view(n)); return views.get(String(n)); };
+  const locks = waits ? { waits, spans } : read(() => G.gather(), { waits: [], spans: [] });
+  const log = mergeLog ?? read(() => readLog(), []);
   return {
     slug: repo.slug,
     exposures: exposuresIn(states, repo.repoState, { since, until, root: repo.root }),
     promotions: promotionsOf(repo.batches ?? [], viewOnce, now),
-    waits: waits ?? read(() => G.gather().waits, []),
+    waits: locks.waits,
+    spans: locks.spans,
     paid: paidCalls(repo.repoState, ledger ?? read(() => readLedger(), [])),
     hostParks: hostParks(states),
-    merges: deskMerges(mergeLog ?? read(() => readLog(), []), repo.gh, repo.tickets ?? [], viewOnce, repo.promotions ?? []),
+    merges: autoMerged(deskMerges(log, repo.gh, repo.tickets ?? [], viewOnce, repo.promotions ?? []), log, repo.gh, viewOnce, { from: since, to: until }),
   };
 }
 
@@ -248,10 +271,10 @@ export function figuresOf(r, w) {
     exposures: { n: exposures.length, sessions: exposures.map((e) => `${e.session} (${e.key})`) },
     falseAlarms,
     promotions: { open: r.promotions.length, unowned: r.promotions.filter((p) => !p.owned && !p.fresh).map((p) => `#${p.pr} (${p.batch})`) },
-    standing: G.lockWaits(r.waits, w).all.classes.standing,
+    standing: G.lockWaits(r.waits, w, {}, r.spans).all.classes.standing,
     paid: { n: paid.length, unledgered: paid.filter((p) => !p.ledgered).map((p) => `${p.key} ${p.handler}`) },
     hostParks: { n: parks.length, perPeriod: days > 0 ? (parks.length / days) * HOST_DAYS : null },
-    merges: { n: merges.length, hand: merges.filter((m) => !m.driver).length },
+    merges: { n: merges.length, hand: merges.filter((m) => !m.driver && !m.auto).length, auto: merges.filter((m) => m.auto).length },
   };
 }
 
@@ -264,6 +287,7 @@ export function judge({ slug, baseline, current }) {
   const c = current, b = baseline;
   const st = c.standing, was = b.standing;
   const share = c.merges.n ? c.merges.hand / c.merges.n : null;
+  const autos = `${c.merges.auto} by GitHub's auto-merge, not counted as by hand`;
   const checks = [
     { name: 'key exposures', verdict: c.exposures.n ? 'fail' : 'pass', text: `key exposures in worker sessions: ${c.exposures.n}${named(c.exposures.sessions)}` },
     { name: 'promotion owners', verdict: c.promotions.unowned.length ? 'fail' : 'pass',
@@ -273,9 +297,9 @@ export function judge({ slug, baseline, current }) {
       text: `paid calls with no ledger row: ${c.paid.unledgered.length} of ${c.paid.n}${named(c.paid.unledgered)}` },
     { name: 'host parks', verdict: c.hostParks.perPeriod <= HOST_MAX ? 'pass' : 'fail',
       text: `host-class parks ${fixed(c.hostParks.perPeriod)} per ${HOST_DAYS} days (${c.hostParks.n}; pass at ${HOST_MAX} or fewer)` },
-    c.merges.n < MIN_WAITS ? { name: 'hand merges', verdict: 'too few', text: `hand merges: ${c.merges.n} desk PR merges, too few to judge` }
+    c.merges.n < MIN_WAITS ? { name: 'hand merges', verdict: 'too few', text: `hand merges: ${c.merges.n} desk PR merges, ${autos}, too few to judge` }
       : { name: 'hand merges', verdict: share < HAND_MAX ? 'pass' : 'fail',
-        text: `hand merges ${c.merges.hand} of ${c.merges.n} desk PR merges (${pct(share)}; pass under ${pct(HAND_MAX)})` },
+        text: `hand merges ${c.merges.hand} of ${c.merges.n} desk PR merges (${pct(share)}; pass under ${pct(HAND_MAX)}), ${autos}` },
   ];
   const metrics = { [slug]: {
     key_exposures: { value: c.exposures.n, threshold: 0, rule: 'none in worker sessions; one fails the gate' },
@@ -283,7 +307,7 @@ export function judge({ slug, baseline, current }) {
     standing_lock_wait_p90_s: G.standingMetric(st, was),
     paid_calls_unledgered: { value: c.paid.unledgered.length, paid_calls: c.paid.n, threshold: 0, rule: 'every paid call has a ledger row' },
     host_parks_per_14_days: { value: c.hostParks.perPeriod, parks: c.hostParks.n, threshold: HOST_MAX, rule: `at most ${HOST_MAX} per ${HOST_DAYS} days` },
-    hand_merge_share: { value: share, merges: c.merges.n, hand: c.merges.hand, threshold: HAND_MAX, rule: `under ${pct(HAND_MAX)} of desk PR merges` },
+    hand_merge_share: { value: share, merges: c.merges.n, hand: c.merges.hand, auto: c.merges.auto, threshold: HAND_MAX, rule: `under ${pct(HAND_MAX)} of desk PR merges` },
   } };
   const notes = c.falseAlarms.length ? [`key alerts answered as false alarms, not counted: ${c.falseAlarms.length} (${c.falseAlarms.join('; ')})`] : [];
   return { verdict: G.verdictOf(checks), checks, metrics, notes };

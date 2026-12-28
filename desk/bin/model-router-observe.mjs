@@ -240,6 +240,8 @@ function factsOf(state, c, ticket, pass, records) {
   const made = c.verdict === 'started' ? evidence.launches.find((l) => l.outcome === 'spawned' && Date.parse(l.at) >= passAt && Date.parse(l.at) < pass.until && (c.kind !== 'resume' || l.path === 'checkpoint')) : null;
   return { sensitivity: sensitivityNow(state, c.key), ...headOf(ticket, passAt), authors: authorsOf(evidence, records, passAt), attempt: made?.attempt ?? null };
 }
+// The same facts of `ticket` as they stand now, for a caller outside any pass (model-router-pilot.mjs).
+export const factsNow = (state, ticket) => factsOf(state, { key: ticket.key }, ticket, { at: new Date().toISOString() }, spawnRecords(state));
 
 // The activities of every pass not yet observed, each line appended as it is made.
 //   -> { passes: how many were taken, passes_left }

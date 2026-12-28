@@ -48,7 +48,7 @@ const fakeCtx = (states, extra = {}) => {
     checkLogin: (login) => { checked.push(login.name); return states[login.name]; },
     personStall: (line) => stalls.push(line),
     report: { paused: [], stalled: [] },
-    repoCheck: null, noLoginWhy: null,
+    loginChecks: null, noLoginWhy: null,
     ...extra,
   };
   return { ctx, checked, stalls };
