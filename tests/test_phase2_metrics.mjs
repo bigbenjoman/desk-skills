@@ -102,9 +102,9 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     queue('E-3', { pr: 9, merged_at: iso(WIN.from) }), { name: 'E-4', queue: join(queues, 'none.json'), state },
     queue('E-5', { pr: 20, owner: null }), queue('E-6', { pr: 21, owner: null }), queue('E-7', { pr: 22 })];
   // GitHub's promotion PRs: #20 closed, #21 merged with no pass having recorded it, #22 opened a minute ago;
-  // and the PRs its reworked tickets kept: #12 and #15 merged, #13 open, #14 closed.
+  // and the PRs its reworked tickets kept: #12 and #15 merged, #13 open, #14 closed. #9 and #40 merged by hand.
   const NOW = WIN.to;
-  const onGitHub = { 7: 'OPEN', 8: 'OPEN', 12: 'MERGED', 13: 'OPEN', 14: 'CLOSED', 15: 'MERGED', 20: 'CLOSED', 21: 'MERGED', 22: 'OPEN' };
+  const onGitHub = { 7: 'OPEN', 8: 'OPEN', 9: 'MERGED', 40: 'MERGED', 12: 'MERGED', 13: 'OPEN', 14: 'CLOSED', 15: 'MERGED', 20: 'CLOSED', 21: 'MERGED', 22: 'OPEN' };
   const view = (pr) => (onGitHub[pr] ? { state: onGitHub[pr], createdAt: iso(pr === 22 ? NOW - 60_000 : WIN.from), mergedAt: onGitHub[pr] === 'MERGED' ? iso(WIN.from + pr * 1000) : null } : null);
   writeFileSync(join(state, 'host-actions', 'host-actions.jsonl'), jsonl([
     { at: iso(WIN.from), key: 'P-1', handler: 'gateway-broker', capability: 'capped-call', outcome: 'ran', reservation: 'sp-1' },
@@ -215,6 +215,54 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   let lost = '';
   try { merges(reworked(11, 99)); } catch (e) { lost = e.message; }
   t('hand merges: a kept PR GitHub does not give stops the read, naming it', /^PR #99, .*could not be read from GitHub/.test(lost), true);
+}
+
+// ---- merges GitHub's auto-merge made ------------------------------------------------------------------
+{
+  const state = scratch('phase2-');
+  const row = (event, pr, by, ms = WIN.from + pr * 1000) => ({ event, repo: 'o/r', pr: String(pr), by, at: iso(ms), ...(event === 'merged' ? { ticket: `T-${pr}` } : {}) });
+  const ticket = (pr, by) => ({ key: `T-${pr}`, result: { pr }, merge: { by, pr, at: iso(WIN.from + pr * 1000) } });
+  const span = (from, k) => n(k, (i) => from + i);
+  // 251 merges: 213 the driver's; 18 auto-merges, 6 armed in the merge log, 6 GitHub shows armed, and 6 the
+  // log names only a GitHub login for; 20 others, 8 a session's, 6 named github-automerge by the pass with
+  // nothing to show auto-merge was on (one of them disarmed), 6 whose maker no record names.
+  const driver = span(1, 213), armed = span(301, 6), shown = span(311, 6), login = span(321, 6), session = span(401, 8), clicked = span(411, 6), nobody = span(421, 6);
+  const mergeLog = [...driver.map((pr) => row('merged', pr, 'merge-driver o__r')), ...armed.map((pr) => row('armed', pr, 'session s', WIN.from)),
+    ...login.map((pr) => row('merged', pr, 'github someone')), ...session.map((pr) => row('merged', pr, 'session s')),
+    row('armed', clicked[0], 'session s', WIN.from), row('disarmed', clicked[0], 'merge-driver o__r', WIN.from + 1)];
+  const tickets = [...[...armed, ...shown, ...clicked].map((pr) => ticket(pr, 'github-automerge')), ...nobody.map((pr) => ticket(pr, null))];
+  const asked = [];
+  const view = (pr) => { asked.push(pr); return { state: 'MERGED', mergedAt: iso(WIN.from), autoMergeRequest: [...shown, ...login].includes(pr) ? { enabledAt: iso(WIN.from) } : null }; };
+  const gather = (o = {}) => M.gather({ slug: 'o__r', gh: 'o/r', states: [state], repoState: state, tickets }, { waits: [], mergeLog, ledger: [], view, since: WIN.from, until: WIN.to, now: WIN.to, ...o });
+  const judged = (g) => M.judge({ slug: 'o__r', baseline: M.figuresOf(g, BASE), current: M.figuresOf(g, WIN) });
+  const j = judged(gather()), check = j.checks.find((c) => c.name === 'hand merges'), metric = j.metrics.o__r.hand_merge_share;
+  t('AC1, AC2, AC3: 18 auto-merges and 20 others of 251 read 20 by hand, which passes, with the auto-merges given apart; a merge no record shows auto-merged is by hand, whatever the pass named it',
+    [check.verdict, check.text, metric.hand, metric.auto], ['pass', 'hand merges 20 of 251 desk PR merges (7%; pass under 10%), 18 by GitHub\'s auto-merge, not counted as by hand', 20, 18]);
+  t('GitHub is asked only about a merge no desk merger is named for and the log does not show armed', asked.sort((a, b) => a - b), [...shown, ...login, ...clicked, ...nobody]);
+  asked.length = 0;
+  gather({ since: WIN.to, until: WIN.to + DAY });
+  t('and only for merges in the window', asked, []);
+  let unread = '';
+  try { gather({ view: () => null }); } catch (e) { unread = e.message; }
+  t('one GitHub does not give stops the read, naming it', /^PR #\d+ could not be read from GitHub, so whether its auto-merge merged it is not known$/.test(unread), true);
+}
+
+// ---- the standing wait against a saved baseline, and days not kept --------------------------------------
+{
+  const row = P.loadGates().find((g) => g.id === '2-3');
+  const j = (curWait, spans) => {
+    const r = P.judge(row, { ...recs({ baseWaits: 0, curWait }), spans }, WIN, { s: 600 });
+    return { ...r.checks.find((c) => c.name === 'standing lock wait'), metric: r.metrics.o__r.standing_lock_wait_p90_s };
+  };
+  const whole = [{ from: WIN.from - DAY, to: Infinity }];
+  const at860 = j(860, whole);
+  t('AC5: gate 2-3 judges the standing wait against 860 seconds from 1,611 waits, saying gate 0-1 saved it, with no wait left in its baseline\'s days',
+    [at860.verdict, at860.text, at860.metric.threshold, at860.metric.baseline_waits, j(861, whole).verdict],
+    ['pass', 'standing lock wait p90 14.3m against 14.3m in the baseline (860s from 1611 waits, saved by gate 0-1)', 860, 1611, 'fail']);
+  const local = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const lost = j(60, [{ from: WIN.from - DAY, to: WIN.from + 3 * DAY }, { from: WIN.from + 3 * DAY + 1, to: Infinity }]);
+  t('AC6: a day in the window whose waits were not kept makes it too few to judge, naming the day',
+    [lost.verdict, lost.text], ['too few', `standing lock wait: 20 waits now, 1611 in the baseline, too few to judge: the waits of ${local(WIN.from + 3 * DAY)} were not kept`]);
 }
 
 // ---- worker logs no pass has scanned --------------------------------------------------------------------

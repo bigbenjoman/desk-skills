@@ -291,6 +291,8 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned, l
     decided,
     // Takes back `t`'s row: a start ahead of its own stopped the loop, so it reads as not reached.
     undecided(t) { rows.delete(t.key); },
+    // Why a start the loop gave `t` did not run, in words, or null where it ran or none was recorded.
+    startLost(t) { const r = rows.get(t.key); return !r || r.verdict === 'started' ? null : `its start did not go through (${r.hold || r.reason})`; },
     // The spawn loop's verdict on `t`, `busy` the cause its worktree was held for. A skip that stops the
     // loop is recorded with the rest it left unreached, by `write`: -> whether it is that skip.
     verdict(t, v, busy) {

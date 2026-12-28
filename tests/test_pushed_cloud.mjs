@@ -23,6 +23,7 @@ const clean = { on: true, unpushed: () => 0 };
 t('off: the row unset moves nothing (today\'s behaviour)', pushedCloud(handoff('H'), { unpushed: () => 0 }), null);
 t('a handoff, pushed, is a candidate', j(pushedCloud(handoff('H'), clean)), j({ kind: 'handoff', ok: true, why: null }));
 t('a review fix try on a PR built here, pushed, is a candidate', j(pushedCloud(fixTry('F'), clean)), j({ kind: 'fix', ok: true, why: null }));
+t('DS-2051 AC1 a handoff of a ticket that started on OpenCode Go stays here', pushedCloud({ ...handoff('H'), login: { go: { label: '#3 Go Plus' } } }, clean).why, 'it started on #3 Go Plus, and no cloud session runs there');
 t('unpushed commits keep it local, saying how many', pushedCloud(handoff('H'), { on: true, unpushed: () => 2 }).why, 'its worktree holds 2 commit(s) or file(s) origin lacks');
 t('a worktree git could not read keeps it local', pushedCloud(fixTry('F'), { on: true, unpushed: () => null }).ok, false);
 t('pinned to this computer keeps it local', pushedCloud(handoff('H', { location: 'local' }), clean).why, 'it is pinned to this computer (location=local)');
