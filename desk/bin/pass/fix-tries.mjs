@@ -579,13 +579,16 @@ function* heldTry(t, p, s) {
   const fb = yield { type: 'feedback', key: t.key, pr: p.pr, gate: true };
   const atHead = !!fb && fb.head === p.head;
   const review = atHead ? fb.gateReview ?? fb.review : null;
-  const findings = function* (f, r) { return (yield* findingsFix(t, p, s, { ...f, review: r }, reads, r === f.gateReview)) ?? reviewLeft(t, p, s, r, reads, r === f.gateReview); };
-  const worked = review ? yield* findings(fb, review) : null;
+  const findings = function* (f, r) { const gate = r === f.gateReview; return (yield* findingsFix(t, p, s, { ...f, review: r }, reads, gate, gate)) ?? reviewLeft(t, p, s, r, reads, gate); };
+  // The verdict the red gate reads goes the way it does on a PR the check does not hold: its P2s and
+  // deferrals too, so its try quotes all of it.
+  const theirs = atHead ? (yield* gateVerdictCall(t, p, s, fb, reads)).call : null;
+  const worked = theirs ?? (review ? yield* findings(fb, review) : null);
   // The hold is recorded, and listed, only where nothing goes to the PR's findings.
   yield { type: 'gate-hold', key: t.key, on: !worked };
   if (!atHead) return;
   let c = worked;
-  if (!review && s.reviewer?.kind === 'mismatch') {
+  if (!worked && !review && s.reviewer?.kind === 'mismatch') {
     const moves = reads.moves();
     const { carry, scope, baseMerge } = moves;
     const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge, mergeOnly: mergeOnlyOf({ ...fb, review }, reads, moves) });
@@ -616,7 +619,8 @@ function* heldTry(t, p, s) {
 // Only a read that failed or a head that moved waits with nothing recorded: neither has a verdict to settle.
 // Where a red review gate reads another account's verdict at the head, that verdict answers in place of the
 // try (gateVerdictCall), after desk's own unclean review there; a try the merge driver's own hold owes
-// (`held`, `owed`) still goes.
+// (`held`, `owed`) still goes, and so does one feedbackCall sent ahead of what only a person settles in
+// that verdict (`c.ahead`).
 // -> c, a wait, gateVerdictCall's call, or what `findings` answers.
 function* liveReviewHold(t, p, c, s, reads, findings) {
   if (c?.call !== 'requeue' || c.fix?.kind !== 'rereview') return c;
@@ -632,7 +636,8 @@ function* liveReviewHold(t, p, c, s, reads, findings) {
   // verdict whose review desk cannot read in full, still goes.
   if (rf && (rf.fix?.kind !== 'rereview' || rf.fix.relist)) return rf;
   const theirs = c.fix.relist || c.fix.held || c.fix.owed ? null : yield* gateVerdictCall(t, p, s, fb, reads);
-  if (theirs?.call ?? theirs?.passed) return theirs.call ?? theirs.passed;
+  const instead = theirs?.call ?? theirs?.passed;
+  if (instead && (instead.call === 'requeue' || !c.ahead)) return instead;
   if (!posted) return c;
   return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass goes to needs-you` };
 }
@@ -695,15 +700,16 @@ function* gateReviewCall(t, p, s, fb, reads, of, gate, review) {
   return outside ? outsideGaps(call, gate, review) : call;
 }
 // What another account's verdict at the head gives a red review gate that wants one there (counted-gate.mjs
-// reviewerVerdicts), read off `fb`: { call, passed }, `call` a fix try for what it leaves open, quoting it, or
-// the person's step for that, and `passed` the stuck call where every such gate's verdict is clean, each else null.
+// reviewerVerdicts), read off `fb`: { call, passed, review }, `call` a fix try for what `review`, that verdict,
+// leaves open, quoting it, or the person's step for that, and `passed` the stuck call where every such gate's
+// verdict is clean, each else null.
 function* gateVerdictCall(t, p, s, fb, reads) {
   const of = reviewsOf(t, p, s, fb);
   const { open, passed } = reviewerVerdicts(p, { ...s.gate, stateChecks: s.stateChecks }, of);
-  if (!open) return { call: null, passed };
+  if (!open) return { call: null, passed, review: null };
   const call = (yield* gateReviewCall(t, p, s, fb, reads, of, open, open.review)) ?? unfetched(open.review, reads)
     ?? reviewerFeedback(t, { pr: p.pr, head: p.head, check: open.name, review: open.review });
-  return { call, passed: null };
+  return { call, passed: null, review: open.review };
 }
 
 // A ready PR's review, read as the merge driver reads it (review-threads.mjs): a desk-review at its
@@ -735,11 +741,14 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
     if (rf) return rf;
   }
   // Ahead of a late post's try too, and of the open threads': each would quote only part of that verdict.
+  // What only a person settles in it (`held`) waits for those routes, which a worker can still take.
   const theirs = yield* gateVerdictCall(t, p, s, fb, reads);
-  if (theirs.call) return theirs.call;
+  if (theirs.call?.call === 'requeue') return theirs.call;
+  const held = theirs.call;
   // A P0 or P1 another reviewer posted after desk's clean verdict at the head (fb.late) goes to a fix try
-  // with each finding quoted, which holds the merge until it is done and its new head reviewed.
-  const late = lateFix(t, { pr: n, head: p.head, posts: fb.late });
+  // with each finding quoted, which holds the merge until it is done and its new head reviewed. Not the
+  // held verdict's own: that call is already made, its tries spent or its comments unread.
+  const late = lateFix(t, { pr: n, head: p.head, posts: held ? (fb.late ?? []).filter((x) => x.id !== theirs.review.id) : fb.late });
   if (late) return late;
   const moves = reads.moves();
   const { carry, scope, baseMerge } = moves;
@@ -750,6 +759,8 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
   // verdict: the verdict at the head whatever waits on it, for a review gate that never reported there.
   const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, verdict: () => reads.verdict?.(fb.payload, carry, scope) ?? null, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
   const feedback = s.feedbackFirst && (fb.left.length || fb.decision === 'CHANGES_REQUESTED');
+  // A review try the open threads wait on, marked so liveReviewHold does not put `held` in its place.
+  const ahead = (rv) => (held ? { ...rv, ahead: true } : rv);
   // A head that merges from the base alone moved since its last clean verdict owes a review
   // of the head first: the threads the stale verdict leaves open are the ones it settled, so they go to
   // no fix try, whose tries may be spent, and the review try is free of them. Only where that review try
@@ -757,7 +768,7 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
   // their feedback route as before.
   if (feedback && mergeOnly()) {
     const rv = review();
-    if (rv?.call === 'requeue') return rv;
+    if (rv?.call === 'requeue') return ahead(rv);
   }
   // A head a fix try pushed CI-first (atHead `owed`) with no clean verdict gets its review try before the
   // feedback route: desk's own threads from the earlier review are settled only by a verdict at this head
@@ -768,7 +779,7 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
       const rv = review();
       // The threads the last try answered (answeredOpen reads them from the current try) go with the review
       // try, so once it is done they still wait on their reviewer rather than going to a feedback try.
-      if (rv?.call === 'requeue') return t.fix?.answered?.length ? { ...rv, fix: { ...rv.fix, answered: t.fix.answered } } : rv;
+      if (rv?.call === 'requeue') return ahead(t.fix?.answered?.length ? { ...rv, fix: { ...rv.fix, answered: t.fix.answered } } : rv);
     }
   }
   // A thread a fix try's commit answered (answerAddressed), with nothing newer on it, waits on its
@@ -777,6 +788,7 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
   const answered = feedback ? answeredOpen(t, fb.left) : [];
   const open = fb.left.filter((x) => !settled.includes(x.id) && !answered.some((a) => a.id === x.id));
   if (answered.length && !open.length) {
+    if (held) return held;
     const who = [...new Set(answered.map((x) => x.by).filter(Boolean))];
     return { call: 'wait', answered: true, why: `${answered.length === 1 ? 'its open thread' : `its ${answered.length} open threads`} (${answered.map((x) => x.text).join('; ')}) ${answered.length === 1 ? 'was' : 'were'} answered by fix try ${t.fix.try}'s commit, so it waits on ${who.length ? who.join(' and ') : 'the reviewer'}'s re-review at ${String(p.head).slice(0, 12)}` };
   }
@@ -791,6 +803,7 @@ function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
     return at?.owed && !at.clean ? { ...ff, review_owed: true } : ff;
   }
   if (ff) return ff;
+  if (held) return held;
   // What only the person can settle waits on their call, whatever the checks or the merge grant say.
   const left = fb.review ? reviewLeft(t, p, s, fb.review, reads) ?? unfetched(fb.review, reads) : null;
   if (left) return left;

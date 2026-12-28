@@ -1276,6 +1276,35 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
     j([{ left: [openThread] }, { decision: 'CHANGES_REQUESTED' }].map((fb) => verdictCall([gapReview], { fb })).map((c) => [c?.fix?.kind, c?.fix?.gaps?.length])), j([['review', 2], ['review', 2]]));
   const lateMixed = verdictCall([mine, mixed], { fb: { verdict: HEAD, late: [{ id: mixed.id, login: BOT, at: mixed.submittedAt, body: mixed.body, inline: [] }] } });
   t('DS-2073 AC5 nor does a P1 posted after desk\'s clean verdict send one that leaves its P2 out', j([lateMixed?.fix?.kind, lateMixed?.fix?.findings?.map((x) => x.sev)]), j(['review', ['P1', 'P2']]));
+  // What only the person settles in that verdict waits for the work a try can still take.
+  const personGap = { ...persons, id: 'R-person' };
+  const lateP1 = { id: 'C1', login: 'mallory', at: '2026-12-27T04:00:00Z', body: 'P1: `src/late.ts:5` loses the row', inline: [] };
+  const aside = [{ verdict: HEAD, late: [lateP1] }, { left: [openThread] }, {}].map((fb) => verdictCall([mine, personGap], { fb }));
+  t('DS-2073 a gap of theirs only the person settles does not keep a late P1 or an open thread from its try',
+    j(aside.slice(0, 2).map((c) => [c?.call, c?.fix?.kind, (c?.fix?.answer ?? c?.fix?.threads?.[0]?.text ?? '').includes(c?.fix?.kind === 'instruction' ? 'src/late.ts:5' : 'src/c.ts:3')])), j([['requeue', 'instruction', true], ['requeue', 'feedback', true]]));
+  t('DS-2073 with neither, the gap goes to the person', j([aside[2]?.call, aside[2]?.why?.startsWith('review gaps only you can settle: ')]), j(['stuck', true]));
+  const answeredThread = tk({ fix: { kind: 'checks', try: 1, head: OLD, finished: 'x', answered: [{ id: 'T1', at: '2026-12-27T03:00:00Z' }] } });
+  t('DS-2073 nor does a thread that only waits on its reviewer hide the gap', verdictCall([mine, personGap], { t: answeredThread, fb: { left: [openThread] } })?.why?.startsWith('review gaps only you can settle: '), true);
+  const spentTries = tk({ fix_tries: ['c', 'd', 'e', 'f'].map((h, i) => ({ try: i + 1, head: h.repeat(40), kind: 'review', findings: [{ sev: 'P1', text: '`src/b.ts:9` drops the row' }] })).concat({ try: 1, head: 'f'.repeat(40), kind: 'diagnosis' }) });
+  const theirP1 = review(BOT, { p1: 1 }, ['### P1 (1)', '- `src/b.ts:9` drops the row'], { at: 2 });
+  const asLate = { id: theirP1.id, login: BOT, at: theirP1.submittedAt, body: theirP1.body, inline: [] };
+  t('DS-2073 their verdict whose tries are spent is not sent again as a late post, and another reviewer\'s still is',
+    j([[asLate], [asLate, lateP1]].map((late) => verdictCall([mine, theirP1], { t: spentTries, fb: { verdict: HEAD, late } })).map((c) => [c?.call, c?.fix?.kind, c?.fix?.sources])), j([['stuck', null, null], ['requeue', 'instruction', ['C1']]]));
+  // A head moved by the base alone owes desk's review before its open threads are worked.
+  const owing = callOf(drive(snap([[tk(), pr([ok('tests'), red(GATE, '9')])]], { ...cfg, stateChecks: [{ name: GATE, kind: 'verdict' }], gateReviewers: BOT }), {
+    feedback: { decision: null, head: HEAD, verdict: null, review: null, resolve: [], left: [openThread], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: [personGap] } } } } } },
+    reads: () => reads({ ctx: { ...cfg.gate, stateChecks: [{ name: GATE, kind: 'verdict' }] }, reads: { verdict: () => ({ clean: false, cleanAt: OLD }), moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false, mergedOnly: () => true }) } }) }));
+  t('DS-2073 nor does such a gap replace the review try an open thread waits on', j([owing?.call, owing?.fix?.kind]), j(['requeue', 'rereview']));
+
+  // The same verdicts on a PR the failing reviewer check holds (heldTry).
+  const heldRun = (reviews, fb = {}) => drive(snap([[tk(), pr([ok('tests'), red(GATE, '9')])]], { ...cfg, stateChecks: [{ name: GATE, kind: 'verdict' }], gateReviewers: BOT, reviewer: { key: 'reviewer', kind: 'mismatch', why: 'the gate counts another account' } }), {
+    feedback: { decision: null, head: HEAD, verdict: HEAD, review: null, gateReview: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: reviews } } } } }, ...fb },
+    reads: () => reads({ reads: { atHead: () => ({ clean: false, why: 'stale' }) } }) });
+  const heldDeferral = heldRun([mine, deferring]), heldMixed = heldRun([mine, mixed], { gateReview: { id: mixed.id, verdict: { p0: '0', p1: '1', p2: '1' }, body: mixed.body } });
+  t('DS-2073 AC5 held by the reviewer check, a deferral alone still gets its try, quoting it, and lifts the hold',
+    j([callOf(heldDeferral)?.fix?.kind, callOf(heldDeferral)?.fix?.threads?.some((x) => x.text.includes('the retry cap is left')), heldDeferral.find((a) => a.type === 'gate-hold')?.on]), j(['feedback', true, false]));
+  t('DS-2073 AC5 and a P2 beside a P1 goes in the same try', j([callOf(heldMixed)?.fix?.kind, callOf(heldMixed)?.fix?.findings?.map((x) => x.sev)]), j(['review', ['P1', 'P2']]));
+  t('DS-2073 AC3 a clean verdict of theirs there gets no try', applied(heldRun([mine, cleanOne])).length, 0);
   const ownP1 = { verdict: null, review: { id: 'R', verdict: { p0: '0', p1: '1', p2: '0' }, body: '### P1 (1)\n- `src/own.ts:7` never ends' } };
   t('DS-2073 AC8 a clean verdict of theirs hides no finding of desk\'s own review at the head', passedCall([NAMED], [cleanOne], { fb: ownP1 })?.fix?.findings?.[0]?.text.includes('src/own.ts:7'), true);
   const SECOND = 'Desk review', two = (line, kind) => verdictCall([cleanOne], { gateReviewers: null, checks: [{ ...red(GATE, '9'), errors: [NAMED] }, { ...red(SECOND, '8'), errors: [line] }], stateChecks: [{ name: GATE, kind: 'approval' }, { name: SECOND, kind }] });
