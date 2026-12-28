@@ -68,7 +68,9 @@ from editing the result until it passes: a re-post that zeroes the deferred coun
 change can clear a known P0. If a count is wrong, re-run the review at that head and post that run.
 The one exception is a requirement gap the person accepted after the verdict posted (desk-review's
 `phase-5-requirements.md`, *A gap the person accepted*): that round's results, with only the
-accepted gaps moved out of `gaps`, re-posted at the same SHA.
+accepted gaps moved out of `gaps`, re-posted at the same SHA. A relist try the autopilot pass sends
+(desk-review's `phase-7-post.md`, *A review desk cannot read*) posts its round again too, as its
+briefing says.
 
 ## Merging
 
