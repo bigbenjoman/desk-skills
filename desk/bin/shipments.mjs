@@ -22,7 +22,7 @@ import { keptRow, spawnRecords } from './phase0-report.mjs';
 import { isBaseRedRepair } from './queue-states.mjs';
 import { admissionsOf, archivedOf, mergedPrs, recordedPr } from './queue-store.mjs';
 import { TRANSITIONS, joinedAs, mergesIn, movesIn, read as readLedger } from './ticket-ledger.mjs';
-import { addSplits, logNames, workerLogs } from './worker-cost.mjs';
+import { addSplits, workerLogs } from './worker-cost.mjs';
 
 export const GAP = Object.freeze({
   undated: 'the queue kept its PR but no merge date',
@@ -213,11 +213,7 @@ export function shippedRows(slug, batches, now, memo) {
   // Each row read, by the logs and the cloud session its spend is of. `spendIn` gives a row of the same spend,
   // reading its logs only where none has.
   const read = new Map();
-  const listed = new Map();
-  const logsOf = (state, t) => {
-    if (!listed.has(state)) listed.set(state, logNames(state));
-    return workerLogs(state, t.key, t.added_at, t.counted_until, listed.get(state));
-  };
+  const logsOf = (state, t) => workerLogs(state, t.key, t.added_at, t.counted_until);
   const spendId = ({ b }, t) => JSON.stringify([b.state, t.key, ranInCloud(t) ? t.cloud?.session ?? true : null, logsOf(b.state, t)]);
   const rowIn = (c, t, part) => {
     const row = keptRow(memo, { q: c.q, state: c.b.state, slug, batch: c.b.name ?? null, t, records: recordsOf(c.b.state) }, part);

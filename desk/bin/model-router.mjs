@@ -59,7 +59,7 @@ import { loginOf } from './claude-logins.mjs';
 import { VERCEL_TOKEN_PASS, isEndpointKind } from './endpoint-subscriptions.mjs';
 import { endpointSubscriptions } from './go-usage.mjs';
 import { localProblems } from './local-inference.mjs';
-import { QUESTIONS, SKIP, assess, only, plain, settingsPath, unit } from './model-router-classify.mjs';
+import { QUESTIONS, SKIP, assess, has, only, plain, settingsPath, unit } from './model-router-classify.mjs';
 import { contextWindow } from './model-windows.mjs';
 import { isFable } from './models-common.mjs';
 import { codexReading } from './codex-login.mjs';
@@ -120,7 +120,6 @@ export const leverOf = (r) => (metered(r.provider) ? r.model : `${r.provider}/${
 const digest = (v) => createHash('sha256').update(stable(v)).digest('hex').slice(0, 16);
 
 // ---- the policy ---------------------------------------------------------------------------------
-const has = (o, keys) => only(o, keys) && keys.every((k) => Object.hasOwn(o, k));
 const tokens = (a) => Array.isArray(a) && a.every((s) => typeof s === 'string' && PART.test(s)) && new Set(a).size === a.length;
 export const isoTime = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\dT/.test(s) && Number.isFinite(Date.parse(s));
 
