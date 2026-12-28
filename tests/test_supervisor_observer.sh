@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: supervisor and the shadow observer (one detached run once passes have ended)
 # layer: L2
+# budget: 125 DS-2082 (41 CPU s measured on an M5 Pro, times three for a CI runner)
 # covers: desk/bin/supervisor.mjs desk/bin/model-router-observer-run.mjs desk/bin/model-router-observe.mjs
 # supervisor.mjs over one batch (supervisor_setup.sh), its pass a fake that records its decisions as a real one does.
 # The observer it runs is a stand-in that logs each run to $T/observe.calls and then, by $T/observe.mode, answers,
