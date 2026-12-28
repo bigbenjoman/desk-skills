@@ -206,11 +206,14 @@ function assetExt(path, sheet = false) {
 // <link> or @import names. That is an at-rule, or a selector, `{`, and a declaration, nested rule or
 // `}`. A script's opening is neither: it is no selector, or it starts with a word of the language
 // (`const {a: b} = c`). Renamed .css, it would be served as a stylesheet and never run.
+// Each escaped character (`.w-1\/2`) is read as `_`, and each string as an empty one, so neither ends
+// a selector early. A name may hold any character past ASCII but U+FFFD, which is a byte that is no text.
+const CSS_OPAQUE = /\/\*[\s\S]*?\*\/|\\[^\n]|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'/g;
 const CSS_AT = /^@(?:charset|import|namespace|layer|font-face|font-feature-values|counter-style|page|media|supports|container|scope|property|(?:-webkit-)?keyframes)\b/i;
-const SCRIPT_WORD = /^(?:const|let|var|do|try|finally|else|class|export|import|return|async|static|interface|type|enum|namespace|module|declare|abstract)(?![\w-])/;
-const CSS_RULE = /^(?:[\w\s*.#>+~,|&%\\-]|::?[a-z-]+(?![\w-])(?:\((?:[^()]|\([^()]*\))*\))?|\[[^\]]*\])+\{\s*(?:[}@&.#:>+~*[]|-{0,2}[a-z][\w-]*\s*:)/i;
+const SCRIPT_WORD = /^(?:const|let|var|do|try|finally|else|class|export|import|return|async|static|interface|type|enum|namespace|module|declare|abstract)(?![\w\x80-\ufffc-])/;
+const CSS_RULE = /^(?:[\w\x80-\ufffc\s*.#>+~,|&%-]|::?[a-z-]+(?![\w-])(?:\((?:[^()]|\([^()]*\))*\))?|\[[^\]]*\])+\{\s*(?:[}@&.#:>+~*[]|(?:--|-?[a-z_\x80-\ufffc])[\w\x80-\ufffc-]*\s*:)/i;
 const isCss = (text) => {
-  const at = text.replace(/\/\*[\s\S]*?\*\//g, '').trimStart();
+  const at = text.replace(CSS_OPAQUE, (m) => (m[0] === '/' ? '' : m[0] === '\\' ? '_' : m[0] + m[0])).trimStart();
   return CSS_AT.test(at) || (!SCRIPT_WORD.test(at) && CSS_RULE.test(at));
 };
 

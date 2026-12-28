@@ -165,8 +165,11 @@ const BY_SCRIPT = `<script>load('/_blob/${B1}')</script>`;
 const RULES = [...OPENINGS, '*{margin:0}', 'html, body { margin: 0 }', 'h1, h2 > a { color: red }', 'li:is(:not(.a), .b)::before { color: red }', '.a { .b { color: red } }', '\ufeff/* a */ @media print { a { b: c } }'];
 t('DS-2070 AC2 collect: so is one missing from a stylesheet only a script names',
   RULES.filter((o) => { const r = savedAs(BY_SCRIPT)(`${o}\n${FACE}`); return r.ext !== '.css' || !r.missing.includes(`asset ${FONT_ID}`); }).join(' | '), '');
+const NAMES = ['.w-1\\/2{width:50%}', '.é{color:red}', '.日本, .🎉 { color: red }', '.hover\\:a\\[1\\]:hover { color: red }', '.\\31 0 { color: red }', 'a:not(.b\\)) { color: red }', '[title="a]b"] { color: red }', "a:is([title='(']) { color: red }", ':root{--w-1\\/2:50%}', ':root { --é: 1px }', 'do\\:a { color: red }', '/* it\'s */ .a\\.b { color: red }'];
+t('DS-2070 AC2 collect: and one whose first rule holds an escaped character, one past ASCII, or a bracket in a string',
+  NAMES.filter((o) => { const r = savedAs(BY_SCRIPT)(`${o}\n${FACE}`); return r.ext !== '.css' || !r.missing.includes(`asset ${FONT_ID}`); }).join(' | '), '');
 const long = Date.now();
-t('DS-2070 save: long text that is no stylesheet is told apart at once', `${exts(BY_SCRIPT, ['key:value\n'.repeat(5000), `a {${'/* x */'.repeat(5000)} 1`])} ${Date.now() - long < 5000}`, '- - true');
+t('DS-2070 save: long text that is no stylesheet is told apart at once', `${exts(BY_SCRIPT, ['key:value\n'.repeat(5000), `a {${'/* x */'.repeat(5000)} 1`, 'é\\/'.repeat(50000), `a:not(${'\\('.repeat(50000)}`, '"\\"'.repeat(50000)])} ${Date.now() - long < 5000}`, '- - - - - true');
 // The page names in a script a stylesheet that only another stylesheet imports, and reads it first.
 const order = join(T, 'css-order');
 put(join(order, 'index.html'), `<script>load('/_blob/${CSS2_ID}')</script><link rel="stylesheet" href="/_blob/${CSS_ID}">`);
@@ -174,7 +177,7 @@ put(join(order, `_blob/${CSS_ID}`), `@import "/_blob/${CSS2_ID}";`);
 put(join(order, `_blob/${CSS2_ID}`), `é { color: red }\n${FACE}`);
 const ordered = collect(order);
 t('DS-2070 AC2 collect: a stylesheet named in a script before the one importing it is still read', `${ordered.blobs[CSS2_ID]} ${ordered.missing.join(' ').includes(`asset ${FONT_ID}`)}`, `assets/${CSS2_ID}.css true`);
-const NOT_CSS = ['x={a:1}', 'module.exports = {a: 1}', '[a]={b:1}', 'class A { b: 1 }', 'do{a:b()}while(c)','window.dc = { a: 1 };', 'export default{name:"x"}', 'import{a}from"b"', 'const {useState: s} = React;', 'let{a:b}=x', 'var{a:b}=window', 'a:{b:1}', 'body.style = {a: 1}', 'f({a:1})', '{"a": {"b": 1}}', '[{"a": 1}]', '# Notes', '* a list {x}', ''];
+const NOT_CSS = ['x={a:1}', 'module.exports = {a: 1}', '[a]={b:1}', 'class A { b: 1 }', 'do{a:b()}while(c)','window.dc = { a: 1 };', 'export default{name:"x"}', 'import{a}from"b"', 'const {useState: s} = React;', 'let{a:b}=x', 'var{a:b}=window', 'a:{b:1}', 'body.style = {a: 1}', 'f({a:1})', '{"a": {"b": 1}}', '[{"a": 1}]', '# Notes', '* a list {x}', '', '"use strict"\nclass A { b: 1 }', 'é={a:1}', 'é:{b:1}', "f('é', {a: 1})", 'const é = {a: 1}', '/\\/é/.x = {a: 1}', Buffer.from([0xff, 0xfe, 0x7b, 0x61, 0x3a, 0x31, 0x7d])];
 t('DS-2070 AC3 save: a script, data or other text keeps no extension', exts(BY_SCRIPT, NOT_CSS), NOT_CSS.map(() => '-').join(' '));
 t('DS-2070 AC3 save: so does a script a page loads beside a stylesheet', exts(`<link rel="stylesheet" href="a.css"><script type="module" src="/_blob/${B1}"></script>`, ['const {useState: s} = React;']), '-');
 // Completing a copy that lacks the stylesheet writes it once, under the name the board loads.
