@@ -3,9 +3,12 @@
 import {
   PASS_LIMIT_ENV,
   SOFT_SHARE,
+  UNTIMED_LATER_MS,
   deferredLine,
   softDeadline,
   softGate,
+  startNeed,
+  startsDeferred,
 } from '../desk/bin/pass/soft-deadline.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 
@@ -48,6 +51,33 @@ const run = withNoIo(() => {
     t('work that needs 120 ms starts with exactly that left', [g.defer('a scan', 120), said], [false, []]);
     now = 881;
     t('and is deferred with less, while work that needs none still starts', [g.defer('a scan', 120), g.defer('starting workers'), said, g.deferred], [true, false, [deferredLine('a scan')], ['a scan']]);
+  }
+
+  // ---- the starts: one more only while the hard limit covers it and the later steps
+  const times = { starts: [60, 90, 70], later: [100, 300, 200] };
+  t('AC1 a pass that has begun starts goes by the longest of the recent ones', startNeed(times, [], 1), { start: 90, later: 300 });
+  t('AC1 and by its own longest where that is longer', startNeed(times, [80, 120]), { start: 120, later: 300 });
+  t('one that has begun none goes by the middle, so a few slow passes never stop every start', startNeed(times), { start: 70, later: 200 });
+  t('with no pass timed yet, the later steps are taken as the slowest measured', startNeed({ starts: [], later: [] }), { start: 0, later: UNTIMED_LATER_MS });
+  {
+    let now = 0;
+    const said = [];
+    const gate = softGate({ deadline: 800, now: () => now, say: (l) => said.push(l) });
+    const ask = (o = {}) => startsDeferred(gate, { hard: 1000, times, begun: 2, waiting: () => 5, now: () => now, ...o });
+    now = 610;
+    t('AC1 a start goes ahead with exactly the time it and the later steps need', [ask(), said, gate.deferred], [false, [], []]);
+    now = 611;
+    t('AC1 with less, no more start', ask(), 'short');
+    t('AC1 the line says how many wait for the next pass', said.map((l) => l.endsWith('left; 5 tickets wait for the next pass')), [true]);
+    t('it is kept as deferred, as past the soft deadline', gate.deferred, ['starting workers: the tickets not yet started stay queued']);
+    t('asked again, it says nothing more', [ask(), said.length], ['short', 1]);
+    t('a pass run by hand, with no limit, never stops starting', startsDeferred(softGate({ deadline: null }), { hard: null, times, waiting: () => 1 }), false);
+  }
+  {
+    const said = [];
+    const gate = softGate({ deadline: 800, now: () => 800, say: (l) => said.push(l) });
+    t('past the soft deadline no start is made, whatever the recent passes took', startsDeferred(gate, { hard: 1000, times: { starts: [1], later: [1] }, waiting: () => 1, now: () => 800 }), 'past');
+    t('and the line says so', said, ['deferred: past soft deadline — starting workers; 1 ticket waits for the next pass']);
   }
 });
 t('the deadline and the gate start no process and write nothing', [run.threw, run.calls], [null, []]);

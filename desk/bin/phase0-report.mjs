@@ -21,14 +21,14 @@
 // zero or a guess.
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 import { archivedBatches, allBatches } from './batches.mjs';
 import { readLogFile, saidIn, markersIn } from './harvest.mjs';
-import { workerLogs, ticketCost, codexUsage, logUsage, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
+import { workerLogs, ticketCost, addSplits, codexUsage, costSplit, logUsage, runStart, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
 import { ranInCloud, readEnded } from './cloud-worker.mjs';
 import { logsPrint } from './log-fingerprints.mjs';
 import { windowEvents, probeLog } from './usage-pace.mjs';
@@ -223,7 +223,7 @@ function ticketFacts(state, t, from, records) {
   const logs = workerLogs(state, t.key, from, t.counted_until);
   const c = logs.length ? ticketCost(state, { ...t, added_at: from }) : null;
   const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, unpriced: 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
-    readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
+    readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {}, runCosts: [], splits: [] };
   // Each session's starts, in log order.
   const bySession = new Map();
   const found = (sid, start) => bySession.set(sid, [...(bySession.get(sid) ?? []), start]);
@@ -234,9 +234,14 @@ function ticketFacts(state, t, from, records) {
     if (u) for (const k of ['input', 'output']) x[k] += u[k];
     // A Codex run's dollars are its usage event's, as its rework's are (rework.mjs logStarts).
     const codex = codexUsage(text);
-    x.cost += (codex ? codex.usd : u?.cost) ?? 0;
+    const usd = (codex ? codex.usd : u?.cost) ?? null;
+    x.cost += usd ?? 0;
     if (u && codex && codex.usd == null) x.unpriced += 1;
     const l = logFacts(text);
+    if (l.ran) {
+      x.runCosts.push({ session: runStart(text).session ?? basename(file), usd });
+      x.splits.push(costSplit(text));
+    }
     const reads = deskReads(text);
     l.starts.forEach((s, i) => found(s.session ?? '', { read: reads[i].bytes, launched: initModel(s.init) }));
     // A log that ran with no start in it (one cut off at once) is still a start, of no known session.
@@ -551,6 +556,8 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
     cost: x.cost, cost_complete: costComplete(x), input: x.input, output: x.output,
     // Where it ran, and its tokens by kind with the model, a cloud session's unread (worker-cost.mjs tokenRecord).
     location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
+    // Each run's session and dollars before its preflights, and their cost by token kind (worker-cost.mjs addSplits).
+    run_costs: x.runCosts, cost_split: addSplits(x.splits),
     preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
     starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
     // Each fix try counted in fix_tries as { at, kind, person }: `person` where the person started it (a
