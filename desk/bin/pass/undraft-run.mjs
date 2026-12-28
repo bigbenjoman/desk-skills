@@ -52,6 +52,7 @@ import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   mkdirSync,
+  readFileSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
