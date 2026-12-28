@@ -1,6 +1,6 @@
 // What the superseded-repair step (repair-superseded.mjs) reads and writes outside the queue: whether a
 // red-base repair is still needed, whether the red it repairs was a flaky check, and the note of that on
-// its PR and in its ticket file. pass.mjs runs these as that step's handlers. Each takes the pass context
+// its PR and in its ticket file. red-base-run.mjs runs these as that step's handlers. Each takes the pass context
 // (pass/ctx.mjs) first.
 import { readBaseRed, readGreenRec } from '../base-red.mjs';
 import { attemptsDisagree, flakyTicketNote, repairReds, withFlakyNote } from './repair-flaky.mjs';
