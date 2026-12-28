@@ -178,7 +178,8 @@ for its own unpushed commits.
 
 A resume always runs on the login the worker started on (the row's `login`), because its session lives
 in that login's folder. If that login has been signed out the ticket parks naming the login and its
-sign-in command, and no session starts. Set off or removed since, it parks naming the login too. A
+sign-in command, and no session starts. Set off or removed since, it is held, not parked: it keeps its
+resume, and needs-you names the login (config §3b "Hold a refused route"; it parks where that is not `on`). A
 handoff, a fix try and a round resumed at a later stage stay on the Claude or endpoint subscription the
 row records as well, whatever the repo codes on now, and wait, naming it, while it cannot take them. A
 start from Stage 0, and a later session of a ticket Codex built, takes the repo's subscription.

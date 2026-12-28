@@ -287,6 +287,7 @@ echo ok > "$HOME/last"
         assert.equal(held({ ...onClaude, ...x, AUTOPILOT_LOGIN_DIR: other }, 'DS-1', goNow), HOLD, `DS-2051 AC3 ${k} on a login neither configured nor recorded`);
         assert.equal(held({ ...onClaude, ...x, AUTOPILOT_MODEL: 'fable' }, 'DS-1', goNow), HOLD, `DS-2051 AC3 ${k} on Fable`);
         assert.equal(held({ ...onClaude, ...x }, 'DS-2', goNow), HOLD, `DS-2051 AC3 ${k} of a ticket with no row`);
+        assert.equal(held({ ...onClaude, ...x }), HOLD, `${k} on its Claude login in a repo pinned to Token Pass since`);
         row(goWas);
         assert.equal(held({ ...go, ...x }, 'DS-1', claudeNow), null, `DS-2051 AC1 ${k} on OpenCode Go, the default Claude now`);
         assert.equal(held({ ...go, ...x, AUTOPILOT_GO_KEY: join(dir, 'other.key') }, 'DS-1', claudeNow), HOLD, `DS-2051 AC3 ${k} on another key`);

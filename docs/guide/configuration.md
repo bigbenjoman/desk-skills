@@ -205,7 +205,8 @@ file, behind the proxy that alone reads the key. The model needs a bench result,
 levers acceptance gate. When the default or a pin changes, a ticket already under way stays on the Claude
 or OpenCode Go subscription it started on: its running worker, a resume, a handoff and a fix try. If that
 subscription has since been removed, set off or disallowed for the repo, the ticket's next session does not
-start, and the reason names it. A start a pass planned just before the change stays queued, and the next
+start, and the reason names it. In a repo pinned to Token Pass, only a ticket that started on another
+API-key subscription stays there; any other's next new session takes the pin. A start a pass planned just before the change stays queued, and the next
 pass makes it on the new default. While an OpenCode Go subscription is at one of its own
 limits, the repo's new work waits for its reset; while its key is refused or missing, nothing new
 starts and the pass says why. Neither moves the work to another subscription, and no cloud session

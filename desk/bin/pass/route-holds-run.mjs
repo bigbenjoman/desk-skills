@@ -227,10 +227,10 @@ const newDir = (ctx) => (ctx.inherits ? ctx.ownLogin : ctx.repoSub?.go ?? ctx.re
 const newModels = (ctx, t) => (ctx.repoSub?.go ? [ctx.repoSub.go.model]
   : [ctx.startModel(t, ctx.models?.[ctx.tierFor(t)]), ...(startsAt7(t) ? [ctx.models?.text] : [])].flatMap((m) => [m, safeWorkerModel(m)]));
 // The folder or key file of the subscription ticket `t`'s hand-off or fix try stays on, where it started on
-// another than the repo's now (limit-chain-run.mjs laterStart), or null.
+// another than the repo's now (limit-chain-run.mjs laterStart) and that may still take it, or null.
 function startedDir(ctx, t) {
   const was = toHandoff(t) || (t.fix && !t.fix.finished) ? startedOn(t, ctx.repoSub, ctx.subs) : null;
-  return (was?.go ?? was?.login)?.dir ?? null;
+  return was && !was.why ? (was.go ?? was.login).dir : null;
 }
 // Whether ticket `t`'s next start would still be on hold `h`: it resumes a session there, its hand-off or fix
 // try stays there, or the repo's new sessions start on that login, and on the one model refused where the hold

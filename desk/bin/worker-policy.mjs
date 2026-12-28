@@ -102,14 +102,14 @@ function claudeWhy(login, email) {
 // The Claude or endpoint subscription queue row `t` records its last session on, where that is not `route`, the
 // repo's now: its later sessions stay there. The row names only which one: its folder, key file and model are
 // read from the subscriptions `subs`, and `why` says what keeps it from a start now, or is null. Null for a
-// ticket that started on `route` or on Codex, which no later session runs on, and for an endpoint provider of a
-// repo pinned to Token Pass, which recordedVendor answers.
+// ticket that started on `route` or on Codex, which no later session runs on, and in a repo pinned to Token
+// Pass, whose later sessions leave the pin only for recordedVendor's.
 //   -> { go, why, label } | { login, why, label } | null
 export function startedOn(t, route, subs = L.readSubscriptions(E.subscriptionsPath())) {
-  if (!t || !route || subs.errors?.length || !subs.exists || t.login?.codex) return null;
+  if (!t || !route || pinnedToTokenPass(route) || subs.errors?.length || !subs.exists || t.login?.codex) return null;
   const was = t.login?.go;
   if (was) {
-    if (!was.key_file || was.key_file === route.go?.dir || pinnedToTokenPass(route)) return null;
+    if (!was.key_file || was.key_file === route.go?.dir) return null;
     const sub = L.numbered(subs).find((s) => isEndpointKind(s.tool) && s.dir === was.key_file);
     if (!sub) return { go: { ...was, dir: was.key_file }, why: REMOVED, label: was.label ?? was.name ?? was.key_file };
     const row = servesModel(sub.tool, sub.model) ? E.endpointModelWhy(sub.tool, sub.model) : null;

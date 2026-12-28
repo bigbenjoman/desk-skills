@@ -8,7 +8,7 @@
 //   subs           the subscriptions file as read, so a start line names its subscription (subTitle)
 //   health         this pass's health check (health.mjs); `checkLogin(login)` a login's sign-in state
 //   personStall    reports a stall the person must clear
-//   repoCheck, noLoginWhy  the repo login's check and the stall said for it, each once a pass
+//   loginChecks    each Claude login's check, by its folder, once a pass; `noLoginWhy` the stall said for the repo's
 // and, for the preflight, `shOut`, `bin`, `main` and `models` (§3b Worker models), and for a limit it
 // meets, `logPreflight`, `onRepoLogin`, `probeOnce`, `loginReading` (a login's newest usage reading),
 // `usageHold` and `usageStop`.
@@ -57,20 +57,10 @@ export function repoLogin(ctx) {
     noLogin(ctx, `${sub.from} names ${sub.email}, which is not one of this computer's subscriptions, so nothing new starts for this repo; it never falls back to another. Sign that account in and add it in desk-q view 6 (Usage), or change ${sub.fix}`);
     return null;
   }
-  ctx.repoCheck ??= ctx.checkLogin(login);
-  const email = sub.email ?? ctx.repoCheck.email ?? null;
-  const no = loginUnusable(login, ctx.repoCheck);
-  if (no?.kind === 'signed out') {
-    noLogin(ctx, `this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) is signed out, so nothing new starts for this repo; it never falls back to another. Sign it in, in another terminal: ${signInCommand(login)}`);
-    return null;
-  }
-  if (no) {
-    noLogin(ctx, `this repo's subscription ${login.account} (login ${login.name}, ${login.folder}) is signed in to ${no.live} instead, so nothing new starts for this repo; it never falls back to another. Sign it back in to ${login.account}, in another terminal: ${signInCommand(login)}`);
-    return null;
-  }
-  const refused = refusedOf(ctx, login);
-  if (refused) {
-    noLogin(ctx, `this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) failed its health check, ${refused}, so nothing new starts for this repo; it never falls back to another`);
+  const gate = loginGate(ctx, login);
+  const email = sub.email ?? gate.email;
+  if (gate.why) {
+    noLogin(ctx, `this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) ${gate.is}, so nothing new starts for this repo; it never falls back to another${gate.fix}`);
     return null;
   }
   return claudePick(ctx, login, email);
@@ -171,17 +161,21 @@ function recordedLogin(ctx, { login, label, why, email }, key) {
   if (why) return recordedRefused(ctx, key, label, { why: `${label} ${why}`, kind: 'start' });
   return whereStarted(claudePick(ctx, login, email), key);
 }
-// Claude login `login`, which a ticket started on, checked once a pass as repoLogin checks the repo's.
-//   -> { why it takes no start, or null, email: the account it is on, where known }
+// Whether Claude login `login`, the repo's or one a ticket started on, takes a new session. Its sign-in is
+// checked once a pass.
+//   -> { why: what keeps it from a start, `is` then `fix`, or null, is, fix: '' where there is none, email: the
+//        account it is on, where known }
 export function loginGate(ctx, login) {
-  ctx.loginGates ??= new Map();
-  if (!ctx.loginGates.has(login.dir)) {
-    const check = ctx.checkLogin(login), no = loginUnusable(login, check), unhealthy = no ? null : refusedOf(ctx, login);
-    const why = no ? `is ${no.kind === 'signed out' ? 'signed out. Sign it in' : `signed in to ${no.live} instead. Sign it back in to ${login.account}`}, in another terminal: ${signInCommand(login)}`
-      : unhealthy && `failed its health check, ${unhealthy}`;
-    ctx.loginGates.set(login.dir, { why: why || null, email: login.account ?? check.email ?? null });
-  }
-  return ctx.loginGates.get(login.dir);
+  ctx.loginChecks ??= new Map();
+  if (!ctx.loginChecks.has(login.dir)) ctx.loginChecks.set(login.dir, ctx.checkLogin(login));
+  const check = ctx.loginChecks.get(login.dir), no = loginUnusable(login, check);
+  const email = login.account ?? check.email ?? null;
+  const signIn = `, in another terminal: ${signInCommand(login)}`;
+  const refused = no ? null : refusedOf(ctx, login);
+  const [is, fix] = no?.kind === 'signed out' ? ['is signed out', `. Sign it in${signIn}`]
+    : no ? [`is signed in to ${no.live} instead`, `. Sign it back in to ${login.account}${signIn}`]
+      : refused ? [`failed its health check, ${refused}`, ''] : [null, ''];
+  return { why: is && is + fix, is, fix, email };
 }
 // A later session its recorded subscription `label` refuses until a person puts that right.   -> null
 function recordedRefused(ctx, key, label, { why: is, kind }) {
