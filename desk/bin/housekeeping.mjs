@@ -21,6 +21,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DESIGN_REFS } from './desk-design.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { gitIn, readInstalled } from './installed.mjs';
 import { isMain } from './is-main.mjs';
@@ -89,7 +90,7 @@ export function firstRefsRelease(from) {
   if (!from) return null;
   const git = gitIn(from);
   for (const main of ['origin/main', 'main']) {
-    const r = git('log', '--first-parent', '--reverse', '--format=%h', main, '-Srefs/desk/designs/', '--', DESIGN_READER);
+    const r = git('log', '--first-parent', '--reverse', '--format=%h', main, `-S${DESIGN_REFS}`, '--', DESIGN_READER);
     const first = r.status === 0 ? r.stdout.trim().split('\n')[0] : '';
     if (first) return first;
   }
