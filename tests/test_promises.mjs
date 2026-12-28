@@ -405,7 +405,7 @@ t('DS-2068 the base sync is called for by one due and waiting, not by a ticket\'
   matches('base-sync', 'base drift: DS-1 is 5 behind main', 'trigger'),
   matches('base-sync', 'base sync: deferred, feat/x is 1 commit(s) behind main and was last synced 1h00m ago', 'trigger'),
   matches('base-sync', 'base sync: merging main into feat/x conflicts, nothing pushed', 'trigger'),
-  matches('base-sync', 'base sync: merged 3 commit(s) from main into feat/x and pushed', 'trigger')], [true, true, true, false, false, false, false]);
+  matches('base-sync', 'base sync: merged 3 commit(s) from main into feat/x and pushed', 'trigger')], [true, false, true, false, false, false, false]);
 {
   const own = scratch('promises-base-sync-');
   const syncRow = (...passes) => {
@@ -417,6 +417,18 @@ t('DS-2068 the base sync is called for by one due and waiting, not by a ticket\'
   t('DS-2068 AC1 a sync that waited and then ran keeps the promise', syncRow(['2026-12-07T10:00:00Z', waits], ['2026-12-07T10:30:00Z', merged], ['2026-12-09T11:00:00Z', drift]).state, 'ok');
   t('DS-2068 AC1 one still waiting past the window, said again by each pass, is broken',
     syncRow(['2026-12-07T09:00:00Z', merged], ['2026-12-07T10:00:00Z', waits], ['2026-12-09T11:50:00Z', waits]).state, 'late');
+  const waited = [['2026-12-07T09:00:00Z', merged], ['2026-12-07T10:00:00Z', waits]], again = ['2026-12-09T11:50:00Z', waits];
+  t('DS-2068 a wait a later pass hands on or puts off is no longer owed, nor one no pass repeats', [
+    '  base sync: merging main into feat/x conflicts, nothing pushed. Conflicting files: a.js: resolve it by hand in /w and push',
+    'base sync: conflict fix try 1 of 2 is merging main into feat/x in /w (session s); the base is synced once it pushes',
+    'base sync: skipped while the base gate runs in /w; spawning carries on from feat/x as it stands',
+    'base sync: deferred, feat/x is 1 commit(s) behind main and was last synced 1h00m ago',
+  ].map((l) => syncRow(...waited, ['2026-12-07T11:00:00Z', waits], ['2026-12-09T11:00:00Z', waits], ['2026-12-09T11:10:00Z', l]).state).concat(syncRow(...waited, ['2026-12-09T11:00:00Z', drift]).state), Array(5).fill('n/a'));
+  t('DS-2068 a wait after a conflict is timed from itself', syncRow(...waited, ['2026-12-09T11:00:00Z', 'base sync: merging main into feat/x conflicts, nothing pushed'], again).state, 'ok');
+  t('DS-2068 the lag said beside a wait leaves it owed', [
+    'base sync: feat/x is 60 commit(s) behind main, more than the 50 it may lag, and not synced this pass; config §3b "Feature main first" on would start no new ticket until it syncs (shadow, so spawning carries on)',
+    '  base sync: feat/x is 60 commit(s) behind main, more than the 50 it may lag, and not synced this pass, so no new ticket spawns until it syncs (config §3b "Feature main first" on)',
+  ].map((l) => syncRow(...waited, ['2026-12-09T11:50:00Z', `${waits}\n${l}`]).state), ['late', 'late']);
 }
 t('the resume is called for by a kill and met by the resumed spawn (advance.mjs, start-local.mjs)', [
   matches('worker-resume', 'advanced: DS-1 killed before it finished (exit 137): queued to resume', 'trigger'),
@@ -1522,7 +1534,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1675 a settled pattern on a ticket\'s flow must name the ticket', [
     rowErrors({ ...flow('handoff-spawn'), trigger: { ...flow('handoff-spawn').trigger, settled: 'recorded it done' } }),
     rowErrors({ ...flow('epic-close-out'), trigger: { ...flow('epic-close-out').trigger, settled: '(?<key>\\S+) done' } })],
-  [['handoff-spawn: only a log trigger naming its PR, or a spawn\'s naming its ticket, is settled, by a pattern naming the same'], ['epic-close-out: only a log trigger naming its PR, or a spawn\'s naming its ticket, is settled, by a pattern naming the same']]);
+  ['handoff-spawn', 'epic-close-out'].map((id) => [`${id}: only a log trigger that repeats, or one naming its PR, or a spawn's naming its ticket, is settled, the last two by a pattern naming the same`]));
   // DS-1751: no usable worker login, set so on purpose (a login set off, a subscription waiting at its
   // usage limit: the pass records it as `login_held`), is the hold for each flow needing a spawn whose
   // ticket it refused a new session, and is said once. A login off by accident records no hold.
