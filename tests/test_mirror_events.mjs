@@ -345,13 +345,17 @@ const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: {
   const prs = () => [withRuns(node(1), 'FAILURE', run2('tests', 'COMPLETED', 'FAILURE')), { ...node(2, { head: 'shaB' }), mergeStateStatus: 'BLOCKED' }, node(3)];
   const hour = (name, repoPoints) => {
     const { root, w, turn } = setup(name, prs(), { repoPoints });
+    let made = 0;
+    // The hour's spend after each cycle that made a recheck (a reconcile is read whatever was spent).
     let most = 0;
     for (let m = 1; m <= 60; m++) {
       turn(at(m - 0.5), { ...ok(beat(at(m - 0.5))), began: at(m - 0.5) });
+      w.calls.length = 0;
       turn(at(m), null, true);
-      most = Math.max(most, M.spentIn(S.readRepo(REPO.slug, root), at(m)));
+      made += w.kinds().includes('merge') ? 1 : 0;
+      if (w.kinds().includes('merge')) most = Math.max(most, M.spentIn(S.readRepo(REPO.slug, root), at(m)));
     }
-    return { most, rechecks: w.kinds().filter((k) => k === 'merge').length, prs: S.readPrs(REPO.slug, root).prs };
+    return { most, rechecks: made, prs: S.readPrs(REPO.slug, root).prs };
   };
   const usual = hour('ds2072-hour', null);
   t('DS-2072 AC4 an hour of rechecks stays inside the repo\'s default budget', [usual.most < 1250, usual.rechecks], [true, 54]);

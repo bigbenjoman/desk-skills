@@ -1018,7 +1018,8 @@ export function relayTurn({ ev, read = null, tick = false, defaultBranch = () =>
   }
   if (tick && !cycled && mode === 'events') {
     // A stored PR the recheck finds at another head, or closed, is read whole this cycle.
-    const rechecked = recheckRepos({ ...args, repos: repos.filter((r) => !ev.reconcile_due.has(r.slug)) });
+    // One reconciled this turn, or still to be, is not rechecked.
+    const rechecked = recheckRepos({ ...args, repos: repos.filter((r) => !owed.has(r.slug)) });
     for (const [slug, { moved }] of Object.entries(rechecked)) for (const n of moved) V.owe(ev, slug, n, now);
     markCurrent({ repos, root: args.root, now, at: V.currentAt(ev, now), startedAt: args.startedAt,
       pending: (slug, n, p) => ev.reconcile_due.has(slug) || V.pendingFor(ev, slug, n) || unread(slug, n, p) || !!rechecked[slug]?.left.has(Number(n)) });
