@@ -710,6 +710,10 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
   mkdirSync(join(root, 'home'));
   mkdirSync(join(root, 'desk'));
   symlinkSync(BIN, join(root, 'desk', 'bin'));
+  // Nothing here reaches GitHub, Jira or a Claude session.
+  mkdirSync(join(root, 'stub'));
+  for (const cmd of ['gh', 'desk-jira', 'claude']) writeFileSync(join(root, 'stub', cmd), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  env.PATH = `${join(root, 'stub')}:${env.PATH}`;
 
   let n = 0;
   // A ticket parked by its worker on `question`, as the pass harvests it, in a worktree of its own.
