@@ -1,5 +1,8 @@
-// What Desk's Settings screen reads (screen-spec §9), for desk-ui.mjs. Everything here only reads:
-// a repo's desk setup changes only through /desk-setup, and a subscription only from Usage & costs.
+// What Desk's Settings screen reads (screen-spec §9), for desk-ui.mjs, and the one thing it changes, the
+// behaviour switches: the rest of a repo's desk setup changes only through /desk-setup, and a subscription
+// only from Usage & costs.
+//   behavioursView()        GET /api/settings/behaviours    every on/off setting, its words and its value here and in each repo
+//   setBehaviour()          PUT /api/settings/behaviours/<name>/machine|repos  desk-env machine set or repo set, read back
 //   repoSettings(slug)      GET /api/settings/repos/<slug>  a repo's config rows, grouped, each with its meaning
 //   subscriptionsView()     GET /api/settings/subscriptions every Claude and Codex subscription, with its badge
 //   installView()           GET /api/settings/install       the install, GitHub main and the auto-release state line
@@ -14,6 +17,8 @@ import * as E from './desk-env.mjs';
 import { mainCommitsBetween, readInstalled } from './installed.mjs';
 import { readSubscriptions, tilde } from './logins.mjs';
 import { answerOf as standingAnswerOf } from './standing.mjs';
+import { BEHAVIOURS, GROUPS } from './behaviours.mjs';
+import { configRowOf, switchArgs, switchResult } from './whats-new.mjs';
 
 const short = (sha) => String(sha ?? '').slice(0, 8);
 const yes = (v) => /^yes\b/i.test(String(v ?? '').trim());
@@ -103,6 +108,55 @@ export function repoSettings(slug, root = E.deskConfigRoot()) {
     return { group: r.group, id: r.id, label: r.label, value: r.value ? r.value(raw) : String(raw), meaning: r.meaning(raw, values, orUnset), set: true };
   });
   return { slug, name, rows };
+}
+
+// ---- behaviour switches ---------------------------------------------------------------------------
+
+// The order the page draws rows in; a registry row not named here follows them, in the registry's order.
+export const DRAWN = ['borrow-idle', 'slot-candidates', 'admit-candidates', 'handoff-requeue', 'fix-try-wake', 'fix-shared-cause', 'pushed-cloud',
+  'shadow-review', 'conflict-carry', 'cloud-auto-mode', 'baseline-checks', 'promotion-standing-item', 'person-use', 'worker-cap-adjust', 'vmmem-reclaim'];
+const drawnAt = (r) => { const i = DRAWN.indexOf(r.name); return i < 0 ? DRAWN.length : i; };
+const sentence = (s) => `${s.charAt(0).toUpperCase()}${s.slice(1)}.`;
+
+// Repo setting `name` as it reads in the repo whose config file is `config`, or null where that can't be read.
+export function repoValueOf(name, config) {
+  try { return E.behaviourValue(name, E.parseConfigFile(config)).value; } catch { return null; }
+}
+// Every row of the behaviour registry as it reads now, whoever set it.
+// -> { repos: [{ slug, name }], groups: [heading], settings: [{ name, where, label, short, group, shadow, what,
+// shipped, default, configRow, value, repos }] }: `value` is this computer's (its machine profile, else the
+// channel or default), and `repos` a repo setting's value by slug, null for a machine setting.
+export function behavioursView() {
+  E.forgetMachineProfile();
+  const repos = E.configuredRepos(undefined, { tolerant: true });
+  const names = E.shownNames(repos.map((r) => r.slug));
+  return {
+    repos: repos.map((r, i) => ({ slug: r.slug, name: names[i] })),
+    groups: GROUPS,
+    settings: [...BEHAVIOURS].sort((a, b) => drawnAt(a) - drawnAt(b)).map((r) => ({
+      name: r.name, where: r.where, label: r.label, short: r.short, group: r.group ?? null, shadow: r.shadow ?? null, what: sentence(r.what),
+      shipped: r.shipped, default: r.default, configRow: configRowOf(r.name), value: E.machineBehaviour(r.name).value,
+      repos: r.where === 'repo' ? Object.fromEntries(repos.map((x) => [x.slug, repoValueOf(r.name, x.config)])) : null,
+    })),
+  };
+}
+
+// Sets `name` to `want` through `run(args)`, a desk-env run ({ exit, stdout, stderr }), one at a time: in the
+// machine profile, or with `slugs` in each of those repos' configs that reads another value. Each write is
+// read back. -> [{ slug, was, exit, ok, said }], one per write made
+export async function setBehaviour(name, want, slugs, run) {
+  const write = async (slug, was) => {
+    const r = await run(switchArgs(name, want, slug));
+    return { slug, was, exit: r.exit, ...switchResult(name, want, { code: r.exit, out: r.stdout, err: r.stderr }, { slug }) };
+  };
+  if (!slugs) { E.forgetMachineProfile(); return [await write(null, E.machineBehaviour(name).value)]; }
+  const out = [];
+  for (const { slug, config } of E.configuredRepos(undefined, { tolerant: true }).filter((r) => slugs.includes(r.slug))) {
+    const was = repoValueOf(name, config);
+    if (was === want) continue;
+    try { out.push(await write(slug, was)); } catch (e) { out.push({ slug, was, exit: null, ok: false, said: `Not turned ${want}: ${String(e?.message ?? e).split('\n')[0]}` }); }
+  }
+  return out;
 }
 
 // ---- subscriptions (§9.5) -----------------------------------------------------------------------

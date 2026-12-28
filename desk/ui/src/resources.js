@@ -181,6 +181,12 @@ export function readAgain(url) {
 // What the window holds for `url` now (its body once answered), and a body the page read itself put there.
 export const savedBody = (url, c = client) => { const d = c.getQueryData([url]); return d?.ok ? d.body : null; };
 export const remember = (url, body, c = client) => c.setQueryData([url], { ok: true, body, at: started });
+// remember for a write's answer that holds `url`'s new body: a read of it already out may predate the write,
+// so it is dropped first.
+export async function replaceHeld(url, body) {
+  await client.cancelQueries({ queryKey: [url], exact: true });
+  remember(url, body);
+}
 // remember for a screen that read `url` itself: the body of its answer `r`, never saved when the window's
 // fetch gave it from its kept copy (KEPT_HEADER), as readUrl's answers are not.
 export const rememberAnswer = (url, r, body) =>

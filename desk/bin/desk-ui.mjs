@@ -303,6 +303,7 @@ import { execOut, makePrReader, NOT_HELD, prQuote } from './desk-ui-ticket.mjs';
 import { isPreload, makePreloader, OVER_BUDGET, PAGES_MAX, preloadable, preloadOn } from './desk-ui-preload.mjs';
 import { jiraQuote, makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
+import { behaviourOf, ON_OFF } from './behaviours.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
 import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
@@ -428,6 +429,8 @@ const LOGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // pass each other, as desk refuses one against the other.
 const SUBS_LANE = ':subscriptions';
 const FALLBACK_FIELDS = new Set(['on', 'order']);
+const BEHAVIOUR_FIELDS = new Set(['value']);
+const BEHAVIOUR_REPO_FIELDS = new Set(['value', 'repos']);
 // The numbered subscriptions' routes. A number, a name and a model only ever reach desk-env as one
 // argument each, and none may read as a flag; desk-env decides whether each is one it takes.
 const SUB_N = /^[1-9]\d{0,3}$/;
@@ -724,6 +727,13 @@ function parkSeed({ ticket, batches }) {
 //   GET  /api/settings/subscriptions         subscriptionsView, read only
 //   GET  /api/settings/install               installView, with the skill and plugin updates counted
 //                                            at most every 6 h in the background (skills-upstream)
+//   GET  /api/settings/behaviours            behavioursView: every on/off setting and its values, read afresh
+//   PUT  /api/settings/behaviours/<name>/machine {value}         desk-env machine set <name>=<value>
+//   PUT  /api/settings/behaviours/<name>/repos {value, repos}    desk-env repo set in each repo named by slug
+//                                            that reads another value
+//                                            Both answer { results: [{ slug, was, ok, said }], view }, view as the GET
+//                                            reads it after them: 200 once every write took, else 409 (500 where
+//                                            desk-env failed rather than refused) with the first refusal as `error`
 //   POST /api/settings/install-log           opens the app build's log (desk-ui-build.log) on the Mac;
 //                                            nothing else, so the request carries nothing
 // The `server` event, on the change stream, and /api/meta carry appState: { app: { build, failed },
@@ -2495,8 +2505,32 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
     }
     return checked.value ?? checked.running;
   };
+  async function behaviourWrite(req, res, path, name, where, query) {
+    const body = await jsonOnly(req, res, query, where === 'repos' ? BEHAVIOUR_REPO_FIELDS : BEHAVIOUR_FIELDS, MAX_WRITE_BODY);
+    if (!body) return;
+    const row = behaviourOf(name);
+    if (!row) return refuse(res, 404, 'setting', 'That is not a behaviour setting.');
+    if (where === 'repos' && row.where !== 'repo') return refuse(res, 400, 'setting', `${name} is this computer's setting, not a repo's.`);
+    const takes = row.shadow ? ['off', 'shadow', 'on'] : ON_OFF;
+    if (!takes.includes(body.value)) return refuse(res, 400, 'value', `value is ${takes.join(' or ')}.`);
+    let slugs = null;
+    if (where === 'repos') {
+      const all = E.configuredRepos(undefined, { tolerant: true }).map((r) => r.slug);
+      slugs = body.repos;
+      if (!Array.isArray(slugs) || !slugs.length || !slugs.every((s) => all.includes(s))) return refuse(res, 400, 'repos', 'repos is a list of configured repos, by slug.');
+    }
+    let ran, view;
+    try {
+      [ran, view] = await inLane(SUBS_LANE, async () => [await S.setBehaviour(name, body.value, slugs, (args) => deskEnvRun(path, args)), S.behavioursView()]);
+    } catch (e) { console.error(`desk-ui: ${name}: ${e.message}`); return refuse(res, 500, 'write', "Could not run desk's command; see the server log."); }
+    const failed = ran.filter((r) => !r.ok);
+    const status = !failed.length ? 200 : failed.every((r) => r.exit === 0 || SUB_STATUS[r.exit]) ? 409 : 500;
+    return send(res, status, { results: ran.map(({ exit, ...r }) => r), view, ...(failed.length ? { error: { code: 'refused', message: failed[0].said } } : {}) });
+  }
   async function settingsRoute(req, res, path, method, query) {
     const fail = (what, e) => { console.error(`desk-ui: settings ${what}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); };
+    const b = path.match(/^\/api\/settings\/behaviours\/([a-z0-9-]+)\/(machine|repos)$/);
+    if (b) return method === 'PUT' ? behaviourWrite(req, res, path, b[1], b[2], query) : refuse(res, 405, 'method', 'PUT only.');
     if (path === '/api/settings/install-log') {
       if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
       if (query) return refuse(res, 400, 'body', 'This route takes nothing.');
@@ -2516,6 +2550,7 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
         if (!slug || !repoFolders().some((x) => x.slug === slug)) return refuse(res, 404, 'repo', 'That is not a repo desk is set up for.');
         return send(res, 200, S.repoSettings(slug));
       }
+      if (path === '/api/settings/behaviours') return send(res, 200, S.behavioursView());
       if (path === '/api/settings/subscriptions') return send(res, 200, await S.readSubscriptionsView(clock()));
       if (path === '/api/settings/install') {
         return send(res, 200, await S.installView({ check: checkOf, updates: updatesNow() }));

@@ -1,17 +1,16 @@
 // Settings (screen-spec §9.1-9.3, 9.5, 9.6, 9.8), route /settings/<section>: Notifications and App (the
-// app's own preferences, the one place a choice is saved here), Subscriptions, each repo's desk setup and the
-// Desk install, all read only. A repo's setup changes through /desk-setup and a subscription in Usage
-// & costs; nothing here runs a desk command.
-import { Fragment, useEffect, useRef, useState } from 'react';
-import { Hold, repoCount, ResourceStamp, Unanswered } from './loading.jsx';
-import { readAgain } from './resources.js';
+// app's own preferences), Behaviour (every on/off desk setting, behaviour.jsx), and Subscriptions, each repo's
+// desk setup and the Desk install, all read only. The rest of a repo's setup changes through /desk-setup and a
+// subscription in Usage & costs; only Behaviour runs a desk command.
+import { Fragment } from 'react';
+import { BehaviourSection } from './behaviour.jsx';
+import { Hold, repoCount, ResourceStamp } from './loading.jsx';
 import { DENSITIES, PLACES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
 import { useRead as useServerRead } from './connection.jsx';
 import { fullName } from './frame.jsx';
+import { GROUP_TITLE, Saved, Unread, useSaved } from './settings-parts.jsx';
 import { Button, clock, dayClock as day, Switch } from './system.jsx';
 import { capital, plural, short } from './words.js';
-
-const SAVED_MS = 2000;
 
 // One read of a settings route: { data, failed }, read again when `url` changes (connection.jsx useRead).
 function useRead(get, url) {
@@ -19,9 +18,6 @@ function useRead(get, url) {
   return { data: read?.body ?? null, failed: !!read?.error };
 }
 
-const COULD_NOT = "Desk's server didn't answer.";
-// A section whose read went unanswered with nothing kept: a dash and the inline error line, with Try again.
-const Unread = ({ url }) => <Unanswered error={COULD_NOT} retry={() => readAgain(url)} />;
 function Skeleton({ rows = 3 }) {
   return (
     <div aria-busy="true" aria-label="Loading" className="flex flex-col gap-2">
@@ -37,7 +33,6 @@ function Header({ title, sub, url }) {
     </header>
   );
 }
-const GROUP_TITLE = 'text-[17px] leading-6 font-semibold tracking-tight';
 function Group({ title, children }) {
   return (
     <section aria-label={title} className="flex flex-col pb-5">
@@ -49,30 +44,6 @@ function Group({ title, children }) {
 const Note = ({ children, tone = 'muted' }) => (
   <p role={tone === 'fail' ? 'alert' : undefined} className={`rounded-md border px-3 py-2 text-[13px] ${tone === 'fail' ? 'border-fail-bd bg-fail-bg' : 'border-border bg-subtle'}`}>{children}</p>
 );
-
-// What the last change came to: { id, ok }, the control's id with `Saved` for 2 s once the file has it, or
-// `Not saved` until the next change where it was refused. -> [result, save(id, ok-promise)]
-function useSaved() {
-  const [saved, setSaved] = useState(null);
-  const timer = useRef(null);
-  const last = useRef(0);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const save = async (id, pending) => {
-    clearTimeout(timer.current);
-    setSaved(null);
-    const n = ++last.current;
-    const ok = !!(await pending);
-    if (n !== last.current) return; // a later change says its own
-    setSaved({ id, ok });
-    if (ok) timer.current = setTimeout(() => setSaved(null), SAVED_MS);
-  };
-  return [saved, save];
-}
-function Saved({ of, id, className = 'ml-auto shrink-0' }) {
-  if (of?.id !== id) return null;
-  return of.ok ? <span role="status" className={`${className} flex items-center gap-1 text-[12.5px] text-done`}><span aria-hidden="true">✓</span>Saved</span>
-    : <span role="alert" className={`${className} flex items-center gap-1 text-[12.5px] text-fail`}><span aria-hidden="true">✕</span>Not saved. Try again.</span>;
-}
 
 // ---- App ------------------------------------------------------------------------------------------
 
@@ -339,7 +310,7 @@ export function sectionOf(path) {
   const rest = path.replace(/^\/settings\/?/, '');
   const m = /^repos\/([^/]+)$/.exec(rest);
   if (m) { try { return { id: 'repo', slug: decodeURIComponent(m[1]) }; } catch { return { id: 'app' }; } }
-  return { id: ['notifications', 'app', 'subscriptions', 'install'].includes(rest) ? rest : 'app' };
+  return { id: ['notifications', 'app', 'behaviour', 'subscriptions', 'install'].includes(rest) ? rest : 'app' };
 }
 
 function NavItem({ on, onClick, children, badge = null, place }) {
@@ -376,6 +347,7 @@ export function Settings({ path, go, get, routes, snapshot = null }) {
         <ul className="flex flex-col gap-px">
           <NavItem on={s.id === 'notifications'} onClick={() => go('/settings/notifications')}>Notifications</NavItem>
           <NavItem on={s.id === 'app'} onClick={() => go('/settings/app')}>App</NavItem>
+          <NavItem on={s.id === 'behaviour'} onClick={() => go('/settings/behaviour')}>Behaviour</NavItem>
           <NavItem on={s.id === 'subscriptions'} onClick={() => go('/settings/subscriptions')}>Subscriptions</NavItem>
         </ul>
         <div className="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-fg" id="settings-repos">Repos</div>
@@ -388,7 +360,8 @@ export function Settings({ path, go, get, routes, snapshot = null }) {
         </ul>}
       </nav>
       <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
-        <div className="max-w-160">
+        <div className={s.id === 'behaviour' ? 'max-w-210' : 'max-w-160'}>
+          {s.id === 'behaviour' && <BehaviourSection get={get} />}
           {s.id === 'notifications' && <NotificationsSection repos={repos} held={held} counted={counted} />}
           {s.id === 'app' && <AppSection go={go} />}
           {s.id === 'subscriptions' && <SubscriptionsSection get={get} go={go} routes={routes} />}
