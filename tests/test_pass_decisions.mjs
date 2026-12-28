@@ -227,6 +227,8 @@ const queued = [
 const log = decisionLog({ resume: () => false, handoff: () => false, started: () => true, holds: () => ({}), rooms: () => ({}), spawned: () => 0, loginName: () => 'default' });
 for (const x of queued.slice(0, 6)) if (x.cloud) log.cloud(x); else log.launched(x, 'spawned');
 log.launched(queued[6], 'usage_limit');
+t('DS-2074 AC1 a start that did not run says why, and one that ran, or was never tried, says nothing',
+  JSON.stringify([log.startLost(queued[6]), log.startLost(queued.slice(0, 6).find((x) => !x.cloud)), log.startLost({ key: 'NEVER-1' })]), '["its start did not go through (usage)",null,null]');
 const dir = join(root, 'ds1829');
 log.write(dir, { at: AT, repo: 'acme__w', batch: null, eligible: queued, heldBack: [], spawnable: queued, tickets: queued, usageHold: hold({ login: { name: 'ben@example.com' } }), fallback: { decision: 'none', skipped: [] } });
 const [line] = lineOf(dir);
