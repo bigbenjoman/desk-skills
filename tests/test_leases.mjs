@@ -1,5 +1,6 @@
 // suite: leases (desk-env lease: acquire, refuse, wait, release, list, a lease lapsing when its owner exits or its time is up, shadow and off kinds, renew, Claude-session owners, force-release and reset)
 // layer: L2
+// budget: 75 DS-2071 (63 CPU s on a loaded M5 Mac with the 40-process contention case, 2026-12-28)
 // covers: desk/bin/leases.mjs desk/bin/dir-lock.mjs desk/bin/slot-lease.mjs desk/bin/suite-wait.mjs skills/desk-pr/SKILL.md skills/desk-pr/references/opening.md skills/desk-autopilot/references/worker-contract-stage-5.md skills/desk-autopilot/references/merging.md
 // The real CLI against a scratch lease directory, with real child processes as owners. A reused pid is
 // a live owner whose recorded start time is a fixture, and a lease's age is set by rewriting its times.
@@ -1471,16 +1472,17 @@ try {
   // AC1: 40 processes over a pool of 20, each taking and releasing twice, on a machine whose ps is slow.
   {
     const d = fresh();
-    const machine = machineWith({ 'lease-kinds': ALL_ON, 'test-lock-slots': '10', 'test-cap': '2' });
     const PATH = shims(['ps'], () => 'sleep 0.3');
-    const code = `import * as E from ${bin('desk-env.mjs')}; import { acquire, capacities, release } from ${bin('leases.mjs')};
+    // The two sizes and ps are all the job pool reads, so 40 processes do not each load desk-env.
+    const code = `import { acquire, capacities, release } from ${bin('leases.mjs')}; import { psRows } from ${bin('ps-rows.mjs')};
+      const E = { machineValue: (k) => (k === 'test-cap' ? '2' : null), testLockSlots: () => 10, psRows };
       for (let i = 0; i < 2; i++) {
         const r = acquire({ kind: 'slot', key: 'job', units: 1, ttl: 600, label: 'job', pid: process.pid, wait: 120, queue: { worktree: '/w', cmd: String(process.pid), express: false } },
           { env: E, mode: 'on', caps: (e) => capacities(e ?? E), poll: 500 });
         if (r.code !== 0) throw new Error(r.why);
         release(r.lease.id, process.pid, { env: E });
       }`;
-    const runs = await Promise.all(Array.from({ length: 40 }, () => node(code, { DESK_LEASE_DIR: d, DESK_MACHINE: machine, PATH })));
+    const runs = await Promise.all(Array.from({ length: 40 }, () => node(code, { DESK_LEASE_DIR: d, PATH })));
     const bad = runs.filter((r) => r.code !== 0).map((r) => /Error: .*/.exec(r.err)?.[0] ?? r.err);
     t('DS-2071 AC1 40 processes taking and releasing at once: none gives up on the store lock', [bad.length, bad[0] ?? null], [0, null]);
     const events = log(d).map((e) => e.event);
