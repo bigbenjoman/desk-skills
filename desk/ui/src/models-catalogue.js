@@ -104,6 +104,9 @@ export const memoryText = (l, of) => (l.weights_gb == null ? 'Not known' : l.mem
 // The Mac a speed was measured on, where it is not one of `of` GB, as "a 512 GB Mac"; null where it is, or nothing says.
 export const macText = (l, of) => (l.total_tokens_per_second == null || !l.host || l.host_gb === of ? null : l.host_gb ? `a ${l.host_gb} GB Mac` : l.host);
 
+// Arena's score of a model and the range it is within, whole points as Arena's own page shows them, or null with none.
+export const arenaText = (a) => (a ? { score: String(Math.round(a.score)), range: `${Math.round(a.low)}–${Math.round(a.high)}` } : null);
+
 // ---- which models ------------------------------------------------------------------------------------
 export const SCOPES = [['mine', 'Models you can run'], ['all', 'All measured models'], ['open', 'Open weights'], ['fits', 'Fits a 256 GB Mac'], ['pass', 'Runs 8 agents locally']];
 export const SCOPE_SAID = { mine: '', all: '', open: ', open weights', fits: ', fits a 256 GB Mac', pass: ', runs 8 agents on a 256 GB Mac' };
@@ -210,7 +213,7 @@ export function localSaid(items, mine, { agents, memory_gb }) {
 }
 // The sites a credit links to: the ones the shell opens (desk/shell/app.mjs CREDIT_SITES, held to these by
 // models.test.jsx). Any other is credited in words alone.
-export const CREDIT_SITES = ['artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
+export const CREDIT_SITES = ['arena.ai', 'artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
 // The page of a source that is one of many on github.com, by the name it is credited by.
 const PAGES = { inferd: 'https://github.com/Incept5-AI/inferd' };
 export const linkOf = (site, name) => (site === 'github.com' && Object.hasOwn(PAGES, name ?? '') ? PAGES[name] : site === 'github.com' || CREDIT_SITES.includes(site) ? `https://${site}/` : null);

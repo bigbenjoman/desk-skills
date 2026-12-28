@@ -27,7 +27,9 @@ const t = (name, got, want) => { const [g, w] = [JSON.stringify(got), JSON.strin
 const FEED = 'artificial-analysis', KEY = 'made-up-key-1', HOUR = 3_600_000, DAY = 24 * HOUR;
 const isoAt = (ms) => new Date(ms).toISOString();
 const setKey = (text = `${KEY}\n`, mode = 0o600) => { writeFileSync(KEY_FILE, text); chmodSync(KEY_FILE, mode); };
-const rights = (owner) => { mkdirSync(modelsDir(owner), { recursive: true }); writeFileSync(join(modelsDir(owner), 'sources.json'), JSON.stringify({ v: 1, sources: [{ id: FEED, url: FEEDS[FEED].url, licence: 'Example free terms', attribution: 'Example', rights_until: null }] })); };
+// The daily run reads Arena's scores too (test_models_arena.mjs): here they have no licence recorded, so nothing is sent for them.
+const rights = (owner) => { mkdirSync(modelsDir(owner), { recursive: true }); writeFileSync(join(modelsDir(owner), 'sources.json'), JSON.stringify({ v: 1, sources: [{ id: FEED, url: FEEDS[FEED].url, licence: 'Example free terms', attribution: 'Example', rights_until: null }, { id: 'arena-coding', url: FEEDS['arena-coding'].url, licence: '', attribution: 'Arena', rights_until: null }] })); };
+const lineOf = (run) => run.lines.find((l) => l.startsWith('Artificial Analysis: '));
 
 const model = (n, more = {}) => ({ id: `id-${n}`, slug: `glint-${n}`, name: `Glint ${n}`, release_date: '2026-12-01', model_creator: { id: 'c-1', name: 'Glintworks' },
   pricing: { price_1m_input_tokens: 1.1, price_1m_output_tokens: 4.4, price_1m_cache_hit_tokens: null, price_1m_cache_write_tokens: 0 },
@@ -178,15 +180,15 @@ const held0 = scores(), day = desk();
 day.pages = pagesOf([model(1), model(2), model(3)]);
 const feed = { fetch: day.fetch, clock: () => now };
 const ran = await buildOnce({ day: '2026-12-26', feed });
-t('AC3 the day\'s run reads the feed once and says so', [ran.lines.at(-1), day.sent.length, await buildOnce({ day: '2026-12-26', feed }), day.sent.length], ['Artificial Analysis: 3 models read, 0 new', 2, null, 2]);
+t('AC3 the day\'s run reads the feed once and says so', [lineOf(ran), day.sent.length, await buildOnce({ day: '2026-12-26', feed }), day.sent.length], ['Artificial Analysis: 3 models read, 0 new', 2, null, 2]);
 t('AC13 the coding scores and their dates are as they were', scores() === held0, true);
 writeFileSync(join(CONFIG, 'subscriptions.md'), '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| claude | one | ~/x | sometimes |\n');
 const odd = await buildOnce({ day: '2026-12-27', feed });
-t('AC3 it reads it though the routes could not be built', [odd.rev, odd.lines[0].startsWith('failed: the routes were not built: '), odd.lines.at(-1), day.sent.length], [null, true, 'Artificial Analysis: 3 models read, 0 new', 4]);
+t('AC3 it reads it though the routes could not be built', [odd.rev, odd.lines[0].startsWith('failed: the routes were not built: '), lineOf(odd), day.sent.length], [null, true, 'Artificial Analysis: 3 models read, 0 new', 4]);
 rmSync(join(CONFIG, 'subscriptions.md'));
 day.instead = { 1: answer('', 429, { 'retry-after': '3600' }) };
-t('AC8 a limit is said, with the time', (await buildOnce({ day: '2026-12-28', feed })).lines.at(-1), `Artificial Analysis: not read: page 1 could not be read (HTTP 429). The last good copy stays in force, and nothing is sent before ${isoAt(now + HOUR)}`);
-t('AC8 and so is a day that waits on it', [(await buildOnce({ day: '2026-12-29', feed })).lines.at(-1), day.sent.length], [`Artificial Analysis: not read, as it takes no more requests before ${isoAt(now + HOUR)}`, 5]);
+t('AC8 a limit is said, with the time', lineOf(await buildOnce({ day: '2026-12-28', feed })), `Artificial Analysis: not read: page 1 could not be read (HTTP 429). The last good copy stays in force, and nothing is sent before ${isoAt(now + HOUR)}`);
+t('AC8 and so is a day that waits on it', [lineOf(await buildOnce({ day: '2026-12-29', feed })), day.sent.length], [`Artificial Analysis: not read, as it takes no more requests before ${isoAt(now + HOUR)}`, 5]);
 
 // ---- the command line, with no key so that nothing is sent, and the Models screen
 rmSync(KEY_FILE);
