@@ -1,6 +1,6 @@
 // suite: skill eval harness (task set with and without a skill, keep/trim/drop)
 // layer: L2
-// budget: 120 DS-2041 (50 CPU s locally with both reading versions replayed over stub seats, and a PR run's p90 is about twice a local run, so ~100 s, x 1.2)
+// budget: 180 DS-2063 (75 CPU s locally with both reading versions and both models replayed over stub seats, and a PR run's p90 is about twice a local run, so ~150 s, x 1.2)
 // covers: desk/bin/skill-eval.mjs desk/bin/finder-eval.mjs desk/bin/finder-set.mjs evals/finders/desk-skills.json
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, cpSync, readdirSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
