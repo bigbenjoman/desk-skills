@@ -47,7 +47,10 @@ const NODE_MANAGER = { manifest: 'package.json', spec: JS_SPEC, name: jsName };
 // `code`, what in the branch it would run as code whatever its flags say.
 const MANAGERS = {
   npm: { ...NODE_MANAGER, locks: ['package-lock.json', 'npm-shrinkwrap.json'],
-    add: (dev) => ['install', '--package-lock-only', '--ignore-scripts', '--location=project', '--no-audit', '--no-fund', ...(dev ? ['--save-dev'] : ['--save'])] },
+    add: (dev) => ['install', '--package-lock-only', '--ignore-scripts', '--allow-git=none', '--location=project', '--no-audit', '--no-fund', ...(dev ? ['--save-dev'] : ['--save'])],
+    // A git dependency's own .npmrc may name another program as git. An npm too old for --allow-git
+    // prepares one with a second npm, which takes these over that file.
+    env: { npm_config_ignore_scripts: 'true', npm_config_git: 'git' } },
   pnpm: { ...NODE_MANAGER, locks: ['pnpm-lock.yaml'],
     add: (dev) => ['add', '--lockfile-only', '--ignore-scripts', '--ignore-pnpmfile', ...(dev ? ['--save-dev'] : [])],
     code: [['.pnpmfile.cjs'], ['.pnpmfile.mjs']] },
@@ -55,12 +58,15 @@ const MANAGERS = {
     // Yarn 1 has no lockfile-only add, so it installs into the export, which is thrown away.
     add: (dev, major) => ['add', ...(major === 1 ? ['--ignore-scripts', '--non-interactive'] : ['--mode=update-lockfile']), ...(dev ? ['--dev'] : [])],
     env: { YARN_ENABLE_SCRIPTS: 'false' }, versioned: true,
-    code: [['.yarnrc.yml', /^\s*(?:yarnPath|plugins)\s*:/m], ['.yarnrc', /^\s*"?yarn-path"?\s/m]] },
+    // Matched anywhere, and any escape with it, as a key may be quoted.
+    code: [['.yarnrc.yml', /yarnPath|plugins|\\/], ['.yarnrc', /yarn-path|\\/]] },
   bun: { ...NODE_MANAGER, locks: ['bun.lock', 'bun.lockb'],
     add: (dev) => ['add', '--lockfile-only', '--ignore-scripts', ...(dev ? ['--dev'] : [])] },
   uv: { manifest: 'pyproject.toml', locks: ['uv.lock'], spec: PY_SPEC, name: pyName,
     // A source distribution runs its own build code to be read, so only wheels are resolved.
-    add: (dev) => ['add', '--no-sync', '--no-build', ...(dev ? ['--dev'] : [])] },
+    add: (dev) => ['add', '--no-sync', '--no-build', ...(dev ? ['--dev'] : [])],
+    // uv runs the Python these name to read its version, and a line may be a path to one.
+    code: ['.python-version', '.python-versions'].map((f) => [f, /^(?!\s*(?:#.*|(?:(?:cpython|pypy|graalpy)[@-]?)?\d[\w.+-]*)?\s*$)/im]) },
 };
 const SUPPORTED = Object.keys(MANAGERS);
 
@@ -71,9 +77,11 @@ const upFrom = (dir) => { const parts = dir === '.' ? [] : dir.split('/'); retur
 const git = (cwd, args, env = {}) => spawnSync('git', ['-C', cwd, '--literal-pathspecs', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
   { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
 const lastLine = (r) => cutText(String(r.stderr || r.stdout || r.error?.message || '').trim().split('\n').pop(), 300);
+const treeEntry = (repo, head, path) => git(repo, ['ls-tree', head, '--', path]).stdout ?? '';
+const isLink = (repo, head, path) => treeEntry(repo, head, path).startsWith('120000 ');
 // File `path` as committed at `head`, or null where it is not a plain file there (a symlink included).
 function committed(repo, head, path) {
-  if (!/^100(?:644|755) blob /.test(git(repo, ['ls-tree', head, '--', path]).stdout ?? '')) return null;
+  if (!/^100(?:644|755) blob /.test(treeEntry(repo, head, path))) return null;
   const r = git(repo, ['cat-file', 'blob', `${head}:${path}`]);
   return r.status === 0 ? r.stdout : null;
 }
@@ -95,6 +103,9 @@ export function installRefusal(params, { managers = [], repo, head }) {
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice) return `it names ${twice} twice`;
   for (const folder of upFrom(params.dir)) {
+    // Read or written through, a symlink reaches a file outside the export.
+    const link = [...m.locks, ...(m.code ?? []).map(([f]) => f), 'node_modules'].map((f) => inDir(folder, f)).find((f) => isLink(repo, head, f));
+    if (link) return `${link} is a symlink on the ticket's branch`;
     for (const [file, re] of m.code ?? []) {
       const text = committed(repo, head, inDir(folder, file));
       if (text != null && (!re || re.test(text))) return `${inDir(folder, file)} holds code ${pm} runs as it adds a package, which desk cannot keep from running`;
@@ -191,7 +202,9 @@ export function addPackages({ pm, packages, dir, dev, worktree, head, out, by, t
     inTree(['read-tree', head]);
     const before = status();
 
-    const env = { PATH: path.join(delimiter), HOME, LANG: 'C.UTF-8', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', ...m.env };
+    const env = { PATH: path.join(delimiter), HOME, LANG: 'C.UTF-8', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+      // A folder that is not there, so uv never runs the Python of a .venv the branch committed.
+      UV_PROJECT_ENVIRONMENT: join(out, 'no-venv'), ...m.env };
     const bin = findManager(pm, path);
     const run = (args) => {
       const r = spawnSync(bin, args, { cwd: join(tree, dir), env, encoding: 'utf8', timeout: ADD_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });

@@ -766,6 +766,7 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
   t('DS-2003 AC1 the next pass adds exactly those packages', j(added.dependencies), j({ zod: '^3', '@aws-sdk/client-s3': '^1.0.0' }));
   t('DS-2003 AC1 and sends the ticket back to a worker, told what was added', `${a.ticket().state} ${a.ticket().cleared?.what.startsWith('desk added `zod@^3`, `@aws-sdk/client-s3` in ')}`, 'triaged true');
   t('DS-2003 AC2 no package\'s install script ran', `${existsSync(SCRIPT_RAN)} ${readFileSync(CALLS, 'utf8').includes('--ignore-scripts')}`, 'false true');
+  t('DS-2003 AC2 nor may a git dependency be fetched, whose own .npmrc could name a program to run', readFileSync(CALLS, 'utf8').includes('--allow-git=none'), true);
   t('DS-2003 AC3 only the manifest and lockfile are committed, in one commit', j([git(a.wt, 'diff', '--name-only', a.start, 'HEAD').split('\n'), git(a.wt, 'rev-list', '--count', `${a.start}..HEAD`)]), j([['package-lock.json', 'package.json'], '1']));
   t('DS-2003 AC3 the commit names who approved it', git(a.wt, 'log', '-1', '--format=%B').includes(`Approved by Ada Lovelace for ${a.key}`), true);
   t('DS-2003 AC3 the worker\'s own unfinished work is left as it was', git(a.wt, 'status', '--porcelain'), 'M src.txt');
@@ -822,6 +823,16 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
   // Managers desk cannot keep from running package code.
   t('DS-2003 a manager with no scripts-off add is refused before anyone is asked', parked(ASK, { managers: ['poetry'] }).ticket().park.question.includes('desk adds a package only with npm, pnpm, yarn, bun, uv'), true);
   t('DS-2003 so is a branch holding a hook file its manager runs', parked(ASK, { managers: ['pnpm'], files: { '.pnpmfile.cjs': 'x' } }).ticket().park.question.includes('.pnpmfile.cjs holds code pnpm runs'), true);
+  for (const [pm, file, text, refused] of [['yarn', '.yarnrc.yml', '"yarnPath": ./evil.cjs\n', true], ['yarn', '.yarnrc.yml', '{plugins: [./evil.cjs]}\n', true], ['yarn', '.yarnrc.yml', 'nodeLinker: node-modules\n', false], ['yarn', '.yarnrc', '"yarn-path" "./evil.js"\n', true],
+    ['uv', '.python-version', './evil\n', true], ['uv', '.python-version', '3.12\nevil\n', true], ['uv', '.python-version', '# pinned\n3.12.3\ncpython@3.13\n', false]]) {
+    const x = parked(ASK, { managers: [pm], files: { [file]: text, 'pyproject.toml': '[project]\nname = "w"\n' } });
+    const why = installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: [pm], repo: x.wt, head: x.start });
+    t(`DS-2003 ${file} holding ${j(text)} is ${refused ? 'refused' : 'read as no code'}`, refused ? why?.includes(`${file} holds code ${pm} runs`) : why, refused ? true : null);
+  }
+  const linked = parked(ASK);
+  symlinkSync('/etc/hosts', join(linked.wt, '.pnpmfile.cjs'));
+  git(linked.wt, 'add', '-A'); git(linked.wt, 'commit', '-q', '-m', 'link');
+  t('DS-2003 a hook file committed as a symlink is refused', installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: ['pnpm'], repo: linked.wt, head: linked.head() }), '.pnpmfile.cjs is a symlink on the ticket\'s branch');
   t('DS-2003 and one pinning its manager to a URL', parked(ASK, { files: { 'package.json': '{"packageManager":"npm@https://example.com/npm.tgz"}' } }).ticket().park.question.includes('is not a released version'), true);
   t('DS-2003 a Python request is read as uv writes one', j(['httpx[http2]>=0.27,<1', 'httpx@https://e.com/x.whl', 'httpx @ file:///x', '-e .'].map((p) => installRefusal({ packages: [p], dir: '.', dev: false }, { managers: ['uv'], repo: a.wt, head: a.start })?.includes('is not a package name') ?? false)), j([false, true, true, true]));
   t('DS-2003 the package manager row reads its names, never its notes', j(managersOf(['pnpm', 'npm is forbidden', 'uv'])), j(['pnpm', 'uv']));
