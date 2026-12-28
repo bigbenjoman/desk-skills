@@ -11,7 +11,8 @@
 // A line: { at, kind, cls, repo (its slug), ticket, worktree, dir (the command's, from the worktree's
 // root), commit (HEAD as it started to wait, or for a run that ran as it started), clean (on a run that
 // ran: no tracked file was changed as it started), suites (the test files the command names, else the command itself), cmd (the
-// command without them or its worker caps), full (it is a §4 Unit tests item, so every suite) }.
+// command without them or its worker caps), items (how many §4 Unit tests items its directory has, where
+// it is one of them: a run of each is every suite; else 0) }.
 import { execFile, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -45,6 +46,8 @@ export function suitesOf(line, prefix = '', at = '') {
   const cmd = words.filter((w) => !TEST_FILE.test(w)).join(' ').replace(/ --$/, '');
   return { cmd, suites: files.length ? files : [cmd] };
 }
+// Whether a run ({ cmd, suites }) names no suite, so it runs all its command does.
+const whole = (r) => r.suites[0] === r.cmd;
 
 const HEAD_ARGS = ['rev-parse', '--show-toplevel', '--show-prefix', 'HEAD'];
 // It runs beside the command, so it takes no index lock the command's own git may want.
@@ -61,8 +64,8 @@ function described(line, head, more = {}) {
     items = [].concat(E.configValues('test-cmd') ?? []).filter((v) => !E.isNone(v)).map((v) => E.parseCommandItem(v));
   } catch { /* no config here: no run is known to be every suite */ }
   const what = suitesOf(line, pre, dir === '.' ? worktree : join(worktree, dir));
-  const full = what.suites[0] === what.cmd && items.some((i) => (i.dir || '.') === dir && suitesOf(i.cmd, pre).cmd === what.cmd);
-  return { repo: E.repoSlug(), worktree, dir, commit, ...more, ...what, full };
+  const here = new Set(items.filter((i) => (i.dir || '.') === dir).map((i) => suitesOf(i.cmd, pre).cmd));
+  return { repo: E.repoSlug(), worktree, dir, commit, ...more, ...what, items: whole(what) && here.has(what.cmd) ? here.size : 0 };
 }
 // What the run of `line` in this directory tests, as a run record keeps it while it waits: the header's
 // fields but at, kind, cls, ticket and clean. Null outside a git worktree, or in one with no commit.
@@ -106,11 +109,12 @@ export const readSkips = (dir) => months(dir).flatMap((n) => jsonlRows(join(skip
 
 // ---- which give-ups were made good ---------------------------------------------------------------------
 const sameFile = (a, b) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
-const whole = (r) => r.suites[0] === r.cmd;
 // Whether the runs `ran` ran every suite the give-up `g` did not: by name, or in a run of the same
-// command naming none, or one of every suite, in the same directory.
+// command naming none, or in a run of each §4 Unit tests item, in the same directory.
 export function madeGood(g, ran) {
   const here = ran.filter((r) => r.dir === g.dir);
-  if (here.some((r) => whole(r) && (r.full || r.cmd === g.cmd))) return true;
+  if (here.some((r) => whole(r) && r.cmd === g.cmd)) return true;
+  const each = here.filter((r) => r.items);
+  if (each.some((r) => new Set(each.map((x) => x.cmd)).size >= r.items)) return true;
   return !whole(g) && g.suites.every((s) => here.some((r) => !whole(r) && r.suites.some((x) => sameFile(x, s))));
 }

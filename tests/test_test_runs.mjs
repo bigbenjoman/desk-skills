@@ -166,7 +166,7 @@ await thirdDone;
   waitFor(() => existsSync(started), 'the holder to start');
   const line = { kind: 'gave-up', cls: 'test', ticket: 'S-1', repo: 'o__r', worktree: top, dir: '.', commit: head };
   t('AC1 a test run that gave up is kept with its ticket, commit, suites and time', [run('S-1', ['test', '--timeout', '1', '--', 'bash', 'tests/run.sh', 'test_a.mjs', 'test_b.sh']), rows('S-1'),
-    Math.abs(Date.now() - Date.parse(readSkips(skipLeases)[0]?.at)) < MIN], [75, [{ ...line, cmd: 'bash tests/run.sh', suites: ['test_a.mjs', 'test_b.sh'], full: false }], true]);
+    Math.abs(Date.now() - Date.parse(readSkips(skipLeases)[0]?.at)) < MIN], [75, [{ ...line, cmd: 'bash tests/run.sh', suites: ['test_a.mjs', 'test_b.sh'], items: 0 }], true]);
   t('AC1 a typecheck that gave up is kept as one', [run('S-2', ['tsc', '--timeout', '1', '--', 'true']), rows('S-2').map((x) => [x.kind, x.cls])], [75, [['gave-up', 'tsc']]]);
   t('a run outside a worker is not', [run(null, ['test', '--timeout', '1', '--', 'true']), readSkips(skipLeases).length], [75, 2]);
   writeFileSync(go, '');
@@ -176,7 +176,11 @@ await thirdDone;
   t('a finished typecheck is not kept', [run('S-3', ['tsc', '--', 'true']), rows('S-3').length], [0, 0]);
   run('S-4', ['test', '--', 'bash', 'tests/run.sh']);
   run('S-4', ['test', '--', 'env', 'DESK_LOCK_HELD=test', '/bin/bash', `${top}/tests/run.sh`]);
-  t('a §4 Unit tests run is every suite, run as itself or as tests/related.sh runs it', rows('S-4').map((x) => [x.cmd, x.full]), [['bash tests/run.sh', true], ['bash tests/run.sh', true]]);
+  t('a §4 Unit tests run is every suite, run as itself or as tests/related.sh runs it', rows('S-4').map((x) => [x.cmd, x.items]), [['bash tests/run.sh', 1], ['bash tests/run.sh', 1]]);
+  writeFileSync(config, readFileSync(config, 'utf8').replace('| `bash tests/run.sh` |', '| `bash tests/run.sh` `bash tests/more.sh` `web: bash tests/run.sh` |'));
+  run('S-6', ['test', '--', 'bash', 'tests/run.sh']);
+  run('S-6', ['test', '--', 'bash', 'tests/run.sh', 'test_a.mjs']);
+  t('a run of one of two items in its directory says so, and one naming a suite is no item', rows('S-6').map((x) => x.items), [2, 0]);
   writeFileSync(join(wt, 'tests', 'run.sh'), 'exit 0\n');
   run('S-5', ['test', '--', 'bash', 'tests/run.sh']);
   t('a run with a tracked file changed is not clean', rows('S-5').map((x) => x.clean), [false]);
@@ -185,7 +189,7 @@ await thirdDone;
 // The log's own rules, on records given to it.
 {
   const dir = scratch('test-skips-');
-  const what = { repo: 'o__r', worktree: '/w', dir: '.', commit: 'c1', clean: true, suites: ['x'], cmd: 'x', full: false };
+  const what = { repo: 'o__r', worktree: '/w', dir: '.', commit: 'c1', clean: true, suites: ['x'], cmd: 'x', items: 0 };
   TR.queued({ pid: 1, cls: 'test', ticket: 'Q-1', run: what, now: T0, dir });
   TR.orphaned(TR.openRuns({ dir })[0], { now: T0 + MIN, dir });
   t('AC1 a run whose process went while it waited is kept as given up', readSkips(dir).map((x) => [x.kind, x.ticket, x.at]), [['gave-up', 'Q-1', iso(T0 + MIN)]]);
@@ -207,8 +211,10 @@ await thirdDone;
   const g = (suites, o = {}) => ({ dir: '.', cmd: 'run', suites, ...o });
   t('a give-up is made good by its suites run by name, together or apart, or by a run of the same command or of every suite, in its directory',
     [[[g(['a.test.ts', 'b.test.ts'])], true], [[g(['a.test.ts']), g(['b.test.ts'])], true], [[g(['a.test.ts'])], false], [[g(['run'])], true],
-      [[g(['all'], { cmd: 'all', full: true })], true], [[g(['all'], { cmd: 'all', full: false })], false], [[g(['run'], { dir: 'web' })], false], [[], false]]
-      .map(([ran, want]) => madeGood(g(['a.test.ts', 'b.test.ts']), ran) === want), Array(8).fill(true));
+      [[g(['all'], { cmd: 'all', items: 1 })], true], [[g(['all'], { cmd: 'all', items: 0 })], false], [[g(['run'], { dir: 'web' })], false], [[], false],
+      // One of two §4 Unit tests items, that one twice, then each of the two.
+      ...[[['x'], false], [['x', 'x'], false], [['x', 'y'], true]].map(([cmds, want]) => [cmds.map((c) => g([c], { cmd: c, items: 2 })), want])]
+      .map(([ran, want]) => madeGood(g(['a.test.ts', 'b.test.ts']), ran) === want), Array(11).fill(true));
   t('a give-up naming no suite is not made good by a run of some', madeGood(g(['run']), [g(['a.test.ts'])]), false);
   t('a command\'s worker cap, prefix, settings and paths are not part of what it ran',
     ['pnpm test --maxWorkers=2 src/a.test.ts', 'env A=1 pnpm test --maxWorkers 4 ./src/a.test.ts', 'doppler run -- pnpm test -- src/a.test.ts', 'pnpm test /w/src/a.test.ts'].map((l) => suitesOf(l, 'doppler run --', '/w')),

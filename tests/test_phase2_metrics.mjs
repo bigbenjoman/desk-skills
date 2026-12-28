@@ -116,7 +116,7 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   t('DS-2078 AC2: a merge commit it cannot fetch stops the read too',
     /^PR #1's merge commit could not be read/.test(threw(() => M.atMerged(behind, c2, 1, { ...pr, mergeCommit: { oid: 'e'.repeat(40) } }))), true);
 
-  const row = (kind, o = {}) => ({ at: iso(T - 2 * H), kind, cls: 'test', repo: 'o__r', ticket: 'A-1', dir: '.', commit: c1, clean: true, suites: ['test_a.mjs'], cmd: 'bash tests/run.sh', full: false, ...o });
+  const row = (kind, o = {}) => ({ at: iso(T - 2 * H), kind, cls: 'test', repo: 'o__r', ticket: 'A-1', dir: '.', commit: c1, clean: true, suites: ['test_a.mjs'], cmd: 'bash tests/run.sh', items: 0, ...o });
   const merged = (ticket, n1, ms) => ({ event: 'merged', repo: 'o/r', pr: n1, by: 'merge-driver o__r', ticket, at: iso(ms) });
   const read = (skips, { log = [merged('A-1', 1, T), merged('B-1', 2, T)], tickets = [], runs = [{ status: 'completed', conclusion: 'success' }], checks = ['tests'], view = null } = {}) => {
     const asked = [];
@@ -129,7 +129,7 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     { began: T - 2 * H, asked: [1, 'ci'], counted: [['A-1', 1, 'ran']], n: 2 });
   const counted = (...rows) => read([gave, ...rows]).counted.length;
   t('DS-2078 AC2: it is not counted once those suites ran at what merged, by name or as every suite',
-    [counted(row('ran', { commit: head })), counted(row('ran', { commit: c2 })), counted(row('ran', { commit: head, suites: ['all'], cmd: 'all', full: true }))], [0, 0, 0]);
+    [counted(row('ran', { commit: head })), counted(row('ran', { commit: c2 })), counted(row('ran', { commit: head, suites: ['all'], cmd: 'all', items: 1 }))], [0, 0, 0]);
   t('DS-2078 AC2: it still is where they ran at an earlier commit, with files changed, other suites did, or another ticket\'s or repo\'s run did',
     [{ commit: c1 }, { commit: head, clean: false }, { commit: head, suites: ['test_b.mjs'] }, { commit: head, ticket: 'B-1' }, { commit: head, repo: 'o__other' }].map((o) => counted(row('ran', o))), [1, 1, 1, 1, 1]);
   t('DS-2078: a typecheck that gave up, another repo\'s give-up, and one after the merge count for nothing, and ask GitHub nothing',
