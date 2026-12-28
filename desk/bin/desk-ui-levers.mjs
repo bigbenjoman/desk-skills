@@ -13,17 +13,19 @@
 //        A build whose desk-q line reads broken (an input line it couldn't read) answers with the last good
 //        copy too, while this server holds one. `failed` is then the window's banner sentence for it, as it
 //        is for a failed build build.json records from the last hour.
-//   inboxItems()             the Inbox's lever items: each lever needs-you item view.json's waiting panel
-//        holds with a `levers decide` choice, as an Inbox item { id, key, kind: 'lever', repo, question,
-//        since, actions: [], lever, text, choices, everywhere }, `everywhere` the repos `off` would run in
-//        when it is offered for more than this one.
+//   inboxItems()             the Inbox's lever items: each lever's or pair's card in view.json's waiting panel
+//        with a `levers decide` choice, as an Inbox item { id, key, kind: 'lever', repo, question, since,
+//        actions: [], lever, text, asks, checks, choices, commands, everywhere }: `asks` each question open on
+//        it ({ at, text }, newest first), `checks` its latest check in lines (levers-page.mjs checkLines),
+//        `choices` the `levers decide` ones, `commands` the rest, to copy ({ title, does, command }), and
+//        `everywhere` the repos `off` would run in when it is offered for more than this one.
 //   GET /api/levers/ops      the Repos screen's Merge time and parking folds, from view.json's merge_stages
 //        and stuck_time panels: { generated_at, merge: { line, stages, rows, note } | null,
 //        parked: { line, weeks } | null }, each figure already in words.
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { autopilotRoot, leversDir } from './levers-view.mjs';
-import { deskHead, failureNote, pageParts, plural } from './levers-page.mjs';
+import { checkLines, choiceWords, decides, deskHead, failureNote, pageParts, plural } from './levers-page.mjs';
 import { inputOf } from './levers-refresh.mjs';
 import { repoId, repoNames } from './levers-slices.mjs';
 import { KEPT_STATES, TESTING_STATES } from './lever-registry.mjs';
@@ -143,7 +145,7 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     const cells = new Map((view.panels?.board?.levers ?? []).map((l) => [l.lever, l.cells ?? []]));
     const on = new Set([...TESTING_STATES, ...KEPT_STATES]);
     return (view.panels?.waiting?.items ?? []).flatMap((i) => {
-      const choices = (i.choices ?? []).filter((c) => String(c.command).startsWith('levers decide '));
+      const choices = (i.choices ?? []).filter((c) => decides(c.command));
       const name = i.pair ?? i.lever;
       if (i.kind !== 'lever' || !name || !choices.length) return [];
       // Off everywhere: this repo and every other the lever is on in, each its own override.
@@ -153,9 +155,13 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
       const question = i.pair ? `${name} in ${i.repo} needs your decision`
         : i.turned_off ? `${name} was turned off${n > 1 ? ` ${TIMES[n] ?? `${n} times`}` : ''} in ${i.repo} and is paused until you decide`
           : `${name} in ${i.repo} needs your decision`;
-      // Two questions on one lever in one repo are two items, told apart by when each was asked.
-      return [{ id: `lever:${i.repo}:${name}:${i.at ?? ''}`, key: name, kind: 'lever', repo: i.repo, question, since: i.at ?? null, actions: [],
-        lever: name, pair: !!i.pair, text: i.text ?? null, choices, everywhere: others.length ? [i.repo, ...others] : null }];
+      // Named by when its oldest open question was asked: another question on the lever joins the item, and
+      // one asked once these are answered is a new item.
+      const since = i.since ?? i.at ?? null;
+      return [{ id: `lever:${i.repo}:${name}:${since ?? ''}`, key: name, kind: 'lever', repo: i.repo, question, since, actions: [],
+        lever: name, pair: !!i.pair, text: i.text ?? null, asks: (i.asks ?? [i]).map((q) => ({ at: q.at ?? null, text: q.text ?? null })), checks: checkLines(i, view.tz ?? 'UTC'),
+        choices, commands: (i.choices ?? []).filter((c) => !decides(c.command)).map((c) => ({ ...choiceWords(name, i, c.choice), command: c.command })),
+        everywhere: others.length ? [i.repo, ...others] : null }];
     });
   }
 

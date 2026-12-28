@@ -68,10 +68,15 @@
 //   runner   the repo's queued Actions jobs and   a job queued 15 minutes or more for a self-hosted
 //            its self-hosted runners (`gh api     runner (labels other than GitHub-hosted images) while no
 //            repos/{r}/actions/runners`)          online runner carries every label it asks for: one item
-//                                                 for the repo naming the runner (`health:<slug>:runner`).
-//                                                 It holds no spawn: every batch's merge driver merges
-//                                                 nothing while the repo's runner.json records it, and the
-//                                                 first run finding no such job clears it. A read that fails
+//                                                 for the repo naming the runner (`health:<slug>:runner`)
+//                                                 where a §4 Required check needs that job, by name or by
+//                                                 its workflow's needs: chain (requiredWaits), or where
+//                                                 that cannot be read. It holds no spawn: every batch's
+//                                                 merge driver merges nothing while the repo's runner.json
+//                                                 records it, and the first run finding no such job clears
+//                                                 it. A runner no required check needs pauses nothing.
+//                                                 Both are kept there as `offline`, which needs-you lists,
+//                                                 one item per runner. A read that fails
 //                                                 keeps it for up to RUNNER_HOLD_MS from its last good read
 //                                                 The Actions read itself is stored in runner.json and used
 //                                                 by every batch of the repo for RUN_LIST_TTL_MS (10 min),
@@ -144,7 +149,7 @@
 // AUTOPILOT_HEALTH_CHECKS=off skips them (the report says so); DESK_FREE_DISK_GB stands in for the
 // free-disk figure, DESK_HEALTH_TIMEOUT_MS for the 20 seconds and DESK_HEALTH_RETRY_MS for the 5,
 // in tests.
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -160,7 +165,6 @@ import { accountEnv } from './review-post.mjs';
 import { signedIn, SIGNIN_CMD } from './upload-queue.mjs';
 import { sessionFile } from './find-playwright.mjs';
 import { findDisplay } from './x-display.mjs';
-import { HOSTED_LABEL } from './desk-ci.mjs';
 import { FAILED } from './post-merge.mjs';
 import { highestFilable, priorityOf } from './candidates.mjs';
 import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
@@ -172,7 +176,9 @@ import { BUDGET_EXIT } from './gh-budget.mjs';
 import { automountRoot, isWsl, windowsTool } from './notify.mjs';
 import { launchWindowsProgram } from './wsl-tools.mjs';
 import { parseHealthFixes } from './config-schema.mjs';
-import { RUN_LIST_TTL_MS, readRunnerRecord, runListPath, runnerFile, storedRunList, storeRunList, updateRunnerRecord } from './run-lists.mjs';
+import { RUN_LIST_TTL_MS, readRunnerRecord, runListPath, runnerFile, runPrs, storedRunList, storeRunList, updateRunnerRecord } from './run-lists.mjs';
+import { lowered, missingRunners, requiredNeeds, runnerFits, runnerOnline, selfHosted } from './offline-runners.mjs';
+import { readWorkflows, workflowsCache } from './gate.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
 export const CHECK_TIMEOUT_MS = 20 * 1000;
@@ -611,9 +617,7 @@ async function ghRead(path, timeoutMs) {
   if (!r.ok) return { why: `gh api ${name} failed: ${r.why}` };
   try { return { v: JSON.parse(r.out || '{}') }; } catch { return { why: `gh api ${name} did not answer JSON` }; }
 }
-const lowered = (labels) => [].concat(labels ?? []).map((l) => String(l?.name ?? l).toLowerCase());
 const unreadCut = (read, eligible) => ({ ok: null, why: `read the jobs of only the oldest ${read} of ${eligible} runs waiting ${RUNNER_WAIT_MS / 60000} minutes or more` });
-const selfHosted = (labels) => labels.length > 0 && !labels.every((l) => HOSTED_LABEL.test(l));
 const queuedAt = (x) => Date.parse(x?.created_at ?? x?.started_at ?? '');
 const staleRun = (run, now) => now - queuedAt(run) > RUNNER_MAX_WAIT_MS;
 // The label sets a held missing-runner record waits on: its `blocked`, or for an older record with one
@@ -628,6 +632,9 @@ const heldSets = (rec) => {
 const choose = (runs, now) => runs.filter((r) => !staleRun(r, now) && now - queuedAt(r) >= RUNNER_WAIT_MS)
   .sort((a, b) => (b.queued === true) - (a.queued === true) || queuedAt(a) - queuedAt(b)).slice(0, QUEUED_RUNS_READ); // cut-ok: a list
 
+// What a self-hosted job keeps of its run: its id, workflow file, head commit and the PRs it is for.
+const runOf = (run) => ({ run: run.id, path: run.path ?? null, sha: run.head_sha ?? null, prs: runPrs(run) });
+
 // The self-hosted jobs of `runs` queued and kept by `keep`, JOB_READS_AT_ONCE runs at a time.
 // -> { jobs } or { why } where a read failed.
 async function readJobs(repo, runs, keep, timeoutMs) {
@@ -641,7 +648,7 @@ async function readJobs(repo, runs, keep, timeoutMs) {
       for (const job of [].concat(j.v.jobs ?? [])) {
         const labels = lowered(job.labels);
         if (job.status === 'queued' && keep(job) && selfHosted(labels)) {
-          jobs.push({ name: job.name, labels, created_at: job.created_at ?? null, started_at: job.started_at ?? null, html_url: job.html_url ?? null, workflow: batch[n].name ?? job.workflow_name ?? null });
+          jobs.push({ name: job.name, labels, created_at: job.created_at ?? null, started_at: job.started_at ?? null, html_url: job.html_url ?? null, workflow: batch[n].name ?? job.workflow_name ?? null, ...runOf(batch[n]) });
         }
       }
     });
@@ -685,7 +692,7 @@ async function readActions(repo, state, now, timeoutMs, ttlMs) {
     ({ runners } = rr);
   }
   // Keep skipped runs so each batch can name them when it uses this read.
-  const runs = candidates.map((r) => ({ id: r.id, name: r.name ?? null, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued }));
+  const runs = candidates.map((r) => ({ id: r.id, name: r.name ?? null, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued, path: r.path ?? null, head_sha: r.head_sha ?? null, prs: runPrs(r) }));
   return { at: new Date(at).toISOString(), runs, jobsOf: old.map((r) => r.id), jobs, runners };
 }
 
@@ -754,16 +761,57 @@ async function sharedRead(repo, state, now, timeoutMs, ttlMs) {
   }
 }
 
+// -> (job) => whether a §4 Required check needs that stuck job: its own name or its workflow's needs:
+// chain, read at its run's commit (offline-runners.mjs requiredNeeds). True where the row or the workflow
+// cannot be read, so an outage nobody can place still pauses the repo. Each commit's workflows are read
+// once, and every read together takes timeoutMs at most.
+function requiredWaits(repo, timeoutMs) {
+  let required = null;
+  try { required = E.configValues('required-checks'); } catch { /* unread: any job may be needed */ }
+  if (!required) return () => true;
+  const names = [].concat(required).filter((c) => !E.isNone(c));
+  const until = Date.now() + timeoutMs, read = new Map();
+  const run = (args) => {
+    const left = until - Date.now();
+    if (left <= 0) throw new Error('out of time');
+    return execFileSync('gh', args, { encoding: 'utf8', timeout: left, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 });
+  };
+  const workflows = (sha) => {
+    if (!read.has(sha)) read.set(sha, readWorkflows({ repo, ref: sha, run, cache: workflowsCache(E.cacheDir) }));
+    return read.get(sha);
+  };
+  return (job) => {
+    if (!names.length) return false;
+    if (names.includes(job.name) || !job.sha || !job.path) return true;
+    try { return requiredNeeds(job.name, job.path, names, workflows(job.sha)) ?? true; } catch { return true; }
+  };
+}
+
+const waitingJob = (j) => ({ job: j.name, workflow: j.workflow, run: j.run ?? null, prs: j.prs ?? [], since: new Date(queuedAt(j)).toISOString() });
+// The stuck jobs' runners, one per label set as offline-runners.mjs missingRunners reads them back, each
+// since the first job found waiting on it: a set in `was`, the last read's, keeps its earlier time.
+function missingSets(stuck, was, namesOf) {
+  const sets = new Map();
+  for (const j of stuck) sets.set(j.labels.join(', '), [...(sets.get(j.labels.join(', ')) ?? []), j]);
+  return [...sets].map(([labels, jobs]) => {
+    const waiting = jobs.map(waitingJob);
+    const since = [...waiting.map((w) => w.since), was.find((x) => x.labels === labels)?.since].filter(Boolean).sort()[0];
+    return { labels, required: jobs.some((j) => j.needed), ...namesOf(jobs[0].labels), since, jobs: waiting };
+  });
+}
+
 // A job queued RUNNER_WAIT_MS or longer for a self-hosted runner while no online runner carries every
-// label it asks for. -> { ok: true }, { ok: null, why } where a read failed, or { ok: false, runner,
-// labels, job, workflow, url, since, waiting, why }: `runner` names the runners that would take it, or
-// says none is registered.
+// label it asks for. -> { ok: true }, { ok: null, why } where a read failed, or, where a §4 Required
+// check needs such a job (requiredWaits), { ok: false, runner, labels, job, workflow, url, since,
+// waiting, why }: `runner` names the runners that would take it, or says none is registered. Each also
+// carries `offline`, every missing runner whether or not a required check needs it (missingSets), with
+// `offline_at`, where the read found one.
 // `held` is every label set still pausing merges (heldSets): this batch's last good read's, and the
 // repo-wide runner.json's, which any batch may have written. The Actions read is the repo's shared one
-// (sharedRead), so each batch decides on the same read with its own held sets.
+// (sharedRead, given as `read`), so each batch decides on the same read with its own held sets.
 // `checked` is when the Actions read it decided on was made, which a stored read keeps.
-async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
-  const read = await sharedRead(repo, state, now, timeoutMs, ttlMs);
+// It reads workflow files with calls that block, so it runs once every other check has answered.
+function runnerCheck(repo, now, timeoutMs, held, { state, read }) {
   if (read.why) return { ok: null, why: read.why };
   // The wait is this pass's: the runs and jobs that have waited RUNNER_WAIT_MS by now.
   const waited = (x) => now - queuedAt(x) >= RUNNER_WAIT_MS;
@@ -774,24 +822,38 @@ async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
   const cut = eligible.length > readOf;
   const checked = read.at;
   const fine = { ok: true, checked, ...(skipped.length ? { why: `skipped runs queued over ${RUNNER_MAX_WAIT_MS / 86400000} days: ${skipped.map((r) => r.id).join(', ')}` } : {}) };
+  const was = missingRunners(state, { maxAgeMs: RUNNER_HOLD_MS, now });
   if (!jobs.length && !(cut && held)) return cut ? { ...unreadCut(readOf, eligible.length), checked } : fine;
   const runners = read.runners ?? [];
-  const fits = (r, job) => job.labels.every((l) => r.labels.includes(l));
-  const stuck = jobs.filter((job) => !runners.some((r) => r.status === 'online' && fits(r, job))).sort((a, b) => queuedAt(a) - queuedAt(b));
+  const online = (labels) => runnerOnline(runners, labels);
+  const needed = requiredWaits(repo, timeoutMs);
+  const waitingJobs = jobs.filter((job) => !online(job.labels)).sort((a, b) => queuedAt(a) - queuedAt(b))
+    .map((j) => ({ ...j, needed: needed(j) }));
+  const namesOf = (labels) => {
+    const named = runners.filter((r) => runnerFits(r, labels));
+    return { runner: named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`, names: named.map((r) => r.name) };
+  };
+  const missing = missingSets(waitingJobs, was, namesOf);
+  // A runner past the cut is not known to be back, so a cut read keeps the ones it did not find. One that
+  // found none leaves the record as it is, to lapse with its last good read as the pause does.
+  const kept = cut ? was.filter((x) => !missing.some((m) => m.labels === x.labels) && !online(x.labels.split(', '))) : [];
+  // The runs past the cut may wait on any of them, so each names how many there are and the PRs they are for.
+  const past = eligible.filter((r) => !read.jobsOf.includes(r.id));
+  const unread = past.length ? { unread: { runs: past.length, prs: [...new Set(past.flatMap((r) => r.prs ?? []))] } } : {};
+  const offline = missing.length ? { offline: [...missing, ...kept].map(({ unread: _, ...x }) => ({ ...x, ...unread })), offline_at: checked } : {};
+  const stuck = waitingJobs.filter((j) => j.needed);
   // Runs past the cut may hold the stuck job, so a cut read that found none is unread, never ok (an ok
   // would lift a merge pause those jobs still need), unless every held outage's runner is back online.
-  const online = (labels) => runners.some((r) => r.status === 'online' && fits(r, { labels }));
-  if (!stuck.length) return !cut || (held && held.every(online)) ? fine : { ...unreadCut(readOf, eligible.length), checked };
+  if (!stuck.length) return { ...(!cut || (held && held.every(online)) ? fine : { ...unreadCut(readOf, eligible.length), checked }), ...offline };
   const job = stuck[0];
-  const named = runners.filter((r) => fits(r, job));
-  const runner = named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`;
+  const { runner, names } = namesOf(job.labels);
   const more = stuck.length > 1 ? `; ${stuck.length - 1} more job(s) wait the same way` : '';
   // Every distinct label set a stuck job waits on, so a later cut read lifts the pause only once each has a runner.
   // A cut read also keeps every held set: its job may sit past the cut, so only a full read drops one.
   const sets = [...stuck.map((j) => j.labels), ...(cut && held ? held : [])];
   const blocked = uniqueSets(sets);
   return {
-    ok: false, checked, runner, names: named.map((r) => r.name), labels: job.labels, blocked, job: job.name, workflow: job.workflow, url: job.html_url ?? null, since: new Date(queuedAt(job)).toISOString(), waiting: stuck.length,
+    ok: false, checked, ...offline, runner, names, labels: job.labels, blocked, job: job.name, workflow: job.workflow, url: job.html_url ?? null, since: new Date(queuedAt(job)).toISOString(), waiting: stuck.length,
     why: `job "${job.name}"${job.workflow ? ` of ${job.workflow}` : ''} has waited ${Math.floor((now - queuedAt(job)) / 60000)} min for a self-hosted runner labelled ${job.labels.join(', ')}, and none is online: ${runner}${more}`,
   };
 }
@@ -1166,6 +1228,8 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   // The repo-wide record as this run's runner read found it, and whether that read answered.
   let shared = null;
   let runnerAnswered = false;
+  // The missing runners this run's read named, which a read cut short gives with no answer on merges.
+  let cutOffline = null;
   const calls = {};
   // When each check run now last answered. Batches' passes overlap, so which came first, one's check passing
   // or another's fix, is told by these times and never by when either run started.
@@ -1216,17 +1280,19 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const deployAge = now - Date.parse(prev?.deploy?.checked ?? '');
     const deployKept = deployAge >= 0 && deployAge < DEPLOY_TTL_MS ? prev.deploy : null;
     const noteAnswer = (id) => (r) => { answeredAt[id] = new Date().toISOString(); return r; };
-    const [ran, ranLogins, ranReviewer, ranRunner, ranDeploy] = await Promise.all([
+    const [ran, ranLogins, ranReviewer, actions, ranDeploy] = await Promise.all([
       Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY, now, remedy).then(noteAnswer(id)))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
       reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs, { kept: prev?.reviewer, today, now }) : null,
-      repo ? runnerCheck(repo, now, timeoutMs, held, { state, ttlMs: runnerTtl }) : null,
+      repo ? sharedRead(repo, state, now, timeoutMs, runnerTtl) : null,
       repo && branch && !deployKept ? deployCheck(repo, branch, timeoutMs, now) : null,
     ]);
+    const ranRunner = actions ? runnerCheck(repo, now, timeoutMs, held, { state, read: actions }) : null;
     // A read that failed says nothing new: the last failure found stands, with the read's error beside it.
     const keepLast = (r, was) => (r?.ok === null && was?.ok === false ? { ...was, unread: r.why } : r);
     runnerAnswered = !!ranRunner && ranRunner.ok !== null;
     runner = runnerAnswered ? ranRunner : keepLast(ranRunner, heldRunner);
+    if (ranRunner?.offline) cutOffline = { offline: ranRunner.offline, offline_at: ranRunner.offline_at };
     deploy = deployKept ?? keepLast(ranDeploy, prev?.deploy);
     results = Object.fromEntries(wanted.map((id) => [id, waiting.has(id) ? prev.results[id] : ran[due.indexOf(id)]]));
     const db = results.database;
@@ -1396,6 +1462,8 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
         // The stored Actions read is kept beside the finding, for every batch's next check.
         return { at, ...runner, ...blocked, ...(was?.read ? { read: was.read } : {}), ...(was?.lists ? { lists: was.lists } : {}) };
       });
+    } else if (cutOffline) {
+      updateRunnerFile(state, (was) => (Date.parse(was?.offline_at ?? '') > Date.parse(cutOffline.offline_at) ? null : { ...(was ?? {}), ...cutOffline }));
     }
   }
 
@@ -1446,6 +1514,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const missingFix = (l) => `${l.stored === 'default' ? 'make another login the default (desk-env logins default claude <name>) and then ' : ''}remove its row (desk-env logins remove claude ${l.name}) or sign it in (${signInCommand(l)})`;
   for (const l of missing) notes.push(`claude login ${l.name} listed at ${l.folder}, which does not exist: ${missingFix(l)}`);
   if (runner?.ok === false) notes.push('a self-hosted runner is missing: merges in this repo paused, not holding spawns');
+  for (const x of (runner?.offline ?? []).filter((o) => !o.required)) notes.push(`no online self-hosted runner labelled ${x.labels} (${x.runner}), which no §4 Required check needs: only the PRs waiting on it hold`);
   for (const [what, r] of [['runner', runner], ['deploy', deploy]]) {
     const why = r?.ok === null ? r.why : r?.unread;
     if (why) notes.push(`${what} check could not read the repo's Actions (${why})${r.unread ? '; keeping its last result' : ''}`);

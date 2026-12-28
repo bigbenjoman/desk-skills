@@ -193,6 +193,8 @@ const staying = {
   'intake.json': '{"seen":{}}',
   // The pass's last admit for the standing slot, with what it refused (candidates.mjs admitRun).
   'candidate-admit.json': '{"at":"then","admitted":null,"refused":[]}',
+  // What the free-slot step asked the person for, beside the repo's asks (candidates.mjs settleSlotAsks).
+  'slot-asks.json': '{"at":"then","design":{}}',
   'supervisor.agent.log': 'agent\n',
   'levers.jsonl': '{"v":1,"kind":"freeze"}\n',
   'audit.jsonl': '{"v":1}\n',
@@ -216,6 +218,8 @@ const staying = {
   // What it last found in the tickets and the open PRs (unblock-fields.mjs, unblock-counters.mjs).
   'unblock-fields.json': '{"at":"then","read":{},"found":[]}\n',
   'unblock-counters.json': '{"print":"p","found":[]}\n',
+  // The lanes two models gave the same tickets, which stop the triage-model lever (triage-lane.mjs).
+  'lane-comparisons.jsonl': '{"ticket":"K-1","state_id":"s","differs":true}\n',
   'ref/acme__web/f.txt': 'a read-only clone is the repo\'s, not a batch\'s\n',
   'batches/OTHER/parks/O-1.json': '{"question":"other batch"}',
 };
