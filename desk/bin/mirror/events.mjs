@@ -15,13 +15,15 @@
 //   issues                              list the repo's open ci-main-red issues again
 //   check_run, check_suite, status      read the head's check rollup for its PRs, CHECK_SETTLE_MS after
 //                                       the first hint for that head, so a burst is one or two reads
+//                                       (every read of a part of a PR reads its merge state too)
 //   push to the default branch          record the repo's base tip from the hint: no GitHub read
 //   anything else                       nothing
 //
 // The mode: `events` while a heartbeat came in the last HEARTBEAT_QUIET_MS and the last queue read
 // answered, else `polling`, the mirror's minute cycle as with no relay. In events mode a cycle reads
-// nothing from GitHub: every repo is reconciled (a snapshot) each RECONCILE_MS, counting the stored PRs
-// it found changed, which are the changes the events missed. A queue read that answers after one that
+// only what no hint tells (mirror.mjs recheck): a check started again, a merge state GitHub worked out
+// late, and one a move of the base changed. Every repo is reconciled (a snapshot) each RECONCILE_MS,
+// counting the stored PRs it found changed, which are the changes the events missed. A queue read that answers after one that
 // failed has every repo reconciled before its hints are handled. A PR whose hinted read did not happen
 // (below the reserve, a closed bucket, a failed read or write) is not counted current, nor kept as stored
 // by a snapshot, until a snapshot, a request or a hint reads it whole, and an events cycle counts the rest current only as of HINT_LAG_MS before the last queue
