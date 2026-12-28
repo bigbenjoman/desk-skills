@@ -57,6 +57,7 @@ import {
 } from './shared.mjs';
 import { writeBrief } from './start-local.mjs';
 import {
+  defaultMoved,
   goResumeHeld,
   goResumeHitLimit,
   goWaitWhy,
@@ -252,6 +253,9 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // A hold on its Codex login after slow starts: no try is spent, and it starts once the hold lifts.
   const held = heldWait(ctx, pre, pick);
   if (held) { ended('usage_limit'); unstart(); logPreflight(key, pre.cost); waited(held); return; }
+  // Refused as the coding default changed since the pass began: no try is spent, and the next pass starts it. Asked first, as the route it left is not at fault.
+  const moved = (out) => { if (!defaultMoved(ctx, key, out)) return false; unstart(); waited('the subscription this repo codes on changed as it started'); return true; };
+  if (pre.failure && moved(pre.failure)) { ended('preflight_failed'); logPreflight(key, pre.cost); return; }
   // Its route is held, whatever ticket starts on it (route-holds-run.mjs): no try is spent, and it starts once the route's check passes.
   if (pre.failure && await heldStart(ctx, key, pre.failure, workerEnv, { on: pick })) { ended('preflight_failed'); unstart(); logPreflight(key, pre.cost); waited(ROUTE_HELD); return; }
   // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.
@@ -272,6 +276,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   });
   const refused = spawnRefusal(spawned.out);
   ended(refused ? 'spawn_refused' : 'spawned', sid);
+  if (refused && moved(refused)) return;
   if (refused && await heldStart(ctx, key, refused, workerEnv, { on: pick })) { unstart(); waited(ROUTE_HELD); return; }
   if (refused) { failed('could not be spawned', refused); return; }
   leaseToWorker(key, port, spawned.out);

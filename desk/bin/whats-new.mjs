@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BEHAVIOURS, behaviourOf } from './behaviours.mjs';
 import { readFileSync } from 'node:fs';
-import { CONFIG_ROWS, deskHome, forgetMachineProfile, machineBehaviour, machineProfilePath, repoBehaviours } from './desk-env.mjs';
+import { CONFIG_ROWS, configuredRepos, deskHome, forgetMachineProfile, machineBehaviour, machineProfilePath, repoBehaviours } from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { localDay, profileValue, readProfile } from './machine.mjs';
 
@@ -120,7 +120,7 @@ export function switchResult(name, want, r, { slug = null, profile = machineProf
   const backup = /\(previous copy: ([^)]+)\)/.exec(String(r.out ?? ''))?.[1];
   const kept = backup ? `, the previous copy kept as ${backup}` : '';
   if (slug) {
-    const x = repoBehaviours(name).find((p) => p.slug === slug);
+    const [x] = repoBehaviours(name, configuredRepos(undefined, { tolerant: true }).filter((p) => p.slug === slug));
     const there = x ? repoName(x) : slug;
     if (x?.value !== want || x.source !== 'repo config') return { ok: false, said: `Not turned ${want}: ${there}'s config reads ${name} as ${x?.value ?? 'unset'} after the write.` };
     markSeen(file, name, day);

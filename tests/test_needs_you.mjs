@@ -1213,6 +1213,43 @@ t('DS-378 done on a held draft once undrafted says it is released, and records i
   `${u51.ok} ${u51.line} ${queueOf('iota').tickets['E-1'].pr_status.isDraft}`, 'true iota E-1: GitHub shows PR #51 out of draft, so it is released; the next pass takes it on from there. false');
 t('DS-378 it is no longer held', N.collect({ word: 'iota' }).items.find((i) => i.t.key === 'E-1')?.kind ?? 'none', 'pr');
 
+// ---- DS-2019: a PR put back to draft and held until another PR merges (draft-hold.mjs)
+const at2019 = '2026-11-18T10:00:00.000Z';
+const held2019 = (n, seen, more = {}) => ({ ...landed(n), undraft: { call: 'held', why: 'it was put back to draft by ben', action: `undraft #${n} to release it`, sha: 'a', pr: n, ...more },
+  ...(seen === null ? {} : { draft_hold: { pr: n, repo: 'acme/web', n: 9, reason: 'web ships first', at: at2019, ...(seen ? { seen: { for: at2019, unread: null, ...seen } } : {}) } }) });
+put('hold2019', { port: 4304, beat: 1, supervised: true, tickets: {
+  'H-1': held2019(71),
+  'H-2': held2019(72, { state: null, unread: 'HTTP 502' }),
+  'H-3': held2019(73, { state: 'MERGED' }),
+  'H-4': held2019(74, { state: 'CLOSED' }),
+  'H-5': held2019(75, null, { first: 'acme/web#9' }),
+  'H-6': held2019(76, null),
+  'H-7': { ...held2019(77, { state: 'OPEN' }), stuck: { why: 'still in conflict', pr: 77 } },
+  'H-8': (({ draft_hold: h, ...t8 }) => ({ ...t8, draft_hold: { ...h, past: at2019 } }))(held2019(78, { state: 'OPEN' })),
+} });
+const items2019 = N.collect({ word: 'hold2019' }).items, item2019 = (k) => items2019.find((i) => i.t.key === k);
+t('DS-2019 AC1 AC5 one held on an open or unread PR is off the list; one whose hold is over, or with none, is on it', items2019.map((i) => i.t.key).sort().join(), 'H-3,H-4,H-5,H-6,H-8');
+t('DS-2019 AC7 one put back to draft again since its hold reads as the person\'s, with no hold', item2019('H-8')?.need.startsWith('you put PR #78 back to draft, so nothing undrafts or merges it: undraft it'), true);
+const r2019 = loadRepos().find((x) => x.slug === 'acme__hold2019'), page2019 = (k) => ticketScreen(r2019, k).replace(/\n▌ /g, ' ').replace(/\s+/g, ' ');
+t('DS-2019 AC1 desk-q shows it waiting on that PR', r2019.prs.concat(r2019.rows).filter((x) => ['H-1', 'H-2', 'H-7'].includes(x.t.key)).map((x) => `${x.t.key}:${x.k}`).sort().join(), 'H-1:waiting,H-2:waiting,H-7:waiting');
+t('DS-2019 AC1 its ticket page names the PR and the reason', page2019('H-1').includes('you held its PR #71 in draft until acme/web#9 merges. Your reason: web ships first.'), true);
+t('DS-2019 AC5 one whose PR cannot be read says why', page2019('H-2').includes('until acme/web#9 merges, which could not be read (HTTP 502)'), true);
+t('DS-2019 AC3 merged where desk may not undraft it, the item says the hold is over', item2019('H-3')?.need, 'your hold on PR #73 until acme/web#9 merged is over: acme/web#9 merged, and config §3 standing-undraft is not yes, so desk leaves the undraft to you: undraft it to release it (gh pr ready 73 --repo acme/hold2019)');
+t('DS-2019 AC4 closed without merging, the item says so', item2019('H-4')?.need, 'your hold on PR #74 until acme/web#9 merged is over: acme/web#9 closed without merging, so nothing else releases it: undraft it to release it (gh pr ready 74 --repo acme/hold2019)');
+t('DS-2019 AC6 a body naming a PR to merge first recommends that hold, with its command', `${item2019('H-5')?.actions.map(([a]) => a).join()} ${item2019('H-5')?.need.includes('queue.mjs hold H-5 --until "acme/web#9 merged" --reason "its body says not to merge it before then"')}`, 'hold,undraft,done,not-now true');
+t('DS-2019 AC7 one with no such hold reads as before', `${item2019('H-6')?.actions.map(([a]) => a).join()} ${item2019('H-6')?.need}`, 'undraft,done,not-now you put PR #76 back to draft, so nothing undrafts or merges it: undraft it to release it (gh pr ready 76 --repo acme/hold2019)');
+t('DS-2019 hold is no action where the body names no PR', N.record({ word: 'hold2019', ticket: 'H-6', action: 'hold' }).ok, false);
+{
+  // The ask to merge a PR a later push put under a merge hold (new-holds.mjs), and one about no merge.
+  const { addAsk, removeAsk } = await import('../desk/bin/asks.mjs');
+  const dir = r2019.stateDir, hold = 'merge hold: deploys — `infra/**`';
+  const ids = Object.fromEntries([['waits', 'H-1', { hold }], ['over', 'H-3', { hold }], ['none', 'H-6', { hold }], ['other', 'H-1', {}]].map(([k, on, more]) => [k, addAsk(dir, `Step ${k} on ${on}`, Date.now(), { on, ...more }).id]));
+  const asked = (l) => Object.keys(ids).filter((k) => l.some((i) => i.t.key === `ask:${ids[k]}`)).join();
+  t('DS-2019 AC1 an ask to merge a draft held until another PR merges is off the list and its count while that waits',
+    [N.collect({ word: 'hold2019' }).items, N.needsCount(loadRepos().find((x) => x.slug === 'acme__hold2019')).items].map(asked).join(' | '), 'over,none,other | over,none,other');
+  for (const id of Object.values(ids)) removeAsk(dir, id);
+}
+
 // ---- DS-347 AC3: a green PR the merge driver has held on two loops for an unresolved thread, with no
 // fix try left (DS-419), is the person's, naming the thread; a green PR it merges is not, and nor is
 // one held for a thread a fix try is still left for. Its head is the commit its merge note names, where it names one.

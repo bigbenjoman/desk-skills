@@ -8,7 +8,7 @@
 // after any write the mirror is told, so the next read by any process waits for a copy that shows it.
 // With mirror reads off every read is as the pass made it before, and no confirming read is added.
 import { CONFIRM_ENV, beforeWrite, confirmPr } from '../gh-confirm.mjs';
-import { githubHandle } from '../desk-env.mjs';
+import { githubHandle, sameRepo } from '../desk-env.mjs';
 import { touch } from '../mirror/client.mjs';
 import { FRESH_MS, degradedRun, draftWindowMs, listRead, prRead, readMode, readsOn, textRead } from '../mirror/reads.mjs';
 import { readPrs, slugOf } from '../mirror/store.mjs';
@@ -37,7 +37,7 @@ export function textAnswer(repo, args, { viewer = handle, ...opts } = {}) {
   const p = prViewOf(args);
   if (!p || !p.fields.some((f) => FRESH_PR_FIELDS.has(f))) return undefined;
   const [r, n] = p.key.split('#');
-  if (r.toLowerCase() !== String(repo).toLowerCase()) return undefined;
+  if (!sameRepo(r, repo)) return undefined;
   const v = textRead(r, Number(n), p.fields, { viewer: p.fields.includes('comments') ? viewer() : null, ...opts });
   if (!v) return undefined;
   if (p.jq) return typeof v[p.jq] === 'string' ? v[p.jq] : undefined;

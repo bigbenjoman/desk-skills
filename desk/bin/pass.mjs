@@ -234,7 +234,6 @@ import {
 import {
   loginKey,
   loginOf,
-  workerLoginDir,
 } from './claude-logins.mjs';
 import {
   RESTATE_MS,
@@ -673,6 +672,7 @@ import { childRenames } from './migration-renames.mjs';
 import { readsOn } from './mirror/reads.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
+import { pilotStart } from './model-router-pilot.mjs';
 import {
   followGateHeld,
   itemOwner,
@@ -934,6 +934,10 @@ import {
   holdsRed,
   withFlakyNote,
 } from './pass/repair-flaky.mjs';
+import {
+  repairHold,
+  repairPause,
+} from './pass/repair-holds.mjs';
 import {
   noteFlakyPr,
   noteFlakyTicket,
@@ -1709,7 +1713,7 @@ const PR_TICK = new PRR.PrTick(readTick(process.env[TICK_ENV], GH_REPO), TICKED 
 const KEPT_IN = TICKED ? E.cacheDir() : null;
 const KEPT_HERE = keptIn(KEPT_IN, GH_REPO, { branchOf: (n) => PRR.branchIn(PR_TICK, prListsNow, n) });
 const { changes: PR_CHANGES, kept: KEPT } = KEPT_HERE;
-const isHere = (repo) => repo.toLowerCase() === GH_REPO.toLowerCase();
+const isHere = (repo) => E.sameRepo(repo, GH_REPO);
 // Another repo's reads are kept on that repo's own change read.
 const keptOf = (repo) => (isHere(repo) ? KEPT_HERE : cached(`kept:${repo}`, () => keptIn(KEPT_IN, repo)));
 // PR `n`'s `fields` in `repo`, for a step that asks every pass while it waits; this repo's are kept by readOrThrow itself.
@@ -1922,9 +1926,7 @@ const putOff = (t) => t.state === 'parked' && !!t.park?.question && !isHeld(t)
 // The probe runs on the login the hold is on, its reading kept as that login's (usage-probe.mjs): a
 // worker's login is the one its session lives in, and a preflight's the one it ran on.
 const OWN_LOGIN = loginOf(process.env.CLAUDE_CONFIG_DIR);
-// The folder a worker's session lives in: its row's, or what spawn-worker.sh recorded for a worker
-// whose row names none.
-const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, t.key, OWN_LOGIN.configDir));
+const loginDirOf = (t) => E.rowLoginDir(STATE, t, OWN_LOGIN.configDir);
 // A new session starts on the repo's subscription: DESK_SUBSCRIPTION, else config §3b Subscription,
 // else this computer's Claude default (logins.mjs repoSubscription), read once a pass, so a default
 // changed since reaches the next new session. A resumed one stays on the login it started on, because
@@ -5156,7 +5158,7 @@ function admitBaseRepair(key, was, closed, qB, note, after = null) {
   if (headWaits(key)) return;
   // Dropped first, so one that refuses leaves its round's files as they were.
   const dropped = closed && !isArchived(qB, key) ? qTry(['drop', key]) : { ok: true };
-  if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true };
+  if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true, held: true };
   else admitRepairAs(key, note, after);
 }
 // Repair ticket `key` for this red written and admitted: the spell's own, one after a merged repair
@@ -5186,11 +5188,11 @@ function replaceStalled(repair, second) {
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
   else if (d.exhausted) {
-    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true };
+    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true, held: true };
   } else if (d.follow) {
     const p = d.follow;
-    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}` };
-  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true };
+    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}`, held: true };
+  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true, held: true };
   return d;
 }
 // Whether repair `t`'s PR closed unmerged for good: not closed by the pass to reopen it for its CI.
@@ -7286,6 +7288,7 @@ const lateTips = new Map();
 // worker is started here.
 const SPAWN_HANDLERS = {
   ...PHASE_HANDLERS,
+  'pilot-gate': (a, s) => pilotStart({ ticket: a.key, activity: s.t.pilot?.activity }),
   'file-budget': (a, s) => holdsOnBudget(s.t),
   'fix-try-stale': (a, s) => fixTryStale(s.t),
   // Shipped outside its worker, but with a PR of its own still open (closeout.mjs openPrOf): the done
@@ -7715,7 +7718,8 @@ const REPAIR_WAIT = (() => {
   if (!BASE_RED) return null;
   const t = Object.values(fresh.tickets).find((x) => isBaseRedRepair(x) && ['queued', 'triaged'].includes(x.state) && !runningKeys.has(x.key));
   if (!t) return null;
-  const why = REPAIR_HELD.get(t.key)
+  // A start the loop gave it that did not run (a limit, the memory share, a refused login) says why itself.
+  const why = REPAIR_HELD.get(t.key) ?? CTX.turnedBack[t.key] ?? DEC.startLost(t)
     ?? (softStop && spawnable.includes(t) ? 'the pass ran out of time before it reached it' : null)
     ?? (t.state === 'queued' ? 'it is queued, not yet admitted' : null)
     ?? ((t.open_questions ?? 0) > 0 ? `it has ${t.open_questions} open question(s)` : null)
@@ -8821,8 +8825,8 @@ const UNDRAFT_HANDLERS = {
   'pr-view': (a) => (a.fresh ? UNREADS.next(a, (unread) => FACTS.liveReviews(a.pr, unread)) : FACTS.draft(a.pr, PR_TICK, (why) => UNREADS.note(a, why))),
   'gate-hold': (a) => markGateHold(CTX, a.t, a.s, a.on),
   'pr-files': (a) => prFiles(a.pr, a.head),
-  'conflict-files': (a) => conflictFiles(CTX, a.branch),
-  'base-at': (a) => baseAtOf(a.head),
+  'conflict-files': (a) => conflictFiles(CTX, a.branch), 'base-at': (a) => baseAtOf(a.head),
+  'first-pr': (a) => { try { return { state: clearsRead.pr(a.pr, a.repo).state }; } catch (e) { return { error: String(e?.message ?? e).trim() }; } },
   upload: (a) => uploadShots(CTX, a.t, a.pr, a.dir),
   ...rerunHandlers(CTX),
   build: (a) => startCheckBuild(CTX, a.t, a.pr, a.head, a.c, a.rec),
@@ -8953,7 +8957,7 @@ runSteps({
     drafts: [...drafts], spine: qNow.spine, dry: DRY, at: PASS_AT, repo: GH_REPO, base: DEFAULT_BRANCH,
     cfg: {
       perm: E.classPerm('undraft'), permKey: E.classKey('undraft'), approved: qNow.approved?.undraft === true, rerun: E.classPerm('ci-rerun'),
-      updateBranch: E.permission('pr-update-branch'),
+      updateBranch: E.permission('pr-update-branch'), holdRelease: E.permissionOrUnset('standing-undraft') === 'yes',
       localReview: E.configValue('local-review'), clean: E.configValue('clean-verdict'), judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
       conflictUnreviewed: E.permission('pr-conflict-unreviewed'), conflictReviewed: E.permission('pr-conflict-reviewed'),
       handle: conflictHandle,
@@ -8979,7 +8983,7 @@ runSteps({
       missingShots: (body, t) => missingShots(body, ticketShots(t, STATE)), shotDir: (t) => ticketShotDir(t, STATE),
       nonUi: (t) => { const rec = triageRec(t.key); return !!rec && rec.renders !== true; },
       uploadBroken: (t, names) => UQ.uploadBroken(QUEUE_FILE, t.key, { names }),
-      baseReads, reviewComments: (id, a) => reviewComments(CTX, id, a),
+      baseReads, reviewComments: (id, a) => reviewComments(CTX, id, a), repos: () => E.configuredRepos(undefined, { tolerant: true }).map((r) => r.ghRepo),
     },
   }),
   decide: decideUndraft,
@@ -10064,16 +10068,22 @@ let baseRedNotice = null;
 let capDropFailed = false, spellFailed = false;
 {
   const kept = readBaseRed(STATE);
+  const repairStands = (qx) => {
+    const rows = Object.values(everyTicket(qx)).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH));
+    return { repairRows: rows, hold: BASE_RED ? repairHold({ repair: baseRedRepair, rows, start: REPAIR_WAIT, said: driverSaid(DRIVER_DIR), now: Date.parse(PASS_AT) }) : null,
+      pause: repairPause({ hold: USAGE_HOLD || usageStop ? qx.usage_hold ?? {} : null, moved: !!CHAIN, waiting: !!REPAIR_WAIT, row: rows.find((x) => x.usage_paused && !x.merged_at) }) };
+  };
   runPhase({
     name: 'red base',
     snapshot: () => ({
+      ...repairStands(queue()),
       recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
       liveRepair: !!BASE_RED && baseRedLive(),
       capAsks: capAsksOf(queue().tickets, readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH))),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
-      repairStart: REPAIR_WAIT, repairRows: Object.values(everyTicket(queue())).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH)),
+      repairStart: REPAIR_WAIT,
       at: PASS_AT, dry: DRY, greenRead: BASE_RED ? spellGreenAfter(E.repoStateOf(STATE), BASE_RED.branch, BASE_RED.since, PASS_AT) : null, readNow: BASE_NOW?.state ?? null,
     }),
     decide: decideBaseRed,
