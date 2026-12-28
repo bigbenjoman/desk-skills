@@ -134,8 +134,13 @@ template and this repo changed the same lines; there the repo's lines were kept.
 goes in the PR body, verbatim in a fenced block**, under a line saying the template's version of it
 was not applied, so a person decides it. The body also says, per file, what the template changed
 (the `diff` summary) and that this repo's own edits were kept. Push the branch, open the PR
-(`desk-pr`), and report its URL. These paths usually sit under a merge hold, so a person merges it;
-then needs-you's `templates` item clears on `done`. On no, nothing is written.
+(`desk-pr`), and report its URL. Open it with `--label <label>`, the label
+`desk-env ticketless-label desk-templates-$(date +%F)` prints (§4 Ticketless PR label): it prints
+nothing where the row is `none`, and exits 3 saying why where §3 `pr-edit` is not `yes`, so open it
+without one and say so. Keep the branch name as above, as needs-you knows the PR by it: while it is
+open it is in the one item for desk's own housekeeping PRs, where approving merges it once green, and
+the repo's `templates` item is not listed. These paths usually sit under a merge hold, and then the
+item says a person merges it. On no, nothing is written.
 
 A `BEHIND` file is also what the supervisor records each hour (`repo-templates.mjs check`), which
-needs-you shows as one `templates` item for the repo until the PR has merged.
+needs-you shows as one `templates` item for the repo until a PR for it is open.

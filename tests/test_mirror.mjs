@@ -83,7 +83,8 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false, 
     const after = args.find((a) => a.startsWith('after='))?.slice(6) ?? null;
     const named = [...query.matchAll(/pr\d+: pullRequest\(number: (\d+)\)/g)].map((m) => Number(m[1]));
     if (named.length) {
-      w.calls.push({ kind: 'prs', numbers: named });
+      // A recheck's two reads of the stored PRs, 'merge' and 'checks', ask for no review threads.
+      w.calls.push({ kind: query.includes('reviewThreads') ? 'prs' : query.includes('contexts(') ? 'checks' : 'merge', numbers: named });
       const repository = {}, errors = [];
       for (const n of named) {
         repository[`pr${n}`] = [...w.prs, ...w.closed].find((x) => x.number === n) ?? null;
@@ -175,7 +176,7 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   w.calls.length = 0;
   cycleAt(root, w, 11);
   const p = S.readPr('acme__widgets', 3, { root, now: at(11) });
-  t('AC9 a 304 with nothing running counts every stored PR as fetched then', [w.calls.map((c) => c.kind), p.fetched_at, p.source, p.age_s, p.stale], [['list'], iso(at(11)), 'list 304', 0, false]);
+  t('AC9 a 304 with nothing running counts every stored PR as fetched then', [w.calls.map((c) => c.kind), p.fetched_at, p.source, p.age_s, p.stale], [['list', 'merge'], iso(at(11)), 'list 304', 0, false]);
   const all = Object.values(S.readPrs('acme__widgets', root).prs).every((x) => x.fetched_at === iso(at(11)));
   t('AC9 every PR in the repo, not just one', all, true);
 }
@@ -328,11 +329,12 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   cycleAt(root, w, 1);
   const until = iso(reset * 1000 + 60000);
   t('AC5 an empty bucket sends nothing before its reset', w.calls, []);
-  t('AC5 and logs until when it waits: the reset plus the random wait', logs.filter((l) => l.includes(until) && l.includes('core')).length, 1);
+  t('AC5 and logs until when each bucket waits: the reset plus the random wait', logs,
+    ['core', 'graphql'].map((b) => `the ${b} rate-limit bucket is empty: no ${b} read until ${until} (its reset ${iso(reset * 1000)} plus 60s)`));
   logs = [];
   cycleAt(root, w, 5.5);
   t('AC5 still nothing past the reset but inside the random wait', w.calls, []);
-  t('AC5 a bucket logs its wait once; the snapshot now due logs its own', logs, [`the graphql rate-limit bucket is empty: no graphql read until ${until} (its reset ${iso(reset * 1000)} plus 60s)`]);
+  t('AC5 a bucket logs its wait once', logs, []);
   cycleAt(root, w, 6.1);
   t('AC5 reads again once the wait is over', w.calls.map((c) => c.kind), ['list', 'snapshot']);
   t('AC5 the jitter is 0 to 120 seconds', [M.JITTER_MS, (() => { const ctx = { buckets: { graphql: { remaining: 0, reset: 100 } }, rand: () => 0.999999, log() {}, now: 0 }; M.bucketOpen(ctx, 'graphql'); return Date.parse(ctx.buckets.graphql.resume_at) - 100000; })()], [120000, 120000]);
@@ -613,7 +615,7 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
   refusedTokens.add('ghs_i11_2'); refusedTokens.add('ghs_i11_3');
   w.tokens.length = 0; w.calls.length = 0; logs = [];
   appCycle(root, w, auth, 1);
-  t('DS-1255 AC5 refused twice: one new token, then the read goes on the gh login', [g.minted, w.tokens.map((x) => x.token)], [3, ['ghs_i11_2', 'ghs_i11_3', null]]);
+  t('DS-1255 AC5 refused twice: one new token, then the read, and the cycle\'s next, go on the gh login', [g.minted, w.tokens.map((x) => x.token)], [3, ['ghs_i11_2', 'ghs_i11_3', null, null]]);
   t('DS-1255 AC5 and that is logged and recorded for health', [logs.some((l) => /refused twice/.test(l)), S.readApp(root).repos['acme/widgets']], [true, { via: 'login', why: 'its App installation token was refused twice (HTTP 401)' }]);
   w.tokens.length = 0;
   appCycle(root, w, auth, 2);
@@ -696,10 +698,10 @@ const SLUG = 'acme__widgets';
   t('touch: a read before the mirror fetches it again is stale, saying why', [before.stale, before.why], [true, `asked at ${iso(at(1.5))} (a write) for a copy newer than this one`]);
   w.calls.length = 0;
   const r = cycleAt(root, w, 2);
-  t('touch: the next cycle fetches that PR alone, though its list read was 304', w.calls.map((c) => c.kind + (c.numbers ? `:${c.numbers}` : '')), ['list', 'prs:1']);
+  t('touch: the next cycle fetches that PR alone, though its list read was 304', w.calls.map((c) => c.kind + (c.numbers ? `:${c.numbers}` : '')), ['list', 'merge:1,2', 'prs:1']);
   const p = S.readPr(SLUG, 1, { root, now: at(2) });
   t('touch: the next read shows a copy fetched after the write', [p.fetched_at >= notice.at, p.value.review_decision, p.source, p.stale], [true, 'APPROVED', 'request', false]);
-  t('touch: the served request is gone, and the change woke waiters', [S.readRequest(SLUG, 1, root), S.readSeq(SLUG, root), r.fetches.length], [null, 2, 1]);
+  t('touch: the served request is gone, and the change woke waiters', [S.readRequest(SLUG, 1, root), S.readSeq(SLUG, root), r.fetches.filter((f) => !f.why).length], [null, 2, 1]);
   t('touch: a PR nobody touched still counts the 304 as fetched', S.readPr(SLUG, 2, { root, now: at(2) }).source, 'list 304');
 
   // A write that merged the PR: it leaves the open set and is still read, merged.
@@ -1055,7 +1057,7 @@ const SLUG = 'acme__widgets';
   cycleAt(root, w, 1);
   w.calls.length = 0;
   cycleAt(root, w, 2);
-  t('DS-1348 AC3 in back-off, the second list read sends the ETag kept from the first and costs a 304, with no snapshot', w.calls, [{ kind: 'list', status: 304 }]);
+  t('DS-1348 AC3 in back-off, the second list read sends the ETag kept from the first and costs a 304, with no snapshot', w.calls, [{ kind: 'list', status: 304 }, { kind: 'merge', numbers: [1, 2] }]);
   daemonAt(root, T0, true, at(2));
   const p = S.readPr(SLUG, 1, { root, now: at(4) });
   t('DS-1348 AC3 the 304 does not count the stored PRs as fetched while a changed list waits for a snapshot', [p.fetched_at, p.source], [iso(at(0)), 'snapshot']);
@@ -1249,12 +1251,11 @@ const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => 
   t('DS-1788 AC1 and the re-run running makes the snapshot due every cycle', S.readRepo(SLUG, root).running, true);
 }
 {
-  // A snapshot that cannot be read (backing off) leaves the 304 to count PRs current: one with a failed check is not.
+  // With no snapshot and no recheck (the hourly budget spent) the 304 counts PRs current: one with a failed check is not.
   const root = join(T, 'ds1788-failed-304');
   const w = github([node(1, { contexts: 2, check: 'FAILURE' }), node(2)]);
   cycleAt(root, w, 0);
-  S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), backoff_until: iso(at(10)) }, root);
-  cycleAt(root, w, 1);
+  M.cycle({ repos: [REPO], root, now: at(1), run: w.run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: 1 });
   const prs = S.readPrs(SLUG, root).prs;
   t('DS-1788 AC1 a 304 does not count the PR with a failed check as fetched; the others it does',
     [prs['1'].fetched_at, prs['2'].fetched_at, prs['2'].source], [iso(at(0)), iso(at(1)), 'list 304']);
@@ -1277,17 +1278,63 @@ const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => 
   t('DS-1788 AC2 once GitHub has worked it out, the snapshot stores the value', [p.merge_state, p.mergeable, S.readRepo(SLUG, root).unknown], ['BLOCKED', 'MERGEABLE', false]);
   w.calls.length = 0;
   cycleAt(root, w, 3);
-  t('DS-1788 AC2 and the repo goes back to its idle cadence', [w.calls.map((c) => c.kind), S.readRepo(SLUG, root).cadence], [['list'], 'idle']);
+  t('DS-1788 AC2 and the repo goes back to its idle cadence', [w.calls.map((c) => c.kind), S.readRepo(SLUG, root).cadence], [['list', 'merge'], 'idle']);
+}
+
+// ---- while polling, an idle repo's merge states are read again each cycle -------------------------------------
+{
+  const root = join(T, 'ds2072-poll');
+  const w = github([{ ...node(1), mergeStateStatus: 'BLOCKED' }, node(2), node(3)]);
+  cycleAt(root, w, 0);
+  Object.assign(w.prs[0], { mergeStateStatus: 'CLEAN' });
+  Object.assign(w.prs[1], { mergeStateStatus: 'DIRTY', mergeable: 'CONFLICTING' });
+  w.calls.length = 0;
+  cycleAt(root, w, 1);
+  const prs = S.readPrs(SLUG, root).prs;
+  t('DS-2072 AC2 AC3 one query with the list unchanged stores a late CLEAN and a new conflict', [w.calls.map((c) => c.kind), prs['1'].value.merge_state, prs['2'].value.merge_state, prs['2'].value.mergeable, prs['2'].fetched_at],
+    [['list', 'merge'], 'CLEAN', 'DIRTY', 'CONFLICTING', iso(at(1))]);
+  t('DS-2072 AC4 its points count against the repo\'s budget', M.spentIn(S.readRepo(SLUG, root), at(1)), 4);
+  const run = w.prs[2].commits.nodes[0].commit.statusCheckRollup;
+  run.state = 'PENDING';
+  run.contexts.nodes[0] = { __typename: 'CheckRun', name: 'tests', status: 'IN_PROGRESS', conclusion: null };
+  cycleAt(root, w, 2);
+  const p = S.readPrs(SLUG, root).prs['3'];
+  t('DS-2072 AC1 a check started again is read the same cycle, and makes the next snapshot due', [p.value.checks.contexts[0].status, p.fetched_at, S.readRepo(SLUG, root).running], ['IN_PROGRESS', iso(at(2)), true]);
 }
 {
-  // A snapshot that cannot be read (backing off) leaves the 304 to count PRs current: an UNKNOWN one is not.
+  const root = join(T, 'ds2072-poll-budget');
+  const w = github([{ ...node(1), mergeStateStatus: 'BLOCKED' }, node(2)]);
+  const cycle = (m) => M.cycle({ repos: [REPO], root, now: at(m), run: w.run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: 4 });
+  cycle(0);
+  cycle(1);
+  w.calls.length = 0;
+  cycle(2);
+  const prs = S.readPrs(SLUG, root).prs;
+  t('DS-2072 AC4 with the hour\'s budget spent no recheck is made, and a BLOCKED copy does not count as fetched', [w.calls.map((c) => c.kind), prs['1'].fetched_at, prs['2'].fetched_at], [['list'], iso(at(1)), iso(at(2))]);
+}
+{
+  // With no snapshot and no recheck (the hourly budget spent) the 304 counts PRs current: an UNKNOWN one is not.
   const root = join(T, 'ds1788-unknown-304');
   const w = github([{ ...node(1), mergeStateStatus: 'UNKNOWN' }, node(2)]);
   cycleAt(root, w, 0);
-  S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), backoff_until: iso(at(10)) }, root);
-  cycleAt(root, w, 1);
+  M.cycle({ repos: [REPO], root, now: at(1), run: w.run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: 1 });
   const prs = S.readPrs(SLUG, root).prs;
   t('DS-1788 AC2 a 304 does not count a PR whose merge state is UNKNOWN as fetched', [prs['1'].fetched_at, prs['2'].fetched_at], [iso(at(0)), iso(at(1))]);
+}
+{
+  // A failed check keeps the snapshot due, and the snapshot is backing off: the recheck is made all the same.
+  const root = join(T, 'ds2072-backoff');
+  const w = github([node(1, { contexts: 2, check: 'FAILURE' }), { ...node(2), mergeStateStatus: 'BLOCKED' }, node(3)]);
+  cycleAt(root, w, 0);
+  S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), backoff_until: iso(at(10)) }, root);
+  w.prs[0].commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] = { __typename: 'CheckRun', name: 'c0', status: 'IN_PROGRESS', conclusion: null };
+  w.prs[1].mergeStateStatus = 'CLEAN';
+  Object.assign(w.prs[2], { mergeStateStatus: 'DIRTY', mergeable: 'CONFLICTING' });
+  w.calls.length = 0;
+  cycleAt(root, w, 1);
+  const prs = S.readPrs(SLUG, root).prs;
+  t('DS-2072 AC1 AC2 AC3 a repo whose snapshot is backing off has its re-run check, late CLEAN and conflict read',
+    [w.calls.map((c) => c.kind), prs['1'].value.checks.contexts[0].status, prs['2'].value.merge_state, prs['3'].value.merge_state], [['list', 'merge', 'checks'], 'IN_PROGRESS', 'CLEAN', 'DIRTY']);
 }
 
 // AC1: a repo with no open PRs and no change is snapshotted every SNAPSHOT_EMPTY_MS, one with open PRs every
