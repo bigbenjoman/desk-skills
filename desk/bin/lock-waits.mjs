@@ -74,7 +74,7 @@ export function keepWaits(dir, files, now = Date.now()) {
   const spans = joined([...readSpans(dir), span]).filter((s) => s.to > start).map((s) => ({ from: Math.max(s.from, start), to: s.to }));
   writeJsonAtomic(spansFile(dir), spans);
   for (const f of readdirSync(waitsDir(dir))) {
-    if (DAY_FILE.test(f) && f.slice(0, 10) < oldest) try { unlinkSync(join(waitsDir(dir), f)); } catch { /* gone, or tried again next time */ }
+    if (DAY_FILE.test(f) && f < `${oldest}.jsonl`) try { unlinkSync(join(waitsDir(dir), f)); } catch { /* gone, or tried again next time */ }
   }
 }
 
