@@ -32,9 +32,11 @@ import { GATEWAY_URL, PRICE_FIELDS, catalogueRows } from './gateway-broker.mjs';
 import { PROVIDER_OF, readBearerKey } from './logins.mjs';
 import { listModels } from './model-list.mjs';
 import {
+  CATALOGUE,
   MISSING,
   NAME,
   NO_LICENCE,
+  attemptPath,
   checkedDir,
   isFable,
   isObject,
@@ -148,10 +150,8 @@ function checkRows(raw, feed) {
 }
 
 // ---- the files -------------------------------------------------------------------------------------------
-const SUB = 'catalogue';
-const kindOf = (id) => ({ sub: `${SUB}/${id}`, pointer: `${SUB}/${id}.json` });
-const attemptPath = (dir, id) => join(dir, SUB, `${id}.attempt.json`);
-const locked = (owner, usage, id, fn) => writing(owner, usage, [SUB, kindOf(id).sub], fn);
+const kindOf = (id) => ({ sub: `${CATALOGUE}/${id}`, pointer: `${CATALOGUE}/${id}.json` });
+const locked = (owner, usage, id, fn) => writing(owner, usage, [CATALOGUE, kindOf(id).sub], fn);
 function attemptNow(dir, id) {
   try { const a = JSON.parse(readFileSync(attemptPath(dir, id), 'utf8')); return a?.v === 1 ? a : null; } catch { return null; }
 }
@@ -435,7 +435,7 @@ function heldNow(dir, id, { pin, body }, now) {
 //   -> [{ id, state: 'current' | 'absent' | 'unreadable', why?, provider, rev, source, sha256, as_of, effective_from,
 //         effective_to, checked_at, fresh_until, coverage, quarantined, held, failed, rows: [{ …row, held }], gone, repriced: { <path>: when } }]
 export function readCatalogue(owner, { usage, now = Date.now() } = {}) {
-  const dir = checkedDir(owner, usage), sub = join(dir, SUB);
+  const dir = checkedDir(owner, usage), sub = join(dir, CATALOGUE);
   if (!existsSync(sub)) return [];
   const ids = [...new Set(readdirSync(sub).filter((f) => f.endsWith('.json')).map((f) => f.split('.')[0]))].filter((id) => NAME.test(id)).sort();
   return ids.map((id) => {

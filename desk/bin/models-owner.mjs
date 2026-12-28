@@ -6,7 +6,8 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { deskConfigRoot, deskHome } from './desk-env.mjs';
 import { localDay } from './machine.mjs';
-import { NAME } from './models-common.mjs';
+import { ARENA } from './models-arena.mjs';
+import { CATALOGUE, NAME, attemptPath } from './models-common.mjs';
 import { modelsDir } from './usage-files.mjs';
 
 // The file in an owner's folder naming its revision in force.
@@ -70,7 +71,7 @@ export function archiveGaps() {
 // a promise of its own.
 export function arenaGaps(now = Date.now()) {
   const owner = ownerHere();
-  const tried = owner && statSync(join(modelsDir(owner), 'catalogue', 'arena-coding.attempt.json'), { throwIfNoEntry: false });
+  const tried = owner && statSync(attemptPath(modelsDir(owner), ARENA), { throwIfNoEntry: false });
   return { gaps: tried && now - tried.mtimeMs > 24 * 60 * 60 * 1000 ? [{ name: 'Arena\'s coding scores', why: 'Arena\'s coding scores have not been read', since: tried.mtimeMs }] : [] };
 }
 
@@ -83,7 +84,7 @@ export function othersHere() {
 // What changes whenever a source of `owner`'s is read, refused or put back (models-catalogue.mjs's pointers and
 // attempts), or null with none: enough to say one did, by the times their files were written.
 export function sourcesOf(owner) {
-  const dir = join(modelsDir(owner), 'catalogue');
+  const dir = join(modelsDir(owner), CATALOGUE);
   try {
     const files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
     return files.length ? createHash('sha256').update(JSON.stringify(files.map((f) => [f, statSync(join(dir, f)).mtimeMs]))).digest('hex').slice(0, 16) : null;
