@@ -376,7 +376,7 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
   t('DS-1834 the mark is owed once a review try has ended, from the first read after it', j([roundSeenOwed(reviewed(HEAD, { fix: { ...reviewed().fix, seen: undefined } }), PS), roundSeenOwed(reviewed(), PS), roundSeenOwed(ticket({ fix: { ...fix, finished: ENDED } }), PS)]), j([roundMark(PS), null, null]));
 }
 
-// DS-2054: as a pass ends, the tries it recorded that still wait for a worker wake their batch, once.
+// As a pass ends, the tries it recorded that still wait for a worker wake their batch, once.
 {
   const queued = (key, over = {}) => ({ key, state: 'triaged', fix: { ...fix, at: AT }, ...over });
   const woke = (tickets, { dry = false, row, batch = 'X-1', supervised = true, refuse = false } = {}) => {

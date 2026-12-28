@@ -75,7 +75,7 @@ const journal = join(state, 'journal.jsonl');
 for (let n = 1; n <= 13; n += 1) appendTrimmed(journal, { n }, 10);
 assert.deepEqual(readFileSync(journal, 'utf8').trim().split('\n').map((l) => JSON.parse(l).n), [4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
 
-// DS-2054: what a round's files ask for, and which it deletes as it ends.
+// What a round's files ask for, and which it deletes as it ends.
 {
   const put = (name, body = {}) => { const file = join(state, name); writeFileSync(file, JSON.stringify(body)); return { file }; };
   const exit = put('A-1.1766829600.json'), offer = put('A-2.1766829600w.json', { wake: 'unblocked', ticket: 'A-2' });

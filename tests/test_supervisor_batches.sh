@@ -315,7 +315,7 @@ check "DS-1708 AC3: a round woken by an exit says so and names the exiting ticke
 check "DS-1708 AC3: a round a lock offer woke names no worker exit, and names the offer" '[ "$(count "$ROUNDS")" = 3 ] && lastround "!r.woken && r.exits.length === 0 && r.offers.join() === \"X1\""'
 : > "$T/pass.batches"; exit_at X1.8; touch "$T/exit.renamed"; out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-1678 AC1: an exit renamed in during a round, with an older mtime, is not consumed unread: the next round passes its batch" '[ "$(order)" = "- X-1 - Y-1 " ] && [ -z "$(ls -A "$SS/exits")" ]'
-# ---- DS-2054: a pass's wake for the fix tries it recorded ------------------------------------------
+# ---- a pass's wake for the fix tries it recorded ------------------------------------------
 # X-1 and Y-1 both hold X1. try_wake <batch json> [<ms>]: the wake a pass of that batch leaves.
 try_wake(){ printf '{"wake":"fix-try","ticket":"X1","batch":%s}\n' "$1" > "$SS/exits/X1.${2:-1}t.json"; }
 bq "$YQ" Y-1 true '{"X1":{"key":"X1","state":"running"}}' feat/y; touch "$T/intake.quiet"
