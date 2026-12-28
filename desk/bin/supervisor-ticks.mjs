@@ -18,6 +18,28 @@ export function nextWake({ now, everyMs, retryAt, parkAt, passBy, exitAt, checkA
   return { next_wake_at: iso(Math.max(now, at)), wake_cause: cause };
 }
 
+// The files of the exits folder, as { file }: a worker's exit (<KEY>.<ts>.json), a wake for a lock offer or for
+// a ticket a merge unblocks (<KEY>.<ts>w.json), and a pass's wake for the fix tries it recorded (<KEY>.<ms>t.json),
+// which names its batch (desk-env.mjs wakeBatch). isOffer: no worker exited.
+export const isOffer = (f) => /\.\d+[wt]\.json$/.test(f.file);
+export const isTryWake = (f) => /\.\d+t\.json$/.test(f.file);
+export const exitKeys = (files) => new Set(files.map((f) => basename(f.file).replace(/\.[^.]*\.json$/, '')));
+// The batch a try's wake names, null for the standing one; undefined for any other file, or one that cannot be read.
+function wokenBatch(f) {
+  if (!isTryWake(f)) return undefined;
+  try { return JSON.parse(readFileSync(f.file, 'utf8')).batch; } catch { return undefined; }
+}
+// What a round's `files` ask for: `keys`, the tickets whose batches pass, whichever hold them, and `tries`, the
+// batches named by their own wakes. A try's wake naming none counts by its ticket.
+export function wakesOf(files) {
+  const named = files.map((f) => ({ f, batch: wokenBatch(f) }));
+  return { keys: exitKeys(named.filter((x) => x.batch === undefined).map((x) => x.f)), tries: new Set(named.map((x) => x.batch).filter((b) => b !== undefined)) };
+}
+// The files a round deletes as it ends, of those there now (`left`): the ones it read, where every batch ran
+// (`ran`), and after the `last` round in a row every try's wake, so none starts another round through the tick
+// it woke and the timer's pass starts the try. A worker's exit it did not read always stays.
+export const roundDone = (left, { read, ran, last }) => left.filter((f) => (ran && read.has(f.file)) || (last && isTryWake(f)));
+
 export function unchangedTick(passAt, recheckAt, retryAt) {
   return { outcome: 'skipped_unchanged', pass_at: passAt, pass_by: iso(Math.min(recheckAt, Date.parse(retryAt) || Infinity)) };
 }
