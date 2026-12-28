@@ -21,6 +21,7 @@ import {
   attributionFound,
   authorMismatches,
 } from '../cloud-worker.mjs';
+import { triagePlacement } from '../desk-env.mjs';
 import {
   considered,
   devDirsIn,
@@ -412,7 +413,7 @@ export const busyNow = new Map();
 // as the decision yields them (runSteps), and its last action is the verdict. A `start` verdict's
 // worker is started by pass.mjs startHere.
 export function SPAWN_HANDLERS(ctx) {
-  const { state: STATE, dry: DRY, health: HEALTH, E, CHAIN, CHAIN_IN, PASS_AT, PHASE_HANDLERS, PIN_MOVED, QUEUE_FILE, WORKTREES, chainTakesTicket, clearsRead, holdsOnBudget, kindArgs, lockQueueHeld, lockQueueHolds,
+  const { state: STATE, dry: DRY, health: HEALTH, CHAIN, CHAIN_IN, PASS_AT, PHASE_HANDLERS, PIN_MOVED, QUEUE_FILE, WORKTREES, chainTakesTicket, clearsRead, holdsOnBudget, kindArgs, lockQueueHeld, lockQueueHolds,
     loginRefused, personStall, q, refreshReadRepos, report, sayWait, shippedElsewhere, triageRec } = ctx;
   return {
     ...PHASE_HANDLERS,
@@ -429,7 +430,7 @@ export function SPAWN_HANDLERS(ctx) {
       return null;
     },
     fresh: (a, s) => startsFresh(s.t),
-    placement: (a) => E.triagePlacement(triageRec(a.key)),
+    placement: (a) => triagePlacement(triageRec(a.key)),
     'rows-needed': (a) => rowsNeeded(ctx, a.key, triageRec(a.key)),
     busy: (a, s) => busyWorktree(ctx, s.t, { push: true }),
     'busy-held': (a) => { busyNow.set(a.key, a.cause); },
