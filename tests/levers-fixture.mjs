@@ -74,10 +74,14 @@ const LOGS = {
 };
 const changeLogs = (r) => ({ log: { window_days: 7, entries: LOGS[r.name] ?? [] }, error: null });
 // What each repo shipped: desk-skills' rows above with a red base's repair and a merge desk can't place, nine
-// tickets in ai-agents, one with its cost not read whole, and none in studia-web.
+// tickets in ai-agents, one with its cost not read whole, and none in studia-web. desk-skills' admissions are
+// those tickets, one in five still open and one in nine failed, and the repair.
+const follow = (x, o) => ({ key: x.key, at: x.admitted_at, end: 'merged', repair: false, cost: x.cost, cost_complete: true, ...o });
+const followed = [...rows.map((x) => follow(x)), ...rows.filter((_, i) => i % 5 === 0).map((x, i) => follow(x, { key: `DS-7${i}`, end: 'open', cost: 21.4, cost_complete: i % 2 > 0 })),
+  ...rows.filter((_, i) => i % 9 === 0).map((x, i) => follow(x, { key: `DS-8${i}`, end: 'failed', cost: 9.75 })), follow(rows[50], { key: 'DS-900', cost: 3.25, repair: true })];
 const withAdmitted = (s) => ({ ...s, admitted: s.rows.filter((x) => !x.base_red_repair).map((x) => ({ key: x.key, at: x.admitted_at })) });
 const shipped = (r) => withAdmitted({
-  [DS]: { rows: [...rows, { ...rows[50], key: 'DS-900', cost: 3.25, base_red_repair: true }], admissions: 55, errors: [],
+  [DS]: { rows: [...rows, { ...rows[50], key: 'DS-900', cost: 3.25, base_red_repair: true }], admissions: 55, followed, errors: [],
     gaps: [{ key: 'DS-12', pr: 340, merged_at: null, why: 'the queue kept its PR but no merge date' }] },
   'acme__ai-agents': { rows: rows.slice(40, 49).map((x, i) => ({ ...x, slug: 'acme__ai-agents', key: `AA-${i + 1}`, cost: 24 + i, ...(i === 3 ? { cost_complete: false } : {}) })), admissions: 9, errors: [], gaps: [] },
 }[r.slug] ?? { rows: [], admissions: 0, errors: [], gaps: [] });

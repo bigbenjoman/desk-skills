@@ -496,15 +496,15 @@ export function logUsage(logText) {
   return { input: t.uncached + t.cacheWrite + t.cacheRead, output: t.output, cost: Number(last.total_cost_usd) || 0, ms };
 }
 
+export const logNames = (stateDir) => { try { return readdirSync(join(stateDir, 'logs')); } catch { return []; } };
 // A ticket's logs in this batch: the current `<KEY>.log` and every round a respawn or requeue moved
 // aside (`<KEY>.log.round<n>`, gzipped or not), less
 // any last written before the ticket joined this queue (`added_at`): the logs directory outlives a
 // batch, so an earlier batch's rounds of the same ticket are still there. `until`, given, leaves out those
-// last written from then on (shipments.mjs, a ticket that merged more than once).
-export function workerLogs(stateDir, key, since = null, until = null) {
+// last written from then on (shipments.mjs, a ticket that merged more than once). `names`, given, is the
+// folder's logNames, for a caller asking about many tickets.
+export function workerLogs(stateDir, key, since = null, until = null, names = logNames(stateDir)) {
   const dir = join(stateDir, 'logs');
-  let names = [];
-  try { names = readdirSync(dir); } catch { return []; }
   const from = since ? Date.parse(since) : NaN;
   const to = until ? Date.parse(until) : NaN;
   const within = (at) => !(at < from) && !(at >= to);

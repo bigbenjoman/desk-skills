@@ -102,6 +102,9 @@
 // queue holds the ticket, or whose state holds its worker's exit record; every batch for a ticket in
 // none), and leaves each other feature batch to its timer: the first round an interval after the last
 // that passed every batch passes every batch again, whatever started it (exitBatches, wokenSkips).
+// A pass that recorded fix tries no worker has started leaves a wake there too (pass/fix-tries-run.mjs
+// wakeForTries), which passes the batch it names and no other. One left after the third round in a row is
+// deleted, so it starts no fourth: the timer's pass starts the try (supervisor-ticks.mjs roundDone).
 //
 // A subscription's limit holding a batch's waiting tickets wakes a tick too, at its reset, with no worker
 // running (capacity-check.mjs): each pass leaves the batch's next check in <batch state>/supervisor.check.json,
@@ -186,6 +189,7 @@ import {
 import { checkCond } from './clears-when.mjs';
 import { checkDue, deferCheck, nextCheck, readCheck, writeCheck } from './capacity-check.mjs';
 import { goRetryAt } from './go-usage.mjs';
+import { covers, readApprovals } from './housekeeping.mjs';
 import { decisionsPath } from './next-activity.mjs';
 import { appendMetrics, killedLine, lastJsonLine } from './pass-metrics.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -231,7 +235,7 @@ import { archiveDue, routesDue } from './models-owner.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
 import { asker } from './subcommands.mjs';
 import { supervisorUsage } from './supervisor-commands.mjs';
-import { appendTick, appendTrimmed, killedPass, lockOutcome, nextWake, unchangedTick } from './supervisor-ticks.mjs';
+import { appendTick, appendTrimmed, exitKeys, isOffer, killedPass, lockOutcome, nextWake, roundDone, unchangedTick, wakesOf } from './supervisor-ticks.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // A filing run is due, or a filed ticket's admit refused only for now is due again.
@@ -580,19 +584,25 @@ function toMerge(q) {
 const lightWaiting = (state) => {
   try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
 };
-const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
-  || !sweptByTickets(standing ? null : 'named', q) ? []
-  : q.ticketless_prs.filter((p) => p?.pr != null && prOpen(p.pr)).map((p) => `#${p.pr}`));
-// Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
-// with a desk PR no ticket owns to merge, or §4 Dependabot merge or the untended rule admitting a bump, since only the
+// Short of §3's own grant, only desk's housekeeping PRs the person approved at the head recorded and into this base (housekeeping.mjs).
+const ticketlessToMerge = (q, standing = !E.batchName()) => {
+  const { by } = E.mergeGrant(q);
+  if (!by || !Array.isArray(q.ticketless_prs) || !sweptByTickets(standing ? null : 'named', q)) return [];
+  let approved = {};
+  if (by !== 'config') try { approved = readApprovals(E.repoStateOf(E.stateDir())); } catch { return []; }
+  return q.ticketless_prs.filter((p) => p?.pr != null && (by === 'config' || covers(approved, p.pr, p.head, q.base ?? E.defaultBranch()).ok) && prOpen(p.pr)).map((p) => `#${p.pr}`);
+};
+// Whether the standing batch wants the driver whatever its tickets: handed over, with a desk PR no ticket
+// owns to merge (ticketlessToMerge), or, under §3's own grant, §4 Dependabot merge or the untended rule admitting a bump, since only the
 // standing batch's loop lists Dependabot PRs (merge-driver.sh dependabot_prs). Read every tick, as an
 // idle batch runs no pass: after a reboot nothing else would start the driver for them.
 function standingWantsDriver(batches) {
   const b = batches.find((x) => !x.name);
   let q;
   try { q = b && readQueue(b.queue); } catch { return false; }
-  if (!q || q.supervised !== true || E.mergeGrant(q).by !== 'config') return false;
+  if (!q || q.supervised !== true) return false;
   if (ticketlessToMerge(q, true).length) return true;
+  if (E.mergeGrant(q).by !== 'config') return false;
   try { return admits(E.configValue('dependabot-merge'), 'patch') || untendedMode((id) => E.configValue(id)) === 'on'; } catch { return false; }
 }
 
@@ -774,10 +784,6 @@ function exitFiles(dir) {
     try { return [{ file: join(dir, n), at: statSync(join(dir, n)).mtimeMs }]; } catch { return []; }
   });
 }
-// The tickets whose workers left `files`, each named <KEY>.<ts>.json.
-const exitKeys = (files) => new Set(files.map((f) => basename(f.file).replace(/\.[^.]*\.json$/, '')));
-// A lock offer's wake, or a merge's for a ticket it unblocks (desk-env.mjs wakeBatch, <KEY>.<ts>w.json): it wakes a round as an exit does, but no worker exited.
-const isOffer = (f) => /\.\d+w\.json$/.test(f.file);
 // The tickets of queue `q`, still held, that this round's wakes say a merge may have unblocked (queue.mjs wakeUnblocked).
 const unblockedIn = (q) => [...roundRead].filter((file) => isOffer({ file })).flatMap((file) => {
   try {
@@ -785,16 +791,16 @@ const unblockedIn = (q) => [...roundRead].filter((file) => isOffer({ file })).fl
     return w.wake === 'unblocked' && isHeld(q.tickets?.[w.ticket]) ? [q.tickets[w.ticket]] : [];
   } catch { return []; }
 });
-// The state folders of the batches a round woken by exits `keys` passes, or null for every batch: a
-// batch holding one of those tickets, or whose worker left that ticket's exit record in its state, and
-// every batch where a key is in none, since nothing then says which batch it came from. The rest wait
-// for their regular timer (wokenSkips).
-function exitBatches(batches, keys) {
+// The state folders of the batches a round woken by `asks` (supervisor-ticks.mjs wakesOf) passes, or null for
+// every batch: a batch holding one of its `keys`, or whose worker left that ticket's exit record in its state,
+// and every batch where a key is in none, since nothing then says which batch it came from; and each batch
+// `tries` names, whichever others hold its ticket. The rest wait for their regular timer (wokenSkips).
+function exitBatches(batches, { keys, tries }) {
   const has = (b, k) => {
     if (existsSync(join(b.state, 'workers', `${k}.exit.json`))) return true;
     try { return Boolean(readQueue(b.queue).tickets?.[k]); } catch { return true; }
   };
-  const states = new Set();
+  const states = new Set(batches.filter((b) => tries.has(b.name || null)).map((b) => b.state));
   for (const k of keys) {
     const own = batches.filter((b) => has(b, k));
     if (!own.length) return null;
@@ -802,7 +808,7 @@ function exitBatches(batches, keys) {
   }
   return states;
 }
-// Whether a woken round leaves feature batch `b` to its timer: no exit is its own (`states`, from
+// Whether a woken round leaves batch `b` to its timer: no exit is its own (`states`, from
 // exitBatches) and its last tick began under an interval ago, so the timer still comes before a missed
 // event is left unseen. A batch with no tick recorded is passed.
 function wokenSkips(b, states) {
@@ -965,15 +971,15 @@ function interval(early = false) {
       // may not have been passed, so it gets the next round.
       const seen = exitFiles(exits);
       roundRead = new Set(seen.map((f) => f.file));
-      const keys = (woken || round > 1) && !named && !fullDue(start) ? exitKeys(seen) : null;
-      if (!keys && !named) noteWake('full', start);
+      const asks = (woken || round > 1) && !named && !fullDue(start) ? wakesOf(seen) : null;
+      if (!asks && !named) noteWake('full', start);
       const workerExits = (woken || round > 1) ? seen.filter((f) => !isOffer(f)) : [];
       const exited = workerExits.length ? [...exitKeys(workerExits)].sort() : null;
       const offered = (woken || round > 1) ? [...exitKeys(seen.filter(isOffer))].sort() : [];
-      if (!intervalRound(named, keys, exited, offered)) return;
-      const left = exitFiles(exits);
-      consumeExits(left.filter((f) => roundRead.has(f.file)));
-      if (round >= WAKE_ROUNDS || left.every((f) => roundRead.has(f.file))) return;
+      const ran = intervalRound(named, asks, exited, offered);
+      const left = exitFiles(exits), last = round >= WAKE_ROUNDS;
+      consumeExits(roundDone(left, { read: roundRead, ran, last }));
+      if (!ran || last || left.every((f) => roundRead.has(f.file))) return;
       sleep(start + WAKE_GAP_MS - Date.now());
     }
   } finally {
@@ -1076,7 +1082,7 @@ function startDriver(batches, { since, asked = false }) {
 
 // <repo state>/supervisor.rounds.jsonl: one line per round, { at, pinned, woken, exits, offers, steps, first_pass_ms,
 // total_ms }, `pinned` the one batch a pinned tick runs, `woken` and `exits` the worker exits that woke it, `offers`
-// the tickets whose lock offer or unblocking woke it (no worker exited for those), `steps` the wall milliseconds of each step run before the batch passes, in the order run,
+// the tickets whose lock offer, unblocking or recorded fix try woke it (no worker exited for those), `steps` the wall milliseconds of each step run before the batch passes, in the order run,
 // and first_pass_ms null when no batch was passed. The newest ROUNDS_KEEP are kept. A step over
 // ROUND_SLOW_MS also gets a line in the standing batch's log.
 const ROUNDS_KEEP = 500;
@@ -1088,10 +1094,11 @@ function noteRound(standing, round) {
   try { mkdirSync(standing, { recursive: true }); logTo(standing)(slow.map(([step, ms]) => `== ${stamp()} round: ${step} took ${(ms / 1000).toFixed(1)}s before the batch passes`)); } catch { /* nowhere to say it */ }
 }
 
-// -> false when a batch's pass was skipped because another run held its lock. `keys`: the tickets whose
-// exits started the round, or null for a round the timer started. `exited`: the tickets whose workers' exits
-// woke the round, and `offered` those whose lock offer did, for its record, whether or not it passes every batch.
-function intervalRound(named, keys = null, exited = null, offered = []) {
+// -> false when a batch's pass was skipped because another run held its lock. `asks`: what the exits that
+// started the round ask for (supervisor-ticks.mjs wakesOf), or null for a round the timer started. `exited`: the
+// tickets whose workers' exits woke the round, and `offered` those whose lock offer, unblocking or recorded fix
+// try did, for its record, whether or not it passes every batch.
+function intervalRound(named, asks = null, exited = null, offered = []) {
   let ran = true;
   const start = Date.now();
   const steps = {};
@@ -1128,17 +1135,20 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   timed('proc_tree', () => treeCheck(batches));
   timed('graduation', () => graduationDaily(batches[0].state));
   timed('pr_status', () => prStatusTick(batches));
-  const own = keys ? timed('exit_batches', () => exitBatches(batches, keys)) : null;
+  const own = asks ? timed('exit_batches', () => exitBatches(batches, asks)) : null;
   if (own) for (const b of dueChecks(batches)) own.add(b.state);
+  // A round only recorded fix tries woke, with no line of intake's to report, passes the batches they name alone.
+  const triesOnly = asks?.tries.size > 0 && asks.keys.size === 0 && !intake.length;
   timed('pass_order', () => passOrder(batches)).forEach((b) => {
     // A waiting tick's pass that began after this round did (sideRound) saw every exit this round answers,
     // so the batch is not passed again. The standing batch always is: its pass reports the intake lines.
-    // A woken round leaves a feature batch no exit is in to its timer (wokenSkips).
-    const standing = b === batches[0], t = standing ? null : lastTick(b.state);
-    if (t && !t.held && t.began > start) {
+    // A woken round leaves a feature batch no exit is in to its timer (wokenSkips), and with triesOnly the
+    // standing one too.
+    const standing = b === batches[0], t = lastTick(b.state);
+    if (!standing && t && !t.held && t.began > start) {
       recordTick(b.state, { outcome: 'already_ticked' }, { passBy: t.next }, b.name || null); return;
     }
-    if (!standing && wokenSkips(b, own)) {
+    if ((!standing || triesOnly) && wokenSkips(b, own)) {
       recordTick(b.state, { outcome: 'waiting_for_timer' }, { passBy: t?.next }, b.name || null); return;
     }
     firstPass ??= Date.now() - start;

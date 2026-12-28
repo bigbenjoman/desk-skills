@@ -131,9 +131,10 @@
 //     canvases directory it adds or changes outside the folders §0 Default branch tracks: each printed,
 //     with the fix for each folder on stderr, and exit 3; none (or the row `none`) exit 0, naming on
 //     stderr each legacy folder (one the default branch still tracks) the diff changes
-//   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
+//   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>] [--any-base]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
-//     that leave its merge to a person, read as `pr` reads them; none on a PR into any other base
+//     that leave its merge to a person, read as `pr` reads them; none on a PR into any base but §0 Default
+//     branch without --any-base, for a PR no ticket owns, whose holds apply on every base
 //   node gate.mjs holds <file-with-paths>          print each matching hold as `<glob>\t<why>\t<n files>`
 //     (with no diff to read, a `#<key>` hold on a listed file holds)
 //   node gate.mjs hold-kind [<item>…]             print `<kind>\t<item>` (holdKind) for each item given,
@@ -1154,7 +1155,7 @@ function prChangesAt({ cache, repo, n, pr }) {
   return { changes, files: prFilesAt({ cache: c, repo, n, head, read: () => changedFiles(changes) }) };
 }
 // §4 Known flaky checks, refused whole when any item does not parse: unset or `none` waives nothing.
-function loadFlaky(E) {
+export function loadFlaky(E) {
   const { flaky, errors } = parseFlaky(E.configValues('flaky-checks'));
   if (errors.length) throw new Error(`config §4 Known flaky checks does not parse: ${errors.join(', ')} (want \`<check>: <glob> [<glob>…]\` or \`<check>: <test file> > <test name>\`, one span per item, or \`none\`). Run /desk-setup`);
   return flaky;
@@ -1175,10 +1176,10 @@ export const failureNotes = (notes) => (Array.isArray(notes) ? notes : []).filte
 export function failureLines(notes) {
   return failureNotes(notes).map((x) => x.message);
 }
-// A job's annotations as GitHub gives them, or undefined when they could not be read.
-export function jobAnnotations(repo, jobId) {
+// A job's annotations as GitHub gives them, or undefined when they could not be read. run(args): gh's output.
+export function jobAnnotations(repo, jobId, run = gh) {
   if (!jobId) return [];
-  try { return JSON.parse(gh(['api', `repos/${repo}/check-runs/${jobId}/annotations?per_page=100`])); }
+  try { return JSON.parse(run(['api', `repos/${repo}/check-runs/${jobId}/annotations?per_page=100`])); }
   catch { return undefined; }
 }
 // failureLines for a job, or undefined when its annotations could not be read.
@@ -1461,7 +1462,7 @@ export const SUBCOMMANDS = {
     },
     async held(rest) {
       const n = rest[0];
-      if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
+      if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>] [--any-base]');
       const { E, holds } = await loadConfigLists();
       const repo = optOf(rest, '--repo') ?? E.ghRepo();
       // From the reads of the pass that started it (pass/pr-changes.mjs keptByPass), which asks again every pass while
@@ -1471,7 +1472,7 @@ export const SUBCOMMANDS = {
       const pr = await prView(repo, n, 'headRefOid,baseRefName', { kept });
       const defaultBranch = defaultOf(E);
       let held = [];
-      if (pr.baseRefName === defaultBranch && holds.length) {
+      if ((pr.baseRefName === defaultBranch || rest.includes('--any-base')) && holds.length) {
         const owned = await prHolds({ repo, n, pr, holds, defaultBranch, cache: optOf(rest, '--files-cache'), merger: optOf(rest, '--merger') });
         // Unread files are no read: the pass tries this head again rather than record it holding nothing.
         if (owned.files == null) throw new Error(`PR #${n}'s files could not be read`);
