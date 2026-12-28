@@ -416,7 +416,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   append('q3h', { kind: 'needs_you', lever: 'codex', actor: 'trip', reason_code: 'trip_held', reason: 'held', ticket: `H-${k3h}`, trip: 'post-merge-revert', from_id: leverStatesIn(read('q3h').events).codex.id, evidence_file: '/x/post-merge.jsonl', evidence_line: 1, at: NOW.toISOString() });
   Array.from({ length: 50 }, (_, j) => assignPin(`H2-${j}`, { slug: 'q3h', size: 'S', random: r3h, now: NOW, inFlight: IDLE, merged: MERGED, values: LOCAL }));
   t('DS-1327 a held trip in its first 15 tickets: no ramp event while it waits', [n3h, read('q3h', { kinds: ['ramp'] }).events.length], [15, 0]);
-  // DS-2067: an audited P0 short of turning the lever off puts the trial back at its first share, and the
+  // An audited P0 short of turning the lever off puts the trial back at its first share, and the
   // ramp counts its 15 tickets from there: the 15 it already had do not raise it.
   only('q3p', 'codex');
   const r3p = seededRandom(2);

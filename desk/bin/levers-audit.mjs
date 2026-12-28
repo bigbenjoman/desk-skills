@@ -20,14 +20,14 @@
 // An audit that ended is one line in <repo state>/audit.jsonl, in the findings format (reviewer
 // `audit`) plus the ticket, PR, merge commit, lever, arm, every quality-risk arm the ticket drew, model,
 // `usd` (its preflights included) and `duration_s`, and one `audit` event in the lever log citing that
-// line. A P0 is weighed against the trial's other arm (p0Events): once two more audited tickets had one on
-// the lever's arm than off it, with as many audited on each side, the lever is reverted in the repo as a hard
-// trip (levers-trips.mjs tripEvents: a `trip` event, trip `audit-p0`; frozen on a second revert), which
-// raises one needs_you event naming the defect. Short of that, a P0 on the lever's arm drops the trial to its
-// first share (a `ramp` event) and raises one needs_you naming it. A lever adopted or settled has no other
-// arm to weigh, so one such P0 reverts it. Recording is idempotent, so one a crash cut short is
-// finished by a later pass. An audit writes nothing to the tracker, and its worker is denied every
-// tracker and PR write (worker-settings.mjs).
+// line. A P0 is weighed against the trial's other arm (levers-auto.mjs weighP0s, which leaves out an audit that
+// ended with no findings line): once two more audited tickets had one on the lever's arm than off it, with as
+// many audited on each side, the lever is reverted in the repo as a hard trip (levers-trips.mjs tripEvents: a
+// `trip` event, trip `audit-p0`; frozen on a second revert), which raises one needs_you event naming the
+// defect. Short of that, a P0 on the lever's arm drops the trial to its first share (a `ramp` event) and
+// raises one needs_you naming it. A lever adopted or settled has no other arm to weigh, so one such P0
+// reverts it. Recording is idempotent, so one a crash cut short is finished by a later pass. An audit writes
+// nothing to the tracker, and its worker is denied every tracker and PR write (worker-settings.mjs).
 //
 //   import { runAudits, sampleAudits, auditTask, auditBrief } from './levers-audit.mjs'
 import { existsSync, mkdirSync, readFileSync, appendFileSync } from 'node:fs';
@@ -36,7 +36,7 @@ import { dirname, join, resolve } from 'node:path';
 import { batchPaths, expandHome, workerModels } from './desk-env.mjs';
 import { REGISTRY, AUDIT_P0, KEPT_STATES, armOn, armOff, trialArms } from './lever-registry.mjs';
 import { appendWith, read, stampAfter } from './lever-log.mjs';
-import { exposureOf, leverStatesIn, qualityTrials, isPairKey, inTrialRun } from './levers-auto.mjs';
+import { P0_MARGIN, auditsUnder, exposureOf, leverStatesIn, qualityTrials, isPairKey, weighP0s } from './levers-auto.mjs';
 import { applyTrips, tripEvents, lines as rowsOf } from './levers-trips.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
 import { reviewRounds } from './findings.mjs';
@@ -53,9 +53,7 @@ export const ACTOR = 'audit';
 export const EVERY = 5;
 export const BUDGET_SHARE = 0.05;
 export const TRIP = AUDIT_P0.id;
-// How many more audited tickets with a P0 a trial needs on the lever's arm than off it to be turned off,
-// and the reason code of one that has fewer, or whose sides are not evenly audited yet.
-export const P0_MARGIN = 2;
+// The reason code of a trial whose lead is short of P0_MARGIN, or whose sides are not evenly audited yet.
 const HELD = 'audit_p0_held';
 // A spawn that fails this many times is left failed rather than tried every pass.
 export const SPAWN_TRIES = 3;
@@ -330,43 +328,6 @@ function recordAudit({ slug, name, repo = null, item, ended, text, states, arms,
 // The defects an audit row's P0s are, in a sentence.
 const defectOf = (r) => (r.defects?.length ? r.defects.join('; ') : `${r.p0} P0 at ${String(r.merge_commit).slice(0, 12)}`);
 
-// The audits recorded for trial `t` (liveTrials) among audit.jsonl's `rows`, in the order recorded:
-//   [{ rec, line, on, own, p0 }]
-// `on` is its arm, `own` whether the trial's own sample took it rather than another trial's, and `p0`
-// whether it found one. A lever's rows are those of the run of its state, whatever arms its row named
-// (levers-auto.mjs inTrialRun), so an earlier trial's are never read.
-function auditsUnder(rows, { slug, t, byLever, registry }) {
-  const under = (id) => (t.pair ? id === t.id : inTrialRun(id, slug, t.key, byLever[t.key]));
-  return rows.flatMap((r) => {
-    const own = under(r.rec.trial_id);
-    if (!own && !under(r.rec.trial_ids?.[t.key])) return [];
-    const a = r.rec.arms?.[t.key];
-    return [{ ...r, on: a == null ? r.rec.arm === 'on' : armOn(registry[t.key], a), own, p0: r.rec.p0 > 0 }];
-  });
-}
-
-// Weighs a trial's audits in the order they were recorded: its lead is the audited tickets with a P0 on
-// the lever's arm less those off it, and it is turned off at the first audit that leaves the lead at
-// P0_MARGIN or more with as many audited on each side. A ticket counts once however many P0s it had. An
-// audit another trial's sample took counts only where a side needs it to match the other: a ticket off one
-// lever is often off several, so counting them all would leave the sides uneven for good.
-//   -> { off: the last on-arm audit with a P0 when it is turned off, or null, lead, p0: { on, off } }
-function weighP0s(audits) {
-  const n = { on: { all: 0, own: 0 }, off: { all: 0, own: 0 } };
-  const p0 = { on: 0, off: 0 };
-  let latest = null;
-  for (const a of audits) {
-    const side = a.on ? 'on' : 'off';
-    n[side].all++;
-    if (a.own) n[side].own++;
-    if (a.p0) p0[side]++;
-    if (a.p0 && a.on) latest = a;
-    const even = Math.max(n.on.own, n.off.own) <= Math.min(n.on.all, n.off.all);
-    if (p0.on - p0.off >= P0_MARGIN && even) return { off: latest, lead: p0.on - p0.off, p0 };
-  }
-  return { off: null, lead: p0.on - p0.off, p0 };
-}
-
 // What the blind audits recorded so far do to each trial running in `events`, the repo's lever log: the one
 // rule for an audit just recorded (`line`, its row's: only the trials it counts in are weighed) and for a
 // trial a levers undo restores (auditP0Replay). A trial whose on arm leads by P0_MARGIN at even counts is
@@ -378,12 +339,11 @@ function p0Events({ slug, name, events, states, at, registry, arms, line = null 
   const file = auditFile(slug);
   const rows = rowsOf(file);
   if (!rows.some((r) => r.rec.p0 > 0)) return [];
-  const byLever = leverStatesIn(events, registry);
   const stamp = stampAfter(events, at);
   const pct = (v) => `${Math.round(v * 100)}%`;
   const out = [];
   for (const t of liveTrials({ slug, events, states, registry, arms })) {
-    const audits = auditsUnder(rows, { slug, t, byLever, registry });
+    const audits = auditsUnder(rows, t, registry);
     if (line != null && !audits.some((a) => a.line === line)) continue;
     const { off, lead, p0 } = weighP0s(audits);
     const levers = t.pair ? t.pair.split('+') : [t.lever];

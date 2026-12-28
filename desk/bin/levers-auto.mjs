@@ -314,6 +314,59 @@ export function qualityTrials({ slug, events, states, values = repoValues(), reg
   return out;
 }
 
+// How many more audited tickets with a P0 a trial needs on the lever's arm than off it to be turned off
+// (levers-audit.mjs p0Events). While it leads by that many it is not adopted (levers-evaluate.mjs).
+export const P0_MARGIN = 2;
+
+// The blind audits recorded for the trial `id` names, `key` its lever or pair, among audit.jsonl's `rows`
+// ([{ rec, line }]), in the order recorded:
+//   [{ rec, line, on, own, p0 }]
+// `on` is its arm, `own` whether the trial's own sample took it rather than another trial's, and `p0`
+// whether it found one. A lever's rows are those of its trial's run, whatever arms its row named
+// (inTrialRun), so an earlier trial's are never read. An audit that ended with no findings line measured
+// nothing, so it is left out.
+export function auditsUnder(rows, { key, id }, registry = REGISTRY) {
+  const run = (x) => (typeof x === 'string' ? x.split('=')[0] : null);
+  const under = (x) => run(x) != null && run(x) === run(id);
+  return rows.flatMap((r) => {
+    const own = under(r.rec.trial_id);
+    if (!Number.isInteger(r.rec.p0) || (!own && !under(r.rec.trial_ids?.[key]))) return [];
+    const a = r.rec.arms?.[key];
+    return [{ ...r, on: a == null ? r.rec.arm === 'on' : armOn(registry[key], a), own, p0: r.rec.p0 > 0 }];
+  });
+}
+
+// Weighs a trial's audits (auditsUnder) in the order they were recorded: its lead is the audited tickets
+// with a P0 on the lever's arm less those off it. A ticket counts once however many P0s it had. It is turned
+// off at the first audit that leaves the lead at P0_MARGIN or more both over every audit and over as many
+// on each side: all the shorter side has, and as many of the longer's, the trial's own sample first. A side
+// whose own sample is longer than the other side waits for it. The other trials' audits past that number
+// never leave the sides uneven for good: a ticket off one lever is often off several.
+//   -> { off: the last on-arm audit with a P0 when it is turned off, or null, lead, p0: { on, off } }
+export function weighP0s(audits) {
+  const sides = { on: [], off: [] };
+  const found = (list) => list.filter((a) => a.p0).length;
+  const own = (list) => list.filter((a) => a.own);
+  const leadOver = (n) => {
+    const some = (list) => [...own(list), ...list.filter((a) => !a.own)].slice(0, n);
+    return found(some(sides.on)) - found(some(sides.off));
+  };
+  const result = (off) => ({ off, lead: leadOver(Infinity), p0: { on: found(sides.on), off: found(sides.off) } });
+  let latest = null;
+  for (const a of audits) {
+    sides[a.on ? 'on' : 'off'].push(a);
+    if (a.p0 && a.on) latest = a;
+    const n = Math.min(sides.on.length, sides.off.length);
+    const even = Math.max(own(sides.on).length, own(sides.off).length) <= n;
+    if (even && leadOver(Infinity) >= P0_MARGIN && leadOver(n) >= P0_MARGIN) return result(latest);
+  }
+  return result(null);
+}
+
+// Whether trial `t` ({ key, id }) leads by P0_MARGIN or more over audit.jsonl's records `recs`, so it is not
+// adopted while that stands.
+export const p0sLead = (recs, t, registry = REGISTRY) => weighP0s(auditsUnder(recs.map((rec) => ({ rec })), t, registry)).lead >= P0_MARGIN;
+
 // A quality-risk trial's exposure from the repo's log events: its share now, and how many tickets that
 // carried it since it reached that share (its last ramp, or the trial's start) have merged, so ran to
 // the end with every hard trip able to fire. `merged` holds the repo's merged ticket keys.

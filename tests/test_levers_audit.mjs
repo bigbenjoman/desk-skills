@@ -143,7 +143,7 @@ t('AC3 the audit model stays the trial\'s for its life', h2.spawns[1].model, 'op
 t('AC1 an audited ticket is never queued again', [Object.keys(queueOf(S2).items), A.sampleAudits({ slug: S2, events: read(S2).events, tickets: all2, states: AUTO }).length], [['C-off5'], 2]);
 t('AC4 an off-arm P0 is recorded and trips nothing', await (async () => {
   await h2.finish('C-off5', ENDED + 20 * MIN, workerLog({ head: sha(110), p0: 1 }));
-  return [auditRows(S2)[1].p0, auditRows(S2)[1].arm, read(S2).events.filter((e) => e.kind === 'trip').length, leverStatesIn(read(S2).events).codex.state];
+  return [auditRows(S2)[1].p0, auditRows(S2)[1].arm, read(S2).events.filter((e) => ['trip', 'ramp', 'needs_you'].includes(e.kind)).length, leverStatesIn(read(S2).events).codex.state];
 })(), [1, 'off', 0, 'trial']);
 
 // ---- AC5, AC10: a tight window defers -------------------------------------------------------------
@@ -274,7 +274,17 @@ t('AC8 the task forbids every tracker write', /no Jira ticket, comment or transi
   // AC5: a trial that would have been turned off part way is, though a later P0 without the lever closes the lead.
   t('DS-2067 AC5 a replay turns off a trial the live rule would have at an earlier audit', replay([row('c', false, 0, true), row('d', false, 0, true), ...two, row('e', false, 1, true)]), ['trip', 'needs_you']);
 
-  // AC5: the replay of each log ends where the live rule did, for every order of up to two P0s a side.
+  // An on-arm audit another trial sampled adds no P0 to a side the other does not match.
+  const own22 = [row('c', false, 0, true), row('d', false, 0, true), row('a', true, 1, true), row('b', true, 0, true)];
+  const held = ['ramp', 'needs_you', 'needs_you'];
+  t('DS-2067 AC2 two with the lever, one from another trial\'s audit, at 3 audited against 2: held, and turned off once the sides are even',
+    [replay([...own22, row('p', true, 1, false)]), replay([...own22, row('p', true, 1, false), row('q', false, 0, false)])], [held, ['trip', 'needs_you']]);
+  t('DS-2067 AC2 three with the lever against one, at 3 audited against 2: held',
+    replay([row('c', false, 1, true), row('d', false, 0, true), ...two, row('p', true, 1, false)]), [...held, 'needs_you']);
+  // An audit that ended with no findings line found nothing either way, so it does not even the sides.
+  t('DS-2067 AC2 an audit with no findings line is not counted as a clean one', replay([row('c', false, 0, true), row('d', false, null, true), ...two]), held);
+
+  // AC5: the replay of each log ends where the live rule did, for every mix of up to two P0s a side.
   const order = ['C-on5', 'C-on10', 'C-off5', 'C-off10'];
   const differ = [];
   for (let m = 0; m < 16; m++) {
@@ -324,7 +334,7 @@ t('AC8 the task forbids every tracker write', /no Jira ticket, comment or transi
   const fresh = append(SF, { kind: 'override', lever: 'codex', from: 'trial', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'a fresh trial', at: iso(NOW + 5 * MIN) });
   await hF.finish('C-on5', NOW + 10 * MIN, workerLog({ head: sha(105), p0: 1, defects: ['a defect'] }));
   const s = leverStatesIn(read(SF).events).codex;
-  t('a P0 drawn under an earlier trial is recorded and trips nothing on the fresh trial', [auditRows(SF)[0]?.p0, read(SF).events.filter((e) => e.kind === 'trip').length, s.state, s.id], [1, 0, 'trial', fresh.id]);
+  t('a P0 drawn under an earlier trial is recorded and trips nothing on the fresh trial', [auditRows(SF)[0]?.p0, read(SF).events.filter((e) => ['trip', 'ramp', 'needs_you'].includes(e.kind)).length, s.state, s.id], [1, 0, 'trial', fresh.id]);
   // A lever adopted from the trial since the audit was drawn still trips, as it did.
   const SA = 'acme__adopted';
   const hA = harness(SA, tickets(repo(SA), 5, 5));
