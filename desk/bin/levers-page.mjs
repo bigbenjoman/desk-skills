@@ -1139,7 +1139,7 @@ function weeksCard(weeks) {
     ['Runs tied to no ticket', ...weeks.map(loose)],
   ];
   return cardTable('t-admitted', 'Spend on every admission, merged or not', 'By the week each ticket was admitted, over its first 7 days', ['Week from', ...weeks.map((w) => `${dayLabel(w.week)}${w.maturing ? ', maturing' : ''}`)], rows,
-    '<p class="note">Each ticket counts what it spent in the 7 days after its own admission, and where it stood at the end of them. A week is maturing until every ticket in it has had its 7 days. A failed ticket sent round again reads as still open. A cost isn’t known in full when a run recorded none, ran in the cloud or was still going at the end. Red-base repairs and runs tied to no ticket are in no other line. Calls about one ticket made outside its worker, such as its triage, are not counted here.</p>');
+    '<p class="note">Each ticket counts what it spent in the 7 days after its own admission, and where it stood at the end of them. A week is maturing until every ticket in it has had its 7 days. A ticket whose PR is still open counts as open. So does one that failed and was sent round again later, where desk’s ticket ledger has no record of the failure. A cost isn’t known in full when a run recorded none, ran in the cloud or was still going at the end. Red-base repairs and runs tied to no ticket are in no other line. Calls about one ticket made outside its worker, such as its triage, are not counted here.</p>');
 }
 // Each repo's weekly hours with no worker running while a ticket was stuck (idle-hours.mjs), the hours
 // counted under each figure.

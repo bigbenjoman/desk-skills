@@ -9,9 +9,9 @@
 // A merge's time is its queue row's, or, for a PR the row kept with no time (queue-store.mjs keepPrs), its
 // line in a batch's merge-stages.jsonl, or the ticket ledger's record of it. A merge desk cannot date, or
 // cannot match to an admission, is a coverage gap with its reason, never a shipment on a guessed day.
-import { existsSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { readQueue, reworked, shippedElsewhereOf } from './batch-state.mjs';
+import { existsSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { onOpenPr, readQueue, reworked, shippedElsewhereOf } from './batch-state.mjs';
 import { ranInCloud } from './cloud-worker.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { slugOf } from './desk-env.mjs';
@@ -20,8 +20,8 @@ import { readStages } from './merge-stages.mjs';
 import { keptRow, spawnRecords } from './phase0-report.mjs';
 import { isBaseRedRepair } from './queue-states.mjs';
 import { admissionsOf, archivedOf, mergedPrs, recordedPr } from './queue-store.mjs';
-import { joinedAs, mergesIn, movesIn, read as readLedger } from './ticket-ledger.mjs';
-import { WORKER_LOG, addSplits, workerLogs } from './worker-cost.mjs';
+import { TRANSITIONS, joinedAs, mergesIn, movesIn, read as readLedger } from './ticket-ledger.mjs';
+import { addSplits, logNames, workerLogs } from './worker-cost.mjs';
 
 export const GAP = Object.freeze({
   undated: 'the queue kept its PR but no merge date',
@@ -94,8 +94,9 @@ function readBatches(batches) {
   return { copies, stages, errors };
 }
 
-// What the ticket ledger beside a repo's standing queue says: { mergedAt(key, pr) -> ms or null, joinedAt(key, at) }.
-// The ledger is long, so it is read at the first question, which only an undated PR or a ticket moved twice asks.
+// What the ticket ledger beside a repo's standing queue says: { mergedAt(key, pr) -> ms or null, joinedAt(key, at),
+// stateBy(key, by) -> the state the ticket last took before `by` (ms), or null }. The ledger is long, so it is read
+// at the first question, which only an undated PR, a ticket moved twice or a row written since asks.
 function ledgerOf(batches) {
   let got = null;
   const read = () => {
@@ -103,10 +104,17 @@ function ledgerOf(batches) {
     const standing = batches.find((b) => b.name == null);
     let events = [];
     try { if (standing) events = readLedger(dirname(standing.queue)).events; } catch { /* no ledger: it answers nothing */ }
-    got = { merged: new Map(mergesIn(events).map(({ key, m }) => [`${key}\0${m.pr}`, ms(m.at)])), joined: movesIn(events).joined };
+    // An event whose transition leaves the state as it was names none, unless its fields do.
+    const states = new Map();
+    for (const e of events) {
+      const to = e.data?.fields?.state ?? TRANSITIONS[e.type]?.to;
+      if (e.key && typeof to === 'string') states.set(e.key, [...(states.get(e.key) ?? []), { at: ms(e.at), to }]);
+    }
+    got = { merged: new Map(mergesIn(events).map(({ key, m }) => [`${key}\0${m.pr}`, ms(m.at)])), joined: movesIn(events).joined, states };
     return got;
   };
   return {
+    stateBy: (key, by) => (read().states.get(key) ?? []).findLast((s) => s.at < by)?.to ?? null,
     mergedAt: (key, pr) => { const at = read().merged.get(`${key}\0${pr}`); return Number.isFinite(at) ? at : null; },
     joinedAt: (key, at) => read().joined.has(joinedAs(key, at)),
   };
@@ -166,33 +174,22 @@ const withEarlier = (row, more) => more.reduce((r, m) => ({
   preflight_cost: r.preflight_cost + m.preflight_cost, run_costs: [...m.run_costs, ...r.run_costs], cost_split: addSplits([m.cost_split, r.cost_split]),
 }), row);
 
-// Every worker log in batch state folder `state`, listed once: Map(ticket -> [{ name, at (last write) }]).
-function logTimes(state) {
-  const dir = join(state, 'logs');
-  const out = new Map();
-  let names = [];
-  try { names = readdirSync(dir); } catch { return out; }
-  for (const name of names) {
-    const key = WORKER_LOG.exec(name)?.[1];
-    if (!key) continue;
-    try { out.set(key, [...(out.get(key) ?? []), { name, at: statSync(join(dir, name)).mtimeMs }]); } catch { /* moved since */ }
-  }
-  return out;
-}
-
 // How long after an admission its spend is followed, and how many finished weeks of admissions are.
 export const FOLLOW_DAYS = 7;
 export const FOLLOWED_WEEKS = 6;
 const followedFrom = (now) => now - ((FOLLOWED_WEEKS + 1) * 7 + 1) * DAY_MS;
 
 // What had become of a ticket by `until`, the end of the time its admission at `at` is followed for: `holder`
-// is holderOf's for that admission and `merges` the ticket's. A failure sent round again reads open, as the
-// queue keeps no mark of it, and `finished` is done with no merge of its own on record.
-function endOf({ t, own }, merges, at, until) {
+// is holderOf's for that admission and `merges` the ticket's. `finished` is done with no merge of its own on
+// record and no PR still open. The row says how it stands now, so what a later round or write replaced is asked
+// of the ledger (`stateBy`, ledgerOf's); where that does not say, the ticket reads open.
+function endOf({ t, own }, merges, at, until, stateBy) {
   if (merges.some((m) => m.at >= at && m.at < until)) return 'merged';
-  const by = (x) => own && !(ms(x) >= until);
-  if (t.state === 'failed' && by(t.failed?.at)) return 'failed';
-  return t.state === 'done' && !merges.some((m) => m.at >= at) && by(t.archived_at ?? t.updated_at) ? 'finished' : 'open';
+  const before = (x) => !(ms(x) >= until);
+  if (!own || !before(t.requeued_at)) return stateBy(t.key, until) === 'failed' ? 'failed' : 'open';
+  if (t.state === 'failed' && before(t.failed?.at)) return 'failed';
+  if (t.state !== 'done' || onOpenPr(t) || merges.some((m) => m.at >= at)) return 'open';
+  return before(t.archived_at ?? t.updated_at) || stateBy(t.key, until) === 'done' ? 'finished' : 'open';
 }
 
 // Every shipment of repo `slug`'s `batches` in the EVIDENCE_KEEP_DAYS before `now`, as its per-ticket row
@@ -213,9 +210,11 @@ export function shippedRows(slug, batches, now, memo) {
   // reading its logs only where none has.
   const read = new Map();
   const listed = new Map();
-  const logsIn = (state) => { if (!listed.has(state)) listed.set(state, logTimes(state)); return listed.get(state); };
-  const spendId = ({ b }, t) => JSON.stringify([b.state, t.key, ranInCloud(t) ? t.cloud?.session ?? true : null,
-    (logsIn(b.state).get(t.key) ?? []).filter((l) => !(l.at < ms(t.added_at)) && !(l.at >= ms(t.counted_until))).map((l) => l.name)]);
+  const logsOf = (state, t) => {
+    if (!listed.has(state)) listed.set(state, logNames(state));
+    return workerLogs(state, t.key, t.added_at, t.counted_until, listed.get(state));
+  };
+  const spendId = ({ b }, t) => JSON.stringify([b.state, t.key, ranInCloud(t) ? t.cloud?.session ?? true : null, logsOf(b.state, t)]);
   const rowIn = (c, t, part) => {
     const row = keptRow(memo, { q: c.q, state: c.b.state, slug, batch: c.b.name ?? null, t, records: recordsOf(c.b.state) }, part);
     read.set(spendId(c, t), row);
@@ -229,7 +228,7 @@ export function shippedRows(slug, batches, now, memo) {
     const { b, t } = holder;
     const { cloud: _session, ...localSpan } = span;
     const earlier = !t.moved_from ? [] : [...new Map(batches.filter((x) => x.state !== b.state).map((x) => [x.state, x])).values()]
-      .filter((x) => workerLogs(x.state, key, span.added_at, span.counted_until).length)
+      .filter((x) => logsOf(x.state, span).length)
       .map((x) => rowBy({ b: x, q: holder.q }, { ...localSpan, location: 'local' }, part));
     const lost = !!t.moved_from && !earlier.length && ms(t.moved_from.at) < end && !batches.some((x) => (x.archived ?? x.name ?? null) === (t.moved_from.batch ?? null));
     return { row: withEarlier(rowBy(holder, span, part), earlier), lost };
@@ -237,12 +236,12 @@ export function shippedRows(slug, batches, now, memo) {
   const rows = [];
   const gaps = [];
   const toFollow = [];
-  const follow =(key, mine, merges, at, next) => {
+  const follow = (key, mine, merges, at, next) => {
     const until = Math.min(next ?? Infinity, at + FOLLOW_DAYS * DAY_MS);
     const holder = holderOf(mine, at, ledger.joinedAt);
     const { span, unsure } = spanOf(holder, { from: at, until, merged: until, last: next == null });
     const { row, lost } = rowOver(key, holder, span, `|admitted ${iso(at)}`, until, spendIn);
-    const end = endOf(holder, merges, at, until);
+    const end = endOf(holder, merges, at, until, ledger.stateBy);
     const ran = new Set(row.run_costs.map((r) => r.session));
     const unread = recordsOf(holder.b.state).some((r) => r.ticket === key && ms(r.at) >= at && ms(r.at) < until && !ran.has(r.session));
     // A merged ticket with no run on record was worked where desk recorded nothing.

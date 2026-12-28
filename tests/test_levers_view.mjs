@@ -7,6 +7,10 @@ import { shippedFrom } from './shipped-fixture.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 const j = (v) => JSON.stringify(v);
+// The card of page `html` labelled `id`, and its table's rows as [heading, ...cells], their text alone.
+const cardOf = (html, id) => new RegExp(`aria-labelledby="${id}"[^]*?</section>`).exec(html)[0];
+const cells = (html, id) => [...cardOf(html, id).matchAll(/<tr><th scope="row">(.*?)<\/th>(.*?)<\/tr>/g)]
+  .map((m) => [m[1], ...[...m[2].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((c) => c[1])].map((x) => x.replace(/<br>/g, ' ').replace(/<[^>]+>/g, '')));
 process.env.HOME = scratch('levers-view-home-');
 const V = await import('../desk/bin/levers-view.mjs');
 
@@ -1427,15 +1431,42 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     t('DS-2037 a week before desk recorded a ticket has no figure', j([weeks.length, weeks[0].reason]), j([7, 'before desk’s first recorded ticket']));
     t('DS-2037 one repo\'s slice carries its own weeks', j([trendsSlice(wv, 'studia-web').admitted_weeks[0].reason, trendsSlice(wv).admitted_weeks.at(-2).all.n]), '["no ticket recorded yet",9]');
 
-    const card = /aria-labelledby="t-admitted"[^]*?<\/section>/.exec(renderPages(wv)['trends-desk-skills.html'])[0];
-    const plain = (x) => x.replace(/<br>/g, ' ').replace(/<[^>]+>/g, '');
-    const heads = [...card.matchAll(/<th scope="col"[^>]*>(.*?)<\/th>/g)].map((x) => x[1]);
-    const line = (name) => { const r = card.split('<tr>').find((x) => plain(x).startsWith(name)); return plain([...r.matchAll(/<td[^>]*>(.*?)<\/td>/g)].at(-2)[1]); };
+    const page = renderPages(wv)['trends-desk-skills.html'];
+    const heads = [...cardOf(page, 't-admitted').matchAll(/<th scope="col"[^>]*>(.*?)<\/th>/g)].map((x) => x[1]);
+    const rowAt = (name) => cells(page, 't-admitted').find((r) => r[0].startsWith(name));
+    const line = (name) => rowAt(name).at(-2);
     t('DS-2037 AC5 the page labels a maturing week', j(heads.slice(-2)), '["2 Nov","9 Nov, maturing"]');
     t('DS-2037 AC1, AC2 the page shows each group and the spend per admission', j(['Merged', 'Still open', 'Failed', 'Every admission', 'Spend per admission'].map(line)),
       '["$10.00 1 ticket","≥ $25.00 6 tickets","$6.00 1 ticket","≥ $43.00 9 admissions","≥ $4.78"]');
-    t('DS-2037 AC3 the page says how many costs are incomplete and that the total is a minimum', j([line('Cost not known in full'), plain(card).includes('≥ marks a total that is a minimum')]), '["2 of 9",true]');
+    t('DS-2037 AC3 the page says how many costs are incomplete and that the total is a minimum', j([line('Cost not known in full'), rowAt('Cost not known in full')[0].endsWith('≥ marks a total that is a minimum')]), '["2 of 9",true]');
     t('DS-2037 AC4 the page gives repairs and runs tied to no ticket a line each', j(['Red-base repairs', 'Runs tied to no ticket'].map(line)), '["$3.00 1 repair","≥ $1.60 3 runs 1 not priced"]');
+  }
+
+  // Where each ticket admitted on 5 November stood 7 days on, where its row has been written since.
+  {
+    const slug = 'acme__stood', b = batch(slug);
+    const pr = (n, state) => ({ result: { pr: n }, pr_status: { pr: n, state } });
+    queue(b, {
+      'S-1': { added_at: at(10), state: 'done', updated_at: at(9), ...pr(601, 'OPEN') },
+      'S-2': { added_at: at(10), state: 'done', updated_at: at(1), result: { pr: 602 } },
+      'S-3': { added_at: at(10), state: 'done', updated_at: at(9), ...pr(603, 'CLOSED') },
+      'S-4': { added_at: at(10), state: 'done', updated_at: at(1) },
+      'S-5': { added_at: at(10), state: 'triaged', requeued_at: at(1), failed: null },
+      'S-6': { added_at: at(10), state: 'failed', requeued_at: at(2), failed: { at: at(1) } },
+      'S-7': { added_at: at(10), state: 'triaged', requeued_at: at(1), failed: null },
+      'S-8': { added_at: at(10), state: 'failed', requeued_at: at(9), failed: { at: at(8) } },
+    });
+    const ev = (d, key, type, data = {}) => ({ at: at(d), key, type, data });
+    w(join(b.state, 'ledger', 'events.jsonl'), jsonl([
+      ev(9, 'S-4', 'finished', { pr: null, fields: null }), ev(8, 'S-5', 'failed', { subtype: 'x' }), ev(8, 'S-6', 'legacy_set', { fields: { state: 'failed' } }),
+      ev(7, 'S-5', 'pr_opened', { pr: 605, head_sha: 'abcdef1' }), ev(1, 'S-5', 'requeued'), ev(2, 'S-6', 'requeued'),
+    ].map((e, i) => ({ v: 1, seq: i + 1, id: `s${i}`, batch: null, by: 'test', ...e }))));
+    const got = shippedRows(slug, [b], NOW, V.spendMemo(join(base, 'stood.json')));
+    const end = (...keys) => j(keys.map((k) => got.followed.find((x) => x.key === k).end));
+    t('DS-2037 AC1 a done ticket is still open while its PR is, whenever its row was written', end('S-1', 'S-2'), '["open","open"]');
+    t('DS-2037 AC1 one with no PR left to merge is finished, by the ledger where its row was written since', end('S-3', 'S-4'), '["finished","finished"]');
+    t('DS-2037 AC1 a failure sent round again after its 7 days is still a failure, where the ledger holds it', end('S-5', 'S-6', 'S-7'), '["failed","failed","open"]');
+    t('DS-2037 AC1 one sent round again within them that failed again is a failure', end('S-8'), '["failed"]');
   }
 
   // A second read takes each row from the cache and gives the same shipments.
@@ -1481,15 +1512,13 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-2036 one repo\'s slice carries its own', j([trendsSlice(v, 'studia-web').sessions.both.sessions, trendsSlice(v, 'studia-web').cost_split.last_week.cost]), '[1,4]');
 
   const pages = renderPages(v);
-  const cells = (page, id) => [...new RegExp(`aria-labelledby="${id}"[^]*?</section>`).exec(pages[page])[0].matchAll(/<tr><th scope="row">(.*?)<\/th>(.*?)<\/tr>/g)]
-    .map((m) => [m[1], ...[...m[2].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((c) => c[1])].map((x) => x.replace(/<br>/g, ' ').replace(/<[^>]+>/g, '')));
-  const cell = (page, name) => cells(page, 't-split').find((r) => r[0].startsWith(name))?.[1];
+  const cell = (page, name) => cells(pages[page], 't-split').find((r) => r[0].startsWith(name))?.[1];
   const page = 'trends-desk-skills.html';
   t('DS-2036 AC4 the page shows 5-minute and 1-hour cache writes on their own rows', j(['Cache writes kept 5 minutes', 'Cache writes kept 1 hour'].map((n) => cell('trends-studia-web.html', n))), '["$5.00 1.0M tokens","$0.00 0 tokens"]');
   t('DS-2036 AC5 what has no lifetime or no price reads unknown, never a dollar figure', j(['Cache writes with no lifetime', 'Tokens with no known price'].map((n) => cell(page, n))), '["Unknown 20,000 tokens","Unknown 500 tokens"]');
   t('DS-2036 AC6 the gap is a line of its own, above or below zero', j([cell(page, 'Not explained'), cell('trends-studia-web.html', 'Not explained')]), '["+$3.75","−$1.00"]');
   t('DS-2036 AC6 with the share of tickets covered', cell(page, 'Tickets covered'), '1 of 3 (33%)');
-  t('DS-2036 AC1, AC2 the page lists the matched and unmatched sessions', j(cells(page, 't-sessions')), j([['Both', '1', '$10.00', '$10.25', '+$0.25'], ['Worker logs only, unmatched', '2', '$9.00', '—', '—'], ['Usage ledger only, unmatched', '1', '—', '$2.00', '—']]));
+  t('DS-2036 AC1, AC2 the page lists the matched and unmatched sessions', j(cells(pages[page], 't-sessions')), j([['Both', '1', '$10.00', '$10.25', '+$0.25'], ['Worker logs only, unmatched', '2', '$9.00', '—', '—'], ['Usage ledger only, unmatched', '1', '—', '$2.00', '—']]));
   t('DS-2036 AC7 the tokens figure says what it counts, on its tile and its chart', j([/data-place="tile-tokens">.*?<\/a>/.exec(pages['index.html'])[0].includes('Input tokens including cache reads'), /aria-labelledby="t-tokens">.*?<\/div>/.exec(pages['trends.html'])[0].includes('input tokens including cache reads'), v.panels.trends.metrics.tokens.title]), '[true,true,"Tokens per ticket"]');
 }
 
