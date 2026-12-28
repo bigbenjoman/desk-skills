@@ -166,38 +166,91 @@ const withEarlier = (row, more) => more.reduce((r, m) => ({
   preflight_cost: r.preflight_cost + m.preflight_cost, run_costs: [...m.run_costs, ...r.run_costs], cost_split: addSplits([m.cost_split, r.cost_split]),
 }), row);
 
+// How long after an admission its spend is followed, and how many finished weeks of admissions are.
+export const FOLLOW_DAYS = 7;
+export const FOLLOWED_WEEKS = 6;
+const followedFrom = (now) => now - ((FOLLOWED_WEEKS + 1) * 7 + 1) * DAY_MS;
+
+// What had become of a ticket by `until`, the end of the time its admission at `at` is followed for: `holder`
+// is holderOf's for that admission and `merges` the ticket's. A failure sent round again reads open, as the
+// queue keeps no mark of it, and `finished` is done with no merge of its own on record.
+function endOf({ t, own }, merges, at, until) {
+  if (merges.some((m) => m.at >= at && m.at < until)) return 'merged';
+  const by = (x) => own && !(ms(x) >= until);
+  if (t.state === 'failed' && by(t.failed?.at)) return 'failed';
+  return t.state === 'done' && !merges.some((m) => m.at >= at) && by(t.archived_at ?? t.updated_at) ? 'finished' : 'open';
+}
+
 // Every shipment of repo `slug`'s `batches` in the EVIDENCE_KEEP_DAYS before `now`, as its per-ticket row
 // (phase0-report.mjs ticketRow) with its `pr` and the span its logs are `counted` over, and the row of each red base's repair admitted then that ran and
 // has not merged, `merged_at` null, whose spend counts. `admissions` is how often the tickets it holds were
 // admitted, a repair left out. Each row is kept in `memo` (phase0-report.mjs keptRow).
-//   -> { rows, admissions, gaps: [{ key, pr, merged_at, why }] newest first, errors }
+// `followed` is each admission since followedFrom, merged or not, with its known spend in the FOLLOW_DAYS after
+// it, or up to the ticket's next admission: a run counts when it ends, and `cost_complete` is false where one
+// started in that time is not in the spend. `tickets` is every ticket the queues hold.
+//   -> { rows, admissions, followed: [{ key, at, end (endOf's), repair, cost, cost_complete }], tickets: [key],
+//        gaps: [{ key, pr, merged_at, why }] newest first, errors }
 export function shippedRows(slug, batches, now, memo) {
   const inWindow = (at) => at >= now - EVIDENCE_KEEP_DAYS * DAY_MS && at < now;
   const { copies, stages, errors } = readBatches(batches);
   const records = new Map();
   const recordsOf = (state) => { if (!records.has(state)) records.set(state, spawnRecords(state)); return records.get(state); };
-  const rowIn = ({ b, q }, t, part) => keptRow(memo, { q, state: b.state, slug, batch: b.name ?? null, t, records: recordsOf(b.state) }, part);
+  // Each row read, by the logs and the cloud session its spend is of. `spendIn` gives a row of the same spend,
+  // reading its logs only where none has.
+  const read = new Map();
+  const spendId = ({ b }, t) => JSON.stringify([b.state, t.key, ranInCloud(t) ? t.cloud?.session ?? true : null, workerLogs(b.state, t.key, t.added_at, t.counted_until)]);
+  const rowIn = (c, t, part) => {
+    const row = keptRow(memo, { q: c.q, state: c.b.state, slug, batch: c.b.name ?? null, t, records: recordsOf(c.b.state) }, part);
+    read.set(spendId(c, t), row);
+    return row;
+  };
+  const spendIn = (c, t, part) => read.get(spendId(c, t)) ?? rowIn(c, t, part);
   const ledger = ledgerOf(batches);
+  // The row of `holder` (holderOf's) over `span`, with what the ticket ran in the batches it was moved from, and
+  // whether one of those is gone, with what it ran there before `end`.
+  const rowOver = (key, holder, span, part, end, rowBy = rowIn) => {
+    const { b, t } = holder;
+    const { cloud: _session, ...localSpan } = span;
+    const earlier = !t.moved_from ? [] : [...new Map(batches.filter((x) => x.state !== b.state).map((x) => [x.state, x])).values()]
+      .filter((x) => workerLogs(x.state, key, span.added_at, span.counted_until).length)
+      .map((x) => rowBy({ b: x, q: holder.q }, { ...localSpan, location: 'local' }, part));
+    const lost = !!t.moved_from && !earlier.length && ms(t.moved_from.at) < end && !batches.some((x) => (x.archived ?? x.name ?? null) === (t.moved_from.batch ?? null));
+    return { row: withEarlier(rowBy(holder, span, part), earlier), lost };
+  };
   const rows = [];
   const gaps = [];
+  const toFollow = [];
+  const follow =(key, mine, merges, at, next) => {
+    const until = Math.min(next ?? Infinity, at + FOLLOW_DAYS * DAY_MS);
+    const holder = holderOf(mine, at, ledger.joinedAt);
+    const { span, unsure } = spanOf(holder, { from: at, until, merged: until, last: next == null });
+    const { row, lost } = rowOver(key, holder, span, `|admitted ${iso(at)}`, until, spendIn);
+    const end = endOf(holder, merges, at, until);
+    const ran = new Set(row.run_costs.map((r) => r.session));
+    const unread = recordsOf(holder.b.state).some((r) => r.ticket === key && ms(r.at) >= at && ms(r.at) < until && !ran.has(r.session));
+    // A merged ticket with no run on record was worked where desk recorded nothing.
+    const whole = row.cost_complete && !unsure && !lost && !unread && !(end === 'merged' && !ran.size);
+    return { key, at: iso(at), end, repair: isBaseRedRepair(mine[0].t), cost: row.cost, cost_complete: whole };
+  };
   let admissions = 0;
   for (const key of new Set([...copies.keys(), ...stages.keys()])) {
     const mine = copies.get(key) ?? [];
+    const admitted = ordered(mine.flatMap((c) => admittedTimes(c.t, ledger.joinedAt)));
     const { merges, undated } = mergesFor(key, mine, stages.get(key) ?? [], ledger, slug);
     if (!merges.length && mine.length && isBaseRedRepair(mine[0].t) && inWindow(ms(mine[0].t.added_at))) {
       const row = rowIn(mine[0], mine[0].t, '|unmerged');
       if (row.runs) rows.push({ ...row, merged_at: null });
     }
+    admitted.forEach((at, i) => { if (at >= followedFrom(now) && at < now) toFollow.push([key, mine, merges, at, admitted[i + 1]]); });
     if (!merges.some((m) => inWindow(m.at))) continue;
     for (const pr of undated) gaps.push({ key, pr, merged_at: null, why: GAP.undated });
-    const admitted = ordered(mine.flatMap((c) => admittedTimes(c.t, ledger.joinedAt)));
     const shipped = merges.map((m) => ({ ...m, admitted: admitted.findLast((a) => a <= m.at) ?? null }));
     let counted = false;
     shipped.forEach((m, i) => {
       if (!inWindow(m.at)) return;
       if (m.admitted == null) { gaps.push({ key, pr: m.pr, merged_at: iso(m.at), why: mine.length ? GAP.no_admission : GAP.no_ticket }); return; }
       const holder = holderOf(mine, m.admitted, ledger.joinedAt);
-      const { b, t } = holder;
+      const { t } = holder;
       const before = shipped[i - 1];
       const last = shipped[i + 1]?.admitted !== m.admitted;
       const from = before?.admitted === m.admitted ? before.at : m.admitted;
@@ -205,13 +258,7 @@ export function shippedRows(slug, batches, now, memo) {
       const again = holder.live && reworked(t);
       const until = last && !again ? admitted.find((a) => a > m.at) ?? null : m.at;
       const { span, unsure } = spanOf(holder, { from, until, merged: m.at, last });
-      const part = `|${m.pr ?? ''}`;
-      const { cloud: _session, ...localSpan } = span;
-      const earlier = !t.moved_from ? [] : [...new Map(batches.filter((x) => x.state !== b.state).map((x) => [x.state, x])).values()]
-        .filter((x) => workerLogs(x.state, key, span.added_at, span.counted_until).length)
-        .map((x) => rowIn({ b: x, q: holder.q }, { ...localSpan, location: 'local' }, part));
-      const lost = !!t.moved_from && !earlier.length && ms(t.moved_from.at) < m.at && !batches.some((x) => (x.archived ?? x.name ?? null) === (t.moved_from.batch ?? null));
-      const row = withEarlier(rowIn(holder, span, part), earlier);
+      const { row, lost } = rowOver(key, holder, span, `|${m.pr ?? ''}`, m.at);
       // Its merge is made, whatever round the ticket is on now; the fix tries of a round no row holds are not known.
       rows.push({ ...row, ...(unsure || lost ? { cost_complete: false } : {}), pr: m.pr, admitted_at: iso(m.admitted), counted: { from: span.added_at, until: span.counted_until ?? null }, reworked: false, ...(holder.own ? {} : { fix_tries: null }) });
       if (!row.base_red_repair) counted = true;
@@ -219,5 +266,7 @@ export function shippedRows(slug, batches, now, memo) {
     if (counted) admissions += admitted.length;
   }
   gaps.sort((a, b) => (b.merged_at ?? '').localeCompare(a.merged_at ?? '') || a.key.localeCompare(b.key));
-  return { rows, admissions, gaps, errors };
+  // After every shipment's row is read, as most admissions' spend is one of those.
+  const followed = toFollow.map((x) => follow(...x));
+  return { rows, admissions, followed, tickets: [...copies.keys()], gaps, errors };
 }

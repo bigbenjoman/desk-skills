@@ -1114,7 +1114,32 @@ function splitCards(s, repo = null) {
     ['Worker logs only, unmatched', String(m.log_only.sessions), usd(m.log_only.usd), DASH, DASH],
     ['Usage ledger only, unmatched', String(m.ledger_only.sessions), DASH, usd(m.ledger_only.usd), DASH],
   ], `<p class="note">${esc(foot)}</p>`);
-  return `<section aria-labelledby="wm"><div class="sec-h"><h2 id="wm">Where the money goes</h2><span class="sub">${esc(covers(repo, 'All repos'))}. On this computer only, never in a shared page</span></div><div class="tgrid">${split}${matched}</div></section>`;
+  return `<section aria-labelledby="wm"><div class="sec-h"><h2 id="wm">Where the money goes</h2><span class="sub">${esc(covers(repo, 'All repos'))}. On this computer only, never in a shared page</span></div><div class="tgrid">${s.admitted_weeks ? weeksCard(s.admitted_weeks) : ''}${split}${matched}</div></section>`;
+}
+// What each week's admissions cost, merged or not (admission-weeks.mjs), beside the red-base repairs and the
+// runs tied to no ticket. A total that leaves something out is marked ≥.
+function weeksCard(weeks) {
+  const none = `<span class="muted">${NO_DATA}</span>`;
+  const row = (label, of) => [label, ...weeks.map((w) => (w.reason ? none : of(w)))];
+  const total = (x, short) => `${short ? '≥ ' : ''}${usd(x)}`;
+  const spent = (x, one) => (x.n ? `${total(x.usd, x.incomplete)}<br><span class="note">${plural(x.n, one)}</span>` : 'None');
+  const bold = (x) => `<span class="b5">${x}</span>`;
+  const loose = ({ untied: x }) => {
+    if (x.n == null || (!x.n && x.partial)) return none;
+    if (!x.n) return 'None';
+    return `${x.unknown === x.n ? 'Unknown' : total(x.usd, x.unknown || x.partial)}<br><span class="note">${plural(x.n, 'run')}${x.unknown ? `<br>${x.unknown} not priced` : ''}</span>`;
+  };
+  const rows = [
+    row('Merged', (w) => spent(w.merged, 'ticket')), row('Still open', (w) => spent(w.open, 'ticket')), row('Failed', (w) => spent(w.failed, 'ticket')),
+    ...(weeks.some((w) => w.finished?.n) ? [row('Finished, no merge on record', (w) => spent(w.finished, 'ticket'))] : []),
+    row(bold('Every admission'), (w) => bold(spent(w.all, 'admission'))),
+    row(bold('Spend per admission'), (w) => bold(w.per_admission == null ? DASH : total(w.per_admission, w.all.incomplete))),
+    row('Cost not known in full<br><span class="note">≥ marks a total that is a minimum</span>', (w) => (w.all.incomplete ? `${w.all.incomplete} of ${w.all.n}` : 'None')),
+    row('Red-base repairs', (w) => spent(w.repairs, 'repair')),
+    ['Runs tied to no ticket', ...weeks.map(loose)],
+  ];
+  return cardTable('t-admitted', 'Spend on every admission, merged or not', 'By the week each ticket was admitted, over its first 7 days', ['Week from', ...weeks.map((w) => `${dayLabel(w.week)}${w.maturing ? ', maturing' : ''}`)], rows,
+    '<p class="note">Each ticket counts what it spent in the 7 days after its own admission, and where it stood at the end of them. A week is maturing until every ticket in it has had its 7 days. A failed ticket sent round again reads as still open. A cost isn’t known in full when a run recorded none, ran in the cloud or was still going at the end. Red-base repairs and runs tied to no ticket are in no other line. Calls about one ticket made outside its worker, such as its triage, are not counted here.</p>');
 }
 // Each repo's weekly hours with no worker running while a ticket was stuck (idle-hours.mjs), the hours
 // counted under each figure.
@@ -1499,6 +1524,8 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 [aria-labelledby=t-idle] .dtable th{white-space:nowrap}
 [aria-labelledby=wm] .tgrid{grid-template-columns:minmax(0,1fr)}
 [aria-labelledby=wm] .dtable th:first-child{min-width:130px;overflow-wrap:break-word}
+[aria-labelledby=t-admitted] .dtable td{padding:10px 12px}
+[aria-labelledby=t-admitted] .dtable thead .n{white-space:normal}
 .dtable tbody tr:last-child td,.dtable tbody tr:last-child th{border-bottom:0}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin-top:6px}
 .stat{display:flex;flex-direction:column;gap:2px}

@@ -1377,6 +1377,67 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     t('DS-2033 a ticket moved twice was admitted once', j([of(127).admitted_at, got.admissions]), j([at(8), 8]));
   }
 
+  // The week of 2 November's admissions, whatever became of them, each over the 7 days after its own.
+  {
+    const { admissionWeeks } = await import('../desk/bin/admission-weeks.mjs');
+    const b = batch(DS, 'weeks');
+    const run = (key, n, d, usd, end = at(d, 0.8)) => round(b, key, n, { start: at(d, 0.5), end, usd });
+    run('K-1', 1, 12, 10); run('K-1', 0, 4, 99);
+    run('K-2', 1, 11, 4); run('K-2', 0, 10, null);
+    run('K-3', 0, 11, 6);
+    run('K-4', 1, 13, 5); run('K-4', 0, 4, 20);
+    run('K-5', 0, 10, 2);
+    run('K-6', 0, 10, 3);
+    run('K-7', 1, 12, 1); run('K-7', 0, 9, 7);
+    run('K-8', 0, 10, 8);
+    run('K-9', 0, 10, 30, at(1));
+    run('K-10', 0, 2, 9);
+    queue(b, {
+      'K-1': { added_at: at(12), merged_at: at(12, 1), result: { pr: 501 }, merge: { pr: 501, at: at(12, 1) } },
+      'K-2': { added_at: at(11), state: 'running' },
+      'K-3': { added_at: at(11), state: 'failed', failed: { at: at(9) } },
+      'K-4': { added_at: at(13), merged_at: at(4, 1), result: { pr: 504 }, merge: { pr: 504, at: at(4, 1) } },
+      'K-6': { added_at: at(10), state: 'running', admitted_by: 'base-red' },
+      'K-7': { added_at: at(9), earlier_added_at: [at(12)], state: 'triaged' },
+      'K-8': { added_at: at(10), state: 'failed', failed: { at: at(2) } },
+      'K-9': { added_at: at(10), state: 'running' },
+      'K-10': { added_at: at(2), merged_at: at(2, 1), result: { pr: 510 }, merge: { pr: 510, at: at(2, 1) } },
+    }, { 'K-5': { added_at: at(10), archived_at: at(9) } });
+    const call = (d, usd, o = {}) => ({ repo: DS, ticket: null, at: at(d), usd, ...o });
+    const holdInputs = {
+      tickets: () => [], lines: [{ repo: DS, ticket: 'GONE', run: 'r1', usd: 1.1, preflight_usd: 0.1, ended_at: at(8) }, { repo: DS, ticket: 'K-1', run: 'r2', usd: 70, ended_at: at(8) }],
+      calls: [call(14, 5, { ticket: 'K-0' }), call(10, 0.4), call(9, null), call(9, 5, { ticket: 'K-1' }), call(9, 50, { of_run: 'r2' })],
+    };
+    const got = shippedRows(DS, [b], NOW, V.spendMemo(join(base, 'weeks.json')));
+    const wv = view(m, { shippedInputs: (r) => (r.slug === DS ? got : { rows: [], admissions: 0, gaps: [], errors: [] }), holdInputs });
+    const weeks = wv.panels.trends.by_repo.find((r) => r.repo === 'desk-skills').admitted_weeks;
+    const wk = weeks.at(-2), nu = (x) => [x.n, x.usd];
+    t('DS-2037 AC1 a week\'s merged, open and failed tickets, each with its count and its dollars in its first 7 days', j([wk.week, nu(wk.merged), nu(wk.open), nu(wk.failed)]), '["2026-11-02",[1,10],[6,25],[1,6]]');
+    t('DS-2037 AC1 one finished with no merge is on its own', j(nu(wk.finished)), '[1,2]');
+    const ends = (key) => got.followed.filter((x) => x.key === key).map((x) => [x.end, x.cost]);
+    t('DS-2037 AC1 merged or failed after its 7 days: it was open at the end of them, and later spend is left out', j([ends('K-4'), ends('K-8')]), '[[["open",5]],[["open",8]]]');
+    t('DS-2037 AC2 every admission counts, a ticket admitted twice as two, no dollar in both', j([nu(wk.all), wk.per_admission, ends('K-7')]), '[[9,43],4.78,[["open",1],["open",7]]]');
+    t('DS-2037 AC3 a run with no cost, or one still going at the end of the 7 days, leaves a cost incomplete', j([wk.all.incomplete, got.followed.filter((x) => !x.cost_complete).map((x) => x.key)]), '[2,["K-2","K-9"]]');
+    t('DS-2037 AC4 a red-base repair is in no ticket\'s line', j(nu(wk.repairs)), '[1,3]');
+    t('DS-2037 AC4 runs tied to no ticket: calls about none, and sessions of one no queue holds', j(wk.untied), '{"n":3,"usd":1.6,"unknown":1,"partial":false}');
+    t('DS-2037 AC4 before the ledger recorded calls they are not known, never none', j(weeks.at(-3).untied) + j(weeks.at(-4).untied), '{"n":0,"usd":0,"unknown":0,"partial":true}{"n":null}');
+    t('DS-2037 AC5 this week is maturing, last week is not', j([weeks.at(-1).maturing, wk.maturing, weeks.at(-1).all.n]), '[true,false,1]');
+    const late = admissionWeeks({ followed: [{ key: 'L', at: at(6.9), end: 'open', cost: 1, cost_complete: true }], untied: [], first: '2026-11-08', callsFrom: null, now: NOW, tz: 'UTC' });
+    t('DS-2037 AC5 a finished week matures only once its last ticket has had its 7 days', j([late.at(-2).week, late.at(-2).maturing]), '["2026-11-02",true]');
+    t('DS-2037 a week before desk recorded a ticket has no figure', j([weeks.length, weeks[0].reason]), j([7, 'before desk’s first recorded ticket']));
+    t('DS-2037 one repo\'s slice carries its own weeks', j([trendsSlice(wv, 'studia-web').admitted_weeks[0].reason, trendsSlice(wv).admitted_weeks.at(-2).all.n]), '["no ticket recorded yet",9]');
+
+    const card = /aria-labelledby="t-admitted"[^]*?<\/section>/.exec(renderPages(wv)['trends-desk-skills.html'])[0];
+    const plain = (x) => x.replace(/<br>/g, ' ').replace(/<[^>]+>/g, '');
+    const heads = [...card.matchAll(/<th scope="col"[^>]*>(.*?)<\/th>/g)].map((x) => x[1]);
+    const line = (name) => { const r = card.split('<tr>').find((x) => plain(x).startsWith(name)); return plain([...r.matchAll(/<td[^>]*>(.*?)<\/td>/g)].at(-2)[1]); };
+    t('DS-2037 AC5 the page labels a maturing week', j(heads.slice(-2)), '["2 Nov","9 Nov, maturing"]');
+    t('DS-2037 AC1, AC2 the page shows each group and the spend per admission', j(['Merged', 'Still open', 'Failed', 'Every admission', 'Spend per admission'].map(line)),
+      '["$10.00 1 ticket","≥ $25.00 6 tickets","$6.00 1 ticket","≥ $43.00 9 admissions","≥ $4.78"]');
+    t('DS-2037 AC3 the page says how many costs are incomplete and that the total is a minimum', j([line('Cost not known in full'), plain(card).includes('≥ marks a total that is a minimum')]), '["2 of 9",true]');
+    t('DS-2037 AC4 the page gives repairs and runs tied to no ticket a line each', j(['Red-base repairs', 'Runs tied to no ticket'].map(line)), '["$3.00 1 repair","≥ $1.60 3 runs 1 not priced"]');
+  }
+
   // A second read takes each row from the cache and gives the same shipments.
   t('DS-2033 a second read gives the same shipments', j(read(DS).rows.map((r) => [r.pr, r.cost])), j(own.rows.map((r) => [r.pr, r.cost])));
 }
