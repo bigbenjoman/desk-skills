@@ -51,7 +51,7 @@ PR itself, and the pass says so, naming what it found.
 
 **Another author's PR is not in the merge driver's lists.** Those read only your own (§1 GitHub handle), and an epic PR someone else opened is left to them, not merged. The one exception is a Dependabot PR that §4 Dependabot merge admits, below, which needs-you leaves out of the others it lists.
 Where config §3 `read-others` is `yes`, needs-you shows the others that are approved and clean or in
-conflict as one `others-prs` item a repo, each with its age, to be seen only.
+conflict as one `others-prs` item a repo, each with its age, for information only: in no count and never pushed.
 
 **A Dependabot PR has no ticket either, and merges only by §4 Dependabot merge.** At `patch` the
 merge driver merges an open Dependabot PR into the base when its title's one "from X to Y" is a patch
@@ -279,7 +279,9 @@ it. A P0, a P1 or an uncarried P2 blocks; a carried P2 does not. With no verdict
 not merge, and the pass sends it to a review worker out of draft (`fix-tries.mjs` `verdictTry`), and
 to the person once no try is left. A review at the head that is not clean goes to a fix worker where
 it lists a P0, a P1, a P2 or, under §3 `autopilot-judgement`, a gap (`reviewFix`; P2s once nothing worse
-is left, and a later round may carry one), and otherwise to the person. A gap the review tags `PERSON'S
+is left, and a later round may carry one), and otherwise to the person. One whose verdict counts a finding
+or gap it lists nowhere desk can read goes first to one review worker per head, draft or ready, which
+posts the same review again with each one listed (`relistFix`). A gap the review tags `PERSON'S
 CALL` earns no fix try and goes to the person, after any try the rest of the review earns: on a draft
 or a ready PR, the needs-you item offers `answer`, and a worker on the PR carries out their call.
 Under §3 `autopilot-judgement` `yes`, tagged gaps that are all the review leaves open and each end

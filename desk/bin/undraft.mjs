@@ -44,7 +44,8 @@
 //           autopilot-judgement is yes (cfg.judgement): the pass sends those to a fix worker
 //           (fix-tries.mjs reviewFix), and only once no try is left, or the review lists none of them
 //           (a P0 or P1 by file:line in its body or inline comments, a gap under its gaps heading), does
-//           it put them to the person (`why` and `action` say what for)
+//           it put them to the person (`why` and `action` say what for). A count the review lists nowhere
+//           goes once to a review worker first, which posts it again (fix-tries.mjs relistFix)
 //   conflict  the head conflicts with its base and §3 pr-conflict-unreviewed (no one but the person's
 //           handle has reviewed or commented) or pr-conflict-reviewed (someone has) is `yes`: the pass
 //           sends it to a fix worker (fix-tries.mjs conflictFix), and to the person once no try is left
@@ -94,6 +95,7 @@ import {
   captureTry,
   openFindings,
   prInConflict,
+  relistFix,
   rerunGate,
   reviewGates,
   runnerRerunsSpent,
@@ -341,9 +343,9 @@ export function postMergeIn(body) {
 // staging and a deploy on the default branch, anything else on the merge. Each keeps the criterion's
 // own step as written, marked `from: 'review'` so the pass tells it from a step the worker declared,
 // and its `gap` (the criterion's label, `AC7`), so the person's list names the criterion it checks.
-// A criterion the ticket typed ops or person keeps that `type`: only an operator or a person takes
-// the step, so no checker runs it (follow-steps.mjs followKind), and a worker's own step stands in for
-// it only as the same check, taking its type (pass/pr-status.mjs joinCriteria).
+// A criterion the ticket typed ops or person keeps that `type`: a checker runs an ops step only where
+// its text just reads, and a person step never (follow-steps.mjs followKind), and a worker's own step
+// stands in for it only as the same check, taking its type (pass/pr-status.mjs joinCriteria).
 // POST_MERGE_STEP opens a step an older pass recorded with the criterion's name and needs before it,
 // which reviewStep drops.
 const POST_MERGE_STEP = 'Check after the merge: ';
@@ -1038,7 +1040,10 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
   const v = gapsCarried ? verdictAt(found, pr.head, clean) : atHead.v;
   const carried = gapsCarried ? null : atHead.carried;
   const withCarried = (c) => (carried ? { ...c, carried, ...(range ? { range } : {}) } : c);
-  if (v.settle && found && (Number(found.p0) > 0 || Number(found.p1) > 0 || p2s || gaps)) {
+  // One counting a P2, deferred or not, or a gap it lists nowhere desk can read goes there once too, to be
+  // posted again (relistFix).
+  const relist = !!v.settle && !!found && relistFix(t, { pr: n, head: pr.head, verdict: found, body: review?.body }) != null;
+  if (v.settle && found && (Number(found.p0) > 0 || Number(found.p1) > 0 || p2s || gaps || relist)) {
     return { ...person('settle', v.why, `settle the ${gaps ? 'findings or gaps' : 'findings'} on #${n}`), call: 'findings', verdict: found, review: review.body, reviewId: review.id };
   }
   if (prInConflict(pr)) {

@@ -89,7 +89,7 @@ const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3)} ${m.s
 export const MET = Object.freeze({
   cost: { title: 'Cost per ticket', short: 'cost', v: (x) => `$${x.toFixed(2)}`, axis: (v, dp) => `$${v.toFixed(dp)}`, scale: 1, less: 'less', more: 'more', missing: 'a cost' },
   time: { title: 'Time per ticket', short: 'time', v: (x) => `${x.toFixed(1)}h`, axis: (v, dp) => `${v.toFixed(dp)}h`, scale: 1, less: 'faster', more: 'slower', sub: 'median, first start to merge', missing: 'a first-start time' },
-  tokens: { title: 'Tokens per ticket', short: 'tokens', v: (x) => `${x.toFixed(1)}M`, axis: (v, dp) => `${v.toFixed(dp)}M`, scale: 1e-6, less: 'fewer', more: 'more', missing: 'a token count' },
+  tokens: { title: 'Tokens per ticket', short: 'tokens', v: (x) => `${x.toFixed(1)}M`, axis: (v, dp) => `${v.toFixed(dp)}M`, scale: 1e-6, less: 'fewer', more: 'more', sub: 'input tokens including cache reads', missing: 'a token count' },
   fixes: { title: 'Fix tries per ticket', short: 'fix tries', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, less: 'fewer', more: 'more', minStep: 0.05, missing: 'a fix-try count' },
   prompts: { title: 'Permission prompts per start', short: 'permission prompts', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, less: 'fewer', more: 'more', missing: 'a prompt count' },
 });
@@ -465,7 +465,7 @@ function tileHtml(key, metric) {
   }
   const s = standing(key, metric);
   const base = metric.baseline?.value;
-  const parts = [`Before levers ${figure(key, base)}`, ...(c.last_week == null ? [] : [`last week ${figure(key, c.last_week)}`]),
+  const parts = [key === 'tokens' ? cap(m.sub) : null, `Before levers ${figure(key, base)}`, ...(c.last_week == null ? [] : [`last week ${figure(key, c.last_week)}`]),
     key === 'time' ? m.sub : metric.counts?.to_date != null && metric.first_recorded ? `${plural(metric.counts.to_date, 'ticket')} since ${dayLabel(metric.first_recorded)}${metric.excluded?.total ? `, ${metric.excluded.total} left out` : ''}` : null].filter(Boolean);
   return `<a class="card tile${s.over ? ' bad' : ''}" href="trends.html" data-place="tile-${key}"><span class="lb">${esc(m.title)}</span><span class="v${s.over ? ' s-fail' : ''}">${esc(figure(key, c.to_date))}</span>${statusHtml(s)}<span class="cmp">${esc(parts.join(' · '))}</span></a>`;
 }
@@ -1067,7 +1067,7 @@ function trendsBody(s) {
   const head = `<div class="thead">${rangeControl(true)}${repoControl(s.repos ?? [], repo)}<span class="note">One choice drives every chart.${repo ? ` Every figure covers ${esc(repo)} alone.` : ''}${first ? ` desk started recording on ${esc(dayLabel(first))}, so earlier weeks and months are empty.` : ' desk hasn’t recorded a ticket yet, so every chart is empty.'}</span></div>`
     + '<div class="legend lrow"><span><i class="sw"></i>Now</span><span><i class="sw before"></i>Before levers</span><span><span class="mk lev">1</span>A lever changed</span><span><span class="mk">1</span>Another change</span><span><span class="mk lev">2 +1</span>Several in one week or month</span><span><i class="sw sofar"></i>So far</span><span><i class="sw nodata"></i>No data</span></div>';
   const list = RANGES.map(([k]) => rangeView(k, marks[k]?.length ? `<section class="card mlist">${markList(marks[k], k, tz)}</section>` : '')).join('');
-  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.coverage ? countsCard(s.coverage, repo, tz) : ''}${s.idle_work ? idleCard(s.idle_work, repo) : ''}${s.hold_hours ? holdCards(s.hold_hours, repo) : ''}${s.quota ? quotaCards(s.quota, repo) : ''}`;
+  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.coverage ? countsCard(s.coverage, repo, tz) : ''}${s.cost_split ? splitCards(s, repo) : ''}${s.idle_work ? idleCard(s.idle_work, repo) : ''}${s.hold_hours ? holdCards(s.hold_hours, repo) : ''}${s.quota ? quotaCards(s.quota, repo) : ''}`;
 }
 
 // ---- hold hours, your minutes and other subscriptions' allowance (hold-hours.mjs), on this computer only ----
@@ -1079,6 +1079,43 @@ const cardTable = (id, title, sub, cols, rows, foot = '') => `<section class="ca
   + `<div class="tbox"><table class="dtable"><thead><tr>${cols.map((c, i) => `<th scope="col"${i ? ' class="n"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr><th scope="row">${r[0]}</th>${r.length === 2 ? `<td colspan="${cols.length - 1}">${r[1]}</td>` : r.slice(1).map((v) => `<td class="n">${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${foot}</section>`;
 // What a section's line says it covers: `repo` alone where one is picked, else `every`.
 const covers = (repo, every) => (repo ? `${repo} alone` : every);
+// The cost per ticket by token kind (levers-view.mjs splitOf), and the sessions behind it in the worker logs
+// against the usage ledger's (usage-ledger.mjs matchSessions).
+const KIND_WORDS = Object.freeze({ input: 'Fresh input', cache_read: 'Cache reads', cache_write_5m: 'Cache writes kept 5 minutes', cache_write_1h: 'Cache writes kept 1 hour', output: 'Output' });
+const signed = (x) => (x ? `${x > 0 ? '+' : MINUS}${usd(Math.abs(x))}` : usd(0));
+function splitCards(s, repo = null) {
+  const periods = [['last_week', 'Last week'], ['mtd', 'This month'], ['to_date', `Last ${s.coverage.days} days`]].map(([k, label]) => ({ label, ...s.cost_split[k] }));
+  const count = (n) => (n >= 1e6 ? MET.tokens.v(n / 1e6) : tokenCount(n));
+  const row = (label, of) => [label, ...periods.map((p) => (p.cost == null ? DASH : of(p)))];
+  const unknown = (n) => (n ? `Unknown<br><span class="note">${count(n)} tokens</span>` : 'None');
+  const models = [...new Set(periods.flatMap((p) => p.no_price?.models ?? []))].sort();
+  const covered = ({ tickets: n }) => (n.merged ? `${n.covered} of ${n.merged} (${share(n.covered / n.merged)})` : DASH);
+  const rows = [
+    ...Object.entries(KIND_WORDS).map(([k, label]) => row(esc(label), (p) => `${usd(p.parts[k].usd)}<br><span class="note">${count(p.parts[k].tokens)} tokens</span>`)),
+    row('Permission checks before each start', (p) => usd(p.preflight_usd)),
+    row('Cache writes with no lifetime recorded', (p) => unknown(p.no_lifetime)),
+    row(`Tokens with no known price${models.length ? `<br><span class="note">${esc(andList(models))}</span>` : ''}`, (p) => unknown(p.no_price.tokens)),
+    row('Not explained by the lines above', (p) => signed(p.gap)),
+    row('<span class="b5">Cost per ticket</span>', (p) => `<span class="b5">${usd(p.cost)}</span>`),
+    ['Tickets covered', ...periods.map(covered)],
+  ];
+  const empty = periods.filter((p) => p.cost == null).map((p) => ` ${esc(p.label)}: ${esc(p.reason)}.`).join('');
+  const split = cardTable('t-split', 'Cost per ticket by token kind', 'Each run at its own model’s list prices', ['Per ticket', ...periods.map((p) => p.label)], rows,
+    `<p class="note">Desk never guesses a price, so what the unknown tokens cost is in the line not explained. That line is above zero where tickets cost more than the lines above it, and below zero where they cost less. A ticket is covered when its cost and every run’s tokens were read.${empty}</p>`);
+  const m = s.sessions;
+  const unread = m ? m.both.unread + m.log_only.unread + m.ledger_only.unread : 0;
+  const foot = !m ? '' : [
+    m.both.differ ? `${plural(m.both.differ, 'session')} in both ${m.both.differ === 1 ? 'differs' : 'differ'}, by ${usd(m.both.apart_usd)} added up.` : m.both.sessions ? 'No session in both differs by a cent or more.' : '',
+    unread ? `${plural(unread, 'session')} with no dollars recorded ${unread === 1 ? 'is' : 'are'} counted but not in the dollars.` : '',
+    m.ledger_only.cloud ? `${m.ledger_only.cloud} of those only in the usage ledger ran in the cloud, which leaves no worker log.` : '',
+    'Dollars leave out the permission checks before each start.'].filter(Boolean).join(' ');
+  const matched = !m ? '' : cardTable('t-sessions', 'Data quality: worker logs against the usage ledger', 'Sessions of the tickets these charts count', ['Session is in', 'Sessions', 'Worker logs', 'Usage ledger', 'Difference'], [
+    ['Both', String(m.both.sessions), usd(m.both.log_usd), usd(m.both.ledger_usd), signed(m.both.difference)],
+    ['Worker logs only, unmatched', String(m.log_only.sessions), usd(m.log_only.usd), DASH, DASH],
+    ['Usage ledger only, unmatched', String(m.ledger_only.sessions), DASH, usd(m.ledger_only.usd), DASH],
+  ], `<p class="note">${esc(foot)}</p>`);
+  return `<section aria-labelledby="wm"><div class="sec-h"><h2 id="wm">Where the money goes</h2><span class="sub">${esc(covers(repo, 'All repos'))}. On this computer only, never in a shared page</span></div><div class="tgrid">${split}${matched}</div></section>`;
+}
 // Each repo's weekly hours with no worker running while a ticket was stuck (idle-hours.mjs), the hours
 // counted under each figure.
 function idleCard(d, repo = null) {
@@ -1460,6 +1497,8 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .dtable .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dtable thead th:first-child{padding-left:16px}
 [aria-labelledby=t-idle] .dtable th{white-space:nowrap}
+[aria-labelledby=wm] .tgrid{grid-template-columns:minmax(0,1fr)}
+[aria-labelledby=wm] .dtable th:first-child{min-width:130px;overflow-wrap:break-word}
 .dtable tbody tr:last-child td,.dtable tbody tr:last-child th{border-bottom:0}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin-top:6px}
 .stat{display:flex;flex-direction:column;gap:2px}
