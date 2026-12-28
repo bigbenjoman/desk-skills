@@ -57,8 +57,8 @@ desk-env mem status   # gate on avail=, never on vmmem= or free's used
 ```
 
 Under ~4 GiB available, wait and retry rather than starting a suite; a sibling mid-suite will drain.
-Never raise the worker count because the machine looks idle: it looks idle until two workers hit Stage 4 together, and an OOM takes
-every worker, worktree, database and port with it. Never kill a server you did not start.
+Never raise the worker count because the machine looks idle: two workers can hit Stage 4 together, and an OOM kills
+every worker. Never kill a server you did not start.
 
 ### Then: the suites themselves
 
@@ -136,7 +136,7 @@ listed, and the line on why goes in the park on its run id (`desk-env list worke
 
 - **Every test is the exception.** A request for everything (`all`, or no filter) states why nothing
   narrower covers the change, such as a shared layout or config every journey loads. "To be safe" is
-  not a reason: a full hosted run can take over an hour, hang and cost money.
+  not a reason: a full hosted run can take over an hour and cost money.
 - **A tag the workflow does not offer is said, not widened.** Where the covering tests sit under a
   tag the workflow has no input for (yours are `@billing`, it offers `all` and `smoke`), never fall
   back to everything: say in the park that the workflow does not offer it, name the tag
@@ -169,7 +169,8 @@ finders read-only, and when and how to call `codex`. Read that section before th
   before posting, in place of the pre-push check. With no PR yet, push at Stage 7.
 - **The fresh review after a conflict you resolved (§4, Stage 5 file) is round 1 of a new loop**:
   no `since`, the whole branch, the ceiling counted afresh (`verdict.mjs` takes it so at that head).
-  On an open PR, push the resolved head first. A clean rebase or base merge keeps the round number,
+  On an open PR, push the resolved head first. In a conflict fix try,
+  carry P2s that are all it confirms; if `verdict.mjs` refuses, fix them. A clean rebase or base merge keeps the round number,
   its `since` from `review-range.mjs`.
 - **Round 2, a P0 or P1**: fix it, then run round 3 on the fix range since round 2's reviewed SHA.
 - **Round 3, a P0 or P1**: park, naming each finding and its `file:line`. No fourth round.
@@ -194,8 +195,7 @@ finders read-only, and when and how to call `codex`. Read that section before th
 - **Do not defer a P2.** A deferral keeps the verdict off clean, and a review gate that reads the
   deferred count fails on any non-zero value, so a deferred finding never merges.
   Carrying is not deferring: only a P2 is carried, from round 2 or when split, and it leaves the counts.
-  Cost the fix before calling it out of scope: a "restructuring" is often ~30 lines. Fix it where it
-  stands. **A fix that grows** (into a file, not its own spec, your diff does not touch)
+  Cost the fix before calling it out of scope. Fix it where it stands. **A fix that grows** (into a file, not its own spec, your diff does not touch)
   is a scope call: take it per `ask-or-take.md` where §3 `autopilot-judgement` is `yes`, else park
   naming it. A fix needing someone else's decision parks. Moving equivalent sites onto a helper this
   PR creates or fixes is not growth. Migrate them all, or list each one under *Not migrated* in the PR
@@ -215,7 +215,7 @@ command defines markers, its first line is exactly the command's local-review ma
 the verdict marker it emits (the full `headRefOid`, the counts, the vendor and the round count). A
 later fix-up reply opens with the command's reply marker and carries no verdict. **Never post a
 second verdict at a commit that already has one with different counts**, nor edit one: a gate
-reads the last, so a wrong count needs a new run. After a fix (desk-review `phase-7-post.md`):
+reads the last, so a wrong count needs a new run (a relist try's brief says otherwise). After a fix (desk-review `phase-7-post.md`):
 
 <!-- facts: push-nothing -->
 If you pushed nothing, post no review: the head is unchanged, so a review of it would only repeat the last one. The one exception is a gap the person accepted: post that round's verdict again at the same head, from its results file, with only the accepted gaps moved from `gaps` into `accepted`, or park naming the file where there is none.
@@ -228,8 +228,8 @@ node ~/.claude/desk/bin/review-post.mjs <n> --repo <repo> --body-file <report>
 **Post it with that command, never `gh pr review` or a `GH_TOKEN=…`/`GH_CONFIG_DIR=…` prefix.** It
 posts as §4 Review account (`desk-env get review-account`), the login a repo's review gate may count
 alone, and as §1 GitHub handle where that row is `none`. A `VAR=value` prefix is refused before it
-runs, leaving a draft with **no** review while `AUTOPILOT_DONE` reports one. Its refusal (a missing
-config directory, a malformed row) or a gh failure is a park naming its message.
+runs, leaving a draft with **no** review while `AUTOPILOT_DONE` reports one. Its refusal or
+a gh failure is a park naming its message.
 
 A clean run posts too: absence of a
 review has to mean *not reviewed*. **Never `--approve` or `--request-changes`**, and never post a P0

@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, jobsCache, cachedJob, JOB_TTL_MS, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady, unreported } from '../desk/bin/gate.mjs';
+import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, jobsCache, cachedJob, JOB_TTL_MS, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady, unreported, countedIn, reviewFrom } from '../desk/bin/gate.mjs';
 import { promotionHolds, promotionReadiness, unreadyWhy } from '../desk/bin/batch-state.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -93,6 +93,7 @@ t('advisory failing allowed', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 
   t('DS-1310 a queued macOS check not listed advisory still holds', G([...green, mac('QUEUED', null)]).state, 'pending');
   const stuck = { jobOf: () => ({ status: 'queued', labels: ['self-hosted', 'macOS'], created_at: '2026-12-01T00:00:00Z' }), now: Date.parse('2026-12-02T00:00:00Z') };
   t('DS-1310 a check queued on an offline runner is offline when nothing names it', offlineQueued(normaliseRollup([mac('QUEUED', null)]), stuck).length, 1);
+  t('DS-2012 so is one whose runner has only a label of its own', offlineQueued(normaliseRollup([mac('QUEUED', null)]), { ...stuck, jobOf: () => ({ ...stuck.jobOf(), labels: ['vera'] }) }).length, 1);
   t('DS-1310 a check in an advisory-named workflow is never offline', offlineQueued(normaliseRollup([mac('QUEUED', null)]), { ...stuck, advisory: ['macOS PR'] }).length, 0);
   // The fields pass.mjs readPrStatus keeps on pr_status, which desk-q and the fix tries gate on.
   const saved = latestPerCheck(normaliseRollup([...green, mac('COMPLETED', 'FAILURE')])).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion }));
@@ -442,7 +443,7 @@ t('DS-1331 with no cache dir nothing is kept on disk for the next caller', wfCal
   const first = run(at);
   run(at + 4 * 60 * 1000);
   t('DS-1399 AC5 a job read under 5 minutes ago is answered from the cache with no request', sent.filter((p) => p.endsWith('/7')).length, 1);
-  t('DS-1399 AC5 it keeps the fields the offline check reads', JSON.stringify(first[0]), '{"status":"queued","labels":["self-hosted"],"created_at":"2026-12-07T09:00:00Z"}');
+  t('DS-1399 AC5 it keeps the fields the offline check reads', JSON.stringify(first[0]), '{"status":"queued","labels":["self-hosted"],"created_at":"2026-12-07T09:00:00Z","runner_name":null}');
   t('DS-1399 AC5 a job that could not be read is not kept', sent.filter((p) => p.endsWith('/9')).length, 2);
   run(at + JOB_TTL_MS + 60 * 1000);
   t('DS-1399 AC5 past 5 minutes the job is read again', sent.filter((p) => p.endsWith('/7')).length, 2);
@@ -534,7 +535,17 @@ t('DS-422 stateFailing keeps only the state checks, with their kinds', JSON.stri
   t('DS-583 AC3 so does one asking an approval at the head', kindOf('It touches `package.json` with a `feat` change. One approval at the head from someone with write access clears it.'), 'approval');
   t('DS-583 AC4 one whose line could not be read keeps its §4 kind', `${kindOf(null)} ${kindOf(undefined)}`, 'approval approval');
   t('DS-583 a verdict that is there and not clean keeps kind approval', kindOf('The desk-review verdict at f93b2f8a0 is not clean: p1=1.'), 'approval');
-  t('DS-583 a bare state check is never given a kind by its line', kindOf('No PullBot review at f93b2f8a0 yet', '🏁 CI gate'), null);
+  const FINDING = '1 outstanding finding(s) at f93b2f8a0 (P0=0 P1=0 P2=1).', GAPS = '2 open requirement gap(s) at f93b2f8a0.';
+  t('DS-2011 AC1 one whose line counts outstanding findings takes kind verdict', kindOf(FINDING), 'verdict');
+  t('DS-2011 AC2 so does one whose line counts open requirement gaps', kindOf(GAPS), 'verdict');
+  t('DS-2011 AC1 the line is read as its counts, by severity where it gives them', JSON.stringify([countedIn(FINDING), countedIn(GAPS), countedIn('3 outstanding findings and 1 open gap at the head')]),
+    JSON.stringify([{ findings: 1, gaps: 0, p0: 0, p1: 0, p2: 1 }, { findings: 0, gaps: 2 }, { findings: 3, gaps: 1 }]));
+  t('DS-2011 AC4 a line asking an approval counts nothing, whatever else it says', JSON.stringify(['Approval required — 2 protected file(s): `a`, `b`', '1 outstanding finding(s); approval required for 1 protected file(s): `a`'].map(countedIn)), '[null,null]');
+  t('DS-2011 AC6 a line desk does not recognise, or one counting none, keeps the kind §4 gives it',
+    ['The gate failed: see the log', 'It has 40 changed files', '0 outstanding finding(s) at f93b2f8a0 (P0=0 P1=0 P2=0).', '3 findings were refuted'].map((l) => kindOf(l)).join(), 'approval,approval,approval,approval');
+  t('DS-2011 AC6 nor does a counting line give a bare state check a kind', kindOf(FINDING, '🏁 CI gate'), null);
+  t('DS-2011 AC3 the account a line says a review is missing from', JSON.stringify(['No PullBot review from agent-pullbot at ee373afa2 yet.', 'No PullBot review at ee373afa2 yet', FINDING].map(reviewFrom)), '["agent-pullbot",null,null]');
+  t('DS-583 a bare state check is never given a kind by its line',kindOf('No PullBot review at f93b2f8a0 yet', '🏁 CI gate'), null);
 }
 // ---- DS-503: a hold whose step an agent can check is told from one only a person takes.
 const kinds = (items) => parseHolds(items).map(holdKind).join();

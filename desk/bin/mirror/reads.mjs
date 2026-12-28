@@ -66,9 +66,9 @@ export function readMode({ root = S.mirrorRoot(), now = Date.now(), on = readsOn
 
 const iso = (ms) => new Date(ms).toISOString();
 // Asks the mirror for a copy of PR n fetched now or later. Never throws: an unwritten request leaves the
-// copy as old as it was, and the next read asks again.
-function ask(slug, n, now, root, why) {
-  try { S.writeRequest(slug, n, { at: iso(now), why: `a read found ${why}` }, root); } catch { /* asked again next read */ }
+// copy as old as it was, and the next read asks again. `aged`: asked only because the copy is old.
+function ask(slug, n, now, root, why, aged = false) {
+  try { S.writeRequest(slug, n, { at: iso(now), why: `a read found ${why}`, aged }, root); } catch { /* asked again next read */ }
 }
 
 // How old a draft's copy may be for the pass's read of it before an undraft (pass/pr-facts.mjs draft): as
@@ -103,7 +103,7 @@ export function prRead(repo, n, { root = S.mirrorRoot(), now = Date.now(), mode 
       : r.stale ? r.why
         : old ? `its copy fetched ${r.age_s}s ago, over ${maxAgeMs / 1000}s`
           : early ? `its copy fetched at ${r.fetched_at}, not after ${iso(since)}` : null;
-  if (why) { ask(slug, n, now, root, why); return { source: 'unread', why }; }
+  if (why) { ask(slug, n, now, root, why, open && !early); return { source: 'unread', why }; }
   if (checks && r.value.checks?.complete === false) return { source: 'live', mode: 'degraded', why: 'the mirror holds only the first of its checks' };
   return { source: 'mirror', value: r.value, view: viewOf(r.value), fingerprint: r.fingerprint, fetched_at: r.fetched_at };
 }
@@ -136,7 +136,7 @@ export function listRead(repo, { base = null, head = null, fields = null, root =
       const shown = fields ? Object.fromEntries(fields.map((f) => [f, v[f]])) : v;
       if (S.asksPast(S.readRequest(slug, e.value.number, root), e)) return { ...shown, fingerprint: null, unread: true };
       if (!Number.isFinite(maxAgeMs) || now - Date.parse(e.fetched_at) <= maxAgeMs) return { ...shown, fingerprint: e.fingerprint ?? null };
-      ask(slug, e.value.number, now, root, `its copy fetched at ${e.fetched_at ?? 'no time'}, over ${maxAgeMs / 1000}s ago`);
+      ask(slug, e.value.number, now, root, `its copy fetched at ${e.fetched_at ?? 'no time'}, over ${maxAgeMs / 1000}s ago`, true);
       return { ...shown, fingerprint: null, unread: true };
     });
   return { source: 'mirror', list, synced };
@@ -155,7 +155,7 @@ export function threadsRead(repo, n, opts = {}) {
 }
 
 const login = (l) => (l ? { login: l } : null);
-const reviewNode = (r) => ({ id: r.id, author: login(r.author), authorAssociation: r.association ?? '', body: r.body ?? '', state: r.state, submittedAt: r.submitted_at ?? null, commit: r.commit ? { oid: r.commit } : null });
+const reviewNode = (r) => ({ id: r.id, author: login(r.author), authorAssociation: r.association ?? '', body: r.body ?? '', state: r.state, submittedAt: r.submitted_at ?? null, commit: r.commit ? { oid: r.commit } : null, ...(r.url ? { url: r.url } : {}) });
 const threadNode = (t) => ({
   id: t.id, isResolved: !!t.resolved, path: t.path ?? null, line: t.line ?? null, originalLine: t.original_line ?? null,
   comments: { nodes: t.first ? [{ author: login(t.first.author), body: t.first.body ?? '',

@@ -37,6 +37,10 @@
 # the next pass drops its record. One with no fence (`fence: false`) is adopted the same way (DS-1460):
 # green and clean-reviewed at its head, it merges under §3's own grant. Into §0 Default branch it merges only where §4 Main deploys production is `no`, read
 # afresh at the merge: at `yes`, or unset, it is held, and one needs-you item asks the person to merge it.
+# One desk opened for its own housekeeping (housekeeping.mjs: a design-folder move, or desk's scripts brought up
+# to date) that the person approved in needs-you is taken out of draft and goes through the same gate at the
+# head approved, or one only clean updates from its base brought it to, where that approval stands in for the
+# clean review and for §3's own grant.
 # And, in the standing batch's loop only, the open Dependabot PRs into its base, where §4 Dependabot merge
 # admits their bump (dependabot.mjs: `patch`, or `minor` for patch and minor; a major bump, a grouped
 # update or a title with no plain "from X to Y" never), or §3b "Unblock: untended Dependabot PRs" is on
@@ -219,9 +223,10 @@
 #                                            row names any; one with no run of them on its tip 30
 #                                            minutes on merges as before, logging that it has no CI
 #   - a self-hosted runner is missing        the pass's health check (health.mjs runner) recorded a job
-#                                            queued 15 minutes with no online runner for it in the
-#                                            repo's runner.json: nothing merges, logged as "merges
-#                                            paused: …", until a later check finds one online
+#                                            a §4 Required check needs queued 15 minutes with no
+#                                            online runner for it in the repo's runner.json: nothing
+#                                            merges, logged as "merges paused: …", until a later check
+#                                            finds one online
 # The one red that merges is a written waiver: every failing check is named in §4 Known flaky checks,
 # none is a §4 Required check (merging past one is a bypass, and §3 merge-bypass is never), the PR's
 # files touch none of the paths the row gives for it, each is still red after two reruns the driver
@@ -255,6 +260,8 @@
 # the runs behind its failing non-advisory checks, at most twice per check per head, 12 minutes apart.
 # A check still red after both goes back to a fix worker: pass.mjs reads reruns-<n>-<sha> and
 # cooldown-<n> in <state>/merge-driver for that, so their names and contents are shared with it.
+# With config §3b "Skip a second rerun that would repeat" on, one that failed the same way in both its first
+# run and its rerun goes back after that one, listed in rerun-skips-<n>-<sha> (second-rerun.mjs).
 # One red only at CI steps the repo says a rerun cannot change goes back at once, with no rerun (fixed_red).
 # A red §4 State check reads the PR's state, not its code, so it is never rerun: each is logged with
 # the error its run gave. One of kind `approval` is recorded as merge_blocked (`approval: …`) for the
@@ -900,8 +907,9 @@ blocked_clear(){ # blocked_clear <key> <reason prefix>
 }
 feedback_clear(){ rm -f "$SD/feedback-$1"; blocked_clear "$2" "review feedback:"; }
 # An `approval:` note asks a person to approve a PR where GitHub requires a review or a §4 State check of
-# kind approval is red; it is cleared once that no longer holds the PR.
-approval_clear(){ blocked_clear "$1" "approval:"; }
+# kind approval is red; it is cleared once that no longer holds the PR. So is the batch PR's `review gate:`
+# note, in the words of a gate that counts findings or gaps.
+approval_clear(){ blocked_clear "$1" "approval:"; blocked_clear "$1" "review gate:"; }
 
 # Clears the `red on required check` note (waivable) once none of the checks it names is red at the head.
 red_clear(){ # red_clear <key> <gate json>
@@ -922,9 +930,10 @@ EOF_RED
 REFUSED_KEYS=" "
 join_queue_tickets(){
   local k keys known=" ${KEY_LIST[*]:-} "
-  keys=$(node - "$DESK_QUEUE" <<'NODE'
-const fs = require('fs');
-try { for (const k of Object.keys(JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).tickets || {})) console.log(k); }
+  keys=$(node --input-type=module - "$DESK_RUN_BIN/moved-out.mjs" "$DESK_QUEUE" <<'NODE'
+import { pathToFileURL } from 'node:url';
+const { readSettled } = await import(pathToFileURL(process.argv[2]).href);
+try { for (const k of Object.keys(readSettled(process.argv[3]).tickets || {})) console.log(k); }
 catch { /* no queue yet: nothing to join */ }
 NODE
 ) || return 0
@@ -943,14 +952,14 @@ NODE
 # parked on a hold (batch-state.mjs isHeld) is ever released.
 release_chain(){
   local plan succ preds got n pred all
-  plan=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_RUN_BIN/queue-states.mjs" "$DESK_QUEUE" ${DEP_LIST[@]+"${DEP_LIST[@]}"} <<'NODE'
-import { readFileSync } from 'node:fs';
+  plan=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_RUN_BIN/queue-states.mjs" "$DESK_RUN_BIN/moved-out.mjs" "$DESK_QUEUE" ${DEP_LIST[@]+"${DEP_LIST[@]}"} <<'NODE'
 import { pathToFileURL } from 'node:url';
-const [mod, states, qf, ...pairs] = process.argv.slice(2);
+const [mod, states, moved, qf, ...pairs] = process.argv.slice(2);
 const { stoppedHold, capacityHold, isHeld } = await import(pathToFileURL(mod).href);
 const { blockersOf } = await import(pathToFileURL(states).href);
+const { readSettled } = await import(pathToFileURL(moved).href);
 let q = {}; let spine = null;
-try { const all = JSON.parse(readFileSync(qf, 'utf8')); q = all.tickets || {}; spine = all.feature === true ? all.spine : null; } catch { /* no queue: nothing is held */ }
+try { const all = readSettled(qf); q = all.tickets || {}; spine = all.feature === true ? all.spine : null; } catch { /* no queue: nothing is held */ }
 const held = (t) => !!t && isHeld(t);
 const m = {};
 const add = (s, ps) => { m[s] ??= new Set(); for (const p of ps) if (p) m[s].add(p); };
@@ -1331,9 +1340,10 @@ turn_settle(){
 }
 # unreviewed <n> <key> <gate json> -> 0 when the merge waits on a clean review at #n's head, with NOT_NEXT
 # saying why: such a PR cannot merge this loop, so it takes no turn. An outside reviewer's check that
-# passed is the review, and one still running has not said yet, so neither counts as unreviewed.
+# passed is the review, and one still running has not said yet, so neither counts as unreviewed. Nor does
+# one of desk's housekeeping PRs the person approved at this head (HK).
 unreviewed(){
-  [ -n "$REVIEW_HOLD" ] || return 1
+  [ -n "$REVIEW_HOLD" ] && [ -z "$HK" ] || return 1
   [ "$(printf '%s' "$3" | jq -r '.externalReview != null or .externalRunning == true')" = true ] && return 1
   local v
   threads_load "$1"
@@ -1770,13 +1780,13 @@ instruction_held(){ # instruction_held <n> <key> <gate json> -> 0 when the merge
 # promotion-owner.mjs and `gate.mjs may-arm` read too. -> `<n>\t<epic key>\tepic` for one to try, or nothing.
 epic_pr(){
   local line n key carried open why st view armed
-  line=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_QUEUE" <<'NODE'
-import { readFileSync } from 'node:fs';
+  line=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_RUN_BIN/moved-out.mjs" "$DESK_QUEUE" <<'NODE'
 import { pathToFileURL } from 'node:url';
-const [bs, qf] = process.argv.slice(2);
+const [bs, moved, qf] = process.argv.slice(2);
 const { promotionReadiness, unreadyWhy } = await import(pathToFileURL(bs).href);
+const { readSettled } = await import(pathToFileURL(moved).href);
 let q = {};
-try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { process.exit(0); }
+try { q = readSettled(qf); } catch { process.exit(0); }
 const r = promotionReadiness(q);
 if (r?.kind !== 'epic') process.exit(0);
 console.log([r.pr, q.epic, r.carried.length ? 'held' : '-', r.open.join(', ') || '-', r.ready ? '-' : `epic PR, ${unreadyWhy(r)}`].join('\t'));
@@ -1928,8 +1938,35 @@ ticketless_prs(){
   try_unowned "$rec" "$raw" "no ticket owns"
 }
 
+# The person's approval of desk's own housekeeping PRs (housekeeping.mjs), kept for the repo beside the exits
+# folder. housekeeping <n> <sha> <target> sets HK to its words where it covers #n at <sha> into <target>, or
+# carries there over clean updates from <target>, and HK_MOVED to why where #n was approved at another head or
+# target, or the approvals could not be read; both are empty for a PR never approved.
+HK_FILE="$(dirname "$DESK_EXITS_DIR")/housekeeping.json"; HK=""; HK_MOVED=""
+housekeeping(){
+  local out rc=0
+  HK=""; HK_MOVED=""
+  [ -f "$HK_FILE" ] || return 0
+  out=$(node "$DESK_RUN_BIN/housekeeping.mjs" covers "$1" "$2" "$3" 2>&1 </dev/null) || rc=$?
+  case "$rc" in 0) HK="$out" ;; 1) ;; *) HK_MOVED="${out:-the approvals of housekeeping PRs could not be read}" ;; esac
+}
+# housekeeping_ready <n> -> 0 where draft #n was approved: it is taken out of draft at the head approved, and
+# stays a draft, logged with why, at another head or while a check is red there. 1 where it was not approved.
+housekeeping_ready(){
+  local g red out
+  [ -f "$HK_FILE" ] && jq -e --arg n "$1" '.approved[$n] != null' "$HK_FILE" >/dev/null 2>&1 || return 1
+  g=$(gate_kept "$1") || { log "#$1 draft, approved as desk's own housekeeping, could not be evaluated — looked at again next loop"; return 0; }
+  housekeeping "$1" "$(printf '%s' "$g" | jq -r '.sha // empty')" "$(printf '%s' "$g" | jq -r '.base // empty')"
+  red=$(printf '%s' "$g" | jq -r '[.gate.failing[]? | "\"\(.name)\" \(.conclusion)"] | join(", ")')
+  if [ -z "$HK" ]; then log "#$1 draft, HELD: ${HK_MOVED:-it is not approved} — needs-you asks for it again"
+  elif [ -n "$red" ]; then log "#$1 draft, $HK, HELD red on $red — left in draft until it is green there"
+  elif out=$(gh pr ready "$1" --repo "$REPO" 2>&1); then mirror_note "$1"; touch "$SD/wake"; log "#$1 out of draft: desk's own housekeeping, $HK by the person — tried on the next loop"
+  else log "#$1 draft, $HK, but GitHub refused to take it out of draft: $(printf '%s' "$out" | tail -1) — tried again next loop"; fi
+}
+
 # try_unowned <PR numbers, one a line> <open PRs json> <what, for a draft>: each PR still open into the
-# base and out of draft, with desk's fence or without it, -> `<n>\t-\tticketless` to try.
+# base and out of draft, with desk's fence or without it, -> `<n>\t-\tticketless` to try. A draft that is one
+# of desk's own housekeeping PRs the person approved is taken out of draft (housekeeping_ready) for the next loop.
 try_unowned(){
   local n st
   while IFS="$TAB" read -r n; do
@@ -1939,7 +1976,7 @@ try_unowned(){
     [ -n "$st" ] || continue
     # One with no desk fence is adopted all the same (DS-1460): the gate below merges it only green and
     # clean-reviewed at its head, under §3's own grant, as it does a fenced one.
-    if [ "$st" = true ]; then log "#$n draft (still reviewing), a desk PR $3" >&2
+    if [ "$st" = true ]; then housekeeping_ready "$n" >&2 || log "#$n draft (still reviewing), a desk PR $3" >&2
     else printf '%s\t-\tticketless\n' "$n"; fi
   done <<EOF_UNOWNED
 $1
@@ -2378,11 +2415,6 @@ held_rerun(){ # held_rerun <n> <sha> <gate json> <gate state> <key>
   stale_base "$1" "$2" "$3" "$5" || fixed_red "$1" "$2" "$3" "$5" || rerun "$1" "$2" "$3"
 }
 
-# The gate's red checks but its §4 State checks, one a line: the name, a tab and its run id.
-red_runs(){ # red_runs <gate json>
-  printf '%s' "$1" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")'
-}
-
 # A red PR whose red checks include one red on the base where it branched and green on the base since
 # is red on the base it was built on: a rerun replays its old merge commit and fails the same way.
 # Where §3 pr-update-branch is yes, its branch is updated from the base instead, decided as the pass's
@@ -2450,7 +2482,7 @@ held_waits(){ [ -n "$2" ] && grep -Fxqs -- "$2" "$SD/held-$1"; }
 CONFIRM_DUE=""; CONFIRM_PR=""
 confirm_due(){ if [ -z "$CONFIRM_DUE" ] || [ "$2" -lt "$CONFIRM_DUE" ]; then CONFIRM_DUE="$2"; CONFIRM_PR="$1"; fi; }
 try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
-  local n="$1" key="$2" g pst psha reused kept sha ms conf crc state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" bump_by="" title="" created="" fresh="" owner="a desk PR no ticket owns"
+  local n="$1" key="$2" g pst psha reused kept sha ms conf crc state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting counted="" verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" bump_by="" title="" created="" fresh="" owner="a desk PR no ticket owns"
   # A feature's promotion PR merges the base into §0 Default branch as the epic PR does, under its key.
   EPIC_KEY=""; PROMO_KIND=""; PROMO_GRANT=""
   case "${3:-}" in epic|promotion) EPIC_KEY="$key"; PROMO_KIND="$3" ;; esac
@@ -2497,12 +2529,23 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
     return 1
   fi
   sha=$(printf '%s' "$g" | jq -r .sha); ms=$(printf '%s' "$g" | jq -r .mergeState); state=$(printf '%s' "$g" | jq -r .gate.state)
+  # A rerun that went green is recorded before any hold below returns: a held PR's merge is a person's.
+  [ "$state" != pass ] || record_reruns "$n"
   # Checks queued on an offline self-hosted runner, for the loop's record of those runners (offline_record).
   # The light loop's carry its base, so its next full read replaces them (offline_record).
   printf '%s' "$g" | jq -c --argjson n "$n" --arg b "$BASE_ONLY" '.gate.offline[]? | . + {pr: $n} + (if $b == "" then {} else {base: $b} end)' >> "$SD/offline-seen" 2>/dev/null
   # The epic PR merges the batch base into §0 Default branch.
   [ -n "$EPIC_KEY" ] && want=$(printf '%s' "$g" | jq -r .defaultBranch)
   [ "$(printf '%s' "$g" | jq -r .base)" = "$want" ] || { log "#$n is not based on $want — not the batch's to merge"; return 1; }
+  # One of desk's own housekeeping PRs merges at the head the person approved, their approval standing in for a
+  # clean review there; moved from it by more than clean updates, it waits to be asked again, whatever else would merge it.
+  HK=""; HK_MOVED=""
+  if [ -n "$TICKETLESS" ] && [ -z "$DEPENDABOT_PR" ]; then housekeeping "$n" "$sha" "$want"; fi
+  if [ -n "$HK_MOVED" ]; then
+    disarm "$n" "$g"; rm -f "$SD/green-$n" "$SD/held-$n"
+    log "#$n desk's own housekeeping at ${sha:0:9}, HELD: $HK_MOVED — needs-you asks for it again"
+    return 1
+  fi
   # A diff adding or changing a file under §2 Design canvases directory merges on no base: canvases
   # live on refs/desk/designs. Deleting them passes.
   # A folder §0 Default branch still tracks is legacy and stays editable: it holds nothing.
@@ -2686,7 +2729,8 @@ EOF_RESOLVE
       log "#$n red at ${sha:0:9}: $(printf '%s' "$g" | jq -r '.gate.reasons[:3] | join("; ")')"
       # A red §4 State check of kind approval reads a person's approval at the head: only a person
       # clears it, so the queue asks them, and rerun leaves it alone. One whose error line says no verdict
-      # is at the head took kind verdict (gate.mjs stateFailing): the pass sends that to a review try.
+      # is at the head, or counts that verdict's findings or gaps, took kind verdict (gate.mjs
+      # stateFailing): the pass sends the first to a review try and the second to a fix worker.
       # One whose run started before the head's newest approval is rerun once instead (stale_approval).
       STALE=""; [ -n "$review_required" ] || stale_approval "$n" "$sha" "$g"
       awaiting=$(printf '%s' "$g" | jq -r --arg s "$STALE" '[.gate.stateFailing[]? | select(.kind == "approval" and (.name as $x | $s | split("\n") | index($x) | not)) | "\"\(.name)\""] | join(", ")')
@@ -2694,13 +2738,19 @@ EOF_RESOLVE
         log "#$n at ${sha:0:9} waits on an approval: $awaiting — a person approves it; no rerun"
         queue_note "$key" "approval: $awaiting needs approval from a human reviewer at ${sha:0:9}: a person approves it before desk merges it"
       fi
+      # No fix worker takes the batch's own PR (the pass sends one to a ticket's), so what its gate counts is noted there.
+      counted=""
+      if [ -n "$EPIC_KEY" ] && [ -z "$review_required$awaiting$STALE" ]; then
+        counted=$(printf '%s' "$g" | jq -r '[.gate.stateFailing[]? | select(.counted) | "\"\(.name)\" says: \(.why)"] | join("; ")')
+        [ -z "$counted" ] || queue_note "$key" "review gate: at ${sha:0:9} $counted"
+      fi
       if [ -n "$STALE" ]; then
         [ -n "$awaiting" ] || approval_clear "$key"
         log "#$n at ${sha:0:9} reran its state check for a review it had not seen — read again once it finishes"; next_release "$n"; return 1
       fi
       # A waiver only lets a head merge, which one awaiting an approval may not, and its note would replace the approval's.
       if [ -z "$review_required" ] && [ -z "$awaiting" ] && [ -z "$TICKETLESS" ] && waivable "$n" "$sha" "$g" "$key"; then waived="$WAIVED"
-      else [ -n "$review_required" ] || [ -n "$awaiting" ] || approval_clear "$key"; stale_base "$n" "$sha" "$g" "$key" || fixed_red "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; next_release "$n"; return 1; fi ;;
+      else [ -n "$review_required$awaiting$counted" ] || approval_clear "$key"; stale_base "$n" "$sha" "$g" "$key" || fixed_red "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; next_release "$n"; return 1; fi ;;
     *) [ -n "$review_required" ] || approval_clear "$key"; log "#$n not green yet ($state): $(printf '%s' "$g" | jq -r '.gate.reasons[:2] | join("; ")')"
        # A PR whose checks are running may be the loop's next in order, which holds back the BEHIND PRs after it.
        # Pending with nothing running (a merge extra check missing or skipped) waits on no run, so it holds nothing.
@@ -2749,7 +2799,9 @@ EOF_RESOLVE
   # A §4 State check of kind external that passed at the head read that outside reviewer's review
   # there: that review is the head's, so desk's own verdict is not wanted as well.
   external_ok=$(printf '%s' "$g" | jq -r '.externalReview // empty | "\(.name) (\(.login))"')
-  if [ -n "$REVIEW_HOLD" ] && [ -n "$external_ok" ]; then
+  if [ -n "$HK" ]; then
+    log "#$n $label at ${sha:0:9}: desk's own housekeeping, $HK by the person, which stands in for a clean review at that head"
+  elif [ -n "$REVIEW_HOLD" ] && [ -n "$external_ok" ]; then
     log "#$n its review at ${sha:0:9} is the outside reviewer's: $external_ok passed there, so no desk verdict is needed at that head"
   elif [ -n "$TICKETLESS" ] && [ -z "$REVIEW_HOLD" ] && [ -z "$external_ok" ]; then
     # No worker reviews a PR no ticket owns, so with no review to read at its head it is a person's to merge.
@@ -2816,15 +2868,16 @@ EOF_RESOLVE
   if ! grant=$(node "$DESK_ENV_CLI" merge-grant 2>&1); then
     log "FAIL: ${grant#*"$TAB"} — not merging #$n; stopping"; exit 1
   fi
-  # The batch's Stage 3 approval was asked for its own PRs; a PR no ticket owns merges only under §3's own grant.
-  if [ -n "$TICKETLESS" ] && [ "${grant%%"$TAB"*}" != config ]; then
+  # The batch's Stage 3 approval was asked for its own PRs; a PR no ticket owns merges only under §3's own
+  # grant, or the person's approval of it as desk's own housekeeping, which is their tap at this head too.
+  if [ -n "$TICKETLESS" ] && [ -z "$HK" ] && [ "${grant%%"$TAB"*}" != config ]; then
     disarm "$n" "$g"
     log "#$n $label at ${sha:0:9}, HELD: no ticket owns it, and desk may merge it only by the batch's Stage 3 approval (${grant#*"$TAB"}), which covers the batch's own PRs — a person merges it"
     next_release "$n"; return 1
   fi
   # Under the batch's tap (standing.mjs), only at the head and into the target the person approved: any
   # other waits in the queue's merge_tap, which needs-you shows as one item for the batch.
-  if [ "${grant%%"$TAB"*}" = batch ] && ! tap_covered "$n" "$sha" "$want" "$label"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
+  if [ "${grant%%"$TAB"*}" = batch ] && [ -z "$HK" ] && ! tap_covered "$n" "$sha" "$want" "$label"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
   if [ -n "$DEPENDABOT_PR" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && [ "$(prod_row)" != no ] \
     && ! dependabot_tap "$n" "$sha" "$(printf '%s' "$g" | jq -r '.title // ""')" "$bump"; then
     disarm "$n" "$g"; next_release "$n"; return 1
@@ -3163,8 +3216,9 @@ while true; do
   fi
   idle_reset; outcome 11
 
-  # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (run-lists.mjs
-  # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
+  # A missing self-hosted runner a §4 Required check needs, as any batch's health check recorded it in the
+  # repo's runner.json (run-lists.mjs runnerFile), pauses every merge here (one no required check needs
+  # holds only the PRs with a check queued on it, in try_pr) until a later check finds one online, or its last good read is
   # 30 minutes old (RUNNER_HOLD_MS).
   # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so
   # this reads the file health.mjs writes whatever the state folder's path holds. desk_load_paths always

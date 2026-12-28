@@ -64,6 +64,8 @@ appendFileSync('$T/pass.calls', \`\${process.env.AUTOPILOT_USER_APPROVED ?? '-'}
 if (existsSync('$T/exit.during')) { rmSync('$T/exit.during'); mkdirSync(E.exitsDir(), { recursive: true }); writeFileSync(\`\${E.exitsDir()}/B.2.json\`, '{}\\n'); }
 // exit.renamed: Y-1's worker's exit is renamed in while this pass runs, keeping the mtime of a file written long before, once.
 if (existsSync('$T/exit.renamed')) { rmSync('$T/exit.renamed'); const f = \`\${E.exitsDir()}/Y1.9.json\`; writeFileSync(f, '{}\\n'); utimesSync(f, new Date('2020-01-01'), new Date('2020-01-01')); }
+// tries: each pass of the batch it names records a fix try no worker has started, and wakes that batch as the real one does.
+if (existsSync('$T/tries') && readFileSync('$T/tries', 'utf8').trim() === (process.env.DESK_BATCH ?? 'standing')) E.wakeBatch('acme__widgets', 'X1', 'fix-try', E.batchName());
 // exit.burst: ten workers exit over a second from now, the first while this pass runs, once.
 if (existsSync('$T/exit.burst')) {
   rmSync('$T/exit.burst'); writeFileSync(\`\${E.exitsDir()}/A.b1.json\`, '{}\\n');
@@ -78,6 +80,14 @@ appendFileSync('$T/pass.limit', \`\${process.env.DESK_PASS_LIMIT_MS ?? '-'}\\n\`
 // Whether the keep-awake was held as this pass began (DS-1202 AC4).
 appendFileSync('$T/pass.awake', \`\${existsSync('$T/state/keep-awake.json') ? 'held' : 'none'}\\n\`);
 appendFileSync('$T/pass.woken', \`\${process.env.DESK_BATCH ?? '-'} \${process.argv.includes('--woken')}\\n\`);
+// pass.hangs: the pass never ends, for as many passes as the file has lines, having kept its progress as a
+// real one does: 100 ms in its liveness step, then into its spawn loop.
+if (existsSync('$T/pass.hangs')) {
+  const left = readFileSync('$T/pass.hangs', 'utf8').split('\\n').filter(Boolean).slice(1), now = Date.now();
+  if (left.length) writeFileSync('$T/pass.hangs', left.join('\\n')); else rmSync('$T/pass.hangs');
+  writeFileSync(\`\${E.stateDir()}/pass-progress.json\`, JSON.stringify({ at: new Date(now - 100).toISOString(), pid: process.pid, phases: { liveness: 100 }, step: 'spawn loop', since: now }));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+}
 // pass.outlasts: the pass is still running as the time in it comes, once.
 if (existsSync('$T/pass.outlasts')) {
   const at = Date.parse(readFileSync('$T/pass.outlasts', 'utf8')); rmSync('$T/pass.outlasts');

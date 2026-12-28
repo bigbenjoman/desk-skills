@@ -21,16 +21,15 @@ node ~/.claude/desk/bin/needs-you.mjs list
 node ~/.claude/desk/bin/needs-you.mjs list <repo>
 ```
 
-Show the last line, `GitHub facts …` (each mirror fact's as-of
-time). Asked for live facts, run `list --live`. `list` first settles what finished outside desk (a
+Show the last line, `GitHub facts …`. Asked for live facts, run `list --live`. `list` first settles what finished outside desk (a
 merged PR, a pushed worktree), a line each: show them. Show `Nothing needs you…`, `Lifts by
 itself: …` notes and the items under `For your information:` as printed, unasked; if
 nothing else follows, stop.
 
 Otherwise it prints:
 
-- `@ <repo>: …` lines, one per repo with items, saying who runs that repo's batch, if anyone.
-- One line per item, already in the order to ask (`PRODUCTION BROKEN` first, then most held
+- `@ <repo>: …` lines, one per repo with items, saying who runs its batch.
+- One line per item, in the order to ask (`PRODUCTION BROKEN` first, then most held
   behind it, then oldest):
 
 ```
@@ -48,11 +47,10 @@ work no session claimed, past §3b "Plan-first wait before needs-you (hours)", a
 epic admitted with `/desk-admit` or by intake: its drafted plan, in the file the need names, waits
 for start, discard or an edit, and its children wait behind it. At its next tick the supervisor
 starts the feature batch on start, applies an edit and starts it, or on discard removes the batch
-and frees the children. An edit it cannot apply cleanly
-comes back as a new `plan` item naming why), `triage`
+and frees the children. One it cannot apply comes back as a new `plan` item naming why), `triage`
 (open triage questions), `held` (a hold only you can let start, or `admit` a blocker in no batch, or `promote` its other branch, or move it `onto` that branch), `stopped`/`handoff` (worker ended), `pr`
 (an unmerged PR only the user's step on GitHub moves; one closed unmerged recommends `drop`),
-`worktree` (no worker spawns into its worktree until it is clean), `base-push` (approve the sync) or `follow` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
+`worktree` (no worker spawns into its worktree until it is clean), `base-push` (approve the sync), `remind` (chase unanswered requests) or `follow`, or any under `For a session:` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
 outside GitHub has none: its need names the step, and it leaves once its check is green. A need starting `queued for` is a browser read: do it here.
 
 ## 2. Ask, four at a time

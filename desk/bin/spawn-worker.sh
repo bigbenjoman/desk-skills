@@ -317,7 +317,8 @@ MEMORY_LEVER="$(node "$DESK_ENV_CLI" levers memory 2>/dev/null </dev/null || tru
 
 # lever-part: preflight block start
 if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
-  CANARY="$DESK_REPO_ROOT/.preflight-should-not-exist.tmp"
+  # The ticket's own, as a pass runs several preflights at once and each clears and reads its canary.
+  CANARY="$DESK_REPO_ROOT/.preflight-should-not-exist.$TICKET.tmp"
   rm -f "$CANARY" "$WT/.preflight.tmp"
   HAVE_JIRA=""; command -v desk-jira >/dev/null 2>&1 && HAVE_JIRA=1
   # The READ check's Read is what the worker reread hook records, under the session's id.

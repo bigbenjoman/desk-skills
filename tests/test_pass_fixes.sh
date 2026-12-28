@@ -53,12 +53,16 @@ q set F-4 result.pr=698; fx 698 "$H1" MERGEABLE tests:SUCCESS "Flows image missi
 q set F-5 result.pr=699; fx 699 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:905; printf 'Lint\n' > "$T/state-f/merge-driver/reruns-699-$H1"
 # #1341: an ask recorded for the person whose tickets are all merged or done waits on nothing: each pass drops it.
 q add F-8; q set F-8 state=done lane=A branch=fix/F-8 result.pr=690 merged_at=2026-11-20T10:00:00Z
-printf '%s\n' '{"next":8,"asks":[{"id":6,"text":"Merge PR #12 now, or hold it?","at":"2026-11-20T09:00:00Z","options":["merge","hold"],"recommended":"hold","apply_by":"2026-11-20T17:00:00Z"},{"id":7,"text":"Upgrade the plan?","at":"2026-11-20T09:00:00Z","options":["upgrade","stay"],"recommended":"upgrade","never_default":"a money call"},{"id":4,"text":"config drift: the GitHub repo row","at":"2026-11-20T09:00:00Z","settles":"drift","rows":["§0 \"GitHub repo\""]},{"id":5,"text":"config drift: Test sign-in","at":"2026-11-20T09:00:00Z","settles":"drift","rows":["§0 \"GitHub repo\"","§4 \"Test sign-in\""]},{"id":1,"text":"admit F-8 once the person says admit","at":"2026-11-20T09:00:00Z","until":["F-8"]},{"id":2,"text":"admit F-8 and X-9 once the person says admit","at":"2026-11-20T09:00:00Z","until":["F-8","X-9"]},{"id":3,"text":"run the backfill once F-8 merges","at":"2026-11-20T09:00:00Z"}]}' > "$T/state-f/asks.json"
+printf '{"state":"MERGED","isDraft":false,"mergedAt":"2026-11-20T10:00:00Z"}\n' > "$T/fx/689.json" # PR #689, which no ticket of the queue records
+mkdir -p "$T/state-f"; node --input-type=module -e 'const { addPutOff, putOffEntry } = await import(process.argv[1]); addPutOff(putOffEntry({ ticket: "ask:8", cause: "ask", question: "ask:8 ask" }), process.argv[2]);' "$B/not-now.mjs" "$T/state-f"
+printf '%s\n' '{"next":9,"asks":[{"id":8,"text":"F-9 was parked on \"which copy?\" when the pass recorded it done on its PR #689 for a fix try (red on \"tests\"), which cleared the park: answer it here if it still stands","at":"2026-11-20T09:00:00Z"},{"id":6,"text":"Merge PR #12 now, or hold it?","at":"2026-11-20T09:00:00Z","options":["merge","hold"],"recommended":"hold","apply_by":"2026-11-20T17:00:00Z"},{"id":7,"text":"Upgrade the plan?","at":"2026-11-20T09:00:00Z","options":["upgrade","stay"],"recommended":"upgrade","never_default":"a money call"},{"id":4,"text":"config drift: the GitHub repo row","at":"2026-11-20T09:00:00Z","settles":"drift","rows":["§0 \"GitHub repo\""]},{"id":5,"text":"config drift: Test sign-in","at":"2026-11-20T09:00:00Z","settles":"drift","rows":["§0 \"GitHub repo\"","§4 \"Test sign-in\""]},{"id":1,"text":"admit F-8 once the person says admit","at":"2026-11-20T09:00:00Z","until":["F-8"]},{"id":2,"text":"admit F-8 and X-9 once the person says admit","at":"2026-11-20T09:00:00Z","until":["F-8","X-9"]},{"id":3,"text":"run the backfill once F-8 merges","at":"2026-11-20T09:00:00Z"}]}' > "$T/state-f/asks.json"
 : > "$T/spawns"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-278 AC2 red after the driver's two reruns: requeued once for a fix worker, try 1" \
   '[ "$(field F-1 state)" = "\"triaged\"" ] && [ "$(field F-1 fix.try)" = 1 ] && [ "$(field F-1 fix_tries | jq length)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: F-1 requeued for PR #697 — red: Backend tests, Lint"'
 check "#1341 the pass drops an ask whose every ticket is merged, saying so" 'echo "$out" | grep -qF "needs-you: ask 1 dropped, as every ticket it names (F-8) is merged or done: \"admit F-8 once the person says admit\"" && [ "$(jq -c "[.asks[].id] | map(select(. < 4))" "$T/state-f/asks.json")" = "[2,3]" ]'
 check "#1341 and keeps a wait on a ticket it does not know, and a step owed after F-8 merges that waits on nothing" '! echo "$out" | grep -q "needs-you: ask [23] dropped"'
+check "DS-1999 AC2 the pass closes a kept park question whose PR merged, its ticket no longer in the queue and the reconcile rows unset" 'echo "$out" | grep -qF "ask:8: closed, as everything it waited on (#689) has merged: \"F-9 was parked" && ! jq -e ".asks[] | select(.id == 8)" "$T/state-f/asks.json" >/dev/null'
+check "DS-1999 AC6 and lifts its not-now with it" 'echo "$out" | grep -qF "ask:8: its not-now \"ask:8 ask\" lifted with it"'
 check "#1361 a config-drift ask whose rows the config now has is dropped, and one naming a row still missing stays" 'echo "$out" | grep -qF "needs-you: ask 4 dropped, as the config now has the rows it named (§0 \"GitHub repo\")" && [ "$(jq -c "[.asks[].id | select(. >= 4 and . < 6)]" "$T/state-f/asks.json")" = "[5]" ]'
 check "#1366 a choice nobody answered by its deadline takes its recommendation, recorded as chosen by default" 'echo "$out" | grep -qF "needs-you: ask 6 applied hold by default, as nobody chose by 2026-11-20T17:00:00Z" && [ "$(jq -r ".answered[] | select(.id == 6) | \"\(.chose) \(.by)\"" "$T/state-f/asks.json")" = "hold default" ]'
 check "#1366 and as a taken decision the check-in digest lists, saying how to reverse it" 'jq -e "select(.ticket == \"ask:6\" and .chose == \"hold\" and .source == \"default\" and (.question | test(\"To reverse it, override it here with merge: the session that asked reads the override\")))" "$T/state-f/decisions.jsonl" >/dev/null'
@@ -682,8 +686,10 @@ check "DS-281 AC1 a draft whose review at its head has 1 P1 is requeued once for
 check "DS-414 the review try keeps the findings it quoted, so a later review can tell one that survived it" \
   '[ "$(field R-1 fix_tries | jq -r ".[0].findings[0].text" | cut -c1-15)" = "src/money.ts:12" ]'
 check "DS-281 AC1 and it is not undrafted" '! grep -q "^pr ready 721" "$T/gh-calls"'
-check "DS-281 AC6 a review with only P2s is not requeued and stays draft for the person, as today" \
-  '[ "$(field R-2 state)" = "\"done\"" ] && [ "$(field R-2 fix)" = null ] && [ "$(field R-2 undraft.call)" = "\"person\"" ] && echo "$out" | grep -q "R-2: DRAFT — PR #722 stays draft: its review verdict at 111111111 is not clean (p2=1)"'
+check "DS-2016 AC1 a review counting a P2 it lists nowhere goes to one review worker, which posts it again" \
+  '[ "$(field R-2 state)" = "\"triaged\"" ] && [ "$(field R-2 fix.kind)" = "\"rereview\"" ] && [ "$(field R-2 fix_tries | jq -c "[.[].relist]")" = "[true]" ] && echo "$out" | grep -q "review try 1 of 1: R-2 requeued for PR #722 — review its head: its verdict there counts 1 P2 that the review lists nowhere desk can read"'
+# R-2's review worker is done, which leaves a worker slot for R-1's fix worker below.
+q set R-2 state=done session_id=null result.pr=722; q set R-2 "fix.finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 check "DS-384 AC1 a checks try leaves a review fix its own tries: the review try is try 1 of 2" '[ "$(field R-3 fix.try)" = 1 ] && [ "$(field R-3 fix_tries | jq -r ".[1].kind")" = review ]'
 check "DS-281 AC5 after 2 review fix tries and the diagnosis try it is not requeued again, and is recorded stuck, naming the finding (DS-335 AC2)" \
   '[ "$(field R-4 state)" = "\"done\"" ] && [ "$(field R-4 fix_tries | jq length)" = 3 ] && [ "$(field R-4 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12         second currency formatter (after the diagnosis try at 222222222222)" ]'
@@ -692,8 +698,10 @@ check "DS-1133 AC5 after 2 review fix tries with no diagnosis try yet, the diagn
 check "DS-281 AC5 and it is put to the person" 'echo "$out" | grep -qF "R-4: STUCK — PR #724: review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12"'
 check "DS-281 AC4 a try already made for this head is not made again" \
   '[ "$(field R-5 state)" = "\"done\"" ] && [ "$(field R-5 fix_tries | jq length)" = 1 ] && [ "$(field R-5 stuck.why | jq -r .)" = "review not clean after 1 fix try (1 review): 1 P1 — P1: src/money.ts:12         second currency formatter" ]'
-check "DS-281 AC1 a P0 its review body does not list with a file:line is not requeued, and stays draft for the person" \
-  '[ "$(field R-6 state)" = "\"done\"" ] && [ "$(field R-6 fix)" = null ] && echo "$out" | grep -q "R-6: DRAFT — PR #726 stays draft: its review verdict at 111111111 is not clean (p0=1)"'
+check "DS-2016 AC1 so does a P0 its review lists nowhere" '[ "$(field R-6 state)" = "\"triaged\"" ] && [ "$(field R-6 fix.relist)" = true ]'
+q set R-6 state=done session_id=null result.pr=726; q set R-6 "fix.finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2016 AC3 still listing it nowhere after that try, it stays draft for the person" \
+  '[ "$(field R-6 state)" = "\"done\"" ] && [ "$(field R-6 fix_tries | jq length)" = 1 ] && echo "$out" | grep -q "R-6: DRAFT — PR #726 stays draft: its review verdict at 111111111 is not clean (p0=1)"'
 
 # The next pass spawns the fix worker, its briefing quoting the P1 and not the P2.
 out=$(node "$B/pass.mjs" 2>&1)
@@ -720,8 +728,8 @@ check "DS-281 AC3 with one comment saying its review on that head was clean, quo
 # R-4, stuck on its P1 at H2, was fixed by hand at H3, whose review has only a P2; R-5 is still at H1.
 frx 724 "$H3" "$H3" 'p0=0 p1=0 p2=1'
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-386 AC1 a review-stuck draft fixed by hand at a new head is no longer stuck, and says what holds it there" \
-  '[ "$(field R-4 stuck)" = null ] && [ "$(field R-4 undraft.call)" = "\"person\"" ] && ! echo "$out" | grep -q "R-4: STUCK" && echo "$out" | grep -q "R-4: DRAFT — PR #724 stays draft: its review verdict at 333333333 is not clean (p2=1)"'
+check "DS-386 AC1 a review-stuck draft fixed by hand at a new head is no longer stuck, and says what holds it there: a P2 listed nowhere, so its review is posted again (DS-2016)" \
+  '[ "$(field R-4 stuck)" = null ] && [ "$(field R-4 fix.relist)" = true ] && [ "$(field R-4 fix.head)" = "\"$H3\"" ] && ! echo "$out" | grep -q "R-4: STUCK" && field R-4 undraft.why | grep -q "its review verdict at 333333333 is not clean (p2=1)"'
 check "DS-386 AC2 a review-stuck draft still at the head of its findings stays stuck" \
   '[ "$(field R-5 stuck.head)" = "\"$H1\"" ] && echo "$out" | grep -qF "R-5: STUCK — PR #725: review not clean after 1 fix try"'
 

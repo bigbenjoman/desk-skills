@@ -126,6 +126,21 @@ describe('Levers', () => {
     expect(new Set(shown())).toEqual(new Set(['wbr']));
   });
 
+  it('DS-2033 AC2 the repo control opens one repo’s trends in the window, under the Trends tab', async () => {
+    const { go } = await open('/levers/trends');
+    const control = within(body()).getByRole('navigation', { name: 'Repo' });
+    expect([...control.querySelectorAll('a')].map((a) => a.textContent)).toEqual(['All repos', 'ai-agents', 'studia-web', 'desk-skills']);
+    expect(control.querySelector('[aria-current="page"]').textContent).toBe('All repos');
+    fireEvent.click(within(control).getByText('ai-agents'));
+    expect(go).toHaveBeenCalledWith('/levers/trends/ai-agents');
+    cleanup();
+    await open('/levers/trends/ai-agents');
+    expect(markup(body().innerHTML)).toBe(markup(staticMain('trends-ai-agents.html')));
+    expect(document.querySelector('.utabs a[aria-current="page"]').textContent).toBe('Trends');
+    expect(within(body()).getByRole('navigation', { name: 'Repo' }).querySelector('[aria-current="page"]').textContent).toBe('ai-agents');
+    expect(within(body()).getByRole('region', { name: 'Cost per ticket' }).textContent).toContain('Leaves out 1 of 9 tickets: 1 whose cost desk couldn’t read in full.');
+  });
+
   it('AC15 weeks and months before desk’s data starts are labelled, never drawn as 0', async () => {
     await open('/levers/trends');
     expect(body().querySelector('[data-range-view="wbr"] .tnote')?.textContent).toMatch(/^no data before/);

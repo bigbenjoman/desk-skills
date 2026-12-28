@@ -1,7 +1,7 @@
 // The needs-you items for the machine's logins: a browser profile's GitHub sign-in that fails, a Claude
 // login yet to trust repos' checkouts, the subscriptions with no owner while an owner rule is set, a Codex
-// login desk's calls are stopped on, and a repo whose coding login cannot run triage. needs-you.mjs lists,
-// counts and answers each.
+// login desk's calls are stopped on, a repo whose coding login cannot run triage, and a route no worker can
+// start on. needs-you.mjs lists, counts and answers each.
 import { resolve } from 'node:path';
 import { SLOW_HOLD_MS, SLOW_STARTS, loginStop } from './codex-holds.mjs';
 import { readRefusal } from './codex-refusals.mjs';
@@ -14,6 +14,7 @@ import { codexCliFault } from './host-eligibility.mjs';
 import { OWNER_COMMAND, ownerRule, unowned, unownedName } from './login-owners.mjs';
 import { readSubscriptions, repoSubscription, shellWord, untrustedRepos } from './logins.mjs';
 import { finite, one, readable, standingDir } from './needs-you-shared.mjs';
+import { ROUTE_CHECK_MS, readRouteHolds, stillWaits } from './route-holds.mjs';
 import { holdText, readTriageHold } from './triage-hold.mjs';
 import { SIGNIN_CMD, readUploadQueue, waitingPrs } from './upload-queue.mjs';
 import { findDisplay } from './x-display.mjs';
@@ -157,6 +158,29 @@ export function triageRouteItem(r, hold) {
     actions: [['done', done], ['not-now']],
     doneSays: `noted: ${done}; done records nothing.`,
     since: timeOf(hold.at) } };
+}
+// ---- a route no worker of a repo can start on (route-holds.mjs): one item a route, whatever its batches --
+// It names the reason and each ticket that waits, with its batch, and goes with the hold, which a pass lifts
+// once the route's check passes, so done records nothing. Put off as the one reason it is.
+export const ROUTE_HOLD = 'route-hold';
+export function routeHoldItems(batches) {
+  return eachRepo(batches).flatMap((r) => Object.entries(readRouteHolds(standingDir(r))).flatMap(([id, h]) => {
+    // A ticket its batch shows started, parked or gone since is not named; one of a batch not listed here is.
+    const queueOf = (name) => batches.find((b) => readable(b) && b.slug === r.slug && (b.batch ?? null) === name)?.q;
+    const waiting = Object.entries(h.tickets).filter(([key, w]) => { const q = queueOf(w.batch ?? null); return w.extra || !q || stillWaits(q, key); });
+    return waiting.length ? [routeHoldItem(r, id, h, waiting)] : [];
+  }));
+}
+// The item, in batch `r`, for hold `h` and the tickets `waiting` for it, each [key, { batch }].
+export function routeHoldItem(r, id, h, waiting) {
+  const done = `desk checks the route every ${ROUTE_CHECK_MS / 60_000} minutes, and the first check that passes drops this item and lets its tickets start; until one does, it stays`;
+  const named = waiting.map(([key, w]) => `${key} (${w.batch ? `batch ${w.batch}` : 'the standing batch'})`);
+  return { r, dir: standingDir(r), t: { key: `${ROUTE_HOLD}:${id}` }, item: { kind: ROUTE_HOLD, repoLevel: true,
+    need: `${one(h.label)} can start no worker: ${one(h.reason)}. ${andList(named)} ${named.length === 1 ? 'waits' : 'wait'} for it, ready to run, and desk never moves them to another model or login. Put right that subscription, its model, that model's config §3 row or the Worker models row`,
+    putOffNeed: `${id}: ${one(h.reason)}`,
+    actions: [['done', done], ['not-now']],
+    doneSays: `noted: ${done}; done records nothing.`,
+    since: timeOf(h.since) } };
 }
 // The item, in batch `r`, for the refusal readRefusal gave.
 export function codexRefusedItem(r, rec) {

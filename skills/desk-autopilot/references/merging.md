@@ -27,7 +27,14 @@ needs-you item says a person merges it. The supervisor's driver sweeps the stand
 no ticket on its queue, so these still merge while it is empty; a named batch with no tickets is
 skipped. A PR without the fence, under the same handle, is adopted the same way (DS-1460): the same
 gate, the same grant. One the driver merges by itself is no needs-you item, only a line under "Moves
-without you"; it is an item only where the merge is the person's (no §3 grant, or production). A desk PR into a
+without you"; it is an item only where the merge is the person's (no §3 grant, or production). The PRs
+desk opens for its own housekeeping (`desk-design-migrate/<base>`, and the `desk-templates-<date>` branch
+`/desk-update` cuts) are one `housekeeping` item across every repo. Approving it pins each PR at the head
+shown (`housekeeping.mjs`); the driver then takes it out of draft and merges it once green at that head,
+the approval standing in for the clean review and §3's grant. The approval
+carries over a clean update from the base; any other new head is asked again. A red one stays listed with
+its check. Production and §4 Merge holds still leave the merge to a person, and the item says so of each such
+PR from the first pass that reads it. A desk PR into a
 base no live batch owns (a feature base whose batch is archived or has no tickets) is the
 supervisor's merge driver's: each sweep runs a light loop for every such base of the handle's open
 PRs, §0 Default branch and production aside, under the standing batch's state, while no one batch is
@@ -51,7 +58,7 @@ PR itself, and the pass says so, naming what it found.
 
 **Another author's PR is not in the merge driver's lists.** Those read only your own (§1 GitHub handle), and an epic PR someone else opened is left to them, not merged. The one exception is a Dependabot PR that §4 Dependabot merge admits, below, which needs-you leaves out of the others it lists.
 Where config §3 `read-others` is `yes`, needs-you shows the others that are approved and clean or in
-conflict as one `others-prs` item a repo, each with its age, to be seen only.
+conflict as one `others-prs` item a repo, each with its age, for information only: in no count and never pushed.
 
 **A Dependabot PR has no ticket either, and merges only by §4 Dependabot merge.** At `patch` the
 merge driver merges an open Dependabot PR into the base when its title's one "from X to Y" is a patch
@@ -166,7 +173,8 @@ and no cooldown. A red `approval` check is recorded as `merge_blocked` `approval
 from a human reviewer`, which desk-q and needs-you put to the person, unless its run started before
 the head's newest APPROVED review or clean verdict (from any account): that run read the PR before the
 approval, so its job is rerun once per head, and only a second red goes to the person. One whose error
-line says no verdict or review is at the head failed its verdict step, so it is read as a `verdict`
+line says no verdict or review is at the head, or counts that review's outstanding findings or open
+requirement gaps, failed its verdict step, so it is read as a `verdict`
 check; a `verdict` check is rerun the same way once per head for a newer clean verdict. A red `verdict` check with no
 unclean review at the head (a review missing, for an older head, or in a form the gate rejects) goes
 to a review worker that reviews the head and posts it, two review tries at each head outside the fix
@@ -186,6 +194,18 @@ starts no rerun and no cooldown, and records `no_rerun` (`head`, `checks`) on th
 the check toward an outage. The list is read from the PR's base branch at origin. Any other red
 beside them, a cancelled job, a step the runner killed, a read that failed or a repo that lists
 nothing is rerun as below. An epic or promotion PR is too.
+
+**A second rerun that would repeat the first can be skipped.** Every rerun GitHub accepts is recorded
+once it has finished: its PR, head, check, attempt, result and error lines, in
+`<state>/merge-driver/rerun-attempts.jsonl`. Before a second rerun, `second-rerun.mjs` compares every
+finished attempt of each check it would cover. Where each failed with the same error lines every time,
+the rule says skip. It says rerun where any has different or unreadable lines, was cancelled, timed out
+or was ended by its runner, or is in §4 Known flaky checks. Config §3b "Skip a
+second rerun that would repeat" decides what follows: `report`, the default, reruns as before and
+records the result beside the rule's answer; `on` starts none, logs why, and the next pass treats the PR
+as one red after both reruns; `off` weighs nothing. A skip is never counted as a rerun.
+`node ~/.claude/desk/bin/second-rerun.mjs report`, in the repo, prints the skips, the wrong ones (a check
+it covered went green when rerun at that head) and those with no readable result.
 
 **Fix tries: what the driver cannot merge goes back to a worker, twice.** Each pass reads every
 ready batch PR (`pass.mjs`, `fix-tries.mjs`). One still red after the driver's two reruns at its
@@ -278,7 +298,9 @@ it. A P0, a P1 or an uncarried P2 blocks; a carried P2 does not. With no verdict
 not merge, and the pass sends it to a review worker out of draft (`fix-tries.mjs` `verdictTry`), and
 to the person once no try is left. A review at the head that is not clean goes to a fix worker where
 it lists a P0, a P1, a P2 or, under §3 `autopilot-judgement`, a gap (`reviewFix`; P2s once nothing worse
-is left, and a later round may carry one), and otherwise to the person. A gap the review tags `PERSON'S
+is left, and a later round may carry one), and otherwise to the person. One whose verdict counts a finding
+or gap it lists nowhere desk can read goes first to one review worker per head, draft or ready, which
+posts the same review again with each one listed (`relistFix`). A gap the review tags `PERSON'S
 CALL` earns no fix try and goes to the person, after any try the rest of the review earns: on a draft
 or a ready PR, the needs-you item offers `answer`, and a worker on the PR carries out their call.
 Under §3 `autopilot-judgement` `yes`, tagged gaps that are all the review leaves open and each end
@@ -331,6 +353,18 @@ judged, two at most per PR, outside the fix tries. A file still in the diff afte
 person's to approve. A line saying the gate reads no verdict at the head (none, a stale one, an old
 format) gets a review try there first, under the review tries. A file count or a title alone is the
 person's.
+
+An `approval` check on a ready PR whose error line counts findings or gaps (`1 outstanding finding(s) at
+<sha> (P0=0 P1=0 P2=1)`, `2 open requirement gap(s)`) waits on no approval (`counted-gate.mjs`). The
+review at the head it counts, whichever account posted it (one of §4 Gate reviewers' where that row
+names any), goes to one review fix with its P2s beside its P0s and P1s, and its gaps go the way a
+desk-review's do. Where desk's own verdict at the head is clean and the check reads another account's
+review alone, no try is sent: the PR is stuck saying whose review is missing. A gap in another account's
+review that recommends acceptance is stuck too, naming that account, as an acceptance on the PR is
+recorded on desk's own review alone. On the epic or promotion PR, which no fix worker takes, the driver
+records `review gate: at <sha> …` in the check's own words. A line desk does not
+recognise leaves the check the kind §4 gives it. A `merge_blocked` note naming a commit that is not
+the PR's head is left out by desk-q and needs-you until the driver looks again.
 
 A PR in conflict goes to a fix worker only where §3 `pr-conflict-unreviewed` (no one but the user's
 handle, and no bot, has reviewed or commented on it) or `pr-conflict-reviewed` (someone has) is

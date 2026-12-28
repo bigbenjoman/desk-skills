@@ -34,8 +34,9 @@ const node = (n, { head = `sha${n}`, check = 'SUCCESS', decision = null, reviews
     contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: check }] } } } }] },
 });
 // The fields a part read asks for, as GitHub answers them: the rest of the PR is left out.
-const PART = { reviews: ['number', 'headRefOid', 'updatedAt', 'reviewDecision', 'reviews', 'reviewThreads'], checks: ['number', 'headRefOid', 'updatedAt', 'commits'],
-  comments: ['number', 'headRefOid', 'updatedAt', 'comments'] };
+const MERGE = ['mergeStateStatus', 'mergeable'];
+const PART = { reviews: ['number', 'headRefOid', 'updatedAt', ...MERGE, 'reviewDecision', 'reviews', 'reviewThreads'], checks: ['number', 'headRefOid', 'updatedAt', ...MERGE, 'commits'],
+  comments: ['number', 'headRefOid', 'updatedAt', ...MERGE, 'comments'], merge: ['number', 'state', 'headRefOid', ...MERGE, 'commits'] };
 const only = (p, kind) => (p && PART[kind] ? Object.fromEntries(PART[kind].map((k) => [k, p[k]])) : p);
 const comment = (id, login, body) => ({ id: `IC_${id}`, author: { login }, authorAssociation: 'OWNER', body, createdAt: '2026-12-16T09:00:00Z',
   includesCreatedEdit: false, isMinimized: false, minimizedReason: null, url: `https://github.com/acme/widgets/pull/1#issuecomment-${id}` });
@@ -63,7 +64,7 @@ function github(prs) {
     const query = args.find((a) => a.startsWith('query='))?.slice(6) ?? '';
     const named = [...query.matchAll(/pr\d+: pullRequest\(number: (\d+)\)/g)].map((m) => Number(m[1]));
     if (named.length) {
-      const kind = query.includes('statusCheckRollup') ? (query.includes('reviewThreads') ? 'whole' : 'checks') : query.includes('reviewThreads') ? 'reviews' : 'comments';
+      const kind = query.includes('statusCheckRollup') ? (query.includes('reviewThreads') ? 'whole' : query.includes('contexts(') ? 'checks' : 'merge') : query.includes('reviewThreads') ? 'reviews' : 'comments';
       w.calls.push({ kind, numbers: named });
       if (w.fail || w.failKinds.has(kind)) return { status: 1, stdout: 'HTTP/2.0 502 Bad Gateway\r\n\r\n', stderr: 'HTTP 502' };
       const repository = Object.fromEntries(named.map((n) => [`pr${n}`, only(w.prs.find((p) => p.number === n), kind) ?? null]));
@@ -90,14 +91,14 @@ const beat = (ms) => ({ event: 'heartbeat', at: iso(ms) });
 const hint = (event, action, more = {}) => ({ delivery: `d-${Math.random()}`, event, action, repo: 'acme/widgets', installation: 1, ...more });
 // A store reconciled at T0, with the relay state fresh, the relay beating at `beatAt`. `assignee` names
 // the login whose ci-main-red issues each repo lists (none by default), `auth` who reads it.
-function setup(name, prs = [node(1), node(2, { head: 'shaB' }), node(3, { head: 'shaB' })], { assignee = () => null, auth = null } = {}) {
+function setup(name, prs = [node(1), node(2, { head: 'shaB' }), node(3, { head: 'shaB' })], { assignee = () => null, auth = null, repoPoints = null } = {}) {
   const root = join(T, name);
   const w = github(prs);
   M.cycle({ repos: [REPO], root, now: T0, run: w.run, log, rand: () => 0.5, startedAt: iso(T0), assignee, auth });
   w.calls.length = 0;
   logs = [];
   const ev = V.newState();
-  const turn = (now, read = null, tick = false) => M.relayTurn({ ev, read, tick, repos: [REPO], root, now, run: w.run, log, rand: () => 0.5, startedAt: iso(T0), defaultBranch: () => 'main', assignee, auth });
+  const turn = (now, read = null, tick = false) => M.relayTurn({ ev, read, tick, repos: [REPO], root, now, run: w.run, log, rand: () => 0.5, startedAt: iso(T0), defaultBranch: () => 'main', assignee, auth, repoPoints });
   return { root, w, ev, turn };
 }
 const ok = (...hints) => ({ ok: true, hints, unread: 0 });
@@ -229,7 +230,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   t('DS-1273 a 304 confirms the list as of then', S.readIssues(REPO.slug, root).at, iso(at(1)));
   w.calls.length = 0;
   turn(at(2), null, true);
-  t('DS-1273 an events-mode cycle with no reconcile due lists nothing', w.calls, []);
+  t('DS-1273 an events-mode cycle with no reconcile due lists nothing', w.kinds().filter((k) => k === 'issues' || k === 'list'), []);
   w.calls.length = 0;
   turn(at(2.5), ok(beat(at(2.5)), hint('issues', 'closed')));
   t('DS-1273 issuesRead answers from the mirror for that login', RD.issuesRead('acme/widgets', 'ben', { root, now: at(3), mode: { mode: 'on' } }).list.map((i) => i.number), [5]);
@@ -245,7 +246,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   w.calls.length = 0;
   turn(at(1.9), { ...ok(), began: at(1.8) });
   turn(at(2), null, true);
-  t('AC5 an events cycle with no reconcile due reads nothing from GitHub', w.calls.length, 0);
+  t('AC5 an events cycle with no reconcile due reads the open PRs\' merge states in one query, and nothing else', w.calls, [{ kind: 'merge', numbers: [1, 2, 3] }]);
   t('AC5 and the stored PRs count as fetched 30s before the last queue read began', S.readPr(REPO.slug, 1, { root, now: at(2), live: () => true }).fetched_at, iso(at(1.3)));
   t('AC5 at 11 minutes quiet it is still on events', turn(at(11.5), null, true).mode, 'events');
   t('AC5 at 12 minutes quiet it switches to polling', turn(at(12.6), null, true).mode, 'polling');
@@ -272,13 +273,121 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   w.calls.length = 0;
   turn(at(1.9), { ...ok(), began: at(1.8) });
   turn(at(2), null, true);
-  t('DS-1788 AC2 an events cycle reads whole the PR GitHub answered UNKNOWN for, and nothing else', w.calls, [{ kind: 'whole', numbers: [1] }]);
+  t('DS-1788 AC2 an events cycle reads the merge state GitHub answered UNKNOWN for again', w.calls, [{ kind: 'merge', numbers: [1, 2] }]);
   const prs = S.readPrs(REPO.slug, root).prs;
-  t('DS-1788 AC2 its stored merge state is the one read; the other PR counts current as before',
-    [prs[1].value.merge_state, prs[1].value.mergeable, prs[1].source, prs[2].source], ['CLEAN', 'MERGEABLE', 'hint', 'events']);
-  w.calls.length = 0;
+  t('DS-1788 AC2 its stored merge state is the one read, and both PRs count current',
+    [prs[1].value.merge_state, prs[1].value.mergeable, prs[1].source, prs[2].source], ['CLEAN', 'MERGEABLE', 'events', 'events']);
+  w.prs[1] = { ...node(2, { head: 'shaB' }), mergeStateStatus: 'UNKNOWN' };
+  turn(at(2.9), { ...ok(), began: at(2.8) });
   turn(at(3), null, true);
-  t('DS-1788 AC2 once known, the next events cycle reads nothing', w.calls.length, 0);
+  const next = S.readPrs(REPO.slug, root).prs;
+  t('DS-1788 AC2 one GitHub answers UNKNOWN for does not count current', [next[1].fetched_at, next[2].fetched_at], [iso(at(2.3)), iso(at(1.3))]);
+}
+
+// ---- what GitHub changes with no hint is read again within a minute -------------------------------
+const run2 = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion });
+const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: { oid: p.headRefOid, statusCheckRollup: { state, contexts: { totalCount: nodes.length, pageInfo: { hasNextPage: false }, nodes } } } }] } });
+{
+  // Two failed checks, one run again: the relay publishes completed checks only, and the rollup stays FAILURE.
+  const failed = [run2('shard 1', 'COMPLETED', 'FAILURE'), run2('lint', 'COMPLETED', 'FAILURE')];
+  const { root, w, turn } = setup('ds2072-rerun', [withRuns(node(1), 'FAILURE', ...failed), node(2, { head: 'shaB' })]);
+  turn(at(0.5), ok(beat(at(0.5))));
+  turn(at(1), null, true);
+  w.prs[0] = withRuns(node(1), 'FAILURE', run2('shard 1', 'IN_PROGRESS', null), failed[1]);
+  w.calls.length = 0;
+  turn(at(1.9), { ...ok(), began: at(1.8) });
+  turn(at(2), null, true);
+  t('DS-2072 AC1 a cycle reads the checks of the PR with a failed one, and of no other', w.calls, [{ kind: 'merge', numbers: [1, 2] }, { kind: 'checks', numbers: [1] }]);
+  const p = S.readPrs(REPO.slug, root).prs[1];
+  t('DS-2072 AC1 the copy shows the new run, not the old failure', p.value.checks.contexts.map((c) => [c.name, c.status, c.conclusion === 'FAILURE']), [['shard 1', 'IN_PROGRESS', false], ['lint', 'COMPLETED', true]]);
+  t('DS-2072 AC1 and counts current', [p.source, p.fetched_at], ['events', iso(at(1.3))]);
+  w.prs[1] = withRuns(node(2, { head: 'shaB' }), 'PENDING', run2('tests', 'QUEUED', null));
+  w.failKinds.add('checks');
+  turn(at(2.9), { ...ok(), began: at(2.8) });
+  turn(at(3), null, true);
+  const prs = S.readPrs(REPO.slug, root).prs;
+  t('DS-2072 AC1 a PR whose checks moved, or failed, and could not be read does not count current', [prs[1].fetched_at, prs[2].fetched_at], [iso(at(1.3)), iso(at(1.3))]);
+  w.failKinds.delete('checks');
+  turn(at(4), null, true);
+  t('DS-2072 AC1 a passed check started again is read at the next cycle', S.readPrs(REPO.slug, root).prs[2].value.checks.contexts.map((c) => c.status), ['QUEUED']);
+}
+{
+  // A review hint for a PR with a failed check, run again since: with room in the budget, and with none.
+  const reviewed = (name, repoPoints) => {
+    const { root, w, turn } = setup(name, [withRuns(node(1), 'FAILURE', run2('tests', 'COMPLETED', 'FAILURE')), node(2, { head: 'shaB' })], { repoPoints });
+    w.prs[0] = withRuns(node(1), 'PENDING', run2('tests', 'IN_PROGRESS', null));
+    turn(sec(1), ok(beat(sec(1)), hint('pull_request_review', 'submitted', { prs: [1, 2] })));
+    const p = S.readPrs(REPO.slug, root).prs[1];
+    return [w.calls, p.value.checks.contexts[0].status, p.fetched_at];
+  };
+  t('DS-2072 AC1 a review hint reads the checks of the PR with a failed one too', reviewed('ds2072-hint', null),
+    [[{ kind: 'reviews', numbers: [1, 2] }, { kind: 'checks', numbers: [1] }], 'IN_PROGRESS', iso(sec(1))]);
+  t('DS-2072 AC4 with no room for that, the PR does not count as fetched by the hint', reviewed('ds2072-hint-spent', 1),
+    [[{ kind: 'reviews', numbers: [1, 2] }], 'COMPLETED', iso(T0)]);
+}
+{
+  const state = (p, mergeStateStatus, mergeable = 'MERGEABLE') => ({ ...p, mergeStateStatus, mergeable });
+  const pending = withRuns(node(1), 'PENDING', run2('tests', 'IN_PROGRESS', null));
+  const { root, w, turn } = setup('ds2072-merge', [state(pending, 'BLOCKED'), node(2, { head: 'shaB' }), state(node(3, { head: 'shaC' }), 'BLOCKED')]);
+  const stored = () => Object.values(S.readPrs(REPO.slug, root).prs).map((p) => p.value.merge_state);
+  turn(at(0.5), ok(beat(at(0.5))));
+  turn(at(1), null, true);
+  // The last check ends; GitHub still answers BLOCKED when the hint's read goes out, and CLEAN after it.
+  w.prs[0] = state(node(1), 'BLOCKED');
+  turn(at(1.2), ok(hint('check_run', 'completed', { head_sha: 'sha1', prs: [1] })));
+  turn(at(1.3));
+  t('DS-2072 AC2 the last check\'s hint reads the checks and a merge state still BLOCKED', [stored()[0], S.readPrs(REPO.slug, root).prs[1].value.checks.state], ['BLOCKED', 'SUCCESS']);
+  w.prs[0] = node(1);
+  turn(at(2), null, true);
+  t('DS-2072 AC2 the next cycle, within a minute, stores CLEAN', stored(), ['CLEAN', 'CLEAN', 'BLOCKED']);
+  turn(at(2.2), ok(hint('push', null, { ref: 'refs/heads/main', after: 'tip2' })));
+  w.prs[1] = state(w.prs[1], 'DIRTY', 'CONFLICTING');
+  w.prs[2] = state(w.prs[2], 'DIRTY', 'CONFLICTING');
+  turn(at(3), null, true);
+  t('DS-2072 AC3 a base that moved: the next cycle stores the conflict, over CLEAN and over BLOCKED', stored(), ['CLEAN', 'DIRTY', 'DIRTY']);
+  w.prs[1] = state(w.prs[1], 'CLEAN');
+  turn(sec(200), ok(hint('check_run', 'completed', { head_sha: 'shaB', prs: [2] })));
+  turn(sec(206));
+  t('DS-2072 AC2 a check hint\'s read carries the merge state too', stored()[1], 'CLEAN');
+  w.prs[2] = node(3, { head: 'shaD' });
+  w.calls.length = 0;
+  turn(at(4), null, true);
+  t('DS-2072 a PR found at another head is read whole', [w.kinds(), S.readPrs(REPO.slug, root).prs[3].value.head_sha], [['merge', 'whole'], 'shaD']);
+}
+{
+  // An hour with a failed check, so each cycle reads merge states and checks, under a small budget, and a
+  // process reading every PR for a verdict each minute, which asks again for a copy grown old.
+  const prs = () => [withRuns(node(1), 'FAILURE', run2('tests', 'COMPLETED', 'FAILURE')), { ...node(2, { head: 'shaB' }), mergeStateStatus: 'BLOCKED' }, node(3)];
+  const hour = (name, repoPoints) => {
+    const { root, w, turn } = setup(name, prs(), { repoPoints });
+    let made = 0, asked = 0;
+    // The hour's spend after each cycle that made a recheck or served a request (a reconcile is read whatever was spent).
+    let most = 0;
+    for (let m = 1; m <= 60; m++) {
+      turn(at(m - 0.5), { ...ok(beat(at(m - 0.5))), began: at(m - 0.5) });
+      w.calls.length = 0;
+      turn(at(m), null, true);
+      made += w.kinds().includes('merge') ? 1 : 0;
+      if (w.kinds().some((k) => k === 'merge' || k === 'whole')) most = Math.max(most, M.spentIn(S.readRepo(REPO.slug, root), at(m)));
+      S.writeMirror({ pid: process.pid, started_at: iso(T0), cycle_at: iso(at(m)), on: true }, root);
+      for (const n of [1, 2, 3]) RD.prRead(REPO.slug, n, { root, now: at(m), mode: { mode: 'on' } });
+      asked += S.readRequests(root).length;
+    }
+    return { most, asked, rechecks: made, prs: S.readPrs(REPO.slug, root).prs };
+  };
+  const usual = hour('ds2072-hour', null);
+  t('DS-2072 AC4 an hour of rechecks stays inside the repo\'s default budget', [usual.most < 1250, usual.rechecks], [true, 54]);
+  const small = hour('ds2072-small', 40);
+  t('DS-2072 AC4 under a small budget the rechecks, and the reads asked for as a copy grew old, stop before they pass it', [small.most <= 40, small.rechecks < 54, small.asked > 0], [true, true, true]);
+  t('DS-2072 AC4 a PR not rechecked counts current only where it is settled', ['1', '2', '3'].map((n) => small.prs[n].fetched_at === iso(at(59))), [false, false, true]);
+}
+{
+  // Requests made as a copy grew old, with the hourly budget spent: an open PR's waits, one outside the open set is read.
+  const { root, w } = setup('ds2072-aged-closed', [node(1)]);
+  w.prs.push(node(9));
+  for (const n of [1, 9]) S.writeRequest(REPO.slug, n, { at: iso(sec(5)), why: 'old', aged: true }, root);
+  M.serve({ repos: [REPO], root, now: sec(6), run: w.run, log, rand: () => 0.5, repoPoints: 1 });
+  t('DS-2072 AC4 the budget spent holds an old copy\'s request for an open PR alone', [w.calls, S.readRequests(root).map((q) => q.number)], [[{ kind: 'whole', numbers: [9] }], [1]]);
 }
 
 // ---- AC6: the queue back after a gap reconciles every repo before its hints are handled ---------------------
@@ -302,7 +411,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   S.writeRepo(REPO.slug, { ...S.readRepo(REPO.slug, root), backoff_until: iso(at(7)) }, root);
   w.calls.length = 0;
   const r = turn(at(5), ok(beat(at(5)), hint('pull_request', 'synchronize', { prs: [1] })));
-  t('AC6 a repo backing off is not reconciled, and its hint is not read', [r.reconciled, w.kinds()], [{ repos: 0, changed: 0 }, ['list']]);
+  t('AC6 a repo backing off is not reconciled, and its hint is not read', [r.reconciled, w.kinds()], [{ repos: 0, changed: 0 }, ['list', 'merge']]);
   t('AC6 its reconcile stays due, and the hint waits', [[...ev.reconcile_due], ev.pending.size, V.nextDue(ev)], [[REPO.slug], 1, Infinity]);
   t('AC6 the wait is logged', logs.some((l) => /acme__widgets could not be reconciled yet, so its hints wait/.test(l)), true);
   turn(at(6), null, true);
@@ -319,8 +428,8 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   let missedBy21 = null;
   for (let m = 1; m <= 60; m++) {
     if (m % 5 === 0 || m === 1) turn(at(m - 0.5), ok(beat(at(m - 0.5))));
-    if (m === 15) w.prs[1] = node(2, { head: 'shaB', check: 'ERROR' });
-    // A review the events missed that leaves the PR's updatedAt as it was.
+    // Reviews the events missed that leave each PR's updatedAt as it was, which no recheck reads.
+    if (m === 15) w.prs[1] = node(2, { head: 'shaB', reviews: [{ id: 'R8', author: { login: 'rev' }, body: 'hm', state: 'COMMENTED', submittedAt: '2026-12-16T10:15:00Z', commit: { oid: 'shaB' } }] });
     if (m === 12) w.prs[2] = node(3, { head: 'shaB', reviews: [{ id: 'R9', author: { login: 'rev' }, body: 'hm', state: 'COMMENTED', submittedAt: '2026-12-16T10:12:00Z', commit: { oid: 'shaB' } }] });
     const r = turn(at(m), null, true);
     if (r.reconciled) reconciledAt.push(m);
@@ -330,7 +439,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   t('AC7 a reconcile reads every PR whole, so a missed change that leaves updatedAt is counted at the next one', missedBy21, 2);
   t('AC7 the reconciles count the changes the events missed', V.summary(ev, at(60)).missed_last_hour, 2);
   t('AC7 each reconcile logs its count', logs.filter((l) => /^reconciled 1 repo: \d+ changes? the relay events missed$/.test(l)).length, 6);
-  t('AC7 the reconciles are the only GitHub reads: no hint read anything', w.kinds().filter((k) => k === 'reviews' || k === 'checks').length, 0);
+  t('AC7 no hint read anything', w.kinds().filter((k) => k === 'reviews' || k === 'checks').length, 0);
 }
 
 // ---- a hinted read that did not happen leaves the PR unread until a read or a snapshot reads it -----------

@@ -6,9 +6,16 @@
 // for the person's own ticket listed a day with nothing admitting it; the command with no Jira
 // tracker. Scratch directories only.
 import {
+  addAsk,
+  answerAsk,
+  readAsks,
+  removeAsk,
+} from '../desk/bin/asks.mjs';
+import {
   ADMIT_RETRY_MS,
   ADMIT_TRIES,
   CANDIDATES_EVERY_MS,
+  OUTSIDE_WHY,
   OWN_GAP_MS,
   OWN_WAIT_MS,
   OWN_WAIT_PREFIX,
@@ -19,6 +26,7 @@ import {
   candidatesJqls,
   defaultDesign,
   defaultReads,
+  designAskText,
   designAsker,
   designLinks,
   leftOut,
@@ -35,7 +43,9 @@ import {
   priorityOf,
   rankOf,
   renderLines,
+  settleSlotAsks,
   siblingsJql,
+  slotAskLines,
   slotCandidatesOn,
   slotLines,
   slotOwn,
@@ -729,6 +739,181 @@ esac
   for (let a = now; a <= now + OWN_WAIT_MS; a += step) ownWaitLines({ state: S3, own: ['DS-1'], now: a, admits: true, proposeOn: true, asks: asks2 });
   t('DS-1406 AC4 with admit-candidates on, nothing is asked', st2.length, 0);
   t('DS-1406 AC4 the text names the one row when Propose is on', ownWaitText(['DS-1', 'DS-2'], { proposeOn: true }).startsWith(`${OWN_WAIT_PREFIX} DS-1, DS-2, your own assigned tickets, have been listed`), true);
+}
+
+// Two repos on one Jira project, each listing through the command itself against a fake desk-jira
+// that answers as Jira does: two fields named Repository, and a search that returns the fields asked for.
+{
+  const S = scratch('candidates-two-repos-');
+  for (const d of ['home', 'state', 'bin', 'jira', 'cfg/repos/acme__web', 'cfg/repos/acme__help']) mkdirSync(join(S, d), { recursive: true });
+  const config = (repo) => `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`${repo}\` |\n\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Jira site | \`acme.atlassian.net\` |\n| Jira project | \`SV\` |\n`;
+  writeFileSync(join(S, 'cfg/repos/acme__web/config.md'), config('acme/web'));
+  writeFileSync(join(S, 'cfg/repos/acme__help/config.md'), config('acme/help'));
+  const repoField = { customfield_2: { value: null }, customfield_3: null };
+  const found = [['SV-1', { customfield_3: { value: 'web' } }], ['SV-2', { customfield_3: { value: 'other' } }], ['SV-3', {}], ['SV-4', { customfield_3: { value: 'Help' } }],
+    ['SV-5', { customfield_3: [{ value: 'web' }, { value: 'help' }] }], ['SV-6', { customfield_3: { value: 'other' }, summary: 'Rotate the policy keys' }],
+    ['SV-7', { customfield_3: [{ value: 'web' }, { value: 'help' }], summary: 'Rotate the policy keys' }]]
+    .map(([key, f]) => issue(key, 'Task', null, { ...repoField, description: CLEAN, updated: '2026-12-20T10:00:00.000+0000', ...f }));
+  for (const i of found) writeFileSync(join(S, 'jira', `${i.key}.json`), JSON.stringify({ ...i, names: { customfield_3: 'Repository' } }));
+  writeFileSync(join(S, 'jira', 'own.json'), JSON.stringify({ issues: found }));
+  writeFileSync(join(S, 'bin', 'desk-jira'), `#!/bin/sh
+case "$1" in
+  fields) printf 'customfield_2\\tRepository\\toption\\ncustomfield_3\\tRepository\\toption\\ncustomfield_4\\tRepository owner\\tuser\\n' ;;
+  get) cat '${S}/jira/'"$2.json" ;;
+  search) echo "$*" >> '${S}/searches'; case "$2" in *currentUser*) cat '${S}/jira/own.json' ;; *) echo '{"issues":[]}' ;; esac ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(S, 'bin', 'gh'), '#!/bin/sh\necho "[]"\n', { mode: 0o755 });
+  const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'candidates.mjs');
+  const env = { ...process.env, PATH: `${join(S, 'bin')}:${process.env.PATH}`, HOME: join(S, 'home'), DESK_CONFIG_ROOT: join(S, 'cfg'), DESK_AUTOPILOT_STATE: join(S, 'state') };
+  for (const k of ['DESK_CONFIG', 'DESK_REPO_DIR', 'DESK_REPO_ROOT', 'DESK_SLUG', 'DESK_STATE', 'DESK_GH_REPO', 'DESK_BATCH', 'DESK_QUEUE']) delete env[k];
+  const listed = (repo) => {
+    const r = spawnSync(process.execPath, [bin, '--json'], { encoding: 'utf8', env: { ...env, DESK_REPO_ROOT: S, DESK_REPO_OVERRIDE: repo }, cwd: S });
+    if (!r.stdout) throw new Error(`candidates.mjs printed nothing in ${repo}: ${r.stderr}`);
+    const got = JSON.parse(r.stdout);
+    return { offered: got.offered.map((c) => c.key), left: Object.fromEntries(got.left.map((l) => [l.key, l.why])), routed: got.left.filter((l) => l.own).map((l) => l.key) };
+  };
+  const help = listed('acme/help');
+  t('DS-1996 AC1 a ticket whose Repository field names another configured repo is left out naming it', help.left['SV-1'], 'work in acme/web, which its Repository field names');
+  t('DS-1996 AC2 one whose Repository field names no configured repo is left out as work outside the repo', help.left['SV-2'], 'work outside the repo: its Repository field, other, is no repo configured on this computer');
+  t('DS-1996 AC2 it is routed to nobody, whatever its summary says', [help.left['SV-6']?.startsWith('work outside the repo: '), help.routed], [true, []]);
+  t('DS-1996 AC3 one with no Repository value is offered, as is one naming this repo, alone or among others, whatever its summary says', help.offered, ['SV-3', 'SV-4', 'SV-5', 'SV-7']);
+  t('DS-1996 AC1 the repo the field names is offered it', listed('acme/web').offered, ['SV-1', 'SV-3', 'SV-5', 'SV-7']);
+  t('DS-1996 the search asks for every field named Repository', /--fields=\S*customfield_2,customfield_3 /.test(readFileSync(join(S, 'searches'), 'utf8')), true);
+}
+{
+  // Tickets another repo's field or batch holds take none of the places checked.
+  const issues = [...Array.from({ length: 20 }, (_, i) => mine(`SV-${100 + i}`, 'Bug', 'P0')).map((i) => ({ ...i, fields: { ...i.fields, customfield_3: 'web' } })), mine('SV-200', 'Task', 'P2'), mine('SV-201', 'Task', 'P2')];
+  const placement = (n) => (n === 'web' ? { slug: 'acme__web', ghRepo: 'acme/web' } : null);
+  const base = readsOf({ issues, desc: { 'SV-200': CLEAN, 'SV-201': CLEAN } });
+  const got = list({ ...base, repositoryFields: () => ['customfield_3'], placement, elsewhere: (k) => (k === 'SV-201' ? 'queued in acme/web\'s standing batch' : null) });
+  t('DS-1996 AC1 a backlog of another repo\'s tickets does not hide this repo\'s own', [got.offered.map((c) => c.key), got.left.length], [['SV-200'], 21]);
+  t('DS-1996 AC6 one in another repo\'s batch is left out, so its design is not asked for again', got.left.find((l) => l.key === 'SV-201')?.why, 'queued in acme/web\'s standing batch');
+  const unnamed = readsOf({ issues: [mine('SV-202', 'Bug', 'P0')] });
+  const late = list({ ...unnamed, placement, description: () => ({ ok: true, text: CLEAN, repository: 'web' }) });
+  t('DS-1996 AC1 with the field\'s id unread, the ticket\'s own read leaves it out', [late.offered, late.left], [[], [{ key: 'SV-202', why: 'work in acme/web, which its Repository field names' }]]);
+  // The person's own whose summary holds an outside-work word, with the field's id unread.
+  const worded = (repository) => {
+    const i = mine('SV-203', 'Bug', 'P0');
+    const got = list({ ...readsOf({ issues: [{ ...i, fields: { ...i.fields, summary: 'Rotate the policy keys' } }] }),
+      placement: (n) => (n === 'other' ? { unknown: true } : placement(n)), description: () => ({ ok: true, text: CLEAN, repository }) });
+    return [got.offered.length, got.left];
+  };
+  t('DS-1996 AC1 with the field\'s id unread, another repo\'s ticket worded as outside work is left out naming that repo, and routed to nobody',
+    worded('web'), [0, [{ key: 'SV-203', why: 'work in acme/web, which its Repository field names' }]]);
+  t('DS-1996 AC2 so is one whose field names no configured repo',
+    worded('other'), [0, [{ key: 'SV-203', why: 'work outside the repo: its Repository field, other, is no repo configured on this computer' }]]);
+  t('DS-1996 AC3 one with no Repository value is still routed as outside work', [worded(null)[1][0].own, worded(null)[1][0].why.startsWith(OUTSIDE_WHY)], [true, true]);
+}
+
+// The step's own needs-you items go once their reason has gone (settleSlotAsks), on the real asks file.
+{
+  const now = Date.parse('2026-12-27T12:00:00Z');
+  const NONE = 'h2. Acceptance criteria\n* AC1';
+  const ticket = (over = {}) => ({ ok: true, text: NONE, repository: null, fields: { status: { statusCategory: { key: 'new' } } }, ...over });
+  const done = ticket({ fields: { status: { statusCategory: { key: 'done' } } } });
+  const design = (S, key) => addAsk(S, designAskText({ key, summary: 'Show the bio' }, 'the designer'), now, { until: [key], settles: 'admit' }).id;
+  const settle = (S, tickets, { queued = [], elsewhere = {}, admits = false, at = now, dry = false } = {}) => settleSlotAsks({ state: S, now: at, dry, admits, proposeOn: false,
+    reads: { description: (k) => tickets[k] ?? { ok: false, why: 'HTTP 503' }, queued: () => new Set(queued), elsewhere: (k) => elsewhere[k] ?? null, placement: (n) => (n === 'web' ? { ghRepo: 'acme/web' } : null) } });
+  const open = (S) => readAsks(S).map((a) => a.id);
+  const S = scratch('slot-asks-');
+  const keys = ['SV-1', 'SV-2', 'SV-3', 'SV-4', 'SV-5', 'SV-6', 'SV-7'];
+  const ids = Object.fromEntries(keys.map((k) => [k, design(S, k)]));
+  const other = addAsk(S, 'start /desk-autopilot SV-1 in a session', now, { until: ['SV-1'], settles: 'admit' }).id;
+  const tickets = { 'SV-1': done, 'SV-2': ticket({ text: `${NONE}\nh2. Design\nNo UI.` }), 'SV-3': ticket({ text: `${NONE}\nh2. Design\nhttps://www.figma.com/design/a/b` }),
+    'SV-4': ticket(), 'SV-5': ticket({ repository: 'web' }), 'SV-6': ticket() };
+  t('DS-1996 a dry pass takes nothing off', [settle(S, tickets, { dry: true }), open(S).length], [[], 8]);
+  const lines = settle(S, tickets, { elsewhere: { 'SV-4': 'queued in acme/web\'s standing batch' } });
+  t('DS-1996 AC4 AC5 AC6 a design item goes once its ticket is Done, has its design or "No UI.", or is another repo\'s; one still waiting, one Jira cannot be read for and another step\'s ask stay',
+    open(S), [ids['SV-6'], ids['SV-7'], other]);
+  t('DS-1996 the pass says why each went', lines, [['SV-1', 'is Done'], ['SV-2', 'has its design'], ['SV-3', 'has its design'], ['SV-4', 'is queued in acme/web\'s standing batch'], ['SV-5', 'is not this repo\'s work']]
+    .map(([k, why]) => `free slot: needs-you: ask ${ids[k]} dropped, as ${k} ${why}`));
+  t('DS-1996 inside the interval nothing is read again', [settle(S, { ...tickets, 'SV-6': done }, { at: now + CANDIDATES_EVERY_MS - 1 }), open(S).length], [[], 3]);
+  settle(S, { ...tickets, 'SV-6': done }, { at: now + CANDIDATES_EVERY_MS });
+  t('DS-1996 after it, the next run does', open(S), [ids['SV-7'], other]);
+
+  const wait = (W, names) => addAsk(W, ownWaitText(names, { proposeOn: false }), now, { until: names, settles: 'admit' }).id;
+  const four = ['SV-1', 'SV-2', 'SV-3', 'SV-4'];
+  const all = Object.fromEntries(four.map((k) => [k, ticket()]));
+  const W = scratch('slot-asks-wait-');
+  const id = wait(W, four);
+  settle(W, all, { queued: ['SV-1', 'SV-2', 'SV-3'] });
+  t('DS-1996 AC8 a waiting item with three of its four tickets in a batch names only the fourth, under its id', readAsks(W).map((a) => [a.id, a.text, a.until]), [[id, ownWaitText(['SV-4'], { proposeOn: false }), ['SV-4']]]);
+  settle(W, all, { admits: true, at: now + CANDIDATES_EVERY_MS });
+  t('DS-1996 AC7 with both rows on it goes', open(W), []);
+  const X = scratch('slot-asks-unread-');
+  wait(X, four);
+  design(X, 'SV-1');
+  t('DS-1996 AC10 with Jira unread nothing is taken off, whatever else has changed', [settle(X, {}, { queued: four, admits: true }), open(X).length, readAsks(X)[0].until], [[], 2, four]);
+
+  // A row turned off again after both were on times and asks afresh, since the item was taken off.
+  const R = scratch('slot-asks-rows-');
+  const says = (at, admits) => ownWaitLines({ state: R, own: ['SV-1'], now: at, admits, proposeOn: true }).length;
+  const step = OWN_GAP_MS / 2;
+  let at = now;
+  const day = () => { let n = 0; for (const end = at + OWN_WAIT_MS; at <= end; at += step) n += says(at, false); return n; };
+  const first = day();
+  says(at, true);
+  at += step;
+  t('DS-1996 AC7 a row turned off again asks once more after a day', [first, day()], [1, 1]);
+
+  // The pass's one step for both: the old item goes, then the ticket still waiting a day is asked for.
+  const P = scratch('slot-asks-step-');
+  slotLines({ state: P, now, ownOnly: true, list: () => ({ lines: [], result: { ok: true, offered: [{ key: 'SV-6', own: true }] } }) });
+  const old = wait(P, ['SV-1']);
+  writeFileSync(join(P, 'own-waiting.json'), JSON.stringify({ seen: new Date(now).toISOString(), since: { 'SV-6': new Date(now - OWN_WAIT_MS).toISOString() } }));
+  const both = (o) => slotAskLines({ state: P, now, reads: { description: (k) => tickets[k], queued: () => new Set(), placement: () => null }, ...o });
+  t('DS-1996 a dry pass changes neither', [both({ dry: true, proposeOn: false }), open(P)], [[], [old]]);
+  t('DS-1996 the pass takes off the item whose reason has gone, then asks for the one still waiting', [both({ proposeOn: false }), readAsks(P).map((a) => a.until)],
+    [[`free slot: needs-you: ask ${old} dropped, as SV-1 is Done`, 'free slot: needs-you: SV-6 listed for over 24 hours with nothing to admit it'], [['SV-6']]]);
+  t('DS-1996 AC7 with both rows on, the pass leaves no waiting item', [both({ proposeOn: true, admits: true, now: now + CANDIDATES_EVERY_MS }).length, open(P)], [1, []]);
+}
+
+// A design-link item the person closed is not asked again until its ticket is edited.
+{
+  const T0 = Date.parse('2026-12-20T12:00:00Z');
+  const DAY = ADMIT_RETRY_MS + CANDIDATES_EVERY_MS;
+  const iso = (ms) => new Date(ms).toISOString();
+  const run = (S, at, updated, summary = 'Show the bio') => admitRun({ state: S, base: 'main', now: at, on: true, deadline: null, checks: { landed: () => true, elsewhere: () => null }, admit: () => ({ admitted: false }),
+    list: () => ({ result: { ok: true, offered: [{ key: 'SV-1', summary, updated: iso(updated), own: true, flags: [NO_DESIGN], overlap: [], blockers: [] }] } }),
+    design: defaultDesign(S, at, { tracker: { project: 'SV' }, domainField: null, who: 'the designer', reads: { description: () => ({ ok: true, text: 'h2. Acceptance criteria\n* Given x, when y, then z', fields: {} }), search: () => ({ ok: true, issues: [] }) } }) });
+  const asks = (S) => readAsks(S).length;
+  const edit = T0 - DAY;
+
+  const S = scratch('design-held-done-');
+  run(S, T0, edit);
+  t('DS-1996 AC9 it is asked for once', asks(S), 1);
+  // A comment left before a plain done edits the ticket too, and is no reason to ask again.
+  removeAsk(S, readAsks(S)[0].id);
+  const lines = run(S, T0 + DAY, T0 + 1000);
+  t('DS-1996 AC9 closed with a plain done, it is not asked again', [asks(S), lines[0].includes('its needs-you item was closed, so it is not asked for again until the ticket is edited')], [0, true]);
+  run(S, T0 + 2 * DAY, T0 + 1000);
+  t('DS-1996 AC9 nor by any later run', asks(S), 0);
+  run(S, T0 + 3 * DAY, T0 + 2 * DAY + 1000);
+  t('DS-1996 AC9 the ticket edited, it is asked for again', asks(S), 1);
+  removeAsk(S, readAsks(S)[0].id);
+  run(S, T0 + 4 * DAY, T0 + 2 * DAY + 1000);
+  t('DS-1996 AC9 and closed again, held again', asks(S), 0);
+
+  const A = scratch('design-held-answer-');
+  run(A, T0, edit);
+  answerAsk(A, readAsks(A)[0].id, { chose: 'no design needed', at: T0 + 5000 });
+  run(A, T0 + DAY, T0 + 1000);
+  t('DS-1996 AC9 answered, with no edit since the answer, it is not asked again', asks(A), 0);
+  run(A, T0 + 2 * DAY, T0 + DAY + 1000);
+  t('DS-1996 AC9 edited after it, it is', asks(A), 1);
+
+  const O = scratch('design-held-old-');
+  addAsk(O, designAskText({ key: 'SV-1', summary: 'Show the bio' }, 'the designer'), T0 - DAY, { until: ['SV-1'], settles: 'admit' });
+  answerAsk(O, readAsks(O)[0].id, { chose: 'none', at: T0 - 1000 });
+  run(O, T0, edit);
+  t('DS-1996 AC9 one answered before the step kept a record is held too', asks(O), 0);
+
+  const N = scratch('design-reworded-');
+  run(N, T0, edit);
+  const id = readAsks(N)[0].id;
+  run(N, T0 + DAY, T0 + 1000, 'Show the full bio');
+  t('DS-1996 one still open takes the new words rather than a second item', readAsks(N).map((a) => [a.id, a.text.startsWith('SV-1 (Show the full bio) ')]), [[id, true]]);
 }
 
 process.exit(fails ? 1 : 0);
