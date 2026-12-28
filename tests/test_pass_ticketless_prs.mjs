@@ -1,6 +1,8 @@
 // suite: pass phase: ticketless PRs (the open PRs a desk session opened that no ticket owns)
 // layer: L1
 import { decideTicketless, ticketlessPrs, ownerOf, repoOwners, waitingOn, DESK_PR_FENCE } from '../desk/bin/pass/ticketless-prs.mjs';
+import { checksState, holdAt, housekeepingChecks, withHousekeeping } from '../desk/bin/pass/housekeeping-checks.mjs';
+import { housekeepingKind } from '../desk/bin/housekeeping.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -116,6 +118,52 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   t('DS-1154 a queue unread with nothing recorded: nothing is listed', j(decideTicketless(snap({ ownersUnread: true }))), '[]');
   t('DS-1154 a queue unread: a recorded PR that closed still leaves the record',
     j(decideTicketless(snap({ ownersUnread: true, prs: [], recorded: rec }))), j([{ type: 'set-batch', fields: ['ticketless_prs=null'] }]));
+}
+
+// ---- the PRs desk opened for its own housekeeping are recorded with their head and checks
+{
+  const [A, B] = ['a'.repeat(40), 'b'.repeat(40)];
+  const move = pr(30, { headRefName: 'desk-design-migrate/main', headRefOid: A });
+  t('DS-2018 the two kinds are told by their branch, and no other PR is one',
+    j(['desk-design-migrate/feat/x', 'chore/desk-templates-2026-12-27', 'desk-templates-2026-12-27', 'fix/desk-templates', 'chore/desk-templates-2026-12-27-b', null].map(housekeepingKind)),
+    '["designs","templates","templates",null,null,null]');
+  const check = (name, conclusion, status = 'COMPLETED') => ({ __typename: 'CheckRun', name, status, conclusion });
+  const lists = { required: ['tests'], advisory: ['lint'], extra: [] };
+  t('DS-2018 AC1 checks read as green, red naming the check, or waiting', j([[check('tests', 'SUCCESS'), check('lint', 'FAILURE')], [check('tests', 'FAILURE')], [check('tests', null, 'QUEUED')], [check('tests', 'SKIPPED')], []].map((r) => checksState(r, lists))),
+    j([{ state: 'green', why: [] }, { state: 'red', why: ['"tests" failure'] }, { state: 'waiting', why: ['required check "tests" is queued', 'no check has completed with success'] },
+      { state: 'waiting', why: ['every check was skipped, as CI does on a draft'] }, { state: 'waiting', why: ['required check "tests" has not reported', 'no check has completed with success'] }]));
+  const asked = [];
+  const run = (args) => { asked.push(args); return { ok: true, out: JSON.stringify({ data: { repository: { p30: { number: 30, headRefOid: B, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [check('tests', 'SUCCESS')] } } } }] } } } } }) }; };
+  const states = housekeepingChecks([...PRS, move], 'acme/w', lists, run);
+  t('DS-2018 they are read in one call, for the housekeeping PRs alone', `${asked.length} ${/p30:/.test(asked[0].join(' '))} ${/p10:/.test(asked[0].join(' '))}`, '1 true false');
+  t('DS-2018 with no housekeeping PR nothing is asked', `${housekeepingChecks(PRS, 'acme/w', lists, run).size} ${asked.length}`, '0 1');
+  const heldReads = [], rows = [['scripts/**: a person checks it'], 'no'];
+  const heldAt = (n) => { heldReads.push(n); return { head: B, base: 'main', holds: [{ glob: 'scripts/**', why: 'a person checks it', files: ['scripts/x'] }] }; };
+  const reads = { run, rows, heldAt, approvals: () => ({ 30: { head: A, target: 'main' } }) };
+  const whole = snap({ prs: [...PRS, move] }), withStates = withHousekeeping(whole, 'acme/w', lists, reads);
+  const held = withStates.states.get(30).hold;
+  t('DS-2018 the snapshot keeps its fields and gains the housekeeping PRs\' states', `${j([...withStates.states].map(([n, { hold, ...x }]) => [n, x]))} ${withStates.prs === whole.prs} ${asked.length}`, `${j([...states])} true 2`);
+  t('DS-2018 each with the merge holds it is under, from the first pass that reads it', `${held.why} ${heldReads.join()}`, 'a person checks it (scripts/**) 30');
+  const recorded = ticketlessPrs(withStates).filter((p) => p.pr === 30);
+  t('DS-2018 the record keeps the hold', j(recorded[0].hold), j(held));
+  t('DS-2018 which is not read again at the same head under the same rows', `${withHousekeeping({ ...whole, recorded }, 'acme/w', lists, reads).states.get(30).hold === recorded[0].hold} ${heldReads.length}`, 'true 1');
+  const none = holdAt(30, B, held, [[], 'no'], () => ({ head: B, holds: [] }));
+  t('DS-2018 a changed row reads it again, and one under none is recorded so, with no reason', `${none !== null} ${none.why} ${none.at !== held.at}`, 'true null true');
+  t('DS-2018 one unread or read at another head has no hold', j([holdAt(30, B, null, rows, () => null), holdAt(30, A, held, rows, heldAt)]), '[null,null]');
+  const carries = (more) => decideTicketless({ ...withStates, recorded, ...more }).filter((a) => a.type === 'carry');
+  t('DS-2018 AC5 an approval at another head is asked to carry to the new one, before the head is recorded',
+    j([carries(), decideTicketless(withStates)[0].type]), j([[{ type: 'carry', pr: 30, head: B, target: 'main' }], 'carry']));
+  t('DS-2018 none is asked at the head approved or one carried to, into another target, with none approved or on a dry run',
+    [{ approvals: { 30: { head: B, target: 'main' } } }, { approvals: { 30: { head: A, target: 'main', carried: [B] } } },{ approvals: { 30: { head: A, target: 'feat/x' } } }, { approvals: {} }, { dry: true }].map((m) => carries(m).length).join(), '0,0,0,0,0');
+  const owned = withHousekeeping({ ...whole, heads: [move.headRefName] }, 'acme/w', lists, reads);
+  t('DS-2018 one a batch owns is not read', `${owned.states.size} ${asked.length}`, '0 3');
+  t('DS-2018 with the open PRs unread there are none', `${withHousekeeping(snap({ prs: null }), 'acme/w', lists, reads).states.size} ${asked.length}`, '0 3');
+  const rec = ticketlessPrs(snap({ prs: [move], states }))[0];
+  t('DS-2018 the record holds the head its checks were read at', j([rec.head, rec.checks]), j([B, { state: 'green', why: [] }]));
+  t('DS-2018 checks unread keep those recorded at the same head', j(ticketlessPrs(snap({ prs: [{ ...move, headRefOid: B }], recorded: [rec] }))[0].checks), j({ state: 'green', why: [] }));
+  t('DS-2018 and none at another head', j([ticketlessPrs(snap({ prs: [move], recorded: [rec] }))[0]].map((p) => [p.head, 'checks' in p])), j([[A, false]]));
+  t('DS-2018 the report line says needs-you lists it with the others', decideTicketless(snap({ prs: [move], states })).at(-1).line,
+    "PR #30 (desk-design-migrate/main) into main is desk's own housekeeping and no ticket owns it: needs-you lists it with every other one, for one approval");
 }
 
 // ---- repoOwners: the tickets and bases of every batch, as the pass and the merge driver's light loop read them
