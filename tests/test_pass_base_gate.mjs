@@ -3,6 +3,8 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { readFileSync } from 'node:fs';
 import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks, recordSpell, spellGreenAfter, keepsBaseRed } from '../desk/bin/pass/base-gate.mjs';
+import { stampHolds } from '../desk/bin/base-red-spells.mjs';
+import { repairHold, repairPause } from '../desk/bin/pass/repair-holds.mjs';
 import { scratch } from './scratch.mjs';
 import { normaliseRollup, parseStateChecks } from '../desk/bin/gate.mjs';
 import { batchLine } from '../desk/bin/base-red.mjs';
@@ -395,6 +397,64 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
     j([keepsBaseRed(['base_red=null'], { spellFailed: true }), keepsBaseRed(rep, { spellFailed: true }), keepsBaseRed(['base_red=null']), keepsBaseRed(rep)]), j([true, true, false, false]));
   t('DS-1659 AC3 a cap ask not taken off keeps it from being cleared, not from being replaced',
     j([keepsBaseRed(['base_red=null'], { capDropFailed: true }), keepsBaseRed(rep, { capDropFailed: true })]), j([true, false]));
+
+  // DS-2074: what held the repair, and the time at a usage limit, on the spell's line.
+  const KEY = 'base-red-main-20261118113000';
+  const row = (fields = {}) => ({ key: KEY, added_at: minsOn(1), state: 'triaged', ...fields });
+  const read = (fields) => repairHold({ repair: { key: KEY, state: 'triaged' }, now: Date.parse(minsOn(60)), ...fields });
+  const startHold = read({ rows: [row()], start: { key: KEY, why: 'the maintenance window holds every spawn' } });
+  t('DS-2074 AC1 a repair waiting to start is held on its start, by what held it', j(startHold), j({ key: KEY, step: 'start', why: 'the maintenance window holds every spawn' }));
+  t('DS-2074 AC1 with no repair admitted, the pass\'s own word on it is the hold',
+    j([read({ repair: { key: KEY, first: 'its failed run is being re-run first' } })?.why, read({ repair: { off: 'config §3 batch-base-push is "no"' } })?.why]),
+    j(['its failed run is being re-run first', 'config §3 batch-base-push is "no"']));
+  t('DS-2074 AC1 a repair being worked, or merged, is held by nothing', j([read({ rows: [row({ state: 'running' })] }), read({ rows: [row({ state: 'done', result: { pr: 901 }, merged_at: minsOn(50) })] })]), '[null,null]');
+  t('DS-2074 AC1 a parked, failed or limit-paused one is held by that',
+    j([row({ state: 'parked', park: { question: 'which one?' } }), row({ state: 'failed', failed: { why: 'preflight failed' } }), row({ state: 'running', usage_paused: { type: 'five_hour' } })].map((r) => read({ repair: { key: KEY, state: r.state }, rows: [r] })?.why)),
+    j(['it is parked: which one?', 'it failed: preflight failed', 'its worker is paused at a usage limit']));
+  const pr = row({ state: 'done', result: { pr: 901 }, pr_status: { pr: 901, isDraft: false } });
+  const said = (line, at = minsOn(58)) => ({ 901: { at: Date.parse(at), lines: [line], prev: [] } });
+  const mergeHold = read({ rows: [pr], said: said('#901 HELD: merges paused') });
+  t('DS-2074 AC2 a ready repair PR not merged is held by the merge driver\'s last word on it', j(mergeHold), j({ key: KEY, step: 'merge', why: 'the merge driver: #901 HELD: merges paused' }));
+  t('DS-2074 AC2 a driver that has said nothing of it lately is named as that',
+    j([read({ rows: [pr], said: said('#901 HELD: merges paused', minsOn(20)) })?.why, read({ rows: [pr] })?.why]), j([`the merge driver has said nothing of PR #901 since ${minsOn(20)}`, 'the merge driver has said nothing of PR #901']));
+  t('DS-2074 AC2 a draft is held by why it stays one', read({ rows: [{ ...pr, pr_status: { pr: 901, isDraft: true }, undraft: { call: 'person', why: 'its review verdict is not clean (partial=1)' } }] })?.why,
+    'PR #901 is a draft: its review verdict is not clean (partial=1)');
+  t('DS-2074 AC2 one the driver has just merged is held by nothing', read({ rows: [pr], said: said('#901 MERGED (x)') }), null);
+
+  const step = (recorded, at, fields = {}) => recordOf(decide({ recorded, at: minsOn(at), repair: KEY, ...fields })) ?? recorded;
+  const h1 = step(null, 5, { repairRows: [row()], hold: startHold });
+  t('DS-2074 AC1 the same hold on the next pass writes nothing', j(decide({ recorded: h1, at: minsOn(15), repair: KEY, repairRows: [row()], hold: startHold })), '[]');
+  const h2 = step(h1, 50, { repairRows: [row({ spawned_at: minsOn(45), state: 'running' })] });
+  const done = (f = {}) => [{ ...pr, spawned_at: minsOn(45), ...f }];
+  const h3 = step(h2, 70, { repairRows: done(), hold: mergeHold });
+  const heldEnd = decide({ recorded: h3, red: null, line: null, at: minsOn(160), repairRows: done({ merged_at: minsOn(130) }) }).find((a) => a.type === 'spell');
+  t('DS-2074 AC1 AC2 the spell\'s line names each hold, its start ended by the spawn and its merge by the merge', j(heldEnd?.line.holds),
+    j([{ ...startHold, from: minsOn(5), to: minsOn(45), minutes: 40 }, { ...mergeHold, from: minsOn(70), to: minsOn(130), minutes: 60 }]));
+  t('DS-2074 AC2 and its report line names the longest', /; longest hold, on its repair's merge, 60m: the merge driver: #901 HELD: merges paused$/.test(heldEnd?.words ?? ''), true);
+  t('DS-2074 a spell with no hold and no pause has neither on its line', j([sp.line.holds, sp.line.pauses, sp.line.paused_minutes]), j([undefined, undefined, undefined].map((x) => x ?? null)));
+
+  const secs = (m) => Date.parse(minsOn(m)) / 1000;
+  t('DS-2074 AC3 the batch\'s own usage hold is the pause, unless new work moved off it and the repair has started',
+    j([repairPause({ hold: { since: minsOn(-20), resets_at: secs(60) } }), repairPause({ hold: { since: null }, moved: true }), repairPause({ hold: {}, moved: true, waiting: true }), repairPause({ row: { usage_paused: { resets_at: secs(60) } } }), repairPause({})]),
+    j([{ since: minsOn(-20), until: minsOn(60) }, null, { since: null, until: null }, { since: null, until: minsOn(60) }, null]));
+  const p1 = step(null, 5, { pause: { since: minsOn(-20), until: minsOn(60) } });
+  const p2 = step(p1, 65), p3 = step(p2, 100, { pause: { since: minsOn(90), until: minsOn(400) } });
+  const pausedEnd = decide({ recorded: p3, red: null, line: null, at: minsOn(120), pause: { since: minsOn(90), until: minsOn(400) } }).find((a) => a.type === 'spell');
+  t('DS-2074 AC3 a spell across two pauses records both, from no earlier than its start to the reset or the green, and their minutes',
+    j([pausedEnd?.line.pauses, pausedEnd?.line.paused_minutes]), j([[{ from: SINCE, to: minsOn(60) }, { from: minsOn(90), to: minsOn(120) }], 90]));
+  t('DS-2074 AC3 and says so in the report', /; 1\.5h of it at a usage limit$/.test(pausedEnd?.words ?? ''), true);
+  // A line cut back to an earlier green keeps only the holds and pauses before it, and one with a hold is the fuller.
+  const HD = scratch('base-red-spells-holds-'), bare = { ...heldEnd.line };
+  delete bare.holds;
+  recordSpell(HD, bare);
+  t('DS-2074 of two batches\' lines with the same phases, the one naming the holds is kept', recordSpell(HD, heldEnd.line).kept, 'replaced');
+  recordSpell(HD, { ...pausedEnd.line, detected: minsOn(100), green: minsOn(170) });
+  t('DS-2074 a line cut back to the next spell\'s start cuts its holds there',
+    j(readFileSync(`${HD}/base-red-spells.jsonl`, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.detected === SINCE)?.holds?.map((h) => [h.step, h.to, h.minutes])),
+    j([['start', minsOn(45), 40], ['merge', minsOn(100), 30]]));
+  const many = Array.from({ length: 30 }, (_, k) => k).reduce((hs, k) => stampHolds(hs, { key: KEY, step: 'merge', why: `w${k}` }, minsOn(k * 2)), null);
+  t('DS-2074 the record keeps a bounded number of holds, the open one among them', j([many.length, many.at(-1).why, many.at(-1).to]), j([20, 'w29', null]));
+
   // Twelve passes writing the one file at once start processes, so that case is in test_base_red.mjs (L2).
   t('AC4 a stale driver record keeps the batch\'s as it is', j(decide({ recorded: esc, red: null, known: false, line: null })), '[]');
   t('no red base and none recorded: nothing', j(decide({ red: null, line: null })), '[]');

@@ -930,6 +930,10 @@ import {
   withFlakyNote,
 } from './pass/repair-flaky.mjs';
 import {
+  repairHold,
+  repairPause,
+} from './pass/repair-holds.mjs';
+import {
   noteFlakyPr,
   noteFlakyTicket,
   supersededRead,
@@ -7704,7 +7708,8 @@ const REPAIR_WAIT = (() => {
   if (!BASE_RED) return null;
   const t = Object.values(fresh.tickets).find((x) => isBaseRedRepair(x) && ['queued', 'triaged'].includes(x.state) && !runningKeys.has(x.key));
   if (!t) return null;
-  const why = REPAIR_HELD.get(t.key)
+  // A start the loop gave it that did not run (a limit, the memory share, a refused login) says why itself.
+  const why = REPAIR_HELD.get(t.key) ?? CTX.turnedBack[t.key] ?? DEC.startLost(t)
     ?? (softStop && spawnable.includes(t) ? 'the pass ran out of time before it reached it' : null)
     ?? (t.state === 'queued' ? 'it is queued, not yet admitted' : null)
     ?? ((t.open_questions ?? 0) > 0 ? `it has ${t.open_questions} open question(s)` : null)
@@ -10053,16 +10058,22 @@ let baseRedNotice = null;
 let capDropFailed = false, spellFailed = false;
 {
   const kept = readBaseRed(STATE);
+  const repairStands = (qx) => {
+    const rows = Object.values(everyTicket(qx)).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH));
+    return { repairRows: rows, hold: BASE_RED ? repairHold({ repair: baseRedRepair, rows, start: REPAIR_WAIT, said: driverSaid(DRIVER_DIR), now: Date.parse(PASS_AT) }) : null,
+      pause: repairPause({ hold: USAGE_HOLD || usageStop ? qx.usage_hold ?? {} : null, moved: !!CHAIN, waiting: !!REPAIR_WAIT, row: rows.find((x) => x.usage_paused && !x.merged_at) }) };
+  };
   runPhase({
     name: 'red base',
     snapshot: () => ({
-      recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
+      ...repairStands(queue()),
+      recorded: queue().base_red ?? null, red: BASE_RED, known:!!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
       liveRepair: !!BASE_RED && baseRedLive(),
       capAsks: capAsksOf(queue().tickets, readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH))),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
-      repairStart: REPAIR_WAIT, repairRows: Object.values(everyTicket(queue())).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH)),
+      repairStart: REPAIR_WAIT,
       at: PASS_AT, dry: DRY, greenRead: BASE_RED ? spellGreenAfter(E.repoStateOf(STATE), BASE_RED.branch, BASE_RED.since, PASS_AT) : null, readNow: BASE_NOW?.state ?? null,
     }),
     decide: decideBaseRed,
