@@ -65,6 +65,11 @@
 //                                             rereview-seats lever (rereview-seats.mjs): its arm, the
 //                                             seats to run, those in shadow, those skipped, and on a
 //                                             comparison round the smaller panel; exit 2 on bad args
+//   node desk-env.mjs light-seats --ticket <KEY> --round <n> --panel <role,…> --key <sha> --refuter <vendor>
+//                                             print which of desk-review's simplicity and tests reviewers
+//                                             the round runs on Sonnet, or on both models, under the
+//                                             finder-model lever's sonnet-light value, and why any does
+//                                             not (light-reviewers.mjs); exit 2 on bad args
 //   node desk-env.mjs budget worker|batch     print USD or none; exit 4 if malformed
 //   node desk-env.mjs config                  print what every get (but default-branch), list, perm,
 //                                             perm-or-unset and budget prints, as shell assignments for
@@ -480,6 +485,7 @@ import {
   readFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 
 // What `get`, `list`, `perm`, `perm-or-unset` and `budget` print for one id, or null where they exit
 // 3. The CLI cases print it and `config` snapshots it, so desk-env.sh's readers answer as they do.
@@ -1830,6 +1836,21 @@ try {
       if (args.includes('--json')) { console.log(JSON.stringify({ flows: rows, findings: added.map((f) => f.id) }, null, 2)); break; }
       for (const l of P.reportLines(rows)) console.log(l);
       if (args.includes('--findings')) console.log(`${added.length} finding(s) added to ${stateDir()}/findings.jsonl`);
+      break;
+    }
+    case 'light-seats': {
+      // Which of the simplicity and tests reviewers this round runs on Sonnet, under the finder-model
+      // lever's sonnet-light value (light-reviewers.mjs).
+      const options = Object.fromEntries(['ticket', 'round', 'panel', 'key', 'refuter'].map((k) => [k, { type: 'string' }]));
+      let opt = {};
+      try { opt = parseArgs({ args, options }).values; } catch { /* the usage below */ }
+      const panel = opt.panel?.match(/[^\s,]+/g);
+      if (!panel || !/^[1-9]\d*$/.test(opt.round) || !Object.keys(options).every((k) => opt[k])) {
+        console.error('usage: desk-env light-seats --ticket <KEY> --round <n> --panel <role,…> --key <reviewed sha> --refuter <vendor>');
+        process.exit(2);
+      }
+      const { lightSeats } = await import('./light-reviewers.mjs');
+      console.log((await lightSeats({ ...opt, panel })).join('\n'));
       break;
     }
     // lever-part: seats start

@@ -274,6 +274,24 @@ ticket's finders on the row's `finder=` instead, named by the queue's `finder_fa
 `runs.jsonl` line, and the ticket is left out of the lever's evidence. A ticket pinned while the lever
 had two arms (on, with no model) reads as `sonnet`, which its on arm meant then.
 
+The same lever's `sonnet-light` value moves the simplicity and tests reviewers alone, to Sonnet
+(`light-reviewers.mjs`). It is drawn only where the levers row names it
+(`trial:finder-model=sonnet-light`), never by a bare `trial:finder-model` and never by hand, and it is
+refused, with why on the ticket's assign event and on the Levers page, until each of these holds:
+
+- a reviewer's replay on Opus and Sonnet passed, recorded with `levers.mjs replay <repo> <results.json>`
+  (`evals/finders/README.md`);
+- Ben approved it after that, with `levers.mjs approve <repo> finder-model sonnet-light`;
+- no other trial that changes how a review runs is live in the repo (`codex`, `review-reuse`,
+  `rereview-seats`).
+
+Each review round then checks again (`desk-env light-seats`): a reviewer moves only while its
+instructions, its effort and the round's refuter are the ones it was replayed with. The replay's refuter
+is Claude, so a round whose findings Codex refutes moves neither reviewer. One round in five runs each on
+both models. A P0 or P1 only the Opus run confirms blocks the PR as any finding does, the pass reverts
+the lever, and every later round, of tickets already on it too, runs on the usual models until Ben
+approves again.
+
 The `worker-model` lever trials the worker's own model the same way: a ticket drawn on for it runs
 every start on its model (`sonnet`) in place of the standard and high models, its Stage 7 text model
 and finder model left as the row sets them. A model the CLI cannot start on fails the preflight's
