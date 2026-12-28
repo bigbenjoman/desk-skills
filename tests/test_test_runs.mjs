@@ -164,7 +164,7 @@ await thirdDone;
   const hold = spawn('bash', [script, 'test', '--', 'sh', '-c', `: > "${started}"; ${until(go)}`], { cwd: app, env: e(null), stdio: 'ignore' });
   const held = new Promise((res) => hold.on('exit', res));
   waitFor(() => existsSync(started), 'the holder to start');
-  const line = { kind: 'gave-up', cls: 'test', ticket: 'S-1', repo: 'o__r', worktree: top, dir: '.', commit: head, clean: true };
+  const line = { kind: 'gave-up', cls: 'test', ticket: 'S-1', repo: 'o__r', worktree: top, dir: '.', commit: head };
   t('AC1 a test run that gave up is kept with its ticket, commit, suites and time', [run('S-1', ['test', '--timeout', '1', '--', 'bash', 'tests/run.sh', 'test_a.mjs', 'test_b.sh']), rows('S-1'),
     Math.abs(Date.now() - Date.parse(readSkips(skipLeases)[0]?.at)) < MIN], [75, [{ ...line, suites: ['test_a.mjs', 'test_b.sh'], cmd: 'bash tests/run.sh', full: false }], true]);
   t('AC1 a typecheck that gave up is kept as one', [run('S-2', ['tsc', '--timeout', '1', '--', 'true']), rows('S-2').map((x) => [x.kind, x.cls])], [75, [['gave-up', 'tsc']]]);
@@ -200,8 +200,9 @@ await thirdDone;
   TR.queued({ pid: 4, cls: 'test', ticket: 'Q-4', run: what, now: T0, dir });
   TR.closed({ wrapper: 4, outcome: 'gave-up', keepsPlace: true, now: T0, dir });
   t('one that keeps its place for its ticket\'s resume is not kept', readSkips(dir).some((x) => x.ticket === 'Q-4'), false);
-  logClosed({ ticket: 'Q-5', run: what, cls: 'test', outcome: 'gave-up' }, { now: Date.parse('2027-05-01T00:00:00Z'), dir });
-  t('a new month\'s file drops those over four months old', readdirSync(join(dir, 'test-skips')), ['2027-05.jsonl']);
+  const later = T0 + 160 * 24 * 60 * MIN;
+  logClosed({ ticket: 'Q-5', run: what, cls: 'test', outcome: 'gave-up' }, { now: later, dir });
+  t('a new month\'s file drops those over four months old', readdirSync(join(dir, 'test-skips')), [`${iso(later).slice(0, 7)}.jsonl`]);
 
   const g = (suites, o = {}) => ({ dir: '.', cmd: 'run', suites, ...o });
   t('a give-up is made good by its suites run by name, together or apart, or by a run of the same command or of every suite, in its directory',

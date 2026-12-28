@@ -9,8 +9,8 @@
 //            the ticket's resume (with-lock.sh exit 76).
 //   ran      a test or light run whose command finished, exit 0 or 1 (a killed run finished nothing).
 // A line: { at, kind, cls, repo (its slug), ticket, worktree, dir (the command's, from the worktree's
-// root), commit (HEAD as it started to wait, or for a run that ran as it started), clean (no tracked
-// file changed then), suites (the test files the command names, else the command itself), cmd (the
+// root), commit (HEAD as it started to wait, or for a run that ran as it started), clean (on a run that
+// ran: no tracked file was changed as it started), suites (the test files the command names, else the command itself), cmd (the
 // command without them or its worker caps), full (it is a §4 Unit tests item, so every suite) }.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
@@ -48,11 +48,13 @@ export function suitesOf(line, prefix = '', at = '') {
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
 // What the run of `line` in `cwd` tests, as a run record keeps it: the header's fields but at, kind, cls
 // and ticket. Null outside a git worktree, or in one with no commit.
-export function runOf(line, cwd = process.cwd()) {
+// `clean` is read only for a run that `starts`: git status is slow beside the rest, and a wait should not
+// start late for what a give-up never needs.
+export function runOf(line, { starts = false, cwd = process.cwd() } = {}) {
   try {
     const [worktree, prefix, commit] = git(cwd, 'rev-parse', '--show-toplevel', '--show-prefix', 'HEAD').split('\n');
     const dir = prefix.replace(/\/$/, '') || '.';
-    const clean = git(cwd, 'status', '--porcelain', '--untracked-files=no') === '';
+    const clean = starts ? { clean: git(cwd, 'status', '--porcelain', '--untracked-files=no') === '' } : {};
     let pre = '', items = [];
     try {
       pre = E.commandPrefix();
@@ -60,7 +62,7 @@ export function runOf(line, cwd = process.cwd()) {
     } catch { /* no config here: no run is known to be every suite */ }
     const what = suitesOf(line, pre, dir === '.' ? worktree : join(worktree, dir));
     const full = what.suites[0] === what.cmd && items.some((i) => (i.dir || '.') === dir && suitesOf(i.cmd, pre).cmd === what.cmd);
-    return { repo: E.repoSlug(), worktree, dir, commit, clean, ...what, full };
+    return { repo: E.repoSlug(), worktree, dir, commit, ...clean, ...what, full };
   } catch { return null; }
 }
 

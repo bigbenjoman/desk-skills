@@ -103,7 +103,7 @@ async function runRecord(lock, ws) {
     let start = null;
     try { start = (await import('./leases.mjs')).ledgerStarts([process.pid], E.psRows).get(process.pid) ?? null; } catch { /* unread */ }
     const ticket = process.env.DESK_EXIT_KEY || null;
-    const run = ticket ? (await import('./test-skips.mjs')).runOf(ws.join(' ')) : null;
+    const run = ticket ? (await import('./test-skips.mjs')).runOf(ws.join(' '), { starts: true }) : null;
     TR.running({ wrapper, pid: process.pid, start, cls, pool, ticket, worktree: process.cwd(), cmd: ws.join(' '), run, ms: TR.runMs(E.configValue) });
     return (code, secs) => { try { TR.closed({ wrapper, code, secs }); } catch { /* the record is a measurement */ } };
   } catch { return null; }
