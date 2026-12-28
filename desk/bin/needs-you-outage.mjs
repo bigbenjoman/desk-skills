@@ -15,6 +15,7 @@ import {
   heldByOutage,
   outageHoldAt,
 } from './fix-tries.mjs';
+import { failedLatest } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { standingDir } from './needs-you-shared.mjs';
 import { join } from 'node:path';
@@ -28,10 +29,20 @@ export const OUTAGE_HOLD = 'outage-hold';
 // config §3 lets the pass re-run none, or null with no state folder.
 export const outageHoldOf = (r) => (r.stateDir ? heldFile(['outage hold', r.stateDir], () => outageHoldAt(join(r.stateDir, OUTAGE_HOLD_FILE))) : null);
 
-// A PR red only on checks an outage holds while config §3 lets the pass re-run none (`ctx.outageHold`), as prNeed's `merging`: the row holds it, so it is no step of its own. Else null.
+// A PR red only on checks an outage holds while config §3 lets the pass re-run none (`ctx.outageHold`), as
+// prNeed's `merging`: the row holds it, so it is no step of its own. Else null.
 export function outageHeld(ctx, ps, red, merging) {
   const h = ctx.outageHold && heldByOutage(ctx.outageHold, ps?.pr, ps?.head, red);
   return h && { ...merging([`${h.names.join(', ')} red in a platform outage`, WARN], [' · held while config §3 lets desk re-run nothing, one item for the repo', null]), on: OUTAGE_HOLD, names: h.names, since: h.since };
+}
+
+// The same for ticket `t`'s draft, `red` the checks its undraft record says a code fix is wanted for. One red on
+// a cancelled or ended run is left to the person by the re-run row alone (undraft.mjs `held_by`), with no
+// such list, so its failed checks are read from the PR.
+export function outageHeldDraft(ctx, t, red, merging) {
+  const u = t.undraft, ps = prStatusOf(t);
+  const names = u?.call === 'checks' ? red : u?.call === 'person' && u.held_by === 'ci-rerun' ? failedLatest(ps?.checks ?? []).map((c) => c.name) : null;
+  return names?.length ? outageHeld(ctx, ps, names, merging) : null;
 }
 
 // What the hold keeps ticket `t` of batch `b`'s open PR on, as prNeed gives it, or null where it holds none of it.

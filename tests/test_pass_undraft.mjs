@@ -394,6 +394,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-2019 AC3 with §3 standing-undraft not yes it stays draft, and the line says the hold is over', `${j(acts(ask))} ${waits(ask)[0]}`,
     '[] A: HELD — PR #701 stays draft, and its hold is over: acme/web#9 merged. Undraft #701 to release it (gh pr ready 701 --repo o/r)');
   const closed = run(back(), { state: 'CLOSED' });
+  t('DS-2013 only a hold whose PR has merged is recorded as kept by that row', j([ask, open, closed].map((x) => recOf(x).held_by ?? null)), '["undraft",null,null]');
   t('DS-2019 AC4 closed without merging, it comes back to the person saying so', `${j(acts(closed))} ${/its hold is over: acme\/web#9 closed without merging/.test(waits(closed)[0])} ${seenOf(closed)?.state}`, '[] true CLOSED');
   const unread = run(back(), { error: 'gh pr view 9\nHTTP 502: Bad Gateway' });
   t('DS-2019 AC5 not readable, it stays held and the line says why', j([acts(unread), waits(unread), lines(unread).at(-1)]), j([[], [], 'A: HELD — PR #701 stays draft until acme/web#9 merges, which could not be read (HTTP 502: Bad Gateway)']));

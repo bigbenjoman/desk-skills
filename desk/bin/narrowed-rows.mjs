@@ -7,6 +7,7 @@ import { addAsk, readAsks, settleStanding } from './asks.mjs';
 import { prStatusOf, readQueueSeen } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import * as E from './desk-env.mjs';
+import { utcDay } from './desk-spend.mjs';
 import { OUTAGE_HOLD_FILE, outageHoldAt } from './fix-tries.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { CLASSES, answerOf } from './standing.mjs';
@@ -37,8 +38,9 @@ export function narrowedRows(config) {
 }
 
 // The class ticket `t`'s draft waits on, as the undraft record that left it to the person says (undraft.mjs
-// undraftCall `held_by`), or null. A record from before that was kept names none until the next pass writes it.
-const classHeld = (t) => (t.undraft?.call === 'person' ? t.undraft.held_by ?? null : null);
+// undraftCall `held_by`, or pass/undraft.mjs for a hold that is over), or null. A record from before that was
+// kept names none until the next pass writes it.
+const classHeld = (t) => (['person', 'held'].includes(t.undraft?.call) ? t.undraft.held_by ?? null : null);
 // What the repo's batches record as waiting on class `cls`: { prs, since }, `since` when the first of them began to.
 function waitingOn(cls, batches) {
   const prs = new Set(), since = [];
@@ -59,11 +61,10 @@ function waitingOn(cls, batches) {
   }
   return { prs: [...prs].sort((a, b) => a - b), since: since.filter(Boolean).sort()[0] ?? null };
 }
-const day = (at) => new Date(at).toISOString().split('T')[0];
 const olderSaid = (r) => `${andList(r.older)} ${r.older.length === 1 ? 'is' : 'are'} yes`;
 function stopped(r, batches) {
   const w = waitingOn(r.cls, batches), one = w.prs.length === 1;
-  const what = w.prs.length ? `, which ${andList(w.prs.map((n) => `#${n}`))} ${one ? 'waits' : 'wait'} on now${w.since ? `, ${one ? '' : 'the first '}since ${day(w.since)}` : ''}` : '';
+  const what = w.prs.length ? `, which ${andList(w.prs.map((n) => `#${n}`))} ${one ? 'waits' : 'wait'} on now${w.since ? `, ${one ? '' : 'the first '}since ${utcDay(w.since)}` : ''}` : '';
   return `${r.row} at no, though your ${olderSaid(r)}: it stopped desk ${DOES[r.cls]}${what}`;
 }
 
@@ -110,7 +111,7 @@ export function answerNarrowed({ slug, state, id, chose, by = null, now = Date.n
   const rows = narrowedRows(config).filter((r) => ask.rows.includes(r.row));
   for (const r of rows) {
     E.setConfigRow({ config, row: r.row, value: chose === 'restore' ? 'yes' : 'no',
-      note: `set ${day(now)} by you on needs-you: ${chose === 'restore' ? `restored, as ${olderSaid(r)}` : `kept at no, though ${olderSaid(r)}`}` });
+      note: `set ${utcDay(now)} by you on needs-you: ${chose === 'restore' ? `restored, as ${olderSaid(r)}` : `kept at no, though ${olderSaid(r)}`}` });
   }
   const left = ask.rows.filter((x) => !rows.some((r) => r.row === x));
   const wrote = rows.length ? `§3 ${andList(rows.map((r) => r.row))} ${rows.length === 1 ? 'is' : 'are'} ${chose === 'restore' ? 'now yes' : 'kept at no'}, noted as your answer` : 'no row was left to change';

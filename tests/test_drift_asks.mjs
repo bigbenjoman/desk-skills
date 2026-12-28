@@ -332,12 +332,14 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
     '281:undraft 282:upload 283:ci-rerun 284:undraft 285:- 286:upload 287:upload 288:ci-rerun 289:- 290:ci-rerun 291:ci-rerun 292:upload');
   t('DS-2013 a cancelled check whose reruns are spent waits on no row', draft(293, { checks: [check('tests', 'cancelled', '15')], cfg: { reruns: () => 2 } })[1].undraft.held_by, undefined);
   const queued = (list) => writeFileSync(E.batchPaths(slug).queue, JSON.stringify({ version: 1, batch: 'b', tickets: Object.fromEntries(list) }));
-  queued(drafts);
+  // Drafts the person held (DS-2019): one until a PR that has merged, which only the row keeps, and one still theirs.
+  const heldDraft = (pr, more) => { const [key, x] = draft(pr); return [key, { ...x, undraft: { call: 'held', why: 'put back to draft', pr, ...more } }]; };
+  queued([...drafts, heldDraft(294, { held_by: 'undraft' }), heldDraft(295, {})]);
   const before = readFileSync(path, 'utf8');
   const said = pass();
   const ask = open()[0] ?? {};
   t('DS-2013 AC1 one item for the repo lists every such row', `${open().length} ${JSON.stringify(ask.rows)} ${said.length}`, `1 ${JSON.stringify(['standing-undraft', 'standing-ci-rerun', 'standing-upload'])} 1`);
-  t('DS-2013 AC1 saying what each has stopped', [/standing-undraft at no, though your pr-ready is yes: it stopped desk taking reviewed PRs out of draft, which #281 and #284 wait on now;/, /standing-ci-rerun at no, though your ci-rerun is yes: it stopped desk re-running cancelled or flaky checks, which #277, #279, #283, #288, #290 and #291 wait on now, the first since 2026-12-15;/, /standing-upload at no, though your pr-images is yes: it stopped desk uploading screenshots to PRs, which #282, #287 and #292 wait on now\./].map((x) => x.test(ask.text)).join(), 'true,true,true');
+  t('DS-2013 AC1 saying what each has stopped', [/standing-undraft at no, though your pr-ready is yes: it stopped desk taking reviewed PRs out of draft, which #281, #284 and #294 wait on now;/, /standing-ci-rerun at no, though your ci-rerun is yes: it stopped desk re-running cancelled or flaky checks, which #277, #279, #283, #288, #290 and #291 wait on now, the first since 2026-12-15;/, /standing-upload at no, though your pr-images is yes: it stopped desk uploading screenshots to PRs, which #282, #287 and #292 wait on now\./].map((x) => x.test(ask.text)).join(), 'true,true,true');
   t('DS-2013 AC1 and it recommends restoring them, never by itself', `${ask.recommended} ${ask.options} ${!!ask.never_default} ${checkItem(ask).ok}`, 'restore restore,keep true true');
   t('DS-2013 AC4 a row the person set, one with no note and a production row are not listed', ['standing-base-push', 'standing-merge', 'standing-prod-deploy'].filter((k) => ask.text.includes(k)).join(), '');
   rmSync(join(S, 'outage-hold.json'));

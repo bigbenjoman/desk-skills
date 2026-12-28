@@ -253,7 +253,8 @@ export function* decideUndraft(snap) {
     let noteWait = null;
     // The PR its body says to merge first, which needs-you recommends a hold until.
     const first = hold && !until ? mergeFirstIn(v.body, { here: snap.repo, own: n, repos: reads.repos?.() ?? [] }) : null;
-    let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n, ...(first ? { first: refOf(first) } : {}) }
+    // `held_by`: a hold whose PR has merged is kept only by the undraft class's §3 row (cfg.holdRelease).
+    let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n, ...(first ? { first: refOf(first) } : {}), ...(until?.over === 'MERGED' ? { held_by: 'undraft' } : {}) }
       : asked ? { call: 'wait', why: `it was put back to draft${asked.by ? ` by ${asked.by}` : ''} with a reason, which a fix try carries out`, action: null, sha: head ?? null, carried_from: null, pr: n }
       : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, ...(c.act ? { act: c.act } : {}), ...(c.held_by ? { held_by: c.held_by } : {}), sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}), ...(c.offline ? { offline: c.offline } : {}),
         // The gate's code-red checks at a `checks` call, and the §4 State checks red beside them that a person

@@ -1265,7 +1265,7 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   if (u?.call === 'checks' && b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head && red?.length && red.every((n) => b.checks.includes(n))) {
     return merging(...baseRedRow(b.checks, ctx.base));
   }
-  const held = u?.call === 'checks' && red?.length ? OH.outageHeld(ctx, prStatusOf(t), red, merging) : null;
+  const held = OH.outageHeldDraft(ctx, t, red, merging);
   return held ?? needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
 

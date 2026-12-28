@@ -3099,15 +3099,16 @@ if (PART === 1) {
     'O-2': pr(279, [fail('Deploy preview', '12')]),
     'O-3': pr(280, [fail('Deploy preview', '13')], { undraft: { call: 'checks', act: 'checks', why: 'its checks are not green: "Deploy preview" failure', action: 'fix or re-run the checks on #280', failing: [{ name: 'Deploy preview' }] } }, { isDraft: true }),
     'O-4': pr(281, [fail('Deploy preview', '14'), fail('tests', '15')], { fix_tries: [{ kind: 'checks', try: 1, head: HEAD }, { kind: 'checks', try: 2, head: HEAD }] }),
+    'O-5': pr(282, [{ ...fail('Deploy preview', '16'), conclusion: 'cancelled' }], { undraft: { call: 'person', act: 'checks', held_by: 'ci-rerun', why: '"Deploy preview" was cancelled', action: 're-run the check on #282' } }, { isDraft: true }),
   } });
   const cfg = join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md');
   const row = (was, now) => writeFileSync(cfg, readFileSync(cfg, 'utf8').replace(`\`standing-ci-rerun\` | standing-ci-rerun | \`ask\` | ${was} |`, `\`standing-ci-rerun\` | standing-ci-rerun | \`ask\` | ${now} |`));
   const hold = (prs) => writeFileSync(join(state, 'outage-hold.json'), JSON.stringify({ 'Deploy preview': { line: 'x', text: 'x', prs, since: '2026-12-15T09:00:00.000Z', reruns: [], seen: prs.map((n) => ({ pr: n, head: HEAD, run: '1' })) } }));
-  hold([277, 279, 280, 281]);
+  hold([277, 279, 280, 281, 282]);
   const items = () => N.collect({ word: 'out2013' }).items;
   const held = () => items().filter((i) => i.kind === 'outage-hold');
-  t('DS-2013 AC6 the PRs held on it alone, one of them urgent and one a draft, are one item; one red on a check of its own too is its own', items().map((i) => i.t.key).sort().join(), 'O-4,outage-hold');
-  t('DS-2013 AC6 it names each PR and the row, and no line says the pass keeps re-running', `${['#277 (O-1)', '#279 (O-2)', '#280 (O-3)', 'since 2026-12-15', 'config §3 standing-ci-rerun is "no"'].every((x) => held()[0].need.includes(x))} ${items().some((i) => /keeps re-running|re-runs it/.test(i.need))}`, 'true false');
+  t('DS-2013 AC6 the PRs held on it alone, one of them urgent and two drafts, one red on a cancelled run, are one item; one red on a check of its own too is its own', items().map((i) => i.t.key).sort().join(), 'O-4,outage-hold');
+  t('DS-2013 AC6 it names each PR and the row, and no line says the pass keeps re-running', `${['#277 (O-1)', '#279 (O-2)', '#280 (O-3)', '#282 (O-5)', 'since 2026-12-15', 'config §3 standing-ci-rerun is "no"'].every((x) => held()[0].need.includes(x))} ${items().some((i) => /keeps re-running|re-runs it/.test(i.need))}`, 'true false');
   const batch = () => loadRepos(Date.now(), 'out2013').find((b) => b.q);
   t('DS-2013 desk-q counts it once', N.needsCount(batch()).shown, 2);
   const noted = N.record({ word: 'out2013', ticket: 'outage-hold', action: 'done' });
