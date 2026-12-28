@@ -1084,11 +1084,9 @@ function quotaPanel(repos, configRoot, now, inputs) {
     const accountOfLogin = inputs?.accountOfLogin ?? ((name) => { const l = logins.find((x) => x.name === name); return l ? loginAccount(l).key : null; });
     let requests = inputs?.requests ?? [], pending = inputs?.pending ?? 0;
     if (!inputs) {
-      const cache = readJsonOr(requestsCachePath(), { files: {} });
-      const save = (c) => read(() => writeJsonAtomic(requestsCachePath(), c));
-      const got = localRequests({ logins: logins.map((l) => ({ dir: l.dir, account: loginAccount(l).key })), from: now - CALIBRATION_DAYS * DAY_MS, worktrees: read(() => worktreeDirs(configRoot), []), cache, save, saveEveryMs: SPEND_SAVE_MS });
-      ({ requests, pending } = got);
-      save(cache);
+      const memo = logMemo(requestsCachePath(), 'files', { saveEveryMs: SPEND_SAVE_MS });
+      ({ requests, pending } = localRequests({ logins: logins.map((l) => ({ dir: l.dir, account: loginAccount(l).key })), from: now - CALIBRATION_DAYS * DAY_MS, worktrees: read(() => worktreeDirs(configRoot), []), memo }));
+      memo.save();
     }
     const shippedOf = inputs?.shipped ?? ((slug) => allBatches(slug).flatMap((b) => repoTickets(slug, [b]).map((t) => ({ ...t, band: sizeOf(b.state, t.key) }))));
     // Each shipped ticket once, by its latest merge, however many batches hold a copy of it, and no red base's repair.

@@ -11,6 +11,7 @@ Object.assign(process.env, { HOME: join(ROOT, 'home'), DESK_CONFIG_ROOT: join(RO
   DESK_USAGE_DIR: join(ROOT, 'usage'), DESK_COST_DIR: join(ROOT, 'costs'), DESK_LOCK_DIR: join(ROOT, 'locks') });
 for (const d of [join(ROOT, 'home', '.claude'), process.env.DESK_USAGE_DIR, process.env.DESK_COST_DIR, process.env.DESK_LOCK_DIR]) mkdirSync(d, { recursive: true });
 const Q = await import('../desk/bin/quota-per-ticket.mjs');
+const { logMemo } = await import('../desk/bin/log-fingerprints.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -178,21 +179,22 @@ t('else the newest fit on record', Q.accountWeights({ logins: { old: { fitted_at
   writeFileSync(join(proj, 'sess-h.jsonl'), jl([{ type: 'user', entrypoint: 'sdk-cli', cwd: '/x', message: { content: 'work' } }, req('r2', 2, 200)]));
   writeFileSync(join(proj, 'sess-h', 'subagents', 'agent-1.jsonl'), jl([{ ...req('r3', 3, 50), isSidechain: true }]));
   writeFileSync(join(proj, 'sess-p.jsonl'), jl([{ type: 'user', entrypoint: 'sdk-cli', cwd: '/x', message: { content: 'Reply with: ok' } }, req('r4', 4, 5)]));
-  const cache = { files: {} };
-  const got = Q.localRequests({ logins: [{ dir, account: A }], from: NOW - 2 * HOUR, cache });
+  const logins = [{ dir, account: A }], from = NOW - 2 * HOUR;
+  const store = (name, opts) => logMemo(join(ROOT, name), 'files', opts);
+  const memo = store('requests.json');
+  const got = Q.localRequests({ logins, from, memo });
+  memo.save();
   const by = (mode) => got.requests.filter((r) => r.mode === mode).reduce((n, r) => n + r.tokens.output, 0);
   t('interactive: one request, its largest output', by('interactive'), 300);
   t('headless: the session and its subagent, the probe left out', by('headless'), 250);
   t('every file read, none pending', j([got.files, got.pending]), j([4, 0]));
-  const again = Q.localRequests({ logins: [{ dir, account: A }], from: NOW - 2 * HOUR, cache, budgetMs: -1 });
-  t('an unchanged file comes from the cache', j([again.pending, again.requests.length]), j([0, got.requests.length]));
-  const cold = Q.localRequests({ logins: [{ dir, account: A }], from: NOW - 2 * HOUR, cache: { files: {} }, budgetMs: -1 });
+  const again = Q.localRequests({ logins, from, memo: store('requests.json'), budgetMs: -1 });
+  t('an unchanged file comes from the store', j([again.pending, j(again.requests)]), j([0, j(got.requests)]));
+  const cold = Q.localRequests({ logins, from, memo: store('none.json'), budgetMs: -1 });
   t('past the read budget, the rest is pending', cold.pending, 4);
-  // A clock 3 s on at each look, so a save comes due as the transcripts are read.
-  let tick = 0;
-  const saves = [];
-  Q.localRequests({ logins: [{ dir, account: A }], from: NOW - 2 * HOUR, cache: { files: { '/kept.jsonl': { mtimeMs: 1 } } }, clock: () => (tick += 3000), save: (c) => saves.push(Object.keys(c.files)) });
-  t('DS-2075 what is read is saved as it goes, the entries already kept with it', j([saves.length > 0, saves[0]?.length < 5, saves.every((f) => f.includes('/kept.jsonl'))]), j([true, true, true]));
+  // Never saved at its end, as a build stopped while reading is not.
+  Q.localRequests({ logins, from, memo: store('stopped.json', { saveEveryMs: -1 }) });
+  t('DS-2075 a build stopped after reading transcripts leaves them to the next', Q.localRequests({ logins, from, memo: store('stopped.json'), budgetMs: -1 }).pending, 0);
 }
 
 // AC8: desk-ui's usage view (desk-q-model.mjs usageViewJson) shows none of the quota figures, with the
