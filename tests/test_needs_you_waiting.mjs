@@ -3,7 +3,11 @@
 // covers: desk/bin/needs-you-waiting.mjs desk/bin/pass/ticketless-prs.mjs
 // needs-you's list, count and record over one fixture queue under a throwaway HOME, DESK_HOME and config root.
 // GitHub and Jira are stand-ins given as its reads, so nothing leaves this process.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 
@@ -28,10 +32,11 @@ const SLUG = 'acme__wait', DAY = 86400e3, NOW = Date.now();
 const ago = (ms) => new Date(NOW - ms).toISOString();
 const old = ago(20 * DAY), fresh = ago(3600e3);
 const rows = (o) => Object.entries(o).map(([k, v]) => `| ${k} | \`${v}\` |`).join('\n');
-// The repo's config, queue and heartbeat. `remind` is the §3b row, left out where undefined.
+// The repo's config, queue and heartbeat, with no one reminded yet. `remind` is the §3b row, left out where undefined.
 function world({ tickets, batch = {}, remind }) {
   const dir = join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG), q = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json'), state = join(process.env.HOME, '.desk-autopilot', SLUG);
   for (const d of [dir, join(process.env.DESK_HOME, 'repos', SLUG), join(state, 'orchestrators'), join(T, 'repo')]) mkdirSync(d, { recursive: true });
+  rmSync(join(state, 'reminders.json'), { force: true });
   writeFileSync(join(dir, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n${rows({ 'GitHub repo': 'acme/wait', 'Default branch': 'main' })}\n\n`
     + `## 1. Who you are\n\n| Field | Value |\n|---|---|\n${rows({ 'GitHub handle': 'acme-dev', 'Jira display name': 'Avery Dev' })}\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n${rows({ 'Primary repo root': join(T, 'repo') })}\n\n`
     + `## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n${['read-others', 'autopilot-merge', 'pr-merge-green'].map((k) => `| \`${k}\` | x | \`ask\` | \`yes\` |`).join('\n')}\n\n`
@@ -209,8 +214,9 @@ const CHRIS = 'remind:chris-anthony', chris = (now) => reminders(now).find((i) =
 
 // ---- AC7: a PR no ticket owns, answered since the last pass, is with those the merge driver takes
 {
-  world({ tickets: {}, batch: { ticketless_prs: [{ pr: 406, title: 'x', branch: 'feat/x', since: old, waiting_on: ['mousedown'], asked_at: { mousedown: old } }] } });
-  const where = () => { const c = collected(READS); return [c.items, c.waiting].map((xs) => xs.map((i) => i.t.key).join()).concat(c.moving.map((m) => m.key).join()); };
+  // Handed over, so the merge driver takes its PRs.
+  world({ tickets: { 'Q-1': { state: 'triaged', lane: 'A' } }, batch: { supervised: true, ticketless_prs: [{ pr: 406, title: 'x', branch: 'feat/x', since: old, waiting_on: ['mousedown'], asked_at: { mousedown: old } }] } });
+  const where = () => { const c = collected(READS); return [c.items, c.waiting].map((xs) => xs.map((i) => i.t.key).filter((k) => k.startsWith('ticketless:')).join()).concat(c.moving.map((m) => m.key).join()); };
   openOn(406);
   const waits = where();
   openOn(406, null);
