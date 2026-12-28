@@ -1156,7 +1156,7 @@ function prChangesAt({ cache, repo, n, pr }) {
   return { changes, files: prFilesAt({ cache: c, repo, n, head, read: () => changedFiles(changes) }) };
 }
 // §4 Known flaky checks, refused whole when any item does not parse: unset or `none` waives nothing.
-function loadFlaky(E) {
+export function loadFlaky(E) {
   const { flaky, errors } = parseFlaky(E.configValues('flaky-checks'));
   if (errors.length) throw new Error(`config §4 Known flaky checks does not parse: ${errors.join(', ')} (want \`<check>: <glob> [<glob>…]\` or \`<check>: <test file> > <test name>\`, one span per item, or \`none\`). Run /desk-setup`);
   return flaky;
@@ -1177,10 +1177,10 @@ export const failureNotes = (notes) => (Array.isArray(notes) ? notes : []).filte
 export function failureLines(notes) {
   return failureNotes(notes).map((x) => x.message);
 }
-// A job's annotations as GitHub gives them, or undefined when they could not be read.
-export function jobAnnotations(repo, jobId) {
+// A job's annotations as GitHub gives them, or undefined when they could not be read. run(args): gh's output.
+export function jobAnnotations(repo, jobId, run = gh) {
   if (!jobId) return [];
-  try { return JSON.parse(gh(['api', `repos/${repo}/check-runs/${jobId}/annotations?per_page=100`])); }
+  try { return JSON.parse(run(['api', `repos/${repo}/check-runs/${jobId}/annotations?per_page=100`])); }
   catch { return undefined; }
 }
 // failureLines for a job, or undefined when its annotations could not be read.

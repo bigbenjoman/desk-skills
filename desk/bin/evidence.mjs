@@ -162,7 +162,7 @@ export function firstErrorLine(log) {
 // The lines of a failed job's log that name a cause (a typed error such as `ReferenceError: x`, an
 // errno such as ENOENT, `error TS2304`, a failed test), at most LOG_ERRORS_MAX of them, each once. A
 // job's closing exit-code line and a summary counting no failures name none.
-const LOG_ERRORS_MAX = 5;
+export const LOG_ERRORS_MAX = 5;
 const NAMES_CAUSE = /\b[A-Za-z]*(?:Error|Exception)\b|\b(?:ENOENT|EACCES|EPERM|EEXIST|ECONNREFUSED|ETIMEDOUT|EADDRINUSE)\b|\bFAIL\b/;
 const NO_CAUSE = /\bcontinue-on-error\b|\b0 (?:errors?|failed|failures?)\b/i;
 // A line saying a read from GitHub's API failed rather than what the job checks: a truncated or

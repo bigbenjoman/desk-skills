@@ -206,6 +206,8 @@ const degradedLines = (w) => w.err().split('\n').filter((l) => l.includes('mirro
   const asked = () => S.readRequests(root).filter((q) => q.slug === SLUG && q.number === 40);
   await until(() => asked().length >= 1);
   t('an old copy: a fresh one is asked of the mirror, no GitHub call', [w.running(), asked().length, ghCalls().length], [true, 1, 0]);
+  await sleep(500);
+  t('and the watch asking again leaves the request one the mirror may hold for its budget', asked()[0]?.aged, true);
   // The read asks, then the watch asks again: each ask newer than the copy is answered, as the daemon would.
   await until(() => {
     if (S.asksPast(asked()[0], S.storedPr(SLUG, 40, root).p)) store(root, [prValue(40, { contexts: [cx('test', 'COMPLETED', 'SUCCESS')] })], { ago: 0 });
@@ -314,6 +316,20 @@ t('a conflicting PR in the mirror ends the checks watch on the conflict',
   t('a record on a fresh copy reads the mirror', [act(60), ghCalls().length], ['OPEN', 0]);
   t('a record on a copy 5 minutes old reads GitHub, where a listing shows the copy', [NM.prView(REPO, 63, 'state', { root }).v?.state, act(63), ghCalls(), NM.facts().find((f) => f.fact === 'acme/widgets#63')?.source], ['OPEN', 'CLOSED', ['- pr view 63 --repo acme/widgets --json state'], 'live']);
   t('a record on an old merged copy reads the mirror', [act(64), ghCalls().length], ['MERGED', 1]);
+
+  // A request the mirror holds for its budget, made because the copy grew old: a listing takes the copy at
+  // once and leaves the request as it is; one made after a write is waited for.
+  const held = mirror('needs-you-held');
+  store(held, [prValue(65)], { ago: 5 * 60000 });
+  S.writeRequest(SLUG, 65, { at: iso(Date.now()), why: 'old', aged: true }, held);
+  const waits = [], wait = (repo, n) => { waits.push(n); return { value: null, why: 'waited' }; };
+  const usual = NM.prView(REPO, 65, 'state', { root: held, spawn: wait });
+  NM.setMirror(true);
+  const shown = NM.prView(REPO, 65, 'state', { root: held });
+  NM.setMirror(false);
+  t('a held request for an old copy: the copy is listed with no wait, and the request is left held', [usual.v?.state, shown.v?.state, waits, S.readRequest(SLUG, 65, held).aged], ['OPEN', 'OPEN', [], true]);
+  S.writeRequest(SLUG, 65, { at: iso(Date.now()), why: 'a write' }, held);
+  t('a request made after a write is still waited for', [NM.prView(REPO, 65, 'state', { root: held, spawn: wait }).err, waits], ['waited', [65]]);
 
   // AC4: --live reads through the gh wrapper.
   resetGh();
