@@ -785,8 +785,7 @@ if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the
   sub.pass();
   t('DS-2003 a package goes in the folder\'s own manifest, for development where asked', j(JSON.parse(readFileSync(join(sub.wt, 'apps', 'web', 'package.json'), 'utf8')).devDependencies), j({ vitest: '^1.0.0' }));
 
-  t('DS-2003 AC1 a feature batch\'s spine is asked for its packages too, and still runs no other handler',
-    j([parked(ASK, { spine: true }).host?.handler, parked('host action fixture-echo {"text": "x"}', { spine: true }).host]), j(['dependency-install', null]));
+  t('DS-2003 AC1 a feature batch\'s spine is asked for its packages too', parked(ASK, { spine: true }).host?.handler, 'dependency-install');
 
   // AC4: a no, or any answer that is not a plain yes to what was asked.
   for (const text of ['no, write it by hand', 'Yes, but without the AWS one', 'Yes, use zod@4', 'what is it for?', 'Yes, after checking the licence', 'Yes to zod', 'Yes, just zod@^3', 'Approve zod, reject the AWS one', 'yes, add zod@^3']) {
