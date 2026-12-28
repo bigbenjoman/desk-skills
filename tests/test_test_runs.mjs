@@ -177,13 +177,13 @@ await thirdDone;
   run('S-4', ['test', '--', 'bash', 'tests/run.sh']);
   run('S-4', ['test', '--', 'env', 'DESK_LOCK_HELD=test', '/bin/bash', `${top}/tests/run.sh`]);
   t('a §4 Unit tests run is every suite, run as itself or as tests/related.sh runs it', rows('S-4').map((x) => [x.cmd, x.items]), [['bash tests/run.sh', 1], ['bash tests/run.sh', 1]]);
+  writeFileSync(join(wt, 'tests', 'run.sh'), 'exit 0\n');
+  run('S-5', ['test', '--', 'bash', 'tests/run.sh']);
+  t('a run with a tracked file changed is not clean', rows('S-5').map((x) => x.clean), [false]);
   writeFileSync(config, readFileSync(config, 'utf8').replace('| `bash tests/run.sh` |', '| `bash tests/run.sh` `bash tests/more.sh` `web: bash tests/run.sh` |'));
   run('S-6', ['test', '--', 'bash', 'tests/run.sh']);
   run('S-6', ['test', '--', 'bash', 'tests/run.sh', 'test_a.mjs']);
   t('a run of one of two items in its directory says so, and one naming a suite is no item', rows('S-6').map((x) => x.items), [2, 0]);
-  writeFileSync(join(wt, 'tests', 'run.sh'), 'exit 0\n');
-  run('S-5', ['test', '--', 'bash', 'tests/run.sh']);
-  t('a run with a tracked file changed is not clean', rows('S-5').map((x) => x.clean), [false]);
 }
 
 // The log's own rules, on records given to it.
