@@ -689,8 +689,8 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   const extTask = fixTask(tk({ fix: extOn(old) }));
   t('AC5 its task asks for the gaps worked and a report on each place', `${extTask.includes('work each requirement gap it names place by place')} ${extTask.includes('said=<for each place of each gap, fixed, or why it does not apply>.')}`, 'true true');
   t('AC7 with the row off the try, its brief and its task name no places', /gap_lists|list them, then work|place by place/.test(JSON.stringify([extOn(old, false), feedbackTexts(extOn(old, false)), fixTask(tk({ fix: extOn(old, false) }))])), false);
-  const PB = `<!-- pullbot:local -->\n<!-- pullbot:verdict v=1 sha=${HEAD} p0=0 p1=0 p2=1 deferred=0 gaps=1 unrefuted=0 partial=0 vendor=codex round=1 -->\n- [ ] **P2** src/a.ts:3 drops the row\n\n### Requirement gaps\n- ${EVERY}`;
-  t('a PullBot body\'s gap waits while its open findings are all the brief has worked', JSON.stringify([PB, PB.replace(/- \[ \].*\n/, '').replace('p2=1', 'p2=0')].map((b) => 'gap_lists' in extOn(b))), '[false,true]');
+  const PB = (p2, ...items) => [pullbotRound(HEAD, `p0=0 p1=0 p2=${p2} deferred=0 gaps=1`), '', ...items, '', '### Requirement gaps', `- ${EVERY}`].join('\n');
+  t('a PullBot body\'s gap waits while its open findings are all the brief has worked', JSON.stringify([PB(1, '- [ ] **P2** `src/a.ts:3` drops the row'), PB(0)].map((b) => 'gap_lists' in extOn(b))), '[false,true]');
   const again = (places, body = true) => personFeedbackFix(tk(), { pr: 702, head: HEAD, threads: [{ id: body ? null : 'T1', text: "agent-pullbot's review body: x", ...(body ? { body: true, whole: true } : {}) }], external: { login: 'agent-pullbot', check: EXT_CHECK }, places });
   t('AC2 one more feedback try the person sends has them too, for a review body\'s findings alone', JSON.stringify([again({ ...heldOn(withList([LIST])), by: 'agent-pullbot' }).gap_lists?.[0].places, 'gap_lists' in again({ ...heldOn(withList([LIST])), by: 'agent-pullbot' }, false), 'gap_lists' in again(null)]), JSON.stringify([LIST.places, false, false]));
 
