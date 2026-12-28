@@ -284,7 +284,7 @@ t('and says when its file was written, not when it was read', pol.asOf, statSync
 // ---- DS-1890: the sources, before any feed was read. The refreshes that go wrong are at the end.
 const sourced = async () => Object.fromEntries((await read('/api/sources')).items.map((i) => [i.id, i]));
 const first = await sourced();
-t('DS-1890 every source is listed, one never read as missing', Object.values(first).map((i) => [i.id, i.kind, i.status]), [['scores:bench.example', 'scores', 'ok'], ['speeds:bench.example', 'speeds', 'ok'], ['claude', 'models', 'missing'], ['codex', 'models', 'missing'],
+t('DS-1890 every source is listed, one never read as missing', Object.values(first).map((i) => [i.id, i.kind, i.status]), [['scores:bench.example', 'scores', 'ok'], ['speeds:bench.example', 'speeds', 'ok'], ['arena-coding', 'ratings', 'missing'], ['claude', 'models', 'missing'], ['codex', 'models', 'missing'],
   ['gateway', 'tariffs', 'missing'], ['quota:claude', 'quota', 'ok'], ['quota:opencode-go', 'quota', 'unread'], ['outcomes', 'outcomes', 'ok']]);
 t('DS-1890 AC1 a source gives when it was last read, how long that stands and under what licence', [first['quota:claude'].good_at, first['quota:claude'].until, first['scores:bench.example'].good_at, first['scores:bench.example'].licence, first['quota:opencode-go'].good_at], [AT, LATER, AT, 'CC-BY-4.0', null]);
 
