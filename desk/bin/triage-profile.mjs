@@ -46,15 +46,21 @@ function closedBeside(dir, down, opened) {
 
 // The macOS rules that deny `path`. Codex reads * ? [ ] in a path as a pattern, so a name holding one is
 // denied as a pattern with `?`, any one character, in its place; the second rule covers what a folder holds.
-const PATTERN = /[*?[\]{}\\]/g;
-const denyRules = (path) => { const p = path.replace(PATTERN, '?'); return p === path ? [path] : [p, `${p}/**`]; };
+const PATTERN = /[*?[\]{}\\\n]/g;
+const denyRules = (path) => { const p = path.replace(PATTERN, '?'); return p.includes('?') ? [p, `${p}/**`] : [path]; };
+// Whether the pattern that denies `path` also closes folder `open`, or one above it.
+const closes = (path, open) => {
+  const [p, pattern] = denyRules(path);
+  return !!pattern && new RegExp(`^${p.replace(/[.+^$()|]/g, '\\$&').replaceAll('?', '[^/]')}/`, 'u').test(`${open}/`);
+};
 
 // The profile for a call in checkout `root` on the Codex folder `codexHome`: `states` are the state
 // folders whose triage records and designs it reads, `creds` the desk credentials folder, `envFiles`
 // the §4 Env files.
-//   -> { root, reads, denied, whole, filesystem, overrides }: `overrides` the `-c` items that define and
-//      select it, `filesystem` its file rules, `reads` the folders opened beside the checkout, `denied` the
-//      files that exist which it must refuse, `whole` closedBeside's
+//   -> { root, reads, denied, whole, clash, filesystem, overrides }: `overrides` the `-c` items that define
+//      and select it, `filesystem` its file rules, `reads` the folders opened beside the checkout, `denied`
+//      the files that exist which it must refuse, `whole` closedBeside's, `clash` the denied paths whose
+//      pattern would close a folder triage reads too
 export function triageProfile({ root, codexHome, home, states, skills, creds, envFiles = [], platform = process.platform }) {
   const at = real(root);
   let git = null;
@@ -66,6 +72,7 @@ export function triageProfile({ root, codexHome, home, states, skills, creds, en
   const down = [at, git].filter(Boolean);
   const shut = platform === 'darwin' ? closed.map((p) => closedBeside(p, down, [...down, ...reads])) : [{ deny: closed, whole: [] }];
   const whole = [...new Set(shut.flatMap((x) => x.whole))];
+  const clash = platform === 'darwin' ? shut.flatMap((x) => x.deny).filter((d) => [...down, ...reads].some((o) => closes(d, o))) : [];
   const filesystem = {
     ...(platform === 'darwin' ? {} : { glob_scan_max_depth: GLOB_DEPTH }),
     ...Object.fromEntries(reads.map((p) => [p, 'read'])),
@@ -80,7 +87,7 @@ export function triageProfile({ root, codexHome, home, states, skills, creds, en
     ...(creds && existsSync(creds) ? readdirSync(creds).map((f) => join(creds, f)) : []),
     ...[...ENV_FILE_NAMES.filter((n) => !n.includes('*')), ...rels].map((r) => join(at, r)),
   ].filter(isFile);
-  return { root: at, reads, denied: [...new Set(denied)], whole, filesystem, overrides: [
+  return { root: at, reads, denied: [...new Set(denied)], whole, clash, filesystem, overrides: [
     `default_permissions=${JSON.stringify(TRIAGE_PROFILE)}`,
     `permissions.${TRIAGE_PROFILE}=${toml({ extends: ':read-only', filesystem, network: { enabled: false } })}`,
     'web_search="disabled"',
@@ -113,6 +120,10 @@ const UPDATE = `Update Codex; if triage still stops here, ${REPORT}`;
 //   -> { why, fix, said }: `why` names what failed and `fix` the person's step; `said`, the tool's own
 //      words or the files it could read, is for the triage log alone
 export function profileFault(p, env) {
+  if (p.clash.length) {
+    return { why: `the ${TRIAGE_PROFILE} profile cannot close a file or folder above the checkout without closing one triage reads`, said: `cannot be closed on its own: ${p.clash.join(', ')}`,
+      fix: 'Rename the file or folder above the checkout whose name holds one of * ? [ ] { } \\ or a line break and otherwise matches its neighbour, or move the checkout' };
+  }
   let out;
   try { out = execFileSync('codex', probeArgs(p), { cwd: p.root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }); }
   catch (e) {

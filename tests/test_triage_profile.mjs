@@ -37,7 +37,7 @@ const tree = profile(wt, 'darwin');
 t('macOS: a linked worktree opens the way to its repository too', [rule(tree, repo), rule(tree, join(repo, '.git')), rule(tree, join(repo, 'file'))], [null, 'read', 'deny']);
 const linux = profile(repo, 'linux');
 t('elsewhere the home folder is denied whole, as git runs below it there', [rule(linux, home), linux.whole], ['deny', []]);
-const odd = [put(join(home, 'code/a[1].txt')), put(join(home, 'code/old {b}\\*/key'))];
+const odd = [put(join(home, 'code/a[1].txt')), put(join(home, 'code/old {b}\\*/key')), put(join(home, 'code/old {b}\\*/line\nbreak')), put(join(home, 'code/why?/key')), put(join(home, 'code/b[\n.txt')), put(join(home, 'code/é[ü.txt'))];
 const named = profile(repo, 'darwin');
 t('macOS: a name Codex would read as a pattern is denied as one, with what it holds, and its folder is not', [join(home, 'code/a?1?.txt'), join(home, 'code/old ?b???'), join(home, 'code/old ?b???/**'), join(home, 'code')].map((d) => rule(named, d)), ['deny', 'deny', 'deny', null]);
 
@@ -57,6 +57,10 @@ f = profileFault(mac, env(open));
 t('a denied file that can be read is a fault, whatever else holds, its path for the log alone', [/did not stop a read of \d+ file/.test(f?.why), quiet(f), f?.said.includes(secrets[1])], [true, true, true]);
 f = profileFault(mac, env(stub('codex-refuses', `echo "error in ${home}/.codex" >&2; exit 2`)));
 t('a codex that will not run says so, its words for the log alone', [/would not run a command .*it exited 2/.test(f?.why), quiet(f), f?.said.includes(home)], [true, true, true]);
+for (const [what, path] of [['the way to the checkout', join(home, 'cod?')], ['the triage records', join(home, '.d*sk')]]) {
+  put(path); f = profileFault(none(profile(repo, 'darwin')), env(open)); rmSync(path);
+  t(`a name whose pattern also closes ${what} is a fault that says to rename it`, [/^Rename the file or folder/.test(f?.fix), quiet(f), f?.said.includes(path)], [true, true, true]);
+}
 f = profileFault(mac, env(stub('codex-silent', 'exit 0')));
 t('a probe that prints nothing is a fault', /gave no result/.test(f?.why));
 
