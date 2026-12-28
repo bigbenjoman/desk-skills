@@ -40,6 +40,7 @@ import { allBatches, listBatches, repoTickets } from './batches.mjs';
 import { readQueue } from './batch-state.mjs';
 import { readDecisions } from './decisions.mjs';
 import { readLedger } from './desk-spend.mjs';
+import { hasCommit, isAncestor } from './clears-when.mjs';
 import { runsState } from './failure-class.mjs';
 import { logFile as hostLogFile } from './host-actions.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
@@ -47,9 +48,11 @@ import { leaseDir } from './leases.mjs';
 import { latest, readLog } from './merge-log.mjs';
 import { exposureLog, keysOf, unscanned } from './pass/key-scan.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
+import { havePrHead } from './pass/settle.mjs';
 import { promotionFinished } from './promotion-owner.mjs';
 import { mergedPrs, recordedPr } from './queue-store.mjs';
-import { UNDO, hostParkLog, relabelUndone } from './step-label.mjs';
+import { execGit } from './remote-git.mjs';
+import { UNDO, hostParkLog,relabelUndone } from './step-label.mjs';
 import { SUITE_CLASSES, madeGood, readSkips } from './test-skips.mjs';
 
 export const HOST_MAX = 3;
@@ -241,16 +244,24 @@ function ticketMerges(merges, log, repo, tickets) {
   }));
 }
 
-// Whether what `commit` holds is what merged as PR `v` (ghPr): its head, or an ancestor of it with only
-// merges of the base since, read in the checkout at `root`. A commit the checkout lacks is only compared.
-export function atMerged(root, commit, v) {
+// Whether what `commit` holds is what merged as PR #`pr`, `v` (ghPr): its head, or an ancestor of it with only
+// merges of the base since, read in the checkout at `root`, which fetches the PR's head and merge commit where
+// it lacks them. A commit it still lacks is in no history of the head's, so is not. Throws where git cannot say.
+export function atMerged(root, commit, pr, v) {
   const head = v.headRefOid, merge = v.mergeCommit?.oid;
   if (commit === head) return true;
-  if (!root || !commit || !head || !merge) return false;
-  const git = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 });
-  if (git('merge-base', '--is-ancestor', commit, head).status !== 0) return false;
-  const own = git('rev-list', '--count', '--no-merges', head, `^${commit}`, `^${merge}^1`);
-  return own.status === 0 && own.stdout.trim() === '0';
+  if (!commit) return false;
+  const git = (args) => {
+    try { return { ok: true, code: 0, out: execGit('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() }; }
+    catch (e) { return { ok: false, code: e.status ?? null, out: String(e.stderr || e.message).trim() }; }
+  };
+  const unread = (what) => new Error(`PR #${pr}'s ${what} could not be read in ${root}, so whether the tests run at ${commit.slice(0, 9)} ran on what merged is not known`);
+  if (!havePrHead(git, head, pr)) throw unread('head');
+  if (!hasCommit(git, commit) || !isAncestor(git, commit, head)) return false;
+  if (!merge || !(hasCommit(git, merge) || (git(['fetch', '-q', 'origin', merge]).ok && hasCommit(git, merge)))) throw unread('merge commit');
+  const own = git(['rev-list', '--count', '--no-merges', head, `^${commit}`, `^${merge}^1`]);
+  if (!own.ok) throw unread('own commits');
+  return own.out === '0';
 }
 
 // What CI made of merge commit `sha`: ran where each of the repo's required checks finished there (red
@@ -267,7 +278,7 @@ export function ciAt(sha, checks, runsAt) {
 // its worker gave up on and never ran at what merged: { began, merges: [{ at, ticket, pr, skipped, ci }] }.
 // `rows` is the machine's log (test-skips.mjs readSkips), `began` its first line's time, or null with none.
 // GitHub is asked only for a merge with a give-up before it, and CI only for one that is counted. Throws
-// where GitHub does not give such a PR.
+// where GitHub does not give such a PR, or atMerged does.
 export function skipsOf(rows, slug, merges, { view, same, ci, since = 0, until = Infinity }) {
   const began = rows.map((r) => ms(r.at)).filter(Number.isFinite).reduce((a, b) => Math.min(a, b), Infinity);
   const mine = rows.filter((r) => r.repo === slug && SUITE_CLASSES.includes(r.cls));
@@ -277,7 +288,7 @@ export function skipsOf(rows, slug, merges, { view, same, ci, since = 0, until =
     if (!gave.length) return { at, ticket, pr, skipped: false };
     const v = view(pr);
     if (!v?.headRefOid) throw new Error(`PR #${pr}, which ${ticket} merged as, could not be read from GitHub, so whether the tests it gave up on ran before it merged is not known`);
-    const ran = own.filter((r) => r.kind === 'ran' && r.clean && same(r.commit, v));
+    const ran = own.filter((r) => r.kind === 'ran' && r.clean && same(r.commit, pr, v));
     if (gave.every((g) => madeGood(g, ran))) return { at, ticket, pr, skipped: false };
     return { at, ticket, pr, skipped: true, ci: ci(v.mergeCommit?.oid) };
   }) };
@@ -310,7 +321,7 @@ export function gather(repo, { waits = null, spans = null, mergeLog = null, ledg
     hostParks: hostParks(states),
     merges,
     skips: skipsOf(skips ?? readSkips(leaseDir()), repo.slug, ticketMerges(merges, log, repo.gh, tickets), { view: viewOnce, since, until,
-      same: (commit, v) => atMerged(repo.root, commit, v), ci: (sha) => ciAt(sha, repo.checks ?? [], checkRuns) }),
+      same: (commit, pr, v) => atMerged(repo.root, commit, pr, v), ci: (sha) => ciAt(sha, repo.checks ?? [], checkRuns) }),
   };
 }
 

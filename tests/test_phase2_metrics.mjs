@@ -103,7 +103,18 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   const T = WIN.from + DAY, H = 3_600_000;
   const pr = { state: 'MERGED', mergedAt: iso(T), headRefOid: head, mergeCommit: { oid: merge } };
   t('DS-2078 AC2: a commit is what merged where it is the PR\'s head or only the base came in after it; an earlier one, or one the checkout lacks, is not',
-    [head, c2, c1, 'f'.repeat(40)].map((c) => M.atMerged(root, c, pr)), [true, true, false, false]);
+    [head, c2, c1, 'f'.repeat(40)].map((c) => M.atMerged(root, c, 1, pr)), [true, true, false, false]);
+  // A checkout that has neither the PR's head nor its merge commit, as one that has not fetched since.
+  const behind = scratch('phase2-behind-');
+  git('update-ref', 'refs/pull/1/head', head);
+  git('branch', 'old', c1);
+  execFileSync('git', ['clone', '-q', '--no-local', '--single-branch', '--branch', 'old', root, behind], { stdio: 'pipe' });
+  const threw = (f) => { try { return f(); } catch (err) { return err.message; } };
+  t('DS-2078 AC2: a checkout that lacks the PR\'s head stops the read where it cannot fetch it, never reading a run as not one of what merged',
+    /^PR #2's head could not be read/.test(threw(() => M.atMerged(behind, c1, 2, pr))), true);
+  t('DS-2078 AC2: and fetches the head and the merge commit where it can', [c2, c1].map((c) => threw(() => M.atMerged(behind, c, 1, pr))), [true, false]);
+  t('DS-2078 AC2: a merge commit it cannot fetch stops the read too',
+    /^PR #1's merge commit could not be read/.test(threw(() => M.atMerged(behind, c2, 1, { ...pr, mergeCommit: { oid: 'e'.repeat(40) } }))), true);
 
   const row = (kind, o = {}) => ({ at: iso(T - 2 * H), kind, cls: 'test', repo: 'o__r', ticket: 'A-1', dir: '.', commit: c1, clean: true, suites: ['test_a.mjs'], cmd: 'bash tests/run.sh', full: false, ...o });
   const merged = (ticket, n1, ms) => ({ event: 'merged', repo: 'o/r', pr: n1, by: 'merge-driver o__r', ticket, at: iso(ms) });
