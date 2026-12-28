@@ -46,6 +46,7 @@ import { READS, collect, forSession, heldBehind, itemId, needsText, run } from '
 import { pushClaim } from './needs-you-holds.mjs';
 import { logRecordRun } from './needs-you-records.mjs';
 import { itemPr, one } from './needs-you-shared.mjs';
+import { answerable } from './needs-you-waiting.mjs';
 import { deadlineOf, expired, putOffFor, readRegister } from './not-now.mjs';
 import { UNKNOWN_OWNER, cap, plural } from './page-words.mjs';
 import { keptOpenPrs } from './pass/pr-lists.mjs';
@@ -511,7 +512,7 @@ function besideMap(view, now, { live = false } = {}) {
 export function askList({ dir = digestDir(), now = Date.now() } = {}) {
   if (!E.configuredRepos().length) return null;
   const view = unblockView({ now, dir: viewDir(dir) });
-  const { items } = collect({ now, reads: null });
+  const items = answerable(collect({ now, reads: null }));
   // Read before the lock is taken: it may ask GitHub.
   const beside = besideMap(view, now, { live: true });
   mkdirSync(dir, { recursive: true });
@@ -556,7 +557,7 @@ export function inboxAsks(items, { dir = digestDir(), now = Date.now() } = {}) {
 
 // answerGroup for the group whose code the app was given, `seen`, over a list built now.
 export function answerSeen({ seen, verb, text = '', dir = digestDir(), now = Date.now() }) {
-  const { items } = collect({ now, reads: null }), g = appGroups(items, { dir, now })?.find((x) => seenOf(x) === seen);
+  const items = answerable(collect({ now, reads: null })), g = appGroups(items, { dir, now })?.find((x) => seenOf(x) === seen);
   if (!g) return { ok: false, lines: ['What this group asks has changed since it was shown, so nothing was recorded. Read it again, then answer it.'] };
   const offered = answersOf(g, items, [verb])[0];
   if (!offered || !(OFFERED.includes(verb) || verb === 'not-now')) return { ok: false, lines: [`${verb} does not answer every part of this group, so nothing was recorded. Answer each one on its own.`] };
@@ -592,7 +593,7 @@ export function answerGroup({ n, group = null, verb, text = '', dir = digestDir(
   }
   // Another person's asks are put off in their name, which an item with tickets behind it needs.
   const words = text || (verb === 'not-now' && g.who && g.sig !== 'owner' ? g.who : '');
-  const { items } = collect({ now, reads: null });
+  const items = answerable(collect({ now, reads: null }));
   const lines = [], took = {}, recorded = new Map(), reached = new Set(), keys = g.members.flatMap(namesOf);
   let ok = true;
   const refuse = (m, why) => { ok = false; lines.push(`${m.label}: not recorded, as ${why}`); };

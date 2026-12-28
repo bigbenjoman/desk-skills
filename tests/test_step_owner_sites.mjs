@@ -142,6 +142,7 @@ const ITEMS = {
   'needs-you-runners.mjs': [['runnerItem(', MACHINE]],
   'needs-you-unblock.mjs': [['stopItems(', 'handed on by needs-you.mjs unblockStops, its only caller']],
   'needs-you-uploads.mjs': [['pageItems(', MACHINE], ['faultItems(', MACHINE]],
+  'needs-you-waiting.mjs': [['reminderItems(', 'a message in the person\'s name, which only they send']],
   'needs-you.mjs': [
     ['unsetItem(', MACHINE], ['gapItem(', MACHINE], ['artifactsItem(', 'only the person\'s own: collect lists one handed to its assignee on its own row'], ['templatesItem(', MACHINE], ['noPrItem(', QUEUE],
     ['planFirstItems(', 'only the person\'s own: planFirstHeld leaves another person\'s to its own row'], ['followItem(', 'handed on by ownedFollow, which makes every one'], ['itemFor(', 'handed on by itemOf, its only caller'],
@@ -153,7 +154,7 @@ const ITEMS = {
   'desk-q-owner.mjs': [['stalledItem(', QUEUE]],
 };
 // The scripts whose lines about a ticket the person reads. Not fix-tries.mjs, whose words are nearly all a worker's briefing.
-const WORDED = ['answer.mjs', 'batch-state.mjs', 'codex-attempt.mjs', 'dispute-judge.mjs', 'intake.mjs', 'link-requests.mjs', 'merge-driver.sh', 'needs-you.mjs', 'needs-you-moving.mjs', 'needs-you-promotion.mjs', 'new-holds.mjs', 'plan-batch.mjs',
+const WORDED = ['answer.mjs', 'batch-state.mjs', 'codex-attempt.mjs', 'dispute-judge.mjs', 'intake.mjs', 'link-requests.mjs', 'merge-driver.sh', 'needs-you.mjs', 'needs-you-moving.mjs', 'needs-you-promotion.mjs', 'needs-you-waiting.mjs', 'new-holds.mjs', 'plan-batch.mjs',
   'queue.mjs', 'recorded-answers.mjs', 'step-label.mjs', 'step-owner.mjs', 'stuck-time.mjs', 'supervisor.mjs', 'undraft.mjs'];
 const TOTAL = 'heads or counts a list each of whose lines was looked up';
 const WORKER = 'words to a worker, not the person';
@@ -183,7 +184,7 @@ const WORDS = {
     ['desk-env subscription set ${r.slug} for you', MACHINE], ['unused for you and shows', MACHINE], ['you put it back to draft', 'a draft the person put back'], ['not yours to queue here', QUEUE], ["['done', 'only you can do this step; once you have", QUEUE],
     ['admitting a ticket is yours', ADMIT], ['nothing for you to do', TOTAL], ['Nothing needs you', TOTAL], ['yours was not saved', REPLY], ['yours is saved in its briefing', REPLY], ['once your step shows', REPLY],
   ],
-  'needs-you-moving.mjs': [['yours again once it is answered', NO_TICKET]],
+  'needs-you-waiting.mjs': [['yours again once they answer on the ticket', 'a ticket the pass assigns back to the person once they answer']],
   'needs-you-promotion.mjs': [['merging it stays yours', BATCH_PR]],
   'step-label.mjs': [['id_as: ', 'an id, which nothing shows']],
   'step-owner.mjs': [["'your'} step ${k}", HERE], ['its approval is not yours to give', HERE], ['`Its approval is not yours to give: ${i.askNext}`', HERE], ["is ${o.name}'s step, not yours: ${o.why}`;", HERE]],
