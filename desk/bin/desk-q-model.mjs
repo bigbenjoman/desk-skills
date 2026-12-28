@@ -308,6 +308,14 @@ import {
   target,
 } from './desk-q-words.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import {
+  draftHoldNow,
+  draftWaits,
+  heldDraft,
+  overWords,
+  refOf,
+  unreadWords,
+} from './draft-hold.mjs';
 import * as Endpoints from './endpoint-subscriptions.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
@@ -994,6 +1002,9 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const needs = (why, ...segs) => { const next = ctx.answeredStep?.(t, why), beside = next ? null : ctx.besideStep?.(t, why), mine = next ? [[next, WARN]] : beside && why.code === 'red' ? [segs[0]] : segs; return { k: 'needs', why, segs: beside ? [...mine, [` · ${beside}`, null]] : mine, ...(beside ? { mine, beside } : {}) }; }, merging = (...segs) => ({ k: 'merging', segs });
   if (ps.state === 'CLOSED' && owesReopen(t)) return merging(['closed to start its CI', WARN], [' · the next pass reopens it', null]);
   if (ps.state === 'CLOSED') return needs({ code: 'closed' }, ['closed unmerged: requeue or drop it', null]);
+  // Put back to draft and held until another PR merges (draft-hold.mjs): nothing of it is the person's until then.
+  const first = draftWaits(t);
+  if (first) return { k: 'waiting', on: 'first-pr', first: refOf(first.hold), segs: [['held in draft', null], [` · until ${refOf(first.hold)} merges${unreadWords(first.unread)}`, null]] };
   // Held at this head by the repo's failing reviewer check (pass.mjs gate_hold): needs-you lists that
   // check once, naming every PR it holds, so the PR itself is not a second item.
   if (gateHeldAt(t)) return { ...merging(['red only on its review gate', WARN], [' · held by the reviewer check, one item for the repo', null]), on: 'reviewer' };
@@ -1193,7 +1204,10 @@ export function draftConflictGone(t) {
 // its next pass), else what the person has to do first, as the pass recorded it (undraft.mjs).
 function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   const u = t.undraft;
-  if (heldDraft(t)) return needs({ code: 'held' }, ['held by you in draft', null], [' · undraft it to release it', null]);
+  if (heldDraft(t)) {
+    const d = draftHoldNow(t);
+    return needs({ code: 'held' }, ['held by you in draft', null], [` · ${d ? `its hold is over, as ${overWords(d)}: ` : ''}undraft it to release it`, null]);
+  }
   // A check stuck pending, rate-limited, or ended by the runner or a GitHub read error, re-run once (desk-q-waits.mjs).
   if (draftRerunTail(u)) return merging(['draft', null], [draftRerunTail(u), null]);
   // Checks whose failed logs name no file the PR changes are re-run once before any fix worker
@@ -1313,7 +1327,7 @@ export const STALL_MS = 2 * 60 * 60 * 1000;
 export const STALL_FOR = span(STALL_MS);
 const stalledFor = (t, now) => {
   const ps = prStatusOf(t), at = Date.parse(ps?.changed_at ?? '');
-  if (t.undraft?.call === 'evidence-fix' || gateHeldAt(t)) return null;
+  if (t.undraft?.call === 'evidence-fix' || gateHeldAt(t) || draftWaits(t)) return null;
   return ps?.state === 'OPEN' && !keysOf(t.merge_after).length && !keysOf(t.merge_order).length && Number.isFinite(at) && now - at >= STALL_MS ? now - at : null;
 };
 // A PR the pass holds for the repo's failing reviewer check (gate_hold), at the head it read.
@@ -1321,12 +1335,7 @@ export const gateHeldAt = (t) => !!t?.gate_hold && prStatusOf(t)?.state === 'OPE
 // A done ticket whose PR the last pass read as open or closed unmerged. One merged, with no PR, or not
 // read yet is done, as unmergedBlockers takes it.
 export const prRow = (t) => !t?.merged_at && ['OPEN', 'CLOSED'].includes(prStatusOf(t)?.state);
-// A PR the user put back to draft, which the last pass recorded as their hold (`undraft` held):
-// nothing undrafts or merges it until they undraft it.
-export const heldDraft = (t) => {
-  const ps = prStatusOf(t);
-  return ps?.state === 'OPEN' && ps.isDraft === true && t.undraft?.call === 'held' && (t.undraft.pr == null || t.undraft.pr === ps.pr);
-};
+export { heldDraft };
 // The fix try a requeued ticket is on, until its worker finishes.
 export const fixOn = (t) => (t.fix && !t.fix.finished && t.state !== 'done' ? t.fix : null);
 
@@ -5941,7 +5950,9 @@ function moveOf(r, row, k, t, h, now) {
   const theirs = OW.takerOf(r, row);
   if (theirs) return { text: `Not yours: ${theirs.need}` };
   if (heldDraft(t)) {
-    return { text: `Needs you. Held by you: you put its PR #${t.result.pr} back to draft, so no pass undrafts it and nothing merges it.`,
+    const d = draftHoldNow(t);
+    if (d && !d.over) return { text: `${r.live ? 'Moves without you' : 'Will not move until passes resume'}: you held its PR #${t.result.pr} in draft until ${refOf(d.hold)} merges${unreadWords(d.unread)}. Your reason: ${d.hold.reason}.` };
+    return { text: `Needs you. Held by you: you put its PR #${t.result.pr} back to draft, so no pass undrafts it and nothing merges it.${d ? ` Your hold on it is over: ${overWords(d)}.` : ''}`,
       lead: 'Undraft it to release it, and it merges once it is green:', cmds: [`gh pr ready ${t.result.pr} --repo ${r.slug.replace('__', '/')}`] };
   }
   if (row.pr) {
