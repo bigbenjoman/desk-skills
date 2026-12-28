@@ -3029,8 +3029,8 @@ export function workableWords(body) {
 // The one rule for a fix try sent while a review gate is red: `call`'s try carries the whole body of the
 // verdict each such gate reads at the head (`gate_verdicts`), so its brief quotes every finding, deferral and
 // gap there, in whatever form the review lists them. `gates`: [{ name, review: { id, login, body } }]
-// (counted-gate.mjs reviewerVerdicts' `quote`). A try that posts or judges no fix of a review (a review try,
-// a protected-files one), one that quotes an outside reviewer's body already (`external`), a verdict carried
+// (counted-gate.mjs reviewerVerdicts' `quote`). A try for something other than a review (another red check, a
+// conflict, an approval for protected files), a review try, one that quotes an outside reviewer's body already (`external`), a verdict carried
 // already and a body with no words are left as they are.
 const QUOTES_VERDICT = new Set(['review', 'feedback', 'diagnosis', 'instruction']);
 export function quoteVerdicts(call, gates) {

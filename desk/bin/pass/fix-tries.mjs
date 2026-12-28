@@ -712,9 +712,10 @@ const leavesWork = ({ verdict: v }) => ['p0', 'p1', 'p2', 'deferred'].some((k) =
 // The try for what `review` leaves that reviewFix read nothing to send for (a deferral, or a finding or gap in
 // a form desk cannot parse): its body quoted whole, on any red review gate and whoever posted it. null where
 // the body has no words for a worker, which stays the person's; where its inline comments were not given; and
-// for gaps alone that a gate counts without §3 autopilot-judgement, which are the person's too.
+// for gaps alone without §3 autopilot-judgement, in desk's own review or that a gate counts, which are the
+// person's too.
 function bodyFix(t, p, s, reads, gate, review, own) {
-  if (!workableWords(review.body) || unfetched(review, reads) || (gate.counted && s.judgement !== 'yes' && !leavesWork(review))) return null;
+  if (!workableWords(review.body) || unfetched(review, reads) || ((own || gate.counted) && s.judgement !== 'yes' && !leavesWork(review))) return null;
   return reviewerFeedback(t, { pr: p.pr, head: p.head, check: gate.name, review, own });
 }
 // What the verdict a red review gate reads at the head gives it (counted-gate.mjs reviewerVerdicts), read off

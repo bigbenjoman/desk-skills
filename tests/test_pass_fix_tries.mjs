@@ -1355,6 +1355,11 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const proseGap = review(BOT, { gaps: 1 }, ['One criterion is unmet: nothing retries the upload.'], { at: 2 });
   t('DS-2073 AC5 round 5: so does a gap the counted review states in prose', j(holds(callOf(run(['1 open requirement gap(s).'], [mine, proseGap])), 'nothing retries the upload')), j(['requeue', 'feedback', true, false]));
   t('DS-2073 AC5 desk\'s own, still unreadable once posted again, goes the same way', j(holds(callOf(run([FINDING], [tabled('ben')], { t: relisted })), 'the pager drops its last row')), j(['requeue', 'feedback', true, false]));
+  const ownGaps = { ...gapReview, id: 'R-gaps', author: { login: 'ben' } };
+  const ungranted = callOf(drive(snap([[tk(), pr([ok('tests'), red(GATE, '9')])]], { ...cfg, judgement: 'no', stateChecks: [{ name: GATE, kind: 'verdict' }] }), {
+    feedback: { decision: null, head: HEAD, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: [ownGaps] } } } } }, verdict: null, review: { id: 'R-gaps', verdict: { p0: '0', p1: '0', p2: '0', deferred: '0', gaps: '2' }, body: ownGaps.body } },
+    reads: () => reads({ ctx: { ...cfg.gate, stateChecks: [{ name: GATE, kind: 'verdict' }] } }) }));
+  t('DS-2073 without autopilot-judgement, gaps alone in desk\'s own verdict stay the person\'s on a verdict gate', j([ungranted?.call, ungranted?.fix ?? null]), j(['stuck', null]));
   const besideGap = deferredIn(review(BOT, { gaps: 1 }, ['Deferred: the retry cap is left for a later change', '', '### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 }));
   t('DS-2073 AC5 a deferral beside a gap only the person settles still gets its try', j([callOf(run(['1 open requirement gap(s).'], [mine, besideGap])), verdictCall([besideGap])].map((c) => holds(c, 'the retry cap is left'))), j(Array(2).fill(['requeue', 'feedback', true, false])));
   // Desk's own review, with a finding of each kind.
