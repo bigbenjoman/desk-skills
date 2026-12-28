@@ -2958,11 +2958,13 @@ const wait490 = { call: 'wait', why: 'checks still running (Cookie Notice (local
 put(I.T, I.env, 'stuck490', { port: 5690, conc: '3 / 5', beat: 1, perms: { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' }, queue: { batch: 'stuck490', concurrency: 3, supervised: true, tickets: {
   'V-697': { ...prOn(697, [okCheck('tests'), pending490(76)], { isDraft: true }), undraft: wait490 },
   'V-699': { ...prOn(699, [okCheck('tests'), pending490(1)], { isDraft: true }), undraft: wait490 },
+  'V-2012': { ...prOn(2012, [okCheck('tests')], { isDraft: true }), undraft: { call: 'wait', why: '"VERA" waits on the self-hosted runner labelled self-hosted, vera, which has taken no job since 2026-12-25 07:00Z, so it stays queued' } },
 } } });
 const r490 = Q.loadRepos(NOW).find((r) => r.name === 'stuck490');
 r490.machine = { running: 0, cap: 10 };
 t('DS-490 AC3 a draft on a check pending past the limit says how long it has been pending', railText(Q.ticketScreen(r490, 'V-697', { now: NOW })).includes('Cookie Notice (local build) pending 3d 4h · stuck: the next pass re-runs it'), true);
 t('DS-490 AC3 negative control: one pending under the limit reads as checks running', railText(Q.ticketScreen(r490, 'V-699', { now: NOW })).includes('draft · checks running, out of draft once green'), true);
+t('DS-2012 a draft on an offline runner says so', railText(Q.ticketScreen(r490, 'V-2012', { now: NOW })).includes('draft · waiting on an offline self-hosted runner'), true);
 
 // ---- A draft whose red checks' logs name no file it changes, re-run once, waits on checks.
 const rerun1640 = { call: 'rerun', why: 'its "CI (shard 6/6)" check\'s failed log names no file this PR changes, so its run is re-run once at this head, every job, before any fix worker' };

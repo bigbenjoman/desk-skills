@@ -169,6 +169,7 @@ import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
 import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON, designDirOf } from './config-schema.mjs';
 import { REGISTRY, holdCheckIds } from './host-actions.mjs';
 import { ghTime } from './gh-time.mjs';
+import { lowered, selfHosted } from './offline-runners.mjs';
 
 export const FAILED = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 // A preview deploy's check, by its name, matched case-insensitively: rerun.sh takes a preview-build unit
@@ -635,7 +636,8 @@ export function autoMergeHold({ required = [], extra = [] } = {}) {
 const extraOnly = (required, extra) => new Set((extra ?? []).filter((n) => !(required ?? []).includes(n)));
 
 // The checks no §4 row names (required, advisory, merge extra) whose latest run is queued, never
-// started, on a runner labelled self-hosted, since OFFLINE_RUNNER_MS or longer: their runner is offline.
+// started, on a self-hosted runner (offline-runners.mjs selfHosted), since OFFLINE_RUNNER_MS or longer:
+// their runner is offline.
 // jobOf(jobId): the Actions job as `gh api repos/<repo>/actions/jobs/<id>` gives it, or null when it
 // cannot be read, which leaves the check as it was.
 // How long the gate keeps an Actions job it read by id: the driver runs the gate on every PR each loop,
@@ -648,14 +650,15 @@ export function jobsCache(dir, { now = Date.now() } = {}) {
   return openCache(d ? join(d, 'gate-jobs.json') : null, { now, ttl: JOB_TTL_MS });
 }
 // The Actions job `id` of `repo`, as `gh api repos/<repo>/actions/jobs/<id>` gives it, from `cache` while
-// read under JOB_TTL_MS ago, as the fields offlineQueued reads; null unread, which is not kept.
+// read under JOB_TTL_MS ago, as the fields offlineQueued and offline-runners.mjs runnerWait read; null
+// unread, which is not kept.
 export function cachedJob(cache, repo, id, run = gh) {
   const key = `job:${repo}:${id}`, kept = cache.get(key);
   if (kept !== undefined) return kept;
   let j = null;
   try { j = JSON.parse(run(['api', `repos/${repo}/actions/jobs/${id}`])); } catch { return null; }
   if (!j || typeof j !== 'object') return null;
-  const v = { status: j.status ?? null, labels: j.labels ?? null, created_at: j.created_at ?? null };
+  const v = { status: j.status ?? null, labels: j.labels ?? null, created_at: j.created_at ?? null, runner_name: j.runner_name || null };
   cache.set(key, v);
   return v;
 }
@@ -666,7 +669,7 @@ export function offlineQueued(allChecks, { required = [], advisory = [], extra =
   for (const c of latestPerCheck(allChecks)) {
     if (named.has(c.name) || isAdvisory(c, adv) || c.status !== 'queued' || !c.jobId) continue;
     const j = jobOf(c.jobId);
-    if (!j || lc(j.status) !== 'queued' || !Array.isArray(j.labels) || !j.labels.some((l) => lc(l) === 'self-hosted')) continue;
+    if (!j || lc(j.status) !== 'queued' || !selfHosted(lowered(j.labels))) continue;
     const at = Date.parse(j.created_at ?? '');
     if (!Number.isFinite(at) || now - at < OFFLINE_RUNNER_MS) continue;
     out.push({ name: c.name, runId: c.runId ?? null, jobId: String(c.jobId), labels: j.labels.map(String), since: new Date(at).toISOString() });
