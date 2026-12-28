@@ -188,8 +188,8 @@ judged against a few fix commits most of them would read as unmet.
 
 **From round 2 a P2 can be carried** instead of blocking: `"carried": true` on its finding, which
 counts it on the carried line, not in `p2`. Carry one when fixing it would mean another round. A P0
-or P1 is never carried (verdict.mjs refuses one), and a P2 on round 1 is fixed rather than carried,
-unless split to the filed ticket its `follow_up` names. A carried finding needs `where` as `file:line`.
+or P1 is never carried, and a P2 on round 1 is fixed rather than carried,
+unless split to the filed ticket its `follow_up` names or after a conflict (`phase-6-report.md`). It needs `where` as `file:line`.
 `node verdict.mjs --carried <results>` prints the PR body's `### Carried review findings` section,
 `file:line` each (desk-pr places it).
 

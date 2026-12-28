@@ -42,6 +42,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'with no local slot free and a cloud session free, a handoff or fix try of a ticket whose branch is pushed with nothing unpushed runs in a new cloud session from that branch' },
   { name: 'shadow-review', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
     what: 'every cloud PR is also reviewed locally with the codex cross-check before it merges, and held until that review is logged' },
+  { name: 'conflict-carry', where: 'repo', shipped: '2026-12-27', default: 'on', isNew: false,
+    what: 'the first review after a resolved conflict on a PR that had reviewed clean may carry its P2s into the PR body, so a conflict does not cost a second full round of small fixes; turn it off to fix or split every P2 of that round 1' },
   { name: 'cloud-auto-mode', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
     what: 'a cloud session starts with --permission-mode auto, so it runs in Auto rather than Accept edits; turn it off to start them in the default mode' },
   { name: 'fix-try-wake', where: 'repo', shipped: '2026-12-27', default: 'on', isNew: false,

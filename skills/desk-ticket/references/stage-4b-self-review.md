@@ -82,6 +82,9 @@ since round 2. After the third round there is no fourth without the user. From r
 - **A P2 split to a filed follow-up ticket** (under autopilot, `desk-autopilot`'s `ask-or-take.md`)
   is carried from round 1 too, the follow-up's key in its `follow_up`, and it stays in every later
   round's results, carried, so the last round's section still names it.
+- **The first review after an autopilot conflict fix try**, on a PR that had reviewed clean, carries its
+  confirmed P2s from round 1 where they are all it found (desk-review's `phase-6-report.md`, *The first
+  review after a conflict*).
 
 **With §4 Tracker (`desk-env get tracker`) `none`, a GitHub issue in this repo is the ticket.**
 Opening a follow-up issue is §3 `gh-issue-create`, and commenting on another issue is §3
@@ -152,7 +155,8 @@ verdict. Both change how much the verdict is worth, so both go in the slot.
 
 - Starting a fourth review round without the user
 - A round 2 or 3 that reads `origin/<default>...HEAD` rather than the fix range since the round before
-- Carrying a P0 or P1, or a P2 on round 1 that names no filed follow-up ticket in `follow_up`
+- Carrying a P0 or P1, or a P2 on round 1 that names no filed follow-up ticket in `follow_up` (but for
+  the first review after a conflict fix try, above)
 - Treating the local review command not resolving in this tree as a reason to skip it rather than to rebase
 - Dispatching finders in a worktree without having run §4 Project subagents sync (`desk-env cmds agents-sync`): they are all
   `general-purpose` and the report will not say so
