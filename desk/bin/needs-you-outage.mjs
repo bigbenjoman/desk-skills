@@ -5,7 +5,11 @@
 import { readAsks } from './asks.mjs';
 import { prStatusOf } from './batch-state.mjs';
 import { repoClassKey, repoClassPerm } from './desk-env.mjs';
-import { prNeed } from './desk-q-model.mjs';
+import {
+  WARN,
+  prNeed,
+} from './desk-q-model.mjs';
+import { heldByOutage } from './fix-tries.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { standingDir } from './needs-you-shared.mjs';
 
@@ -13,6 +17,13 @@ import { standingDir } from './needs-you-shared.mjs';
 export { OPTION_SAYS, answerNarrowed } from './narrowed-rows.mjs';
 
 export const OUTAGE_HOLD = 'outage-hold';
+
+// A PR red only on checks an outage holds while config §3 lets the pass re-run none (desk-q-model.mjs
+// holdContext `outageHold`), as prNeed's `merging`: the row holds it, so it is no step of its own. Else null.
+export function outageHeld(ctx, ps, red, merging) {
+  const h = ctx.outageHold && heldByOutage(ctx.outageHold, ps?.pr, ps?.head, red);
+  return h && { ...merging([`${h.names.join(', ')} red in a platform outage`, WARN], [' · held while config §3 lets desk re-run nothing, one item for the repo', null]), on: OUTAGE_HOLD, names: h.names, since: h.since };
+}
 
 // What the hold keeps ticket `t` of batch `b`'s open PR on, as prNeed gives it, or null where it holds none of it.
 export function outageHolds(b, t) {

@@ -320,7 +320,6 @@ import {
   budgetTries,
   conflictTriesMade,
   fixTriesLeft,
-  heldByOutage,
   noRerunAt,
   outageHoldAt,
   personCall,
@@ -429,6 +428,7 @@ import {
 import * as MS from './merge-stages.mjs';
 import { loginNote } from './move-handoff.mjs';
 import { andList } from './needs-you-contract.mjs';
+import { outageHeld } from './needs-you-outage.mjs';
 import {
   TEXT_ACTIONS,
   followCheckText,
@@ -1148,13 +1148,6 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   }
   const progress = checks.length ? [runningCheck(checks, now), [` · ${done} of ${checks.length} done`, null]] : [['no checks reported yet', GREY]];
   return ctx.merges || ctx.batchMerges ? merging(...progress) : needs({ code: 'running', done, checks: checks.length }, ...progress, [' · merge it once green', null]);
-}
-
-// A PR red only on checks an outage holds while config §3 lets the pass re-run none (holdContext
-// `outageHold`): the row holds it, one item for the repo, so it is no step of its own. Else null.
-function outageHeld(ctx, ps, red, merging) {
-  const h = ctx.outageHold && heldByOutage(ctx.outageHold, ps?.pr, ps?.head, red);
-  return h && { ...merging([`${h.names.join(', ')} red in a platform outage`, WARN], [' · held while config §3 lets desk re-run nothing, one item for the repo', null]), on: 'outage-hold', names: h.names, since: h.since };
 }
 
 // Where the merge driver is with a red PR's reruns, from what the pass read of its files (pr_status
