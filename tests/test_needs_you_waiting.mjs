@@ -116,6 +116,20 @@ const collected = (reads = null) => N.collect({ word: 'wait', reads, now: NOW })
   t('AC1 each is said to be off the person\'s list where the ticket is', two.waiting.every((i) => i.question.includes('off your list')), true);
 }
 
+// ---- DS-2019: a review asked for on a PR since put back to draft, which the person holds until another PR merges
+{
+  const lists = (draft_hold) => {
+    world({ remind: '3', tickets: { 'W-1': own(401, { ...asked(401, old), merge_blocked: null, undraft: { call: 'held', pr: 401 }, ...(draft_hold ? { draft_hold } : {}) }, { isDraft: true }) },
+      batch: { review_requests: [{ pr: 401, key: 'W-1', waiting_on: ['joni-p'], asked_at: { 'joni-p': old } }] } });
+    const l = list();
+    return [keys(l.waiting), keys(l.items)];
+  };
+  const hold = (state) => ({ pr: 401, repo: 'acme/web', n: 9, reason: 'web first', at: fresh, seen: { for: fresh, state, unread: null } });
+  t('DS-2019 AC1 while that hold waits, nobody is said to owe it a review or offered a reminder', lists(hold('OPEN')), ['', '']);
+  const both = ['W-1', 'W-1,remind:chris-anthony,remind:joni-park'];
+  t('DS-2019 AC1 with no hold, or once it is over, both are', [lists(null), lists(hold('MERGED'))], [both, both]);
+}
+
 // ---- a list of one item's key reads GitHub for that key's PRs alone
 {
   const waits = (pr, more) => ({ pr, waiting_on: ['mousedown'], asked_at: { mousedown: old }, ...more });
