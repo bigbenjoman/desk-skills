@@ -609,7 +609,8 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   t('AC4 the person\'s own gap is left out', JSON.stringify(tagged.gaps), JSON.stringify([EVERY]));
   const p1Only = 'review not clean after 2 fix tries (2 review): 1 P1 — P1: src/c.ts:4 drops a column; AC1: is unaffected';
   t('a reason that counts no gap keeps its finding whole', JSON.stringify(sentOn(both(withList([LIST])), {}, p1Only)), JSON.stringify(personReviewFix(tk(), { pr: 702, head: HEAD, why: p1Only })));
-  t('AC7 with the row off the person\'s fix is as before', JSON.stringify(personReviewFix(tk(), { pr: 702, head: HEAD, why: stuckWhy, places: null })), JSON.stringify(personReviewFix(tk(), { pr: 702, head: HEAD, why: stuckWhy })));
+  const rowOff = personReviewFix(tk(), { pr: 702, head: HEAD, why: stuckWhy, places: null });
+  t('AC7 with the row off the person\'s fix keeps the finding\'s text whole and names no gap', JSON.stringify([rowOff.findings, 'gaps' in rowOff, 'gap_lists' in rowOff]), JSON.stringify([[{ sev: 'P1', text: `${F1}; ${EVERY}` }], false, false]));
 
   // An instruction whose PR's review could not be read, on a PR its records say has gaps.
   const saidGaps = { ...heldOn(null), t: tk({ ...heldOn(null).t, undraft: { call: 'person', why: 'its review verdict at aaaa is not clean (gaps=1)' } }) };

@@ -749,7 +749,7 @@ const SHA586 = '65ad4e75a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const review586 = (login, sha, lines) => ({ author: { login }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} p0=0 p1=0 p2=0 deferred=0 gaps=${lines.length} unrefuted=0 partial=0 vendor=codex round=1 -->\n## desk-review: ${lines.length} requirement gaps\n\n### Requirement gaps\n${lines.map((l) => `- ${l}`).join('\n')}\n` });
 const GAP1 = 'PERSON\'S CALL · AC1: "the export lists every order" — the ticket does not say whether refunded orders count.';
 const GAP2 = 'PERSON\'S CALL · AC2: "totals match the invoice" — rounding differs by a cent on multi-currency orders.\n  Recommended: round per line, as the invoice does.';
-// ---- DS-2056: a call on a PR's gaps, and an instruction on it, carry each gap's places from the review at its head.
+// ---- A call on a PR's gaps, and an instruction on it, carry each gap's places from the review at its head.
 {
   const PLACES = { gap: 'AC1', search: "git grep -n 'orders' -- src", places: ['src/a.mjs:4', 'src/b.mjs:9'] };
   const listed = review586('me', SHA586, [GAP1]);

@@ -3,6 +3,8 @@
 // worker on the PR as the call on them. What they decide is route-steps.mjs's.
 import { fixClass } from '../failure-class.mjs';
 import {
+  gapPlacesAt,
+  gapPlacesOn,
   gapsFix,
   gapsOnOpenPr,
   routableGaps,
@@ -13,8 +15,6 @@ import {
 // { headRefOid, reviews } read from GitHub (throws unread), `gapPlaces` config §3b "Review: gap place
 // lists" as desk-env gives it, `at` the pass's time, and `qTry` and `qRun` the pass's queue.mjs runners.
 export function routedGaps({ ticket, logins, view, gapPlaces, at, qTry, qRun }) {
-  // The body of desk's own review at PR `pr`'s head, or null with none.
-  const reviewBody = (pr) => { const v = view(pr); return verdictReviewAt(v.reviews, logins, v.headRefOid)?.body ?? null; };
   return {
     // The routable review gaps of ticket `key` (fix-tries.mjs routableGaps): a draft's from desk's own
     // review at the PR's head. -> {gaps} or {why}.
@@ -23,7 +23,7 @@ export function routedGaps({ ticket, logins, view, gapPlaces, at, qTry, qRun }) 
       if (!held) return { gaps: [] };
       if (!held.draft) return { gaps: routableGaps(t) };
       try {
-        const body = reviewBody(t.result.pr);
+        const v = view(t.result.pr), body = verdictReviewAt(v.reviews, logins, v.headRefOid)?.body ?? null;
         return { gaps: body == null ? [] : routableGaps(t, body) };
       } catch (e) { return { why: String(e?.message ?? e).trim().split('\n').pop() }; }
     },
@@ -32,11 +32,9 @@ export function routedGaps({ ticket, logins, view, gapPlaces, at, qTry, qRun }) 
     // rather than holding the answer. -> {ok, out}.
     fix(key, answer) {
       const t = ticket(key);
-      let places = null;
-      if (!/^off$/i.test(String(gapPlaces ?? '').trim())) {
-        places = { t, body: null };
-        try { places.body = reviewBody(t.result.pr); } catch { /* unread: callLists */ }
-      }
+      let v = null;
+      if (gapPlacesOn(gapPlaces)) try { v = view(t.result.pr); } catch { /* unread: callLists */ }
+      const places = gapPlacesAt(t, v, { row: gapPlaces, logins });
       const fix = gapsFix({ pr: t.result.pr, head: t.pr_status?.head, ready: t.pr_status?.isDraft === false, answer, places });
       const fc = fixClass(fix, t);
       const w = qTry(['set', key, `fix=${JSON.stringify({ ...fix, class: fc.class, class_rule: fc.class_rule, at })}`]);

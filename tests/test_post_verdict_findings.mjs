@@ -170,7 +170,7 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
   const as = drive(ticket(), held);
   const fix = as.find((a) => a.type === 'apply-fix')?.fix;
   t('AC2 the pass sends a fix try with the reason, not a hold', j([fix?.call, fix?.fix?.kind, fix?.fix?.from, fix?.fix?.redraft_at, fix?.fix?.answer]), j(['requeue', 'instruction', 'redraft', redrafts[0].at, comments[0].body]));
-  // DS-2056: gaps the review at its head left go with the reason, each with its places, whether or not a review fix would.
+  // Gaps the review at its head left go with the reason, each with its places, whether or not a review fix would.
   const gapView = { ...view, reviews: [{ ...view.reviews[0], body: GAP_BODY }] };
   const redraftLists = (cfg, seen = gapView) => drive(ticket(), held, seen, cfg).find((a) => a.type === 'apply-fix')?.fix?.fix;
   for (const judgement of ['yes', 'no']) t(`DS-2056 AC2 with judgement ${judgement} the redraft's try carries the gap, its search and every place`, j([redraftLists({ gapPlaces: true, judgement })].map((f) => [f?.from, f?.gap_lists])), j([['redraft', GAP_LISTS]]));
@@ -269,7 +269,7 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
     t('AC3 and the output says so', /sent back for a fix try on its open PR #2409/.test(r.stdout), true);
     q('add', 'D-2'); q('set', 'D-2', 'state=triaged', 'lane=A'); q('set', 'D-2', 'state=done', 'stage=9/9');
     t('AC3 a done ticket with no open PR is still not handed back', q('handback', 'D-2', 'x').status !== 0, true);
-    // DS-2056: the gaps desk's review at the PR's head left go with it, each with its places.
+    // The gaps desk's review at the PR's head left go with it, each with its places.
     mkdirSync(join(T, 'bin')); writeFileSync(join(T, 'bin', 'gh'), `#!/bin/sh\ncase "$*" in "pr view 2410 "*) cat '${join(T, 'pr.json')}';; *) exit 1;; esac\n`, { mode: 0o755 });
     env.PATH = `${join(T, 'bin')}:${process.env.PATH}`;
     const config = readFileSync(join(T, 'config.md'), 'utf8');
