@@ -2,6 +2,7 @@
 // layer: L1
 // covers: desk/bin/pass/cloud-ended-run.mjs
 import { CLOUD_CLAIM_GRACE_MS, CLOUD_USAGE_WHY, readEnded, recordEnded } from '../desk/bin/cloud-worker.mjs';
+import { relativeImports } from '../desk/bin/import-closure.mjs';
 import { abandonedPushed, endFinishedCloud, lateCloudPush } from '../desk/bin/pass/cloud-ended-run.mjs';
 import { passSource } from './pass_source.mjs';
 import { scratch } from './scratch.mjs';
@@ -180,8 +181,9 @@ const NEXT_ID = 'w-ba9876543210';
 // ---- the modules' imports ---------------------------------------------------------------------------
 {
   const src = passSource(join(dirname(fileURLToPath(import.meta.url)), '..'));
-  const back = Object.entries(src).filter(([f, text]) => f !== 'pass.mjs' && /(?:from|import)\s*\(?\s*['"][^'"]*\/pass\.mjs['"]/.test(text)).map(([f]) => f);
-  t('DS-2050 AC5 no module under desk/bin/pass/ imports pass.mjs', j(back), j([]));
+  const importers = (file) => Object.entries(src).filter(([f, text]) => relativeImports(f, text).includes(file)).map(([f]) => f);
+  t('DS-2050 AC5 no module under desk/bin/pass/ imports pass.mjs', j(importers('pass.mjs')), j([]));
+  t('DS-2050 AC1 pass.mjs imports the new module', importers('pass/cloud-ended-run.mjs').includes('pass.mjs'), true);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
