@@ -7,7 +7,8 @@
 //
 // Config §3b "Reconcile typed waits" (auto-reconcile: off, shadow, on; unset is off) and one row per
 // rule (unset is on). A rule runs at the lower of the two: at shadow it changes nothing and logs one
-// would-do line per settle; off, it reads nothing.
+// would-do line per settle; off, it reads nothing. The one wait closed whatever the rows say is a question
+// kept from a park the pass cleared (keyedAsks).
 //
 // A generator (run-phase.mjs runSteps), pure: it yields each read and write as an action. Actions
 // ("->" is what the handler returns):
@@ -349,8 +350,11 @@ function* releasedHolds(s) {
 
 // An ask (asks.mjs) whose `until` names PRs (#<n>) is closed once every PR it names has merged and every
 // ticket it names is finished (the snapshot's `finished`). One naming tickets only is pruneAsks's.
-function* keyedAsks(s) {
-  for (const a of s.asks ?? []) {
+// An `always` one (stuck-prs.mjs keptPark) is closed as at on, whatever the rule's mode.
+function* keyedAsks(view) {
+  for (const a of view.asks ?? []) {
+    const s = a.always ? { ...view, modes: { ...view.modes, [KEYED_WAITS]: 'on' } } : view;
+    if (!on(s, KEYED_WAITS)) continue;
     const until = Array.isArray(a.until) ? a.until.map(String) : [];
     const prs = until.filter((k) => PR_UNTIL.test(k)).map((k) => Number(k.slice(1)));
     if (!prs.length || until.some((k) => !PR_UNTIL.test(k) && !s.finished?.has(k.toUpperCase()))) continue;
@@ -753,7 +757,8 @@ export function* decideReconcile(s) {
     if (on(s, 'reconcile-retry') && t.state === 'failed') yield* retry(t, view, ledger);
   }
   if (on(s, 'reconcile-person-step')) yield* personStepPutOffs(view);
-  if (on(s, KEYED_WAITS)) { yield* keyedAsks(view); yield* releasedHolds(view); }
+  yield* keyedAsks(view);
+  if (on(s, KEYED_WAITS)) yield* releasedHolds(view);
   if (on(s, 'reconcile-put-off-cleared')) yield* clearedPutOffs(view);
   if ((s.modes[CLOSE_SUPERSEDED] ?? 'off') !== 'off') yield* supersededPrs(view);
   if ((s.modes[ADOPT_PR] ?? 'off') !== 'off') yield* containingPrs(view);
