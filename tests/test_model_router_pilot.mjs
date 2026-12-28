@@ -1,5 +1,5 @@
 // suite: model router pilot gate (signed approval, the one route that fits, stops, drains and reconciles)
-// layer: L1
+// layer: L2
 // covers: desk/bin/model-router-pilot.mjs desk/bin/model-router-paid.mjs desk/bin/launched-model.mjs
 // Synthetic approvals only, signed by a key made here, and a fake launcher that counts what it is asked. No
 // model, provider or account is reached.
