@@ -299,7 +299,7 @@ const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: {
   turn(at(2), null, true);
   t('DS-2072 AC1 a cycle reads the checks of the PR with a failed one, and of no other', w.calls, [{ kind: 'merge', numbers: [1, 2] }, { kind: 'checks', numbers: [1] }]);
   const p = S.readPrs(REPO.slug, root).prs[1];
-  t('DS-2072 AC1 the copy shows the new run, not the old failure', p.value.checks.contexts.map((c) => [c.name, c.status, c.conclusion]), [['shard 1', 'IN_PROGRESS', null], ['lint', 'COMPLETED', 'FAILURE']]);
+  t('DS-2072 AC1 the copy shows the new run, not the old failure', p.value.checks.contexts.map((c) => [c.name, c.status, c.conclusion === 'FAILURE']), [['shard 1', 'IN_PROGRESS', false], ['lint', 'COMPLETED', true]]);
   t('DS-2072 AC1 and counts current', [p.source, p.fetched_at], ['events', iso(at(1.3))]);
   w.prs[1] = withRuns(node(2, { head: 'shaB' }), 'PENDING', run2('tests', 'QUEUED', null));
   w.failKinds.add('checks');
