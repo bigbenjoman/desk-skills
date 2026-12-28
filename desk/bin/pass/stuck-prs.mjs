@@ -36,6 +36,7 @@ import {
 import { heldByPromotion } from '../base-fix.mjs';
 import { priorityOf } from '../candidates.mjs';
 import { repoConfigValues } from '../desk-env.mjs';
+import { draftWaits } from '../draft-hold.mjs';
 import {
   prInConflict,
   stageSevenConflictPark,
@@ -244,8 +245,9 @@ function readyToMerge(st, n, s) {
 // `stuck-pr:<KEY>`, naming the PR, its state and its last fix try: where its tracker priority (its triage
 // record's `priority`) is one of the two highest of §4 Priority (P0 and P1 where it lists those; Jira's
 // Highest and High where it lists none), or whatever its priority where a person or session holds it, so
-// no fix try reaches it until they let it go. done records nothing: the item goes once the PR reads clean
-// and green, or a fix try is under way.
+// no fix try reaches it until they let it go. A draft the person holds until another PR merges is not
+// listed while it waits (draft-hold.mjs draftWaits). done records nothing: the item goes once the PR reads
+// clean and green, or a fix try is under way.
 const URGENT_RANKS = 2;
 const orderIn = (r) => { try { return priorityOf(repoConfigValues(r.slug, 'jira-priority')).order; } catch { return priorityOf([]).order; } };
 const urgent = (rec, order) => priorityRank(rec, order) < Math.min(URGENT_RANKS, order.length);
@@ -264,7 +266,7 @@ function lastTry(t) {
 // `orderOf(batch)` its repo's §4 Priority values in lower case, highest first (candidates.mjs priorityOf).
 export const stuckPrItems = (batches, triageOf, now = Date.now(), orderOf = orderIn) => batches.filter((b) => !b.error && b.q).flatMap((r) => Object.values(r.q.tickets ?? {}).flatMap((t) => {
   const st = stuckStatusOf(t), since = Date.parse(st?.red_since ?? '');
-  if ((t.merged_at && t.state === 'done') || st?.state !== 'OPEN' || !(now - since >= STUCK_MS) || tryUnderWay(t)) return [];
+  if ((t.merged_at && t.state === 'done') || st?.state !== 'OPEN' || !(now - since >= STUCK_MS) || tryUnderWay(t) || draftWaits(t)) return [];
   // Red only on what the batch's promotion PR has in hand, it waits on that PR's check try or its one item.
   if (!prInConflict(st) && heldByPromotion(r.q, t, evaluateGate(st.checks ?? [], { required: r.ctx?.required ?? [], advisory: r.ctx?.advisory ?? [] }).failing.map((f) => f.name))) return [];
   const rec = triageOf(r, t.key);

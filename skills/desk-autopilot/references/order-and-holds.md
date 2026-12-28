@@ -312,6 +312,17 @@ list. Holding it again replaces the condition and reason. To let it start, `queu
 state=triaged park=null held_until=null held_reason=null`: a ticket left triaged with its condition is
 held on it again, as one is once a blocker hold that took it over (a blocker link) is released.
 
+**A PR the person put back to draft can be held until another PR merges.** The same command on its
+ticket, `queue.mjs hold <TICKET> --until "<owner/name>#<n> merged" --reason "<why>"`, takes a PR of this
+repo or another configured one (`desk/bin/draft-hold.mjs`). It then leaves needs-you, desk-q shows it
+waiting on that PR, and each pass reads that PR. Once it merges, the held one goes on as any draft does
+(its checks, its review, then out of draft) where §3 `standing-undraft` is `yes`; at any other setting,
+and where that PR closes without merging, it comes back to the person saying the hold is over. A PR that
+cannot be read keeps it held, and the pass and desk-q say why. Only the person records this hold, never
+a worker or the orchestrator on its own: where the held PR's body says not to merge before a PR it
+names, needs-you recommends the hold with the command. Undrafting the PR ends the hold, and so does
+`queue.mjs set <TICKET> draft_hold=null`, which puts it back on their list.
+
 **With no condition desk can read, hold it for capacity.** `queue.mjs hold <TICKET> --for "<why, and
 until when>" [--by <who>]` holds a queued or triaged ticket back to free capacity for other work. No
 pass, blocker or other ticket's merge releases it: only `queue.mjs release <TICKET>`, which returns it to

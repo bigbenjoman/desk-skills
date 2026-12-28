@@ -5,6 +5,7 @@
 // unblock pass clears the record, as the PR is stuck no longer or frees something else. done records nothing.
 import { prStatusOf, routedOpen } from './batch-state.mjs';
 import { timeOf } from './desk-q-model.mjs';
+import { draftWaits } from './draft-hold.mjs';
 import { sameHead } from './merge-log.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { utc } from './utc.mjs';
@@ -22,9 +23,10 @@ export function stopOf(t) {
 }
 
 // The items of the stopped PRs of `batches` that have no row of their own: `listed(r)` gives the keys that do.
-// One routed to someone has none until they answer: the note that it was routed says what desk tried.
+// One routed to someone has none until they answer: the note that it was routed says what desk tried. Nor has
+// a draft the person holds until another PR merges, while it waits.
 export const stopItems = (batches, listed) => batches.filter((r) => !r.error && r.q).flatMap((r) => {
-  const stopped = Object.values(r.q.tickets ?? {}).filter((t) => stopOf(t) && !routedOpen(t));
+  const stopped = Object.values(r.q.tickets ?? {}).filter((t) => stopOf(t) && !routedOpen(t) && !draftWaits(t));
   if (!stopped.length) return [];
   const rows = listed(r);
   return stopped.filter((t) => !rows.has(t.key)).map((t) => {
