@@ -97,6 +97,7 @@ import { DAY_MS, addMonths, keyMs, monthOf } from './day-keys.mjs';
 import {
   MODEL_BASELINE,
   configValues,
+  sameRepo,
 } from './desk-env.mjs';
 import {
   lastStage,
@@ -745,7 +746,7 @@ const known = (list) => (list.length && list.every(Number.isFinite) ? list.reduc
 function acceptedHeads(events, { ghRepo, ticket, prs }) {
   const byPr = new Map();
   for (const e of events) {
-    if (e?.event !== 'merged' || String(e.repo).toLowerCase() !== String(ghRepo).toLowerCase()) continue;
+    if (e?.event !== 'merged' || !sameRepo(e.repo, ghRepo)) continue;
     if (!byPr.has(String(e.pr)) && (e.ticket ? e.ticket === ticket : prs.has(String(e.pr)))) byPr.set(String(e.pr), { pr: Number(e.pr), head: e.sha, at: e.at });
   }
   return [...byPr.values()];
