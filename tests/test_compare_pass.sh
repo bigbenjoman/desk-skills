@@ -446,6 +446,22 @@ check "DS-1414 AC1 and under any other TMPDIR" '[ $rc = 0 ] && [ "$out" = "compa
 dcmp "$T/own-tmp/" mk-base mk-why
 check "DS-1414 AC2 runs that also differ in a park reason are still listed as differing" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 why: base \"no CI\", head \"red CI\"" && echo "$out" | grep -qxF "  output head: parked A-1: red CI" && ! echo "$out" | grep -q "pass-setup\|test-pass-other"'
 
+# A recording $1 of one run whose output names the file $4 under tests/run.sh's run dir $2 and the scratch
+# dir $3 made there, each as the pass prints it: hidden as … or shown, by how mktemp's letters read.
+mkhid(){ mkdir -p "$T/$1/test_pass_x.sh"
+  cat > "$T/$1/test_pass_x.sh/1.json" <<EOF
+{"run":1,"started":1000,"ended":2000,"at_line":0,"exit":0,"signal":null,"archive":null,"queue":null,
+ "out":"Printed by: the output of Read \`/tmp/$2/tmp.0/$3/wt/$4\`\n"}
+EOF
+}
+mkhid hid-both '…' '…' a.txt; mkhid hid-run '…' pass-setup.fTyohw a.txt; mkhid hid-none desk-test.fTyohw pass-setup.fTyohw a.txt; mkhid hid-file '…' '…' b.txt
+for h in hid-run hid-none; do
+  dcmp /tmp hid-both $h
+  check "a scratch dir's name hidden on one tree and shown on the other is the same dir ($h)" '[ $rc = 0 ] && [ "$out" = "compare_pass: 1 pass run(s) compared, 0 differ, 0 not compared" ]'
+done
+dcmp /tmp hid-both hid-file
+check "a different file under a hidden scratch dir is still listed as differing" '[ $rc = 1 ] && echo "$out" | grep -qF "a.txt" && echo "$out" | grep -qF "b.txt"'
+
 # PASS_CMP_KEEP=1 ($1 is 1 or empty), each run in its own scratch TMPDIR $2: the list on stdout, the
 # directory it kept (if it says so) and the command it prints to list them again.
 keep(){ mkdir -p "$T/$2"

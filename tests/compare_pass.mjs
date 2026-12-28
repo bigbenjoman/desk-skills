@@ -121,7 +121,9 @@ const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
 // (desk-test.XXXXXX/tmp.<i>, or s.<i> resolved), wherever that run dir is, or else under the system's
 // or the $TMPDIR the comparison ran with, as given or resolved. A TMPDIR ending in a slash, as a
 // Mac's does, puts a // before the scratch dir's name.
-const SCRATCH = String.raw`\/+(?:tmp\.)?[A-Za-z0-9._-]*[A-Za-z0-9]{6,}`;
+// The pass hides a path's part that may be a key as … (pass/key-scan.mjs shownPath), and the letters mktemp
+// drew decide whether a scratch dir's name reads as one, so either form is the same dir.
+const SCRATCH = String.raw`\/+(?:(?:tmp\.)?[A-Za-z0-9._-]*[A-Za-z0-9]{6,}|…)`;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const tmpdirs = (() => {
   const t = (process.env.TMPDIR || '').replace(/\/+$/, '');
@@ -130,7 +132,7 @@ const tmpdirs = (() => {
   return [...new Set([t, real])].sort((a, b) => b.length - a.length).map(escapeRe);
 })();
 const TMP = new RegExp(String.raw`(?:` + tmpdirs.map((d) => `${d}|`).join('')
-  + String.raw`(?:\/[^/\s"']+)*\/desk-test\.[A-Za-z0-9]{6}\/(?:tmp|s)\.\d+|(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp))` + SCRATCH, 'g');
+  + String.raw`(?:\/[^/\s"']+)*\/(?:desk-test\.[A-Za-z0-9]{6}|…)\/(?:tmp|s)\.\d+|(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp))` + SCRATCH, 'g');
 // The machine's memory as the pass read it, a process id or process group's, and a repo slug hashed from its scratch path.
 const MEM = /\b((?:vmmem|avail|rss)=)[0-9.]+[KMGT]?i?B?|\b[0-9.]+[KMGT]i?B?(?= available\b)/g;
 const PID = /\b(pid:? |"pid":\s*|process group )\d+/g;
