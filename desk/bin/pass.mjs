@@ -234,7 +234,6 @@ import {
 import {
   loginKey,
   loginOf,
-  workerLoginDir,
 } from './claude-logins.mjs';
 import {
   RESTATE_MS,
@@ -1921,9 +1920,7 @@ const putOff = (t) => t.state === 'parked' && !!t.park?.question && !isHeld(t)
 // The probe runs on the login the hold is on, its reading kept as that login's (usage-probe.mjs): a
 // worker's login is the one its session lives in, and a preflight's the one it ran on.
 const OWN_LOGIN = loginOf(process.env.CLAUDE_CONFIG_DIR);
-// The folder a worker's session lives in: its row's, or what spawn-worker.sh recorded for a worker
-// whose row names none.
-const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, t.key, OWN_LOGIN.configDir));
+const loginDirOf = (t) => E.rowLoginDir(STATE, t, OWN_LOGIN.configDir);
 // A new session starts on the repo's subscription: DESK_SUBSCRIPTION, else config §3b Subscription,
 // else this computer's Claude default (logins.mjs repoSubscription), read once a pass, so a default
 // changed since reaches the next new session. A resumed one stays on the login it started on, because

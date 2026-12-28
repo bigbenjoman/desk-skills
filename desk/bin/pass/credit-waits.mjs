@@ -8,7 +8,7 @@ import { VERCEL_TOKEN_PASS, servesModel } from '../endpoint-subscriptions.mjs';
 import { creditKind, creditType } from '../usage-limit.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import { safeWorkerModel } from '../worker-model.mjs';
-import { pinnedToTokenPass, recordedVendor } from '../worker-policy.mjs';
+import { pinnedToTokenPass, recordedVendor, startedOn } from '../worker-policy.mjs';
 import { turnBack } from './ctx.mjs';
 import { offPinSub, startDecides } from './limit-chain-run.mjs';
 import {
@@ -62,7 +62,7 @@ export async function creditWaits(ctx, pin, moved, tickets, worktrees) {
   const waits = new Map();
   ctx.resumeGates = new Map();
   const refused = refusing(ctx);
-  ctx.handoffWaits = (t) => !!refused && !toResume(t) && !runsInCloud(t) && !recordedVendor(t, ctx.repoSub) && (toHandoff(t) || fixing(t));
+  ctx.handoffWaits = (t) => !!refused && !toResume(t) && !runsInCloud(t) && (toHandoff(t) || fixing(t)) && !recordedVendor(t, ctx.repoSub) && !startedOn(t, ctx.repoSub, ctx.subs);
   for (const t of tickets) {
     if (!readyToStart(t)) continue;
     const model = toResume(t) ? safeWorkerModel(t.model) : null;

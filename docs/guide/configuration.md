@@ -202,8 +202,12 @@ records the reviewer's vendor, so a Claude reviewer's verdict reads `same-vendor
 The next worker a pass starts for a repo runs on its coding subscription: a Claude login, or, on an
 OpenCode Go subscription, claude on OpenCode's endpoint with that subscription's model and its own key
 file, behind the proxy that alone reads the key. The model needs a bench result, not a pass of the
-levers acceptance gate. A worker already running, and one that resumes, stays on the subscription it
-started on when the default or a pin changes. While an OpenCode Go subscription is at one of its own
+levers acceptance gate. When the default or a pin changes, a ticket already under way stays on the Claude
+or OpenCode Go subscription it started on: its running worker, a resume, a handoff and a fix try. If that
+subscription has since been removed, set off or disallowed for the repo, the ticket's next session does not
+start, and the reason names it. In a repo pinned to Token Pass, only a ticket that started on another
+API-key subscription stays there; any other's next new session takes the pin. A start a pass planned just before the change stays queued, and the next
+pass makes it on the new default. While an OpenCode Go subscription is at one of its own
 limits, the repo's new work waits for its reset; while its key is refused or missing, nothing new
 starts and the pass says why. Neither moves the work to another subscription, and no cloud session
 runs on OpenCode Go, so that repo's cloud-eligible tickets run on this computer.
