@@ -604,9 +604,8 @@ function seesBase(r) {
   const reg = REGISTRY[r.lever];
   if (r.group === 'pinned') return 'On for every ticket, so desk shows before and after, not a test.';
   if (r.group === 'error') { const e = r.cells.find((x) => x.error)?.error; return `Couldn’t read ${basename(e?.file)}${e?.line ? ` line ${e.line}` : ''}.`; }
-  const cheaper = c?.cost?.ratio != null ? Math.round((1 - c.cost.ratio) * 100) : null;
-  const faster = c?.time?.ratio != null ? Math.round((1 - c.time.ratio) * 100) : null;
-  const so = [...(cheaper ? [`${Math.abs(cheaper)}% ${cheaper > 0 ? 'cheaper' : 'dearer'}`] : []), ...(faster ? [`${Math.abs(faster)}% ${faster > 0 ? 'faster' : 'slower'}`] : [])];
+  const so = [[c?.cost?.ratio, 'cheaper', 'dearer', 'cost'], [c?.time?.ratio, 'faster', 'slower', 'time']].filter(([ratio]) => ratio != null)
+    .map(([ratio, less, more, what]) => `${changeWords(ratio, less, more)}${ratio >= 2 ? ` the ${what}` : ''}`).filter((w) => w !== 'the same');
   if (r.group === 'testing') {
     if (r.ready || r.hold) return `Both sides have enough.${so.length ? ` So far ${so.join(' and ')} with it on.` : ''} ${r.hold ? `The latest check held it: ${holdWhy(r)}` : 'desk decides at the next check.'}`;
     const side = c.on != null && c.off != null ? (c.on <= c.off ? 'with it on' : 'with it off') : 'on the smaller side';

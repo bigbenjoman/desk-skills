@@ -741,6 +741,11 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
     j(['40% slower with it on · likely over 25% slower', '40% slower with it on · not shown to be over 25% slower', '40% slower with it on']));
 }
 {
+  const row = { ...ev('failure-class', { state: 'adopted', on: 34, off: 33 }), time: { ratio: 1.4, lo90: 1.1, hi90: 1.9, hours: { on: 8.4, off: 6 }, n: { on: 34, off: 33 }, scope: 'repo' } };
+  const sees = (ratio) => P.renderPages(withEval({ ...row, cost: { ...row.cost, ratio } }))['levers.html'];
+  t('DS-2034 AC7 the Levers table gives a lever\'s cost as a number from twice what it was', [sees(2.3).includes('2.3 times the cost and 40% slower with it on.'), sees(0.9).includes('10% cheaper and 40% slower with it on.'), sees(1).includes('. 40% slower with it on.')].join(' '), 'true true true');
+}
+{
   // DS-1453 AC10: each check shows its sequential statistic against its boundary.
   const built = withEval(ev('failure-class', { state: 'trial', on: 34, off: 33, guardrails: [
     { name: 'ci-reds', est: 1.6, lo90: 1.1, hi90: 2.4, margin: 1.25, p_worse: 0.9, sprt: { rule: 'sprt', statistic: 3.41, boundary: 4.09, crossed: false } },
