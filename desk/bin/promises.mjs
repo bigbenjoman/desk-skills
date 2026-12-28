@@ -263,9 +263,11 @@ export const FLOWS = Object.freeze([
   // inputs are built again after 10 minutes, so a quiet machine leaves it too.
   { id: 'unblock-map', what: 'each tick rebuilds the unblock maps when something has changed, and at least every 10 minutes', source: 'docs/guide/desk-q.md "tick rebuilds the maps when something has changed"',
     window: '1h', evidence: { kind: 'file', path: '<autopilot>/unblock/pages/*.json', words: 'a newly built unblock map' }, when: SUPERVISED },
-  { id: 'base-sync', what: 'each pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md "merges §0 Default branch into a batch base that is behind and pushes it"',
+  // Called for by a sync that is due and waits on something the pass clears itself (pass/batch-base.mjs): one deferred
+  // to its interval is not due, a conflict is its fix try's or the person's, and `base drift:` counts tickets' worktrees.
+  { id: 'base-sync', what: 'a pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md "merges §0 Default branch into a batch base that is behind and pushes it"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|\\S+ already has everything|.* recreated at )' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base drift: \\S+ is \\d+ behind' }, when: { ...SUPERVISED, perm: 'batch-base-push' } },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (held until|skipped while|waits for the preview-build slot) ', repeats: true, words: 'a pass logged a batch base\'s sync as due and waiting' }, when: { ...SUPERVISED, perm: 'batch-base-push' } },
   { id: 'run-requeue', what: 'the first pass after a worker\'s workflow run finishes requeues it', source: 'skills/desk-autopilot/SKILL.md "the first pass after the run finishes requeues it"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed.*: requeued' },
     // A park on a lane only a session takes stays with the person, its run finished or not (pass/parks.mjs settleClear).

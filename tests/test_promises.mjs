@@ -398,6 +398,26 @@ t('the baseline is called for by a base that moved and met by its record (batch-
   matches('baseline-checks', 'baseline: recorded feat/x at abc123456789: 2 typecheck, 0 lint'),
   // A "not recorded" is a wait (report.mjs), printed indented under "waiting, nothing for you to do:".
   matches('baseline-checks', '  baseline: not recorded for feat/x at abc: dirty — workers run the full Typecheck and Lint')], [true, false, true, true]);
+t('DS-2068 the base sync is called for by one due and waiting, not by a ticket\'s drift, a deferral or a conflict (batch-base.mjs decideBaseSync)', [
+  matches('base-sync', 'base sync: held until 2026-12-09 12:50 UTC, since merging main into feat/x would restart PR #7\'s checks', 'trigger'),
+  matches('base-sync', 'base sync: skipped while the base gate runs in /w; spawning carries on from feat/x as it stands', 'trigger'),
+  matches('base-sync', 'base sync: waits for the preview-build slot (x); nothing pushed, and a later pass syncs it', 'trigger'),
+  matches('base-sync', 'base drift: DS-1 is 5 behind main', 'trigger'),
+  matches('base-sync', 'base sync: deferred, feat/x is 1 commit(s) behind main and was last synced 1h00m ago', 'trigger'),
+  matches('base-sync', 'base sync: merging main into feat/x conflicts, nothing pushed', 'trigger'),
+  matches('base-sync', 'base sync: merged 3 commit(s) from main into feat/x and pushed', 'trigger')], [true, true, true, false, false, false, false]);
+{
+  const own = scratch('promises-base-sync-');
+  const syncRow = (...passes) => {
+    writeFileSync(join(own, 'supervisor.log'), passes.map(([iso, l]) => `== ${iso} pass: exit 0\n${l}\n`).join(''));
+    return check([{ ...flow('base-sync'), when: undefined }], { ...ctx, dirs: { ...dirs, state: own } })[0];
+  };
+  const drift = 'base drift: DS-1 is 5 behind main', waits = 'base sync: waits for the preview-build slot (x); nothing pushed', merged = 'base sync: merged 3 commit(s) from main into feat/x and pushed';
+  t('DS-2068 AC1 a ticket\'s worktree behind main, in a batch with no base, owes no base sync', syncRow(['2026-12-07T10:00:00Z', drift]).state, 'n/a');
+  t('DS-2068 AC1 a sync that waited and then ran keeps the promise', syncRow(['2026-12-07T10:00:00Z', waits], ['2026-12-07T10:30:00Z', merged], ['2026-12-09T11:00:00Z', drift]).state, 'ok');
+  t('DS-2068 AC1 one still waiting past the window, said again by each pass, is broken',
+    syncRow(['2026-12-07T09:00:00Z', merged], ['2026-12-07T10:00:00Z', waits], ['2026-12-09T11:50:00Z', waits]).state, 'late');
+}
 t('the resume is called for by a kill and met by the resumed spawn (advance.mjs, start-local.mjs)', [
   matches('worker-resume', 'advanced: DS-1 killed before it finished (exit 137): queued to resume', 'trigger'),
   matches('worker-resume', 'spawned: DS-2 port=3101 | DS-1 resumed after it was killed (1 of 2) — exit 137; session s port=3102'),
