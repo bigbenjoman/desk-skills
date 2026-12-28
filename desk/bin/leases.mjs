@@ -20,10 +20,12 @@
 //                               lock-durable-requests on, a resumable place: keep (its owner left, and it
 //                               stays), resume (its resume took it back), offer, wake, miss, decline,
 //                               requeue and idle (the handoff of a freed slot to its resume, below)
+//   <dir>/lock-waits/         the test lock's waits, by day, kept past the log's rotation (lock-waits.mjs)
 //
 // <dir> is DESK_LEASE_DIR, else ~/.desk-autopilot/machine. A lease's owner is a pid and that process's
-// start time, read inside the store lock, so a lease whose owner has exited, or whose pid now belongs
-// to a later process, lapses at the next command, in the same decision as any grant it frees.
+// start time, read just before the store lock is waited for (readProcs), so a lease whose owner has
+// exited by then, or whose pid belongs to a later process, lapses in the same decision as any grant it
+// frees.
 //
 // Expiry: a lease expires its TTL after it was taken or last renewed. A live owner that has not
 // renewed gets one more TTL of grace and lapses at twice its TTL (a "hard lapse"), so a Mac that wakes
@@ -56,13 +58,16 @@ import {
   freshRead,
   heldFile,
 } from './build-memo.mjs';
+import { clipText } from './cut-text.mjs';
 import {
   alive,
   lock,
+  lockHolder,
   sleepSync,
   unlock,
   writeJsonAtomic,
 } from './dir-lock.mjs';
+import { keepWaits, keptWaits } from './lock-waits.mjs';
 import {
   DEFAULT_LEASE_MODE,
   LEASE_KINDS,
@@ -135,10 +140,13 @@ export const KINDS = Object.freeze([...LEASE_KINDS, 'prod']);
 // test, tsc and lint share the heavy pool; browser is one slot, light its floor (lightLockSlots). job is tests/run.sh's
 // job tokens (job-token.mjs): one per suite it runs, with the machine profile's job-tokens row on.
 export const SLOTS = Object.freeze({ test: 'heavy', tsc: 'heavy', lint: 'heavy', browser: 'browser', light: 'light', job: 'job' });
-// No operation holds the store lock for more than a second, so one this old was left by a holder that
-// died, whatever process its pid names now.
+// No operation holds the store lock for more than a second, as none starts a process under it (readProcs,
+// withStore), so one this old was left by a holder that died, whatever process its pid names now.
 export const STORE_LOCK_MAX_AGE_MS = 10_000;
-const STORE_LOCK_WAIT_MS = 15_000;
+// DESK_STORE_LOCK_WAIT_MS shortens the wait for a test.
+const STORE_LOCK_WAIT_MS = Number(process.env.DESK_STORE_LOCK_WAIT_MS) || 15_000;
+// This process as the store lock names its holder: its script and arguments on one line.
+const SELF = clipText(process.argv.map((a, i) => (i < 2 ? basename(a) : a)).join(' ').replace(/\s+/g, ' '), 120);
 const POLL_MS = 250;
 
 export class LeaseUsageError extends Error {}
@@ -164,6 +172,8 @@ export function logText(dir = leaseDir()) {
   for (const f of [rotatedLogFile(dir), logFile(dir)]) try { text += readFileSync(f, 'utf8'); } catch { /* none */ }
   return text;
 }
+// The test lock's waits in the log and in the days kept past its rotation (lock-waits.mjs keptWaits).
+export const waitLog = (dir = leaseDir()) => keptWaits(dir, [logFile(dir), rotatedLogFile(dir)]);
 
 export const whole = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) > 0 ? Number(v) : null);
 // The heavy and light slot pools, each { floor, ceiling, current }, as admit-ledger.mjs poolRows gives
@@ -178,7 +188,11 @@ export function slotPools(env) {
   const entries = admission.mode === 'on' ? readLedger(env.lockDir?.() ?? process.env.DESK_LOCK_DIR ?? '/tmp') : [];
   let starts = null;
   // ps unreadable: each admit counts by its pid alone, so a pool read never fails on it.
-  if (env.psRows && entries.length) try { starts = ledgerStarts(entries.map((e) => e.pid), env.psRows); } catch { /* as above */ }
+  if (env.psRows && entries.length) try {
+    starts = ledgerStarts(entries.map((e) => e.pid), env.psRows);
+    // Under the store lock, a run that has started since the process table was read (lockedEnv).
+    for (const e of entries) if (env.startedSince?.(e.pid)) starts.set(e.pid, e.start);
+  } catch { /* as above */ }
   const admits = liveAdmits(entries, { starts });
   const pool = (p) => { const { floor, ceiling } = poolRows(p, admission); return { floor, ceiling, current: Math.min(ceiling, floor + admits[p]) }; };
   return { heavy: pool('heavy'), light: pool('light') };
@@ -327,11 +341,31 @@ export function startTimes(pids, psRows) {
   }
   // lstart prints local time, so it is read in UTC and the C locale (as hooks/desk-handoff.py
   // does): a command run under another TZ must read the same string for the same process.
-  for (const r of psRows('pid=,stat=,lstart=', { LC_ALL: 'C', TZ: 'UTC0' })) {
+  for (const r of psRows('pid=,stat=,lstart=', PS_UTC)) {
     if (out.has(r.pid) && !r.stat.startsWith('Z')) out.set(r.pid, r.lstart);
   }
   return out;
 }
+const PS_UTC = { LC_ALL: 'C', TZ: 'UTC0' };
+
+// What `fn` gives now, or its error, for a later caller: () -> its value, or a throw of its error.
+const early = (fn) => { try { const v = fn(); return () => v; } catch (e) { return () => { throw e; }; } };
+// The process table, read before the store lock is waited for: under load one ps takes much of a second,
+// and every other lease command waits behind the lock's holder. -> { at, psRows, startedSince }: `psRows()`
+// gives the rows with the columns startTimes and suite-wait.mjs lockFileHolders read, throwing where ps
+// failed; `startedSince(pid)` is whether a process the table does not hold runs now, as one that started
+// while this one waited for the lock does. On Linux start times come from /proc, so the table is read only
+// where `files`, the lock files' holders, are to be judged by it.
+function readProcs(env, { files = false } = {}) {
+  const at = Date.now();
+  const rows = files || !existsSync('/proc/self/stat') ? early(() => env.psRows('pid=,stat=,etime=,lstart=', PS_UTC)) : () => [];
+  const seen = early(() => new Set(rows().map((r) => r.pid)));
+  return { at, psRows: rows, startedSince: (pid) => { const s = seen(); return s.size > 0 && !s.has(pid) && alive(pid); } };
+}
+// `env` as the pools' sizes are read from it under the store lock: the process table from `procs`, and
+// the light slots, which read the free memory, as they were before the lock.
+const lockedEnv = (env, procs) => ({ ...env, psRows: procs.psRows, startedSince: procs.startedSince,
+  ...(env.lightLockSlots ? { lightLockSlots: early(() => env.lightLockSlots()) } : {}) });
 
 // A process that is a Claude Code session: the claude binary, or node running the Claude Code CLI as
 // its script, named by its entry point or by the `claude` link an npm install puts on the PATH (a
@@ -419,23 +453,28 @@ const lockStore = (dir) => {
   const c = readClock(dir);
   if (c?.wrong) throw new LeaseClockError(`this process's clock disagrees with the computer's: it reads ${new Date(c.now).toISOString()}, and a file written now is dated ${new Date(c.at).toISOString()}`);
   const lockDir = `${storeFile(dir)}.lock`;
-  lock(lockDir, { waitMs: STORE_LOCK_WAIT_MS, maxAgeMs: STORE_LOCK_MAX_AGE_MS,
-    timeout: (pid) => new LeaseStoreError(`the lease store lock ${lockDir} is held by pid ${pid ?? '?'} past the ${STORE_LOCK_WAIT_MS / 1000}s wait`) });
+  lock(lockDir, { waitMs: STORE_LOCK_WAIT_MS, maxAgeMs: STORE_LOCK_MAX_AGE_MS, cmd: SELF, timeout: (pid) => {
+    const h = lockHolder(lockDir);
+    const held = h.heldMs == null ? '' : ` (held for ${Math.round(h.heldMs / 100) / 10}s${h.cmd ? ` by ${h.cmd}` : ''})`;
+    return new LeaseStoreError(`the lease store lock ${lockDir} is held by pid ${h.pid ?? pid ?? '?'} past the ${STORE_LOCK_WAIT_MS / 1000}s wait${held}`);
+  } });
   return lockDir;
 };
-const appendLog = (dir, entries, hold) => {
+const appendLog = (dir, entries, hold, { rotate = true } = {}) => {
   if (!entries.length) return;
-  try { rotateLog(dir); } catch { /* left to grow: rotated at the next append */ }
+  if (rotate) try { rotateLog(dir); } catch { /* left to grow: rotated at the next append */ }
   appendFileSync(logFile(dir), entries.map((e) => `${JSON.stringify({ at: new Date().toISOString(), ...e, hold_ms: hold })}\n`).join(''));
 };
 // Rotates the log once it has reached `cap` bytes, under the store lock: its trial start, and the
 // clashes of the rotated file it replaces that a reader still counts (since the trial began, or within
-// CLASH_DAYS), are written to logStartFile first, so a rotation cut short loses nothing readLog reads.
+// CLASH_DAYS), are written to logStartFile first, so a rotation cut short loses nothing readLog reads. The
+// test lock's waits are kept before that (lock-waits.mjs), and where they cannot be, it does not rotate.
 // -> whether it rotated.
 export function rotateLog(dir = leaseDir(), cap = LOG_ROTATE_BYTES, now = Date.now()) {
   let size;
   try { size = statSync(logFile(dir)).size; } catch { return false; }
   if (size < cap) return false;
+  keepWaits(dir, [rotatedLogFile(dir), logFile(dir)], now);
   const log = readLog({ dir });
   const since = Math.min(trialOf(log)?.start ?? Infinity, now - CLASH_DAYS * 86_400_000);
   // `merged`: the rotated log whose clashes these are, so a reader before the rename counts them once.
@@ -532,20 +571,37 @@ export function logEvent(entry, { dir = leaseDir() } = {}) {
 
 // fn(store, log) reads and changes the store under its lock; the store is written after if it changed,
 // and each entry fn logged is appended with how long the lock was held, then handed to `after`, where
-// given, once the lock is let go. -> fn's result.
+// given, once the lock is let go. log(entry, more): `more()`, where given, returns further fields whose
+// reading starts processes (a lock run's wait), so it is called, and the entries appended, once the lock
+// is let go, each dated when it was logged; a `more` that fails leaves its entry without them. fn itself
+// starts no process: readProcs reads the process table before this is called. -> fn's result.
 export function withStore(dir, fn, after = null) {
   const file = storeFile(dir);
   const lockDir = lockStore(dir);
   const t0 = performance.now();
-  const entries = [];
-  let out;
+  const held = () => Math.round(performance.now() - t0);
+  let entries = [];
+  const late = new Map();
+  let out, hold;
   try {
     const store = readStore(file);
     const was = JSON.stringify(store);
-    out = fn(store, (e) => entries.push(e));
+    out = fn(store, (e, more = null) => {
+      const entry = { at: new Date().toISOString(), ...e };
+      entries.push(entry);
+      if (more) late.set(entry, more);
+    });
     if (JSON.stringify(store) !== was) writeJsonAtomic(file, store);
-    appendLog(dir, entries, Math.round(performance.now() - t0));
+    if (late.size) try { rotateLog(dir); } catch { /* left to grow, as appendLog leaves it */ }
+    hold = held();
+    if (!late.size) appendLog(dir, entries, hold);
   } finally { unlock(lockDir); }
+  if (late.size) {
+    entries = entries.map((e) => {
+      try { return { ...e, ...late.get(e)?.() }; } catch { return e; /* the entry goes without them */ }
+    });
+    appendLog(dir, entries, hold, { rotate: false });
+  }
   after?.(entries);
   return out;
 }
@@ -570,8 +626,14 @@ function sweep(store, log, starts, t, lapsed = null) {
     return !gone;
   });
 }
-const ownerStarts = (store, env, more = []) => startTimes([...store.leases.flatMap((l) => (l.owner ? [l.owner.pid] : [])),
-  ...(store.wants ?? []).flatMap((w) => (w.left == null && w.away == null ? [w.owner.pid] : [])), ...more], env.psRows);
+// The start times of the store's owners and of the pids `more`, from `procs` (readProcs, or desk-env's
+// exports with no lock held). An owner that has started since the table was read has the start recorded.
+function ownerStarts(store, procs, more = []) {
+  const owners = [...store.leases.flatMap((l) => l.owner ?? []), ...(store.wants ?? []).flatMap((w) => (w.left == null && w.away == null ? w.owner : []))];
+  const starts = startTimes([...owners.map((o) => o.pid), ...more], procs.psRows);
+  for (const o of owners) if (starts.get(o.pid) == null && procs.startedSince?.(o.pid)) starts.set(o.pid, o.start);
+  return starts;
+}
 
 // ---- the queue: who waits for a pool, oldest first --------------------------------------------
 // A request that names its `queue` ({ worktree, cmd, express }: a lock run, slot-lease.mjs) with its
@@ -805,7 +867,7 @@ const leaveQueue = (store, w) => {
 // Moves the away wants of every pool that has one on at `t` (advanceWants), counting each pool's held
 // units from its leases and from `outside(p, leases)`, tryAcquire's lock-file holders, where given. A
 // pool whose size cannot be read is left as it is.
-function advanceAway(store, log, env, t, caps = null, outside = null) {
+function advanceAway(store, log, env, t, caps, outside, procs) {
   const pools = new Map();
   for (const w of store.wants ?? []) if (w.away != null && !pools.has(w.pool)) pools.set(w.pool, w);
   if (!pools.size) return;
@@ -814,7 +876,7 @@ function advanceAway(store, log, env, t, caps = null, outside = null) {
   for (const w of pools.values()) {
     let p;
     try { p = poolOf(w.kind, w.key, c); } catch { continue; }
-    advanceWants(store, log, p, heldIn(store, p, outside ? outside(p, store.leases) : []).held, t, handoffMs(env), lockOrder(env));
+    advanceWants(store, log, p, heldIn(store, p, outside ? outside(p, store.leases, procs) : []).held, t, handoffMs(env), lockOrder(env));
   }
 }
 // The resumable wants of `store` as the pass reads them.
@@ -829,12 +891,14 @@ export const resumableRequests = ({ dir = leaseDir() } = {}) => requestRows(read
 // polling is offered and a missed handoff passes on. `outside` is tryAcquire's: the lock-file holders
 // that hold a slot with no lease. -> resumableRequests' rows as they then stand.
 export function advanceRequests({ env, dir = leaseDir(), now = Date.now, caps = null, outside = null }) {
+  const procs = readProcs(env, { files: !!outside });
+  const sizes = lockedEnv(env, procs);
   return withStore(dir, (store, log) => {
     const t = now();
-    const starts = ownerStarts(store, env);
+    const starts = ownerStarts(store, procs);
     sweep(store, log, starts, t);
     sweepWants(store, log, starts, t, durableOn(env));
-    advanceAway(store, log, env, t, caps, outside);
+    advanceAway(store, log, sizes, t, caps, outside, procs);
     return requestRows(store);
   }, (entries) => wakeOffered(entries, env, dir));
 }
@@ -903,14 +967,14 @@ function place(store, log, req, p, owner, t, { mode, final, waited, id, event = 
   if (!fits && mode !== 'shadow') {
     if (final) {
       const e = waited ? 'gave-up' : 'refuse';
-      log({ event: e, kind: req.kind, key: p.key, units: req.units, owner, label: req.label, why, ...(waited ? { wait_s: waited } : {}), ...at, ...note?.(e) });
+      log({ event: e, kind: req.kind, key: p.key, units: req.units, owner, label: req.label, why, ...(waited ? { wait_s: waited } : {}), ...at }, note && (() => note(e)));
     }
     return { refused: why };
   }
   const lease = newLease(req, p, owner, t, id);
   if (!fits) log({ event: 'would-refuse', kind: req.kind, key: p.key, units: req.units, owner, label: req.label, holders: holders.map(brief), why });
   store.leases.push(lease);
-  log({ event, ...brief(lease), ttl: lease.ttl, expires: lease.expires, ...note?.(event) });
+  log({ event, ...brief(lease), ttl: lease.ttl, expires: lease.expires }, note && (() => note(event)));
   return fits ? { lease } : { lease, shadow: why };
 }
 
@@ -982,16 +1046,19 @@ function settleClaim(store, log, req, p, t, granted) {
 // shadow? }, { lane: true }, or { refused: why, at? }, `at` its place in the queue: { position,
 // waiting, held, capacity, next? }, `next` true where every want ahead of it is away with no slot offered.
 export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env), now = Date.now, mode = kindMode(req.kind, env).mode, note = null, lane = null, wouldLane = null, outside = null }) {
-  const sized = () => {
-    const p = poolOf(req.kind, req.key, typeof caps === 'function' ? caps() : caps);
+  const fresh = typeof caps === 'function';
+  const sized = (e) => {
+    const p = poolOf(req.kind, req.key, fresh ? caps(e) : caps);
     if (req.units > p.capacity) throw usage(`this asks for ${req.units} of ${p.many}, more than the ${p.capacity} there are`);
     return p;
   };
-  if (typeof caps !== 'function') sized();
+  if (!fresh) sized();
+  const procs = readProcs(env, { files: mode === 'on' && !!outside });
+  const sizes = fresh ? lockedEnv(env, procs) : env;
   return withStore(dir, (store, log) => {
-    const p = sized();
+    const p = sized(sizes);
     const t = now();
-    const starts = ownerStarts(store, env, req.pid == null ? [] : [req.pid]);
+    const starts = ownerStarts(store, procs, req.pid == null ? [] : [req.pid]);
     sweep(store, log, starts, t);
     sweepClaims(store, log, t);
     const l = sameHolder(store, req, p);
@@ -1001,7 +1068,7 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
       return { lease: l, renewed: true };
     }
     const owner = ownerOf(req, starts);
-    const off = mode === 'on' && outside ? outside(p, store.leases) : [];
+    const off = mode === 'on' && outside ? outside(p, store.leases, procs) : [];
     if (!(req.queue && owner && mode === 'on')) {
       const r = place(store, log, req, p, owner, t, { mode, final: req.final, waited: req.waited, note, outside: off, ahead: claimsAhead(store, req, p) });
       settleClaim(store, log, req, p, t, !!r.lease);
@@ -1028,7 +1095,7 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     }
     if (full && wouldLane && w.priority === 'repair' && w.wouldLane == null && inOrder.find((x) => x.priority === 'repair' && x.away == null) === w) {
       w.wouldLane = iso(t);
-      log({ event: 'would-lane', kind: req.kind, key: p.key, want: w.want, owner, label: req.label, position: at.position, waiting: at.waiting, held, capacity: p.capacity, ...wouldLane() });
+      log({ event: 'would-lane', kind: req.kind, key: p.key, want: w.want, owner, label: req.label, position: at.position, waiting: at.waiting, held, capacity: p.capacity }, wouldLane);
     }
     const r = place(store, log, req, p, owner, t, { mode, final: req.final, waited: req.waited, note, ahead, at: { position: at.position, waiting: at.waiting }, outside: off });
     if (r.lease) { settleOrder(store, log, p, w, order, t); leaveQueue(store, w); refill(store, p); }
@@ -1050,7 +1117,7 @@ export function acquire(req, { env, dir = leaseDir(), caps = capacities(env), no
   const capsNow = typeof caps === 'function' ? caps : () => caps;
   const mode = given ?? kindMode(req.kind, env).mode;
   if (mode === 'off') {
-    poolOf(req.kind, req.key, offCaps(capsNow()));
+    poolOf(req.kind, req.key, offCaps(capsNow(env)));
     return { code: EXIT_OK, why: `the ${req.kind} lease kind is off: nothing taken` };
   }
   const wait = req.wait ?? 0;
@@ -1084,9 +1151,10 @@ export function renew(id, req, { env, dir = leaseDir(), caps = capacities(env), 
     return { code: EXIT_OK, why: `the ${req.kind} lease kind is off: nothing renewed` };
   }
   const p = poolOf(req.kind, req.key, caps);
+  const procs = readProcs(env);
   return withStore(dir, (store, log) => {
     const t = now();
-    const starts = ownerStarts(store, env, req.pid == null ? [] : [req.pid]);
+    const starts = ownerStarts(store, procs, req.pid == null ? [] : [req.pid]);
     sweep(store, log, starts, t);
     const owner = ownerOf(req, starts);
     const l = store.leases.find((x) => x.id === id);
@@ -1112,8 +1180,9 @@ export function renew(id, req, { env, dir = leaseDir(), caps = capacities(env), 
 // `ifExpires`, only while the lease still expires then: one another taker renewed since (a PR's
 // rerun joining its push's unit) is kept for that taker's build. -> { code, why }.
 export function release(id, pid, { env, dir = leaseDir(), now = Date.now, ifExpires = null }) {
+  const procs = readProcs(env);
   return withStore(dir, (store, log) => {
-    sweep(store, log, ownerStarts(store, env), now());
+    sweep(store, log, ownerStarts(store, procs), now());
     const l = store.leases.find((x) => x.id === id);
     if (!l) return { code: EXIT_OK, why: `lease ${id} was already gone` };
     if (l.owner && l.owner.pid !== pid) return { code: EXIT_REFUSED, why: `refused: lease ${id} is held by pid ${l.owner.pid}, and only its owner releases it` };
@@ -1131,8 +1200,9 @@ export function release(id, pid, { env, dir = leaseDir(), now = Date.now, ifExpi
 // cannot be read and { failed: why } for any other failure (an unwritable lease directory, a full disk).
 export function releasePreviews(team, done, { env, dir = leaseDir(), now = Date.now }) {
   try {
+    const procs = readProcs(env);
     return { freed: withStore(dir, (store, log) => {
-      sweep(store, log, ownerStarts(store, env), now());
+      sweep(store, log, ownerStarts(store, procs), now());
       return done.filter((d) => {
         const l = store.leases.find((x) => x.kind === 'preview-build' && x.key === team && x.owner === null && x.label === d.label);
         if (!l || (d.at && Date.parse(l.renewed ?? l.acquired) > Date.parse(d.at))) return false;
@@ -1151,8 +1221,9 @@ export function releasePreviews(team, done, { env, dir = leaseDir(), now = Date.
 export function forceRelease(id, reason, { env, dir = leaseDir(), now = Date.now }) {
   const why = String(reason ?? '').trim();
   if (!why) throw usage('force-release needs --reason <why>: the log keeps it beside the holder');
+  const procs = readProcs(env);
   return withStore(dir, (store, log) => {
-    sweep(store, log, ownerStarts(store, env), now());
+    sweep(store, log, ownerStarts(store, procs), now());
     const l = store.leases.find((x) => x.id === id);
     if (!l) return { code: EXIT_OK, why: `lease ${id} was already gone` };
     store.leases = store.leases.filter((x) => x !== l);
@@ -1184,8 +1255,9 @@ export function resetStore(reason, { dir = leaseDir(), now = Date.now }) {
 // The live leases, after lapsing those whose owner has gone or whose time is up; each lapsed is added
 // to `lapsed` when given, as { id, kind, key, units, owner, label, why, detail? }.
 export function list({ env, dir = leaseDir(), now = Date.now, lapsed = null }) {
+  const procs = readProcs(env);
   return withStore(dir, (store, log) => {
-    sweep(store, log, ownerStarts(store, env), now(), lapsed);
+    sweep(store, log, ownerStarts(store, procs), now(), lapsed);
     return store.leases;
   });
 }

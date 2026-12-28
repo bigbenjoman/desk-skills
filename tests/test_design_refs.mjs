@@ -4,8 +4,8 @@
 // DS-1294 (finished past the window, an unpromoted epic child, a requeue, a revert, an open ticket
 // linking the artifact, a failed link search, a ref no queue owns), then sweep against a scratch clone
 // and bare origin: the ref deleted on origin and here, with its unpacked copy, and logged; left at
-// branch-delete short of what the caller needs.
-import { execFileSync } from 'node:child_process';
+// branch-delete short of what the caller needs. Then desk-cleanup's command line at yes, ask and no.
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { judgeDesignRefs, linkJql, queueFinish, jiraFinish, sweep, sweepDue, passSweep } from '../desk/bin/design-refs.mjs';
@@ -108,7 +108,7 @@ t('AC6 its tickets are read in one key search', j6.asked[0], 'key in (DS-20)');
 v = one({ refs: [ref('loose', ['DS-20', 'DS-21'])], rows: new Map(), jira: jira(), scope: 'unowned' });
 t('AC6 one not Done in Jira keeps it', `${v.action} ${v.why}`, 'keep DS-21 is In Progress in Jira');
 t('AC6 the pass leaves a ref no queue owns to desk-cleanup', one({ refs: [ref('loose', ['DS-20'])], rows: new Map(), jira: jira() }).action, 'skip');
-t('AC6 desk-cleanup leaves a ref a queue owns to the pass', one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf(std), jira: jira(), scope: 'unowned' }).action, 'skip');
+t('AC6 desk-cleanup at yes leaves a ref a queue owns to the pass', one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf(std), jira: jira(), scope: 'unowned' }).action, 'skip');
 
 // A queue ticket closed without a merge is judged by Jira; one Jira cannot be read for keeps the ref, said.
 const closed = { tickets: { 'DS-20': { key: 'DS-20', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'CLOSED' } } } };
@@ -219,6 +219,55 @@ const revert = git(R, 'rev-parse', 'HEAD');
 s = sweep({ ...base, state: STATE, jira: jira(), perm: 'yes', allowed: true });
 t('AC3 swept: the reverted ticket\'s ref stays on origin', onOrigin('rev'), revSha);
 t('AC3 swept: kept for the revert on the default branch', s.verdicts.find((x) => x.ref === 'refs/desk/designs/rev')?.why, `DS-11's PR #11 was reverted by ${revert.slice(0, 12)}`);
+
+// desk-cleanup's command line at each branch-delete value, against a standing queue and an epic
+// batch, with no Jira tracker. It runs on the real clock: OLD is always past the window. The batch base
+// exported here is on no origin, so a revert is found only by reading the repo's own default branch.
+const SLUG = 'acme__widgets';
+const HOME = join(T, 'home');
+const QUEUES = join(T, 'deskhome', 'repos', SLUG);
+mkdirSync(join(QUEUES, 'batches', 'DS-1'), { recursive: true });
+mkdirSync(join(HOME, '.desk-autopilot', SLUG), { recursive: true });
+writeFileSync(join(QUEUES, 'queue.json'), JSON.stringify({ tickets: {
+  ...std.tickets,
+  'DS-13': { ...merged('DS-13', 13, OLD), state: 'queued' },
+  'DS-14': merged('DS-14', 14, new Date(Date.now() - 86_400_000).toISOString()),
+} }));
+writeFileSync(join(QUEUES, 'batches', 'DS-1', 'queue.json'), JSON.stringify(epic));
+const cliEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DESK_|AUTOPILOT_)/.test(k)));
+Object.assign(cliEnv, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG: join(T, 'config.md'), DESK_MACHINE: join(T, 'none.md'), DESK_REPO_OVERRIDE: 'acme/widgets', DESK_REPO_ROOT: R, DESK_DEFAULT_BRANCH: 'feat/DS-1-x' });
+const cli = (perm, ...args) => {
+  writeFileSync(cliEnv.DESK_CONFIG, `## 0. This repo\n| Field | Value |\n|---|---|\n| Default branch | \`main\` |\n\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| \`branch-delete\` | d | \`merged\` | \`${perm}\` |\n\n## 4. Project\n| Field | Value |\n|---|---|\n| Tracker | \`none\` |\n`);
+  const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'design-refs.mjs'), 'cleanup', ...args], { cwd: R, encoding: 'utf8', env: cliEnv });
+  return { err: r.stderr.trim(), row: (name) => r.stdout.split('\n').map((l) => l.split('\t')).find((c) => c[1] === `refs/desk/designs/${name}`)?.join(' ') };
+};
+const dueSha = publishRef('due', ['DS-10']);
+const held = { back: ['DS-13'], early: ['DS-14'], unpromoted: ['DS-12'] };
+for (const [name, keys] of Object.entries(held)) publishRef(name, keys);
+const DUE = `refs/desk/designs/due:${dueSha}`;
+const DISABLED = 'design refs: nothing is deleted, since config §3 branch-delete is "no"';
+
+let c = cli('ask');
+t('DS-2021 AC1 at ask the plan lists a batch\'s due design, its commit, tickets and why', c.row('due')?.startsWith(`delete refs/desk/designs/due ${dueSha} DS-10 every ticket finished over 14 days ago (DS-10 2026-11-01)`), true);
+t('DS-2021 AC1 the plan deletes nothing', onOrigin('due'), dueSha);
+t('DS-2021 AC5 a ticket sent back keeps its design', c.row('back')?.startsWith('keep ') && c.row('back').endsWith('DS-13 is queued in the standing batch'), true);
+t('DS-2021 AC5 a reverted one keeps it', c.row('rev')?.startsWith('keep ') && c.row('rev').endsWith(`DS-11's PR #11 was reverted by ${revert.slice(0, 12)}`), true);
+t('DS-2021 AC5 one inside its 14 days keeps it', c.row('early')?.startsWith('keep ') && c.row('early').endsWith('inside its 14-day revert window'), true);
+t('DS-2021 AC5 one not yet promoted keeps it', c.row('unpromoted')?.startsWith('keep ') && c.row('unpromoted').endsWith('DS-12 merged into feat/DS-1-x, which is not yet promoted'), true);
+
+c = cli('yes');
+t('DS-2021 AC3 at yes cleanup does not list it: the pass deletes it', c.row('due'), undefined);
+c = cli('no');
+t('DS-2021 AC4 at no the plan says nothing is deleted', c.err, DISABLED);
+c = cli('no', '--apply', DUE);
+t('DS-2021 AC4 at no an approved row is not deleted, and it says so', `${onOrigin('due')} ${c.err}`, `${dueSha} ${DISABLED}`);
+
+c = cli('ask', '--apply', `refs/desk/designs/due:${'f'.repeat(40)}`);
+t('DS-2021 AC2 at ask a design republished since the plan is left', `${onOrigin('due')} ${c.row('due')?.startsWith('left ')}`, `${dueSha} true`);
+c = cli('ask', '--apply', DUE);
+t('DS-2021 AC2 at ask the approved design is deleted at its commit', `${onOrigin('due')} ${c.row('due')?.startsWith(`deleted refs/desk/designs/due ${dueSha} DS-10 `)}`, 'null true');
+const cliLog = readFileSync(join(HOME, '.desk-autopilot', SLUG, FILE), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'deleted');
+t('DS-2021 AC2 and logged', JSON.stringify(cliLog.map((r) => [r.ref, r.sha, r.tickets])), JSON.stringify([['refs/desk/designs/due', dueSha, ['DS-10']]]));
 
 // The pass's sweep unable to start (here a design folder outside the repo): said, and counted as the
 // day's scan, so the supervisor stops waking an idle batch for it until the next day.

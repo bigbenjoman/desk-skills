@@ -27,7 +27,14 @@ needs-you item says a person merges it. The supervisor's driver sweeps the stand
 no ticket on its queue, so these still merge while it is empty; a named batch with no tickets is
 skipped. A PR without the fence, under the same handle, is adopted the same way (DS-1460): the same
 gate, the same grant. One the driver merges by itself is no needs-you item, only a line under "Moves
-without you"; it is an item only where the merge is the person's (no §3 grant, or production). A desk PR into a
+without you"; it is an item only where the merge is the person's (no §3 grant, or production). The PRs
+desk opens for its own housekeeping (`desk-design-migrate/<base>`, and the `desk-templates-<date>` branch
+`/desk-update` cuts) are one `housekeeping` item across every repo. Approving it pins each PR at the head
+shown (`housekeeping.mjs`); the driver then takes it out of draft and merges it once green at that head,
+the approval standing in for the clean review and §3's grant. The approval
+carries over a clean update from the base; any other new head is asked again. A red one stays listed with
+its check. Production and §4 Merge holds still leave the merge to a person, and the item says so of each such
+PR from the first pass that reads it. A desk PR into a
 base no live batch owns (a feature base whose batch is archived or has no tickets) is the
 supervisor's merge driver's: each sweep runs a light loop for every such base of the handle's open
 PRs, §0 Default branch and production aside, under the standing batch's state, while no one batch is
@@ -51,7 +58,7 @@ PR itself, and the pass says so, naming what it found.
 
 **Another author's PR is not in the merge driver's lists.** Those read only your own (§1 GitHub handle), and an epic PR someone else opened is left to them, not merged. The one exception is a Dependabot PR that §4 Dependabot merge admits, below, which needs-you leaves out of the others it lists.
 Where config §3 `read-others` is `yes`, needs-you shows the others that are approved and clean or in
-conflict as one `others-prs` item a repo, each with its age, to be seen only.
+conflict as one `others-prs` item a repo, each with its age, for information only: in no count and never pushed.
 
 **A Dependabot PR has no ticket either, and merges only by §4 Dependabot merge.** At `patch` the
 merge driver merges an open Dependabot PR into the base when its title's one "from X to Y" is a patch
@@ -166,7 +173,8 @@ and no cooldown. A red `approval` check is recorded as `merge_blocked` `approval
 from a human reviewer`, which desk-q and needs-you put to the person, unless its run started before
 the head's newest APPROVED review or clean verdict (from any account): that run read the PR before the
 approval, so its job is rerun once per head, and only a second red goes to the person. One whose error
-line says no verdict or review is at the head failed its verdict step, so it is read as a `verdict`
+line says no verdict or review is at the head, or counts that review's outstanding findings or open
+requirement gaps, failed its verdict step, so it is read as a `verdict`
 check; a `verdict` check is rerun the same way once per head for a newer clean verdict. A red `verdict` check with no
 unclean review at the head (a review missing, for an older head, or in a form the gate rejects) goes
 to a review worker that reviews the head and posts it, two review tries at each head outside the fix
@@ -186,6 +194,18 @@ starts no rerun and no cooldown, and records `no_rerun` (`head`, `checks`) on th
 the check toward an outage. The list is read from the PR's base branch at origin. Any other red
 beside them, a cancelled job, a step the runner killed, a read that failed or a repo that lists
 nothing is rerun as below. An epic or promotion PR is too.
+
+**A second rerun that would repeat the first can be skipped.** Every rerun GitHub accepts is recorded
+once it has finished: its PR, head, check, attempt, result and error lines, in
+`<state>/merge-driver/rerun-attempts.jsonl`. Before a second rerun, `second-rerun.mjs` compares every
+finished attempt of each check it would cover. Where each failed with the same error lines every time,
+the rule says skip. It says rerun where any has different or unreadable lines, was cancelled, timed out
+or was ended by its runner, or is in §4 Known flaky checks. Config §3b "Skip a
+second rerun that would repeat" decides what follows: `report`, the default, reruns as before and
+records the result beside the rule's answer; `on` starts none, logs why, and the next pass treats the PR
+as one red after both reruns; `off` weighs nothing. A skip is never counted as a rerun.
+`node ~/.claude/desk/bin/second-rerun.mjs report`, in the repo, prints the skips, the wrong ones (a check
+it covered went green when rerun at that head) and those with no readable result.
 
 **Fix tries: what the driver cannot merge goes back to a worker, twice.** Each pass reads every
 ready batch PR (`pass.mjs`, `fix-tries.mjs`). One still red after the driver's two reruns at its
@@ -278,7 +298,9 @@ it. A P0, a P1 or an uncarried P2 blocks; a carried P2 does not. With no verdict
 not merge, and the pass sends it to a review worker out of draft (`fix-tries.mjs` `verdictTry`), and
 to the person once no try is left. A review at the head that is not clean goes to a fix worker where
 it lists a P0, a P1, a P2 or, under §3 `autopilot-judgement`, a gap (`reviewFix`; P2s once nothing worse
-is left, and a later round may carry one), and otherwise to the person. A gap the review tags `PERSON'S
+is left, and a later round may carry one), and otherwise to the person. One whose verdict counts a finding
+or gap it lists nowhere desk can read goes first to one review worker per head, draft or ready, which
+posts the same review again with each one listed (`relistFix`). A gap the review tags `PERSON'S
 CALL` earns no fix try and goes to the person, after any try the rest of the review earns: on a draft
 or a ready PR, the needs-you item offers `answer`, and a worker on the PR carries out their call.
 Under §3 `autopilot-judgement` `yes`, tagged gaps that are all the review leaves open and each end
@@ -331,6 +353,21 @@ judged, two at most per PR, outside the fix tries. A file still in the diff afte
 person's to approve. A line saying the gate reads no verdict at the head (none, a stale one, an old
 format) gets a review try there first, under the review tries. A file count or a title alone is the
 person's.
+
+An `approval` check on a ready PR whose error line counts findings or gaps (`1 outstanding finding(s) at
+<sha> (P0=0 P1=0 P2=1)`, `2 open requirement gap(s)`) waits on no approval (`counted-gate.mjs`). The
+review at the head it counts, whichever account posted it (one of §4 Gate reviewers' where that row
+names any), goes to one review fix with its P2s beside its P0s and P1s, and its gaps go the way a
+desk-review's do. Where desk's own verdict at the head is clean and the check reads another account's
+review alone, no try is sent: the PR is stuck saying whose review is missing. A gap in another account's
+review that recommends acceptance is stuck too, naming that account, as an acceptance on the PR is
+recorded on desk's own review alone. On any red review gate, however its line words it, the latest
+verdict at the head from the accounts it reads (any account where neither its line nor §4 Gate
+reviewers names one) decides: a clean one from another account starts no try, and a deferral alone,
+desk's own included, gets a try that quotes it. On the epic or promotion PR, which no fix worker takes, the driver
+records `review gate: at <sha> …` in the check's own words. A line desk does not
+recognise leaves the check the kind §4 gives it. A `merge_blocked` note naming a commit that is not
+the PR's head is left out by desk-q and needs-you until the driver looks again.
 
 A PR in conflict goes to a fix worker only where §3 `pr-conflict-unreviewed` (no one but the user's
 handle, and no bot, has reviewed or commented on it) or `pr-conflict-reviewed` (someone has) is
@@ -484,7 +521,7 @@ forever) and **no preview build starts without its team's preview-build lease** 
   to draft is theirs to hold**: one the pass undrafted before, or whose PR events hold a
   `convert_to_draft`, is recorded as `undraft` `held`. The pass then never undrafts it, re-runs or
   builds its checks, or sends it to a review or fix worker, and it is under WAITING ON YOU as `HELD` (desk-q and `/desk-needs-you` show it as needing the person). Their
-  own `gh pr ready` releases it, and the driver merges it once green. The driver merges a ready PR,
+  own `gh pr ready` releases it, or a hold they record until another PR merges (order-and-holds.md), and the driver merges it once green. The driver merges a ready PR,
   pinned, the moment it is green with a clean review at its head (never a PR under a §4 Merge holds glob). Under a §4 State check of kind `external`, that check passing at the head is the review there: the outside reviewer's, so the driver wants no desk verdict at that head as well, and the pass sends no review worker for one. A PR waiting on that reviewer is a line of the pass's report. Where the reviewer has posted no review across the repo for over four times its usual wait (at least an hour) while ready PRs wait on it, the pass puts one repo-level ask to the person in place of those lines, `gate reviewer down: …`, naming §4 Infra and security owner where it is set and holding a message to send as it is, what it blocks, and that the PRs wait for the reviewer if the person is silent; the ask goes on the reviewer's next review (`gate-reviewer.mjs`). It is raised only in working hours, Monday to Friday local time from the first §3b Check-in time to the last: outside them the pass line says the reviewer reads as down and when it will ask. An ask the person takes off the list is not raised again for the same quiet spell (the same "no review since" time). Each pass brings its text up to date under the same id, so a not-now on it holds for the whole outage; an outage after the reviewer has reviewed again is a fresh ask. A reviewer new to that record is read from GitHub first (its latest review, its recent waits, and when each PR began waiting), so an outage already under way reads as down at once, from when it began. Before the ask is raised or refreshed, its latest review across the repo is read again: one within its threshold, on PRs desk does not track, means it is only behind on desk's PRs, not down. Each down spell is kept as an outage, which the merge-time medians leave out: once a ticket's PR has merged, a pass reads its timeline from GitHub and splits its time into desk review rounds, undraft, the outside reviewer's wait and re-reviews, and last green to merge (`merge-stages.mjs`), shown as median and p75 on desk-q's repo screen and in the levers report. The same pass reads each merged PR's reviews for the findings that reviewer posted at a head desk had already called clean, after that verdict, classifies each by kind and logs it in the repo's `review-misses.jsonl` (a PR whose findings the model cannot classify is tried again hourly, and given up after three such tries; a GitHub read that fails is not one, nor a pass whose login could make no model call); a kind missed on two PRs or more becomes a checklist line, citing them, in the repo's `review-bar.learned.md`, which desk-review reads after the bar and only ever adds to (`review-misses.mjs`). The levers report shows that reviewer's re-reviews per PR and undraft-to-approval time before and after the first learned line. Do not arm auto-merge.
   Undrafting earlier pings the reviewer before the evidence is in.
 - **A draft whose every red check was cancelled or timed out is re-run by the pass**, where §3

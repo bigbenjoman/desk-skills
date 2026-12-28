@@ -9,7 +9,7 @@ import { codingPinOf, repoConfigValue, subscriptionsPath } from './desk-env.mjs'
 import { handoffTarget } from './handoff.mjs';
 import { readSubscriptions, repoSubscription } from './logins.mjs';
 import { one } from './needs-you-shared.mjs';
-import { defaultOf } from './needs-you-reads.mjs';
+import { baseOf } from './needs-you-reads.mjs';
 import { bootTime } from './pass/shared.mjs';
 
 export { interruptedPark } from './codex-attempt.mjs';
@@ -80,7 +80,7 @@ export function approveCheckpoint(r, t, { to, tests = '', by = null, now = Date.
   if (!owner) return no('config §1 GitHub handle is not set, so the approval would name nobody');
   const refused = recipientRefusal(r, t, to, now) ?? handoffTarget({ worktree: t.worktree, branch: t.branch });
   if (refused) return no(refused);
-  const base = r.q?.base ?? defaultOf(r);
+  const base = baseOf(r);
   const checkpoint = newCheckpoint(t, { base, by: owner, to, tests, now });
   const { head } = checkpoint, left = t.worker_head?.sha;
   if (head && left && head !== left) return no(`its branch has moved to ${head.slice(0, 9)} since its last session left it at ${left.slice(0, 9)}`); // cut-ok: a sha

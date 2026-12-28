@@ -21,7 +21,7 @@ import {
   repoPermission,
   repoVerdictLogins,
 } from './desk-env.mjs';
-import { parseHoldNote, samePr } from './desk-q-merge-holds.mjs';
+import { mergeNote, parseHoldNote, promotionNote, samePr } from './desk-q-merge-holds.mjs';
 import { ENV_OWNERS, lackedEnv } from './env-access.mjs';
 import {
   approvalHand,
@@ -135,13 +135,13 @@ export function holdApproval(note) {
   return holdWantsApproval(why) ? why : null;
 }
 // The merge holds read on ticket t's PR, as notes: the merge driver's, which names one hold and counts the rest,
-// and the one the pass chose over every hold but those a desk check clears (new-holds.mjs hold_read). The driver
-// tries no draft, so on one its note is from before and is left out. The pass's is left out where the driver has
+// and the one the pass chose over every hold but those a desk check clears (new-holds.mjs hold_read). The driver's
+// is left out where it names a commit that is not the head (mergeNote). The driver tries no draft, so on one its note is from before and is left out. The pass's is left out where the driver has
 // since recorded, at the same commit, that every hold wants only an approval: §4 Merge holds changed between them.
 // The pass's write clears merge_blocked_head, and the driver sets it only while the config is as its loop began,
 // so one that is set was read under the config of the driver's write, no older than the pass's.
 function holdsOn(t) {
-  const driver = t.pr_status?.isDraft === true ? null : t.merge_blocked, read = samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read : null;
+  const driver = t.pr_status?.isDraft === true ? null : mergeNote(t), read = samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read : null;
   const outdated = parseHoldNote(driver) && t.merge_blocked_approval === true && !!read?.head && t.merge_blocked_head === read.head;
   return [driver, outdated ? null : read?.hold].filter((n) => parseHoldNote(n));
 }
@@ -163,8 +163,9 @@ export { samePr };
 export const approvalReason = (s) => String(s ?? '').replace(/: a person approves it before desk merges it$/, '');
 // What the approval that holds the person's own PR is for, or null: not their PR, or not held by an
 // approval alone. `w` is prWhy's.
-export function ownApproval(slug, t, w) {
-  if (!w || !ownPr(slug, t)) return null;
+export const ownApproval = (slug, t, w) => (w && ownPr(slug, t) ? approvalAlone(slug, t, w) : null);
+// The same, whoever opened the PR.
+function approvalAlone(slug, t, w) {
   const ask = approvalAsk(t, w);
   if (ask) return ask.left.length ? null : ask.cause.why;
   if (w.code === 'approval') return approvalReason(one(w.text));
@@ -190,14 +191,13 @@ const mayAsk = (slug) => { try { return repoPermission(slug, 'pr-request-review'
 const askedOf = (t) => (samePr(t.approval_asked?.pr, t.result?.pr) ? t.approval_asked : null);
 // Whether a PR's approval is asked for: by a red check's error line, else the merge driver's note, GitHub's
 // review decision or, with no check failing (`red`), merge holds that want the PR approved and nothing else.
-const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(c.error)) || /^approval: /.test(String(t.merge_blocked ?? '')) || (!red && !!approvalHold(t));
+const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(c.error)) || /^approval: /.test(String(mergeNote(t) ?? '')) || (!red && !!approvalHold(t));
 
 // The record of a review of ticket t's PR the person's hand requested from `login` at `at`, as the pass keeps its
 // own (approval_asked), with those already asked who have not answered: what they answer is then read the same way.
 export function handedAsk(t, login, at) {
-  const was = askedOf(t), ps = t.pr_status, answered = [login, ...(ps?.approvals ?? []), ...(ps?.answers ?? []).map((a) => a.by)];
-  const still = was && !was.why ? (was.to ?? []).filter((l) => !answered.some((a) => same(a, l))) : [];
-  return { pr: t.result.pr, head: ps?.head ?? null, to: [...still, login], at };
+  const still = stillAsked(t).map((p) => p.login).filter((l) => !same(l, login));
+  return { pr: t.result.pr, head: t.pr_status?.head ?? null, to: [...still, login], at };
 }
 
 // GitHub drops a reviewer from the requested list once they submit a review, so a request stands only while
@@ -251,6 +251,29 @@ const ENDS = {
 };
 const endText = (end) => ENDS[end.state][0](andList(end.by));
 const endStep = (end) => `${endText(end)}, so ${ENDS[end.state][1](andList(end.by))}`;
+
+// The logins desk asked for a review of ticket t's PR that have submitted none since, each { login, at }.
+export function stillAsked(t) {
+  const done = [...(t.pr_status?.approvals ?? []), ...answersSince(t).map((a) => a.by)];
+  return askedNow(t).filter((l) => !done.some((a) => same(a, l))).map((login) => ({ login, at: askedOf(t).at ?? null }));
+}
+// Whether what ticket t's PR needs (`w`, prWhy's) is an approval alone, of people already asked for it, or only
+// the merge, which waits for their answer, so that nothing on it is the person's yet: `asked` are the logins
+// GitHub lists as requested. A reviewer who answered with no approval leaves the person a step until they are
+// asked again, as does anyone's request for changes, whoever asked them, and a merge hold that wants more than an
+// approval, which a PR desk may not merge does not name in `w`.
+export function reviewWaits(slug, t, w, asked) {
+  const merge = ['green', 'running'].includes(w?.code) && !beyondApproval(t);
+  if (!merge && (!w || !approvalAlone(slug, t, w) || onlyMine(slug, t, w))) return false;
+  if ((t.pr_status?.answers ?? []).some((a) => a.state === 'CHANGES_REQUESTED' && !asked.some((l) => same(l, a.by)))) return false;
+  const end = reviewEnd(t);
+  return !end || end.state === 'APPROVED' || end.by.every((b) => asked.some((l) => same(`@${l}`, b)));
+}
+// The name config §4 People gives GitHub login `login`, else the login.
+export function nameOfLogin(slug, login) {
+  const rows = Object.values(peopleOf(slug)).filter((v) => typeof v === 'string' && !unsetRow(v));
+  return rows.flatMap((v) => peopleIn(v)).find((p) => same(p.login, login))?.name ?? login;
+}
 
 // Whether ticket t's PR waits on a review the logins `to` can give: it is open, out of draft and unapproved by
 // them, and wants an approval.
@@ -524,7 +547,7 @@ export function keepReview(p, v, write) {
 function batchHold(q) {
   const p = q.promotion;
   const carried = promotionHolds(Object.values(q.tickets ?? {}), p.since ?? null).flatMap((l) => l.slice(l.indexOf(': ') + 2).split(';')).map((h) => `merge hold: ${h.trim()}`);
-  return carried.find((h) => !holdApproval(h)) ?? p.merge_blocked ?? carried[0] ?? p.hold_green?.hold ?? null;
+  return carried.find((h) => !holdApproval(h)) ?? promotionNote(p) ?? carried[0] ?? p.hold_green?.hold ?? null;
 }
 // Queue `q`'s open promotion or epic PR as a ticket's PR is read here, or null with none, or none read.
 export const BATCH_PR = 'batch PR';

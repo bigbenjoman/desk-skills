@@ -82,7 +82,7 @@
 //   notesIn(checks)          (failing check) -> the error_notes the pass kept on its runs, or undefined
 //   parseStateChecks(items)  §4 State checks items `<check>[: verdict|approval]` -> { checks: [{ name, kind }], errors }
 //   stateFailing(failing, stateChecks[, lineOf]) -> the failing checks that are state checks, each with its
-//                            kind (an approval one whose error line is staleVerdict's takes verdict)
+//                            kind (an approval one whose error line is staleVerdict's or countedIn's takes verdict)
 //   failureLines(notes)      a job's annotations -> every error its run gave, in order
 //   jobAnnotations(repo, jobId) -> a job's annotations read from GitHub; undefined when they cannot be read
 //   failureMessages(repo, jobId) -> failureLines read from GitHub; undefined when they cannot be read
@@ -90,6 +90,9 @@
 //   failureMessage(repo, jobId) -> the first of them; undefined when they cannot be read
 //   approvalFiles(line)      an error line asking for an approval for protected files -> { files, more }, or null
 //   staleVerdict(line)       an error line saying the review verdict is missing, stale or in a form it cannot read
+//   uncleanVerdict(line)     an error line saying the review verdict there is not clean, counting nothing countedIn reads
+//   countedIn(line)          the findings and gaps an error line counts as open -> { findings, gaps, p0?, p1?, p2? }, or null
+//   reviewFrom(line)         the account an error line says a review is missing from, or null
 //   skippedOnly(checks)      every check finished, at least one was skipped, and the rest passed
 //   isBot(author)            a PR author, reviewer or commenter ({ login, __typename? }) that is a bot
 //   isHuman(author, self)    one that is neither a bot nor `self` (a login or a list of them)
@@ -129,9 +132,10 @@
 //     canvases directory it adds or changes outside the folders §0 Default branch tracks: each printed,
 //     with the fix for each folder on stderr, and exit 3; none (or the row `none`) exit 0, naming on
 //     stderr each legacy folder (one the default branch still tracks) the diff changes
-//   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
+//   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>] [--any-base]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
-//     that leave its merge to a person, read as `pr` reads them; none on a PR into any other base
+//     that leave its merge to a person, read as `pr` reads them; none on a PR into any base but §0 Default
+//     branch without --any-base, for a PR no ticket owns, whose holds apply on every base
 //   node gate.mjs holds <file-with-paths>          print each matching hold as `<glob>\t<why>\t<n files>`
 //     (with no diff to read, a `#<key>` hold on a listed file holds)
 //   node gate.mjs hold-kind [<item>…]             print `<kind>\t<item>` (holdKind) for each item given,
@@ -167,6 +171,7 @@ import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
 import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON, designDirOf } from './config-schema.mjs';
 import { REGISTRY, holdCheckIds } from './host-actions.mjs';
 import { ghTime } from './gh-time.mjs';
+import { lowered, selfHosted } from './offline-runners.mjs';
 
 export const FAILED = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 // A preview deploy's check, by its name, matched case-insensitively: rerun.sh takes a preview-build unit
@@ -633,7 +638,8 @@ export function autoMergeHold({ required = [], extra = [] } = {}) {
 const extraOnly = (required, extra) => new Set((extra ?? []).filter((n) => !(required ?? []).includes(n)));
 
 // The checks no §4 row names (required, advisory, merge extra) whose latest run is queued, never
-// started, on a runner labelled self-hosted, since OFFLINE_RUNNER_MS or longer: their runner is offline.
+// started, on a self-hosted runner (offline-runners.mjs selfHosted), since OFFLINE_RUNNER_MS or longer:
+// their runner is offline.
 // jobOf(jobId): the Actions job as `gh api repos/<repo>/actions/jobs/<id>` gives it, or null when it
 // cannot be read, which leaves the check as it was.
 // How long the gate keeps an Actions job it read by id: the driver runs the gate on every PR each loop,
@@ -646,14 +652,15 @@ export function jobsCache(dir, { now = Date.now() } = {}) {
   return openCache(d ? join(d, 'gate-jobs.json') : null, { now, ttl: JOB_TTL_MS });
 }
 // The Actions job `id` of `repo`, as `gh api repos/<repo>/actions/jobs/<id>` gives it, from `cache` while
-// read under JOB_TTL_MS ago, as the fields offlineQueued reads; null unread, which is not kept.
+// read under JOB_TTL_MS ago, as the fields offlineQueued and offline-runners.mjs runnerWait read; null
+// unread, which is not kept.
 export function cachedJob(cache, repo, id, run = gh) {
   const key = `job:${repo}:${id}`, kept = cache.get(key);
   if (kept !== undefined) return kept;
   let j = null;
   try { j = JSON.parse(run(['api', `repos/${repo}/actions/jobs/${id}`])); } catch { return null; }
   if (!j || typeof j !== 'object') return null;
-  const v = { status: j.status ?? null, labels: j.labels ?? null, created_at: j.created_at ?? null };
+  const v = { status: j.status ?? null, labels: j.labels ?? null, created_at: j.created_at ?? null, runner_name: j.runner_name || null };
   cache.set(key, v);
   return v;
 }
@@ -664,7 +671,7 @@ export function offlineQueued(allChecks, { required = [], advisory = [], extra =
   for (const c of latestPerCheck(allChecks)) {
     if (named.has(c.name) || isAdvisory(c, adv) || c.status !== 'queued' || !c.jobId) continue;
     const j = jobOf(c.jobId);
-    if (!j || lc(j.status) !== 'queued' || !Array.isArray(j.labels) || !j.labels.some((l) => lc(l) === 'self-hosted')) continue;
+    if (!j || lc(j.status) !== 'queued' || !selfHosted(lowered(j.labels))) continue;
     const at = Date.parse(j.created_at ?? '');
     if (!Number.isFinite(at) || now - at < OFFLINE_RUNNER_MS) continue;
     out.push({ name: c.name, runId: c.runId ?? null, jobId: String(c.jobId), labels: j.labels.map(String), since: new Date(at).toISOString() });
@@ -1011,12 +1018,15 @@ export function unreported(gate, checks, { required = [], stateChecks = [] } = {
   return required.some((n) => !not.has(n));
 }
 // The gate's failing checks that are state checks, each with its kind. lineOf(f) is the run's error
-// line, where it was read: one listed as approval whose line says no verdict it accepts is at the head
-// failed its verdict step, so it takes kind verdict, with `listed` the kind §4 gives it.
+// line, where it was read: one listed as approval whose line says no verdict it accepts is at the head,
+// or counts the findings or gaps of the one there (countedIn), failed its verdict step, so it takes kind
+// verdict, with `listed` the kind §4 gives it and `counted` where its line counts.
 export const stateFailing = (failing, stateChecks, lineOf = () => null) => (failing ?? []).flatMap((f) => {
   const s = (stateChecks ?? []).find((x) => x.name === f.name);
   if (!s) return [];
-  return [s.kind === 'approval' && staleVerdict(lineOf(f)) ? { ...f, kind: 'verdict', listed: s.kind } : { ...f, kind: s.kind, ...(s.login ? { login: s.login } : {}) }];
+  const line = s.kind === 'approval' ? lineOf(f) : null;
+  const counted = !!countedIn(line);
+  return [counted || staleVerdict(line) ? { ...f, kind: 'verdict', listed: s.kind, ...(counted ? { counted } : {}) } : { ...f, kind: s.kind, ...(s.login ? { login: s.login } : {}) }];
 });
 
 // Whether a red head may merge past its failures because each is a §4 Known flaky check. null when
@@ -1146,7 +1156,7 @@ function prChangesAt({ cache, repo, n, pr }) {
   return { changes, files: prFilesAt({ cache: c, repo, n, head, read: () => changedFiles(changes) }) };
 }
 // §4 Known flaky checks, refused whole when any item does not parse: unset or `none` waives nothing.
-function loadFlaky(E) {
+export function loadFlaky(E) {
   const { flaky, errors } = parseFlaky(E.configValues('flaky-checks'));
   if (errors.length) throw new Error(`config §4 Known flaky checks does not parse: ${errors.join(', ')} (want \`<check>: <glob> [<glob>…]\` or \`<check>: <test file> > <test name>\`, one span per item, or \`none\`). Run /desk-setup`);
   return flaky;
@@ -1167,10 +1177,10 @@ export const failureNotes = (notes) => (Array.isArray(notes) ? notes : []).filte
 export function failureLines(notes) {
   return failureNotes(notes).map((x) => x.message);
 }
-// A job's annotations as GitHub gives them, or undefined when they could not be read.
-export function jobAnnotations(repo, jobId) {
+// A job's annotations as GitHub gives them, or undefined when they could not be read. run(args): gh's output.
+export function jobAnnotations(repo, jobId, run = gh) {
   if (!jobId) return [];
-  try { return JSON.parse(gh(['api', `repos/${repo}/check-runs/${jobId}/annotations?per_page=100`])); }
+  try { return JSON.parse(run(['api', `repos/${repo}/check-runs/${jobId}/annotations?per_page=100`])); }
   catch { return undefined; }
 }
 // failureLines for a job, or undefined when its annotations could not be read.
@@ -1228,6 +1238,23 @@ export const staleVerdict = (line) => {
     && /\bno\b[^.]*\bverdict\b|\bnot (?:at )?the head\b|\bstale\b|\bold(?:-|\s+)format\b|\bolder (?:head|commit)\b|\boutdated\b|\blegacy\b|\b(?:cannot|could not|can't|does not|doesn't) (?:be )?(?:parse|read)|\bunparse|\bunrecogni[sz]/i.test(s);
   return verdict || /\bno (?:[\w.-]+ ){0,2}review (?:from \S+ )?(?:at|for|on) |\breview\b[^.]*\bnot (?:at |for )?the head\b/i.test(s);
 };
+// An error line saying the review verdict at the head is there and not clean, in no count countedIn reads
+// (`The desk-review verdict at <sha> is not clean: p2=1.`). Never one asking an approval.
+export const uncleanVerdict = (line) => /\b(?:verdict|review)\b.*\bnot clean\b/i.test(String(line ?? '')) && !/approv/i.test(line);
+// What an error line counts as left open by the review at the head (`1 outstanding finding(s) at <sha>
+// (P0=0 P1=0 P2=1).`, `2 open requirement gap(s)`): { findings, gaps, p0?, p1?, p2? }, the severities where
+// it gives them. null where it counts none, or asks an approval, which is a person's whatever it counts.
+export function countedIn(line) {
+  const s = String(line ?? '');
+  if (/approv/i.test(s)) return null;
+  const n = (what) => Number(new RegExp(`\\b(\\d+) (?:outstanding|open) ${what}(?:\\(s\\)|s)?(?![\\w-])`, 'i').exec(s)?.[1] ?? 0);
+  const findings = n('(?:review )?finding'), gaps = n('(?:requirement )?gap');
+  if (!findings && !gaps) return null;
+  return { findings, gaps, ...(findings ? Object.fromEntries([...s.matchAll(/\b(P[0-2])\s*=\s*(\d+)/gi)].map(([, k, v]) => [k.toLowerCase(), Number(v)])) : {}) };
+}
+// The account whose review an error line says is missing (`No PullBot review from agent-pullbot at <sha>
+// yet`), or null where it names none.
+export const reviewFrom = (line) => /\breview from @?([\w-]+(?:\[bot\])?) (?:at|for|on) /i.exec(String(line ?? ''))?.[1] ?? null;
 export const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 const gitRun = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 // The workflow runs on a commit, in the shape evaluateGate reads. Throws when gh cannot list them.
@@ -1439,7 +1466,7 @@ export const SUBCOMMANDS = {
     },
     async held(rest) {
       const n = rest[0];
-      if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
+      if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>] [--any-base]');
       const { E, holds } = await loadConfigLists();
       const repo = optOf(rest, '--repo') ?? E.ghRepo();
       // From the reads of the pass that started it (pass/pr-changes.mjs keptByPass), which asks again every pass while
@@ -1449,7 +1476,7 @@ export const SUBCOMMANDS = {
       const pr = await prView(repo, n, 'headRefOid,baseRefName', { kept });
       const defaultBranch = defaultOf(E);
       let held = [];
-      if (pr.baseRefName === defaultBranch && holds.length) {
+      if ((pr.baseRefName === defaultBranch || rest.includes('--any-base')) && holds.length) {
         const owned = await prHolds({ repo, n, pr, holds, defaultBranch, cache: optOf(rest, '--files-cache'), merger: optOf(rest, '--merger') });
         // Unread files are no read: the pass tries this head again rather than record it holding nothing.
         if (owned.files == null) throw new Error(`PR #${n}'s files could not be read`);

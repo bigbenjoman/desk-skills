@@ -51,7 +51,7 @@ How to resume, by what was parked:
 | any park whose worker read an answer | clear `<state>/answers/<TICKET>.txt` yourself: workers cannot delete it, and a stale one answers the next park instantly. A requeue moves it aside for you |
 | a failed worktree setup | fix the cause the setup log names, then requeue; the failed worktree was already removed |
 | a park whose clears-when did not read (`kept for the decider to restate` under `clears-when:`) | restate it once, as the decider does in a batch the supervisor runs: where it names one fact a script can read, `queue.mjs clears-when <TICKET> "<a form>"`, keeping its meaning and adding nothing; where it names nothing a script can read, `queue.mjs clears-when <TICKET> none`, and it is the person's. One left unrestated for an hour a pass records `none` |
-| a park whose recorded `clears_when` now holds | nothing: the next pass settles it by these rules (lane C, or a lane D parked at triage on its design, left for a person, its own PR merged recorded done, one with no work of its own that waited on another branch's PR recorded done by that PR unless the PR names other tickets and not this one, a fix try parked before its worker started dropped and its PR read again for the try it needs now, otherwise requeued) and says so under `clears-when:` |
+| a park whose recorded `clears_when` now holds | nothing: the next pass settles it by these rules (its own PR merged with no other of its PRs open recorded done, whatever its question says, lane C, or a lane D parked at triage on its design, left for a person, one with no work of its own that waited on another branch's PR recorded done by that PR unless the PR names other tickets and not this one, a fix try parked before its worker started dropped and its PR read again for the try it needs now, otherwise requeued) and says so under `clears-when:` |
 | a worker's park naming only §4 Live reads entries (`desk-env list live-reads`) and the not-reached tail | nothing: the pass runs each on the host from its own clean checkout of the default branch (`<state>/live-read-checkout`, fetched before each run; never the ticket's worktree), saves up to 1 MiB of its output to `<state>/fixtures/<ticket>/<name>.json` and requeues it; one that exits non-zero, prints more, or finds that checkout unable to reach the default branch comes back as a park with the reason, which is the person's |
 | a worker's push or draft PR refused, with its `AUTOPILOT_PR_BODY_BEGIN:`/`END:` body in the log | nothing, where §3 `git-push` and `pr-open` are `yes`: the next pass pushes the branch as it stands (never a force-push), opens the draft from that body and records the ticket done on it, naming what else the park listed. A dirty worktree, an existing PR or a refused push leaves it parked, said once under `recovered:` |
 | a branch that adds nothing to `<default>`, where a merged PR names the ticket | nothing: the next pass records it done on that PR, removes its worktree and local branch, and deletes it on origin only where §3 `branch-delete` is `yes`. A dirty worktree leaves it parked |
@@ -176,10 +176,13 @@ passed since the stop with no restart. It then resumes its own session, uncounte
 names the restart or says no reboot was seen. Like any resume, it is never held as WORKTREE IN USE
 for its own unpushed commits.
 
-A resume always runs on the login the worker started on (the row's `login`), whatever that login's
-rule is now, because its session lives in that login's folder. If that login has been signed out the
-ticket parks naming the login and its sign-in command, and no session starts. A new session,
-handoffs and requeues included, starts on the repo's subscription.
+A resume always runs on the login the worker started on (the row's `login`), because its session lives
+in that login's folder. If that login has been signed out the ticket parks naming the login and its
+sign-in command, and no session starts. Set off or removed since, it is held, not parked: it keeps its
+resume, and needs-you names the login (config §3b "Hold a refused route"; it parks where that is not `on`). A
+handoff, a fix try and a round resumed at a later stage stay on the Claude or endpoint subscription the
+row records as well, whatever the repo codes on now, and wait, naming it, while it cannot take them. A
+start from Stage 0, and a later session of a ticket Codex built, takes the repo's subscription.
 
 **A worker on the person's instruction is never recorded done on an open PR alone.** Ended with no
 marker, or killed past the limit, it parks with the fix left open, so the merge driver keeps holding

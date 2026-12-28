@@ -40,6 +40,7 @@ import { openCache, repoCachePath } from './read-cache.mjs';
 import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, carryComment, markerClean, rowSet } from './undraft.mjs';
 import { pairs, queueFile } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
+import { readSettled } from './moved-out.mjs';
 import { LOCAL_MARKERS } from '../templates/scripts/desk/review-gate.mjs';
 import { isHuman, loginIn } from './gate.mjs';
 import { verdictHandle } from './pass/shared.mjs';
@@ -54,6 +55,17 @@ export const THREADS_QUERY = `query($owner:String!,$name:String!,$n:Int!){reposi
   reviews(last:${REVIEWS_LAST}){nodes{${REVIEW_NODE}}}
   comments(last:${COMMENTS_LAST}){nodes{id author{login __typename} body createdAt}}
   reviewThreads(first:100){nodes{${THREAD_NODE}}}}}}`;
+
+// The inline comments of the review with GraphQL node id `id` (gh pr view's `id`), as fix-tries.mjs
+// inlineFindings reads them: { comments }, or { comments: null, error }. gh(args) -> { ok, out }.
+export function readInline(gh, id) {
+  const query = 'query($id: ID!) { node(id: $id) { ... on PullRequestReview { comments(first: 100) { nodes { path line originalLine body } } } } }';
+  const r = gh(['api', 'graphql', '-f', `query=${query}`, '-f', `id=${id}`, '--jq', '.data.node.comments.nodes']);
+  let nodes;
+  try { nodes = r.ok ? JSON.parse(r.out) : null; } catch { nodes = null; }
+  if (Array.isArray(nodes)) return { comments: nodes.map((x) => ({ path: x.path, line: x.line ?? x.originalLine ?? null, body: x.body })) };
+  return { comments: null, error: r.ok ? 'gh api graphql returned no comments list' : r.out.split('\n').pop() };
+}
 
 // ---- a PR's THREADS_QUERY payload, kept on disk while the PR is unchanged ----
 // The pass and the merge driver share one file per PR, <cache dir>/review-threads/<owner>__<name>-<n>.json
@@ -160,7 +172,9 @@ export function latePosts(pr, since, own = () => false) {
 // head's is its only review there): { head, body, at }, else null. `replies` are what anyone else, bots aside, posted
 // after `prior` and before the head's commit was made: each conversation comment and an edit of the PR's
 // body ({ by, at, what: 'comment' | 'body edit' }), [] with no prior or no time for the head's commit.
-// payload: THREADS_QUERY's response. -> { head, reviewed, state, body, threads, last, prior, replies } | null.
+// `posts` are its reviews of the head, oldest first, dismissed ones left out: { id, state, body }. Each thread's
+// `review` is the id of the review that began it.
+// payload: THREADS_QUERY's response. -> { head, reviewed, state, body, posts, threads, last, prior, replies } | null.
 export function externalReview(payload, login) {
   const pr = payload?.data?.repository?.pullRequest;
   if (!pr) return null;
@@ -168,11 +182,13 @@ export function externalReview(payload, login) {
   const mine = (pr.reviews?.nodes ?? []).filter((r) => loginIn(r.author?.login, login));
   const at = [...mine].reverse().find((r) => r.commit?.oid === head) ?? null;
   const ids = new Set(mine.map((r) => r.id));
-  const threads = (pr.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved && ids.has(t.comments?.nodes?.[0]?.pullRequestReview?.id)).map(threadOf);
+  const began = (t) => t.comments?.nodes?.[0]?.pullRequestReview?.id;
+  const threads = (pr.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved && ids.has(began(t))).map((t) => ({ ...threadOf(t), review: began(t) }));
+  const posts = mine.filter((r) => r.commit?.oid === head && r.state !== 'DISMISSED').map((r) => ({ id: r.id, state: r.state ?? null, body: String(r.body ?? '').trim() }));
   const last = mine.map((r) => r.submittedAt).filter(Boolean).sort().at(-1) ?? null;
   const before = at ? mine[mine.indexOf(at) - 1] : null;
   const prior = before?.commit?.oid && before.commit.oid !== head ? { head: before.commit.oid, body: String(before.body ?? '').trim(), at: before.submittedAt ?? null } : null;
-  return { head, reviewed: !!at, state: at?.state ?? null, body: String(at?.body ?? '').trim(), threads, last, prior, replies: repliesBetween(pr, prior?.at, login) };
+  return { head, reviewed: !!at, state: at?.state ?? null, body: String(at?.body ?? '').trim(), posts, threads, last, prior, replies: repliesBetween(pr, prior?.at, login) };
 }
 // What a person other than `login` (gate.mjs isHuman) posted on the PR after `since` and before its head
 // commit was made (the push): its conversation comments and the last edit of its body, as externalReview's `replies`.
@@ -256,7 +272,7 @@ const at = (flag) => (a.includes(flag) ? a[a.indexOf(flag) + 1] : undefined);
 // The queue record of --ticket, or null (no flag, no queue, or no such ticket).
 const ticketOf = () => {
   if (!at('--ticket')) return null;
-  try { return JSON.parse(readFileSync(queueFile(), 'utf8')).tickets?.[at('--ticket')] ?? null; } catch { return null; }
+  try { return readSettled(queueFile()).tickets?.[at('--ticket')] ?? null; } catch { return null; }
 };
 // The logins whose verdict counts on --pr: --handle, and a cloud ticket's PR opener on its own PR
 // (pass/shared.mjs verdictHandle), as the pass reads the same PR. Given the payload, its reviews go in

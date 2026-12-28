@@ -193,6 +193,31 @@ and dollars of rounds whose fingerprint matches an earlier round on the same PR.
 fingerprint is listed as unknown, never as unique, and fingerprints of two versions never match. It is
 read-only, and nothing in a review reads a fingerprint.
 
+**What a review costs one week against another** is `node ~/.claude/desk/bin/review-cost-report.mjs
+[--week <last day>] [--against <last day>]` (the last seven full UTC days against the seven before):
+dollars, cache writes and run counts per review, for the same repo, starting stage, model, login, effort
+and PR size. It prices the Claude seats' recorded tokens only and says what that leaves out, how many runs
+it could measure and how many PRs it could size. A group with under 20 measured runs in either week is
+marked too few to compare. It is read-only, and its figures are the usage ledger's, so they go in no PR.
+
+**What later rounds would have missed with fewer seats** is `node ~/.claude/desk/bin/rereview-seats-report.mjs
+[--days <n>]`: from round 2 the whole panel still runs, and each round records which confirmed P0s and
+P1s only the seats a smaller panel leaves out raised. It prints the complete rounds, the misses by seat
+and those seats' tokens, and changes no review.
+
+**What a later round would miss if it read only the fixes around a clean base merge** is
+`node ~/.claude/desk/bin/review-range-replay.mjs [--days <n>]` (21 by default): each past round that read
+the whole branch, with its fix spans beside that range and the confirmed P0s and P1s outside them, or why
+it needs the whole branch. A round or finding whose records do not match exactly is counted apart. Finding
+nothing outside the spans does not show the shorter range is safe. It is read-only, and live reviews
+pick their range as before.
+
+**Which second review repairs went back to the file the one before was sent for** is
+`node ~/.claude/desk/bin/shared-cause-replay.mjs [--days <n>]` (21 by default): the past repairs whose
+brief asks, under §3b "Shared cause in a second repair", for the cause the two share, those with missing
+records, how often the next review found another P0 or P1 in that file, and what the repairs cost. It is
+read-only and applies the brief's own rule.
+
 **What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
 `--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
 caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`. It also counts the
@@ -358,6 +383,16 @@ usage figure, refusal and attempt goes to the trial's own `paid/ledger.jsonl`, a
 keeps its reservation. The worker and scorer run only inside containment adapters that pass
 denied-operation probes. None of desk's own adapters passes them yet, so on this computer a paid run
 is refused as `containment_unverified`.
+`desk/bin/model-router-pilot.mjs` is the gate of a live pilot, and is off: desk has nothing that starts one.
+A pilot is one frozen plan (one repo, one activity, one route, its matched tickets and commits, a spend limit
+and its thresholds) and an approval of it signed by a person whose public key is on this computer; the
+formats are at the top of the file. `simulate <TICKET> --activity <activity>` prints the one route that
+fits, with why each other one does not, or a typed refusal, and writes nothing. `replay` settles the attempts
+the pilot owns. An expired or revoked approval, a ticket that left its commit, or an attempt on another
+model or over its limit stops every new start until a person signs a new approval. Too many failures end the
+plan: only a new plan, approved in its turn, starts again. An attempt already running on the approved
+model finishes, an unknown cost keeps its whole reservation, and all of its work stays held. A ticket with
+`pilot` set in the queue is parked by the pass with the gate's answer, never started on another route.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is

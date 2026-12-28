@@ -188,8 +188,8 @@ check "DS-299 AC3 inline comments that cannot be read leave the PR for the perso
   '[ "$(field I-3 state)" = "\"done\"" ] && [ "$(field I-3 fix)" = null ] && echo "$out" | grep -q "I-3: DRAFT — PR #733 stays draft"'
 check "DS-299 AC3 and the pass log names the PR and the error" \
   'echo "$out" | grep -q "undraft: PR #733 (I-3): its review.s inline comments could not be read (ERROR: HTTP 502: Bad Gateway"'
-check "DS-299 AC4 inline comments holding only P2s are not requeued, as today" \
-  '[ "$(field I-4 state)" = "\"done\"" ] && [ "$(field I-4 fix)" = null ] && ! grep -q "^api graphql .* id=PRR_734" "$T/gh-calls"'
+check "DS-2016 AC1 a P2 only an inline comment holds has its review posted again, no inline comment read (DS-299 AC4)" \
+  '[ "$(field I-4 state)" = "\"triaged\"" ] && [ "$(field I-4 fix.relist)" = true ] && ! grep -q "^api graphql .* id=PRR_734" "$T/gh-calls"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-299 AC1 the fix worker's briefing quotes the inline finding with its file and line" \
   'grep -q "^- P1: src/tax.ts:40 VAT applied twice$" "$T/state-ri/briefings/I-1.md"'
@@ -271,8 +271,8 @@ check "DS-319 AC1 a draft whose review at its head has only a gap is requeued on
   '[ "$(field G-1 state)" = "\"triaged\"" ] && [ "$(field G-1 fix.kind)" = "\"review\"" ] && [ "$(field G-1 fix_tries | jq length)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: G-1 requeued for PR #741 — review not clean: 1 gap"'
 check "DS-319 AC1 the gap is quoted from the review" '[ "$(field G-1 fix.gaps | jq -r ".[0]")" = "$GAP" ]'
 check "DS-319 AC1 and it is not put to the person, nor undrafted" '! echo "$out" | grep -q "G-1: DRAFT" && ! grep -q "^pr ready 741" "$T/gh-calls"'
-check "DS-319 a review counting a gap it does not list stays draft for the person" \
-  '[ "$(field G-2 state)" = "\"done\"" ] && [ "$(field G-2 fix)" = null ] && echo "$out" | grep -q "G-2: DRAFT — PR #742 stays draft: its review verdict at 111111111 is not clean (gaps=1). Settle the findings or gaps on #742"'
+check "DS-2016 AC1 a review counting a gap it does not list goes to one review worker, not the person" \
+  '[ "$(field G-2 state)" = "\"triaged\"" ] && [ "$(field G-2 fix.relist)" = true ] && ! echo "$out" | grep -q "G-2: DRAFT"'
 check "DS-319 AC5 after 2 fix tries and the diagnosis try it is recorded stuck, with the gap the last try's review gives" \
   '[ "$(field G-3 state)" = "\"done\"" ] && [ "$(field G-3 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 gap — $GAP (after the diagnosis try at 222222222222)" ] && echo "$out" | grep -qF "G-3: STUCK — PR #743: review not clean after 2 fix tries (2 review): 1 gap — $GAP (after the diagnosis try at 222222222222)"'
 out=$(node "$B/pass.mjs" 2>&1)
@@ -1002,8 +1002,11 @@ check "DS-433 no verdict at all goes to a review worker too" \
   '[ "$(field M-3 state)" = "\"triaged\"" ] && [ "$(field M-3 fix.what)" = "\"review its head: no desk-review verdict is posted on it\"" ]'
 check "DS-433 AC1 a clean verdict at the head sends no worker and asks no one" \
   '[ "$(field M-4 state)" = "\"done\"" ] && [ "$(field M-4 fix_tries)" = null ] && [ "$(field M-4 stuck)" = null ]'
-check "DS-433 an uncarried P2 the review lists nowhere is put to the person, not left waiting" \
-  '[ "$(field M-5 state)" = "\"done\"" ] && field M-5 stuck.why | jq -r . | grep -qF "is not clean (p2=1)" && echo "$out" | grep -qF "M-5: STUCK — PR #825"'
+check "DS-2016 AC1 an uncarried P2 a ready PR's review lists nowhere has that review posted again" \
+  '[ "$(field M-5 state)" = "\"triaged\"" ] && [ "$(field M-5 fix | jq -c "[.relist, .ready]")" = "[true,true]" ]'
+q set M-5 state=done session_id=null result.pr=825; q set M-5 "fix.finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-433 still listing it nowhere, it is put to the person, not left waiting (DS-2016 AC3)" \
+  '[ "$(field M-5 state)" = "\"done\"" ] && field M-5 stuck.why | jq -r . | grep -qF "its review was posted again and still lists nothing desk can read for 1 P2" && echo "$out" | grep -qF "M-5: STUCK — PR #825"'
 export DESK_CONFIG="$T/config-r.md" DESK_QUEUE="$T/queue-m2.json" DESK_AUTOPILOT_STATE="$T/state-m2"
 mkdir -p "$T/state-m2/logs"; q init m2; q set-batch concurrency=6
 q add M-6; q set M-6 state=done lane=A branch=fix/M-6 result.pr=826; ffx 826 "$H1" -

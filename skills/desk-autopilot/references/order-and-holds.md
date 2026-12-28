@@ -214,6 +214,11 @@ desk opened moves; one adopted, on another branch or by another account is left 
 report says so. A move the transfer refuses (a worktree holding work origin lacks, a hold that
 cannot go, a PR whose head carries its feature base's own commits, with a note to rebase it first)
 is listed under WAITING ON YOU every pass, with the exact `queue.mjs transfer` command.
+The unstarted tickets held behind it, directly or through one another, go with it in the same write
+(`--chain`), in their order and with every hold between them. The chain moves whole or not at all: one
+that is running, has started, has a PR, holds unsaved work, is held by a person or has a blocker whose
+code is on this base and not on the other keeps them all here, and the report names it and why. One that also waits on a ticket that stays is held in the new batch
+until that ticket is Done and on its base.
 A child of the feature batch's own epic stays in its epic's batch: the report names the move it
 would have made, every pass, and makes none. Nothing moves a ticket under a `hold --until`
 condition, or one whose blockers' code is split over two bases, which no single batch brings together:
@@ -307,10 +312,22 @@ list. Holding it again replaces the condition and reason. To let it start, `queu
 state=triaged park=null held_until=null held_reason=null`: a ticket left triaged with its condition is
 held on it again, as one is once a blocker hold that took it over (a blocker link) is released.
 
+**A PR the person put back to draft can be held until another PR merges.** The same command on its
+ticket, `queue.mjs hold <TICKET> --until "<owner/name>#<n> merged" --reason "<why>"`, takes a PR of this
+repo or another configured one (`desk/bin/draft-hold.mjs`). It then leaves needs-you, desk-q shows it
+waiting on that PR, and each pass reads that PR. Once it merges, the held one goes on as any draft does
+(its checks, its review, then out of draft) where §3 `standing-undraft` is `yes`; at any other setting,
+and where that PR closes without merging, it comes back to the person saying the hold is over. A PR that
+cannot be read keeps it held, and the pass and desk-q say why. Only the person records this hold, never
+a worker or the orchestrator on its own: where the held PR's body says not to merge before a PR it
+names, needs-you recommends the hold with the command. Undrafting the PR ends the hold, and so does
+`queue.mjs set <TICKET> draft_hold=null`, which puts it back on their list.
+
 **With no condition desk can read, hold it for capacity.** `queue.mjs hold <TICKET> --for "<why, and
 until when>" [--by <who>]` holds a queued or triaged ticket back to free capacity for other work. No
-pass, blocker or merge releases it: only `queue.mjs release <TICKET>`, which returns it to the state it
-was held from (a handed-off ticket resumes at its handoff stage). The pass shows it under
+pass, blocker or other ticket's merge releases it: only `queue.mjs release <TICKET>`, which returns it to
+the state it was held from (a handed-off ticket resumes at its handoff stage). Once its own PR has
+merged, the next pass ends the hold and records it done. The pass shows it under
 `HELD FOR CAPACITY`, desk-q lists it under Held by the orchestrator, and needs-you lists it apart,
 never as the person's. Holding it again updates the reason. Never park a ticket only to free capacity
 (`queue.mjs park … "held for …"`): a park is counted as needing the person.

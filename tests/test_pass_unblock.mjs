@@ -150,7 +150,7 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   const { transfer, ...reads } = baseMoveHandlers({ slug: 'acme__app', queueFile: '/q.json', repoDefault: 'main', qTry: (args) => { ran.push(args.join(' ')); return { ok: true, out: 'moved' }; } });
   const r = transfer({ key: 'T-9', to: 'E-2', retarget: true });
   transfer({ key: 'T-9', to: 'standing' });
-  t('a move is one queue.mjs transfer, retargeting a PR only when asked', j([ran, r]), j([['transfer T-9 E-2 --retarget', 'transfer T-9 standing'], { ok: true, out: 'moved' }]));
+  t('a move is one queue.mjs transfer, retargeting a PR only when asked', j([ran, r]), j([['transfer T-9 E-2 --chain --retarget', 'transfer T-9 standing --chain'], { ok: true, out: 'moved' }]));
   t('and each other action it adds is a read the decision yields', j(Object.keys(reads).sort()), j(['on-base', 'running', 'unpromoted']));
 }
 
@@ -170,14 +170,14 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   const line = r.of('report')[0];
   t('AC2 handed on under WAITING ON YOU, as a step', j([line?.list, line?.cause]), j(['waiting', 'step']));
   t('AC2 naming why', line?.line.includes('holds work origin does not have (uncommitted or untracked files: a.mjs)'), true);
-  t('AC2 with the exact transfer command', line?.line.endsWith('then run node /bin/queue.mjs --batch DS-1100 transfer DS-705 DS-691 --retarget'), true);
+  t('AC2 with the exact transfer command', line?.line.endsWith('then run node /bin/queue.mjs --batch DS-1100 transfer DS-705 DS-691 --chain --retarget'), true);
   // A head carrying its feature base's own commits is refused by the transfer (queue.mjs carriedFrom), so
   // it is handed on the same way, with the rebase note, never retargeted.
   const carried = 'PR #41\'s head aaaaaaaaa carries 3 commit(s) of feat/E-1 that feat/DS-691 lacks, which would join its diff there: rebase it onto feat/DS-691 first, so its base was not changed. Nothing was moved';
   const c = run(s, { transfer: { ok: false, out: carried } }).of('report')[0];
   t('AC2 a head carrying its feature base\'s commits is handed on with the rebase note and the command',
-    j([c?.cause, c?.line.includes('rebase it onto feat/DS-691 first'), c?.line.endsWith('then run node /bin/queue.mjs --batch DS-1100 transfer DS-705 DS-691 --retarget')]), j(['step', true, true]));
-  t('AC2 the command as moveCommand words it', moveCommand('/q.mjs', null, 'X-1', null, false), 'node /q.mjs transfer X-1 standing');
+    j([c?.cause, c?.line.includes('rebase it onto feat/DS-691 first'), c?.line.endsWith('then run node /bin/queue.mjs --batch DS-1100 transfer DS-705 DS-691 --chain --retarget')]), j(['step', true, true]));
+  t('AC2 the command as moveCommand words it', moveCommand('/q.mjs', null, 'X-1', null, false), 'node /q.mjs transfer X-1 standing --chain');
 }
 
 // ---- AC3 a PR desk did not open is left alone ----
@@ -190,6 +190,50 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   t('AC3 an adopted PR is not moved', j([adopted.of('transfer').length, adopted.of('epic-line')[0]?.line.includes('was adopted, not opened by desk')]), j([0, true]));
   const branch = run(snap(byKey(built('DS-708', 'DS-700', { branch: 'feat/other' })), { 'DS-708': rec('DS-700') }));
   t('AC3 a PR on another branch is not moved', branch.of('transfer').length, 0);
+}
+
+// ---- DS-1990: a chain of waiting tickets goes in one move, from its front ----
+{
+  const behind = (key, by, more = {}) => held(key, by, { held_outside: null, ...more });
+  const triage = { 'A-1': rec('X-1'), 'B-1': { blockers: [...rec('A-1').blockers, ...rec('X-1').blockers] }, 'C-1': rec('B-1') };
+  // B-1 waits on X-1 as well, and sits ahead of A-1 in the queue.
+  const chain = (more = {}) => byKey(behind('C-1', 'B-1'), held('B-1', 'A-1|X-1', { held_outside: 'X-1' }), held('A-1', 'X-1', more));
+  const tried = (r) => j(r.of('transfer').map((a) => a.key));
+  t('DS-1990 AC1 one move, of the ticket at the front', tried(run(snap(chain(), triage))), j(['A-1']));
+  const refused = run(snap(chain(), triage), { transfer: { ok: false, out: 'queue: C-1, held behind A-1, cannot move with it: it is running: stop its worker first. Nothing was moved' } });
+  t('DS-1990 AC3 a chain that is refused is not tried again from its middle', tried(refused), j(['A-1']));
+  t('DS-1990 AC3 the report names the ticket and why', j(refused.of('report').map((a) => a.line.includes('C-1, held behind A-1, cannot move with it: it is running'))), j([true]));
+  const shadow = run(snap(chain(), triage, { modes: modes('shadow') }));
+  t('DS-1990 shadow names what would go with it, once', j(shadow.of('epic-line').map((a) => a.line.endsWith('transfer A-1 DS-691 --chain, which takes C-1, B-1 held behind it too'))), j([true]));
+  const mine = { park: { question: `${HELD_PREFIX}: x`, claim: { session: 's' } } };
+  const capacity = { held_by: null, held_outside: null, park: { kind: 'capacity', holder: 'ben', held_for: 'later', until_release: true, held_by: 'X-1', held_outside: 'X-1' } };
+  for (const [what, more, why] of [['a claim', mine, 'claimed by a session'], ['a hold until release', capacity, 'held by ben until released: later'],
+    ['a condition', { held_until: 'time 2027-01-01T00:00:00Z' }, 'held until time 2027-01-01T00:00:00Z']]) {
+    const r = run(snap(chain(more), triage));
+    t(`DS-1990 AC3 a front a person holds by ${what} keeps its chain, named with why`, j([r.of('transfer').length, r.of('epic-line').map((a) => a.line.startsWith('base move: A-1: ') && a.line.includes(`but it is ${why}`) && a.line.endsWith('so it stays here, with C-1, B-1 held behind it'))]), j([0, [true]]));
+  }
+  // C-1 also needs P-1, whose hold was lifted when it landed on this feature base, and which the other base lacks.
+  const needsP = { ...triage, 'C-1': { blockers: [...rec('B-1').blockers, ...rec('P-1').blockers] } };
+  const feature = (code, more = {}, tickets = chain(), answers = {}) => run(snap(tickets, needsP, { defaultBranch: 'feat/E-1', ...more }), { 'on-base': (a) => (code[a.key] ?? []).includes(a.base), ...answers });
+  const lacking = feature({ 'P-1': ['feat/E-1'] });
+  const lackLine = (r) => r.of('epic-line').map((a) => a.line.endsWith('but C-1 needs P-1, on feat/E-1 and not on feat/DS-691, so it stays here, with C-1, B-1 held behind it'));
+  t('DS-1990 a blocker of the last ticket whose code only this base has keeps the chain, named', j([lacking.of('transfer').length, lackLine(lacking)]), j([0, [true]]));
+  const record = JSON.parse(lacking.of('set')[0].fields[0].replace(/^base_move=/, ''));
+  const again = feature({ 'P-1': ['feat/E-1'] }, {}, chain({ base_move: { ...record, read: at(-60000) } }));
+  t('DS-1990 and within the interval, with nothing read again', j([again.of('transfer').length, lackLine(again), again.of('on-base').length]), j([0, [true], 0]));
+  t('DS-1990 once the other base has it too, the chain moves', tried(feature({ 'P-1': ['feat/E-1', 'feat/DS-691'] })), j(['A-1']));
+  t('DS-1990 one that could not be read keeps it too', j(feature({}, {}, chain(), { 'on-base': (a) => (a.key === 'P-1' ? null : false) }).of('epic-line').map((a) => a.line.includes('a blocker of C-1 could not be read'))), j([true]));
+  // The move found while P-1 was on neither base, and no batch ran on the other: P-1 then lands here, which lifts it.
+  const waitsP = (more = {}) => ({ ...chain(more), 'C-1': held('C-1', 'B-1|P-1', { held_outside: 'P-1' }) });
+  const early = feature({}, {}, waitsP(), { running: [] });
+  const found = JSON.parse(early.of('set')[0].fields[0].replace(/^base_move=/, ''));
+  t('DS-1990 a kept move is made while nothing behind it changes', tried(feature({}, {}, waitsP({ base_move: { ...found, read: at(-60000) } }))), j(['A-1']));
+  const landed = feature({ 'P-1': ['feat/E-1'] }, {}, chain({ base_move: { ...found, read: at(-60000) } }));
+  t('DS-1990 a blocker behind it that lands here within the interval is weighed', j([landed.of('transfer').length, lackLine(landed)]), j([0, [true]]));
+  const joined = chain({ base_move: { read: at(-60000), waits: ['X-1'], chain: ['B-1 A-1 X-1'], blocker: 'X-1', branch: 'feat/DS-691' } });
+  t('DS-1990 a ticket that joined the chain within the interval is read, not the kept move reused', feature({ 'P-1': ['feat/E-1'] }, {}, joined).of('transfer').length, 0);
+  const child = run(snap(chain(), { ...triage, 'C-1': { ...rec('B-1'), epic: { key: 'E-1' } } }, { defaultBranch: 'feat/E-1', epic: 'E-1' }));
+  t('DS-1990 a child of this batch\'s epic in the chain keeps it here, named', j([child.of('transfer').length, child.of('epic-line')[0]?.line.includes('but C-1 is a child of this batch\'s epic E-1')]), j([0, true]));
 }
 
 // ---- what waits, and what does not ----
@@ -209,7 +253,7 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   const tickets = byKey(held('DS-704', 'DS-700'));
   const sh = run(snap(tickets, { 'DS-704': rec('DS-700') }, { modes: modes('shadow') }));
   t('shadow moves nothing', sh.of('transfer').length, 0);
-  t('shadow says the exact move it would make', sh.of('epic-line')[0]?.line, 'base move (shadow): DS-704: DS-700, which holds it, merged into feat/DS-691, the base of batch DS-691, and is not on main: would run node /bin/queue.mjs transfer DS-704 DS-691');
+  t('shadow says the exact move it would make', sh.of('epic-line')[0]?.line, 'base move (shadow): DS-704: DS-700, which holds it, merged into feat/DS-691, the base of batch DS-691, and is not on main: would run node /bin/queue.mjs transfer DS-704 DS-691 --chain');
   const dry = run(snap(tickets, { 'DS-704': rec('DS-700') }, { dry: true }));
   t('a dry run moves and records nothing', j([dry.of('transfer').length, dry.of('set').length]), j([0, 0]));
   const recent = byKey(held('DS-704', 'DS-700', { base_move: { read: at(-60000), waits: ['DS-700'], blocker: 'DS-700', branch: 'feat/DS-691' } }));

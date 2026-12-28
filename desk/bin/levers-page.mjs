@@ -1,7 +1,7 @@
 // The Levers pages: a short set of self-contained HTML files rendered from the Levers view model, each
 // from its own slice (levers-slices.mjs, changes-slices.mjs), that open from file:// with the network
 // off. index.html is the Overview, levers.html every lever, lever-<name>.html one lever, trends.html the
-// trend charts and changes.html (with changes-<n>.html for older pages) the change log. They word
+// trend charts over every repo, trends-<repo>.html one repo's, and changes.html (with changes-<n>.html for older pages) the change log. They word
 // nothing the view does not: every figure is the view's, and a page only lays it out. Each page inlines
 // a small head (build time, time zone, supervisor heartbeats) as JSON, and a small script ages the page
 // when it is opened, switches the charts' range and keeps that choice for the next visit.
@@ -10,13 +10,13 @@
 import { cutText } from './cut-text.mjs';
 import { andList } from './desk-q-model.mjs';
 import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
-import { DAY_MS, addDays } from './day-keys.mjs';
+import { DAY_MS, addDays, monthOf, weekStart } from './day-keys.mjs';
 import { money } from './bench-report.mjs';
 import { tilde } from './costs.mjs';
-import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
+import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, repoId, repoNames, trendsSlice } from './levers-slices.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { fmtHours as hrs } from './stuck-time.mjs';
-import { ageWords, cap, esc, plural } from './page-words.mjs';
+import { ageWords, cap, changeRange, changeWords, esc, plural } from './page-words.mjs';
 
 export { ageWords, cap, esc, plural };
 
@@ -85,46 +85,41 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3)} ${m.slice(0, 4)}`; // cut-ok: a month key
 
 // ---- the metrics, as the pages title and format them ----------------------------------------------------
-// `less` and `more` word a figure below and above before levers; every metric is lower-is-better.
 export const MET = Object.freeze({
-  cost: { title: 'Cost per ticket', short: 'cost', v: (x) => `$${x.toFixed(2)}`, axis: (v, dp) => `$${v.toFixed(dp)}`, scale: 1, less: 'less', more: 'more', missing: 'a cost' },
-  time: { title: 'Time per ticket', short: 'time', v: (x) => `${x.toFixed(1)}h`, axis: (v, dp) => `${v.toFixed(dp)}h`, scale: 1, less: 'faster', more: 'slower', sub: 'median, first start to merge', missing: 'a first-start time' },
-  tokens: { title: 'Tokens per ticket', short: 'tokens', v: (x) => `${x.toFixed(1)}M`, axis: (v, dp) => `${v.toFixed(dp)}M`, scale: 1e-6, less: 'fewer', more: 'more', missing: 'a token count' },
-  fixes: { title: 'Fix tries per ticket', short: 'fix tries', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, less: 'fewer', more: 'more', minStep: 0.05, missing: 'a fix-try count' },
-  prompts: { title: 'Permission prompts per start', short: 'permission prompts', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, less: 'fewer', more: 'more', missing: 'a prompt count' },
+  cost: { title: 'Cost per ticket', v: (x) => `$${x.toFixed(2)}`, axis: (v, dp) => `$${v.toFixed(dp)}`, scale: 1, missing: 'a cost' },
+  time: { title: 'Time per ticket', v: (x) => `${x.toFixed(1)}h`, axis: (v, dp) => `${v.toFixed(dp)}h`, scale: 1, sub: 'median, first start to merge', missing: 'a first-start time' },
+  tokens: { title: 'Tokens per ticket', v: (x) => `${x.toFixed(1)}M`, axis: (v, dp) => `${v.toFixed(dp)}M`, scale: 1e-6, sub: 'input tokens including cache reads', missing: 'a token count' },
+  fixes: { title: 'Fix tries per ticket', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, minStep: 0.05, missing: 'a fix-try count' },
+  prompts: { title: 'Permission prompts per start', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, missing: 'a prompt count' },
 });
 export const TILES = ['cost', 'tokens', 'time', 'fixes'];
 const TREND_ORDER = ['cost', 'time', 'tokens', 'fixes', 'prompts'];
 const scaled = (m, v) => (v == null ? null : v * m.scale);
-const limitOf = (metric) => metric.limit?.value ?? null;
 export const figure = (key, v) => (v == null ? DASH : MET[key].v(scaled(MET[key], v)));
+// What a series grouped by merge day says it is, where a comparison with before levers would stand.
+const BY_MERGE_DAY = '<span class="st s-grey"><span class="dot"></span>By merge day</span>';
 
-// Which side of its line a metric is on to date: over or under its limit where it has one, else over,
-// under or the same as before levers, within 1% of which it is the same. -> 'over' | 'under' | 'same' | null
-export function sideOf(metric) {
-  const c = metric?.callouts ?? {};
-  const limit = limitOf(metric ?? {});
-  if (limit != null && c.to_date != null) return c.to_date > limit ? 'over' : 'under';
-  const pct = c.to_date_vs_before_pct;
-  if (pct == null) return null;
-  return Math.abs(pct) < 1 ? 'same' : pct < 0 ? 'under' : 'over';
+// A repo's cost since its levers started against before (before-levers.mjs compareCost), in a sentence.
+export const costRange = (c) => `90% interval: ${changeRange(c.lo90, c.hi90, 'less', 'more')}`;
+export function costChange(c) {
+  const words = changeWords(c.ratio, 'less', 'more');
+  return words === 'the same' ? 'about the same as' : c.ratio >= 2 ? `${words} as much as` : `${words} than`;
 }
-
-// How a metric stands since desk started recording: over its limit, or better, worse or the same as
-// before levers. -> { cls, mark, words, over }
-function standing(key, metric) {
-  const m = MET[key];
-  const limit = limitOf(metric);
-  const side = sideOf(metric);
-  if (limit != null && metric.callouts?.to_date != null) {
-    return side === 'over' ? { cls: 's-fail', mark: '✕', words: `Over the ${limit.toFixed(2)} limit`, over: true } : { cls: 's-done', words: `Under the ${limit.toFixed(2)} limit` };
-  }
-  if (side == null) return { cls: 's-grey', words: 'No comparison yet' };
-  if (side === 'same') return { cls: 's-grey', words: 'About the same as before levers' };
-  const pct = metric.callouts.to_date_vs_before_pct;
-  return side === 'under' ? { cls: 's-done', words: `${Math.round(-pct)}% ${m.less} than before levers` } : { cls: 's-fail', mark: '✕', words: `${Math.round(pct)}% ${m.more} than before levers` };
+function comparedWords(c) {
+  if (c.state === 'ready') return `In ${c.repo}, tickets admitted since levers started cost ${costChange(c)} before (${costRange(c)}).`;
+  if (c.state === 'maturing') return `In ${c.repo}, the cost comparison with before levers is maturing: its tickets have not all had ${c.follow_days} days to merge.`;
+  return `In ${c.repo}, too few tickets have a complete cost to compare with before levers: ${c.before.costed} from before and ${c.since.costed} since, and each side needs ${c.min}.`;
 }
-const statusHtml = (s) => `<span class="st ${s.cls}">${s.mark ? `<span class="g">${s.mark}</span>` : '<span class="dot"></span>'}${esc(s.words)}</span>`;
+// Each repo's comparison with the figures behind it, and the days still maturing, which give counts alone.
+function comparedCard(list) {
+  if (!list?.length) return '';
+  const days = (x) => (x.from == null ? '' : ` <span class="note">admitted ${esc(x.from === x.to ? dayLabel(x.from) : `${dayLabel(x.from)} to ${dayLabel(x.to)}`)}</span>`);
+  const side = (label, x) => [`${label}${days(x)}`, String(x.admissions), String(x.merges), String(x.costed), usd(x.mean), usd(x.median)];
+  const groups = list.map((c) => ({ head: comparedWords(c), rows: [side('Before levers', c.before), side('Since levers started', c.since),
+    ...(c.maturing ? [[`Maturing${days(c.maturing)}`, String(c.maturing.admissions), `${c.maturing.merges} so far`, DASH, DASH, DASH]] : [])] }));
+  return dataTable('Cost before and since levers', `By the day each ticket was admitted, counted only if it merged within ${list[0].follow_days} days`,
+    [{ label: 'Tickets' }, { label: 'Admitted', num: true }, { label: `Merged within ${list[0].follow_days} days`, num: true }, { label: 'With complete cost', num: true }, { label: 'Mean', num: true }, { label: 'Median', num: true }], groups, 'cmp-h');
+}
 
 // Why a figure desk does not have is missing, as a tile says it: its short status and the line under it.
 function missingWords(key, reason) {
@@ -133,6 +128,23 @@ function missingWords(key, reason) {
   if (/every one left out/.test(r)) return ['Not recorded', 'Every one of these tickets was left out of the figures, so desk shows none rather than a wrong one.'];
   if (/^no tickets merged/.test(r)) return ['No number yet', 'No ticket has merged since desk started recording.'];
   return ['No number yet', r ? `${cap(r)}.` : 'desk has no figure for this yet.'];
+}
+
+// Why a metric leaves tickets out, by the reason the view counts them under: what follows "3 tickets".
+const CLOUD_UNREAD = 'that ran in the cloud with no usage captured';
+const LEFT_OUT = Object.freeze({
+  cost: { cost_incomplete: 'whose cost desk couldn’t read in full', cloud_no_cost: 'that ran in the cloud, which reports no cost', 'cloud usage missing': CLOUD_UNREAD, cost_not_recorded: 'with no cost recorded' },
+  tokens: { cost_incomplete: 'whose runs desk couldn’t read in full', 'cloud usage missing': CLOUD_UNREAD, cost_not_recorded: 'with no runs recorded' },
+  time: { no_start: 'with no recorded start' },
+  prompts: { no_start: 'with no recorded start' },
+  fixes: { fix_tries_not_recorded: 'whose fix tries weren’t kept' },
+});
+// "3 of 40 tickets: 2 with no cost recorded; 1 that ran…", or null where a metric counts every ticket.
+function leftOutWords(key, metric) {
+  const x = metric?.excluded;
+  if (!x?.total) return null;
+  const by = Object.entries(x.by_reason).sort((a, b) => b[1] - a[1]).map(([why, n]) => `${n} ${LEFT_OUT[key]?.[why] ?? 'with no figure recorded'}`);
+  return `${x.total} of ${plural(x.of, 'ticket')}: ${by.join('; ')}`;
 }
 
 // ---- notes for a slice's read errors --------------------------------------------------------------------
@@ -208,8 +220,8 @@ function panel(o, { pts, labels, x0, x1, y, every, sofar, marks }) {
 }
 
 // The chart of `metric` (a trends slice metric) in `range` ('days' or 'wbr'), `w` wide: one panel of
-// the 30 days, or the 6 weeks beside the 12 months.
-function chartSvg(key, metric, range, { w = 968, h = 220, id = key } = {}) {
+// the 30 days, or the 6 weeks beside the 12 months. `repo` is the one repo it covers, null for every one.
+function chartSvg(key, metric, range, { w = 968, h = 220, id = key, repo = null } = {}) {
   const m = MET[key];
   const top = 36;
   const bot = h - (range === 'wbr' ? 44 : 28);
@@ -221,28 +233,35 @@ function chartSvg(key, metric, range, { w = 968, h = 220, id = key } = {}) {
   const pts = range === 'days' ? daily : [...weekly, ...monthly];
   const vals = pts.map((p) => scaled(m, p.value)).filter((v) => v != null);
   const base = scaled(m, metric.baseline?.value);
-  const limit = scaled(m, limitOf(metric));
-  const span = [...vals, ...(base == null ? [] : [base]), ...(limit == null ? [] : [limit])];
+  const span = [...vals, ...(base == null ? [] : [base])];
   const r = nice(0, span.length ? Math.max(...span) * 1.1 : 1, m.minStep);
   const y = (v) => bot - ((scaled(m, v) - r.lo) / (r.hi - r.lo || 1)) * (bot - top);
   const yv = (v) => bot - ((v - r.lo) / (r.hi - r.lo || 1)) * (bot - top);
-  const o = { axes: [], xl: [], hatch: [], notes: [], segs: [], dots: [], marks: [] };
+  const o = { axes: [], xl: [], hatch: [], notes: [], segs: [], dots: [], marks: [], recounted: [] };
   const mk = metric.markers ?? {};
+  // The point holding the day the metric's counting changed, in the panel from `a` to `b`, where it has one.
+  const recountAt = (keys, of, a, b) => {
+    const i = metric.recounted ? keys.indexOf(of(metric.recounted)) : -1;
+    if (i >= 0) o.recounted.push({ x: a + ((b - a) / keys.length) * (i + 0.5), left: i >= keys.length / 2 });
+  };
   const panels = [];
   if (range === 'days') {
     panels.push({ x0, x1 });
     panel(o, { pts: daily, labels: daily.map((p) => dayLabel(p.date)), x0, x1, y, every: 5, sofar: false, marks: placeMarkers(mk.daily, daily.map((p) => p.date), 'date') });
+    recountAt(daily.map((p) => p.date), (d) => d, x0, x1);
   } else {
     const mid = x0 + (x1 - x0) * 0.44;
     panels.push({ x0, x1: mid - 8, cap: 'Last 6 weeks' }, { x0: mid + 8, x1, cap: `Last 12 months${monthly.length ? ` · ${monthName(monthly[0].month)} to ${monthName(monthly.at(-1).month)}` : ''}` });
     panel(o, { pts: weekly, labels: weekly.map((p) => `W${isoWeek(p.week)}`), x0, x1: mid - 8, y, every: 1, sofar: false, marks: placeMarkers(mk.weekly, weekly.map((p) => p.week), 'week') });
     panel(o, { pts: monthly, labels: monthly.map((p) => MONTHS[Number(p.month.slice(5, 7)) - 1][0]), x0: mid + 8, x1, y, every: 1, sofar: true, marks: placeMarkers(mk.monthly, monthly.map((p) => p.month), 'month') });
+    recountAt(weekly.map((p) => p.week), weekStart, x0, mid - 8);
+    recountAt(monthly.map((p) => p.month), monthOf, mid + 8, x1);
   }
   const dp = decimals(r.st);
   const grid = [];
   for (let v = r.lo; v <= r.hi + 1e-9; v += r.st) grid.push(v);
   const pid = `hatch-${idPart(id)}-${range}`;
-  const aria = `${m.title}: ${range === 'days' ? 'each of the last 30 days' : 'the last 6 weeks on the left, the last 12 months on the right'}${base == null ? '' : `, against ${m.v(base)} before levers`}${limit == null ? '' : `, with a limit of ${m.v(limit)}`}.${o.marks.length ? ` ${plural(o.marks.length, 'marker')} for changes.` : ''}`;
+  const aria = `${m.title}${repo ? ` in ${repo}` : ''}: ${range === 'days' ? 'each of the last 30 days' : 'the last 6 weeks on the left, the last 12 months on the right'}${base == null ? '' : `, against ${m.v(base)} before levers`}.${o.recounted.length ? ` A line marks ${dayLabel(metric.recounted)}, when the way they are counted changed.` : ''}${o.marks.length ? ` ${plural(o.marks.length, 'marker')} for changes.` : ''}`;
   const svg = [`<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${esc(aria)}" class="csvg">`,
     `<defs><pattern id="${pid}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="6" class="hatch-line"></rect></pattern></defs>`,
     ...o.hatch.map((b) => `<rect x="${f1(b.x)}" y="${top}" width="${f1(b.w)}" height="${f1(bot - top)}" fill="url(#${pid})" class="hatch"></rect>`),
@@ -255,8 +274,7 @@ function chartSvg(key, metric, range, { w = 968, h = 220, id = key } = {}) {
     ...o.notes.map((nt) => `<text x="${f1(nt.x)}" y="${f1((top + bot) / 2)}" text-anchor="middle" class="tl tnote">${esc(nt.s)}</text>`),
     ...(base == null ? [] : panels.map((p) => `<line x1="${f1(p.x0)}" y1="${f1(yv(base))}" x2="${f1(p.x1)}" y2="${f1(yv(base))}" class="base"></line>`)),
     ...(base == null || range !== 'days' ? [] : [`<text x="${f1(x1 - 4)}" y="${f1(yv(base) - 6)}" text-anchor="end" class="tl">before levers ${esc(m.v(base))}</text>`]),
-    ...(limit == null ? [] : panels.map((p) => `<line x1="${f1(p.x0)}" y1="${f1(yv(limit))}" x2="${f1(p.x1)}" y2="${f1(yv(limit))}" class="lim"></line>`)),
-    ...(limit == null ? [] : [`<text x="${f1(x1 - 4)}" y="${f1(yv(limit) - 6)}" text-anchor="end" class="tl tlim">limit ${esc(m.v(limit))}</text>`]),
+    ...o.recounted.map((c) => `<line x1="${f1(c.x)}" y1="${top}" x2="${f1(c.x)}" y2="${f1(bot)}" class="recount"></line><text x="${f1(c.x + (c.left ? -4 : 4))}" y="${top + 10}" text-anchor="${c.left ? 'end' : 'start'}" class="tl">${esc(dayLabel(metric.recounted))}</text>`),
     ...o.marks.map((k) => `<line x1="${f1(k.x)}" y1="30" x2="${f1(k.x)}" y2="${f1(bot)}" class="mline"></line>`),
     ...o.segs.map((p) => `<polyline points="${p}" class="now"></polyline>`),
     ...o.dots.map((d) => `<circle cx="${f1(d.x)}" cy="${f1(d.y)}" r="${d.hollow ? 3.5 : 3}" class="${d.hollow ? 'pt sofar' : 'pt'}"></circle>`),
@@ -278,6 +296,11 @@ function markList(marks, range, tz) {
 // The range control every chart on a page follows.
 const RANGES = [['days', 'Last 30 days'], ['wbr', '6 weeks · 12 months']];
 const rangeControl = (lg) => `<div class="rng${lg ? ' lg' : ''}" role="radiogroup" aria-label="Time range">${RANGES.map(([k, l], i) => `<button type="button" role="radio" data-range="${k}" aria-checked="${i === 0}">${l}</button>`).join('')}</div>`;
+// The repo control beside it: every repo, or one alone, each on its own page. Links rather than the range's
+// radio buttons, as each opens a page. None where there is only one repo to show.
+const trendsFile = (repo) => (repo ? `trends-${repoId(repo)}.html` : 'trends.html');
+const repoControl = (repos, repo) => (repos.length < 2 ? '' : `<nav class="rng lg repos" aria-label="Repo">${[null, ...repos]
+  .map((r) => `<a href="${esc(trendsFile(r))}" data-place="repo-${esc(r ?? 'all')}"${r === repo ? ' aria-current="page"' : ''}>${esc(r ?? 'All repos')}</a>`).join('')}</nav>`);
 const rangeView = (k, html) => `<div data-range-view="${k}"${k === 'days' ? '' : ' hidden'}>${html}</div>`;
 
 // ---- the overview ---------------------------------------------------------------------------------------
@@ -291,26 +314,14 @@ function askHead(a) {
 const leverItems = (items) => (items ?? []).filter((i) => i.kind === 'lever');
 const leverFile = (name) => `lever-${idPart(name)}.html`;
 
-// A problem the verdict must not leave out, in words: "fix tries have doubled to 0.30 a ticket, over
-// the 0.16 limit", or a breached check.
-function problemWords(p) {
-  if (p.kind === 'metric') {
-    const m = MET[p.metric] ?? { short: String(p.title ?? p.metric).toLowerCase(), v: (x) => String(x), scale: 1 };
-    const ratio = p.baseline ? p.value / p.baseline : null;
-    const verb = ratio >= 2.95 ? 'have tripled to' : ratio >= 1.95 ? 'have doubled to' : ratio > 1 ? 'have risen to' : 'are at';
-    return `${m.short} ${verb} ${m.v(scaled(m, p.value))} a ticket, over the ${m.v(scaled(m, p.limit))} limit`;
-  }
-  return `the ${checkName(p.name).toLowerCase()} check on ${p.lever}${p.repo ? ` in ${p.repo}` : ''} went over its limit`;
-}
-const problemBadge = (p) => (p.kind === 'metric' ? `${cap(MET[p.metric]?.short ?? String(p.title ?? p.metric).toLowerCase())} over their limit` : 'A check over its limit');
+// A problem the verdict must not leave out, a breached check, in a sentence.
+const problemWords = (p) => `The ${checkName(p.name).toLowerCase()} check on ${p.lever}${p.repo ? ` in ${p.repo}` : ''} went over its limit.`;
 
-// The verdict card's badges, its problem link and the sentence naming an unreadable file, which the
-// start card shows too.
+// The verdict card's badges and the sentence naming an unreadable file, which the start card shows too.
 function verdictBadges(v, waiting) {
-  return [...(v.problem ? [`<span class="badge b-fail"><span class="g">✕</span>${esc(problemBadge(v.problem))}</span>`] : []),
+  return [...(v.problem ? ['<span class="badge b-fail"><span class="g">✕</span>A check over its limit</span>'] : []),
     ...(waiting.length ? [`<span class="badge b-needs"><span class="g">◆</span>${waiting.length} need${waiting.length === 1 ? 's' : ''} you</span>`] : [])];
 }
-const problemLink = (v) => (v.problem?.kind === 'metric' ? `<div class="acts"><a class="btn out sm" href="trends.html">See ${esc(MET[v.problem.metric]?.short ?? 'it')} by day</a></div>` : '');
 const brokenWords = (l) => `${l.error?.line ? `Line ${esc(l.error.line)} of ` : ''}<span class="mono">${esc(basename(l.error?.file))}</span> can’t be read. Each page says what it left out.`;
 
 // The overview's verdict: where testing stands in one sentence naming every problem, then the lever
@@ -329,27 +340,23 @@ function verdictCard(s) {
     head = 'Not started yet.';
     body = `${s.status?.baseline ? 'desk has recorded what a ticket costs with no levers on.' : 'desk has no record yet of what a ticket costs with no levers on.'} Testing starts with the next tickets desk admits.`;
   } else {
-    const parts = [];
-    if (l.cheaper_pct != null && Math.round(Math.abs(l.cheaper_pct)) >= 1) parts.push(`cost ${Math.round(Math.abs(l.cheaper_pct))}% ${l.cheaper_pct >= 0 ? 'less' : 'more'}`);
-    if ((l.time === 'faster' || l.time === 'slower') && l.faster_pct != null) parts.push(`finish ${Math.round(Math.abs(l.faster_pct))}% ${l.time}`);
-    // The headline uses last week's comparison and the cost tile the to-date one, so each sentence names
-    // its own period: a metric over its limit says which figure broke it, and a breached check is a
-    // status with no period, never joined to last week's sentence.
-    const good = parts.length ? `Last week, tickets ${parts.join(' and ')} than before levers` : null;
-    const p = v.problem;
-    const bad = !p ? null : p.kind === 'metric' ? `${p.over === 'to_date' ? 'to date' : 'last week'}, ${problemWords(p)}` : problemWords(p);
-    // With nothing to name, the headline says why: no merge yet, merges with no cost to read, a trial
-    // too early to tell, or costs within 1% of before levers. Merges are read from the cost tile, never
-    // from the missing figures: a null cost whose reason says tickets merged is still a merge.
+    // The comparison with before levers, or why there is none yet, which a breached check goes ahead of.
+    const compared = l.compared ? comparedWords(l.compared) : null;
+    const bad = v.problem ? problemWords(v.problem) : null;
+    // With no comparison to name, the headline says why: no merge yet, merges with no cost to read, or a
+    // trial too early to tell. Merges are read from the cost tile, never from the missing figures: a null
+    // cost whose reason says tickets merged is still a merge.
     const cost = s.tiles?.cost;
     const costWhy = String(cost?.reasons?.to_date ?? '');
     const merged = cost?.callouts?.to_date != null || /^tickets merged/.test(costWhy);
     const none = !merged ? 'No ticket has merged since desk started recording, so there is nothing to compare yet.'
       : cost?.callouts?.to_date == null ? `Tickets have merged, but ${/every one left out/.test(costWhy) ? 'every one was left out of the cost figures' : 'none has its cost recorded'}, so there is nothing to compare yet.`
-      : l.state !== 'early' && l.cheaper_pct != null ? 'Last week, tickets cost about what they did before levers.' : 'Too early to tell.';
-    head = good && bad ? `${good}. ${cap(bad)}.` : good ? `${good}.` : bad ? `${cap(bad)}.` : none;
+      : 'Too early to tell.';
+    head = bad && l.compared?.state === 'ready' ? `${compared} ${bad}` : bad ?? compared ?? none;
     const lead = v.lead;
-    const leadText = !lead ? '' : lead.ready
+    const leadText = !lead ? '' : lead.hold
+      ? `${lead.lever} has enough tickets, ${lead.on} with it on and ${lead.off} with it off, but the latest check held it: ${holdWhy(lead)}`
+      : lead.ready
       ? `${lead.lever} is ready to decide: ${plural(lead.on, 'ticket')} with it on, ${lead.off} with it off. desk decides at the next check.`
       : `${lead.lever} is nearest a decision: ${lead.n} of ${lead.min} merged tickets on its smaller side.`;
     const more = v.testing - (lead ? 1 : 0);
@@ -361,16 +368,41 @@ function verdictCard(s) {
     ];
     body = `${esc(leadText)}${counts.length ? ` ${esc(sentence(cap(andList(counts))))}` : ''}`.trim();
   }
-  return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">${esc(head)}</h2>${body ? `<p>${body}</p>` : ''}${asksList(waiting)}${problemLink(v)}</section>`;
+  return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">${esc(head)}</h2>${body ? `<p>${body}</p>` : ''}${asksList(waiting, s.tz)}</section>`;
 }
+// Why the latest check held a lever whose arms are both past the minimum, as a sentence's end.
+const holdWhy = (x) => sentence(x.hold.reason ?? 'no reason was recorded');
 
-// One line per lever waiting on Ben, with the command that decides it; "Nothing needs you" once.
-function asksList(waiting) {
+// What desk's latest check found for card `a` (levers-view.mjs latestCheck), a line each: the check itself,
+// then each arm of a lever testing more than two. The check's reason is left to the arm it is about only where
+// it is that arm's own and nothing more: a hold can quote an arm's reason inside its own. -> [{ head, text }]
+const RESULT = Object.freeze({ hold: 'Held', adopt: 'Kept', settle: 'Settled', revert: 'Turned off' });
+export function checkLines(a, tz) {
+  const arms = a.arms ?? [];
+  const why = (reason) => (reason ? ` ${sentence(cap(reason))}` : '');
+  const c = a.check;
+  const baseline = arms.find((x) => x.baseline)?.arm;
+  const armsOwn = c && arms.some((x) => x.reason && c.reason === `${x.arm} against ${baseline}: ${x.reason}`);
+  return [
+    ...(c ? [{ head: `Latest check, ${dayMonth(c.at, tz)}`, text: `${RESULT[c.decision] ?? 'No decision recorded'}.${why(armsOwn ? null : c.reason)}` }] : []),
+    ...arms.map((x) => ({ head: x.arm, text: x.baseline ? 'The baseline the other arms are measured against.'
+      : x.decision ? `${DECISION[x.decision] ?? cap(x.decision)}, ${dayMonth(x.at, tz)}.${why(x.reason)}` : 'No result yet.' })),
+  ];
+}
+const checksHtml = (a, tz) => {
+  const lines = checkLines(a, tz);
+  return lines.length ? `<ul class="checks">${lines.map((l) => `<li><span class="b5">${esc(l.head)}:</span> ${esc(l.text)}</li>`).join('')}</ul>` : '';
+};
+
+// One card per lever or pair waiting on Ben, with the commands that decide it and its latest check;
+// "Nothing needs you" once.
+function asksList(waiting, tz) {
   return waiting.length
     ? `<ul class="asks">${waiting.map((a) => {
       const page = a.lever ?? a.levers?.[0];
       const cmds = a.choices?.length ? a.choices.map((c) => `<code class="mono">${esc(c.command)}</code>`).join(' or ') : `<code class="mono">${esc(a.command)}</code>`;
-      return `<li><span class="g s-needs">◆</span><span>${esc(askHead(a))} Run ${cmds} to decide.${page ? ` <a class="lnk" href="${leverFile(page)}#${decideId({ lever: page, repo: a.repo })}">See ${esc(a.lever ?? andList(a.levers))}</a>` : ''}</span></li>`;
+      const open = a.asks?.length > 1 ? ` ${a.asks.length} questions are open on it.` : '';
+      return `<li><span class="g s-needs">◆</span><div>${esc(askHead(a))}${open} Run ${cmds} to decide.${page ? ` <a class="lnk" href="${leverFile(page)}#${decideId({ ...a, lever: page })}">See ${esc(a.lever ?? andList(a.levers))}</a>` : ''}${checksHtml(a, tz)}</div></li>`;
     }).join('')}</ul>`
     : '<p class="note">Nothing needs you.</p>';
 }
@@ -386,24 +418,22 @@ function startCard(s, repos) {
   const names = andList(repos.map((r) => r.name));
   const rows = andList(repos.map((r) => `<span class="mono">${esc(tilde(r.row_at ?? r.config))}</span>`));
   const each = repos.map((r) => `<li><span>${esc(r.name)}: ${esc(rowWords(r))}.</span></li>`).join('');
-  const problem = v.problem ? `<p>${esc(cap(problemWords(v.problem)))}.</p>` : '';
+  const problem = v.problem ? `<p>${esc(problemWords(v.problem))}</p>` : '';
   const broken = v.state === 'broken' ? `<p>${brokenWords(s.line ?? {})}</p>` : '';
   return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">No lever trial is running in ${esc(names)}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${rows}.</h2>`
-    + `${problem}${broken}<p>With auto, desk tests the levers the row doesn’t name on half of new tickets, and any it names stay on for every ticket.</p><ul class="asks">${each}</ul>${asksList(waiting)}${problemLink(v)}</section>`;
+    + `${problem}${broken}<p>With auto, desk tests the levers the row doesn’t name on half of new tickets, and any it names stay on for every ticket.</p><ul class="asks">${each}</ul>${asksList(waiting, s.tz)}</section>`;
 }
 
 const INFO_ICON = '<svg class="ic muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>';
 // What the figures read with no trial running: every merged ticket desk has, any lever pinned by hand
-// on for all of them, and the cloud tickets each figure could not count.
-function measuredNote(m) {
+// on for all of them, and the tickets cost and tokens each leave out.
+function measuredNote(m, tiles) {
   if (!m) return '';
   const by = new Map();
   for (const p of m.pinned ?? []) by.set(p.lever, [...(by.get(p.lever) ?? []), p.repo]);
   const pinned = [...by].map(([lever, repos]) => `${lever} on by hand in ${andList(repos)}`);
   const words = [`Not a trial: these figures are every ticket merged in the last ${m.days} days${pinned.length ? `, with ${andList(pinned)}` : ''}.`,
-    ...(m.cloud_counted ? [`${plural(m.cloud_counted, 'cloud ticket')} ${m.cloud_counted === 1 ? 'counts' : 'count'} in every figure but cost: a cloud session reports no cost.`] : []),
-    ...(m.cloud_unknown ? [`${plural(m.cloud_unknown, 'cloud ticket')} ${m.cloud_unknown === 1 ? 'is' : 'are'} left out of every figure: ${m.cloud_unknown === 1 ? 'its' : 'their'} usage is unknown.`] : []),
-    ...(m.left_out ? [`${plural(m.left_out, 'other ticket')} ${m.left_out === 1 ? 'is' : 'are'} left out of every figure: desk couldn’t read ${m.left_out === 1 ? 'its' : 'their'} full cost, or ${m.left_out === 1 ? 'it' : 'they'} ran with other levers than desk set.`] : [])];
+    ...['cost', 'tokens'].map((k) => [k, leftOutWords(k, tiles?.[k])]).filter(([, w]) => w).map(([k, w]) => `${MET[k].title} leaves out ${w}.`)];
   return `<div class="inote">${INFO_ICON}<span>${esc(words.join(' '))}</span></div>`;
 }
 
@@ -416,11 +446,10 @@ function tileHtml(key, metric) {
     const [st, why] = missingWords(key, metric?.reasons?.to_date);
     return `<a class="card tile" href="trends.html" data-place="tile-${key}"><span class="lb">${esc(m.title)}</span><span class="v muted">${DASH}</span><span class="st s-grey">${esc(st)}</span><span class="cmp">${esc(why)}</span></a>`;
   }
-  const s = standing(key, metric);
   const base = metric.baseline?.value;
-  const parts = [`Before levers ${figure(key, base)}`, ...(c.last_week == null ? [] : [`last week ${figure(key, c.last_week)}`]),
-    key === 'time' ? m.sub : metric.counts?.to_date != null && metric.first_recorded ? `${plural(metric.counts.to_date, 'ticket')} since ${dayLabel(metric.first_recorded)}` : null].filter(Boolean);
-  return `<a class="card tile${s.over ? ' bad' : ''}" href="trends.html" data-place="tile-${key}"><span class="lb">${esc(m.title)}</span><span class="v${s.over ? ' s-fail' : ''}">${esc(figure(key, c.to_date))}</span>${statusHtml(s)}<span class="cmp">${esc(parts.join(' · '))}</span></a>`;
+  const parts = [key === 'tokens' ? cap(m.sub) : null, `Before levers ${figure(key, base)}`, ...(c.last_week == null ? [] : [`last week ${figure(key, c.last_week)}`]),
+    key === 'time' ? m.sub : metric.counts?.to_date != null && metric.first_recorded ? `${plural(metric.counts.to_date, 'ticket')} since ${dayLabel(metric.first_recorded)}${metric.excluded?.total ? `, ${metric.excluded.total} left out` : ''}` : null, metric.recounted ? `counted differently before ${dayLabel(metric.recounted)}` : null].filter(Boolean);
+  return `<a class="card tile" href="trends.html" data-place="tile-${key}"><span class="lb">${esc(m.title)}</span><span class="v">${esc(figure(key, c.to_date))}</span>${BY_MERGE_DAY}<span class="cmp">${esc(parts.join(' · '))}</span></a>`;
 }
 
 // One change as a row of the Overview's last five: its kind, when, title and before-and-after so far.
@@ -454,7 +483,7 @@ const howDesk = () => {
   const low = DECISION_RULE.min_per_arm['low-risk'];
   const high = DECISION_RULE.min_per_arm['quality-risk'];
   return `<details class="fold" id="how-h"><summary><svg class="ic sm muted chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg><span class="t">How desk decides</span><span class="hd">Half of new tickets get a lever, half don’t, until each side has ${low}.</span><span class="cue"><span class="fold-show">Show</span><span class="fold-hide">Hide</span></span></summary>`
-    + `<div class="fb">A lever being tested is on for half of new tickets and off for the other half. Once ${low} tickets on each side have finished (${high} for levers that touch review), desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse: tickets accepted, fix tries, failed CI runs, serious review findings, problems after merge and hours parked. If any of those gets worse, desk turns the lever off. A check with no estimate yet never turns a lever off.</div></details>`;
+    + `<div class="fb">A lever being tested is on for half of new tickets and off for the other half. Once ${low} tickets on each side have finished (${high} for levers that touch review), desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse: tickets accepted, fix tries, failed CI runs, serious review findings, problems after merge and hours parked. If any of those gets worse, desk turns the lever off. A check with no estimate yet never turns a lever off.</div></details>`;
 };
 
 function overviewBody(s, changes, view, nowMs) {
@@ -473,7 +502,7 @@ function overviewBody(s, changes, view, nowMs) {
   }
   // With no repo on auto the setting that starts a trial is the first line, above any note.
   const lead = start ? `${startCard(s, repos)}${notes(s.status, s.trends, s.change_log)}` : `${notes(s.status, s.trends, s.change_log)}${verdictCard(s)}`;
-  return `${lead}${measuredNote(s.trends?.measured)}${tiles}${chart}${lastChanges(changes, tz, nowMs)}${howDesk()}`;
+  return `${lead}${measuredNote(s.trends?.measured, s.tiles)}${tiles}${comparedCard(s.trends?.compared)}${chart}${lastChanges(changes, tz, nowMs)}${howDesk()}`;
 }
 
 // ---- the levers table -----------------------------------------------------------------------------------
@@ -488,7 +517,7 @@ const WHAT = Object.freeze({
   'finder-model': 'Runs the review’s Claude finders on another model.',
   'worker-model': 'Runs a ticket’s workers on another model.',
   'text-model': 'Writes a ticket’s PR and ticket comment on another model.',
-  'rereview-seats': 'Re-reviews with only the seats that have something left to check.',
+  'rereview-seats': 'Re-reviews with correctness, security, requirements, Codex and any seat with an open finding.',
   'command-chaining': 'Has workers run steps that follow on from each other, such as commit then push, in one command.',
   meter: 'Shows a worker its turns, context, cost and time so far after each tool call.',
   'question-handling': 'Changes how a worker handles a question before it parks.',
@@ -497,6 +526,8 @@ const WHAT = Object.freeze({
   ledger: 'Records every queue change in a ticket log beside queue.json.',
   'liveness-lock-aware': 'Stops flagging a worker as not progressing while it only waits on its tests.',
   'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
+  'triage-model': 'Picks a ticket’s lane on another model, one ticket in five checked on the usual one.',
+  'admission-model': 'Asks Codex whether a ticket fits the code and repeats earlier work, beside the usual model or in its place.',
 });
 const sampled = (c) => c.n !== undefined || c.min !== undefined;
 // The day a lever went off, from its recorded turn-off time alone: the date of the evaluation that read it
@@ -504,7 +535,8 @@ const sampled = (c) => c.n !== undefined || c.min !== undefined;
 const offDate = (c, tz) => (c.turned_off_at ? dayMonth(c.turned_off_at, tz) : null);
 
 // One lever's standing from its cells (enrolled repos only) and the levers waiting on Ben: its group,
-// its main cell (kept first, then the largest sample) and whether it waits on him.
+// its main cell (kept first, then the largest sample), whether it waits on him, and, with both sides past
+// the minimum, why the latest check held it (`hold`) or that it is ready to decide.
 function leverRow(l, waiting) {
   const cells = l.cells ?? [];
   const evald = cells.filter(sampled);
@@ -515,7 +547,8 @@ function leverRow(l, waiting) {
         : cells.length && cells.every((c) => c.state === 'error') ? 'error' : 'off';
   const pick = group === 'testing' ? evald.filter((c) => TESTING_STATES.includes(c.state)) : evald;
   const main = [...pick].sort((a, b) => (KEPT.includes(b.state) - KEPT.includes(a.state)) || ((b.n ?? -1) - (a.n ?? -1)))[0] ?? null;
-  return { lever: l.lever, layer: l.layer, min: l.min, cells, group, main, needs, ready: group === 'testing' && main?.n != null && main.min != null && main.n >= main.min };
+  const hold = (group === 'testing' && main?.hold) || null;
+  return { lever: l.lever, layer: l.layer, min: l.min, cells, group, main, needs, hold, ready: group === 'testing' && !hold && main?.n != null && main.min != null && main.n >= main.min };
 }
 
 // The cells of the repos where a lever is eligible but draws no ticket, and whether that is all its
@@ -533,7 +566,7 @@ const NEEDS_BADGE = '<span class="badge b-needs"><span class="g">◆</span>Needs
 
 function statusBadges(r, tz) {
   const b = [];
-  if (r.group === 'testing') b.push(r.ready ? '<span class="badge b-out"><span class="dot run"></span>Ready to decide</span>' : badge('testing'));
+  if (r.group === 'testing') b.push(r.ready ? '<span class="badge b-out"><span class="dot run"></span>Ready to decide</span>' : badge('testing', r.hold ? ' · held' : ''));
   else if (r.group === 'kept') b.push(badge('kept', r.main?.as_of ? ` · ${dayMonth(r.main.as_of, tz)}` : ''));
   else if (r.group === 'pinned') b.push(badge('by_hand'));
   else if (r.group === 'error') b.push(badge('error'));
@@ -571,11 +604,10 @@ function seesBase(r) {
   const reg = REGISTRY[r.lever];
   if (r.group === 'pinned') return 'On for every ticket, so desk shows before and after, not a test.';
   if (r.group === 'error') { const e = r.cells.find((x) => x.error)?.error; return `Couldn’t read ${basename(e?.file)}${e?.line ? ` line ${e.line}` : ''}.`; }
-  const cheaper = c?.cost?.ratio != null ? Math.round((1 - c.cost.ratio) * 100) : null;
-  const faster = c?.time?.ratio != null ? Math.round((1 - c.time.ratio) * 100) : null;
-  const so = [...(cheaper ? [`${Math.abs(cheaper)}% ${cheaper > 0 ? 'cheaper' : 'dearer'}`] : []), ...(faster ? [`${Math.abs(faster)}% ${faster > 0 ? 'faster' : 'slower'}`] : [])];
+  const so = [[c?.cost?.ratio, 'cheaper', 'dearer', 'cost'], [c?.time?.ratio, 'faster', 'slower', 'time']].filter(([ratio]) => ratio != null)
+    .map(([ratio, less, more, what]) => `${changeWords(ratio, less, more)}${ratio >= 2 ? ` the ${what}` : ''}`).filter((w) => w !== 'the same');
   if (r.group === 'testing') {
-    if (r.ready) return `Both sides have enough.${so.length ? ` So far ${so.join(' and ')} with it on.` : ''} desk decides at the next check.`;
+    if (r.ready || r.hold) return `Both sides have enough.${so.length ? ` So far ${so.join(' and ')} with it on.` : ''} ${r.hold ? `The latest check held it: ${holdWhy(r)}` : 'desk decides at the next check.'}`;
     const side = c.on != null && c.off != null ? (c.on <= c.off ? 'with it on' : 'with it off') : 'on the smaller side';
     return c.n == null ? `Too early: the sample isn’t recorded yet, and it needs ${c.min ?? DASH}.` : `Too early: ${c.n} of ${c.min} merged tickets ${side}.`;
   }
@@ -610,7 +642,7 @@ function leversBody(s, view) {
   const waiting = leverItems(view.panels.waiting?.items);
   const rows = (s.levers ?? []).map((l) => leverRow(l, waiting));
   const row = (r) => `<tr${r.ready ? ' class="hot"' : ''} data-lever="${esc(r.lever)}"><td class="lcell"><a class="lname" href="${leverFile(r.lever)}">${esc(r.lever)}</a>${WHAT[r.lever] ? `<div class="note">${esc(WHAT[r.lever])}</div>` : ''}</td>`
-    + `<td><div class="badges">${statusBadges(r, tz)}</div></td><td>${ticketsCell(r)}</td><td class="${r.group === 'testing' && !r.ready ? 'muted' : ''}">${esc(seesWords(r))}</td>`
+    + `<td><div class="badges">${statusBadges(r, tz)}</div></td><td>${ticketsCell(r)}</td><td class="${r.group === 'testing' && !r.ready && !r.hold ? 'muted' : ''}">${esc(seesWords(r))}</td>`
     + `<td class="chev"><a href="${leverFile(r.lever)}" tabindex="-1" aria-hidden="true">${CHEVRON}</a></td></tr>`;
   const groups = GROUPS.map(([g, label, empty]) => {
     const mine = rows.filter((r) => (g === 'off' ? r.group === 'off' || r.group === 'error' : r.group === g));
@@ -644,8 +676,11 @@ const OFF = Object.freeze({
   'ledger-record': 'queue.json is not restored from the ticket log',
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
   'progress-budget': 'Fix tries stop at their fixed counts, whether or not each made progress',
+  'triage-model': 'Lanes are picked on the usual model',
+  'admission-model': 'The usual model alone checks a ticket before it is admitted',
 });
-const decideId = (a) => `decide-${idPart(a.lever)}-${idPart(a.repo)}`;
+// A pair's panel is on each of its levers' pages, beside any card of the lever's own, so it is named by the pair.
+const decideId = (a) => `decide-${idPart(a.pair ?? a.lever)}-${idPart(a.repo)}`;
 
 function choiceHtml(choice, title, does, command) {
   const label = `Copy the ${title.toLowerCase().replace(/\s+/g, '-')} command`;
@@ -653,36 +688,64 @@ function choiceHtml(choice, title, does, command) {
     + `<div class="choice-cmd"><code class="mono cmd">${esc(command)}</code><button type="button" class="btn out xs copy" data-copy="${esc(command)}" data-label="${esc(label)}" aria-label="${esc(label)}">Copy</button></div></div>`;
 }
 
-// One choice of `a` (a needs-you item), as its title, what it does and its command with a Copy button.
-function choiceCard(lever, a, { choice, command }) {
+// One choice of card `a` on `lever`, in words: its title and what it does.
+export function choiceWords(lever, a, choice) {
   if (a.pair) {
     const levers = andList(a.levers ?? []);
-    return choice === 'trial' ? choiceHtml(choice, 'Test it again', `Starts a new trial of ${levers} together in ${a.repo}.`, command)
-      : choiceHtml(choice, 'Leave it ended', `${cap(levers)} stay on, each alone, in ${a.repo}.`, command);
+    return choice === 'trial' ? { title: 'Test it again', does: `Starts a new trial of ${levers} together in ${a.repo}.` }
+      : { title: 'Leave it ended', does: `${cap(levers)} stay on, each alone, in ${a.repo}.` };
   }
-  if (choice === 'accept-reset') return choiceHtml(choice, 'Count it on today’s code', `Keeps testing ${lever} in ${a.repo}, its tickets counted again on the code each ran on from now. It also counts on today’s code every other trial a recount is holding, in every repo, not only this one.`, command);
-  if (choice === 'off') return choiceHtml(choice, 'Keep it off', `${OFF[lever] ?? `${cap(lever)} stays off`} in ${a.repo}. You can test it again whenever you like.`, command);
+  if (choice === 'accept-reset') return { title: 'Count it on today’s code', does: `Keeps testing ${lever} in ${a.repo}, its tickets counted again on the code each ran on from now. It also counts on today’s code every other trial a recount is holding, in every repo, not only this one.` };
+  if (choice.startsWith('clear ')) {
+    const arm = choice.slice('clear '.length);
+    return { title: `Clear ${arm}`, does: `New tickets in ${a.repo} can run on ${arm} again, its checks counted from now. Any other stopped arm stays stopped.` };
+  }
+  if (choice === 'off') return { title: 'Keep it off', does: `${OFF[lever] ?? `${cap(lever)} stays off`} in ${a.repo}. You can test it again whenever you like.` };
   if (choice === 'trial') {
     const times = a.reverts === 1 ? ' This is the first time desk turned it off.' : a.reverts > 1 ? ` desk has turned it off ${a.reverts} times.` : '';
-    return choiceHtml(choice, 'Test it again', `Starts a new test${a.min ? ` at 0 of ${a.min} tickets` : ''}.${times}${a.freezes_next ? ' If desk turns it off again, it stays off until you turn it back on.' : ''}`, command);
+    return { title: 'Test it again', does: `Starts a new test${a.min ? ` at 0 of ${a.min} tickets` : ''}.${times}${a.freezes_next ? ' If desk turns it off again, it stays off until you turn it back on.' : ''}` };
   }
-  if (choice === a.baseline) return choiceHtml(choice, `Keep it on ${choice}`, `Every ticket in ${a.repo} runs on ${choice}, as it does with no test. You can test it again whenever you like.`, command);
-  return choiceHtml(choice, `Set it to ${choice}`, `Every ticket in ${a.repo} runs on ${choice}.`, command);
+  // Triage's model is a repo's setting, never a ticket's.
+  if (lever === 'triage-model') {
+    return choice === a.baseline ? { title: `Keep it on ${choice}`, does: `${OFF[lever]} in ${a.repo}. You can set it again whenever you like.` }
+      : { title: `Set it to ${choice}`, does: `Lanes in ${a.repo} are picked on ${choice} again, its comparisons counted afresh.` };
+  }
+  if (choice === a.baseline) return { title:`Keep it on ${choice}`, does: `Every ticket in ${a.repo} runs on ${choice}, as it does with no test. You can test it again whenever you like.` };
+  return { title: `Set it to ${choice}`, does: `Every ticket in ${a.repo} runs on ${choice}.` };
+}
+// That choice with its command and a Copy button.
+function choiceCard(lever, a, { choice, command }) {
+  const { title, does } = choiceWords(lever, a, choice);
+  return choiceHtml(choice, title, does, command);
 }
 
-// The panel for a needs-you item on a lever: why desk is asking, the evidence, each choice with its
+// Whether `command` is a `levers decide`, which answers every question open on its card at once; any other
+// (a recount accepted, an arm cleared) answers only the question that offers it (lever-log.mjs spendsNeedsYou).
+export const decides = (command) => String(command).startsWith('levers decide ');
+
+// One question of a card: why desk is asking, dated where the card has several, and its evidence.
+function askHtml(q, layer, tz, dated) {
+  const why = q.step && q.ticket
+    ? `On ${esc(q.ticket)} a worker ran a command that included <span class="key">${esc(q.step.step)}</span>, and the command exited ${esc(q.step.exit)}. desk counts that as the lever’s own step failing, so it turned the lever off. Nothing about ${layer === 'quality-risk' ? 'review quality' : 'what it saves'} was measured.`
+    : q.text ? esc(sentence(cap(q.text))) : '';
+  const ev = q.evidence ? `<p class="note">Evidence: <span class="mono">${esc(q.evidence.file)}</span>${q.evidence.line != null ? `, line ${esc(q.evidence.line)}` : ''}</p>` : '';
+  return `${why ? `<p class="decide-why">${dated ? `<span class="b5">Asked ${esc(when(q.at, tz))}:</span> ` : ''}${why}</p>` : ''}${ev}`;
+}
+
+// The panel for a lever's or pair's card: each question open on it, the latest check, each choice with its
 // command, and what holds until Ben chooses.
-function decisionPanel(lever, layer, a) {
+function decisionPanel(lever, layer, a, tz) {
   const head = askHead({ ...a, lever: a.lever ?? lever });
-  const why = a.step && a.ticket
-    ? `On ${esc(a.ticket)} a worker ran a command that included <span class="key">${esc(a.step.step)}</span>, and the command exited ${esc(a.step.exit)}. desk counts that as the lever’s own step failing, so it turned the lever off. Nothing about ${layer === 'quality-risk' ? 'review quality' : 'what it saves'} was measured.`
-    : a.text ? esc(sentence(cap(a.text))) : '';
-  const ev = a.evidence ? `<p class="note">Evidence: <span class="mono">${esc(a.evidence.file)}</span>${a.evidence.line != null ? `, line ${esc(a.evidence.line)}` : ''}</p>` : '';
+  const asks = a.asks ?? [a];
+  const many = asks.length > 1;
   const until = a.turned_off ? `Until you choose, ${esc(lever)} stays ${a.baseline ? `on ${esc(a.baseline)}` : 'off'}. ` : '';
-  const id = decideId({ lever: a.lever ?? lever, repo: a.repo });
-  const choices = a.choices?.length ? `<div class="choices">${a.choices.map((c) => choiceCard(lever, a, c)).join('')}</div><p class="note">${until}Run ${a.choices.length === 2 ? 'either command' : 'one of these commands'} in a terminal, and this page updates on the next build.</p>`
+  const every = asks.length === 2 ? 'both questions' : `all ${asks.length} questions`;
+  const answers = !many ? '' : a.choices?.every((c) => decides(c.command)) ? ` Any of them answers ${every}.`
+    : ` A <span class="mono">levers decide</span> command answers ${every}, and any other answers only its own.`;
+  const id = decideId({ ...a, lever: a.lever ?? lever });
+  const choices = a.choices?.length ? `<div class="choices">${a.choices.map((c) => choiceCard(lever, a, c)).join('')}</div><p class="note">${until}Run ${a.choices.length === 2 ? 'either command' : 'one of these commands'} in a terminal, and this page updates on the next build.${answers}</p>`
     : `<p class="note">Run <code class="mono">${esc(a.command)}</code> to decide.</p>`;
-  return `<section class="decide" id="${id}" aria-labelledby="${id}-h"><h3 id="${id}-h">${esc(head)}</h3>${why ? `<p class="decide-why">${why}</p>` : ''}${ev}${choices}</section>`;
+  return `<section class="decide" id="${id}" aria-labelledby="${id}-h"><h3 id="${id}-h">${esc(head)}</h3>${asks.map((q) => askHtml(q, layer, tz, many)).join('')}${checksHtml(a, tz)}${choices}</section>`;
 }
 
 // A check's name as the lever page lists it.
@@ -704,11 +767,7 @@ function checkName(name) {
   if (/park/.test(n)) return 'Hours parked per ticket';
   return cap(n.replace(/[_-]+/g, ' '));
 }
-const ratioWords = (x) => {
-  if (x == null) return DASH;
-  const p = Math.round((x - 1) * 100);
-  return p === 0 ? 'same' : `${Math.abs(p)}% ${p > 0 ? 'more' : 'fewer'}`;
-};
+const ratioWords = (x) => (x == null ? DASH : changeWords(x, 'fewer', 'more'));
 const pointWords = (d) => {
   if (d == null) return DASH;
   const p = Math.round(d * 100);
@@ -748,12 +807,14 @@ const pctVs = (x, b) => (x == null || b == null || !b ? DASH : `${x >= b ? '+' :
 const share = (x) => (x == null ? DASH : `${Math.round(x * 100)}%`);
 const latency = (sec) => (sec == null ? DASH : sec >= 3600 ? `${(sec / 3600).toFixed(1)}h` : `${Math.round(sec / 60)}m`);
 const tokenCount = (x) => (x == null ? DASH : Math.round(x).toLocaleString('en-US'));
-const DECISION = Object.freeze({ adopt: 'Keep it', revert: 'Turn it off', hold: 'Still testing' });
+// What a check decided for one arm, in words; `stopped` is an arm stopped for harm.
+const DECISION = Object.freeze({ adopt: 'Keep it', revert: 'Turn it off', hold: 'Still testing', stopped: 'Stopped for harm' });
 
+// With an `id`, its scroll box is a named stop, so a table wider than the page can be scrolled from the keyboard.
 function dataTable(title, intro, cols, groups, id = null) {
   const head = `<tr>${cols.map((c) => `<th scope="col"${c.num ? ' class="n"' : ''}>${esc(c.label)}</th>`).join('')}</tr>`;
   const body = groups.map((g) => `<tr class="grp"><th colspan="${cols.length}" scope="rowgroup">${esc(g.head)}</th></tr>${g.rows.map((r) => `<tr>${r.map((v, i) => (i === 0 ? `<th scope="row">${v}</th>` : `<td${cols[i].num ? ' class="n"' : ''}>${v}</td>`)).join('')}</tr>`).join('')}`).join('');
-  return `<section${id ? ` aria-labelledby="${id}"` : ''}><div class="sec-h"><h2${id ? ` id="${id}"` : ''}>${esc(title)}</h2><span class="sub">${esc(intro)}</span></div><div class="tbox"><table class="dtable">${`<thead>${head}</thead>`}<tbody>${body}</tbody></table></div></section>`;
+  return `<section${id ? ` aria-labelledby="${id}"` : ''}><div class="sec-h"><h2${id ? ` id="${id}"` : ''}>${esc(title)}</h2><span class="sub">${esc(intro)}</span></div><div class="tbox"${id ? ` role="group" aria-labelledby="${id}" tabindex="0"` : ''}><table class="dtable">${`<thead>${head}</thead>`}<tbody>${body}</tbody></table></div></section>`;
 }
 // A per-arm report's rows, the baseline first and labelled so: `cells(x, vs)` gives the columns after
 // the arm, where `vs(key)` is the arm's change on `key` against the baseline (a dash for the baseline).
@@ -839,7 +900,7 @@ function benchTable(lever, p) {
 function leverHeadline(s, r) {
   const c = r.main;
   const keepRule = `keeping ${s.lever} only if tickets with it cost less and nothing got worse`;
-  if (r.group === 'testing') return withEligible(r, r.ready ? `Both sides have enough tickets. desk decides at the next check, ${keepRule}.` : `Too early to tell: ${c?.n ?? 0} of ${c?.min ?? s.min ?? DASH} merged tickets on the smaller side so far.`);
+  if (r.group === 'testing') return withEligible(r, r.hold ? `Both sides have enough tickets, but the latest check held it: ${holdWhy(r)}` : r.ready ? `Both sides have enough tickets. desk decides at the next check, ${keepRule}.` : `Too early to tell: ${c?.n ?? 0} of ${c?.min ?? s.min ?? DASH} merged tickets on the smaller side so far.`);
   if (r.group === 'kept') return withEligible(r, `desk kept ${s.lever}${c?.repo ? ` in ${c.repo}` : ''}.`);
   if (r.group === 'pinned') return withEligible(r, 'On by hand, so desk shows before and after, not a test.');
   return sentence(seesWords(r));
@@ -849,9 +910,11 @@ function leverStats(c, text = false) {
   if (!c) return '';
   const st = [];
   const onOff = (lbl, on, off, f, words) => st.push(`<div class="stat"><span class="lb">${lbl}</span><span class="sv">${on == null ? DASH : `${esc(f(on))} <small>on</small>`} · ${off == null ? DASH : `${esc(f(off))} <small>off</small>`}</span><span class="note">${esc(words)}</span></div>`);
-  const pctWords = (ratio, less, more) => (ratio == null ? 'too early for a figure' : Math.round((1 - ratio) * 100) === 0 ? 'the same with it on' : `${Math.abs(Math.round((1 - ratio) * 100))}% ${ratio < 1 ? less : more} with it on`);
+  const pctWords = (ratio, less, more) => (ratio == null ? 'too early for a figure' : `${changeWords(ratio, less, more)} with it on`);
   if (c.cost) onOff(text ? 'Stage 7 cost per ticket' : 'Cost per ticket', c.cost.usd_per_admitted?.on, c.cost.usd_per_admitted?.off, (x) => `$${x.toFixed(2)}`, pctWords(c.cost.ratio, 'less', 'more'));
-  if (c.time) onOff('Time per ticket', c.time.hours?.on, c.time.hours?.off, (x) => `${x.toFixed(1)}h`, pctWords(c.time.ratio, 'faster', 'slower'));
+  // On the balanced time test the words say how likely the lever is to be too slow (levers-view.mjs timeView).
+  const chance = /likely_slower$/.test(c.time?.verdict ?? '') ? ` · ${c.time.label}` : '';
+  if (c.time) onOff('Time per ticket', c.time.hours?.on, c.time.hours?.off, (x) => `${x.toFixed(1)}h`, `${pctWords(c.time.ratio, 'faster', 'slower')}${chance}`);
   if (c.effect) st.push(`<div class="stat"><span class="lb">What it changes</span><span class="sv">${esc(cap(c.effect.label ?? DASH))}</span><span class="note">${esc(c.effect.metric ?? '')}${c.effect.est != null && c.effect.unit === 'ratio' ? ` · ${Math.round(Math.abs(c.effect.est) * 100)}% ${c.effect.est < 0 ? 'lower' : 'higher'}` : ''}</span></div>`);
   if (c.cost?.lo90 != null && c.cost?.hi90 != null) {
     const lo = Math.round((1 - c.cost.hi90) * 100);
@@ -913,15 +976,18 @@ function modeSection(s, tz) {
     + `<div class="tbox"><table class="dtable"><thead><tr><th scope="col">Repo</th><th scope="col">Mode now</th><th scope="col">Effect</th></tr></thead><tbody>${rows.join('')}</tbody></table></div></section>`;
 }
 
+// The line on a lever whose registry entry sets no minimum saving, which the rule never adopts.
+const noMinimum = (lever) => (REGISTRY[lever] && REGISTRY[lever].mechanism.minimum == null ? '<p class="note">No minimum saving is set for this lever, so it can’t be adopted until one is.</p>' : '');
+
 function leverBody(s, view) {
   const tz = s.tz;
   const waiting = s.waiting ?? [];
   const r = leverRow({ lever: s.lever, layer: s.layer, min: s.min, cells: (s.cells ?? []).map((c) => ({ ...c, ...(c.sample ?? {}) })) }, waiting);
   const holds = standingHolds(r);
-  const intro = `<section class="verdict" aria-labelledby="vh">${WHAT[s.lever] ? `<p class="lead">${esc(WHAT[s.lever])}</p>` : ''}<h2 id="vh">${esc(holds ? leverHeadline(s, r) : modeSentence(r.cells))}</h2></section>`;
+  const intro = `<section class="verdict" aria-labelledby="vh">${WHAT[s.lever] ? `<p class="lead">${esc(WHAT[s.lever])}</p>` : ''}<h2 id="vh">${esc(holds ? leverHeadline(s, r) : modeSentence(r.cells))}</h2>${noMinimum(s.lever)}</section>`;
   const stats = leverStats(r.main, REGISTRY[s.lever]?.model === 'text');
   const measured = `<section aria-labelledby="mr"><div class="sec-h"><h2 id="mr">Measured results</h2>${stats && r.main?.repo ? `<span class="sub">in ${esc(r.main.repo)}</span>` : ''}</div>${stats ? `<div class="verdict">${stats}</div>` : '<p class="note">Nothing measured yet.</p>'}</section>`;
-  const decide = waiting.map((a) => decisionPanel(s.lever, s.layer, a)).join('');
+  const decide = waiting.map((a) => decisionPanel(s.lever, s.layer, a, tz)).join('');
   const sampledCells = (s.cells ?? []).filter((c) => c.sample);
   const started = (repo) => (s.changes ?? []).filter((e) => e.repo === repo && e.kind === 'transition' && e.to === 'trial').map((e) => e.at).sort()[0];
   const tickets = sampledCells.length
@@ -936,31 +1002,49 @@ function leverBody(s, view) {
 }
 
 // ---- trends -----------------------------------------------------------------------------------------------
-function trendCard(key, metric, tz, marksOut) {
+function trendCard(key, metric, repo, marksOut) {
   const m = MET[key];
-  const s = standing(key, metric);
   const c = metric.callouts ?? {};
+  const left = leftOutWords(key, metric);
   const views = RANGES.map(([k]) => {
-    const ch = chartSvg(key, metric, k, { w: 460, h: 230 });
+    const ch = chartSvg(key, metric, k, { w: 460, h: 230, repo });
     if (key === 'cost') marksOut[k] = ch.marks;
     return rangeView(k, ch.svg);
   }).join('');
-  const cell = (lbl, v, grey) => `<div class="cell"><span class="lb">${lbl}</span><span class="cv${grey ? ' muted' : s.over ? ' s-fail' : ''}">${esc(figure(key, v))}</span></div>`;
-  return `<section class="card tcard${s.over ? ' bad' : ''}" aria-labelledby="t-${key}"><div class="ch"><h3 id="t-${key}">${esc(m.title)}</h3>${statusHtml(s)}${m.sub ? `<span class="sub end">${esc(m.sub)}</span>` : ''}</div>${views}`
-    + `<div class="cells">${cell('Yesterday', c.yesterday)}${cell('Last week', c.last_week)}${cell('This month', c.mtd)}${cell('Before levers', metric.baseline?.value, true)}</div></section>`;
+  const cell = (lbl, v, grey) => `<div class="cell"><span class="lb">${lbl}</span><span class="cv${grey ? ' muted' : ''}">${esc(figure(key, v))}</span></div>`;
+  return `<section class="card tcard" aria-labelledby="t-${key}"><div class="ch"><h3 id="t-${key}">${esc(m.title)}</h3>${repo ? `<span class="sub">${esc(repo)}</span>` : ''}${BY_MERGE_DAY}${m.sub ? `<span class="sub end">${esc(m.sub)}</span>` : ''}</div>${views}`
+    + `${metric.recounted ? `<p class="note">On ${esc(dayLabel(metric.recounted))}, review repairs and conflicts became separate tries, so figures from before then don’t compare with later ones.</p>` : ''}${left ? `<p class="note">Leaves out ${esc(left)}.</p>` : ''}<div class="cells">${cell('Yesterday', c.yesterday)}${cell('Last week', c.last_week)}${cell('This month', c.mtd)}${cell('Before levers', metric.baseline?.value, true)}</div></section>`;
+}
+
+// What the charts count: the merges, each once, and the admissions behind them; the red bases' repairs, whose
+// spend no chart holds; and each merge desk could not count, with why.
+const GAPS_SHOWN = 50;
+function countsCard(c, repo, tz) {
+  const by = `<span class="sub">${esc(repo ?? 'All repos')}</span>`;
+  const head = `<section class="card tcard reading" aria-labelledby="t-counts"><div class="ch"><h3 id="t-counts">What these charts count</h3>${by}</div>`;
+  const r = c.repairs;
+  const repairs = r ? `Red-base repairs: ${usd(r.usd)} on ${plural(r.tickets, 'repair')}, merged or not${r.unknown ? `, ${r.unknown} of them with a cost desk couldn’t read in full` : ''}. They are in no chart.`
+    : 'Red-base repairs: none ran.';
+  const gapWords = (g) => `${g.key}${repo ? '' : ` (${g.repo})`}${g.pr == null ? '' : `, PR #${g.pr}`}${g.merged_at ? `, merged ${dayMonth(g.merged_at, tz)}` : ''}: ${g.why}`;
+  const gaps = c.gaps ?? [];
+  const list = gaps.slice(0, GAPS_SHOWN); // cut-ok: a list
+  const more = gaps.length > list.length ? `<li>and ${plural(gaps.length - list.length, 'more merge')}</li>` : '';
+  return `${head}<p>${plural(c.shipments, 'merged PR')} from ${plural(c.admissions, 'admission')}, over the last ${c.days} days. A PR counts once, however often its ticket was admitted.</p><p>${esc(repairs)}</p>`
+    + `<p>${gaps.length ? `Not counted: ${plural(gaps.length, 'merge')} desk’s records can’t place.` : 'Every merge on record is counted.'}</p>${gaps.length ? `<ul class="gaps">${list.map((g) => `<li>${esc(gapWords(g))}</li>`).join('')}${more}</ul>` : ''}</section>`;
 }
 
 function trendsBody(s) {
   const tz = s.tz;
   const ms = s.metrics ?? {};
   const first = s.first_recorded;
+  const repo = s.repo ?? null;
   const marks = {};
-  const cards = TREND_ORDER.filter((k) => ms[k]).map((k) => trendCard(k, ms[k], tz, marks)).join('');
+  const cards = TREND_ORDER.filter((k) => ms[k]).map((k) => trendCard(k, { ...ms[k], markers: s.markers }, repo, marks)).join('');
   const explain = `<section class="card tcard reading" aria-labelledby="t-read"><h3 id="t-read">Reading 6 weeks · 12 months</h3><p>Each chart is two charts side by side. On the left, one point for each of the last 6 weeks, Monday to Sunday. On the right, one point for each of the last 12 months. A hollow point is a month that hasn’t finished.</p><p>Only lever changes are marked there, one marker per week or month. A marker like 2 +1 means change 2 and one more in that week. Claude Code updates, PRs and settings are marked in Last 30 days and listed on Changes.</p><p>${first ? `Weeks and months before ${esc(dayLabel(first))} are hatched: desk has no tickets from then` : 'Weeks and months before desk started recording are hatched: desk has no tickets from then'}, so they are left empty, never drawn as 0.</p></section>`;
-  const head = `<div class="thead">${rangeControl(true)}<span class="note">One choice drives every chart.${first ? ` desk started recording on ${esc(dayLabel(first))}, so earlier weeks and months are empty.` : ' desk hasn’t recorded a ticket yet, so every chart is empty.'}</span></div>`
+  const head = `<div class="thead">${rangeControl(true)}${repoControl(s.repos ?? [], repo)}<span class="note">One choice drives every chart.${repo ? ` Every figure covers ${esc(repo)} alone.` : ''}${first ? ` desk started recording on ${esc(dayLabel(first))}, so earlier weeks and months are empty.` : ' desk hasn’t recorded a ticket yet, so every chart is empty.'}</span></div>`
     + '<div class="legend lrow"><span><i class="sw"></i>Now</span><span><i class="sw before"></i>Before levers</span><span><span class="mk lev">1</span>A lever changed</span><span><span class="mk">1</span>Another change</span><span><span class="mk lev">2 +1</span>Several in one week or month</span><span><i class="sw sofar"></i>So far</span><span><i class="sw nodata"></i>No data</span></div>';
   const list = RANGES.map(([k]) => rangeView(k, marks[k]?.length ? `<section class="card mlist">${markList(marks[k], k, tz)}</section>` : '')).join('');
-  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.idle_work ? idleCard(s.idle_work) : ''}${s.hold_hours ? holdCards(s.hold_hours) : ''}${s.quota ? quotaCards(s.quota) : ''}`;
+  return `${notes(s)}${head}${comparedCard(s.compared)}<div class="tgrid">${cards}${explain}</div>${list}${s.coverage ? countsCard(s.coverage, repo, tz) : ''}${s.cost_split ? splitCards(s, repo) : ''}${s.idle_work ? idleCard(s.idle_work, repo) : ''}${s.hold_hours ? holdCards(s.hold_hours, repo) : ''}${s.quota ? quotaCards(s.quota, repo) : ''}`;
 }
 
 // ---- hold hours, your minutes and other subscriptions' allowance (hold-hours.mjs), on this computer only ----
@@ -970,18 +1054,82 @@ const pts = (p) => `${p < 10 ? p.toFixed(1) : Math.round(p)} points`;
 const noData = (why) => `<span class="muted">${NO_DATA}</span><span class="note"> · ${esc(why)}</span>`;
 const cardTable = (id, title, sub, cols, rows, foot = '') => `<section class="card tcard" aria-labelledby="${id}"><div class="ch"><h3 id="${id}">${esc(title)}</h3><span class="sub end">${esc(sub)}</span></div>`
   + `<div class="tbox"><table class="dtable"><thead><tr>${cols.map((c, i) => `<th scope="col"${i ? ' class="n"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr><th scope="row">${r[0]}</th>${r.length === 2 ? `<td colspan="${cols.length - 1}">${r[1]}</td>` : r.slice(1).map((v) => `<td class="n">${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${foot}</section>`;
+// What a section's line says it covers: `repo` alone where one is picked, else `every`.
+const covers = (repo, every) => (repo ? `${repo} alone` : every);
+// The cost per ticket by token kind (levers-view.mjs splitOf), and the sessions behind it in the worker logs
+// against the usage ledger's (usage-ledger.mjs matchSessions).
+const KIND_WORDS = Object.freeze({ input: 'Fresh input', cache_read: 'Cache reads', cache_write_5m: 'Cache writes kept 5 minutes', cache_write_1h: 'Cache writes kept 1 hour', output: 'Output' });
+const signed = (x) => (x ? `${x > 0 ? '+' : MINUS}${usd(Math.abs(x))}` : usd(0));
+function splitCards(s, repo = null) {
+  const periods = [['last_week', 'Last week'], ['mtd', 'This month'], ['to_date', `Last ${s.coverage.days} days`]].map(([k, label]) => ({ label, ...s.cost_split[k] }));
+  const count = (n) => (n >= 1e6 ? MET.tokens.v(n / 1e6) : tokenCount(n));
+  const row = (label, of) => [label, ...periods.map((p) => (p.cost == null ? DASH : of(p)))];
+  const unknown = (n) => (n ? `Unknown<br><span class="note">${count(n)} tokens</span>` : 'None');
+  const models = [...new Set(periods.flatMap((p) => p.no_price?.models ?? []))].sort();
+  const covered = ({ tickets: n }) => (n.merged ? `${n.covered} of ${n.merged} (${share(n.covered / n.merged)})` : DASH);
+  const rows = [
+    ...Object.entries(KIND_WORDS).map(([k, label]) => row(esc(label), (p) => `${usd(p.parts[k].usd)}<br><span class="note">${count(p.parts[k].tokens)} tokens</span>`)),
+    row('Permission checks before each start', (p) => usd(p.preflight_usd)),
+    row('Cache writes with no lifetime recorded', (p) => unknown(p.no_lifetime)),
+    row(`Tokens with no known price${models.length ? `<br><span class="note">${esc(andList(models))}</span>` : ''}`, (p) => unknown(p.no_price.tokens)),
+    row('Not explained by the lines above', (p) => signed(p.gap)),
+    row('<span class="b5">Cost per ticket</span>', (p) => `<span class="b5">${usd(p.cost)}</span>`),
+    ['Tickets covered', ...periods.map(covered)],
+  ];
+  const empty = periods.filter((p) => p.cost == null).map((p) => ` ${esc(p.label)}: ${esc(p.reason)}.`).join('');
+  const split = cardTable('t-split', 'Cost per ticket by token kind', 'By merge day. Each run at its own model’s list prices', ['Per ticket', ...periods.map((p) => p.label)], rows,
+    `<p class="note">Desk never guesses a price, so what the unknown tokens cost is in the line not explained. That line is above zero where tickets cost more than the lines above it, and below zero where they cost less. A ticket is covered when its cost and every run’s tokens were read.${empty}</p>`);
+  const m = s.sessions;
+  const unread = m ? m.both.unread + m.log_only.unread + m.ledger_only.unread : 0;
+  const foot = !m ? '' : [
+    m.both.differ ? `${plural(m.both.differ, 'session')} in both ${m.both.differ === 1 ? 'differs' : 'differ'}, by ${usd(m.both.apart_usd)} added up.` : m.both.sessions ? 'No session in both differs by a cent or more.' : '',
+    unread ? `${plural(unread, 'session')} with no dollars recorded ${unread === 1 ? 'is' : 'are'} counted but not in the dollars.` : '',
+    m.ledger_only.cloud ? `${m.ledger_only.cloud} of those only in the usage ledger ran in the cloud, which leaves no worker log.` : '',
+    'Dollars leave out the permission checks before each start.'].filter(Boolean).join(' ');
+  const matched = !m ? '' : cardTable('t-sessions', 'Data quality: worker logs against the usage ledger', 'Sessions of the tickets these charts count', ['Session is in', 'Sessions', 'Worker logs', 'Usage ledger', 'Difference'], [
+    ['Both', String(m.both.sessions), usd(m.both.log_usd), usd(m.both.ledger_usd), signed(m.both.difference)],
+    ['Worker logs only, unmatched', String(m.log_only.sessions), usd(m.log_only.usd), DASH, DASH],
+    ['Usage ledger only, unmatched', String(m.ledger_only.sessions), DASH, usd(m.ledger_only.usd), DASH],
+  ], `<p class="note">${esc(foot)}</p>`);
+  return `<section aria-labelledby="wm"><div class="sec-h"><h2 id="wm">Where the money goes</h2><span class="sub">${esc(covers(repo, 'All repos'))}. On this computer only, never in a shared page</span></div><div class="tgrid">${s.admitted_weeks ? weeksCard(s.admitted_weeks) : ''}${split}${matched}</div></section>`;
+}
+// What each week's admissions cost, merged or not (admission-weeks.mjs), beside the red-base repairs and the
+// runs tied to no ticket. A total that leaves something out is marked ≥.
+function weeksCard(weeks) {
+  const none = `<span class="muted">${NO_DATA}</span>`;
+  const row = (label, of) => [label, ...weeks.map((w) => (w.reason ? none : of(w)))];
+  const total = (x, short) => `${short ? '≥ ' : ''}${usd(x)}`;
+  const spent = (x, one) => (x.n ? `${total(x.usd, x.incomplete)}<br><span class="note">${plural(x.n, one)}</span>` : 'None');
+  const bold = (x) => `<span class="b5">${x}</span>`;
+  const loose = ({ untied: x }) => {
+    if (x.n == null || (!x.n && x.partial)) return none;
+    if (!x.n) return 'None';
+    return `${x.unknown === x.n ? 'Unknown' : total(x.usd, x.unknown || x.partial)}<br><span class="note">${plural(x.n, 'run')}${x.unknown ? `<br>${x.unknown} not priced` : ''}</span>`;
+  };
+  const rows = [
+    row('Merged', (w) => spent(w.merged, 'ticket')), row('Still open', (w) => spent(w.open, 'ticket')), row('Failed', (w) => spent(w.failed, 'ticket')),
+    ...(weeks.some((w) => w.finished?.n) ? [row('Finished, no merge on record', (w) => spent(w.finished, 'ticket'))] : []),
+    row(bold('Every admission'), (w) => bold(spent(w.all, 'admission'))),
+    row(bold('Spend per admission'), (w) => bold(w.per_admission == null ? DASH : total(w.per_admission, w.all.incomplete))),
+    row('Cost not known in full<br><span class="note">≥ marks a total that is a minimum</span>', (w) => (w.all.incomplete ? `${w.all.incomplete} of ${w.all.n}` : 'None')),
+    row('Red-base repairs', (w) => spent(w.repairs, 'repair')),
+    ['Runs tied to no ticket', ...weeks.map(loose)],
+  ];
+  return cardTable('t-admitted', 'Spend on every admission, merged or not', 'By the week each ticket was admitted, over its first 7 days', ['Week from', ...weeks.map((w) => `${dayLabel(w.week)}${w.maturing ? ', maturing' : ''}`)], rows,
+    '<p class="note">Each ticket counts what it spent in the 7 days after its own admission, and where it stood at the end of them. A week is maturing until every ticket in it has had its 7 days. A ticket whose PR is still open counts as open. So does one that failed and was sent round again later, where desk’s ticket ledger has no record of the failure. A cost isn’t known in full when a run recorded none, ran in the cloud or was still going at the end. Red-base repairs and runs tied to no ticket are in no other line. Calls about one ticket made outside its worker, such as its triage, are not counted here.</p>');
+}
 // Each repo's weekly hours with no worker running while a ticket was stuck (idle-hours.mjs), the hours
 // counted under each figure.
-function idleCard(d) {
+function idleCard(d, repo = null) {
   const weeks = d.repos[0]?.weeks ?? [];
   const cell = (w) => (w.idle_hours == null ? `<span class="muted">${NO_DATA}</span>` : `${hrs(w.idle_hours)}<br><span class="note">of ${hrs(w.counted_hours)}</span>`);
   const rows = d.repos.length ? d.repos.map((r) => [esc(r.name), ...r.weeks.map(cell)]) : [['Repos', noData('no repo is set up for desk')]];
   const foot = '<p class="note">Counted in half hours from the passes on this computer. The smaller figure is the hours counted: a half hour with no pass, or whose cloud sessions were not recorded, is left out. No data: no half hour of that week could be counted, or no stuck ticket had been recorded by then.</p>';
   const table = cardTable('t-idle', 'Hours with no worker running while a ticket was stuck', 'Weeks start on Monday', ['Repo', ...weeks.map((w) => `${dayLabel(w.week)}${w.so_far ? ', so far' : ''}`)], rows, foot);
-  return `<section aria-labelledby="iw"><div class="sec-h"><h2 id="iw">Idle with work queued</h2><span class="sub">Each repo, week by week</span></div>${table}</section>`;
+  return `<section aria-labelledby="iw"><div class="sec-h"><h2 id="iw">Idle with work queued</h2><span class="sub">${esc(covers(repo, 'Each repo'))}, week by week</span></div>${table}</section>`;
 }
 const TOP_HELD = 10;
-function holdCards(h) {
+function holdCards(h, repo = null) {
   if (h.state === 'error') return notes(h);
   const window = `Tickets shipped in the last ${h.window_days} days: ${h.shipped ?? 0}`;
   const causeRows = [...(h.causes ?? []), ...(h.unsplit ? [h.unsplit] : [])].map((c) => (c.hours == null ? [esc(c.label), noData(c.reason)]
@@ -998,7 +1146,7 @@ function holdCards(h) {
   const allowRow = (f) => (f.per_ticket == null ? [esc(f.label), noData(f.reason ?? NO_DATA)] : [esc(f.label), pts(f.per_ticket), String(f.measured), String(f.unknown)]);
   const allowance = cardTable('t-allow', 'Allowance per shipped ticket', 'Rise in each subscription’s own 7-day reading', ['Subscription', 'Per ticket', 'Measured', 'No earlier reading'],
     Object.values(a).map(allowRow));
-  return `<section aria-labelledby="hh"><div class="sec-h"><h2 id="hh">Held and your time</h2><span class="sub">On this computer only, never in a shared page</span></div><div class="tgrid">${holds}${person}${allowance}</div></section>`;
+  return `<section aria-labelledby="hh"><div class="sec-h"><h2 id="hh">Held and your time</h2><span class="sub">${esc(covers(repo, 'All repos'))}. On this computer only, never in a shared page</span></div><div class="tgrid">${holds}${person}${allowance}</div></section>`;
 }
 
 // ---- use of the usage limits per shipped ticket, at calibrated weights (quota-per-ticket.mjs), on this computer only ----
@@ -1009,7 +1157,9 @@ const QUOTA_TICKETS = 15;
 const QUOTA_DAYS = 7;
 const p1 = (v) => (v == null ? '' : v < 10 ? v.toFixed(1) : String(Math.round(v)));
 const range = (f) => `${p1(f.points)} <span class="note">(${p1(f.lo)} to ${p1(f.hi)})</span>`;
-function quotaCards(q) {
+// With `repo`, that repo's tickets alone: the calibration and the use this computer doesn't explain are the
+// whole machine's, so they are drawn only for every repo.
+function quotaCards(q, repo = null) {
   if (q.state === 'error') return notes(q);
   const label = (a) => esc(q.labels?.[a] ?? a);
   const trend = q.trend ?? { mix: {}, weeks: [] };
@@ -1017,7 +1167,7 @@ function quotaCards(q) {
   const weeks = trend.weeks.slice(-QUOTA_WEEKS);
   const trendRows = weeks.length ? weeks.map((w) => [esc(dayLabel(w.week)), String(w.n), p1(w.raw), `${p1(w.standardised)}${w.missing.length ? ` <span class="note">(no ${esc(w.missing.join(', '))})</span>` : ''}`])
     : [['All weeks', noData(q.note ?? (q.tickets?.length ? 'no shipped ticket has a weekly figure yet' : 'no ticket has shipped since the usage ledger started'))]];
-  const trendCard = cardTable('t-qtrend', 'Weekly limit per shipped ticket', mix ? `Standardised to the whole record’s mix of sizes: ${mix}` : 'Raw and standardised to the mix of sizes',
+  const trendCard = cardTable('t-qtrend', 'Weekly limit per shipped ticket', `By merge day. ${mix ? `Standardised to the whole record’s mix of sizes: ${mix}` : 'Raw and standardised to the mix of sizes'}`,
     ['Week', 'Tickets', 'Raw', 'Standardised'], trendRows, '<p class="note">Points of the weekly limit each ticket used, on average. The standardised series weighs each size by its share of every ticket recorded, so a week of larger tickets does not read as dearer.</p>');
   const tickets = [...(q.tickets ?? [])].sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at))).slice(0, QUOTA_TICKETS); // cut-ok: a list
   const reason = (t, w) => Object.values(t.accounts).map((a) => a[w]?.reason).find(Boolean) ?? 'no session of it is on the usage ledger';
@@ -1030,6 +1180,9 @@ function quotaCards(q) {
       `${t.sessions}${sessionNotes(t).length ? ` <span class="note">(${esc(sessionNotes(t).join('; '))})</span>` : ''}`]));
   const ticketCard = cardTable('t-qticket', 'Limits used per shipped ticket', 'Every session counted: escalations, failed tries and cloud sessions too',
     ['Ticket', 'Size', 'Weekly points (90%)', '5-hour points (90%)', 'Sessions'], ticketRows.length ? ticketRows : [['Tickets', noData('no ticket has shipped since the usage ledger started')]]);
+  const head = q.note ? `<p class="note">${esc(q.note)}</p>` : '';
+  const section = (cards) => `<section aria-labelledby="qt"><div class="sec-h"><h2 id="qt">Usage limits per ticket</h2><span class="sub">${esc(covers(repo, 'All repos'))}. On this computer only, never in a shared page</span></div>${head}<div class="tgrid">${cards}</div></section>`;
+  if (repo) return section(`${trendCard}${ticketCard}`);
   const calRows = Object.entries(q.calibration ?? {}).flatMap(([a, c]) => ['headless', 'interactive'].flatMap((m) => ['seven_day', 'five_hour'].map((w) => {
     const f = c[m]?.[w] ?? {};
     const name = `${label(a)}, ${MODE_LABELS[m]}, ${WIN_LABELS[w]}`;
@@ -1046,8 +1199,7 @@ function quotaCards(q) {
     w.cloud ? `Outside ${range(w.unexplained)}, captured cloud ${range(w.cloud)}: ${w.match ? 'they match' : 'they do not match'}` : noData(w.reason)]);
   const outsideCard = cardTable('t-qout', 'Not explained by this computer', 'The rise in each account’s weekly reading that local use does not explain: the outside or cloud share',
     ['Day, account', 'Rise', 'Local use', 'Outside or cloud', 'Share'], dayRows.length ? [...dayRows, ...weekRows] : [['Days', noData(`no two readings of a weekly limit in the last ${QUOTA_DAYS} days`)]]);
-  const head = q.note ? `<p class="note">${esc(q.note)}</p>` : '';
-  return `<section aria-labelledby="qt"><div class="sec-h"><h2 id="qt">Usage limits per ticket</h2><span class="sub">On this computer only, never in a shared page</span></div>${head}<div class="tgrid">${trendCard}${ticketCard}${calCard}${outsideCard}</div></section>`;
+  return section(`${trendCard}${ticketCard}${calCard}${outsideCard}`);
 }
 
 // ---- changes --------------------------------------------------------------------------------------------------
@@ -1062,7 +1214,7 @@ function sideBox(e, side, page, nowMs) {
   // The median is over the merged tickets with a cost recorded (desk-changes.mjs), so that is its count.
   const value = x.median_usd != null ? `<span class="bv">${esc(usd(x.median_usd))}</span> a ticket · ${plural(x.costed ?? x.accepted ?? 0, 'ticket')}` : `${DASH} ${esc(x.why?.median_usd ?? 'not recorded')}`;
   const b = e.before?.median_usd;
-  const vs = side === 'after' && x.median_usd != null && b ? `<span class="note">${Math.abs(Math.round((x.median_usd / b - 1) * 100))}% ${x.median_usd <= b ? 'less' : 'more'}${open ? ' so far' : ''}</span>` : '';
+  const vs = side === 'after' && x.median_usd != null && b ? `<span class="note">${changeWords(x.median_usd / b, 'less', 'more')}${open ? ' so far' : ''}</span>` : '';
   // p0 is serious findings per audited PR (desk-changes.mjs), a rate, not a count.
   const audit = x.p0 != null ? `<span class="note">${x.p0 ? `${Number(x.p0.toFixed(2))} serious review findings a PR` : 'No serious review findings'} in ${plural(x.audited ?? 0, 'checked PR')}</span>` : '';
   const fin = open ? `<span class="note">Fills in as tickets finish; final on ${esc(dayMonth(x.final_on, page.tz))}.</span>` : '';
@@ -1233,7 +1385,7 @@ body[data-age=old] .pb{opacity:.45}
 .btn.sm{height:32px;padding:0 12px;font-size:13px}.btn.xs{height:28px;padding:0 10px;font-size:12.5px}
 .btn.out{background:var(--background);border-color:var(--border);color:var(--foreground);box-shadow:var(--sh-sm)}.btn.out:hover{background:var(--muted)}
 .btn.dis{color:var(--muted-fg);cursor:default;box-shadow:none}
-.btn:focus-visible,.utabs a:focus-visible,a:focus-visible,summary:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.btn:focus-visible,.utabs a:focus-visible,a:focus-visible,summary:focus-visible,button:focus-visible,input:focus-visible,.tbox:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .lnk{color:var(--foreground);text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--ring);font-weight:500;font-size:13px}
 .lnk:hover{text-decoration-color:var(--foreground)}
 kbd{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;border-radius:4px;border:1px solid var(--border);background:var(--muted);font:500 11px/1 var(--font-mono);color:var(--muted-fg)}
@@ -1257,9 +1409,10 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .verdict h2{font-size:20px;line-height:28px;font-weight:600;letter-spacing:-.015em;max-width:62ch}
 .verdict p{font-size:14px;line-height:21px;color:var(--muted-fg);max-width:72ch}
 .verdict .lead{color:var(--foreground)}
-.verdict .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
 .asks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .asks li{display:flex;gap:8px;font-size:14px;line-height:21px}
+.checks{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:2px}
+.checks li{display:block;font-size:12.5px;line-height:18px;color:var(--muted-fg);overflow-wrap:anywhere}
 .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
 .tile{padding:16px;display:flex;flex-direction:column;gap:6px;min-height:136px;text-decoration:none;color:inherit}
 .tile:hover{border-color:var(--ring)}
@@ -1267,19 +1420,18 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .tile .v{font-size:30px;line-height:36px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .st{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500}
 .tile .cmp{font-size:12.5px;line-height:18px;color:var(--muted-fg);font-variant-numeric:tabular-nums}
-.tile.bad,.tcard.bad{border-color:var(--fail-bd);box-shadow:inset 3px 0 0 var(--fail)}
 .chart{padding:16px 16px 12px;display:flex;flex-direction:column;gap:8px}
 .ch{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .ch h3{font-size:14px;line-height:20px;font-weight:600}
 .ch .sub{font-size:12.5px;color:var(--muted-fg)}
 .csvg{display:block;height:auto}
 .csvg .grid{stroke:var(--chart-grid)}.csvg .axis{stroke:var(--chart-axis)}.csvg .divider{stroke:var(--border)}
-.csvg .base{stroke:var(--chart-before);stroke-width:1.5}.csvg .lim{stroke:var(--fail);stroke-width:1.5;stroke-dasharray:5 4}
+.csvg .base{stroke:var(--chart-before);stroke-width:1.5}.csvg .recount{stroke:var(--needs);stroke-width:1.5;stroke-dasharray:5 4}
 .csvg .now{fill:none;stroke:var(--chart-now);stroke-width:2.5;stroke-linejoin:round}
 .csvg .pt{fill:var(--chart-now)}.csvg .pt.sofar{fill:var(--background);stroke:var(--chart-now);stroke-width:2}
 .csvg .mline{stroke:#71717a;stroke-dasharray:3 3}
 .csvg .hatch-line{fill:var(--chart-grid)}
-.csvg .tl{font:11px var(--font-sans);fill:var(--muted-fg)}.csvg .tnote{fill:var(--muted-fg)}.csvg .tlim{fill:var(--fail)}.csvg .tcap{font-size:11px}
+.csvg .tl{font:11px var(--font-sans);fill:var(--muted-fg)}.csvg .tnote{fill:var(--muted-fg)}.csvg .tcap{font-size:11px}
 .csvg .mkg rect{fill:var(--background);stroke:#71717a}.csvg .mkg text{font:600 11px var(--font-sans);fill:#3f3f46}
 .csvg .mkg.lev rect{fill:var(--primary);stroke:var(--primary)}.csvg .mkg.lev text{fill:var(--primary-fg)}
 .legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--muted-fg);align-items:center}
@@ -1299,6 +1451,11 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .rng button+button{border-left:1px solid var(--border)}
 .rng button[aria-checked="true"]{background:var(--muted);color:var(--foreground)}
 .rng.lg{height:32px}.rng.lg button{padding:0 12px;font-size:13px}
+.rng.repos{flex:0 1 auto;max-width:100%;overflow-x:auto}
+.rng.repos a{display:inline-flex;align-items:center;flex:none;padding:0 12px;background:var(--background);font:500 13px/1 var(--font-sans);color:var(--muted-fg);text-decoration:none;white-space:nowrap}
+.rng.repos a+a{border-left:1px solid var(--border)}
+.rng.repos a[aria-current="page"]{background:var(--muted);color:var(--foreground)}
+.rng.repos a:focus-visible{outline-offset:-2px}
 .list{display:flex;flex-direction:column}
 .li{display:grid;grid-template-columns:96px 96px minmax(0,1fr) auto;align-items:center;gap:12px;min-height:44px;padding:8px 16px;border-bottom:1px solid var(--border);font-size:13px;text-decoration:none}
 .li:last-child{border-bottom:0}
@@ -1339,7 +1496,11 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .dtable td,.dtable tbody th{padding:10px 16px;border-bottom:1px solid var(--border);vertical-align:top;text-align:left;font-weight:400}
 .dtable .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dtable thead th:first-child{padding-left:16px}
-[aria-labelledby=t-idle] .dtable th{white-space:nowrap}
+[aria-labelledby=t-idle] .dtable th,[aria-labelledby=cmp-h] .dtable tr:not(.grp) th{white-space:nowrap}
+[aria-labelledby=wm] .tgrid{grid-template-columns:minmax(0,1fr)}
+[aria-labelledby=wm] .dtable th:first-child{min-width:130px;overflow-wrap:break-word}
+[aria-labelledby=t-admitted] .dtable td{padding:10px 12px}
+[aria-labelledby=t-admitted] .dtable thead .n{white-space:normal}
 .dtable tbody tr:last-child td,.dtable tbody tr:last-child th{border-bottom:0}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin-top:6px}
 .stat{display:flex;flex-direction:column;gap:2px}
@@ -1367,6 +1528,7 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .cv{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
 .reading{padding:16px;gap:10px}.reading p{font-size:13px;line-height:20px;color:var(--muted-fg)}
 .reading h3{font-size:14px;font-weight:600}
+.gaps{margin:0;padding-left:18px;font-size:13px;line-height:20px;color:var(--muted-fg)}
 .mlist{padding:0 16px 10px}.mlist .mkl{border-top:0;margin-top:0}
 .seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;box-shadow:var(--sh-sm)}
 .seg button{border:0;background:var(--background);height:32px;padding:0 12px;font:500 13px/1 var(--font-sans);color:var(--muted-fg);cursor:pointer;white-space:nowrap}
@@ -1602,8 +1764,8 @@ ${body}
 }
 
 // Every page for a view model, aged as of `now` (the build's own time unless given), by file name:
-// index.html, levers.html, lever-<name>.html for each lever, trends.html, changes.html and
-// changes-<n>.html for each older page. Each page is rendered from its own slice.
+// index.html, levers.html, lever-<name>.html for each lever, trends.html, trends-<repo>.html for each repo,
+// changes.html and changes-<n>.html for each older page. Each page is rendered from its own slice.
 // The build's time in ms, which the pages age a change's after side by: `now` where it has none.
 const builtMs = (view, now) => (Number.isNaN(Date.parse(view.generated_at)) ? now : Date.parse(view.generated_at));
 
@@ -1619,7 +1781,7 @@ export function pageParts(page, s, { view, changes = [], now = Date.parse(view.g
     const needs = leverItems(view.panels.waiting?.items).some((w) => w.lever === s.lever);
     return { tab: 'levers', title: s.lever, crumb: { name: s.lever, badges: modeBadges(s.cells ?? [], needs, view.tz ?? 'UTC') }, body: leverBody(s, view) };
   }
-  if (page === 'trends') return { tab: 'trends', title: 'Trends', crumb: null, body: trendsBody(s) };
+  if (page === 'trends') return { tab: 'trends', title: s.repo ? `Trends, ${s.repo}` : 'Trends', crumb: null, body: trendsBody(s) };
   if (page === 'changes') return { tab: 'changes', title: s.page === 1 ? 'Changes' : `Changes, page ${s.page}`, crumb: null, body: changesBody(s, changes, built) };
   throw new Error(`no Levers page ${page}`);
 }
@@ -1632,13 +1794,13 @@ export function renderPages(view, { now = Date.parse(view.generated_at) } = {}) 
   out['index.html'] = shell(view, { page: 'overview', ...parts('overview', overviewSlice(view)), now, extraHead: { line: { state: view.line?.state ?? null }, moved: movedAnchors(view), changes: ch.map((p) => p.days.flatMap((d) => d.entries.map((e) => e.id))) } });
   out['levers.html'] = shell(view, { page: 'levers', ...parts('levers', leversSlice(view)), now });
   for (const l of view.panels.board?.levers ?? []) out[leverFile(l.lever)] = shell(view, { page: 'lever', ...parts('lever', leverSlice(view, l.lever)), now });
-  out['trends.html'] = shell(view, { page: 'trends', ...parts('trends', trendsSlice(view)), now });
+  for (const repo of [null, ...repoNames(view)]) out[trendsFile(repo)] = shell(view, { page: 'trends', ...parts('trends', trendsSlice(view, repo)), now });
   for (const p of ch) out[changesFile(p.page)] = shell(view, { page: 'changes', ...parts('changes', p), now });
   return out;
 }
 
 // Whether a file name is one of the Levers pages.
-export const isPageFile = (f) => /^(index|levers|trends|changes(-\d+)?|lever-[A-Za-z0-9_-]+)\.html$/.test(f);
+export const isPageFile = (f) => /^(index|levers|trends(-[A-Za-z0-9._-]+)?|changes(-\d+)?|lever-[A-Za-z0-9_-]+)\.html$/.test(f);
 
 // A failed build as the banner words it: { at, ts, why }, `at` its time in `tz` and `ts` as ISO.
 // `failed` is build.json's: { at, reason, limit_ms, error, where }, `reason` 'timeout' or 'error'; a

@@ -46,6 +46,7 @@ import { READS, collect, forSession, heldBehind, itemId, needsText, run } from '
 import { pushClaim } from './needs-you-holds.mjs';
 import { logRecordRun } from './needs-you-records.mjs';
 import { itemPr, one } from './needs-you-shared.mjs';
+import { answerable } from './needs-you-waiting.mjs';
 import { deadlineOf, expired, putOffFor, readRegister } from './not-now.mjs';
 import { UNKNOWN_OWNER, cap, plural } from './page-words.mjs';
 import { keptOpenPrs } from './pass/pr-lists.mjs';
@@ -317,6 +318,7 @@ const RECOMMENDED = {
   staging: { what: 'check them in one session on staging', verb: 'done', words: SAW },
   production: { what: 'look at production once for all of them' },
   approve: { what: 'approve them on GitHub in one go', verb: 'waiting', words: '<who approves>' },
+  chase: { what: 'ask for each review, which must be of the PR\'s latest commit', verb: 'waiting', words: '<whom you asked>' },
   merge: { what: 'merge them on GitHub in one go' },
   signin: { what: 'sign in to each in one sitting' },
   release: { what: 'let them all start', verb: 'start' },
@@ -357,9 +359,9 @@ const WORDS = { done: 'Done.', approve: 'Approved.' };
 const OFFERED = ['done', 'approve', 'waiting', 'answer', 'resume', 'requeue', 'start', 'reject'];
 // The codes an approval answers, where no member's own item takes one by that name.
 const APPROVALS = ['signoff', 'prod', 'priced'];
-// The ones it offers of those on the asks of this list alone, not-now apart: who owns production is a name, and a
-// Dependabot PR leaves the list once GitHub shows it merged or closed.
-const LONE_ANSWERS = { 'prod-owner': ['answer'], bump: [], 'bump-review': [] };
+// The ones it offers of those on the asks of this list alone, not-now apart: who owns production is a name, a
+// Dependabot PR leaves the list once GitHub shows it merged or closed, and a review to chase once it is in.
+const LONE_ANSWERS = { 'prod-owner': ['answer'], bump: [], 'bump-review': [], chase: ['waiting'] };
 const OWNER_NAME = { verb: 'answer', words: '"me", or the name of who does' };
 // Whether `was`, member `m`'s answer, put it off until a time now past. An item has a deadline of its own in the
 // not-now register, so this is for a member that has none.
@@ -510,7 +512,7 @@ function besideMap(view, now, { live = false } = {}) {
 export function askList({ dir = digestDir(), now = Date.now() } = {}) {
   if (!E.configuredRepos().length) return null;
   const view = unblockView({ now, dir: viewDir(dir) });
-  const { items } = collect({ now, reads: null });
+  const items = answerable(collect({ now, reads: null }));
   // Read before the lock is taken: it may ask GitHub.
   const beside = besideMap(view, now, { live: true });
   mkdirSync(dir, { recursive: true });
@@ -555,7 +557,7 @@ export function inboxAsks(items, { dir = digestDir(), now = Date.now() } = {}) {
 
 // answerGroup for the group whose code the app was given, `seen`, over a list built now.
 export function answerSeen({ seen, verb, text = '', dir = digestDir(), now = Date.now() }) {
-  const { items } = collect({ now, reads: null }), g = appGroups(items, { dir, now })?.find((x) => seenOf(x) === seen);
+  const items = answerable(collect({ now, reads: null })), g = appGroups(items, { dir, now })?.find((x) => seenOf(x) === seen);
   if (!g) return { ok: false, lines: ['What this group asks has changed since it was shown, so nothing was recorded. Read it again, then answer it.'] };
   const offered = answersOf(g, items, [verb])[0];
   if (!offered || !(OFFERED.includes(verb) || verb === 'not-now')) return { ok: false, lines: [`${verb} does not answer every part of this group, so nothing was recorded. Answer each one on its own.`] };
@@ -591,7 +593,7 @@ export function answerGroup({ n, group = null, verb, text = '', dir = digestDir(
   }
   // Another person's asks are put off in their name, which an item with tickets behind it needs.
   const words = text || (verb === 'not-now' && g.who && g.sig !== 'owner' ? g.who : '');
-  const { items } = collect({ now, reads: null });
+  const items = answerable(collect({ now, reads: null }));
   const lines = [], took = {}, recorded = new Map(), reached = new Set(), keys = g.members.flatMap(namesOf);
   let ok = true;
   const refuse = (m, why) => { ok = false; lines.push(`${m.label}: not recorded, as ${why}`); };

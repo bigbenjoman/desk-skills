@@ -143,7 +143,7 @@ export async function jiraSites(paths = deskPaths(), envFile = join(paths.deskHo
 }
 // The sites the Models screen credits with a link (desk/ui/src/models-catalogue.js CREDIT_SITES). A source's
 // address is imported data, so a site opens by being named here and never by being in a snapshot.
-export const CREDIT_SITES = ['artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
+export const CREDIT_SITES = ['arena.ai', 'artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
 // The URL the page may open in the Mac's browser: https on github.com, a credited site or a configured Jira
 // site, with no credentials in it. Anything else is null.
 export async function externalUrl(raw, sites = async () => []) {
@@ -247,7 +247,7 @@ const ROUTE_TABLE = {
   conversations: [[], [id]],
   models: [[], [oneOf('efforts', 'local', 'compare', 'routing', 'performance', 'sources')]],
   // Settings' sections (desk/ui/src/settings.jsx sectionOf).
-  settings: [[], [oneOf('app', 'subscriptions', 'install')], [oneOf('repos'), id]],
+  settings: [[], [oneOf('app', 'behaviour', 'subscriptions', 'install')], [oneOf('repos'), id]],
 };
 // desk://<route> -> the route it opens.
 export function deepLinkRoute(url) {

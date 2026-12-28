@@ -4,8 +4,8 @@
 // Inbox filtered to that repo. The rows come from the server's home read (desk-ui.mjs GET /api/repos), the
 // live snapshot's until it answers. Under the table, merge time by stage and time parked by cause, each a
 // fold closed on its headline (GET /api/levers/ops).
-import { useId } from 'react';
-import { Callout, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TextLink, TH, TITLE } from './boards.jsx';
+import { useId, useRef, useState } from 'react';
+import { Afresh, Callout, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TextLink, TH, TITLE } from './boards.jsx';
 import { Hold, ResourceStamp } from './loading.jsx';
 import { fullName, TicketLink } from './frame.jsx';
 import { useKept } from './kept.js';
@@ -131,9 +131,9 @@ function BatchRow({ b, go }) {
 }
 
 // A fold that opens on its summary: closed on load, its title and headline on one ruled line.
-function Fold({ title, line, id, children }) {
+function Fold({ title, line, id, open = false, turned, children }) {
   return (
-    <details className="group border-b border-border" data-fold={id}>
+    <details className="group border-b border-border" data-fold={id} open={open} onToggle={(e) => turned(e.currentTarget.open)}>
       <summary className="flex cursor-pointer list-none items-baseline gap-2 rounded-sm py-3.5 text-[13px] font-semibold [&::-webkit-details-marker]:hidden">
         <span aria-hidden="true" className="text-[10px] transition-transform group-open:rotate-90">▶</span>
         <span className="shrink-0">{title}</span><span aria-hidden="true">·</span>
@@ -146,18 +146,23 @@ function Fold({ title, line, id, children }) {
 
 const FOLD_TH = 'h-9 px-4 text-xs font-medium text-muted-fg';
 // Merge time by stage and time parked by cause, moved here from the Levers page (board 8): GET /api/levers/ops,
-// read again with each new Levers build.
-export function MergeAndParking({ snapshot, get }) {
+// read again with each new Levers build. Read at once, but not drawn while `waiting` for what is above it, and
+// drawn afresh whenever `above`, which says what sets that height, changes.
+export function MergeAndParking({ snapshot, get, waiting = false, above }) {
   const read = useRead(get, '/api/levers/ops', snapshot?.levers?.built?.as_of, "desk can't read merge time and parking.");
+  // Kept out here, as the folds are drawn afresh: which are open.
+  const [open, setOpen] = useState({});
+  const fold = (id) => ({ id, open: !!open[id], turned: (on) => setOpen((o) => (!!o[id] === on ? o : { ...o, [id]: on })) });
   const ops = read?.body;
-  if (read?.error) return <p className="m-0 text-[13px] text-muted-fg" data-ops-error="">Merge time and parking: {read.error}</p>;
+  if (waiting) return null;
+  if (read?.error) return <Afresh by={above}><p className="m-0 text-[13px] text-muted-fg" data-ops-error="">Merge time and parking: {read.error}</p></Afresh>;
   if (!ops || (!ops.merge && !ops.parked)) return null;
   const { merge, parked } = ops;
   return (
-    <section aria-labelledby="mp-h" className="flex flex-col">
+    <Afresh by={above}><section aria-labelledby="mp-h" className="flex flex-col">
       <h2 id="mp-h" className="m-0 flex items-baseline gap-3 text-[17px] leading-6 font-semibold tracking-tight">Merge time and parking<span className="text-[13px] font-normal text-muted-fg">all repos</span></h2>
       {merge && (
-        <Fold id="merge" title="Merge time by stage" line={merge.line}>
+        <Fold {...fold('merge')} title="Merge time by stage" line={merge.line}>
           <table className="w-full border-collapse text-[13px]">
             <thead><tr className="border-b border-border"><th scope="col" className={`${FOLD_TH} text-left`}>Repo</th><th scope="col" className={`${FOLD_TH} text-right`}>Merged PRs</th>
               {merge.stages.map((s) => <th key={s.key} scope="col" className={`${FOLD_TH} text-right`}>{s.label}</th>)}</tr></thead>
@@ -175,7 +180,7 @@ export function MergeAndParking({ snapshot, get }) {
         </Fold>
       )}
       {parked && (
-        <Fold id="parked" title="Time parked by cause" line={parked.line}>
+        <Fold {...fold('parked')} title="Time parked by cause" line={parked.line}>
           <table className="w-full border-collapse text-[13px]">
             <thead><tr className="border-b border-border"><th scope="col" className={`${FOLD_TH} text-left`}>Cause</th><th scope="col" className={`${FOLD_TH} text-right`}>Hours</th><th scope="col" className={`${FOLD_TH} text-right`}>Tickets</th></tr></thead>
             {parked.weeks.map((w) => (
@@ -192,11 +197,12 @@ export function MergeAndParking({ snapshot, get }) {
           </table>
         </Fold>
       )}
-    </section>
+    </section></Afresh>
   );
 }
 
-export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }) {
+// `sized` is whether the snapshot is in, or known not to be coming (App.jsx).
+export function Repos({ go, snapshot, sized = snapshot != null, routes = {}, get = (u, o) => fetch(u, o) }) {
   // Read again when a repo's summary changes (one `repo` event) or the repos with no batch do, never for
   // a `tickets` event or the machine-wide figures.
   const again = useMoved(snapshot?.repos, JSON.stringify(snapshot?.no_batch ?? null));
@@ -211,8 +217,19 @@ export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }
   const n = repos.length + idle.length + notSetUp.length;
   // Nothing has said which repos there are: neither the read nor a snapshot.
   const unread = !home && !snapshot?.repos;
+  // The totals' second lines and the callout give the page its height, and come from the snapshot and the
+  // repos: nothing is drawn under the totals until both are known, or known not to be coming.
+  // `tried` is whether the repos read has ever ended: one tried again after it failed is null until it does.
+  const tried = useRef(false);
+  tried.current ||= !!read;
+  const drawn = sized && (!unread || tried.current);
   const readyIn = repos.filter((r) => r.ready > 0).length;
   const needs = snapshot?.needs_you?.count ?? sum('needs_you');
+  const runningSub = drawn && m ? [m.cap != null && `cap ${m.cap}`, m.room != null && `room for ${m.room} more`].filter(Boolean).join(' · ') : null;
+  const readySub = drawn && noSlot ? `${noSlot} with no free slot` : null;
+  // What sets where each part under the totals stands, and the columns' widths, until the repos are read: when
+  // it changes they are drawn afresh, never moved. From then on a new answer is taken in place.
+  const says = JSON.stringify(home ? 'read' : [unread, read?.error ?? null, !!(runningSub || readySub), readyIn > 0]);
   // What the search leaves: a repo by its own name, its owner's or one of its batches'.
   const [find, setFind] = useKept('repos-find', '');
   const shown = repos.filter((r) => matches(find, [r.name, fullName(r.slug), ...(r.batches ?? []).map((b) => b.name)]));
@@ -226,52 +243,56 @@ export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }
       <header className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <h1 className={TITLE}>Repos</h1><ResourceStamp className="ml-auto w-auto! max-w-none!" url="/api/repos" />
       </header>
-      <Summary data-totals="" unread={unread} pending={!read} items={[
+      <Summary data-totals="" unread={unread || !drawn} pending={!drawn} items={[
         { id: 'repos', label: n === 1 ? 'Repository' : 'Repositories', value: n },
-        { id: 'running', label: 'Running', value: sum('running'), sub: m ? [m.cap != null && `cap ${m.cap}`, m.room != null && `room for ${m.room} more`].filter(Boolean).join(' · ') : null },
-        { id: 'ready', label: 'Ready', value: sum('ready'), sub: noSlot ? `${noSlot} with no free slot` : null },
+        { id: 'running', label: 'Running', value: sum('running'), sub: runningSub },
+        { id: 'ready', label: 'Ready', value: sum('ready'), sub: readySub },
         { id: 'needs_you', label: 'Needs you', value: needs },
       ]} />
-      {readyIn > 0 && (
-        <Callout tone="plain" data-callout-ready="">
-          <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <b className="font-semibold">{sum('ready')} ready {readyIn === 1 ? 'in one queue' : `across ${readyIn} queues`}</b>
-            <span>Confirm the route and available slots before starting.</span>
-            {routes.inbox && needs > 0 && <TextLink className="ml-auto" onClick={() => go('/inbox')}>Inspect holds<span aria-hidden="true"> →</span></TextLink>}
-          </p>
-        </Callout>
+      {!drawn ? <Hold className="h-24 w-full" /> : (
+        <Afresh by={says} className="flex flex-col gap-4">
+          {readyIn > 0 && (
+            <Callout tone="plain" data-callout-ready="">
+              <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <b className="font-semibold">{sum('ready')} ready {readyIn === 1 ? 'in one queue' : `across ${readyIn} queues`}</b>
+                <span>Confirm the route and available slots before starting.</span>
+                {routes.inbox && needs > 0 && <TextLink className="ml-auto" onClick={() => go('/inbox')}>Inspect holds<span aria-hidden="true"> →</span></TextLink>}
+              </p>
+            </Callout>
+          )}
+          {read?.error && <p role="alert" className="m-0 rounded-lg border border-fail-bd bg-fail-bg px-4 py-2 text-[13px]">{read.error}{snapshot?.repos ? ' The table shows the last snapshot.' : ''}</p>}
+          <div className="mt-2 flex items-center gap-2.5">
+            <Search label="Search repositories" value={find} onChange={setFind} />
+            {!unread && <Results n={results} />}
+          </div>
+          {unread ? null : n > 0 && !results ? <NoMatches clear={() => setFind('')} /> : (
+            <div className={TABLE_BOX}>
+              <table className={TABLE} {...hover}>
+                <thead>
+                  <tr>{COLS.map((c) => <th key={c} scope="col" aria-sort={c === 'Needs you' ? 'descending' : undefined} className={TH}>{c}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {shown.flatMap((r) => [<RepoRow key={r.id} r={r} go={go} routes={routes} />, ...(r.error ? [] : (r.batches ?? []).map((b) => <BatchRow key={b.id} b={b} go={go} />))])}
+                  {shownIdle.map((name) => (
+                    <tr key={`idle ${name}`} data-repo={name} className="text-muted-fg">
+                      <td className={TD}>{name}</td><td colSpan={COLS.length - 1} className={TD}>no batch yet</td>
+                    </tr>
+                  ))}
+                  {shownUnset.map((x) => (
+                    <tr key={`unset ${x.slug}`} data-repo={x.slug} className="text-muted-fg">
+                      <td className={TD}><Name r={x} /></td>
+                      <td className={TD} data-cell="last-pass" title="Its desk config is missing. Run /desk-setup in it to finish.">◌ not set up</td>
+                      <td colSpan={COLS.length - 2} />
+                    </tr>
+                  ))}
+                  {n === 0 && <tr><td colSpan={COLS.length} className={`${TD} text-center text-muted-fg`}>No repos set up yet. Run /desk-setup in a repo to add it.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Afresh>
       )}
-      {read?.error && <p role="alert" className="m-0 rounded-lg border border-fail-bd bg-fail-bg px-4 py-2 text-[13px]">{read.error}{snapshot?.repos ? ' The table shows the last snapshot.' : ''}</p>}
-      <div className="mt-2 flex items-center gap-2.5">
-        <Search label="Search repositories" value={find} onChange={setFind} />
-        {!unread && <Results n={results} />}
-      </div>
-      {unread ? !read && <Hold className="h-24 w-full" /> : n > 0 && !results ? <NoMatches clear={() => setFind('')} /> : (
-        <div className={TABLE_BOX}>
-          <table className={TABLE} {...hover}>
-            <thead>
-              <tr>{COLS.map((c) => <th key={c} scope="col" aria-sort={c === 'Needs you' ? 'descending' : undefined} className={TH}>{c}</th>)}</tr>
-            </thead>
-            <tbody>
-              {shown.flatMap((r) => [<RepoRow key={r.id} r={r} go={go} routes={routes} />, ...(r.error ? [] : (r.batches ?? []).map((b) => <BatchRow key={b.id} b={b} go={go} />))])}
-              {shownIdle.map((name) => (
-                <tr key={`idle ${name}`} data-repo={name} className="text-muted-fg">
-                  <td className={TD}>{name}</td><td colSpan={COLS.length - 1} className={TD}>no batch yet</td>
-                </tr>
-              ))}
-              {shownUnset.map((x) => (
-                <tr key={`unset ${x.slug}`} data-repo={x.slug} className="text-muted-fg">
-                  <td className={TD}><Name r={x} /></td>
-                  <td className={TD} data-cell="last-pass" title="Its desk config is missing. Run /desk-setup in it to finish.">◌ not set up</td>
-                  <td colSpan={COLS.length - 2} />
-                </tr>
-              ))}
-              {n === 0 && <tr><td colSpan={COLS.length} className={`${TD} text-center text-muted-fg`}>No repos set up yet. Run /desk-setup in a repo to add it.</td></tr>}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <MergeAndParking snapshot={snapshot} get={get} />
+      <MergeAndParking snapshot={snapshot} get={get} waiting={!drawn || !tried.current} above={says} />
     </div>
   );
 }

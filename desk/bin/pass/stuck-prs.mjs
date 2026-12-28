@@ -7,7 +7,8 @@
 // its recorded one, else the one open PR whose title or head branch names it, on its branch where it has
 // one) and reads it; one in conflict or red is recorded done on it (batch-state.mjs doneOnPr), as
 // queue.mjs finish and a hand handback record one, so that step lists it and the same pass's fix tries
-// take it (adoptOwnPr). A park is cleared with it, its question kept on needs-you. A triaged ticket
+// take it (adoptOwnPr). A park is cleared with it, its question kept on needs-you until that PR merges
+// (keptPark). A triaged ticket
 // handed to a worker at Stage 4b or later whose own PR is green with a clean verdict at its head is
 // recorded done on it too, so it reaches the merge without a worker slot (routeOf, readyToMerge).
 //
@@ -35,6 +36,7 @@ import {
 import { heldByPromotion } from '../base-fix.mjs';
 import { priorityOf } from '../candidates.mjs';
 import { repoConfigValues } from '../desk-env.mjs';
+import { draftWaits } from '../draft-hold.mjs';
 import {
   prInConflict,
   stageSevenConflictPark,
@@ -205,6 +207,18 @@ export function* adoptOwnPr(t, s, read) {
     ask };
 }
 
+// Ask `a` as the reconcile step reads it. A park's question kept by adoptOwnPr is `always`: the step closes
+// it once its PR merges whatever the config says. One raised before its PR was kept in `until` takes the PR
+// its text names, given to `record(a, until)`. Any other ask is returned as it is.
+const KEPT_ASK = /^\S+ was (?:parked on|requeued after its park) ".*" when the pass recorded it done on its PR (#\d+) .*: (?:answer|give) it here if it still stands$/;
+export function keptPark(a, record = () => {}) {
+  const pr = KEPT_ASK.exec(String(a?.text ?? ''))?.[1];
+  if (!pr) return a;
+  if (a.until?.length) return { ...a, always: true };
+  record(a, [pr]);
+  return { ...a, until: [pr], always: true };
+}
+
 // The head of each PR the pass read (noteCleanAt) that has a clean review verdict at it, by PR number.
 const CLEAN_AT = new Map();
 // Notes whether PR #n's view `v` (gh pr view, with its reviews) has `handle`'s verdict clean at its head
@@ -231,8 +245,9 @@ function readyToMerge(st, n, s) {
 // `stuck-pr:<KEY>`, naming the PR, its state and its last fix try: where its tracker priority (its triage
 // record's `priority`) is one of the two highest of §4 Priority (P0 and P1 where it lists those; Jira's
 // Highest and High where it lists none), or whatever its priority where a person or session holds it, so
-// no fix try reaches it until they let it go. done records nothing: the item goes once the PR reads clean
-// and green, or a fix try is under way.
+// no fix try reaches it until they let it go. A draft the person holds until another PR merges is not
+// listed while it waits (draft-hold.mjs draftWaits). done records nothing: the item goes once the PR reads
+// clean and green, or a fix try is under way.
 const URGENT_RANKS = 2;
 const orderIn = (r) => { try { return priorityOf(repoConfigValues(r.slug, 'jira-priority')).order; } catch { return priorityOf([]).order; } };
 const urgent = (rec, order) => priorityRank(rec, order) < Math.min(URGENT_RANKS, order.length);
@@ -251,7 +266,7 @@ function lastTry(t) {
 // `orderOf(batch)` its repo's §4 Priority values in lower case, highest first (candidates.mjs priorityOf).
 export const stuckPrItems = (batches, triageOf, now = Date.now(), orderOf = orderIn) => batches.filter((b) => !b.error && b.q).flatMap((r) => Object.values(r.q.tickets ?? {}).flatMap((t) => {
   const st = stuckStatusOf(t), since = Date.parse(st?.red_since ?? '');
-  if ((t.merged_at && t.state === 'done') || st?.state !== 'OPEN' || !(now - since >= STUCK_MS) || tryUnderWay(t)) return [];
+  if ((t.merged_at && t.state === 'done') || st?.state !== 'OPEN' || !(now - since >= STUCK_MS) || tryUnderWay(t) || draftWaits(t)) return [];
   // Red only on what the batch's promotion PR has in hand, it waits on that PR's check try or its one item.
   if (!prInConflict(st) && heldByPromotion(r.q, t, evaluateGate(st.checks ?? [], { required: r.ctx?.required ?? [], advisory: r.ctx?.advisory ?? [] }).failing.map((f) => f.name))) return [];
   const rec = triageOf(r, t.key);

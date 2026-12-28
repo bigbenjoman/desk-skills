@@ -184,7 +184,7 @@ export function recordOutside({ repo, pr, sha, ticket = null, read = ghMerged, p
 // otherMerger reads it. Claims and failures are not outcomes. GitHub names repos in any case, so the
 // repo matches whatever its case.
 export function latest(events, { repo, pr }) {
-  const mine = events.filter((e) => String(e.repo).toLowerCase() === String(repo).toLowerCase() && String(e.pr) === String(pr));
+  const mine = events.filter((e) => E.sameRepo(e.repo, repo) && String(e.pr) === String(pr));
   const merged = mine.findLast((e) => e.event === 'merged');
   if (merged) return merged;
   const i = mine.findLastIndex((e) => e.event === 'armed');

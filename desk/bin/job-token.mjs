@@ -46,7 +46,7 @@ function take(pid, worktree, suite, { timeout = Infinity, as = 'run.sh', report 
     const p = poolOf('slot', 'job', capacities(E));
     const r = acquire({ kind: 'slot', key: 'job', units: 1, ttl: TTL_S, label: `job ${suite} in ${tilde(worktree)}`, pid, wait: timeout,
       queue: { worktree, cmd: suite, express: false } }, {
-      env: E, mode: 'on', caps: () => capacities(E), poll: POLL_MS,
+      env: E, mode: 'on', caps: capacities, poll: POLL_MS,
       onWait: (why, at) => {
         if (record && !waited) TR.queueWait({ cls: 'light', pool: 'job', pid, cmd: suite, worktree, report, startsOf: (pids) => ledgerStarts(pids, E.psRows) });
         waited = true;

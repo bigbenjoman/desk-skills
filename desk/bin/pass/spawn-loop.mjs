@@ -23,6 +23,7 @@
 //   resume     t is a killed worker waiting to resume, and `handoff` a session handed off to its next stage
 //   pool       why a killed worker's session may not resume on the account it started on (pass/start-local.mjs
 //              resumePool), or null
+//   routesHeld whether any route is held (pass/route-holds-run.mjs anyHeld), so each start asks about its own
 //   dbDown     a worktree setup earlier this pass found the local database down
 //   dbUp       the database health check answered on this pass
 //   fetchLimit the seconds a worktree setup's git fetch is given
@@ -39,6 +40,8 @@
 //              session from its pushed branch, or null (the §3b row off, or neither)
 //
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
+//   pilot-gate {key}     -> what the model pilot's gate says of a ticket with `pilot: { activity }` set
+//                           (model-router-pilot.mjs pilotStart, with no launcher, so a simulation)
 //   file-budget {key}    -> true where a file it names is at its per-file budget, counting the tickets
 //                           running now, those started earlier this pass included (pass.mjs collidesWithRunning)
 //   fix-try-stale {key}  -> true where its fix try ended with no worker (pass.mjs fixTryStale)
@@ -54,6 +57,8 @@
 //                           job dropped; { ok: false, why } where the upload queue could not be read
 //   read-repos {}        -> the read-only repos that could not be refreshed, once a pass: [{ repo, why }]
 //   login {key}          -> the login a new session starts on (pass.mjs repoLogin; `checkpoint`: start-login.mjs checkpointPick), or null; a cloud one too
+//   route-held {key, pick} -> why the route a local start would take is held (route-holds-run.mjs candidateHeld;
+//                           no `pick`: a resume, on its session's own), or null
 //   take-slot {key}      one of the pass's local slots is taken
 //   take-cloud-slot {key} one of the pass's cloud sessions is taken
 //   setup {key}          -> the worktree setup: { wt, kept, renamed, hung } where origin was found hung
@@ -97,6 +102,10 @@ export function shippedDone(key, shipped) {
     line: `${key}: ${how}, outside its worker: recorded done, no worker spawned` };
 }
 
+// Why a ticket on the model pilot is held, from the gate's answer (model-router-pilot.mjs pilotStart), or none.
+const pilotLine = (key, gate) => `the model pilot started nothing and spent nothing: ${gate?.admitted ? `its gate would admit ${gate.route}, but desk cannot start a pilot yet`
+  : gate?.refusal ? `${gate.refusal.why} (${gate.refusal.type})` : 'its gate gave no answer'}. To work it as usual: queue.mjs set ${key} pilot=null, then queue.mjs requeue ${key}`;
+
 export function* decideSpawn(s) {
   const { t } = s;
   const key = t.key;
@@ -107,6 +116,9 @@ export function* decideSpawn(s) {
   if (t.fix && !t.fix.finished && (t.fix.escalate === 'fable' || t.fix.model != null)) {
     return yield { type: 'park-ask', key, line: 'Prohibited worker escalation. Keep the attempt for review.' };
   }
+  // A ticket asked onto the model pilot starts nothing here, on the pilot's route or on its ordinary one:
+  // the gate is only asked what it would say, and no live start of a pilot exists.
+  if (t.pilot != null) return yield { type: 'park-ask', key, act: 'requeue', line: pilotLine(key, yield { type: 'pilot-gate', key }) };
   // A resume asked of a Codex build (codex-attempt.mjs) waits with its reason, before any slot, login or
   // setup: a Codex session cannot be resumed, and neither another Codex build nor a Claude worker may
   // start on its worktree. One with a checkpoint (checkpoint.mjs) goes on to a new session from it, which
@@ -264,6 +276,9 @@ export function* decideSpawn(s) {
   const fixing = !!(t.fix && !t.fix.finished);
   const pick = s.resume && !checkpoint ? null : yield { type: 'login', key, task: !!s.handoff || fixing, codexFix: !s.handoff && codexFixUp(t), ...(checkpoint ? { checkpoint } : {}) };
   if ((!s.resume || checkpoint) && !pick) return yield { ...skip, why: 'no login could start a new session' };
+  // Held without taking a slot, or setting up a worktree: a ticket on another route may start in its place.
+  const routeHeld = s.routesHeld && !cloud ? yield { type: 'route-held', key, pick } : null;
+  if (routeHeld) return yield { ...skip, why: routeHeld };
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it
   // once spawn-worker.sh has started the worker. A place 'local' ends its cloud eligibility

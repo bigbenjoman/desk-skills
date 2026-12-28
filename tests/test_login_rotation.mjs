@@ -115,6 +115,8 @@ mkdirSync(dirname(QF), { recursive: true });
 let floor = 47100;
 const row = (k) => JSON.parse(readFileSync(QF, 'utf8')).tickets[k];
 const calls = (k) => (existsSync(CALLS) ? readFileSync(CALLS, 'utf8').trim().split('\n').filter((l) => l.startsWith(`${k}|`)) : []);
+// What each of `k`'s calls was: `preflight`, or the session id a spawn started.
+const did = (k) => calls(k).map((l) => l.split('|')[1]).join(' ');
 const auths = () => (existsSync(AUTHS) ? readFileSync(AUTHS, 'utf8').trim().split('\n').filter(Boolean) : []);
 const event = (five, week) => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: {
   five_hour: { utilization: five / 100, resetsAt: Math.round(Date.now() / 1000) + 3600 }, seven_day: { utilization: week / 100, resetsAt: Math.round(Date.now() / 1000) + 86400 } } } });
@@ -228,7 +230,7 @@ pass(env);
 t('AC6 after it the next new worker starts on c', `${row('Y-2').state} ${on('Y-2')} ${loginArg(calls('Y-2').at(-1))}`, `running c ${dirOf('c')}`);
 t('AC6 and the running one is left on b', on('Y-1'), 'b');
 
-// A session after a handoff is new, so it starts on the repo's subscription.
+// A session after a handoff is new, but its ticket is not: it starts on the subscription the ticket started on.
 const HANDED = { 'H-1': { key: 'H-1', state: 'triaged', open_questions: 0, handoff: 'pending', handoff_stage: '4b', session_id: 'old', branch: 'fix/H-1', worktree: join(W, 'wt', 'H-1'), login: { name: 'default', config_dir: null } } };
 spawnSync('git', ['init', '-q', '-b', 'fix/H-1', join(W, 'wt', 'H-1')], { env: gitEnv });
 spawnSync('git', ['-C', join(W, 'wt', 'H-1'), 'commit', '-q', '--allow-empty', '-m', 'init'], { env: gitEnv });
@@ -236,13 +238,14 @@ env = world([['default', 'unused', 10, 10], ['b', 'default', 90, 90]], HANDED);
 mkdirSync(join(state, 'handoffs'), { recursive: true });
 writeFileSync(join(state, 'handoffs', 'H-1.json'), JSON.stringify({ ticket: 'H-1', stage: '4b', criteria: ['x'], lane: 'A', verification: [], review: [], evidence: [] }));
 pass(env);
-t('a session after a handoff starts on the repo\'s subscription', `${row('H-1').state} ${on('H-1')}`, 'running b');
+t('DS-2051 AC1 a session after a handoff stays on its ticket\'s login once the default is another', `${row('H-1').state} ${on('H-1')} ${loginArg(calls('H-1').at(-1))}`, 'running default unset');
 
-// AC7: the repo's subscription at its limit, another with room: one preflight learns it, then nothing.
+// AC7: the repo's subscription at its limit, another with room: Y-1's preflight learns it, then nothing.
+// Y-2's preflight overlaps Y-1's, and its start is dropped before it spawns.
 env = world([['b', 'default', 10, 10], ['c', 'unused', 90, 90]], TWO);
 atLimit(dirOf('b'));
 out = pass(env);
-t('AC7 the refused ticket keeps its place, and nothing else spawns or preflights', `${row('Y-1').state} ${row('Y-2').state} ${calls('Y-1').length} ${calls('Y-2').length}`, 'triaged triaged 1 0');
+t('AC7 the refused ticket keeps its place, and nothing spawns, a start overlapping it included', [row('Y-1').state, row('Y-2').state, did('Y-1'), did('Y-2')], ['triaged', 'triaged', 'preflight', 'preflight']);
 t('AC7 the hold is recorded with the reset time', JSON.stringify([batchOf().usage_hold?.preflight, batchOf().usage_hold?.resets_at]), JSON.stringify(['Y-1', RESET]));
 // The hold met at the preflight, against a reading of 10% used: the record shows the two apart.
 const heldUsage = () => { const { reading_age_s: age, ...rest } = decided().usage; return [rest, age >= 0 && age < 600]; };
@@ -252,7 +255,7 @@ t('AC7 nothing went to the other subscription', readFileSync(CALLS, 'utf8').incl
 t('AC7 the report says the batch holds', out.includes('Y-1: its preflight was refused at the 5-hour usage limit — not failed, and nothing else spawns until the limit lifts'), true);
 t('issue-1490 AC4 with no fallback the refused preflight is reported once', out.split('Y-1: its preflight was refused at the 5-hour usage limit').length - 1, 1);
 out = pass(env);
-t('AC7 a pass later it starts and preflights nothing', `${calls('Y-1').length} ${calls('Y-2').length} ${row('Y-1').state} ${row('Y-2').state}`, '1 0 triaged triaged');
+t('AC7 a pass later it starts and preflights nothing', [did('Y-1'), did('Y-2'), row('Y-1').state, row('Y-2').state], ['preflight', 'preflight', 'triaged', 'triaged']);
 t('AC7 and the hold reads with its reset', out.includes(`the 5-hour usage limit until ${resetText(RESET)} holds every spawn and resume`), true);
 t('DS-1829 AC1 a later pass held by the stored hold records it too', heldUsage(), USED_10);
 t('DS-1829 AC2 and what the fallback order decided: none, as it is off', decided().fallback, { decision: 'none', skipped: [] });
@@ -445,7 +448,7 @@ t('AC14 a pass under its own config folder resumes a worker with no record on it
 env = world([['default', 'default', 50, 50]], TWO);
 atLimit(DEF);
 out = pass(env);
-t('AC14 one login at its limit: the batch holds on the preflight', JSON.stringify([batchOf().usage_hold?.preflight, batchOf().usage_hold?.resets_at, calls('Y-2').length]), JSON.stringify(['Y-1', RESET, 0]));
+t('AC14 one login at its limit: the batch holds on the preflight', [batchOf().usage_hold?.preflight, batchOf().usage_hold?.resets_at, did('Y-1'), did('Y-2')], ['Y-1', RESET, 'preflight', 'preflight']);
 
 // ---- the pass's own model calls: the decider and epic planning ------------------------------------
 // Each runs on the repo's subscription, never on a login with more room; at its limit the decider waits

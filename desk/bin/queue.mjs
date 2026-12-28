@@ -21,6 +21,7 @@ import {
   blockerHold,
   capacityHold,
   capacityText,
+  chainBehind,
   checksRerun,
   childDone,
   crashShowsPerson,
@@ -30,6 +31,7 @@ import {
   failedWhy,
   heldBehindOf,
   holdsAmong,
+  holdsKept,
   isHeld,
   keyPattern,
   labelPark,
@@ -43,6 +45,7 @@ import {
   ownPr,
   parkKind,
   passRuns,
+  personHeld,
   personInputPark,
   personStepPark,
   planPark,
@@ -98,7 +101,6 @@ import {
   loginOf,
   projectsDirs,
   readRegistry,
-  workerLoginDir,
 } from './claude-logins.mjs';
 import {
   CLEARS_WHEN_FORMS,
@@ -142,6 +144,7 @@ import {
   concurrencyLimits,
   configValue,
   configValues,
+  configuredRepos,
   deskHome,
   ghRepo,
   githubHandle,
@@ -149,6 +152,7 @@ import {
   memStatusLine,
   permission,
   permissionKey,
+  permissionOrUnset,
   personInputLabels,
   personStepLabels,
   queueFile,
@@ -157,6 +161,8 @@ import {
   repoSlug,
   repoStateOf,
   rotateRound,
+  rowLoginDir,
+  sameRepo,
   sessionDefaultMode,
   skillsDir,
   stateDir,
@@ -183,6 +189,14 @@ import {
   tryLockFile,
   unlock,
 } from './dir-lock.mjs';
+import {
+  MERGED_FORM,
+  heldDraft,
+  holdLoops,
+  parseMerged,
+  refOf,
+  tapDue,
+} from './draft-hold.mjs';
 import { fixClass } from './failure-class.mjs';
 import {
   addFindings,
@@ -230,6 +244,7 @@ import {
   moveText,
   writeMoveHandoff,
 } from './move-handoff.mjs';
+import { takeOut } from './moved-out.mjs';
 import {
   sessionProcs,
   startNeverCame,
@@ -317,10 +332,7 @@ import {
   ownedIds,
   spineMerger,
 } from './spine-check.mjs';
-import {
-  shownOf,
-  tapWaiting,
-} from './standing.mjs';
+import { shownOf } from './standing.mjs';
 import {
   logMarkersOf,
   recordSessionStop,
@@ -409,12 +421,29 @@ const QUEUE = queueFile();
 // (pass/parks.mjs decideUntilHolds). Nobody is asked: desk-q shows it waiting, `held: <reason>`. A ticket
 // already held this way is held again on the new condition and reason. A repo with no batch folder here
 // would never be counted, so it is refused.
-const HOLD_UNTIL_USAGE = `queue.mjs hold <TICKET> --until "<condition>" --reason "<why>", the condition ${UNTIL_FORMS}`;
+const HOLD_UNTIL_USAGE = `queue.mjs hold <TICKET> --until "<condition>" --reason "<why>", the condition ${UNTIL_FORMS}, or on a PR you put back to draft, ${MERGED_FORM}`;
+// The same command on a done ticket whose PR the person put back to draft, the condition `<owner/name>#<n>
+// merged`: the hold is kept on the ticket (draft-hold.mjs `draft_hold`), and each pass reads that PR.
+function holdDraft(q, key, ref, reason) {
+  const t = ticket(q, key), here = hereRepo(), n = prStatusOf(t)?.pr;
+  const nothing = 'Nothing was changed';
+  if (!heldDraft(t)) throw new Error(`hold --until "${refOf(ref)} merged" holds only a PR you put back to draft, and ${key} has ${n == null ? 'no PR a pass has read' : `PR #${n}, which the last pass did not read as one`}: put it back to draft (gh pr ready <n> --undo), and hold it once a pass has read it. ${nothing}`);
+  const repo = [here, ...configuredRepos(undefined, { tolerant: true }).map((r) => r.ghRepo)].find((x) => x && sameRepo(x, ref.repo));
+  if (!repo) throw new Error(`hold --until: ${ref.repo} has no desk config on this computer, so no pass could be sure to read its PRs: name a PR of a configured repo. ${nothing}`);
+  const to = { repo, n: ref.n };
+  if (holdLoops(q.tickets, key, to, here)) throw new Error(`hold --until: ${refOf(to)} is ${key}'s own PR, or is held until it merges, so neither would ever be released. ${nothing}`);
+  t.draft_hold = { pr: n, ...to, reason, at: new Date().toISOString() };
+  t.updated_at = t.draft_hold.at;
+  save(q);
+  console.log(`${key}: PR #${n} held in draft until ${refOf(to)} merges: ${reason}. ${permissionOrUnset('standing-undraft') === 'yes' ? 'The next pass after that takes it on, and it leaves draft once its checks and review allow' : 'It then comes back to you to undraft, as config §3 standing-undraft is not yes'}. To end the hold sooner, undraft the PR, or queue.mjs set ${key} draft_hold=null puts it back on your list`);
+}
 function holdUntil(q, args) {
   const flag = (f) => { const i = args.indexOf(f); return i >= 0 ? String(args[i + 1] ?? '').trim() : ''; };
   const rest = args.filter((a, i) => !['--until', '--reason'].includes(a) && !['--until', '--reason'].includes(args[i - 1]));
   const [key] = rest, until = flag('--until'), reason = flag('--reason').replace(/\s+/g, ' ');
   if (!key || rest.length !== 1 || !until || !reason) throw new Error(`usage: ${HOLD_UNTIL_USAGE}`);
+  const merged = parseMerged(until);
+  if (merged) { holdDraft(q, key, merged, reason); return; }
   const p = parseUntil(until);
   if (!p.ok) throw new Error(`hold --until: ${p.why}. Nothing was changed`);
   const repoDir = p.cond.kind === 'running' ? join(deskHome(), 'repos', p.cond.slug) : null;
@@ -882,7 +911,7 @@ function openPrRefusal(t, key, pr) {
 function movedHandoff(t, key, wip) {
   const wt = t.worktree ?? join(worktreesDir(), key);
   const logged = logStage(join(stateDir(), 'logs', `${key}.log`))?.stage ?? t.stage ?? null;
-  const from = loginOf(t.login ? t.login.config_dir : workerLoginDir(stateDir(), key, process.env.CLAUDE_CONFIG_DIR ?? null));
+  const from = loginOf(rowLoginDir(stateDir(), t, process.env.CLAUDE_CONFIG_DIR ?? null));
   const rec = { at: new Date().toISOString(), from: from.name, stage: logged == null ? null : String(logged).split('/')[0], wip: wip.sha ?? null, handoff: false, why: null };
   if (t.fix && !t.fix.finished) return { ...rec, why: 'an unfinished fix try, whose next worker takes the same try over' };
   const r = writeMoveHandoff(stateDir(), { key, session: t.session_id, loginDir: from.dir, stage: logged, from: from.name, wip, files: commitFiles(wt, wip.sha) });
@@ -1527,12 +1556,14 @@ const otherRunning = () => otherRunningBatches(repoSlug(), QUEUE, () => baseOf({
 // The worktree `wt`: removed with its local branch when `held` finds no work in it. `held` gets its
 // uncommitted or untracked paths (`dirty`), its `branch` (`HEAD` when detached) and a `lines` reader of
 // git output in it, and returns what it holds. -> the path removed, or null when there is none. Throws
-// `refusal(holds)`, removing nothing, when it holds work or git cannot read it.
-function removeWorktree(wt, held, refusal) {
+// `refusal(holds)`, removing nothing, when it holds work or git cannot read it. With `look`, one that
+// holds no work is left there.
+function removeWorktree(wt, held, refusal, look = false) {
   const read = worktreeHolds(wt, held);
   if (!read) return null;
   const { holds, branch } = read;
   if (holds.length) throw new Error(refusal(holds));
+  if (look) return wt;
   execFileSync('git', ['-C', repoRoot(), 'worktree', 'remove', '--force', wt], { stdio: ['ignore', 'pipe', 'pipe'] });
   if (branch !== 'HEAD') { try { execFileSync('git', ['-C', repoRoot(), 'branch', '-D', branch], { stdio: ['ignore', 'pipe', 'pipe'] }); } catch { /* already gone */ } }
   return wt;
@@ -1554,8 +1585,8 @@ function worktreeHolds(wt, held) {
 
 // The worktree a worker of `key` was given, cut from `cut`: removed with its local branch when it holds
 // no work of its own, so the next worker's is cut from its new base. -> the path removed, or null when
-// there is none. Throws, removing nothing, when it holds work.
-function dropStaleWorktree(key, cut) {
+// there is none. Throws, removing nothing, when it holds work. With `look` nothing is removed either way.
+function dropStaleWorktree(key, cut, { look = false } = {}) {
   const wt = join(worktreesDir(), key);
   return removeWorktree(wt, ({ dirty, branch, lines }) => {
     const holds = dirty.length ? ['uncommitted changes or untracked files'] : [];
@@ -1565,7 +1596,7 @@ function dropStaleWorktree(key, cut) {
       try { lines('show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`); holds.push(`its branch ${branch} pushed to origin`); } catch { /* not pushed */ }
     }
     return holds;
-  }, (holds) => `${key}'s worktree ${wt} holds work cut from ${cut} (${holds.join(', ')}), which a worker on another base would start from: move that work by hand or discard it, remove the worktree, then move ${key} again. Nothing was moved`);
+  }, (holds) => `${key}'s worktree ${wt} holds work cut from ${cut} (${holds.join(', ')}), which a worker on another base would start from: move that work by hand or discard it, remove the worktree, then move ${key} again. Nothing was moved`, look);
 }
 
 // The worktree a dropped ticket `t` was given: removed with its local branch when nothing in it is
@@ -1679,6 +1710,47 @@ function carryAnswers(key, to) {
   }
 }
 
+// Why ticket `t`, held behind one that moves, cannot go with it, or null when it may: only one no worker
+// has started, held by nothing but its blockers or its own triage, goes.
+function staysBehind(t) {
+  if (t.state === 'running') return 'it is running: stop its worker first';
+  if (t.result?.pr != null) {
+    const foreign = notDeskPr(t, verdictLogins());
+    return foreign ? `its ${foreign}` : `it has PR #${t.result.pr}, so its work has started here`;
+  }
+  if (FINISHED.includes(t.state)) return `it is ${t.state}`;
+  const person = personHeld(t);
+  if (person) return `it is ${person}`;
+  if (unfinishedPark(t) || (t.state === 'parked' && !holdsKept(t) && !triagePark(t))) return `it is parked: ${t.park?.question ?? '?'}`;
+  return t.spawned_at || t.session_id ? 'a worker has already started it' : null;
+}
+
+// The blockers in no batch that `key` and the tickets held behind it wait on, whose code has landed on the
+// base of the batch that `to` (or `--base`, its `branch`) names, as that batch's pass would read them
+// (pass/parks.mjs outsideLanded): a move there leaves their hold behind. -> a Set of `<ticket> <blocker>`.
+// Where the wait graph keeps some holds past that (§3b wait-graph-dead-roots on), they are left to that pass.
+async function landedThere([key, to, branch]) {
+  const out = new Set();
+  const q = readQueue(QUEUE);
+  const base = to === '--base' ? branch : otherRunning().find((b) => (b.name ?? 'standing') === (/^standing$/i.test(to) ? 'standing' : to))?.base;
+  const { DEAD_ROOTS_ROW, deadRootsMode } = await import('./wait-graph.mjs');
+  if (!base || !Object.hasOwn(q.tickets, key) || deadRootsMode(configValue(DEAD_ROOTS_ROW)) === 'on') return out;
+  const { blockerTruth, readThrough } = await import('./intake.mjs');
+  const { outsideLanded } = await import('./pass/parks.mjs');
+  readThrough(asPass);
+  const truths = new Map();
+  for (const k of [key, ...chainBehind(q.tickets, key)]) {
+    let rec = null;
+    try { rec = readTriage(stateDir(), k); } catch { /* transfer refuses it */ }
+    for (const b of Array.isArray(rec?.blockers) ? rec.blockers : []) {
+      if (!blockersOf(q.tickets[k]).includes(b?.key) || Object.hasOwn(q.tickets, b.key)) continue;
+      if (!truths.has(b.key)) truths.set(b.key, blockerTruth(b.key, base, baseOf({})));
+      if (outsideLanded(b, truths.get(b.key))) out.add(`${k} ${b.key}`);
+    }
+  }
+  return out;
+}
+
 // Move `key` from this queue `q` (whose lock is held) to the running batch `to` (`standing` for the
 // standing batch), under that batch's queue lock too. It joins from this batch's triage record with its
 // answers, held behind its blockers there, the unfinished tickets it collides with and the holds it had
@@ -1695,10 +1767,12 @@ function carryAnswers(key, to) {
 // batch then hold its merge (merge_order) and those in no batch hold it until Done and landed there
 // (merge_after), as the merge holds of a built ticket do.
 // A ticket held for capacity goes with that hold, so only its release starts it there too.
-function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = false, retarget = false } = {}) {
-  const held = capacityHold(ticket(q, key)) ? q.tickets[key].park : null;
-  // The blockers a hold until release kept are read as the holds they are.
-  const t = held?.until_release ? { ...q.tickets[key], held_by: held.held_by ?? null, held_outside: held.held_outside ?? null } : ticket(q, key);
+// With `chain`, the tickets held behind it, directly or through one another, go with it in the same write,
+// in their order here and with every hold, merge order and collision between them; one that cannot go
+// (staysBehind, or as for `key` itself) refuses the whole move. Without it, any held behind it refuses the
+// move. `landed` (landedThere) names the blockers already on that base, whose holds stay behind.
+function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = false, retarget = false, chain = false, landed = new Set() } = {}) {
+  const t = ticket(q, key);
   if (t.state === 'running') throw new Error(`${key} is running: stop its worker first. Nothing was moved`);
   const withPr = t.result?.pr != null && t.pr_status?.state !== 'CLOSED';
   if (withPr && !retarget) throw new Error(`${key} has PR #${t.result.pr} against this batch's base: close it first, or move it with --retarget, which moves the PR onto that batch's base too. Nothing was moved`);
@@ -1706,8 +1780,17 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
     const why = retargetRefusal(t, verdictLogins()) ?? worktreeUnsaved(key, t);
     if (why) throw new Error(`${key} not moved with its PR: ${why}. Nothing was moved`);
   }
-  const behind = Object.values(q.tickets).filter((o) => o.key !== key && [...blockersOf(o), ...behindRelease(o)].includes(key)).map((o) => o.key);
-  if (behind.length) throw new Error(`${behind.join(', ')} ${behind.length === 1 ? 'is' : 'are'} held behind ${key} in this batch: release ${behind.length === 1 ? 'it' : 'them'} first. Nothing was moved`);
+  const behind = chainBehind(q.tickets, key);
+  if (behind.length && !chain) {
+    const direct = behind.filter((k) => [...blockersOf(q.tickets[k]), ...behindRelease(q.tickets[k])].includes(key));
+    throw new Error(`${direct.join(', ')} ${direct.length === 1 ? 'is' : 'are'} held behind ${key} in this batch: release ${direct.length === 1 ? 'it' : 'them'} first, or move them together with --chain. Nothing was moved`);
+  }
+  for (const k of behind) {
+    const why = staysBehind(q.tickets[k]);
+    if (why) throw new Error(`${k}, held behind ${key}, cannot move with it: ${why}. Nothing was moved`);
+  }
+  // Every ticket that moves, in its order here.
+  const moving = Object.keys(q.tickets).filter((k) => k === key || behind.includes(k));
   const name = /^standing$/i.test(to) ? null : to;
   if (name != null && (!SAFE_ID.test(name) || name.includes('..'))) throw new Error(`"${to}" is not a batch name. Nothing was moved`);
   const running = otherRunning();
@@ -1717,30 +1800,119 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
     throw new Error(here ? `${key} is already in ${batchWord({ name })}. Nothing was moved`
       : `${name ? `batch ${name}` : 'the standing batch'} is not running: ${running.length ? `the batches running are ${running.map((b) => `${batchWord(b)} (on ${b.base})`).join(', ')}` : 'no other batch is running'}. Nothing was moved`);
   }
-  const recFile = join(stateDir(), 'triage', `${key}.json`);
-  if (!existsSync(recFile)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first. Nothing was moved`);
-  const r = readTriage(stateDir(), key);
-  const epic = r.epic?.key;
+  const recFile = (k) => join(stateDir(), 'triage', `${k}.json`);
+  const recs = new Map(moving.map((k) => {
+    if (!existsSync(recFile(k))) throw new Error(`no triage record for ${k}: run triage.sh ${k} first. Nothing was moved`);
+    return [k, readTriage(stateDir(), k)];
+  }));
+  const r = recs.get(key);
   // A criterion's owner in this batch's feature plan makes its spec pass on this base, and no other child
   // may. The queue's own owner table is the plan in force: the feature.json draft can name owners that
   // plan-batch never seeded (feature mode off, the spine parked at triage).
   if (mainFirst && ownsSpecsOf(q, t)) {
     throw new Error(`${key} owns the spec of ${ownedIds(q.owners, t.key).join(', ')} in this batch's feature plan, which only this base can make pass: name another owner first. Nothing was moved`);
   }
-  const epicHeld = epic && epic !== name && running.some((b) => b.name === epic);
-  if (epicHeld && !sibling && !(mainFirst && name == null)) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
+  // The epic of moving ticket `k` where its feature batch runs and is not the one it would join, or null.
+  const epicHeld = (k) => { const e = recs.get(k).epic?.key; return e && e !== name && running.some((b) => b.name === e) ? e : null; };
+  for (const k of moving) {
+    if (epicHeld(k) && !sibling && !(mainFirst && name == null)) throw new Error(`${k} is a child of epic ${epicHeld(k)}, whose feature batch ${epicHeld(k)} is running: it joins that batch, never another. Nothing was moved`);
+  }
   lock(`${dest.queue}.lock`);
   const tq = readQueue(dest.queue);
   if (finished(tq)) throw new Error(`${batchWord(dest)} finished meanwhile. Nothing was moved`);
   // Main first lands the ticket on the default branch, so a standing batch on a base of its own is no destination.
   if (mainFirst && baseOf(tq) !== baseOf({})) throw new Error(`${batchWord(dest)} runs on ${baseOf(tq)}, not ${baseOf({})}, so ${key} would not land on ${baseOf({})} first. Nothing was moved`);
-  if (tq.tickets && Object.hasOwn(tq.tickets, key)) throw new Error(`${key} is already in ${batchWord(dest)} (${tq.tickets[key].state}). Nothing was moved`);
   tq.tickets ??= {};
+  for (const k of moving) if (Object.hasOwn(tq.tickets, k)) throw new Error(`${k} is already in ${batchWord(dest)} (${tq.tickets[k].state}). Nothing was moved`);
   if (sibling && !tq.epic) throw new Error(`${batchWord(dest)} names no epic, so it is no sibling epic's batch: move ${key} without --sibling. Nothing was moved`);
   if (sibling && !(Array.isArray(r.blockers) ? r.blockers : []).some((b) => b?.category !== 'done' && Object.hasOwn(tq.tickets, b.key))) {
-    throw new Error(`${batchWord(dest)} holds no open Jira blocker of ${key}, so --sibling does not apply${epicHeld ? `: ${key} is a child of epic ${epic}, whose feature batch ${epic} is running, and joins that batch` : ''}. Nothing was moved`);
+    throw new Error(`${batchWord(dest)} holds no open Jira blocker of ${key}, so --sibling does not apply${epicHeld(key) ? `: ${key} is a child of epic ${epicHeld(key)}, whose feature batch ${epicHeld(key)} is running, and joins that batch` : ''}. Nothing was moved`);
   }
-  // Admitted in memory first, so a refusal from either step leaves the worktree and both queues as they were.
+  // Admitted in memory first, so a refusal from any step leaves the worktrees and both queues as they were.
+  const joined = new Map(moving.map((k) => [k, joinQueue(q, tq, k, recs.get(k), { dest, moving, landed })]));
+  const lead = joined.get(key);
+  if (withPr) {
+    // joinQueue added its outside blockers (and that batch's spine and plan holds) to `holds`.
+    const inBatch = lead.holds.filter((k) => !lead.outside.includes(k));
+    const after = [...new Set([...lead.mergeAfter, ...lead.outside])];
+    const admitted = tq.tickets[key];
+    tq.tickets[key] = {
+      ...t, collides_with: admitted.collides_with, ...(admitted.levers ? { levers: admitted.levers } : {}),
+      held_by: null, held_outside: null, outside_read: null, unpromoted: null, open_blocker_pr: null, freed_from: null, base_move: null,
+      merge_order: inBatch.join('|') || null, merge_after: after.join('|') || null,
+      pr_status: { ...t.pr_status, base: dest.base },
+    };
+    lead.said = `its PR #${t.result.pr} moved from ${t.pr_status.base ?? baseOf(q)} onto ${dest.base}, pinned to head ${String(t.pr_status.head).slice(0, 9)}`
+      + `${inBatch.length ? `; merges only after ${inBatch.join(', ')}` : ''}${after.length ? `; merges only once ${after.join(', ')} ${after.length === 1 ? 'is' : 'are'} Done and landed there` : ''}`;
+  }
+  // What the tickets that move share among themselves goes with them: the files they collide on and the
+  // order that merges them in.
+  for (const k of moving) {
+    for (const f of ['collides_with', 'merge_order']) {
+      const kept = String(q.tickets[k][f] ?? '').split('|').filter((o) => moving.includes(o));
+      if (kept.length) tq.tickets[k][f] = [...new Set([...String(tq.tickets[k][f] ?? '').split('|').filter(Boolean), ...kept])].join('|');
+    }
+  }
+  // A ticket left here merge-ordered behind one that moves (merge_order) no longer orders its merge on a
+  // shared file, which this batch's base no longer shares. One whose Jira blocker it is still merges only
+  // once that lands: Done in Jira and on the base (merge_after), as a blocker in no batch holds it at
+  // plan-batch. Worked out before anything is written, so a triage record that cannot be read refuses the
+  // move whole; takeOut makes the change.
+  const ordered = new Map(moving.map((k) => [k, Object.values(q.tickets).filter((o) => {
+    if (moving.includes(o.key) || !String(o.merge_order ?? '').split('|').includes(k)) return false;
+    const rec = existsSync(recFile(o.key)) ? readTriage(stateDir(), o.key) : null;
+    return (Array.isArray(rec?.blockers) ? rec.blockers : []).some((b) => b?.key === k && b.category !== 'done');
+  }).map((o) => o.key)]));
+  // A moved PR keeps its worktree and branch, which hold its work. Every other worktree is looked at before
+  // any is removed.
+  const fresh = moving.filter((k) => !(withPr && k === key));
+  for (const k of fresh) dropStaleWorktree(k, baseOf(q), { look: true });
+  const removed = new Map(fresh.map((k) => [k, dropStaleWorktree(k, baseOf(q))]));
+  if (withPr) retargetPr(Number(t.result.pr), t.pr_status.head, t.pr_status.base ?? baseOf(q), dest.base);
+  const from = listBatches(repoSlug()).find((b) => resolve(b.queue) === resolve(QUEUE)) ?? { name: q.batch };
+  const at = new Date().toISOString();
+  mkdirSync(join(dest.state, 'triage'), { recursive: true });
+  const epicWaits = q.epic && !moving.includes(q.epic) && planPark(q.tickets[q.epic]);
+  for (const k of moving) {
+    const was = q.tickets[k];
+    // Its triage record goes with it: admit and every pass read a ticket's record from their own batch.
+    copyFileSync(recFile(k), join(dest.state, 'triage', `${k}.json`));
+    carryAnswers(k, dest.state);
+    // So does the record of its last session, whose processes that batch checks before a new writer starts.
+    carryWriter(join(stateDir(), 'workers'), join(dest.state, 'workers'), k);
+    // A pin to this computer is the person's (queue.mjs local), so it goes with the ticket.
+    if (was.location === 'local') Object.assign(tq.tickets[k], { location: 'local', ...(was.pinned ? { pinned: was.pinned } : {}) });
+    // What taking it out of this queue changes here (moved-out.mjs takeOut), kept with the move so that a
+    // read which finds the move cut off makes the same change.
+    const left = { ...(ordered.get(k).length ? { ordered: ordered.get(k) } : {}), ...(epicWaits ? { epic: q.epic, to: batchWord(dest), base: dest.base } : {}) };
+    // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
+    // `main_first` marks a child of a feature batch sent here to land on the default branch first.
+    // `admitted` is when each entry it moves on from was added, which its calls' usage lines name (levers-evaluate.mjs).
+    tq.tickets[k].moved_from = { batch: from.name ?? null, base: baseOf(q), at, admitted: [...(was.moved_from?.admitted ?? []), was.added_at], ...(sibling ? { sibling: true } : {}), ...(mainFirst ? { main_first: true } : {}), ...(Object.keys(left).length ? { left } : {}) };
+  }
+  if (handOver) tq.supervised = true;
+  // In both queues for an instant rather than in neither: after a crash between the writes, the next read
+  // of this queue takes out what moved (moved-out.mjs).
+  writeQueue(dest.queue, tq);
+  for (const k of moving) takeOut(q, k, tq.tickets[k].moved_from);
+  save(q);
+  const words = (k) => {
+    const { said, stays } = joined.get(k);
+    const behindIt = ordered.get(k);
+    return `${said}${stays.length ? ` (its hold on ${stays.join(', ')}, for this batch's files, spine or epic, stays here)` : ''}${behindIt.length ? `; ${behindIt.join(', ')} still ${behindIt.length === 1 ? 'merges' : 'merge'} only once ${k} is Done and landed` : ''}; ${withPr && k === key ? `its fix and review tries run on its branch, its PR now into ${dest.base}` : `its next worker starts on ${dest.base}`}${removed.get(k) ? `. Its worktree ${removed.get(k)}, cut from ${baseOf(q)} with no work of its own, was removed` : ''}`;
+  };
+  return `${key} moved from ${batchWord(from)} to ${batchWord(dest)}: ${words(key)}${behind.map((k) => `. ${k}, held behind it, moved with it: ${words(k)}`).join('')}`;
+}
+
+// Put `key`, moving from queue `q` with the other tickets of `moving`, into queue `tq` of batch `dest` in
+// memory (admitInto), with the holds it has there -> { said, holds, outside, mergeAfter, stays }: admitInto's
+// line, and its holds as below, `stays` those left behind. Throws where one cannot go.
+function joinQueue(q, tq, key, r, { dest, moving, landed }) {
+  const held = capacityHold(q.tickets[key]) ? q.tickets[key].park : null;
+  // The blockers a hold until release kept are read as the holds they are.
+  const t = held?.until_release ? { ...q.tickets[key], held_by: held.held_by ?? null, held_outside: held.held_outside ?? null } : q.tickets[key];
+  // Ticket `k` where that batch holds it, or will once this move is made, else undefined.
+  const at = (k) => (moving.includes(k) ? q : tq).tickets[k];
   // Its merge holds on the person's steps go with it; a blocker in that batch is held behind there instead,
   // unless it is parked there as the person's step (labelPark), which nothing builds: it merges after that.
   // A step parked on a Person-input label makes what its build reads, so it stays a hold, as does one
@@ -1750,10 +1922,10 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
   const own = (k) => (Array.isArray(r.blockers) ? r.blockers : []).find((x) => x?.key === k);
   const builds = (k) => !!own(k) && blockerHold(own(k), r, personStepLabels(), personInputLabels())?.needs === 'build';
   const gate = (k) => !!own(k) && triageGate(own(k), r, personStepLabels(), personInputLabels());
-  const stepThere = (k) => personStepPark(tq.tickets[k]) && !personInputPark(tq.tickets[k]) && !builds(k);
-  const there = (Array.isArray(r.blockers) ? r.blockers : []).filter((b) => b.category !== 'done' && tq.tickets[b.key]).map((b) => b.key);
+  const stepThere = (k) => personStepPark(at(k)) && !personInputPark(at(k)) && !builds(k);
+  const there = (Array.isArray(r.blockers) ? r.blockers : []).filter((b) => b.category !== 'done' && at(b.key)).map((b) => b.key);
   const holds = there.filter((k) => !stepThere(k));
-  const mergeAfter = [...new Set([...String(t.merge_after ?? '').split('|').filter((p) => p && (!tq.tickets[p] || stepThere(p) || (gate(p) && !holds.includes(p)))), ...there.filter(stepThere)])];
+  const mergeAfter = [...new Set([...String(t.merge_after ?? '').split('|').filter((p) => p && (!at(p) || stepThere(p) || (gate(p) && !holds.includes(p)))), ...there.filter(stepThere)])];
   // Its own merge order (merge_order) does not go: that batch's base shares none of this one's files. An
   // entry on a Jira blocker it leaves behind, one triage judged it needs only to merge after (plan-batch's
   // mergeBehind), still holds its merge until that lands: Done in Jira and on the base (merge_after), as at
@@ -1761,7 +1933,7 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
   // not be on that base yet, so it still goes: that batch's pass lifts it once it is. One it is also held
   // behind to start (held_by) is left to the walk below, which keeps that start hold.
   for (const p of String(t.merge_order ?? '').split('|')) {
-    if (p && p !== key && !tq.tickets[p] && own(p) && !blockersOf(t).includes(p) && !mergeAfter.includes(p)) mergeAfter.push(p);
+    if (p && p !== key && !at(p) && own(p) && !blockersOf(t).includes(p) && !mergeAfter.includes(p)) mergeAfter.push(p);
   }
   // Its holds go with it. One on a ticket in that batch is held behind there until it merges. A blocker
   // parked there as the person's step is a merge_after step already (above), or holds nothing once Done;
@@ -1780,71 +1952,16 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
   const theirs = [];
   for (const p of blockersOf(t)) {
     if (!p || p === key || [holds, outside, stays, theirs, mergeAfter].some((l) => l.includes(p))) continue;
-    if (tq.tickets[p]) { if (!(stepThere(p) && blocking.has(p)) && !childDone(tq.tickets[p])) holds.push(p); }
+    if (at(p)) { if (!(stepThere(p) && blocking.has(p)) && !childDone(at(p))) holds.push(p); }
+    else if (landed.has(`${key} ${p}`)) continue;
     else if (wasOutside.includes(p) || blocking.has(p)) outside.push(p);
     else if (q.tickets[p] && childDone(q.tickets[p])) continue;
     else (local.has(p) ? stays : theirs).push(p);
   }
   if (theirs.length) throw new Error(`${key} is held behind ${theirs.join(', ')}, which ${theirs.length === 1 ? 'is not a blocker' : 'are not blockers'} of it in Jira, so ${batchWord(dest)} could not keep the hold: release it first. Nothing was moved`);
-  let said = admitInto(tq, key, r, { state: dest.state, by: t.admitted_by ?? null, holds, outside, mergeAfter, holdSpine: true, pin: t.levers ?? null,
+  const said = admitInto(tq, key, r, { state: dest.state, by: t.admitted_by ?? null, holds, outside, mergeAfter, holdSpine: true, pin: t.levers ?? null,
     release: held ? { holder: held.holder, why: held.held_for } : null });
-  if (withPr) {
-    // admitInto added its outside blockers (and that batch's spine and plan holds) to `holds`.
-    const inBatch = holds.filter((k) => !outside.includes(k));
-    const after = [...new Set([...mergeAfter, ...outside])];
-    const admitted = tq.tickets[key];
-    tq.tickets[key] = {
-      ...t, collides_with: admitted.collides_with, ...(admitted.levers ? { levers: admitted.levers } : {}),
-      held_by: null, held_outside: null, outside_read: null, unpromoted: null, open_blocker_pr: null, freed_from: null, base_move: null,
-      merge_order: inBatch.join('|') || null, merge_after: after.join('|') || null,
-      pr_status: { ...t.pr_status, base: dest.base },
-    };
-    said = `its PR #${t.result.pr} moved from ${t.pr_status.base ?? baseOf(q)} onto ${dest.base}, pinned to head ${String(t.pr_status.head).slice(0, 9)}`
-      + `${inBatch.length ? `; merges only after ${inBatch.join(', ')}` : ''}${after.length ? `; merges only once ${after.join(', ')} ${after.length === 1 ? 'is' : 'are'} Done and landed there` : ''}`;
-  }
-  // A ticket here merge-ordered behind it (merge_order) no longer orders its merge on a shared file, which
-  // this batch's base no longer shares. One whose Jira blocker it is still merges only once that lands:
-  // Done in Jira and on the base (merge_after), as a blocker in no batch holds it at plan-batch. Worked out
-  // in memory before anything is written, so a triage record that cannot be read refuses the move whole.
-  const ordered = [];
-  for (const o of Object.values(q.tickets)) {
-    const left = String(o.collides_with ?? '').split('|').filter((k) => k && k !== key);
-    if (o.collides_with) o.collides_with = left.join('|') || null;
-    const order = String(o.merge_order ?? '').split('|').filter(Boolean);
-    if (o.key === key || !order.includes(key)) continue;
-    o.merge_order = order.filter((k) => k !== key).join('|') || null;
-    const rec = existsSync(join(stateDir(), 'triage', `${o.key}.json`)) ? readTriage(stateDir(), o.key) : null;
-    if (!(Array.isArray(rec?.blockers) ? rec.blockers : []).some((b) => b?.key === key && b.category !== 'done')) continue;
-    o.merge_after = [...new Set([...String(o.merge_after ?? '').split('|').filter(Boolean), key])].join('|');
-    ordered.push(o.key);
-  }
-  // A moved PR keeps its worktree and branch, which hold its work.
-  const removed = withPr ? null : dropStaleWorktree(key, baseOf(q));
-  if (withPr) retargetPr(Number(t.result.pr), t.pr_status.head, t.pr_status.base ?? baseOf(q), dest.base);
-  // Its triage record goes with it: admit and every pass read a ticket's record from their own batch.
-  mkdirSync(join(dest.state, 'triage'), { recursive: true });
-  copyFileSync(recFile, join(dest.state, 'triage', `${key}.json`));
-  carryAnswers(key, dest.state);
-  // So does the record of its last session, whose processes that batch checks before a new writer starts.
-  carryWriter(join(stateDir(), 'workers'), join(dest.state, 'workers'), key);
-  const from = listBatches(repoSlug()).find((b) => resolve(b.queue) === resolve(QUEUE)) ?? { name: q.batch };
-  // A pin to this computer is the person's (queue.mjs local), so it goes with the ticket.
-  if (t.location === 'local') Object.assign(tq.tickets[key], { location: 'local', ...(t.pinned ? { pinned: t.pinned } : {}) });
-  // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
-  // `main_first` marks a child of a feature batch sent here to land on the default branch first.
-  // `admitted` is when each entry it moves on from was added, which its calls' usage lines name (levers-evaluate.mjs).
-  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), admitted: [...(t.moved_from?.admitted ?? []), t.added_at], ...(sibling ? { sibling: true } : {}), ...(mainFirst ? { main_first: true } : {}) };
-  if (handOver) tq.supervised = true;
-  // An epic whose plan waits on the person notes where its child went: the supervisor's next plan tick
-  // discards the batch once no unfinished child is left (epic-plan.mjs actOnPlan), naming these.
-  const epicRow = q.epic && q.epic !== key ? q.tickets[q.epic] : null;
-  if (planPark(epicRow)) epicRow.moved_out = [...(Array.isArray(epicRow.moved_out) ? epicRow.moved_out : []), { key, to: batchWord(dest), base: dest.base, at: tq.tickets[key].moved_from.at }];
-  // In both queues for an instant rather than in neither: a crash between the writes leaves it in two,
-  // which batchHolding refuses naming both.
-  writeQueue(dest.queue, tq);
-  delete q.tickets[key];
-  save(q);
-  return `${key} moved from ${batchWord(from)} to ${batchWord(dest)}: ${said}${stays.length ? ` (its hold on ${stays.join(', ')}, for this batch's files, spine or epic, stays here)` : ''}${ordered.length ? `; ${ordered.join(', ')} still ${ordered.length === 1 ? 'merges' : 'merge'} only once ${key} is Done and landed` : ''}; ${withPr ? `its fix and review tries run on its branch, its PR now into ${dest.base}` : `its next worker starts on ${dest.base}`}${removed ? `. Its worktree ${removed}, cut from ${baseOf(q)} with no work of its own, was removed` : ''}`;
+  return { said, holds, outside, mergeAfter, stays };
 }
 
 const [, , cmd, ...args] = process.argv;
@@ -1884,6 +2001,9 @@ if (cmd === 'finish') {
   } catch (e) { finishPr = { error: String(e.stderr ?? e.message ?? e).trim().split('\n').pop() }; }
   finishPr.n = n;
 }
+// So do transfer --chain's reads of what has landed on the base it moves to.
+const transferArgs = () => args.filter((a) => !['--sibling', '--main-first', '--retarget', '--chain'].includes(a));
+const landed = cmd === 'transfer' && args.includes('--chain') && transferArgs()[1] && existsSync(QUEUE) ? await landedThere(transferArgs()) : undefined;
 if (WRITES.includes(cmd) || (cmd === 'backfill-holds' && !args.includes('--dry-run'))) lock();
 // init must be able to repair a corrupt queue, and rebuild reads its own batch's queue (under its lock),
 // so a corrupt current one must not stop it rebuilding another batch.
@@ -2228,21 +2348,24 @@ switch (cmd) {
   // autopilot-workers yes allows, as for admit --base; a batch started here is taken back if the move is
   // refused.
   // --retarget: a ticket with an open PR desk opened goes too, its PR moved onto that batch's base (transfer).
+  // --chain: the unstarted tickets held behind it go with it, in the same write, or nothing moves (transfer).
   case 'transfer': {
-    const [key, to, branch] = args.filter((a) => a !== '--sibling' && a !== '--main-first' && a !== '--retarget');
+    const [key, to, branch] = transferArgs();
+    const chain = args.includes('--chain');
     const sibling = args.includes('--sibling');
     const mainFirst = args.includes('--main-first');
     const retarget = args.includes('--retarget');
-    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling | --main-first] [--retarget]');
+    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling | --main-first | --chain] [--retarget]');
+    if (chain && (sibling || mainFirst)) throw new Error('queue.mjs transfer: --chain goes with neither --sibling nor --main-first. Nothing was moved');
     if (mainFirst && (sibling || !/^standing$/i.test(to))) throw new Error('queue.mjs transfer: --main-first moves a ticket into the standing batch only, without --sibling. Nothing was moved');
-    if (to !== '--base') { console.log(transfer(q, key, to, { sibling, mainFirst, retarget })); break; }
+    if (to !== '--base') { console.log(transfer(q, key, to, { sibling, mainFirst, retarget, chain, landed })); break; }
     ticket(q, key);
     // Starting one hands it to the supervisor with no plan approval, which needs what admit --base needs.
     const grant = permission('autopilot-workers');
     const b = batchOnBase(branch, { mayStart: grant === 'yes', cannot: `starting one without a plan approval needs config §3 ${permissionKey('autopilot-workers')} to be "yes" (it is "${grant}")` });
     if (b.why) throw new Error(`${key} not moved onto ${branch}: ${b.why}. Nothing was moved`);
     let said;
-    try { said = transfer(q, key, b.name, { sibling, retarget, handOver: b.started }); } catch (e) { if (b.started) settleStarted(b); throw e; }
+    try { said = transfer(q, key, b.name, { sibling, retarget, handOver: b.started, chain, landed }); } catch (e) { if (b.started) settleStarted(b); throw e; }
     if (b.started) clearStartMark(b);
     console.log(b.started ? `${said}; batch ${b.name} was ${b.adopted ? 'left unsupervised by a cut-off start, taken over' : `started on ${b.base} for it`} and handed to the supervisor` : said);
     break;
@@ -2557,7 +2680,7 @@ switch (cmd) {
     const shown = at >= 0 ? args[at + 1] : null;
     if (!shown) throw new Error('usage: queue.mjs approve-batch --shown <target>:<pr>@<sha>,… (what the person was shown)');
     const tap = q.merge_tap;
-    const waiting = tapWaiting(q);
+    const waiting = tapDue(q);
     if (!tap?.target || !waiting.length) throw new Error('no PR of this batch is waiting for a tap to merge');
     const now = shownOf(tap.target, waiting);
     if (shown !== now) throw new Error(`the batch's PRs changed since they were shown (shown ${shown}, now ${now}): list them again and approve what is shown then`);

@@ -7,7 +7,7 @@
 import * as E from './desk-env.mjs';
 import { prStatusOf } from './batch-state.mjs';
 import { NOBODY, prNeed } from './desk-q-model.mjs';
-import { RED_NOTE, noteOf } from './desk-q-merge-holds.mjs';
+import { RED_NOTE, mergeNote, noteOf, promotionNote } from './desk-q-merge-holds.mjs';
 import { approvalOnly } from './feedback-options.mjs';
 import { epicReviewItems, ownerItems, promotionItems } from './needs-you-promotion.mjs';
 import { stallOf } from './pass/merge-stall.mjs';
@@ -99,11 +99,12 @@ function ticketWaits(b, t, label) {
     case 'base-push': return person(allowPush(m.base, label));
     case 'feedback': return desk(label, 'review feedback');
     case 'shadow': return desk(label, 'shadow review');
+    case 'first-pr': return desk(label, `held in draft until ${m.first} merges`);
     default:
   }
   // A review round no try is due for until the PR changes: nothing of desk's moves it.
   if (m.k === 'waiting') return person({ action: `change or review ${label}, as no review try is due until it changes`, ...stepAct('change') });
-  if (unconfirmed(t.merge_blocked)) return desk(label, UNCONFIRMED);
+  if (unconfirmed(mergeNote(t))) return desk(label, UNCONFIRMED);
   return t.tree_check?.head && t.tree_check.head === ps.head ? desk(label, 'merged-tree check') : null;
 }
 
@@ -116,7 +117,7 @@ function ownWaits(b, label) {
   if (promotionItems(r).length) return person(does('checks', label, p.red.why));
   const o = p.owner?.pr === p.pr ? p.owner : null, draft = draftStep(o?.next), merges = !!o && mergeIsNext(o);
   // A red check's note is over once the driver reads the PR green, before its next look clears the note.
-  const note = draft || (merges && RED_NOTE.test(p.merge_blocked ?? '')) ? null : p.merge_blocked;
+  const noted = promotionNote(p), note = draft || (merges && RED_NOTE.test(noted ?? '')) ? null : noted;
   if (note) return unconfirmed(note) ? desk(label, UNCONFIRMED) : person(byNote(label, note));
   // Its gaps accepted, or a fresh review granted, one more review try is desk's (epicAcceptCall, epicFreshCall).
   if (p.review_stuck?.pr != null && p.review_stuck.pr === p.pr) return desk(label, 'one more review try');

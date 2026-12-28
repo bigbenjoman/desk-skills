@@ -121,16 +121,20 @@ const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
 // (desk-test.XXXXXX/tmp.<i>, or s.<i> resolved), wherever that run dir is, or else under the system's
 // or the $TMPDIR the comparison ran with, as given or resolved. A TMPDIR ending in a slash, as a
 // Mac's does, puts a // before the scratch dir's name.
-const SCRATCH = String.raw`\/+(?:tmp\.)?[A-Za-z0-9._-]*[A-Za-z0-9]{6,}`;
+// The pass hides a path's part that may be a key as …, two hidden parts together as one (pass/key-scan.mjs
+// shownPath), and the letters mktemp drew decide whether a scratch dir's name reads as a key, so either form
+// is the same dir. A part of lower-case letters is always shown.
+const SCRATCH = String.raw`(?:\/+(?:(?:tmp\.)?[A-Za-z0-9._-]*[A-Za-z0-9]{6,}|…)|(?<=…))`;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const tmpdirs = (() => {
   const t = (process.env.TMPDIR || '').replace(/\/+$/, '');
   if (!t) return [];
   let real = t; try { real = realpathSync(t); } catch { /* as given */ }
-  return [...new Set([t, real])].sort((a, b) => b.length - a.length).map(escapeRe);
+  return [...new Set([t, real])].sort((a, b) => b.length - a.length)
+    .map((d) => d.split('/').slice(1).map((p) => (/^[a-z._-]{1,40}$/.test(p) ? `\\/${escapeRe(p)}` : `(?:\\/(?:${escapeRe(p)}|…)|(?<=…))`)).join(''));
 })();
 const TMP = new RegExp(String.raw`(?:` + tmpdirs.map((d) => `${d}|`).join('')
-  + String.raw`(?:\/[^/\s"']+)*\/desk-test\.[A-Za-z0-9]{6}\/(?:tmp|s)\.\d+|(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp))` + SCRATCH, 'g');
+  + String.raw`(?:\/[^/\s"']+)*\/(?:desk-test\.[A-Za-z0-9]{6}|…)\/(?:tmp|s)\.\d+|(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp))` + SCRATCH, 'g');
 // The machine's memory as the pass read it, a process id or process group's, and a repo slug hashed from its scratch path.
 const MEM = /\b((?:vmmem|avail|rss)=)[0-9.]+[KMGT]?i?B?|\b[0-9.]+[KMGT]i?B?(?= available\b)/g;
 const PID = /\b(pid:? |"pid":\s*|process group )\d+/g;
@@ -180,6 +184,8 @@ function normalizer(roots) {
 // So is a lease id (`L-<id>`, ten random hex characters): about one in 110 is all digits. So is the
 // red spell a base repair's key ends in (`base-red-<branch>-<YYYYMMDDHHMMSS>`, desk-env.mjs baseRedKey),
 // as test_pass_fixes.sh keys it from a time it works out from the clock.
+// So is a whole digest (`sha256:<64 hex>`): a park's git config digest (codex-publish.mjs
+// gitConfigDigest) covers the config files' scratch paths, which differ on each tree.
 // Ports are treated the same way: two runs take different free ports, but two tickets given one port
 // on one tree and two on the other still differ. A port a stale lease held was picked by an earlier
 // pass, from what was free on the machine then, so whether it is one of this run's ports differs
@@ -191,7 +197,7 @@ function normalizer(roots) {
 // What is shown of a difference names each tree's SHAs and ports by the order they first appear in
 // (renamer), and within text the pass cut short, by that text alone (<SHA?1>). A stale lease's port is
 // named among stale-lease ports only (<LEASE1>), so one port where the other tree had two shows.
-const SHA = /\b(?:(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}|[0-9a-f]{40}|[0-9a-f]{12}|[0-9a-f]{9}|(?<=\bfix-)[0-9a-f]{8}|(?<=\bL-)[0-9a-f]{10}|(?<=\bbase-red-[A-Za-z0-9._-]*-)\d{14})\b(?!…)|\b[0-9a-f]{1,40}(?=…)/g;
+const SHA = /\b(?:(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}|(?<=\bsha256:)[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{12}|[0-9a-f]{9}|(?<=\bfix-)[0-9a-f]{8}|(?<=\bL-)[0-9a-f]{10}|(?<=\bbase-red-[A-Za-z0-9._-]*-)\d{14})\b(?!…)|\b[0-9a-f]{1,40}(?=…)/g;
 function namer(tag) {
   const seen = new Map();
   return {

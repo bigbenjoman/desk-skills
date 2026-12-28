@@ -12,6 +12,13 @@ export const CLAUDE_FAMILIES = Object.freeze(['opus', 'sonnet', 'haiku']);
 // `claude-opus-5-6[1m]`, `claude-haiku-4-5-20251001`). Null for Fable and for anything else.
 const VERSION = new RegExp(`^claude-(${CLAUDE_FAMILIES.join('|')})-[0-9]+(?:-[0-9]+)*(?:\\[1m\\])?$`);
 export const claudeModel = (name = 'opus') => (name === 'default' ? 'opus' : CLAUDE_FAMILIES.includes(name) ? name : VERSION.exec(name ?? '')?.[1] ?? null);
+// Why `what`, a run on `model`, is refused, or null: Fable on any vendor, and on a Claude login any model
+// of no allowed family. A run that names no model is on Opus.
+export function modelRefused(what, model, { claude = true } = {}) {
+  if (/fable/i.test(model ?? '')) return `${what} is Fable, which no desk session may run on`;
+  if (!claude || claudeModel(model ?? undefined)) return null;
+  return `${what} is of no family a Claude session may run on (${CLAUDE_FAMILIES.join(', ')})`;
+}
 // What Fable's own setting points at: no model has the name, so nothing the name reaches can run on Fable.
 // A subagent that asks for Fable runs on the call's own model, which CLAUDE_CODE_SUBAGENT_MODEL sets.
 const NO_MODEL = 'desk-refuses-fable';
@@ -26,6 +33,8 @@ const competing = /^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE$|OPENAI_API_KEY$)/;
 // `env` without what could point a claude at another model, account or endpoint, or tell it that it runs
 // inside another Claude session.
 export const withoutCompeting = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => !competing.test(name)));
+// The models a finished call's result says ran, the CLI's own stand-in for a reply no model gave left out.
+export const modelsRan = (result) => Object.keys(result?.modelUsage ?? {}).filter((m) => m !== '<synthetic>');
 // Whether the models a finished call reported (its result's modelUsage names, `ran`) are not the one it
 // was asked for: on a Claude login the family `want`, beside no other but Haiku, which the CLI runs for
 // its own small calls; on an endpoint (`exact`), whose every request names one model, `want` alone. A call

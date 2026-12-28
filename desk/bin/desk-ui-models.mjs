@@ -7,7 +7,10 @@
 //   GET /api/compare?ids=<id>,…&order=&harness=&basis=   up to MAX_COMPARE side by side, in the order asked for, each
 //                                          a route id or a model at one effort (`<model id>:<effort>`, none where
 //                                          its result gives none)
-//   GET /api/decisions?of=routing          what the shadow router would have chosen, newest first
+//   GET /api/decisions?of=routing          what the shadow router would have chosen for each new build, newest first, with
+//                                          what its session `ran` on
+//   GET /api/decisions?of=stages           the same for every stage ahead of each ticket a pass judged (stageDecisions);
+//                                          `observer` on both is whether it is recording now (recording)
 //   GET /api/performance?month=&activity=&host=&repo=&size=&harness=&effort=   what the owner's attempts came to, a route an item
 //   GET /api/policy                        the shadow router's candidates, in its order, and its rules
 //   GET /api/sources                       where all of it comes from: each source's last good reading and what is wrong with it
@@ -44,7 +47,10 @@
 // A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
 // (models-store.mjs RUN), and a build's published size is one with a `run` of its build and weights alone and no speed
 // (models-speeds.mjs). view=local gives every open-weight model one verdict for LOCAL
-// (local-inference.mjs localVerdict).
+// (local-inference.mjs localVerdict). It also gives each model Arena's coding score where Arena has one (models-arena.mjs),
+// `arena` { score, low, high, rank }, with `arena` beside the items saying whose board it is and its day, null with none
+// kept. A model only Artificial Analysis's list holds has a row there too, where Arena says its weights are open. No
+// verdict, rank or order goes by that score.
 //
 // A route says what its plan's allowance was last read as (`quota`: `read`, `stale` or `unread`, null where no plan
 // covers it) and when its price last moved, for REPRICED_MS. One of a retired model can never be run.
@@ -53,8 +59,8 @@
 // holds none, with why in `missing` where which repos to look in is not known.
 //
 // A source is { id, kind, status, code, good_at, until, retry_at, attribution, licence, site }, with `plan`, `of` and
-// `short` (how many of its `of` accounts are at that status) on a quota's. `kind` is `scores`, `speeds`, `models`,
-// `tariffs`, `quota` or `outcomes`; `status` `ok`, `stale`, `offline`, `limited` (asked to wait until
+// `short` (how many of its `of` accounts are at that status) on a quota's. `kind` is `scores`, `speeds`, `ratings`
+// (Arena's), `models`, `tariffs`, `quota` or `outcomes`; `status` `ok`, `stale`, `offline`, `limited` (asked to wait until
 // `retry_at`), `refused` (a sign-in or its rights), `failed` (what came back could not be used), `unread` or
 // `missing`. `good_at` is its last good reading, which a failure never moves (for scores and speeds the day they are of, not of their import), and `until` how long that stands.
 import { createHash } from 'node:crypto';
@@ -65,8 +71,10 @@ import * as E from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
 import { LOCAL, hostMemory, localVerdict, sourceOf } from './local-inference.mjs';
 import { readSubscriptions, subscriptionPools } from './logins.mjs';
+import { ARENA, ARENA_SITE, isOpen, matchBoard, nameOf } from './models-arena.mjs';
 import { FEEDS, readCatalogue } from './models-catalogue.mjs';
 import { FX, isFable, iso, over as past, site } from './models-common.mjs';
+import { GENERAL } from './models-general.mjs';
 import { sessionOwner } from './models-owner.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ANY_HARNESS, LIFECYCLES, TRUST, UUID, effortAt, readCrosswalk, readModels, unlike } from './models-store.mjs';
@@ -110,7 +118,7 @@ const PARAMS = {
   model: {},
   compare: { ids: (v) => { const ids = v.split(','); return ids.length <= MAX_COMPARE && new Set(ids).size === ids.length && ids.every((id) => UUID.test(id) || variantOf(id)); },
     order: oneOf(...Object.keys(ORDERS)), harness: oneOf('any'), basis: oneOf('desk') },
-  decisions: { ...PAGED, of: oneOf('routing') },
+  decisions: { ...PAGED, of: oneOf('routing', 'stages') },
   performance: { ...PAGED, month: (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v), activity: oneOf('build', 'review'), host: oneOf('mac', 'cloud'), repo: (v) => SLUG.test(v), size: oneOf(...SIZES, UNKNOWN),
     harness: oneOf('claude', 'codex'), effort: (v) => NAME.test(v) },
   policy: PAGED,
@@ -316,6 +324,20 @@ function localOf(runs, scored) {
   return shownRun ? localVerdict(shownRun, scored, sizeFor(shownRun)) : NO_RUN;
 }
 
+// Arena's scores for the local view, from `feeds` (models-catalogue.mjs readCatalogue): its last good board, whatever a
+// later read came to, unless its licence has ended. `others` are the models only Artificial Analysis's list holds.
+//   -> { credit: { site, attribution, licence, board_at } | null, rowOf(model id), others: [{ row, creator }] }
+function arenaOf(s, feeds) {
+  const f = feeds.find((x) => x.id === ARENA && x.state === 'current' && !x.held.some(aRight));
+  if (!f || s.state !== 'current') return { credit: null, rowOf: () => null, others: [] };
+  const { of, others } = matchBoard(f.rows, s.models, feeds.find((x) => x.id === GENERAL)?.rows ?? []);
+  return { credit: { site: ARENA_SITE, attribution: f.source.attribution, licence: f.source.licence, board_at: f.rows[0].board_at }, rowOf: (id) => of.get(id) ?? null, others: others.filter((o) => isOpen(o.row)) };
+}
+const arenaScore = (row) => row && { score: row.score, low: row.low, high: row.high, rank: row.rank };
+// A model only `others` holds, as an item of the local view. Nothing says where it is in its life or that it can be run.
+const arenaItem = ({ row, creator }) => ({ id: `arena:${row.path}`, publisher: creator ?? row.organization, release: nameOf(row.name), lifecycle: null, weights: 'open', weight_licence: row.licence, runnable: false, prohibited: isFable(row.name),
+  coding_index: null, coding_source: null, arena: arenaScore(row), local: NO_RUN });
+
 // Every model of snapshot `s` with its routes and rows, and what `order` ranks a row by among them.
 //   -> { all: [{ m, routes, rows, line }], basis, over, scale, score }
 function ranker(s, { order, harness }, now) {
@@ -330,10 +352,13 @@ function ranker(s, { order, harness }, now) {
   return { all, basis, over, scale, score: order ? scorer(order, scale, basis) : () => null };
 }
 
-// Every model of snapshot `s` the filters keep, in the order asked for.  -> { items, more }
-function catalogue(s, { order, view, harness, provider, weights, runnable, lifecycle }, now) {
+// Every model of snapshot `s` the filters keep, in the order asked for, the local view with Arena's scores (arenaOf).
+//   -> { items, more }
+function catalogue(s, { order, view, harness, provider, weights, runnable, lifecycle }, now, arena = null) {
   if (view && order) throw new Refused(400, 'filter', 'The local view has an order of its own.');
   const { all, basis, over, scale, score } = ranker(s, { order, harness }, now);
+  // Weights the snapshot knows nothing of are open where Arena names their licence.
+  if (view) for (const { line } of all) { const row = arena.rowOf(line.id); if (line.weights === 'unknown' && row && isOpen(row)) Object.assign(line, { weights: 'open', weight_licence: row.licence }); }
   const standard = new Set(s.aliases.filter((a) => a.name === DEFAULT_MODEL && past(a.from, now) && !past(a.to, now)).map((a) => a.model_id));
   const kept = all.filter(({ m, routes, line }) => (!provider || routes.some((r) => r.provider === provider)) && (!weights || line.weights === weights)
     && (!runnable || String(line.runnable) === runnable) && (!lifecycle || m.lifecycle === lifecycle));
@@ -343,10 +368,12 @@ function catalogue(s, { order, view, harness, provider, weights, runnable, lifec
     const runs = Map.groupBy(s.observations.filter((o) => o.metric === 'local_total_speed' && o.unit === 'tokens_per_second' && o.run && isMeasured(o, now)), (o) => o.model_id);
     const items = kept.filter((x) => x.line.weights === 'open').map(({ m, rows, line }) => {
       const top = rows.filter((r) => alike(r, basis) && r.coding_index != null).sort((a, b) => b.coding_index - a.coding_index)[0];
-      return { ...line, coding_index: top?.coding_index ?? null, coding_source: top?.source ?? null, local: localOf(runs.get(m.id) ?? [], !!top) };
+      return { ...line, coding_index: top?.coding_index ?? null, coding_source: top?.source ?? null, arena: arenaScore(arena.rowOf(m.id)), local: localOf(runs.get(m.id) ?? [], !!top) };
     });
+    // A filter on what is not known of a model only Arena and Artificial Analysis have leaves it out.
+    if (!provider && !lifecycle && weights !== 'closed' && runnable !== 'true') items.push(...arena.others.map(arenaItem));
     items.sort((a, b) => VERDICTS.indexOf(a.local.verdict) - VERDICTS.indexOf(b.local.verdict) || largest(a.coding_index, b.coding_index) || byName(a, b));
-    return { items, more: { local: LOCAL } };
+    return { items, more: { local: LOCAL, arena: arena.credit } };
   }
 
   const items = kept.map(({ routes, rows, line }) => {
@@ -496,16 +523,63 @@ async function deskResults(s, cw, ids, now) {
 // The repos an owner's sidecar names, so another owner's repo is never read.
 const reposOf = (cw) => (cw.body.repos ?? []).filter((r) => SLUG.test(r));
 
-async function decisions(cw, usage) {
-  if (!cw.body) return { items: [], from: { rev: null, asOf: null, state: cw.state, stale: true } };
-  const { auditLines } = await import('./model-router-observe.mjs');
+const timed = (at) => Number.isFinite(Date.parse(at));
+// What each start of `repos` is known to have run on, by `<repo> <attempt>`: `route` only where its session named the
+// model, else null with `asked`, the route it was set to. A start whose session has not ended has none yet.
+async function executions(repos) {
+  const [{ readLines, readUsageLog }, { routeOfRun }] = await Promise.all([import('./usage-ledger.mjs'), import('./model-router.mjs')]);
+  const runs = Map.groupBy(readLines(readUsageLog().filter((l) => l.attempt && repos.includes(l.repo))), (l) => `${l.repo} ${l.attempt}`);
+  return new Map([...runs].map(([key, its]) => {
+    const named = its.find((l) => l.actual_model), l = named ?? its[0], routeOf = (model) => routeOfRun({ provider: l.runner ?? 'claude', model, effort: l.effort });
+    return [key, { route: named ? routeOf(named.actual_model) : null, asked: named ? null : routeOf(l.model), started_at: its[0].started_at ?? null, ended_at: its.at(-1).ended_at ?? null }];
+  }));
+}
+// Whether the shadow router is recording: `on`, `off`, or `invalid` where its settings cannot be used.
+function recording({ observe, off }, now, inWindow) {
+  if (off) return off === 'settings_invalid' ? 'invalid' : 'off';
+  return inWindow(observe, now) ? 'on' : 'off';
+}
+
+// The starts observed, by when each began: one observed late is as old as its start. One skipped has no decision, and
+// is logged while the router is off too, so it is neither an item nor what the list's `asOf` is taken from.
+function startDecisions(repos, usage, auditLines, ran) {
   const by = new Map(); // a start is observed once; a line written later is the one that stands
-  for (const repo of reposOf(cw)) for (const l of auditLines(repo, usage)) if (!l.dry_run && Number.isFinite(Date.parse(l.at))) by.set(`${repo} ${l.attempt}`, { repo, l });
+  for (const repo of repos) for (const l of auditLines(repo, usage)) if (l.status === 'observed' && !l.dry_run && timed(l.at)) by.set(`${repo} ${l.attempt}`, { repo, l });
   const pick = (a) => (a ? { status: a.status ?? null, route: a.route ?? null, reason: a.reason ?? null, rule: a.rule ?? null } : null);
-  const items = [...by.values()].map(({ repo, l }) => ({ id: l.attempt, at: l.at, repo, ticket: l.ticket ?? null, status: l.status ?? null, skip: l.skip ?? null, decision_id: l.decision?.decision_id ?? null,
-    policy_digest: l.decision?.policy_digest ?? null, fallback: l.decision?.fallback ?? null, control: pick(l.decision?.control), jev: pick(l.decision?.jev), diverges: l.decision?.diverges ?? null }));
-  items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || byText(a.id, b.id));
-  return { items, from: { rev: hash(items.map((i) => [i.id, i.at])), asOf: items[0]?.at ?? null, state: 'current', stale: false } };
+  const items = [...by].map(([key, { repo, l }]) => ({ id: l.attempt, at: l.at, start_at: timed(l.start_at) ? l.start_at : l.at, repo, ticket: l.ticket ?? null, status: l.status, decision_id: l.decision?.decision_id ?? null,
+    policy_digest: l.decision?.policy_digest ?? null, fallback: l.decision?.fallback ?? null, control: pick(l.decision?.control), jev: pick(l.decision?.jev), diverges: l.decision?.diverges ?? null, ran: ran.get(key) ?? null }));
+  return items.sort((a, b) => Date.parse(b.start_at) - Date.parse(a.start_at) || byText(a.id, b.id));
+}
+
+// What each pass's tickets were recommended for every stage ahead, one item per ticket, start and commit: the last
+// pass's that judged it. `latest` is the ticket's from its newest pass, so one recorded late for an older pass, or an
+// older commit, never takes its place.
+function stageDecisions(repos, usage, { auditLines, activityLines }, ran) {
+  const by = new Map(), last = new Map();
+  for (const repo of repos) {
+    const configured = new Map(auditLines(repo, usage).filter((l) => !l.dry_run).map((l) => [l.attempt, l.decision?.fallback ?? null]));
+    for (const l of activityLines(repo, usage)) {
+      if (l.status !== 'observed' || !timed(l.at) || !timed(l.pass?.to)) continue;
+      const order = [Date.parse(l.pass.to), Date.parse(l.at)], after = (was) => !was || order[0] > was[0] || (order[0] === was[0] && order[1] >= was[1]);
+      for (const t of (l.tickets ?? []).filter((x) => x.ticket)) {
+        const attempt = t.attempt ?? null, head = t.head ?? null, ticket = `${repo} ${t.ticket}`, id = hash([repo, t.ticket, attempt, head]);
+        if (after(last.get(ticket)?.order)) last.set(ticket, { order, id });
+        if (after(by.get(id)?.order)) by.set(id, { order, ticket, item: { id, at: l.at, pass_at: l.pass.to, repo, ticket: t.ticket, stage: t.stage ?? null, attempt, head, policy_digest: l.policy_digest ?? null, facts_at: l.snapshot?.at ?? null,
+          real: { verdict: t.real?.verdict ?? null, reason: t.real?.reason ?? null, vendor: t.real?.vendor ?? null }, configured: configured.get(attempt) ?? null, ran: ran.get(`${repo} ${attempt}`) ?? null,
+          decisions: (t.decisions ?? []).map((d) => ({ activity: d.activity, route: d.route ?? null, basis: d.basis ?? null, escalation: d.escalation?.route ?? null, rejections: (d.rejections ?? []).map((r) => ({ route: r.route, reasons: r.reasons ?? [] })), next_check: d.next_check ?? null })) } });
+      }
+    }
+  }
+  return [...by.values()].map(({ ticket, item }) => ({ ...item, latest: last.get(ticket).id === item.id })).sort((a, b) => Date.parse(b.pass_at) - Date.parse(a.pass_at) || byText(a.id, b.id));
+}
+
+async function decisions(cw, usage, of, now) {
+  const { activityLines, auditLines, inWindow, observeSettings } = await import('./model-router-observe.mjs');
+  const observer = recording(observeSettings(usage), now, inWindow);
+  if (!cw.body) return { items: [], more: { observer }, from: { rev: null, asOf: null, state: cw.state, stale: true } };
+  const repos = reposOf(cw), ran = await executions(repos);
+  const items = of === 'stages' ? stageDecisions(repos, usage, { auditLines, activityLines }, ran) : startDecisions(repos, usage, auditLines, ran);
+  return { items, more: { observer }, from: { rev: hash(items), asOf: newest(items.map((i) => i.at)), state: 'current', stale: false } };
 }
 
 // What the attempts at the owner's tickets came to in one month (route-performance.mjs): those every filter keeps
@@ -556,8 +630,9 @@ function feedStatus({ state, failed, held = [] }) {
   if (state === 'unreadable') return as('failed', 'unreadable');
   const right = held.find(aRight);
   if (right) return as('refused', right);
-  // A refresh refused over a damaged copy says nothing once that copy is gone.
-  if (failed && failed.code !== 'current_unreadable') {
+  // A refresh refused over a damaged copy says nothing once that copy is gone, nor one refused for want of a right that
+  // the copy kept now has.
+  if (failed && failed.code !== 'current_unreadable' && !(state === 'current' && aRight(failed.code))) {
     const { code, http } = failed;
     if (http === 429) return as('limited', code);
     if ([401, 403].includes(http) || aRight(code)) return as('refused', code);
@@ -570,8 +645,8 @@ function feedStatus({ state, failed, held = [] }) {
 const shownFeeds = (owner, now) => (owner ? readCatalogue(owner, { now }).filter((f) => !FEEDS[f.id]?.offScreen) : []);
 const SOURCE = { code: null, good_at: null, until: null, retry_at: null, attribution: null, licence: null, site: null };
 // A copy put back was read when it says it was: the pointer's `checked_at` is still that of the one it replaced.
-const feedItem = (f) => ({ ...SOURCE, id: f.id, kind: (FEEDS[f.id] ? !FEEDS[f.id].read : f.rows.some((r) => r.currency)) ? 'tariffs' : 'models', ...feedStatus(f),
-  good_at: (f.held?.includes('rolled_back') ? f.as_of : f.checked_at) ?? null, until: f.fresh_until ?? null, retry_at: f.failed?.retry_at ?? null, attribution: f.source?.attribution ?? null, licence: f.source?.licence ?? null, site: f.source ? site(f.source.url) : null });
+const feedItem = (f) => ({ ...SOURCE, id: f.id, kind: FEEDS[f.id]?.kind ?? ((FEEDS[f.id] ? !FEEDS[f.id].read : f.rows.some((r) => r.currency)) ? 'tariffs' : 'models'), ...feedStatus(f),
+  good_at: (f.held?.includes('rolled_back') ? f.as_of : f.checked_at) ?? null, until: f.fresh_until ?? null, retry_at: f.failed?.retry_at ?? null, attribution: f.source?.attribution ?? null, licence: f.source?.licence ?? null, site: f.source ? FEEDS[f.id]?.site ?? site(f.source.url) : null });
 
 // Whose figures of `metrics` the snapshot holds, a source each, an estimate's left out; one with nothing usable any more is refused.
 const figureItems = (s, kind, metrics, now) => [...Map.groupBy(s.observations.filter((o) => metrics.includes(o.metric) && o.value != null && o.basis !== 'estimate'), (o) => site(o.source.url))].map(([from, os]) => {
@@ -635,7 +710,7 @@ export async function modelsRead(path, query, now = Date.now()) {
     const s = withQuota(owner ? readModels(owner, { now }) : none);
     if (s.why) console.error(`desk-ui: models: ${s.why}`);
     const from = { rev: s.state === 'current' ? s.rev : null, asOf: s.at, state: s.state, ...(s.state === 'current' ? {} : { stale: true }) };
-    if (read === 'models') { const c = catalogue(s, params, now); return { body: page(read, params, c.items, from, now, c.more) }; }
+    if (read === 'models') { const c = catalogue(s, params, now, params.view ? arenaOf(s, owner ? readCatalogue(owner, { now }) : []) : null); return { body: page(read, params, c.items, from, now, c.more) }; }
     // As the catalogue does, so the window keeps the model or comparison it has rather than hearing that it is gone.
     const untold = s.state === 'unreadable' ? { body: page(read, params, [], from, now) } : null;
     if (read === 'model') return untold ?? { body: page(read, params, [await oneModel(s, id, shownFeeds(owner, now), owner ? readCrosswalk(owner) : { state }, now)], from, now) };
@@ -651,7 +726,7 @@ export async function modelsRead(path, query, now = Date.now()) {
     }
     const cw = owner ? readCrosswalk(owner) : { state };
     if (cw.why) console.error(`desk-ui: models: ${cw.why}`);
-    const got = read === 'decisions' ? await decisions(cw, usageDir()) : read === 'sources' ? sources(s, cw, owner, now) : await performance(s, cw, params, now);
+    const got = read === 'decisions' ? await decisions(cw, usageDir(), params.of, now) : read === 'sources' ? sources(s, cw, owner, now) : await performance(s, cw, params, now);
     return { body: page(read, params, got.items, got.from, now, got.more) };
   } catch (e) {
     if (e instanceof Refused) return { refuse: e.refuse };
