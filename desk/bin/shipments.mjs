@@ -169,8 +169,9 @@ const withEarlier = (row, more) => more.reduce((r, m) => ({
 // Every shipment of repo `slug`'s `batches` in the EVIDENCE_KEEP_DAYS before `now`, as its per-ticket row
 // (phase0-report.mjs ticketRow) with its `pr` and the span its logs are `counted` over, and the row of each red base's repair admitted then that ran and
 // has not merged, `merged_at` null, whose spend counts. `admissions` is how often the tickets it holds were
-// admitted, a repair left out. Each row is kept in `memo` (phase0-report.mjs keptRow).
-//   -> { rows, admissions, gaps: [{ key, pr, merged_at, why }] newest first, errors }
+// admitted, a repair left out, and `admitted` every admission made then, merged or not, a repair's left out too.
+// Each row is kept in `memo` (phase0-report.mjs keptRow).
+//   -> { rows, admissions, admitted: [{ key, at }], gaps: [{ key, pr, merged_at, why }] newest first, errors }
 export function shippedRows(slug, batches, now, memo) {
   const inWindow = (at) => at >= now - EVIDENCE_KEEP_DAYS * DAY_MS && at < now;
   const { copies, stages, errors } = readBatches(batches);
@@ -180,9 +181,12 @@ export function shippedRows(slug, batches, now, memo) {
   const ledger = ledgerOf(batches);
   const rows = [];
   const gaps = [];
+  const everyAdmission = [];
   let admissions = 0;
   for (const key of new Set([...copies.keys(), ...stages.keys()])) {
     const mine = copies.get(key) ?? [];
+    const admitted = ordered(mine.flatMap((c) => admittedTimes(c.t, ledger.joinedAt)));
+    if (mine.length && !isBaseRedRepair(mine[0].t)) everyAdmission.push(...admitted.filter(inWindow).map((at) => ({ key, at: iso(at) })));
     const { merges, undated } = mergesFor(key, mine, stages.get(key) ?? [], ledger, slug);
     if (!merges.length && mine.length && isBaseRedRepair(mine[0].t) && inWindow(ms(mine[0].t.added_at))) {
       const row = rowIn(mine[0], mine[0].t, '|unmerged');
@@ -190,7 +194,6 @@ export function shippedRows(slug, batches, now, memo) {
     }
     if (!merges.some((m) => inWindow(m.at))) continue;
     for (const pr of undated) gaps.push({ key, pr, merged_at: null, why: GAP.undated });
-    const admitted = ordered(mine.flatMap((c) => admittedTimes(c.t, ledger.joinedAt)));
     const shipped = merges.map((m) => ({ ...m, admitted: admitted.findLast((a) => a <= m.at) ?? null }));
     let counted = false;
     shipped.forEach((m, i) => {
@@ -219,5 +222,5 @@ export function shippedRows(slug, batches, now, memo) {
     if (counted) admissions += admitted.length;
   }
   gaps.sort((a, b) => (b.merged_at ?? '').localeCompare(a.merged_at ?? '') || a.key.localeCompare(b.key));
-  return { rows, admissions, gaps, errors };
+  return { rows, admissions, admitted: everyAdmission, gaps, errors };
 }

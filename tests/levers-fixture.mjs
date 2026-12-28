@@ -75,7 +75,8 @@ const LOGS = {
 const changeLogs = (r) => ({ log: { window_days: 7, entries: LOGS[r.name] ?? [] }, error: null });
 // What each repo shipped: desk-skills' rows above with a red base's repair and a merge desk can't place, nine
 // tickets in ai-agents, one with its cost not read whole, and none in studia-web.
-const shipped = (r) => ({
+const withAdmitted = (s) => ({ ...s, admitted: s.rows.filter((x) => !x.base_red_repair).map((x) => ({ key: x.key, at: x.admitted_at })) });
+const shipped = (r) => withAdmitted({
   [DS]: { rows: [...rows, { ...rows[50], key: 'DS-900', cost: 3.25, base_red_repair: true }], admissions: 55, errors: [],
     gaps: [{ key: 'DS-12', pr: 340, merged_at: null, why: 'the queue kept its PR but no merge date' }] },
   'acme__ai-agents': { rows: rows.slice(40, 49).map((x, i) => ({ ...x, slug: 'acme__ai-agents', key: `AA-${i + 1}`, cost: 24 + i, ...(i === 3 ? { cost_complete: false } : {}) })), admissions: 9, errors: [], gaps: [] },

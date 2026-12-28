@@ -16,5 +16,13 @@ export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&a
 export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
+// A figure as `ratio` of its earlier value: "14% more", "the same" within half a percent, or from twice it the
+// number of times itself ("7.8 times"). `less` and `more` are the words for each way.
+export function changeWords(ratio, less, more) {
+  if (ratio >= 2) return `${ratio.toFixed(1)} times`;
+  const p = Math.round((ratio - 1) * 100);
+  return p === 0 ? 'the same' : `${Math.abs(p)}% ${p > 0 ? more : less}`;
+}
+
 // Who takes a step that is another person's, where config names no one: a step's `who`, which its readers compare with.
 export const UNKNOWN_OWNER = 'owner unknown';

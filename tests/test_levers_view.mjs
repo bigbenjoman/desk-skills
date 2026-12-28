@@ -329,7 +329,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
     t(`AC11 ${k}: 30 daily points ending yesterday`, `${x.daily.length} ${x.daily.at(-1).date}`, '30 2026-11-14');
     t(`AC11 ${k}: 6 weekly points ending last week`, `${x.weekly.length} ${x.weekly.at(-1).week}`, '6 2026-11-02');
     t(`AC11 ${k}: 12 monthly points ending this month`, `${x.monthly.length} ${x.monthly.at(-1).month}`, '12 2026-11');
-    t(`AC11 ${k}: nine callouts`, Object.keys(x.callouts).join(','), 'yesterday,dod_pct,last_week,wow_pct,last_week_vs_before_pct,mtd,mom_pct,to_date,to_date_vs_before_pct');
+    t(`DS-2034 AC5 ${k}: seven callouts, none of them against before levers`, Object.keys(x.callouts).join(','), 'yesterday,dod_pct,last_week,wow_pct,mtd,mom_pct,to_date');
     t(`AC11 ${k}: every day of the 30 has a point`, x.daily.every((p) => p.value != null), true);
   }
   t('AC11 the cost baseline is the 13 Nov figure, per accepted ticket', `${m.cost.baseline.value} ${m.cost.baseline.basis}`, '17.52 per accepted ticket');
@@ -337,12 +337,11 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC11 the prompts baseline is per start: 374 denials over 138 starts', m.prompts.baseline.value, 2.7101);
   t('AC11 the fix tries baseline', m.fixes.baseline.value, 0.13);
   t('AC11 prompts per start yesterday', m.prompts.callouts.yesterday, 2);
-  // 1 denial in 1,200 starts before levers, 1 in 1,250 last week: both round to 0.0008, but it is 4% fewer.
-  const few = BASELINE.replace('374 in all', '1 in all').replace('114 start(s)', '1176 start(s)');
-  const small = view(machine({ repos: autoRepos, files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts: 1250 })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts;
-  t('DS-1068 a small figure is compared with its baseline unrounded', `${small.baseline.value} ${small.callouts.last_week} ${small.callouts.last_week_vs_before_pct}`, '0.0008 0.0008 -4');
-  const vs = (starts) => view(machine({ repos: autoRepos, files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts.callouts;
-  t('DS-1068 and both sides unrounded: the same rate is no change, a little more is more', `${vs(1200).last_week_vs_before_pct} ${vs(1190).last_week_vs_before_pct} ${vs(1190).to_date_vs_before_pct}`, '0 0.8 0.8');
+  // 1 denial in 1,200 starts the week before, 1 in 1,250 last week: both round to 0.0008, but it is 4% fewer.
+  const prompts = (starts) => view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 9, { denials: 1, starts }), row('DS-2', 16, { denials: 1, starts: 1200 })]) })).panels.trends.metrics.prompts;
+  const small = prompts(1250);
+  t('DS-1068 a small figure is compared with the earlier one unrounded', `${small.weekly.at(-2).value} ${small.callouts.last_week} ${small.callouts.wow_pct}`, '0.0008 0.0008 -4');
+  t('DS-1068 and both sides unrounded: the same rate is no change, a little more is more', `${prompts(1200).callouts.wow_pct} ${prompts(1190).callouts.wow_pct}`, '0 0.8');
   t('DS-1068 no point carries its unrounded figure', 'exact' in small.weekly.at(-1), false);
   t('AC11 yesterday\'s cost', m.cost.callouts.yesterday, 16);
   t('AC11 DoD% against the day before', m.cost.callouts.dod_pct, -3);
@@ -374,7 +373,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC14 line', j({ state: v.line.state, testing: v.line.testing, smaller_arm: v.line.smaller_arm }), '{"state":"early","testing":2,"smaller_arm":{"n":18,"min":30}}');
 }
 
-// AC15: three kept, two testing, last week 4.1% under the baseline, and one lever waiting on you.
+// AC15: three kept, two testing, too few tickets to compare with before levers, and one lever waiting on you.
 {
   const evals = [
     evalRow('preflight', { state: 'adopted', on: 40, off: 38 }), evalRow('memory', { state: 'adopted', on: 41, off: 39 }), evalRow('failure-class', { state: 'settled', on: 60, off: 55 }),
@@ -390,8 +389,8 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   const rows = [row('DS-1', 10), row('DS-2', 11), row('DS-3', 12)];
   const repos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto` `trial:codex`' } : r));
   const v = view(machine({ repos, files: { [`${DS}/lever-evals.jsonl`]: jsonl(evals), [`${DS}/levers.jsonl`]: jsonl(log), ...evidence(DS, rows) } }));
-  const { state, cheaper_pct, kept, testing, needs_you } = v.line;
-  t('AC15 line', j({ state, cheaper_pct, kept, testing, needs_you }), '{"state":"needs_you","cheaper_pct":4.1,"kept":3,"testing":2,"needs_you":1}');
+  const { state, compared, kept, testing, needs_you } = v.line;
+  t('AC15 line', j({ state, compared: [compared.repo, compared.state, compared.before.costed], kept, testing, needs_you }), '{"state":"needs_you","compared":["desk-skills","too_few",3],"kept":3,"testing":2,"needs_you":1}');
   t('AC15 the answered item is not counted', v.panels.waiting.items.filter((i) => i.kind === 'lever').map((i) => i.text).join(), 'codex frozen after 2 reverts');
   t('AC15 the change list holds this week\'s changes only', v.panels.changes.events.map((e) => e.kind).join(), 'transition');
 }
@@ -677,7 +676,6 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const { REGISTRY } = await import('../desk/bin/lever-registry.mjs');
   const tr = (at, lever, o = {}) => ({ v: 1, id: `t-${lever}-${at}`, at, repo: DS, lever, kind: o.kind ?? 'transition', from: o.from ?? 'off', to: o.to ?? 'trial', actor: 'controller', reason_code: 'adopt_all_conditions' });
   const claude = (at, to) => ({ kind: 'claude', at, from: '2.4.0', to, ticket: 'DS-1', session: 's' });
-  const pick = (o, keys) => (o == null ? null : Object.fromEntries(keys.map((k) => [k, o[k]])));
   const logs = (entries) => (r) => (r.slug === DS ? { log: { entries, window_days: 7 }, error: null } : { log: null, error: null });
 
   // AC1: one file per page under view/, each with v, generated_at and the input ages; view.json still written.
@@ -751,7 +749,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   }
 
   // AC3: the verdict names the lever nearest a decision, counts the reverted ones and never hides a
-  // metric over its limit.
+  // breached check.
   {
     const evals = [evalRow('wrappers', { on: 25, off: 22 }), evalRow('memory', { on: 18, off: 21 }), evalRow('codex', { state: 'reverted', on: 31, off: 30 }), evalRow('preflight', { state: 'adopted', on: 40, off: 41 })];
     const rows = Array.from({ length: 10 }, (_, i) => row(`DS-${i + 1}`, i + 2, { fix: i < 3 ? 1 : 0 }));
@@ -760,12 +758,11 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     t('DS-1068 AC3 the most advanced lever is named, not the least', j([verdict.lead.lever, verdict.lead.n, verdict.lead.min]), '["wrappers",22,30]');
     t('DS-1068 AC3 the reverted levers are counted', j([verdict.reverted, verdict.reverted_levers]), '[1,["codex"]]');
     t('DS-1068 AC3 testing and kept', `${verdict.testing} ${verdict.kept}`, '2 1');
-    t('DS-1068 AC3 fix tries over their limit is the problem', j(pick(verdict.problem, ['metric', 'value', 'limit', 'over'])), '{"metric":"fixes","value":0.3,"limit":0.16,"over":"to_date"}');
-    t('DS-1068 AC3 the trend carries the limit', j(v.panels.trends.metrics.fixes.limit), '{"value":0.16,"ratio":1.25,"basis":"1.25 × before levers"}');
+    const fixes = v.panels.trends.metrics.fixes;
+    t('DS-2034 AC6 fix tries at 0.30 against 0.13 before levers: no limit and no problem, and the day their count changed', j([fixes.callouts.to_date, 'limit' in fixes, verdict.problem, fixes.recounted]), '[0.3,false,null,"2026-11-28"]');
     const g = [{ name: 'fix_tries_ratio', scope: 'repo', est: 1.9, lo90: 1.3, hi90: 2.6, margin: 1.25, p_worse: 0.95 }];
     const b = S.verdictOf(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers', { guardrails: g })]) } })));
     t('DS-1068 AC3 a breached guardrail is a problem too', j([b.problem?.kind, b.problem?.lever]), '["guardrail","wrappers"]');
-    t('DS-1068 AC3 nothing over its limit, no problem', S.verdictOf(view(machine({ repos: autoRepos, files: evidence(DS, rows.map((r) => ({ ...r, fix_tries: 0 }))) }))).problem, null);
     const AI = 'acme__ai-agents';
     const old = view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl(evals), [`${AI}/lever-evals.jsonl`]: jsonl([{ ...evalRow('memory', { on: 29, off: 29 }), repo: AI }]) } }));
     const ov = S.verdictOf(old);
@@ -863,26 +860,16 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1070 AC2 a merged ticket with no start before its merge is left out and counted, never 0 hours', j(m.excluded), '{"total":2,"of":4,"by_reason":{"no_start":2}}');
   t('DS-1070 AC3 the baseline carries the before-levers median time', `${v.baseline.time_hours} ${m.baseline.value} ${m.baseline.why}`, '8 8 null');
   t('DS-1070 AC4 time has 30 daily, 6 weekly and 12 monthly points', `${m.daily.length} ${m.weekly.length} ${m.monthly.length}`, '30 6 12');
-  t('DS-1070 AC4 last week\'s point and the comparison with before levers', `${m.callouts.last_week} ${m.callouts.last_week_vs_before_pct}`, '5 -37.5');
+  t('DS-1070 AC4 last week\'s point', m.callouts.last_week, 5);
   const c = cell(v, 'wrappers').time;
   t('DS-1070 AC5 a lever\'s evidence carries median time on each side', `${c.hours.on} ${c.hours.off} ${c.label} ${c.n}`, '5.4 6 no slower than off 31');
   t('DS-1070 AC5 below the minimum sample, as cost', `${V.timeView({ ratio: 1.2, lo90: 1.1, hi90: 1.3, n: { on: 12, off: 40 } }, 30).label}`, 'too early: 12 of 30');
   t('DS-1070 AC5 a time interval over the margin can\'t rule out slower', V.timeView({ lo90: 0.98, hi90: 1.12, n: { on: 31, off: 31 } }, 30).verdict, 'cant_rule_out_slower');
   t('DS-2060 AC2 an estimate on the balanced test is worded by its chance of being slower', [0.4, 0.9, null].map((p_slower) => V.timeView({ lo90: 0.98, hi90: 1.4, margin: 1.25, test: 'balanced', p_slower, n: { on: 31, off: 31 } }, 30).label).join(' | '),
     'not shown to be over 25% slower | likely over 25% slower | no interval recorded');
-  t('DS-1070 AC6 the verdict line names time', `${v.line.state} ${v.line.time} ${v.line.faster_pct}`, 'working faster 37.5');
-  // The Overview's verdict, as DS-1069 words it: whole percentages, from the line's figures.
   const page = renderPage(v);
-  t('DS-1070 AC6 and the Overview says it', page.includes('<h2 id="vh">Last week, tickets cost 4% less and finish 38% faster than before levers.</h2>'), true);
+  t('DS-2034 AC5 time grouped by merge day is never set against before levers in the headline', /<h2 id="vh">[^<]*(faster|slower|Last week)/.test(page), false);
   t('DS-1070 AC8 How desk decides says kept only if cheaper and past the time test', page.includes('desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse'), true);
-  const slower = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 4.00') } }));
-  const slowerPage = renderPage(slower);
-  t('DS-1070 AC6 slower than before levers is named too', `${slower.line.time} ${slowerPage.includes('finish 25% slower than before levers')}`, 'slower true');
-  const verdict = /<section class="verdict[^]*?<\/section>/.exec(slowerPage)?.[0] ?? '';
-  t('DS-1070 AC6 and slower is never followed by reassurance: the head ends there, and the verdict says nothing got worse nowhere',
-    `${/finish 25% slower than before levers\.<\/h2>/.test(verdict)} ${/nothing (else )?(got|has got) worse|nothing worse/.test(verdict)}`, 'true false');
-  const same = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 5.02') } }));
-  t('DS-1070 AC6 about the same is not named', `${same.line.time} ${/finish \d+%/.test(renderPage(same))}`, 'same false');
   const old = view(machine({ repos: autoRepos, files: evidence(DS, rows) })).panels.trends.metrics.time.baseline;
   t('DS-1070 AC3 a baseline with no start times is null with its reason', `${old.value} ${old.why}`, 'null this baseline report has no time per accepted ticket line: it predates start times being reported');
 }
@@ -1379,6 +1366,83 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
 
   // A second read takes each row from the cache and gives the same shipments.
   t('DS-2033 a second read gives the same shipments', j(read(DS).rows.map((r) => [r.pr, r.cost])), j(own.rows.map((r) => [r.pr, r.cost])));
+
+  const admittedOf = (key) => own.admitted.filter((a) => a.key === key).map((a) => a.at);
+  t('DS-2034 AC3 every admission is counted, merged or not, and a repair\'s never', j([admittedOf('DS-2'), admittedOf('DS-9'), admittedOf('DS-5'), admittedOf('DS-11')]), j([[at(5), at(2)], [at(6)], [], []]));
+}
+
+// DS-2034: a repo's cost since its levers started against before, by the day tickets were admitted, over those
+// that merged within 7 days.
+{
+  const { compareCost, leversStart, sideOf } = await import('../desk/bin/before-levers.mjs');
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const AI = 'acme__ai-agents', WEB = 'acme__studia-web';
+  const on = (slug, daysAgo) => ({ [`${slug}/levers.jsonl`]: jsonl([
+    { v: 1, id: 'n', at: iso((daysAgo + 5) * DAY), repo: slug, kind: 'row_change', actor: 'ben', reason_code: 'row_change', before: null, after: 'none' },
+    { v: 1, id: 'a', at: iso(daysAgo * DAY), repo: slug, kind: 'row_change', actor: 'ben', reason_code: 'row_change', before: 'none', after: 'auto' }]) });
+  // `n` tickets admitted over the `days` days from `first` days ago back, costing `usd` on average.
+  const some = (id, n, first, days, usd, slug = DS) => Array.from({ length: n }, (_, i) => row(`${id}-${i}`, first + (i % days), { slug, cost: usd * (i % 2 ? 1.5 : 0.5) }));
+  const before = some('B', 40, 21, 15, 20);
+  const extras = [
+    row('LATE', 10, { merged: iso(DAY), cost: 500 }), row('PART', 10, { complete: false, cost: 500 }), row('OPEN', 10, { merged: null }),
+    row('NEW-1', 1, { cost: 500 }), row('NEW-2', 3, { merged: null }),
+  ];
+  const files = (since) => ({
+    ...on(DS, 20), ...evidence(DS, [...before, ...some('S', 40, 8, 12, since), ...extras]),
+    ...on(AI, 20), ...evidence(AI, [...some('A', 12, 21, 6, 10, AI), ...some('C', 40, 8, 12, 90, AI)]),
+    ...on(WEB, 3), ...evidence(WEB, [row('W-1', 2, { slug: WEB }), row('W-2', 1, { slug: WEB })]),
+    [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers', { on: 31, off: 31 })]),
+  });
+  const v = view(machine({ repos: autoRepos, files: files(22.8) }));
+  const by = (view_, name) => view_.panels.trends.compared.find((c) => c.repo === name);
+  const c = by(v, 'desk-skills');
+  t('DS-2034 AC1 each side is the days tickets were admitted, up to the last whose tickets all had 7 days', j([c.before.from, c.before.to, c.since.from, c.since.to]), '["2026-10-11","2026-10-25","2026-10-27","2026-11-07"]');
+  t('DS-2034 AC1, AC3 a merge on day 9 and an open ticket are admissions alone; an incomplete cost is a merge', j([c.since.admissions, c.since.merges, c.since.costed]), '[43,41,40]');
+  t('DS-2034 AC3 each side gives its mean and median', j([c.before.mean, c.before.median, c.since.mean, c.since.median].map((x) => Math.round(x * 100) / 100)), '[20,20,22.8,22.8]');
+  t('DS-2034 AC3 the ratio of means, inside its 90% interval', `${c.state} ${c.ratio.toFixed(2)} ${c.lo90 < c.ratio && c.ratio < c.hi90}`, 'ready 1.14 true');
+  t('DS-2034 AC2 the days not yet followed for 7 days are apart, and in neither side', j(c.maturing), '{"from":"2026-11-12","to":"2026-11-14","admissions":2,"merges":1}');
+  const small = by(v, 'ai-agents');
+  t('DS-2034 AC4 a side under 30 merges with complete cost: too few, and no ratio', j([small.state, small.before.costed, small.since.costed, small.ratio, small.lo90, small.hi90]), '["too_few",12,40,null,null,null]');
+  t('DS-2034 AC2 a repo whose every day is maturing gives no ratio', j([by(v, 'studia-web').state, by(v, 'studia-web').ratio]), '["maturing",null]');
+  t('DS-2034 a repo whose levers never started has no comparison', by(v, 'studia-zendesk') ?? null, null);
+  t('DS-2034 the headline takes the repo that is ready', v.line.compared.repo, 'desk-skills');
+
+  const pages = renderPages(v);
+  const text = (h) => h.replace(/<[^>]+>/g, '|').replace(/\|+/g, '|');
+  const card = (h) => text(/aria-labelledby="cmp-h">([^]*?)<\/section>/.exec(h)?.[1] ?? '');
+  const head = /<h2 id="vh">([^<]*)</.exec(pages['index.html'])?.[1] ?? '';
+  t('DS-2034 AC3 the headline gives the comparison with its interval', /^In desk-skills, tickets admitted since levers started cost 14% more than before \(90% interval: \d+% (less|more) to \d+% more\)\.$/.test(head), true);
+  t('DS-2034 AC3 the Overview shows both sides\' figures', [card(pages['index.html']).includes('|Before levers |admitted 11 Oct to 25 Oct|40|40|40|$20.00|$20.00|'), card(pages['index.html']).includes('|Since levers started |admitted 27 Oct to 7 Nov|43|41|40|$22.80|$22.80|')].join(), 'true,true');
+  t('DS-2034 AC2 maturing days say so and give counts alone', card(pages['index.html']).includes('|Maturing |admitted 12 Nov to 14 Nov|2|1 so far|—|—|—|'), true);
+  t('DS-2034 AC4 an undersized repo says there are too few, with no percentage', /In ai-agents, too few tickets have a complete cost to compare with before levers: 12 from before and 40 since, and each side needs 30\./.test(card(pages['index.html'])) && !/%/.test(card(pages['trends-ai-agents.html'])), true);
+  t('DS-2034 a repo\'s Trends page holds its own comparison alone', `${card(pages['trends-ai-agents.html']).includes('In ai-agents')} ${card(pages['trends-ai-agents.html']).includes('In desk-skills')}`, 'true false');
+  const far = view(machine({ repos: autoRepos, files: files(156) }));
+  t('DS-2034 AC7 a cost 7.8 times what it was gives the number', renderPages(far)['index.html'].includes('since levers started cost 7.8 times as much as before'), true);
+
+  const cost = (key, at, o = {}) => ({ key, admitted_at: at, merged_at: new Date(Date.parse(at) + HOUR).toISOString(), cost: 10, cost_why: null, ...o });
+  const compare = (rows, more = {}) => compareCost({ admitted: rows.map((r) => ({ key: r.key, at: r.admitted_at })), rows, start: NOW - 30 * DAY, now: NOW, tz: 'UTC', ...more });
+  const edge = compare([cost('E-1', iso(7 * DAY)), cost('E-2', iso(7 * DAY - HOUR))]);
+  t('DS-2034 AC2 a day is maturing while any of its tickets has had under 7 days', j([edge.since.admissions, edge.maturing.admissions]), '[0,2]');
+  t('DS-2034 a merge exactly 7 days after admission counts, a moment later it does not', compare([cost('F-1', iso(20 * DAY), { merged_at: iso(13 * DAY) }), cost('F-2', iso(20 * DAY), { merged_at: iso(13 * DAY - 1) })]).since.merges, 1);
+  t('DS-2034 the day levers started is split at the time they did', j(((x) => [x.before.admissions, x.since.admissions])(compare([cost('G-1', iso(30 * DAY + HOUR)), cost('G-2', iso(30 * DAY - HOUR))]))), '[1,1]');
+  t('DS-2034 levers start at the first event that names, draws or turns on one', j([[], [{ kind: 'row_change', after: 'none', at: iso(9) }], [{ kind: 'freeze', at: iso(9) }, { kind: 'assign', at: iso(5) }], [{ kind: 'transition', lever: 'codex', to: 'trial', at: iso(7) }]].map(leversStart)), j([null, null, NOW - 5, NOW - 7]));
+  t('DS-2034 a side only where the whole interval is on it', j([[1.1, 1.3], [0.7, 0.9], [0.9, 1.2]].map(([lo90, hi90]) => sideOf({ state: 'ready', lo90, hi90 })).concat(sideOf(small))), '["over","under","same",null]');
+}
+
+// DS-2034 AC5, AC6: merge-day series are labelled as such with no before-levers percentage, and the fix tries
+// chart marks the day their count changed.
+{
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const now = Date.parse('2026-12-10T09:00:00.000Z');
+  const v = view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3, { fix: 1 }), row('DS-2', 2, { fix: 2 })]) }), { now, generatedAt: now });
+  const pages = renderPages(v);
+  const cards = pages['trends.html'].match(/<section class="card tcard" aria-labelledby="t-(cost|time|tokens|fixes|prompts)">[^]*?<\/section>/g) ?? [];
+  t('DS-2034 AC5 every trend chart and tile is labelled by merge day', `${cards.length} ${cards.every((c) => c.includes('By merge day'))} ${(pages['index.html'].match(/<span class="dot"><\/span>By merge day/g) ?? []).length}`, '5 true 4');
+  t('DS-2034 AC5 and none gives a percentage against before levers', /% (more|less|fewer|faster|slower) than before levers/.test(pages['index.html'] + pages['trends.html']), false);
+  const fixes = cards.find((c) => c.includes('t-fixes')) ?? '';
+  t('DS-2034 AC6 no limit and no breach badge', /limit|s-fail|b-fail/.test(fixes) || /over their limit|Over the [\d.]+ limit/.test(pages['index.html']), false);
+  t('DS-2034 AC6 28 November is marked in each range, and said under the chart', `${(fixes.match(/class="recount"/g) ?? []).length} ${fixes.includes('On 28 Nov, review repairs and conflicts became separate tries')}`, '3 true');
+  t('DS-2034 AC6 on its tile too, and on no other chart', `${pages['index.html'].includes('counted differently before 28 Nov')} ${cards.filter((c) => c.includes('class="recount"')).length}`, 'true 1');
 }
 
 // The cost per ticket split by token kind for each period, what the parts leave unexplained, and the
