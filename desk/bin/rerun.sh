@@ -62,6 +62,11 @@ second_skipped(){ # second_skipped <n> <sha> <red checks, a line each: name, tab
   return 1
 }
 
+# The gate's red checks but its §4 State checks, one a line: the name, a tab and its run id.
+red_runs(){ # red_runs <gate json>
+  printf '%s' "$1" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")'
+}
+
 rerun(){ # rerun <n> <sha> <gate json>
   local g="$3" full pend ids jobs jid names rid name cnt cd_file now last all_ok=1 ok="" st states reds skipped="" first="" watch
   # A §4 State check reads the PR's reviews, approvals or title, so a rerun fails the same way: each is
@@ -96,7 +101,7 @@ EOF_NAMES
   [ -z "$skipped" ] || { log "#$1 red at ${2:0:9} on what its first rerun repeated — no rerun; the pass sends it to a fix worker, or reports it stuck"; return; }
   cd_file="$SD/cooldown-$1"; now=$(date +%s); last=$(cat "$cd_file" 2>/dev/null || echo 0)
   if [ $((now - last)) -lt "$RERUN_COOLDOWN" ]; then log "#$1 red, cooling down ($(( (RERUN_COOLDOWN - (now - last)) / 60 ))m left)"; return; fi
-  reds=$(printf '%s' "$g" | jq -r '.gate.failing[] | [.name, (.runId // "" | tostring)] | join("\t")')
+  reds=$(red_runs "$g")
   if [ -z "$first" ] && second_skipped "$1" "$2" "$reds"; then return; fi
   # The merge driver, deciding on the GitHub mirror's copy, reads the PR live once first (merge-driver-lib.sh
   # write_confirm): the reruns wait while it is at another head or a check to rerun no longer failed. The

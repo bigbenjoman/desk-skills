@@ -2383,11 +2383,6 @@ held_rerun(){ # held_rerun <n> <sha> <gate json> <gate state> <key>
   stale_base "$1" "$2" "$3" "$5" || fixed_red "$1" "$2" "$3" "$5" || rerun "$1" "$2" "$3"
 }
 
-# The gate's red checks but its §4 State checks, one a line: the name, a tab and its run id.
-red_runs(){ # red_runs <gate json>
-  printf '%s' "$1" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")'
-}
-
 # A red PR whose red checks include one red on the base where it branched and green on the base since
 # is red on the base it was built on: a rerun replays its old merge commit and fails the same way.
 # Where §3 pr-update-branch is yes, its branch is updated from the base instead, decided as the pass's

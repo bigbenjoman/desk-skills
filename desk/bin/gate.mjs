@@ -1175,10 +1175,10 @@ export const failureNotes = (notes) => (Array.isArray(notes) ? notes : []).filte
 export function failureLines(notes) {
   return failureNotes(notes).map((x) => x.message);
 }
-// A job's annotations as GitHub gives them, or undefined when they could not be read.
-export function jobAnnotations(repo, jobId) {
+// A job's annotations as GitHub gives them, or undefined when they could not be read. run(args): gh's output.
+export function jobAnnotations(repo, jobId, run = gh) {
   if (!jobId) return [];
-  try { return JSON.parse(gh(['api', `repos/${repo}/check-runs/${jobId}/annotations?per_page=100`])); }
+  try { return JSON.parse(run(['api', `repos/${repo}/check-runs/${jobId}/annotations?per_page=100`])); }
   catch { return undefined; }
 }
 // failureLines for a job, or undefined when its annotations could not be read.

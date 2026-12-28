@@ -30,7 +30,7 @@ import { DAY_MS } from './day-keys.mjs';
 import { configValue, configValues, repoSlug, stateDir } from './desk-env.mjs';
 import { LOG_ERRORS_MAX, NO_FAILURE_MARKERS, errorLinesIn, normaliseLine } from './evidence.mjs';
 import { repeatStopMode, reportsOnly } from './fix-tries.mjs';
-import { failureNotes, gh, loadFlaky, runnerFault, stepFailed } from './gate.mjs';
+import { failureNotes, gh, jobAnnotations, loadFlaky, runnerFault, stepFailed } from './gate.mjs';
 import { isMain } from './is-main.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 
@@ -67,8 +67,7 @@ function failedPart(log, steps) {
 // `stopped` says the runner or a time limit ended it. The log is asked for by attempt: without one gh gives
 // the latest attempt's, whichever attempt the job is of.
 function failureOf(run, repo, runId, job) {
-  let notes;
-  try { notes = JSON.parse(run(['api', `repos/${repo}/check-runs/${job.id}/annotations?per_page=100`])); } catch { return { lines: null }; }
+  const notes = jobAnnotations(repo, job.id, run);
   if (!Array.isArray(notes)) return { lines: null };
   const stopped = runnerFault(notes, job) ?? (timedOut({ jobs: [job] }, () => notes).length ? 'it timed out' : null);
   let lines = failureNotes(notes).map(placed), more = false;
