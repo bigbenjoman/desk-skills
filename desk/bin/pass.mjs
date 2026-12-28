@@ -113,6 +113,7 @@ import {
   capacityHold,
   childDone,
   codexPatchOf,
+  codexPatchUnder,
   crashShowsPerson,
   dateHeld,
   describeCrash,
@@ -320,12 +321,12 @@ import {
   envRows,
   fixCommitMessage,
   gitConfigDigest,
+  movedFrom,
   movedQuestion,
   patchPaths,
+  pathsShown,
   prBody as codexPrBody,
-  prePushFailure,
-  prePushQuestion,
-  sandboxQuestion,
+  putBack,
   secretQuestion,
   secretsIn,
   ticketShown,
@@ -746,7 +747,7 @@ import {
   advanceCloud,
   cloudEtaOf,
 } from './pass/cloud-advance.mjs';
-import { checksBox } from './pass/codex-checks.mjs';
+import { settledByChecks } from './pass/codex-checks.mjs';
 import {
   loadNow,
   personNow,
@@ -4019,9 +4020,13 @@ function finishPush(t) {
 // (pass/tracker-steps.mjs), or, for a review fix-up, pushed to the PR it is for. An empty patch, a
 // denied path or a failing check parks the ticket saying so, with nothing pushed. Its commit is kept
 // on the park (codex_committed), so a push tried again on a later pass is not read as an empty patch.
-// -> true when it acted on the ticket (published, parked again or left parked), false when it has no patch.
+// A ticket parked as its worktree changed after the commit (movedFrom) is tried again once nothing but
+// tracked files differs from that commit: they are put back and the checks run again.
+// -> true when it acted on the ticket (published, parked again or left parked), false when it has no patch
+//    or its worktree is still not the commit's.
 function publishCodexPatch(t) {
-  const rec = codexPatchOf(STATE, t.key, t.park?.question);
+  const from = movedFrom(t.park?.question);
+  const rec = from ? codexPatchUnder(STATE, t.key) : codexPatchOf(STATE, t.key, t.park?.question);
   if (!rec) return false;
   const wt = t.worktree && existsSync(t.worktree) ? t.worktree : null;
   const left = (why) => {
@@ -4050,6 +4055,7 @@ function publishCodexPatch(t) {
   const recorded = t.park?.codex_committed;
   const onStart = (sha) => !!sha && sh('git', ['-C', wt, 'rev-parse', '-q', '--verify', `${sha}^`], { tolerant: true }) === start;
   let committed = tip === start ? null : onStart(recorded) ? recorded : madeCommit(wt, start);
+  if (from && (!committed?.startsWith(from) || tip !== committed)) return false;
   if (tip !== start && !committed) return left(`its worktree's HEAD (${String(tip || 'unreadable').slice(0, 12)}) moved from the commit its Codex attempt started from (${start.slice(0, 12)}), and not by a commit the supervisor made from this patch`); // cut-ok: a sha
   // The config recorded at this commit: a record for another commit (an earlier attempt's) is not this one's.
   let configAt = committed && t.park?.codex_committed === committed ? t.park?.codex_config ?? null : null;
@@ -4057,12 +4063,17 @@ function publishCodexPatch(t) {
   // Read before any git command that could run a hook or helper the config names (git status runs a
   // core.fsmonitor): a config changed since the commit parks with no such command run.
   const configMoved = () => configNow() !== configAt;
-  if (configAt && configMoved()) return parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed after its commit (${String(committed).slice(0, 12)}): parked, nothing pushed`);
-  // Once the patch is committed, anything after it, a commit or a file, came from its checks (a run cut
-  // off for time returns before the check below), not from Codex: it parks rather than being scanned
-  // alone and committed on top, which would push what the checks committed unread.
-  const moved = (sha) => parkAgain(movedQuestion(t.key, sha, sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true })), `its Codex patch's worktree changed after the commit its checks run on (${String(sha).slice(0, 12)}): parked, nothing pushed`);
+  if (configAt && configMoved()) return from ? left('its git config changed after its commit') : parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed after its commit (${String(committed).slice(0, 12)}): parked, nothing pushed`);
   const { envFiles, placeholders } = envRows(E);
+  // Once the patch is committed, anything after it, a commit or a file, came from its checks (a run cut
+  // off for time returns before the check below), not from Codex: a tracked file is put back to the
+  // commit, and anything else parks rather than being scanned alone and committed on top, which would
+  // push what the checks committed unread. The new park keeps the commit and its config for a later try.
+  const moved = (files = []) => {
+    parkAgain(movedQuestion(t.key, committed, sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }), pathsShown(wt, files, { envFiles, placeholders })), `its Codex patch's worktree changed after the commit its checks run on (${String(committed).slice(0, 12)}): parked, nothing pushed`);
+    q('set', t.key, `park.codex_committed=${committed}`, `park.codex_config=${configAt ?? configNow()}`);
+    return true;
+  };
   const fromTicket = ticketShown(wt, t.key, rec, { envFiles, placeholders });
   // The untracked files worktree setup put here before the attempt (codex-worker.mjs `setup`): an env file
   // among them, unchanged, is no part of the patch, nor a change to its worktree after the commit.
@@ -4070,7 +4081,10 @@ function publishCodexPatch(t) {
   // Changed since the commit: any path but those, read with no fsmonitor and without running git in a
   // submodule (codex-publish.mjs patchPaths). Unreadable reads as changed.
   const changed = () => { try { return patchPaths(wt, { envFiles, keep, submodules: 'all' }).length > 0; } catch { return true; } };
-  if (committed && (tip !== committed || changed())) return moved(committed);
+  // The files put back so far, kept on the park for the PR's body should a later pass make the push.
+  const back = new Set(t.park?.codex_put_back ?? []);
+  const restore = () => { const r = putBack(wt, committed, { envFiles, keep }); r.back.forEach((p) => back.add(p)); if (r.back.length) q('set', t.key, `park.codex_put_back=${JSON.stringify([...back])}`); return r; };
+  if (committed) { const r = restore(); if (!r.ok) return from ? false : moved(r.left); }
   if (!committed) {
     let check;
     try { check = checkPatch(wt, { envFiles, keep }); } catch (e) { return left(`its patch could not be read (${lastLine(e.message)})`); }
@@ -4112,59 +4126,19 @@ function publishCodexPatch(t) {
     const f = flushQueue();
     if (!f.ok || f.conflicts.some((c) => c.ticket === t.key)) { report.recovered.push(`${t.key}: its Codex patch is committed at ${String(committed).slice(0, 12)}, but the queue did not record it: the next pass finds the commit again and runs its checks`); return true; }
   }
-  // The checks run in what is left of the pass, a minute kept for its own end, at most ten minutes:
-  // with less than one left, or a run cut off, they wait for the next pass, which finds the commit
-  // again (madeCommit) should this pass's record of it be lost.
-  const limit = Number(process.env[SD.PASS_LIMIT_ENV]) || null;
-  const room = Math.min(10 * 60 * 1000, limit ? limit - performance.now() - 60 * 1000 : Infinity);
-  const later = `${t.key}: its Codex patch is committed, but this pass has no time left for its pre-push checks: the next pass runs them`;
-  if (room < 60 * 1000 || SOFT.defer(`${t.key}'s Codex patch checks: it stays parked, committed, for the next pass`)) { report.recovered.push(later); return true; }
-  // The repo's pre-push checks, on the commit about to be pushed, as desk-pr runs them before a push:
-  // the default branch's copy of the script, which the patch cannot have changed, run in the worktree.
-  const base = shOut('git', ['-C', wt, 'show', `origin/${DEFAULT_BRANCH}:scripts/desk/pre-push.sh`]);
-  const script = join(STATE, 'codex-checks', `${t.key}.pre-push.sh`);
-  let checksSet = false;
-  try { const v = E.configValues('pre-push-checks'); checksSet = !!v?.length && !E.isNone(v); } catch { /* unset */ }
-  if (checksSet && !base.ok) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh (config §4 Pre-push checks is set, but the script is not on ${DEFAULT_BRANCH})`, committed), 'its Codex patch is committed, but the pre-push script is missing: parked, nothing pushed');
-  if (base.ok) {
-    mkdirSync(dirname(script), { recursive: true });
-    writeFileSync(script, `${base.out}\n`);
-    // The checks run code the patch can change: in Codex's sandbox, proved by a probe first (pass/codex-checks.mjs).
-    const sb = checksBox({ key: t.key, wt, state: STATE, run: shOut, paths: { DESK_HOME: E.deskHome(), DESK_CONFIG_ROOT: E.deskConfigRoot(), DESK_SKILLS_DIR: E.skillsDir() } });
-    if (sb.none) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (Codex has no sandbox command on ${process.platform} to run it in)`, committed), `its Codex patch is committed, but its pre-push checks have no sandbox to run in on ${process.platform}: parked, nothing pushed`);
-    if (sb.fault) return parkAgain(sandboxQuestion(t.key, sb.version, sb.fault, committed), `its Codex patch is committed, but its codex cannot sandbox its pre-push checks (${sb.fault}): parked, nothing pushed`);
-    const { box, env } = sb;
-    // The probe's time comes off the checks', so the minute kept for the pass's end stays kept.
-    // Whole milliseconds: Node refuses a fractional timeout before it starts the command.
-    const checkRoom = Math.floor(Math.min(room, limit ? limit - performance.now() - 60 * 1000 : Infinity));
-    if (checkRoom < 60 * 1000) { report.recovered.push(later); return true; }
-    const checks = box(['bash', script, '--head']);
-    const pre = shOut(checks.bin, checks.args, { cwd: wt, timeout: checkRoom, env, maxBuffer: 256 * 1024 * 1024 });
-    if (!pre.ok && pre.timedOut) {
-      // A run cut off for time waits for the next pass, CHECK_CUTOFFS times at most: a check that always
-      // runs past its time parks rather than deferring every pass.
-      const cutoffs = (Number(t.park?.codex_check_cutoffs) || 0) + 1;
-      if (cutoffs >= CHECK_CUTOFFS) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (cut off for time on ${cutoffs} passes, the last after ${Math.round(checkRoom / 1000)}s)`, committed), `its Codex patch is committed, but its pre-push checks ran past their time on ${cutoffs} passes: parked, nothing pushed`);
-      q('set', t.key, `park.codex_check_cutoffs=${cutoffs}`);
-      report.recovered.push(`${later} (cut off for time, ${cutoffs} of ${CHECK_CUTOFFS})`);
-      return true;
-    }
-    if (!pre.ok) {
-      // A run killed with no exit status (a signal, or its output past maxBuffer) failed: it parks too.
-      const cmd = prePushFailure(pre.out) ?? `scripts/desk/pre-push.sh --head (${pre.code == null ? 'killed with no exit status: ' : ''}${lastLine(pre.out)})`;
-      return parkAgain(prePushQuestion(t.key, cmd, committed), `its Codex patch is committed, but the pre-push check \`${cmd}\` failed: parked naming it, nothing pushed`);
-    }
-  }
+  // The repo's pre-push checks, on the commit about to be pushed (pass/codex-checks.mjs).
+  if (settledByChecks(CTX, { t, wt, committed, defer: SOFT.defer, limit: Number(process.env[SD.PASS_LIMIT_ENV]) || null, parkAgain })) return true;
   // The checks ran code the patch can change, and a resumed pass skips the scans on a clean tree: only the
-  // commit the scans passed is pushed, by its SHA, and only while the worktree still holds it unchanged.
-  // Nor while the git config the push runs differs from the one recorded at the commit: the push runs
-  // with the pass's environment, so a helper or ssh command the checks wrote would run with its tokens.
+  // commit the scans passed is pushed, by its SHA, and only while the worktree holds it unchanged, once the
+  // tracked files the checks rewrote are put back (restore). Nor while the git config the push runs differs
+  // from the one recorded at the commit: it runs with the pass's tokens, which a helper the checks wrote would get.
   // It is read again just before the push itself (guard), after the slot is taken. The config is read
   // first each time: git status runs a core.fsmonitor the config names, with the pass's environment.
   if (configMoved()) return parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed during its pre-push checks: parked, nothing pushed`);
-  if (sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed || changed()) return moved(committed);
+  const after = restore();
+  if (!after.ok) return moved(after.left);
   const guard = () => (configMoved() ? 'config' : sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed || changed() ? 'moved' : null);
-  const unsafe = (r) => (r.guarded === 'config' ? parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed before its push: parked, nothing pushed`) : r.guarded ? moved(committed) : false);
+  const unsafe = (r) => (r.guarded === 'config' ? parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed before its push: parked, nothing pushed`) : r.guarded ? moved() : false);
   const built =`codex_built=${JSON.stringify({ n: rec.n ?? null, plan: rec.plan ?? null, subscription: rec.subscription ?? null })}`;
   if (fixPr) {
     const push = slotPush(t, fixPr, { noHooks: true, sha: committed, guard });
@@ -4175,12 +4149,12 @@ function publishCodexPatch(t) {
     }
     if (push.why) return left(push.why);
     q('set', t.key, ...doneOnPr(fixPr, { summary: `review fix-up pushed to PR #${fixPr} by the pass from its Codex worker's patch (${codedBy(rec)})` }), built);
-    report.done.push(`${t.key}: its Codex review fix-up (${codedBy(rec)}) checked, committed and pushed to PR #${fixPr} by the pass`);
+    report.done.push(`${t.key}: its Codex review fix-up (${codedBy(rec)}) checked, committed and pushed to PR #${fixPr} by the pass${back.size ? `, once the tracked files its checks rewrote were put back: ${[...back].join(', ')}` : ''}`);
     return true;
   }
   const r = pushDraft(t, {
     title: fromTicket.title,
-    body: codexPrBody({ key: t.key, rec: { ...rec, criteria: fromTicket.criteria }, final, paths: sh('git', ['-C', wt, 'show', '--name-only', '--format=', committed], { tolerant: true }).split('\n').filter(Boolean) }),
+    body: codexPrBody({ key: t.key, rec: { ...rec, criteria: fromTicket.criteria }, final, paths: sh('git', ['-C', wt, 'show', '--name-only', '--format=', committed], { tolerant: true }).split('\n').filter(Boolean), back: [...back] }),
     summary: (n) => `draft PR #${n} opened by the pass from its Codex worker's patch (${codedBy(rec)})`,
     fields: ['tracker_steps=due', 'tracker_by=codex', built],
     noHooks: true,
@@ -4211,8 +4185,6 @@ function madeCommit(wt, start) {
 }
 // Git hooks off, for a commit or push of a Codex patch, which could have changed one.
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null', ...SAFE_GIT];
-// The passes a Codex patch's pre-push checks may be cut off for time on before it parks.
-const CHECK_CUTOFFS = 3;
 // One push of a ticket's branch under the preview-build slot, kept on a push that went (on PR `pr`'s
 // label where it is open) and given back on one that did not: pushDraft's and a Codex fix-up's push.
 // `noHooks` pushes with the repo's hooks off; `sha` pushes that commit to the branch, not the branch's tip.
@@ -4494,7 +4466,9 @@ function tailAfterMerge(t) {
 for (const t of DRY ? [] : Object.values(queue().tickets)) {
   // A park routed to another person is theirs until the routed steps (settleRouted) read their answer:
   // nothing here answers it, takes its recommendation or records it done.
-  if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t) || leftPark(t) || t.park?.claim?.session || routedOpen(t) || needsSession(t) || putOff(t)) continue;
+  if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t) || leftPark(t) || t.park?.claim?.session || routedOpen(t) || needsSession(t)) continue;
+  // One put off is left alone, but for a Codex patch whose worktree changed after its commit: desk settles that itself.
+  if (putOff(t) && !movedFrom(t.park.question)) continue;
   // null is a read that failed: left parked, so dropDuplicate never records it done unread.
   if (tailAfterMerge(t) !== false) continue;
   // A ticket sent back for its tail already has its branch merged: its worker's park is the person's,
@@ -4504,7 +4478,7 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   if (t.park?.recovery) continue;
   if (settleDecisionsAsk(t)) continue;
   if (recorded(t.park?.clears_when)) continue;
-  if (publishCodexPatch(t)) continue;
+  if (publishCodexPatch(t) || putOff(t)) continue;
   if (finishPush(t)) continue;
   if (applyRecordedAnswer(t)) continue;
   takeRecommended(t);
