@@ -74,8 +74,12 @@ const { addAsk } = await import('../desk/bin/asks.mjs');
 const STOPPED = `ask:${addAsk(join(HOME, '.desk-autopilot', 'acme__desk-skills'), "desk's promised flow m-flow has stopped on this machine", Date.now() - 3600_000, { settles: 'promise', flow: 'm-flow', window: 3600_000 }).id}`;
 // A preload's model read, run here in place of its low-priority child.
 const loader = async (...args) => ({ value: await loadWire(...args), cpu_ms: 0 });
+// Neither server watches the state folders: a Mac can report the fixtures' own writes after a server has
+// started, and that model read would move the held list between two checks. A write through the API still
+// tells the feed itself.
+const watchState = () => ({ on() {}, close() {} });
 const PORT = await freePort();
-const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now }, github: async () => { probes++; return gh; }, preload: { loader } });
+const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now, watchState }, github: async () => { probes++; return gh; }, preload: { loader } });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -108,7 +112,7 @@ const again = await inbox();
 t('DS-1727 AC1 a second read is the held list, with the time it was made', again.generated_at, first.generated_at);
 // A second server on the same state is the restart.
 const PORT2 = await freePort();
-const fresh = makeServer({ p: PORT2, log: () => {}, events: { now: () => now }, github: async () => { probes++; return gh; } });
+const fresh = makeServer({ p: PORT2, log: () => {}, events: { now: () => now, watchState }, github: async () => { probes++; return gh; } });
 await new Promise((r) => fresh.listen(PORT2, '127.0.0.1', r));
 const ex2 = await callPort(PORT2, 'POST', '/api/auth/exchange', { headers: { Origin: `http://127.0.0.1:${PORT2}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
 const signed2 = { Cookie: String(ex2.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex2.text).loadToken };
