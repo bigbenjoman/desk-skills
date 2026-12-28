@@ -447,7 +447,7 @@ import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
 } from './park-cause.mjs';
-import { changeWords } from './page-words.mjs';
+import { changeRange, changeWords } from './page-words.mjs';
 import * as PM from './pass-metrics.mjs';
 import {
   heldHoldOf,
@@ -3274,9 +3274,7 @@ function comparedRuns(c, named) {
   const words = (x) => changeWords(x, 'cheaper', 'dearer');
   const text = c.ratio >= 2 ? `cost ${words(c.ratio)} as much per ticket` : `${words(c.ratio)}${words(c.ratio) === 'the same' ? ' cost' : ''} per ticket`;
   const [mark, sgr] = { over: ['▲', WARN], under: ['▼', STATE_SGR.running], same: ['○', GREY] }[sideOf(c)];
-  const [lo, hi] = [words(c.lo90), words(c.hi90)];
-  const way = / (cheaper|dearer)$/.exec(hi)?.[0];
-  return [[`${mark} Levers ${text}${named ? ` in ${c.repo}` : ''}`, sgr], [` (90%: ${way && lo.endsWith(way) ? lo.replace(way, '') : lo} to ${hi})`, GREY]];
+  return [[`${mark} Levers ${text}${named ? ` in ${c.repo}` : ''}`, sgr], [` (90%: ${changeRange(c.lo90, c.hi90, 'cheaper', 'dearer')})`, GREY]];
 }
 // With `personHeld` (a shown repo's passes run but the person using this computer holds them), a stale
 // page says nothing of the supervisor: the passes show it running, and the repo's note says what holds it.

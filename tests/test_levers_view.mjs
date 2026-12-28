@@ -1411,7 +1411,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const text = (h) => h.replace(/<[^>]+>/g, '|').replace(/\|+/g, '|');
   const card = (h) => text(/aria-labelledby="cmp-h">([^]*?)<\/section>/.exec(h)?.[1] ?? '');
   const head = /<h2 id="vh">([^<]*)</.exec(pages['index.html'])?.[1] ?? '';
-  t('DS-2034 AC3 the headline gives the comparison with its interval', /^In desk-skills, tickets admitted since levers started cost 14% more than before \(90% interval: \d+% (less|more) to \d+% more\)\.$/.test(head), true);
+  t('DS-2034 AC3 the headline gives the comparison with its interval', /^In desk-skills, tickets admitted since levers started cost 14% more than before \(90% interval: \d+%( less)? to \d+% more\)\.$/.test(head), true);
   t('DS-2034 AC3 the Overview shows both sides\' figures', [card(pages['index.html']).includes('|Before levers |admitted 11 Oct to 25 Oct|40|40|40|$20.00|$20.00|'), card(pages['index.html']).includes('|Since levers started |admitted 27 Oct to 7 Nov|43|41|40|$22.80|$22.80|')].join(), 'true,true');
   t('DS-2034 AC2 maturing days say so and give counts alone', card(pages['index.html']).includes('|Maturing |admitted 12 Nov to 14 Nov|2|1 so far|—|—|—|'), true);
   t('DS-2034 AC4 an undersized repo says there are too few, with no percentage', /In ai-agents, too few tickets have a complete cost to compare with before levers: 12 from before and 40 since, and each side needs 30\./.test(card(pages['index.html'])) && !/%/.test(card(pages['trends-ai-agents.html'])), true);

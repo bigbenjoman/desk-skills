@@ -24,5 +24,12 @@ export function changeWords(ratio, less, more) {
   return p === 0 ? 'the same' : `${Math.abs(p)}% ${p > 0 ? more : less}`;
 }
 
+// An interval of such ratios, its unit said once where both ends share it: "5% to 30% more", "2% less to 33% more".
+export function changeRange(lo, hi, less, more) {
+  const [a, b] = [changeWords(lo, less, more), changeWords(hi, less, more)];
+  const unit = / .+$/.exec(b)?.[0] ?? '';
+  return a === b ? a : `${a.endsWith(unit) ? a.replace(unit, '') : a} to ${b}`;
+}
+
 // Who takes a step that is another person's, where config names no one: a step's `who`, which its readers compare with.
 export const UNKNOWN_OWNER = 'owner unknown';

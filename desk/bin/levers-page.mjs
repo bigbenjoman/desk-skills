@@ -16,7 +16,7 @@ import { tilde } from './costs.mjs';
 import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, repoId, repoNames, trendsSlice } from './levers-slices.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { fmtHours as hrs } from './stuck-time.mjs';
-import { ageWords, cap, changeWords, esc, plural } from './page-words.mjs';
+import { ageWords, cap, changeRange, changeWords, esc, plural } from './page-words.mjs';
 
 export { ageWords, cap, esc, plural };
 
@@ -100,7 +100,7 @@ export const figure = (key, v) => (v == null ? DASH : MET[key].v(scaled(MET[key]
 const BY_MERGE_DAY = '<span class="st s-grey"><span class="dot"></span>By merge day</span>';
 
 // A repo's cost since its levers started against before (before-levers.mjs compareCost), in a sentence.
-export const costRange = (c) => `90% interval: ${changeWords(c.lo90, 'less', 'more')} to ${changeWords(c.hi90, 'less', 'more')}`;
+export const costRange = (c) => `90% interval: ${changeRange(c.lo90, c.hi90, 'less', 'more')}`;
 export function costChange(c) {
   const words = changeWords(c.ratio, 'less', 'more');
   return words === 'the same' ? 'about the same as' : c.ratio >= 2 ? `${words} as much as` : `${words} than`;
@@ -1475,7 +1475,7 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .dtable td,.dtable tbody th{padding:10px 16px;border-bottom:1px solid var(--border);vertical-align:top;text-align:left;font-weight:400}
 .dtable .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dtable thead th:first-child{padding-left:16px}
-[aria-labelledby=t-idle] .dtable th{white-space:nowrap}
+[aria-labelledby=t-idle] .dtable th,[aria-labelledby=cmp-h] .dtable tr:not(.grp) th{white-space:nowrap}
 [aria-labelledby=wm] .tgrid{grid-template-columns:minmax(0,1fr)}
 [aria-labelledby=wm] .dtable th:first-child{min-width:130px;overflow-wrap:break-word}
 .dtable tbody tr:last-child td,.dtable tbody tr:last-child th{border-bottom:0}

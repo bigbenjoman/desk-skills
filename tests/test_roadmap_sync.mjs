@@ -123,8 +123,8 @@ const NO_CREDS = () => ({ error: 'desk\'s Atlassian sign-in (jira-email and atla
   await next(24, [0.7, 0.6, 0.8], 'web');
   t('DS-2034 too few tickets, or another repo\'s comparison, raises nothing', texts(), []);
   const crossed = await next(24, [0.9, 0.8, 0.96]);
-  t('a crossing is logged', crossed[0], 'roadmap sync: raised a needs-you item: Cost per ticket is now below what it was before levers: 10% less than before (90% interval: 20% less to 4% less), over tickets that merged within 7 days');
-  t('a crossing raises one needs-you item, from the side it last had', texts(), ['Roadmap: Cost per ticket is now below what it was before levers: 10% less than before (90% interval: 20% less to 4% less), over tickets that merged within 7 days, so its status may need to change (it was above)']);
+  t('a crossing is logged', crossed[0], 'roadmap sync: raised a needs-you item: Cost per ticket is now below what it was before levers: 10% less than before (90% interval: 20% to 4% less), over tickets that merged within 7 days');
+  t('a crossing raises one needs-you item, from the side it last had', texts(), ['Roadmap: Cost per ticket is now below what it was before levers: 10% less than before (90% interval: 20% to 4% less), over tickets that merged within 7 days, so its status may need to change (it was above)']);
   await next(24, [0.88, 0.8, 0.95]);
   t('staying below raises no second item', texts().length, 1);
   // An interval that reaches both sides is neither: one item, not one per wobble.
