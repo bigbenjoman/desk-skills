@@ -7,7 +7,7 @@
 //                     every key is committed in the repo and each alert the person answered as a false alarm
 //                     (key-alerts.mjs), which the report lists apart. Pass at none; one fails the gate
 //                     whatever the other metrics say. With none, a key in the window that could not be
-//                     settled either way leaves the gate undecided.
+//                     settled either way leaves the gate undecided; beside one, its alert counts too.
 //   promotion owners  the repo's live batches whose promotion PR GitHub shows open, past OWNER_GRACE_MS from
 //                     when it was opened, with no owner record for that PR (promotion-owner.mjs), read as
 //                     the queues stand. Pass at none. A PR GitHub does not give leaves the gate undecided.
@@ -55,11 +55,12 @@ const ms = (at) => Date.parse(at ?? '');
 
 // Every time a leaked key showed in a worker session, from the key scan and the logs written since `since`
 // (ms) that it has not read: [{ at, session, key }], times in ms, a session as often as a key showed in it.
-// One the person answered as a false alarm is there too, with `cleared`, { ask, by, at }: it leaked nothing.
+// One the person answered as a false alarm is there too, with `cleared`, { ask, at }: it leaked nothing.
 // An ask is dated by its scan, so it counts only where no exposure row names it.
 // `root` is the repo's main checkout, whose commits are searched for each key (key-scan.mjs unscanned).
 // A leak inside `since`..`until` (`until` exclusive) decides the gate by itself. With none there, throws on a
-// key that showed there and is not settled, naming it.
+// key that showed there and is not settled, naming it. Beside a leak, an alert not settled counts as one:
+// nobody has answered it.
 export function exposuresIn(states, repoState, { since = 0, until = Infinity, root = null } = {}) {
   // The logs first and the rows last: a log is passed over as scanned or settled only once its row is
   // written, so whatever a pass or a person records meanwhile is in one or the other.
@@ -69,7 +70,7 @@ export function exposuresIn(states, repoState, { since = 0, until = Infinity, ro
     stop: `worker session ${e.session} (${e.key}) showed a key (${(e.prefixes ?? []).join(', ')}) ${e.unchecked}, so whether the key is the repo's own is not known: once you have checked it, in that session's ${e.at} line of ${exposureLog(s)} take out "unchecked" and set "committed" to true if every key so printed is the repo's own, or leave it false if one leaked` })));
   const all = [...rows, ...fresh].map((e) => ({ ...e, ...keysOf(e) }));
   const out = all.flatMap((e) => [...e.leaked.map((at) => ({ at: ms(at), session: e.session, key: e.key })),
-    ...(e.cleared ?? []).map((at) => ({ at: ms(at), session: e.session, key: e.key, cleared: { ask: e.ask, by: e.answer.by, at: ms(e.answer.at) } }))]);
+    ...(e.cleared ?? []).map((at) => ({ at: ms(at), session: e.session, key: e.key, cleared: { ask: e.ask, at: ms(e.answer.at) } }))]);
   const logged = new Set(rows.map((e) => e.ask).filter((id) => id != null));
   for (const a of [...(f.asks ?? []), ...(f.answered ?? [])]) {
     const leak = logged.has(a?.id) ? null : leakIn(a);
@@ -78,8 +79,9 @@ export function exposuresIn(states, repoState, { since = 0, until = Infinity, ro
   const shown = out.filter((e) => e.session && Number.isFinite(e.at));
   // A time that cannot be read may be in the window.
   const open = all.find((e) => e.open.some((at) => !(ms(at) < since || ms(at) >= until)));
-  if (open && !shown.some((e) => !e.cleared && inside(e.at, { from: since, to: until }))) throw new Error(open.stop);
-  return shown;
+  const leaked = shown.some((e) => !e.cleared && inside(e.at, { from: since, to: until }));
+  if (open && !leaked) throw new Error(open.stop);
+  return leaked ? [...shown, ...rows.flatMap((e) => keysOf(e).open.map((at) => ({ at: ms(at), session: e.session, key: e.key })))] : shown;
 }
 
 // PR #n of `repo` as GitHub has it, { state, createdAt, mergedAt, baseRefName }, `state` NONE where the repo
@@ -237,7 +239,7 @@ export function figuresOf(r, w) {
   const exposures = shown.filter((e) => !e.cleared).filter((e, i, all) => all.findIndex((x) => x.session === e.session) === i);
   // A false alarm is an alert's, not a session's: one session may have several, and a leak beside them.
   const falseAlarms = [...new Set(shown.filter((e) => e.cleared).map(({ session, key, cleared: c }) =>
-    `${session} (${key}${c.ask != null ? `, ask:${c.ask}` : ''}), answered by ${c.by === 'person' ? 'the person' : c.by}${Number.isFinite(c.at) ? ` on ${E.localDay(c.at)}` : ''}`))];
+    `${session} (${key}${c.ask != null ? `, ask:${c.ask}` : ''}), answered by the person${Number.isFinite(c.at) ? ` on ${E.localDay(c.at)}` : ''}`))];
   const paid = r.paid.filter((p) => inside(p.at, w));
   const parks = r.hostParks.filter((p) => inside(p.at, w));
   const merges = r.merges.filter((m) => inside(m.at, w));

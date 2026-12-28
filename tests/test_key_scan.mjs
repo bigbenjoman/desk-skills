@@ -8,7 +8,7 @@
 import { writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { keyPrefixesIn, keyMaterialIn } from '../desk/bin/env-secrets.mjs';
 import { scanSession, scanWorker, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, addExposure, fileRead } from '../desk/bin/pass/key-scan.mjs';
 import { rsaKey, ecKey, edKey, pemOf, opensshPem } from './lib/private_keys.mjs';
@@ -543,7 +543,7 @@ const readsCommitted = join(state, 'AA-72.log');
 writeFileSync(readsCommitted, init('rd1', repo) + toolUse('toolu_r1', 'Read', { file_path: tracked }) + resultOf('toolu_r1', readFileSync(tracked, 'utf8')));
 const committed = scanSession({ stateDir: state, key: 'AA-72', session: 'rd1', log: readsCommitted, ask });
 {
-  // A repo with a standing batch and a named one, where the scans ran; its asks are the standing batch's.
+  // A repo whose scans run in its standing batch, which holds every ask; a named batch comes last.
   // desk-env.mjs reads its homes when it loads, first here.
   const home = scratch('key-alerts-'), slug = 'acme__alerts';
   Object.assign(process.env, { HOME: home, DESK_HOME: join(home, 'desk') });
@@ -590,6 +590,14 @@ const committed = scanSession({ stateDir: state, key: 'AA-72', session: 'rd1', l
   answerAsk(dir, other.id, { chose: 'done' });
   const count = rows().length;
   t('DS-2002 AC6 a number that is no key alert\'s is refused', [falseAlarm(r, other.id).ok, falseAlarm(r, 999).ok, rows().length === count], [false, false, true]);
+  const named = batchPaths(slug, 'E-9');
+  for (const d of [named.state, dirname(named.queue)]) mkdirSync(d, { recursive: true });
+  writeFileSync(named.queue, '{}');
+  const seven = addAsk(dir, 'Security: worker session s-B-7 (B-7) has a key in its transcript, starting "sk-".', Date.now(), { kind: 'security' }).ask;
+  addExposure(named.state, { at: '2026-12-04T00:00:00.000Z', key: 'B-7', session: 's-B-7', prefixes: ['sk-'], committed: false, ask: seven.id });
+  answerAsk(dir, seven.id, { chose: 'not a key' });
+  t('DS-2002 AC6 an alert whose worker ran in a named batch is marked on that batch\'s line, and given no other',
+    [falseAlarm(r, seven.id).ok, JSON.parse(readFileSync(exposureLog(named.state), 'utf8')).answer.chose, rows().length === count], [true, 'false-alarm', true]);
   t('DS-2002 AC8 no ask still open, log line or reply holds the matched value, though an answer quoted it',
     [readFileSync(exposureLog(dir), 'utf8'), JSON.stringify(readAsks(dir)), one.text, reply, marked.line].some((s) => s.includes(body.slice(0, 6))), false);
 }
