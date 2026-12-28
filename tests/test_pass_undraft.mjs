@@ -306,8 +306,12 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 {
   const { actions } = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO.replace('p1=0', 'p1=1')))]) });
   t('AC1 a draft whose review holds a P1 gets no undraft action', acts(actions).includes('ready'), false);
-  // Its body lists no finding with its file:line, so there is nothing to send a fix worker: the person's.
-  t('AC1 with no finding listed it goes to the person', j([acts(actions), waits(actions).length]), '[[],1]');
+  // Its body lists no finding with its file:line, so there is nothing to send a fix worker: one review
+  // worker posts the review again, and once that try was made at the head it is the person's.
+  const again = actions.find((a) => a.type === 'apply-fix')?.fix?.fix;
+  t('DS-2016 AC1 with no finding listed its review is posted again', j([acts(actions), waits(actions).length, again?.kind, again?.relist]), '[["apply-fix"],0,"rereview",true]');
+  const twice = drive(decideUndraft, undraftSnap([{ t: { ...ticket('A'), fix_tries: [{ try: 1, head: again?.head, kind: 'rereview', relist: true }] }, s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO.replace('p1=0', 'p1=1')))]) }).actions;
+  t('AC1 with none listed after that it goes to the person', j([acts(twice), waits(twice).length]), '[[],1]');
   const listed = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), { 'pr-view': view([review(`${marker(ALL_ZERO.replace('p1=0', 'p1=1'))}\n- **P1** \`src/a.js:12\` reads the wrong head`)]) }).actions;
   t('AC1 with its finding listed it goes to a review fix try, and only that', j(acts(listed)), '["apply-fix"]');
   const fix = listed.find((a) => a.type === 'apply-fix')?.fix;

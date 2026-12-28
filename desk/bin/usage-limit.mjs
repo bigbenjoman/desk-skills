@@ -115,19 +115,22 @@ export function usageLimit(text) {
 }
 
 // A call the API refused outright, read from a stream-json log: the `result` that ends the session with
-// HTTP 401 or 403 (a login the API no longer takes, or a Cloudflare block page in front of it). It is
+// HTTP 401 or 403 (a login the API no longer takes, or a Cloudflare block page in front of it), or with
+// no status where Claude Code found the login expired and made no call. It is
 // not a usage limit and does not lift at a reset time. Only a top-level result counts, as above.
-//   -> { status, why } | null, the last one
+//   -> { status (null where no call was made), why } | null, the last one
 const REFUSED = new Set([401, 403]);
+const NO_LOGIN = 'Failed to authenticate';
 export function apiRefusal(text) {
   let found = null;
   for (const line of String(text ?? '').split('\n')) {
-    if (!line.includes('"api_error_status":40')) continue;
+    if (!line.includes('"api_error_status":40') && !line.includes(NO_LOGIN)) continue;
     let ev = null;
     try { ev = JSON.parse(line); } catch { continue; }
-    if (ev?.type !== 'result' || !REFUSED.has(ev.api_error_status)) continue;
+    if (ev?.type !== 'result') continue;
     const msg = String(ev.result ?? '').replace(/\s+/g, ' ').trim();
-    found = { status: ev.api_error_status, why: `the Claude API refused the call with HTTP ${ev.api_error_status}${msg ? ` (${cutText(msg, 160)})` : ''}` };
+    if (REFUSED.has(ev.api_error_status)) found = { status: ev.api_error_status, why: `the Claude API refused the call with HTTP ${ev.api_error_status}${msg ? ` (${cutText(msg, 160)})` : ''}` };
+    else if (ev.api_error_status == null && ev.is_error === true && msg.startsWith(NO_LOGIN)) found = { status: null, why: `Claude Code refused the login before any call (${cutText(msg, 160)})` };
   }
   return found;
 }
