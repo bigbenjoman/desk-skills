@@ -114,7 +114,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, normalize, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
@@ -157,14 +157,17 @@ export function parseBoards(canvas) {
 // picks its component by `name`, and its other attributes are that component's props, so a
 // `src="LinkedIn"` on it is a value the board shows, not a file it loads.
 const DC_IMPORT = /<dc-import\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi;
+// The two forms a stylesheet names a file in: what comes before the reference, then the reference, quotes included.
+const CSS_URL = /(url\(\s*)("[^"]*"|'[^']*'|[^)'"\s]+)(?=\s*\))/gi;
+const CSS_IMPORT = /(@import\s+)("[^"]*"|'[^']*')/gi;
+const unquote = (s) => s.replace(/^(["'])([\s\S]*)\1$/, '$2');
 export function references(text) {
   const refs = [];
   const add = (r) => { if (r && !refs.includes(r)) refs.push(r); };
   const tags = text.replace(DC_IMPORT, '');
   for (const m of tags.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) add(m[1] ?? m[2]);
   for (const m of tags.matchAll(/\b(?:image)?srcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) candidates(m[1] ?? m[2]).forEach(add);
-  for (const m of text.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\)/gi)) add(m[1] ?? m[2] ?? m[3]);
-  for (const m of text.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) add(m[1] ?? m[2]);
+  for (const re of [CSS_URL, CSS_IMPORT]) for (const m of text.matchAll(re)) add(unquote(m[2]));
   return refs.map((r) => r.trim()).filter((r) => r && !r.includes('{{'));
 }
 
@@ -175,8 +178,16 @@ const BLOB = new RegExp(`(?:https?://[^/\\s"'\`]+)?/_blob/(${BLOB_ID})\\b`, 'gi'
 const isAssetId = (s) => new RegExp(`^${BLOB_ID}$`).test(s);
 export const blobIds = (text) => [...new Set([...text.matchAll(BLOB)].map((m) => m[1].toLowerCase()))];
 
-// The extension an asset file is saved under: its own, else what its first bytes say it is.
-function assetExt(path) {
+// The asset ids a text loads as stylesheets: by a stylesheet <link>, or by @import.
+const LINK = /<link\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi;
+const sheetIds = (text) => [
+  ...(text.match(LINK) ?? []).filter((tag) => /\srel\s*=\s*(?:"[^"]*\bstylesheet\b|'[^']*\bstylesheet\b|stylesheet\b)/i.test(tag)),
+  ...(text.match(/@import\s+(?:url\(\s*)?["']?[^"')\s;]+/gi) ?? []),
+].flatMap(blobIds);
+
+// The extension an asset file is saved under: its own, else what its first bytes say it is. `sheet` is
+// whether something loads it as a stylesheet, which settles a text file whatever it opens with.
+function assetExt(path, sheet = false) {
   if (extname(path)) return extname(path).toLowerCase();
   const b = readFileSync(path).subarray(0, 512);
   if (b[0] === 0x89 && b.subarray(1, 4).toString() === 'PNG') return '.png';
@@ -186,9 +197,25 @@ function assetExt(path) {
   // A font a board's @font-face loads from the asset store.
   const font = { wOF2: '.woff2', wOFF: '.woff', OTTO: '.otf', true: '.ttf', '\0\x01\0\0': '.ttf' }[b.subarray(0, 4).toString('latin1')];
   if (font) return font;
+  if (sheet || isCss(readFileSync(path, 'utf8'))) return '.css';
   if (/<svg\b/i.test(b.toString('utf8'))) return '.svg';
   return '';
 }
+
+// Whether a text opens, past any comments, as a stylesheet does: for one a script loads, which no
+// <link> or @import names. That is an at-rule, or a selector, `{`, and a declaration, nested rule or
+// `}`. A script's opening is neither: it is no selector, or it starts with a word of the language
+// (`const {a: b} = c`). Renamed .css, it would be served as a stylesheet and never run.
+// Each escaped character (`.w-1\/2`) is read as `_`, and each string as an empty one, so neither ends
+// a selector early. A name may hold any character past ASCII but U+FFFD, which is a byte that is no text.
+const CSS_OPAQUE = /\/\*[\s\S]*?\*\/|\\[^\n]|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'/g;
+const CSS_AT = /^@(?:charset|import|namespace|layer|font-face|font-feature-values|counter-style|page|media|supports|container|scope|property|(?:-webkit-)?keyframes)\b/i;
+const SCRIPT_WORD = /^(?:const|let|var|do|try|finally|else|class|export|import|return|async|static|interface|type|enum|namespace|module|declare|abstract)(?![\w\x80-\ufffc-])/;
+const CSS_RULE = /^(?:[\w\x80-\ufffc\s*.#>+~,|&%-]|::?[a-z-]+(?![\w-])(?:\((?:[^()]|\([^()]*\))*\))?|\[[^\]]*\])+\{\s*(?:[}@&.#:>+~*[]|(?:--|-?[a-z_\x80-\ufffc])[\w\x80-\ufffc-]*\s*:)/i;
+const isCss = (text) => {
+  const at = text.replace(CSS_OPAQUE, (m) => (m[0] === '/' ? '' : m[0] === '\\' ? '_' : m[0] + m[0])).trimStart();
+  return CSS_AT.test(at) || (!SCRIPT_WORD.test(at) && CSS_RULE.test(at));
+};
 
 const isRemote = (r) => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(r);
 const isInline = (r) => /^(?:data|blob|about|javascript|mailto|tel):/i.test(r) || r.startsWith('#');
@@ -223,14 +250,14 @@ function walkFiles(dir, base = dir) {
 }
 
 // What to copy out of a snapshot: canvas.json, every HTML file beside it, and every local file
-// those reference, followed through CSS. A Slides deck has deck.json in its place (`deck`), and
-// each slide deck.json orders is slides/<id>.html beside it. A single-page artifact has neither
-// (`canvas` and `deck` null): its pages are the HTML files beside the shallowest one. `kind` says
+// those reference, followed through CSS, a stylesheet asset's included. A Slides deck has deck.json in
+// its place (`deck`), and each slide deck.json orders is slides/<id>.html beside it. A single-page
+// artifact has neither (`canvas` and `deck` null): its pages are the HTML files beside the shallowest one. `kind` says
 // which of the three it is. A reference that leaves <src> or names a file the
 // snapshot lacks is `missing`; one to another host, or a file a saved script loads from one, is
 // `remote` (it needs the network to render).
-// `blobs` maps each asset id the boards use to its saved path, and `copyFrom` maps a saved path to
-// the snapshot file it comes from where the two differ: an asset, or support.js from dc-runtime.js.
+// `blobs` maps each asset id the boards and stylesheets use to its saved path, `sheets` holds the ids
+// loaded as stylesheets, and `copyFrom` maps a saved path to the snapshot file it comes from where the two differ: an asset, or support.js from dc-runtime.js.
 // `lacks` is the part of `missing` only the artifact serves, never among its published files: each
 // support.js path with no dc-runtime.js beside it ({runtime}) and each asset id ({asset}), once
 // apiece; `alsoMissing` is whether anything else is missing.
@@ -269,8 +296,13 @@ export function collect(src) {
   const blobs = {}; const copyFrom = {}; const noAsset = new Set();
   const { assetAt, runtime } = artifactFiles(all);
   queue.forEach((f) => files.add(f));
+  // Every asset loaded as a stylesheet, known before any is given its path: a page may name in a script
+  // one that another page links or a stylesheet imports. The set grows as each one's imports are read.
+  const sheets = new Set(all.filter((f) => TEXT.has(assetExt(join(src, f)))).flatMap((f) => sheetIds(readFileSync(join(src, f), 'utf8'))));
+  for (const id of sheets) if (assetAt.has(id)) sheetIds(readFileSync(join(src, assetAt.get(id)), 'utf8')).forEach((x) => sheets.add(x));
   for (let i = 0; i < queue.length; i++) {
-    const from = queue[i];
+    // Where the snapshot holds it, which a stylesheet asset's own relative links start from.
+    const from = copyFrom[queue[i]] ?? queue[i];
     const text = readFileSync(join(src, from), 'utf8');
     for (const id of blobIds(text)) {
       if (blobs[id]) continue;
@@ -279,7 +311,8 @@ export function collect(src) {
         if (!noAsset.has(id)) { noAsset.add(id); lacks.push({ asset: id }); missing.push(`asset ${id} (from ${from} as /_blob/${id}: read it from the artifact by its id)`); }
         continue;
       }
-      const rel = join(home, 'assets', `${id}${assetExt(join(src, at))}`);
+      const rel = join(home, 'assets', `${id}${assetExt(join(src, at), sheets.has(id))}`);
+      if (extname(rel) === '.css' && !files.has(rel)) queue.push(rel);
       blobs[id] = rel; files.add(rel);
       if (rel !== at) copyFrom[rel] = at;
     }
@@ -308,7 +341,7 @@ export function collect(src) {
     for (const u of scriptLoads(readFileSync(join(src, copyFrom[f] ?? f), 'utf8'))) if (!remote.includes(u)) remote.push(u);
   }
   const dropped = keepRest(src, all, files, copyFrom);
-  return { canvas: canvasRel, deck: deckRel, kind, slides, home, files: [...files].sort(), missing, lacks, alsoMissing, remote, blobs, copyFrom, dropped };
+  return { canvas: canvasRel, deck: deckRel, kind, slides, home, files: [...files].sort(), missing, lacks, alsoMissing, remote, blobs, sheets, copyFrom, dropped };
 }
 
 // The keep rule. Every other file in the snapshot is kept too (scripts, styles, fonts, canvas and
@@ -398,7 +431,21 @@ export function deckViewer(deck, slides) {
   ].join('\n');
 }
 
-// A board's text with each /_blob/<id> pointing at the asset's saved path, relative to the board.
+// A stylesheet's text moved from one path to another in the folder: each url() and quoted @import
+// that names a file by relative path still names the same one.
+function moveLinks(css, from, to) {
+  const up = relative(dirname(to), dirname(from)).split(sep).map(encodeURIComponent).join('/');
+  if (!up) return css;
+  const move = (m, before, quoted) => {
+    const ref = unquote(quoted).trim();
+    if (!ref || ref.startsWith('/') || isInline(ref) || isRemote(ref)) return m;
+    const [, path, rest] = /^([^?#]*)([\s\S]*)$/.exec(ref);
+    return `${before}"${`${posix.join(up, path)}${rest}`.replace(/"/g, '%22')}"`;
+  };
+  return css.replace(CSS_URL, move).replace(CSS_IMPORT, move);
+}
+
+// A board's or stylesheet's text with each /_blob/<id> pointing at the asset's saved path, relative to it.
 export function localiseBlobs(text, file, blobs) {
   return text.replace(BLOB, (m, id) => {
     const to = blobs[id.toLowerCase()];
@@ -625,7 +672,7 @@ export function save(src, { root, dir, tickets, epic, url, version, fetchedAt, n
     const from = join(src, copyFrom[f] ?? f);
     if (TEXT.has(extname(f).toLowerCase())) {
       const text = readFileSync(from, 'utf8');
-      const local = localiseBlobs(text, f, blobs);
+      const local = localiseBlobs(copyFrom[f] && extname(f) === '.css' ? moveLinks(text, copyFrom[f], f) : text, f, blobs);
       if (local !== text) { writeFileSync(join(dest, f), local); continue; }
     }
     copyFileSync(from, join(dest, f));
@@ -683,7 +730,7 @@ export function isArtifactUrl(u) {
 // each of `assets` (id -> bytes) as <home>/assets/<id><ext> with the boards pointed at it.
 // Returns the files written.
 export function fillCopy(dir, { runtime = null, assets = {} } = {}) {
-  const { home, lacks } = collect(dir);
+  const { home, lacks, sheets } = collect(dir);
   const wrote = [];
   for (const l of lacks) {
     if (l.runtime && runtime) { mkdirSync(dirname(join(dir, l.runtime)), { recursive: true }); writeFileSync(join(dir, l.runtime), runtime); wrote.push(l.runtime); }
@@ -691,7 +738,7 @@ export function fillCopy(dir, { runtime = null, assets = {} } = {}) {
       const bare = join(dir, home, 'assets', l.asset);
       mkdirSync(dirname(bare), { recursive: true });
       writeFileSync(bare, assets[l.asset]);
-      const rel = join(home, 'assets', `${l.asset}${assetExt(bare)}`);
+      const rel = join(home, 'assets', `${l.asset}${assetExt(bare, sheets.has(l.asset))}`);
       if (join(dir, rel) !== bare) renameSync(bare, join(dir, rel));
       wrote.push(rel);
     }
@@ -702,7 +749,8 @@ export function fillCopy(dir, { runtime = null, assets = {} } = {}) {
   for (const [rel, from] of Object.entries(copyFrom)) {
     if (existsSync(join(dir, rel))) continue;
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
-    copyFileSync(join(dir, from), join(dir, rel));
+    if (extname(rel) === '.css') writeFileSync(join(dir, rel), moveLinks(readFileSync(join(dir, from), 'utf8'), from, rel));
+    else copyFileSync(join(dir, from), join(dir, rel));
     wrote.push(rel);
   }
   for (const f of files.filter((x) => TEXT.has(extname(x).toLowerCase()))) {
@@ -788,8 +836,7 @@ export function loads(text) {
     if (type && type !== 'module' && !/javascript|ecmascript/.test(type)) continue;
     for (const m of s.body.matchAll(IMPORT)) add(s.at + m.index, m[2]);
   }
-  for (const m of markup.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\)/gi)) add(m.index, m[1] ?? m[2] ?? m[3]);
-  for (const m of markup.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) add(m.index, m[1] ?? m[2]);
+  for (const re of [CSS_URL, CSS_IMPORT]) for (const m of markup.matchAll(re)) add(m.index, unquote(m[2]));
   return [...new Set(found.sort((a, b) => a.at - b.at).map((f) => f.v))];
 }
 

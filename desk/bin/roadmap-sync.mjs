@@ -2,7 +2,9 @@
 // The roadmap page's per-ticket measures, kept to the levers view's figures once a UTC day (§4 Roadmap
 // page). Only the figure cells of the table under the "Per-ticket measures and the plan" heading change:
 // the Now, Before levers and Last week columns of the cost, tokens, time and fix-tries rows. Statuses and
-// prose are a person's, so a measure that crosses its line raises a needs-you item instead.
+// prose are a person's, so where this repo's cost since its levers started moves to another side of its cost
+// before (before-levers.mjs sideOf), a needs-you item is raised instead. The table's own figures are grouped by
+// merge day, so they are never what a crossing is read from.
 //
 //   roadmap-sync.mjs run    today's update, once: a later run the same day does nothing
 //   roadmap-sync.mjs show   the figures it would write, sending and recording nothing
@@ -15,11 +17,12 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { addAsk } from './asks.mjs';
+import { sideOf } from './before-levers.mjs';
 import { isNone } from './config-schema.mjs';
-import { configValue, credsDir, repoStateOf, stateDir } from './desk-env.mjs';
+import { configValue, credsDir, repoSlug, repoStateOf, stateDir } from './desk-env.mjs';
 import { utcDay } from './desk-spend.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
-import { MET, TILES, figure, sideOf } from './levers-page.mjs';
+import { MET, TILES, costChange, costRange, figure } from './levers-page.mjs';
 import { leversDir } from './levers-view.mjs';
 import { checkItem } from './needs-you-contract.mjs';
 
@@ -34,12 +37,16 @@ export function figuresOf(view) {
   const metrics = view?.panels?.trends?.metrics ?? {};
   return Object.fromEntries(KEYS.map((k) => {
     const m = metrics[k] ?? {};
-    return [k, { now: m.callouts?.to_date ?? null, before: m.baseline?.value ?? null, last: m.callouts?.last_week ?? null, limit: m.limit?.value ?? null, side: sideOf(m) }];
+    return [k, { now: m.callouts?.to_date ?? null, before: m.baseline?.value ?? null, last: m.callouts?.last_week ?? null }];
   }));
 }
 export const cellsOf = (figs) => Object.fromEntries(KEYS.map((k) => [k, Object.fromEntries(Object.keys(COLUMNS).map((c) => [c, figure(k, figs[k][c])]))]));
 
-const lineWords = (k, f) => (f.limit != null ? `the ${figure(k, f.limit)} limit` : `the ${figure(k, f.before)} before levers`);
+// Repo `slug`'s cost comparison in the view (before-levers.mjs compareCost), or null.
+function comparisonOf(view, slug) {
+  const name = view?.repos?.find((r) => r.slug === slug)?.name;
+  return view?.panels?.trends?.compared?.find((c) => c.repo === name) ?? null;
+}
 
 // ---- the table -----------------------------------------------------------------------------------
 // Entities Confluence writes for the characters a figure or heading can hold; an unknown one is kept as written.
@@ -135,21 +142,22 @@ const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8'))
 export const rowLine = (k, c) => `${MET[k].title}: ${c.now} to date, ${c.before} before levers, ${c.last} last week`;
 const summary = (cells) => KEYS.map((k) => rowLine(k, cells[k])).join('; ');
 
-function raiseCrossing(state, k, f, was, now) {
-  const where = { over: 'over', under: 'under', same: 'about level with' }[f.side];
-  const words = `${MET[k].title} is now ${where} ${lineWords(k, f)} (${figure(k, f.now)} to date)`;
+const SIDE = { over: 'above', under: 'below', same: 'not clearly above or below' };
+function raiseCrossing(state, c, was, now) {
+  const { title } = MET.cost;
+  const words = `${title} is now ${SIDE[sideOf(c)]} what it was before levers: ${costChange(c)} before (${costRange(c)}), over tickets that merged within ${c.follow_days} days`;
   const checked = checkItem({
-    blocked: `the ${MET[k].title} status on the Desk roadmap`,
+    blocked: `the ${title} status on the Desk roadmap`,
     why_you: 'a roadmap status is your call: desk updates only the figures',
-    recommendation: `review the ${MET[k].title} row's status and where it stands on the roadmap page`,
+    recommendation: `review the ${title} row's status and where it stands on the roadmap page`,
     if_silent: 'the row keeps its old status while its figures stay current',
   });
-  addAsk(state, `Roadmap: ${words}, so its status may need to change (it was ${was})`, now, { contract: checked.contract });
+  addAsk(state, `Roadmap: ${words}, so its status may need to change (it was ${SIDE[was]})`, now, { contract: checked.contract });
   return words;
 }
 
 // -> the lines to log; none where the row is unset or today's run is done.
-export async function run({ now = Date.now(), cfg = configValue, state = repoStateOf(stateDir()),
+export async function run({ now = Date.now(), cfg = configValue, state = repoStateOf(stateDir()), slug = repoSlug(),
   readView = () => JSON.parse(readFileSync(join(leversDir(), 'view.json'), 'utf8')), creds = atlassianAuth, fetch = globalThis.fetch } = {}) {
   const url = cfg('roadmap-page');
   if (!url || isNone(url)) return [];
@@ -163,15 +171,14 @@ export async function run({ now = Date.now(), cfg = configValue, state = repoSta
   try {
     const rec = readJson(file) ?? {};
     if (rec.day === day) return [];
-    let figs;
-    try { figs = figuresOf(readView()); } catch (e) { return [`roadmap sync: the levers view could not be read (${e.message}); the next tick tries again`]; }
-    const cells = cellsOf(figs);
+    let view;
+    try { view = readView(); } catch (e) { return [`roadmap sync: the levers view could not be read (${e.message}); the next tick tries again`]; }
+    const cells = cellsOf(figuresOf(view));
     const lines = [];
-    const statuses = Object.fromEntries(KEYS.map((k) => [k, figs[k].side]));
-    for (const k of KEYS) {
-      const was = rec.statuses?.[k];
-      if (was && statuses[k] && was !== statuses[k]) lines.push(`roadmap sync: raised a needs-you item: ${raiseCrossing(state, k, figs[k], was, now)}`);
-    }
+    const compared = comparisonOf(view, slug);
+    const side = sideOf(compared);
+    const was = rec.cost_side;
+    if (was && side && was !== side) lines.push(`roadmap sync: raised a needs-you item: ${raiseCrossing(state, compared, was, now)}`);
     const broken = (why) => {
       const checked = checkItem({
         blocked: 'the daily update of the Desk roadmap page\'s per-ticket measures',
@@ -183,7 +190,7 @@ export async function run({ now = Date.now(), cfg = configValue, state = repoSta
     };
     lines.push(await publish({ page, cells, creds, fetch, broken }));
     mkdirSync(state, { recursive: true });
-    writeFileSync(file, `${JSON.stringify({ day, at: new Date(now).toISOString(), statuses: { ...rec.statuses, ...Object.fromEntries(Object.entries(statuses).filter(([, s]) => s)) } })}\n`);
+    writeFileSync(file, `${JSON.stringify({ day, at: new Date(now).toISOString(), cost_side: side ?? was })}\n`);
     return lines;
   } finally { unlock(lock); }
 }

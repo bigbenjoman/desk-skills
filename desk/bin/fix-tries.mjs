@@ -1010,7 +1010,7 @@ export const heldSpell = (spells) => (Array.isArray(spells) && spells.at(-1)?.to
 // of every finding together, so a loop where every fix makes a new finding still ends.
 export const REVIEW_TRIES_CEILING = 4;
 const isReviewTry = (x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'review';
-const quoted = (x) => Boolean(x.findings?.length || x.gaps?.length || x.taken?.length);
+export const quoted = (x) => Boolean(x.findings?.length || x.gaps?.length || x.taken?.length);
 const reviewTriesMade = (done) => (done ?? []).filter(isReviewTry).length;
 // The review fix tries left: below the ceiling, and FIX_TRIES_MAX over the tries that quoted nothing.
 function reviewTriesLeft(done) {
@@ -1054,6 +1054,44 @@ function itemTries(done, items, head, budget = false, upheldBy = () => false) {
 // ticket `t` (dispute-judge.mjs) on that try's own dispute, at its head, of the same finding.
 const upheldDispute = (t) => (y, x) => (t?.rulings ?? []).some((r) => r?.outcome === 'uphold'
   && r.dispute?.try === y.try && r.dispute?.head === y.head && sameItem({ text: String(r.finding ?? '') }, x));
+
+// ---- a second review fix in the same file --------------------------------------
+// Where a PR's second review fix of the pass's own and the one before it both quote a P0 or P1 in one
+// file, its brief quotes both and asks for the cause they share (sharedCauseBrief), under config §3b
+// "Shared cause in a second repair" (SHARED_CAUSE; anything but `off` is on). shared-cause-replay.mjs
+// reads past tickets by the same rule.
+export const SHARED_CAUSE = 'fix-shared-cause';
+export const sharedCauseOn = (raw) => String(raw ?? '').trim().toLowerCase() !== 'off';
+// The file a finding names first, or null.
+export const findingFile = (f) => firstAt(String(f?.text ?? ''))?.replace(/:\d+$/, '').replace(/^\.\//, '') ?? null;
+// The first two of `done` that are review fixes of the pass's own, none withdrawn, given back or sent by
+// the person: { before, now }, or null with fewer.
+export function secondReview(done) {
+  const [before, now] = (done ?? []).filter((x) => isReviewTry(x) && !byPerson(x));
+  return now ? { before, now } : null;
+}
+// Each file both tries of a secondReview quote a P0 or P1 in: [{ file, before: [finding], now: [finding] }].
+export function sharedFiles({ before, now }) {
+  const inFile = (x, file) => (trySnapshot(x).findings ?? []).filter((f) => findingFile(f) === file);
+  const files = [...new Set((trySnapshot(now).findings ?? []).map(findingFile).filter(Boolean))];
+  return files.map((file) => ({ file, before: inFile(before, file), now: inFile(now, file) })).filter((x) => x.before.length);
+}
+// The section ticket `t`'s fix brief carries where its try is such a second review fix, as lines, else [].
+// Its last review fix is read from `fix_tries`, which may hold the try itself already.
+export function sharedCauseBrief(t) {
+  const f = t?.fix;
+  const pair = f?.kind === 'review' ? secondReview([...otherTries(t, f), f]) : null;
+  const shared = pair?.now === f ? sharedFiles(pair) : [];
+  if (!shared.length) return [];
+  const quote = (who, xs) => xs.map((x) => `- ${who}: ${x.sev}: ${x.text}${!plain(x.text) && x.claim ? ` ${x.claim}` : ''}`);
+  return ['### The last repair was in the same file', '',
+    `The review repair before this one was sent for a P0 or P1 in ${shared.map((x) => `\`${x.file}\``).join(', ')} too. Both, by file:`, '',
+    ...shared.flatMap((x) => [`\`${x.file}\`:`, '', ...quote('last repair', x.before), ...quote('this repair', x.now), '']),
+    'Before you change code, read both and answer:', '',
+    '1. Do they share a cause?', '2. Where else does that cause occur: in that file, in what calls it, and in the rest of this PR\'s change?', '3. What test would cover it?', '',
+    'Where they share one, fix the cause and every case of it you found, not only the lines quoted, and add that test. Where they do not, fix each finding on its own. Put the three answers in your commit message.', ''];
+}
+
 // The tries that count, by kind in the order first made, as `1 conflict, 1 rereview, 1 review`.
 function triesByKind(done) {
   const n = new Map();
@@ -1075,7 +1113,7 @@ function triesByKind(done) {
 // a try at `now`'s own head always counts. CONFLICT_REPAIRS_MAX bounds every try, worked or not.
 const CONFLICT_REPAIRS_MAX = 5;
 const conflictTry = (base, files, draft, at) => ({ kind: 'conflict', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft ' : ''}conflicts with ${base}`, base, files: files ?? null, ...(at ?? {}) });
-const conflictTries = (done) => (done ?? []).filter((x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'conflict');
+export const conflictTries = (done) => (done ?? []).filter((x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'conflict');
 const readsBase = (x) => !!(x?.base_sha && x.merge_base);
 const laterThan = (a, b) => Number.isFinite(Date.parse(a)) && Number.isFinite(Date.parse(b)) && Date.parse(a) > Date.parse(b);
 const repairWorked = (x, next) => {
@@ -3467,13 +3505,14 @@ export function fixItems(f) {
   };
 }
 
-// The fix worker's briefing section, while its try is open. `review` as reviewStep reads it.
-export function fixBrief(t, review = null) {
+// The fix worker's briefing section, while its try is open. `review` as reviewStep reads it, and
+// `sharedCause` whether a second review fix in one file is asked for the shared cause (sharedCauseOn).
+export function fixBrief(t, review = null, { sharedCause = false } = {}) {
   const f = t.fix;
   if (!f || f.finished) return '';
   // The ticket's own worker was interrupted mid-try, leaving these uncommitted (busyWorktree).
   if (f.left_dirty?.length && !t.left_dirty_said) {
-    const rest = fixBrief({ ...t, left_dirty_said: true }, review);
+    const rest = fixBrief({ ...t, left_dirty_said: true }, review, { sharedCause });
     return [`## Your interrupted worker's changes`, '',
       'Your worktree holds uncommitted changes the worker before you left when it was interrupted:', '',
       ...f.left_dirty.slice(0, 20).map((x) => `- ${x}`), ...(f.left_dirty.length > 20 ? [`- and ${f.left_dirty.length - 20} more (git status)`] : []), '',
@@ -3633,6 +3672,7 @@ export function fixBrief(t, review = null) {
       lines.push(DISPUTE_LINE, '');
     }
     if (f.upheld?.length) lines.push(...upheldLines(f.upheld), '');
+    if (sharedCause) lines.push(...sharedCauseBrief(t));
     if (f.gaps?.length) {
       lines.push('Close each requirement gap it lists. Config §3 autopilot-judgement is yes, so an engineering call a gap needs is yours to make: change the code so the criterion holds, or, where the code should stand as it is, say why. ' +
         'Log each call with an AUTOPILOT_DECISION line, list it under Decisions taken in the PR body (desk-pr), and comment it on the ticket (worker contract Stage 8). ' +
