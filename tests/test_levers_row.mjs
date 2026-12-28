@@ -97,6 +97,9 @@ t('DS-2062 one the row can give no value prints how it is set', state(r, 'admiss
 const untrialled = Object.keys(REGISTRY).filter((n) => !REGISTRY[n].trialled && !REGISTRY[n].values);
 t('DS-1652 AC3 the registry has untrialled levers to check', untrialled.length > 0, true);
 t('DS-1652 AC3 every untrialled lever under auto prints off (pin to enable)', untrialled.map((n) => [n, state(r, n)]), untrialled.map((n) => [n, 'off (pin to enable)']));
+t('DS-2061 one with values prints how it is set', state(r, 'triage-model'), 'set with levers decide');
+appendFileSync(join(HOME, '.desk-autopilot', 'acme__widgets', 'levers.jsonl'), `${JSON.stringify({ v: 1, id: 'tm', at: '2026-11-01T00:00:00Z', repo: 'acme__widgets', lever: 'triage-model', kind: 'override', from: 'off', to: 'overridden', value: 'sonnet', actor: 'ben', reason_code: 'ben_override', reason: 'x' })}\n`);
+t('DS-2061 and the value once it is', state(run([]), 'triage-model'), 'sonnet, set by hand');
 setRow('`auto liveness-lock-aware`');
 t('DS-1652 AC1 an untrialled lever the row names prints pinned', state(run([]), 'liveness-lock-aware'), 'pinned');
 setRow('`liveness-lock-aware`');

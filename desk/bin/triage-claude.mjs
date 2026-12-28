@@ -84,8 +84,10 @@ function checkFault(settings, root, env) {
 const budget = (prompt) => (prompt.startsWith(SEMANTIC_OPENING) ? process.env.DESK_TRIAGE_CHECKER_BUDGET_USD || '1' : process.env.DESK_TRIAGE_BUDGET_USD || '2');
 
 // One call on `route` in the current checkout, its stream-json kept in the triage log.
-//   -> { message, ran: { model, tokens, usd } } | { limit: { until, why } } at the login's usage limit; throws on any other failure
+//   -> { message, ran: { model, models, tokens, usd } } | { limit: { until, why } } at the login's usage limit; throws on any
+//      other failure. `models` is every model it reports, `model` the one that used the most tokens.
 export async function claudeTriageCall(route, prompt, timeout) {
+  if (!claudeModel(route.model)) throw new Error(`${route.model} is not a Claude model triage may use`);
   const dir = mkdtempSync(join(tmpdir(), 'desk-triage-'));
   const settings = join(dir, 'settings.json');
   try {
@@ -109,7 +111,8 @@ export async function claudeTriageCall(route, prompt, timeout) {
     if (r.code === 0 && !r.timedOut && result?.is_error !== true && typeof result?.result === 'string' && result.result.trim()) {
       // The model may put a code fence or a sentence round the JSON it was asked for.
       const { model, why, ...tokens } = tokenRecord([logTokenUse(JSON.stringify(result))]);
-      return { message: /\{[\s\S]*\}/.exec(result.result)?.[0] ?? result.result, ran: { model, tokens: why ? null : tokens, usd: result.total_cost_usd ?? null } };
+      return { message: /\{[\s\S]*\}/.exec(result.result)?.[0] ?? result.result,
+        ran: { model, models: Object.keys(result.modelUsage ?? {}), tokens: why ? null : tokens, usd: result.total_cost_usd ?? null } };
     }
     const l = usageLimit(r.stdout).last;
     if (l?.kind === 'limit' && !l.resumed) return { limit: { until: l.resetsAt, why: `at ${limitName(l.type)}` } };
