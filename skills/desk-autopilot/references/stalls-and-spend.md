@@ -393,6 +393,13 @@ model or over its limit stops every new start until a person signs a new approva
 plan: only a new plan, approved in its turn, starts again. An attempt already running on the approved
 model finishes, an unknown cost keeps its whole reservation, and all of its work stays held. A ticket with
 `pilot` set in the queue is parked by the pass with the gate's answer, never started on another route.
+`report [--json]` sets the pilot beside its matched controls and changes nothing: accepted heads per worker
+hour and per pound with every run and retry counted, rework, escaped defects, p95 lead time, utilisation and how
+much of the evidence is there. Costs and times come from each ticket's worker logs. How each ticket went comes
+from `outcomes.jsonl` in the pilot's folder, which nothing in desk writes yet. A safety stop, a missed
+threshold, too small a sample, a reservation not settled or anything not known makes the verdict `blocked`,
+with the way back from each. Its best verdict is `ready_for_decision`: widening a pilot is a person's
+decision.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is

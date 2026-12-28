@@ -196,7 +196,7 @@ export const COMMANDS = Object.freeze({
   'model-router-evidence.mjs': { '': R },
   'model-router-observe.mjs': { '': W },
   'model-router-paid.mjs': { run: W, status: R },
-  'model-router-pilot.mjs': { simulate: R, replay: W },
+  'model-router-pilot.mjs': { simulate: R, replay: W, report: R },
   'model-router-report.mjs': { '': R },
   'model-router-trial.mjs': { prepare: W, run: W, report: W, freeze: W },
   'model-router.mjs': { '': W },

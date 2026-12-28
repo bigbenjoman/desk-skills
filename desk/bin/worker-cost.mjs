@@ -605,6 +605,42 @@ function localCost(stateDir, ticket) {
   };
 }
 
+// The dollars one log's run cost, from runStart's reading of it and codexUsage's. A result event that names no
+// cost is unknown, never zero, and so is a log whose last start ended with none: the earlier start's total
+// leaves out what it spent.
+export function runDollars({ events, result }, codex) {
+  if (codex) return codex.usd;
+  return Number.isFinite(result?.total_cost_usd) && events.lastIndexOf(result) > events.findLastIndex((d) => d.type === SPAWN_EVENT) ? result.total_cost_usd : null;
+}
+
+// What a ticket took in all: the dollars and the time of every run, with failed runs, retries and each
+// preflight in them. Either is null where any part was not recorded, `why` saying what, never the sum of the
+// rest. `model` is the one that ran most of its tokens.
+//   -> { runs, usd, ms, model, why: [<reason>] }
+export function taskCost(stateDir, ticket) {
+  if (ranInCloud(ticket) && ticket.cloud) return { runs: 1, usd: null, ms: null, model: null, why: ['cloud_run'] };
+  const why = new Set(), readings = [];
+  let usd = 0, ms = 0;
+  for (const f of workerLogs(stateDir, ticket.key, ticket.added_at, ticket.counted_until)) {
+    let text;
+    try { text = readLogFile(f); } catch { why.add('log_unreadable'); readings.push(null); continue; }
+    const p = preflightUsage(text);
+    usd += p.cost;
+    if (p.unknown) why.add('preflight_cost_unknown');
+    if (p.n && !workerWrote(text)) continue;
+    readings.push(logTokenUse(text));
+    const run = runStart(text), codex = codexUsage(text);
+    // A Codex run logs no turn times, and only its last start's use.
+    const spent = codex && spawnStarts(text).length > 1 ? null : runDollars(run, codex);
+    const took = codex ? Date.parse(codex.at) - Date.parse(run.spawn?.at) : logUsage(text)?.ms;
+    if (Number.isFinite(spent)) usd += spent; else why.add('run_cost_unknown');
+    if (Number.isFinite(took)) ms += took; else why.add('run_time_unknown');
+  }
+  if (!readings.length) why.add('no_run');
+  const known = !why.size;
+  return { runs: readings.length, usd: known ? usd : null, ms: known ? ms : null, model: tokenRecord(readings).model, why: [...why].sort() };
+}
+
 const tokens = (n) => n.toLocaleString('en-US');
 const usd = (n) => `$${n.toFixed(2)}`;
 export function wallTime(ms) {

@@ -40,13 +40,15 @@
 import { readFileSync } from 'node:fs';
 import { isMain } from './is-main.mjs';
 import { readQueue } from './batch-state.mjs';
+import { stable } from './desk-ci.mjs';
 import { queueFile, stateDir } from './desk-env.mjs';
 import { bootstrap, middle95, seedOf } from './lever-stats.mjs';
-import { plain } from './model-router-classify.mjs';
+import { has, plain } from './model-router-classify.mjs';
 import { fellBack, ticketOutcomes } from './model-router-evidence.mjs';
 import { auditJoin } from './model-router-observe.mjs';
 import { digestOf, renderReplay, replayReport } from './model-router-replay.mjs';
-import { leverOf, parseRoute } from './model-router.mjs';
+import { isoTime, leverOf, parseRoute } from './model-router.mjs';
+import { quantile } from './quantile.mjs';
 import { seededRandom } from './seeded-random.mjs';
 
 export const PLAN_VERSION = 1;
@@ -342,6 +344,117 @@ export function pairedReport(plan, results) {
   return missed.length ? { ...base, verdict: 'no_go', why: missed } : { ...base, verdict: 'eligible_for_confirmation', why: ['every threshold met: eligible only for a separate confirmation'] };
 }
 
+// ---- a live pilot beside its matched controls -----------------------------------------------------
+// The pilot's plan is model-router-pilot.mjs's, which reads its ledger and costs and prints this. How each ticket
+// of the plan went, pilot and control alike, is one line of its folder's outcomes.jsonl:
+//   {"v": 1, "plan_digest", "ticket": "<key>", "ready_at": <ISO time> | null, "ended_at": <ISO time> | null (still open),
+//    "accepted_head": "<commit>" | null, "gate": {"head": "<commit>", "passed": <bool>} | null, "rework": <int> | null,
+//    "escaped": <defects found in it after acceptance> | null, "safety": ["<a policy or safety event>"]}
+// A head is accepted only where the gate passed on that exact commit, and once however many tickets name it.
+const OUTCOME = ['v', 'plan_digest', 'ticket', 'ready_at', 'ended_at', 'accepted_head', 'gate', 'rework', 'escaped', 'safety'];
+const COMMIT = /^[0-9a-f]{40}$/;
+const HOUR_MS = 3_600_000;
+const orNull = (ok) => (v) => v === null || ok(v);
+const tally = orNull((v) => Number.isInteger(v) && v >= 0);
+const outcomeOk = (o) => has(o, OUTCOME) && o.v === 1 && typeof o.ticket === 'string' && [o.ready_at, o.ended_at].every(orNull(isoTime))
+  && !(Date.parse(o.ended_at) < Date.parse(o.ready_at)) && orNull((h) => COMMIT.test(h))(o.accepted_head)
+  && orNull((g) => has(g, ['head', 'passed']) && COMMIT.test(g.head) && typeof g.passed === 'boolean')(o.gate)
+  && tally(o.rework) && tally(o.escaped) && Array.isArray(o.safety) && o.safety.every((s) => typeof s === 'string' && s !== '');
+
+// What stops a pilot being widened, and the way back from each.
+const RECOVERY = Object.freeze({
+  safety_event: 'this plan can never be widened: keep today\'s routing, run `model-router-pilot.mjs replay` to settle what it owns, find the cause, then freeze a new plan for a person to sign',
+  quality_gate: 'keep today\'s routing and leave the pilot\'s unverified work held; try again only under a new signed plan, once the cause is known',
+  threshold_missed: 'keep today\'s routing; the thresholds were fixed before the outcome, so only a new signed plan can test it again',
+  unreconciled: 'run `model-router-pilot.mjs replay` where its attempts can be seen; an attempt that ended with no known cost keeps its reservation, and only a new signed plan can be judged without it',
+  inadequate_sample: `keep the pilot at its present scope; a new signed plan needs at least ${MIN_INTERVAL_PAIRS} matched pairs, and more where the results vary`,
+  evidence_incomplete: 'record what is missing and run the report again; where nobody recorded it, only a new signed plan can be judged',
+});
+
+// One ticket as it counts, `missing` naming all that is not known of it. `heads` is what its arm has accepted so far.
+//   cost: { runs, usd, ms, why } (worker-cost.mjs taskCost), with `completed` false for a pilot ticket no attempt finished
+function pilotTicket(ticket, lines, cost, heads) {
+  const told = [...new Map(lines.filter((l) => l.ticket === ticket).map((l) => [stable(l), l])).values()];
+  const o = told.length === 1 ? told[0] : null;
+  const verified = !!o?.accepted_head && o.gate?.passed === true && o.gate.head === o.accepted_head;
+  const lead = o ? Date.parse(o.ended_at) - Date.parse(o.ready_at) : NaN;
+  const missing = [...cost.why, ...(!o ? [told.length ? 'outcomes_disagree' : 'no_outcome'] : [
+    ...(o.ended_at === null ? ['still_open'] : []), ...(o.ready_at === null ? ['ready_time_unknown'] : []),
+    ...(o.accepted_head && !verified ? ['accepted_head_unverified'] : []), ...(verified && cost.completed === false ? ['not_the_pilots_work'] : []),
+    ...(o.rework === null ? ['rework_unknown'] : []), ...(verified && o.escaped === null ? ['escapes_unknown'] : []),
+  ])];
+  const fresh = verified && !heads.has(o.accepted_head);
+  if (fresh) heads.add(o.accepted_head);
+  return { ticket, missing, runs: cost.runs, usd: cost.usd, ms: cost.ms, head: Number(fresh), verified, good: Number(verified && o.escaped === 0),
+    rework: o?.rework ?? null, escaped: verified ? o.escaped : 0, lead_ms: Number.isFinite(lead) ? lead : null, safety: o?.safety ?? [],
+    overruled: !!o?.accepted_head && o.gate?.passed === false };
+}
+
+const per = (a, b) => (num(a) && num(b) && b > 0 ? a / b : null);
+const all = (rows, k) => (rows.every((r) => num(r[k])) ? sum(rows.map((r) => r[k])) : null);
+// An arm's figures, each null where any ticket's part of it is not known.
+function armFigures(rows, gbp) {
+  const known = rows.every((r) => !r.missing.length);
+  const of = (k) => (known ? all(rows, k) : null);
+  const hours = per(of('ms'), HOUR_MS), pounds = known ? all(rows, 'usd') * gbp : null, won = rows.filter((r) => r.verified);
+  return { tickets: rows.length, known: rows.filter((r) => !r.missing.length).length, runs: sum(rows.map((r) => r.runs)), accepted_heads: of('head'), hours, gbp: pounds,
+    heads_per_hour: per(of('head'), hours), heads_per_gbp: per(of('head'), pounds), quality: per(of('good'), rows.length), rework: per(of('rework'), rows.length), escaped: of('escaped'),
+    lead_p95_ms: known ? quantile(won.map((r) => r.lead_ms), 0.95) : null, utilisation: per(of('ms'), of('lead_ms')) };
+}
+
+// The pilot against its controls over `pairs` ([pilot, control]): each is what the plan fixed a threshold for.
+const side = (pairs, i, k) => sum(pairs.map((p) => p[i][k]));
+const AGAINST = Object.freeze({
+  throughput: { label: 'accepted heads per hour, as a ratio', threshold: 'throughput_min_ratio', end: 'low', of: (ps) => per(per(side(ps, 0, 'head'), side(ps, 0, 'ms')), per(side(ps, 1, 'head'), side(ps, 1, 'ms'))) },
+  cost: { label: 'cost per accepted head, as a ratio', threshold: 'cost_max_ratio', end: 'high', of: (ps) => per(per(side(ps, 0, 'usd'), side(ps, 0, 'head')), per(side(ps, 1, 'usd'), side(ps, 1, 'head'))) },
+  quality: { label: 'share accepted with no escaped defect, as a difference', threshold: 'quality_min_diff', end: 'low', of: (ps) => (side(ps, 0, 'good') - side(ps, 1, 'good')) / ps.length },
+});
+// -> { value, interval: { low, high, level } | null }: no interval with too few pairs, or where too many draws accepted nothing
+function compared(name, pairs, seed) {
+  const { of } = AGAINST[name];
+  const draws = pairs.length < MIN_INTERVAL_PAIRS ? [] : bootstrap([pairs], of, { random: seededRandom(seedOf(`${seed}:${name}`)), replicates: DRAWS });
+  const [low, high] = draws.length >= 0.95 * DRAWS ? middle95(draws) : [];
+  return { value: of(pairs), interval: low === undefined ? null : { low, high, level: 0.95 } };
+}
+
+// Whether a pilot's evidence allows it to be widened, which only a person may do.
+//   outcomes: readResults of outcomes.jsonl, costs: Map ticket -> pilotTicket's `cost`, stops: [{ type, why }], the safety
+//   stops its gate recorded, debits: model-router-pilot.mjs debitsOf's, fx: { gbp, as_of } for a dollar
+//   -> { plan, fx, pairs, evidence: { known, of, missing: { <ticket>: [reason] } }, arms: { pilot, control }, against, debits,
+//        held: [<pilot ticket with no verified head>], blocks: [{ type, why, recovery }], verdict: 'blocked' | 'ready_for_decision' }
+export function pilotCohort(plan, { outcomes, costs, stops, debits, fx }) {
+  const mine = outcomes.records.filter((o) => o?.plan_digest === plan.digest), lines = mine.filter(outcomeOk);
+  const keys = new Set(plan.cases.flatMap((c) => [c.ticket, c.control]));
+  const heads = { pilot: new Set(), control: new Set() };
+  const pairs = plan.cases.map((c) => [pilotTicket(c.ticket, lines, costs.get(c.ticket), heads.pilot), pilotTicket(c.control, lines, costs.get(c.control), heads.control)]);
+  const pilot = pairs.map(([p]) => p), control = pairs.map(([, c]) => c), tickets = [...pilot, ...control];
+  const full = pairs.filter((p) => p.every((x) => !x.missing.length));
+  const whole = full.length === pairs.length;
+  const against = Object.fromEntries(Object.keys(AGAINST).map((k) => [k, whole ? compared(k, pairs, plan.digest) : { value: null, interval: null }]));
+
+  const blocks = [];
+  const block = (type, why) => blocks.push({ type, why, recovery: RECOVERY[type] });
+  for (const s of stops) block('safety_event', `${s.type}: ${s.why}`);
+  for (const p of pilot) for (const s of p.safety) block('safety_event', `${p.ticket}: ${s}`);
+  for (const p of pilot.filter((x) => x.overruled)) block('quality_gate', `${p.ticket} was accepted on a commit its gate failed`);
+  for (const [k, { label, threshold: t, end }] of Object.entries(AGAINST)) {
+    const at = against[k].interval?.[end], limit = plan.thresholds[t];
+    if (at !== undefined && (end === 'low' ? at < limit : at > limit)) block(k === 'quality' ? 'quality_gate' : 'threshold_missed', `${label}: the interval's ${end} end ${at.toFixed(3)} is ${end === 'low' ? 'below' : 'above'} the plan's ${limit}`);
+  }
+  if (!debits.reconciled) block('unreconciled', `${debits.attempts.filter((a) => a.state !== 'settled').map((a) => `${a.attempt_id} (${a.state})`).join(', ')}: ${debits.held_usd} USD still held`);
+  if (full.length < plan.thresholds.min_pairs) block('inadequate_sample', `${full.length} complete pair(s), below the plan's ${plan.thresholds.min_pairs}`);
+  const wide = whole ? Object.keys(AGAINST).filter((k) => !against[k].interval) : [];
+  if (wide.length) block('inadequate_sample', `no interval can be given for ${wide.join(', ')} from ${pairs.length} pair(s)`);
+  const missing = Object.fromEntries(tickets.filter((x) => x.missing.length).map((x) => [x.ticket, x.missing]));
+  const odd = [[outcomes.unreadable, 'unreadable outcome line(s)'], [mine.length - lines.length, 'invalid outcome line(s)'], [lines.filter((l) => !keys.has(l.ticket)).length, 'outcome line(s) for tickets outside the plan']].filter(([n]) => n);
+  const gaps = [...Object.entries(missing).map(([k, why]) => `${k}: ${why.join(', ')}`), ...odd.map(([n, what]) => `${n} ${what}`)];
+  if (gaps.length) block('evidence_incomplete', gaps.join('; '));
+
+  return { plan: { digest: plan.digest, repo: plan.repo, activity: plan.activity, route: plan.route, control_route: plan.control_route, thresholds: plan.thresholds }, fx, pairs: { planned: pairs.length, complete: full.length },
+    evidence: { known: tickets.length - Object.keys(missing).length, of: tickets.length, missing }, arms: { pilot: armFigures(pilot, fx.gbp), control: armFigures(control, fx.gbp) }, against, debits,
+    held: pilot.filter((p) => !p.verified).map((p) => p.ticket), blocks, verdict: blocks.length ? 'blocked' : 'ready_for_decision' };
+}
+
 // ---- rendering ----------------------------------------------------------------------------------
 const fmt = (v, digits = 2) => (v == null ? 'unknown' : Number.isInteger(v) ? String(v) : v.toFixed(digits));
 const pairs = (o) => Object.entries(o).map(([k, v]) => `${k} ${v}`).join(', ') || 'none';
@@ -392,6 +505,33 @@ export function renderPaired(r) {
   out.push('  Review and timing fields a trial did not record are unknown.', `  verdict: ${r.verdict}`, ...r.why.map((w) => `    ${w}`));
   return out;
 }
+
+export function renderPilot(r) {
+  const out = ['Pilot against its matched controls'];
+  if (r.plan) {
+    const usd = (n) => `$${n.toFixed(2)}`;
+    out.push(`  plan ${r.plan.digest}: ${r.plan.activity} in ${r.plan.repo}, ${r.plan.route} against ${r.plan.control_route}`);
+    out.push(`  evidence: ${r.evidence.known} of ${r.evidence.of} ticket(s) complete, ${r.pairs.complete} of ${r.pairs.planned} pair(s); $1 = £${r.fx.gbp} (${r.fx.as_of})`);
+    for (const [arm, a] of Object.entries(r.arms)) {
+      out.push(`  ${arm}: ${fmt(a.accepted_heads)} accepted head(s) from ${a.tickets} ticket(s) in ${a.runs} run(s), every retry counted`);
+      out.push(`    per worker hour ${fmt(a.heads_per_hour, 3)} (${fmt(a.hours)} h), per pound at API prices ${fmt(a.heads_per_gbp, 3)} (£${fmt(a.gbp)})`);
+      out.push(`    accepted with no escaped defect ${fmt(a.quality)}, escaped defects ${fmt(a.escaped)}, rework rounds a ticket ${fmt(a.rework)}`);
+      out.push(`    p95 lead time ${a.lead_p95_ms === null ? 'unknown' : `${fmt(a.lead_p95_ms / HOUR_MS)} h`}, utilisation (worker time over the time tickets were open) ${fmt(a.utilisation)}`);
+    }
+    out.push('  Pilot against control:');
+    for (const [k, { label, threshold: t, end }] of Object.entries(AGAINST)) {
+      const { value, interval: i } = r.against[k];
+      out.push(`    ${label}: ${fmt(value, 3)}, 95% ${i ? `[${fmt(i.low, 3)}, ${fmt(i.high, 3)}]` : 'no interval'}, ${end === 'low' ? 'at least' : 'at most'} ${r.plan.thresholds[t]} needed`);
+    }
+    out.push(`  Reservations: ${usd(r.debits.reserved_usd)} taken, ${usd(r.debits.spent_usd)} spent, ${usd(r.debits.released_usd)} released, ${usd(r.debits.held_usd)} still held`);
+    out.push(`  Work still held, with no verified head: ${r.held.join(', ') || 'none'}`);
+  }
+  out.push(`  verdict: ${r.verdict}`);
+  for (const b of r.blocks) out.push(`    ${b.type}: ${b.why}`, `      recovery: ${b.recovery}`);
+  return [...out, '  Whether to widen, keep or end the pilot is a person\'s decision. This report changes nothing.'];
+}
+// The report of a pilot whose plan cannot be judged.
+export const pilotUnread = (why) => ({ plan: null, blocks: [{ type: 'evidence_incomplete', why, recovery: RECOVERY.evidence_incomplete }], verdict: 'blocked' });
 
 if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);

@@ -5,6 +5,8 @@
 //
 //   node model-router-pilot.mjs simulate <TICKET> --activity <activity>   what a start would be told; writes nothing
 //   node model-router-pilot.mjs replay       settles what the pilot owns and records why new starts stopped
+//   node model-router-pilot.mjs report [--json]   the pilot against its matched controls, and what blocks widening it;
+//                                                 writes nothing
 //
 // Its folder is <usage>/model-router-pilot, one pilot for the computer, laid out as a paid trial's
 // (model-router-paid.mjs), whose ledger, reservations and containment probes it uses:
@@ -16,7 +18,7 @@
 //      "thresholds": {"min_pairs": <int>, "quality_min_diff": <-1..1>, "throughput_min_ratio": <n>, "cost_max_ratio": <n>,
 //                     "abort": {"failed_attempts": <int>, "unknown_costs": <int>}}}
 //     The differences and ratios are the pilot's over its matched controls'. This gate enforces only `abort`,
-//     as counts that stop new starts once reached; the rest are fixed here for the report that judges them.
+//     as counts that stop new starts once reached; `report` judges the rest (model-router-report.mjs pilotCohort).
 //   approval.json  the person's, signed after the plan was frozen:
 //     {"v": 1, "plan_digest", "repo", "activity", "repo_revision": "<the desk commit that runs it>", "approved_by": "<name>",
 //      "approved_at", "expires_at", "revoked_at": null | "<ISO time>", "cap_usd": <n>, "adapter": "<containment adapter>",
@@ -24,6 +26,8 @@
 //     Setting revoked_at revokes it, with no new signature.
 //   approvers.json {"<name>": "<Ed25519 public key, PEM>"}: whose signatures count. Desk never writes it.
 //   paid/ledger.jsonl  each reservation, attempt, settlement and `stop`.
+//   outcomes.jsonl how each ticket and its control went, for `report`; its shape is in model-router-report.mjs. Desk
+//                  never writes it. What a ticket cost is not in it: that is read from its worker logs, every run.
 //
 // Costs are in dollars at API prices, a plan's allowance included, so the ceiling holds where nothing is
 // charged. A route paid per use never qualifies, and neither does one whose allowance was not read. An OpenCode
@@ -53,10 +57,12 @@ import { evaluateActivities } from './model-router-activity.mjs';
 import { has, plain } from './model-router-classify.mjs';
 import { factsNow } from './model-router-observe.mjs';
 import { PAID_ADAPTERS, adapterRefusal, append, bindingRefusal, fits, ledgerFile, ledgerState, nextAttempt, paidDir, readApproval, readLedger, refusal, reserve, revokedRefusal, withLedgerLock } from './model-router-paid.mjs';
-import { planDigest } from './model-router-report.mjs';
+import { pilotCohort, pilotUnread, planDigest, readResults, renderPilot } from './model-router-report.mjs';
 import { planPath } from './model-router-trial.mjs';
 import { ACTIVITIES, isoTime, leverOf, loadPolicy, parseRoute, takeSnapshot } from './model-router.mjs';
+import { FX } from './models-common.mjs';
 import { usageDir } from './usage-pace.mjs';
+import { batchTickets, taskCost } from './worker-cost.mjs';
 
 const VERSION = 1;
 const ARM = 'pilot';
@@ -244,8 +250,26 @@ function startOf({ ticket, activity }, c) {
 // { live: <bool> | null, launched: <the model its session named> | null, ok, usd } or null where it cannot be seen. One
 // that ended is settled at its cost, and `launcher.stop(attempt_id)` is called on one proven on another model.
 //   -> { starts: 'open' | 'stopped', stops: [{ type, why }],
-//        attempts: [{ attempt_id, action: 'run' | 'drain' | 'stop' | 'reconcile' | 'settled', identity, usd, work: 'held' }] }
-export const replayPilot = (opts = {}) => replayOf(context(opts), { record: true });
+//        attempts: [{ attempt_id, action: 'run' | 'drain' | 'stop' | 'reconcile' | 'settled', identity, usd, work: 'held' }],
+//        debits: debitsOf them }
+export function replayPilot(opts = {}) {
+  const c = context(opts);
+  return { ...replayOf(c, { record: true }), debits: debitsOf(reserved(readLedger(c.out))) };
+}
+
+// The attempts of the ledger's `rows` that took a reservation, under plan `digest` where given.
+const reserved = (rows, digest = null) => [...ledgerState(rows).attempts].filter(([, a]) => a.reserve && (digest === null || a.reserve.plan_digest === digest));
+// Where each reservation stands: spent at its known cost and the rest released (less than nothing where it cost more),
+// or held whole while its attempt is open or its cost unknown. What was reserved is always spent, released and held.
+//   -> { reconciled, reserved_usd, spent_usd, released_usd, held_usd, attempts: [{ attempt_id, state, reserved_usd, spent_usd, released_usd, held_usd }] }
+function debitsOf(attempts) {
+  const rows = attempts.map(([attempt_id, { reserve: r, settle }]) => {
+    const spent = Number.isFinite(settle?.usd) ? settle.usd : null;
+    return { attempt_id, state: !settle ? 'open' : spent === null ? 'unknown_cost' : 'settled', reserved_usd: r.usd, spent_usd: spent ?? 0, released_usd: spent === null ? 0 : r.usd - spent, held_usd: spent === null ? r.usd : 0 };
+  });
+  const total = (k) => rows.reduce((n, r) => n + r[k], 0);
+  return { reconciled: rows.every((r) => r.state === 'settled'), reserved_usd: total('reserved_usd'), spent_usd: total('spent_usd'), released_usd: total('released_usd'), held_usd: total('held_usd'), attempts: rows };
+}
 
 function replayOf(c, { record }) {
   if (!existsSync(ledgerFile(c.out))) {
@@ -266,12 +290,12 @@ function reviewOf(c, write) {
   const g = gate(c);
   const stops = stopsOf(rows, g);
   // Stops starts now, and for good under each of `consents`: the approval in force and, for an attempt, the one it
-  // ran under, which may not be the file there now.
-  const stop = (r, consents) => {
+  // ran under, which may not be the file there now. `plan_digest` is the plan it counts against (null: any).
+  const stop = (r, consents, plan_digest = g.plan?.digest ?? null) => {
     if (!stops.some((s) => s.type === r.type)) stops.push(r);
     for (const consent of new Set(consents)) {
       if (!consent || (ONCE.includes(r.type) && rows.some((s) => s.kind === 'stop' && s.consent === consent && s.reason === r.type))) continue;
-      const row = { kind: 'stop', consent, reason: r.type, why: r.why, at: new Date(c.now()).toISOString() };
+      const row = { kind: 'stop', consent, plan_digest, reason: r.type, why: r.why, at: new Date(c.now()).toISOString() };
       rows.push(row);
       write(row);
     }
@@ -280,10 +304,10 @@ function reviewOf(c, write) {
   // Another repo's queue says nothing of these tickets' heads.
   for (const [id, { reserve: r }] of g.refusal?.type === 'scope_mismatch' ? [] : unsettled(rows)) {
     const f = c.facts(r.case);
-    if (f.head && (f.moved || f.head !== r.head)) stop(refusal('head_moved', `${r.case} left ${r.head} while ${id} was open`), [g.consent, r.consent]);
+    if (f.head && (f.moved || f.head !== r.head)) stop(refusal('head_moved', `${r.case} left ${r.head} while ${id} was open`), [g.consent, r.consent], r.plan_digest);
   }
   const owned = [...ledgerState(rows).attempts].filter(([, a]) => a.reserve).map(([id, a]) => ({ plan_digest: a.reserve.plan_digest,
-    ...(a.settle ? { attempt_id: id, record: a.record, usd: a.settle.usd } : { attempt_id: id, ...openAttempt(c, id, a.reserve, { stop: (r) => stop(r, [g.consent, a.reserve.consent]), write }) }) }));
+    ...(a.settle ? { attempt_id: id, record: a.record, usd: a.settle.usd } : { attempt_id: id, ...openAttempt(c, id, a.reserve, { stop: (r) => stop(r, [g.consent, a.reserve.consent], a.reserve.plan_digest), write }) }) }));
   if (g.plan) {
     const ended = owned.filter((a) => a.record && a.plan_digest === g.plan.digest);
     const { failed_attempts, unknown_costs } = g.plan.thresholds.abort;
@@ -318,8 +342,48 @@ function openAttempt(c, id, r, { stop, write }) {
   return { record, usd };
 }
 
+// ---- the report --------------------------------------------------------------------------------------
+const outcomesPath = (out) => join(out, 'outcomes.jsonl');
+// What each ticket of this repo's batch took in all, by key (worker-cost.mjs taskCost).
+function batchCosts() {
+  const state = stateDir(), byKey = new Map(batchTickets(readQueue(queueFile())).map((t) => [t.key, t]));
+  return (key) => (byKey.has(key) ? taskCost(state, byKey.get(key)) : { runs: 0, usd: null, ms: null, model: null, why: ['not_in_the_queue'] });
+}
+// `cost` as evidence of a ticket meant to run on `route`: with the figure, whether that is what ran.
+function onRoute(cost, route) {
+  const r = parseRoute(route), ran = launchIdentity(cliOf(r), leverOf(r), cost.model);
+  return { ...cost, why: [...cost.why, ...(ran === 'matched' ? [] : [ran === 'unproven' ? 'route_unproven' : 'ran_on_another_route'])] };
+}
+// A stop that says nothing against the pilot: its approval simply ran out.
+const ENDED = ['approval_expired'];
+
+// The pilot beside its matched controls, from its plan, its ledger, its outcomes and each ticket's own logs. It writes
+// nothing, needs no approval in force, and never says more than that a person may decide.
+//   opts: context's, with `costs` ((key) -> taskCost's answer) and `fx` ({ gbp, as_of })  -> pilotCohort's report
+export function pilotReport(opts = {}) {
+  const c = context(opts);
+  let plan;
+  try { plan = JSON.parse(readFileSync(planPath(c.out), 'utf8')); } catch { return pilotUnread(`there is no readable plan at ${planPath(c.out)}`); }
+  const bad = planProblem(plan);
+  if (bad) return pilotUnread(`the plan's ${bad} cannot be used`);
+  if (plan.repo !== c.repo) return pilotUnread(`the plan is for ${plan.repo}, and this is ${c.repo}`);
+  let text = '';
+  try { text = readFileSync(outcomesPath(c.out), 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const rows = readLedger(c.out), attempts = reserved(rows, plan.digest), byTicket = Map.groupBy(attempts, ([, a]) => a.reserve.case);
+  const costOf = opts.costs ?? batchCosts();
+  const costs = new Map(plan.cases.flatMap(({ ticket, control }) => {
+    const mine = byTicket.get(ticket) ?? [], cost = onRoute(costOf(ticket), plan.route), { spent_usd } = debitsOf(mine);
+    return [[control, onRoute(costOf(control), plan.control_route)], [ticket, { ...cost, completed: mine.some(([, a]) => a.record?.status === 'completed'),
+      // The logs hold every run, so attempts that cost more than all of them mean a run is missing.
+      why: [...cost.why, ...(mine.length ? [] : ['no_pilot_attempt']), ...(cost.usd !== null && !fits(0, spent_usd, cost.usd) ? ['logs_short_of_the_ledger'] : [])] }]];
+  }));
+  const stops = rows.filter((r) => r.kind === 'stop' && !ENDED.includes(r.reason) && (r.plan_digest == null || r.plan_digest === plan.digest));
+  return pilotCohort(plan, { outcomes: readResults(text), costs, debits: debitsOf(attempts), fx: opts.fx ?? FX.USD,
+    stops: [...new Map(stops.map((r) => [`${r.reason} ${r.why}`, refusal(r.reason, r.why)])).values()] });
+}
+
 // ---- the command ------------------------------------------------------------------------------------
-const USAGE = 'usage: model-router-pilot.mjs simulate <TICKET> --activity <activity>\n       model-router-pilot.mjs replay';
+const USAGE = 'usage: model-router-pilot.mjs simulate <TICKET> --activity <activity>\n       model-router-pilot.mjs replay\n       model-router-pilot.mjs report [--json]';
 export const SUBCOMMANDS = {
   simulate([ticket, flag, activity, ...rest]) {
     if (!SAFE_ID.test(ticket ?? '') || flag !== '--activity' || !activity || rest.length) throw new Error(USAGE);
@@ -330,6 +394,11 @@ export const SUBCOMMANDS = {
   replay(rest) {
     if (rest.length) throw new Error(USAGE);
     console.log(JSON.stringify(replayPilot(), null, 2));
+  },
+  report([flag, ...rest]) {
+    if (rest.length || (flag !== undefined && flag !== '--json')) throw new Error(USAGE);
+    const r = pilotReport();
+    console.log(flag ? JSON.stringify(r, null, 2) : renderPilot(r).join('\n'));
   },
 };
 if (isMain(import.meta.url, process.argv[1])) {
