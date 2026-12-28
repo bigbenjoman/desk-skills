@@ -96,7 +96,7 @@ export function stampPauses(pauses, pause, { at, since }) {
 
 // `spans` as the spell's line keeps them, each ended at `end(span)`, the earliest of the times it gives.
 const endedBy = (spans, end) => (spans ?? []).map((s) => ({ ...s, to: earliest([s.to, ...end(s)]) })).filter((s) => ms(s.to) > ms(s.from));
-const earliest =(xs) => xs.filter((x) => Number.isFinite(ms(x))).sort((a, b) => ms(a) - ms(b))[0] ?? null;
+const earliest = (xs) => xs.filter((x) => Number.isFinite(ms(x))).sort((a, b) => ms(a) - ms(b))[0] ?? null;
 
 // The spell's one line, from the batch's record `rec` (its `since`, `repairs_seen`, `holds` and `pauses`)
 // once the base reads green at `green`. A hold ends no later than its repair's spawn or merge, which can
