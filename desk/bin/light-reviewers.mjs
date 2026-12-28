@@ -14,17 +14,16 @@
 // models until Ben approves again. It neither starts nor runs a round beside another live review trial
 // (lever-registry.mjs `review`).
 //
-//   import { lightWhy, lightRound, lightLines, replayEvents, LIGHT_SEATS } from './light-reviewers.mjs'
+//   import { lightWhy, lightRound, lightLines, replayEvents } from './light-reviewers.mjs'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { leverStates, leverValue, repoSlug, stateDir } from './desk-env.mjs';
 import { LIGHT_VALUE, SONNET_MISS, repoValues, trialArms } from './lever-registry.mjs';
+import { LIGHT_SEATS } from './light-seats.mjs';
 import { shadowSampled } from './rereview-seats.mjs';
 
 export const LEVER = 'finder-model';
-// Each reviewer's role in a review, and the finder eval seat that replays it.
-export const LIGHT_SEATS = Object.freeze({ simplicity: 'simplicity', tests: 'mira-playwright-expert' });
 const ROLES = Object.freeze(Object.keys(LIGHT_SEATS));
 // The share of rounds that run them on both models.
 export const BOTH_RATE = 0.2;
@@ -117,11 +116,11 @@ export function replayEvents(data, { file, actor }) {
 // yet, or null: from the findings files of every batch of repo `slug`, and from the worker logs still being
 // written, since a running worker's rounds are harvested only once it ends.
 async function missSince(slug, since) {
-  const [{ reviewRounds, readJsonl }, { listBatches }] = await Promise.all([import('./findings.mjs'), import('./batches.mjs')]);
+  const [{ reviewRounds, roundRows }, { listBatches }] = await Promise.all([import('./findings.mjs'), import('./batches.mjs')]);
   const states = [...new Set([stateDir(), ...listBatches(slug).map((b) => b.state)])];
-  const files = (dir, end) => states.flatMap((state) => { try { return readdirSync(join(state, dir)).filter((n) => n.endsWith(end)).map((n) => [n.slice(0, -end.length), join(state, dir, n)]); } catch { return []; } });
+  const files = (dir, end) => states.flatMap((state) => { try { return readdirSync(join(state, dir)).filter((n) => n.endsWith(end)).map((n) => [n.slice(0, -end.length), join(state, dir, n), state]); } catch { return []; } });
   const isMiss = (at) => (l) => l?.light?.misses?.length > 0 && Date.parse(l.fingerprint?.started ?? l.at ?? at) > since;
-  for (const [key, file] of files('workers', '.findings.jsonl')) if (readJsonl(file).some(isMiss())) return key;
+  for (const [key, , state] of files('workers', '.findings.jsonl')) if (roundRows(state, key).some(isMiss())) return key;
   for (const [key, file] of files('logs', '.log')) {
     const { mtimeMs } = statSync(file);
     if (!(mtimeMs > Math.max(since, Date.now() - LIVE_LOG_MS))) continue;

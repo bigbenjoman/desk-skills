@@ -485,6 +485,7 @@ import {
   readFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 
 // What `get`, `list`, `perm`, `perm-or-unset` and `budget` print for one id, or null where they exit
 // 3. The CLI cases print it and `config` snapshots it, so desk-env.sh's readers answer as they do.
@@ -1840,18 +1841,16 @@ try {
     case 'light-seats': {
       // Which of the simplicity and tests reviewers this round runs on Sonnet, under the finder-model
       // lever's sonnet-light value (light-reviewers.mjs).
-      const opt = {};
-      for (let i = 0; i < args.length; i += 2) {
-        const k = /^--(ticket|round|panel|key|refuter)$/.exec(args[i])?.[1];
-        if (!k || args[i + 1] == null || k in opt) { opt.bad = true; break; }
-        opt[k] = args[i + 1];
-      }
-      if (opt.bad || !/^[1-9]\d*$/.test(opt.round ?? '') || !['ticket', 'panel', 'key', 'refuter'].every((k) => opt[k])) {
+      const options = Object.fromEntries(['ticket', 'round', 'panel', 'key', 'refuter'].map((k) => [k, { type: 'string' }]));
+      let opt = {};
+      try { opt = parseArgs({ args, options }).values; } catch { /* the usage below */ }
+      const panel = opt.panel?.match(/[^\s,]+/g);
+      if (!panel || !/^[1-9]\d*$/.test(opt.round) || !Object.keys(options).every((k) => opt[k])) {
         console.error('usage: desk-env light-seats --ticket <KEY> --round <n> --panel <role,…> --key <reviewed sha> --refuter <vendor>');
         process.exit(2);
       }
       const { lightSeats } = await import('./light-reviewers.mjs');
-      console.log((await lightSeats({ ...opt, panel: opt.panel.split(',').map((s) => s.trim()) })).join('\n'));
+      console.log((await lightSeats({ ...opt, panel })).join('\n'));
       break;
     }
     // lever-part: seats start

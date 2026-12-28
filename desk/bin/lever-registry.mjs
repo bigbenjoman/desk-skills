@@ -226,7 +226,7 @@ export const ENTRIES = Object.freeze({
     layer: 'quality-risk', trialled: true, model: 'finder', values: [MODEL_BASELINE, ...FINDER_MODELS, LIGHT_VALUE], baseline: MODEL_BASELINE, named_only: [LIGHT_VALUE],
     mechanism: metric('dollars per start', null),
     trips: [SONNET_MISS, POST_MERGE_REVERT, ownStepError('desk-env model finder'), AUDIT_P0],
-    code: [code('desk/bin/desk-env.mjs', 'model finder'), code('desk/bin/desk-env-cli.mjs', 'model finder'), code('desk/bin/light-reviewers.mjs')],
+    code: [code('desk/bin/desk-env.mjs', 'model finder'), code('desk/bin/desk-env-cli.mjs', 'model finder'), code('desk/bin/light-reviewers.mjs'), code('desk/bin/light-seats.mjs')],
     preconditions: [
       Object.freeze({ id: 'worker-finder-model', not: FINDER_MODELS, status: `finders already on ${FINDER_MODELS.join('/')}`, why: `§3b Worker models already runs its finders on one of ${FINDER_MODELS.join(', ')}, so that value would be the baseline` }),
       Object.freeze({ id: 'worker-location', want: 'local', status: 'review runs in the cloud', why: 'a cloud session\'s review never gets the pin, and runs its finders on §3b Worker models\' finder=' }),

@@ -160,15 +160,15 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-// The endpoint providers (desk/bin/endpoint-subscriptions.mjs): this source tree's, else desk's installed
-// copy, else OpenCode Go alone where neither is here.
-const ENDPOINTS = await (async () => {
+// What desk/bin/<name> exports: this source tree's, else desk's installed copy, else nothing.
+async function deskModule(name) {
   const home = process.env.DESK_HOME || `${process.env.HOME}/.claude/desk`
-  const here = fileURLToPath(new URL('../../../desk/bin/endpoint-subscriptions.mjs', import.meta.url))
-  const file = [here, `${home}/bin/endpoint-subscriptions.mjs`].find((p) => existsSync(p))
-  try { if (file) return (await import(pathToFileURL(file).href)).ENDPOINTS } catch { /* the fallback below */ }
-  return [{ kind: 'opencode-go', label: 'OpenCode Go' }]
-})()
+  const here = fileURLToPath(new URL(`../../../desk/bin/${name}`, import.meta.url))
+  const file = [here, `${home}/bin/${name}`].find((p) => existsSync(p))
+  try { return file ? await import(pathToFileURL(file).href) : {} } catch { return {} }
+}
+// The endpoint providers, OpenCode Go alone where desk is not here.
+const ENDPOINTS = (await deskModule('endpoint-subscriptions.mjs')).ENDPOINTS ?? [{ kind: 'opencode-go', label: 'OpenCode Go' }]
 
 export const CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'
 // The round from which the finders read only the fix range and a P2 may be carried.
@@ -176,9 +176,9 @@ const FIX_RANGE_ROUND = 2
 const TOP = ['sha', 'round', 'since', 'range', 'gaps', 'accepted', 'post_merge', 'settled', 'skipped_files', 'seats', 'findings', 'rests_on', 'targeted', 'codex', 'comparison', 'light']
 const COMPARISON = ['kept', 'left_out']
 const LIGHT = ['seats', 'both']
-// The reviewers the sonnet-light value moves (desk/bin/light-reviewers.mjs LIGHT_SEATS), and the reviewer a
+// The reviewers the sonnet-light value moves, none where desk is not here to move one, and the reviewer a
 // seat is a run of: itself, but for one of a reviewer's two runs.
-const LIGHT_ROLES = ['simplicity', 'tests']
+const LIGHT_ROLES = Object.keys((await deskModule('light-seats.mjs')).LIGHT_SEATS ?? {})
 const LIGHT_RUN = new RegExp(`^(${LIGHT_ROLES.join('|')})-(opus|sonnet)$`)
 const reviewerOf = (role) => LIGHT_RUN.exec(role)?.[1] ?? role
 // The longest title a miss carries on the findings line, which a worker repeats.

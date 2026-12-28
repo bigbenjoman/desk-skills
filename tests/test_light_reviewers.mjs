@@ -1,6 +1,6 @@
 // suite: light reviewers (the simplicity and tests reviewers on Sonnet: which a round moves, and what ends it)
 // layer: L2
-// covers: desk/bin/light-reviewers.mjs desk/bin/levers.mjs desk/bin/levers-trips.mjs desk/bin/findings.mjs
+// covers: desk/bin/light-reviewers.mjs desk/bin/light-seats.mjs desk/bin/levers.mjs desk/bin/levers-trips.mjs desk/bin/findings.mjs
 // `levers.mjs` and `desk-env light-seats` run as subprocesses on a scratch HOME, config and git repo.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -47,7 +47,7 @@ const { read } = await import('../desk/bin/lever-log.mjs');
 const { leverStatesIn } = await import('../desk/bin/levers-auto.mjs');
 const { runTrips } = await import('../desk/bin/levers-trips.mjs');
 const { LEVERS } = await import('../desk/bin/desk-env.mjs');
-const { recordFindings, findingsPath, readJsonl } = await import('../desk/bin/findings.mjs');
+const { recordFindings, findingsPath, runsPath, readJsonl } = await import('../desk/bin/findings.mjs');
 
 // ---- which reviewers a round moves
 const PANEL = ['correctness', 'security', 'tests', 'requirements', 'simplicity', 'codex'];
@@ -110,7 +110,9 @@ const once = Array.from({ length: 30 }, (_, i) => i.toString(16).padStart(40, '0
 t('AC1 desk-env light-seats moves the reviewer whose replay matches this worker', seats('K-1', { key: once }), ['value: sonnet-light', 'sonnet: tests', 'both: none', 'usual: simplicity (its last replay did not pass)', 'light: {"seats":["tests"],"both":false}']);
 t('AC1 not where Codex refutes', seats('K-1', { key: once, refuter: 'codex' }).slice(1, 3), ['sonnet: none', 'both: none']);
 t('AC2 a ticket on another value moves none by it', seats('K-1', { value: 'sonnet' }), ['value: sonnet (no reviewer moves by it here)']);
-t('a missing argument is refused', spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'light-seats', '--round', '1'], { cwd: REPO, encoding: 'utf8' }).status, 2);
+const whole = ['--ticket', 'K-1', '--round', '1', '--panel', 'tests', '--key', 'a', '--refuter', 'claude'];
+t('a missing or unknown argument, a round that is no number, or an empty panel is refused',
+  [['--round', '1'], [...whole, '--open', 'tests'], whole.with(3, 'one'), whole.with(5, ',')].map((args) => { const p = spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'light-seats', ...args], { cwd: REPO, encoding: 'utf8' }); return [p.status, p.stderr.startsWith('usage: desk-env light-seats ')]; }), Array(4).fill([2, true]));
 
 // ---- AC6: a bug only the Opus run confirmed
 const HEAD = 'b'.repeat(40);
@@ -136,6 +138,20 @@ const trip = () => runTrips({ slug: SLUG, name: 'widgets', state: STATE, queue: 
 t('AC6 the next pass reverts the lever on that one miss', [trip().line, leverStatesIn(read(SLUG).events)['finder-model'].state], ['levers trips: finder-model trial → reverted (sonnet-miss on K-1)', 'reverted']);
 t('AC6 naming the run, the finding and where', /the Opus run of tests confirmed a P1 at src\/a\.ts:12 that its Sonnet run missed/.test(read(SLUG).events.findLast((e) => e.kind === 'trip').reason), true);
 t('AC6 a ticket already on the lever stays on its usual models after it', /tests \(a Sonnet run missed a bug on K-1, and Ben has not approved it again since\)/.test(liveUsual()), true);
+
+// ---- AC6: a review run again at one head and round, whose line is in the run record
+const again = (key, misses, review_run) => { const f = join(T, `${key}.log`); writeFileSync(f, said({ ...round, review_run, light: { ...round.light, misses } })); recordFindings(STATE, key, f, 's'); };
+t('AC6 Ben approves again and a new trial starts', [leversCli('approve', 'widgets', 'finder-model', 'sonnet-light')[0], leversCli('decide', 'widgets', 'finder-model', 'trial')[0]], [0, 0]);
+again('K-4', [], 'one');
+t('AC6 a clean round of the new trial stops nothing', liveUsual(), 'usual: simplicity (its last replay did not pass)');
+again('K-4', round.light.misses, 'two');
+t('AC6 the miss of the repeated round is in the run record alone', [readJsonl(findingsPath(STATE, 'K-4')).length, readJsonl(runsPath(STATE, 'K-4')).map((r) => r.round_repeat.light.misses.length)], [1, [1]]);
+t('AC6 it stops the lever before the pass reads it', /tests \(a Sonnet run missed a bug on K-4\)/.test(liveUsual()), true);
+const newTrial = leverStatesIn(read(SLUG).events)['finder-model'].id;
+const k4 = { ...ticket, key: 'K-4', levers: { ...ticket.levers, trial_ids: { 'finder-model': `${SLUG}/finder-model/${newTrial}=sonnet-light` }, at: new Date().toISOString() } };
+const pass4 = runTrips({ slug: SLUG, name: 'widgets', state: STATE, queue: { tickets: { 'K-4': k4 } }, states: Object.fromEntries(LEVERS.map((n) => [n, 'auto'])) });
+const tripped = pass4.events.find((e) => e.kind === 'trip');
+t('AC6 and the next pass ends the trial on it, citing the run record', [tripped?.trip, tripped?.ticket, tripped?.evidence_file, tripped?.evidence_line], ['sonnet-miss', 'K-4', runsPath(STATE, 'K-4'), 1]);
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

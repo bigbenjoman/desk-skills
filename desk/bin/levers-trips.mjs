@@ -229,10 +229,11 @@ export const DETECTORS = Object.freeze({
     .filter((l) => l.rec.kind === 'revert' && l.rec.ticket === t.key)
     .map((l) => ({ file: postMergePath(state), line: l.line, why: `its PR${l.rec.pr ? ` #${l.rec.pr}` : ''} was reverted after merging${l.rec.commit ? ` (${String(l.rec.commit).slice(0, 12)})` : ''}` })),
 
-  'sonnet-miss': ({ state, t }) => lines(findingsPath(state, t.key)).filter((l) => l.rec.light?.misses?.length).map((l) => {
-    const [m] = l.rec.light.misses;
-    return { file: findingsPath(state, t.key), line: l.line, why: `the Opus run of ${m.role} confirmed a ${m.severity}${m.where ? ` at ${m.where}` : ''} that its Sonnet run missed` };
-  }),
+  // A review run again at one head and round is in the run record, as round_repeat (findings.mjs).
+  'sonnet-miss': ({ state, t }) => [findingsPath, runsPath].map((path) => path(state, t.key)).flatMap((file) => lines(file).flatMap(({ line, rec }) => {
+    const m = (rec.round_repeat ?? rec).light?.misses?.[0];
+    return m ? [{ file, line, why: `the Opus run of ${m.role} confirmed a ${m.severity}${m.where ? ` at ${m.where}` : ''} that its Sonnet run missed` }] : [];
+  })),
 
   'own-step-error': ({ state, t, lever, trip, cache, registry = REGISTRY }) => {
     const file = runsPath(state, t.key);
