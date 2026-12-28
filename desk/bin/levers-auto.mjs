@@ -348,7 +348,7 @@ export function weighP0s(audits) {
   const found = (list) => list.filter((a) => a.p0).length;
   const own = (list) => list.filter((a) => a.own);
   const leadOver = (n) => {
-    const some = (list) => [...own(list), ...list.filter((a) => !a.own)].slice(0, n);
+    const some = (list) => [...own(list), ...list.filter((a) => !a.own)].slice(0, n); // cut-ok: a list of audits
     return found(some(sides.on)) - found(some(sides.off));
   };
   const result = (off) => ({ off, lead: leadOver(Infinity), p0: { on: found(sides.on), off: found(sides.off) } });
