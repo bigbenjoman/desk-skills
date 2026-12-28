@@ -11,7 +11,8 @@
 //                                   failure in build.json and exits 1
 //                                   (`levers-view build` on PATH runs the same)
 //   node levers-view.mjs render     writes the Levers pages (index.html, levers.html, lever-<name>.html,
-//                                   trends.html, changes.html and changes-<n>.html) from view.json beside it
+//                                   trends.html and trends-<repo>.html, changes.html and changes-<n>.html)
+//                                   from view.json beside it
 //
 // It only reads its sources: every configured repo's levers row (config §3b "Phase 0 levers"), and
 // under ~/.desk-autopilot/<slug>/ its levers.jsonl, lever-evals.jsonl, audit.jsonl, levers-evidence/
@@ -20,8 +21,8 @@
 // plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl, the bench's results file
 // (bench-results.jsonl in the desk usage dir, bench-report.mjs), each repo's change log
 // (desk-changes.mjs: git on its primary checkout, its config backups), and its stuck intervals and every
-// batch's passes.jsonl; and, while no repo is on auto,
-// every batch's merged tickets (measuredRows). A line that does not parse makes
+// batch's passes.jsonl; and, for the trends, every repo's shipments (shipments.mjs: its queues and merge
+// records, never lever evidence). A line that does not parse makes
 // the panels that read its file `error`, naming the file and line, and the rest build. The files it
 // writes as it builds are its own caches of each merged ticket's spend, levers/change-spend.json, and
 // row, levers/measured-rows.json (spendMemo), so a build re-reads only the worker logs that changed.
@@ -37,7 +38,7 @@ import { HOME, BATCHES_DIR, codingPinOf, configuredRepos, deskConfigRoot, isNone
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, armOn, decideChoices, drawWords, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, stopsArms, trialArms, trialValues, unassignableText } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, BALANCED_TIME, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, armOn, decideChoices, drawWords, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, stopsArms, trialArms, trialValues, unassignableText } from './lever-registry.mjs';
 import { parseBaseline, resultsPath } from './bench-report.mjs';
 import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
@@ -54,11 +55,12 @@ import { allBatches, listBatches, repoTickets } from './batches.mjs';
 import { answeredAsks } from './asks.mjs';
 import { readAsks } from './ask-ledger.mjs';
 import { fold } from './ticket-ledger.mjs';
-import { readLines, readUsageLog } from './usage-ledger.mjs';
+import { matchSessions, readLines, readUsageLog } from './usage-ledger.mjs';
+import { SPLIT_KINDS, addSplits } from './worker-cost.mjs';
 import { holdFigures, repoIntervals } from './hold-hours.mjs';
 import { idleFrom, idleWeeks } from './idle-hours.mjs';
 import { repoStates, runningSince } from './pass-metrics.mjs';
-import { BANDS, CALIBRATION_DAYS, NO_WEIGHTS, READING, localRequests, quotaFigures, requestsCachePath } from './quota-per-ticket.mjs';
+import { BANDS, CALIBRATION_DAYS, NO_WEIGHTS, READING, bandTrend, localRequests, quotaFigures, requestsCachePath } from './quota-per-ticket.mjs';
 import { weightsPath } from './usage-files.mjs';
 import { claudeLogins } from './claude-logins.mjs';
 import { loginAccount, readSubscriptions, repoSubscription } from './logins.mjs';
@@ -68,11 +70,13 @@ import { ranInCloud } from './cloud-worker.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { logMemo } from './log-fingerprints.mjs';
-import { CLOUD_USAGE_MISSING, EVIDENCE_KEEP_DAYS, cloudUsageMissing, excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
+import { CLOUD_USAGE_MISSING, EVIDENCE_KEEP_DAYS, cloudUsageMissing, excludedWhy, priorRevertsOf, repairSpend, revertTarget } from './levers-evaluate.mjs';
 import { readEnded } from './cloud-worker.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
-import { spawnRecords, ticketHours, ticketRow, ticketSig, ticketSpend, timeMissing } from './phase0-report.mjs';
+import { ticketHours, ticketSig, ticketSpend, timeMissing } from './phase0-report.mjs';
 import { quantile } from './quantile.mjs';
+import { isBaseRedRepair } from './queue-states.mjs';
+import { shippedRows } from './shipments.mjs';
 
 export const VERSION = 1;
 const HOUR_S = 3600;
@@ -143,6 +147,11 @@ export function timeView(t, minN) {
     hours: t.hours ?? null, excluded: t.n?.excluded ?? null };
   if (n == null || n < minN) return { ...out, verdict: null, label: tooEarly(n, minN) };
   if (lo == null || hi == null) return { ...out, verdict: null, label: 'no interval recorded' };
+  // An estimate on the balanced time test (levers-evaluate.mjs timeEstimate) is worded by its probability of being slower.
+  if (t.test === 'balanced') {
+    if (t.p_slower == null) return { ...out, verdict: null, label: 'no interval recorded' };
+    return t.p_slower >= BALANCED_TIME.probability ? { ...out, verdict: 'likely_slower', label: `likely over ${Math.round((margin - 1) * 100)}% slower` } : { ...out, verdict: 'not_likely_slower', label: `not shown to be over ${Math.round((margin - 1) * 100)}% slower` };
+  }
   return hi < margin ? { ...out, verdict: 'not_slower', label: 'no slower than off' } : { ...out, verdict: 'cant_rule_out_slower', label: "can't rule out slower" };
 }
 
@@ -289,8 +298,7 @@ const dayKey = localDay;
 // no lever: a pin mismatch, an incomplete cost). `day` is the day it was admitted, `merged_day` the day it
 // merged, in `tz`.
 const LEVER_FIELDS = ['on', 'arm', 'excluded'];
-// An evidence row with its worker logs' spend as its cost, as every figure here reads a ticket's spend,
-// repos on auto or not. The evaluation weighs the usage ledger's in its place (levers-evaluate.mjs
+// An evidence row with its worker logs' spend as its cost, as every figure here reads a ticket's spend. The evaluation weighs the usage ledger's in its place (levers-evaluate.mjs
 // withLedgerCost); a row written before it did carries the logs' alone.
 const logSpend = (r) => ('log_cost' in r ? { ...r, cost: r.log_cost, cost_complete: r.log_cost_complete } : r);
 function ticketRows(repos, tz) {
@@ -309,80 +317,58 @@ function ticketRows(repos, tz) {
   return [...byTicket.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([, v]) => v);
 }
 
-// A per-ticket row of repo `repo` as the figures read it: its days in `tz` and any ticket-wide reason
-// that leaves it out. With `measured`, a cloud ticket whose usage was captured counts, though no cloud
-// session reports a cost: `cost_unknown` keeps it out of cost alone, and its tokens are its session's
-// (input with cache reads and writes, as a local run's input counts them) plus its local runs'.
-function viewRow(ticket, repo, tz, measured = false) {
-  let why = excludedWhy(ticket, null, null);
-  let row = ticket;
-  if (measured && why === 'cost_incomplete' && ticket.location === 'cloud') {
-    const s = ticket.tokens;
-    why = null;
-    row = { ...ticket, cost_unknown: true, input: (Number.isFinite(ticket.input) ? ticket.input : 0) + s.input + (s.cache_read ?? 0) + (s.cache_write ?? 0) };
-  }
-  const merged = row.merged_at && !Number.isNaN(Date.parse(row.merged_at)) ? dayKey(Date.parse(row.merged_at), tz) : null;
-  return { ...row, slug: row.slug ?? repo.slug, repo: repo.name, day: dayKey(Date.parse(row.admitted_at), tz), merged_day: merged, ...(why ? { excluded: why } : {}) };
+// Repo `repo`'s name on a per-ticket row, and the days, in `tz`, it was admitted and merged.
+const daysOf = (row, repo, tz) => ({
+  slug: row.slug ?? repo.slug, repo: repo.name, day: dayKey(Date.parse(row.admitted_at), tz),
+  merged_day: row.merged_at && !Number.isNaN(Date.parse(row.merged_at)) ? dayKey(Date.parse(row.merged_at), tz) : null,
+});
+// An evidence row of repo `repo` as the panels read it, with any ticket-wide reason that leaves it out.
+function viewRow(row, repo, tz) {
+  const why = excludedWhy(row, null, null);
+  return { ...row, ...daysOf(row, repo, tz), ...(why ? { excluded: why } : {}) };
 }
 
-// Every ticket of `batches` merged in the EVIDENCE_KEEP_DAYS before `now`, as its per-ticket row
-// (phase0-report.mjs ticketRow): what the figures read while no repo is on auto. Each is kept in `memo`
-// as mergedSpend keeps its spend, except a cloud row whose usage is not collected yet: collection lands
-// in the cloud state file, which the signature does not cover, so that row is read again next build.
-export function measuredRows(slug, batches, now, memo) {
-  const since = now - EVIDENCE_KEEP_DAYS * DAY_MS;
-  const out = [];
-  for (const b of batches) {
-    let q;
-    try { q = readQueue(b.queue); } catch { continue; }
-    let records = null;
-    for (const t of Object.values(everyTicket(q))) {
-      const at = Date.parse(t.merged_at);
-      if (!t.added_at || !(at >= since && at < now)) continue;
-      const k = `${slug}|${b.name ?? ''}|${t.key}`;
-      const sig = ticketSig(b.state, t);
-      const kept = memo.get(k, sig);
-      if (kept) { out.push(kept); continue; }
-      const row = ticketRow({ q, state: b.state, slug, batch: b.name ?? null, t, records: (records ??= spawnRecords(b.state)) });
-      out.push(cloudUsageMissing(row) ? row : memo.put(k, sig, row));
-    }
-  }
-  return out;
+// A shipment's row (shipments.mjs) as the trends read it. It counts in every figure it recorded: `cost_why`
+// and `tokens_why` say why one of those two leaves it out. No cloud session reports a cost, but one whose
+// usage was captured has its tokens: the session's input with cache reads and writes, as a local run's input
+// counts them, and its local runs'.
+export const CLOUD_NO_COST = 'cloud_no_cost';
+const NO_COST_RECORDED = 'cost_not_recorded';
+function shipmentRow(row, repo, tz) {
+  const s = row.tokens;
+  const cloud = row.location === 'cloud';
+  const why = cloudUsageMissing(row) ? CLOUD_USAGE_MISSING : cloud ? CLOUD_NO_COST : row.cost_complete !== true ? 'cost_incomplete' : costRecorded(row.cost) ? null : NO_COST_RECORDED;
+  const input = why === CLOUD_NO_COST ? (Number.isFinite(row.input) ? row.input : 0) + s.input + (s.cache_read ?? 0) + (s.cache_write ?? 0) : row.input;
+  return { ...row, ...daysOf(row, repo, tz), input, cost_why: why, tokens_why: why === CLOUD_NO_COST ? null : why };
 }
 
-// ---- the four trend metrics -------------------------------------------------------------------------------
-// A ticket counts unless a ticket-wide reason leaves it out; that reason includes an incomplete cost, so
-// every metric reads the same tickets.
-const counted = (r) => !r.excluded;
-const costed = (r) => counted(r) && !r.cost_unknown && costRecorded(r.cost);
-// The per accepted ticket metrics read merged tickets only, the population their baseline counts;
-// an admitted ticket still in flight or never run would pull the mean down and read as a saving. Each
-// is keyed by the day its ticket merged: keyed by admission, a day's point would hold only the tickets
-// quick enough to have merged so far, and read cheaper than it ends up.
-const accepted = (r) => !!r.merged_at && !!r.merged_day;
+// ---- the trend metrics ------------------------------------------------------------------------------------
+const costed = (r) => !r.excluded && costRecorded(r.cost);
 const mean = (xs) => (xs.length ? xs.reduce((n, v) => n + v, 0) / xs.length : null);
 const usdMean = (rows) => mean(rows.filter(costed).map((r) => r.cost));
 const sumOver = (rows, k) => rows.reduce((a, r) => a + r[k], 0);
-// Each metric: the tickets it reads (`of` them is its value), and the field its days are keyed by. A
-// metric with `missing` leaves out each counted ticket it names a reason for, and counts it as excluded.
-const timed = (rows) => rows.filter(counted).filter((r) => !timeMissing(r));
+// Each metric over the shipments: why a shipment is left out of it (`why`, null where it counts), the value
+// of those it reads (`of`), and the field its days are keyed by. Each is keyed by the day its ticket merged:
+// keyed by admission, a day's point would hold only the tickets quick enough to have merged so far, and read
+// cheaper than it ends up.
 export const METRICS = Object.freeze({
-  cost: { title: 'Cost per ticket', unit: 'usd', keyed_by: 'merged_at', over: (rows) => rows.filter(accepted).filter(costed), of: (rs) => mean(rs.map((r) => r.cost)), base: (b) => b?.cost ?? null, basis: 'per accepted ticket' },
-  tokens: { title: 'Tokens per ticket', unit: 'input tokens', keyed_by: 'merged_at', over: (rows) => rows.filter(accepted).filter((r) => costed(r) || (counted(r) && r.cost_unknown)).filter((r) => Number.isFinite(r.input)), of: (rs) => mean(rs.map((r) => r.input)), base: (b) => b?.input_tokens ?? null, basis: 'per accepted ticket' },
+  cost: { title: 'Cost per ticket', unit: 'usd', keyed_by: 'merged_at', why: (r) => r.cost_why, of: (rs) => mean(rs.map((r) => r.cost)), base: (b) => b?.cost ?? null, basis: 'per accepted ticket' },
+  tokens: { title: 'Tokens per ticket', unit: 'input tokens including cache reads', keyed_by: 'merged_at', why: (r) => r.tokens_why ?? (Number.isFinite(r.input) ? null : NO_COST_RECORDED), of: (rs) => mean(rs.map((r) => r.input)), base: (b) => b?.input_tokens ?? null, basis: 'per accepted ticket' },
   // The median, so one ticket parked for days cannot swamp it.
   time: {
-    title: 'Time per ticket', unit: 'hours, first start to merge (median)', keyed_by: 'merged_at', over: (rows) => timed(rows).filter(accepted),
+    title: 'Time per ticket', unit: 'hours, first start to merge (median)', keyed_by: 'merged_at', why: timeMissing,
     of: (rs) => quantile(rs.map(ticketHours), 0.5), base: (b) => b?.time_hours ?? null, base_why: (b) => (b ? (b.time_hours == null ? b.time_why ?? null : null) : 'no Phase 0 baseline'), basis: 'per accepted ticket',
-    missing: (rows) => rows.filter(counted).map(timeMissing).filter(Boolean),
   },
   prompts: {
-    title: 'Permission prompts per start', unit: 'denials per start', keyed_by: 'merged_at',
-    over: (rows) => rows.filter(accepted).filter(counted).filter((r) => r.starts > 0 && Number.isFinite(r.denials)),
+    title: 'Permission prompts per start', unit: 'denials per start', keyed_by: 'merged_at', why: (r) => (r.starts > 0 && Number.isFinite(r.denials) ? null : 'no_start'),
     of: (rs) => { const n = sumOver(rs, 'starts'); return n ? sumOver(rs, 'denials') / n : null; },
     base: (b) => (b?.denials != null && b?.starts ? b.denials / b.starts : null), basis: 'per start',
   },
-  fixes: { title: 'Fix tries per ticket', unit: 'fix tries', keyed_by: 'merged_at', limited: true, over: (rows) => rows.filter(accepted).filter(counted).filter((r) => Number.isFinite(r.fix_tries)), of: (rs) => mean(rs.map((r) => r.fix_tries)), base: (b) => b?.fix_tries ?? null, basis: 'per accepted ticket' },
+  fixes: { title: 'Fix tries per ticket', unit: 'fix tries', keyed_by: 'merged_at', limited: true, why: (r) => (Number.isFinite(r.fix_tries) ? null : 'fix_tries_not_recorded'), of: (rs) => mean(rs.map((r) => r.fix_tries)), base: (b) => b?.fix_tries ?? null, basis: 'per accepted ticket' },
 });
+// Whether a reason leaves a ticket out though part of its figure was read, rather than none of it. Read as it
+// is asked: desk-q's imports load this module before levers-evaluate.mjs has set its constants.
+const partlyRead = (why) => ['cost_incomplete', CLOUD_USAGE_MISSING, CLOUD_NO_COST].includes(why);
 const pct = (a, b) => (a == null || b == null || b === 0 ? null : round(((a - b) / b) * 100, 1));
 const val = (v) => round(v, 4);
 
@@ -408,22 +394,27 @@ function limitOf(metric, base) {
   return base == null ? { value: null, reason: NO_BASELINE, ratio } : { value: fixTriesLimit(base), ratio, basis: `${ratio} × before levers` };
 }
 
+// The periods a metric's callouts cover, each a test of the day a ticket merged.
+function periodsOf(today) {
+  const yesterday = addDays(today, -1), thisWeek = weekStart(today), lastWeek = addDays(thisWeek, -WEEK_DAYS), month = monthOf(today);
+  return { yesterday: (x) => x === yesterday, last_week: (x) => x >= lastWeek && x < thisWeek, mtd: (x) => monthOf(x) === month && x < today, to_date: (x) => x < today };
+}
+
 // One metric's 30 daily points ending yesterday, 6 weekly points ending last week, 12 monthly points
 // ending this month, its baseline, its limit (fix tries only) and its nine callouts. A point with no
 // tickets, or before the first recorded day, is null with a `reason`; `reasons` says the same for
-// each null callout. A metric with `missing` carries the tickets it left out, by reason; one with
+// each null callout. `excluded` is the tickets the metric left out, by reason; a metric with
 // `base_why` says why its baseline is null.
 function trend(metric, rows, base, today, first, baseWhy = null) {
-  const mine = metric.over(rows);
-  const merged = rows.filter(accepted);
+  const mine = rows.filter((r) => !metric.why(r));
   const at = (pred) => mine.filter((r) => pred(r.merged_day));
   const point = (pred, before) => {
     if (first == null || before < first) return { value: null, reason: noData(first) };
     const exact = metric.of(at(pred));
     const v = val(exact);
     if (v != null) return { value: v, exact };
-    const there = merged.filter((r) => pred(r.merged_day));
-    return { value: null, reason: !there.length ? NO_TICKETS : there.some(counted) ? NOT_RECORDED : ALL_EXCLUDED };
+    const there = rows.filter((r) => pred(r.merged_day));
+    return { value: null, reason: !there.length ? NO_TICKETS : there.every((r) => partlyRead(metric.why(r))) ? ALL_EXCLUDED : NOT_RECORDED };
   };
   const yesterday = addDays(today, -1);
   const daily = Array.from({ length: 30 }, (_, i) => addDays(yesterday, i - 29)).map((d) => ({ date: d, ...point((x) => x === d, d) }));
@@ -435,11 +426,7 @@ function trend(metric, rows, base, today, first, baseWhy = null) {
   // Every percentage compares the `exact` figures, never the four-place ones shown: a small figure
   // (denials per start) rounded first would read a change as none, or no change as one.
   const baseline = base == null ? { value: null, reason: baseWhy ?? NO_BASELINE } : { value: val(base), exact: base };
-  const lastWeekStart = addDays(thisWeek, -WEEK_DAYS);
-  const counts = {
-    yesterday: at((x) => x === yesterday).length, last_week: at((x) => x >= lastWeekStart && x < thisWeek).length,
-    mtd: at((x) => monthOf(x) === month && x < today).length, to_date: at((x) => x < today).length,
-  };
+  const counts = Object.fromEntries(Object.entries(periodsOf(today)).map(([k, pred]) => [k, at(pred).length]));
   const pts = {
     yesterday: daily.at(-1), dod_pct: [daily.at(-1), daily.at(-2)],
     last_week: weekly.at(-1), wow_pct: [weekly.at(-1), weekly.at(-2)], last_week_vs_before_pct: [weekly.at(-1), baseline],
@@ -449,16 +436,59 @@ function trend(metric, rows, base, today, first, baseWhy = null) {
   const callouts = Object.fromEntries(Object.entries(pts).map(([k, p]) => [k, Array.isArray(p) ? pct(p[0].exact, p[1].exact) : p.value]));
   const shown = ({ exact: _exact, ...p }) => p;
   const reasons = Object.fromEntries(Object.entries(pts).filter(([k]) => callouts[k] == null).map(([k, p]) => [k, Array.isArray(p) ? pctWhy(...p) : p.reason]));
-  const left = metric.missing ? metric.missing(rows) : null;
-  const excluded = left ? { total: left.length, by_reason: Object.fromEntries([...new Set(left)].sort().map((k) => [k, left.filter((x) => x === k).length])) } : null;
+  const left = rows.map(metric.why).filter(Boolean);
+  const excluded = { total: left.length, of: rows.length, by_reason: Object.fromEntries([...new Set(left)].sort().map((k) => [k, left.filter((x) => x === k).length])) };
   return {
-    title: metric.title, unit: metric.unit, first_recorded: first, keyed_by: metric.keyed_by, counts, ...(excluded ? { excluded } : {}),
+    title: metric.title, unit: metric.unit, first_recorded: first, keyed_by: metric.keyed_by, counts, excluded,
     baseline: {
       value: baseline.value, basis: metric.basis, ...(baseline.reason ? { reason: baseline.reason } : {}),
       ...(metric.base_why ? { why: base == null ? baseWhy : null } : {}),
     },
     limit: limitOf(metric, baseline.value),
     daily: daily.map(shown), weekly: weekly.map(shown), monthly: monthly.map(shown), callouts, reasons,
+  };
+}
+
+// The cost metric `cost` (trend's) of `rows` split by token kind (worker-cost.mjs costSplit), for each period:
+// every figure is per ticket with a cost, so the parts and `gap` add up to the period's cost. `gap` is what
+// no part explains, above or below zero: unpriced tokens, a ticket whose tokens were not read (one not
+// `covered`), or prices that differ from what was charged.
+//   -> { <period>: { cost, reason?, parts: { <kind>: { usd, tokens } }, preflight_usd, no_lifetime, no_price: { tokens, models }, gap,
+//        tickets: { merged, costed, covered } } }, `cost` alone null, with its `reason`, where the period has none
+const SPLIT_PERIODS = Object.freeze(['last_week', 'mtd', 'to_date']);
+function splitOf(rows, cost, today) {
+  const periods = periodsOf(today);
+  return Object.fromEntries(SPLIT_PERIODS.map((k) => {
+    const merged = rows.filter((r) => periods[k](r.merged_day));
+    const costedRows = merged.filter((r) => !METRICS.cost.why(r));
+    const covered = costedRows.filter((r) => r.cost_split);
+    const tickets = { merged: merged.length, costed: costedRows.length, covered: covered.length };
+    if (cost.callouts[k] == null) return [k, { cost: null, reason: cost.reasons[k], tickets }];
+    const sum = addSplits(covered.map((r) => r.cost_split));
+    const per = (total, dp) => round(total / costedRows.length, dp);
+    const parts = Object.fromEntries(SPLIT_KINDS.map((kind) => [kind, { usd: per(sum.usd[kind], 2), tokens: per(sum.tokens[kind], 0) }]));
+    const usd = round(cost.callouts[k], 2);
+    const preflight_usd = per(costedRows.reduce((n, r) => n + (r.preflight_cost ?? 0), 0), 2);
+    return [k, { cost: usd, parts, preflight_usd, no_lifetime: per(sum.no_lifetime, 0),
+      no_price: { tokens: per(sum.no_price.tokens, 0), models: sum.no_price.models },
+      gap: round(usd - preflight_usd - Object.values(parts).reduce((n, p) => n + p.usd, 0), 2), tickets }];
+  }));
+}
+
+// The trends of `shipped`, one repo's shipments or every repo's ([{ rows, admissions, gaps }], shipments.mjs
+// shippedRows with each row as shipmentRow reads it): every metric against `baseline`, and what they count.
+// A red base's repair is in no per-ticket figure, its spend told in `repairs` (levers-evaluate.mjs repairSpend).
+//   -> { first_recorded, metrics, cost_split (splitOf's), coverage: { days, shipments, admissions, repairs, gaps } }
+const ticketsOnly = (shipped) => shipped.flatMap((s) => s.rows).filter((r) => !r.base_red_repair);
+function trendsOf(shipped, baseline, today) {
+  const all = shipped.flatMap((s) => s.rows);
+  const rows = ticketsOnly(shipped);
+  const first = rows.map((r) => r.day).sort()[0] ?? null;
+  const metrics = Object.fromEntries(Object.entries(METRICS).map(([k, m]) => [k, trend(m, rows, m.base(baseline), today, first, m.base_why?.(baseline) ?? null)]));
+  return {
+    first_recorded: first, metrics, cost_split: splitOf(rows, metrics.cost, today),
+    coverage: { days: EVIDENCE_KEEP_DAYS, shipments: rows.length, admissions: shipped.reduce((n, s) => n + s.admissions, 0), repairs: repairSpend(all),
+      gaps: shipped.flatMap((s) => s.gaps).sort((a, b) => (b.merged_at ?? '').localeCompare(a.merged_at ?? '')) },
   };
 }
 
@@ -573,7 +603,8 @@ function decisionView({ e, before, all, repo, base }) {
   return {
     reason_code: e.reason_code ?? null, ticket: e.ticket ?? off?.ticket ?? null,
     turned_off: off ? { at: off.at, to: off.to } : null,
-    step: step ? { step: step[1], exit: Number(step[2]) } : null,
+    // A recount's question is about the evidence, not about the step that turned the lever off.
+    step: step && e.reason_code !== 'recount_review' ? { step: step[1], exit: Number(step[2]) } : null,
     evidence: file ? { file: file.startsWith(base) ? file.slice(base.length) : file, line: e.evidence_line ?? off?.evidence_line ?? null } : null,
     reverts, freezes_next: revertTarget(reverts) === 'frozen',
     min: DECISION_RULE.min_per_arm[reg.layer] ?? null, baseline: isValued(reg) ? reg.baseline : null,
@@ -589,6 +620,47 @@ function decisionView({ e, before, all, repo, base }) {
 }
 const ACCEPT_RESET = 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset';
 const recountTrial = (e) => e.reason_code === 'recount_review' && TESTING_STATES.includes(e.lever_state);
+
+// What the daily evaluation last found for the lever or pair that needs-you item `a` names in repo `r`, from
+// the newest row that weighed it: { check: { at, decision, reason } }. A lever testing more than two arms adds
+// `arms`, each arm's own newest result: { arm, baseline: true } for its baseline, else { arm, at, decision,
+// reason }, `decision` `stopped` for one stopped for harm and null for one no evaluation has weighed.
+function latestCheck(r, a, events) {
+  const name = a.pair ?? a.lever;
+  const rows = r.evals.rows.filter((e) => evaluatedIn([e], name) && !Number.isNaN(Date.parse(e.at))).sort((x, y) => Date.parse(x.at) - Date.parse(y.at)).reverse();
+  const found = (e, d) => ({ at: e.at, decision: d.decision ?? null, reason: d.reason ?? reasonWording(d.reason_code) });
+  const out = rows.length ? { check: found(rows[0], rows[0]) } : {};
+  const reg = REGISTRY[name];
+  const drawn = isValued(reg) ? trialValues(reg, trialArms({ arms: rowArms(r.items ?? []) }).arms[name]) : [];
+  if (drawn.length <= 2) return out;
+  const stops = stopsArms(reg) ? armStops(events, name, leverStatesIn(events)) : new Map();
+  return { ...out, arms: drawn.map((arm) => {
+    if (arm === reg.baseline) return { arm, baseline: true };
+    const stop = stops.get(arm);
+    const e = rows.find((x) => x.values?.[arm] && (!stop || x.eval_id === stop.eval_id));
+    if (stop) return { arm, at: stop.at, decision: 'stopped', reason: e?.values[arm].reason ?? stop.reason ?? null };
+    return { arm, ...(e ? found(e, e.values[arm]) : { at: null, decision: null, reason: null }) };
+  }) };
+}
+
+// One card for each lever, or pair trial, a repo's open needs-you items `asks` (oldest first) name: its newest
+// item, every choice any of them offers once, `since` its oldest was asked, `asks` each question newest first,
+// and what `checked(item)` adds. An item naming neither (a log that cannot be read) is a card of its own.
+function leverCards(asks, checked) {
+  const by = new Map();
+  for (const a of asks) {
+    const k = a.pair ?? a.lever ?? a;
+    by.set(k, [a, ...(by.get(k) ?? [])]);
+  }
+  return [...by.values()].map((open) => {
+    const [a] = open;
+    if (a.pair == null && a.lever == null) return a;
+    return {
+      ...a, since: open.at(-1).at, choices: [...new Map(open.flatMap((x) => x.choices ?? []).map((c) => [c.command, c])).values()],
+      asks: open.map(({ at, reason_code, text, ticket, step, evidence }) => ({ at, reason_code, text, ticket, step, evidence })), ...checked(a),
+    };
+  });
+}
 
 // Each lever's latest state change in a repo's log `rows`: lever -> event.
 function latestChanges(rows) {
@@ -664,8 +736,9 @@ const errs = (...reads) => reads.flat(Infinity).map((x) => x?.error).filter(Bool
 // The view model for the inputs under `root` and the configs under `configRoot`, as of `now`.
 // `changeLogs`, given, stands in for reading each repo's change log: (repo) -> { log, error }.
 // `holdInputs`, given, stands in for what the hold-hours panel reads: { tickets(slug), lines }; `quotaInputs`
-// for what the quota panel reads (quotaPanel).
-export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null, quotaInputs = null, measuredInputs = null } = {}) {
+// for what the quota panel reads (quotaPanel); `shippedInputs` for a repo's shipments: (repo) -> what
+// shippedRows gives.
+export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null, quotaInputs = null, shippedInputs = null } = {}) {
   const configured = configuredRepos(configRoot);
   const names = shownNames(configured.map((r) => r.slug));
   const repos = configured.map((r, i) => readRepo({ ...r, root: configRoot, name: names[i] }, root));
@@ -677,7 +750,6 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
 
   const rows = ticketRows(repos, tz);
   const rowErrors = errs(repos.map((r) => r.evidence));
-  const first = rows.length ? rows.map((r) => r.day).sort()[0] : null;
 
   // Baseline: the newest Phase 0 baseline file of any repo.
   const bfile = repos.map((r) => r.baseline && { file: r.baseline, repo: r.name }).filter(Boolean).sort((a, b) => (a.file.split('/').pop() < b.file.split('/').pop() ? 1 : -1))[0] ?? null;
@@ -715,7 +787,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
     baseline: baseline ? { file: baseline.file, window: baseline.window, label: baseline.label } : null,
   }, [...healthErrors, ...configErrors, ...errs(baseRead)]);
 
-  // P2 waiting on you: enrolment gaps, then the lever items raised since the lever last changed.
+  // P2 waiting on you: enrolment gaps, then a card for each lever with items raised since it last changed.
   const waitingItems = [];
   for (const r of repos) {
     if (r.enrol.row === 'missing') waitingItems.push({ kind: 'enrol', repo: r.name, text: `set \`auto\` in ${r.name}`, detail: 'no levers row', config: r.config });
@@ -725,16 +797,18 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   for (const r of repos) {
     const evs = r.log.rows.filter((e) => !Number.isNaN(Date.parse(e.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     let unassignable = false;
+    const asks = [];
     let pt;
     const pairNow = () => (pt === undefined ? (pt = r.items ? pairTrial({ slug: r.slug, events: evs, states: rowStates(r.items), values: null }) : null) : pt);
     evs.forEach((e, i) => {
       if (e.kind !== 'needs_you') return;
       const spent = evs.slice(i + 1).some((x) => spendsNeedsYou(e, x));
       if (spent || (e.pair != null && !pairAsked(e, pairNow()))) return;
-      leverItems.push({ kind: 'lever', repo: r.name, lever: e.lever ?? null, at: e.at, text: e.reason ?? null, command: `needs-you list ${r.name}`,
+      asks.push({ kind: 'lever', repo: r.name, lever: e.lever ?? null, at: e.at, text: e.reason ?? null, command: `needs-you list ${r.name}`,
         ...decisionView({ e, before: evs.slice(0, i), all: evs, repo: r.name, base: `${join(root, r.slug)}/` }) });
       if (e.reason_code === 'state_unreadable') unassignable = true;
     });
+    leverItems.push(...leverCards(asks, (a) => latestCheck(r, a, evs)));
     // A log that cannot be opened, or stops at a line that does not parse, also stops an auto repo's
     // tickets being assigned arms, and the item the assignment wrote is beyond what was read.
     if (r.enrol.auto && r.log.error && !unassignable) {
@@ -797,6 +871,9 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
         const chip = {};
         for (const g of guardrails) chip[g.status] = (chip[g.status] ?? 0) + 1;
         const state = words ? eligible.state : onTrial;
+        // Both arms are past the minimum and the evaluation that weighed them kept testing: held, and why. A row
+        // that weighed nothing carries an earlier sample, so it held nothing.
+        const hold = TESTING_STATES.includes(state) && n != null && n >= minN && e.decision === 'hold' && evaluatedIn([e], lever) ? { hold: { reason: e.reason ?? reasonWording(e.reason_code) } } : {};
         // The time it went off is its latest change into an off state, never the evaluation that read it later.
         // An undo that restored an off state carries the time that state began (leverStatesIn reads it the same way).
         const offAt = OFF_STATES.includes(state) && OFF_STATES.includes(last?.to) ? (last.kind === 'override' && last.restores?.at) || last.at : null;
@@ -805,7 +882,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
           arm_share_7d: e.arm_share_7d ?? null,
           sample: { n, min: minN, max: e.max_n ?? DECISION_RULE.max_per_arm, on: e.n?.on ?? null, off: e.n?.off ?? null, pooled_on: e.n?.pooled_on ?? null, pooled_off: e.n?.pooled_off ?? null },
           effect, cost, time,
-          guardrails, guardrail_chip: chip, decision: e.decision ?? null, reason_code: e.reason_code ?? null, reason: reasonWording(e.reason_code), next: e.next ?? null, ...shareOnly,
+          guardrails, guardrail_chip: chip, decision: e.decision ?? null, reason_code: e.reason_code ?? null, reason: reasonWording(e.reason_code), ...hold, next: e.next ?? null, ...shareOnly,
         };
       })()) })),
     };
@@ -905,29 +982,30 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
     per_repo: perRepo, savings,
   }, [...rowErrors, ...errs(repos.map((r) => r.evals), baseRead)]);
 
-  // Trends. With no repo on auto no trial runs, so they read every merged ticket desk has instead
-  // (`measured`), whatever evidence an earlier trial left: not a trial, with any lever pinned by hand on
-  // for all.
-  let trendRows = rows;
-  let measured = null;
-  const measuredErrors = [];
-  if (repos.length && !repos.some((r) => r.enrol.auto)) {
-    const memo = measuredInputs ? null : spendMemo(join(leversDir(root), MEASURED_FILE));
-    const read = measuredInputs ?? ((r) => measuredRows(r.slug, allBatches(r.slug), now, memo));
-    trendRows = repos.flatMap((r) => {
-      try { return read(r).map((row) => viewRow(row, r, tz, true)); } catch (e) { measuredErrors.push({ file: join(root, r.slug), line: null, message: e.message }); return []; }
-    });
-    memo?.save();
-    const cloud = trendRows.filter((r) => r.location === 'cloud');
-    measured = {
-      days: EVIDENCE_KEEP_DAYS, pinned: pinnedList, cloud_counted: cloud.filter((r) => r.cost_unknown && !r.excluded).length,
-      cloud_unknown: cloud.filter((r) => r.excluded === CLOUD_USAGE_MISSING).length,
-      left_out: trendRows.filter((r) => r.excluded && r.excluded !== CLOUD_USAGE_MISSING).length,
-    };
-  }
-  const trendFirst = measured ? trendRows.map((r) => r.day).sort()[0] ?? null : first;
-  const metrics = Object.fromEntries(Object.entries(METRICS).map(([k, m]) => [k, trend(m, trendRows, m.base(baseline), today, trendFirst, m.base_why?.(baseline) ?? null)]));
-  const trends = panel(trendRows.length ? 'ok' : 'empty', { first_recorded: trendFirst, metrics, ...(measured ? { measured } : {}) }, [...rowErrors, ...errs(baseRead), ...measuredErrors]);
+  // Trends: every repo's shipments, whatever its levers row, and each repo's alone against its own baseline.
+  // With no repo on auto, `measured` says the figures are no trial, with any lever pinned by hand on for all.
+  const shipErrors = [];
+  const shipMemo = shippedInputs ? null : spendMemo(join(leversDir(root), MEASURED_FILE));
+  const shippedOf = shippedInputs ?? ((r) => shippedRows(r.slug, allBatches(r.slug), now, shipMemo));
+  const shipped = repos.map((r) => {
+    let got = { rows: [], admissions: 0, gaps: [], errors: [] };
+    try { got = shippedOf(r); } catch (e) { shipErrors.push({ file: join(root, r.slug), line: null, message: e.message }); }
+    shipErrors.push(...(got.errors ?? []));
+    return { rows: got.rows.map((row) => shipmentRow(row, r, tz)), admissions: got.admissions, gaps: got.gaps.map((g) => ({ repo: r.name, ...g })) };
+  });
+  shipMemo?.save();
+  const every = trendsOf(shipped, baseline, today);
+  const { metrics } = every;
+  const byRepo = repos.map((r, i) => {
+    const own = !r.baseline ? { base: null, error: null } : r.baseline === bfile?.file ? baseRead : readBaseline(r.baseline);
+    if (own.error && own !== baseRead) shipErrors.push(own.error);
+    return { repo: r.name, ...trendsOf([shipped[i]], own.base, today) };
+  });
+  // Data quality again: the merged tickets' sessions in the worker logs against the usage ledger's.
+  const ledgerLines = holdInputs?.lines ?? (() => { try { return readLines(readUsageLog()); } catch { return []; } })();
+  const sessions = { all: matchSessions(ticketsOnly(shipped), ledgerLines), by_repo: Object.fromEntries(repos.map((r, i) => [r.name, matchSessions(ticketsOnly([shipped[i]]), ledgerLines)])) };
+  const measured = repos.length && !repos.some((r) => r.enrol.auto) ? { days: EVIDENCE_KEEP_DAYS, pinned: pinnedList } : null;
+  const trends = panel(every.coverage.shipments ? 'ok' : 'empty', { ...every, by_repo: byRepo, ...(measured ? { measured } : {}) }, [...errs(baseRead), ...shipErrors]);
 
   // The desk-q line.
   const tally = leverTally(repoView, cells);
@@ -956,30 +1034,31 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), idle_work: idleWorkPanel(configured, root, configRoot, now, tz), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: { ...dataQuality, sessions }, trends, hold_hours: holdHoursPanel(repos, root, now, { ...holdInputs, lines: ledgerLines }), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), idle_work: idleWorkPanel(configured, root, configRoot, now, tz), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
 }
 
 // The shipped tickets' hold hours by usage cause, the person's minutes per park and per escape, and the
-// Codex and OpenCode Go allowance per ticket (hold-hours.mjs), for the local Trends page only.
+// Codex and OpenCode Go allowance per ticket (hold-hours.mjs), for the local Trends page only, and each
+// repo's own in `by_repo`, by name. A red base's repair is no ticket of theirs.
 function holdHoursPanel(repos, root, now, inputs) {
   try {
-    const tickets = inputs?.tickets ?? ((slug) => repoTickets(slug));
+    const tickets = inputs.tickets ?? ((slug) => repoTickets(slug));
     const read = (fn, empty) => { try { return fn(); } catch { return empty; } };
-    const figures = holdFigures({
-      repos: repos.map((r) => ({ slug: r.slug, name: r.name, tickets: read(() => tickets(r.slug), []), ledger: read(() => parseLevers(r.items).on.includes('ledger'), false),
-        asks: read(() => readAsks(fold(join(root, r.slug))), []), answered: answeredAsks(join(root, r.slug)) })),
-      intervals: repoIntervals(root), lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), now,
-    });
-    return panel(figures.shipped ? 'ok' : 'empty', figures);
+    const held = repos.map((r) => ({ slug: r.slug, name: r.name, tickets: read(() => tickets(r.slug), []).filter((x) => !isBaseRedRepair(x)), ledger: read(() => parseLevers(r.items).on.includes('ledger'), false),
+      asks: read(() => readAsks(fold(join(root, r.slug))), []), answered: answeredAsks(join(root, r.slug)) }));
+    const shared = { intervals: repoIntervals(root), lines: inputs.lines, now };
+    const figures = holdFigures({ repos: held, ...shared });
+    return panel(figures.shipped ? 'ok' : 'empty', { ...figures, by_repo: Object.fromEntries(held.map((r) => [r.name, holdFigures({ repos: [r], ...shared })])) });
   } catch (e) {
     return panel('error', {}, [{ file: root, line: null, message: e.message }]);
   }
 }
 
 // Each shipped ticket's use of the usage limits at calibrated weights, the calibration, the unexplained
-// share and the band-standardised trend (quota-per-ticket.mjs), for the local Trends page only. `inputs`,
+// share and the band-standardised trend, every repo's and each one's (quota-per-ticket.mjs), for the local
+// Trends page only. `inputs`,
 // given, stands in for what it reads: { lines, requests, pending, weights, shipped(slug), accountOfLogin }.
 const readJsonOr = (f, empty) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return empty; } };
 function quotaPanel(repos, configRoot, now, inputs) {
@@ -996,10 +1075,14 @@ function quotaPanel(repos, configRoot, now, inputs) {
       read(() => { mkdirSync(join(requestsCachePath(), '..'), { recursive: true }); writeJsonAtomic(requestsCachePath(), cache); });
     }
     const shippedOf = inputs?.shipped ?? ((slug) => allBatches(slug).flatMap((b) => repoTickets(slug, [b]).map((t) => ({ ...t, band: sizeOf(b.state, t.key) }))));
-    const shipped = repos.flatMap((r) => read(() => shippedOf(r.slug), []).filter((t) => t.merged_at && Number.isFinite(Date.parse(t.merged_at)))
+    // Each shipped ticket once, by its latest merge, however many batches hold a copy of it, and no red base's repair.
+    const once = (ts) => [...new Map(ts.filter((t) => Number.isFinite(Date.parse(t.merged_at ?? '')) && !isBaseRedRepair(t))
+      .sort((a, b) => Date.parse(a.merged_at) - Date.parse(b.merged_at)).map((t) => [t.key, t])).values()];
+    const shipped = repos.flatMap((r) => once(read(() => shippedOf(r.slug), []))
       .map((t) => ({ slug: r.slug, repo: r.name, key: t.key, merged_at: t.merged_at, band: BANDS.includes(t.band) ? t.band : undefined, cloud: ranInCloud(t) })));
     const figures = quotaFigures({ lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), requests, weights: inputs?.weights ?? readJsonOr(weightsPath(), {}), shipped, accountOfLogin, now, pending });
-    return panel(figures.tickets.length ? 'ok' : 'empty', { ...figures, pending, note: pending ? READING : figures.weights ? null : NO_WEIGHTS });
+    const trendByRepo = Object.fromEntries(repos.map((r) => [r.name, bandTrend(figures.tickets.filter((t) => t.repo === r.name))]));
+    return panel(figures.tickets.length ? 'ok' : 'empty', { ...figures, trend_by_repo: trendByRepo, pending, note: pending ? READING : figures.weights ? null : NO_WEIGHTS });
   } catch (e) {
     return panel('error', {}, [{ file: requestsCachePath(), line: null, message: e.message }]);
   }
@@ -1094,7 +1177,7 @@ export function mergedSpend(slug, batches, now, memo) {
   return out;
 }
 
-// What mergedSpend (or measuredRows) read on earlier builds, kept in `file` as { v, tickets:
+// What mergedSpend (or shipments.mjs shippedRows) read on earlier builds, kept in `file` as { v, tickets:
 // { <slug|batch|key>: { sig, ...what was read } } }. A build that runs out of time still keeps what it
 // read, saved every few seconds while reading, so the next build carries on from it; `save` at the end
 // keeps only the tickets this build asked for.
@@ -1226,20 +1309,21 @@ export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, keep = false,
   }, { waitMs, timeout: (pid) => new Error(`another Levers build (pid ${pid ?? '?'}) held ${held} past the ${waitMs / 1000}s wait: nothing was written`) });
 }
 
-// Writes `pages` (renderPages's, by file name) into `dir`, then removes any lever-<name>.html or
-// changes-<n>.html an earlier build left that this set no longer holds. -> the files written, the
-// Overview first
+// Writes `pages` (renderPages's, by file name) into `dir`, then removes any lever-<name>.html,
+// trends-<repo>.html or changes-<n>.html an earlier build left that this set no longer holds. -> the files
+// written, the Overview first
 export function writePages(dir, pages) {
   mkdirSync(dir, { recursive: true });
   const files = Object.entries(pages).map(([name, html]) => { const f = join(dir, name); writeTextAtomic(f, html); return f; });
   for (const f of listDir(dir)) {
-    if (isPageFile(f) && /^(lever-|changes-)/.test(f) && !(f in pages)) rmSync(join(dir, f), { force: true });
+    if (isPageFile(f) && /^(lever-|trends-|changes-)/.test(f) && !(f in pages)) rmSync(join(dir, f), { force: true });
   }
   return files;
 }
 
 // Renders the Levers pages from the view.json in `dir` beside it: index.html (the Overview), levers.html,
-// a lever-<name>.html per lever, trends.html and changes.html with changes-<n>.html for older pages.
+// a lever-<name>.html per lever, trends.html with a trends-<repo>.html per repo, and changes.html with
+// changes-<n>.html for older pages.
 // -> { file (index.html), files, view }
 export function render({ dir = leversDir() } = {}) {
   const src = join(dir, 'view.json');

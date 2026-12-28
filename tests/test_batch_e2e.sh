@@ -228,6 +228,11 @@ q drop T-13
 config "standard=no-such-model high=opus"
 record T-14 src/m.txt A S; q admit T-14; q set T-14 model_tier=standard
 pass
+check "DS-2053 AC1 by default a rejected model holds its route, and the ticket stays ready to run" '[ "$(state T-14)" = triaged ] && [ "$(field T-14 spawn_failed)" = null ] && [ ! -e "$T/runs/T-14.1" ] && echo "$out" | grep -q "T-14: its route is held: .*Worker models names worker=\"no-such-model\""'
+# With the hold off, each refused start below is its ticket's own failure.
+ROUTE_HOLD=off
+config "standard=no-such-model high=opus"
+pass
 check "a rejected model fails the preflight with a message naming the value" '[ "$(state T-14)" = failed ] && [ ! -e "$T/runs/T-14.1" ] && echo "$out" | grep -q "T-14: preflight failed" && echo "$out" | grep -q "Worker models names worker=\"no-such-model\""'
 out=$(node "$B/queue.mjs" requeue T-14 2>&1)
 check "a requeue after a failed preflight keeps the model"      '[ "$(field T-14 model_tier)" = "\"standard\"" ] && [ "$(field T-14 model_note)" = null ]'

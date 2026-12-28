@@ -519,6 +519,57 @@ export function append(repoDir, events, { mode = 'shadow', by, now = () => new D
   } finally { unlock(paths.lock); }
 }
 
+const ms = (at) => Date.parse(at ?? '');
+// The merge ledger event `e` records, if any. One recorded with no base or no head is a field of the ticket's, not
+// an event of its own.
+export const mergeOf = (e) => (e.type === 'merged' ? { ...e.data, at: e.at } : e.data?.fields?.merge);
+
+// Each merge `events` record: [{ key, batch, m, since }], `since` (ms) when the ledger first names its ticket. A
+// ticket's records of one PR are one merge, each given the earliest of their times. One with no PR is left with its
+// `pr` null, never matched to a record by guess, for none says which PR's merge it is (cohort-score.mjs settleUnnamed).
+export function mergesIn(events) {
+  const recs = [], since = new Map(), first = new Map();
+  for (const e of events) {
+    if (!e.key) continue;
+    if (!since.has(e.key)) since.set(e.key, ms(e.at));
+    const m = mergeOf(e);
+    if (!m) continue;
+    recs.push({ key: e.key, batch: e.batch, m, since: since.get(e.key) });
+    if (m.pr == null) continue;
+    const was = first.get(`${e.key}\0${m.pr}`);
+    if (!(ms(was) <= ms(m.at))) first.set(`${e.key}\0${m.pr}`, m.at);
+  }
+  return recs.map((r) => (r.m.pr == null ? r : { ...r, m: { ...r.m, at: first.get(`${r.key}\0${r.m.pr}`) } }));
+}
+
+// What the moves `events` record say of their tickets' admissions: { joined, unadmitted }. A ticket moved to another
+// batch without its PR joins that queue at the time of the move (queue.mjs transfer), which is no admission:
+// `joined` holds each such time, as joinedAs names it. One moved with its PR keeps the time it had. A ticket moved
+// so from a batch the ledger already held, with no admission logged since it last left a queue, had its admission
+// lost: `unadmitted`, [{ key, from, at }], made between those times (ms), for its new row no longer says when.
+export const joinedAs = (key, at) => `${key}\0${at}`;
+export function movesIn(events) {
+  const joined = new Set(), unadmitted = [], batches = new Set(), held = new Set(), moving = new Map(), left = new Map();
+  for (const e of events) {
+    const { key, type } = e;
+    if (['admitted', 'seeded'].includes(type)) { held.add(key); moving.delete(key); }
+    else if (type === 'archived' || (type === 'moved' && e.data.to == null)) { held.delete(key); left.set(key, ms(e.at)); }
+    else if (type === 'moved') {
+      moving.set(key, !held.has(key) && batches.has(e.data.from));
+      held.add(key);
+    } else if (type === 'legacy_set' && moving.has(key) && e.data.fields.added_at) {
+      // The row as the move wrote it, which names a PR only where the PR went too.
+      if (e.data.fields.result?.pr == null) {
+        joined.add(joinedAs(key, ms(e.data.fields.added_at)));
+        if (moving.get(key)) unadmitted.push({ key, from: left.get(key) ?? ms(events[0].at), at: ms(e.at) });
+      }
+      moving.delete(key);
+    }
+    batches.add(e.batch);
+  }
+  return { joined, unadmitted };
+}
+
 // Writes all of `data` to `fd`: one writeSync may take only part of it.
 function writeAll(fd, data) {
   const buf = Buffer.from(data);

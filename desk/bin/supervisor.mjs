@@ -187,7 +187,7 @@ import { checkCond } from './clears-when.mjs';
 import { checkDue, deferCheck, nextCheck, readCheck, writeCheck } from './capacity-check.mjs';
 import { goRetryAt } from './go-usage.mjs';
 import { decisionsPath } from './next-activity.mjs';
-import { lastJsonLine } from './pass-metrics.mjs';
+import { appendMetrics, killedLine, lastJsonLine } from './pass-metrics.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits, untendedMode } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -239,10 +239,11 @@ const findingsDue = (state) => filingDue(state) || retryDue(state).length > 0;
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
 const MIN_INTERVAL = 60;
 // A pass still going after this is hung, and launchd or systemd starts no tick while one runs. A pass
-// can take many minutes: it starts workers one after another, each a minute and more (spawn-worker.sh's
+// can take many minutes: it starts several workers, each a minute and more (spawn-worker.sh's
 // preflight). The pass is given this limit (DESK_PASS_LIMIT_MS) and starts nothing that can wait past its
-// soft deadline (pass/soft-deadline.mjs), so it reaches its verdict inside it.
-const PASS_TIMEOUT_MS = 20 * 60 * 1000;
+// soft deadline, nor a worker the time left does not cover (pass/soft-deadline.mjs), so it reaches its
+// verdict inside it. The tests shorten it.
+const PASS_TIMEOUT_MS = Number(process.env.DESK_PASS_TIMEOUT_MS) || 20 * 60 * 1000;
 // What an install passes on to the agent: the location roots, so the tick reads the same config and
 // scripts, and the config check's switch.
 const PASS_ON = ['DESK_HOME', 'DESK_CONFIG_ROOT', 'DESK_CONFIG_PREFLIGHT'];
@@ -1098,6 +1099,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   let firstPass = null;
   driverWanted.clear();
   idleThisRound.clear();
+  killedThisRound.clear();
   const batches = timed('batches', () => tickBatches(named));
   tickStates = batches.map((b) => b.state);
   roundBatches = batches;
@@ -1142,6 +1144,11 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
     firstPass ??= Date.now() - start;
     if (passBatch(b, batches[0].state, { named, intake: standing ? intake : [] }) === 'skipped') ran = false;
   });
+  // A batch whose pass was killed at its limit lost every step after the one it was in, so it passes again
+  // now, before the slow checks and page refreshes below. Once a round: killed again, it waits for the next.
+  for (const b of batches.filter((x) => killedThisRound.has(x.state))) {
+    if (passBatch(b, batches[0].state, { named }) === 'skipped') ran = false;
+  }
   if (!named) enterBatch(null);
   // A waiting tick's pass may leave tickets to merge while this round holds the lock the driver's start
   // needs, so the round starts it for them.
@@ -2019,12 +2026,21 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
     cwd: process.cwd(), env, encoding: 'utf8', timeout: PASS_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024,
   });
   const killed = killedPass(r, startedAt);
-  if (killed) recordTick(state, killed);
+  let killedStep = null;
+  if (killed) {
+    killedThisRound.add(state);
+    recordTick(state, killed);
+    // The line the pass had no time to write, with how long each step took and the one it was in.
+    const line = killedLine(state, { at: startedAt, pid: r.pid, repo: slug, batch: E.batchName() || null });
+    killedStep = line.killed_in;
+    const wrote = appendMetrics(state, line);
+    if (!wrote.ok) log([`== ${stamp()} metrics: the killed pass's line was not written (${wrote.why})`]);
+  }
   armCheck(state, startedAt);
   let v;
   try { v = JSON.parse(String(r.stdout ?? '').trim()); }
   catch {
-    const why = r.error?.code === 'ETIMEDOUT' ? `timed out after ${PASS_TIMEOUT_MS / 60000} minutes` : `exited ${r.status ?? r.signal} without a verdict`;
+    const why = r.error?.code === 'ETIMEDOUT' ? `timed out after ${PASS_TIMEOUT_MS / 60000} minutes, in its "${killedStep}" step` : `exited ${r.status ?? r.signal} without a verdict`;
     v = { status: 'error', code: r.status, message: `pass.mjs ${why}: ${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-5).join(' / ')}` };
   }
   // Another run took the orchestrator lock after takeLock looked, so the pass refused and says who holds it.
@@ -2129,6 +2145,8 @@ let driverStarted = null;
 // The state folders of the batches whose pass this round reported idle (owedBatches), recorded idle or
 // not: a pass's verdict read each of their PRs merged or closed.
 const idleThisRound = new Set();
+// Those whose pass this round killed at its limit (intervalRound).
+const killedThisRound = new Set();
 
 // Once every batch has had its round: the repo's driver, and any batch's own driver (one a session
 // started, or one from before the repo had one driver), on old code is moved to the installed code;

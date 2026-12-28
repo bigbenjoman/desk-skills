@@ -23,6 +23,7 @@
 //   resume     t is a killed worker waiting to resume, and `handoff` a session handed off to its next stage
 //   pool       why a killed worker's session may not resume on the account it started on (pass/start-local.mjs
 //              resumePool), or null
+//   routesHeld whether any route is held (pass/route-holds-run.mjs anyHeld), so each start asks about its own
 //   dbDown     a worktree setup earlier this pass found the local database down
 //   dbUp       the database health check answered on this pass
 //   fetchLimit the seconds a worktree setup's git fetch is given
@@ -54,6 +55,8 @@
 //                           job dropped; { ok: false, why } where the upload queue could not be read
 //   read-repos {}        -> the read-only repos that could not be refreshed, once a pass: [{ repo, why }]
 //   login {key}          -> the login a new session starts on (pass.mjs repoLogin; `checkpoint`: start-login.mjs checkpointPick), or null; a cloud one too
+//   route-held {key, pick} -> why the route a local start would take is held (route-holds-run.mjs candidateHeld;
+//                           no `pick`: a resume, on its session's own), or null
 //   take-slot {key}      one of the pass's local slots is taken
 //   take-cloud-slot {key} one of the pass's cloud sessions is taken
 //   setup {key}          -> the worktree setup: { wt, kept, renamed, hung } where origin was found hung
@@ -264,6 +267,9 @@ export function* decideSpawn(s) {
   const fixing = !!(t.fix && !t.fix.finished);
   const pick = s.resume && !checkpoint ? null : yield { type: 'login', key, task: !!s.handoff || fixing, codexFix: !s.handoff && codexFixUp(t), ...(checkpoint ? { checkpoint } : {}) };
   if ((!s.resume || checkpoint) && !pick) return yield { ...skip, why: 'no login could start a new session' };
+  // Held without taking a slot, or setting up a worktree: a ticket on another route may start in its place.
+  const routeHeld = s.routesHeld && !cloud ? yield { type: 'route-held', key, pick } : null;
+  if (routeHeld) return yield { ...skip, why: routeHeld };
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it
   // once spawn-worker.sh has started the worker. A place 'local' ends its cloud eligibility
