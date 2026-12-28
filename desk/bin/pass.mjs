@@ -327,10 +327,7 @@ import {
   patchPaths,
   pathsShown,
   prBody as codexPrBody,
-  prePushFailure,
-  prePushQuestion,
   putBack,
-  sandboxQuestion,
   secretQuestion,
   secretsIn,
   ticketShown,
@@ -754,7 +751,7 @@ import {
   advanceCloud,
   cloudEtaOf,
 } from './pass/cloud-advance.mjs';
-import { checksBox } from './pass/codex-checks.mjs';
+import { settledByChecks } from './pass/codex-checks.mjs';
 import {
   loadNow,
   personNow,
@@ -4142,49 +4139,8 @@ function publishCodexPatch(t) {
     const f = flushQueue();
     if (!f.ok || f.conflicts.some((c) => c.ticket === t.key)) { report.recovered.push(`${t.key}: its Codex patch is committed at ${String(committed).slice(0, 12)}, but the queue did not record it: the next pass finds the commit again and runs its checks`); return true; }
   }
-  // The checks run in what is left of the pass, a minute kept for its own end, at most ten minutes:
-  // with less than one left, or a run cut off, they wait for the next pass, which finds the commit
-  // again (madeCommit) should this pass's record of it be lost.
-  const limit = Number(process.env[PASS_LIMIT_ENV]) || null;
-  const room = Math.min(10 * 60 * 1000, limit ? limit - performance.now() - 60 * 1000 : Infinity);
-  const later = `${t.key}: its Codex patch is committed, but this pass has no time left for its pre-push checks: the next pass runs them`;
-  if (room < 60 * 1000 || SOFT.defer(`${t.key}'s Codex patch checks: it stays parked, committed, for the next pass`)) { report.recovered.push(later); return true; }
-  // The repo's pre-push checks, on the commit about to be pushed, as desk-pr runs them before a push:
-  // the default branch's copy of the script, which the patch cannot have changed, run in the worktree.
-  const base = shOut('git', ['-C', wt, 'show', `origin/${DEFAULT_BRANCH}:scripts/desk/pre-push.sh`]);
-  const script = join(STATE, 'codex-checks', `${t.key}.pre-push.sh`);
-  let checksSet = false;
-  try { const v = E.configValues('pre-push-checks'); checksSet = !!v?.length && !E.isNone(v); } catch { /* unset */ }
-  if (checksSet && !base.ok) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh (config §4 Pre-push checks is set, but the script is not on ${DEFAULT_BRANCH})`, committed), 'its Codex patch is committed, but the pre-push script is missing: parked, nothing pushed');
-  if (base.ok) {
-    mkdirSync(dirname(script), { recursive: true });
-    writeFileSync(script, `${base.out}\n`);
-    // The checks run code the patch can change: in Codex's sandbox, proved by a probe first (pass/codex-checks.mjs).
-    const sb = checksBox({ key: t.key, wt, state: STATE, run: shOut, paths: { DESK_HOME: E.deskHome(), DESK_CONFIG_ROOT: E.deskConfigRoot(), DESK_SKILLS_DIR: E.skillsDir() } });
-    if (sb.none) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (Codex has no sandbox command on ${process.platform} to run it in)`, committed), `its Codex patch is committed, but its pre-push checks have no sandbox to run in on ${process.platform}: parked, nothing pushed`);
-    if (sb.fault) return parkAgain(sandboxQuestion(t.key, sb.version, sb.fault, committed), `its Codex patch is committed, but its codex cannot sandbox its pre-push checks (${sb.fault}): parked, nothing pushed`);
-    const { box, env } = sb;
-    // The probe's time comes off the checks', so the minute kept for the pass's end stays kept.
-    // Whole milliseconds: Node refuses a fractional timeout before it starts the command.
-    const checkRoom = Math.floor(Math.min(room, limit ? limit - performance.now() - 60 * 1000 : Infinity));
-    if (checkRoom < 60 * 1000) { report.recovered.push(later); return true; }
-    const checks = box(['bash', script, '--head']);
-    const pre = shOut(checks.bin, checks.args, { cwd: wt, timeout: checkRoom, env, maxBuffer: 256 * 1024 * 1024 });
-    if (!pre.ok && pre.timedOut) {
-      // A run cut off for time waits for the next pass, CHECK_CUTOFFS times at most: a check that always
-      // runs past its time parks rather than deferring every pass.
-      const cutoffs = (Number(t.park?.codex_check_cutoffs) || 0) + 1;
-      if (cutoffs >= CHECK_CUTOFFS) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (cut off for time on ${cutoffs} passes, the last after ${Math.round(checkRoom / 1000)}s)`, committed), `its Codex patch is committed, but its pre-push checks ran past their time on ${cutoffs} passes: parked, nothing pushed`);
-      q('set', t.key, `park.codex_check_cutoffs=${cutoffs}`);
-      report.recovered.push(`${later} (cut off for time, ${cutoffs} of ${CHECK_CUTOFFS})`);
-      return true;
-    }
-    if (!pre.ok) {
-      // A run killed with no exit status (a signal, or its output past maxBuffer) failed: it parks too.
-      const cmd = prePushFailure(pre.out) ?? `scripts/desk/pre-push.sh --head (${pre.code == null ? 'killed with no exit status: ' : ''}${lastLine(pre.out)})`;
-      return parkAgain(prePushQuestion(t.key, cmd, committed), `its Codex patch is committed, but the pre-push check \`${cmd}\` failed: parked naming it, nothing pushed`);
-    }
-  }
+  // The repo's pre-push checks, on the commit about to be pushed (pass/codex-checks.mjs).
+  if (settledByChecks(CTX, { t, wt, committed, defer: SOFT.defer, limit: Number(process.env[PASS_LIMIT_ENV]) || null, parkAgain })) return true;
   // The checks ran code the patch can change, and a resumed pass skips the scans on a clean tree: only the
   // commit the scans passed is pushed, by its SHA, and only while the worktree holds it unchanged, once the
   // tracked files the checks rewrote are put back (restore). Nor while the git config the push runs differs
@@ -4242,8 +4198,6 @@ function madeCommit(wt, start) {
 }
 // Git hooks off, for a commit or push of a Codex patch, which could have changed one.
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null', ...SAFE_GIT];
-// The passes a Codex patch's pre-push checks may be cut off for time on before it parks.
-const CHECK_CUTOFFS = 3;
 // One push of a ticket's branch under the preview-build slot, kept on a push that went (on PR `pr`'s
 // label where it is open) and given back on one that did not: pushDraft's and a Codex fix-up's push.
 // `noHooks` pushes with the repo's hooks off; `sha` pushes that commit to the branch, not the branch's tip.
