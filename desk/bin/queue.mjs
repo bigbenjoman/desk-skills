@@ -101,7 +101,6 @@ import {
   loginOf,
   projectsDirs,
   readRegistry,
-  workerLoginDir,
 } from './claude-logins.mjs';
 import {
   CLEARS_WHEN_FORMS,
@@ -160,6 +159,7 @@ import {
   repoSlug,
   repoStateOf,
   rotateRound,
+  rowLoginDir,
   sessionDefaultMode,
   skillsDir,
   stateDir,
@@ -887,7 +887,7 @@ function openPrRefusal(t, key, pr) {
 function movedHandoff(t, key, wip) {
   const wt = t.worktree ?? join(worktreesDir(), key);
   const logged = logStage(join(stateDir(), 'logs', `${key}.log`))?.stage ?? t.stage ?? null;
-  const from = loginOf(t.login ? t.login.config_dir : workerLoginDir(stateDir(), key, process.env.CLAUDE_CONFIG_DIR ?? null));
+  const from = loginOf(rowLoginDir(stateDir(), t, process.env.CLAUDE_CONFIG_DIR ?? null));
   const rec = { at: new Date().toISOString(), from: from.name, stage: logged == null ? null : String(logged).split('/')[0], wip: wip.sha ?? null, handoff: false, why: null };
   if (t.fix && !t.fix.finished) return { ...rec, why: 'an unfinished fix try, whose next worker takes the same try over' };
   const r = writeMoveHandoff(stateDir(), { key, session: t.session_id, loginDir: from.dir, stage: logged, from: from.name, wip, files: commitFiles(wt, wip.sha) });

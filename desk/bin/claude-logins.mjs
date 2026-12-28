@@ -7,12 +7,11 @@
 // on a login later turned off, signed out or removed is still running. With one login, each reader makes one
 // call, with no CLAUDE_CONFIG_DIR.
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { spawnAsync } from './build-memo.mjs';
 import { cutText } from './cut-text.mjs';
-import { loginFile, repoSubscriptions, subscriptionsPath } from './desk-env.mjs';
+import { loginFile, readLoginFile, repoSubscriptions, subscriptionsPath } from './desk-env.mjs';
 import { liveEndpointDirs } from './endpoint-runs.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import { CHECK_TIMEOUT_MS, claudeDefaultSubscription, defaultLogin, isDir, login, loginEnv, makeLabelledFolder, nextLoginFolder, readSubscriptions, repoSubscription, toolLogins } from './logins.mjs';
@@ -114,14 +113,7 @@ function registryOf(logins, runOf) {
   return { ok: true, live };
 }
 
-// The login a worker runs on, from the file spawn-worker.sh writes beside its settings at each start
-// (kept out of its log, whose growth is the worker's own output): its config folder, or null for the
-// default. A worker with no such file reads as `none`.
-const readLoginFile = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
-export function workerLoginDir(stateDir, key, none = null) {
-  const r = readLoginFile(loginFile(stateDir, key));
-  return r ? r.config_dir || null : none;
-}
+export { workerLoginDir } from './desk-env.mjs';
 
 // The login a worker log ran on, by its name in <state>/logs: `<key>.log` is the worker's latest start,
 // and `<key>.log.round<n>[.gz]` the login file kept with that round, or the latest with none kept.
