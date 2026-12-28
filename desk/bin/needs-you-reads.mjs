@@ -35,6 +35,8 @@ import { execFileSync } from 'node:child_process';
 
 // Batch `r`'s repo's default branch (§0), never a named batch's base.
 export const defaultOf = (r) => repoConfigValue(r.slug, 'default-branch') ?? 'main';
+// The branch batch `r` merges into: its own base, else the default branch.
+export const baseOf = (r) => r.q?.base ?? defaultOf(r);
 const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 export const READS = {
   // The line saying what raising `key` to `to` holds in batch `r`'s repo, or null where it is no raise.

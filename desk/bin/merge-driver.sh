@@ -37,6 +37,10 @@
 # the next pass drops its record. One with no fence (`fence: false`) is adopted the same way (DS-1460):
 # green and clean-reviewed at its head, it merges under §3's own grant. Into §0 Default branch it merges only where §4 Main deploys production is `no`, read
 # afresh at the merge: at `yes`, or unset, it is held, and one needs-you item asks the person to merge it.
+# One desk opened for its own housekeeping (housekeeping.mjs: a design-folder move, or desk's scripts brought up
+# to date) that the person approved in needs-you is taken out of draft and goes through the same gate at the
+# head approved, or one only clean updates from its base brought it to, where that approval stands in for the
+# clean review and for §3's own grant.
 # And, in the standing batch's loop only, the open Dependabot PRs into its base, where §4 Dependabot merge
 # admits their bump (dependabot.mjs: `patch`, or `minor` for patch and minor; a major bump, a grouped
 # update or a title with no plain "from X to Y" never), or §3b "Unblock: untended Dependabot PRs" is on
@@ -1334,9 +1338,10 @@ turn_settle(){
 }
 # unreviewed <n> <key> <gate json> -> 0 when the merge waits on a clean review at #n's head, with NOT_NEXT
 # saying why: such a PR cannot merge this loop, so it takes no turn. An outside reviewer's check that
-# passed is the review, and one still running has not said yet, so neither counts as unreviewed.
+# passed is the review, and one still running has not said yet, so neither counts as unreviewed. Nor does
+# one of desk's housekeeping PRs the person approved at this head (HK).
 unreviewed(){
-  [ -n "$REVIEW_HOLD" ] || return 1
+  [ -n "$REVIEW_HOLD" ] && [ -z "$HK" ] || return 1
   [ "$(printf '%s' "$3" | jq -r '.externalReview != null or .externalRunning == true')" = true ] && return 1
   local v
   threads_load "$1"
@@ -1931,8 +1936,35 @@ ticketless_prs(){
   try_unowned "$rec" "$raw" "no ticket owns"
 }
 
+# The person's approval of desk's own housekeeping PRs (housekeeping.mjs), kept for the repo beside the exits
+# folder. housekeeping <n> <sha> <target> sets HK to its words where it covers #n at <sha> into <target>, or
+# carries there over clean updates from <target>, and HK_MOVED to why where #n was approved at another head or
+# target, or the approvals could not be read; both are empty for a PR never approved.
+HK_FILE="$(dirname "$DESK_EXITS_DIR")/housekeeping.json"; HK=""; HK_MOVED=""
+housekeeping(){
+  local out rc=0
+  HK=""; HK_MOVED=""
+  [ -f "$HK_FILE" ] || return 0
+  out=$(node "$DESK_RUN_BIN/housekeeping.mjs" covers "$1" "$2" "$3" 2>&1 </dev/null) || rc=$?
+  case "$rc" in 0) HK="$out" ;; 1) ;; *) HK_MOVED="${out:-the approvals of housekeeping PRs could not be read}" ;; esac
+}
+# housekeeping_ready <n> -> 0 where draft #n was approved: it is taken out of draft at the head approved, and
+# stays a draft, logged with why, at another head or while a check is red there. 1 where it was not approved.
+housekeeping_ready(){
+  local g red out
+  [ -f "$HK_FILE" ] && jq -e --arg n "$1" '.approved[$n] != null' "$HK_FILE" >/dev/null 2>&1 || return 1
+  g=$(gate_kept "$1") || { log "#$1 draft, approved as desk's own housekeeping, could not be evaluated — looked at again next loop"; return 0; }
+  housekeeping "$1" "$(printf '%s' "$g" | jq -r '.sha // empty')" "$(printf '%s' "$g" | jq -r '.base // empty')"
+  red=$(printf '%s' "$g" | jq -r '[.gate.failing[]? | "\"\(.name)\" \(.conclusion)"] | join(", ")')
+  if [ -z "$HK" ]; then log "#$1 draft, HELD: ${HK_MOVED:-it is not approved} — needs-you asks for it again"
+  elif [ -n "$red" ]; then log "#$1 draft, $HK, HELD red on $red — left in draft until it is green there"
+  elif out=$(gh pr ready "$1" --repo "$REPO" 2>&1); then mirror_note "$1"; touch "$SD/wake"; log "#$1 out of draft: desk's own housekeeping, $HK by the person — tried on the next loop"
+  else log "#$1 draft, $HK, but GitHub refused to take it out of draft: $(printf '%s' "$out" | tail -1) — tried again next loop"; fi
+}
+
 # try_unowned <PR numbers, one a line> <open PRs json> <what, for a draft>: each PR still open into the
-# base and out of draft, with desk's fence or without it, -> `<n>\t-\tticketless` to try.
+# base and out of draft, with desk's fence or without it, -> `<n>\t-\tticketless` to try. A draft that is one
+# of desk's own housekeeping PRs the person approved is taken out of draft (housekeeping_ready) for the next loop.
 try_unowned(){
   local n st
   while IFS="$TAB" read -r n; do
@@ -1942,7 +1974,7 @@ try_unowned(){
     [ -n "$st" ] || continue
     # One with no desk fence is adopted all the same (DS-1460): the gate below merges it only green and
     # clean-reviewed at its head, under §3's own grant, as it does a fenced one.
-    if [ "$st" = true ]; then log "#$n draft (still reviewing), a desk PR $3" >&2
+    if [ "$st" = true ]; then housekeeping_ready "$n" >&2 || log "#$n draft (still reviewing), a desk PR $3" >&2
     else printf '%s\t-\tticketless\n' "$n"; fi
   done <<EOF_UNOWNED
 $1
@@ -2506,6 +2538,15 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   # The epic PR merges the batch base into §0 Default branch.
   [ -n "$EPIC_KEY" ] && want=$(printf '%s' "$g" | jq -r .defaultBranch)
   [ "$(printf '%s' "$g" | jq -r .base)" = "$want" ] || { log "#$n is not based on $want — not the batch's to merge"; return 1; }
+  # One of desk's own housekeeping PRs merges at the head the person approved, their approval standing in for a
+  # clean review there; moved from it by more than clean updates, it waits to be asked again, whatever else would merge it.
+  HK=""; HK_MOVED=""
+  if [ -n "$TICKETLESS" ] && [ -z "$DEPENDABOT_PR" ]; then housekeeping "$n" "$sha" "$want"; fi
+  if [ -n "$HK_MOVED" ]; then
+    disarm "$n" "$g"; rm -f "$SD/green-$n" "$SD/held-$n"
+    log "#$n desk's own housekeeping at ${sha:0:9}, HELD: $HK_MOVED — needs-you asks for it again"
+    return 1
+  fi
   # A diff adding or changing a file under §2 Design canvases directory merges on no base: canvases
   # live on refs/desk/designs. Deleting them passes.
   # A folder §0 Default branch still tracks is legacy and stays editable: it holds nothing.
@@ -2759,7 +2800,9 @@ EOF_RESOLVE
   # A §4 State check of kind external that passed at the head read that outside reviewer's review
   # there: that review is the head's, so desk's own verdict is not wanted as well.
   external_ok=$(printf '%s' "$g" | jq -r '.externalReview // empty | "\(.name) (\(.login))"')
-  if [ -n "$REVIEW_HOLD" ] && [ -n "$external_ok" ]; then
+  if [ -n "$HK" ]; then
+    log "#$n $label at ${sha:0:9}: desk's own housekeeping, $HK by the person, which stands in for a clean review at that head"
+  elif [ -n "$REVIEW_HOLD" ] && [ -n "$external_ok" ]; then
     log "#$n its review at ${sha:0:9} is the outside reviewer's: $external_ok passed there, so no desk verdict is needed at that head"
   elif [ -n "$TICKETLESS" ] && [ -z "$REVIEW_HOLD" ] && [ -z "$external_ok" ]; then
     # No worker reviews a PR no ticket owns, so with no review to read at its head it is a person's to merge.
@@ -2826,15 +2869,16 @@ EOF_RESOLVE
   if ! grant=$(node "$DESK_ENV_CLI" merge-grant 2>&1); then
     log "FAIL: ${grant#*"$TAB"} — not merging #$n; stopping"; exit 1
   fi
-  # The batch's Stage 3 approval was asked for its own PRs; a PR no ticket owns merges only under §3's own grant.
-  if [ -n "$TICKETLESS" ] && [ "${grant%%"$TAB"*}" != config ]; then
+  # The batch's Stage 3 approval was asked for its own PRs; a PR no ticket owns merges only under §3's own
+  # grant, or the person's approval of it as desk's own housekeeping, which is their tap at this head too.
+  if [ -n "$TICKETLESS" ] && [ -z "$HK" ] && [ "${grant%%"$TAB"*}" != config ]; then
     disarm "$n" "$g"
     log "#$n $label at ${sha:0:9}, HELD: no ticket owns it, and desk may merge it only by the batch's Stage 3 approval (${grant#*"$TAB"}), which covers the batch's own PRs — a person merges it"
     next_release "$n"; return 1
   fi
   # Under the batch's tap (standing.mjs), only at the head and into the target the person approved: any
   # other waits in the queue's merge_tap, which needs-you shows as one item for the batch.
-  if [ "${grant%%"$TAB"*}" = batch ] && ! tap_covered "$n" "$sha" "$want" "$label"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
+  if [ "${grant%%"$TAB"*}" = batch ] && [ -z "$HK" ] && ! tap_covered "$n" "$sha" "$want" "$label"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
   if [ -n "$DEPENDABOT_PR" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && [ "$(prod_row)" != no ] \
     && ! dependabot_tap "$n" "$sha" "$(printf '%s' "$g" | jq -r '.title // ""')" "$bump"; then
     disarm "$n" "$g"; next_release "$n"; return 1
