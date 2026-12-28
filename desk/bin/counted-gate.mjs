@@ -90,20 +90,25 @@ const readBy = (gate, reviewers) => { const named = reviewFrom(gate.line); retur
 // with none: { open, passed }. `open`: the first gate ({ name, line, counted, review, own }) whose review
 // leaves a finding, deferral or gap (nothingToWork), or null. `passed`: the stuck call where every one's is
 // another account's and clean, so their runs ended before those reviews and no review try is owed, else null.
+// `quote`: the red verdict and approval checks, whatever their lines say, whose verdict leaves one of those,
+// for every fix try sent beside them to quote (fix-tries.mjs quoteVerdicts).
 // gate: { required, advisory, stateChecks }.
 export function reviewerVerdicts(s, gate, { head, reviews, handle, reviewers = null }) {
   const at = verdictsAt(reviews, head), lines = redLines(s, gate);
-  const verdictRed = stateFailing(evaluateGate(s.checks ?? [], gate).failing, gate.stateChecks).filter((x) => x.kind === 'verdict');
-  const said = lines.filter((x) => x.kind === 'approval' && (countedIn(x.line) || uncleanVerdict(x.line)));
-  const gates = [...staleLines(lines), ...said, ...verdictRed.map(({ name }) => ({ name, line: lines.find((x) => x.name === name && reviewFrom(x.line))?.line ?? '' }))].map((x) => {
+  const reads = (x) => {
     const read = readBy(x, reviewers);
     const review = at.findLast((r) => !read.length || loginIn(r.login, read)) ?? null;
     return { ...x, counted: !!countedIn(x.line), review, own: !!review && loginIn(review.login, handle) };
-  });
-  const open = gates.find((x) => x.review && !nothingToWork(x.review.verdict)) ?? null;
-  if (!gates.length || gates.some((x) => x.own || !nothingToWork(x.review?.verdict))) return { open, passed: null };
+  };
+  const red = (kinds) => stateFailing(evaluateGate(s.checks ?? [], gate).failing, gate.stateChecks).filter((x) => kinds.includes(x.kind))
+    .map(({ name }) => reads({ name, line: lines.find((x) => x.name === name && reviewFrom(x.line))?.line ?? '' }));
+  const said = lines.filter((x) => x.kind === 'approval' && (countedIn(x.line) || uncleanVerdict(x.line)));
+  const gates = [...[...staleLines(lines), ...said].map(reads), ...red(['verdict'])];
+  const leaves = (x) => x.review && !nothingToWork(x.review.verdict);
+  const open = gates.find(leaves) ?? null, quote = red(['verdict', 'approval']).filter(leaves);
+  if (!gates.length || gates.some((x) => x.own || !nothingToWork(x.review?.verdict))) return { open, quote, passed: null };
   const [{ name, review }] = gates;
-  return { open, passed: { call: 'stuck', act: 'checks', why: `its "${name}" check is red though ${review.login}'s latest verdict at its head ${short(head)} lists no finding, deferral or gap: re-run the check if its run started before that review` } };
+  return { open, quote, passed: { call: 'stuck', act: 'checks', why: `its "${name}" check is red though ${review.login}'s latest verdict at its head ${short(head)} lists no finding, deferral or gap: re-run the check if its run started before that review` } };
 }
 // The stuck call for a gate (`gate`, countedGate's or staleGate's) that reads only another account's review
 // while desk's own verdict at the head is clean, or null. That account is the one the gate's line names, else
@@ -129,5 +134,6 @@ export function outsideGaps(call, gate, review) {
   if (call?.call !== 'stuck' || !personGapsIn(call.why).some(acceptOnly)) return call;
   return { call: 'stuck', act: 'review', why: `its "${gate.name}" check counts gaps in ${review.login}'s review, and accepting one on the PR does not clear it: ${call.why}. Tell ${review.login} your call on each, and ask for a fresh review of the head` };
 }
-// The stuck call for a counted gate nothing was sent for, in the gate's own words rather than as an approval.
-export const countedStuck = (gate, review) => ({ call: 'stuck', act: 'settle', why: `its "${gate.name}" check says: ${gate.line} ${review ? `${review.login}'s review at the head lists nothing a fix worker may take` : 'No review at the head that desk can read lists it'}, so settle it on the PR, or ask for a fresh review of the head` });
+// The stuck call for a red review gate nothing was sent for, in the gate's own words, where it has any, rather
+// than as an approval.
+export const countedStuck = (gate, review) => ({ call: 'stuck', act: 'settle', why: `its "${gate.name}" check ${gate.line ? `says: ${gate.line}` : 'is red:'} ${review ? `${review.login}'s review at the head lists nothing a fix worker may take` : 'No review at the head that desk can read lists it'}, so settle it on the PR, or ask for a fresh review of the head` });

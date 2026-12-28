@@ -1342,6 +1342,45 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2073 AC5 a deferral alone in desk\'s own verdict gets its try, whose worker posts the next desk review', j([quotesDeferral(ownTry), ownTry?.fix?.external ?? null]), j([['feedback', true], null]));
   t('DS-2073 AC8 and with no red review gate it stays the person\'s, with no try', callOf(drive(snap([[tk(), pr([ok('tests')])]], cfg), { feedback: { decision: null, head: HEAD, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: [ownDeferral] } } } } }, ...ownFb } }))?.call === 'requeue', false);
 
+  // The one rule: any fix try sent while a review gate is red quotes the latest verdict's whole body.
+  const { fixBrief, fixTask } = FIX_TRIES_MOD;
+  const briefOf = (c) => (c?.fix ? fixBrief(tk({ fix: c.fix })) : '');
+  const LEFT_OUT = 'Its P2 findings are not part of this try';
+  const holds = (c, ...said) => [c?.call, c?.fix?.kind, said.every((x) => briefOf(c).includes(x)), briefOf(c).includes(LEFT_OUT)];
+  const deferredIn = (r) => ({ ...r, body: r.body.replace('deferred=0', 'deferred=1') });
+  const TABLE = ['| Severity | Finding |', '|---|---|', '| P2 | the pager drops its last row |'];
+  const tabled = (login, counts = { p2: 1 }) => review(login, counts, TABLE, { at: 2 });
+  t('DS-2073 AC5 round 5: a counted gate\'s P2 in a table row, another account\'s, goes to a try quoting it, as on a verdict gate or a "not clean" line',
+    j([callOf(run([FINDING], [mine, tabled(BOT)])), verdictCall([tabled(BOT)]), passedCall([UNCLEAN('p2=1')], [tabled(BOT)])].map((c) => holds(c, 'the pager drops its last row'))), j(Array(3).fill(['requeue', 'feedback', true, false])));
+  const proseGap = review(BOT, { gaps: 1 }, ['One criterion is unmet: nothing retries the upload.'], { at: 2 });
+  t('DS-2073 AC5 round 5: so does a gap the counted review states in prose', j(holds(callOf(run(['1 open requirement gap(s).'], [mine, proseGap])), 'nothing retries the upload')), j(['requeue', 'feedback', true, false]));
+  t('DS-2073 AC5 desk\'s own, still unreadable once posted again, goes the same way', j(holds(callOf(run([FINDING], [tabled('ben')], { t: relisted })), 'the pager drops its last row')), j(['requeue', 'feedback', true, false]));
+  const besideGap = deferredIn(review(BOT, { gaps: 1 }, ['Deferred: the retry cap is left for a later change', '', '### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 }));
+  t('DS-2073 AC5 a deferral beside a gap only the person settles still gets its try', j([callOf(run(['1 open requirement gap(s).'], [mine, besideGap])), verdictCall([besideGap])].map((c) => holds(c, 'the retry cap is left'))), j(Array(2).fill(['requeue', 'feedback', true, false])));
+  // Desk's own review, with a finding of each kind.
+  const ownOf = (r) => ({ verdict: null, review: { id: r.id, verdict: Object.fromEntries([...r.body.matchAll(/\b(p0|p1|p2|deferred|gaps)=(\d)/g)].map(([, k, v]) => [k, v])), body: r.body } });
+  const ownMixed = { ...mixed, id: 'R-mixed', author: { login: 'ben' } };
+  const ownBoth = anyVerdict([ownMixed], { fb: ownOf(ownMixed) });
+  t('DS-2073 AC5 round 5: desk\'s own P1 and P2 go in one try on a verdict gate, and its brief leaves neither out',
+    j([ownBoth?.fix?.findings?.map((x) => x.sev), holds(ownBoth, 'drops the row', 'names the wrong row')]), j([['P1', 'P2'], ['requeue', 'review', true, false]]));
+  const allThree = (login) => ({ ...deferredIn(review(login, { p1: 1, p2: 1 }, ['### P1 (1)', '- `src/b.ts:9` drops the row', ...P2, 'Deferred: the retry cap is left for a later change'], { at: 2 })) });
+  const ownThree = allThree('ben'), botThree = allThree(BOT);
+  const three = [anyVerdict([ownThree], { fb: ownOf(ownThree) }), verdictCall([botThree]), callOf(run([`2 outstanding finding(s) at ${HEAD.slice(0, 9)} (P0=0 P1=1 P2=1).`], [mine, botThree])), callOf(heldRun([mine, botThree]))];
+  t('DS-2073 AC5 round 5: a P1 beside a P2 and a deferral, desk\'s own or another\'s, on each gate and on a held PR, is quoted with both',
+    j(three.map((c) => holds(c, 'drops the row', 'names the wrong row', 'the retry cap is left'))), j(Array(4).fill(['requeue', 'review', true, false])));
+  t('DS-2073 AC5 and the task it is sent with does not limit it to the P1', j(three.map((c) => [fixTask(tk({ fix: c?.fix ?? {} })).includes('work all that the review quoted in full there leaves open'), fixTask(tk({ fix: c?.fix ?? {} })).includes('and nothing else')])), j(Array(4).fill([true, false])));
+  const besideIt = [{ verdict: HEAD, late: [lateP1] }, { left: [openThread] }].map((fb) => verdictCall([mine, personGap], { fb }));
+  t('DS-2073 AC5 a try for a late post or an open thread quotes it too', j(besideIt.map((c) => holds(c, 'only the person can settle it'))), j([['requeue', 'instruction', true, false], ['requeue', 'feedback', true, false]]));
+  const spentMixed = anyVerdict([ownThree], { fb: ownOf(ownThree), t: tk({ fix_tries: spentTries.fix_tries.filter((x) => x.kind === 'review') }) });
+  t('DS-2073 AC5 and so does the diagnosis try once the review tries are spent', j(holds(spentMixed, 'names the wrong row', 'the retry cap is left')), j(['requeue', 'diagnosis', true, false]));
+  // A body of markers and headings alone has nothing to quote.
+  const empties = [callOf(run([FINDING], [mine, bare(BOT)])), verdictCall([bare(BOT)]), passedCall([UNCLEAN('p2=1')], [bare(BOT)])];
+  t('DS-2073 AC5 an empty body stays with the person, on each gate', j(empties.map((c) => [c?.call, c?.why?.includes(`${BOT}'s review at the head lists nothing a fix worker may take`)])), j(Array(3).fill(['stuck', true])));
+  const quotedOnce = callOf(run([FINDING], [mine, tabled(BOT)], { t: tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'feedback' }] }), fb: { late: [lateP1] } }));
+  t('DS-2073 a counted review quoted at this head already does not keep a late P1 from its try', j([quotedOnce?.call, quotedOnce?.fix?.kind]), j(['requeue', 'instruction']));
+  const noGate = callOf(drive(snap([[tk(), pr([ok('tests')])]], cfg), { feedback: { decision: null, head: HEAD, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: [ownMixed] } } } } }, ...ownOf(ownMixed) } }));
+  t('DS-2073 AC8 with no red review gate a try carries no verdict body, and leaves the P2 out as before', j([noGate?.fix?.gate_verdicts ?? null, holds(noGate, 'drops the row')]), j([null, ['requeue', 'review', true, true]]));
+
   // AC4: the approval itself gets no worker once the protected-files try has judged the files.
   const judged = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'protected', paths: ['db/schema.sql'] }] });
   t('DS-2011 AC4 a line asking an approval for protected files sends no worker for the approval', applied(run([PROTECTED], [mine], { t: judged })).length, 0);
