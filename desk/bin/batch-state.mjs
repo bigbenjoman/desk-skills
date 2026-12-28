@@ -24,6 +24,12 @@ import {
   localDay,
 } from './machine.mjs';
 import {
+  movedOut,
+  readSettled,
+  settleMoved,
+  siblingQueues,
+} from './moved-out.mjs';
+import {
   listTail,
   parkClauses,
 } from './park-words.mjs';
@@ -104,14 +110,21 @@ export function statePath(stateDir, name, key) {
   return join(stateDir, STATE_PATHS[name].split('<KEY>').join(key));
 }
 // The two every script reads: the batch queue and a ticket's triage record. A queue's archived tickets
-// are found by key behind its live ones (queue-store.mjs attachArchive).
-const readQueueWith = (path, archive) => attachArchive(readJsonOrRefuse(path,
-  `restore it, or re-create ${path} (queue.mjs init <batch-name>, then re-seed it with plan-batch.mjs) — refusing to read it as an empty batch`), path, archive);
+// are found by key behind its live ones (queue-store.mjs attachArchive), and one a cut-off move left here as
+// well as in its new batch is taken out (moved-out.mjs).
+const readQueueWith = (path, archive) => attachArchive(settleMoved(path, readJsonOrRefuse(path,
+  `restore it, or re-create ${path} (queue.mjs init <batch-name>, then re-seed it with plan-batch.mjs) — refusing to read it as an empty batch`)), path, archive);
 export const readQueue = (path) => readQueueWith(path, readArchive);
 // readQueue's answer, parsed again only once the queue or its archive changes (parse-cache.mjs), for a
 // caller that only reads it: every caller shares the one object, so it must never be changed or written.
 // `read` is a reader giving the same answer with its own refusal (desk-q's).
-export const readQueueSeen = (path, read = (p) => readQueueWith(p, readArchiveSeen)) => parsedFile('queue', [path, archivePath(path)], () => read(path));
+export function readQueueSeen(path, read = (p) => readQueueWith(p, readArchiveSeen)) {
+  const files = [path, archivePath(path)];
+  const q = parsedFile('queue', files, () => read(path));
+  // A move cut off since that parse changed only the other batch's file.
+  if (!movedOut(path, q?.tickets).length) return q;
+  return parsedFile('queue less moved', [...files, ...siblingQueues(path)], () => settleMoved(path, read(path)));
+}
 export const readTriage = (stateDir, t) => readJsonOrRefuse(statePath(stateDir, 'triage', t), `re-run triage.sh ${t}`);
 // readTriage's answer, parsed again only once the record changes (parse-cache.mjs): desk-q's and the wait
 // graph's one reader, so both share the one answer. Throws as readTriage does; never change what it returns.
@@ -489,6 +502,12 @@ export const isHeld = (t) => t?.state === 'parked' && HELD_KINDS.includes(parkKi
 // this, so a lane C or D, size, design or step park held behind a sibling reads as held to all of them.
 export const holdsKept = (t) => isHeld(t) || (triagePark(t) && blockersOf(t).length > 0);
 
+// Why ticket `t` stays as it is until a person, or the session that claimed it, lets it go, or null.
+export const personHeld = (t) => (t.park?.claim?.session ? 'claimed by a session'
+  : capacityHold(t) ? capacityText(t)
+    : stoppedHold(t) ? String(t.park.question)
+      : t.held_until ? `held until ${t.held_until}${t.held_reason ? ` (${t.held_reason})` : ''}` : null);
+
 // An epic's container stories (expand-parent.mjs `containers`: { <story>: { subtasks, blocked_by } }) hand
 // their Jira links to the subtasks that replaced them. A ticket's blockers are its own (`own`, its triage
 // record's) plus the blocked_by of the container it is a subtask of, and a blocker that is a container
@@ -518,9 +537,10 @@ export const promotionWords = (u) => (u.pr == null ? 'no promotion PR' : `promot
 // The keys of `q`'s held tickets that wait behind `key`: held by it, or by a ticket held behind it. With
 // `merges`, a ticket merge-ordered behind one of those (merge_order), started or not, waits too: a hold
 // that puts `key` behind it would wait on a merge that waits on `key`, so the cycle checks pass it. A ticket
-// held until its release waits behind the blockers that release puts back (behindRelease).
-export function heldBehindOf(q, key, { merges = false } = {}) {
-  const waits = (o) => [...(holdsKept(o) ? blockersOf(o) : []), ...behindRelease(o), ...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
+// held until its release waits behind the blockers that release puts back (behindRelease). With `anyState`,
+// a ticket's blockers count whatever state it is in, not only while they hold it.
+export function heldBehindOf(q, key, { merges = false, anyState = false } = {}) {
+  const waits = (o) => [...(anyState || holdsKept(o) ? blockersOf(o) : []), ...behindRelease(o), ...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
   const held = Object.values(q?.tickets ?? {}).filter((o) => o.key !== key && waits(o).length);
   const behind = new Set();
   for (let edge = new Set([key]); edge.size;) {
@@ -529,6 +549,12 @@ export function heldBehindOf(q, key, { merges = false } = {}) {
     edge = new Set(next);
   }
   return behind;
+}
+// The keys of `tickets` held behind `key`, whatever state each is in, in their queue order: what a move of
+// `key` alone would leave waiting on it (queue.mjs transfer).
+export function chainBehind(tickets, key) {
+  const behind = heldBehindOf({ tickets }, key, { anyState: true });
+  return Object.keys(tickets).filter((k) => behind.has(k));
 }
 
 // The queues of every readable batch of a repo, by each one's queue, as a listing binds them
@@ -1518,7 +1544,7 @@ export function unreadyWhy(r) {
 export function promotionArmHold(n, files) {
   for (const f of new Set(files)) {
     let q;
-    try { q = JSON.parse(readFileSync(f, 'utf8')); } catch { continue; }
+    try { q = readSettled(f); } catch { continue; }
     const r = promotionReadiness(q);
     if (r && String(r.pr) === String(n) && !r.ready) return `#${n} is ${q.epic ? `${q.epic}'s` : 'its batch\'s'} ${r.kind} PR, and ${unreadyWhy(r)}`;
   }

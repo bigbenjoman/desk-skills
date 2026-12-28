@@ -36,6 +36,7 @@ import { permissionOrUnset, queueFile, configValue, configValues, isNone } from 
 import { parseVerdict as gateVerdict } from '../templates/scripts/desk/review-gate.mjs';
 // The workflow YAML scanner every rule here reads lines with.
 import { parseWorkflow, checkNameOf, keyOf, blockAfter, mapping, unquote } from './workflow-yaml.mjs';
+import { readSettled } from './moved-out.mjs';
 import { quantile } from './quantile.mjs';
 import { repoRunnerFile, runListPath, storedRunList, storeRunList } from './run-lists.mjs';
 import { pick } from './subcommands.mjs';
@@ -1355,7 +1356,7 @@ function runBatchRed(args) {
   const repo = f.repo ?? originRepo();
   const numbers = f.prs
     ? String(f.prs).split(',').map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0)
-    : queuePrs(JSON.parse(readFileSync(f.queue ?? queueFile(), 'utf8')));
+    : queuePrs(readSettled(f.queue ?? queueFile()));
   if (!numbers.length) throw new Error('batch-red: no PRs (pass --prs 12,13, or --queue <queue.json> with finished tickets)');
   const file = f.baseline ?? newestBaseline(join(mainCheckout(), '.handoffs'), repo);
   const baseline = file ? JSON.parse(readFileSync(file, 'utf8')) : null;
@@ -1640,7 +1641,7 @@ function runProfile(args) {
     batchPrs = Number(batchPrs);
     if (!(Number.isInteger(batchPrs) && batchPrs > 0)) throw new Error('--batch-prs takes a positive whole number');
   } else {
-    batchPrs = cfg(() => Object.keys(JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}).length) || null;
+    batchPrs = cfg(() => Object.keys(readSettled(queueFile()).tickets ?? {}).length) || null;
     batchFrom = batchPrs ? ` (the autopilot queue's ${batchPrs} tickets)` : '';
   }
   let file = f.measure ?? null;

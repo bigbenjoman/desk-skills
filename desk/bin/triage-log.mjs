@@ -5,6 +5,7 @@
 //
 //   {"type": "desk_call", call_id, session_id, runner, login, model, effort, tokens}   each Codex call, failed or not
 //   {"type": "desk_triage_limit", resets_at}   a usage limit that stopped it, epoch seconds or null
+//   {"type": "desk_triage_goes_on"}            a call that ended, at a limit or not, without ending the triage
 //   {"type": "desk_triage_end", outcome}       finished | failed | limit, as triage.sh exits
 //
 //   triage-log.mjs end <log> <exit status>     writes the last of those (triage.sh)
@@ -26,6 +27,10 @@ export function logStream(text) {
   if (logPath() && text) try { appendFileSync(logPath(), text.endsWith('\n') ? text : `${text}\n`); } catch { /* unwritten: the call goes on */ }
 }
 export function logLimit(resetsAt) { if (logPath()) add(logPath(), { type: 'desk_triage_limit', resets_at: resetsAt ?? null }); }
+const GOES_ON = 'desk_triage_goes_on';
+export function logGoesOn() { if (logPath()) add(logPath(), { type: GOES_ON }); }
+// The part of a log's text that can say how the triage ended: what follows the last call it went on after.
+export const sinceGoesOn = (text) => String(text).split(`\n{"type":"${GOES_ON}"}\n`).at(-1);
 
 // Touches the log every minute while a call runs, as Codex writes nothing to it until it ends.
 //   -> a function that stops it

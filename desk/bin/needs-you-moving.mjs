@@ -10,7 +10,7 @@ export const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now,
 // A claimed check something waits on says what, and for how long (holdingText).
 export const movingLine = (c, now = Date.now()) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
   + flakyKeptText(c.flaky, c.named)
-  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}${i.holding ? `, ${holdingText(i.holding, now)}` : ''}.`).join('')
+  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, ${i.kind === 'ask' ? 'a stopped flow' : 'a check after merge'} ${i.claim.person ? 'claimed for them' : 'that session took on'}${i.holding ? `, ${holdingText(i.holding, now)}` : ''}.`).join('')
   + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
   + (c.claimed ?? []).map((i) => ` Claimed by session ${i.session}: ${i.t.key}${c.named ? '' : ` (${i.r.name})`}, parked on "${i.need}"${i.resume
     ? `; once its step is done, record ${i.r.word} ${i.t.key} resume "<what was done>" hands it back to a worker and drops the claim` : ''}.`).join('')

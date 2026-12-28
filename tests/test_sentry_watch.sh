@@ -25,7 +25,7 @@ check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+
 
 TOKEN="sntrys_fake$((RANDOM))"
 printf '%s\n' "$TOKEN" > "$T/sentry-token"; chmod 600 "$T/sentry-token"
-# config: SENTRY_READ, INV_RUN and PER_DAY set the rows; NO_SENTRY leaves the §4 Sentry rows out.
+# config: SENTRY_READ, INV_RUN, PER_DAY and EXPEDITE set the rows; NO_SENTRY leaves the §4 Sentry rows out.
 config(){ mkdir -p "$T/cfg/repos/acme__widgets"; cat > "$T/cfg/repos/acme__widgets/config.md" <<EOF
 ## 0. Repo
 | Field | Value |
@@ -49,6 +49,7 @@ config(){ mkdir -p "$T/cfg/repos/acme__widgets"; cat > "$T/cfg/repos/acme__widge
 |---|---|---|
 | Sentry anomaly rule | \`none\` | \`is:unresolved level:error; events >= 10; users >= 2\` |
 | Investigations per day | \`3\` | \`${PER_DAY:-2}\` |
+| Expedite label | \`none\` | \`${EXPEDITE:-expedite}\` |
 | Batches run by | \`supervisor\` | \`supervisor\` |
 
 ## 4. Tracker, tools and team
@@ -236,6 +237,18 @@ rm -f "$T/sentry.fails"
 out=$(watch)
 check 'AC8 the next tick polls again, not waiting out the interval' '[ "$(outcome 12)" = investigated ]'
 investigated 1
+
+# ---- DS-2007 AC6: no expedite label, said by each poll while the investigator is on -----------------------
+NOEXP='will not be expedited'
+reset; EXPEDITE=none config; issues 14:1:1
+out=$(watch --force)
+check 'DS-2007 AC6 no expedite label: the poll says filed Bugs will not be expedited' '[[ "$out" == *"Expedite label"*"$NOEXP"* ]]'
+out=$(watch)
+check 'DS-2007 AC6 a tick with no poll due says nothing' '[[ "$out" != *"$NOEXP"* ]]'
+INV_RUN=ask EXPEDITE=none config; out=$(watch --force)
+check 'DS-2007 AC6 nor does a poll with the investigator off' '[[ "$out" != *"$NOEXP"* ]]'
+config; out=$(watch --force)
+check 'DS-2007 AC6 nor one with the label set' '[[ "$out" != *"$NOEXP"* ]]'
 
 # ---- a supervisor tick runs the watcher, and its log names what happened -------------------------------
 reset; INV_RUN=no config; issues 13:50:5

@@ -30,12 +30,14 @@
 //   assign-back {key}                    -> {ok} once assigned to the person again, or {why}
 //   record-answer {key, text, at, by}    the answer in the ticket's Decisions and its briefing
 //   requeue {key}                        -> queue.mjs requeue's {ok, out}
+//   check {key, cond}                    -> the park's clears-when check, as the clears step reads it (parks.mjs)
 //   gaps {key}                           -> {gaps} the PR's routable review gaps (routableGaps), or {why}
 //   gaps-fix {key, answer}               -> {ok, out} once the gaps call is set as its fix and requeued
-import { isHeld, spinePark, leftPark, planPark, needsSession } from '../batch-state.mjs';
+import { isHeld, spinePark, leftPark, planPark, needsSession, passRuns, routedOpen } from '../batch-state.mjs';
+import { describeCond, recorded } from '../clears-when.mjs';
 import { codexAttemptOf } from '../codex-attempt.mjs';
 import { set, say } from './shared.mjs';
-import { stepRole, ownerOf, ownersFor, rowIsPerson, routeStep, settleStep, settledRoute, roleLabel, redecideByRole, TICKET_ROLE } from '../route-step.mjs';
+import { stepRole, ownerOf, ownersFor, rowIsPerson, routeStep, settleStep, settledRoute, roleLabel, redecideByRole, withdrawnBody, withdrawnMarker, TICKET_ROLE } from '../route-step.mjs';
 
 // A park this step may act on: the worker's own park, on a tracker ticket, that no session, gate or
 // gated write has, and no hold or batch-level park stands behind. A parked ticket with no park record
@@ -69,7 +71,7 @@ export function* decideRouteSteps(s) {
       if (t.park.route || (t.park.could_do && !byRole)) continue;
       const needs = s.needsRole?.[t.key];
       const role = stepRole({ needsRole: byRole && String(needs ?? '').trim().toLowerCase() === TICKET_ROLE ? null : needs, text: t.park.question, people: s.people, me: s.me });
-      if (role && !rowIsPerson(role, s.people, { me: s.me })) yield* routeOne(t, s, 'park', role, String(t.park.question ?? ''), byRole);
+      if (role && !rowIsPerson(role, s.people, { me: s.me })) { if (yield* stillWaits(t)) yield* routeOne(t, s, 'park', role, String(t.park.question ?? ''), byRole); }
       else if (byRole && !s.dry) yield keep(t, 'park', 'could_do', { ...t.park.could_do, by_role: true });
       continue;
     }
@@ -91,6 +93,31 @@ export function* decideRouteSteps(s) {
     const ask = `PR #${t.result.pr}'s review leaves ${gaps.length === 1 ? 'a requirement gap' : `${gaps.length} requirement gaps`} only a person's call settles: ${gaps.join('; ')}`;
     yield* routeOne(t, s, 'gaps', roles[0], ask, gByRole);
   }
+}
+
+// Whether park t still waits on what it recorded, so its step is worth asking of anyone: false once that
+// condition holds, which the clears step has already said. One that cannot be read is not routed this pass.
+// Checking a push makes it, and a live read or host action is the pass's to run, so none of those is checked.
+function* stillWaits(t) {
+  const c = t.park.clears_when;
+  if (!recorded(c) || c.kind === 'push-ok' || passRuns(c.kind)) return true;
+  const r = yield { type: 'check', key: t.key, cond: c };
+  if (r?.error) yield say(t.key, 'clears', `${t.key}: its step was not routed, as whether "${describeCond(c)}" already holds could not be read (${r.error}): read again next pass`);
+  return !r?.error && !r?.holds;
+}
+
+// Ends the route of parked ticket t, whose PR #pr merged: assigned back to the person in Jira, as an answered
+// one is, and its person told once in a comment that the step is no longer needed, where `s.routeNote` allows
+// one. -> {ok: true, said} (`said` ends the pass's line, '' with no route open), or {why} where Jira refused.
+export function* withdrawRoute(t, pr, s) {
+  const h = routedOpen(t);
+  if (!h || s.dry) return { ok: true, said: '' };
+  const back = yield { type: 'assign-back', key: t.key };
+  if (!back?.ok) return { why: `it was not assigned back to you from ${h.to} (${back?.why ?? 'no answer'})` };
+  if (!s.routeNote) return { ok: true, said: `; its step is withdrawn from ${h.to} and it is assigned back to you, with no comment, as config §3 allows none` };
+  const c = yield { type: 'post-once', key: t.key, mark: withdrawnMarker(t.key), body: withdrawnBody({ key: t.key, to: h.to, pr }) };
+  if (!c?.ok) return { why: `the comment telling ${h.to} its step is no longer needed was not posted (${c?.out ?? 'no answer'})` };
+  return { ok: true, said: `; ${h.to} is told on the ticket that its step is no longer needed, and it is assigned back to you` };
 }
 
 // Routing one park's or PR's step of `role` with `ask`, as §3 jira-route allows: to the owner the

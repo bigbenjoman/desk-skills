@@ -546,7 +546,12 @@ cd "$MAIN"
 FIRST_RC=0
 [ "$CALLS" -gt 0 ] || : > "$LOG"
 CALLS=$((CALLS + 1))
-DESK_TRIAGE_BUDGET_USD="${AUTOPILOT_TRIAGE_BUDGET_USD:-3}" node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 600 "$PROMPT" > "$OUT" 2>> "$LOG" || FIRST_RC=$?
+# On the route's model, or the one the triage-model lever names (triage-lane.mjs), which leaves
+# LANE_CALLS where both were called.
+LANE_CALLS="$STATE/triage/$TICKET.lane.calls"
+rm -f "$LANE_CALLS"
+DESK_TRIAGE_BUDGET_USD="${AUTOPILOT_TRIAGE_BUDGET_USD:-3}" node "$DESK_RUN_BIN/triage-lane.mjs" call "$TICKET" "$DESK_TRIAGE_ROUTE" 600 "$PROMPT" > "$OUT" 2>> "$LOG" || FIRST_RC=$?
+if [ -f "$LANE_CALLS" ]; then CALLS=$((CALLS + 1)); rm -f "$LANE_CALLS"; fi
 # A pass refused at a usage limit is not a failed triage: triage-route.mjs writes the limit, with its
 # login and any reset, to the log as a USAGE LIMIT line, which is said for exit 3.
 at_limit() {
@@ -560,32 +565,8 @@ if [ "$FIRST_RC" -ne 0 ] || [ ! -s "$OUT" ]; then
   echo "FAIL: $TICKET produced no triage record at $ACTIVE ($(tail -n 1 "$LOG"))" >&2
   exit 1
 fi
-node - "$OUT" "$TICKET" <<'VALIDATE_FIRST' \
+node "$DESK_RUN_BIN/triage-lane.mjs" check "$OUT" "$TICKET" \
   || { echo "FAIL: $TICKET triage record is malformed" >&2; exit 1; }
-const [file, ticket] = process.argv.slice(2);
-const d = JSON.parse(require('fs').readFileSync(file, 'utf8'));
-const text = (s) => typeof s === 'string' && s.trim();
-if (d?.ticket !== ticket) throw new Error('wrong ticket');
-if (!['A', 'B', 'C', 'D', 'E'].includes(d.lane)) throw new Error('bad lane');
-if (!text(d.branch)) throw new Error('no branch');
-if (!['relocate', 'schema', 'shared', 'surface'].includes(d.change_kind)) throw new Error('bad change_kind');
-if (d.unknowns !== undefined && !(Array.isArray(d.unknowns) && d.unknowns.every((x) => text(x) || text(x?.question)))) throw new Error('bad unknowns');
-if (d.files_in_scope !== undefined && !(Array.isArray(d.files_in_scope) && d.files_in_scope.every(text))) throw new Error('bad files_in_scope');
-const s = d.ben_steps;
-if (s !== undefined && !(Array.isArray(s) && s.every((x) => text(x?.step) && text(x?.blocker)))) throw new Error('bad ben_steps');
-VALIDATE_FIRST
-# Each call in blocker_needs is one of batch-state.mjs's BLOCKER_CALLS. Its readers still take a record
-# written before the three calls, with a boolean, but a fresh one must give a call.
-node --input-type=module - "$OUT" "$DESK_RUN_BIN" <<'CALLS_END' \
-  || { echo "FAIL: $TICKET triage record is malformed" >&2; exit 1; }
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-const [out, bin] = process.argv.slice(2);
-const { BLOCKER_CALLS } = await import(pathToFileURL(join(bin, 'batch-state.mjs')).href);
-const n = JSON.parse(readFileSync(out, 'utf8')).blocker_needs;
-if (n !== undefined && !(n && typeof n === 'object' && !Array.isArray(n) && Object.values(n).every((x) => x && typeof x === 'object' && BLOCKER_CALLS.includes(x.needs)))) throw new Error('bad blocker_needs');
-CALLS_END
 # Only the questions the user must answer stay in `unknowns`, as strings every reader of the record
 # takes them as; each call taken on its recommendation goes to `decided`, logged when the ticket is
 # admitted. `verify_only` holds only with criteria named in `already_met`. `existing_coverage` keeps

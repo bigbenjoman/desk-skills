@@ -1,6 +1,6 @@
 // The Levers view cut into one small file per page, so the static pages and the Desk app read only
-// what a page shows: overview.json, levers.json, lever-<name>.json for each lever and trends.json,
-// written under view/ beside view.json. Each carries the view's `v`, `generated_at`, `tz` and the age
+// what a page shows: overview.json, levers.json, lever-<name>.json for each lever, trends.json and
+// trends-<repo>.json for each repo alone, written under view/ beside view.json. Each carries the view's `v`, `generated_at`, `tz` and the age
 // of every input, and words nothing the view does not: it only selects, trims and groups.
 //
 //   import { writeSlices, inputsOf } from './levers-slices.mjs'
@@ -78,9 +78,11 @@ function markersOf(changes, keys, range, tz) {
 
 // Each range's markers for charts drawn from `metric`'s points: the 30 days mark lever changes and the
 // change-log entries `logKinds` names (every kind by default), the weeks and months lever changes only.
-function chartMarkers(view, metric, logKinds = null) {
-  const lever = (view.panels.changes.all ?? []).filter((e) => LEVER_KINDS.includes(e.kind)).map(leverItem);
-  const log = (view.panels.change_log.entries ?? []).filter((e) => !logKinds || logKinds.includes(e.kind)).map(logItem);
+// With `repo`, only that repo's changes and those made to every repo.
+function chartMarkers(view, metric, { logKinds = null, repo = null } = {}) {
+  const mine = (e) => !repo || e.repo === repo || e.repo === '*';
+  const lever = (view.panels.changes.all ?? []).filter((e) => LEVER_KINDS.includes(e.kind) && mine(e)).map(leverItem);
+  const log = (view.panels.change_log.entries ?? []).filter((e) => (!logKinds || logKinds.includes(e.kind)) && mine(e)).map(logItem);
   const out = { markers: {}, markers_left_out: {} };
   for (const [range, changes] of [['daily', [...lever, ...log]], ['weekly', lever], ['monthly', lever]]) {
     const { markers, left_out } = markersOf(changes, metric[range].map((p) => p[RANGES[range].key]), range, view.tz);
@@ -90,14 +92,14 @@ function chartMarkers(view, metric, logKinds = null) {
   return out;
 }
 
-const chartOf = (view, metric, logKinds = null) => ({ ...metric, ...chartMarkers(view, metric, logKinds) });
+const chartOf = (view, metric, opts) => ({ ...metric, ...chartMarkers(view, metric, opts) });
 // The Overview's chart marks lever changes and Claude Code updates only, so PRs and settings changes
 // (on the Changes page) never crowd them out of its MAX_MARKERS.
 const OVERVIEW_LOG_KINDS = Object.freeze(['claude']);
 // The Overview's chart draws the weeks beside the months, so the two share one MAX_MARKERS: the weeks'
 // newest first, then the months' newest in what is left.
 function overviewChart(view, metric) {
-  const c = chartOf(view, metric, OVERVIEW_LOG_KINDS);
+  const c = chartOf(view, metric, { logKinds: OVERVIEW_LOG_KINDS });
   const weekly = c.markers.weekly.slice(-MAX_MARKERS);
   const keep = MAX_MARKERS - weekly.length;
   const monthly = keep > 0 ? c.markers.monthly.slice(-keep) : [];
@@ -144,7 +146,7 @@ function problemsOf(view) {
 }
 
 // What the overview leads with: the lever nearest a decision (the largest share of its minimum in the
-// smaller arm), how many levers are being tested, kept, turned off by desk and on by hand, and every
+// smaller arm; `hold` is why the latest evaluation held one past it), how many levers are being tested, kept, turned off by desk and on by hand, and every
 // problem, the first as `problem`. A repo not enrolled is left out, as the levers slice leaves it out.
 export function verdictOf(view) {
   const { testing, kept, reverted, ranked } = leverTally(view.repos, view.panels.board.levers ?? []);
@@ -152,7 +154,7 @@ export function verdictOf(view) {
   const problems = problemsOf(view);
   return {
     state: view.line.state,
-    lead: lead ? { lever: lead.lever, repo: lead.repo, n: lead.sample.n, min: lead.sample.min, on: lead.sample.on, off: lead.sample.off, ready: lead.sample.n >= lead.sample.min, next: lead.next ?? null } : null,
+    lead: lead ? { lever: lead.lever, repo: lead.repo, n: lead.sample.n, min: lead.sample.min, on: lead.sample.on, off: lead.sample.off, ready: lead.sample.n >= lead.sample.min && !lead.hold, hold: lead.hold ?? null, next: lead.next ?? null } : null,
     testing: testing.length, kept: kept.length,
     reverted: reverted.length, reverted_levers: reverted, pinned: (view.panels.status.pinned ?? []).length,
     needs_you: (view.panels.waiting.items ?? []).filter((i) => i.kind === 'lever').length,
@@ -181,7 +183,7 @@ const NOT_COUNTED = 'not recorded by the latest evaluation';
 const COUNTS = ['on', 'off', 'n', 'min'];
 function tableCell(c) {
   const cell = {
-    ...pick(c, ['repo', 'state', 'status', 'why', 'note', 'stale', 'turned_off_at', 'as_of', 'decision', 'reason', 'next', 'guardrail_chip', 'share_only']),
+    ...pick(c, ['repo', 'state', 'status', 'why', 'note', 'stale', 'turned_off_at', 'as_of', 'decision', 'reason', 'hold', 'next', 'guardrail_chip', 'share_only']),
     ...(c.sample ? pick(c.sample, COUNTS) : {}),
     ...(c.effect ? { effect: pick(c.effect, ['metric', 'unit', 'est', 'lo90', 'hi90', 'verdict', 'label']) } : {}),
     ...(c.cost ? { cost: pick(c.cost, ['ratio', 'lo90', 'hi90', 'margin', 'verdict', 'label', 'saving_usd']) } : {}),
@@ -234,31 +236,43 @@ export function leverSlice(view, lever) {
   };
 }
 
-export function trendsSlice(view) {
+// The Trends page over every repo, or over `repo` (a name in the view) alone: then every figure is that
+// repo's, and the usage limits' machine-wide ones (their calibration, and the use no local session explains)
+// are left out, as no part of them is one repo's.
+export function trendsSlice(view, repo = null) {
   const trends = view.panels.trends;
-  const hold = view.panels.hold_hours;
-  const quota = view.panels.quota;
-  const idle = view.panels.idle_work;
+  const own = repo ? (trends.by_repo ?? []).find((r) => r.repo === repo) : trends;
+  const { hold_hours: hold, quota, idle_work: idle } = view.panels;
+  const { by_repo: holdBy, ...holdAll } = hold ?? {};
+  const { trend_by_repo: quotaBy, ...quotaAll } = quota ?? {};
+  const quotaOwn = () => ({ ...pick(quotaAll, ['state', 'errors', 'labels', 'note', 'window_days']), tickets: (quotaAll.tickets ?? []).filter((t) => t.repo === repo), trend: quotaBy?.[repo] });
   return {
-    ...head(view, 'trends'), ...panelHead(trends), first_recorded: trends.first_recorded ?? null,
-    metrics: Object.fromEntries(Object.entries(trends.metrics ?? {}).map(([k, m]) => [k, chartOf(view, m)])),
-    ...(idle ? { idle_work: idle } : {}),
-    ...(hold ? { hold_hours: hold } : {}),
-    ...(quota ? { quota } : {}),
+    ...head(view, 'trends'), repo, repos: repoNames(view), ...panelHead(trends), first_recorded: own?.first_recorded ?? null, coverage: own?.coverage ?? null,
+    // Every chart here has the same days, weeks and months, so the markers are held once for them all.
+    metrics: own?.metrics ?? {}, ...(own?.metrics?.cost ? chartMarkers(view, own.metrics.cost, { repo }) : {}),
+    ...(idle ? { idle_work: repo ? { ...idle, repos: (idle.repos ?? []).filter((r) => r.name === repo) } : idle } : {}),
+    ...(hold ? { hold_hours: repo ? { ...panelHead(hold), ...holdBy?.[repo] } : holdAll } : {}),
+    ...(quota ? { quota: repo ? quotaOwn() : quotaAll } : {}),
   };
 }
+
+// The repos the Trends page can be narrowed to, and the id a repo's own page and slice are named by: its
+// name, with the `/` a name shown with its owner holds as `__`.
+export const repoNames = (view) => (view.panels.trends.by_repo ?? []).map((r) => r.repo);
+export const repoId = (name) => String(name).replace(/\//g, '__');
 
 // Every slice of `view`, by file name.
 function slicesOf(view) {
   const levers = (view.panels.board.levers ?? []).map((l) => l.lever);
   return {
     'overview.json': overviewSlice(view), 'levers.json': leversSlice(view), 'trends.json': trendsSlice(view),
+    ...Object.fromEntries(repoNames(view).map((name) => [`trends-${repoId(name)}.json`, trendsSlice(view, name)])),
     ...Object.fromEntries(levers.map((name) => [`lever-${name}.json`, leverSlice(view, name)])),
   };
 }
 
-// Writes every slice of `view` under `<dir>/view/`, and removes a lever-<name>.json for a lever the
-// view no longer has. -> { dir, files }
+// Writes every slice of `view` under `<dir>/view/`, and removes a lever-<name>.json or trends-<repo>.json
+// for a lever or repo the view no longer has. -> { dir, files }
 export function writeSlices(dir, view) {
   const out = join(dir, SLICES_DIR);
   const slices = slicesOf(view);
@@ -266,6 +280,6 @@ export function writeSlices(dir, view) {
   for (const [name, body] of Object.entries(slices)) writeTextAtomic(join(out, name), `${JSON.stringify(body)}\n`);
   let had = [];
   try { had = readdirSync(out); } catch { had = []; }
-  for (const f of had) if (/^lever-.+\.json$/.test(f) && !Object.hasOwn(slices, f)) rmSync(join(out, f), { force: true });
+  for (const f of had) if (/^(lever|trends)-.+\.json$/.test(f) && !Object.hasOwn(slices, f)) rmSync(join(out, f), { force: true });
   return { dir: out, files: Object.keys(slices).map((n) => join(out, n)) };
 }

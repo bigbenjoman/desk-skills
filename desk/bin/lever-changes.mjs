@@ -11,6 +11,7 @@
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { shortName } from './desk-env.mjs';
 import { REGISTRY, DECISION_RULE, TESTING_STATES, reasonWording, isValued, notDrawing, trialValues } from './lever-registry.mjs';
+import { codexRefusal } from './admission-model.mjs';
 import { leverStatesIn, trialId, inHoldback } from './levers-auto.mjs';
 import { BY_HAND } from './lever-log.mjs';
 
@@ -132,6 +133,8 @@ export function overrideEvent(d, choice, events, { registry = REGISTRY, at = new
     return { why: `${d.lever} has more than two arms: a decision on it is overridden to one of its values (${choicesOf(d.lever, registry).join(', ')}), not "${choice}"` };
   }
   if (!choicesOf(d.lever, registry).includes(choice)) return { why: `a lever decision is overridden to on or off, not "${choice}"` };
+  const unproven = codexRefusal(d.lever, choice, d.slug);
+  if (unproven) return { why: unproven };
   const s = leverStatesIn(events, registry)[d.lever];
   return {
     event: {

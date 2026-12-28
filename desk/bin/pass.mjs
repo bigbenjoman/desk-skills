@@ -37,12 +37,16 @@ import {
   unlogged,
 } from './asks.mjs';
 import {
-  FIX_TRIES_MAX,
   cleanedTry,
   epicTryDue,
   notStarted,
   promotionChecksCall,
+  promotionHolds,
+  promotionInHand,
   promotionRedCall,
+  promotionTicketed,
+  promotionTryRed,
+  repairRecord,
 } from './base-fix.mjs';
 import {
   RUN_TIMEOUT_MS as BASE_FORMAT_RUN_MS,
@@ -61,6 +65,7 @@ import {
   writeQuarantine,
 } from './base-quarantine.mjs';
 import {
+  driverHolds,
   makeBaseReads,
   memo,
   openBaseDisk,
@@ -203,15 +208,13 @@ import {
 } from './briefing.mjs';
 import { callLogin } from './call-login.mjs';
 import {
-  admitCandidatesOn,
   admitRun,
-  ownWaitLines,
   passPrs,
   priorityOf,
   runList,
+  slotAskLines,
   slotCandidatesOn,
   slotLines,
-  slotOwn,
   slotRoute,
 } from './candidates.mjs';
 import {
@@ -692,6 +695,7 @@ import {
   refreshInputs,
   resurfacedLine,
 } from './not-now.mjs';
+import { runsAfter } from './offline-runners.mjs';
 import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { decisionLog } from './pass-decisions.mjs';
@@ -712,7 +716,6 @@ import {
 import { askApprovalsStep } from './pass/ask-approvals.mjs';
 import {
   capAsksOf,
-  checkTryRed,
   decideBaseGate,
   decideBaseRed,
   keepsBaseRed,
@@ -859,6 +862,10 @@ import {
 } from './pass/merge-stall.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
 import {
+  mergedOf,
+  ownMerge,
+} from './pass/own-merge.mjs';
+import {
   decideClaimRelease,
   decideClears,
   decideDateHolds,
@@ -891,6 +898,11 @@ import {
   tookPostMerge,
 } from './pass/pr-status.mjs';
 import * as PUN from './pass/pr-unread.mjs';
+import {
+  promotionFailing,
+  repairLine,
+  tryWait,
+} from './pass/promotion-checks.mjs';
 import { openPromotion } from './pass/promotion-open.mjs';
 import {
   decideEpicPr,
@@ -1118,13 +1130,13 @@ import {
 } from './pass/unblock.mjs';
 import {
   baseMovesOf,
-  cancelStuck,
+  checkRunnerWait,
   formatOnMerge,
   markGateHold,
   outageRerunRun,
   readOutageHold,
   rerunBuilt,
-  rerunDraft,
+  rerunHandlers,
   reviewComments,
   settleEvidenceFailures,
   startCheckBuild,
@@ -2109,7 +2121,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   CONFLICT_TREES, PASS_BY, PR_FINGERPRINTS, frozen, hostFullNow, baseSnapshot,
   takenRerun, waivedAt, settledOf, recordVerdict, enrollShadow, replyThread, resolveThread, addWaiverLabel, settleAcceptance, readAccepting,
-  outageHeld: null, outageRerun: [],
+  outageHeld: null, outageRerun: [], promotionHolds: [],
   get acceptAgent() { return acceptAgent; },
   get readCheckout() { return readCheckout; },
   set readCheckout(v) { readCheckout = v; },
@@ -3308,31 +3320,24 @@ const clearsRead = {
   // The config file as it is now, so a row /desk-setup has just set is read by this pass.
   row: (key) => E.permission(key),
   // Read after the base sync ("parks waiting on the base"), from origin as fetched now. With no batch base, the
-  // default branch is the base.
-  baseContains: (branch) => {
+  // default branch is the base. `synced` false is a read before that sync: not kept, so the one after it reads afresh.
+  baseContains: (branch, synced = true) => {
     const source = E.configValue('default-branch');
     const base = E.batchBase() ?? source;
     if (base === branch) return { holds: true };
-    const why = branch === source && baseNotSynced ? `, and the base did not sync this pass: ${baseNotSynced}` : '';
+    const why = synced && branch === source && baseNotSynced ? `, and the base did not sync this pass: ${baseNotSynced}` : '';
     // A branch deleted after its PR merged is read through that PR.
     const merged = (b) => JSON.parse(readOrThrow(`gh pr list --head ${b}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', b, '--state', 'merged', '--json', 'number,mergeCommit,headRefOid']) || '[]');
-    return cached(`base-contains:${base}:${branch}`, () => baseHasBranch((args) => shOut('git', ['-C', MAIN, ...args]), base, branch, { merged, why }));
+    const read = () => baseHasBranch((args) => shOut('git', ['-C', MAIN, ...args]), base, branch, { merged, why });
+    return synced ? cached(`base-contains:${base}:${branch}`, read) : read();
   },
   link: (l) => linkThere(cached(`links:${l.key}`, () => JSON.parse(readOrThrow(`desk-jira get ${l.key}`, 'desk-jira', ['get', l.key, '--json']))?.fields?.issuelinks), l),
   reviews: (n) => cached(`reviews:${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,reviews']))),
   queued: (ticket, repo) => queuedIn(ticket, repo, cached('queues', () => otherQueues({ self: QUEUE_FILE })), (o) => queueLive(o)),
 };
-// The ticket's own PR, if it merged: the one it recorded, else a merged PR from its branch.
-function ownMergedPr(t) {
-  const known = [...new Set([t.result?.pr, t.draft_pr].filter((n) => n != null).map(Number))];
-  for (const n of known) if (clearsRead.pr(n).state === 'MERGED') return n;
-  if (known.length || !t.branch) return null;
-  // One found on its branch is its own only when desk's account opened it (shared.mjs notOwnPr): a
-  // collaborator's on the same branch is another's PR, which the clears step settles as done by it.
-  const found = JSON.parse(readOrThrow(`gh pr list --head ${t.branch}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'merged', '--json', 'number,author', '-q', '.[0]']) || 'null');
-  if (!/^\d+$/.test(String(found?.number ?? ''))) return null;
-  return notOwnPr(t, { pr: found.number, branch: t.branch, author: found.author?.login ?? null }, conflictHandle) ? null : Number(found.number);
-}
+// The ticket's own PR, if it merged (own-merge.mjs mergedOf).
+const ownMergedPr = (t) => mergedOf(t, { view: clearsRead.pr, logins: conflictHandle,
+  onBranch: (b) => JSON.parse(readOrThrow(`gh pr list --head ${b}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', b, '--state', 'merged', '--json', 'number,author', '-q', '.[0]']) || 'null') });
 // PR n as notOwnPr and namesOthers read it. Throws where GitHub cannot be read.
 function prOwner(n) {
   const v = JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefName,author,state,title,body']));
@@ -3498,7 +3503,9 @@ const CLEARS_HANDLERS = {
     return checkCond(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })),
       lock: (pool) => LOCK_REQUESTS.parkFree(t.key, pool) });
   },
-  'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
+  'own-merged': (a, s) => ownMerge(s.tickets[a.key], { mergedPr: ownMergedPr, view: clearsRead.pr, openList: (pick) => prListsNow().openConfirmed((l) => pick(l.prs)) }),
+  'assign-back': (a) => assignBack(a.key),
+  'post-once': (a) => postOnce(a.key, a.mark, a.body),
   // Whether a park's "ticket <KEY> done" has a PR of KEY still open, as the reconcile step reads it.
   landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, String(E.configValue('default-branch') ?? '').trim() || 'main'),
   wait: sayWaitOnce,
@@ -3548,7 +3555,7 @@ const runClears = (onBase) => runSteps({
   name: onBase ? 'parks waiting on the base' : 'parks whose condition cleared',
   snapshot: () => {
     const { tickets } = queue();
-    return { tickets, onBase, dry: DRY, passAt: PASS_AT, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
+    return { tickets, onBase, dry: DRY, passAt: PASS_AT, routeNote: ['jira-others', 'jira-comment'].some((k) => E.permission(k) === 'yes'), putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
       answered: new Set(Object.values(tickets).filter(answeredPark).map((t) => t.key)) };
   },
   decide: decideClears,
@@ -3617,6 +3624,7 @@ if (onJira) {
     decide: decideRouteSteps,
     handlers: {
       ...PHASE_HANDLERS,
+      check: (a, s) => (a.cond.kind === 'base-contains' ? checkCond(a.cond, { baseContains: (b) => clearsRead.baseContains(b, false) }) : CLEARS_HANDLERS.check(a, s)),
       assignee: (a) => assignedToPerson(a.key),
       'ticket-text': (a) => readTicketText(a.key),
       'resolve-user': (a) => resolveAccount(a.name),
@@ -5998,6 +6006,8 @@ const epicPr = epicOn ? readEpicPr(fresh) : null;
 const featureOn = !!BASE && !!SOURCE && BASE !== SOURCE && fresh.feature === true;
 const promoPr = featureOn ? readPromotionPr(fresh) : null;
 const promoRed = promotionRed(fresh, promoPr);
+// The checks its check tries, or its one line for the person, answer for this pass: a child held on them is said there.
+CTX.promotionHolds = [...new Set([...promotionFails(promoPr), ...promotionHolds(fresh)])];
 const baseWorkerHeld = held === PACE_HELD ? null : held;
 // The holds on a base worker that come before the slot count; baseFixRoom adds the budgets.
 const baseWorkerMay = !CTX.baseHeld && !baseWorkerHeld && !lowMemory && !LOCK_QUEUE?.holds && running.length < concurrency;
@@ -6302,8 +6312,9 @@ const BASE_SYNC_MS = (/^\d+(\.\d+)?$/.test(process.env.AUTOPILOT_BASE_SYNC_HOURS
 let baseHold = false;
 // Why a base outside feature mode holds, for the pass's verdict.
 let baseLag = null;
-// The base worktree's path, set below.
+// The base worktree's path, set below, and why there is none.
 let baseWt = null;
+let baseWtWhy = null;
 // A merge try or promotion check try that parks or dies can leave its work in the base worktree, and the
 // next sync, which refuses a worktree holding anything, must reach the merge again to report it.
 const dropTryMerge = (path, last) => { if (cleanedTry(last)) dropUnpushed({ path, base: BASE }); };
@@ -6479,7 +6490,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(CTX, a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
-      synced: (a) => { ({ bf, baseHold, baseLag, baseNotSynced, baseSlotWait, baseWt, baseFix, baseFixLive, baseFixResume, gateConflict } = a.state); },
+      synced: (a) => { ({ bf, baseHold, baseLag, baseNotSynced, baseSlotWait, baseWt, baseWtWhy, baseFix, baseFixLive, baseFixResume, gateConflict } = a.state); },
       baseline: (a) => recordBaseline(a.path),
     },
     report,
@@ -6545,15 +6556,12 @@ function readBasePr(qx, { extra = '', fresh = false } = {}) {
   const view = { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
   return { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v, view };
 }
-// The checks an open promotion PR fails, by name, or null when it fails none. A draft with children
-// still to merge into the base is not red yet: the base gate takes it out of draft once they have. A
-// review gate (fix-tries.mjs reviewGates: every §4 State check and the verdict job) reads the PR's
-// review or approval, which no change on the base clears, so it is not counted (checkTryRed).
+function promotionFails(v) { return promotionFailing(v, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks }); }
+// Those of them a check try takes on, or null for none: on a draft with children still to merge into the base, only
+// the ones that hold a child's PR and that the red base's repair ticket does not have (base-fix.mjs promotionTryRed).
 function promotionRed(qx, v) {
-  if (!v || v.state !== 'OPEN' || v.head == null) return null;
-  if (v.isDraft && Object.values(qx.tickets ?? {}).some((t) => !childDone(t))) return null;
-  const failing = checkTryRed(v.checks, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks });
-  return failing.length ? failing : null;
+  const repaired = BASE_RED && baseRedRepair?.key ? driverHolds(BASE_RED.checks.map((c) => c.name), BASE_READS.callers) : undefined;
+  return promotionTryRed(promotionFails(v), { draft: v?.isDraft === true, tickets: qx.tickets, repaired });
 }
 
 // The newest PR from the base into the default branch that has merged, for a base worktree holding
@@ -8140,8 +8148,8 @@ if (FREE_SLOT) {
   // routeIdle), so none sits in no batch with nothing moving it.
   epicLines.push(...routeIdle({ state: STATE, left: slotRoute(STATE), perm: E.permission('jira-route'), people: peopleRows(), me: personName(), meAccount: personAccount(), dry: DRY, now: PASS_NOW,
     io: { record: (key, a, by) => recordAnswer(key, a.text, a.at, by), ask: (text, key) => addAsk(E.repoStateOf(STATE), text, PASS_NOW, { until: [key], settles: 'admit' }) } }).map((l) => `routed steps: ${l}`));
-  // The person's own listed there a day with nothing admitting them: one needs-you item says so.
-  epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
+  // Items whose reason has gone go; the person's own listed there a day with nothing admitting them get one.
+  epicLines.push(...slotAskLines({ state: STATE, now: PASS_NOW, dry: DRY }));
   epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate, list: listing(true),
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
@@ -8864,8 +8872,7 @@ const UNDRAFT_HANDLERS = {
   'conflict-files': (a) => conflictFiles(CTX, a.branch),
   'base-at': (a) => baseAtOf(a.head),
   upload: (a) => uploadShots(CTX, a.t, a.pr, a.dir),
-  'rerun-draft': (a) => rerunDraft(CTX, a.t, a.pr, a.head, a.c),
-  cancel: (a) => cancelStuck(CTX, a.t, a.pr, a.head, a.c, a.rec),
+  ...rerunHandlers(CTX),
   build: (a) => startCheckBuild(CTX, a.t, a.pr, a.head, a.c, a.rec),
   rebuilt: (a) => rerunBuilt(CTX, a.t, a.pr, a.head, a.c, a.rec),
   evidence: (a) => startEvidence(CTX, a.t, a.pr, a.head, a.c, a.rec),
@@ -9005,7 +9012,7 @@ runSteps({
     gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
     causeOf: (t, w) => whoseStep(t, 'step', w), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
-      untriggered: untriggeredOf, runOf, fault: faultOf,
+      untriggered: untriggeredOf, runOf, fault: faultOf, runnerWait: (c) => checkRunnerWait(CTX, c), runsAfter: (head, job, check, workflow) => runsAfter(job, check, workflow, workflowsAt(head)),
       // A reopen already made at this base head is not waited on again: the check is the person's then.
       stale: (base, head, branch, baseHead) => {
         let x;
@@ -9100,7 +9107,7 @@ const cleanNow = new Set();
     name: 'fix tries',
     snapshot: () => ({
       undrafted, rowErrors: fixRowErrors, dry: DRY, base: DEFAULT_BRANCH, reviewer: HEALTH.reviewer ?? null, gate: gateLists(), stateChecks: stateRow.checks,
-      clean: E.configValue('clean-verdict'),
+      clean: E.configValue('clean-verdict'), handle: conflictHandle, gateReviewers: gateHandle(),
       conflictRows: Object.fromEntries(['pr-conflict-reviewed', 'pr-conflict-unreviewed'].map((r) => [r, { perm: E.permission(r), key: E.permissionKey(r) }])),
       feedbackFirst: E.permissionOrUnset('merge-feedback-first') !== 'no',
       judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
@@ -9787,66 +9794,76 @@ if (featureBase) {
 
 PASS_CLOCK.mark('promotion PR checks'); // ---------------------------------------------------
 // A feature batch's promotion PR whose checks fail (promotionRed) gets check tries in the base worktree
-// (promotionChecksCall), as a child PR's red checks get fix tries. Once they are spent, or a try left
-// the head where it was, it is the person's: recorded as `promotion.red` ({ pr, head, checks, why,
-// tried, since }), which needs-you lists, and cleared once the PR is no longer red. While it is red the
-// batch is not idle, so a pass is there to clear it.
+// (promotionChecksCall), as a child PR's red checks get fix tries. Once they are spent, or a try left the head where
+// it was, it is the person's: recorded as `promotion.red` ({ pr, head, checks, why, tried, since, waiting? }), which
+// needs-you lists, and cleared once the PR is no longer red. Until then its try is `promotion.repair` (base-fix.mjs
+// repairRecord), and needs-you lists neither the base nor a child held on it. Either keeps the batch from idling.
 async function promotionChecksStep(qx) {
   const p = qx.promotion ?? {};
-  const clear = () => { if (p.red && !DRY) q('set-batch', 'promotion.red=null'); };
+  const setter = (field) => (r) => { if (!DRY && JSON.stringify(p[field] ?? null) !== JSON.stringify(r)) q('set-batch', `promotion.${field}=${JSON.stringify(r)}`); };
+  const setRed = setter('red'), setRepair = setter('repair');
   const callOf = (v, failing) => promotionRedCall(bf, v, failing, p.red, { alive: baseFixLive, push: BASE_PUSH, at: PASS_AT });
   const last = bf?.tries?.[bf.tries.length - 1];
-  // Why no check try of the call `c` on PR `n` starts this pass: { say }, its line's end, or { held }, what the person clears; null
-  // where one starts. The ticket workers and blind audits this pass started took slots baseFixRoom counted before they did.
+  // tryWait for the call `c` on PR `n`. The ticket workers and blind audits this pass started took slots baseFixRoom counted first.
   const waitOf = (n, c) => {
     const roomLeft = attempts < Math.min(concurrency - running.length, MACHINE.room, REPO.room, PERSON_ROOM);
-    if (baseFixLive) return { say: last?.kind === 'checks' && last.pr === n ? `check try ${last.try} of ${FIX_TRIES_MAX} is at it (session ${bf.running})` : `its check try waits on the base ${tryWhat(last)} worker on ${BASE}` };
-    const its = `check try ${c.fix.try} of ${c.fix.of}`;
-    if (gateAlive(queue().gate)) return { say: `${its} waits on the base gate running in the base worktree` };
-    if (!baseWt) return { say: `${its} waits on the base worktree` };
-    if (baseFix || !baseTryRoom() || !roomLeft) return { say: `${its} starts once a worker may (none may this pass: ${baseFix ? `the ${tryWhat(baseFix.fix)} on ${BASE} starts first` : noBaseTryRoom() ?? 'the ticket workers started this pass took its free slots'})` };
-    // Its slot was claimed, under the lock, only where the pass began with it due.
-    if (!promotionChecksDue) return { say: `${its} starts on the next pass` };
-    const held = baseWtHolds(baseWt);
-    return held ? { held } : null;
+    const noRoom = baseFix ? `the ${tryWhat(baseFix.fix)} on ${BASE} starts first` : baseTryRoom() && roomLeft ? null : noBaseTryRoom() ?? 'the ticket workers started this pass took its free slots';
+    return tryWait({ n, fix: c.fix, base: BASE, last, session: baseFixLive ? bf.running : null, gate: gateAlive(queue().gate), wt: baseWt, wtWhy: baseWtWhy, noRoom, due: promotionChecksDue, holds: baseWtHolds });
   };
+  // The checks PR `v` fails that the red base's repair ticket has, while that repair is live.
+  const ticketedOf = (v, f) => (baseRedLive() ? promotionTicketed(promotionFails(v), f, qx.tickets) : []);
   // Read again here, as the base sync or base gate may have moved it since the pass began: fresh where it decides a write or
   // starts a try; a PR read green with nothing recorded, red just as recorded, or red while its try runs or waits does neither,
   // and the next pass meets a change since the tick.
   const acts = (v) => {
     const f = promotionRed(qx, v);
-    if (v.unreadable || !f) return v.unreadable || !!p.red;
+    if (v.unreadable || !f) return v.unreadable || !!p.red || !!p.repair || ticketedOf(v, f).length > 0;
     const { c, red, recorded } = callOf(v, f);
-    return red ? !recorded : !!p.red || !waitOf(v.pr, c);
+    return red ? !recorded || !!p.repair : !!p.red || !p.repair || !waitOf(v.pr, c);
   };
   const now = PRR.rereadWhere(promoPr ? readPromotionPr(qx) : null, acts, () => readPromotionPr(qx, { fresh: true }));
   // Unread, what was recorded stands until a pass can read it, and a PR this pass found red keeps the
   // batch from idling until one does.
-  if (now?.unreadable && p.pr === now.pr) { out.push(`promotion PR #${now.pr}: its checks could not be read; the next pass tries again`); return !!p.red || promoRed != null; }
+  if (now?.unreadable && p.pr === now.pr) { out.push(`promotion PR #${now.pr}: its checks could not be read; the next pass tries again`); return !!p.red || !!p.repair || promoRed != null; }
   const failing = promotionRed(qx, now);
-  if (!failing || p.pr !== now?.pr || p.merged_at) { clear(); return false; }
+  const ours = p.pr === now?.pr && !p.merged_at;
+  const ticketed = ours ? ticketedOf(now, failing) : [];
+  // The checks the running check try is for, and the `promotion.repair` to write with `checks` taken on now.
+  const live = baseFixLive && last?.kind === 'checks' && last.pr === now?.pr ? last.failing ?? [] : [];
+  const recordOf = (checks, red = []) => repairRecord(promotionInHand(p), now, { now: checks, red, live, at: PASS_AT });
+  if (!failing || !ours) {
+    // What was left to the person stays theirs, with what the last try found, while its checks run again.
+    const left = ours ? repairRecord(p.red, now, { red: ticketed, at: PASS_AT }) : null;
+    setRed(left && { ...p.red, ...left });
+    const kept = ours ? recordOf(ticketed, left?.checks) : null, checks = [...(kept?.checks ?? []), ...(left?.checks ?? [])];
+    setRepair(kept);
+    if (checks.length) out.push(repairLine({ pr: now.pr, checks }, { head: now.head, ticketed, ticket: baseRedRepair?.key, live, last }));
+    return checks.length > 0;
+  }
   const n = now.pr;
   const link = p.url ?? `https://github.com/${GH_REPO}/pull/${n}`;
   const said = `promotion PR #${n}: ${failing.join(', ')} ${failing.length === 1 ? 'fails' : 'fail'}`;
   const { c, red, recorded } = callOf(now, failing);
   if (red) {
-    if (!recorded && !DRY) q('set-batch', `promotion.red=${JSON.stringify(red)}`);
+    setRepair(recordOf(ticketed, failing));
+    if (!recorded) setRed(red);
     sayWait('step', `PROMOTION PR: #${n} is red: ${c.why}. Fix it on ${BASE}; merging it stays yours. ${link}`);
     return true;
   }
-  clear();
+  setRed(null);
   const wait = waitOf(n, c);
   if (wait?.say) out.push(`${said}; ${wait.say}`);
   else if (wait) sayWait('step', `PROMOTION PR: #${n} is red (${failing.join(', ')}), and its check try ${c.fix.try} of ${c.fix.of} cannot start, since ${wait.held}. ${link}`);
-  else await startBaseTry(c.fix);
+  const held = wait ? wait.held : (await startBaseTry(c.fix))?.held;
+  setRepair({ ...recordOf([...failing, ...ticketed]), ...(held ? { held } : {}) });
   return true;
 }
 // Starts a try on a PR of the base's in the base worktree, after the spawn summary is printed, so it says
-// its own.
+// its own. -> { held } where it did not start for what the person clears.
 async function startBaseTry(fix) {
-  if (envStop) { out.push('base fix: no try starts, since claude cannot start on this computer (an environment outage)'); return; }
+  if (envStop) { out.push('base fix: no try starts, since claude cannot start on this computer (an environment outage)'); return undefined; }
   const [s0, f0, l0] = [report.spawned.length, report.failed.length, portLeaseLines.size];
-  await spawnBaseFix(CTX, { wt: baseWt, fix });
+  const stopped = await spawnBaseFix(CTX, { wt: baseWt, fix });
   // The report's port lines were printed before this try picked its port.
   for (const l of [...portLeaseLines].slice(l0)) out.push(l);
   // A preflight refused at the usage limit held the batch after the save.
@@ -9856,6 +9873,7 @@ async function startBaseTry(fix) {
     if (!DRY) q('set-batch', `last_start=${new Date().toISOString()}`);
   }
   if (report.failed.length > f0) out.push(`failed: ${report.failed.slice(f0).join(' | ')}`);
+  return stopped;
 }
 const promotionPending = featureOn ? await promotionChecksStep(queue()) : false;
 
