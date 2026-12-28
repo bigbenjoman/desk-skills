@@ -165,6 +165,7 @@ export const COMMANDS = Object.freeze({
   'levers-auto.mjs': { assign: W, rollback: W, evaluate: W },
   'levers-evaluate.mjs': { '': W },
   'levers-refresh.mjs': { '': R },
+  'levers-replay.mjs': { '': R },
   'levers-trips.mjs': { 'record-skip': W, 'record-step': W },
   'levers-view.mjs': { build: R, render: R },
   'levers.mjs': { decide: W, undo: W, clear: W },

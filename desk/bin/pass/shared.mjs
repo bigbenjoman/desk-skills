@@ -871,6 +871,17 @@ export const startsSoon = (t, collides) => readyToStart(t) && !waitsForCredit(t)
 // tickets (pass.mjs budgetHolds): ready by its own record, no unmerged blocker, and its batch not held
 // on a usage limit (`usageHeld`). One that cannot start fills none until it can.
 export const handoffCanStart = (t, usageHeld) => toHandoff(t) && readyToStart(t) && !blockersOf(t).length && !usageHeld;
+// The pairs that put back what a start's recordRunning wrote (`running`, plus the state and clocks it adds,
+// pass.mjs), from ticket `t` as it was read, when an environment outage or its route's hold keeps the start
+// from being the ticket's failure. No stored location is location=auto (queue-writer.mjs locationOf takes no
+// null), and a pin's reason, which a location write drops, goes back with it.
+export function runningBack(t, running) {
+  const keys = ['state', ...running.map((p) => p.slice(0, p.indexOf('='))), 'progress_at', 'progress_sha', 'output_at', 'running_at'];
+  const was = (k) => k.split('.').reduce((v, part) => v?.[part], t);
+  return [...keys.map((k) => (k === 'location' ? `location=${t.location ?? 'auto'}`
+    : `${k}=${was(k) == null ? 'null' : typeof was(k) === 'object' ? JSON.stringify(was(k)) : String(was(k))}`)),
+  ...(t.pinned != null ? [`pinned=${t.pinned}`] : [])];
+}
 // The `failed=` field pass.mjs markFailed sets on a failed ticket: why, when, and the error subtype its
 // session ended with where there is one, which the ticket ledger's failed event records.
 export const failedField = (why, { subtype = null, at = new Date().toISOString() } = {}) =>

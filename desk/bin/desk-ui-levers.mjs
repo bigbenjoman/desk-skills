@@ -1,13 +1,15 @@
 // desk-ui's Levers reads, running nothing (desk-ui.mjs routes them):
 //   GET /api/levers/<page>   one Levers page, from its slice under ~/.desk-autopilot/levers/view/: <page> is
-//        overview, levers, trends, changes (page 1), changes-<n> or lever-<name>. The body is
+//        overview, levers, trends, trends-<repo> (levers-slices.mjs repoId), changes (page 1), changes-<n> or
+//        lever-<name>. The body is
 //        { page, kind, slice, tab, title, crumb, body, generated_at, tz, age, built, banner, levers, counts,
 //        stamp_class, sub, kept?, failed? }:
 //        the slice as written, the page's parts as levers-page.mjs pageParts draws them for the static page
 //        (so the two never disagree), and its header as deskHead words it now. A slice that is missing or
 //        can't be read answers with the last good copy this server read and `kept: { reason }`; with none,
 //        503 and the reason, coded `unbuilt` only while no build has been written, `failed` when the first
-//        build failed, else `unread`. A lever the view does not have, or a Changes page past its last, is 404.
+//        build failed, else `unread`. A lever or repo the view does not have, or a Changes page past its last,
+//        is 404.
 //        A build whose desk-q line reads broken (an input line it couldn't read) answers with the last good
 //        copy too, while this server holds one. `failed` is then the window's banner sentence for it, as it
 //        is for a failed build build.json records from the last hour.
@@ -25,12 +27,13 @@ import { join } from 'node:path';
 import { autopilotRoot, leversDir } from './levers-view.mjs';
 import { checkLines, choiceWords, decides, deskHead, failureNote, pageParts, plural } from './levers-page.mjs';
 import { inputOf } from './levers-refresh.mjs';
+import { repoId, repoNames } from './levers-slices.mjs';
 import { KEPT_STATES, TESTING_STATES } from './lever-registry.mjs';
 import { STAGES, fmt } from './merge-stages.mjs';
 import { causeName, fmtHours } from './stuck-time.mjs';
 import { cached } from './desk-ui-timing.mjs';
 
-const PAGE = /^(?:(overview|levers|trends)|changes(?:-([1-9]\d{0,3}))?|lever-([A-Za-z0-9][A-Za-z0-9_-]{0,63}))$/;
+const PAGE = /^(?:(overview|levers|trends)|changes(?:-([1-9]\d{0,3}))?|lever-([A-Za-z0-9][A-Za-z0-9_-]{0,63})|trends-([A-Za-z0-9._-]{1,140}))$/;
 const LAST_CHANGES = 5;
 const TIMES = ['', 'once', 'twice'];
 
@@ -81,8 +84,8 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
   function page(name) {
     const m = PAGE.exec(String(name));
     if (!m) return { status: 404, json: { error: { code: 'not_found', message: 'No such Levers page.' } } };
-    const kind = m[1] ?? (m[3] ? 'lever' : 'changes');
-    const file = kind === 'changes' ? `changes-${m[2] ?? 1}.json` : kind === 'lever' ? `lever-${m[3]}.json` : `${kind}.json`;
+    const kind = m[1] ?? (m[3] ? 'lever' : m[4] ? 'trends' : 'changes');
+    const file = kind === 'changes' ? `changes-${m[2] ?? 1}.json` : `${name}.json`;
     const d = dir();
     const vd = join(d, 'view');
     const failed = failedOf(d);
@@ -104,6 +107,9 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
       // With a build read, a lever it doesn't list or a Changes page past its last is a page that isn't there.
       if (view && kind === 'lever' && !(view.panels?.board?.levers ?? []).some((l) => l.lever === m[3])) {
         return { status: 404, json: { error: { code: 'not_found', message: `desk has no lever named ${m[3]}.` } } };
+      }
+      if (view && m[4] && !repoNames(view).some((r) => repoId(r) === m[4])) {
+        return { status: 404, json: { error: { code: 'not_found', message: `desk has no repo named ${m[4].replace('__', '/')}.` } } };
       }
       if (view && kind === 'changes' && m[2] && e.code === 'ENOENT') {
         return { status: 404, json: { error: { code: 'not_found', message: `desk has no page ${m[2]} of changes.` } } };

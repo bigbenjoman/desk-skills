@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Keeps the Levers pages current: builds the view model, its Changes slices (view/changes-<n>.json) and
 // renders the pages (levers-page.mjs renderPages: index.html, levers.html, lever-<name>.html,
-// trends.html, changes.html, changes-<n>.html) under one machine-wide lock, and skips both while no
+// trends.html, trends-<repo>.html, changes.html, changes-<n>.html) under one machine-wide lock, and skips both while no
 // input has changed and the last attempt is under REBUILD_MS old. A build that throws, or whose desk-q
 // line reads broken, leaves the last good view.json and pages in place, records the error in build.json
 // under `failed`, and marks every page with it.

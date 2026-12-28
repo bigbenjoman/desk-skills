@@ -220,6 +220,9 @@ const staying = {
   'unblock-counters.json': '{"print":"p","found":[]}\n',
   // The lanes two models gave the same tickets, which stop the triage-model lever (triage-lane.mjs).
   'lane-comparisons.jsonl': '{"ticket":"K-1","state_id":"s","differs":true}\n',
+  // The routes no worker can start on, which every batch of the repo reads (route-holds.mjs).
+  'route-holds.json': '{"go-1":{"vendor":"go","dir":"/k","reason":"r","tickets":{}}}',
+  'route-holds.jsonl': '{"at":"then","kind":"held"}\n',
   'ref/acme__web/f.txt': 'a read-only clone is the repo\'s, not a batch\'s\n',
   'batches/OTHER/parks/O-1.json': '{"question":"other batch"}',
 };
