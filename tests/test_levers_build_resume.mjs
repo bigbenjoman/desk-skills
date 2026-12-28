@@ -18,7 +18,7 @@ const LIMIT_MS = 40_000, LIST_MS = 1000, READ_MS = 400;
 const iso = (ms) => new Date(ms).toISOString();
 
 const repo = join(base, 'repo');
-const git = (...args) => { const r = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); };
+const git = (...args) => { const r = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: iso(NOW - HOUR), GIT_COMMITTER_DATE: iso(NOW - HOUR) } }); if (r.status !== 0) throw new Error(r.stderr); };
 w(join(repo, 'skills', 'a.md'), 'one\n');
 git('init', '-q');
 git('add', '.');
