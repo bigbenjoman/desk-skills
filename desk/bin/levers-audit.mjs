@@ -20,9 +20,12 @@
 // An audit that ended is one line in <repo state>/audit.jsonl, in the findings format (reviewer
 // `audit`) plus the ticket, PR, merge commit, lever, arm, every quality-risk arm the ticket drew, model,
 // `usd` (its preflights included) and `duration_s`, and one `audit` event in the lever log citing that
-// line. A P0 on a ticket drawn `on` for a lever reverts that lever in the repo as a hard trip through
-// levers-trips.mjs applyTrips (a `trip` event, trip `audit-p0`; frozen on a second revert), which
-// raises one needs_you event naming the defect. Recording is idempotent, so one a crash cut short is
+// line. A P0 is weighed against the trial's other arm (p0Events): once two more audited tickets had one on
+// the lever's arm than off it, with as many audited on each side, the lever is reverted in the repo as a hard
+// trip (levers-trips.mjs tripEvents: a `trip` event, trip `audit-p0`; frozen on a second revert), which
+// raises one needs_you event naming the defect. Short of that, a P0 on the lever's arm drops the trial to its
+// first share (a `ramp` event) and raises one needs_you naming it. A lever adopted or settled has no other
+// arm to weigh, so one such P0 reverts it. Recording is idempotent, so one a crash cut short is
 // finished by a later pass. An audit writes nothing to the tracker, and its worker is denied every
 // tracker and PR write (worker-settings.mjs).
 //
@@ -31,10 +34,11 @@ import { existsSync, mkdirSync, readFileSync, appendFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { batchPaths, expandHome, workerModels } from './desk-env.mjs';
-import { REGISTRY, AUDIT_P0, armOn, armOff, trialArms } from './lever-registry.mjs';
+import { REGISTRY, AUDIT_P0, KEPT_STATES, armOn, armOff, trialArms } from './lever-registry.mjs';
 import { appendWith, read, stampAfter } from './lever-log.mjs';
-import { leverStatesIn, pairTrial, qualityTrials, isPairKey, inTrialRun } from './levers-auto.mjs';
-import { REVERTIBLE, applyTrips, tripEvents, lines as rowsOf } from './levers-trips.mjs';
+import { exposureOf, leverStatesIn, qualityTrials, isPairKey, inTrialRun } from './levers-auto.mjs';
+import { applyTrips, tripEvents, lines as rowsOf } from './levers-trips.mjs';
+import { recordLeverDecision } from './lever-changes.mjs';
 import { reviewRounds } from './findings.mjs';
 import { readLog, readLogFile } from './harvest.mjs';
 import { logUsage, ticketCost } from './worker-cost.mjs';
@@ -49,6 +53,10 @@ export const ACTOR = 'audit';
 export const EVERY = 5;
 export const BUDGET_SHARE = 0.05;
 export const TRIP = AUDIT_P0.id;
+// How many more audited tickets with a P0 a trial needs on the lever's arm than off it to be turned off,
+// and the reason code of one that has fewer, or whose sides are not evenly audited yet.
+export const P0_MARGIN = 2;
+const HELD = 'audit_p0_held';
 // A spawn that fails this many times is left failed rather than tried every pass.
 export const SPAWN_TRIES = 3;
 // A spawn a crashed pass left part way is tried again after this long.
@@ -270,7 +278,7 @@ const preflightUsd = (item, from = -Infinity) => (item.preflights ?? []).filter(
 // The audit row for an ended item, and its line in audit.jsonl once written. Each write is skipped
 // where an earlier, interrupted recording of the same session already made it, so recording again
 // finishes the job rather than repeating it.
-function recordAudit({ slug, name, repo = null, item, ended, text, states, now, registry }) {
+function recordAudit({ slug, name, repo = null, item, ended, text, states, arms, now, registry }) {
   const { findings: f, usd: workerUsd, p0s } = readAudit(text, item.sha);
   const pre = preflightUsd(item);
   const usd = workerUsd == null && !pre ? null : Math.round(((workerUsd ?? 0) + pre) * 10000) / 10000;
@@ -282,7 +290,8 @@ function recordAudit({ slug, name, repo = null, item, ended, text, states, now, 
     trial_id: item.trial_id, model: item.model, reviewer: 'audit',
     round: f?.round ?? null, head: f?.head ?? null, p0: f?.p0 ?? null, p1: f?.p1 ?? null, p2: f?.p2 ?? null, fixed: f?.fixed ?? null,
     carried: f?.carried ?? null, refuter_vendor: f?.refuter_vendor ?? null, ...(f ? {} : { findings_missing: true }),
-    usd, duration_s: duration, session: item.session, ended_at: ended.at,
+    usd, duration_s: duration, session: item.session, ended_at: ended.at, ...(item.trial_ids ? { trial_ids: item.trial_ids } : {}),
+    ...(f?.p0 > 0 ? { defects: p0s.length ? p0s : [`${f.p0} P0 at ${String(item.sha).slice(0, 12)}; the review is in ${join(item.state_dir, 'logs', `${item.key}.log`)}`] } : {}),
   };
   const file = auditFile(slug);
   mkdirSync(dirname(file), { recursive: true });
@@ -296,68 +305,131 @@ function recordAudit({ slug, name, repo = null, item, ended, text, states, now, 
     : { kind: 'audit', lever: item.lever, actor: ACTOR, reason_code: 'audit_recorded', at, ticket: item.ticket,
       reason: `${item.ticket} (PR #${item.pr}) was audited at ${String(item.sha).slice(0, 12)}: ${counts}`, evidence_file: file, evidence_line: line }));
   if (noted) events.push(noted);
-  if (!(f?.p0 > 0)) return { row: written?.rec ?? row, events };
-  // A P0 trips every lever the ticket was drawn on for, while it is still in a state a trip reverts.
-  const defect = p0s.length ? p0s.join('; ') : `${f.p0} P0 at ${String(item.sha).slice(0, 12)}; the review is in ${join(item.state_dir, 'logs', `${item.key}.log`)}`;
-  // Read under the log's lock, so a levers undo restoring a trial either lands first (and this trips
-  // it) or reads the audit row written above (and its replay trips it).
-  let byLever = {};
-  appendWith(slug, () => { byLever = leverStatesIn(read(slug).events, registry); return null; });
-  // A lever on trial trips only while it is the trial the arm was drawn under: a fresh trial levers
-  // decide started since is another one, and a trial an undo restored keeps its id. A lever kept since
-  // trips as before. An item queued before it carried trial_ids is checked on its own lever's trial_id.
-  const drawnUnder = (lever) => item.trial_ids?.[lever] ?? (lever === item.lever && !item.pair ? item.trial_id : null);
-  const sameTrial = (lever) => byLever[lever]?.state !== 'trial' || drawnUnder(lever) == null || inTrialRun(drawnUnder(lever), slug, lever, byLever[lever]);
-  const trips = Object.entries(item.arms ?? {})
-    .filter(([lever, a]) => armOn(registry[lever], a) && states?.[lever] === 'auto' && REVERTIBLE.includes(byLever[lever]?.state) && sameTrial(lever))
-    .map(([lever]) => ({ lever, trip: TRIP, ticket: item.ticket, from: byLever[lever].state, from_id: byLever[lever].id, file, line,
-      why: `the blind audit of PR #${item.pr} found ${f.p0} P0`, defect }));
-  events.push(...applyTrips({ slug, name, repo, trips, registry, now: Date.parse(at) }));
-  // A P0 on a ticket drawn on for a pair trial ends that trial: the levers stay kept alone.
-  for (const [key, a] of Object.entries(item.arms ?? {})) {
-    if (a !== 'on' || !isPairKey(key)) continue;
-    const e = appendWith(slug, () => {
-      const evs = read(slug).events;
-      const p = pairTrial({ slug, events: evs, states, values: null, registry, now: Date.parse(at) });
-      if (p?.key !== key || p.id !== item.trial_id || p.state !== 'trial') return null;
-      // After whatever the log holds, so a revert read past an undo's restore replays after it.
-      return pairRevert(p, { at: stampAfter(evs, at), ticket: item.ticket, file, line, reason: `the blind audit of PR #${item.pr} found ${f.p0} P0 on the ${p.levers.join(' with ')} pair: ${defect}` });
-    });
-    if (e) events.push(e);
+  // Each trial the ticket was drawn under weighs its audits again, whichever arm this one is. Read under the
+  // log's lock, so a levers undo restoring a trial either lands first (and this answers it) or reads the
+  // audit row written above (and its replay answers it).
+  const weighed = appendWith(slug, () => {
+    const es = p0Events({ slug, name, events: read(slug).events, states, at, registry, arms, line });
+    return es.length ? es : null;
+  });
+  if (weighed) {
+    events.push(...weighed);
+    recordLeverDecision(weighed.filter((e) => e.kind === 'trip'), { slug, repo, state: batchPaths(slug).state, registry });
   }
+  if (!(f?.p0 > 0)) return { row: written?.rec ?? row, events };
+  // A P0 trips every lever the ticket was drawn on for that has been kept since.
+  const byLever = leverStatesIn(read(slug).events, registry);
+  const trips = Object.entries(item.arms ?? {})
+    .filter(([lever, a]) => armOn(registry[lever], a) && states?.[lever] === 'auto' && KEPT_STATES.includes(byLever[lever]?.state))
+    .map(([lever]) => ({ lever, trip: TRIP, ticket: item.ticket, from: byLever[lever].state, from_id: byLever[lever].id, file, line,
+      why: `the blind audit of PR #${item.pr} found ${f.p0} P0`, defect: defectOf(written?.rec ?? row) }));
+  events.push(...applyTrips({ slug, name, repo, trips, registry, now: Date.parse(at) }));
   return { row: written?.rec ?? row, events };
 }
 
-// The event that ends pair trial `p` (levers-auto.mjs pairTrial) for an audit P0.
-const pairRevert = (p, { at, ticket, file, line, reason }) => ({
-  kind: 'pair', levers: p.levers, pair: p.key, trial_id: p.id, from: 'trial', to: 'reverted', actor: ACTOR, reason_code: 'audit_p0', at, ticket,
-  reason, evidence_file: file, evidence_line: line,
-});
+// The defects an audit row's P0s are, in a sentence.
+const defectOf = (r) => (r.defects?.length ? r.defects.join('; ') : `${r.p0} P0 at ${String(r.merge_commit).slice(0, 12)}`);
 
-// A blind audit's P0 on a trial's on arm, recorded while that trial was not running (a lever set off by
-// hand, so neither a trip nor a pair revert could be written), answered for each trial running in
-// `events`: the lever log as it stands once a levers undo restores the trial, under its trial id. Pure:
-// levers undo appends these in the same locked write as the restore, so no ticket is drawn into the
-// restored trial first. -> [event]: a pair trial's revert, or the lever's trip and its needs_you.
-export function auditP0Replay({ slug, name = slug, events, states, at, registry = REGISTRY, arms = {} }) {
+// The audits recorded for trial `t` (liveTrials) among audit.jsonl's `rows`, in the order recorded:
+//   [{ rec, line, on, own, p0 }]
+// `on` is its arm, `own` whether the trial's own sample took it rather than another trial's, and `p0`
+// whether it found one. A lever's rows are those of the run of its state, whatever arms its row named
+// (levers-auto.mjs inTrialRun), so an earlier trial's are never read.
+function auditsUnder(rows, { slug, t, byLever, registry }) {
+  const under = (id) => (t.pair ? id === t.id : inTrialRun(id, slug, t.key, byLever[t.key]));
+  return rows.flatMap((r) => {
+    const own = under(r.rec.trial_id);
+    if (!own && !under(r.rec.trial_ids?.[t.key])) return [];
+    const a = r.rec.arms?.[t.key];
+    return [{ ...r, on: a == null ? r.rec.arm === 'on' : armOn(registry[t.key], a), own, p0: r.rec.p0 > 0 }];
+  });
+}
+
+// Weighs a trial's audits in the order they were recorded: its lead is the audited tickets with a P0 on
+// the lever's arm less those off it, and it is turned off at the first audit that leaves the lead at
+// P0_MARGIN or more with as many audited on each side. A ticket counts once however many P0s it had. An
+// audit another trial's sample took counts only where a side needs it to match the other: a ticket off one
+// lever is often off several, so counting them all would leave the sides uneven for good.
+//   -> { off: the last on-arm audit with a P0 when it is turned off, or null, lead, p0: { on, off } }
+function weighP0s(audits) {
+  const n = { on: { all: 0, own: 0 }, off: { all: 0, own: 0 } };
+  const p0 = { on: 0, off: 0 };
+  let latest = null;
+  for (const a of audits) {
+    const side = a.on ? 'on' : 'off';
+    n[side].all++;
+    if (a.own) n[side].own++;
+    if (a.p0) p0[side]++;
+    if (a.p0 && a.on) latest = a;
+    const even = Math.max(n.on.own, n.off.own) <= Math.min(n.on.all, n.off.all);
+    if (p0.on - p0.off >= P0_MARGIN && even) return { off: latest, lead: p0.on - p0.off, p0 };
+  }
+  return { off: null, lead: p0.on - p0.off, p0 };
+}
+
+// What the blind audits recorded so far do to each trial running in `events`, the repo's lever log: the one
+// rule for an audit just recorded (`line`, its row's: only the trials it counts in are weighed) and for a
+// trial a levers undo restores (auditP0Replay). A trial whose on arm leads by P0_MARGIN at even counts is
+// turned off: a lever's trip and its needs_you, or a pair trial's revert, which leaves its levers kept
+// alone. Below that, each on-arm P0 not yet answered drops the trial to its first share, counting its ramp
+// from there, and raises one needs_you naming the bug; a lead of P0_MARGIN waiting for the sides to be even
+// holds it at that share. Pure. -> [event]
+function p0Events({ slug, name, events, states, at, registry, arms, line = null }) {
   const file = auditFile(slug);
-  const rows = rowsOf(file).filter((r) => r.rec.p0 > 0 && r.rec.arm === 'on');
-  if (!rows.length) return [];
+  const rows = rowsOf(file);
+  if (!rows.some((r) => r.rec.p0 > 0)) return [];
+  const byLever = leverStatesIn(events, registry);
+  const stamp = stampAfter(events, at);
+  const pct = (v) => `${Math.round(v * 100)}%`;
   const out = [];
   for (const t of liveTrials({ slug, events, states, registry, arms })) {
-    const r = rows.find((x) => x.rec.trial_id === t.id);
-    if (!r) continue;
-    const why = `the blind audit of PR #${r.rec.pr} found ${r.rec.p0} P0 while its trial was not running`;
-    const defect = `${r.rec.p0} P0 at ${String(r.rec.merge_commit).slice(0, 12)}`;
-    if (t.pair) {
-      const p = pairTrial({ slug, events, states, values: null, registry });
-      out.push(pairRevert(p, { at, ticket: r.rec.ticket, file, line: r.line, reason: `${why}, on the ${p.levers.join(' with ')} pair: ${defect}` }));
-    } else {
-      out.push(...tripEvents({ events, name, at, registry, x: { lever: t.lever, trip: TRIP, ticket: r.rec.ticket, from: 'trial', file, line: r.line, why, defect } }));
+    const audits = auditsUnder(rows, { slug, t, byLever, registry });
+    if (line != null && !audits.some((a) => a.line === line)) continue;
+    const { off, lead, p0 } = weighP0s(audits);
+    const levers = t.pair ? t.pair.split('+') : [t.lever];
+    const what = t.pair ? `the ${levers.join(' with ')} pair` : t.lever;
+    const tally = `${p0.on} audited ticket(s) with ${what} had a P0 against ${p0.off} without`;
+    const found = (r) => `the blind audit of PR #${r.pr} found ${r.p0} P0`;
+    if (off) {
+      const cite = { ticket: off.rec.ticket, file, line: off.line };
+      if (!t.pair) out.push(...tripEvents({ events, name, at, registry, x: { ...cite, lever: t.lever, trip: TRIP, from: 'trial', why: `${found(off.rec)}, and ${tally}`, defect: defectOf(off.rec) } }));
+      else {
+        out.push({
+          kind: 'pair', levers, pair: t.pair, trial_id: t.id, from: 'trial', to: 'reverted', actor: ACTOR, reason_code: 'audit_p0', at: stamp, ticket: cite.ticket,
+          reason: `${found(off.rec)} on ${what}, and ${tally}: ${defectOf(off.rec)}`, evidence_file: file, evidence_line: cite.line,
+        });
+      }
+      continue;
+    }
+    const who = t.pair ? { pair: t.pair, levers } : { lever: t.lever };
+    const told = (a) => events.some((e) => e.kind === 'needs_you' && e.reason_code === HELD && (e.pair ?? e.lever) === t.key && e.evidence_file === file && e.evidence_line === a.line);
+    const fresh = audits.filter((a) => a.on && a.p0 && !told(a));
+    const { ramp } = registry[t.lever];
+    const share = exposureOf(events, t, ramp, undefined, registry).share;
+    // A share set by hand under the ramp's first is left there; a lever with a fixed share has no other.
+    const to = Math.min(share, ramp.ramp[0]);
+    const fixed = registry[t.key]?.share ?? null;
+    if (fixed == null && (fresh.length || (lead >= P0_MARGIN && share > to))) {
+      out.push({
+        kind: 'ramp', ...who, actor: ACTOR, reason_code: HELD, at: stamp, from: share, to, trial_id: t.id, ticket: audits.findLast((a) => a.on && a.p0).rec.ticket,
+        reason: `${tally}, so its trial runs at ${pct(to)} of ${name}'s tickets`,
+      });
+    }
+    for (const a of fresh) {
+      out.push({
+        kind: 'needs_you', ...who, trial_id: t.id, actor: ACTOR, reason_code: HELD, at: stamp, ticket: a.rec.ticket, evidence_file: file, evidence_line: a.line,
+        reason: `${found(a.rec)} on ${a.rec.ticket}, a defect that merged: ${defectOf(a.rec)}. ${tally}, so ${what} stays on trial in ${name}, at ${pct(fixed ?? to)} of its tickets. It is turned off once it leads by ${P0_MARGIN} with as many audited on each side.`,
+      });
     }
   }
   return out;
 }
+
+// What the audits recorded while a trial was not running (a lever set off by hand, so nothing could be
+// written for them) do to it, given `events`, the lever log as it stands once a levers undo restores the
+// trial under its trial id: p0Events' rule, so it ends where the live one would have. Pure: levers undo
+// appends these in the same locked write as the restore, so no ticket is drawn into the trial first.
+export const auditP0Replay = ({ slug, name = slug, events, states, at, registry = REGISTRY, arms = {} }) => p0Events({ slug, name, events, states, at, registry, arms });
 
 // One pass's audits for repo `slug`: records each audit that ended, queues what the sample adds, and
 // starts the oldest item due, or defers it. Every effect outside this module is a dependency, so a
@@ -394,7 +466,7 @@ export async function runAudits({
   for (const { item, e } of ending) {
     // One audit's failure to record leaves it for a later pass, never the others.
     try {
-      const r = recordAudit({ slug, name, repo, item, ended: e, text: log(item), states, now, registry });
+      const r = recordAudit({ slug, name, repo, item, ended: e, text: log(item), states, arms, now, registry });
       out.recorded.push(r.row);
       out.events.push(...r.events);
     } catch (err) {
@@ -525,6 +597,7 @@ function summarise(out) {
   const parts = [
     ...out.recorded.map((r) => `${r.ticket} audited (${r.p0 == null ? 'no findings line' : `P0 ${r.p0}, P1 ${r.p1}`}${r.usd == null ? '' : `, $${r.usd.toFixed(2)}`})`),
     ...out.events.filter((e) => e.kind === 'trip').map((e) => `${e.lever} ${e.from} → ${e.to} (${TRIP} on ${e.ticket})`),
+    ...out.events.filter((e) => e.kind === 'ramp').map((e) => `${e.pair ?? e.lever} trial at ${Math.round(e.to * 100)}% of tickets (${TRIP} on ${e.ticket})`),
     ...out.deferred.map((e) => `${e.ticket} deferred (${e.reason_code})`),
     ...out.started.map((i) => `${i.ticket} audit started at ${i.sha.slice(0, 12)}`),
     ...out.failed,

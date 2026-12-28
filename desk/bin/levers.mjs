@@ -276,6 +276,11 @@ function adoptOf(events, kept) {
   return events.slice(0, events.indexOf(kept)).filter((e) => e.kind === 'transition' && e.lever === kept.lever && e.to === 'adopted').at(-1) ?? kept;
 }
 
+// What an undo says of the events its replay wrote (levers-audit.mjs auditP0Replay).
+const replayText = (replayed) => (!replayed.length ? ''
+  : replayed.some((e) => e.kind === 'trip' || e.kind === 'pair') ? ' A blind audit found a P0 on its trial while it was off, so that trial is reverted now.'
+    : ' A blind audit found a P0 on its trial while it was off, so that trial is at its smallest share now.');
+
 // Reverses `lever`'s latest change in `repo`. -> { event, entry, relisted, repo, text } (event null
 // with nothing to undo)
 export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Date(), registry = REGISTRY }) {
@@ -328,7 +333,7 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
       };
       // The items Ben's call cleared are listed again, after the undo that brings them back, in the same write.
       const relist = spentBy(events, i, lever).map(({ v, id: itemId, at: _at, repo: _repo, ...rest }) => ({ ...rest, at, relisted_from: itemId, relisted_by: id }));
-      // A trial the undo restores answers a blind audit P0 recorded while it was off, in this same write.
+      // A trial the undo restores answers the blind audits recorded while it was off, in this same write.
       // Each carries the undo's decision id, so a run finishing this undo logs the trip's decision too.
       const replay = auditP0Replay({ slug: r.slug, name: r.name, events: [...events, override], states: rowStates(repoConfigValues(r.slug, 'levers', configRoot)), arms: rowArms(repoConfigValues(r.slug, 'levers', configRoot)), at })
         .map((e) => ({ ...e, replayed_by: id }));
@@ -374,7 +379,7 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
   recordLeverDecision(replayed.filter((e) => e.kind === 'trip'), { slug: r.slug, repo: r.ghRepo, state, registry });
   const text = undone?.kind === 'transition'
     ? (valuedLever ? `Put ${lever} back on its baseline, ${event.value}, in ${r.name}. It stays there until you set it again.` : `Turned off ${lever} in ${r.name}. It stays off until you set it back.`)
-    : `Put ${lever} back to ${event.to} in ${r.name}, undoing your decision ${event.undoes ?? '(no id)'}.${items.length ? ` Its needs-you item${items.length === 1 ? ' is' : 's are'} listed again.` : ''}${replayed.length ? ' A blind audit found a P0 on its trial while it was off, so that trial is reverted now.' : ''}`;
+    : `Put ${lever} back to ${event.to} in ${r.name}, undoing your decision ${event.undoes ?? '(no id)'}.${items.length ? ` Its needs-you item${items.length === 1 ? ' is' : 's are'} listed again.` : ''}${replayText(replayed)}`;
   return { event, entry, relisted: items, replayed, repo: r, text };
 }
 

@@ -2,8 +2,9 @@
 // The levers controller's hard trips: every pass, in a repo whose levers row reads `auto`, a lever
 // that did visible harm on one of its tickets is looked for, with no statistics. One event is too thin to
 // turn a lever off on, so such a trip holds the lever and raises one needs_you item (`trip_held`) naming
-// it; only a confirmed P0, a blind audit's (levers-audit.mjs, trip `audit-p0`), and a trip the registry
-// declares `hard` for its lever (start-text's post-merge revert) revert at once. Each
+// it; only confirmed P0s, the blind audits' once levers-audit.mjs has weighed them against the other arm
+// (trip `audit-p0`), and a trip the registry declares `hard` for its lever (start-text's post-merge
+// revert) revert at once. Each
 // trip is one the lever registry declares for that lever (lever-registry.mjs ENTRIES `trips`):
 //
 //   skipped-preflight-failure  a start that skipped its preflight on a matching fingerprint was refused
@@ -409,9 +410,8 @@ export function tripEvents({ events, name, x, at, registry = REGISTRY }) {
   // Stamped no earlier than what the log already holds (lever-log.mjs stampAfter): a trip read before a
   // levers undo restored the lever, and written after it, would otherwise replay before the restore.
   at = stampAfter(events, at);
-  // Only a confirmed P0 (a blind audit's, which levers-audit.mjs hands in as `audit-p0`), or a trip the
-  // registry declares `hard` for this lever (start-text's post-merge revert), turns a lever off on one
-  // event. Any other single trip holds the lever and asks Ben, once for each record it cites.
+  // Only a confirmed P0 (a blind audit's, which levers-audit.mjs weighs and hands in as `audit-p0`), or a
+  // trip the registry declares `hard` for this lever (start-text's post-merge revert), turns a lever off here. Any other single trip holds the lever and asks Ben, once for each record it cites.
   const hard = x.trip === AUDIT_P0.id || (registry[x.lever]?.trips ?? []).some((y) => y.id === x.trip && y.hard);
   if (!hard) {
     if (events.some((y) => heldCites(y, x.lever, x.trip, x.file, x.line))) return [];

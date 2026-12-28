@@ -87,9 +87,9 @@ export const POST_MERGE_REVERT = Object.freeze({ id: 'post-merge-revert', when: 
 // it for the person's call (levers-trips.mjs tripEvents). start-text's post-merge revert is one (DS-1437
 // AC6): its diet arm only drops desk text a worker reads, so turning it off costs nothing.
 const POST_MERGE_REVERT_HARD = Object.freeze({ ...POST_MERGE_REVERT, hard: true });
-// A quality-risk lever's blind post-merge audit finding a P0 on an on-arm PR. `by` names the module that
+// A quality-risk lever's blind post-merge audits finding P0s on its on-arm PRs. `by` names the module that
 // applies it, where it is not one of levers-trips.mjs's detectors.
-export const AUDIT_P0 = Object.freeze({ id: 'audit-p0', by: 'levers-audit.mjs', when: 'the blind audit of a merged PR drawn on for the lever finds a P0' });
+export const AUDIT_P0 = Object.freeze({ id: 'audit-p0', by: 'levers-audit.mjs', when: 'blind audits of merged PRs find a P0 on two more tickets with the lever than without, or, once it is kept, on one with it' });
 // The codex lever's dead seats: a desk-codex review call that timed out (exit 124), found no Codex
 // login to take it (75) or ran a model other than the one config §3b Codex review names (77). More than
 // `rate` of the last `calls` such calls on on-arm tickets trips it.
@@ -429,6 +429,7 @@ export const REASON_CODES = Object.freeze({
   trip_held: 'a single event tripped the lever, which is not firm enough to turn it off, so it is held and Ben decides',
   audit_recorded: 'a blind audit of a merged PR was recorded',
   audit_p0: 'a blind audit found a P0 in a merged PR drawn on for the lever',
+  audit_p0_held: 'a blind audit found a P0 in a merged PR drawn on for the lever, too few to turn it off, so its trial is at its smallest share',
   state_unreadable: 'the repo\'s lever log could not be read, so its tickets cannot be assigned arms',
   codex_dead_seats: 'more than 20% of the last 10 codex calls on its tickets died',
   ramp_clean: 'its tickets so far ran with no hard trip, so it reaches more tickets',
