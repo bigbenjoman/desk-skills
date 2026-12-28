@@ -129,6 +129,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const n = s.pr;
   const moves = ctx.baseMoves(t, s.head);
   const { baseMerge, behind } = moves;
+  const inline = new Map();
   // A clean verdict read at the head this pass is noted (cleanNow), so the manual-merge report puts that head
   // to the person even where a fix try left it owing a review (reviewOwedHold).
   const seenClean = (r) => { if (r?.clean && r.head) ctx.cleanNow.add(`${t.key}@${r.head}`); return r; };
@@ -165,9 +166,12 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     accepted: () => {
       try { return acceptedGaps(t, ctx.readAccepting(n, t.key), { logins: ctx.conflictHandle, head: s.head }); } catch { return []; }
     },
+    // Read once per review: several of the calls above may ask for the same one's.
     comments: (id) => {
+      if (inline.has(id)) return inline.get(id);
       const r = reviewComments(ctx, id, { key: t.key, pr: n });
       if (r.error) ctx.out.push(`fix tries: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`);
+      inline.set(id, r.comments);
       return r.comments;
     },
     // The verdict at the head, read whatever waits on it, and recorded nowhere: what tells a head that merges

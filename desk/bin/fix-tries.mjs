@@ -1962,6 +1962,15 @@ export function unreadableCall(t, review) {
   const unlisted = relistedAt(t, review?.head) ? unlistedIn(review) : null;
   return unlisted && { call: 'stuck', act: 'settle', why: `${UNREADABLE}${unlisted}` };
 }
+// The stuck call for a ready PR's review counting a P0 or P1 its body does not list, where GitHub did not
+// give the inline comments that may (review.comments null): nothing is known to be unlisted, so no worker is
+// sent. The next pass reads them again, and the record goes once they are read. null for any other review.
+export const UNFETCHED = 'its review\'s inline comments could not be fetched from GitHub, so no worker is sent for what only they may list';
+export function unfetchedCall(review) {
+  const v = review?.verdict;
+  if (!v || review.body == null || (Number(v.p0) || 0) + (Number(v.p1) || 0) <= openFindings(review.body).length) return null;
+  return commentsOf(review) ? null : { call: 'stuck', act: 'settle', why: UNFETCHED };
+}
 // The stuck call for the person's gaps (`gaps`) beside what desk cannot read of the same review (`unread`,
 // unreadableCall's), as one whose reason says both, the unread part first: unreadableIn and personGapsIn
 // each read their own. Either alone is itself, and neither is null.

@@ -30,6 +30,7 @@ const {
   answeredOpen,
   ANSWER_LEAD,
   personGapsIn,
+  UNFETCHED,
 } = coded(FIX_TRIES_MOD);
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -355,6 +356,8 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
     j([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), verdictPr], [tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), pr([ok('tests')])]].map((x, i) => besideOf(i ? snap([x]) : snap([x], { ...base, reviewer: s.reviewer })))), j([both, both]));
   const gateOnly = drive(s, { feedback: { ...fb, review: null, gateReview: unlisted.feedback.review }, reads: () => reads() });
   t('DS-2016 a gate reviewer\'s own review is never posted again by desk', applied(gateOnly).length, 0);
+  const gateAfter = drive(snap([[tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'rereview', relist: true }] }), verdictPr]], { ...base, reviewer: s.reviewer }), { feedback: { ...fb, review: null, gateReview: unlisted.feedback.review }, reads: () => reads() });
+  t('DS-2016 nor said to have been, where desk posted its own again at that head, and the hold stays', j([applied(gateAfter).length, gateAfter.find((a) => a.type === 'gate-hold')?.on]), j([0, true]));
   const p0 = { id: 'R4', verdict: { p0: '1', p1: '0' }, body: '### P0 (1)\n- src/a.ts:3 the refund rollback deletes the event' };
   const masked = drive(s, { feedback: { ...fb, review: null, gateReview: p0 }, reads: () => reads() });
   t('#902 a gate reviewer\'s review is worked though desk\'s own later verdict is clean', applied(masked)[0]?.call?.fix?.kind, 'review');
@@ -1183,9 +1186,9 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const P2 = ['### P2 (1)', '- `src/a.ts:4` names the wrong row'];
   const TWO_GAPS = ['### Requirement gaps', '- AC1: "a" — src/a.ts:1 lacks it', '- AC2: "b" — src/b.ts:2 lacks it'];
   const mine = review('ben', {}, [], { at: 1 });
-  const run = (errors, reviews, { t: tt = tk(), more = {}, fb = {} } = {}) => drive(snap([[tt, pr([ok('tests'), { ...red(GATE, '9'), errors }])]], { ...cfg, ...more }), {
+  const run = (errors, reviews, { t: tt = tk(), more = {}, fb = {}, comments = () => [] } = {}) => drive(snap([[tt, pr([ok('tests'), { ...red(GATE, '9'), errors }])]], { ...cfg, ...more }), {
     feedback: { decision: null, head: HEAD, verdict: HEAD, review: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: reviews } } } } }, ...fb },
-    reads: () => reads({ ctx: { ...cfg.gate, stateChecks: cfg.stateChecks } }) });
+    reads: () => reads({ ctx: { ...cfg.gate, stateChecks: cfg.stateChecks }, reads: { comments } }) });
   const callOf = (as) => applied(as)[0]?.call;
   const theirs = review(BOT, { p2: 1 }, P2, { at: 2 });
 
@@ -1217,7 +1220,13 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
 
   // DS-2016: a counted review that counts P2s its body lists nowhere.
   const bare = (login) => review(login, { p2: 1 }, [], { at: 2 });
-  t('DS-2016 AC1 desk\'s own review a gate counts, listing nothing, is posted again by a review worker', callOf(run([FINDING], [bare('ben')]))?.fix?.relist, true);
+  const asReview = (r, verdict) => ({ verdict: null, review: { id: r.id, verdict, body: r.body } });
+  t('DS-2016 AC1 desk\'s own review a gate counts, listing nothing, is posted again by a review worker, desk\'s latest verdict there clean or it',
+    j([{}, asReview(bare('ben'), { p2: '1' })].map((fb) => callOf(run([FINDING], [bare('ben')], { fb }))?.fix?.relist)), j([true, true]));
+  const inlineOnly = review('ben', { p1: 1 }, [], { at: 2 });
+  const P1_LINE = `1 outstanding finding(s) at ${HEAD.slice(0, 9)} (P0=0 P1=1 P2=0).`;
+  t('DS-2016 AC4 where GitHub did not give its inline comments, no worker is sent and it is not said to list nothing',
+    j([{}, asReview(inlineOnly, { p1: '1' })].map((fb) => callOf(run([P1_LINE], [inlineOnly], { fb, comments: () => null }))).map((c) => [c?.call, c?.why])), j([['stuck', UNFETCHED], ['stuck', UNFETCHED]]));
   const foreign = callOf(run([FINDING], [mine, bare(BOT)]));
   t('DS-2016 another account\'s is never posted again by desk, and is put to the person in the gate\'s words', j([foreign?.call, foreign?.fix ?? null, foreign?.why.includes(`${BOT}'s review at the head lists nothing a fix worker may take`)]), j(['stuck', null, true]));
   const mixedGap = review('ben', { p2: 1, gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 });
