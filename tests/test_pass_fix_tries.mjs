@@ -1362,6 +1362,12 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2073 without autopilot-judgement, gaps alone in desk\'s own verdict stay the person\'s on a verdict gate', j([ungranted?.call, ungranted?.fix ?? null]), j(['stuck', null]));
   const besideGap = deferredIn(review(BOT, { gaps: 1 }, ['Deferred: the retry cap is left for a later change', '', '### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 }));
   t('DS-2073 AC5 a deferral beside a gap only the person settles still gets its try', j([callOf(run(['1 open requirement gap(s).'], [mine, besideGap])), verdictCall([besideGap])].map((c) => holds(c, 'the retry cap is left'))), j(Array(2).fill(['requeue', 'feedback', true, false])));
+  // A gap the brief lists is worked, or left, as it says there, whatever tag the quoted body gives it.
+  const ABOVE = 'A gap listed above is handled as said there, whether or not that review tags it PERSON\'S CALL';
+  const takeable = verdictCall([review(BOT, { gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — src/a.ts:1 lacks it. Recommended: log the skipped row"], { at: 2 })]);
+  t('DS-2073 a tagged gap sent on its recommendation is not taken back by the quoted verdict', j([takeable?.fix?.taken?.length, holds(takeable, 'Recommended, and your answer: log the skipped row', ABOVE)]), j([1, ['requeue', 'review', true, false]]));
+  const leftToThem = verdictCall([review(BOT, { p1: 1, gaps: 1 }, ['### P1 (1)', '- `src/b.ts:9` drops the row', '### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 })]);
+  t('DS-2073 nor is one the brief leaves to the person given back to the worker', j([leftToThem?.fix?.person_gaps?.length, holds(leftToThem, 'change nothing for them and do not park on them', ABOVE)]), j([1, ['requeue', 'review', true, false]]));
   // Desk's own review, with a finding of each kind.
   const ownOf = (r) => ({ verdict: null, review: { id: r.id, verdict: Object.fromEntries([...r.body.matchAll(/\b(p0|p1|p2|deferred|gaps)=(\d)/g)].map(([, k, v]) => [k, v])), body: r.body } });
   const ownMixed = { ...mixed, id: 'R-mixed', author: { login: 'ben' } };

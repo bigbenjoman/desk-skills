@@ -3030,8 +3030,8 @@ export function workableWords(body) {
 // verdict each such gate reads at the head (`gate_verdicts`), so its brief quotes every finding, deferral and
 // gap there, in whatever form the review lists them. `gates`: [{ name, review: { id, login, body } }]
 // (counted-gate.mjs reviewerVerdicts' `quote`). A try for something other than a review (another red check, a
-// conflict, an approval for protected files), a review try, one that quotes an outside reviewer's body already (`external`), a verdict carried
-// already and a body with no words are left as they are.
+// conflict, an approval for protected files), a review try, one that quotes an outside reviewer's body already
+// (`external`), a verdict carried already and a body with no words are left as they are.
 const QUOTES_VERDICT = new Set(['review', 'feedback', 'diagnosis', 'instruction']);
 export function quoteVerdicts(call, gates) {
   const f = call?.fix;
@@ -3045,13 +3045,15 @@ export function quoteVerdicts(call, gates) {
   }
   return kept.length ? { ...call, fix: { ...f, gate_verdicts: kept } } : call;
 }
-// Those verdicts as every fix brief words them (fixBrief, and cloud-worker.mjs fixAsks); [] with none.
+// Those verdicts as every fix brief words them (fixBrief, and cloud-worker.mjs fixAsks); [] with none. The
+// brief's own word on a gap it lists (`gaps`, `taken`, `person_gaps`) stands over the tag the body gives it.
 export function gateVerdictLines(f) {
   const all = f?.gate_verdicts ?? [];
   return !all.length ? [] : [...all.flatMap((x) => ['', `Its "${x.check}" check is red, and reads ${x.login}'s review of this head. That review in full:`, '', ...x.text.split(/\r?\n/).map((l) => `> ${l}`),
     ...(x.cut ? ['', `That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`] : [])]), '',
   'Work all it leaves open in this try, beside anything listed above: each P0, P1 and P2 finding, each deferral and each gap, whatever form it lists them in. Leave a finding it marks refuted or done. ' +
-    "A gap it tags PERSON'S CALL is the person's, and so is any gap where config §3 autopilot-judgement is not yes: change nothing for those."];
+    (f.gaps?.length || f.taken?.length || f.person_gaps?.length ? "A gap listed above is handled as said there, whether or not that review tags it PERSON'S CALL. Any other gap" : 'A gap') +
+    " it tags PERSON'S CALL is the person's, and so is any other gap where config §3 autopilot-judgement is not yes: change nothing for those."];
 }
 // The feedback try for what `review` ({ login, body }), the verdict at the head that the red check `check`
 // reads, leaves open: its body quoted, as externalTry quotes an outside reviewer's. `own`: desk posted it, so
