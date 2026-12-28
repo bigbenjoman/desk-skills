@@ -1,5 +1,6 @@
 // suite: DS-1515: a ticket's own open PR in conflict or red, recorded done on it whatever its queue state, and a P1's stuck PR on needs-you
 // layer: L1
+import { stopItems } from '../desk/bin/needs-you-unblock.mjs';
 import {
   decidePrStatus,
   statusOfView,
@@ -217,6 +218,18 @@ t('DS-1515 AC2 P0 and P1 are the two highest of §4 Priority: Jira\'s Highest an
   t('DS-1515 AC2 it says why no fix try goes, with no priority recorded',
     held, 'K-1 has its PR #901 DIRTY, in conflict with its base, since 2026-12-12T07:00Z, with no fix try under way, and the pass sends it none while the ticket is held; it has had no fix try. Fix the PR, or let K-1 go so the pass sends it a fix try');
   t('DS-1515 AC2 a done ticket on a recorded PR reads that PR\'s status, not a stale stuck_pr', stuckPrItems([batch([doneOn('K-3', 903, status(903), { stuck_pr: heldSt })])], () => ({ priority: 'P1' }), NOW, () => ORDER).length, 0);
+}
+{
+  // A draft the person put back and holds until another PR merges, in conflict for three hours, that the
+  // unblock pass stopped trying: neither item lists it while it waits. With no hold, or once it is over, both do.
+  const AT = since(4), hold = (state) => ({ pr: 910, repo: 'acme/web', n: 9, reason: 'web first', at: AT, seen: { for: AT, state, unread: null } });
+  const tried = { pr: 910, head: HEAD, holds: [], tried: [{ what: 'a fresh review', at: AT }], at: AT };
+  const both = (draft_hold) => {
+    const b = [batch([doneOn('Q-1', 910, stuck(dirty(910, { isDraft: true }), 3), { undraft: { call: 'held', pr: 910 }, unblock_stop: tried, ...(draft_hold ? { draft_hold } : {}) })])];
+    return [stuckPrItems(b, () => ({ priority: 'P1' }), NOW, () => ORDER).length, stopItems(b, () => new Set()).length];
+  };
+  t('DS-2019 AC1 a stuck draft held until another PR merges is no item of its own while it waits', both(hold('OPEN')), [0, 0]);
+  t('DS-2019 AC1 with no hold, or once that PR merged or closed, it is one', [both(null), both(hold('MERGED')), both(hold('CLOSED'))], [[1, 1], [1, 1], [1, 1]]);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
