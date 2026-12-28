@@ -182,14 +182,17 @@ const followedFrom = (now) => now - ((FOLLOWED_WEEKS + 1) * 7 + 1) * DAY_MS;
 // What had become of a ticket by `until`, the end of the time its admission at `at` is followed for: `holder`
 // is holderOf's for that admission and `merges` the ticket's. `finished` is done with no merge of its own on
 // record and no PR still open. The row says how it stands now, so what a later round or write replaced is asked
-// of the ledger (`stateBy`, ledgerOf's); where that does not say, the ticket reads open.
+// of the ledger (`stateBy`, ledgerOf's); where that does not say, a ticket sent round again reads open.
 function endOf({ t, own }, merges, at, until, stateBy) {
   if (merges.some((m) => m.at >= at && m.at < until)) return 'merged';
   const before = (x) => !(ms(x) >= until);
+  const written = before(t.archived_at ?? t.updated_at);
   if (!own || !before(t.requeued_at)) return stateBy(t.key, until) === 'failed' ? 'failed' : 'open';
   if (t.state === 'failed' && before(t.failed?.at)) return 'failed';
+  // Only a requeue clears a row's failure, so one recorded done since, a person having shipped it, still has it.
+  if (ms(t.failed?.at) < until && (stateBy(t.key, until) ?? (written ? t.state : 'failed')) === 'failed') return 'failed';
   if (t.state !== 'done' || onOpenPr(t) || merges.some((m) => m.at >= at)) return 'open';
-  return before(t.archived_at ?? t.updated_at) || stateBy(t.key, until) === 'done' ? 'finished' : 'open';
+  return written || stateBy(t.key, until) === 'done' ? 'finished' : 'open';
 }
 
 // Every shipment of repo `slug`'s `batches` in the EVIDENCE_KEEP_DAYS before `now`, as its per-ticket row

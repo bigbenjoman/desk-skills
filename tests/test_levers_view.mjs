@@ -1455,11 +1455,16 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
       'S-6': { added_at: at(10), state: 'failed', requeued_at: at(2), failed: { at: at(1) } },
       'S-7': { added_at: at(10), state: 'triaged', requeued_at: at(1), failed: null },
       'S-8': { added_at: at(10), state: 'failed', requeued_at: at(9), failed: { at: at(8) } },
+      'S-9': { ...shippedAs(609, 10), merged_at: at(1), merge: { pr: 609, at: at(1) }, state: 'done', updated_at: at(1), failed: { at: at(8) } },
+      'S-10': { added_at: at(10), state: 'done', updated_at: at(1), failed: { at: at(8) } },
+      'S-11': { added_at: at(10), state: 'done', updated_at: at(1), failed: { at: at(8) }, ...pr(611, 'OPEN') },
+      'S-12': { added_at: at(10), state: 'done', updated_at: at(5), failed: { at: at(8) } },
     });
     const ev = (d, key, type, data = {}) => ({ at: at(d), key, type, data });
     w(join(b.state, 'ledger', 'events.jsonl'), jsonl([
       ev(9, 'S-4', 'finished', { pr: null, fields: null }), ev(8, 'S-5', 'failed', { subtype: 'x' }), ev(8, 'S-6', 'legacy_set', { fields: { state: 'failed' } }),
       ev(7, 'S-5', 'pr_opened', { pr: 605, head_sha: 'abcdef1' }), ev(1, 'S-5', 'requeued'), ev(2, 'S-6', 'requeued'),
+      ev(8, 'S-9', 'failed', { subtype: 'x' }), ev(1, 'S-9', 'legacy_set', { fields: { state: 'done' } }), ev(8, 'S-11', 'failed', { subtype: 'x' }), ev(5, 'S-11', 'legacy_set', { fields: { state: 'done' } }),
     ].map((e, i) => ({ v: 1, seq: i + 1, id: `s${i}`, batch: null, by: 'test', ...e }))));
     const got = shippedRows(slug, [b], NOW, V.spendMemo(join(base, 'stood.json')));
     const end = (...keys) => j(keys.map((k) => got.followed.find((x) => x.key === k).end));
@@ -1467,6 +1472,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     t('DS-2037 AC1 one with no PR left to merge is finished, by the ledger where its row was written since', end('S-3', 'S-4'), '["finished","finished"]');
     t('DS-2037 AC1 a failure sent round again after its 7 days is still a failure, where the ledger holds it', end('S-5', 'S-6', 'S-7'), '["failed","failed","open"]');
     t('DS-2037 AC1 one sent round again within them that failed again is a failure', end('S-8'), '["failed"]');
+    t('DS-2037 AC1 a failure a person shipped or closed out after its 7 days is one, by the ledger or else its row', end('S-9', 'S-10'), '["failed","failed"]');
+    t('DS-2037 AC1 one recorded done within them is what it became', end('S-11', 'S-12'), '["open","finished"]');
   }
 
   // A second read takes each row from the cache and gives the same shipments.
