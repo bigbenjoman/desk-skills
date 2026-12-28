@@ -1094,6 +1094,7 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import * as PL from './pass/start-login.mjs';
+import { keptPark } from './pass/stuck-prs.mjs';
 import * as SH from './pass/sync-hold-run.mjs';
 import {
   claimCause,
@@ -3633,7 +3634,7 @@ PASS_CLOCK.mark('reconcile'); // -----------------------------------------------
 // The decision is pass/reconcile.mjs decideReconcile: the typed waits code settles each pass, under
 // config §3b "Reconcile typed waits" and a row per rule. Its reads and verbs are the handlers below.
 // What it remembers is <state>/reconcile.json, and every line it says is logged in reconcile.jsonl.
-// The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row.
+// The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row. With every row off it runs for a kept park question alone (keptPark).
 const RECONCILE_MODES = { ...ruleModes((id) => E.configValue(id)), ...settleModes((id) => E.configValue(id)) };
 const DEAD_ROOTS = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
 // The wait graph over every batch of every repo, this batch read as `q`: { graph, unread }.
@@ -3666,14 +3667,13 @@ const putOffsHere = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..
   return reg.ok ? [...reg.entries.values()].filter((e) => e.ticket && e.question && !e.claim).map((e) => ({ ticket: e.ticket, question: e.question, cause: e.cause ?? null, subject: e.subject ?? null, at: e.at ?? null, dir })) : [];
 });
 const stepPutOffs = (all) => all.filter((e) => String(e.ticket).startsWith('step:'));
-// The asks a session recorded (asks.mjs), read on the standing batch only, as pruneAsks reads them, with
-// the tickets a ticket in their `until` counts as finished by (holdThrough, its archive too).
-// An archive or asks file that cannot be read gives none this pass, and the report says so, as the ask sweep does.
+// The asks (asks.mjs, one kept from a cleared park as keptPark has it), read on the standing batch only, with the tickets a ticket in
+// their `until` counts as finished by (holdThrough, its archive too). An archive or asks file that cannot be read gives none this pass, and the report says so.
 const askSnapshot = () => {
   if (E.batchName() != null) return { asks: [], finished: new Set() };
   try {
     const tickets = { ...readArchive(QUEUE_FILE).tickets, ...queue().tickets };
-    return { asks: readAsks(STATE).map((a) => ({ ...a, dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
+    return { asks: readAsks(STATE).map((a) => ({ ...keptPark(a, (x, until) => DRY || addAsk(STATE, x.text, Date.now(), { until })), dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
   } catch (e) {
     report.failed.push(`reconcile ${KEYED_WAITS}: the asks were not read this pass (${lastLine(e.message)})`);
     return { asks: [], finished: new Set() };
@@ -3762,7 +3762,7 @@ const worktreeSnapshot = () => {
     .map((e) => ({ name: e.name, path: join(WORKTREES, e.name).replace(/\/+$/, ''), tracker: tracker(e.name) }));
   return { worktreeDirs, root: MAIN, owned: new Set(tickets.map((t) => t.key)), ownersUnread: unread.length > 0 };
 };
-if (anyRule(RECONCILE_MODES)) {
+if (anyRule(RECONCILE_MODES) || (E.batchName() == null && readAsks(STATE).some((a) => keptPark(a)?.always))) {
   const file = join(STATE, 'reconcile.json');
   const via = String(E.configValue('default-branch') ?? '').trim() || 'main';
   const revParse = (cwd, ref) => { const r = shOut('git', ['-C', cwd, 'rev-parse', '--verify', '-q', `${ref}^{commit}`]); return r.ok ? r.out.trim() : null; };
@@ -3778,7 +3778,7 @@ if (anyRule(RECONCILE_MODES)) {
         try { prs = openPrList().prs.filter((p) => p.baseRefName === DEFAULT_BRANCH && !p.isCrossRepository); } catch { prs = []; }
       }
       const putOffs = putOffsHere();
-      const keyed = RECONCILE_MODES[KEYED_WAITS] !== 'off' ? askSnapshot() : { asks: [], finished: new Set() };
+      const keyed = askSnapshot();
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, deadRoots: DEAD_ROOTS, ledger, passAt: PASS_AT,
         base: DEFAULT_BRANCH, ownerOf: (key) => ownedCause(key, null)?.who ?? null, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(putOffs), putOffs, putOffDir: STATE, ...keyed,
         prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT), ...worktreeSnapshot(),
@@ -8496,7 +8496,7 @@ runSteps({
     },
     // A ticket whose PR is not its own parks, and the steps after this one in the pass see it parked.
     park: (a) => { q('park', a.key, ...kindArgs(a), a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
-    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
+    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key, until: [`#${a.pr}`] }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
       const lost = (why) => UNREADS.note(a, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost, failed: lost });
