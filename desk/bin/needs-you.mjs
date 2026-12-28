@@ -400,7 +400,10 @@ import {
   readDecisions,
   repoCheckinTimes,
 } from './digest.mjs';
-import { BODY_REASON, draftWaits } from './draft-hold.mjs';
+import {
+  BODY_REASON,
+  draftWaits,
+} from './draft-hold.mjs';
 import {
   dragCells,
   evidenceRecord,
