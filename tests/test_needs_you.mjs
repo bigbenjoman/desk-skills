@@ -846,7 +846,7 @@ const says2016 = (k, pr, gap) => new RegExp(`^PR #${pr}'s code review is not cle
 t('DS-2016 AC3 beside a gap only the person settles, a ready PR\'s item links the review, says what desk cannot read and asks the gap', says2016('U-1', 4762, 'requirement gaps only you can settle: PERSON\'S CALL · AC2'), true);
 t('DS-2016 AC3 so does one whose gap only their comment accepts, and both take an answer', `${says2016('U-2', 4763, 'a requirement gap only you can accept: ')} ${['U-1', 'U-2'].map((k) => b2016[k]?.actions[0]?.[0]).join()}`, 'true answer,answer');
 t('DS-2016 AC4 inline comments GitHub did not give are said to be unfetched, with no worker sent', /The review's inline comments could not be fetched from GitHub, so desk sends no worker for what only they may list\. Read it on the PR, \S+\/pull\/4755, or wait; the next pass tries GitHub again\.$/.test(unfetched2016) && !/sends one review worker/.test(unfetched2016), true);
-t('DS-2016 AC4 so are a ready PR\'s, in the same words', DR2016.unreadableStuck({ slug: 'acme__widgets' }, stuck2016, null, 'PR #4754', UNFETCHED),
+t('DS-2016 AC4 so are a ready PR\'s, in the same words', DR2016.unreadableStuck({ slug: 'acme__u2016' }, stuck2016, null, 'PR #4754', UNFETCHED),
   `PR #4754's code review is not clean. ${/The review's inline comments .*$/.exec(unfetched2016)?.[0].replace('/4755', '/4754')}`);
 t('DS-2016 AC3 beside a gap only the person accepts, the item still says what could not be read, and how to accept it', /lists nothing desk can read for 4 P2, even after .*\/pull\/4756\..*The gap only you can accept: /.test((u2016['U-5'] ?? '').replace(/\n/g, ' ')), true);
 

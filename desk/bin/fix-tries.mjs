@@ -1962,9 +1962,10 @@ export function unreadableCall(t, review) {
   const unlisted = relistedAt(t, review?.head) ? unlistedIn(review) : null;
   return unlisted && { call: 'stuck', act: 'settle', why: `${UNREADABLE}${unlisted}` };
 }
-// The stuck call for a ready PR's review counting a P0 or P1 its body does not list, where GitHub did not
-// give the inline comments that may (review.comments null): nothing is known to be unlisted, so no worker is
-// sent. The next pass reads them again, and the record goes once they are read. null for any other review.
+// The stuck call for a review counting a P0 or P1 its body does not list, on a ready PR or one whose fix
+// tries are spent (reviewFix), where GitHub did not give the inline comments that may (review.comments
+// null): nothing is known to be unlisted, so no worker is sent. The next pass reads them again, and the
+// record goes once they are read. null for any other review.
 export const UNFETCHED = 'its review\'s inline comments could not be fetched from GitHub, so no worker is sent for what only they may list';
 export function unfetchedCall(review) {
   const v = review?.verdict;
@@ -2050,7 +2051,8 @@ export function reviewFix(t, review, opts = {}) {
   // worker is sent to findings it cannot read.
   const unreadable = () => (opts.relist === false || pulled ? null : unreadableCall(t, review));
   if ((!budget && room <= 0) || blind || pulled) {
-    const unread = unreadable();
+    // With nothing in its body to name and its inline comments not given, no diagnosis worker goes either.
+    const unread = unreadable() ?? (pulled || openFindings(review.body, sevs).length ? null : unfetchedCall(review));
     if (unread) return unread;
     // The review at this head is the last try's own, so its findings and gaps say what is still open.
     // Only the body's, unless the ticket has disputes or rulings: judgeDisputes matches those against
