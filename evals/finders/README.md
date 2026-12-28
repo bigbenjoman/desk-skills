@@ -46,11 +46,10 @@ node ~/.claude/desk/bin/finder-set.mjs --out evals/finders/<set>.json [--prs 200
 ```
 
 A PR is flagged where a review confirmed every P0 and P1 it counts, each at a line its reviewed commit
-holds. A finding's `title` is what the review says of it on the line that opens with its `file:line`. As
-many PRs whose reviews found none are taken as clean. A PR whose commits are not in the checkout, or
-whose findings cannot be placed or have no such line, is left out and named in the output and in the file's
-`left_out`. `known` is what desk confirmed at the time, not every bug there was. The pass rule written
-is the example above.
+holds. A finding's `title` is what the review says of it. As many PRs whose reviews found none are taken
+as clean. A PR whose commits are not in the checkout, or whose findings cannot be placed or are not
+described, is left out and named in the output and in the file's `left_out`. `known` is what desk
+confirmed at the time, not every bug there was. The pass rule written is the example above.
 
 `desk-skills.json` is this repo's set, from its 200 newest merged PRs on 2026-12-28: 24 with a known P0
 or P1 and 24 clean. The repo had no `review-misses.jsonl`, so its misses slice is empty.

@@ -78,6 +78,7 @@ import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, provi
 import { EFFORTS, skillsDir } from './desk-env.mjs';
 import { credentialDenies } from './worker-endpoint.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
+import { plural } from './page-words.mjs';
 import { wilson } from './quantile.mjs';
 import { lastResult, resultTokens } from './worker-cost.mjs';
 
@@ -362,7 +363,6 @@ function pairFigures(pair, prs, results) {
   });
   return { done, unfinished: prs.length - done.length, known: seatScore(done, results[pair[0].label]).known, sides };
 }
-const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 // What a finished run's own FILES READ line (seat-answer.mjs filesRead) says of `file`.
 const readOf = (run, file) => (run.read?.files.includes(file) ? 'read' : run.read?.exact ? 'not read' : 'unknown');
@@ -383,8 +383,8 @@ function readingSection(figures) {
     'Each seat ran twice on each PR, the same but for one paragraph the shorter version adds:', '', `> ${READ_LESS}`, '',
     'The seed drew which version went first on each PR. This compares the two and claims no saving.', '',
     ...figures.flatMap((f) => [`### ${f.seat}`, '',
-      `${count(f.pairs, 'finished pair')}, ${f.flagged} with a known P0 or P1. ${count(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
-      ...(f.pairs < MIN_PAIRS ? [`**Too few to judge**: ${count(f.pairs, 'finished pair')}, and a seat needs ${MIN_PAIRS}.`, ''] : []),
+      `${plural(f.pairs, 'finished pair')}, ${f.flagged} with a known P0 or P1. ${plural(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
+      ...(f.pairs < MIN_PAIRS ? [`**Too few to judge**: ${plural(f.pairs, 'finished pair')}, and a seat needs ${MIN_PAIRS}.`, ''] : []),
       '| Version | Known P0/P1 found | Refuted findings | New confirmed findings | Cache writes (tokens) | Cost | Refuter cost |', '|---|---|---|---|---|---|---|',
       ...['current', 'shorter'].map((v) => `| ${v} | ${f[v].found}/${f.known} | ${f[v].refuted} | ${f[v].confirmed} | ${f[v].cacheWrites ?? 'not reported'} | $${f[v].cost.toFixed(2)} | $${f[v].refuterCost.toFixed(2)} |`), '',
       'Known P0s and P1s the shorter version missed:', '',
@@ -402,8 +402,8 @@ function modelFigures([opus, sonnet], prs, results) {
   const hits = (s, p) => results[s.label][p.id].hits;
   const judged = done.filter((p) => hits(opus, p).length).length;
   const missed = done.flatMap((p) => p.known.filter((k) => hits(opus, p).includes(k.id) && !hits(sonnet, p).includes(k.id)).map((k) => ({ pr: p.id, ...k })));
-  const why = [...(judged < MIN_PAIRS ? [`too few to judge: Opus confirmed a known bug in ${count(judged, 'finished pair')}, and a reviewer needs ${MIN_PAIRS}`] : []),
-    ...(missed.length ? [`Sonnet alone missed ${count(missed.length, 'known bug')}`] : [])];
+  const why = [...(judged < MIN_PAIRS ? [`too few to judge: Opus confirmed a known bug in ${plural(judged, 'finished pair')}, and a reviewer needs ${MIN_PAIRS}`] : []),
+    ...(missed.length ? [`Sonnet alone missed ${plural(missed.length, 'known bug')}`] : [])];
   return { seat: opus.seat, effort: opus.effort, version: opus.version, refuter: ranOn([opus, sonnet].flatMap((s) => Object.values(results[s.label])), 'refuterRan'),
     pairs: done.length, unfinished, known, judged, missed, passed: !why.length, why,
     opus: { ran: ranOn(results[opus.label]), ...sides[0] }, sonnet: { ran: ranOn(results[sonnet.label]), ...sides[1] } };
@@ -414,7 +414,7 @@ function modelsSection(figures) {
     `Each reviewer ran on each PR once on Opus and once on Sonnet, with the same brief, instructions, effort and refuter; the seed drew which went first. A reviewer passes where Opus confirmed a known P0 or P1 in at least ${MIN_PAIRS} finished pairs and Sonnet missed none that Opus confirmed. Each is judged alone, and not by the pass rule above.`, '',
     ...figures.flatMap((f) => [`### ${f.seat}: ${f.passed ? 'passed' : 'not passed'}`, '',
       ...(f.why.length ? [`Not passed: ${f.why.join('; ')}.`, ''] : []),
-      `${count(f.pairs, 'finished pair')}, ${f.judged} in which Opus confirmed a known P0 or P1. ${count(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
+      `${plural(f.pairs, 'finished pair')}, ${f.judged} in which Opus confirmed a known P0 or P1. ${plural(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
       `Effort ${f.effort} · instructions ${f.version} · refuter ${f.refuter}.`, '',
       '| Model | Known P0/P1 confirmed | New confirmed findings | Rejected findings | Cost | Refuter cost |', '|---|---|---|---|---|---|',
       ...['opus', 'sonnet'].map((m) => `| ${cell(f[m].ran)} | ${f[m].found}/${f.known} | ${f[m].confirmed} | ${f[m].refuted} | $${f[m].cost.toFixed(2)} | $${f[m].refuterCost.toFixed(2)} |`), '',

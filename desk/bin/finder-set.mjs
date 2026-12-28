@@ -25,7 +25,7 @@ import { basename } from 'node:path';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { SEVERE, git as gitIn } from './finder-eval.mjs';
-import { firstAt, reviewChecks } from './fix-tries.mjs';
+import { firstAt, reviewChecks, reviewFindings } from './fix-tries.mjs';
 import { loginIn } from './gate.mjs';
 import { readMisses } from './review-misses.mjs';
 import { parseVerdict } from './undraft.mjs';
@@ -68,12 +68,11 @@ function placeOf(text, head, git) {
   return blob.status === 0 && line >= 1 && line <= blob.stdout.replace(/\n$/, '').split('\n').length ? { file, line } : null;
 }
 
-// What a review's body says of its `n`th finding at `where`: the rest of the line that opens with that place;
-// '' where no line does.
-function claimAt(body, where, n) {
-  const at = firstAt(where);
-  const line = String(body).split(/\r?\n/).filter((l) => !l.startsWith('<!--') && firstAt(l) === at)[n] ?? '';
-  return line.slice(line.indexOf(at) + at.length).replace(/^(?:-\d+)?`?[\s*:·—-]*/, '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+// What a review says of one of its findings (reviewFindings), without its severity, place and markup; '' where
+// it gives only those.
+function claimOf({ text, claim }) {
+  const at = firstAt(text), tidy = (s) => s.replace(/^(?:-\d+)?`?[\s*:·—-]*/, '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+  return tidy(text.slice(text.indexOf(at) + at.length)) || tidy(claim ?? '');
 }
 
 // One review's P0s and P1s as `known` entries, from its checks line. Throws, saying why, unless every one is
@@ -83,10 +82,14 @@ function knownOf({ verdict, body }, head, git) {
   const found = (reviewChecks(body) ?? []).filter((c) => SEVERE.includes(c.severity));
   const listed = SEVERE.map((s) => found.filter((c) => c.severity === s).length).join(' and '), counted = `${verdict.p0} and ${verdict.p1}`;
   if (listed !== counted) throw new Error(`its review counts ${counted} P0s and P1s, and its checks line lists ${listed}`);
+  const said = reviewFindings(body, SEVERE);
   return found.map((c, i) => {
     const at = placeOf(c.where ?? '', head, git);
     if (!at) throw new Error(`its review's finding at ${c.where} is at no line of ${head}`);
-    const title = claimAt(body, c.where, found.slice(0, i).filter((x) => x.where === c.where).length);
+    // Findings of one severity at one place are told apart by their order.
+    const nth = found.slice(0, i).filter((x) => x.severity === c.severity && x.where === c.where).length;
+    const mine = said.filter((f) => f.sev === c.severity && firstAt(f.text) === firstAt(c.where))[nth];
+    const title = mine ? claimOf(mine) : '';
     if (!title) throw new Error(`its review does not say what its finding at ${c.where} is`);
     return { id: `k${i + 1}`, severity: c.severity, ...at, title };
   });

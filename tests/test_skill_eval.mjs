@@ -557,7 +557,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const reviewSkill = join(dirname(SCRIPT), '..', '..', 'skills', 'desk-review');
   t('DS-2041 AC8 no live review instruction holds the shorter version', ['SKILL.md', ...readdirSync(join(reviewSkill, 'references')).map((f) => join('references', f))].some((f) => readFileSync(join(reviewSkill, f), 'utf8').replace(/[\s>]+/g, ' ').includes('only to prove or disprove a specific claim')), false);
 
-  // ---- DS-2063: the simplicity and tests reviewers, each on Opus and on Sonnet
+  // ---- the simplicity and tests reviewers, each on Opus and on Sonnet
   writeFileSync(join(home, '.claude', 'agents', 'mira-playwright-expert.md'), readFileSync(join(dirname(SCRIPT), '..', '..', 'agents', 'mira-playwright-expert.md')));
   const pairPr = (title, i = 0) => ({ id: `${title.replace(' ', '-')}-${i}`, title, base, head: prs[0].head, known });
   const REVIEWERS = ['--seat', 'simplicity=opus', '--seat', 'mira-playwright-expert=opus'];
@@ -636,9 +636,9 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const review = (sha, { p0 = 0, p1 = 0, unrefuted = 0, items = [], login = 'me', said = true } = {}) => ({ author: { login }, body: [
     '<!-- desk-review:local -->', `<!-- desk-review:verdict v=1 sha=${sha} p0=${p0} p1=${p1} p2=0 deferred=0 gaps=0 unrefuted=${unrefuted} partial=0 vendor=codex-cross round=1 -->`,
     ...(items.length ? [`<!-- desk-review:checks v=1 findings=${items.length} items=${JSON.stringify(items.map(([severity, where], i) => ({ id: `F${i}`, where, severity, semantic: true })))} -->`] : []),
-    ...(said ? items.map(([severity, where], i) => `- **\`${where}\`: \`f()\` breaks, ${severity} number ${i + 1}.** It should not.`) : [])].join('\n') });
+    ...(said ? items.map(([severity, where], i) => `- **${severity}** **\`${where}\`: \`f()\` breaks, ${severity} number ${i + 1}.** It should not.`) : [])].join('\n') });
   const one = [['P0', 'f1.js:3']];
-  const m1 = merged(1, '<!-- desk-pr: body -->\nWhat it does.\n\nThe last review is clean.\n\n### Changes\n- x', (s) => [review(s, { p0: 9, login: 'stranger' }), review(s, { p0: 1, p1: 2, items: [['P0', 'f1.js:3'], ['P1', 'app/(shop)/page.js:30'], ['P2', 'a.js:1'], ['P1', 'app/(shop)/page.js:30']] })]);
+  const m1 = merged(1, '<!-- desk-pr: body -->\nWhat it does.\n\nThe last review is clean.\n\n### Changes\n- x', (s) => [review(s, { p0: 9, login: 'stranger' }), review(s, { p0: 1, p1: 2, items: [['P2', 'f1.js:3'], ['P0', 'f1.js:3'], ['P1', 'app/(shop)/page.js:30'], ['P1', 'app/(shop)/page.js:30']] })]);
   const m2 = merged(2, 'b', () => [review(GONE, { p0: 1, items: one })]);
   const m3 = merged(3, 'Clean.', (s) => [review(s)]);
   const m4 = merged(4, 'b', (s) => [review(s, { p0: 1, unrefuted: 1, items: [['P0', 'f4.js:1']] })]);
@@ -666,7 +666,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   tj('DS-2041 AC1 from one read of the merged PRs', read(join(F, 'gh.jsonl')).map((a) => [a[0], a[1], a[a.indexOf('--limit') + 1]]), [['pr', 'list', '9']]);
   const set = existsSync(built) ? loadEvalFile(built) : { prs: [], rule: null };
   tj('DS-2041 AC1 a flagged PR carries its confirmed P0s and P1s, with its reviewed head and base in full', set.prs[0], { id: 'pr-1', pr: 1, title: 'title 1', description: 'What it does.', base: m1.from, head: m1.reviewed,
-    known: [{ id: 'k1', severity: 'P0', file: 'f1.js', line: 3, title: '`f()` breaks, P0 number 1. It should not.' }, { id: 'k2', severity: 'P1', file: 'app/(shop)/page.js', line: 30, title: '`f()` breaks, P1 number 2. It should not.' },
+    known: [{ id: 'k1', severity: 'P0', file: 'f1.js', line: 3, title: '`f()` breaks, P0 number 2. It should not.' }, { id: 'k2', severity: 'P1', file: 'app/(shop)/page.js', line: 30, title: '`f()` breaks, P1 number 3. It should not.' },
       { id: 'k3', severity: 'P1', file: 'app/(shop)/page.js', line: 30, title: '`f()` breaks, P1 number 4. It should not.' }] });
   tj('DS-2041 AC1 with a clean PR beside it, and a missed finding whose severity and line are confirmed in the misses slice', set.prs.slice(1).map((p) => [p.id, p.slice ?? null, p.base, p.head, p.known]),
     [['pr-3', null, m3.from, m3.reviewed, []], ['pr-6-miss', 'misses', m6.from, m6.reviewed, [{ id: 'm1', severity: 'P1', file: 'f6.js', line: 2, title: 'f6.js:2 **P1** a missed bug' }]]]);
