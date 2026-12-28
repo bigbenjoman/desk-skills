@@ -5,8 +5,9 @@
 //
 //   node models-routes.mjs build    build them now; exit 1 where a list could not be read
 //   node models-routes.mjs run      the day's reads for the supervisor, once a local day on this computer: the build, then
-//                                   Artificial Analysis's free feed (models-general.mjs), each whatever came of the other.
-//                                   It says what came of both, a failure included, and prints nothing once the day's
+//                                   Artificial Analysis's free feed (models-general.mjs) and Arena's coding board
+//                                   (models-arena.mjs), each whatever came of the others. It says what came of each, a
+//                                   failure and each name on the board with no match included, and prints nothing once the day's
 //                                   have gone, or while this computer holds no Models data
 //
 // A Claude login is asked by the CLI's initialize request (model-list.mjs), a Codex one by the catalog codex keeps in
@@ -33,12 +34,14 @@ import { isMain } from './is-main.mjs';
 import { GO, KIND_LABEL, PROVIDER_OF, checkLogin, loginEnv, loginUnusable, numbered, readGoList, readKey, readSubscriptions, subscriptionPools, tilde } from './logins.mjs';
 import { localDay } from './machine.mjs';
 import { modelRows } from './model-list.mjs';
+import { ARENA, matchBoard } from './models-arena.mjs';
 import { idFrom } from './models-benchmarks.mjs';
-import { MAX_BYTES, refresh } from './models-catalogue.mjs';
+import { MAX_BYTES, readCatalogue, refresh } from './models-catalogue.mjs';
 import { isFable, iso, over } from './models-common.mjs';
 import { GENERAL } from './models-general.mjs';
-import { ownersHere, routesDue, routesStamp, sessionOwner } from './models-owner.mjs';
-import { BUILT_SOURCE, accountHash, amend, keyOf } from './models-store.mjs';
+import { ownerHere, ownersHere, routesDue, routesStamp, sessionOwner } from './models-owner.mjs';
+import { dayText } from './models-scores.mjs';
+import { BUILT_SOURCE, accountHash, amend, keyOf, readModels } from './models-store.mjs';
 import { same } from './queue-store.mjs';
 import { subscriptionOwners } from './subscription-owners.mjs';
 
@@ -217,18 +220,31 @@ export async function buildRoutes({ env = process.env, now = Date.now() } = {}) 
 }
 
 // ---- once a day ----------------------------------------------------------------------------------------------
-// What a read of the free feed came to, in one line.
-function feedLine({ status, coverage, added, why, code, retry_at }) {
-  if (coverage) return `Artificial Analysis: ${coverage.kept} models read, ${added} new${coverage.quarantined ? `, ${coverage.quarantined} left out as not sound` : ''}`;
-  if (status === 'superseded') return 'Artificial Analysis: another read finished first, and its copy is in force';
-  if (status === 'waiting') return `Artificial Analysis: not read, as it takes no more requests before ${retry_at}`;
-  return `Artificial Analysis: not read: ${why ?? code}. The last good copy stays in force${retry_at ? `, and nothing is sent before ${retry_at}` : ''}`;
+const generalLines = ({ coverage, added }) => [`${coverage.kept} models read, ${added} new${coverage.quarantined ? `, ${coverage.quarantined} left out as not sound` : ''}`];
+// The board as now kept, with each name on it that is no model of the snapshot's or of Artificial Analysis's list.
+function arenaLines({ coverage }, owner) {
+  const feeds = readCatalogue(owner), rowsOf = (id) => feeds.find((f) => f.id === id)?.rows ?? [], rows = rowsOf(ARENA);
+  const { unmatched } = matchBoard(rows, readModels(owner).models, rowsOf(GENERAL));
+  return [`${coverage.kept} coding scores read, from its board of ${dayText(rows[0].board_at)}`, ...(unmatched.length ? [`  not matched to any of Desk's models: ${unmatched.join(', ')}`] : [])];
 }
-// Reads the feed for the owner this computer reads for.  -> [line], none where that is not known
-async function readFeed(opts) {
-  const { owner } = sessionOwner();
-  if (!owner || !ownersHere().includes(owner)) return [];
-  try { return [feedLine(await refresh(owner, GENERAL, opts))]; } catch (e) { return [`Artificial Analysis: not read: ${e.message}`]; }
+// What a read of feed `name` came to: the lines `read` gives of one that came back, else why it did not.
+function feedLines(name, got, read) {
+  const { status, coverage, why, code, retry_at } = got;
+  if (coverage) { const [first, ...rest] = read(got); return [`${name}: ${first}`, ...rest]; }
+  if (status === 'superseded') return [`${name}: another read finished first, and its copy is in force`];
+  if (status === 'waiting') return [`${name}: not read, as it takes no more requests before ${retry_at}`];
+  return [`${name}: not read: ${why ?? code}. The last good copy stays in force${retry_at ? `, and nothing is sent before ${retry_at}` : ''}`];
+}
+// Reads each feed for the owner this computer reads for, Artificial Analysis's first, as the board is matched to its
+// list.  -> [line], none where that owner is not known
+async function readFeeds(opts) {
+  const owner = ownerHere();
+  if (!owner) return [];
+  const lines = [];
+  for (const [id, name, read] of [[GENERAL, 'Artificial Analysis', generalLines], [ARENA, 'Arena', (got) => arenaLines(got, owner)]]) {
+    try { lines.push(...feedLines(name, await refresh(owner, id, opts), read)); } catch (e) { lines.push(`${name}: not read: ${e.message}`); }
+  }
+  return lines;
 }
 
 // The day is taken before the reads, so ones cut off or refused wait for the next day instead of being tried on every
@@ -242,7 +258,7 @@ export async function buildOnce({ day = localDay(), feed = {}, ...opts } = {}) {
     if (!routesDue(day)) return null;
     writeJsonAtomic(routesStamp(), { day, at: new Date().toISOString() });
     const built = await buildRoutes(opts).catch((e) => ({ rev: null, lines: [`failed: the routes were not built: ${e.message}`] }));
-    return { rev: built.rev, lines: [...built.lines, ...await readFeed(feed)] };
+    return { rev: built.rev, lines: [...built.lines, ...await readFeeds(feed)] };
   } finally { unlockFile(lock); }
 }
 

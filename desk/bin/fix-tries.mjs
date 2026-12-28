@@ -1010,7 +1010,7 @@ export const heldSpell = (spells) => (Array.isArray(spells) && spells.at(-1)?.to
 // of every finding together, so a loop where every fix makes a new finding still ends.
 export const REVIEW_TRIES_CEILING = 4;
 const isReviewTry = (x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'review';
-const quoted = (x) => Boolean(x.findings?.length || x.gaps?.length || x.taken?.length);
+export const quoted = (x) => Boolean(x.findings?.length || x.gaps?.length || x.taken?.length);
 const reviewTriesMade = (done) => (done ?? []).filter(isReviewTry).length;
 // The review fix tries left: below the ceiling, and FIX_TRIES_MAX over the tries that quoted nothing.
 function reviewTriesLeft(done) {
@@ -1054,6 +1054,44 @@ function itemTries(done, items, head, budget = false, upheldBy = () => false) {
 // ticket `t` (dispute-judge.mjs) on that try's own dispute, at its head, of the same finding.
 const upheldDispute = (t) => (y, x) => (t?.rulings ?? []).some((r) => r?.outcome === 'uphold'
   && r.dispute?.try === y.try && r.dispute?.head === y.head && sameItem({ text: String(r.finding ?? '') }, x));
+
+// ---- a second review fix in the same file --------------------------------------
+// Where a PR's second review fix of the pass's own and the one before it both quote a P0 or P1 in one
+// file, its brief quotes both and asks for the cause they share (sharedCauseBrief), under config §3b
+// "Shared cause in a second repair" (SHARED_CAUSE; anything but `off` is on). shared-cause-replay.mjs
+// reads past tickets by the same rule.
+export const SHARED_CAUSE = 'fix-shared-cause';
+export const sharedCauseOn = (raw) => String(raw ?? '').trim().toLowerCase() !== 'off';
+// The file a finding names first, or null.
+export const findingFile = (f) => firstAt(String(f?.text ?? ''))?.replace(/:\d+$/, '').replace(/^\.\//, '') ?? null;
+// The first two of `done` that are review fixes of the pass's own, none withdrawn, given back or sent by
+// the person: { before, now }, or null with fewer.
+export function secondReview(done) {
+  const [before, now] = (done ?? []).filter((x) => isReviewTry(x) && !byPerson(x));
+  return now ? { before, now } : null;
+}
+// Each file both tries of a secondReview quote a P0 or P1 in: [{ file, before: [finding], now: [finding] }].
+export function sharedFiles({ before, now }) {
+  const inFile = (x, file) => (trySnapshot(x).findings ?? []).filter((f) => findingFile(f) === file);
+  const files = [...new Set((trySnapshot(now).findings ?? []).map(findingFile).filter(Boolean))];
+  return files.map((file) => ({ file, before: inFile(before, file), now: inFile(now, file) })).filter((x) => x.before.length);
+}
+// The section ticket `t`'s fix brief carries where its try is such a second review fix, as lines, else [].
+// Its last review fix is read from `fix_tries`, which may hold the try itself already.
+export function sharedCauseBrief(t) {
+  const f = t?.fix;
+  const pair = f?.kind === 'review' ? secondReview([...otherTries(t, f), f]) : null;
+  const shared = pair?.now === f ? sharedFiles(pair) : [];
+  if (!shared.length) return [];
+  const quote = (who, xs) => xs.map((x) => `- ${who}: ${x.sev}: ${x.text}${!plain(x.text) && x.claim ? ` ${x.claim}` : ''}`);
+  return ['### The last repair was in the same file', '',
+    `The review repair before this one was sent for a P0 or P1 in ${shared.map((x) => `\`${x.file}\``).join(', ')} too. Both, by file:`, '',
+    ...shared.flatMap((x) => [`\`${x.file}\`:`, '', ...quote('last repair', x.before), ...quote('this repair', x.now), '']),
+    'Before you change code, read both and answer:', '',
+    '1. Do they share a cause?', '2. Where else does that cause occur: in that file, in what calls it, and in the rest of this PR\'s change?', '3. What test would cover it?', '',
+    'Where they share one, fix the cause and every case of it you found, not only the lines quoted, and add that test. Where they do not, fix each finding on its own. Put the three answers in your commit message.', ''];
+}
+
 // The tries that count, by kind in the order first made, as `1 conflict, 1 rereview, 1 review`.
 function triesByKind(done) {
   const n = new Map();
@@ -1075,7 +1113,7 @@ function triesByKind(done) {
 // a try at `now`'s own head always counts. CONFLICT_REPAIRS_MAX bounds every try, worked or not.
 const CONFLICT_REPAIRS_MAX = 5;
 const conflictTry = (base, files, draft, at) => ({ kind: 'conflict', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft ' : ''}conflicts with ${base}`, base, files: files ?? null, ...(at ?? {}) });
-const conflictTries = (done) => (done ?? []).filter((x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'conflict');
+export const conflictTries = (done) => (done ?? []).filter((x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'conflict');
 const readsBase = (x) => !!(x?.base_sha && x.merge_base);
 const laterThan = (a, b) => Number.isFinite(Date.parse(a)) && Number.isFinite(Date.parse(b)) && Date.parse(a) > Date.parse(b);
 const repairWorked = (x, next) => {
@@ -1178,7 +1216,8 @@ const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), wh
 // t: the queue ticket. s: its pr_status. ctx: { repo, base, required, advisory, stateChecks (§4 State
 // checks, parsed: never sent to a fix worker nor waited on for reruns), operator, builds and
 // premerge (§4 Checks workers can't fix, Check builds and Pre-merge steps, parsed), steps(check) ->
-// the step names its run failed at, reruns(name) -> reruns tried at s.head, cooledDown (the last rerun
+// the step names its run failed at, reruns(name) -> reruns tried at s.head, rerunSkipped(name) -> its second
+// rerun was skipped there, cooledDown (the last rerun
 // has had its gap to report), rerunsRun (false: no merge driver the grant covers runs, nor a supervisor
 // to start one, or §3 ci-rerun is not yes, so nothing reruns a red check and no try waits for reruns), waived(names) -> the driver merges past these as known flaky checks,
 // conflictFiles() -> [file] | null, baseRead (failure-class.mjs baseSplit's reads, which the pass
@@ -1287,7 +1326,9 @@ export function fixCall(t, s, ctx) {
     };
     // Nor on a red the driver found no rerun can change, which it never reruns (noRerunAt).
     const fixedRed = mine.length > 0 && mine.every((f) => noRerunAt(t, s.head).has(f.name));
-    if (!fixedRed && !releasedIn(t, s.head, base) && ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
+    // A check whose second rerun was skipped at this head (ctx.rerunSkipped, second-rerun.mjs) has none left.
+    const rerunLeft = (f) => !ctx.rerunSkipped?.(f.name) && (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX;
+    if (!fixedRed && !releasedIn(t, s.head, base) && ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some(rerunLeft))) {
       const c = setupRerun(mine);
       if (!noTryLeft) return c ? { call: 'wait', setup: true, why: c.why } : null;
       waiting = true;
@@ -1302,6 +1343,7 @@ export function fixCall(t, s, ctx) {
     const sync = redSync(t, s, ctx, base?.mine ?? mine);
     if (sync) return waiting && sync.call === 'requeue' ? settling(s.head) : withRecord(sync, base?.record);
     fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base, s.checks, ctx);
+    if (mine.some((f) => ctx.rerunSkipped?.(f.name))) fix = { ...fix, rerun_skipped: true };
     if (fixedRed) {
       const lines = withLines(base?.mine ?? mine, s.checks).flatMap((f) => f.lines.map((line) => ({ name: f.name, line })));
       fix = { ...fix, no_rerun: true, ...(lines.length ? { lines } : {}) };
@@ -1384,7 +1426,7 @@ const completedOf = (x) => Date.parse(x?.completed ?? x?.completedAt ?? '');
 const RESULT_LINE = /^[^:]{1,80}:\s*(?:failure|failed|cancelled|timed_out|action_required|startup_failure)\.?$/i;
 const RECOVERED_LINE = /\bflaked\b|\bthen passed\b|\bpassed (?:its|on) (?:retry|re-?run)\b/i;
 // A line that only reports: a job's or a step's result, or something that failed and then passed its retry.
-const reportsOnly = (l) => RESULT_LINE.test(String(l).trim()) || RECOVERED_LINE.test(String(l));
+export const reportsOnly = (l) => RESULT_LINE.test(String(l).trim()) || RECOVERED_LINE.test(String(l));
 export function outageSource(c, checks) {
   if (c?.runId == null) return c;
   const start = startedOf(c);
@@ -3463,13 +3505,14 @@ export function fixItems(f) {
   };
 }
 
-// The fix worker's briefing section, while its try is open. `review` as reviewStep reads it.
-export function fixBrief(t, review = null) {
+// The fix worker's briefing section, while its try is open. `review` as reviewStep reads it, and
+// `sharedCause` whether a second review fix in one file is asked for the shared cause (sharedCauseOn).
+export function fixBrief(t, review = null, { sharedCause = false } = {}) {
   const f = t.fix;
   if (!f || f.finished) return '';
   // The ticket's own worker was interrupted mid-try, leaving these uncommitted (busyWorktree).
   if (f.left_dirty?.length && !t.left_dirty_said) {
-    const rest = fixBrief({ ...t, left_dirty_said: true }, review);
+    const rest = fixBrief({ ...t, left_dirty_said: true }, review, { sharedCause });
     return [`## Your interrupted worker's changes`, '',
       'Your worktree holds uncommitted changes the worker before you left when it was interrupted:', '',
       ...f.left_dirty.slice(0, 20).map((x) => `- ${x}`), ...(f.left_dirty.length > 20 ? [`- and ${f.left_dirty.length - 20} more (git status)`] : []), '',
@@ -3629,6 +3672,7 @@ export function fixBrief(t, review = null) {
       lines.push(DISPUTE_LINE, '');
     }
     if (f.upheld?.length) lines.push(...upheldLines(f.upheld), '');
+    if (sharedCause) lines.push(...sharedCauseBrief(t));
     if (f.gaps?.length) {
       lines.push('Close each requirement gap it lists. Config §3 autopilot-judgement is yes, so an engineering call a gap needs is yours to make: change the code so the criterion holds, or, where the code should stand as it is, say why. ' +
         'Log each call with an AUTOPILOT_DECISION line, list it under Decisions taken in the PR body (desk-pr), and comment it on the ticket (worker contract Stage 8). ' +
@@ -3655,7 +3699,7 @@ export function fixBrief(t, review = null) {
   } else {
     lines.push(f.draft
       ? `Your PR #${f.pr} is a draft on this branch, and these checks are red at ${String(f.head).slice(0, 12)}, so it cannot leave draft:`
-      : `Your PR #${f.pr} is open and out of draft on this branch, and these checks are ${f.no_rerun ? `red at ${String(f.head).slice(0, 12)} on a check of your branch against its base, which no rerun changes` : `still red at ${String(f.head).slice(0, 12)} after the merge driver's two reruns`}:`, '');
+      : `Your PR #${f.pr} is open and out of draft on this branch, and these checks are ${f.no_rerun ? `red at ${String(f.head).slice(0, 12)} on a check of your branch against its base, which no rerun changes` : `still red at ${String(f.head).slice(0, 12)} after ${f.rerun_skipped ? "the merge driver's rerun, which failed the same way as the first run, so it made no second" : "the merge driver's two reruns"}`}:`, '');
     const listed = (c) => (c.required === true ? ' (in §4 Required checks)'
       : c.extra ? ' (in §4 Merge extra checks)'
       : c.required === false ? ' (not in §4 Required checks: it holds the PR only because §4 Advisory checks does not name it either. If your fix try does not clear it, it goes to the person as a config question rather than to another try)' : '');

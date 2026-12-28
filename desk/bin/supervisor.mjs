@@ -189,6 +189,7 @@ import {
 import { checkCond } from './clears-when.mjs';
 import { checkDue, deferCheck, nextCheck, readCheck, writeCheck } from './capacity-check.mjs';
 import { goRetryAt } from './go-usage.mjs';
+import { covers, readApprovals } from './housekeeping.mjs';
 import { decisionsPath } from './next-activity.mjs';
 import { appendMetrics, killedLine, lastJsonLine } from './pass-metrics.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -583,19 +584,25 @@ function toMerge(q) {
 const lightWaiting = (state) => {
   try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
 };
-const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
-  || !sweptByTickets(standing ? null : 'named', q) ? []
-  : q.ticketless_prs.filter((p) => p?.pr != null && prOpen(p.pr)).map((p) => `#${p.pr}`));
-// Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
-// with a desk PR no ticket owns to merge, or §4 Dependabot merge or the untended rule admitting a bump, since only the
+// Short of §3's own grant, only desk's housekeeping PRs the person approved at the head recorded and into this base (housekeeping.mjs).
+const ticketlessToMerge = (q, standing = !E.batchName()) => {
+  const { by } = E.mergeGrant(q);
+  if (!by || !Array.isArray(q.ticketless_prs) || !sweptByTickets(standing ? null : 'named', q)) return [];
+  let approved = {};
+  if (by !== 'config') try { approved = readApprovals(E.repoStateOf(E.stateDir())); } catch { return []; }
+  return q.ticketless_prs.filter((p) => p?.pr != null && (by === 'config' || covers(approved, p.pr, p.head, q.base ?? E.defaultBranch()).ok) && prOpen(p.pr)).map((p) => `#${p.pr}`);
+};
+// Whether the standing batch wants the driver whatever its tickets: handed over, with a desk PR no ticket
+// owns to merge (ticketlessToMerge), or, under §3's own grant, §4 Dependabot merge or the untended rule admitting a bump, since only the
 // standing batch's loop lists Dependabot PRs (merge-driver.sh dependabot_prs). Read every tick, as an
 // idle batch runs no pass: after a reboot nothing else would start the driver for them.
 function standingWantsDriver(batches) {
   const b = batches.find((x) => !x.name);
   let q;
   try { q = b && readQueue(b.queue); } catch { return false; }
-  if (!q || q.supervised !== true || E.mergeGrant(q).by !== 'config') return false;
+  if (!q || q.supervised !== true) return false;
   if (ticketlessToMerge(q, true).length) return true;
+  if (E.mergeGrant(q).by !== 'config') return false;
   try { return admits(E.configValue('dependabot-merge'), 'patch') || untendedMode((id) => E.configValue(id)) === 'on'; } catch { return false; }
 }
 
@@ -1409,8 +1416,8 @@ const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.
 const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
 // The roadmap page's per-ticket measures (§4 Roadmap page), after the levers view they are read from.
 const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
-// Which scored models the subscriptions offer, for the desk app's Models screen, and what Artificial Analysis's free feed
-// lists, once a local day per computer.
+// Which scored models the subscriptions offer, for the desk app's Models screen, what Artificial Analysis's free feed
+// lists and Arena's coding scores, once a local day per computer.
 const modelsRoutes = (standing) => { if (routesDue()) dailyRun(standing, 'models routes', 'models-routes.mjs', 5 * 60 * 1000); };
 // The coding scores Common Crawl's archive holds, for the same screen: a look a week after the last one completed, on
 // this computer, whose slow index can take a few minutes.

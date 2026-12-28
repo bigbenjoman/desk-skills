@@ -47,7 +47,9 @@ import {
 } from '../dir-lock.mjs';
 import {
   EMPTY_STAGES,
+  SHARED_CAUSE,
   fixBrief,
+  sharedCauseOn,
 } from '../fix-tries.mjs';
 import { loginIn } from '../gate.mjs';
 import {
@@ -390,7 +392,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, setup =
     // notes, or to the end of the file, so nothing but answers may follow one.
     h,
     ownedBrief(t, wt),
-    fixBrief(t, reviewRun()),
+    fixBrief(t, reviewRun(), { sharedCause: t.fix?.kind === 'review' && sharedCauseOn(E.configValue(SHARED_CAUSE)) }),
     baselineBrief(),
     triageBrief(t),
     mergeGateBrief(t),
