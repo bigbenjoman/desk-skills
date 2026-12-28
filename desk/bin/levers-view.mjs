@@ -36,6 +36,7 @@ import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { HOME, BATCHES_DIR, codingPinOf, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, parseWorkerLocation, repoConfigValue, repoConfigValues, repoDirs, rowArms, rowStates, rowTrial, shownNames, subscriptionsPath } from './desk-env.mjs';
 import { changeLog, costRecorded } from './desk-changes.mjs';
+import { newBuild } from './build-memo.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
 import { REGISTRY, DECISION_RULE, BALANCED_TIME, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, armOn, decideChoices, drawWords, evaluatedIn, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, stopsArms, trialArms, trialValues, unassignableText } from './lever-registry.mjs';
@@ -733,8 +734,9 @@ const errs = (...reads) => reads.flat(Infinity).map((x) => x?.error).filter(Bool
 // `holdInputs`, given, stands in for what the hold-hours panel reads, { tickets(slug), lines }, and the usage
 // ledger's lines, with its `calls` ([] unless given), wherever they are read; `quotaInputs`
 // for what the quota panel reads (quotaPanel); `shippedInputs` for a repo's shipments: (repo) -> what
-// shippedRows gives.
-export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null, quotaInputs = null, shippedInputs = null } = {}) {
+// shippedRows gives. It is one build (build-memo.mjs), so each logs folder is listed once, not once a ticket.
+export const buildView = (opts = {}) => newBuild(() => viewOf(opts));
+function viewOf({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null, quotaInputs = null, shippedInputs = null } = {}) {
   const configured = configuredRepos(configRoot);
   const names = shownNames(configured.map((r) => r.slug));
   const repos = configured.map((r, i) => readRepo({ ...r, root: configRoot, name: names[i] }, root));
@@ -1079,10 +1081,9 @@ function quotaPanel(repos, configRoot, now, inputs) {
     const accountOfLogin = inputs?.accountOfLogin ?? ((name) => { const l = logins.find((x) => x.name === name); return l ? loginAccount(l).key : null; });
     let requests = inputs?.requests ?? [], pending = inputs?.pending ?? 0;
     if (!inputs) {
-      const cache = readJsonOr(requestsCachePath(), { files: {} });
-      const got = localRequests({ logins: logins.map((l) => ({ dir: l.dir, account: loginAccount(l).key })), from: now - CALIBRATION_DAYS * DAY_MS, worktrees: read(() => worktreeDirs(configRoot), []), cache });
-      ({ requests, pending } = got);
-      read(() => { mkdirSync(join(requestsCachePath(), '..'), { recursive: true }); writeJsonAtomic(requestsCachePath(), cache); });
+      const memo = logMemo(requestsCachePath(), 'files', { saveEveryMs: SPEND_SAVE_MS });
+      ({ requests, pending } = localRequests({ logins: logins.map((l) => ({ dir: l.dir, account: loginAccount(l).key })), from: now - CALIBRATION_DAYS * DAY_MS, worktrees: read(() => worktreeDirs(configRoot), []), memo }));
+      memo.save();
     }
     const shippedOf = inputs?.shipped ?? ((slug) => allBatches(slug).flatMap((b) => repoTickets(slug, [b]).map((t) => ({ ...t, band: sizeOf(b.state, t.key) }))));
     // Each shipped ticket once, by its latest merge, however many batches hold a copy of it, and no red base's repair.

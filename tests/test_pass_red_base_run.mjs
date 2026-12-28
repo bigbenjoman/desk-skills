@@ -166,7 +166,7 @@ const openPr = { number: 55, headRefOid: HEAD_SHA, statusCheckRollup: [{ __typen
   const { ctx, rec, state } = redCtx([parked, { key: 'DS-9', state: 'done', result: { pr: 55 } }], { answer: (a) => (a[0] === 'pr' ? j([openPr]) : 'ahead') });
   repairRedBase(ctx);
   t('a stalled repair: an open PR that fixes the red is followed in its place', j([ctx.baseRedRepair, rec.q]), j([{ key: KEY,
-    state: `parked (which way?), so open PR #55 (DS-9) is followed in its place: it passes tests on a head holding ${RED_SHA.slice(0, 12)}, so no second repair starts, and the merge driver lets it in` }, []]));
+    state: `parked (which way?), so open PR #55 (DS-9) is followed in its place: it passes tests on a head holding ${RED_SHA.slice(0, 12)}, so no second repair starts, and the merge driver lets it in`, held: true }, []]));
   t('and the merge driver is told of it', readFileSync(join(state, FOLLOW_FILE), 'utf8').trim(), j({ repair_key: KEY, pr: 55, key: 'DS-9' }));
   const compares = () => rec.calls.filter((c) => c[1] === 'api').length;
   repairRedBase(ctx);
