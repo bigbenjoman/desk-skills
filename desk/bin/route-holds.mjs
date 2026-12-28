@@ -4,12 +4,13 @@
 // lists it, needs-you-logins.mjs routeHoldItems):
 //
 //   route-holds.json   { <id>: { vendor, dir, model, worker_model, label, reason, review, since, checked_at,
-//                                tickets: { <KEY>: { batch, base? } } } }
+//                                tickets: { <KEY>: { batch, extra? } } } }
 //     dir       the login's folder, or the endpoint subscription's key file (its path, never the key)
 //     model     the one model refused, or null where the refusal is the login's, whatever the model
 //     review    the preflight line that refused, for one of the reviews' Codex settings, else null
 //     tickets   each ticket that waits for it, with its batch (null: the standing one);
-//               `base`: the batch base's own worker, which is in no queue's tickets
+//               `extra`: a worker in no queue's tickets (the batch base's own, an audit's, a shadow review's),,
+//               named until the next check, and again if it still waits then
 //   route-holds.jsonl  one line for each hold made, lifted or, with the switch at report, only noted
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';

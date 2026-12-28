@@ -228,5 +228,54 @@ for (const [mode, checks, logged] of [['report', 1, ['would_hold']], ['off', 0, 
   t('a run says the reason the check reads', said, [`worker-endpoint: refusing to start DS-52 on ${MODEL}: ${gate.why}`]);
 }
 
+// The person changes the model a hold is of: its tickets, free to start on the new one, leave the hold.
+for (const [what, env, before, after] of [
+  ['Worker models row', { AUTOPILOT_MODEL: 'gpt-x' }, { repoSub: { login: { dir: join(T, '.claude') } }, models: { high: 'gpt-x' } }, { repoSub: { login: { dir: join(T, '.claude') } }, models: { high: 'opus' } }],
+  ['Go subscription\'s model', GO_ENV, {}, { repoSub: { go: { dir: GO.key_file, model: 'opencode-go/kimi-k4' } } }],
+]) {
+  const at = newRepo();
+  const reason = `${HOLD}; Worker models names worker="gpt-x"`;
+  const p = pass(at, [row('DS-70')], { check: async () => ({ reason }), ...before });
+  await heldStart(p.ctx, 'DS-70', `FAIL: ${reason}`, env, { on: GO_PICK });
+  await openRoutes(p.ctx);
+  const named = Object.keys(only(at).tickets);
+  const moved = pass(at, [row('DS-70')], after);
+  await openRoutes(moved.ctx);
+  t(`AC4 a change to the ${what} takes the ticket off the hold and its item away`, [named, Object.keys(only(at).tickets), items(at, [moved]).length], [['DS-70'], [], 0]);
+}
+// A blind audit or shadow review, in no queue's tickets, is named on the hold it waits for until its next check.
+{
+  const at = newRepo();
+  const p = pass(at, []);
+  await heldStart(p.ctx, 'audit.DS-80', PRE.failure, GO_ENV, { on: GO_PICK });
+  await openRoutes(p.ctx);
+  t('AC2 a review waiting alone is named in the item', [items(at, [p]).length, items(at, [p])[0]?.item.need.includes('audit.DS-80 (the standing batch) waits for it')], [1, true]);
+  age(at, ROUTE_CHECK_MS);
+  await openRoutes(p.ctx);
+  t('AC3 and its route is checked when due, the review named again only if it still waits', [p.rec.checks, Object.keys(only(at).tickets)], [2, []]);
+}
+// On a repo that codes on Codex, the policy lets one ticket's approved checkpoint onto a Claude login it
+// refuses every other session: a hold the others make never holds that ticket.
+{
+  const dir = join(T, '.claude');
+  writeFileSync(process.env.DESK_CONFIG, `${readFileSync(process.env.DESK_CONFIG, 'utf8')}\n## 1. Who you are\n\n| Field | Value |\n|---|---|\n| GitHub handle | \`owner\` |\n`);
+  writeFileSync(process.env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| claude | own | ${dir} | default |\n| codex | cx | ${join(T, 'cx')} | default |\n\n## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| acme__widgets | codex cx | - |\n`);
+  const HOUR = 3_600_000;
+  const when = (ms) => new Date(Date.now() + ms).toISOString();
+  const tied = row('DS-60', { resume: 'usage', model: 'opus', session_id: 'sid', worktree: wt });
+  const approved = row('DS-61', { session_id: 'sid-old', checkpoint: { session: 'sid-old', approved: { by: 'owner', to: 'own', at: when(-HOUR), expires_at: when(HOUR) } } });
+  process.env.DESK_QUEUE = join(T, 'codex-queue.json');
+  writeFileSync(process.env.DESK_QUEUE, JSON.stringify({ version: 1, tickets: { 'DS-60': tied, 'DS-61': approved } }));
+  const own = { login: { name: 'own' }, vars: { AUTOPILOT_LOGIN_DIR: dir } };
+  const at = newRepo();
+  const p = pass(at, [tied, approved], { routeCheck: undefined, repoSub: { codex: { dir: join(T, 'cx') } } });
+  t('AC3 a refused resume holds its login, and the approved ticket after it still starts there',
+    [await heldStart(p.ctx, 'DS-60', `FAIL: ${HOLD}`, { AUTOPILOT_MODEL: 'opus', ...own.vars }, { on: own }), !!candidateHeld(p.ctx, tied, own), candidateHeld(p.ctx, approved, own)], [true, true, null]);
+  changeRouteHolds(at, (all) => { for (const h of Object.values(all)) h.tickets['DS-61'] = { batch: null }; });
+  age(at, ROUTE_CHECK_MS);
+  await openRoutes(p.ctx);
+  t('AC3 and a check that ticket would pass does not lift the hold from the others', [Object.keys(readRouteHolds(at)).length, !!candidateHeld(p.ctx, tied, own)], [1, true]);
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

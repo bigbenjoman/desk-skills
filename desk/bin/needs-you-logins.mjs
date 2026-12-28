@@ -167,7 +167,7 @@ export function routeHoldItems(batches) {
   return eachRepo(batches).flatMap((r) => Object.entries(readRouteHolds(standingDir(r))).flatMap(([id, h]) => {
     // A ticket its batch shows started, parked or gone since is not named; one of a batch not listed here is.
     const queueOf = (name) => batches.find((b) => readable(b) && b.slug === r.slug && (b.batch ?? null) === name)?.q;
-    const waiting = Object.entries(h.tickets).filter(([key, w]) => { const q = queueOf(w.batch ?? null); return w.base || !q || stillWaits(q, key); });
+    const waiting = Object.entries(h.tickets).filter(([key, w]) => { const q = queueOf(w.batch ?? null); return w.extra || !q || stillWaits(q, key); });
     return waiting.length ? [routeHoldItem(r, id, h, waiting)] : [];
   }));
 }
