@@ -1,6 +1,6 @@
 // suite: bench (frozen tasks in throwaway checkouts, scored by hidden tests)
 // layer: L2
-// budget: 95 DS-1418 (whole bench runs: a checkout, a stub session and the hidden tests per task and arm; 76 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+// budget: 115 DS-2065 (whole bench runs: a checkout, a stub session and the hidden tests per task and arm; about 93 CPU s locally with a whole calibration and a resumed run, x 1.2)
 import {
   armOrder,
   armSettings,
@@ -347,20 +347,15 @@ t('DS-2004 AC3 Fable and an unknown family start no session and read no usage', 
 t('DS-2004 AC3 each is stopped, saying why', JSON.parse(readFileSync(join(dir, 'out-refused', 'run.json'), 'utf8')).arm_stops.map((x) => x.why).sort().join(' | '),
   "arm f's model claude-fable-5-2 is Fable, which no desk session may run on | arm x's model model-x is of no family a Claude session may run on (opus, sonnet, haiku)");
 
-// The whole-run budget: a run that does not fit is listed, never started.
-const capped = join(dir, 'out-cap');
-r = run(['--tasks', taskSet('cap', [task('one', 'FIX'), task('two', 'FIX')]), '--arm', 'a', '--max-budget-usd', '1', '--total-budget-usd', '1', '--out', capped, '--seed', '7']);
+// The whole-run budget: a run that does not fit is listed, never started. A failed run never holds up the
+// ones with no result: a resume starts those first, and where the budget then has no room for the failed
+// one again, it stays failed rather than not run.
+const cappedRun = ['--tasks', taskSet('cap', [task('one', 'CRASH now'), task('two', 'FIX')]), '--arm', 'a', '--max-budget-usd', '1', '--total-budget-usd', '1', '--out', join(dir, 'out-cap'), '--seed', '7'];
+r = run(cappedRun);
 t('a run past the total is not started', calls().length, 1);
-t('and is listed', /two a: not run/.test(r.stdout), true);
-
-// A failed run never holds up the ones with no result: a resume starts those first, and where the budget
-// then has no room for the failed one again, it stays failed rather than not run.
-const resume = ['--tasks', taskSet('resume', [task('crash', 'CRASH now'), task('two', 'FIX')]), '--arm', 'a', '--max-budget-usd', '1', '--total-budget-usd', '1', '--out', join(dir, 'out-resume'), '--seed', '7'];
-const outcomes = () => JSON.parse(readFileSync(join(dir, 'out-resume', 'run.json'), 'utf8')).tasks.map((x) => `${x.task} ${x.runs[0].status}`).join(', ');
-run(resume);
-t('a failed run that spent the budget leaves the next not run', `${calls().length} ${outcomes()}`, '1 crash failed, two not run');
-run(resume);
-t('a resume starts the run with no result first, and the failed one stands', `${calls().length} ${outcomes()}`, '1 crash failed, two accepted');
+t('and is listed', /one a: failed[^]*two a: not run/.test(r.stdout), true);
+r = run(cappedRun);
+t('a resume starts the run with no result first, and the failed one stands', `${calls().length} ${/one a: failed \(reused\)[^]*two a: accepted/.test(r.stdout)}`, '1 true');
 
 // The arm's own change is kept whether it committed or not; a new file counts.
 const newOut = join(dir, 'out-new');
