@@ -1,6 +1,31 @@
 // What a follow-step run found, recorded on its ticket and said on its PR, for pass.mjs's follow steps.
-import { followComment, followFound, followNews, followWrite, foundText, runName } from '../follow-steps.mjs';
+import { followComment, followFound, followNews, followWrite, foundText, harvestFollow, runName, uncheckedRun } from '../follow-steps.mjs';
+import { noteRefused } from '../health.mjs';
 import { refusedLine } from './ctx.mjs';
+import { clearSession } from './follow-session.mjs';
+
+// Reads ended run `a.run` of ticket `t` (key `a.key`), a checker's or a desk session's, whose scratch folder
+// goes first, and hands what it found to `record(a, results, cost)`. One the usage limit stopped, or whose
+// login was refused, records nothing: `clear()` takes the run off the ticket, so a later pass starts another.
+export function harvestRun(a, { dry, t, state, queue, out, clear, record }) {
+  const who = runName(a.run);
+  if (dry) { out.push(`${a.key} follow steps (dry run): would record what its ${who} found`); return; }
+  out.push(...clearSession(state, a.key, a.run));
+  const { unwritten, ...r } = harvestFollow(a.run, { t, queue });
+  out.push(...unwritten);
+  if (r.limit) {
+    clear();
+    out.push(`${a.key} follow steps: its ${who} stopped at the usage limit, so nothing was recorded; a later pass starts another`);
+    return;
+  }
+  if (r.refused) {
+    if (a.run.login_dir) noteRefused(state, a.run.login_dir, { at: r.at, why: r.refused });
+    clear();
+    out.push(`${a.key} follow steps: its ${who}'s login${a.run.login ? ` ${a.run.login}` : ''} was refused (${r.refused}), so nothing was recorded; a later pass starts another once that login passes its health check`);
+    return;
+  }
+  record(a, r.error ? uncheckedRun(a.run, r.error, r.said) : r.results, r.cost);
+}
 
 // Records what run `a.run` found, `results` (one per step), on ticket `t` (key `a.key`), and clears follow_run.
 //   apply(args, when)  makes one queue write where `when` holds, -> { ok, skipped, why }

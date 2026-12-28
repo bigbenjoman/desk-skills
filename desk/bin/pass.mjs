@@ -480,7 +480,6 @@ import {
 } from './follow-session.mjs';
 import {
   followLimit,
-  harvestFollow,
   reportFault,
   reportLate,
   runName,
@@ -488,7 +487,6 @@ import {
   startReport,
   stopReport,
   uncheckedReport,
-  uncheckedRun,
 } from './follow-steps.mjs';
 import * as Full from './full-use.mjs';
 import * as GR from './gate-reviewer.mjs';
@@ -555,7 +553,6 @@ import {
   ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
-  noteRefused,
   serverDelay,
 } from './health.mjs';
 import {
@@ -835,9 +832,11 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
-import { recordFollow as recordRun } from './pass/follow-record.mjs';
 import {
-  clearSession,
+  harvestRun,
+  recordFollow as recordRun,
+} from './pass/follow-record.mjs';
+import {
   followSessions,
   sessionWanted,
 } from './pass/follow-session.mjs';
@@ -8712,24 +8711,7 @@ const FOLLOW_HANDLERS = {
     if (followAlive(a.run)) stopReport(a.run);
     q('set', a.key, 'follow_run=null');
   },
-  harvest: (a) => {
-    const who = runName(a.run);
-    if (DRY) { out.push(`${a.key} follow steps (dry run): would record what its ${who} found`); return; }
-    const t = queue().tickets[a.key];
-    const { unwritten, ...r } = harvestFollow(a.run, { t, queue: QUEUE_FILE }); out.push(...clearSession(STATE, a.key, a.run), ...unwritten);
-    if (r.limit) {
-      q('set', a.key, 'follow_run=null');
-      out.push(`${a.key} follow steps: its ${who} stopped at the usage limit, so nothing was recorded; a later pass starts another`);
-      return;
-    }
-    if (r.refused) {
-      if (a.run.login_dir) noteRefused(STATE, a.run.login_dir, { at: r.at, why: r.refused });
-      q('set', a.key, 'follow_run=null');
-      out.push(`${a.key} follow steps: its ${who}'s login${a.run.login ? ` ${a.run.login}` : ''} was refused (${r.refused}), so nothing was recorded; a later pass starts another once that login passes its health check`);
-      return;
-    }
-    recordFollow(a, r.error ? uncheckedRun(a.run, r.error, r.said) : r.results, r.cost);
-  },
+  harvest: (a) => harvestRun(a, { dry: DRY, t: queue().tickets[a.key], state: STATE, queue: QUEUE_FILE, out, clear: () => q('set', a.key, 'follow_run=null'), record: recordFollow }),
 };
 // Records what run `a.run` found (pass/follow-record.mjs), `results` being one per step.
 const recordFollow = (a, results, cost = null) => recordRun(a, results, {
