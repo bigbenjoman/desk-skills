@@ -31,19 +31,24 @@ const monthNo = (y, m) => Number(y) * 12 + Number(m);
 
 // ---- what a run runs ---------------------------------------------------------------------------------
 const TEST_FILE = /^(?:\S*\/)?(?:test_[^/\s]+|[^/\s]+(?:_test|[._-](?:test|spec)))\.[A-Za-z0-9]+$/;
-const CAPS = /(^| )(?:--maxWorkers(?:=| )\S+|-j ?\d+)(?= |$)/g;
-// A command line as { cmd, suites } (the header). with-lock.sh's own wrapper (local-gate.mjs), an `env`
-// with its settings, §4 Command prefix, the shell's own path and the path `at` of the directory it runs in
-// (tests/related.sh names all but the prefix) are taken off, so one command reads alike however it is run.
+// The caps a worker or with-lock.sh (run-bounds.mjs bound) adds: Jest's, turbo's and tests/run.sh's.
+const CAPS = /(^| )(?:--(?:maxWorkers|concurrency)(?:=| )\S+|-j ?\d+)(?= |$)/g;
+// A command line as { cmd, suites } (the header). with-lock.sh's own wrapper (local-gate.mjs), a shell given
+// the command as a string (`bash -c`, the pre-push hook's form), an `env` with its settings, §4 Command prefix,
+// the shell's own path and the path `at` of the directory it runs in (tests/related.sh names the last two and
+// the `env`) are taken off, so one command reads alike however it is run.
 export function suitesOf(line, prefix = '', at = '') {
   let s = String(line).replace(/^\S*node \S*local-gate\.mjs run --key .*? -- /s, '').trim().replace(/\s+/g, ' ');
-  s = s.replace(/^env (?:[A-Za-z_]\w*=\S* )+/, '');
-  if (prefix && s.startsWith(`${prefix} `)) s = s.slice(prefix.length + 1);
+  for (let was = null; was !== s;) {
+    was = s;
+    s = s.replace(/^env (?:[A-Za-z_]\w*=\S* )+/, '').replace(/^(?:\/\S*\/)?(?:ba|z|da)?sh -c /, '');
+    if (prefix && s.startsWith(`${prefix} `)) s = s.slice(prefix.length + 1);
+  }
   s = s.replace(/^\/\S*\/((?:ba|z)?sh) /, '$1 ');
   if (at) s = s.split(' ').map((w) => (w.startsWith(`${at}/`) ? w.slice(at.length + 1) : w)).join(' ');
   const words = s.replace(CAPS, '').trim().split(' ');
   const files = words.filter((w) => TEST_FILE.test(w)).map((w) => w.replace(/^\.\//, ''));
-  const cmd = words.filter((w) => !TEST_FILE.test(w)).join(' ').replace(/ --$/, '');
+  const cmd = words.filter((w) => !TEST_FILE.test(w)).join(' ').replace(/(?: --)+$/, '');
   return { cmd, suites: files.length ? files : [cmd] };
 }
 // Whether a run ({ cmd, suites }) names no suite, so it runs all its command does.

@@ -219,6 +219,10 @@ await thirdDone;
   t('a command\'s worker cap, prefix, settings and paths are not part of what it ran',
     ['pnpm test --maxWorkers=2 src/a.test.ts', 'env A=1 pnpm test --maxWorkers 4 ./src/a.test.ts', 'doppler run -- pnpm test -- src/a.test.ts', 'pnpm test /w/src/a.test.ts'].map((l) => suitesOf(l, 'doppler run --', '/w')),
     Array(4).fill({ cmd: 'pnpm test', suites: ['src/a.test.ts'] }));
+  t('nor is the shell the pre-push hook gives it to as a string, inside the lock\'s wrapper or with a cap set for it',
+    ['bash -c pnpm test', '/bin/bash -c doppler run -- pnpm test', 'env JEST_WORKER_CAP=2 bash -c pnpm test', 'node /d/local-gate.mjs run --key k -- bash -c pnpm test'].map((l) => suitesOf(l, 'doppler run --').cmd), Array(4).fill('pnpm test'));
+  t('nor are the bounds with-lock.sh adds to a turbo run, its own and its Jest\'s',
+    ['turbo run test --concurrency=1', 'turbo run test --concurrency 2 -- --maxWorkers=2', 'turbo run test --concurrency=1 -- --maxWorkers=2'].map((l) => suitesOf(l).cmd), Array(3).fill('turbo run test'));
 }
 
 console.log(fails ? `test-runs: ${fails} failed` : 'test-runs: all passed');
