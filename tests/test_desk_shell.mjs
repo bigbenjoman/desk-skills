@@ -4,7 +4,7 @@
 // desk/shell/app.mjs driven with a stubbed Electron (BrowserWindow, session, ipcMain, app) against the
 // real desk-ui server on a throwaway HOME and a test-only port. Nothing touches your real ~/.claude,
 // ~/.config/desk, state, or a server on 4823.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { request } from 'node:http';
@@ -80,7 +80,8 @@ let fakes = 0;
 // `draws`: each load draws itself a moment later, a card by ready-to-show and the server's page by its own call.
 function fakeElectron({ lock = true, atLogin = false, taken = false, draws = true } = {}) {
   const ipc = {}, appEvents = {}, windows = [], cookies = [], opened = [], notes = [], badges = [], natives = [], trays = [], shortcuts = {}, loginItems = [];
-  let completed = null, sending = null, ready = null, quit = 0, permRequest = null, permCheck = null;
+  const own = []; // what the app sets for itself before it is ready: its data folder, its place in the Dock
+  let asking = null, completed = null, sending = null, ready = null, quit = 0, permRequest = null, permCheck = null;
   const userData = join(T, `userdata-${++fakes}`); // the app's own folder: each fake Electron its own
   class BrowserWindow {
     constructor(opts) {
@@ -110,7 +111,7 @@ function fakeElectron({ lock = true, atLogin = false, taken = false, draws = tru
   }
   const ses = {
     partition: null, cookies: { set: async (c) => { cookies.push(c); } },
-    webRequest: { onCompleted: (filter, fn) => { completed = { filter, fn }; }, onBeforeSendHeaders: (filter, fn) => { sending = { filter, fn }; } },
+    webRequest: { onBeforeRequest: (filter, fn) => { asking = { filter, fn }; }, onCompleted: (filter, fn) => { completed = { filter, fn }; }, onBeforeSendHeaders: (filter, fn) => { sending = { filter, fn }; } },
     setPermissionRequestHandler: (fn) => { permRequest = fn; }, setPermissionCheckHandler: (fn) => { permCheck = fn; },
   };
   class Notification {
@@ -127,7 +128,8 @@ function fakeElectron({ lock = true, atLogin = false, taken = false, draws = tru
     session: { fromPartition: (p) => { ses.partition = p; return ses; } },
     ipcMain: { handle: (name, fn) => { ipc[name] = fn; } },
     app: {
-      requestSingleInstanceLock: () => lock,
+      requestSingleInstanceLock: () => { own.push('lock'); return lock; },
+      setPath: (name, dir) => { own.push([name, dir]); }, setActivationPolicy: (p) => { own.push(p); },
       isPackaged: true, schemes: [],
       setAsDefaultProtocolClient(s) { this.schemes.push(s); return true; },
       quit: () => { quit += 1; },
@@ -142,7 +144,7 @@ function fakeElectron({ lock = true, atLogin = false, taken = false, draws = tru
       setAccessibilitySupportEnabled(on) { this.a11y.push(on); },
     },
   };
-  return { electron, ipc, appEvents, windows, cookies, ses, opened, notes, badges, natives, trays, shortcuts, loginItems, completed: () => completed, sending: () => sending,
+  return { electron, own, asking: () => asking, ipc, appEvents, windows, cookies, ses, opened, notes, badges, natives, trays, shortcuts, loginItems, completed: () => completed, sending: () => sending,
     permRequest: () => permRequest, permCheck: () => permCheck, ready: () => ready?.(), quits: () => quit };
 }
 // What the preload's call looks like to the main process: from this window, on this frame's URL.
@@ -911,6 +913,30 @@ t('DS-1995 AC3 until it is opened, which shows it at once', o.w.visible, true);
 o = await opening({ hidden: true });
 o.shell.open();
 t('DS-1995 AC3 opened before that frame is drawn, it waits for it', [o.w.visible, await o.frame(), o.w.visible], [false, true, true]);
+
+// ---- DS-2028: opened hidden, to be measured (desk/bin/desk-app-check.mjs) ----------------------------
+const M_DATA = join(T, 'measured'), M_ND = join(T, 'measured-notifier');
+const me = fakeElectron();
+const meRun = run(me.electron, opts({ notifierDir: M_ND }), ['/Applications/Desk.app/Contents/MacOS/Desk', `--desk-measure=${M_DATA}`]);
+t('DS-2028 AC7 it takes a data folder of its own, and no place in the Dock, before it asks whether Desk is open', me.own, [['userData', M_DATA], 'accessory', 'lock']);
+me.ready();
+await until(() => meRun.shell?.view === 'app');
+const mw = me.windows[0];
+t('DS-2028 AC7 its window signs in and draws, and never shows or takes focus', [mw.loads, mw.visible, mw.focused, me.windows.length], [[`${ORIGIN}/`], false, 0, 1]);
+t('DS-2028 AC1 at 1440x900, drawn as if on screen', [mw.opts.width, mw.opts.height, mw.opts.useContentSize, mw.opts.webPreferences.backgroundThrottling], [1440, 900, true, false]);
+t('DS-2028 AC7 no menu-bar icon, no hotkey, no claim on desk:// links, no notifier, and nothing that brings it forward',
+  [me.trays.length, Object.keys(me.shortcuts), me.electron.app.schemes, existsSync(M_ND), ['activate', 'open-url', 'second-instance'].filter((e) => me.appEvents[e])], [0, [], [], false, []]);
+const asks = (method, path, scheme = ORIGIN) => { let out = null; me.asking().fn({ method, url: `${scheme}${path}` }, (r) => { out = r.cancel; }); return out; };
+t('DS-2028 AC8 every request but a read is refused, on the server\'s http and socket addresses', [me.asking().filter.urls, ['POST', 'PUT', 'PATCH', 'DELETE'].map((m) => asks(m, '/api/asks')), asks('GET', '/api/terminals', ORIGIN.replace('http', 'ws'))],
+  [[`${ORIGIN}/*`, `${ORIGIN.replace('http', 'ws')}/*`], [true, true, true, true], true]);
+t('DS-2028 AC8 so is the Inbox read that records what has shipped, and no other read is', [asks('GET', '/api/inbox?settle=1'), asks('GET', '/api/inbox?settle=0'), asks('GET', '/api/snapshot'), asks('HEAD', '/')], [true, false, false, false]);
+t('DS-2028 AC8 nor does the app itself do anything the page asks that would change something',
+  [await me.ipc['desk:prefs-set'](from(mw), { openAtLogin: 'on' }), await me.ipc['desk:restart'](from(mw)), await me.ipc['desk:notify'](from(mw), { title: 'x' }), await me.ipc['desk:open-external'](from(mw), 'https://github.com/x'), me.loginItems, me.notes, me.opened], [false, false, false, false, [], [], []]);
+me.ipc['desk:badge'](from(mw), 3);
+t('DS-2028 AC6 the Dock badge is still set, so it can be read', me.badges.at(-1), '3');
+const meNone = ['--desk-measure', '--desk-measure=', '--desk-measure=here'].map((a) => { const e = fakeElectron(); return [run(e.electron, opts(), ['Desk', a]), e.quits(), e.own, e.windows.length]; });
+t('DS-2028 AC7 with no folder of its own it quits, before it can reach the open Desk', meNone, Array(3).fill([null, 1, [], 0]));
+t('DS-2028 opened as ever, Desk refuses no request', f.asking(), null);
 
 // ---- the package Desk.app is built from ----------------------------------------------------------
 const pkg = JSON.parse(readFileSync(join(SHELL, 'package.json'), 'utf8'));

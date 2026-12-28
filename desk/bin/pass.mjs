@@ -569,6 +569,7 @@ import * as HK from './housekeeping.mjs';
 import {
   DEFAULT_PASS_INTERVAL_S,
   installedInterval,
+  releaseHolds,
 } from './installed.mjs';
 import {
   INTAKE_EVERY_MS,
@@ -8722,6 +8723,7 @@ runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
   snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
   handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
+    released: (sha) => releaseHolds([sha, promotionPr(queue(), queue().tickets[a.key])?.merge_commit], GH_REPO),
     landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
 });
 const followActs = runPhase({

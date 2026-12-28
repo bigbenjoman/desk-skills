@@ -36,6 +36,7 @@ import {
   toolFindingId,
 } from './follow-tools.mjs';
 import {
+  APP_CHECK,
   FOLLOW_WAIT_MS,
   followHold,
   metAt,
@@ -77,8 +78,9 @@ export const FOLLOW_RETRY_MS = 10 * 60 * 1000;
 // waits on that source being fixed: it is checked again this long after, with no end, and passes once
 // the source works.
 export const FOLLOW_BROKEN_RETRY_MS = 6 * 60 * 60 * 1000;
-// A step short of the runs it asks for waits on a schedule, so it is checked again as often as a broken
-// one, until this long after its code went out.
+// A step short of the runs it asks for waits on a schedule, and one that missed a time limit on a busy
+// computer waits for it to be quieter, so each is checked again as often as a broken one, until this long
+// after its code went out.
 export const FOLLOW_RUNS_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
 
 // What a checker may read: GitHub CI runs and checks, and desk's own logs and state files.
@@ -98,7 +100,7 @@ const ELSEWHERE = /\b(?:staging|production|prod|preview|deploy\w*|vercel|aws|str
 // desk's read-only report commands a checker may run (followSettings), named with or without `node`, a
 // path or `.mjs`. A step naming one reads desk's data, and any --flag in it is that report's.
 const PLAIN_REPORTS = ['phase0-report', 'cache-report'];
-export const FOLLOW_REPORTS = [...PLAIN_REPORTS, 'control-plane-report', 'allowance-runs', 'no-progress-report', 'gate-report', 'cohort-score'];
+export const FOLLOW_REPORTS = [...PLAIN_REPORTS, 'control-plane-report', 'allowance-runs', 'no-progress-report', 'gate-report', 'cohort-score', APP_CHECK];
 // The ones that print the usage ledger's figures, which stay on this computer (usage-ledger.mjs):
 // followComment leaves out what a checker found in them.
 const LEDGER_REPORTS = ['allowance-runs', 'cohort-score'];
@@ -116,8 +118,13 @@ const RUN_NAMES = [
   new RegExp(String.raw`${AFTER_RUN}(?:on|for|by|from|of|after|that|which)\s+(?:the|this|its|an?|each|every)\s+(?:merge(?:['’]s)?\s+)?push(?![-\w])(?:\s+of\s+(?:the|this|its)\s+merge\b)?(?:\s+to\s+(?:the\s+)?[^\s,;]+(?:\s+branch\b)?)?(?:\s+(?:starts?|started|triggers?|triggered)\b)?`, 'gi'),
   new RegExp(String.raw`${AFTER_RUN}against\s+(?:the\s+)?(?:staging|production|prod|preview)\b`, 'gi'),
 ];
+// In a step naming the command that measures the installed app, what that command prints about it, which
+// ELSEWHERE would take for a page to look at: the app itself, and the parts it names in its output.
+const APP_WHERE = /\b(?:on|of|in|from|against)\s+the\s+installed\s+(?:desk\s+)?(?:app|release)\b|,?\s*\b(?:both\s+)?cold\s+and\s+warm\b/gi;
+const APP_PARTS = /\b(?:(?:the|an?|each|every)\s+)?(?:inbox detail|(?:repos|queue) row(?:['’]s)? page|usage (?:&|and) costs(?: totals?)?|(?:sidebar['’]s )?inbox count|dock badge)(?![\w-])/gi;
+const withoutApp = (text) => (namesReport(text, [APP_CHECK]) ? text.replace(APP_WHERE, ' ').replace(APP_PARTS, ' desk-report ') : text);
 // Step `text` as the word lists below read it: without its reports, and without what only names a run.
-const wordsOf = (text) => RUN_NAMES.reduce((s, re, i) => s.replace(re, i ? ' ' : ' desk-suite '), withoutReports(text));
+const wordsOf = (text) => RUN_NAMES.reduce((s, re, i) => s.replace(re, i ? ' ' : ' desk-suite '), withoutReports(withoutApp(text)));
 
 // The flags of each report a step's own words may set, with what a value must look like (null: it takes
 // none). A step is text a worker wrote, so only these reach the command.
@@ -130,6 +137,7 @@ const REPORT_FLAGS = {
   'no-progress-report': { '--days': DAYS },
   'gate-report': { '--json': null, '--baseline': RANGE, '--current': RANGE, '--cycle': /^[1-9]\d{0,5}$/ },
   'cohort-score': { '--from': DATE, '--to': DATE },
+  [APP_CHECK]: { '--shift': null, '--opens': null, '--memory': null, '--figures': null },
 };
 const REPORT_NAME = new RegExp(`\\b(${FOLLOW_REPORTS.join('|')})(?:\\.mjs)?\\b`, 'gi');
 const bareWord = (w) => w.replace(/^[`'"(]+/, '').replace(/(?:['’]s)?[`'"),.;:]*$/, '');
@@ -314,7 +322,7 @@ export function followFilesUnknown(s, { exists = existsSync } = {}) {
 // always is, its gate deciding as before; one that waits is once its delay has passed (out unknown, never).
 export const followDue = (s, out, now = Date.now()) => !followDelayMs(s) || (Number.isFinite(out) && now >= followDueAt(s, out));
 // Whether a merged ticket among `tickets` has a delayed step that fell due after `since` and by `now`
-// (ms), none checked yet, or a step found broken or short of runs whose next check
+// (ms), none checked yet, or a step found broken, short of runs or timed on a busy computer whose next check
 // (FOLLOW_BROKEN_RETRY_MS) fell due then: an idle batch runs no pass, so this wakes it for one. `outOf(t)` is when its code went out (ms),
 // as the pass and needs-you take it (needs-you.mjs outAt); unknown, it is not due.
 export const followDueSince = (tickets, since, outOf, now = Date.now()) => Object.values(tickets ?? {}).some((t) => {
@@ -323,7 +331,7 @@ export const followDueSince = (tickets, since, outOf, now = Date.now()) => Objec
   if (!Number.isFinite(out)) return false;
   return t.follow_on.some((s) => {
     const c = checkOf(t, s);
-    const due = broken(c) || (shortOfRuns(c) && followRetrying(t, s, out, now)) ? Date.parse(c.at) + FOLLOW_BROKEN_RETRY_MS : followDelayMs(s) && !c ? followDueAt(s, out) : NaN;
+    const due = broken(c) || (waitsLong(c) && followRetrying(t, s, out, now)) ? Date.parse(c.at) + FOLLOW_BROKEN_RETRY_MS : followDelayMs(s) && !c ? followDueAt(s, out) : NaN;
     return due > since && due <= now;
   });
 });
@@ -344,21 +352,22 @@ export const noVerdict = (c) => c?.result === 'fail' && NO_VERDICT.test(c.found 
 export const settled = (c) => c?.result === 'pass' || (c?.result === 'fail' && !noVerdict(c)) || (unchecked(c) && !!c.retried);
 // Whether a checker found the step's evidence source broken: it ran and produced nothing to judge.
 export const broken = (c) => c?.result === 'broken';
-// Whether a checker found the step pending because fewer runs had finished than it asks for (runsShort).
-export const shortOfRuns = (c) => c?.result === 'pending' && !!c.runs;
+// Whether a checker found the step pending because fewer runs had finished than it asks for (runsShort), or
+// because it missed a time limit on a computer too busy to judge one by (tooBusy).
+export const waitsLong = (c) => c?.result === 'pending' && !!(c.runs || c.load);
 // Whether the record `was` stands over a re-check `c` that finds the run still going. A step found broken
 // stays broken: pending would put it back on the short retries, long over, and it would read as never
-// checked. So does one short of the runs it asks for, where the re-check does not count them.
-const standsOver = (was, c) => c.result === 'pending' && (broken(was) || (shortOfRuns(was) && !c.runs));
+// checked. So does one that waits long, where the re-check gives neither reason.
+const standsOver = (was, c) => c.result === 'pending' && (broken(was) || (waitsLong(was) && !waitsLong(c)));
 // How long desk keeps checking a step whose record is `c` (or null).
-const waitOf = (c) => (shortOfRuns(c) ? FOLLOW_RUNS_WAIT_MS : FOLLOW_WAIT_MS);
+const waitOf = (c) => (waitsLong(c) ? FOLLOW_RUNS_WAIT_MS : FOLLOW_WAIT_MS);
 // Whether step `s` of ticket `t`, not settled yet, is still checked again at `now`: waitOf its record has
 // not passed since it fell due, its code having gone out at `out` (ms) and any condition it waits on
 // having held (follow-waits.mjs metAt).
 export const followRetrying = (t, s, out, now = Date.now()) => now - followDueAt(s, out, metAt(t, s)) < waitOf(checkOf(t, s));
 // The steps of `t` a checker owes a run, its code having gone out at `out` (ms): runnable, due
 // (followDueAt), waiting on no condition (follow-waits.mjs followHold), and none recorded yet, or found
-// pending at least FOLLOW_RETRY_MS (short of runs, FOLLOW_BROKEN_RETRY_MS) before `now` while
+// pending at least FOLLOW_RETRY_MS (one that waitsLong, FOLLOW_BROKEN_RETRY_MS) before `now` while
 // followRetrying, or found broken at least FOLLOW_BROKEN_RETRY_MS before `now`, or unchecked once (the
 // next pass runs it again, once).
 export const owedSteps = (t, labels, { now = Date.now(), out }) => (Array.isArray(t?.follow_on) ? t.follow_on : [])
@@ -368,7 +377,7 @@ export const owedSteps = (t, labels, { now = Date.now(), out }) => (Array.isArra
     if (broken(c)) return now - Date.parse(c.at) >= FOLLOW_BROKEN_RETRY_MS;
     if (unchecked(c)) return !c.retried;
     if (noVerdict(c)) return true;
-    return !c || (followRetrying(t, s, out, now) && !settled(c) && now - Date.parse(c.at) >= (shortOfRuns(c) ? FOLLOW_BROKEN_RETRY_MS : FOLLOW_RETRY_MS));
+    return !c || (followRetrying(t, s, out, now) && !settled(c) && now - Date.parse(c.at) >= (waitsLong(c) ? FOLLOW_BROKEN_RETRY_MS : FOLLOW_RETRY_MS));
   });
 
 // Whether ticket `t`'s run may still be going at `now`: a checker for FOLLOW_TIMEOUT_MS, a report for
@@ -479,11 +488,13 @@ export function followPrompt({ slug, repo, t, steps, bin, dirs, cwd = null, gran
     '',
     'When a step asks for a number of runs ("two scheduled runs"), count only the finished ones and give `runs`: how many it asks for and how many finished ones you read. With fewer than it asks for, it is pending, whatever those you read show.',
     '',
+    'When a step rests on a time limit (a figure in ms, seconds or minutes) and what you read misses it, give `load`: the load average and the number of cores that what you read says the times were taken at ("load average 14.2 on 10 cores"). Above its cores the computer was too busy to judge a time by, so desk keeps the step pending and checks it again later. Leave `load` out where nothing you read says it.',
+    '',
     'A test run\'s log may print only each suite\'s total line (`test_x.sh … 52 checks passed, 0 failed`), never the checks inside it. When a step names a line the log does not print (a per-check line such as `ok AB-1 AC4`), do not judge the step by that line: give `absent`, with the line it named, the run\'s conclusion and the total line of the suite that check belongs to (`""` where you found none). desk decides it from those.',
     '',
     'A job that passes is not evidence that the step inside it ran: an advisory job can pass while its step crashed. Read the step\'s own output. A step is broken when what it needs ran and produced nothing to judge: the step that makes the evidence crashed, scanned no page, or collected no tests. Then give `source`, that step and its job (`"<job> › <step>"`), and say in `found` what it printed; and look for an open issue in this repo that tracks it (`gh issue list --state open --search "<words from the step or its error>"`): give its number as `issue`, or `null` when none does. A broken step is checked again later.',
     '',
-    `End your reply with one line, at the start of a line: \`${FOLLOW_RESULT_MARK} {"steps": [{"n": <step number>, "result": "pass", "fail", "pending", "broken" or "unchecked", "found": "<what you found, one line>", "evidence": "<run URL or file path>", "tried": "<for unchecked, what you tried and what stopped you>", "source": "<job › step, for broken>", "issue": <number or null, for broken>, "runs": {"asked": <number>, "read": <number>}, for a step asking for a number of runs, "absent": {"line": "<the line it named>", "conclusion": "<the run's conclusion>", "total": "<the suite's total line>"}, for a named line the log does not print}]}\`. A step you leave out counts as not checked.`,
+    `End your reply with one line, at the start of a line: \`${FOLLOW_RESULT_MARK} {"steps": [{"n": <step number>, "result": "pass", "fail", "pending", "broken" or "unchecked", "found": "<what you found, one line>", "evidence": "<run URL or file path>", "tried": "<for unchecked, what you tried and what stopped you>", "source": "<job › step, for broken>", "issue": <number or null, for broken>, "runs": {"asked": <number>, "read": <number>}, for a step asking for a number of runs, "load": {"average": <number>, "cores": <number>}, for a missed time limit, "absent": {"line": "<the line it named>", "conclusion": "<the run's conclusion>", "total": "<the suite's total line>"}, for a named line the log does not print}]}\`. A step you leave out counts as not checked.`,
   ].join('\n');
 }
 
@@ -559,12 +570,20 @@ function runsShort(x) {
   return { asked, read };
 }
 
+// The load a failed step's missed time limit was taken at, from the checker's `load` ({ average, cores }),
+// where it was above the cores: such a time says how busy the computer was, not how slow what it timed is,
+// so the step is pending and not failed. -> { average, cores }, or null where it was not.
+function tooBusy(x) {
+  const { average, cores } = x?.load ?? {};
+  return x?.result === 'fail' && Number.isFinite(average) && Number.isInteger(cores) && cores > 0 && average > cores ? { average, cores } : null;
+}
+
 // What a finished checker found, from its output file: { cost, results: [{ step, after?, result, found,
-// evidence, runs?, source?, issue?, tried? }] } in the run's step order, `result` pass, fail, pending, broken
+// evidence, runs?, load?, source?, issue?, tried? }] } in the run's step order, `result` pass, fail, pending, broken
 // (with the broken step as `source` and the issue tracking it, or null) or unchecked (with what it
 // `tried`: it could not read the step's evidence), a step naming a line its log does not
 // print decided by its suite's total (bySuiteTotal), one short of the runs it asks for read as pending
-// (runsShort), a step it gave no result for read as unchecked; or { cost, error, said } where it left no
+// (runsShort), as is one whose time limit was missed on a busy computer (tooBusy), a step it gave no result for read as unchecked; or { cost, error, said } where it left no
 // result line, `said` its last words, with `limit: true` where the usage limit stopped it; or
 // { cost, refused, at } where its login was refused, `at` when (ISO).
 export function readFollow(out, steps) {
@@ -583,11 +602,12 @@ export function readFollow(out, steps) {
     const x = got.get(i);
     const total = bySuiteTotal(x);
     const short = runsShort(x);
-    const result = short ? 'pending' : total?.result ?? (RESULTS.includes(x?.result) ? x.result : 'unchecked');
+    const load = short || total ? null : tooBusy(x);
+    const result = short || load ? 'pending' : total?.result ?? (RESULTS.includes(x?.result) ? x.result : 'unchecked');
     const issue = Number.isInteger(x?.issue) && x.issue > 0 ? x.issue : null;
     const found = total?.found ?? (line(x?.found) || (x ? said[result] : 'the checker gave no result for it'));
-    return { ...s, result, found: short ? line(`${short.read} of the ${short.asked} finished runs it asks for: ${found}`) : found, evidence: line(x?.evidence) || out,
-      ...(short ? { runs: short } : {}),
+    return { ...s, result, found: short ? line(`${short.read} of the ${short.asked} finished runs it asks for: ${found}`) : load ? line(`its time limit was missed at a load average of ${load.average} on ${load.cores} cores, too busy to judge by: ${found}`) : found, evidence: line(x?.evidence) || out,
+      ...(short ? { runs: short } : {}), ...(load ? { load } : {}),
       ...(result === 'broken' ? { source: line(x?.source, 120) || 'the step that makes its evidence', issue } : {}),
       ...(result === 'unchecked' ? { tried: line(x?.tried, TRIED_MAX) || 'it did not say' } : {}) };
   });
@@ -649,10 +669,13 @@ export function foundText(found) {
 // The comment the pass posts on the merged PR: one line per step the checker passed or failed.
 // `left` is whether the ticket has any follow step still open once this run is recorded (one this run
 // or an earlier one failed or found broken, one still pending, or a person's); by default, whether any
-// posted one failed or broke. A step reading a LEDGER_REPORTS report says how it went and no more: what
-// was found in it is on the ticket's record, which needs-you lists.
+// posted one failed or broke. A step reading a LEDGER_REPORTS report, or the app's own Usage & costs
+// (APP_CHECK's --figures, which it prints with no flag too), says how it went and no more: what was found
+// in it is on the ticket's record, which needs-you lists.
 const ON_THIS_COMPUTER = 'in a report whose figures stay on this computer';
-const forPr = (c) => (namesReport(c.step, LEDGER_REPORTS)
+const APP_FIGURES = new RegExp(`\\b${APP_CHECK}(?: --\\w+)* --figures\\b|\\b${APP_CHECK}(?! --)`);
+const staysHere = (step) => namesReport(step, LEDGER_REPORTS) || APP_FIGURES.test(reportOf({ step }) ?? '');
+const forPr = (c) => (staysHere(c.step)
   ? { ...c, found: ON_THIS_COMPUTER, evidence: ON_THIS_COMPUTER, ...(c.tried ? { tried: ON_THIS_COMPUTER } : {}), ...(c.source ? { source: 'the report' } : {}) } : c);
 export function followComment(key, results, { left = results.some((c) => c.result === 'fail' || c.result === 'broken') } = {}) {
   const listed = results.some((c) => c.result === 'fail' || c.result === 'broken' || c.result === 'unchecked');
