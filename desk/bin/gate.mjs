@@ -90,6 +90,7 @@
 //   failureMessage(repo, jobId) -> the first of them; undefined when they cannot be read
 //   approvalFiles(line)      an error line asking for an approval for protected files -> { files, more }, or null
 //   staleVerdict(line)       an error line saying the review verdict is missing, stale or in a form it cannot read
+//   uncleanVerdict(line)     an error line saying the review verdict there is not clean, counting nothing countedIn reads
 //   countedIn(line)          the findings and gaps an error line counts as open -> { findings, gaps, p0?, p1?, p2? }, or null
 //   reviewFrom(line)         the account an error line says a review is missing from, or null
 //   skippedOnly(checks)      every check finished, at least one was skipped, and the rest passed
@@ -1237,6 +1238,9 @@ export const staleVerdict = (line) => {
     && /\bno\b[^.]*\bverdict\b|\bnot (?:at )?the head\b|\bstale\b|\bold(?:-|\s+)format\b|\bolder (?:head|commit)\b|\boutdated\b|\blegacy\b|\b(?:cannot|could not|can't|does not|doesn't) (?:be )?(?:parse|read)|\bunparse|\bunrecogni[sz]/i.test(s);
   return verdict || /\bno (?:[\w.-]+ ){0,2}review (?:from \S+ )?(?:at|for|on) |\breview\b[^.]*\bnot (?:at |for )?the head\b/i.test(s);
 };
+// An error line saying the review verdict at the head is there and not clean, in no count countedIn reads
+// (`The desk-review verdict at <sha> is not clean: p2=1.`). Never one asking an approval.
+export const uncleanVerdict = (line) => /\b(?:verdict|review)\b.*\bnot clean\b/i.test(String(line ?? '')) && !/approv/i.test(line);
 // What an error line counts as left open by the review at the head (`1 outstanding finding(s) at <sha>
 // (P0=0 P1=0 P2=1).`, `2 open requirement gap(s)`): { findings, gaps, p0?, p1?, p2? }, the severities where
 // it gives them. null where it counts none, or asks an approval, which is a person's whatever it counts.
