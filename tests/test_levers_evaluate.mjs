@@ -2123,7 +2123,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-2031 the evidence file holds the open tickets, and a recount leaves them out', [jsonl(join(stateOf(H), h.evidence_file)).filter((r) => r.open && r.state === 'running').length, got.before, got.after], [30, { on: 30, off: 30 }, { on: 30, off: 30 }]);
 }
 
-// ---- DS-2032: a read-only replay of each acceptance revert on today's acceptance score ----------------------------------
+// ---- a read-only replay of each acceptance revert on today's acceptance score ----------------------------------
 {
   const { replay, replayLines } = await import('../desk/bin/levers-replay.mjs');
   const ACT = at(-10);

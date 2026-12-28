@@ -73,7 +73,7 @@ const tally = (tickets, arms) => Object.fromEntries(arms.map((a) => {
 // evaluation rows and `history` a historyOf over at least the trial's tickets (read here where not given).
 //   -> { lever, at, arm, baseline, stood, later, left_out, unknown, later_unknown,
 //        result: 'would still happen' | 'would not happen' | 'indeterminate', why }
-export function replay({ state, event, events, evals, history = null, now = Date.now(), registry = REGISTRY }) {
+export function replay({ state, event, events, evals, history = null, now = Date.now() }) {
   const { lever } = event;
   const act = ms(event.at);
   const out = { lever, at: event.at };
@@ -112,7 +112,7 @@ export function replay({ state, event, events, evals, history = null, now = Date
   // Why acceptance does not count a ticket: as acceptExcludedWhy, but for its code, read as the code of the
   // tickets the evaluation did count that day.
   const codes = new Set(rows.filter((r) => !r.excluded).flatMap((r) => rowFps(r, lever)));
-  const notCounted = (r) => acceptExcludedWhy(r, lever, null, null, registry)
+  const notCounted = (r) => acceptExcludedWhy(r, lever, null)
     ?? (rowFps(r, lever).some((f) => !codes.has(f)) ? OTHER_CODE : null);
 
   const tickets = [];
