@@ -22,6 +22,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RUN_FOR_STOPPED, stoppedLine } from './baseline.mjs';
+import { exportTree } from './export-tree.mjs';
 import { BUSY_EXIT, HEAD_LOCK_WAIT_S, HEAD_RUN_LIMIT_MS } from './host-actions.mjs';
 import { isMain } from './is-main.mjs';
 
@@ -54,20 +55,6 @@ function args(argv) {
 }
 
 const git = (repo, ...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1024 * 1024 });
-
-// Commit `sha` of `repo` as a plain tree in `to` (no .git), through git archive, its tar in `scratch`
-// and removed after. -> null, or why it failed. Each step ends at `timeout` ms where one is given.
-export function exportTree(repo, sha, to, scratch, timeout) {
-  mkdirSync(to, { recursive: true });
-  const tar = join(scratch, `${sha}.tar`);
-  try {
-    const a = spawnSync('git', ['-C', repo, 'archive', '--format=tar', '-o', tar, sha], { encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
-    if (a.status !== 0) return `git archive of ${sha} failed: ${(a.stderr || a.error?.message || '').trim()}`;
-    const x = spawnSync('tar', ['-xf', tar, '-C', to], { encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
-    if (x.status !== 0) return `unpacking ${sha} failed: ${(x.stderr || x.error?.message || '').trim()}`;
-    return null;
-  } finally { rmSync(tar, { force: true }); }
-}
 
 // The last OUTPUT_TAIL bytes of what a run printed, cut at a line.
 export function tail(text) {

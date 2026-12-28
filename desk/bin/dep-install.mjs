@@ -21,7 +21,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, s
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cutText } from './cut-text.mjs';
-import { exportTree } from './host-head-run.mjs';
+import { exportTree } from './export-tree.mjs';
 import { isMain } from './is-main.mjs';
 
 export const INSTALL_ID = 'dependency-install';
