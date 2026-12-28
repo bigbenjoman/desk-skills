@@ -1470,7 +1470,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-2034 AC3 every admission is counted, merged or not, and a repair\'s never', j([admittedOf('DS-2'), admittedOf('DS-9'), admittedOf('DS-5'), admittedOf('DS-11')]), j([[at(5), at(2)], [at(6)], [], []]));
 }
 
-// DS-2034: a repo's cost since its levers started against before, by the day tickets were admitted, over those
+// A repo's cost since its levers started against before, by the day tickets were admitted, over those
 // that merged within 7 days.
 {
   const { compareCost, leversStart, sideOf } = await import('../desk/bin/before-levers.mjs');
@@ -1533,7 +1533,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-2034 a side only where the whole interval is on it', j([[1.1, 1.3], [0.7, 0.9], [0.9, 1.2]].map(([lo90, hi90]) => sideOf({ state: 'ready', lo90, hi90 })).concat(sideOf(small))), '["over","under","same",null]');
 }
 
-// DS-2034 AC5, AC6: merge-day series are labelled as such with no before-levers percentage, and the fix tries
+// Merge-day series are labelled as such with no before-levers percentage, and the fix tries
 // chart marks the day their count changed.
 {
   const { renderPages } = await import('../desk/bin/levers-page.mjs');

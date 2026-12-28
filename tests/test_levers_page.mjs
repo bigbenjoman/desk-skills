@@ -240,7 +240,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   t('AC3 and it keeps the rule', h.includes('desk keeps the lever only if those tickets cost less and pass the repo’s Lever time test, and nothing else got worse'), true);
 }
 
-// DS-2034 AC6: fix tries well over before levers are a figure, never a problem.
+// Fix tries well over before levers are a figure, never a problem.
 {
   const over = structuredClone(six);
   over.panels.trends.metrics.fixes.callouts.to_date = 1.01;
