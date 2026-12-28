@@ -9,8 +9,8 @@
 // A merge's time is its queue row's, or, for a PR the row kept with no time (queue-store.mjs keepPrs), its
 // line in a batch's merge-stages.jsonl, or the ticket ledger's record of it. A merge desk cannot date, or
 // cannot match to an admission, is a coverage gap with its reason, never a shipment on a guessed day.
-import { existsSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { readQueue, reworked, shippedElsewhereOf } from './batch-state.mjs';
 import { ranInCloud } from './cloud-worker.mjs';
 import { DAY_MS } from './day-keys.mjs';
@@ -21,7 +21,7 @@ import { keptRow, spawnRecords } from './phase0-report.mjs';
 import { isBaseRedRepair } from './queue-states.mjs';
 import { admissionsOf, archivedOf, mergedPrs, recordedPr } from './queue-store.mjs';
 import { joinedAs, mergesIn, movesIn, read as readLedger } from './ticket-ledger.mjs';
-import { addSplits, workerLogs } from './worker-cost.mjs';
+import { WORKER_LOG, addSplits, workerLogs } from './worker-cost.mjs';
 
 export const GAP = Object.freeze({
   undated: 'the queue kept its PR but no merge date',
@@ -166,6 +166,20 @@ const withEarlier = (row, more) => more.reduce((r, m) => ({
   preflight_cost: r.preflight_cost + m.preflight_cost, run_costs: [...m.run_costs, ...r.run_costs], cost_split: addSplits([m.cost_split, r.cost_split]),
 }), row);
 
+// Every worker log in batch state folder `state`, listed once: Map(ticket -> [{ name, at (last write) }]).
+function logTimes(state) {
+  const dir = join(state, 'logs');
+  const out = new Map();
+  let names = [];
+  try { names = readdirSync(dir); } catch { return out; }
+  for (const name of names) {
+    const key = WORKER_LOG.exec(name)?.[1];
+    if (!key) continue;
+    try { out.set(key, [...(out.get(key) ?? []), { name, at: statSync(join(dir, name)).mtimeMs }]); } catch { /* moved since */ }
+  }
+  return out;
+}
+
 // How long after an admission its spend is followed, and how many finished weeks of admissions are.
 export const FOLLOW_DAYS = 7;
 export const FOLLOWED_WEEKS = 6;
@@ -198,7 +212,10 @@ export function shippedRows(slug, batches, now, memo) {
   // Each row read, by the logs and the cloud session its spend is of. `spendIn` gives a row of the same spend,
   // reading its logs only where none has.
   const read = new Map();
-  const spendId = ({ b }, t) => JSON.stringify([b.state, t.key, ranInCloud(t) ? t.cloud?.session ?? true : null, workerLogs(b.state, t.key, t.added_at, t.counted_until)]);
+  const listed = new Map();
+  const logsIn = (state) => { if (!listed.has(state)) listed.set(state, logTimes(state)); return listed.get(state); };
+  const spendId = ({ b }, t) => JSON.stringify([b.state, t.key, ranInCloud(t) ? t.cloud?.session ?? true : null,
+    (logsIn(b.state).get(t.key) ?? []).filter((l) => !(l.at < ms(t.added_at)) && !(l.at >= ms(t.counted_until))).map((l) => l.name)]);
   const rowIn = (c, t, part) => {
     const row = keptRow(memo, { q: c.q, state: c.b.state, slug, batch: c.b.name ?? null, t, records: recordsOf(c.b.state) }, part);
     read.set(spendId(c, t), row);
