@@ -112,7 +112,7 @@ export function abandonedPushed(ctx, e, head, t, ended = new Map()) {
 }
 
 // A done ticket's cloud session (cloud-worker.mjs finishedCloud) is ended once, with the CLI's archive
-// command where `claude --help` lists one and otherwise the closing follow-up, and recorded with its
+// command where `claude --help` lists one and otherwise with no message sent, and recorded with its
 // branch's head on origin then. An ended one is watched for a push past that head for CLOUD_END_WATCH_MS.
 // needs-you asks the person to archive a session only where its end failed or it pushed after it
 // (cloud-worker.mjs cloudArchiveAsks). The standing batch also takes those archived batches handed it.

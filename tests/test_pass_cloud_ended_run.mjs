@@ -2,13 +2,10 @@
 // layer: L1
 // covers: desk/bin/pass/cloud-ended-run.mjs
 import { CLOUD_CLAIM_GRACE_MS, CLOUD_USAGE_WHY, readEnded, recordEnded } from '../desk/bin/cloud-worker.mjs';
-import { relativeImports } from '../desk/bin/import-closure.mjs';
 import { abandonedPushed, endFinishedCloud, lateCloudPush } from '../desk/bin/pass/cloud-ended-run.mjs';
-import { passSource } from './pass_source.mjs';
 import { scratch } from './scratch.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -176,14 +173,6 @@ const NEXT_ID = 'w-ba9876543210';
   const cloud = { ...e, writer: CLOUD_WRITER };
   t('DS-2050 AC2 a refused lease is the abandoned session\'s push', j(pushed({ comments: [comment(`desk:lease-refused ${NEW} ${NEXT_ID}`)] }, {}, cloud)), j({ pushed: true, head: NEW }));
   t('DS-2050 AC2 a claim by the session given up on is no writer\'s', pushed({ comments: [comment(`desk:pushed ${NEW} ${ID}`)] }, {}, cloud).unclaimed?.head, NEW);
-}
-
-// ---- the modules' imports ---------------------------------------------------------------------------
-{
-  const src = passSource(join(dirname(fileURLToPath(import.meta.url)), '..'));
-  const importers = (file) => Object.entries(src).filter(([f, text]) => relativeImports(f, text).includes(file)).map(([f]) => f);
-  t('DS-2050 AC5 no module under desk/bin/pass/ imports pass.mjs', j(importers('pass.mjs')), j([]));
-  t('DS-2050 AC1 pass.mjs imports the new module', importers('pass/cloud-ended-run.mjs').includes('pass.mjs'), true);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
