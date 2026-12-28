@@ -1096,6 +1096,7 @@ export const ROWS = Object.freeze([
   v('settle-sweep-redo', '3b', 'Settle: rebuild conflicting sweeps', 'off-shadow-on', 'shadow', dflt('off')),
   v('review-round-change', '3b', 'Review tries: only on a change', 'off-report-on', 'report', dflt('report')),
   v('fix-repeat-stop', '3b', 'Stop a repeated fix try', 'off-report-on', 'report', dflt('report')),
+  v('second-rerun-skip', '3b', 'Skip a second rerun that would repeat', 'off-report-on', 'report', dflt('report')),
   v('fix-try-wake', '3b', 'Fix try: wake its batch', 'on-off', 'on', behaviour('fix-try-wake')),
   v('route-hold', '3b', 'Hold a refused route', 'off-report-on', 'on', dflt('on')),
   v('settle-adopt-pr', '3b', 'Settle: adopt the containing PR', 'off-shadow-on', 'shadow', dflt('off')),
@@ -1108,6 +1109,7 @@ export const ROWS = Object.freeze([
   v('gate-advance', '3b', 'Phase gate advance', 'off-dry-on', 'on', dflt('on')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
   v('shadow-hold-limit', '3b', 'Shadow review hold limit', 'number', '30', dflt('30')),
+  v('conflict-carry', '3b', 'Carry P2s after a conflict', 'on-off', 'on', behaviour('conflict-carry')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),
