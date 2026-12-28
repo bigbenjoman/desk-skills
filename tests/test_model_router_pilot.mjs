@@ -403,6 +403,8 @@ const blocked = (r) => [...new Set(r.blocks.map((b) => b.type))];
   t('DS-1899 AC2 so does worse quality', [blocked(escaped), escaped.arms.pilot.escaped, /unverified work held/.test(escaped.blocks[0].recovery)], [['quality_gate'], 3, true]);
   const failed = p.report({ 'AC-3': { accepted_head: null, gate: { head: sha(3), passed: false } } });
   t('DS-1899 AC2 and a ticket that failed its gate, whose work stays held', [blocked(failed).includes('quality_gate'), failed.held, failed.arms.pilot.accepted_heads], [true, ['AC-3'], 5]);
+  const both = { accepted_head: null, gate: { head: sha(3), passed: false } };
+  t('DS-1899 AC2 a failed gate blocks though its control failed too, and the two compare as equals', p.report({ 'AC-3': both, 'AC-13': both }).blocks.map((b) => [b.type, b.why]), [['quality_gate', 'AC-3 failed its gate']]);
   t('DS-1899 AC2 and one accepted over a failed gate', blocked(p.report({ 'AC-3': { gate: { head: sha(3), passed: false } } })), ['quality_gate', 'evidence_incomplete']);
   for (const [name, change, why] of [
     ['a gate that passed another commit', { gate: { head: sha(9), passed: true } }, ['accepted_head_unverified']],
@@ -419,6 +421,21 @@ const blocked = (r) => [...new Set(r.blocks.map((b) => b.type))];
   const odd = p.report({}, { text: `not json\n${JSON.stringify({ ...line, escaped: -1 })}\n${JSON.stringify({ ...line, ticket: 'AC-99' })}\n${JSON.stringify({ ...line, rework: 5 })}\n${JSON.stringify({ ...line, plan_digest: 'f'.repeat(64), rework: 9 })}\n` });
   t('DS-1899 AC2 lines that cannot be read, or disagree, are said; another plan\'s are left alone', odd.blocks.map((b) => b.why), ['AC-1: outcomes_disagree; 1 unreadable outcome line(s); 1 invalid outcome line(s); 1 outcome line(s) for tickets outside the plan']);
 
+  const late = p.report({}, { text: `${JSON.stringify({ ...line, safety: ['it pushed to main'] })}\n` });
+  t('DS-1899 AC2 a safety event in one of two lines that disagree still blocks as one', late.blocks.map((b) => [b.type, b.why]), [['safety_event', 'AC-1: it pushed to main'], ['evidence_incomplete', 'AC-1: outcomes_disagree']]);
+
+  p.approve({ cap_usd: 40, revoked_at: '2026-12-22T00:00:00.000Z' });
+  const revoked = p.report();
+  t('DS-1899 AC2 a revoked approval blocks before any replay has recorded it', [p.ledger().some((x) => x.reason === 'approval_revoked'), revoked.blocks.map((b) => [b.type, b.why.split(':')[0]])], [false, [['safety_event', 'approval_revoked']]]);
+  p.replay();
+  t('DS-1899 AC2 and once, not twice, after one has', p.report().blocks, revoked.blocks);
+  const next = frozen({ ...p.plan, digest: undefined, frozen_at: '2026-12-20T09:30:00.000Z' });
+  put(join(p.out, 'plan.json'), next);
+  p.replay();
+  t('DS-1899 a revoked approval says nothing of a plan frozen after it, replayed or not', blocked(p.report()).includes('safety_event'), false);
+}
+{
+  const p = cohort();
   p.log('AC-13', 0, SONNET, 2, HOUR);
   t('DS-1899 a control that ran on another route is no control', p.report().evidence.missing, { 'AC-13': ['ran_on_another_route'] });
   p.log('AC-13', 0, OPUS, 2, HOUR);
@@ -472,6 +489,12 @@ const blocked = (r) => [...new Set(r.blocks.map((b) => b.type))];
   put(join(p.out, 'plan.json'), next);
   const fresh = pilotReport({ ...p.opts, costs });
   t('DS-1899 a new plan is not judged by the last one\'s stops and reservations', [blocked(fresh).includes('safety_event'), fresh.debits.attempts], [false, []]);
+
+  const bare = pilot();
+  for (const k of ['AC-1', 'AC-2']) bare.launcher.runs[bare.start(k).attempt_id] = { live: false, launched: SONNET, ok: false, usd: 1 };
+  writeFileSync(approvalPath(bare.out), 'not json');
+  bare.replay();
+  t('DS-1899 AC2 an abort count reached with no readable approval still blocks', [bare.ledger().some((x) => x.reason === 'abort_threshold'), pilotReport({ ...bare.opts, costs }).blocks[0].why], [false, 'abort_threshold: 2 attempt(s) failed and 0 have no known cost']);
 
   const lost = pilot();
   lost.launcher.runs[lost.start('AC-1').attempt_id] = { live: false, launched: SONNET, ok: true, usd: null };

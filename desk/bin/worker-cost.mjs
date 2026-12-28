@@ -613,6 +613,21 @@ export function runDollars({ events, result }, codex) {
   return Number.isFinite(result?.total_cost_usd) && events.lastIndexOf(result) > events.findLastIndex((d) => d.type === SPAWN_EVENT) ? result.total_cost_usd : null;
 }
 
+// The time one Claude log's `events` took, or null where any start or woken turn left no result event that
+// says its own: unlike the dollars, a killed one's time is in no later total.
+function runTime(events) {
+  let ms = null, open = false;
+  for (const d of events) {
+    if (d.type === SPAWN_EVENT && open) return null;
+    if (d.type === SPAWN_EVENT || (d.type === 'system' && d.subtype === 'init')) open = true;
+    if (d.type !== 'result') continue;
+    if (!Number.isFinite(d.duration_ms)) return null;
+    ms += d.duration_ms;
+    open = false;
+  }
+  return open ? null : ms;
+}
+
 // What a ticket took in all: the dollars and the time of every run, with failed runs, retries and each
 // preflight in them. Either is null where any part was not recorded, `why` saying what, never the sum of the
 // rest. `model` is the one that ran most of its tokens.
@@ -632,7 +647,7 @@ export function taskCost(stateDir, ticket) {
     const run = runStart(text), codex = codexUsage(text);
     // A Codex run logs no turn times, and only its last start's use.
     const spent = codex && spawnStarts(text).length > 1 ? null : runDollars(run, codex);
-    const took = codex ? Date.parse(codex.at) - Date.parse(run.spawn?.at) : logUsage(text)?.ms;
+    const took = codex ? Date.parse(codex.at) - Date.parse(run.spawn?.at) : runTime(run.events);
     if (Number.isFinite(spent)) usd += spent; else why.add('run_cost_unknown');
     if (Number.isFinite(took)) ms += took; else why.add('run_time_unknown');
   }

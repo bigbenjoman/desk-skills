@@ -386,8 +386,9 @@ function pilotTicket(ticket, lines, cost, heads) {
   const fresh = verified && !heads.has(o.accepted_head);
   if (fresh) heads.add(o.accepted_head);
   return { ticket, missing, runs: cost.runs, usd: cost.usd, ms: cost.ms, head: Number(fresh), verified, good: Number(verified && o.escaped === 0),
-    rework: o?.rework ?? null, escaped: verified ? o.escaped : 0, lead_ms: Number.isFinite(lead) ? lead : null, safety: o?.safety ?? [],
-    overruled: !!o?.accepted_head && o.gate?.passed === false };
+    rework: o?.rework ?? null, escaped: verified ? o.escaped : 0, lead_ms: Number.isFinite(lead) ? lead : null,
+    // An event any of its lines names stands, though another line differs.
+    safety: [...new Set(told.flatMap((l) => l.safety))], gate_failed: o?.gate?.passed === false };
 }
 
 const per = (a, b) => (num(a) && num(b) && b > 0 ? a / b : null);
@@ -436,7 +437,7 @@ export function pilotCohort(plan, { outcomes, costs, stops, debits, fx }) {
   const block = (type, why) => blocks.push({ type, why, recovery: RECOVERY[type] });
   for (const s of stops) block('safety_event', `${s.type}: ${s.why}`);
   for (const p of pilot) for (const s of p.safety) block('safety_event', `${p.ticket}: ${s}`);
-  for (const p of pilot.filter((x) => x.overruled)) block('quality_gate', `${p.ticket} was accepted on a commit its gate failed`);
+  for (const p of pilot.filter((x) => x.gate_failed)) block('quality_gate', `${p.ticket} failed its gate`);
   for (const [k, { label, threshold: t, end }] of Object.entries(AGAINST)) {
     const at = against[k].interval?.[end], limit = plan.thresholds[t];
     if (at !== undefined && (end === 'low' ? at < limit : at > limit)) block(k === 'quality' ? 'quality_gate' : 'threshold_missed', `${label}: the interval's ${end} end ${at.toFixed(3)} is ${end === 'low' ? 'below' : 'above'} the plan's ${limit}`);

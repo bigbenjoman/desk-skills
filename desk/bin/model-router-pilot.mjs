@@ -96,6 +96,14 @@ function planProblem(p) {
   return new Set(keys).size === keys.length ? null : 'cases';
 }
 
+// The plan in the pilot's folder.  -> { plan } | { why } it cannot be used
+function planIn(out) {
+  let plan;
+  try { plan = JSON.parse(readFileSync(planPath(out), 'utf8')); } catch { return { why: `there is no readable plan at ${planPath(out)}` }; }
+  const bad = planProblem(plan);
+  return bad ? { why: `the plan's ${bad} cannot be used` } : { plan };
+}
+
 const SIGNED = ['v', 'plan_digest', 'repo', 'activity', 'repo_revision', 'approved_by', 'approved_at', 'expires_at', 'revoked_at', 'cap_usd', 'adapter', 'signature'];
 
 // Why approval `a` was not signed by an approver this computer knows, or null.
@@ -132,16 +140,15 @@ const consentOf = (a) => (plain(a) ? planDigest({ ...a, signature: null, revoked
 
 // The plan and approval in force now, read afresh.
 //   -> { plan (null where not readable), approval, digest (of the approval's bytes, null with none), consent (consentOf it),
-//        approvedAt (when it was given, in ms), refusal (null where both are good) }
+//        approvedAt (when it was given, in ms), approves (the digest of the plan it names, null with none),
+//        refusal (null where both are good) }
 function gate(c) {
   const ap = readApproval(c.out);
-  const signed = { consent: consentOf(ap.approval), approvedAt: Date.parse(ap.approval?.approved_at) };
+  const signed = { consent: consentOf(ap.approval), approvedAt: Date.parse(ap.approval?.approved_at), approves: ap.approval?.plan_digest ?? null };
   const none = { plan: null, approval: null, digest: ap.digest ?? null, ...signed };
   if (ap.refusal) return { ...none, refusal: ap.refusal };
-  let plan;
-  try { plan = JSON.parse(readFileSync(planPath(c.out), 'utf8')); } catch { return { ...none, refusal: refusal('plan_invalid', 'there is no readable plan for the approval') }; }
-  const bad = planProblem(plan);
-  if (bad) return { ...none, refusal: refusal('plan_invalid', `the plan's ${bad} cannot be used`) };
+  const { plan, why } = planIn(c.out);
+  if (why) return { ...none, refusal: refusal('plan_invalid', why) };
   return { plan, approval: ap.approval, digest: ap.digest, ...signed, refusal: approvalProblem(ap.approval, plan, c) };
 }
 
@@ -285,6 +292,13 @@ const LASTING = ['approval_revoked', 'approval_expired'];
 // given, with nothing in the file to tell the two apart, so it is recorded each time it is seen.
 const ONCE = ['approval_expired', 'abort_threshold'];
 
+// Whether a plan's `ended` attempts ([{ record, usd }]) reach its abort counts.  -> refusal | null
+function abortOf(plan, ended) {
+  const { failed_attempts, unknown_costs } = plan.thresholds.abort;
+  const failed = ended.filter((a) => a.record.status === 'failed').length, unknown = ended.filter((a) => a.usd == null).length;
+  return failed >= failed_attempts || unknown >= unknown_costs ? refusal('abort_threshold', `${failed} attempt(s) failed and ${unknown} have no known cost`) : null;
+}
+
 function reviewOf(c, write) {
   const rows = readLedger(c.out);
   const g = gate(c);
@@ -300,7 +314,8 @@ function reviewOf(c, write) {
       write(row);
     }
   };
-  if (g.refusal) stop(g.refusal, LASTING.includes(g.refusal.type) ? [g.consent] : []);
+  // An approval's end counts against the plan it names, which may not be the one frozen since.
+  if (g.refusal) stop(g.refusal, LASTING.includes(g.refusal.type) ? [g.consent] : [], g.approves);
   // Another repo's queue says nothing of these tickets' heads.
   for (const [id, { reserve: r }] of g.refusal?.type === 'scope_mismatch' ? [] : unsettled(rows)) {
     const f = c.facts(r.case);
@@ -309,10 +324,8 @@ function reviewOf(c, write) {
   const owned = [...ledgerState(rows).attempts].filter(([, a]) => a.reserve).map(([id, a]) => ({ plan_digest: a.reserve.plan_digest,
     ...(a.settle ? { attempt_id: id, record: a.record, usd: a.settle.usd } : { attempt_id: id, ...openAttempt(c, id, a.reserve, { stop: (r) => stop(r, [g.consent, a.reserve.consent], a.reserve.plan_digest), write }) }) }));
   if (g.plan) {
-    const ended = owned.filter((a) => a.record && a.plan_digest === g.plan.digest);
-    const { failed_attempts, unknown_costs } = g.plan.thresholds.abort;
-    const failed = ended.filter((a) => a.record.status === 'failed').length, unknown = ended.filter((a) => a.usd == null).length;
-    if (failed >= failed_attempts || unknown >= unknown_costs) stop(refusal('abort_threshold', `${failed} attempt(s) failed and ${unknown} have no known cost`), [g.consent]);
+    const abort = abortOf(g.plan, owned.filter((a) => a.record && a.plan_digest === g.plan.digest));
+    if (abort) stop(abort, [g.consent]);
   }
   const shown = ({ attempt_id, action, identity, record, usd }) => ({ attempt_id, identity: record?.identity ?? identity ?? 'unproven', usd: usd ?? null, work: 'held',
     action: action === 'run' && stops.length ? 'drain' : action ?? (usd == null ? 'reconcile' : 'settled') });
@@ -362,10 +375,8 @@ const ENDED = ['approval_expired'];
 //   opts: context's, with `costs` ((key) -> taskCost's answer) and `fx` ({ gbp, as_of })  -> pilotCohort's report
 export function pilotReport(opts = {}) {
   const c = context(opts);
-  let plan;
-  try { plan = JSON.parse(readFileSync(planPath(c.out), 'utf8')); } catch { return pilotUnread(`there is no readable plan at ${planPath(c.out)}`); }
-  const bad = planProblem(plan);
-  if (bad) return pilotUnread(`the plan's ${bad} cannot be used`);
+  const { plan, why } = planIn(c.out);
+  if (why) return pilotUnread(why);
   if (plan.repo !== c.repo) return pilotUnread(`the plan is for ${plan.repo}, and this is ${c.repo}`);
   let text = '';
   try { text = readFileSync(outcomesPath(c.out), 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -377,9 +388,15 @@ export function pilotReport(opts = {}) {
       // The logs hold every run, so attempts that cost more than all of them mean a run is missing.
       why: [...cost.why, ...(mine.length ? [] : ['no_pilot_attempt']), ...(cost.usd !== null && !fits(0, spent_usd, cost.usd) ? ['logs_short_of_the_ledger'] : [])] }]];
   }));
-  const stops = rows.filter((r) => r.kind === 'stop' && !ENDED.includes(r.reason) && (r.plan_digest == null || r.plan_digest === plan.digest));
+  const counts = (digest) => digest == null || digest === plan.digest;
+  const stops = rows.filter((r) => r.kind === 'stop' && !ENDED.includes(r.reason) && counts(r.plan_digest)).map((r) => refusal(r.reason, r.why));
+  // What a replay would record, where none has run since.
+  const { approval } = readApproval(c.out);
+  for (const r of [counts(approval?.plan_digest) ? revokedRefusal(approval) : null, abortOf(plan, attempts.filter(([, a]) => a.record).map(([, a]) => ({ record: a.record, usd: a.settle?.usd })))]) {
+    if (r && !stops.some((s) => s.type === r.type)) stops.push(r);
+  }
   return pilotCohort(plan, { outcomes: readResults(text), costs, debits: debitsOf(attempts), fx: opts.fx ?? FX.USD,
-    stops: [...new Map(stops.map((r) => [`${r.reason} ${r.why}`, refusal(r.reason, r.why)])).values()] });
+    stops: [...new Map(stops.map((r) => [`${r.type} ${r.why}`, r])).values()] });
 }
 
 // ---- the command ------------------------------------------------------------------------------------
