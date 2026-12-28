@@ -2729,7 +2729,8 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const cause = FIX_TRIES_MOD.sharedCauseBrief(at2());
   const cloud = (o) => cloudFixMsg({ pr: 702, branch: 'b', fix: second, ...o });
   t('DS-2057 AC1 a cloud session\'s message asks it too', cloud({ cause }).includes(cause.join('\n').trim()), true);
-  t('DS-2057 AC6 with none it is as it was', cloud({ cause: [] }), cloud());
+  t('DS-2057 AC6 with none it is that message without the section', cloud(), cloud({ cause }).replace(`\n\n${cause.slice(0, -1).join('\n')}`, ''));
+  t('DS-2057 AC6 and does not name it', cloud().includes(heading), false);
 }
 
 {
