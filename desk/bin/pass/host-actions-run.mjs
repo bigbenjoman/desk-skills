@@ -76,10 +76,10 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
       toPerson(t, why);
       q('set', t.key, `park.since=${new Date().toISOString()}`, 'park.gate.asked=true', 'park.install=null');
     };
-    const back = (done, fields = []) => {
+    const back = (done) => {
       const rq = qRun(['requeue', t.key]);
       if (!rq.ok) { askAgain(`${done}, but the requeue was refused (${rq.out.split('\n').pop()})`); return; }
-      q('set', t.key, `cleared=${JSON.stringify({ what: done })}`, ...fields);
+      q('set', t.key, `cleared=${JSON.stringify({ what: done })}`);
       report.clears.push(`${t.key}: ${done}: requeued`);
     };
     if (!said.yes) { back(`${said.by} did not approve adding ${what}, so nothing was installed: their answer is in this briefing`); return; }
@@ -90,10 +90,11 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
     if (!r.ok) { askAgain(`desk could not add ${what}, so nothing was installed and the worktree is as it was: ${r.error.replace(/^handler \S+ exited \d+: /, '')}`); return; }
     const { commit, files } = JSON.parse(r.out);
     if (!commit) { back(`${what} is already on the branch at ${short(head)}, so nothing was added`); return; }
-    // The commit is desk's own on the worker's head, so a fix try pushes it as the worker's (pass.mjs busyWorktree).
-    back(`desk added ${what} in ${short(commit)}, approved by ${said.by}: the manifest and lockfile only, with package scripts off. Run config §4 Install to bring them into the worktree`,
-      [`deps_added=${JSON.stringify({ ...t.deps_added, ...addedAt(t.worktree, commit, files) })}`,
-        ...(t.worker_head?.sha === head ? [`worker_head=${JSON.stringify({ sha: commit, at: new Date().toISOString() })}`] : [])]);
+    // Recorded before the requeue, which may be refused. The commit is desk's own on the worker's head, so
+    // a fix try pushes it as the worker's (pass.mjs busyWorktree).
+    q('set', t.key, `deps_added=${JSON.stringify({ ...t.deps_added, ...addedAt(t.worktree, commit, files) })}`,
+      ...(t.worker_head?.sha === head ? [`worker_head=${JSON.stringify({ sha: commit, at: new Date().toISOString() })}`] : []));
+    back(`desk added ${what} in ${short(commit)}, approved by ${said.by}: the manifest and lockfile only, with package scripts off. Run config §4 Install to bring them into the worktree`);
   }
 
   return {
