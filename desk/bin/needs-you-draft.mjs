@@ -4,10 +4,11 @@
 // off-head verdict, needs-you reads the review again, as the pass does: at the head and not clean, the item
 // names what it found and offers a worker to fix it, never another review; still off the head, it names
 // both commits.
+import { onUnlessOff } from './config-schema.mjs';
 import { repoConfigValue, repoConfigValues, repoDirs, repoGateReviewers, repoVerdictLogins } from './desk-env.mjs';
 import { ghRepoOf } from './desk-q-model.mjs';
-import { UNFETCHED, acceptedGaps, gapPlacesOn, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
-import { gapPlacesAt, reviewGates, ticketCarryIn } from './gap-places.mjs';
+import { UNFETCHED, acceptedGaps, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { gapPlacesAt, gateRows, ticketCarryIn } from './gap-places.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { DESK_REVIEW_CLEAN, parseVerdict, verdictAtHead } from './undraft.mjs';
 
@@ -26,10 +27,10 @@ export function draftReviewOf(r, t, reads) {
 // as GitHub has it now with its base and reviews (null unread), and `accepted`, the gaps the person
 // accepted there, where `v` holds its comments. null where config §3b "Review: gap place lists" is off.
 export function gapPlacesOf(r, t, v) {
-  if (!gapPlacesOn(repoConfigValue(r.slug, 'gap-places'))) return null;
+  if (!onUnlessOff(repoConfigValue(r.slug, 'gap-places'))) return null;
   const logins = repoVerdictLogins(r.slug);
   const carry = ticketCarryIn(repoDirs(r.slug).root, t, v, () => repoLevers(r.slug));
-  const gates = reviewGates((id) => repoConfigValues(r.slug, id), () => repoGateReviewers(r.slug));
+  const gates = gateRows((id) => repoConfigValues(r.slug, id), () => repoGateReviewers(r.slug));
   return { ...gapPlacesAt(t, v, { logins, carry, gates }), accepted: acceptedGaps(t, v, { logins }) };
 }
 

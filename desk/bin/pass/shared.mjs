@@ -8,11 +8,11 @@ import { creditKind, resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
 import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
 
-export { UPLOAD_STEP, uploadPr, staleUpload };
+export { UPLOAD_STEP, gateListsOf, uploadPr, staleUpload };
 import { FINISHED } from '../queue-states.mjs';
 import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
-import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY } from '../config-schema.mjs';
+import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY, gateListsOf } from '../config-schema.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { openFindings, otherTries } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
@@ -213,11 +213,6 @@ export const deskSteps = (steps, pr = null) => (Array.isArray(steps) ? steps : [
 // A park's own words, kept as the one follow-on step a merge-only park leaves for after its merge, after
 // any steps desk made in an earlier round (`had`, the ticket's follow_on).
 export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...deskSteps(had), { step: cutText(park.trim(), FOLLOW_ON_MAX), row: null }])}`;
-// What green means here, from config §4 Required and Advisory checks' values: unset or `none` is none.
-export function gateListsOf({ required, advisory }) {
-  const list = (v) => (v && !isNone(v) ? v : []);
-  return { required: list(required), advisory: list(advisory) };
-}
 // Config §4 Merge extra checks: unset or `none` is none. Not in gateListsOf, which undrafting reads as green.
 export function mergeExtra() {
   const row = configValues('merge-extra-checks');

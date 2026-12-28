@@ -334,6 +334,8 @@ import {
 import { readWorkers } from './codex-worker.mjs';
 import {
   ALIAS,
+  gateReviewersHandle,
+  onUnlessOff,
   parseFixChecks,
 } from './config-schema.mjs';
 import {
@@ -451,7 +453,6 @@ import {
   fixStartStage,
   fixTask,
   frozenLine,
-  gapPlacesOn,
   gapsAccepted,
   gapsOnOpenPr,
   grantedPost,
@@ -484,7 +485,10 @@ import {
   uncheckedRun,
 } from './follow-steps.mjs';
 import * as Full from './full-use.mjs';
-import { reviewGates } from './gap-places.mjs';
+import {
+  carryIn,
+  gateRows,
+} from './gap-places.mjs';
 import * as GR from './gate-reviewer.mjs';
 import {
   FAILED,
@@ -1316,7 +1320,6 @@ import {
   shadowFile,
   shadowHoldLimit,
   shadowItems,
-  shadowOn,
   shadowsRunning,
   trialFromLedger as shadowTrial,
   wanted as shadowWanted,
@@ -1424,7 +1427,6 @@ import {
   mergePark,
   parkOnlyNames,
   personHold,
-  reviewCarries,
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -2748,10 +2750,8 @@ function prAtHandoff(pr) {
     return v?.state ? { pr: Number(pr), state: v.state, head: v.headRefOid ?? null, verdict: conflictHandle ? latestReview(v.reviews, conflictHandle)?.verdict ?? null : null } : { pr: Number(pr), unread: 'gh gave no state for it' };
   } catch (e) { return { pr: Number(pr), unread: String(e?.message ?? e) }; }
 }
-// §4 Gate reviewers' logins as loginIn reads a list; null where the row is unset or does not read.
-const gateHandle = () => {
-  try { return E.gateReviewers()?.join(',') || null; } catch { return null; /* the reviewer check says it */ }
-};
+// A row that does not read is null here: the reviewer check says it.
+const gateHandle = () => gateReviewersHandle(E.gateReviewers);
 // A park whose only question is who merges its PR (undraft.mjs mergePark): its clears-when `cond` is
 // its own open PR merging, and that PR is green with a clean review at its head. Null when it is not,
 // or unread. `grantedOnly` reads nothing from GitHub unless desk may undraft and merge it.
@@ -3570,7 +3570,7 @@ runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, gate: gate
 // The decision is pass/route-steps.mjs decideRouteSteps: a park, or the review gaps of a done ticket's open
 // PR, whose step config §4 People gives another role is routed to that person under §3 jira-route, and their
 // answer on the ticket brings it back. Every Jira read and write is one of the handlers below (route-step.mjs).
-const ROUTED_GAPS = routedGaps({ ticket: (key) => queue().tickets[key], logins: conflictHandle, gapPlaces: E.configValue('gap-places'), gates: reviewGates(E.configValues, E.gateReviewers), carryOf: (t, head) => baseMovesOf(CTX, t, head).carry, at: PASS_AT, qTry, qRun,
+const ROUTED_GAPS = routedGaps({ ticket: (key) => queue().tickets[key], logins: conflictHandle, gapPlaces: E.configValue('gap-places'), gates: gateRows(E.configValues, E.gateReviewers), carryOf: (t, head) => baseMovesOf(CTX, t, head).carry, at: PASS_AT, qTry, qRun,
   view: (pr) => JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'])) });
 if (onJira) {
   const me = personName();
@@ -8400,7 +8400,7 @@ function recordVerdict(key, pr, head, location, carried = false) {
 function enrollShadow(key, pr, head, reviews, handle, base = null) {
   // With no §4 Local review command there is no local review to run, nor a verdict for the driver to hold on.
   if (DRY || REPO_SLUG == null || !key || pr == null || !head || !localReviewSet(E.configValue('local-review'))) return;
-  if (!shadowOn(E.configValue('shadow-review'))) return;
+  if (!onUnlessOff(E.configValue('shadow-review'))) return;
   try {
     const file = shadowFile(REPO_SLUG);
     // The PRs taken are counted from the ticket ledger's shadow_review events (with no ledger, from the file).
@@ -8921,7 +8921,7 @@ runSteps({
     cfg: {
       perm: E.classPerm('undraft'), permKey: E.classKey('undraft'), approved: qNow.approved?.undraft === true, rerun: E.classPerm('ci-rerun'),
       updateBranch: E.permission('pr-update-branch'),
-      localReview: E.configValue('local-review'), clean: E.configValue('clean-verdict'), gapPlaces: gapPlacesOn(E.configValue('gap-places')), judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
+      localReview: E.configValue('local-review'), clean: E.configValue('clean-verdict'), gapPlaces: onUnlessOff(E.configValue('gap-places')), judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
       conflictUnreviewed: E.permission('pr-conflict-unreviewed'), conflictReviewed: E.permission('pr-conflict-reviewed'),
       handle: conflictHandle, gateReviewers: gateHandle(),
       ...gateLists(), stateChecks: stateRow.checks, builds: buildRow.checks, evidence: evidenceRow?.workflow ? evidenceRow : null,
@@ -9029,7 +9029,7 @@ const cleanNow = new Set();
       clean: E.configValue('clean-verdict'), handle: conflictHandle, gateReviewers: gateHandle(),
       conflictRows: Object.fromEntries(['pr-conflict-reviewed', 'pr-conflict-unreviewed'].map((r) => [r, { perm: E.permission(r), key: E.permissionKey(r) }])),
       feedbackFirst: E.permissionOrUnset('merge-feedback-first') !== 'no',
-      judgement: E.permission('autopilot-judgement'), gapPlaces: gapPlacesOn(E.configValue('gap-places')), workerMay: (row) => E.permission(row) === 'yes',
+      judgement: E.permission('autopilot-judgement'), gapPlaces: onUnlessOff(E.configValue('gap-places')), workerMay: (row) => E.permission(row) === 'yes',
       prReply: E.permission('pr-reply'),
       outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
       sweepRedo: RECONCILE_MODES[SWEEP_REDO], push: E.permission('git-push'), at: PASS_AT,
@@ -9816,10 +9816,9 @@ runSteps({
   handlers: {
     ...OUT_HANDLERS,
     feedback: (a) => UNREADS.next(a, (unread) => readFeedback(CTX, a.pr, false, null, a.fresh, unread)),
-    verdict: ({ fb }) => {
-      const git = (args) => shOut('git', ['-C', MAIN, ...args]);
+    verdict: ({ fb, pr }) => {
       // The epic PR is no ticket, so it reads the review-reuse lever from the row, not a pin.
-      const carry = (sha, body) => git(['fetch', '-q', 'origin', SOURCE, BASE]).ok && reviewCarries({ reuse: ROW_LEVERS.on.includes('review-reuse'), from: sha, head: fb.head, base: `origin/${SOURCE}`, body, git });
+      const carry = carryIn(MAIN, { pr, head: fb.head, base: SOURCE, reuse: () => ROW_LEVERS.on.includes('review-reuse') });
       return readVerdict(fb.payload, { handle: conflictHandle, clean: E.configValue('clean-verdict'), carry });
     },
     ready: readyPr,

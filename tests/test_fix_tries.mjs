@@ -2891,7 +2891,6 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const ticket = at2(), was = JSON.stringify(ticket);
   FIX_TRIES_MOD.fixBrief(ticket, null, on);
   t('DS-2057 AC4 the brief records nothing on the ticket, so its head is checked and reviewed as before', JSON.stringify(ticket), was);
-  t('DS-2057 AC6 only off is off', ['off', ' Off ', 'on', '', null, undefined, 'maybe'].map(FIX_TRIES_MOD.sharedCauseOn).join(), 'false,false,true,true,true,true,true');
   const cause = FIX_TRIES_MOD.sharedCauseBrief(at2());
   const cloud = (o) => cloudFixMsg({ pr: 702, branch: 'b', fix: second, ...o });
   t('DS-2057 AC1 a cloud session\'s message asks it too', cloud({ cause }).includes(cause.join('\n').trim()), true);

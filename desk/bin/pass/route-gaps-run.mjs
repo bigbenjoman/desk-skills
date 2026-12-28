@@ -1,9 +1,9 @@
 // The routed steps' reads and writes for a PR's review gaps (route-steps.mjs `gaps` and `gaps-fix`): the
 // gaps of a ticket done on an open PR that can go to another person, and that person's answer sent to a
 // worker on the PR as the call on them. What they decide is route-steps.mjs's.
+import { onUnlessOff } from '../config-schema.mjs';
 import { fixClass } from '../failure-class.mjs';
 import {
-  gapPlacesOn,
   gapsFix,
   gapsOnOpenPr,
   routableGaps,
@@ -13,7 +13,7 @@ import { gapPlacesAt } from '../gap-places.mjs';
 
 // `ticket(key)` is the ticket as it stands, `logins` desk's verdict logins, `view(pr)` the PR's
 // { headRefOid, reviews } read from GitHub (throws unread), `gapPlaces` config §3b "Review: gap place
-// lists" as desk-env gives it, `gates` the repo's review gates (gap-places.mjs reviewGates),
+// lists" as desk-env gives it, `gates` the repo's review gates (gap-places.mjs gateRows),
 // `carryOf(t, head)` whether a verdict holds at that head (undraft-run.mjs baseMovesOf's `carry`), `at` the
 // pass's time, and `qTry` and `qRun` the pass's queue.mjs runners.
 export function routedGaps({ ticket, logins, view, gapPlaces, gates, carryOf, at, qTry, qRun }) {
@@ -35,7 +35,7 @@ export function routedGaps({ ticket, logins, view, gapPlaces, gates, carryOf, at
     fix(key, answer) {
       const t = ticket(key);
       let v = null;
-      const on = gapPlacesOn(gapPlaces);
+      const on = onUnlessOff(gapPlaces);
       if (on) try { v = view(t.result.pr); } catch { /* unread: callLists */ }
       const places = on ? gapPlacesAt(t, v, { logins, gates, carry: (sha, body) => carryOf(t, v.headRefOid)(sha, body) }) : null;
       const fix = gapsFix({ pr: t.result.pr, head: t.pr_status?.head, ready: t.pr_status?.isDraft === false, answer, places });

@@ -62,6 +62,7 @@ import {
   IDLE_RECHECK_MS,
   outsideRerunRecord,
 } from './batch-state.mjs';
+import { gateListsIn } from './config-schema.mjs';
 import {
   clipText,
   cutText,
@@ -654,8 +655,7 @@ export const repoLevers = (slug) => { try { return parseLevers(repoConfigValues(
 // What green means for repo `slug` and the levers it runs, as the fix tries read them: { required,
 // advisory, levers } (§4 Required and Advisory checks; a row that cannot be read is empty).
 export function repoGate(slug) {
-  const list = (id) => { try { const v = repoConfigValues(slug, id); return v && !isNone(v) ? v : []; } catch { return []; } };
-  return { required: list('required-checks'), advisory: list('advisory-checks'), levers: repoLevers(slug) };
+  return { ...gateListsIn((id) => repoConfigValues(slug, id)), levers: repoLevers(slug) };
 }
 export const fixTriesLeft = (t, row = null) => (budgetOn(t, row) ? budgetTries(t?.fix_tries).length < PROGRESS_CEILING : triesMade(t?.fix_tries) < FIX_TRIES_MAX);
 const P01 = new Set(['P0', 'P1']);
@@ -1059,10 +1059,9 @@ const upheldDispute = (t) => (y, x) => (t?.rulings ?? []).some((r) => r?.outcome
 // ---- a second review fix in the same file --------------------------------------
 // Where a PR's second review fix of the pass's own and the one before it both quote a P0 or P1 in one
 // file, its brief quotes both and asks for the cause they share (sharedCauseBrief), under config §3b
-// "Shared cause in a second repair" (SHARED_CAUSE; anything but `off` is on). shared-cause-replay.mjs
-// reads past tickets by the same rule.
+// "Shared cause in a second repair" (SHARED_CAUSE). shared-cause-replay.mjs reads past tickets by the
+// same rule.
 export const SHARED_CAUSE = 'fix-shared-cause';
-export const sharedCauseOn = (raw) => String(raw ?? '').trim().toLowerCase() !== 'off';
 // The file a finding names first, or null.
 export const findingFile = (f) => firstAt(String(f?.text ?? ''))?.replace(/:\d+$/, '').replace(/^\.\//, '') ?? null;
 // The first two of `done` that are review fixes of the pass's own, none withdrawn, given back or sent by
@@ -1852,20 +1851,22 @@ export function reviewGaps(body) {
   }
   return gaps.filter((g) => !/UNVERIFIED CODE CLAIM/.test(g) && !/^none\b/i.test(g));
 }
+// A list line of a desk-review verdict, as desk-review's verdict.mjs itemsMarker writes it: { count, items },
+// `count` how many `counted` the line says it holds. null with no such line, or one that does not parse.
+export function markerItems(name, counted, body) {
+  const m = new RegExp(`^<!-- desk-review:${name} v=1 ${counted}=(\\d+) items=(\\[.*\\]) -->$`, 'm').exec(String(body ?? ''));
+  try { return m && { count: Number(m[1]), items: JSON.parse(m[2]) }; } catch { return null; }
+}
 // The places line of a desk-review verdict (desk-review's verdict.mjs placesMarker): for a gap on a
 // criterion about every instance of something, the search the review used and each place it found. It is
 // read only into a fix brief: the readers of a body's findings and gaps drop it first, wherever it sits
 // and whatever it holds, so no list changes how a gap is counted, matched or routed.
-const PLACES_LINE = /^<!-- desk-review:places v=1 gaps=\d+ items=(\[.*\]) -->$/m;
 const withoutPlaces = (body) => String(body ?? '').replace(/^[ \t]*<!-- desk-review:places\b.*(?:\r?\n|$)/gm, '');
 // Its readable entries, [{ gap, search, places }]: one with no search, or no place, or a place that is not
 // one line, is left out, and a line that does not parse has none.
 export function reviewPlaces(body) {
-  const m = PLACES_LINE.exec(String(body ?? ''));
-  if (!m) return [];
-  try {
-    return JSON.parse(m[1]).filter((x) => oneLine(x?.gap) && oneLine(x.search) && Array.isArray(x.places) && x.places.length > 0 && x.places.every(oneLine));
-  } catch { return []; }
+  return (markerItems('places', 'gaps', body)?.items ?? [])
+    .filter((x) => oneLine(x?.gap) && oneLine(x.search) && Array.isArray(x.places) && x.places.length > 0 && x.places.every(oneLine));
 }
 // The criterion a gap, or a list, is for: its label (AC3, DoD2), else the criterion it quotes, else its text.
 const criterionOf = (text) => measuredCriterion(text) ?? gapParts(text).criterion ?? String(text).trim();
@@ -1907,8 +1908,6 @@ function feedbackLists(body, by) {
   const gaps = reviewGaps(body);
   return listFields(gapLists(body, gaps, gapsCounted(body) > gaps.length, gapsFrom({ by })));
 }
-// Whether config §3b "Review: gap place lists", as set, is on.
-export const gapPlacesOn = (row) => !/^off$/i.test(String(row ?? '').trim());
 export { recommendedOf };
 // What a recommendation may need that §3 can deny workers: the row, what it reads like, and the action.
 // A worker under a row that is not yes cannot carry it out, so no try is spent on it.
@@ -2230,15 +2229,7 @@ const withListed = (c, listed) => (c?.call === 'stuck' ? { ...c, listed } : c);
 // The checks line of a desk-review verdict (desk-review's verdict.mjs checksMarker): each counted finding
 // with the check that proves it fixed, or semantic where none can. -> [{ id?, where?, severity, check }
 // | { id?, where?, severity, semantic: true }], or null where the body has no such line or it is unreadable.
-const CHECKS_LINE = /^<!-- desk-review:checks v=1 findings=\d+ items=(\[.*\]) -->$/m;
-export function reviewChecks(body) {
-  const m = CHECKS_LINE.exec(String(body ?? ''));
-  if (!m) return null;
-  try {
-    const items = JSON.parse(m[1]);
-    return Array.isArray(items) ? items.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : null;
-  } catch { return null; }
-}
+export const reviewChecks = (body) => markerItems('checks', 'findings', body)?.items.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) ?? null;
 // A check as verdict.mjs writes one: { test } or { command }, one command on one line, or a text
 // assertion on a repo file, { file, absent } or { file, present }. -> its kind, or null when malformed.
 const oneLine = (s) => typeof s === 'string' && !!s.trim() && !/[\r\n]/.test(s);
@@ -3625,7 +3616,7 @@ const SAID = 'in the said= field of your AUTOPILOT_DONE line';
 export const closesGaps = (f) => !!f.gaps?.length || !!f.gap_lists?.some((x) => x.unread);
 
 // The fix worker's briefing section, while its try is open. `review` as reviewStep reads it, and
-// `sharedCause` whether a second review fix in one file is asked for the shared cause (sharedCauseOn).
+// `sharedCause` whether a second review fix in one file is asked for the shared cause (SHARED_CAUSE).
 export function fixBrief(t, review = null, { sharedCause = false } = {}) {
   const f = t.fix;
   if (!f || f.finished) return '';

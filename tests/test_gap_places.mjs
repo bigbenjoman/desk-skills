@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { scratch } from './scratch.mjs';
-import { gapPlacesAt, reviewGates, ticketCarryIn } from '../desk/bin/gap-places.mjs';
+import { carryIn, gapPlacesAt, gateRows, ticketCarryIn } from '../desk/bin/gap-places.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -56,6 +56,9 @@ const unpinned = { key: 'T-1', result: { pr: 7 } }, moved = view(B, by('me', A, 
 const underRow = (on) => gapPlacesAt(unpinned, moved, { logins: 'me', carry: ticketCarryIn(checkout, unpinned, moved, () => ({ on })) }).body != null;
 t('a ticket with no pin reads the row it is given', `${underRow([])} ${underRow(['review-reuse'])}`, 'true false');
 t('a pin that cannot be read carries nothing', read({ ...local, levers: 'x' }, view(B, by('me', A))), null);
+// The epic PR is no ticket's: its number, head and base are given, and the row's lever.
+const epic = (from, more, on) => !!carryIn(checkout, { pr: 7, head: B, base: 'main', reuse: () => on })(from, body(from, more));
+t('a PR with no ticket carries a verdict past a clean base merge, by the lever it is given', [epic(A, '', false), epic(A, rests('b.txt'), true), epic(A, rests('c.txt'), true)].join(), 'true,true,false');
 
 // A cloud ticket's own PR: the login that opened it, and the one that posted the verdict at its cloud head.
 const cloud = (more) => ({ ...local, location: 'cloud', cloud: { pr: 7, ...more } });
@@ -85,8 +88,8 @@ t('not on another PR of that ticket\'s', read({ ...cloud({ opener: 'session' }),
   t('nor any by a status read at another head, or for another PR', j([status([COUNTED], A), { ...status([COUNTED]), pr: 8 }].map((s) => of([clean('me'), theirs], gates('approval'), s))), j([1, 2].map(() => j({ body: clean('me').body }))));
   t('DS-2056 AC3 with the PR unread, a gate that counts gaps is named for the worker to read', of(null, gates('approval')), j({ body: null, missing: GATE }));
   const rows = { 'required-checks': ['tests'], 'state-checks': [`${GATE}: approval`] };
-  t('the gates are read from the repo\'s rows', j(reviewGates((id) => rows[id] ?? null, () => [BOT, 'x'])), j({ required: ['tests'], advisory: [], stateChecks: [{ name: GATE, kind: 'approval' }], reviewers: `${BOT},x` }));
-  t('and a row that cannot be read is as unset', j(reviewGates((id) => { if (id !== 'state-checks') throw new Error('bad'); return ['none']; }, () => { throw new Error('bad'); })), j({ required: [], advisory: [], stateChecks: [], reviewers: null }));
+  t('the gates are read from the repo\'s rows', j(gateRows((id) => rows[id] ?? null, () => [BOT, 'x'])), j({ required: ['tests'], advisory: [], stateChecks: [{ name: GATE, kind: 'approval' }], reviewers: `${BOT},x` }));
+  t('and a row that cannot be read is as unset', j(gateRows((id) => { if (id !== 'state-checks') throw new Error('bad'); return ['none']; }, () => { throw new Error('bad'); })), j({ required: [], advisory: [], stateChecks: [], reviewers: null }));
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');

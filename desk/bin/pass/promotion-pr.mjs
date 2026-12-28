@@ -15,7 +15,7 @@
 //   promotion-merge {pr}                -> { state, mergedAt, mergeCommit } as gh has the PR, or null unread
 //   feedback {pr, fresh?}               -> the epic PR's review payload { head, payload }, or null unread;
 //                                          `fresh` reads GitHub, never the kept copy
-//   verdict {fb}                        -> the review verdict at its head (review-threads.mjs readVerdict)
+//   verdict {fb, pr}                    -> the review verdict at its head (review-threads.mjs readVerdict)
 //   ready {pr}                          -> { ok, out } from taking the PR out of draft
 //   unready {pr}                        -> { ok, out } from putting the PR back in draft (gh pr ready --undo)
 //   start-try {fix}                     start the epic PR's review try in the base worktree
@@ -196,7 +196,7 @@ function* epicPrStep(s) {
   if (epicPr.isDraft) {
     const fb = yield { type: 'feedback', pr: n };
     if (!fb) { yield out(`epic PR #${n}: its review could not be read; the next pass tries again`); return true; }
-    const v = yield { type: 'verdict', fb };
+    const v = yield { type: 'verdict', fb, pr: n };
     if (v?.clean) {
       const step = personStep(s, p, yield { type: 'merger' });
       if (step) { yield step.quiet ? out(`epic PR #${n}: stays draft, ${step.why}`) : waiting('step', `EPIC PR: #${n} stays draft: ${step.why}. ${READY_COST} ${link}`); return; }

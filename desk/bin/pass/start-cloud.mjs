@@ -30,6 +30,7 @@ import {
   startCloud,
   writerId,
 } from '../cloud-worker.mjs';
+import { onUnlessOff } from '../config-schema.mjs';
 import {
   canonicalUrl,
   claudeDesignLinks,
@@ -45,7 +46,6 @@ import {
 import {
   SHARED_CAUSE,
   sharedCauseBrief,
-  sharedCauseOn,
 } from '../fix-tries.mjs';
 import {
   branchCommits,
@@ -411,7 +411,7 @@ function cloudFixOut(f, at, head) {
 
 // The shared-cause section ticket `t`'s fix try carries, as a local worker's brief does (start-local.mjs
 // writeBrief), [] with config §3b "Shared cause in a second repair" off.
-const causeLines = (ctx, t) => (sharedCauseOn(ctx.E.configValue(SHARED_CAUSE)) ? sharedCauseBrief(t) : []);
+const causeLines = (ctx, t) => (onUnlessOff(ctx.E.configValue(SHARED_CAUSE)) ? sharedCauseBrief(t) : []);
 
 // Whether ticket `t`'s PR branch has an abandoned session still on watch (lateCloudPush), so whoever
 // writes it now must lease and claim its pushes (cloud-worker.mjs cloudFixMsg `lease`).

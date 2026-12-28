@@ -5,12 +5,12 @@
 // there, posted by a login whose verdict counts on that PR, and at the head itself or at the older commit
 // its verdict is carried from.
 import { existsSync } from 'node:fs';
-import { parseStateChecks } from './config-schema.mjs';
+import { gateListsIn, gateReviewersHandle, parseStateChecks, rowOrUnset } from './config-schema.mjs';
 import { otherGapReview } from './counted-gate.mjs';
 import { levers } from './desk-env.mjs';
 import { verdictReviewAt } from './fix-tries.mjs';
 import { leverOnFor } from './lever-pin.mjs';
-import { gateListsOf, verdictHandle } from './pass/shared.mjs';
+import { verdictHandle } from './pass/shared.mjs';
 import { execGit } from './remote-git.mjs';
 import { DESK_REVIEW_CLEAN, reviewCarries, verdictAtHead } from './undraft.mjs';
 
@@ -18,7 +18,7 @@ import { DESK_REVIEW_CLEAN, reviewCarries, verdictAtHead } from './undraft.mjs';
 // `body` that review's, null where the PR or the review could not be read, `by` the login that posted it
 // where it is not desk's, and `missing` the red check that counts gaps no review read here lists. `v` is the
 // PR as GitHub has it now, { headRefOid, reviews } (null unread), `logins` desk's verdict logins, `gates`
-// the repo's review gates (reviewGates), read against `status`, the PR's status as a pass read it, and
+// the repo's review gates (gateRows), read against `status`, the PR's status as a pass read it, and
 // `carry(sha, body)` whether a verdict posted on sha holds at the head, asked only where no review is at
 // the head itself.
 export function gapPlacesAt(t, v, { logins, carry, gates, status = t.pr_status }) {
@@ -34,16 +34,14 @@ export function gapPlacesAt(t, v, { logins, carry, gates, status = t.pr_status }
 // A repo's review gates, as gapPlacesAt reads them: { required, advisory, stateChecks, reviewers }, from
 // `values(id)`, its config rows' items, and `gateReviewers()`, its §4 Gate reviewers' logins. A row that
 // cannot be read is as unset.
-export function reviewGates(values, gateReviewers) {
-  const read = (f) => { try { return f() ?? null; } catch { return null; } };
-  return { ...gateListsOf({ required: read(() => values('required-checks')), advisory: read(() => values('advisory-checks')) }),
-    stateChecks: parseStateChecks(read(() => values('state-checks'))).checks, reviewers: read(gateReviewers)?.join(',') || null };
-}
+export const gateRows = (values, gateReviewers) => ({ ...gateListsIn(values),
+  stateChecks: parseStateChecks(rowOrUnset(() => values('state-checks'))).checks, reviewers: gateReviewersHandle(gateReviewers) });
 
 // Whether a verdict posted on an older commit of PR `pr` holds at its `head`, as carry(sha, body), for a
-// caller outside a pass: read with git in the checkout `dir`, as the pass reads it (undraft.mjs
-// reviewCarries), the PR's head and its base branch `base` fetched first, once. `reuse()` is whether the
-// review-reuse lever is on. false whenever git or `reuse` cannot say.
+// caller outside a pass, or a pass's PR that is no ticket's (the epic PR): read with git in the checkout
+// `dir`, as the pass reads a ticket's (undraft.mjs reviewCarries), the PR's head and its base branch `base`
+// fetched first, once. `reuse()` is whether the review-reuse lever is on. false whenever git or `reuse`
+// cannot say.
 export function carryIn(dir, { pr, head, base, reuse }) {
   const git = (args) => {
     try { return { ok: true, out: execGit('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; }

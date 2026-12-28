@@ -15,6 +15,7 @@ import {
   checkRow,
   coverage,
   norm,
+  onUnlessOff,
   ownCellPerm,
   parseLocalShare,
   parseRow,
@@ -75,6 +76,9 @@ t('DS-844 a note after the doubled display form is the one note: a parenthesis i
 // #770: a note quoting a run of three or four backticks keeps the spans in step, as CommonMark reads them.
 t('#770 a note quoting a fenced block adds no item', items('`none` (it carries a fenced ```` ```evidence ```` block, as `` `<file>.yml` ``)'), 'none');
 t('#770 an unclosed run is plain text', items('`A` (a stray ``` here)'), 'A');
+
+// The rows that are on unless `off`: gap place lists, the shared cause, the shadow review of cloud PRs.
+t('issue-1981 AC2 DS-2057 AC6 DS-2056 AC7 only off is off', ['off', ' Off ', 'on', '', null, undefined, 'maybe'].map(onUnlessOff).join(), 'false,false,true,true,true,true,true');
 
 // #770: every template row whose value starts `TODO`, answered `none` with the template's note kept,
 // reads as `none` alone, as the pass's configValues does.
