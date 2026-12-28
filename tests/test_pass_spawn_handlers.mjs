@@ -173,6 +173,8 @@ const step = (ctx, type, ticket, a = {}) => SPAWN_HANDLERS(ctx)[type]({ type, ke
   const { ctx, rec } = loopCtx();
   const h = SPAWN_HANDLERS(ctx);
   t('AC3 the phases\' shared handlers are the loop\'s too', h.report(), 'reported');
+  const gate = step(ctx, 'pilot-gate', { key: 'DS-1', pilot: { activity: 'build' } });
+  t('AC3 the model pilot\'s gate is asked and, with no pilot approved, refuses', j([gate.admitted, typeof gate.refusal?.why, rec.calls]), '[false,"string",[]]');
   h['take-slot'](); h['take-slot'](); h['take-cloud-slot']();
   h['lock-queue-held']({ key: 'DS-1' }); h['busy-held']({ key: 'DS-3', cause: 'slot' });
   t('AC3 a slot of each kind is counted on the context, and what held a ticket kept', j([ctx.attempts, ctx.cloudAttempts, ctx.lockQueueHeld, busyNow.get('DS-3')]), j([2, 1, ['DS-1'], 'slot']));

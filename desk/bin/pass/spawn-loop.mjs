@@ -40,6 +40,8 @@
 //              session from its pushed branch, or null (the §3b row off, or neither)
 //
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
+//   pilot-gate {key}     -> what the model pilot's gate says of a ticket with `pilot: { activity }` set
+//                           (model-router-pilot.mjs pilotStart, with no launcher, so a simulation)
 //   file-budget {key}    -> true where a file it names is at its per-file budget, counting the tickets
 //                           running now, those started earlier this pass included (pass.mjs collidesWithRunning)
 //   fix-try-stale {key}  -> true where its fix try ended with no worker (pass/spawn-handlers.mjs fixTryStale)
@@ -100,6 +102,10 @@ export function shippedDone(key, shipped) {
     line: `${key}: ${how}, outside its worker: recorded done, no worker spawned` };
 }
 
+// Why a ticket on the model pilot is held, from the gate's answer (model-router-pilot.mjs pilotStart), or none.
+const pilotLine = (key, gate) => `the model pilot started nothing and spent nothing: ${gate?.admitted ? `its gate would admit ${gate.route}, but desk cannot start a pilot yet`
+  : gate?.refusal ? `${gate.refusal.why} (${gate.refusal.type})` : 'its gate gave no answer'}. To work it as usual: queue.mjs set ${key} pilot=null, then queue.mjs requeue ${key}`;
+
 export function* decideSpawn(s) {
   const { t } = s;
   const key = t.key;
@@ -110,6 +116,9 @@ export function* decideSpawn(s) {
   if (t.fix && !t.fix.finished && (t.fix.escalate === 'fable' || t.fix.model != null)) {
     return yield { type: 'park-ask', key, line: 'Prohibited worker escalation. Keep the attempt for review.' };
   }
+  // A ticket asked onto the model pilot starts nothing here, on the pilot's route or on its ordinary one:
+  // the gate is only asked what it would say, and no live start of a pilot exists.
+  if (t.pilot != null) return yield { type: 'park-ask', key, act: 'requeue', line: pilotLine(key, yield { type: 'pilot-gate', key }) };
   // A resume asked of a Codex build (codex-attempt.mjs) waits with its reason, before any slot, login or
   // setup: a Codex session cannot be resumed, and neither another Codex build nor a Claude worker may
   // start on its worktree. One with a checkpoint (checkpoint.mjs) goes on to a new session from it, which

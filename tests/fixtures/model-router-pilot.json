@@ -1,0 +1,48 @@
+{
+  "source": "A made-up pilot. Its gate figures are the ones the approved design proposes (22 December 2026, Models review, Implementation Path 3): 10% more throughput, no loss of cost efficiency, no worse quality, zero policy or head violations.",
+  "plan": {
+    "v": 1,
+    "repo": "acme__widgets",
+    "activity": "build",
+    "frozen_at": "2026-12-20T09:00:00.000Z",
+    "route": "claude/claude-sonnet-5-6@claude-code:high",
+    "control_route": "claude/claude-opus-5-5@claude-code:high",
+    "cases": [
+      { "ticket": "AC-1", "head": "1111111111111111111111111111111111111111", "control": "AC-11" },
+      { "ticket": "AC-2", "head": "2222222222222222222222222222222222222222", "control": "AC-12" },
+      { "ticket": "AC-3", "head": "3333333333333333333333333333333333333333", "control": "AC-13" }
+    ],
+    "limits": { "attempt_usd": 4, "total_usd": 20, "retries": 1 },
+    "thresholds": {
+      "min_pairs": 3, "quality_min_diff": 0, "throughput_min_ratio": 1.1, "cost_max_ratio": 1,
+      "abort": { "failed_attempts": 2, "unknown_costs": 2 }
+    }
+  },
+  "approval": {
+    "v": 1,
+    "repo": "acme__widgets",
+    "activity": "build",
+    "repo_revision": "cccccccccccccccccccccccccccccccccccccccc",
+    "approved_by": "Synthetic Owner",
+    "approved_at": "2026-12-20T10:00:00.000Z",
+    "expires_at": "2026-12-22T10:00:00.000Z",
+    "revoked_at": null,
+    "cap_usd": 10,
+    "adapter": "fixture-worker"
+  },
+  "policy": {
+    "requirements": { "harnesses": ["claude-code"], "tools": ["bash", "edit"], "context_tokens": 200000, "data_handling": ["no-training"] },
+    "candidates": [
+      { "provider": "claude", "model": "claude-opus-5-5", "harness": "claude-code", "effort": "high", "tools": ["bash", "edit"], "data_handling": "no-training",
+        "evidence": { "verified_at": "2026-12-01T00:00:00.000Z", "expires_at": "2027-01-01T00:00:00.000Z" } },
+      { "provider": "claude", "model": "claude-sonnet-5-6", "harness": "claude-code", "effort": "high", "tools": ["bash", "edit"], "data_handling": "no-training",
+        "evidence": { "verified_at": "2026-12-01T00:00:00.000Z", "expires_at": "2027-01-01T00:00:00.000Z" } },
+      { "provider": "claude", "model": "claude-sonnet-5-6", "harness": "claude-code", "effort": "low", "tools": ["bash", "edit"], "data_handling": "no-training",
+        "evidence": { "verified_at": "2026-12-01T00:00:00.000Z", "expires_at": "2026-12-10T00:00:00.000Z" } },
+      { "provider": "gateway", "model": "glm-5", "harness": "claude-code", "effort": "high", "tools": ["bash", "edit"], "data_handling": "no-training",
+        "evidence": { "verified_at": "2026-12-01T00:00:00.000Z", "expires_at": "2027-01-01T00:00:00.000Z" } },
+      { "provider": "claude", "model": "claude-fable-5-2", "harness": "claude-code", "effort": "high", "tools": ["bash", "edit"], "data_handling": "no-training",
+        "evidence": { "verified_at": "2026-12-01T00:00:00.000Z", "expires_at": "2027-01-01T00:00:00.000Z" } }
+    ]
+  }
+}

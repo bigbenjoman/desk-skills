@@ -34,6 +34,7 @@ import {
 import { resumedStage } from '../handoff.mjs';
 import { keepReviewResults } from '../harvest.mjs';
 import { markFailed as markHealthFailed } from '../health.mjs';
+import { pilotStart } from '../model-router-pilot.mjs';
 import { transientPush } from '../push-retry.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { markRemoteHung } from '../remote-git.mjs';
@@ -417,6 +418,7 @@ export function SPAWN_HANDLERS(ctx) {
     loginRefused, personStall, q, refreshReadRepos, report, sayWait, shippedElsewhere, triageRec } = ctx;
   return {
     ...PHASE_HANDLERS,
+    'pilot-gate': (a, s) => pilotStart({ ticket: a.key, activity: s.t.pilot?.activity }),
     'file-budget': (a, s) => holdsOnBudget(s.t),
     'fix-try-stale': (a, s) => fixTryStale(ctx, s.t),
     // Shipped outside its worker, but with a PR of its own still open (closeout.mjs openPrOf): the done
