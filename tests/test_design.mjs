@@ -162,8 +162,19 @@ for (const [how, page] of [['a <link>', `<link href='/_blob/${B1}' rel="preload 
     OPENINGS.filter((o) => { const r = savedAs(page)(`${o}\n${FACE}`); return r.ext !== '.css' || !r.missing.includes(`asset ${FONT_ID}`); }).join(' | '), '');
 }
 const BY_SCRIPT = `<script>load('/_blob/${B1}')</script>`;
-t('DS-2070 save: stylesheet text a script loads is saved as .css', exts(BY_SCRIPT, [':root, [data-a="b"] { --a: 1px }', '.a:not(.b) { color: red }', '*{margin:0}', 'html, body { margin: 0 }', '@page { margin: 0 }', '\ufeff/* a */ @media print { a { b: c } }']), '.css .css .css .css .css .css');
-const NOT_CSS = ['window.dc = { a: 1 };', 'export default{name:"x"}', 'import{a}from"b"', 'const {useState: s} = React;', 'let{a:b}=x', 'var{a:b}=window', 'a:{b:1}', 'body.style = {a: 1}', 'f({a:1})', '{"a": {"b": 1}}', '[{"a": 1}]', '# Notes', '* a list {x}', ''];
+const RULES = [...OPENINGS, '*{margin:0}', 'html, body { margin: 0 }', 'h1, h2 > a { color: red }', 'li:is(:not(.a), .b)::before { color: red }', '.a { .b { color: red } }', '\ufeff/* a */ @media print { a { b: c } }'];
+t('DS-2070 AC2 collect: so is one missing from a stylesheet only a script names',
+  RULES.filter((o) => { const r = savedAs(BY_SCRIPT)(`${o}\n${FACE}`); return r.ext !== '.css' || !r.missing.includes(`asset ${FONT_ID}`); }).join(' | '), '');
+const long = Date.now();
+t('DS-2070 save: long text that is no stylesheet is told apart at once', `${exts(BY_SCRIPT, ['key:value\n'.repeat(5000), `a {${'/* x */'.repeat(5000)} 1`])} ${Date.now() - long < 5000}`, '- - true');
+// The page names in a script a stylesheet that only another stylesheet imports, and reads it first.
+const order = join(T, 'css-order');
+put(join(order, 'index.html'), `<script>load('/_blob/${CSS2_ID}')</script><link rel="stylesheet" href="/_blob/${CSS_ID}">`);
+put(join(order, `_blob/${CSS_ID}`), `@import "/_blob/${CSS2_ID}";`);
+put(join(order, `_blob/${CSS2_ID}`), `é { color: red }\n${FACE}`);
+const ordered = collect(order);
+t('DS-2070 AC2 collect: a stylesheet named in a script before the one importing it is still read', `${ordered.blobs[CSS2_ID]} ${ordered.missing.join(' ').includes(`asset ${FONT_ID}`)}`, `assets/${CSS2_ID}.css true`);
+const NOT_CSS = ['x={a:1}', 'module.exports = {a: 1}', '[a]={b:1}', 'class A { b: 1 }', 'do{a:b()}while(c)','window.dc = { a: 1 };', 'export default{name:"x"}', 'import{a}from"b"', 'const {useState: s} = React;', 'let{a:b}=x', 'var{a:b}=window', 'a:{b:1}', 'body.style = {a: 1}', 'f({a:1})', '{"a": {"b": 1}}', '[{"a": 1}]', '# Notes', '* a list {x}', ''];
 t('DS-2070 AC3 save: a script, data or other text keeps no extension', exts(BY_SCRIPT, NOT_CSS), NOT_CSS.map(() => '-').join(' '));
 t('DS-2070 AC3 save: so does a script a page loads beside a stylesheet', exts(`<link rel="stylesheet" href="a.css"><script type="module" src="/_blob/${B1}"></script>`, ['const {useState: s} = React;']), '-');
 // Completing a copy that lacks the stylesheet writes it once, under the name the board loads.

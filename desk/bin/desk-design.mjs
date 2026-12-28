@@ -202,11 +202,17 @@ function assetExt(path, sheet = false) {
   return '';
 }
 
-// Whether a text opens, past any comments, as only a stylesheet can: for one a script loads, which no
-// <link> or @import names. An opening a script could share (`a{b:c}`, `const {a: b} = c`) does not
-// count: renamed .css, a script would be served as a stylesheet and never run.
-const CSS_OPENING = /^(?:@(?:charset|import|namespace|layer|font-face|page|media|supports|container|property|(?:-webkit-)?keyframes)\b|(?:::?[a-z]|[.#][a-z_-]|\*(?=\s*[{,:.[>+~])|(?:html|body)(?=\s*[{,]))[^;{}]*\{)/i;
-const isCss = (text) => CSS_OPENING.test(text.replace(/^(?:\s|\/\*[\s\S]*?\*\/)+/, ''));
+// Whether a text opens, past any comments, as a stylesheet does: for one a script loads, which no
+// <link> or @import names. That is an at-rule, or a selector, `{`, and a declaration, nested rule or
+// `}`. A script's opening is neither: it is no selector, or it starts with a word of the language
+// (`const {a: b} = c`). Renamed .css, it would be served as a stylesheet and never run.
+const CSS_AT = /^@(?:charset|import|namespace|layer|font-face|font-feature-values|counter-style|page|media|supports|container|scope|property|(?:-webkit-)?keyframes)\b/i;
+const SCRIPT_WORD = /^(?:const|let|var|do|try|finally|else|class|export|import|return|async|static|interface|type|enum|namespace|module|declare|abstract)(?![\w-])/;
+const CSS_RULE = /^(?:[\w\s*.#>+~,|&%\\-]|::?[a-z-]+(?![\w-])(?:\((?:[^()]|\([^()]*\))*\))?|\[[^\]]*\])+\{\s*(?:[}@&.#:>+~*[]|-{0,2}[a-z][\w-]*\s*:)/i;
+const isCss = (text) => {
+  const at = text.replace(/\/\*[\s\S]*?\*\//g, '').trimStart();
+  return CSS_AT.test(at) || (!SCRIPT_WORD.test(at) && CSS_RULE.test(at));
+};
 
 const isRemote = (r) => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(r);
 const isInline = (r) => /^(?:data|blob|about|javascript|mailto|tel):/i.test(r) || r.startsWith('#');
@@ -287,13 +293,14 @@ export function collect(src) {
   const blobs = {}; const copyFrom = {}; const noAsset = new Set();
   const { assetAt, runtime } = artifactFiles(all);
   queue.forEach((f) => files.add(f));
-  // Read from every page first: one may name in a script the stylesheet another links.
-  const sheets = new Set(queue.flatMap((f) => sheetIds(readFileSync(join(src, f), 'utf8'))));
+  // Every asset loaded as a stylesheet, known before any is given its path: a page may name in a script
+  // one that another page links or a stylesheet imports. The set grows as each one's imports are read.
+  const sheets = new Set(all.filter((f) => TEXT.has(assetExt(join(src, f)))).flatMap((f) => sheetIds(readFileSync(join(src, f), 'utf8'))));
+  for (const id of sheets) if (assetAt.has(id)) sheetIds(readFileSync(join(src, assetAt.get(id)), 'utf8')).forEach((x) => sheets.add(x));
   for (let i = 0; i < queue.length; i++) {
     // Where the snapshot holds it, which a stylesheet asset's own relative links start from.
     const from = copyFrom[queue[i]] ?? queue[i];
     const text = readFileSync(join(src, from), 'utf8');
-    sheetIds(text).forEach((id) => sheets.add(id));
     for (const id of blobIds(text)) {
       if (blobs[id]) continue;
       const at = assetAt.get(id);
