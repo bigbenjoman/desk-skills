@@ -1255,7 +1255,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const passedCall = (errors, reviews, o = {}) => callOf(run(errors, reviews, { fb: { verdict: null }, ...o }));
   const cleanOne = review(BOT, {}, [], { at: 3 });
   t('DS-2073 AC3 the account the gate\'s line names has a clean verdict at the head: no review try, the check is to be re-run',
-    j([passedCall([NAMED], [theirs, cleanOne])].map((c) => [c?.call, c?.why.includes(`${BOT}'s latest verdict at its head ${HEAD.slice(0, 9)} lists no finding, deferral or gap: re-run the check`)])), j([['stuck', true]]));
+    j([passedCall([NAMED], [theirs, cleanOne])].map((c) => [c?.call, c?.why?.includes(`${BOT}'s latest verdict at its head ${HEAD.slice(0, 9)} lists no finding, deferral or gap: re-run the check`)])), j([['stuck', true]]));
   t('DS-2073 AC3 nor where §4 Gate reviewers names it', passedCall([early], [cleanOne], { more: { gateReviewers: BOT } })?.call, 'stuck');
   const verdictKind = drive(snap([[tk(), pr([ok('tests'), red(GATE, '9')])]], { ...cfg, stateChecks: [{ name: GATE, kind: 'verdict' }], gateReviewers: BOT }), {
     feedback: { decision: null, head: HEAD, verdict: null, review: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: [cleanOne] } } } } } },
