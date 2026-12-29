@@ -121,6 +121,7 @@ import {
 } from './gate.mjs';
 import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
+import { sameHead } from './merge-log.mjs';
 import { settleMoved } from './moved-out.mjs';
 import { driverPause, driverSaid } from './pass/driver-said.mjs';
 import { STALL_MS } from './pass/merge-stall.mjs';
@@ -756,7 +757,7 @@ function openCall(t, ctx, since, held = () => null) {
     if (!state && open.length) { open.push({ pr: c.pr, at: c.at, unread: true }); continue; }
     if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
     if (state !== 'OPEN' || (t.draft && pr.isDraft === false)) continue;
-    if (c.head && pr.headRefOid && !pr.headRefOid.startsWith(c.head)) continue;
+    if (c.head && pr.headRefOid && !sameHead(pr.headRefOid, c.head)) continue;
     const why = held(c, pr);
     if (!why) open.push({ pr: c.pr, at: c.at });
     else excused ??= { at: c.at, held: why };
