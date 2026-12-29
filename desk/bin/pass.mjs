@@ -205,6 +205,7 @@ import {
   ANSWER_HEAD,
   saveAnswer,
 } from './briefing.mjs';
+import { requestUsd } from './cache-report.mjs';
 import { callLogin } from './call-login.mjs';
 import {
   admitRun,
@@ -10353,7 +10354,7 @@ if (!DRY && ledgerOn()) {
 // Each ended worker session's usage line, whatever the ledger lever says (usage-ledger.mjs recordSessions).
 if (!DRY) lines.push(...await recordSessions(STATE, { queue: QUEUE_FILE }));
 // And each ended cloud session's, from its usage hook's ref on origin (usage-ledger.mjs recordCloudUsage).
-if (!DRY) lines.push(...recordCloudUsage(STATE, { queue: QUEUE_FILE, cwd: MAIN }));
+if (!DRY) lines.push(...recordCloudUsage(STATE, { queue: QUEUE_FILE, cwd: MAIN, priceOf: requestUsd, prComments: (n) => keptPr(n, 'comments').comments }));
 {
   const l = DRY ? null : recordLine({ restore: LEDGER_RESTORE, ignored: RECORD.ignored });
   if (l) lines.push(l);

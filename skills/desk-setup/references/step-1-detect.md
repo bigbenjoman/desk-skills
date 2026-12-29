@@ -56,7 +56,7 @@ find .githooks scripts/desk .github/workflows/desk-gate.yml -maxdepth 1 -type f 
 find . -maxdepth 3 -name node_modules -prune -o -name '.env*' -type f -print | sort
 node ~/.claude/desk/bin/cloud-env.mjs names $(find . -maxdepth 3 -name node_modules -prune -o -name '.env*' -type f -print) 2>/dev/null | grep -E '^[A-Z0-9_]*(DATABASE|DB|POSTGRES|PG)[A-Z0-9_]*$'   # variable names only
 # §4 other work ids and merge holds
-git branch -r --sort=-committerdate --format='%(refname:short)' | head -50
+git branch -r --sort=-committerdate --format='%(refname:short)' | grep -v '/desk-usage/' | head -50
 find . -maxdepth 2 -type d \( -name .belmont -o -name .planning -o -name .plans \) -print   # planning tools that mint their own ids
 grep -niE 'before merg|merge.*only after|do not merge|must (run|build).*(merg|deploy)' CLAUDE.md AGENTS.md claude.md agents.md 2>/dev/null
 find .github .githooks scripts/desk -maxdepth 0 -print 2>/dev/null                   # CI and hook holds
@@ -86,7 +86,7 @@ gh api repos/{owner}/{repo}/collaborators --jq '.[].login' 2>/dev/null
 cat .github/CODEOWNERS CODEOWNERS 2>/dev/null | head -20
 # §5 conventions
 git log -n 40 --format='%s%n%b' | grep -ciE 'co-authored-by: *claude|generated with \[?claude code'   # attribution already in use?
-git branch -r --sort=-committerdate | head -30
+git branch -r --sort=-committerdate | grep -v '/desk-usage/' | head -30
 # §2 and §5 design: where canvases live, the widths the code already uses, the design system's files
 git ls-files | grep -iE '(^|/)(docs/)?design/' | head -20                          # canvases already committed?
 git check-ignore -v --no-index docs/design/.desk-check                              # .gitignore covers it? (the proposed dir)
