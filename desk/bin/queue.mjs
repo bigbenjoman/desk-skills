@@ -244,6 +244,7 @@ import {
   describeUntil,
   parseUntil,
 } from './hold-until.mjs';
+import { installPark } from './install-answer.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { fingerprintOf } from './log-fingerprints.mjs';
 import { assignPin } from './levers-auto.mjs';
@@ -2523,6 +2524,7 @@ switch (cmd) {
     const kind = t.park?.clears_when?.kind;
     if (!t.park?.gate?.asked) throw new Error(`${key}'s park is not one the ask gate asks on, so there is no gate to release`);
     if (!passRuns(kind)) throw new Error(`${key}'s park waits on ${kind ?? 'no recorded condition'}, not a live read or host action a pass runs: act on the answer as for any other park`);
+    if (installPark(t)) throw new Error(`${key}'s park asks to add packages, which only the person's own yes to it allows (answer.mjs), so its gate stays asked`);
     const since = t.park.since;
     // decider.mjs answered(): the same test presort makes before it hands this park to a session.
     if (!since || !answered(stateDir(), { ticket: key, at: since })) throw new Error(`${key} has no answer from the person since its park${since ? ` (${since})` : ''}, so its gate stays asked`);
