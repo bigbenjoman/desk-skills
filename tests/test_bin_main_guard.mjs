@@ -5,7 +5,7 @@
 // file, so import.meta.url is the real path while process.argv[1] keeps the linked one: a guard that
 // compares them unresolved never fires, and the script exits 0 having printed nothing.
 // Scratch directories only.
-import { cpSync, readFileSync, readdirSync, readlinkSync, renameSync, mkdirSync, symlinkSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { cpSync, readFileSync, readdirSync, readlinkSync, renameSync, mkdirSync, symlinkSync, writeFileSync, existsSync, rmSync, unlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -55,7 +55,8 @@ symlinkSync('releases/b', ${JSON.stringify(join(M, 'next'))}); renameSync(${JSON
 export { isMain } from './is-main-kept.mjs';
 `);
 symlinkSync('current/bin', join(M, 'bin'));
-const setLink = (x) => { rmSync(join(M, 'current'), { force: true }); symlinkSync(`releases/${x}`, join(M, 'current')); };
+const unlinkIfThere = (p) => { try { unlinkSync(p); } catch (e) { if (e.code !== 'ENOENT') throw e; } };
+const setLink = (x) => { unlinkIfThere(join(M, 'current')); symlinkSync(`releases/${x}`, join(M, 'current')); };
 const said = (args) => { const o = run(args); return [o.status, (o.stdout + o.stderr).replace(/releases\/[ab]\//g, 'releases/x/')]; };
 // Each prints its answer or its usage. They cover the forms a guard takes: a block, one statement, a
 // condition beside the guard, a name used more than once, and a script in a folder of its own.

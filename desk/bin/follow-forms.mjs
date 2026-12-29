@@ -48,7 +48,7 @@ const FIRM = word('the its their a an every no');
 const LOOSE = word('this that each all both any');
 const ORDINAL = word('first next last latest previous same slowest');
 const RUN = word('run runs job jobs check checks workflow workflows shard shards step steps test tests suite suites');
-const RECORD = word('log logs output result results conclusion status line lines row rows column columns figure figures url report count total median average rate cost costs score scores value values hits failures errors cohort cohorts week weeks day days number p50 p90 p95');
+const RECORD = word('log logs output result results conclusion status line lines row rows column columns figure figures url report count total median average rate cost costs score scores value values hits failures errors cohort cohorts week weeks day days number p50 p90 p95 pane panes memory');
 const OF_RUN = word('log logs output result results conclusion status url count rate');
 const HEAD = any(seq(RUN, opt(any(OF_RUN, NUM, URL))), RECORD);
 const ADJECTIVE = any(seq(word('scheduled nightly daily hourly weekly'), opt(NAMED)), word('ci e2e end-to-end github required status desk failed failing green red flagged workflow_dispatch repository_dispatch'));
@@ -72,7 +72,7 @@ const THE_MERGE = seq(word('the this its each every'), word('merge'), opt(seq(wo
 // ---- where, and how much
 const AMOUNT = seq(
   many(word('about under over above below at least most less more fewer lower higher than no exactly')), COUNT,
-  opt(word('s seconds minute minutes hour hours day days cycle cycles percent failed failing passed failures errors runs')),
+  opt(word('ms mb s seconds minute minutes hour hours day days cycle cycles percent failed failing passed failures errors runs')),
   opt(seq(word('or'), word('less more fewer lower higher under'))),
 );
 const PLACE = any(
@@ -93,7 +93,9 @@ const SHOWED = seq(opt(STILL), any(
   seq(word('reads shows says prints gives'), any(AMOUNT, STATE, seq(placed(THING), opt(STATE)))),
   seq(word('reports'), any(AMOUNT, STATE, seq(placed(THING), STATE))),
   seq(word('has have'), word('a an no'), opt(ADJECTIVE), any(RECORD, word('session sessions'))),
-  seq(word('takes took'), AMOUNT),
+  seq(word('takes took scores scored'), AMOUNT),
+  seq(word('opens opened draws drew'), word('in'), AMOUNT),
+  seq(word('equals matches'), THING),
   seq(word('names'), SUITE),
 ), many(PLACE));
 const SAYS = seq(placed(THING), SHOWED);
