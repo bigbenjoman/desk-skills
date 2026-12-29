@@ -76,11 +76,13 @@ export function triageRoute({ allowFull = false } = {}) {
   return { runner: 'codex', name: sub.name, home: sub.dir, account: login.email, model, effort: CODEX_EFFORT };
 }
 
-// What stops triage on this repo's route, for needs-you: the route, why, and the setting to change.
+// What stops triage on this repo's route, for needs-you: the route, why, and the person's step, with the
+// setting to change unless the error says none is at fault (`noSetting`).
 function holdFor(error) {
   const picked = configuredRoute();
   const row = picked?.codex ?? picked?.go ?? picked?.login ?? picked?.off;
   const route = row ? `${KIND_LABEL[row.tool]} ${row.name}` : picked?.email ? `the Claude account ${picked.email}` : picked ? 'no Claude login' : 'which could not be read';
+  if (error.noSetting) return { route, why: error.message, fix: error.fix };
   const setting = picked?.source === 'default' ? 'this computer\'s coding default (`desk-env subscription default coding <n>`)'
     : `${picked?.from ?? `the coding pin in ${E.subscriptionsPath()}`} (\`desk-env subscription set <repo> coding <n>\`)`;
   return { route, why: error.message, fix: `${error.fix ? `${error.fix}, or change` : 'Change'} ${setting} to a Claude or Codex login that is signed in` };
@@ -155,7 +157,10 @@ async function runCodex(route, prompt, timeout, { review = false, started = () =
   const env = { ...workerEnv(process.env, route.home), GIT_CONFIG_GLOBAL: '/dev/null' };
   const limits = readLimits(route);
   const fault = profileFault(limits, env);
-  if (fault) throw routeFault(`triage is held: ${fault}`);
+  if (fault) {
+    if (fault.said) console.error(fault.said.split('\n').map((l) => `[codex] ${l}`).join('\n'));
+    throw Object.assign(routeFault(`triage is held: ${fault.why}`, fault.fix), { noSetting: true });
+  }
   const dir = mkdtempSync(join(tmpdir(), 'desk-triage-'));
   const last = join(dir, 'last.json');
   const since = Date.now();

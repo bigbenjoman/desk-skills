@@ -45,10 +45,18 @@ t('DS-1463 AC2 the rows that stay opt-in, each with its day and reason', [...opt
 t('DS-1463 AC2 the rest of the default-off rows are new', BEHAVIOURS.filter((r) => r.default === 'off' && !r.isNew).length + BEHAVIOURS.filter((r) => r.isNew).length, BEHAVIOURS.filter((r) => r.default === 'off').length);
 t('DS-1463 AC2 seventeen default-off rows are new', BEHAVIOURS.filter((r) => r.isNew).length, 17);
 t('DS-1838 AC3 paused-login-move is no behaviour row, nor a machine lever', [behaviourOf('paused-login-move'), ON_OFF_KEYS.includes('paused-login-move')], [null, false]);
-const row = (over) => ({ name: 'quiet-merges', where: 'repo', what: 'one line', shipped: '2026-12-01', default: 'off', isNew: true, ...over });
+const row = (over) => ({ name: 'quiet-merges', where: 'repo', label: 'Quiet merges', short: 'Says less.', what: 'one line', shipped: '2026-12-01', default: 'off', isNew: true, ...over });
 t('a new behaviour must ship off', registryProblems([row({ default: 'on' })]), ['behaviour `quiet-merges`: a new behaviour ships off, so its default is off']);
 t('a day that does not exist is refused', registryProblems([row({ shipped: '2026-02-30' })]), ['behaviour `quiet-merges`: shipped is "2026-02-30", want a real YYYY-MM-DD']);
 t('a name given twice, a bad where and a two-line what are refused', registryProblems([row(), row({ where: 'both', what: 'a\nb' })]).length, 3);
+t('DS-2081 AC20 a row with no label or short description is refused, naming it', registryProblems([row({ label: undefined, short: ' ' })]),
+  ['behaviour `quiet-merges`: label is not one line', 'behaviour `quiet-merges`: short is not one line']);
+t('DS-2081 AC20 a machine row with no group, or one Settings has no heading for, is refused, naming it',
+  [undefined, 'Misc', 'Workers'].map((group) => registryProblems([row({ where: 'machine', group })])),
+  [['behaviour `quiet-merges`: group is "", want Tests and locks, Workers, Usage limits, GitHub, Desk app'],
+    ['behaviour `quiet-merges`: group is "Misc", want Tests and locks, Workers, Usage limits, GitHub, Desk app'], []]);
+t('DS-2081 AC12 a row says what shadow does exactly where desk-env machine set takes shadow',
+  BEHAVIOURS.filter((r) => r.shadow).map((r) => r.name), BEHAVIOURS.filter((r) => r.where === 'machine' && !benchSettingError(r.name, 'shadow')).map((r) => r.name));
 
 // ---- AC1 channel resolution
 t('unset channel reads stable', channelOf(null), { channel: 'stable', bad: null });
@@ -186,7 +194,7 @@ t('cli: labels that are not a JSON array of names exit 2', check('bug').code, 2)
 // DS-1463 AC1: an added row that ships off must be new, unless it carries a dated opt-in reason.
 writeFileSync(logPath, '# Changelog\n\n- 2026-12-09 quiet-merges\n- 2026-11-30 first\n');
 const addRow = (rowText, above = '') => registry.replace("].map((r) => Object.freeze(r)));", `${above ? `  ${above}\n` : ''}  ${rowText}\n].map((r) => Object.freeze(r)));`);
-const quiet = (def, isNew) => `{ name: 'quiet-merges', where: 'repo', shipped: '2026-12-09', default: '${def}', isNew: ${isNew}, what: 'merges say less' },`;
+const quiet = (def, isNew) => `{ name: 'quiet-merges', where: 'repo', shipped: '2026-12-09', default: '${def}', isNew: ${isNew}, label: 'Quiet merges', short: 'Merges say less.', what: 'merges say less' },`;
 writeFileSync(regPath, addRow(quiet('off', true)));
 t('DS-1463 AC1 cli: an added row that ships off and is new passes', check(JSON.stringify([LABEL])).code, 0);
 writeFileSync(regPath, addRow(quiet('off', false)));

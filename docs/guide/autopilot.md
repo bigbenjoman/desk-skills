@@ -98,7 +98,8 @@ and a worker slot free go ahead of that order. A batch where nothing can start, 
 changed since its last pass is skipped, its log saying so, for up to 30 minutes.
 A pass has 20 minutes. It starts up to four workers at once, and starts no more once the time left would
 not cover one more start and its later steps, going by how long each took in the last ten passes; the
-report says how many tickets wait for the next pass. A pass still going at 20 minutes is killed: its line
+report says how many tickets wait for the next pass. A pass still going at 20 minutes is killed, and
+all it started ends with it but the jobs it detached, such as workers and check builds: its line
 in `passes.jsonl` has `killed`, how long each step took and the step it was in, and the batch passes again
 before the tick goes on. A named batch whose last promotion
 PR is merged, or whose promotion PR is closed, with no ticket running and no ticket PR open, is archived under
@@ -194,7 +195,8 @@ appear. A flow that runs only when something calls for it (an archive once a bat
 upload once a worker captured screenshots, findings filing once a finding is recorded, in the
 standing batch's state folder or a named batch's) also names that call, and is owed only once it has
 happened; a fix or capture try whose PR merged or closed before it started is not owed, nor a fix
-try the pass ended with no worker because its PR moved past the head the try was made for. `desk-env promises` prints, for this
+try the pass ended with no worker because its PR moved past the head the try was made for, nor a check
+build the pass logged as failed, or whose checks' re-run was refused. `desk-env promises` prints, for this
 computer and repo, each flow's last evidence and whether it is inside its window: `working`,
 `BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
 repo whose batches a session runs, a pass while the batch is idle, a free slot no pass had, an upload of screenshots already uploaded or of a ticket whose upload the pass already settled, a handoff whose ticket the pass then recorded done on its own PR, a handoff file where no session here has passed its handoff threshold since the last one was written, a finished workflow run whose park is left for a person, an undraft or merge of a PR red on a check that is not advisory (one waiting on a person's approval is named so) or a merge while the merge driver holds every merge, or a flow that needs a spawn while a hold set on purpose kept each ticket it was called for from starting: the ticket held in its batch, a usage limit or the maintenance window, or a machine worker cap set by hand that refused it a slot on this computer; or where the passes since its call held it, by a timed spawn hold, a worker cap, the memory budget, a usage limit or no login, and were free to start it for no longer than the flow's window). A broken flow with an open ticket names it, and one whose ticket Jira reads done is uncovered again; `desk-env promises

@@ -18,6 +18,7 @@
 // CORS header. POST /api/auth/exchange {token} trades the token file's token for an HttpOnly,
 // SameSite=Strict session cookie and a per-load token; every other /api route needs both, the
 // per-load token in the X-Desk-Load header. Sessions live in memory, so a restart signs everyone out.
+// {token, measure: true} is the app opened to be measured, whose sign-in ends no other window's.
 // GET /api/events is the change stream (desk-ui-events.mjs), under the same guard, and refused as a
 // POST is unless it carries the app's Origin (Desk.app adds it to its window's stream request);
 // /api/snapshot reads the same model and revision, with `inbox` (the Inbox's held list figures) once one is held. A WebSocket upgrade is refused: 403 from any Origin but the app's, 404
@@ -204,6 +205,8 @@
 //
 // The unblock map (desk-ui-unblock.mjs): GET /api/unblock/<slug> is what one repo's map says, from the view its page
 // was last drawn from; a map that is due is rebuilt behind the read (unblock-refresh.mjs).
+//   POST /api/unblock/<slug>/refresh {}   unblock-refresh.mjs --force behind a 202 of that read, one build at a time:
+//                                 a press while one runs builds once more after it.
 //
 // First run: GET /api/setup is { installed, checkout, repos, found }: whether desk's commands are
 // installed, the checkout install.sh last ran from (~-relative), how many repos are configured, and,
@@ -288,6 +291,7 @@ import { isMain } from './is-main.mjs';
 import { cutText } from './cut-text.mjs';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
+import { gateListsIn } from './config-schema.mjs';
 import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
 import { collect, heapSizes, offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
@@ -303,6 +307,7 @@ import { execOut, makePrReader, NOT_HELD, prQuote } from './desk-ui-ticket.mjs';
 import { isPreload, makePreloader, OVER_BUDGET, PAGES_MAX, preloadable, preloadOn } from './desk-ui-preload.mjs';
 import { jiraQuote, makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
+import { behaviourOf, ON_OFF } from './behaviours.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
 import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
@@ -326,6 +331,8 @@ const COOKIE = 'desk_ui';
 const LOAD_HEADER = 'x-desk-load';
 const SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 32;
+// Copies of the app opened to be measured (desk-app-check.mjs) sign in beside those, so they sign no window out.
+const MAX_MEASURING = 4;
 const MAX_BODY = 4096;
 const MODELS_READ = /^\/api\/(?:models(?:\/[^/]+)?|compare|performance|policy|sources)$/;
 const MODELS_PER_S = 30;
@@ -428,6 +435,8 @@ const LOGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // pass each other, as desk refuses one against the other.
 const SUBS_LANE = ':subscriptions';
 const FALLBACK_FIELDS = new Set(['on', 'order']);
+const BEHAVIOUR_FIELDS = new Set(['value']);
+const BEHAVIOUR_REPO_FIELDS = new Set(['value', 'repos']);
 // The numbered subscriptions' routes. A number, a name and a model only ever reach desk-env as one
 // argument each, and none may read as a flag; desk-env decides whether each is one it takes.
 const SUB_N = /^[1-9]\d{0,3}$/;
@@ -724,6 +733,13 @@ function parkSeed({ ticket, batches }) {
 //   GET  /api/settings/subscriptions         subscriptionsView, read only
 //   GET  /api/settings/install               installView, with the skill and plugin updates counted
 //                                            at most every 6 h in the background (skills-upstream)
+//   GET  /api/settings/behaviours            behavioursView: every on/off setting and its values, read afresh
+//   PUT  /api/settings/behaviours/<name>/machine {value}         desk-env machine set <name>=<value>
+//   PUT  /api/settings/behaviours/<name>/repos {value, repos}    desk-env repo set in each repo named by slug
+//                                            that reads another value
+//                                            Both answer { results: [{ slug, was, ok, said }], view }, view as the GET
+//                                            reads it after them: 200 once every write took, else 409 (500 where
+//                                            desk-env failed rather than refused) with the first refusal as `error`
 //   POST /api/settings/install-log           opens the app build's log (desk-ui-build.log) on the Mac;
 //                                            nothing else, so the request carries nothing
 // The `server` event, on the change stream, and /api/meta carry appState: { app: { build, failed },
@@ -764,7 +780,7 @@ const openFile = (file) => new Promise((resolve) => {
 export function makeServer({ restart: restartOptions = {}, p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {}, panes = {}, preload = {}, needsYou = {} } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
-  const sessions = new Map(); // session id -> { load, expires }
+  const sessions = new Map(); // session id -> { load, measure, expires }
   const lanes = new Map(); // repo slug -> the end of its last queued write
   // Names this run of the server on every response, so Desk.app can tell a restart (which signed
   // everyone out) from the same server refusing it again. It grants nothing.
@@ -790,9 +806,11 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
   };
   // The unblock map's reads (desk-ui-unblock.mjs), loaded with the first one: they import desk-q's JSON views.
   let maps = null;
-  const mapsOf = async () => (maps ??= (await import('./desk-ui-unblock.mjs')).makeUnblock({ now: clock, rebuild: async () => {
-    const r = await run(join(binDir(), 'unblock-refresh.mjs'), [], { env: E.otherRepoEnv() });
+  const mapsOf = async () => (maps ??= (await import('./desk-ui-unblock.mjs')).makeUnblock({ now: clock, rebuild: async ({ force }) => {
+    const args = force ? ['--force'] : [], r = await run(join(binDir(), 'unblock-refresh.mjs'), args, { env: E.otherRepoEnv() });
+    if (force) audit('/api/unblock/refresh', ['unblock-refresh.mjs', ...args], r.exit);
     if (r.exit !== 0) throw new Error(`unblock-refresh exited ${r.exit}: ${cutText(r.stderr.trim(), 300)}`);
+    return JSON.parse(r.stdout.trim().split('\n').at(-1));
   } }));
   const prs = makePrReader(pr);
   const preloader = makePreloader(preload);
@@ -843,10 +861,11 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
     }
     return null;
   }
-  function signIn() {
-    if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
+  function signIn(measure) {
+    const alike = [...sessions].filter(([, s]) => s.measure === measure);
+    if (alike.length >= (measure ? MAX_MEASURING : MAX_SESSIONS)) sessions.delete(alike[0][0]);
     const id = randomBytes(32).toString('hex'), load = randomBytes(32).toString('hex');
-    sessions.set(id, { load, expires: Date.now() + SESSION_MS });
+    sessions.set(id, { load, measure, expires: Date.now() + SESSION_MS });
     return { id, load };
   }
 
@@ -1146,6 +1165,18 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
       });
     } catch (e) { console.error(`desk-ui: levers rebuild: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     return send(res, ran.exit === 0 ? 200 : 500, ran);
+  }
+
+  // POST /api/unblock/<slug>/refresh {}: a new unblock map, built behind the answer (desk-ui-unblock.mjs refresh).
+  async function refreshMap(req, res, slugPart, query) {
+    const body = await jsonOnly(req, res, query, new Set());
+    if (!body) return undefined;
+    const slug = queueId(slugPart)?.id;
+    if (!slug) return refuse(res, 400, 'repo', 'That is not a repo.');
+    try {
+      const r = (await mapsOf()).refresh(slug);
+      return send(res, r.status, r.json);
+    } catch (e) { console.error(`desk-ui: unblock map: ${e.message}`); return refuse(res, 500, 'read', 'Could not refresh the unblock map; see the server log.'); }
   }
 
   // A write run on one batch's queue and state, from outside any repo's checkout.
@@ -1748,8 +1779,8 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
   // A repo's required, advisory and known flaky checks (§4), by name, as the PR & CI tab labels them.
   async function checkKinds(slug) {
     const G = await import('./gate.mjs');
-    const list = (id) => { try { return (E.repoConfigValues(slug, id) ?? []).filter((v) => !E.isNone(v)); } catch { return []; } };
-    return { required: list('required-checks'), advisory: list('advisory-checks'), flaky: G.parseFlaky(list('flaky-checks')).flaky.map((f) => f.name) };
+    const flaky = () => { try { return (E.repoConfigValues(slug, 'flaky-checks') ?? []).filter((v) => !E.isNone(v)); } catch { return []; } };
+    return { ...gateListsIn((id) => E.repoConfigValues(slug, id)), flaky: G.parseFlaky(flaky()).flaky.map((f) => f.name) };
   }
 
   // The ticket page's reads: the ticket, its PR, one of its PR's job logs, or its Jira ticket (`sub`, `job`).
@@ -2495,8 +2526,33 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
     }
     return checked.value ?? checked.running;
   };
+  async function behaviourWrite(req, res, path, name, where, query) {
+    const body = await jsonOnly(req, res, query, where === 'repos' ? BEHAVIOUR_REPO_FIELDS : BEHAVIOUR_FIELDS, MAX_WRITE_BODY);
+    if (!body) return;
+    const row = behaviourOf(name);
+    if (!row) return refuse(res, 404, 'setting', 'That is not a behaviour setting.');
+    if (where === 'repos' && row.where !== 'repo') return refuse(res, 400, 'setting', `${name} is this computer's setting, not a repo's.`);
+    const takes = row.shadow ? ['off', 'shadow', 'on'] : ON_OFF;
+    if (!takes.includes(body.value)) return refuse(res, 400, 'value', `value is ${takes.join(' or ')}.`);
+    let slugs = null;
+    if (where === 'repos') {
+      const all = E.configuredRepos(undefined, { tolerant: true }).map((r) => r.slug);
+      slugs = body.repos;
+      if (!Array.isArray(slugs) || !slugs.length || !slugs.every((s) => all.includes(s))) return refuse(res, 400, 'repos', 'repos is a list of configured repos, by slug.');
+    }
+    let ran, view;
+    try {
+      // A repo's lane is taken inside this one, and nothing holding a repo's lane waits for this one.
+      [ran, view] = await inLane(SUBS_LANE, async () => [await S.setBehaviour(name, body.value, slugs, (args) => deskEnvRun(path, args), inLane), S.behavioursView()]);
+    } catch (e) { console.error(`desk-ui: ${name}: ${e.message}`); return refuse(res, 500, 'write', "Could not run desk's command; see the server log."); }
+    const failed = ran.filter((r) => !r.ok);
+    const status = !failed.length ? 200 : failed.every((r) => r.exit === 0 || SUB_STATUS[r.exit]) ? 409 : 500;
+    return send(res, status, { results: ran.map(({ exit, ...r }) => r), view, ...(failed.length ? { error: { code: 'refused', message: failed[0].said } } : {}) });
+  }
   async function settingsRoute(req, res, path, method, query) {
     const fail = (what, e) => { console.error(`desk-ui: settings ${what}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); };
+    const b = path.match(/^\/api\/settings\/behaviours\/([a-z0-9-]+)\/(machine|repos)$/);
+    if (b) return method === 'PUT' ? behaviourWrite(req, res, path, b[1], b[2], query) : refuse(res, 405, 'method', 'PUT only.');
     if (path === '/api/settings/install-log') {
       if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
       if (query) return refuse(res, 400, 'body', 'This route takes nothing.');
@@ -2516,6 +2572,7 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
         if (!slug || !repoFolders().some((x) => x.slug === slug)) return refuse(res, 404, 'repo', 'That is not a repo desk is set up for.');
         return send(res, 200, S.repoSettings(slug));
       }
+      if (path === '/api/settings/behaviours') return send(res, 200, S.behavioursView());
       if (path === '/api/settings/subscriptions') return send(res, 200, await S.readSubscriptionsView(clock()));
       if (path === '/api/settings/install') {
         return send(res, 200, await S.installView({ check: checkOf, updates: updatesNow() }));
@@ -2771,10 +2828,10 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
       if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
       if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return refuse(res, 415, 'content_type', 'JSON only.');
       let given = null;
-      try { given = JSON.parse(await readBody(req))?.token; } catch { return refuse(res, 400, 'body', 'Send {"token": "..."} as JSON.'); }
+      try { given = JSON.parse(await readBody(req)); } catch { return refuse(res, 400, 'body', 'Send {"token": "..."} as JSON.'); }
       const want = readToken();
-      if (!want || !same(String(given ?? ''), want)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
-      const s = signIn();
+      if (!want || !same(String(given?.token ?? ''), want)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
+      const s = signIn(given.measure === true);
       return send(res, 200, { loadToken: s.load }, undefined,
         { 'Set-Cookie': `${COOKIE}=${s.id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}` });
     }
@@ -2854,6 +2911,8 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
       if (lw) return method === 'POST' ? leverWrite(req, res, path, lw[1], query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/asks') return method === 'POST' ? answerAsk(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/levers/rebuild') return method === 'POST' ? rebuildLevers(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
+      const ur = path.match(/^\/api\/unblock\/([^/]+)\/refresh$/);
+      if (ur) return method === 'POST' ? refreshMap(req, res, ur[1], query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/sessions') {
         if (method === 'POST') return startConversation(req, res, query);
         if (method === 'GET') return send(res, 200, { items: broker.list() });

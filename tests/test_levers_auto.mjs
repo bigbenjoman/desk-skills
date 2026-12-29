@@ -416,6 +416,21 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   append('q3h', { kind: 'needs_you', lever: 'codex', actor: 'trip', reason_code: 'trip_held', reason: 'held', ticket: `H-${k3h}`, trip: 'post-merge-revert', from_id: leverStatesIn(read('q3h').events).codex.id, evidence_file: '/x/post-merge.jsonl', evidence_line: 1, at: NOW.toISOString() });
   Array.from({ length: 50 }, (_, j) => assignPin(`H2-${j}`, { slug: 'q3h', size: 'S', random: r3h, now: NOW, inFlight: IDLE, merged: MERGED, values: LOCAL }));
   t('DS-1327 a held trip in its first 15 tickets: no ramp event while it waits', [n3h, read('q3h', { kinds: ['ramp'] }).events.length], [15, 0]);
+  // An audited P0 short of turning the lever off puts the trial back at its first share, and the
+  // ramp counts its 15 tickets from there: the 15 it already had do not raise it.
+  only('q3p', 'codex');
+  const r3p = seededRandom(2);
+  let n3p = 0;
+  let k3p = 0;
+  const admitP = () => assignPin(`P-${++k3p}`, { slug: 'q3p', size: 'S', random: r3p, now: NOW, inFlight: IDLE, merged: MERGED, values: LOCAL }).pin;
+  while (n3p < 15 && k3p < 2000) if (admitP().set.includes('codex')) n3p++;
+  append('q3p', { kind: 'ramp', lever: 'codex', actor: 'audit', reason_code: 'audit_p0_held', reason: 'a P0', from: 0.1, to: 0.1, trial_id: 'q3p/codex/initial', ticket: `P-${k3p}`, at: NOW.toISOString() });
+  let m3p = 0;
+  while (m3p < 15 && k3p < 4000) if (admitP().set.includes('codex')) m3p++;
+  const stepsP = () => read('q3p', { kinds: ['ramp'] }).events.filter((e) => e.reason_code === 'ramp_clean').map((e) => [e.from, e.to]);
+  const heldP = stepsP().length;
+  admitP();
+  t('DS-2067 AC1 after an audited P0 the trial takes 15 more clean tickets to step', [m3p, heldP, stepsP()], [15, 0, [[0.1, 0.25]]]);
   // A pair trial's breach held for want of an upper bound is asked while the trial runs; an end no longer counting, once it has ended.
   const { pairAsked } = await import('../desk/bin/levers-auto.mjs');
   const heldAsk = { trial_id: 'p/1', reason_code: 'revert_held_no_bound' };
@@ -1116,7 +1131,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('AC2 trial:finder-model=sonnet,haiku draws as today, under the trial id it always had', [[...new Set(all.map((r) => r.pin.arms[FM]))].sort(), [...new Set(all.map((r) => r.pin.trial_ids[FM]))]], [['config', 'haiku', 'sonnet'], ['fm-all/finder-model/initial']]);
   // AC3: a value the lever does not have is refused, naming the lever and its values, and it reads off.
   const opus = trialArms({ states: STATES, trial: [FM], arms: { [FM]: ['opus'] } });
-  t('AC3 trial:finder-model=opus is refused naming the lever and its values', /^trial:finder-model=opus names opus, not one of finder-model's values \(sonnet, haiku, beside its baseline config\); finder-model reads as off$/.test(opus.refused[FM] ?? ''), true);
+  t('AC3 trial:finder-model=opus is refused naming the lever and its values', /^trial:finder-model=opus names opus, not one of finder-model's values \(sonnet, haiku, sonnet-light, beside its baseline config\); finder-model reads as off$/.test(opus.refused[FM] ?? ''), true);
   t('AC3 and the lever reads as off, enrolled in no trial', [opus.states[FM], opus.trial, opus.arms], ['off', [], {}]);
   const refused = admitArms('fm-opus', 20, { [FM]: ['opus'] });
   t('AC3 no ticket draws an arm of it, and the admission warns', [refused.some((r) => r.pin.arms[FM] != null || r.pin.values?.[FM] != null), /finder-model's values/.test(refused[0].warning ?? '')], [false, true]);
@@ -1134,6 +1149,31 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const first = admitArms('fm-re', 1, { [FM]: ['sonnet'] }, { prefix: 'RE' })[0].pin;
   const again = admitArms('fm-re', 1, {}, { prefix: 'RE', seed: 3 })[0].pin;
   t('a ticket admitted again after its trial\'s arm set changed draws again under the new trial id', [first.trial_ids[FM], again.trial_ids[FM], read('fm-re', { kinds: ['assign'] }).events.length], ['fm-re/finder-model/initial=sonnet', 'fm-re/finder-model/initial', 2]);
+
+  // DS-2064: sonnet-light draws only after a passed replay and Ben's approval, and beside no other review trial.
+  {
+    const LIGHT = { [FM]: ['sonnet-light'] };
+    const at = (min) => new Date(NOW.getTime() - 3_600_000 + min * 60_000).toISOString();
+    const replay = (slug, reviewer, passed, min) => append(slug, { kind: 'replay', lever: FM, value: 'sonnet-light', actor: 'ben', reason_code: 'replay_recorded', reason: 'x', reviewer, passed, instructions: 'v1', effort: 'medium', refuter: 'claude-opus-5-6', evidence_file: '/r.json', at: at(min) });
+    const approve = (slug, min) => append(slug, { kind: 'approval', lever: FM, value: 'sonnet-light', actor: 'ben', reason_code: 'ben_approved', reason: 'x', at: at(min) });
+    const drew = (slug, o = {}) => {
+      const pins = admitArms(slug, 60, LIGHT, { prefix: `L${o.trial ? 'T' : ''}`, ...o }).map((r) => r.pin);
+      return [pins.some((p) => p.arms[FM] === 'sonnet-light'), read(slug, { kinds: ['assign'] }).events.at(-1).undrawn?.[FM]?.['sonnet-light'] ?? null];
+    };
+    t('DS-2064 AC3 with no replay it draws no ticket and says why', drew('light-none'), [false, 'sonnet-light is refused (simplicity: no replay is recorded; tests: no replay is recorded)']);
+    replay('light-failed', 'tests', false, 1); approve('light-failed', 2);
+    t('DS-2064 AC3 nor with a replay that did not pass, approved or not', drew('light-failed'), [false, 'sonnet-light is refused (simplicity: no replay is recorded; tests: its last replay did not pass)']);
+    replay('light-unapproved', 'tests', true, 1);
+    t('DS-2064 AC3 nor with a passed replay Ben has not approved', drew('light-unapproved'), [false, 'sonnet-light is refused (simplicity: no replay is recorded; tests: Ben has not approved it)']);
+    replay('light-ok', 'tests', true, 1); approve('light-ok', 2);
+    t('DS-2064 AC3 with both it draws', drew('light-ok'), [true, null]);
+    replay('light-beside', 'tests', true, 1); approve('light-beside', 2);
+    t('DS-2064 AC7 beside another live review trial it is refused, naming it', drew('light-beside', { trial: [FM, 'rereview-seats'] }), [false, 'sonnet-light is refused (the rereview-seats trial is live, and only one review trial runs at a time)']);
+    t('DS-2064 a bare trial still draws sonnet and haiku alone, approved or not', (() => { replay('light-bare', 'tests', true, 1); approve('light-bare', 2); return [...new Set(admitArms('light-bare', 100, {}).map((r) => r.pin.arms[FM]))].sort(); })(), ['config', 'haiku', 'sonnet']);
+    let refusedBy = null;
+    try { append('light-none', { kind: 'approval', lever: FM, value: 'sonnet-light', actor: 'levers-auto', reason_code: 'ben_approved', reason: 'x' }); } catch (e) { refusedBy = e.message; }
+    t('DS-2064 AC3 only Ben approves', refusedBy, "lever-log: an approval is ben's own, not levers-auto's");
+  }
 
   // AC7: a ticket whose review runs in the cloud draws no finder-model arm, and its pin says why.
   const share = { 'worker-location': 'cloud', 'local-share': 25 };
