@@ -197,7 +197,7 @@ async function psList() {
   return parsePs(r.stdout, PS_COLUMNS);
 }
 // The pid listening on `port`, or null.
-const listener = async (port) => Number((await execOut('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'], {})).stdout.trim().split('\n')[0]) || null;
+export const listener = async (port) => Number((await execOut('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'], {})).stdout.trim().split('\n')[0]) || null;
 
 // The server restart: restart it, sign in again once a new run of it answers (the old one may still
 // answer while it stops), and run the window's reads, timed from the restart. -> { result, client }.

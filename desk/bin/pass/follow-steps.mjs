@@ -23,7 +23,7 @@
 //   alive     a Set of the keys whose follow_run process is still running
 //   now       the time, in ms
 import { followOnPending, postMergeOwed, sameStep } from '../harvest.mjs';
-import { owedSteps, checkOf, followKind, followDue, followRetrying, followLimit, reportOf, settled, shortOfRuns, FOLLOW_REPORT_MS } from '../follow-steps.mjs';
+import { owedSteps, checkOf, followKind, followDue, followRetrying, followLimit, reportOf, settled, waitsLong, FOLLOW_REPORT_MS } from '../follow-steps.mjs';
 
 const ready = (s, t) => followOnPending(t) && !postMergeOwed(t) && s.out.has(t.key);
 export const owedOf = (s, t) => (ready(s, t) ? owedSteps(t, s.labels, { now: s.now, out: s.out.get(t.key), sessions: !!s.sessions }).filter((x) => s.held.has(`${t.key}:${x.after ?? 'merge'}`)) : []);
@@ -62,8 +62,8 @@ export function decideFollowSteps(s) {
 
 // Whether a ticket still waits on a checker: a run is going, a step is owed one, or a step one found
 // pending is due again within FOLLOW_WAIT_MS of falling due. Each keeps the batch from idling, so a pass
-// comes back to it. A step not due yet, or one short of the runs it asks for until its next check, does
+// comes back to it. A step not due yet, or one that waitsLong until its next check, does
 // not: the supervisor wakes an idle batch once it is (followDueSince).
 export const followAwaits = (s) => Object.values(s.tickets).some((t) => t.follow_run || owedOf(s, t).length
-  || (ready(s, t) && t.follow_on.some((x) => followKind(x, s.labels, { sessions: !!s.sessions }) === 'runnable' && checkOf(t, x)?.result === 'pending' && !shortOfRuns(checkOf(t, x))
+  || (ready(s, t) && t.follow_on.some((x) => followKind(x, s.labels, { sessions: !!s.sessions }) === 'runnable' && checkOf(t, x)?.result === 'pending' && !waitsLong(checkOf(t, x))
     && followDue(x, s.out.get(t.key), s.now) && followRetrying(t, x, s.out.get(t.key), s.now))));

@@ -32,12 +32,23 @@ const textCond = (text) => {
   return pr ? { kind: 'pr-merged', pr: Number(pr) } : null;
 };
 
+// A step naming the command that measures the installed Desk app (desk-app-check.mjs) measures whatever is
+// installed, so it waits until that release holds the ticket's merge, `sha` (null until it is recorded). It
+// is held on that and on any condition of its own, `also`.
+export const APP_CHECK = 'desk-app-check';
+export const RELEASE_KIND = 'release-holds';
+const NAMES_APP = new RegExp(`\\b${APP_CHECK}\\b`, 'i');
+// The condition as it is said.
+export const describeWait = (c) => (c?.kind === RELEASE_KIND ? `an installed desk release that holds its merge${c.also ? `, and ${describeCond(c.also)}` : ''}` : describeCond(c));
+
 // The condition step `s` of ticket `t` waits on, or null. One on the ticket itself or its own PR, which
 // has merged, is none.
 export function waitCond(t, s) {
   const c = s?.clears_when ?? textCond(String(s?.step ?? ''));
   const own = (c?.kind === 'ticket-done' && c.ticket === t?.key) || (c?.kind === 'pr-merged' && !c.repo && c.pr === Number(t?.result?.pr));
-  return own ? null : c;
+  const cond = own ? null : c;
+  if (!NAMES_APP.test(String(s?.step ?? '')) || cond?.kind === UNREADABLE) return cond;
+  return { kind: RELEASE_KIND, sha: t?.pr_status?.merge_commit ?? null, ...(cond ? { also: cond } : {}) };
 }
 // What a pass recorded of that condition for the ticket's current PR, or null.
 export function waitRecord(t, s, cond = waitCond(t, s)) {
@@ -55,7 +66,7 @@ export function followHold(t, s, out, now = Date.now()) {
   if (!cond) return null;
   if (cond.kind === UNREADABLE) return { waiting: false, on: cond.text, note: `what it waits on, "${cond.text}", is not a form desk reads` };
   const w = waitRecord(t, s, cond);
-  const on = describeCond(cond);
+  const on = describeWait(cond);
   const listed = (note) => ({ waiting: false, on, note });
   switch (w?.result) {
     case 'met': return null;

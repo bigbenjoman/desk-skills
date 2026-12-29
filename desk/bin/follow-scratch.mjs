@@ -52,23 +52,24 @@ export function boxReads({ roots, secrets = [] }, { home = homedir(), path = pro
   return { home: top, reads, hide: [...new Set(secrets.map(real))] };
 }
 
-// The sandbox-exec profile for folder `root` (its real path). Of two rules that match, the later one holds.
+// The sandbox-exec profile for folder `root` (its real path). Of two rules on one operation the later holds;
+// one on a narrower operation (file-read-data) holds over any on the wider (file-read*), wherever it is.
 export function boxProfile(root, { home, reads, hide }) {
   const all = (dirs) => dirs.map((d) => ` (subpath ${JSON.stringify(d)})`).join('');
   return ['(version 1)', '(deny default)',
-    '(allow process-exec* process-fork process-info* sysctl-read file-read* file-ioctl)',
-    // Another process's environment is read from here, by ps and by anything else.
-    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    '(allow process-exec* process-fork file-read* file-ioctl)',
+    // Another process's environment is read by these, whether ps asks or anything else does.
+    '(allow process-info* (target same-sandbox))', '(allow sysctl-read)', '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     // A path is walked by its folders' names and dates, which stay readable.
     `(deny file-read*${all([home])})`, '(allow file-read-metadata)', `(allow file-read*${all(reads)})`,
-    `(deny file-read-data (regex #"/\\.env[^/]*$")${all(hide)})`, `(allow file-read*${all([root])})`,
+    `(deny file-read* (regex #"/\\.env[^/]*$")${all(hide)})`, `(allow file-read*${all([root])})`,
     '(deny process-exec* (literal "/bin/launchctl") (literal "/usr/bin/osascript") (literal "/usr/bin/open"))',
     '(allow signal (target same-sandbox))',
     `(allow file-write*${all([root])} (literal "/dev/null") (literal "/dev/dtracehelper"))`,
     // A terminal the script opened itself, never one of the person's.
     '(allow pseudo-tty)', '(allow file-write* (literal "/dev/ptmx"))',
-    '(deny file-read-data (regex #"^/dev/ttys[0-9]+$"))',
-    '(allow file-read-data file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
+    '(deny file-read* (regex #"^/dev/ttys[0-9]+$"))',
+    '(allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
     '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.logger"))',
     '(allow system-socket (socket-domain 1))', `(allow network*${all([root])})`].join('\n');
 }
@@ -156,12 +157,14 @@ export function makeScratch({ state, id, slug, config = null }) {
 
 // Why the box does not hold here for folder `root`, from a probe run in it, or null: it must let a write in
 // the folder through, and refuse a signal to this process and a read of a sign-in there is, and a write beside
-// the folder must not reach the disk (bwrap may take it into an empty folder of its own).
-const PROBE = '(: > "$1") 2>/dev/null && echo wrote; (: > "$2") 2>/dev/null; kill -0 "$3" 2>/dev/null && echo signalled; [ -n "$4" ] && cat "$4" >/dev/null 2>&1 && echo read; exit 0';
+// the folder must not reach the disk (bwrap may take it into an empty folder of its own). On macOS it must also
+// refuse the call that reads this process's arguments and environment (PROCARGS: sysctl's KERN_PROCARGS2).
+export const PROCARGS = 'my $m = pack("i3", 1, 49, $ARGV[0]); my $b = "\\0" x 1048576; my $l = pack("Q", 1048576); print "environment\\n" if syscall(202, $m, 3, $b, $l, 0, 0) == 0;';
+const PROBE = '[ -n "$5" ] && /usr/bin/perl -e "$5" "$3" 2>/dev/null;(: > "$1") 2>/dev/null && echo wrote; (: > "$2") 2>/dev/null; kill -0 "$3" 2>/dev/null && echo signalled; [ -n "$4" ] && cat "$4" >/dev/null 2>&1 && echo read; exit 0';
 export function boxFault(root, reads, { run = (file, args) => spawnSync(file, args, { cwd: root, env: boxEnv(root), encoding: 'utf8', timeout: 30_000 }) } = {}) {
   const inside = join(root, 'tmp', 'probe'), beside = `${root}.probe`;
   const secret = reads.hide.find((p) => existsSync(p) && !isDir(p)) ?? '';
-  const [file, args] = boxed(root, reads, ['/bin/sh', '-c', PROBE, 'probe', inside, beside, String(process.pid), secret]);
+  const [file, args] = boxed(root, reads, ['/bin/sh', '-c', PROBE, 'probe', inside, beside, String(process.pid), secret, MAC ? PROCARGS : '']);
   const r = run(file, args);
   const said = String(r.stdout ?? '').split('\n'), escaped = existsSync(beside);
   for (const f of [inside, beside]) rmSync(f, { force: true });
@@ -169,6 +172,7 @@ export function boxFault(root, reads, { run = (file, args) => spawnSync(file, ar
   if (escaped) return 'its sandbox let a write outside the scratch folder through';
   if (said.includes('signalled')) return 'its sandbox let a signal to a process outside it through';
   if (said.includes('read')) return 'its sandbox let a sign-in be read';
+  if (said.includes('environment')) return "its sandbox let a process's environment be read";
   return said.includes('wrote') ? null : 'its sandbox refused a write in the scratch folder';
 }
 

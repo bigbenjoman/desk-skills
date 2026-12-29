@@ -11,7 +11,7 @@ import { noteRefused, refusedSince } from '../desk/bin/health.mjs';
 import { forgetParsed } from '../desk/bin/parse-cache.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
 import { decideFollowSessions, followSessions, sessionWanted } from '../desk/bin/pass/follow-session.mjs';
-import { checkWait, decideFollowWaits, waitsOnPass } from '../desk/bin/pass/follow-waits.mjs';
+import { checkWait, decideFollowWaits, mergeReleased, waitsOnPass } from '../desk/bin/pass/follow-waits.mjs';
 import { followHold, waitCond } from '../desk/bin/follow-waits.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
@@ -699,7 +699,7 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
     j(["run phase0-report --days 7: phase0-report's two spend lines agree", 'phase0-report --days 7 and cache-report agree on spend'].map(cmd)), j(['phase0-report --days 7', 'phase0-report --days 7 and cache-report --json']));
   t('DS-2024 AC4 only a report\'s own flags, with a plain value, reach the command', j(['phase0-report --days 7;rm -rf /', 'phase0-report --days $(id)', 'phase0-report spawn-line --ticket X', 'cache-report --root /etc'].map(cmd)),
     j(['phase0-report', 'phase0-report', 'phase0-report', 'cache-report --json']));
-  t('DS-2023 every report a step may name has a command of its own', FOLLOW_REPORTS.filter((r) => r !== 'gate-report').map((r) => cmd(`${r} reads clean`)).join(), 'phase0-report,cache-report --json,control-plane-report,allowance-runs,no-progress-report,cohort-score');
+  t('DS-2023 every report a step may name has a command of its own', FOLLOW_REPORTS.filter((r) => r !== 'gate-report').map((r) => cmd(`${r} reads clean`)).join(), 'phase0-report,cache-report --json,control-plane-report,allowance-runs,no-progress-report,cohort-score,desk-app-check');
   t('DS-2023 with the flags it takes', j(['control-plane-report --since 2026-12-20 --until 2026-12-26 reads reconciled', 'allowance-runs --days 14 gives a figure', 'node ~/.claude/desk/bin/no-progress-report.mjs --days 14', 'cohort-score --from 2026-12-06 --to 2026-12-13.',
     'gate-report --baseline 2026-12-01..2026-12-07 --current 2026-12-20..2026-12-27 --cycle 600 --json passes', 'allowance-runs --root /etc'].map(cmd)),
   j(['control-plane-report --since 2026-12-20 --until 2026-12-26', 'allowance-runs --days 14', 'no-progress-report --days 14', 'cohort-score --from 2026-12-06 --to 2026-12-13',
@@ -755,6 +755,66 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
   t('DS-2024 and reads as stopped', reportFault(slow, state), 'phase0-report --days 9 stopped before it finished');
 }
 
+// ---- the command that measures the installed Desk app (desk-app-check.mjs) -------------------------
+{
+  const APP = [
+    'run desk-app-check --shift and check every pane scores under 0.1, cold and warm',
+    'run desk-app-check --shift and check the Usage & costs pane scores under 0.1', 'run desk-app-check --shift and check the Inbox pane scores under 0.1',
+    'run `node ~/.claude/desk/bin/desk-app-check.mjs --opens` on the installed app and check a Queue row\'s page opens in under 300 ms',
+    'desk-app-check --memory reads under 600 MB', 'run desk-app-check --figures and check the Dock badge equals the sidebar\'s Inbox count',
+  ];
+  for (const s of APP) t(`DS-2028 AC9 a step naming the command is runnable: ${s}`, [kind(s), kind(s, { type: 'ops' }), followWho([{ step: s, row: null }])].join(), 'runnable,runnable,agent');
+  for (const s of ['run desk-app-check --memory, then restart Desk', 'run desk-app-check and open the Inbox page to look at it', 'check the Dock badge on the installed app']) t(`DS-2028 one that also acts, or names no command, is not: ${s}`, kind(s), 'unknown');
+  t('DS-2028 only the command\'s own flags reach it', j(['desk-app-check --shift --opens reads clean', 'desk-app-check --app /tmp/x', 'desk-app-check'].map((step) => reportOf({ step }))), j(['desk-app-check --shift --opens', 'desk-app-check', 'desk-app-check']));
+
+  const SHA = 'a'.repeat(40), HOUR = 3600e3;
+  const STEP = { step: APP[0], row: null };
+  const tk = (more = {}) => merged('A', { follow_on: [STEP], pr_status: { merge_commit: SHA }, ...more });
+  const COND = { kind: 'release-holds', sha: SHA };
+  t('DS-2028 AC11 a step naming it waits on the release that holds its merge, and no other step does', j([waitCond(tk(), STEP), waitCond(tk(), CI)]), j([COND, null]));
+  t('DS-2028 AC11 and on its own condition too', j(waitCond(tk(), { ...STEP, clears_when: { kind: 'pr-merged', pr: 12 } })), j({ ...COND, also: { kind: 'pr-merged', pr: 12 } }));
+  const asked = [];
+  const pass = (x, answer, now = NOW) => {
+    const acts = [], steps = decideFollowWaits({ tickets: { A: x }, out: new Map([['A', OUT_AT]]), now, dry: false });
+    for (let r = steps.next(); !r.done;) { acts.push(r.value); r = steps.next(r.value.type === 'check' ? checkWait(r.value.cond, answer) : undefined); }
+    const set = acts.find((a) => a.type === 'set');
+    return set ? { ...x, follow_waits: JSON.parse(set.fields[0].replace('follow_waits=', '')) } : x;
+  };
+  const released = (answer) => ({ released: (sha) => { asked.push(sha); return answer; } });
+  const early = pass(tk(), released({ holds: false, note: 'installed: 58d3738d0c7d' }));
+  t('DS-2028 AC11 the pass asks whether the release holds the ticket\'s merge', j(asked), j([SHA]));
+  t('DS-2028 AC11 with a release that does not, the step is not started', j(decideFollowSteps(snap([early]))), '[]');
+  t('DS-2028 AC11 nor listed', j(followHold(early, STEP, OUT_AT, NOW + HOUR)), j({ waiting: true, on: 'an installed desk release that holds its merge (installed: 58d3738d0c7d)', note: null }));
+  const later = pass(early, released({ holds: true }));
+  t('DS-2028 AC9 once it does, desk runs the command for it', j(decideFollowSteps(snap([later]))), j([{ type: 'report', key: 'A', steps: [STEP], report: 'desk-app-check --shift' }]));
+  t('DS-2028 AC9 and then starts its checker', j(decideFollowSteps(snap([{ ...later, follow_run: { id: 'A-r', pid: 4242, started: '2026-11-20T11:30:00.000Z', out: '/s/r.out', steps: [{ step: STEP.step }], report: 'desk-app-check --shift' } }])).map((a) => a.type)), '["report-ended"]');
+  const judged = [], judge = (x, repo = 'acme/desk') => mergeReleased(x, repo, (shas, r) => { judged.push([shas, r]); return { holds: true }; });
+  const PR_URL = 'https://github.com/Acme/Desk/pull/7';
+  const answers = [judge({ sha: SHA, url: PR_URL }), judge({ sha: null, url: PR_URL }), judge({ sha: SHA, url: 'https://github.com/acme/renamed/pull/7' }), judge({ sha: null, landed: SHA, url: 'https://github.com/else/where/pull/7' })];
+  t('DS-2028 AC11 the release is asked about the batch\'s own repo, however GitHub spells the PR\'s now', j([answers.map((r) => r.holds), judged]),
+    j([[true, true, true, true], [[[SHA, null], 'acme/desk'], [[null, null], 'acme/desk'], [[SHA, null], 'acme/desk'], [[null, SHA], 'acme/desk']]]));
+  const elsewhere = pass(tk({ pr_status: { url: 'https://github.com/else/where/pull/7' } }), { released: (sha) => mergeReleased({ sha, url: 'https://github.com/else/where/pull/7' }, 'acme/desk', () => ({ holds: false })) });
+  t('DS-2028 AC11 a merge in another repo with no commit recorded is listed, not waited on for ever', j(((h) => [h.waiting, /is not in acme\/desk, so no pass reads its merge commit/.test(h.note)])(followHold(elsewhere, STEP, OUT_AT, NOW + HOUR))), '[false,true]');
+  const both = { ...COND, also: { kind: 'pr-merged', pr: 12 } };
+  t('DS-2028 its own condition is asked first', j([checkWait(both, { ...released({ holds: true }), pr: () => ({ state: 'OPEN' }) }).holds, checkWait(both, { ...released({ holds: true }), pr: () => ({ state: 'MERGED' }) }).holds, checkWait(both, { ...released({ holds: false }), pr: () => ({ state: 'MERGED' }) }).holds]), '[false,true,false]');
+
+  // AC10: a time limit missed on a computer with more to run than it has cores.
+  const file = join(T, 'busy.json');
+  const found = (x) => { writeFileSync(file, JSON.stringify({ type: 'result', result: `${FOLLOW_RESULT_MARK} ${JSON.stringify({ steps: [{ n: 0, found: 'median 900 ms', evidence: '/s/r.out', ...x }] })}` })); return readFollow(file, [STEP]).results[0]; };
+  const load = (average, cores = 10) => ({ average, cores });
+  t('DS-2028 AC10 a limit missed above the cores is pending, not failed, and says why', j(((r) => [r.result, r.load, r.found])(found({ result: 'fail', load: load(14.2) }))),
+    j(['pending', load(14.2), 'its time limit was missed at a load average of 14.2 on 10 cores, too busy to judge by: median 900 ms']));
+  t('DS-2028 AC10 so is one the checker called pending itself, with its load kept', j(((r) => [r.result, r.load])(found({ result: 'pending', load: load(14.2) }))), j(['pending', load(14.2)]));
+  t('DS-2028 AC10 one missed at or under them fails, as does one with no load read', j([found({ result: 'fail', load: load(10) }), found({ result: 'fail', load: load(3) }), found({ result: 'fail' }), found({ result: 'fail', load: { average: 'high', cores: 10 } })].map((r) => r.result)), '["fail","fail","fail","fail"]');
+  t('DS-2028 AC10 a limit met stays passed however busy it was', found({ result: 'pass', load: load(14.2) }).result, 'pass');
+  const busy = (ms) => ({ ...later, follow_checks: [{ ...STEP, pr: 7, result: 'pending', load: load(14.2), found: 'x', at: new Date(NOW - ms).toISOString() }] });
+  t('DS-2028 AC10 it is checked again on the long retry, and stays off the person\'s list meanwhile',
+    j([owedSteps(busy(FOLLOW_RETRY_MS), [], { now: NOW, out: OUT_AT }).length, owedSteps(busy(FOLLOW_BROKEN_RETRY_MS), [], { now: NOW, out: OUT_AT }).length, followWaited(busy(1), STEP, OUT_AT, NOW + FOLLOW_WAIT_MS)]), '[0,1,false]');
+  t('DS-2028 the prompt asks for the load a missed time limit was taken at', /When a step rests on a time limit [\s\S]*"load": \{"average": <number>, "cores": <number>\}/.test(followPrompt({ slug: 's', repo: 'a/b', t: { key: 'A', result: { pr: 7 } }, steps: [STEP], bin: '/b', dirs: ['/s'] })), true);
+  const told = (step) => followComment('DS-1', [{ step, result: 'pass', found: 'Notional $27.60', evidence: '/s/r.out' }]).includes('27.60');
+  t('DS-2028 the app\'s Usage & costs never go on the PR, and its other measures do', j(['desk-app-check --figures', 'desk-app-check --shift --figures', 'desk-app-check', 'desk-app-check --shift'].map(told)), '[false,false,false,true]');
+}
+
 // ---- the PR comment, the settings and the prompt ------------------------------------
 {
   const c = followComment('DS-1', [{ ...CI, result: 'pass', found: 'run 9 passed', evidence: 'https://x/9' }, { ...PAGE, result: 'fail', found: 'no', evidence: '/e' }]);
@@ -772,7 +832,7 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
   t('the checker reads only: gh run, pr view and checks, issue list and view, desk-gh reads, desk\'s read wrapper, and the files under its directories',
     j(s.permissions.allow), j(['Bash(gh run list:*)', 'Bash(gh run view:*)', 'Bash(gh pr view:*)', 'Bash(gh pr checks:*)', 'Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(node /b/desk-gh.mjs read:*)',
       'Bash(node /b/phase0-report.mjs)', 'Bash(node /b/phase0-report.mjs --*)', 'Bash(node /b/cache-report.mjs:*)',
-      'Bash(node /b/control-plane-report.mjs:*)', 'Bash(node /b/allowance-runs.mjs:*)', 'Bash(node /b/no-progress-report.mjs:*)', 'Bash(node /b/gate-report.mjs:*)', 'Bash(node /b/cohort-score.mjs:*)',
+      'Bash(node /b/control-plane-report.mjs:*)', 'Bash(node /b/allowance-runs.mjs:*)', 'Bash(node /b/no-progress-report.mjs:*)', 'Bash(node /b/gate-report.mjs:*)', 'Bash(node /b/cohort-score.mjs:*)', 'Bash(node /b/desk-app-check.mjs:*)',
       'Bash(node /b/desk-q.mjs --json:*)', 'Bash(node /b/follow-read.mjs:*)', 'Read(//state/**)', 'Read(//home/**)']));
   t('#1599 AC1 the checker reads files only under its directories (Read), with desk-q\'s JSON views, never a write',
     ['Read(//state/**)', 'Bash(node /b/desk-q.mjs --json:*)'].every((r) => s.permissions.allow.includes(r))
