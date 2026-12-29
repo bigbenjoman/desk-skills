@@ -4,7 +4,7 @@
 //
 //   node skill-eval.mjs --finders --eval <evals/finders/x.json> --repo <checkout> --seat <spec> [--seat <spec>]…
 //                       --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>]
-//                       [--out <dir>] [--timeout <seconds>] [--refuter-model <model>] [--providers <file>]
+//                       [--out <dir>] [--timeout <seconds>] [--refuter-model <model>|codex] [--providers <file>]
 //                       [--compare-reading | --compare-models]
 //
 // A seat is one of:
@@ -43,10 +43,12 @@
 // --refuter-model), asked once more for any it left unanswered. Beside a finding in a known bug's file within
 // LINE_SLACK lines of it, the refuter is shown that bug and says whether the two are the same: a known bug is
 // recalled by a finding it confirms as the same bug. Any other finding it confirms is a false positive.
+// With --refuter-model codex, Codex refutes in Ada's place, one finding a call, through the call a live
+// round makes (`codex-exec.mjs review`, on Codex alone); a probe it does not answer refuses the run.
 //
 // --max-budget-usd is each claude run's cap; a run claude stops at it is reported as not run, and so is
 // one --total-budget-usd (default 20) cannot fit at its cap. Only metered claude runs (Claude seats and
-// the refuter) are budgeted: an endpoint or codex seat spends none of it, so it still runs once the
+// a Claude refuter) are budgeted: an endpoint or codex seat spends none of it, so it still runs once the
 // budget is spent (a finding it raises still needs the refuter). A seat with any run not finished gets no
 // result against the pass rule.
 //
@@ -64,7 +66,7 @@ import { claudeHold } from './worker-policy.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
@@ -81,9 +83,11 @@ import { splitModel } from './endpoint-subscriptions.mjs';
 import { plural } from './page-words.mjs';
 import { wilson } from './quantile.mjs';
 import { lastResult, resultTokens } from './worker-cost.mjs';
+import { CODEX_PROBE_PROMPT } from './prompt-openings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DESK_CODEX = join(HERE, 'desk-codex.mjs');
+const CODEX_EXEC = join(HERE, 'codex-exec.mjs');
 // desk-review's own files: this checkout's, beside desk/bin, else the installed skill's.
 const reviewDir = () => [join(HERE, '..', '..', 'skills'), skillsDir()].map((d) => join(d, 'desk-review')).find((d) => existsSync(join(d, 'SKILL.md'))) ?? join(skillsDir(), 'desk-review');
 export const REFUTER = 'ada-devils-advocate';
@@ -102,7 +106,7 @@ const DEFAULT_TOTAL_USD = 20;
 const SHA = /^[0-9a-f]{7,40}$/;
 const READ_TOOLS = 'Read,Grep,Glob,Bash';
 const ALLOWED = 'Read,Grep,Glob,Bash(git diff:*),Bash(git grep:*),Bash(git show:*),Bash(git log:*)';
-const USAGE = 'usage: skill-eval.mjs --finders --eval <file.json> --repo <checkout> --seat <spec> [--seat <spec>]… --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout <seconds>] [--refuter-model <model>] [--providers <file>] [--compare-reading | --compare-models]';
+const USAGE = 'usage: skill-eval.mjs --finders --eval <file.json> --repo <checkout> --seat <spec> [--seat <spec>]… --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout <seconds>] [--refuter-model <model>|codex] [--providers <file>] [--compare-reading | --compare-models]';
 
 // One --seat spec. Throws, naming it, on a seat or effort desk does not know.
 export function parseSeat(spec) {
@@ -356,13 +360,15 @@ export function uniqueFinds(prs, results, labels) {
 const pairsOf = (seats) => seats.filter((s) => s.pairOf).map((s) => [seats.find((c) => c.label === s.pairOf), s]);
 
 // One pair over the PRs both its seats finished: those PRs, how many were left out, and each seat's figures there.
+// A figure some run does not report (cache writes, a Codex refuter's cost) is null.
 function pairFigures(pair, prs, results) {
   const done = prs.filter((p) => pair.every((s) => results[s.label][p.id]?.status === 'ok'));
   const sides = pair.map((s) => {
     const runs = done.map((p) => results[s.label][p.id]), score = seatScore(done, results[s.label]);
     const sum = (f) => runs.reduce((n, r) => n + f(r), 0);
+    const told = (key) => (runs.some((r) => r[key] == null) ? null : sum((r) => r[key]));
     return { found: score.hits, refuted: sum((r) => r.extra.length) - score.fps, confirmed: score.fps,
-      cacheWrites: runs.some((r) => r.cacheWrites == null) ? null : sum((r) => r.cacheWrites), cost: sum((r) => r.cost), refuterCost: sum((r) => r.refuterCost) };
+      cacheWrites: told('cacheWrites'), cost: sum((r) => r.cost), refuterCost: told('refuterCost') };
   });
   return { done, unfinished: prs.length - done.length, known: seatScore(done, results[pair[0].label]).known, sides };
 }
@@ -389,7 +395,7 @@ function readingSection(figures) {
       `${plural(f.pairs, 'finished pair')}, ${f.flagged} with a known P0 or P1. ${plural(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
       ...(f.pairs < MIN_PAIRS ? [`**Too few to judge**: ${plural(f.pairs, 'finished pair')}, and a seat needs ${MIN_PAIRS}.`, ''] : []),
       '| Version | Known P0/P1 found | Refuted findings | New confirmed findings | Cache writes (tokens) | Cost | Refuter cost |', '|---|---|---|---|---|---|---|',
-      ...['current', 'shorter'].map((v) => `| ${v} | ${f[v].found}/${f.known} | ${f[v].refuted} | ${f[v].confirmed} | ${f[v].cacheWrites ?? 'not reported'} | $${f[v].cost.toFixed(2)} | $${f[v].refuterCost.toFixed(2)} |`), '',
+      ...['current', 'shorter'].map((v) => `| ${v} | ${f[v].found}/${f.known} | ${f[v].refuted} | ${f[v].confirmed} | ${f[v].cacheWrites ?? 'not reported'} | $${f[v].cost.toFixed(2)} | ${refuterUsd(f[v])} |`), '',
       'Known P0s and P1s the shorter version missed:', '',
       ...(f.missed.length ? f.missed.map((k) => `- ${k.pr}: ${k.id} (${k.severity} ${k.file}:${k.line}): ${READ[k.read]}; the current version ${k.currentFound ? 'found it' : 'missed it too'}`) : ['None.']), '']),
     'Findings are P0s and P1s. Cache writes and cost are the finder\'s own run. Whether a file was read is the finder\'s own account, its FILES READ line, and is unknown where it gives none or names more than single files.', ''];
@@ -420,11 +426,12 @@ function modelsSection(figures) {
       `${plural(f.pairs, 'finished pair')}, ${f.judged} in which Opus confirmed a known P0 or P1. ${plural(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
       `Effort ${f.effort} · instructions ${f.version} · refuter ${f.refuter}.`, '',
       '| Model | Known P0/P1 confirmed | New confirmed findings | Rejected findings | Cost | Refuter cost |', '|---|---|---|---|---|---|',
-      ...['opus', 'sonnet'].map((m) => `| ${cell(f[m].ran)} | ${f[m].found}/${f.known} | ${f[m].confirmed} | ${f[m].refuted} | $${f[m].cost.toFixed(2)} | $${f[m].refuterCost.toFixed(2)} |`), '',
+      ...['opus', 'sonnet'].map((m) => `| ${cell(f[m].ran)} | ${f[m].found}/${f.known} | ${f[m].confirmed} | ${f[m].refuted} | $${f[m].cost.toFixed(2)} | ${refuterUsd(f[m])} |`), '',
       'Known P0s and P1s Opus confirmed and Sonnet missed:', '',
       ...(f.missed.length ? f.missed.map((k) => `- ${k.pr}: ${k.id} (${k.severity} ${k.file}:${k.line}): ${cell(k.title)}`) : ['None.']), ''])];
 }
 
+const refuterUsd = ({ refuterCost }) => (refuterCost == null ? 'not metered' : `$${refuterCost.toFixed(2)}`);
 const pct = (x) => (x == null ? '—' : `${Math.round(x * 100)}%`);
 const ci = (c) => (c ? `${pct(c[0])}–${pct(c[1])}` : '—');
 const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
@@ -475,7 +482,7 @@ export function renderReport(run) {
   if (models.length) out.push(...modelsSection(models));
   const notFinished = labels.flatMap((l) => Object.entries(results[l]).filter(([, r]) => r.status !== 'ok').map(([id, r]) => `- ${l} on ${id}: ${r.status}${r.why ? `: ${cell(r.why)}` : ''}`));
   out.push('## Runs not finished', '', ...(notFinished.length ? notFinished : ['None.']), '');
-  out.push(`Every P0 or P1 finding citing a line that exists at head went to one refuter call with its mechanism and evidence (a Claude refuter for every seat, so a Claude seat's findings are refuted same-vendor); one citing no such line is rejected unrefuted, as Phase 4's anchor check does. A known bug is found by a finding in the same file within ${LINE_SLACK} lines of it that the refuter confirmed and called the same bug. Any other finding it confirmed is a false positive; a run whose refuter left a finding unanswered, asked twice, is not finished. Intervals are 95% Wilson intervals.`);
+  out.push(`Every P0 or P1 finding citing a line that exists at head went to the refuter with its mechanism and evidence (${run.refuter === CODEX ? 'Codex for every seat, one finding a call, so a codex' : 'one call to a Claude refuter for every seat, so a Claude'} seat's findings are refuted same-vendor); one citing no such line is rejected unrefuted, as Phase 4's anchor check does. A known bug is found by a finding in the same file within ${LINE_SLACK} lines of it that the refuter confirmed and called the same bug. Any other finding it confirmed is a false positive; a run whose refuter left a finding unanswered, asked twice, is not finished. Intervals are 95% Wilson intervals.`);
   return { text: `${out.join('\n')}\n`, verdicts, unique: uniq, reading, models };
 }
 
@@ -518,26 +525,41 @@ function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, settin
   return { status: 'failed', why: r.why, cost, ran };
 }
 
+// One call of a desk Codex CLI, its output kept in `file`.  -> { status, why?, reply?, said, cost }, `said` its own stderr lines
+function codexRun([script, ...args], { timeout, file }) {
+  const tool = basename(script, '.mjs');
+  const p = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: (timeout + 30) * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
+  writeFileSync(file, `${p.stdout ?? ''}${p.stderr ? `\n--- stderr ---\n${p.stderr}` : ''}`);
+  const said = String(p.stderr ?? '').split('\n').filter((l) => l.startsWith(`${tool}: `)).map((l) => l.slice(tool.length + 2));
+  if (p.error) return { status: 'failed', why: p.error.code === 'ETIMEDOUT' ? `timed out after ${timeout}s` : p.error.message, said, cost: null };
+  if (p.status !== 0) return { status: 'failed', why: `${tool} exited ${p.status}${said.length ? ` (${said.at(-1)})` : ''}`, said, cost: null };
+  return { status: 'ok', reply: p.stdout, said, cost: null };
+}
+
+// One Codex refuter call, as a live round makes it with the codex lever off. `ran` names Codex first, which
+// is what a live round's refuter is matched on (light-reviewers.mjs lightRound), then the model it reported.
+function codexRefute({ prompt, wt, timeout, dir, name }) {
+  const { said, ...r } = codexRun([CODEX_EXEC, 'review', '--cd', wt, '--codex-only', prompt], { timeout, file: join(dir, `${name}.txt`) });
+  const model = said.map((l) => /^ran (\S+(?: at \S+)?)$/.exec(l)?.[1]).find(Boolean);
+  return { ...r, ran: `${CODEX} (${model ?? 'model not reported'})` };
+}
+
 // One codex seat call through desk-codex finder, and the model and effort it ran at.
 function codexCall({ prompt, pr, wt, timeout, dir }) {
   const at = spawnSync(process.execPath, [DESK_CODEX, 'settings', '--cd', wt, '--base', pr.base], { encoding: 'utf8' });
   const finder = /\bfinder=(\S+)/.exec(at.stdout ?? '')?.[1] ?? null;
   const brief = join(dir, 'codex-brief.txt');
   writeFileSync(brief, prompt);
-  const p = spawnSync(process.execPath, [DESK_CODEX, 'finder', '--cd', wt, '--base', pr.base,
-    `Read the review brief in ${brief} and do exactly what it says. Answer only with FINDING blocks or NO FINDINGS, then its FILES READ line.`],
-  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: (timeout + 30) * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
-  writeFileSync(join(dir, 'codex.txt'), `${p.stdout ?? ''}${p.stderr ? `\n--- stderr ---\n${p.stderr}` : ''}`);
-  const last = String(p.stderr ?? '').trim().split('\n').filter((l) => l.startsWith('desk-codex:')).pop() ?? '';
-  if (p.error) return { status: 'failed', why: p.error.code === 'ETIMEDOUT' ? `timed out after ${timeout}s` : p.error.message, at: finder };
-  if (p.status !== 0) return { status: 'failed', why: `desk-codex exited ${p.status}${last ? ` (${last.replace(/^desk-codex: /, '')})` : ''}`, at: finder };
-  return { status: 'ok', reply: p.stdout, at: finder, cost: null };
+  const { said, ...r } = codexRun([DESK_CODEX, 'finder', '--cd', wt, '--base', pr.base,
+    `Read the review brief in ${brief} and do exactly what it says. Answer only with FINDING blocks or NO FINDINGS, then its FILES READ line.`], { timeout, file: join(dir, 'codex.txt') });
+  return { ...r, at: finder };
 }
 
 export function runFinderEval(o, log = () => {}) {
   const ev = loadEvalFile(o.eval);
   for (const s of o.seats) needModel(`seat ${s.label}: ${s.model}`, s.model, { claude: s.kind === 'claude' });
-  needModel(`--refuter-model ${o.refuterModel}`, o.refuterModel);
+  const byCodex = o.refuterModel === CODEX;
+  if (!byCodex) needModel(`--refuter-model ${o.refuterModel}`, o.refuterModel);
   const seed = o.seed ?? ev.seed ?? String(Date.now());
   const picked = pickPrs(ev.prs, seed, o.sample);
   const repo = resolve(o.repo);
@@ -545,7 +567,7 @@ export function runFinderEval(o, log = () => {}) {
   const out = resolve(o.out || `finder-eval-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}`);
   mkdirSync(out, { recursive: true });
   // The agents file every Claude session is given, from the repo's .claude/agents and ~/.claude/agents.
-  const need = [...new Set([...o.seats.filter((s) => s.kind !== 'codex').map((s) => s.seat), REFUTER])];
+  const need = [...new Set([...o.seats.filter((s) => s.kind !== 'codex').map((s) => s.seat), ...(byCodex ? [] : [REFUTER])])];
   const { agents, missing } = buildAgents({ home: process.env.HOME || homedir(), wt: repo });
   const gone = missing.filter((m) => need.some((n) => m.startsWith(`${n} `)));
   if (gone.length) throw new Error(`refusing to start: review agent missing: ${gone.join('; ')}`);
@@ -567,6 +589,11 @@ export function runFinderEval(o, log = () => {}) {
     if (e.why) throw new Error(`refusing to start: seat ${s.label}: ${e.why}`);
     return { ...s, endpoint: e.endpoint };
   });
+  // With no Codex to refute, every paid finder run would be left unfinished.
+  if (byCodex) {
+    const p = codexRefute({ prompt: CODEX_PROBE_PROMPT, wt: repo, timeout: o.timeout, dir: out, name: 'refuter-probe' });
+    if (p.status !== 'ok' || !p.reply.includes('CODEX_OK')) throw new Error(`refusing to start: the Codex refuter did not answer its probe: ${p.why ?? 'it answered without CODEX_OK'}`);
+  }
   const settingsFile = join(out, 'settings.json');
   writeFileSync(settingsFile, `${JSON.stringify(credentialSettings(seats), null, 2)}\n`);
   const skill = reviewDir();
@@ -613,18 +640,23 @@ export function runFinderEval(o, log = () => {}) {
         // Phase 4's anchor check: a finding citing no line at head reaches no refuter.
         for (const f of severe) { f.beside = pr.known.filter((k) => near(f, k)); if (!anchored(wt, f)) f.verdict = 'REJECTED'; }
         // A refuter that did not finish, or that twice left a finding unanswered, leaves the run unfinished.
-        let stop = null, refuterCost = 0, refuterRan = null;
+        let stop = null, refuterCost = byCodex ? null : 0, refuterRan = null;
         for (const name of ['refute', 'refute-again']) {
           const open = severe.filter((f) => !settled(f));
           if (!open.length || stop) break;
-          if (!fits()) { stop = { status: 'not run', why: `the $${total} whole-run budget cannot fit it ($${spent.toFixed(2)} spent)` }; break; }
+          if (!byCodex && !fits()) { stop = { status: 'not run', why: `the $${total} whole-run budget cannot fit it ($${spent.toFixed(2)} spent)` }; break; }
           log(`${name} ${pr.id} (${s.label}): ${open.length} finding(s)`);
-          const ref = claudeCall({ prompt: refutePrompt(open), agent: REFUTER, model: o.refuterModel, effort: DEFAULT_EFFORT, agentsFile, settingsFile, budget, timeout: o.timeout, cwd: wt, dir, name });
-          charge(ref);
-          refuterCost += ref.cost;
-          refuterRan = ref.ran;
-          if (ref.status !== 'ok') { stop = ref; break; }
-          readRefuter(ref.reply, open);
+          // Codex is asked about one finding a call, as a live round asks it, and spends none of the budget.
+          for (const [i, asked] of (byCodex ? open.map((f) => [f]) : [open]).entries()) {
+            const prompt = refutePrompt(asked);
+            const ref = byCodex ? codexRefute({ prompt, wt, timeout: o.timeout, dir, name: `${name}-${i + 1}` })
+              : claudeCall({ prompt, agent: REFUTER, model: o.refuterModel, effort: DEFAULT_EFFORT, agentsFile, settingsFile, budget, timeout: o.timeout, cwd: wt, dir, name });
+            charge(ref);
+            if (!byCodex) refuterCost += ref.cost;
+            refuterRan = ref.ran;
+            if (ref.status !== 'ok') { stop = ref; break; }
+            readRefuter(ref.reply, asked);
+          }
         }
         const silent = severe.filter((f) => !settled(f)).length;
         if (!stop && silent) stop = { status: 'failed', why: `it left ${silent} finding(s) unanswered, asked twice` };
@@ -638,7 +670,7 @@ export function runFinderEval(o, log = () => {}) {
       git(repo, 'worktree', 'prune');
     }
   }
-  const run = { evalFile: o.eval, seed, rule: ev.rule, compare: o.compare ?? null, seats, picked, results, budget: o.budget, total: o.total, spent };
+  const run = { evalFile: o.eval, seed, rule: ev.rule, compare: o.compare ?? null, refuter: o.refuterModel, seats, picked, results, budget: o.budget, total: o.total, spent };
   const report = renderReport(run);
   writeFileSync(join(out, 'results.json'), `${JSON.stringify({ ...run, seats: seats.map(({ endpoint, ...s }) => s), verdicts: report.verdicts, unique: report.unique, ...(report.reading.length ? { reading: report.reading } : {}), ...(report.models.length ? { models: report.models } : {}) }, null, 2)}\n`);
   const path = join(out, 'report.md');
