@@ -16,9 +16,11 @@
 // key or infrastructure work outside the repo, is left out, unless its description names a file in the
 // repo or its Repository field names this repo. So is one another repo's batch holds, and one whose
 // Repository field names only other repos, or none configured here. One the person dropped as already
-// covered and has not edited since (covered.mjs droppedWhy) is left out too. Jira is searched a priority tier at a time, one
-// page each, until CHECK_MAX are found; of those, the first CHECK_MAX by priority are read from Jira
-// and GitHub:
+// covered and has not edited since (covered.mjs droppedWhy) is left out too. Jira is searched a priority tier at a time, and
+// each ticket found is read from Jira and GitHub in priority order until CHECK_MAX are and one of them
+// can start; while none can, the look goes on to later tickets and tiers, up to READ_MAX read. One with
+// an open blocker, one whose admit refused it in the last day, and one an earlier look found lacking a
+// section and not edited since (UNREADY_FILE) cannot start and is not read. Of each one read:
 //   - a PR merged into §0 Default branch whose title or head branch names its key, or a commit on
 //     origin/<default> whose subject is its own (subjectOwns), not one that only cites it: "already
 //     on main (PR #n)", and not offered;
@@ -104,9 +106,17 @@ import { isMain } from './is-main.mjs';
 
 // Jira's largest page for a search returning fields.
 export const SEARCH_MAX = 100;
-// Candidates read from Jira and GitHub a listing, in priority order: each costs a Jira get and two
-// GitHub reads.
+// Candidates read from Jira and GitHub a listing once one of them can start, in priority order: each
+// costs a Jira get and two GitHub reads.
 export const CHECK_MAX = 15;
+// Tickets read a listing at most, while none read can start.
+export const READ_MAX = 60;
+// Further pages searched a listing, past a tier's first, while none read can start.
+const PAGES_MAX = 5;
+// What earlier listings read in tickets' own text that keeps them from starting: { KEY: { updated, flags |
+// outside } }, each holding until the ticket's Jira `updated` moves. The newest UNREADY_MAX are kept.
+export const UNREADY_FILE = 'candidates-unready.json';
+const UNREADY_MAX = 1000;
 export const OVERLAP_DAYS = 7;
 // Open PRs read a listing, to leave out the tickets someone else's names.
 const OPEN_MAX = 200;
@@ -316,27 +326,27 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 //   openPrs()                 -> [{number, title, headRefName, author: {login}}] open, or null when unread
 //   queued()                  -> Set of keys in a live batch;  liveEpics() -> Set of epic keys with a live feature batch
 //   dropped(issue)            -> why a searched issue is left out as dropped already covered, or null (optional)
+//   unready()                 -> UNREADY_FILE's entries, and keepUnready(entries) writes them back (both optional)
+//   refusals(now)             -> what the last free-slot admits refused, as admitRefused gives it (optional)
 // `person` is §1 Jira account id (null: the signed-in Jira user), and `handle` §1 GitHub handle (null:
 // every open PR is someone else's). `ownOnly` lists only the person's own.
-// -> {ok, offered, onMain, left, unchecked, more, ownOnly} | {ok: false, why, ownOnly}. Each offered or on-main
-// entry is {key, type, priority, summary, rank, own, flags, overlap, blockers[, pr | commit][, openPr]},
-// `blockers` its "is blocked by" links as [{key, category}], `openPr` the person's own open PR naming
-// it, for the batch to adopt, and `epic` the parent epic whose live feature batch the admit places it in.
-export function listCandidates({ project, priority, person = null, handle = null, ownOnly = false, reads, now = Date.now(), checkMax = CHECK_MAX }) {
+// -> {ok, offered, unready, onMain, left, checked, skipped, unchecked, more, ownOnly} | {ok: false, why, ownOnly}.
+// Each offered or on-main entry is {key, type, priority, summary, rank, own, flags, overlap, blockers
+// [, pr | commit][, openPr]}, `blockers` its "is blocked by" links as [{key, category}], `openPr` the person's
+// own open PR naming it, for the batch to adopt, and `epic` the parent epic whose live feature batch the
+// admit places it in. Of those that cannot start, the first `checkMax` are offered, flagged, and the rest
+// are keys in `unready`. `checked` counts the tickets read, `skipped` those known unready without a read.
+export function listCandidates({ project, priority, person = null, handle = null, ownOnly = false, reads, now = Date.now(), checkMax = CHECK_MAX, readMax = READ_MAX }) {
   const pr = priorityOf(priority);
   const repoFields = reads.repositoryFields?.() ?? [];
-  const fields = ['issuelinks', 'parent', 'created', ...(pr.field === 'priority' ? [] : [pr.field]), ...repoFields];
+  const fields = ['issuelinks', 'parent', 'created', 'updated', ...(pr.field === 'priority' ? [] : [pr.field]), ...repoFields];
   const ctx = { queued: reads.queued(), liveEpics: reads.liveEpics(), answered: reads.answered?.() ?? new Set(), dropped: reads.dropped ?? (() => null), elsewhere: reads.elsewhere,
     placed: (issue) => repoLeftOut(repoFields.map((f) => asText(issue?.fields?.[f])).find(Boolean), reads.placement) };
   const left = [];
-  const pool = [];
-  // `more`: a match was not read, on a page past the first or in a lower tier no search was needed for.
+  // `more`: a match was not read, on a page past those searched or in a lower tier no search was needed for.
   let more = false;
-  // The person's own tiers first, then the unassigned ones. One an open PR by someone else names is
-  // theirs, so it is left out; one only the person's own open PRs name is offered, flagged with the PR.
-  const own = new Set();
   let open;
-  const openPr = new Map();
+  // The person's own tiers first, then the unassigned ones, so tickets are taken in priority order.
   const searches = [...candidatesJqls(project, pr, ownAssignee(person)).map((jql) => ({ jql, mine: true })),
     ...(ownOnly ? [] : candidatesJqls(project, pr).map((jql) => ({ jql, mine: false })))];
   // Each description is read once: for one an OUTSIDE word left out, then for an offered one.
@@ -344,60 +354,93 @@ export function listCandidates({ project, priority, person = null, handle = null
   const describe = (key) => { if (!described.has(key)) described.set(key, reads.description(key)); return described.get(key); };
   let paths;
   const repoFiles = () => (paths === undefined ? (paths = reads.repoFiles?.() ?? null) : paths);
-  for (const { jql, mine } of searches) {
-    if (pool.length >= checkMax) { more = true; break; }
-    const res = reads.search(jql, SEARCH_MAX, fields);
-    if (!res?.ok) return { ok: false, why: res?.why ?? 'the Jira search failed', ownOnly };
-    if (res.more) more = true;
-    for (const i of res.issues) {
-      let why = leftOut(i, ctx, { own: mine });
-      // A word like "policy" can name a page in the repo: one whose description names repo files, or
-      // whose Repository field names this repo, is repo work whatever its summary says.
-      if (why?.startsWith(OUTSIDE_WHY)) {
-        const d = describe(i.key);
-        if (repoWorkOf(d, { ownRepo: (r) => reads.ownRepo?.(r) ?? false, files: repoFiles })) why = leftOut(i, ctx, { own: mine, repoWork: true });
-        // The search shows no Repository field where its id could not be read: the ticket's own read does,
-        // so another repo's is not routed to anyone.
-        else why = (d?.ok && repoLeftOut(d.repository, reads.placement)) || why;
-      }
-      if (!why) {
-        if (open === undefined) open = reads.openPrs();
-        const naming = (open ?? []).filter(prNames(i.key));
-        const theirs = naming.find((p) => !(handle && loginIn(authorOf(p), handle)));
-        if (theirs) why = `open PR #${theirs.number} by ${authorOf(theirs) ?? 'an unknown author'}`;
-        else if (naming.length) openPr.set(i.key, naming[0].number);
-      }
-      // The person's own left out as outside work is routed to whoever can take it (route-step.mjs routeIdle).
-      if (why) left.push({ key: i.key, why, ...(mine && why.startsWith(OUTSIDE_WHY) ? { own: true, summary: i.fields?.summary ?? '' } : {}) });
-      else { if (mine) own.add(i.key); pool.push(i); }
-    }
-  }
-  const notOwn = (i) => (own.has(i.key) ? 0 : 1);
-  pool.sort((a, b) => notOwn(a) - notOwn(b) || rankOf(a, pr) - rankOf(b, pr) || unlistedOrder(a, b, pr) || bugFirst(a) - bugFirst(b) || createdAt(b) - createdAt(a));
+  const known = { ...reads.unready?.() };
+  // What a ticket's own text, read as `d`, says that only an edit changes; null forgets it.
+  const remember = (key, d, found) => {
+    delete known[key];
+    if (found && jiraTime(d.fields?.updated)) known[key] = { updated: d.fields.updated, ...found };
+  };
+  const { passed = {}, refused = new Set() } = reads.refusals?.(now) ?? {};
   let recent;
   const offered = [];
+  const unready = [];
   const main = [];
-  for (const i of pool.slice(0, checkMax)) {
+  const read = new Set();
+  let candidates = 0; // found that are not left out
+  let checked = 0; // of those, read
+  let startable = 0; // of those, with nothing against them
+  let waiting = 0; // offered though they cannot start
+  let skipped = 0;
+  let unchecked = 0;
+  const offer = (c, clean) => {
+    if (clean || waiting < checkMax) offered.push(c);
+    else unready.push(c.key);
+    if (!clean) waiting += 1;
+  };
+  const take = (i, mine) => {
+    const updated = i.fields?.updated ?? null;
+    const seen = known[i.key] && jiraTime(known[i.key].updated) === jiraTime(updated) ? known[i.key] : null;
+    let why = leftOut(i, ctx, { own: mine });
+    // A word like "policy" can name a page in the repo: one whose description names repo files, or
+    // whose Repository field names this repo, is repo work whatever its summary says.
+    if (why?.startsWith(OUTSIDE_WHY) && !seen?.outside) {
+      if (!seen && read.size >= readMax) { unchecked += 1; return; }
+      if (!seen) read.add(i.key);
+      const d = seen ? null : describe(i.key);
+      // One remembered for its missing sections was read as repo work.
+      if (seen || repoWorkOf(d, { ownRepo: (r) => reads.ownRepo?.(r) ?? false, files: repoFiles })) why = leftOut(i, ctx, { own: mine, repoWork: true });
+      else {
+        // The search shows no Repository field where its id could not be read: the ticket's own read does,
+        // so another repo's is not routed to anyone.
+        why = (d?.ok && repoLeftOut(d.repository, reads.placement)) || why;
+        if (d?.ok && !repoNames(d.repository).length && !namedFiles(d.text).size) remember(i.key, d, { outside: true });
+      }
+    }
+    // One an open PR by someone else names is theirs, so it is left out; one only the person's own open
+    // PRs name is offered, flagged with the PR.
+    let openPr = null;
+    if (!why) {
+      if (open === undefined) open = reads.openPrs();
+      const naming = (open ?? []).filter(prNames(i.key));
+      const theirs = naming.find((p) => !(handle && loginIn(authorOf(p), handle)));
+      if (theirs) why = `open PR #${theirs.number} by ${authorOf(theirs) ?? 'an unknown author'}`;
+      else openPr = naming[0]?.number ?? null;
+    }
+    // The person's own left out as outside work is routed to whoever can take it (route-step.mjs routeIdle).
+    if (why) { left.push({ key: i.key, why, ...(mine && why.startsWith(OUTSIDE_WHY) ? { own: true, summary: i.fields?.summary ?? '' } : {}) }); return; }
+    candidates += 1;
     const c = { key: i.key, type: i.fields?.issuetype?.name ?? null, priority: valueOf(i.fields?.[pr.field]) || null,
-      summary: i.fields?.summary ?? '', rank: rankOf(i, pr), own: own.has(i.key), flags: [], overlap: [],
+      summary: i.fields?.summary ?? '', rank: rankOf(i, pr), own: mine, flags: [], overlap: [],
       blockers: blockersFact(i).map((b) => ({ key: b.key, category: b.category })) };
     const parent = i.fields?.parent?.key;
     if (parent && ctx.liveEpics.has(parent)) c.epic = parent;
+    if (!open) c.flags.push('not checked for an open PR: the open PRs could not be read');
+    if (openPr != null) { c.openPr = openPr; c.flags.push(`open PR #${openPr}`); }
+    if (seen?.flags || passed[i.key] || openBlockers(c).length) {
+      skipped += 1;
+      c.updated = updated;
+      c.flags.push(...(seen?.flags ?? []), ...(passed[i.key] ? [ADMIT_REFUSED] : []));
+      offer(c, false);
+      return;
+    }
+    if ((read.size >= readMax && !read.has(i.key)) || (startable && checked >= checkMax)) { unchecked += 1; return; }
+    read.add(i.key);
+    checked += 1;
     const prs = reads.mergedPrs(i.key);
     const commits = reads.commits(i.key);
     const landed = onMain(i.key, { prs: prs ?? [], commits: commits ?? [] });
-    if (landed) { main.push({ ...c, ...landed }); continue; }
-    if (!open) c.flags.push('not checked for an open PR: the open PRs could not be read');
-    if (openPr.has(i.key)) { c.openPr = openPr.get(i.key); c.flags.push(`open PR #${c.openPr}`); }
+    if (landed) { main.push({ ...c, ...landed }); return; }
     if (!prs || !commits) c.flags.push(`not checked against ${prs ? 'the default branch\'s commits' : 'merged PRs'}: it could not be read`);
     const d = describe(i.key);
     // The search shows no Repository field where its id could not be read.
     const away = d?.ok ? repoLeftOut(d.repository, reads.placement) : null;
-    if (away) { left.push({ key: i.key, why: away }); continue; }
+    if (away) { left.push({ key: i.key, why: away }); return; }
     c.updated = d?.fields?.updated ?? null;
     if (!d?.ok) c.flags.push(`its description could not be read (${d?.why ?? 'desk-jira get failed'})`);
     else {
-      c.flags.push(...missingSections(d.text, i.key));
+      const missing = missingSections(d.text, i.key);
+      remember(i.key, d, missing.length ? { flags: missing } : null);
+      c.flags.push(...missing);
       const names = namedFiles(d.text);
       if (names.size) {
         if (recent === undefined) recent = reads.recent(new Date(now - OVERLAP_DAYS * DAY_MS));
@@ -405,16 +448,42 @@ export function listCandidates({ project, priority, person = null, handle = null
         else c.flags.push(`not checked for overlap: the PRs merged in the last ${OVERLAP_DAYS} days could not be read`);
       }
     }
-    offered.push(c);
+    const clean = !c.flags.length;
+    if (clean && !refused.has(i.key)) startable += 1;
+    offer(c, clean);
+  };
+  const inOrder = (a, b) => rankOf(a, pr) - rankOf(b, pr) || unlistedOrder(a, b, pr) || bugFirst(a) - bugFirst(b) || createdAt(b) - createdAt(a);
+  const enough = () => read.size >= readMax || (startable > 0 && candidates >= checkMax);
+  let pages = 0;
+  for (const { jql, mine } of searches) {
+    if (enough()) { more = true; break; }
+    const found = new Set();
+    for (;;) {
+      const res = reads.search(found.size ? jqlPast(jql, found) : jql, SEARCH_MAX, fields);
+      if (!res?.ok) { reads.keepUnready?.(known); return { ok: false, why: res?.why ?? 'the Jira search failed', ownOnly }; }
+      const issues = res.issues.filter((i) => !found.has(i.key)).sort(inOrder);
+      for (const i of issues) { found.add(i.key); take(i, mine); }
+      if (!res.more) break;
+      // Past a tier's first page only while nothing read can start.
+      if (startable || enough() || !issues.length || pages >= PAGES_MAX) { more = true; break; }
+      pages += 1;
+    }
   }
+  reads.keepUnready?.(known);
   // The person's own first, by priority alone; then the clean unassigned ones, then the flagged.
-  const flagged = (c) => (c.own || !(c.flags.length || c.overlap.length) ? 0 : 1);
+  const flagged = (c) => (c.own || !(c.flags.length || c.overlap.length || openBlockers(c).length) ? 0 : 1);
   offered.sort((a, b) => Number(b.own) - Number(a.own) || flagged(a) - flagged(b) || a.rank - b.rank);
-  return { ok: true, offered, onMain: main, left, unchecked: Math.max(0, pool.length - checkMax), more, ownOnly };
+  return { ok: true, offered, unready, onMain: main, left, checked: read.size, skipped, unchecked, more, ownOnly };
 }
+// A candidate's blockers not yet Done.
+const openBlockers = (c) => (c.blockers ?? []).filter((b) => b.category !== 'done');
+// The flag on a candidate its free-slot admit refused in the last ADMIT_RETRY_MS, which no run tries.
+const ADMIT_REFUSED = 'its admit refused it in the last day';
+// Search `jql` without the tickets `keys` names: its next page.
+const jqlPast = (jql, keys) => jql.replace(' ORDER BY ', ` AND key not in (${[...keys].join(', ')}) ORDER BY `);
 
 // What a candidate's line says after its key: priority, type, summary, then each flag and overlap.
-const notes = (c) => [...c.flags, ...c.overlap.map((o) => `possible overlap with #${o.number}, merged in the last ${OVERLAP_DAYS} days (${o.files.join(', ')})`)];
+const notes = (c) => [...c.flags, ...(openBlockers(c).length ? [`blocked by ${openBlockers(c).map((b) => b.key).join(', ')}`] : []), ...c.overlap.map((o) => `possible overlap with #${o.number}, merged in the last ${OVERLAP_DAYS} days (${o.files.join(', ')})`)];
 // The listing as lines, for a person or a pass report. With `ownOnly` and none of the person's own to
 // offer, a failed read included, nothing.
 export function renderLines(r, { project }) {
@@ -443,7 +512,10 @@ export function renderLines(r, { project }) {
     for (const c of r.onMain) out.push(`  ${c.key}  already on main (${c.pr != null ? `PR #${c.pr}` : `commit ${c.commit}`})`);
   }
   if (r.left.length) out.push(`left out: ${r.left.map((l) => `${l.key} (${l.why})`).join(', ')}`);
-  if (r.unchecked || r.more) out.push(`${r.unchecked ? `${r.unchecked}${r.more ? '+' : ''} more` : 'more'} not checked: only the first ${CHECK_MAX} by priority are`);
+  if (r.unready.length) out.push(`${r.unready.length} more not ready: ${r.unready.join(', ')}`);
+  if (r.unchecked || r.more) {
+    out.push(`${r.checked} checked${r.skipped ? ` and ${r.skipped} already known not ready` : ''}, ${r.unchecked ? `${r.unchecked}${r.more ? '+' : ''} more` : 'more'} not checked: a look checks ${CHECK_MAX} by priority, or up to ${READ_MAX} while none can start`);
+  }
   if (r.offered.length) out.push('admit one with /desk-admit <KEY>; this list admits nothing');
   return out;
 }
@@ -493,8 +565,17 @@ function placeReads() {
   };
 }
 
+// UNREADY_FILE's entries in `state`, {} where there are none.
+function readUnready(state) {
+  try { const v = JSON.parse(readFileSync(join(state, UNREADY_FILE), 'utf8')); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
+}
+function writeUnready(state, entries) {
+  try { writeFileSync(join(state, UNREADY_FILE), `${JSON.stringify(Object.fromEntries(Object.entries(entries).slice(-UNREADY_MAX)), null, 2)}\n`); } catch { /* read again next look */ }
+}
+
 // `prs` (passPrs) is a pass's own PR reads, taken in place of a list or view made here where it holds one.
-export function defaultReads({ repo, root, base, prs = null }) {
+// `dry` keeps nothing of what the listing finds.
+export function defaultReads({ repo, root, base, prs = null, dry = false }) {
   // What `prs` gives by `take`, else what gh prints for `args`; null where the read failed.
   const listed = (take, args) => {
     let held;
@@ -507,7 +588,10 @@ export function defaultReads({ repo, root, base, prs = null }) {
   return {
     search,
     description,
-    dropped: (issue) => { try { return droppedWhy(E.stateDir(), issue?.key, { labels: issue?.fields?.labels, updatedOf: () => get(issue?.key).issue?.fields?.updated ?? null }); } catch { return null; } },
+    dropped: (issue) => { try { return droppedWhy(E.stateDir(), issue?.key, { labels: issue?.fields?.labels, updatedOf: () => issue?.fields?.updated ?? get(issue?.key).issue?.fields?.updated ?? null }); } catch { return null; } },
+    unready: () => { try { return readUnready(E.stateDir()); } catch { return {}; } },
+    keepUnready: (entries) => { if (!dry) { try { writeUnready(E.stateDir(), entries); } catch { /* no state folder */ } } },
+    refusals: (now) => { try { return admitRefused(E.stateDir(), now); } catch { return {}; } },
     repoFiles: () => {
       const r = spawnSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', `origin/${base}`], { encoding: 'utf8', maxBuffer: 256 << 20 });
       return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : null;
@@ -554,13 +638,13 @@ export function trackerOf() {
 
 // The listing for this repo: { ok, lines, result, noTracker }, `noTracker` true where it has no Jira
 // tracker to list from. `ownOnly` lists only the person's own unstarted assigned tickets, and says
-// nothing when there are none to offer. `prs` is defaultReads'.
-export function runList({ reads, ownOnly = false, prs = null } = {}) {
+// nothing when there are none to offer. `prs` and `dry` are defaultReads'.
+export function runList({ reads, ownOnly = false, prs = null, dry = false } = {}) {
   const t = trackerOf();
   if (t.why) return { ok: false, noTracker: true, lines: ownOnly ? [] : [`no candidates: ${t.why}`], result: { ok: false, why: t.why } };
   const base = String(E.configValue('default-branch') ?? '').trim() || 'main';
   const result = listCandidates({ project: t.project, priority: t.priority, person: t.person, handle: t.handle, ownOnly,
-    reads: reads ?? defaultReads({ repo: E.ghRepo(), root: E.repoRoot(), base, prs }) });
+    reads: reads ?? defaultReads({ repo: E.ghRepo(), root: E.repoRoot(), base, prs, dry }) });
   return { ok: result.ok, lines: renderLines(result, t), result };
 }
 
@@ -848,6 +932,17 @@ export const ADMIT_FILE = 'candidate-admit.json';
 // How long a candidate the admit itself refused (its triage found a question, a lane needing a person, a
 // failed lint) is passed over, so the same triage is not paid for every run.
 export const ADMIT_RETRY_MS = 24 * 60 * 60 * 1000;
+// The entries of `m` ({ KEY: { at } }) under ADMIT_RETRY_MS old.
+const freshAt = (m, now) => Object.fromEntries(Object.entries(m ?? {}).filter(([, v]) => now - Date.parse(v?.at) < ADMIT_RETRY_MS));
+// What the free-slot admits kept in `state` refused in the last ADMIT_RETRY_MS: `passed`, those still
+// passed over ({ KEY: { at, why } }), and `refused`, the keys the last run refused, less one a usage limit
+// or service error stopped. Neither counts as one that can start, so a look goes on past them.
+function admitRefused(state, now) {
+  let run = null;
+  try { run = JSON.parse(readFileSync(join(state, ADMIT_FILE), 'utf8')); } catch { /* no run yet */ }
+  const refused = now - Date.parse(run?.at) < ADMIT_RETRY_MS ? run.refused ?? [] : [];
+  return { passed: freshAt(run?.passed_over, now), refused: new Set(refused.filter((x) => !x?.retry).map((x) => x?.key)) };
+}
 // How many admits one run tries before it stops, each refused one passed over: a triage each, so a run of
 // refusals costs at most this many.
 export const ADMIT_TRIES = 3;
@@ -912,9 +1007,8 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
   try { kept = JSON.parse(readFileSync(file, 'utf8')); } catch { /* no run yet */ }
   if (now - Date.parse(kept?.at) < CANDIDATES_EVERY_MS) return [];
   const at = new Date(now).toISOString();
-  const fresh = (m) => Object.fromEntries(Object.entries(m ?? {}).filter(([, v]) => now - Date.parse(v?.at) < ADMIT_RETRY_MS));
-  const passed = fresh(kept?.passed_over);
-  const waits = fresh(kept?.design_waits);
+  const passed = freshAt(kept?.passed_over, now);
+  const waits = freshAt(kept?.design_waits, now);
   const run = { at, admitted: null, refused: [], why: null };
   const said = [];
   const slotAsks = readSlotAsks(state);
@@ -941,7 +1035,7 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
       const a = admit(c.key);
       tries += 1;
       if (!a?.admitted) {
-        run.refused.push({ key: c.key, why: a?.why ?? 'the admit failed' });
+        run.refused.push({ key: c.key, why: a?.why ?? 'the admit failed', ...(a?.retry ? { retry: true } : {}) });
         if (a?.retry) { run.why = `the admit of ${c.key} met a usage limit or a service error, so no other candidate was tried`; break; }
         passed[c.key] = { at, why: a?.why ?? null };
         run.why = a?.stop ? `the triage of ${c.key} failed, so no other candidate was tried`

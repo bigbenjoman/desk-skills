@@ -8125,7 +8125,7 @@ const admitCandidate = (key) => {
 const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !CW.newWorkWaits(CTX, PIN_MOVED) && !lowMemory && !MAINT.hold && !TIMED.hold;
 if (FREE_SLOT) {
   // Both listings read PRs through the pass's own lists and kept reads, the admit's open list brought up to date first.
-  const listing = (now) => (o) => runList({ ...o, prs: passPrs({ lists: prListsNow(), view: (n) => keptPr(n, 'state,mergedAt'), now }) });
+  const listing = (now) => (o) => runList({ ...o, dry: DRY, prs: passPrs({ lists: prListsNow(), view: (n) => keptPr(n, 'state,mergedAt'), now }) });
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn(), list: listing(false) }));
   // The person's own left out as outside work are routed to whoever can take the step (route-step.mjs
   // routeIdle), so none sits in no batch with nothing moving it.

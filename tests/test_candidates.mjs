@@ -123,7 +123,7 @@ t('AC1 a value written with its option id is searched and ranked by its name', p
   });
   const got = list(r);
   t('AC1 ranked by §4 Priority\'s own order, an unset one last', got.offered.map((c) => c.key), ['ACME-2', 'ACME-4', 'ACME-1', 'ACME-3']);
-  t('AC1 the priority field is asked for beside the links and parent', r.calls.search[0].fields, ['issuelinks', 'parent', 'created', 'customfield_10300']);
+  t('AC1 the priority field is asked for beside the links and parent', r.calls.search[0].fields, ['issuelinks', 'parent', 'created', 'updated', 'customfield_10300']);
 }
 {
   // The repo's own row form, option ids beside the names: P2s are searched and checked before any P4,
@@ -288,7 +288,134 @@ t('AC4 a bare name matches it in any directory', overlapOf(new Set(['intake.mjs'
   const r = readsOf({ issues, desc: Object.fromEntries(issues.map((x) => [x.key, CLEAN])) });
   const got = listCandidates({ project: 'ACME', priority: PRIORITY, reads: r, checkMax: 3 });
   t('only the first checkMax are checked, the rest counted, and no lower tier searched', [got.offered.length, got.unchecked, got.more, unassigned(r).length], [3, 17, true, 2]);
-  t('the listing says so', renderLines(got, { project: 'ACME' }).at(-2), '17+ more not checked: only the first 15 by priority are');
+  t('the listing says so', renderLines(got, { project: 'ACME' }).at(-2), '3 checked, 17+ more not checked: a look checks 15 by priority, or up to 60 while none can start');
+}
+// DS-2090: tickets that cannot start do not hide one below them that can.
+{
+  const T1 = '2026-11-20T10:00:00.000+0000';
+  const T2 = '2026-11-24T10:00:00.000+0000';
+  const NONE = 'h2. Problem\nIt breaks.';
+  const many = (n, from, p, extra = {}) => Array.from({ length: n }, (_, i) => issue(`ACME-${from + i}`, 'Bug', p, { updated: T1, ...extra }));
+  const keys = (l) => l.map((x) => x.key);
+  // Counts every read a look makes, keeps what it finds unready for the next, and honours a search's `key not in`.
+  const world = (issues, texts, over = {}) => {
+    const w = { issues, texts, kept: {}, refusals: {}, over };
+    w.look = (opts = {}) => {
+      const r = readsOf({ issues: w.issues, ...w.over });
+      const n = { get: [], prs: [], commits: [] };
+      const search = r.search;
+      const got = listCandidates({ project: 'ACME', priority: PRIORITY, now: Date.parse('2026-11-25T12:00:00Z'), ...opts, reads: { ...r,
+        search: (jql, max, fields) => {
+          const past = /key not in \(([^)]+)\)/.exec(jql)?.[1].split(', ') ?? [];
+          const a = search(jql, 1e9, fields);
+          const rest = a.issues.filter((i) => !past.includes(i.key));
+          return { ok: true, issues: rest.slice(0, max), more: rest.length > max };
+        },
+        description: (k) => { n.get.push(k); return { ok: true, text: w.texts[k] ?? CLEAN, repository: null, fields: { updated: w.issues.find((i) => i.key === k).fields.updated } }; },
+        mergedPrs: (k) => { n.prs.push(k); return r.mergedPrs(k); },
+        commits: (k) => { n.commits.push(k); return r.commits(k); },
+        unready: () => w.kept,
+        keepUnready: (e) => { w.kept = JSON.parse(JSON.stringify(e)); },
+        refusals: () => w.refusals } });
+      return { got, n, searches: r.calls.search.length, clean: keys(got.offered.filter((c) => !c.flags.length && !c.blockers.length)) };
+    };
+    return w;
+  };
+  const bare = (issues) => Object.fromEntries(issues.map((i) => [i.key, NONE]));
+
+  {
+    const high = many(15, 500, 'P0');
+    const w = world([...high, ...many(1, 600, 'P2')], bare(high));
+    const a = w.look();
+    t('DS-2090 AC1 15 higher-priority tickets that cannot start do not hide the one that can', [a.clean, a.got.offered.length], [['ACME-600'], 16]);
+    const b = w.look();
+    t('DS-2090 AC4 the next look reads none of the 15 again, and still offers the one, with their flags', [b.n.get, b.n.prs, b.clean, b.got.offered.at(-1).flags], [['ACME-600'], ['ACME-600'], ['ACME-600'], ['no Acceptance criteria', NO_DESIGN]]);
+    w.issues = w.issues.map((i) => (i.key === 'ACME-503' ? { ...i, fields: { ...i.fields, updated: T2 } } : i));
+    w.texts['ACME-503'] = CLEAN;
+    const c = w.look();
+    t('DS-2090 AC4 one edited since is read again', [c.n.get, c.clean], [['ACME-503', 'ACME-600'], ['ACME-503', 'ACME-600']]);
+    t('DS-2090 AC4 and forgotten once it has its sections', ['ACME-503' in w.kept, 'ACME-504' in w.kept], [false, true]);
+  }
+  {
+    const all = many(150, 700, 'P1');
+    const w = world(all, bare(all));
+    const a = w.look();
+    t('DS-2090 AC2 with nothing to start a look stops at 60 tickets read', [a.n.get.length, a.n.prs.length, a.n.commits.length, a.got.checked, a.got.unchecked, a.got.more, a.clean], [60, 60, 60, 60, 40, true, []]);
+    const lines = renderLines(a.got, { project: 'ACME' });
+    t('DS-2090 AC2 it says how many it checked and how many it did not', lines.at(-2), '60 checked, 40+ more not checked: a look checks 15 by priority, or up to 60 while none can start');
+    t('DS-2090 the first 15 that cannot start are listed, the rest named on one line', [a.got.offered.length, a.got.unready.length, lines.filter((l) => l.startsWith('45 more not ready: ACME-')).length], [15, 45, 1]);
+    const b = w.look();
+    t('DS-2090 AC4 the next look moves on, past the tier\'s first page', [b.n.get.length, b.n.get.some((k) => a.n.get.includes(k)), b.got.checked, b.got.skipped], [60, false, 60, 60]);
+    const c = w.look();
+    t('DS-2090 AC4 and the one after reads what is left', [c.n.get.length, c.got.skipped, c.got.unchecked, c.got.more], [30, 120, 0, false]);
+    t('DS-2090 AC4 a look with all of them known reads none', w.look().n.get, []);
+  }
+  {
+    const w = world([...many(20, 900, 'P0'), ...many(5, 930, 'P1')], {});
+    const a = w.look();
+    t('DS-2090 AC3 with 15 that can start a look reads 15 and searches no lower tier', [a.n.get.length, a.n.prs.length, a.n.commits.length, a.searches, a.clean.length], [15, 15, 15, 5, 15]);
+    // Of 20, the first cannot start: still 15 reads.
+    w.texts['ACME-900'] = NONE;
+    t('DS-2090 AC3 nor does one among them that cannot start add a read', [w.look().n.get.length, w.look().n.get.length], [15, 15]);
+  }
+  {
+    // An open blocker is judged from the search, each look; the ticket is not read, nor remembered.
+    const blocked = many(15, 940, 'P0', { issuelinks: [blockedBy('ACME-9', 'new')] });
+    const w = world([...blocked, ...many(1, 960, 'P2')], {});
+    const a = w.look();
+    t('DS-2090 blocked Bugs are passed over unread, and said to be blocked', [a.n.get, a.clean, w.kept, renderLines(a.got, { project: 'ACME' }).filter((l) => l.endsWith('— blocked by ACME-9')).length], [['ACME-960'], ['ACME-960'], {}, 15]);
+    w.issues = w.issues.map((i) => (i.key === 'ACME-940' ? { ...i, fields: { ...i.fields, issuelinks: [blockedBy('ACME-9', 'done')] } } : i));
+    t('DS-2090 one whose blocker is done is read, though unedited', w.look().n.get, ['ACME-940', 'ACME-960']);
+  }
+  {
+    // A failed read is no finding of the ticket's own text.
+    const w = world(many(1, 970, 'P0'), {});
+    const r = readsOf({ issues: w.issues });
+    let kept = null;
+    list({ ...r, keepUnready: (e) => { kept = e; } });
+    t('DS-2090 a failed read is not remembered', kept, {});
+  }
+  {
+    // Those the free-slot admit refused cannot start either.
+    const high = many(15, 1000, 'P0');
+    const w = world([...high, ...many(1, 1020, 'P2')], {});
+    w.refusals = { passed: Object.fromEntries(high.map((i) => [i.key, { at: '2026-11-25T01:00:00Z', why: 'open questions' }])) };
+    const a = w.look();
+    t('DS-2090 AC1 15 the admit refused in the last day do not hide the one that can start', [a.n.get, a.clean], [['ACME-1020'], ['ACME-1020']]);
+    w.refusals = { refused: new Set(keys(high)) };
+    t('DS-2090 AC1 nor do 15 the last run\'s checks refused', w.look().clean.includes('ACME-1020'), true);
+  }
+  {
+    // Worded as outside work, with no file and no Repository field: read once, until edited.
+    const outside = many(15, 1100, 'P0').map((i) => ({ ...i, fields: { ...i.fields, summary: 'Decide the retention period' } }));
+    const w = world([...outside, ...many(1, 1120, 'P2')], {});
+    const a = w.look();
+    const b = w.look();
+    t('DS-2090 AC4 tickets left out as outside work are not read again either', [a.n.get.length, b.n.get, b.got.left.length, b.clean], [16, ['ACME-1120'], 15, ['ACME-1120']]);
+    const named = [{ ...outside[0], key: 'ACME-1130' }];
+    const v = world(named, { 'ACME-1130': `${NONE}\nSee src/a.ts.` });
+    const first = v.look();
+    const second = v.look();
+    t('DS-2090 AC4 nor is one that is repo work but lacks its sections', [first.n.get.length > 0, second.n.get, keys(second.got.offered)], [true, [], ['ACME-1130']]);
+  }
+}
+{
+  // The real reads keep what a look found in the state folder, and nothing on a dry pass; a kept admit run's refusals are read from it.
+  const S = scratch('candidates-unready-');
+  const old = process.env.DESK_AUTOPILOT_STATE;
+  process.env.DESK_AUTOPILOT_STATE = S;
+  const reads = (dry) => defaultReads({ repo: 'acme/widgets', root: S, base: 'main', dry });
+  const entry = { 'ACME-1': { updated: '2026-11-20T10:00:00.000+0000', flags: ['no Acceptance criteria'] } };
+  reads(true).keepUnready(entry);
+  const dry = reads(false).unready();
+  reads(false).keepUnready(entry);
+  t('DS-2090 a dry look keeps nothing, a real one keeps what it found', [dry, reads(false).unready()], [{}, entry]);
+  const now = Date.parse('2026-11-25T12:00:00Z');
+  writeFileSync(join(S, 'candidate-admit.json'), JSON.stringify({ at: '2026-11-25T11:00:00Z', refused: [{ key: 'ACME-2', why: 'x' }, { key: 'ACME-3', why: 'limit', retry: true }],
+    passed_over: { 'ACME-4': { at: '2026-11-25T11:00:00Z' }, 'ACME-5': { at: '2026-11-20T11:00:00Z' } } }));
+  const f = reads(false).refusals(now);
+  t('DS-2090 the last day\'s refusals are read, less one a usage limit stopped', [Object.keys(f.passed), [...f.refused]], [['ACME-4'], ['ACME-2']]);
+  if (old === undefined) delete process.env.DESK_AUTOPILOT_STATE; else process.env.DESK_AUTOPILOT_STATE = old;
 }
 {
   // A backlog past a page: the first page of the top tier is read, not refused.
