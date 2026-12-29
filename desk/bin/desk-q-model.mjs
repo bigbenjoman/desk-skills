@@ -434,6 +434,7 @@ import {
 import * as MS from './merge-stages.mjs';
 import { loginNote } from './move-handoff.mjs';
 import { andList } from './needs-you-contract.mjs';
+import * as OH from './needs-you-outage.mjs';
 import {
   TEXT_ACTIONS,
   followCheckText,
@@ -836,7 +837,7 @@ export function holdContext(r) {
   // What holds PR `pr` for the repo's shadow review (shadow-review.mjs holdOf), the file read once.
   let shadow;
   const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
-  return { levers: gate.levers, afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t) => (r.ctx ? OW.needsOwner(r, t) : null), mergeOwner: (t) => SO.mergeTaker(r.slug, t, triageOf(r, t.key)), answeredStep: (t, w) => SO.answeredStep(r.slug, t, triageOf(r, t.key), w), besideStep: (t, w) => SO.besideStep(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: gate.required, advisory: gate.advisory, uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: gate.levers, afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, outageHold: reruns ? null : OH.outageHoldOf(r), rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t) => (r.ctx ? OW.needsOwner(r, t) : null), mergeOwner: (t) => SO.mergeTaker(r.slug, t, triageOf(r, t.key)), answeredStep: (t, w) => SO.answeredStep(r.slug, t, triageOf(r, t.key), w), besideStep: (t, w) => SO.besideStep(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: gate.required, advisory: gate.advisory, uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -994,7 +995,7 @@ export const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD
 // unfinished check's age is left out. A `needs` also carries `why`, the reason as a code with what it
 // names, which needs-you words for the person (prWhy). A `merging` that is not on its way to a merge but
 // behind something else carries `on`, what that is, for the unblock map (unblock-asks.mjs prWaits):
-// `reviewer`, `outage` and `base-push`, each one needs-you item for the repo or batch rather than the
+// `reviewer`, `outage`, `outage-hold` and `base-push`, each one needs-you item for the repo or batch rather than the
 // PR's own, and `feedback` and `shadow`, which desk clears.
 export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const ps = prStatusOf(t);
@@ -1065,6 +1066,8 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // rerun, so it waits on the reviewer (one repo-level ask on needs-you), its rerun count untouched.
     const down = waitingOnDown(red, ctx.stateChecks, ctx.outages);
     if (down) return { ...merging([`waiting on ${down.login} (down${down.since ? ` since ${todayOrDay(Date.parse(down.since), now)}` : ''})`, WARN]), on: 'outage', login: down.login };
+    const held = OH.outageHeld(ctx, ps, red, merging);
+    if (held) return held;
     // Only the merge driver reruns a red check, where the grant runs it, §3 ci-rerun lets it and a rerun could
     // change it (t.no_rerun). Else the pass sends a fix try left at once (fix-tries.mjs fixCall), so the PR waits on
     // that worker, and it is the person's only once the tries are spent (issue-1747, 19:52). After both, the pass
@@ -1262,7 +1265,8 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   if (u?.call === 'checks' && b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head && red?.length && red.every((n) => b.checks.includes(n))) {
     return merging(...baseRedRow(b.checks, ctx.base));
   }
-  return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
+  const held = OH.outageHeldDraft(ctx, t, red, merging);
+  return held ?? needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
 
 // The row of a PR held on `checks`, which its base `base` is red on too.

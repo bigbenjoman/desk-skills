@@ -132,6 +132,21 @@ out=$(node "$T/bin/installed.mjs" record "$G" 2>&1); rc=$?
 check "issue-1455: a move from a checkout with uncommitted changes adds no row, and says so" '[ $rc -eq 0 ] && [ "$(count "$RJ")" = 1 ] && grep -q "the checkout has uncommitted changes" <<< "$out"'
 git -C "$G" checkout -q -- f
 head_sha="$four_sha"
+# ---- DS-2028: whether the installed release holds a merge -----------------------------------------
+holds(){ node --input-type=module -e "import { releaseHolds } from '$T/bin/installed.mjs'; console.log(JSON.stringify(releaseHolds(JSON.parse(process.argv[1]), process.argv[2])));" "$1" "${2:-acme/desk}" 2>&1; }
+git -C "$G" remote add origin https://github.com/Acme/desk.git
+git -C "$G" checkout -q --detach "$new_sha"; node "$T/bin/installed.mjs" record "$G" >/dev/null 2>&1
+out="$(holds "[\"$new_sha\"]") $(holds "[\"$four_sha\"]") $(holds "[\"$four_sha\",\"$new_sha\"]")"
+check "DS-2028 AC11: the release holds its own commit, not one after it, and a merge that landed under either name" '[ "$out" = "{\"holds\":true} {\"holds\":false,\"note\":\"installed: ${new_sha:0:12}\"} {\"holds\":true}" ]'
+out="$(holds "[\"$(printf 'b%.0s' $(seq 40))\"]") $(holds '[null]')"
+check "DS-2028 AC11: a merge not fetched, or not recorded yet, is in no release" '[ "$out" = "{\"holds\":false,\"note\":\"installed: ${new_sha:0:12}\"} {\"holds\":false,\"note\":\"its merge commit is not recorded yet\"}" ]'
+out="$(holds "[\"$four_sha\"]" acme/widgets)"
+check "DS-2028 AC11: another repo's merge waits for no release" '[ "$out" = "{\"holds\":true}" ]'
+git -C "$G" remote remove origin
+out="$(holds "[\"$new_sha\"]")"
+check "DS-2028 AC11: a checkout that names no repo is an error, not an answer" 'grep -q "^{\"error\":\".*names no GitHub repo\"}$" <<< "$out"'
+git -C "$G" checkout -q "$br"; node "$T/bin/installed.mjs" record "$G" >/dev/null 2>&1
+rm -f "$RJ"
 # ---- DS-810: a driver records the version of the release it runs from ----------------------------
 # Two release folders under a desk home of their own: relA (commit aaa1), relB (bbb2, installed), and
 # relC with no release.json. `current` links to relB, as install.sh leaves it.

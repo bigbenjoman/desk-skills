@@ -136,6 +136,7 @@ import {
   logTokenUse,
   modelTokens,
   preflightUsage,
+  runDollars,
   runId,
   runStart,
   tokenRecord,
@@ -260,9 +261,7 @@ export function runFacts(logText, { experts = [] } = {}) {
     tokens, stage: lastStage(logText)?.stage ?? null, finders: finders.size ? [...finders].sort() : null,
     actual_model: initModel(init), seats: seatRows(logText),
     reviews: codex, models: use?.models ?? null, model_tokens: modelTokens(logText), why: text(codexUse?.why),
-    // A Codex run's is its usage event's. A result event that names no cost is unknown, never zero, and so
-    // is a log whose last start ended with none: the earlier start's total leaves out what it spent.
-    usd: codexUse ? codexUse.usd : Number.isFinite(result?.total_cost_usd) && events.lastIndexOf(result) > events.findLastIndex((d) => d.type === 'desk_spawn') ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
+    usd: runDollars({ events, result }, codexUse), ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
     windows: { start: readings[0] ?? null, end: readings.at(-1) ?? null, readings: readings.length },
     stopped_mid: !saidDone(logText) && !said.includes('AUTOPILOT_PARK'),
   };
