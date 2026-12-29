@@ -255,6 +255,7 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   step by the run or file it reads, which `--check-done` checks. Name a line that run's log prints: where CI logs
   only each suite's total, name that suite's total line and its 0 failed (`52 checks passed, 0 failed`
   in shard 1/6 of main's tests run), never a per-check line inside it (`ok DS-763 AC4`), which that log
-  never carries. Run a step you can run before the merge.- **A check your PR's own tests or CI already make is not a follow-on either.** Name that test in
+  never carries. Run a step you can run before the merge.
+- **A check your PR's own tests or CI already make is not a follow-on either.** Name that test in
   your PR's Testing instead. A follow-on needs the merged code running where your checks cannot reach
   it: staging, production, or a live third party.
