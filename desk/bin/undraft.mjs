@@ -999,7 +999,7 @@ export function personHold(t, n, redrafts = []) {
 // pr-conflict-unreviewed and -reviewed), untriggered(base, head, branch) -> gate.mjs untriggeredChecks's map
 // for a required check that never reported, stale(base, head, branch, baseHead) -> staleTriggers's
 // { behind, reopen } for one the pass's base sync or reopen starts, draftSkips(head, names) -> those of
-// the required checks named that the workflows at head skip on a draft (gate.mjs draftSkips), runOf(runId), cancels(name) and now
+// the required checks named that the workflows at head skip on a draft (gate.mjs draftSkips), onReady(head, check) (gate.mjs runsOnReady), runOf(runId), cancels(name) and now
 // for a check stuck pending (stuckCall), fault(check) -> gate.mjs runnerFault's why for a red check the
 // runner killed or lost, or null, rerunsOk(name), the reruns GitHub accepted at this head, and passAt,
 // the pass's ISO time, from which a head with no mergeability answer is aged, and updateBranch (§3
@@ -1133,10 +1133,13 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
     const why = { ...s.behind, ...s.reopen };
     if (Object.keys(why).length) return { call: 'wait', why: `its base ${pr.base} is to be synced or the PR reopened before CI runs: ${Object.entries(why).map(([c, w]) => `required check "${c}" ${w}`).join('; ')}` };
   }
+  // Checks a workflow skips on a draft never go green there, so only an undraft runs them.
+  const skipped = gate.state !== 'pass' && skippedOnly(pr.checks);
   // GitHub lists a pushed head's checks only once it has made its runs, so a check whose workflow skips a
   // draft may not be listed yet: the draft waits for it to read skipped, up to UNKNOWN_LIMIT_MS from when
-  // this head was first read without it, after which it is a check that never reported.
-  if (gate.state === 'absent' && !gate.failing.length && cfg.draftSkips) {
+  // this head was first read without it, after which it is a check that never reported. Not where the
+  // listed ones read skipped: a skipped matrix job is listed once, unexpanded, and never as its legs.
+  if (gate.state === 'absent' && !skipped && !gate.failing.length && cfg.draftSkips) {
     const absent = required.filter((x) => !checks.some((c) => c.name === x) && !gate.untriggered.includes(x));
     const unlisted = absent.length ? cfg.draftSkips(pr.head, absent) : [];
     const since = unlistedSince(t.undraft, n, pr.head) ?? cfg.passAt ?? null;
@@ -1144,8 +1147,6 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
       return { call: 'wait', why: `checks not listed yet at ${String(pr.head).slice(0, 12)}: ${unlisted.map((x) => `required check "${x}"`).join(', ')}, which CI skips on a draft; the next pass reads them live`, unlisted_since: since };
     }
   }
-  // Checks a workflow skips on a draft never go green there, so only an undraft runs them.
-  const skipped = gate.state !== 'pass' && skippedOnly(pr.checks);
   // A red check is a code change for a fix worker, and a head with no verdict to read is a review for a
   // review worker: the pass sends them there (fix-tries.mjs), and to the person once no try is left.
   // Cancelled, timed-out or runner-ended checks are re-run and §4 Check builds ones built first (above
@@ -1227,8 +1228,9 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
   // the undraft starts the run, and the merge driver waits for that run (gate.mjs evaluateGate's readyAt).
   if (skipped && cfg.perm !== 'yes') return { ...person('undraft', `${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
   const read = plain ? v.verdict : verdict;
-  // The merge driver takes no required check skipped on the draft as a pass (gate.mjs draftSkipped).
-  const why = skipped || checks.some((c) => c.conclusion === 'skipped' && required.includes(c.name)) ? READY_STARTS_CI : null;
+  // The merge driver waits on a check skipped on the draft only where marking it ready starts its run.
+  const drafted = checks.filter((c) => c.conclusion === 'skipped' && (skipped || required.includes(c.name)));
+  const why = drafted.some((c) => cfg.onReady?.(pr.head, c) ?? true) ? READY_STARTS_CI : null;
   if (cfg.perm === 'yes') return withCarried({ call: 'ready', why, note: null, verdict: read, ...past });
   if (cfg.perm === 'ask' && cfg.approved) {
     return withCarried({ call: 'ready', why, verdict: read, note: `- [${t.key}] undrafted #${n} at ${pr.head}: §3 ${cfg.permKey} is ask, batch approval given at Stage 3`, ...past });

@@ -640,7 +640,7 @@ const { fixBrief, fixTask } = await import('../desk/bin/fix-tries.mjs');
 t('DS-323 AC2 the fix worker\'s briefing quotes the call, and its task is to carry it out', `${fixBrief(i1q).includes(`> ${call323}`)} ${/carry out the person's call on the review gaps of PR #71/.test(fixTask(i1q))} ${/leave the PR in draft/.test(fixTask(i1q))}`, 'true true true');
 t('DS-323 AC2 desk-q no longer counts it as needing you', N.collect({ word: 'iota' }).items.some((i) => i.t.key === 'I-1'), false);
 
-// ---- DS-2114 AC2: PR #3208's draft, its checks skipped as CI skips drafts, is no item where desk undrafts it.
+// ---- A draft whose checks were skipped, as CI skips drafts, is no item where desk undrafts it.
 {
   const skippedRun = (name) => ({ name, status: 'completed', conclusion: 'skipped' });
   const checks = [skippedRun('tests'), skippedRun('behaviour change')];

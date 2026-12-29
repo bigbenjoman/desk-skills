@@ -64,7 +64,7 @@ for (const c of ['FAILURE', 'CANCELLED', 'TIMED_OUT']) {
   t('DS-1368 runsOnReady: no workflows read counts as running', runsOnReady(actions(req[1]), []), true);
 }
 {
-  // DS-2114: which checks the workflows skip on a draft PR.
+  // Which checks the workflows skip on a draft PR.
   const jobs = (...js) => [{ file: '.github/workflows/ci.yml', text: `name: ci\non:\n  pull_request:\njobs:\n${js.map(([id, cond, needs]) => `  ${id}:\n${cond ? `    if: ${cond}\n` : ''}${needs ? `    needs: ${needs}\n` : ''}    runs-on: ubuntu-latest\n    steps:\n      - run: true\n`).join('')}` }];
   const skipsB = (...js) => draftSkips(['b'], jobs(...js)).join() === 'b';
   const DRAFT = 'github.event.pull_request.draft';

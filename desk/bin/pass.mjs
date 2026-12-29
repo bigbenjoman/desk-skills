@@ -513,6 +513,7 @@ import {
   readWorkflows,
   routinePerm,
   runnerFault,
+  runsOnReady,
   staleTriggers,
   stateFailing,
   untriggeredChecks,
@@ -8878,7 +8879,7 @@ runSteps({
     causeOf: (t, w) => whoseStep(t, 'step', w), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
       untriggered: untriggeredOf, runOf, fault: faultOf, runnerWait: (c) => checkRunnerWait(CTX, c), runsAfter: (head, job, check, workflow) => runsAfter(job, check, workflow, workflowsAt(head)),
-      draftSkips: (head, names) => draftSkips(names, workflowsAt(head)),
+      draftSkips: (head, names) => draftSkips(names, workflowsAt(head)), onReady: (head, c) => runsOnReady(c, workflowsAt(head)),
       // A reopen already made at this base head is not waited on again: the check is the person's then.
       stale: (base, head, branch, baseHead) => {
         let x;

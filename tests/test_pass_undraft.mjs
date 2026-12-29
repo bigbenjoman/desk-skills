@@ -618,14 +618,15 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   t('DS-1233 AC2 with no tries left it is stuck, naming both findings', `${stuck?.call} ${/^review not clean after 2 fix tries .*— P0: desk\/bin\/park-cause\.mjs:94 .*; P0: desk\/bin\/park-cause\.mjs:95 /.test(stuck?.why ?? '')}`, 'stuck true');
 }
 
-// DS-2114: PR #3208's draft, its pushed head read before GitHub listed a check, then with its two checks
-// skipped, as CI that skips drafts leaves them.
+// A draft whose pushed head is read before GitHub lists a check, then with its two checks skipped, as CI
+// that skips drafts leaves them.
 {
   const node = (name, run, conclusion = 'SKIPPED', at = '2026-12-29T19:32:51Z') => ({ name, workflowName: name, status: 'COMPLETED', conclusion, startedAt: at, completedAt: at, detailsUrl: `https://github.com/o/r/actions/runs/${run}/job/1` });
   const rollup3208 = [node('tests', 52597417358), node('behaviour change', 52597417388)];
   const asked = [];
-  const pass = (rollup, undraft, fields = {}) => {
+  const pass = (rollup, undraft, fields = {}, onReady) => {
     const snap = undraftSnap([{ t: ticket('A', undraft ? { undraft } : {}), s: status() }], fields);
+    snap.reads.onReady = onReady;
     snap.reads.draftSkips = (head, names) => { asked.push(`${names.join()}@${head.slice(0, 3)}`); return names; };
     return drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: rollup }) }).actions;
   };
@@ -640,12 +641,14 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   t('DS-2114 AC1 and the record says the merge waits on the runs that starts', j([rec(second).call, rec(second).why, rec(second).unlisted_since]), j(['ready', 'CI does not run on a draft, so its checks were skipped; the merge waits on the runs marking it ready starts', undefined]));
   t('DS-2114 AC1 so does the pass\'s line', lines(second).some((l) => l.startsWith('undrafted: PR #701 (A)') && l.endsWith('the merge waits on the runs marking it ready starts')), true);
   t('DS-2114 a skipped required check beside a passing one is recorded so too', rec(pass([rollup3208[0], node('lint', 7, 'SUCCESS')])).why, rec(second).why);
+  t('DS-2114 a skip whose workflow marking it ready does not run is not said to start one', j(rec(pass(rollup3208, null, {}, () => false)).why), 'null');
+  t('DS-2114 a required matrix leg, its skipped job listed unexpanded, is marked ready with no wait', j(acts(pass([node('tests ${{ matrix.n }}', 8)]))), j(['ready', 'comment']));
   // The wait ends: a head whose checks never list is a check that never reported, and waits once.
   const late = pass([], rec(first), { at: '2026-11-19T12:30:00.000Z' });
   t('DS-2114 still not listed 30 minutes on, it goes as a check that never reported', j([rec(late).call, rec(late).unlisted_since, waits(late).length]), j(['checks', AT, 1]));
   t('DS-2114 and stays so at that head', rec(pass([], { ...rec(late), why: 'x' }, { at: '2026-11-19T12:31:00.000Z' })).call, 'checks');
   t('DS-2114 a new head waits afresh', rec(pass([], { ...rec(late), sha: 'b'.repeat(40) }, { at: '2026-11-19T13:00:00.000Z' })).unlisted_since, '2026-11-19T13:00:00.000Z');
-  // AC3: marked ready, the PR merges only on the runs that started.
+  // Marked ready, the PR merges only on the runs that started.
   const READY = '2026-12-29T19:36:30Z';
   const gate = (...more) => evaluateGate(normaliseRollup([...rollup3208, ...more]), { required: ['tests'], readyAt: READY }).state;
   t('DS-2114 AC3 no run yet, then one that failed, then one that passed', j([gate(), gate(node('tests', 52598069612, 'FAILURE', '2026-12-29T19:36:36Z')), gate(node('tests', 52598069612, 'SUCCESS', '2026-12-29T19:36:36Z'))]), j(['pending', 'fail', 'pass']));
