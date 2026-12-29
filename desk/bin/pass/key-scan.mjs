@@ -794,7 +794,7 @@ export const securityText = (session, key, prefixes, sources = []) => {
   if (sources.length && sources.every((s) => s.committed)) {
     return `Security: worker session ${session} (${key}) read a key committed in the repo, starting ${quoted(prefixes)}.${printed} It is committed in the repo, not leaked to the worker: if it is a real key, rotate it and take it out of the repo.`;
   }
-  return `Security: worker session ${session} (${key}) has a key in its transcript, starting ${quoted(prefixes)}.${printed} Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected. Answer ${REAL_KEY} if it is one, which fails the phase gate, or ${FALSE_ALARM} if what matched is no key of yours, which the gate then leaves out.`;
+  return `Security: worker session ${session} (${key}) has a key in its transcript, starting ${quoted(prefixes)}.${printed} Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected. Answer ${REAL_KEY} if it is one, which fails the phase gate, or ${FALSE_ALARM} if what matched is not a real key, which the gate then leaves out.`;
 };
 // The worker session and ticket a leak's ask names, or null for any other ask. A committed key's names no leak.
 const LEAK_ASK = /^Security: worker session (\S+) \(([^)]*)\) has a key in its transcript/;
