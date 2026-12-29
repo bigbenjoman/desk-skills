@@ -13,7 +13,7 @@
 // It would rather list one too many than miss one: a name may be the test's own. A part of a text that is
 // put in when the test runs is written `…`.
 import { extname } from 'node:path';
-import { changedAt, changedCalls, helpersIn } from './bench-checks.mjs';
+import { changedAt, helpersIn } from './bench-checks.mjs';
 import { lexSource } from './bench-lex.mjs';
 
 // The calls whose string or pattern argument is what the output is compared with: string methods, and
@@ -22,6 +22,8 @@ const COMPARES = /^(?:includes|startsWith|endsWith|indexOf|lastIndexOf|match|mat
 const EQUALS = /^[=!]==?$/;
 // The list methods that hand a callback each row.
 const WALKS = /^(?:every|some|filter|find|findIndex|map|flatMap|forEach)$/;
+// The methods of console and of a stream that print.
+const PRINTS = /^(?:log|error|info|warn|write)$/;
 // Properties of the language and of a finished process: no field of anybody's output.
 const BUILT_IN = new Set(['length', 'stdout', 'stderr', 'env', 'argv', 'meta', 'prototype', 'constructor']);
 const META = /[.*+?^${}()|[\]]/;
@@ -167,12 +169,23 @@ function sourceReader(source, helpers, python) {
     return best;
   }
 
-  // A helper this file defines prints FAIL itself; one of another file is taken by its name.
+  // Whether a function of this file prints its first argument, the check's name, and decides something: a
+  // check helper, whatever word it prints for a failure and whatever it is called.
+  function judges(fn) {
+    if (fn.judges !== undefined) return fn.judges;
+    const [first] = fn.params, body = T.slice(...fn.body);
+    const names = (i) => T.slice(i + 2, T[i + 1].close).some((x, n) => x.k === 'id' && x.v === first.name && !isP(i + 1 + n, '.'));
+    fn.judges = first?.arg === 0 && first.pick === null && fn.params.some((p) => p.arg > 0)
+      && body.some((x) => (x.k === 'p' && (x.v === '?' || EQUALS.test(x.v))) || (x.k === 'id' && x.v === 'if'))
+      && body.some((x, n) => { const i = fn.body[0] + n; return isId(i, PRINTS) && isP(i - 1, '.') && isP(i + 1, '(') && names(i); });
+    return fn.judges;
+  }
+  // A helper this file defines prints FAIL itself, or judges; one of another file is taken by its name.
   const printsFail = (fn) => (fn.fail ??= T.slice(...fn.body).some((x) => x.k === 'str' && /FAIL/.test(x.v)));
   const isHelper = (i) => {
-    if (!isId(i) || !helpers.has(T[i].v) || !isP(i + 1, '(') || isP(i - 1, '.') || isId(i - 1, 'function')) return false;
-    const d = resolve(i);
-    return !d || (d.fn ? printsFail(d.fn) : false);
+    if (!isId(i) || !isP(i + 1, '(') || isP(i - 1, '.') || isId(i - 1, 'function')) return false;
+    const d = resolve(i), listed = helpers.has(T[i].v);
+    return d ? !!d.fn && ((listed && printsFail(d.fn)) || judges(d.fn)) : listed;
   };
   // The function of this file the call at `i` runs.
   const calledFn = (i) => (isId(i) && isP(i + 1, '(') && !isP(i - 1, '.') ? resolve(i)?.fn ?? null : null);
@@ -530,13 +543,14 @@ function givenIn(ticket, part) {
 }
 
 // What the checks a PR added or changed compare, less what `ticket` already gives. `diff`, `defs` and
-// `texts` are findChecks'. -> { texts, patterns, names, why? }, why when no such check could be read
+// `texts` are findChecks'. -> { texts, patterns, names, why? }, why naming each file where no such check
+// could be read
 export function comparedTexts({ diff, defs, texts }, ticket) {
   const found = { text: new Set(), pattern: new Set(), name: new Set() };
   const helpers = helpersIn(defs);
-  let read = changedCalls({ diff, texts }, [...helpers]).length;
-  for (const [file, at] of changedAt(diff)) {
-    if (!Object.hasOwn(texts, file)) continue;
+  const files = [...changedAt(diff)].filter(([file]) => Object.hasOwn(texts, file)), unread = [];
+  for (const [file, at] of files) {
+    let read = 0;
     const source = String(texts[file]);
     const js = SHELL(file, source) ? null : sourceReader(source, helpers, extname(file) === '.py');
     const changed = new Set(at);
@@ -546,6 +560,7 @@ export function comparedTexts({ diff, defs, texts }, ticket) {
       if (own || items.length) read++;
       for (const { kind, v } of items) found[kind].add(v);
     }
+    if (!read) unread.push(file);
   }
   const given = flat(ticket);
   const unsaid = (s) => SAYS(s) && !s.split('…').map(flat).every((part) => !part || givenIn(given, part));
@@ -553,7 +568,7 @@ export function comparedTexts({ diff, defs, texts }, ticket) {
     texts: [...found.text].filter(unsaid),
     patterns: [...found.pattern].filter((p) => SAYS(p.replace(/\\[a-zA-Z]/g, '')) && !givenIn(given, p)),
     names: [...found.name].filter((n) => SAYS(n) && !givenIn(given, n)),
-    ...(read ? {} : { why: 'no check the PR added or changed in its hidden tests could be read for the texts it compares' }),
+    ...(files.length && !unread.length ? {} : { why: `no check the PR added or changed in ${unread.join(', ') || 'its hidden tests'} could be read for the texts it compares` }),
   };
 }
 

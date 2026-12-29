@@ -241,7 +241,7 @@ t('a rebase-merged PR starts before its first commit, not at the merge\'s parent
 
 // What a frozen task's prompt will say, and a set built up to a number of tasks.
 t('AC5 a frozen task records the test command a run may use', JSON.stringify(task.test_commands), '[{"dir":".","cmd":"sh run-tests.sh"}]');
-t('AC4 a PR whose checks cannot be read records why it lists no texts', /could be read for the texts/.test(task.compared.why), true);
+t('AC4 a PR whose checks cannot be read records why it lists no texts, naming the file', /changed in \S*\.sh could be read for the texts/.test(task.compared.why), true);
 t('a target needs a repo', /--target and --repo go together/.test(throws(() => parseArgs(['--set', 'x', '--target', '2']))), true);
 const listed = (...ns) => writeFileSync(join(stub, 'gh', '--repo.json'), JSON.stringify(ns.map((number) => ({ number }))));
 const targetSet = join(dir, 'target', 'tasks.json');

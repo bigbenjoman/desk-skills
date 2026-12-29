@@ -73,6 +73,21 @@ const spread = readdirSync(new URL('.', import.meta.url)).filter((f) => /^test_.
   .map((f) => read(`tests/${f}`, readFileSync(new URL(f, import.meta.url), 'utf8')).texts.length > 0);
 t('real JavaScript suites are read to their end', spread.filter(Boolean).length >= spread.length * 0.7, true);
 
+// A suite's own check helper is told by what it does, not by the word it prints for a failure.
+const OWN = (word) => `const t = (name, got, want) => {\n  const g = JSON.stringify(got);\n  console.log(\`\${g === want ? 'ok  ' : '${word}'} \${name}\`);\n};\n`;
+t('AC4 a suite whose own helper prints another word than the usual one is read',
+  ['BAD ', 'NOT OK', '✗'].map((w) => js("t('n', f(), 'the wanted text');", '', OWN(w))).join(), Array(3).fill('[["the wanted text"],[],[]]').join());
+t('AC4 and one under a name no other suite uses', js("verify('n', f(), 'the wanted text');", '', OWN('BAD ').replace('const t', 'const verify')), '[["the wanted text"],[],[]]');
+t('a function that only prints what it is handed is no check helper', js("note('n', 'an in put');", '', 'const note = (name, more) => { console.log(name, more); };\n'), '[[],[],[]]');
+const wrongWord = ['behaviours', 'graduation', 'whats_new', 'machine_load', 'review_cost_report', 'seat_report'].filter((s) => {
+  const got = read(`tests/test_${s}.mjs`, readFileSync(new URL(`test_${s}.mjs`, import.meta.url), 'utf8'));
+  return got.why || !got.texts.length;
+});
+t('AC4 the suites here whose helper prints BAD or NOT OK are read', wrongWord.join(), '');
+const half = comparedTexts({ diff: '+++ b/tests/a.mjs\n@@ -0,0 +1,1 @@\n+++ b/tests/b.mjs\n@@ -0,0 +1,1 @@\n', defs: DEFS,
+  texts: { 'tests/a.mjs': "t('n', f(), 'the wanted text');", 'tests/b.mjs': "t('n', f(), 'an unread text');\nconst t = (a, b, c) => { note(a, b, c); };" } }, '');
+t('AC4 a file whose checks cannot be read is named, beside one that is read', `${half.texts} | ${half.why}`, 'the wanted text | no check the PR added or changed in tests/b.mjs could be read for the texts it compares');
+
 const jest = read('src/x.test.ts', "expect(screen.getByText('Save changes')).toBeVisible();\nexpect(row.status).toEqual({ held_by: 'Nobody yet' });");
 t('another runner\'s expect(…) statements are read', show(jest), '[["Save changes","Nobody yet"],[],["status","held_by"]]');
 t('and pytest\'s asserts', show(read('tests/test_x.py', "assert out['held_by'] == 'Nobody yet'  # a note")), '[["Nobody yet"],[],["held_by"]]');

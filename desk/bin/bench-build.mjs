@@ -331,7 +331,7 @@ export function build(opts, log = () => {}) {
       tasks.push(task);
       frozen.add(task.id);
       log(`  frozen as ${task.id}`);
-      if (task.compared.why) log(`  its prompt lists no compared texts: ${task.compared.why}`);
+      if (task.compared.why) log(`  its prompt may lack texts its tests compare: ${task.compared.why}`);
     } catch (e) {
       if (retry && !e.drop) unread = e;
       else dropped.push({ repo: want.repo, pr: want.pr, why: e.message });
