@@ -7698,6 +7698,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-2087 AC5 so does an item another reason leads: its review, its feedback, a draft the person holds',
     ['N-3', 'N-4', 'N-5'].map((k) => /[.] It is also in conflict with main in src\/a\.ts, src\/b\.ts: resolve that on its branch too\.$/.test(n2087[k])).join(), 'true,true,true');
   t('DS-2087 negative control: with a conflict try left, the item does not name it', /conflict/.test(n2087['N-6'] ?? 'conflict'), false);
+  // A held draft is put off by its words, so its conflict moving to another file, or going, brings nothing back.
+  const heldWith = (conflict_now) => { const q = queueOf('c2087n'); q.tickets['N-5'].conflict_now = conflict_now; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__c2087n', 'queue.json'), JSON.stringify(q)); return N.collect({ word: 'c2087n' }).items.some((i) => i.t.key === 'N-5'); };
+  const files2087 = (...files) => ({ pr: 305, head: 'h305', files });
+  const off2087 = N.record({ word: 'c2087n', ticket: 'N-5', action: 'not-now' });
+  t('DS-2087 a held draft put off stays off while its conflicting files change', `${off2087.ok} ${[files2087('src/a.ts', 'src/b.ts'), files2087('src/c.ts'), null].map(heldWith).join()}`, 'true false,false,false');
   onGitHub(199, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h199new', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
   const d199 = N.record({ word: 'c2087', ticket: 'C-9', action: 'done' });
   t('DS-2087 done once it is resolved clears it, for a review try at its new head', `${d199.ok} ${queueOf('c2087').tickets['C-9'].undraft.call} ${'C-9' in c2087()}`, 'true resolved false');

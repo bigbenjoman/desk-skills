@@ -1030,11 +1030,12 @@ function conflictPlain(r, t, n, base, why = '') {
   return `${n} is in conflict with ${base ?? 'its base'}${files ? ` in ${files}` : ''}, and ${how}. Resolve the conflict on its branch; ${thenMerge(r)}.`;
 }
 // PR item `item` of ticket t, its need saying the conflict no try is left for, and its files, where another
-// reason leads and leaves them out, as desk-q's row does (desk-q-conflict.mjs withConflict).
+// reason leads and leaves them out, as desk-q's row does (desk-q-conflict.mjs withConflict). It is put off by
+// its words without them, so a conflict that comes, goes or moves to other files brings nothing back.
 function withConflictFiles(r, t, item) {
   const files = conflictShown(t) ?? [];
   if (!files.length || (/\bconflict/i.test(item.need) && files.every((f) => item.need.includes(f)))) return item;
-  return { ...item, need: `${item.need}${/[.?!]$/.test(item.need) ? '' : '.'} It is also in conflict with ${r.ctx?.base ?? 'its base'} in ${files.join(', ')}: resolve that on its branch too.` };
+  return { ...item, putOffNeed: item.putOffNeed ?? item.rawNeed ?? item.need, need: `${item.need}${/[.?!]$/.test(item.need) ? '' : '.'} It is also in conflict with ${r.ctx?.base ?? 'its base'} in ${files.join(', ')}: resolve that on its branch too.` };
 }
 
 function stuckPlain(r, n, s, t, reads = null) {
