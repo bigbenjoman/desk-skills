@@ -492,7 +492,7 @@ export function ticketSig(state, t, more = null) {
 // of these rules is never set beside rows read by another. A module that starts to do either is added here.
 const ROW_READERS = ['phase0-report', 'worker-cost', 'rework', 'harvest', 'marked-lines', 'log-tool-calls', 'jsonl-rows', 'failure-class', 'fix-tries', 'usage-limit', 'launched-model', 'lever-pin'];
 let rowCode = null;
-const rowReaders = () => (rowCode ??= ROW_READERS.reduce((h, m) => h.update(readFileSync(new URL(`./${m}.mjs`, import.meta.url))), createHash('sha256')).digest('hex').slice(0, 16));
+export const rowReaders = () => (rowCode ??= ROW_READERS.reduce((h, m) => h.update(readFileSync(new URL(`./${m}.mjs`, import.meta.url))), createHash('sha256')).digest('hex').slice(0, 16));
 // The ticketRow of `x` ({ q, state, slug, batch, t, records }), its logs read only where `memo`
 // (log-fingerprints.mjs logMemo) keeps no row read from the same logs, queue entry and records. `part` names
 // which of a ticket's rows it is, where it has several (shipments.mjs).

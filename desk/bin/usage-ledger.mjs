@@ -112,7 +112,7 @@ import { initModel, modelStep } from './launched-model.mjs';
 import { fingerprintOf, fingerprintPath, logMemo } from './log-fingerprints.mjs';
 import { codexReviews, codexSeat, resultsIn } from './log-tool-calls.mjs';
 import { GO, lineAccount, onClaude } from './logins.mjs';
-import { spawnRecords } from './phase0-report.mjs';
+import { rowReaders, spawnRecords } from './phase0-report.mjs';
 import { ticketStarts, ticketTries } from './rework.mjs';
 import {
   STANDING,
@@ -688,15 +688,29 @@ function latestRuns(entries) {
 // logs in batch state folders `stateDirs` give now. A log can grow after its line is written (a resume in
 // it, a refused start's preflight), and the line is written again only as that batch's pass ends
 // (recordSessions), so a reader before then finds the old figure. A run whose log is gone stands on its
-// line; a log that cannot be read is no match.
-export function matchesLogs(entries, stateDirs, key) {
+// line; a log that cannot be read is no match. With `memo` (log-fingerprints.mjs journalMemo), a log is read
+// again only once it, or the code that reads it, changes.
+export function matchesLogs(entries, stateDirs, key, { memo = null } = {}) {
   const byRun = latestRuns(entries);
   return stateDirs.flatMap((dir) => workerLogs(dir, key)).every((file) => {
     let f;
-    try { f = runFacts(readLogFile(file)); } catch { return false; }
-    const l = byRun.get(runId(f, file));
+    try { f = memo ? keptDollars(memo, file) : dollarsOf(file); } catch { return false; }
+    const l = byRun.get(f.run);
     return !l || ((l.usd ?? null) === f.usd && (l.preflight_usd ?? 0) === f.preflight_usd);
   });
+}
+// Worker log `file`'s run and what it gives as that run's dollars, by the readers runFacts takes them from.
+function dollarsOf(file) {
+  const log = readLogFile(file);
+  const start = runStart(log);
+  return { run: runId(start, file), usd: runDollars(start, codexUsage(log)), preflight_usd: preflightUsage(log).cost };
+}
+function keptDollars(memo, file) {
+  // Taken before the read, so a log written to between the two is read again next time.
+  const print = fingerprintOf(file);
+  if (!print) return dollarsOf(file);
+  const sig = `${print}|${rowReaders()}`;
+  return memo.get(`log|${file}`, sig) ?? memo.put(`log|${file}`, sig, dollarsOf(file));
 }
 
 // What a ticket cost, from every reading `entries` of its runs, oldest first: each run identity once,
