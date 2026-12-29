@@ -156,7 +156,7 @@ t('AC1 a run whose log still gives its line\'s dollars keeps its known cost', lo
 t('AC5 a preflight in an ended run\'s log that its line does not hold yet makes the cost unknown', loggedCost([runStart, ranFor(3), refused]), [null, false, 'cost_incomplete']);
 t('AC1 once the line is written again the cost holds that preflight', loggedCost([runStart, ranFor(3), refused], [...entries, { ...ledgerRun, preflight_usd: 0.25 }]), [3.25, true, null]);
 t('AC5 so do dollars a resume in the same log added since the line', loggedCost([runStart, ranFor(3), ranFor(4)]), [null, false, 'cost_incomplete']);
-// DS-2093: what an evaluation read of the worker logs, kept in a journal as it reads them.
+// What an evaluation read of the worker logs, kept in a journal as it reads them.
 {
   const file = join(T, 'journal', 'reads.jsonl');
   const at = new Date('2026-11-21T10:00:00.000Z');

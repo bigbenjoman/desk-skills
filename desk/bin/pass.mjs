@@ -9436,9 +9436,10 @@ if ((auditDue || LOAD_ONE) && !baseKeepsLock) borrowLock?.release();
 // The levers are evaluated once a day across every repo, in a process the first pass to find it due starts:
 // past the soft deadline, a later one, as the day's evaluation stays due until one records it. How one ended
 // is printed by the first pass after it, a late one included.
+let evaluation = null;
 if (!DRY) {
   const late = SOFT.defer('the daily levers evaluation: it stays due');
-  try { out.push(...evaluationStep({ start: !late })); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
+  try { evaluation = evaluationStep({ start: !late }); out.push(...evaluation.lines); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 const readPr = (n) => {
   if (!(n in prStates)) prStates[n] = FACTS.state(n);
@@ -10490,7 +10491,8 @@ process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : st
   waiting, parked, ...verdictPushes(push), release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
   ...LEFT.leftOver({ left: [SOFT.deferred.length, report.failed.length, gatePending, followPending, previewDbPending, RERUNS.cooling()], said: [...lines.filter((_, i) => i !== tableAt), ...waiting],
-    retries: reconcileFailed.values(), tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
+    retries: reconcileFailed.values(), due: [evaluation?.next], tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
 });
 try { graphReport.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
+try { evaluation?.delivered(); } catch { /* unrecorded: the next pass prints how the evaluation ended again */ }
 wakeForTries(CTX);
