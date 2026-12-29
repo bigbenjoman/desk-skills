@@ -126,7 +126,7 @@ t('cli: an uncommitted root config change runs the full suites', scopeCli(withRe
 // A turbo row, plain, behind a package manager or through a package script, is said to take no cap flag.
 const NO_CAP = (cmd) => `turbo=${cmd} is a turbo run, which takes no worker cap flag: add no --maxWorkers, as with-lock.sh passes the cap to its tasks where it can`;
 writeFileSync(join(repo, 'package.json'), '{"name":"r","scripts":{"test":"turbo run test","unit":"vitest run","built":"turbo run build && vitest run"}}\n');
-for (const cmd of ['turbo run test', 'pnpm turbo run test', 'pnpm test', 'turbo --cwd apps/web run test']) {
+for (const cmd of ['turbo run test', 'pnpm turbo run test', 'pnpm test', 'turbo --cwd apps/web run test', 'dotenv -- turbo run test']) {
   t(`DS-2099 AC3 cli: \`${cmd}\` is printed with the line`, scopeCli(cfg(`| Unit tests | \`${cmd}\` |\n| Related tests | \`none\` |\n`)),
     `scope=full | reason=§4 Related tests is none or unset | changed=3 | ${NO_CAP(cmd)} | .\t${cmd}\t`);
 }

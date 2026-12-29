@@ -56,7 +56,8 @@ const mono = { test: 'turbo run test --filter=!@x/*', npmt: 'turbo run test', un
 const pkg = (name, scripts) => ({ name, scripts });
 const jestPkgs = [pkg('@s/web', { test: 'jest --passWithNoTests', build: 'tsc' }), pkg('@s/api', { test: 'jest' }), pkg('@s/lint', { lint: 'eslint .' })];
 const portal = [...jestPkgs, pkg('@x/portal', { test: 'mocha' })];
-const bj = (ws, workspaces = jestPkgs, sc = mono) => { const r = bound(ws, L, { scripts: sc, workspaces }); return [r.words.join(' '), r.env]; };
+const NOYARN = scratch('locked-run-noyarn-'); // no packageManager or yarn.lock: a yarn of no known version
+const bj = (ws, workspaces = jestPkgs, sc = mono) => { const r = bound(ws, L, { cwd: NOYARN, scripts: sc, workspaces }); return [r.words.join(' '), r.env]; };
 t('#1753 AC1 bun run test over turbo over jest gets turbo\'s concurrency and -- --maxWorkers', bj(['bun', 'run', 'test']), ['bun run test --concurrency=1 -- --maxWorkers=4', null]);
 t('#1753 AC1 so does the command that ran unbounded, its concurrency given already', bj(['bun', 'run', 'test', '--concurrency=1']), ['bun run test --concurrency=1 -- --maxWorkers=4', null]);
 t('#1753 AC1 a turbo run of its own gets it after its --, adding one where it has none', [bj(['turbo', 'run', 'test']), bj(['turbo', 'run', 'test', '-F', 'web', '--', '--ci'])],
@@ -151,6 +152,14 @@ t('DS-2099 AC2 yarn 1 running turbo is given a -- of its own, from a package\'s 
   [['yarn turbo -- run test --concurrency=1 -- --maxWorkers=2', null], ['yarn turbo -- run test --concurrency=1 -- --maxWorkers=4', null], ['yarn turbo -- run test --concurrency=1 -- --maxWorkers=2', null], ['yarn turbo -- run test --concurrency=1 -- --maxWorkers=2', null]]);
 t('DS-2099 AC2 so is a yarn 1 script that is a turbo run, with words of its own or none', [yarn(Y1, ['yarn', 'test']), yarn(Y1, ['yarn', 'test', '--maxWorkers=2']), yarn(Y1, ['yarn', 'run', 'test', '--force', '--maxWorkers=2'])],
   [['yarn test -- --concurrency=1 -- --maxWorkers=4', null], ['yarn test -- --concurrency=1 -- --maxWorkers=2', null], ['yarn run test -- --force --concurrency=1 -- --maxWorkers=2', null]]);
+t('DS-2099 AC2 npm exec turbo -- <words> is one too, the -- being npm\'s', only(['npm', 'exec', 'turbo', '--', 'run', 'test', '--maxWorkers=2']), 'npm exec turbo -- run test --concurrency=1 -- --maxWorkers=2');
+t('DS-2099 AC1 AC2 a turbo run behind a wrapper that ends in -- is capped as a plain one is, through a script too', [only(['dotenv', '-e', '.env', '--', 'turbo', 'run', 'test', '--maxWorkers=2']), only(['pnpm', 'dotenv', '--', 'turbo', 'test', '--maxWorkers=2']), only(['bun', 'run', 'dotenv', '--', 'turbo', 'run', 'test', '--maxWorkers=2']), only(['pnpm', 'test', '--maxWorkers=2'], jestPkgs, { test: 'dotenv -- turbo run test' })],
+  ['dotenv -e .env -- turbo run test --concurrency=1 -- --maxWorkers=2', 'pnpm dotenv -- turbo test --concurrency=1 -- --maxWorkers=2', 'bun run dotenv -- turbo run test --concurrency=1 -- --maxWorkers=2', 'pnpm test --concurrency=1 -- --maxWorkers=2']);
+t('DS-2099 AC1 behind one that may read turbo\'s -- it loses the flag, and JEST_WORKER_CAP carries the value', [bj(['dotenv', 'turbo', 'run', 'test', '--maxWorkers=2']), yarn(Y1, ['yarn', 'dotenv', '--', 'turbo', 'run', 'test', '--maxWorkers=2']), yarn(Y1, ['yarn', 'workspace', 'web', 'turbo', 'run', 'test', '--maxWorkers=2'])],
+  [['dotenv turbo run test --concurrency=1', { JEST_WORKER_CAP: 2 }], ['yarn dotenv -- turbo run test --concurrency=1', { JEST_WORKER_CAP: 2 }], ['yarn workspace web turbo run test --concurrency=1', { JEST_WORKER_CAP: 2 }]]);
+t('DS-2099 AC2 a later yarn\'s workspace passes the cap on', yarn(Y2, ['yarn', 'workspace', 'web', 'turbo', 'test', '--maxWorkers=2']), ['yarn workspace web turbo test --concurrency=1 -- --maxWorkers=2', null]);
+t('DS-2099 AC4 a word that is turbo but starts no run is left alone', [['pnpm', '--filter', 'turbo', 'run', 'test', '--maxWorkers=2'], ['pnpm', 'test', '--', 'turbo', 'web', '--maxWorkers=2'], ['dotenv', '--', 'turbo', 'prune', 'web'], ['dotenv', '--', 'vitest', 'run', '--maxWorkers=2']].map((ws) => only(ws, jestPkgs, { test: 'vitest run' })),
+  ['pnpm --filter turbo run test --maxWorkers=2', 'pnpm test -- turbo web --maxWorkers=2', 'dotenv -- turbo prune web', 'dotenv -- vitest run --maxWorkers=2']);
 t('DS-2099 AC4 a yarn 1 script that is Jest takes the cap as before', yarn(Y1, ['yarn', 'test'], { test: 'jest' }), ['yarn test --maxWorkers=4', null]);
 t('DS-2099 AC2 a later yarn, by packageManager over yarn.lock or by yarn.lock alone, is given the form pnpm is', [Y2, Y4].map((cwd) => [yarn(cwd, ['yarn', 'turbo', 'run', 'test', '--maxWorkers=2']), yarn(cwd, ['yarn', 'test'])]),
   [0, 1].map(() => [['yarn turbo run test --concurrency=1 -- --maxWorkers=2', null], ['yarn test --concurrency=1 -- --maxWorkers=4', null]]));
