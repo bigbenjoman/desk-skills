@@ -543,7 +543,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t(`AC3 ${id}: an ask raised while its PR was open clears once it merges`, [raised.length, cleared, Object.keys(readWatch(W).open)], [1, [1], []]);
 }
 
-// DS-2106: a check build the pass logged as failed, or as built with its re-run refused, is not owed. Its
+// A check build the pass logged as failed, or as built with its re-run refused, is not owed. Its
 // lines are worded by buildCall (undraft.mjs), and a ready PR's by builtStuck and syncFix (fix-tries.mjs).
 {
   const O = join(S, 'check-build-failed');
@@ -560,6 +560,9 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const draft = (n, c) => `  DS-${n}: DRAFT — PR #${n} stays draft: ${c.why}. ${c.action}\n`;
   const stuck = (n, c) => `  DS-${n}: STUCK — PR #${n}: ${builtStuck(c.lead, ['build'], c.each).why}\n`;
   const sync = (n, c) => { const f = syncFix({}, { pr: n, head: HEAD, base: c.base, why: c.why }).fix; return `advanced: fix try ${f.try} of ${f.of}: DS-${n} requeued for PR #${n} — ${f.what}\n`; };
+  // The same try refused its requeue, and a build that failed beside another stuck check (pass/fix-tries.mjs).
+  const unsent = (n, c) => `  DS-${n}: STUCK — PR #${n} ${syncFix({}, { pr: n, head: HEAD, base: c.base, why: c.why, draft: false }).fix.what}, and its fix try could not be requeued (no slot)\n`;
+  const beside = (n, c) => `fix tries: PR #${n} (DS-${n}) is out of draft: ${c.lead}\n`;
   const began = '== 2026-12-07T07:00:00Z pass: exit 0\n', later = '== 2026-12-07T09:00:00Z pass: exit 0\n';
   const on = (text, now = ctx.now) => {
     writeFileSync(join(O, 'supervisor.log'), text);
@@ -569,8 +572,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const settled = ['n/a', 'each build it was called for failed, stopped or had its checks\' re-run refused, or its PR merged or closed'];
 
   t('DS-2106 a build with no later line is owed', on(`${began}${start(12)}`).state, 'never');
-  t('DS-2106 AC1 a build logged as failed or stopped is not owed: a draft\'s, one behind its base, one sent to a sync try, a ready PR\'s',
-    [draft(12, call(12, FAILED)), draft(12, call(12, STOPPED)), draft(12, call(12, FAILED, 'main')), sync(12, call(12, FAILED, 'main')), stuck(12, call(12, FAILED)), stuck(12, call(12, STOPPED))].map(settledBy), Array(6).fill(settled));
+  t('DS-2106 AC1 a build logged as failed or stopped is not owed: a draft\'s, one behind its base, one sent to a sync try, one whose sync try was not requeued, a ready PR\'s, one beside another stuck check',
+    [draft(12, call(12, FAILED)), draft(12, call(12, STOPPED)), draft(12, call(12, FAILED, 'main')), sync(12, call(12, FAILED, 'main')), unsent(12, call(12, FAILED, 'main')), stuck(12, call(12, FAILED)), stuck(12, call(12, STOPPED)), beside(12, call(12, FAILED)), beside(12, call(12, STOPPED))].map(settledBy), Array(9).fill(settled));
   t('DS-2106 AC2 nor is one whose re-run was refused: as buildCall and rerunBuilt word it, and a ready PR\'s',
     [draft(12, call(12, REFUSED)), `  DS-12: DRAFT — PR #12 stays draft: its check build ran at abc123456, but the re-run of "build" was refused: run 991: HTTP 403. Re-run "build" on #12\n`, stuck(12, call(12, REFUSED))].map(settledBy), Array(3).fill(settled));
   t('DS-2106 a build still running, or waiting to re-run its checks, is still owed',
@@ -581,6 +584,12 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     t(`DS-2106 AC3 one build failed, logged as ${as}: another open PR's with no later line is reported, naming only that PR`,
       [two.state, !!two.why?.startsWith('called for 2d ago for PR #13 ('), !!two.why?.includes('#12'), two.calls], ['never', true, false, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]]);
   }
+  const soon = Date.parse('2026-12-08T10:00:00Z');
+  const recent = on(`${began}${start(13)}== 2026-12-08T08:00:00Z pass: exit 0\n${start(12)}${draft(12, call(12, FAILED))}`, soon);
+  t('DS-2106 AC3 a failed build started inside the window hides no other PR\'s past it',
+    [recent.state, !!recent.why?.startsWith('called for 1d ago for PR #13 ('), recent.calls], ['never', true, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]]);
+  const young = on(`${began}${start(13)}== 2026-12-08T08:00:00Z pass: exit 0\n${start(12)}`, soon);
+  t('DS-2106 nor is a build still inside its window named beside one past it', young.calls, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]);
   t('DS-2106 a build started again after the failure is owed, timed by its own start',
     on(`${began}${start(12)}${draft(12, call(12, FAILED))}${later}${start(12)}`).calls, [{ pr: 12, at: '2026-12-07T09:00:00.000Z' }]);
 }

@@ -334,8 +334,9 @@ export const FLOWS = Object.freeze([
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(run\\(s\\) \\d|its check build `[^`]*` could not start' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'PR #(?<pr>\\d+) \\(\\S+\\) (stays draft|is out of draft): .*\\(started from the pass\'s clean checkout .*; pid \\d+\\)',
       // A build that failed or stopped, or whose re-run was refused, as a draft's step, a ready PR's stuck line
-      // (fix-tries.mjs builtStuck, which words a refused re-run only as its command) or a sync try says it.
-      settled: 'PR #(?<pr>\\d+)( stays draft)?(:| —) [^|]*?(its check build (`[^`]*` (exited -?\\d|stopped before it finished)|failed|(`[^`]*` )?ran at \\S+ but the re-run of )|with its check build failing | · re-run "[^|]*" on #\\d)',
+      // (fix-tries.mjs builtStuck, which words a refused re-run only as its command), the line beside a stuck
+      // reason that does not name it (`failedBuild`), or a sync try, requeued or not, says it.
+      settled: 'PR #(?<pr>\\d+)(( stays draft| \\(\\S+\\) is out of draft)?:| —| (draft|ready PR) behind) [^|]*?(its check build (`[^`]*` (exited -?\\d|stopped before it finished)|failed|(`[^`]*` )?ran at \\S+ but the re-run of )|with its check build failing | · re-run "[^|]*" on #\\d)',
       settledWords: 'each build it was called for failed, stopped or had its checks\' re-run refused, or its PR merged or closed' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['check-builds', '!none']] } },
   { id: 'live-read', what: 'a park naming only §4 Live reads gets them run once per head, the output saved as fixtures and the ticket requeued', source: 'skills/desk-autopilot/SKILL.md "a park naming only these gets them run once per head"',
@@ -984,7 +985,11 @@ function rowsOf(flows, ctx, now) {
         called = unwritten[0].at;
       }
       const dueYet = (at) => { const within = Math.max(0, now - at); return within <= parseSpan(f.window) ? `called for ${spanWords(within)} ago, due within ${f.window}` : null; };
-      const notYet = dueYet(called);
+      // With a `settled` pattern naming PRs and no spawn to wait on, each PR's call has its own window: a newer
+      // call inside it, settled or not, never hides another PR's past it.
+      const eachPr = perPr(f.trigger) && !!f.trigger.settled && !f.spawns;
+      const overdue = eachPr && callsBy(f.trigger, ctx, e.at, 'pr').calls.some((c) => !dueYet(c.at));
+      const notYet = overdue ? null : dueYet(called);
       if (notYet) return { ...base, ...seen, state: 'ok', why: notYet };
       // A flow that needs a spawn, while a hold set on purpose kept every call still owed from starting,
       // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow. So is a merge or an
@@ -1007,6 +1012,11 @@ function rowsOf(flows, ctx, now) {
         called = open.at;
         hold = open.held ?? null;
         unanswered = open.open ?? null;
+        if (eachPr) {
+          unanswered = unanswered.filter((c) => !dueYet(c.at));
+          if (!unanswered.length) return { ...base, ...seen, state: 'ok', why: dueYet(called) };
+          called = unanswered[0].at;
+        }
       } else if (f.spawns) {
         const open = callsBy(f.trigger, ctx, e.at, 'key').calls;
         if (!open.length) return { ...base, ...seen, state: 'n/a', why: `each ticket it was called for since owes no worker: ${f.trigger.settledWords ?? 'its settled line followed the call'}` };
