@@ -26,6 +26,31 @@ the model it always has (its agent file's `model:`, else yours). The simplicity 
 `desk-env model finder --row` the same way: the row's model, which the lever never moves. Bea, the
 refuters and codex keep their own models either way. Outside a worker the row does not apply.
 
+**In an autopilot worker, the simplicity and tests finders can run on Sonnet**, on a ticket the lever
+drew `sonnet-light` for. When either is routed, run this before dispatching, `--panel` the roles you
+dispatch and `--refuter` the vendor that refutes Claude's findings this run (Phase 0):
+
+```bash
+desk-env light-seats --ticket <KEY> --round <n> --panel <role,role,…> --key <full reviewed SHA> --refuter <claude|codex|…>
+```
+
+With another value drawn, or none, it prints one line and nothing changes. Otherwise it overrides the
+paragraph above for the roles it names, and for no other seat:
+
+- `sonnet:` launch each with `sonnet` as the Agent tool's model override. Its seat in the results
+  file carries `"model": "sonnet"`.
+- `both:` launch each twice, as two seats with the same prompt: `<role>-opus` on `opus` and
+  `<role>-sonnet` on `sonnet`. Those names are the seat's `role` in the results file (with `"model"`),
+  its findings' `seat` and the `<role>` in the Agent call's description. Neither is told of the other.
+  Each one's findings are refuted and counted. One that dies, or is not in the file, makes the round
+  partial.
+- `usual:` these keep their usual model, for the reason given.
+- `light:` copy its JSON as printed into the results file's `light`.
+
+The report header's first line then ends `· <roles> on sonnet`, or `· <roles> on opus and sonnet`. A
+command that fails or is refused moves no reviewer, and the header says
+`light seats: usual models (<the error, one line>)`.
+
 Each Claude prompt carries what the core's *Every seat's prompt* lists, in that order, and answers
 in its `FINDING` format. Its `file:` is a line at `<TIP>`, never a base-side line or a file the
 diff deletes: a finding about removed code cites the head line where it was, or the code still

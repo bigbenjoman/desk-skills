@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { ORIGIN, PROJECTION_VERSION, assessProjection, auditPath, cachePath, ledgerPath, prune, settingsPath, utcDay } from '../desk/bin/model-router-classify.mjs';
 import { evidencePath, launchAttempt } from '../desk/bin/model-router-evidence.mjs';
 import { checkPolicy, takeSnapshot } from '../desk/bin/model-router.mjs';
-import { assessmentKey, auditFile, auditJoin, auditLines, observe, storeDir } from '../desk/bin/model-router-observe.mjs';
+import { MAX_PER_RUN, assessmentKey, auditFile, auditJoin, auditLines, observe, storeDir } from '../desk/bin/model-router-observe.mjs';
 import { decisionsPath } from '../desk/bin/next-activity.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -121,6 +121,17 @@ const lineOf = (U, attempt, slug = 'acme__widgets') => auditLines(slug, U).filte
   t('AC1 only the in-window fresh build was sent', [lineOf(U, inside).status, sent], ['observed', 1]);
   await run(S, U);
   t('AC1 each start is observed once: a second run records nothing new and sends nothing', [auditLines('acme__widgets', U).length, sent], [6, 1]);
+}
+
+// ---- DS-2082 AC6: the starts from before it was switched on take none of a run -----------------------
+{
+  const { U, S } = world();
+  for (let i = 0; i < MAX_PER_RUN + 5; i++) start(S, 'OB-1', NOON - 7 * H + i);
+  const fresh = start(S, 'OB-2', NOON - H);
+  sent = 0;
+  const r = await run(S, U);
+  t('DS-2082 AC6 the first run reaches the start made since, past more old ones than a run takes', [lineOf(U, fresh)?.status, sent, r.left], ['observed', 1, 0]);
+  t('DS-2082 AC6 ... and each old one is recorded as before_activation, once', [r.skipped, auditLines('acme__widgets', U).filter((l) => l.skip === 'before_activation').length, (await run(S, U)).skipped], [MAX_PER_RUN + 5, MAX_PER_RUN + 5, 0]);
 }
 
 // ---- AC2: a slow classifier or an unwritable store cannot touch a launch's evidence ----------------

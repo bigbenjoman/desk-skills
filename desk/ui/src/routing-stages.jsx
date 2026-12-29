@@ -86,6 +86,14 @@ export const Stopped = ({ observer, at }) => (stopped(observer) ? (
   <p data-stopped="" className="mt-2 mb-3 rounded-lg bg-needs-bg px-4 py-3 text-needs">{observer === 'off' ? 'The shadow router is off' : 'The shadow router’s settings can’t be used'}, so it is recording nothing new.{at && ` What is here was recorded before, the last on ${readText(at)}.`}</p>
 ) : null);
 
+// Each repo the router is on for and has recorded nothing of for a day though workers started. A server from before
+// `silent` says nothing of it.
+export const Silent = ({ repos = [] }) => repos.map((r) => (
+  <p key={r.repo} data-silent={r.repo} className="mt-0 mb-3 rounded-lg bg-needs-bg px-4 py-3 text-[13px] text-needs break-words">
+    The shadow router has recorded nothing for {r.repo} since {readText(r.since)}, though workers have started. {r.error ? `Last error, ${readText(r.error_at)}: ${r.error}` : 'No error was recorded.'}
+  </p>
+));
+
 export function Stages({ read, url, none }) {
   const body = read?.body, rows = body?.items ?? [], latest = rows.filter((r) => r.latest), earlier = rows.filter((r) => !r.latest);
   return (
