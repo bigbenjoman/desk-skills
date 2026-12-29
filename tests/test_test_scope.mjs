@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { decide, runs, plansItself, parsePlan, leaveToCi, parseNameStatus, workspacePackages, sharedPackages, takesFiles, isConfig, uncoveredWorkspaces, packageManager, workspaceTestCmd } from '../desk/bin/test-scope.mjs';
+import { rowFilters, selected } from '../desk/bin/row-filter.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -75,7 +76,7 @@ const loose = (paths, opts) => uncoveredWorkspaces(decide(ch(...paths), { shared
 const webOnly = { relatedItems: [{ dir: 'apps/web', cmd: 'pnpm vitest related --run' }], fullItems: [{ dir: 'apps/web', cmd: 'pnpm test' }] };
 t('DS-495 AC1 two touched workspaces: the one no item covers is named, with its test script', loose(['apps/web/src/a.ts', 'apps/admin/src/b.ts'], webOnly), 'apps/admin:vitest run');
 t('DS-495 a workspace with no test script is named without one', loose(['packages/leaf/src/x.ts'], webOnly), 'packages/leaf:-');
-t('DS-495 a root item covers every workspace', loose(['apps/admin/src/b.ts'], { relatedItems: [], fullItems: [{ dir: '.', cmd: 'pnpm turbo run test' }] }), '');
+t('DS-495 a root item with no filter covers every workspace', loose(['apps/admin/src/b.ts'], { relatedItems: [], fullItems: [{ dir: '.', cmd: 'pnpm turbo run test' }] }), '');
 t('DS-495 a file outside every workspace is not a workspace', loose(['scripts/x.ts'], webOnly), '');
 t('DS-495 scope full: only Unit tests items cover', uncoveredWorkspaces(decide(ch('apps/admin/src/b.ts', 'pnpm-lock.yaml'), { shared }), pkgs, { relatedItems: [{ dir: 'apps/admin', cmd: 'pnpm vitest related --run' }], fullItems: webOnly.fullItems }).map((w) => w.dir).join(' '), 'apps/admin');
 t('DS-495 nothing changed names nothing', uncoveredWorkspaces(decide([], { shared }), pkgs, webOnly).length, 0);
@@ -205,6 +206,86 @@ t('DS-495 AC3 workspace-test: a failing test script exits 1 with its failed line
   === '1: pnpm run test --maxWorkers=3 in admin | FAIL apps/admin: pnpm run test --maxWorkers=3 (exit 1)', true);
 t('DS-495 workspace-test: no test script runs nothing', wsTest('apps/docs'), '2: desk-env workspace-test: apps/docs has no package.json test script');
 t('DS-495 workspace-test: a directory that is no workspace package runs nothing', wsTest('../mono.git').startsWith('2: desk-env workspace-test: ../mono.git is not a workspace package'), true);
+
+// ---- a root row's workspace filter --------------------------------------------------------------
+const fpkgs = [['apps/web', 'web'], ['apps/admin', '@acme/admin'], ['packages/ui', '@acme/ui'], ['packages/x/core', '@acme/core']].map(([dir, name]) => ({ dir, name, deps: [] }));
+const keeps = (cmd, scripts) => { const f = rowFilters(cmd, scripts); if (!f) return 'all'; const s = f.filters ? selected(f, fpkgs, 'root') : f; return s.kept ? [...s.kept].sort().join(' ') || 'none' : `unread ${s.unread}`; };
+for (const [cmd, want, scripts] of [
+  ['bun run --filter web test', 'apps/web'],
+  ['bun --filter=web test', 'apps/web'],
+  ["pnpm -F '@acme/*' test", 'apps/admin packages/ui packages/x/core'],
+  ['pnpm --filter ./packages/* run test', 'packages/ui'],
+  ['pnpm --filter {packages/ui} test', 'unread {packages/ui}'],
+  ['pnpm --filter {./packages/**} test', 'packages/ui packages/x/core'],
+  ['pnpm --filter admin test', 'apps/admin'],
+  ['turbo run test --filter=admin', 'unread admin'],
+  ['pnpm turbo run test --filter=web --filter=@acme/ui', 'apps/web packages/ui'],
+  ['npx turbo run test --filter "!@acme/*"', 'apps/web'],
+  ['turbo run test --filter=!./apps/admin --filter=./apps/*', 'apps/web'],
+  ['pnpm --filter !web --filter ./apps/* test', 'unread !web ./apps/*'],
+  ['pnpm --filter root test', '.'],
+  ['turbo run test --filter=web...', 'unread web...'],
+  ['turbo run test --filter=[HEAD^1]', 'unread [HEAD^1]'],
+  ['pnpm --filter-prod web test', 'unread --filter-prod'],
+  ["bun run --filter '*' test", 'unread *'],
+  ['turbo run test && pnpm --filter web lint', 'unread turbo run test && pnpm --filter web lint'],
+  ['turbo run test -- --filter=web', 'all'],
+  ['pnpm turbo run test', 'all'],
+  ['dotnet test --filter web', 'all'],
+  ['bun run test', 'apps/web', { test: 'turbo run test --filter=!@acme/*' }],
+  ['pnpm test --filter=web', 'apps/web', { test: 'turbo run test' }],
+  ['npm test -- --filter=web', 'apps/web', { test: 'turbo run test' }],
+  ['bun test', 'all', { test: 'turbo run test --filter=web' }],
+  ['pnpm test', 'all', { test: 'pnpm test' }],
+]) t(`DS-2095 what a filter keeps: ${cmd}`, keeps(cmd, scripts), want);
+
+// A repo whose root rows leave packages out: core has a test script, bare has none, and web, which the
+// rows cover, depends on lib through mid. Each case starts from the same commit.
+const filt = join(T, 'filt');
+const fg = (...a) => execFileSync('git', ['-C', filt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const fput = (p, body) => { mkdirSync(dirname(join(filt, p)), { recursive: true }); writeFileSync(join(filt, p), body); };
+execFileSync('git', ['init', '-q', '-b', 'main', filt]);
+fg('config', 'user.email', 't@example.com'); fg('config', 'user.name', 'T');
+fput('package.json', '{"name":"root","workspaces":["apps/*","packages/*"]}\n');
+fput('src/a.ts', '1\n');
+for (const [dir, body] of [['apps/web', { name: 'web', dependencies: { mid: '*' } }], ['packages/mid', { name: 'mid', dependencies: { lib: '*' } }], ['packages/lib', { name: 'lib', scripts: { test: 'vitest run' } }],
+  ['packages/core', { name: 'core', scripts: { test: 'vitest run' } }], ['packages/bare', { name: 'bare' }]]) { fput(`${dir}/package.json`, JSON.stringify(body)); fput(`${dir}/src/a.ts`, '1\n'); }
+fg('add', '.'); fg('commit', '-qm', 'base'); fg('update-ref', 'refs/remotes/origin/main', 'HEAD');
+const fcli = (cmd, rows, touch, ...flags) => {
+  fg('reset', '-q', '--hard'); fg('clean', '-qfd');
+  touch();
+  return spawnSync('node', [BIN, cmd, ...flags], { cwd: filt, encoding: 'utf8', env: { ...process.env, DESK_CONFIG: cfg(rows), DESK_MACHINE: join(T, 'none.md'), HOME: T, DESK_DEFAULT_BRANCH: '' } })
+    .stdout.replace(/\n+$/, '').split('\n').filter((l) => !/^(reason|changed|workspace)=/.test(l)).join(' | ');
+};
+const edit = (...dirs) => () => { for (const d of dirs) fput(`${d}/src/a.ts`, '2\n'); };
+const ROOT = 'bun run --filter web test';
+const testRow = `| Package manager | \`bun\` |\n| Unit tests | \`${ROOT}\` |\n`;
+const relRow = `${testRow}| Related tests | \`apps/web: bunx vitest related --run\` |\n`;
+const own = (d) => `.\tdesk-env workspace-test packages/${d}\t`;
+t('DS-2095 AC1+AC2 a change only in a left-out workspace runs its own script, not the root row', fcli('test-scope', testRow, edit('packages/core')), `scope=full | ${own('core')}`);
+t('DS-2095 AC1+AC2 the same with scope related', fcli('test-scope', relRow, edit('packages/core')), `scope=related | ${own('core')}`);
+t('DS-2095 AC1 a file deleted there does not bring the root row back', fcli('test-scope', relRow, () => rmSync(join(filt, 'packages/core/src/a.ts'))), `scope=full | ${own('core')}`);
+t('DS-2095 a file moved out of a covered workspace keeps the root row', fcli('test-scope', testRow, () => fg('mv', 'apps/web/src/a.ts', 'packages/core/src/b.ts')), `scope=full | .\t${ROOT}\t | ${own('core')}`);
+t('DS-2095 AC3 with no test script it is named UNCOVERED', fcli('test-scope', testRow, edit('packages/bare')).split('\t').slice(0, 2).join(' '), 'scope=full | UNCOVERED packages/bare (bare)');
+t('DS-2095 AC4 a change in both runs both', fcli('test-scope', testRow, edit('apps/web', 'packages/core')), `scope=full | .\t${ROOT}\t | ${own('core')}`);
+t('DS-2095 AC4 a root file and that workspace, scope related', fcli('test-scope', `${testRow}| Related tests | \`${ROOT}:related\` |\n`, edit('.', 'packages/core')), `scope=related | .\t${ROOT}:related\t | ${own('core')}`);
+t('DS-2095 a left-out package a covered one depends on, through another, keeps the root row too', fcli('test-scope', testRow, edit('packages/lib')), `scope=full | .\t${ROOT}\t | ${own('lib')}`);
+t('DS-2095 AC5 a root row with no filter is offered as before', fcli('test-scope', '| Unit tests | `bun run test` |\n', edit('packages/core')), 'scope=full | .\tbun run test\t');
+const unknown = (cmd, f, ws) => `UNKNOWN\t${cmd}\tits filter could not be read (${f}), so whether it covers ${ws} is unknown: the PR's Testing says so, and never says it covered them`;
+const ODD = 'turbo run test --filter=web...';
+t('DS-2095 AC7 a filter desk cannot read: the row runs, its coverage said to be unknown', fcli('test-scope', `| Unit tests | \`${ODD}\` |\n`, edit('packages/core')), `scope=full | .\t${ODD}\t | ${unknown(ODD, 'web...', 'packages/core')}`);
+t('DS-2095 AC7 no workspace changed, nothing is unknown', fcli('test-scope', `| Unit tests | \`${ODD}\` |\n`, edit('.')), `scope=full | .\t${ODD}\t`);
+
+const LINT = 'turbo run lint --filter=web';
+const lintRow = (cmd, rel = '') => `| Lint | \`${cmd}\` |\n${rel}`;
+const REL = '| Related lint | `apps/web: bunx eslint` |\n';
+const skip = (n, files) => `skipped=${n} (covered by no Lint item, or a kind its linter does not read: ${files})`;
+for (const [how, rows, flags, scoped] of [['Related lint unset', lintRow(LINT), [], 'full'], ['scope related', lintRow(LINT, REL), [], 'related'], ['--push', lintRow(LINT, REL), ['--push'], 'full']]) {
+  t(`DS-2095 AC6 ${how}: a change only in a left-out workspace is skipped, not linted by the root row`, fcli('lint-scope', rows, edit('packages/core'), ...flags), `scope=${scoped} | ${skip(1, 'packages/core/src/a.ts')}`);
+}
+t('DS-2095 AC6 a mixed change keeps the root row and names the file it leaves out', fcli('lint-scope', lintRow(LINT), edit('apps/web', 'packages/core')), `scope=full | ${skip(1, 'packages/core/src/a.ts')} | .\t${LINT}\t`);
+t('DS-2095 AC5 a root lint row with no filter runs as before', fcli('lint-scope', lintRow('turbo run lint'), edit('packages/core')), 'scope=full | skipped=0 | .\tturbo run lint\t');
+t('DS-2095 AC7 a lint filter desk cannot read', fcli('lint-scope', lintRow(`${LINT}...`), edit('packages/core')), `scope=full | skipped=0 | .\t${LINT}...\t | ${unknown(`${LINT}...`, 'web...', 'packages/core')}`);
 
 // ---- `desk-env mem status` ----------------------------------------------------------------------
 // A profile written while desk had a CI runner still holds its reservation row, which nothing reads.

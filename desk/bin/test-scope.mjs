@@ -63,7 +63,7 @@ const EXTGLOB = /[@!+*?]\(/;
 // One path segment of a glob as a RegExp: `*` any run, `?` one character, `[...]` a class, `[!...]`
 // and `[^...]` a negated one, and an unclosed `[` itself. Null for a form it cannot read: an extglob,
 // or a class the RegExp refuses (`[z-a]`).
-const segment = (s) => {
+export const segment = (s) => {
   if (EXTGLOB.test(s)) return null;
   let re = '';
   for (let i = 0; i < s.length; i++) {
@@ -149,15 +149,18 @@ export function sharedPackages(pkgs) {
 }
 
 const under = (path, dir) => dir === '.' || path === dir || path.startsWith(`${dir}/`);
+// Every path the changes touch, a deleted or renamed-away one included.
+export const touchedPaths = (changes) => [...new Set(changes.flatMap((c) => (c.from ? [c.path, c.from] : [c.path])))];
 
 // The decision. `changes` from parseNameStatus; `shared` from sharedPackages; `related` is whether
 // §4 Related tests is set to something other than none.
-// -> { scope: 'full' | 'related' | 'none', reason, files }
+// -> { scope: 'full' | 'related' | 'none', reason, files, touched: touchedPaths() }
 export function decide(changes, { shared = [], related = true } = {}) {
   const files = [...new Set(changes.map((c) => c.path))];
-  if (!changes.length) return { scope: 'none', reason: 'nothing changed against the base', files };
-  if (!related) return { scope: 'full', reason: '§4 Related tests is none or unset', files };
-  const full = (reason) => ({ scope: 'full', reason, files });
+  const touched = touchedPaths(changes);
+  if (!changes.length) return { scope: 'none', reason: 'nothing changed against the base', files, touched };
+  const full = (reason) => ({ scope: 'full', reason, files, touched });
+  if (!related) return full('§4 Related tests is none or unset');
   const lock = changes.find((c) => isLockfile(c.path) || (c.from && isLockfile(c.from)));
   if (lock) return full(`${lock.path} is a lockfile`);
   const gone = changes.find((c) => c.status === 'D' || c.status === 'R');
@@ -168,7 +171,7 @@ export function decide(changes, { shared = [], related = true } = {}) {
     const s = shared.find((p) => under(c.path, p.dir));
     if (s) return full(`${c.path} is in ${s.dir} (${s.name}), a shared package ${s.by.join(', ')} depend${s.by.length === 1 ? 's' : ''} on`);
   }
-  return { scope: 'related', reason: `${files.length} changed file(s): no lockfile, config, shared package, deletion or rename`, files };
+  return { scope: 'related', reason: `${files.length} changed file(s): no lockfile, config, shared package, deletion or rename`, files, touched };
 }
 
 // Vitest and Jest take the changed files as arguments (`vitest related`, `jest --findRelatedTests`);
@@ -201,20 +204,26 @@ export function leaveToCi(decision, plan) {
 // the Unit tests items there run in full when the directory has fewer Related tests items than
 // Unit tests items, since which suite lacks a related form cannot be told. A suite left out of
 // §4 Related tests is never skipped. With scope full-ci, the Unit tests items run the decision's `local`
-// suites, named as their arguments, or nothing where there are none.
+// suites, named as their arguments, or nothing where there are none. An item whose filter leaves a
+// workspace out (row-filter.mjs withReach) holds no file in it, and with scope full runs only where a
+// touched path is one it reaches.
 // -> [{ dir, cmd, files: [paths relative to dir] }]
 const depth = (dir) => (dir === '.' ? 0 : dir.split('/').length);
+export const holds = (item, path) => under(path, item.dir) && (item.covers?.(path) ?? true);
+export const wanted = (item, touched) => !item.reaches || touched.some(item.reaches);
+// The package holding `path` most closely, or null.
+export const holderOf = (pkgs, path) => pkgs.filter((p) => under(path, p.dir)).reduce((a, p) => (a && depth(a.dir) >= depth(p.dir) ? a : p), null);
 // The directory, among the items', that holds `path` most closely, and `path` relative to it.
-// -> { dir, rel } | null when no item's directory holds it
+// -> { dir, rel } | null when no item holds it
 export function nearestDir(items, path) {
-  const holders = items.filter((i) => under(path, i.dir));
+  const holders = items.filter((i) => holds(i, path));
   if (!holders.length) return null;
   const dir = holders.reduce((a, i) => (depth(i.dir) > depth(a) ? i.dir : a), holders[0].dir);
   return { dir, rel: dir === '.' ? path : path.slice(dir.length + 1) };
 }
 export function runs(decision, { relatedItems = [], fullItems = [] } = {}) {
   if (decision.scope === 'none') return [];
-  if (decision.scope === 'full') return fullItems.map((i) => ({ dir: i.dir, cmd: i.cmd, files: [] }));
+  if (decision.scope === 'full') return fullItems.filter((i) => wanted(i, decision.touched)).map((i) => ({ dir: i.dir, cmd: i.cmd, files: [] }));
   if (decision.scope === 'full-ci') return decision.local.length ? fullItems.map((i) => ({ dir: i.dir, cmd: i.cmd, files: decision.local })) : [];
   const related = new Map();
   const full = new Set();
@@ -222,8 +231,8 @@ export function runs(decision, { relatedItems = [], fullItems = [] } = {}) {
     const near = nearestDir([...relatedItems, ...fullItems], f);
     if (!near) continue;
     const { dir } = near;
-    const rel = relatedItems.filter((i) => i.dir === dir);
-    const unit = fullItems.filter((i) => i.dir === dir);
+    const rel = relatedItems.filter((i) => i.dir === dir && holds(i, f));
+    const unit = fullItems.filter((i) => i.dir === dir && holds(i, f));
     for (const i of rel) {
       if (!related.has(i)) related.set(i, []);
       related.get(i).push(near.rel);
@@ -237,18 +246,26 @@ export function runs(decision, { relatedItems = [], fullItems = [] } = {}) {
 }
 
 // The workspace packages (from workspacePackages) holding a changed file that no suite runs() picks
-// holds: with scope related, no §4 Related or Unit tests item's directory; with scope full, no Unit
-// tests item's. Each file counts toward the deepest package holding it. -> [{ dir, name, test }]
+// holds: with scope related, no §4 Related or Unit tests item; with scope full, no Unit tests item.
+// Each file counts toward the deepest package holding it. -> [{ dir, name, test }]
 export function uncoveredWorkspaces(decision, pkgs, { relatedItems = [], fullItems = [] } = {}) {
   if (decision.scope === 'none') return [];
   const items = decision.scope === 'full' ? fullItems : [...relatedItems, ...fullItems];
   const hit = new Set();
   for (const f of decision.files) {
-    const holders = pkgs.filter((p) => under(f, p.dir));
-    if (!holders.length || nearestDir(items, f)) continue;
-    hit.add(holders.reduce((a, p) => (depth(p.dir) > depth(a.dir) ? p : a)));
+    const holder = holderOf(pkgs, f);
+    if (holder && !nearestDir(items, f)) hit.add(holder);
   }
   return pkgs.filter((p) => hit.has(p)).map((p) => ({ dir: p.dir, name: p.name, test: p.test }));
+}
+
+// An UNKNOWN line per item that `ran` (runs()'s, or lintRuns' `runs`) whose filter withReach could not
+// read, naming the touched workspaces no other item holds more closely. -> [lines]
+export function unknownCoverage(ran, items, touched) {
+  return items.filter((i) => i.unread && ran.some((r) => r.dir === i.dir && r.cmd === i.cmd)).flatMap((i) => {
+    const dirs = new Set(touched.filter((p) => nearestDir(items, p).dir === i.dir).map(i.workspaceOf).filter(Boolean));
+    return dirs.size ? [`UNKNOWN\t${i.cmd}\tits filter could not be read (${i.unread}), so whether it covers ${[...dirs].join(', ')} is unknown: the PR's Testing says so, and never says it covered them`] : [];
+  });
 }
 
 // The package manager that runs a workspace's test script: §4 Package manager's first word where it
