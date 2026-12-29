@@ -741,6 +741,20 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   t('AC2 so its brief quotes the search and every place', feedbackTexts(resent(lastTry)).every((b) => b.includes(`- AC1, searched with: ${LIST.search}`) && b.includes(`  - ${LIST.places[1]}`)), true);
   t('AC3 with none kept its worker reads that reviewer\'s gaps and lists the places first', JSON.stringify([undefined, {}, { ...lastTry, kind: 'review' }, { ...lastTry, pr: 701 }].map((x) => feedbackTexts(resent(x)).map((b) => READ_FIRST.test(b) && b.includes("read them first in agent-pullbot's newest review on the PR")))), JSON.stringify(Array(4).fill([true, true])));
   t('AC3 the reviewer is the one the finding names where the last try names none', JSON.stringify(resent(null, { external: null }).gap_lists), JSON.stringify([{ unread: true, from: "agent-pullbot's newest review" }]));
+  // The last try was of another kind and the reason quotes the body bare: its reviewer is named before the dash.
+  const bareWhy = feedbackFix(tk({ fix_tries: [1, 2].map((n) => ({ try: n, head: `${n}`.repeat(40), kind: 'checks' })) }), { pr: 702, head: HEAD, decision: null, threads: [{ id: null, text: "agent-pullbot's review body: One criterion is unmet", body: true, whole: true }], external: { login: 'agent-pullbot', check: EXT_CHECK } }).why;
+  const bareText = bareWhy.split(' — ')[1];
+  t('AC3 and the one the stuck reason names where the finding is the body\'s bare quote', `${bareText.startsWith('"')} ${JSON.stringify(personFeedbackFix(tk({ stuck: { why: bareWhy }, fix: { pr: 702, kind: 'checks', finished: 'x' } }), { pr: 702, head: HEAD, threads: [{ id: null, text: bareText, body: true, whole: true }], places: heldOn(null) }).gap_lists)}`, `true ${JSON.stringify([{ unread: true, from: "agent-pullbot's newest review" }])}`);
+  // An untagged gap whose recommendation needs a route §3 denies workers is the person's too.
+  const RUN = 'AC2: "the E2E workflow runs its tests" — only a run can show it. Recommended: dispatch the E2E workflow on the branch';
+  const besideRun = withList([LIST, { ...LIST, gap: 'AC2' }], personBody(2, `- ${EVERY}`, `- ${RUN}`));
+  const noRuns = { workerMay: (row) => row !== 'worker-workflow-dispatch' };
+  const splitOf = (f) => [f?.gap_lists?.map((x) => x.texts), f?.person_gaps ?? null];
+  const runLeft = [[[EVERY]], [`PERSON'S CALL · ${RUN}`]];
+  t('a gap needing a route §3 denies workers is left out of a feedback try, an outside reviewer\'s, a gate\'s or the person\'s own',
+    JSON.stringify([extOn(besideRun, noRuns), FIX_TRIES_MOD.reviewerFeedback(tk(), { pr: 702, head: HEAD, check: 'Review gate', review: { login: 'bot', body: besideRun }, places: noRuns }).fix, again({ ...heldOn(besideRun), by: 'agent-pullbot', ...noRuns })].map(splitOf)), JSON.stringify([runLeft, runLeft, runLeft]));
+  t('and out of a quoted verdict\'s lists', JSON.stringify(FIX_TRIES_MOD.quoteVerdicts(beside('review'), gateOf(besideRun), null, noRuns).fix.gate_verdicts[0].gap_lists.map((x) => x.texts)), JSON.stringify([[EVERY]]));
+  t('with the route granted it is the worker\'s', JSON.stringify(splitOf(extOn(besideRun, { workerMay: () => true }))), JSON.stringify([[[EVERY], [RUN]], null]));
   t('AC5 and its task asks for a report on each place', [lastTry, undefined].map((x) => fixTask(tk({ fix: resent(x) })).includes('said=<for each place of each gap, fixed, or why it does not apply>.')).join(), 'true,true');
   const ownLast = resent(asBody({ own: true, places: true }), { external: null, places: heldOn(withList([{ ...LIST, places: ['src/new.mjs:2'] }])) });
   t('AC2 a finding of desk\'s own review takes the places of that review as it stands', JSON.stringify(ownLast.gap_lists.map((x) => x.places)), '[["src/new.mjs:2"]]');

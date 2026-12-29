@@ -5,7 +5,7 @@
 // names what it found and offers a worker to fix it, never another review; still off the head, it names
 // both commits.
 import { onUnlessOff } from './config-schema.mjs';
-import { repoConfigValue, repoConfigValues, repoDirs, repoGateReviewers, repoVerdictLogins } from './desk-env.mjs';
+import { repoConfigValue, repoConfigValues, repoDirs, repoGateReviewers, repoPermission, repoVerdictLogins } from './desk-env.mjs';
 import { ghRepoOf } from './desk-q-model.mjs';
 import { draftHoldNow, holdCmd, overWords, refOf } from './draft-hold.mjs';
 import { UNFETCHED, acceptedGaps, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
@@ -45,13 +45,13 @@ export function draftReviewOf(r, t, reads) {
 
 // The places a fix on ticket t's PR takes its gap lists from (gap-places.mjs gapPlacesAt), from `v`, the PR
 // as GitHub has it now with its base and reviews (null unread), and `accepted`, the gaps the person
-// accepted there, where `v` holds its comments. null where config §3b "Review: gap place lists" is off.
+// accepted there, where `v` holds its comments, and `workerMay` the repo's §3 grants. null where config §3b "Review: gap place lists" is off.
 export function gapPlacesOf(r, t, v) {
   if (!onUnlessOff(repoConfigValue(r.slug, 'gap-places'))) return null;
   const logins = repoVerdictLogins(r.slug);
   const carry = ticketCarryIn(repoDirs(r.slug).root, t, v, () => repoLevers(r.slug));
   const gates = gateRows((id) => repoConfigValues(r.slug, id), () => repoGateReviewers(r.slug));
-  return { ...gapPlacesAt(t, v, { logins, carry, gates }), accepted: acceptedGaps(t, v, { logins }) };
+  return { ...gapPlacesAt(t, v, { logins, carry, gates }), accepted: acceptedGaps(t, v, { logins }), workerMay: (row) => repoPermission(r.slug, row) === 'yes' };
 }
 
 // A review's own page on GitHub, which the mirror's copy of it holds, or its PR's where that could not be read.

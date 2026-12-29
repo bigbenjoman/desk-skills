@@ -717,7 +717,8 @@ function* gateReviewCall(t, p, s, fb, reads, of, gate, review) {
 }
 // Whether a verdict quoted beside a try (quoteVerdicts), or as one (bodyFix, externalTry), goes with its gaps'
 // places: only under §3 autopilot-judgement are those gaps the worker's to close.
-const placesOn = (s) => !!s.gapPlaces && s.judgement === 'yes';
+// -> { workerMay }, the §3 grants that say which of them still are not, or null.
+const placesOn = (s) => (s.gapPlaces && s.judgement === 'yes' ? { workerMay: s.workerMay } : null);
 // Whether a review's verdict leaves more than requirement gaps: a finding or a deferral.
 const leavesWork = ({ verdict: v }) => ['p0', 'p1', 'p2', 'deferred'].some((k) => Number(v?.[k]) > 0);
 // The try for what `review` leaves that reviewFix read nothing to send for (a deferral, or a finding or gap in

@@ -30,7 +30,7 @@ import {
   startCloud,
   writerId,
 } from '../cloud-worker.mjs';
-import { onUnlessOff } from '../config-schema.mjs';
+import { onUnlessOff, rowOrUnset } from '../config-schema.mjs';
 import {
   canonicalUrl,
   claudeDesignLinks,
@@ -346,7 +346,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, desk: desk.commit, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs, usage: readUsageKey()?.installer ?? null, cause: causeLines(ctx, t) })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
       desk: desk.commit, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, designs, designDir, usage: readUsageKey()?.installer ?? null });
-  const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
+  const mode = cloudStartMode(rowOrUnset(() => E.configValue('cloud-auto-mode')));
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs): no init event of a
   // cloud session reaches this computer, so the model it ran on is unobserved.
   const launch = launchAttempt(STATE, t, { kind: f ? 'fix' : handoff ? 'resumed' : 'fresh', path: 'cloud', configured: '', drawn: '', effective: UNOBSERVED });
