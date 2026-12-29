@@ -12,11 +12,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { callLogin } from './call-login.mjs';
 import { loginOf } from './claude-logins.mjs';
+import { credentialPaths, envFileRows } from './credential-paths.mjs';
 import { startHeadless } from './decider.mjs';
 import { batchPaths } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { READ_COMMANDS, ROOTS_ENV } from './follow-read.mjs';
-import { SCRATCH_ENV, boxFault, boxHere, clearScratch, makeScratch } from './follow-scratch.mjs';
+import { SCRATCH_ENV, boxFault, boxHere, boxReads, clearScratch, makeScratch } from './follow-scratch.mjs';
 import { FOLLOW_RESULT_MARK, FOLLOW_SESSION_MS, followRead, runSteps, searchDirs } from './follow-steps.mjs';
 import { FOLLOW_OPENING, FOLLOW_STATE } from './prompt-openings.mjs';
 import { runPs } from './ps-rows.mjs';
@@ -24,7 +25,7 @@ import { runPs } from './ps-rows.mjs';
 const SESSION_EFFORT = 'medium';
 
 // Whether a repo whose config §3 autopilot-workers reads `perm` has its marked steps run by a session here.
-export const sessionsOn = (perm, platform = process.platform) => perm === 'yes' && boxHere(platform);
+export const sessionsOn = (perm, here = boxHere) => perm === 'yes' && here();
 
 const leaseFile = (repoState) => join(repoState, 'follow-session.json');
 // The session running in the repo whose state folder is `repoState`, { id, pid, key }, or null. A process
@@ -62,7 +63,7 @@ export function sessionPrompt({ slug, repo, t, step, bin, root, dirs, main }) {
     '',
     'What you may use:',
     `- Write and Edit, for files in the scratch folder.`,
-    `- \`${run}\` in Bash, one command a call, for a bash script you wrote there. It is the only way to run anything. It runs in a sandbox: writes land only in the scratch folder, it can signal only what the same script started, and it has no network, localhost included. HOME, TMPDIR and desk's lock folder are in the scratch folder. Everything it started is stopped when it ends, so start, watch and stop a thing in one script. It may run 10 minutes: give Bash a \`timeout\` of 600000.`,
+    `- \`${run}\` in Bash, one command a call, for a bash script you wrote there. It is the only way to run anything. It runs in a sandbox: writes land only in the scratch folder, it can signal only what the same script started, and it has no network, localhost included. Of the real home folder it reads only the folders below, and no env file or sign-in. \`ps\` takes only -a, -x, -A, -e, -w, -p and -o with plain columns. HOME, TMPDIR and desk's lock folder are in the scratch folder. Everything it started is stopped when it ends, so start, watch and stop a thing in one script. It may run 10 minutes: give Bash a \`timeout\` of 600000.`,
     `- Read, for ${FOLLOW_STATE}${dirs.join(', ')}`,
     `- \`${followRead(bin)} <cmd> <args>\` in Bash to search or read files, where <cmd> is ${READ_COMMANDS.map((c) => `\`${c}\``).join(', ')}, on paths under ${searchDirs([root, ...dirs], main).join(', ')}.`,
     '',
@@ -92,10 +93,13 @@ export function startSession({ state, repoState, slug, repo, bin, t, step, dirs,
     const root = makeScratch({ state, id, slug, config });
     let run = null;
     try {
-      const why = fault(root);
-      if (why) return { wait: why };
       const read = dirs.filter((d) => existsSync(d));
-      const runEnv = { ...env, [SCRATCH_ENV]: root, [ROOTS_ENV]: JSON.stringify({ roots: searchDirs([root, ...read], main), creds }) };
+      const roots = searchDirs([root, ...read], main);
+      // A login folder's extra logins (`*`) are in the home folder, which the box keeps unread anyway.
+      const secrets = [...credentialPaths().filter((p) => !p.includes('*')), ...(creds ? [creds] : []), ...envFileRows().map((f) => join(main, f))];
+      const why = fault(root, boxReads({ roots, secrets }));
+      if (why) return { wait: why };
+      const runEnv = { ...env, [SCRATCH_ENV]: root, [ROOTS_ENV]: JSON.stringify({ roots, creds, secrets }) };
       delete runEnv.RIPGREP_CONFIG_PATH;
       run = startHeadless({ state, kind: 'follow', id, effort: SESSION_EFFORT, addDirs: [], cwd: root, env: runEnv, claude, now,
         settings: sessionSettings({ bin, root, dirs: read, creds }), prompt: sessionPrompt({ slug, repo, t, step, bin, root, dirs: read, main }) });

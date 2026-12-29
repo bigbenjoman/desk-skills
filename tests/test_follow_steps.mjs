@@ -510,7 +510,13 @@ t('the timeout is a quarter of an hour', FOLLOW_TIMEOUT_MS, 15 * 60 * 1000);
   const srun = (mins) => ({ ...run(new Date(NOW - mins * 60_000).toISOString()), session: true, steps: [{ step: SESSION.step }] });
   t('DS-2030 a session has 45 minutes, a checker its quarter hour', j([40, 46].map((m) => decideFollowSteps(s([tk('A', { follow_run: srun(m) })], { alive: ['A'] })).map((a) => a.type))), '[[],["stop"]]');
   t('DS-2030 needs-you waits on a running session for as long', j([followRunning({ follow_run: srun(40) }, NOW), followRunning({ follow_run: srun(46) }, NOW)]), '[true,false]');
-  t('DS-2030 a step waits a day for a free slot before it is the person\'s', j([23, 24].map((h) => followWaited(tk('A'), SESSION, NOW - h * 60 * 60 * 1000, NOW))), '[false,true]');
+  t('DS-2030 a step waits a day for a free slot before it is the person\'s', j([23, 24].map((h) => followWaited(tk('A'), SESSION, NOW - h * 60 * 60 * 1000, NOW, 'session'))), '[false,true]');
+  {
+    const plain = { ...SESSION, step: CI.step };
+    const pending = tk('A', { follow_on: [plain], follow_checks: [{ ...plain, pr: 7, result: 'pending', at: new Date(NOW - 1000).toISOString() }] });
+    t('DS-2030 AC8 where no session may run, a marked step a checker reads waits as a checker\'s does and keeps the batch awake',
+      j([followWaited(tk('A'), plain, NOW - FOLLOW_WAIT_MS, NOW, kindOf({ step: CI.step }, { sessions: false })), followAwaits(s([pending], { sessions: false }))]), '[true,true]');
+  }
 
   const read = (x) => {
     const p = join(T, 'session.json');

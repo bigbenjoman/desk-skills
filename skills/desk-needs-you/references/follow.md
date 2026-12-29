@@ -35,6 +35,11 @@ other step. Each checker step is an item of its own (`follow:<KEY>:checked:<id>`
 is a step that waits a set time after the merge (`follow:<KEY>:later:<id>`), so `done` on one item never
 settles a step another holds.
 
+A step its worker marked as needing a desk session is run by one desk session on throwaway copies, where
+the computer has a sandbox for it, and is listed the same way when it failed or could not be checked twice,
+or found no free worker slot within a day. One whose `Check:` says a desk session changed nothing would touch
+live work: it is the user's, never yours to run.
+
 Before you start running steps, take the item on, so desk-q shows it as `checking (<session>)` and
 leaves it out of the user's count meanwhile: `node ~/.claude/desk/bin/needs-you.mjs claim <repo>
 <item> --by <your session id>`. The claim ends with `done`, or once your session has been idle past

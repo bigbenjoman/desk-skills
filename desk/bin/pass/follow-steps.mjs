@@ -65,5 +65,5 @@ export function decideFollowSteps(s) {
 // comes back to it. A step not due yet, or one short of the runs it asks for until its next check, does
 // not: the supervisor wakes an idle batch once it is (followDueSince).
 export const followAwaits = (s) => Object.values(s.tickets).some((t) => t.follow_run || owedOf(s, t).length
-  || (ready(s, t) && t.follow_on.some((x) => followKind(x, s.labels) === 'runnable' && checkOf(t, x)?.result === 'pending' && !shortOfRuns(checkOf(t, x))
+  || (ready(s, t) && t.follow_on.some((x) => followKind(x, s.labels, { sessions: !!s.sessions }) === 'runnable' && checkOf(t, x)?.result === 'pending' && !shortOfRuns(checkOf(t, x))
     && followDue(x, s.out.get(t.key), s.now) && followRetrying(t, x, s.out.get(t.key), s.now))));

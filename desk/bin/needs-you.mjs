@@ -1748,11 +1748,11 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
     const found = settled(c) || broken(c), hold = found ? null : FW.followHold(t, s, out, now), due = followDue(s, out, now);
     if (!found && (!due || hold?.waiting)) { later.push({ s, due: due ? null : followDueAt(s, out), on: hold?.on }); continue; }
-    const waited = followWaited(t, s, out, now);
+    const kind = followKind(s, labels, { sessions });
+    const waited = followWaited(t, s, out, now, kind);
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
     // A step a checker ran stays its own, whatever the labels read now.
-    const kind = followKind(s, labels, { sessions });
     const checked = found || (!hold && ['runnable', 'session'].includes(kind));
     const runnable = checked && !found;
     if (runnable && (running || !waited)) continue;

@@ -362,12 +362,12 @@ export const shortOfRuns = (c) => c?.result === 'pending' && !!c.runs;
 // stays broken: pending would put it back on the short retries, long over, and it would read as never
 // checked. So does one short of the runs it asks for, where the re-check does not count them.
 const standsOver = (was, c) => c.result === 'pending' && (broken(was) || (shortOfRuns(was) && !c.runs));
-// How long desk keeps checking step `s`, whose record is `c` (or null).
-const waitOf = (c, s) => (s?.session ? FOLLOW_SESSION_WAIT_MS : shortOfRuns(c) ? FOLLOW_RUNS_WAIT_MS : FOLLOW_WAIT_MS);
+// How long desk keeps checking a step whose record is `c` (or null), a desk session's or a checker's.
+const waitOf = (c, session) => (session ? FOLLOW_SESSION_WAIT_MS : shortOfRuns(c) ? FOLLOW_RUNS_WAIT_MS : FOLLOW_WAIT_MS);
 // Whether step `s` of ticket `t`, not settled yet, is still checked again at `now`: waitOf its record has
 // not passed since it fell due, its code having gone out at `out` (ms) and any condition it waits on
-// having held (follow-waits.mjs metAt).
-export const followRetrying = (t, s, out, now = Date.now()) => now - followDueAt(s, out, metAt(t, s)) < waitOf(checkOf(t, s), s);
+// having held (follow-waits.mjs metAt). `kind` is its followKind here.
+export const followRetrying = (t, s, out, now = Date.now(), kind = 'runnable') => now - followDueAt(s, out, metAt(t, s)) < waitOf(checkOf(t, s), kind === 'session');
 // The steps of `t` a checker, or with `sessions` a desk session, owes a run, its code having gone out at `out` (ms): runnable, due
 // (followDueAt), waiting on no condition (follow-waits.mjs followHold), and none recorded yet, or found
 // pending at least FOLLOW_RETRY_MS (short of runs, FOLLOW_BROKEN_RETRY_MS) before `now` while
@@ -375,12 +375,13 @@ export const followRetrying = (t, s, out, now = Date.now()) => now - followDueAt
 // next pass runs it again, once).
 export const owedSteps = (t, labels, { now = Date.now(), out, sessions = false }) => (Array.isArray(t?.follow_on) ? t.follow_on : [])
   .filter((s) => {
-    if (!['runnable', 'session'].includes(followKind(s, labels, { sessions })) || !followDue(s, out, now) || followHold(t, s, out, now)) return false;
+    const kind = followKind(s, labels, { sessions });
+    if (!['runnable', 'session'].includes(kind) || !followDue(s, out, now) || followHold(t, s, out, now)) return false;
     const c = checkOf(t, s);
     if (broken(c)) return now - Date.parse(c.at) >= FOLLOW_BROKEN_RETRY_MS;
     if (unchecked(c)) return !c.retried;
     if (noVerdict(c)) return true;
-    return !c || (followRetrying(t, s, out, now) && !settled(c) && now - Date.parse(c.at) >= (shortOfRuns(c) ? FOLLOW_BROKEN_RETRY_MS : FOLLOW_RETRY_MS));
+    return !c || (followRetrying(t, s, out, now, kind) && !settled(c) && now - Date.parse(c.at) >= (shortOfRuns(c) ? FOLLOW_BROKEN_RETRY_MS : FOLLOW_RETRY_MS));
   });
 
 // How long checker or session `run` may go before it is stopped, and what it is called.
@@ -391,10 +392,11 @@ export const runName = (run) => (run?.session ? 'desk session' : 'follow-step ch
 export const followRunning = (t, now = Date.now()) => !!t.follow_run
   && now - Date.parse(t.follow_run.started) < followLimit(t.follow_run) + (t.follow_run.report ? FOLLOW_REPORT_MS : 0);
 // Whether desk has had its time (waitOf) to check ticket `t`'s step `s`: since it fell due, any condition
-// it waits on having held, or since a run that could not check it, which is owed another.
-export const followWaited = (t, s, out, now = Date.now()) => {
+// it waits on having held, or since a run that could not check it, which is owed another. `kind` is its
+// followKind here.
+export const followWaited = (t, s, out, now = Date.now(), kind = 'runnable') => {
   const c = checkOf(t, s);
-  return now - Math.max(followDueAt(s, out, metAt(t, s)), unchecked(c) ? Date.parse(c.at) || 0 : 0) >= waitOf(c, s);
+  return now - Math.max(followDueAt(s, out, metAt(t, s)), unchecked(c) ? Date.parse(c.at) || 0 : 0) >= waitOf(c, kind === 'session');
 };
 
 // ---- a desk report a step names -------------------------------------------------------------------

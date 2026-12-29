@@ -435,7 +435,7 @@ check "DS-2024 AC5 a report past 60 minutes is stopped, and its step not checked
   'fs_wait "! ps -p $fs9 >/dev/null 2>&1" && [ "$(field FS-9 follow_run)" = null ] && field FS-9 follow_checks | jq -r ".[0] | .result + \" \" + .found" | grep -qx "unchecked phase0-report --days 7 was stopped after 61 minutes, unfinished"'
 q set FS-9 follow_on_done=2026-11-20T10:00:00Z
 # DS-2030: a step marked as needing a desk session gets one, one at a time, where the sandbox its scripts
-# run in is (macOS, not already inside one); elsewhere, and where §3 autopilot-workers is not yes, none.
+# run in is (macOS's, not already inside one, or bwrap where it may run); elsewhere, and where §3 autopilot-workers is not yes, none.
 SESSION_STEP='{"step":"stop a running worker and check the next pass resumes it","row":null,"session":true}'
 fs_ended FS-10; fs_pass
 fs_merged FS-11 811 "follow_on=[$SESSION_STEP]"
@@ -445,7 +445,7 @@ out=$(DESK_CONFIG="$T/config-fs-no.md" node "$B/pass.mjs" 2>&1)
 check "DS-2030 AC8 no desk session starts where §3 autopilot-workers is not yes" \
   'grep -q "^| .autopilot-workers. .*| .no. |$" "$T/config-fs-no.md" && [ "$(field FS-11 follow_run)" = null ] && ! echo "$out" | grep -qF "a desk session started"'
 fs_pass
-if [ "$(uname)" = Darwin ] && sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then
+if case "$(uname)" in Darwin) sandbox-exec -p '(version 1)(allow default)' /usr/bin/true;; *) bwrap --ro-bind / / --unshare-pid --unshare-net --unshare-ipc --dev /dev --proc /proc /usr/bin/true;; esac 2>/dev/null; then
   check "DS-2030 AC1 AC6 the pass starts one desk session, and none for a second ticket" \
     '[ "$(field FS-11 follow_run.session)" = true ] && [ "$(field FS-12 follow_run)" = null ] && echo "$out" | grep -qF "FS-11 follow steps: a desk session started" && [ -d "$DESK_AUTOPILOT_STATE/follow-scratch" ]'
   fs_ended FS-11; fs_pass
