@@ -11,6 +11,8 @@
 // Desk's terms are lane letters, config §3 grant ids, stage numbers, AC numbers, requeue, the spine
 // check and § row references. Text in backticks is a command or a path, and is never reworded.
 import { PERMISSION_KEYS } from './config-schema.mjs';
+import { INSTALL_ID, packagesText } from './dep-install.mjs';
+import { hostActionPark } from './host-actions.mjs';
 
 // ---- the not-reached tail
 // A park's clauses: each ends at . ? ! ; followed by a space, or at a line break, so a command's own dots
@@ -245,11 +247,17 @@ export function plainTerms(text) {
     .map((part, i) => (i % 2 ? part : proseTerms(part))).join('').trim();
 }
 
+// A request for desk to add packages (dep-install.mjs), its JSON as the packages it names.
+function installWords(question) {
+  const p = hostActionPark(question);
+  return p?.handler === INSTALL_ID && !p.error ? p.rest.replace(`host action ${INSTALL_ID}`, () => `its worker asks desk to add ${packagesText(p.params)}`) : String(question ?? '');
+}
+
 // Code spans are set aside while the tail is cut, so a command's own ". " or "(remaining steps: …)"
 // is never taken for the park's.
 export function parkWords(question) {
   const spans = [];
-  const masked = String(question ?? '').replace(/\s+/g, ' ').trim().replace(/`[^`]*`/g, (m) => `\u0000${spans.push(m) - 1}\u0000`);
+  const masked = installWords(question).replace(/\s+/g, ' ').trim().replace(/`[^`]*`/g, (m) => `\u0000${spans.push(m) - 1}\u0000`);
   const kept = parkClauses(masked).filter((c) => !listTail(c)).map(cutInner).join(' ');
   return plainTerms(kept.replace(/\u0000(\d+)\u0000/g, (m, i) => spans[Number(i)]));
 }

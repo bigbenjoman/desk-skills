@@ -63,6 +63,7 @@ export const COMMANDS = Object.freeze({
   'copy-env.sh': { '': W },
   'cost-cache.mjs': { refresh: R, show: R },
   'decisions.mjs': { log: W, check: W },
+  'dep-install.mjs': { add: W },
   'dependabot.mjs': { untended: R, list: R, admits: R, tap: W, drop: W },
   'desk-app.mjs': { install: W, 'install-ui': W, uninstall: W },
   'desk-app-check.mjs': { '': R },
@@ -133,6 +134,8 @@ export const COMMANDS = Object.freeze({
   'fix-try-inventory.mjs': { '': R },
   'fix-try-replay.mjs': { '': R },
   'follow-read.mjs': { rg: R, grep: R, find: R, ls: R, cat: R, head: R, tail: R, wc: R, jq: R },
+  // Runs a session's script boxed in its throwaway folder, the only place the script can write.
+  'follow-scratch.mjs': { '': R },
   'follow-tools.mjs': { probe: R },
   'gate-report.mjs': { '': R },
   'gate.mjs': {
@@ -459,6 +462,7 @@ export const INTERNAL = Object.freeze({
   'copy-env.sh': "worktree setup copies a checkout's env files",
   'decisions.mjs log': 'workers and skills log a call they took',
   'decisions.mjs check': 'workers and skills log a step they checked',
+  'dep-install.mjs add': 'the pass adds the packages the person approved to a ticket branch',
   'dependabot.mjs tap': "the merge driver raises a Dependabot PR's ask",
   'dependabot.mjs drop': "the merge driver drops a Dependabot PR's ask",
   'desk-app.mjs install': 'install.sh builds Desk.app',
