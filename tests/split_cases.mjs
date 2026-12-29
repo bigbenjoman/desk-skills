@@ -121,6 +121,10 @@ export const SPLITS = [
       ['DS-1250', 'exits non-zero. Like the queue\'s watch, each is one plain', 1], // it polls only while the mirror is down
       ['DS-1856', 'no `--model` is passed and every worker runs on the session default', 1], // every worker's model is named, and a capped one falls through to the next
       ['DS-1679', 'capped at §3b\'s test cap), each under its lock. Its result', 1], // the base's lint is Related lint where it can be, and waits for memory
+      // a PR put to the person comes with the merge command that refuses until Codex has read its head
+      ['DS-2107', 'everything its batch merged into <base>. Merging it is the person\'s call."`', 1],
+      ['DS-2107', '(the pass lists it as `READY TO MERGE`): the cost of holding PRs open', 1],
+      ['DS-2107', 'PR link and its head SHA, and it stays there until', 1],
     ],
   },
   {
