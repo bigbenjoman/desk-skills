@@ -62,10 +62,16 @@ const pkgOf = ({ cwd = process.cwd(), scripts = null, workspaces = null, pkg = n
   ?? { cwd: resolve(cwd), scripts: scripts ?? readScripts(cwd), workspaces, root: existsSync(join(cwd, 'pnpm-workspace.yaml')), get yarn() { return yarnOf(cwd); } };
 // A package whose directory and scripts are not known.
 const NO_PKG = { cwd: null, scripts: {}, workspaces: null, root: false, yarn: null, away: true };
+// The same on another filesystem, where no directory a command names is one here either.
+const REMOTE_PKG = { ...NO_PKG, remote: true };
+// Commands that run the one they are given in a container or on another machine.
+const REMOTE = new Set(['colima', 'ddev', 'devcontainer', 'docker', 'docker-compose', 'fly', 'flyctl', 'heroku', 'k3s', 'kubectl', 'lando', 'limactl', 'minikube', 'multipass', 'nerdctl', 'oc', 'podman', 'podman-compose', 'sail', 'ssh', 'vagrant', 'wsl']);
+const isRemote = (ws) => ws.some((x) => REMOTE.has(plainName(x)));
 // Another package of `pkg`'s workspace, picked by name: its scripts are not looked up. `from` is `pkg`.
 const away = (pkg) => ({ ...pkg, scripts: {}, away: true, from: pkg });
 // The package in the directory `dir`, as a command run in `pkg` names it.
 function inDir(pkg, dir) {
+  if (pkg.remote) return pkg;
   const d = dir.replace(/^(['"])(.*)\1$/, '$2');
   if (!d || /^[-~]|[$*?`\\'"]/.test(d) || (pkg.away && !isAbsolute(d))) return NO_PKG;
   const cwd = resolve(pkg.cwd ?? '/', d);
@@ -201,7 +207,8 @@ const RUNS_SCRIPTS = new Set(['m', 'multi', 'recursive', 'run', 'run-script', 's
 // wrapper's own flags, or, for any other command, from the first package manager, one-off runner,
 // cross-env or `turbo … run` that is not a flag's value. A package script, and what a package manager runs
 // in a package it picks by name, is no wrapper unless WRAPPERS names it. `loose` is whether a `--` in that
-// command may not arrive, as the wrapper, npm or yarn 1 may take it; `pkg` is the package it runs in.
+// command may not arrive, as the wrapper, npm or yarn 1 may take it; `pkg` is the package it runs in,
+// which is not known behind a container or another machine (REMOTE).
 function wrapAt(ws, pkg) {
   const w = pastSetup(ws);
   const pm = basename(w[0] ?? '');
@@ -234,18 +241,24 @@ function wrapAt(ws, pkg) {
   loose ||= takes && (w.includes('workspace') || !w.slice(0, i).includes('--'));
   const dir = flagValue(w.slice(i + 1, k), WRAPPER_DIR);
   if (!w[k] || w.slice(0, k).some((x) => COMPOUND.test(x)) || w.slice(i, k).some((x, n) => TAKES_WORDS.has(plainName(x)) && !(n && w[i + n - 1].startsWith('-')))) return null;
-  return { at: ws.length - w.length + k, loose, pkg: dir === null ? bin.pkg : inDir(bin.pkg, dir) };
+  // A known wrapper's own words are flags and their values, which name no other command.
+  const from = !values && isRemote(w.slice(i, k)) ? REMOTE_PKG : bin.pkg;
+  return { at: ws.length - w.length + k, loose, pkg: dir === null ? from : inDir(from, dir) };
 }
 
 // The last command of a line, the one that words added to the line's end reach.
 const lastOf = (s) => s.split(/&&|\|\||[;|]/).pop();
 // That command of a line run in `pkg`, and the package it runs in once each `cd` before it is done:
-// { ws, pkg }. One in a subshell of its own (`(cd web && tsc) && …`) moves nothing after it.
+// { ws, pkg }. One in a subshell of its own (`(cd web && tsc) && …`) moves nothing after it. A last command
+// inside a string given to a container or another machine (`docker exec web sh -c 'tsc && …'`) runs there.
 function lastIn(line, pkg) {
   const last = lastOf(line);
+  const head = line.slice(0, line.length - last.length); // cut-ok: splits a command at its last operator
+  const [closed] = /^(?:[^'"]|'[^']*'|"[^"]*")*/.exec(head);
+  if (closed.length < head.length && isRemote(words(lastOf(closed)))) return { ws: words(last), pkg: REMOTE_PKG };
   let [at, was] = [pkg, NO_PKG];
   const stack = [];
-  for (const part of line.slice(0, line.length - last.length).replace(/\([^()]*\)/g, ' ').split(/[;&|]+/)) {
+  for (const part of head.replace(/\([^()]*\)/g, ' ').split(/[;&|]+/)) {
     const [cmd, ...args] = words(part);
     const [dir, ...more] = args.filter((x) => !/^-[-LP]$/.test(x));
     let to = at;

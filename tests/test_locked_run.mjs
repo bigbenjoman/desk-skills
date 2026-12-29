@@ -188,7 +188,8 @@ t('DS-2099 AC2 a later yarn, by packageManager over yarn.lock or by yarn.lock al
 // is that of `frontend`, a workspace of its own; `apps/web`, a package of the root's, runs Vitest.
 const MOVE = scratch('locked-run-move-');
 const ROOT = { test: 'turbo run test', 'test:web': 'cd apps/web && pnpm test', 'test:front': 'cd frontend && pnpm test', 'test:flag': 'pnpm -C apps/web test', 'test:back': 'cd apps/web && tsc && cd ../.. && pnpm test', 'test:sub': '(cd apps/web && tsc) && pnpm test',
-  'test:pop': 'pushd apps/web && tsc && popd && pnpm test', 'test:var': 'cd $WEB && pnpm test', 'test:turbo': 'cd apps/web && turbo run test', 'test:env': 'dotenv -- pnpm -C apps/web test' };
+  'test:pop': 'pushd apps/web && tsc && popd && pnpm test', 'test:var': 'cd $WEB && pnpm test', 'test:turbo': 'cd apps/web && turbo run test', 'test:env': 'dotenv -- pnpm -C apps/web test',
+  'test:box': 'docker compose exec web pnpm test', 'test:boxsh': "docker compose exec web sh -c 'cd /app && pnpm test --silent'", 'test:up': "docker compose exec db sh -c 'a && b' && pnpm test" };
 for (const [d, p] of [['.', { workspaces: ['apps/*'], scripts: ROOT }], ['apps/web', { name: 'web', scripts: { test: 'vitest run' } }], ['frontend', { workspaces: ['pkgs/*'], scripts: { test: 'turbo run test', unit: 'vitest run' } }], ['frontend/pkgs/a', { name: 'a', scripts: { test: 'vitest run' } }]]) {
   mkdirSync(join(MOVE, d), { recursive: true });
   writeFileSync(join(MOVE, d, 'package.json'), JSON.stringify(p));
@@ -202,6 +203,17 @@ for (const [what, limits] of [['a turbo limit', L], ['none', { jest: 4, turbo: n
 }
 t('DS-2099 AC4 test-scope\'s startsTurbo reads none of them as a turbo run', TO_WEB.map((x) => x.replace(' --maxWorkers=2', '')).filter((x) => startsTurbo(x, MOVE)), []);
 t('DS-2099 AC4 nor a row that changes directory itself', ['cd apps/web && pnpm test', 'cd frontend && pnpm test'].map((x) => startsTurbo(x, MOVE)), [false, true]);
+// A container or another machine has files of its own, so no script or directory here is one there.
+const BOXED = ['docker compose exec web pnpm test', 'docker-compose exec web yarn test', 'docker compose -f ci.yml run --rm web pnpm run test', 'docker exec -it web pnpm test', 'docker run -w /app/apps/web node:22 pnpm test', 'podman exec web bun run test', 'kubectl exec web -- pnpm test',
+  'ssh ci pnpm test', 'sudo docker exec web pnpm test', 'sudo -E docker exec web pnpm test', 'dotenv -- docker compose exec web pnpm test', 'time docker exec web npx dotenv -- pnpm test', `docker exec web pnpm -C ${MOVE}/frontend test`, `docker exec web env -C ${MOVE} pnpm test`, 'docker exec web npm test --', 'pnpm test:box', 'pnpm test:boxsh'];
+for (const [what, limits] of [['a turbo limit', L], ['none', { jest: 4, turbo: null }]]) {
+  t(`DS-2099 AC4 a row run in a container or on another machine is left as written, given the flag or not, with ${what}`, rows(BOXED, (x) => [moved(`${x} --maxWorkers=2`, limits)[0], moved(x, limits)[0]]), rows(BOXED, (x) => [`${x} --maxWorkers=2`, x]));
+}
+t('DS-2099 AC4 and startsTurbo reads none of them as a turbo run, nor one in a string a container\'s shell runs', [...BOXED, "docker exec web sh -c 'cd /app && pnpm test --silent'"].filter((x) => startsTurbo(x, MOVE)), []);
+const BOX_TURBO = ['docker compose exec web pnpm turbo run test', 'kubectl exec web -- turbo run test'];
+t('DS-2099 AC1 AC3 a turbo run named there is still read as one', rows(BOX_TURBO, (x) => [moved(`${x} --maxWorkers=2`)[0], startsTurbo(x, MOVE)]), rows(BOX_TURBO, (x) => [`${x} --concurrency=1`, true]));
+t('DS-2099 AC1 AC3 so is a script run here after a container\'s command, or behind a wrapper with a file of that name', [moved('pnpm test:up --maxWorkers=2')[0], startsTurbo('docker compose up -d && pnpm test', MOVE), moved('dotenv -e docker -- pnpm test --maxWorkers=2')[0]],
+  ['pnpm test:up', true, 'dotenv -e docker -- pnpm test --concurrency=1 -- --maxWorkers=2']);
 const TO_FRONT = ['pnpm -C frontend test', 'pnpm --dir=frontend run test', 'bun --cwd frontend run test', 'pnpm -C frontend turbo run test', 'env -C frontend pnpm turbo run test'];
 t('DS-2099 AC1 AC2 a turbo script in a directory a flag names is capped by that directory\'s tasks', rows([...TO_FRONT.slice(0, 4), 'npm --prefix frontend test --', 'npm test --prefix frontend --'], (x) => moved(`${x} --maxWorkers=2`)),
   [...rows(TO_FRONT.slice(0, 4), (x) => [`${x} --concurrency=1 -- --maxWorkers=2`, null]), ...rows(['npm --prefix frontend test --', 'npm test --prefix frontend --'], (x) => [`${x} --concurrency=1 -- --maxWorkers=2`, null])]);

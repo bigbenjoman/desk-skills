@@ -132,8 +132,8 @@ for (const cmd of ['pnpm cross-env CI=1 turbo test', 'npx cross-env CI=1 turbo t
   t(`DS-2099 AC3 cli: \`${cmd}\` is printed with the line`, scopeCli(cfg(`| Unit tests | \`${cmd}\` |\n| Related tests | \`none\` |\n`)),
     `scope=full | reason=§4 Related tests is none or unset | changed=3 | ${NO_CAP(cmd)} | .\t${cmd}\t`);
 }
-t('DS-2099 AC3 cli: a Jest or Vitest row is printed without it, one that builds with turbo first included', scopeCli(cfg('| Unit tests | `pnpm jest` `pnpm vitest run` `pnpm run unit` `pnpm run built` `yarn workspace @acme/turbo run test` `pnpm run web` `pnpm -C ../web test` `npm run test --workspace=web` |\n| Related tests | `none` |\n')),
-  'scope=full | reason=§4 Related tests is none or unset | changed=3 | .\tpnpm jest\t | .\tpnpm vitest run\t | .\tpnpm run unit\t | .\tpnpm run built\t | .\tyarn workspace @acme/turbo run test\t | .\tpnpm run web\t | .\tpnpm -C ../web test\t | .\tnpm run test --workspace=web\t');
+t('DS-2099 AC3 cli: a Jest or Vitest row is printed without it, one that builds with turbo first included', scopeCli(cfg('| Unit tests | `pnpm jest` `pnpm vitest run` `pnpm run unit` `pnpm run built` `yarn workspace @acme/turbo run test` `pnpm run web` `pnpm -C ../web test` `npm run test --workspace=web` `docker compose exec web pnpm test` |\n| Related tests | `none` |\n')),
+  'scope=full | reason=§4 Related tests is none or unset | changed=3 | .\tpnpm jest\t | .\tpnpm vitest run\t | .\tpnpm run unit\t | .\tpnpm run built\t | .\tyarn workspace @acme/turbo run test\t | .\tpnpm run web\t | .\tpnpm -C ../web test\t | .\tnpm run test --workspace=web\t | .\tdocker compose exec web pnpm test\t');
 
 // §4 Large related runs `ci`, with a Related tests command that plans its own runs (--plan): a change
 // reaching more than half the suites is full-ci, whatever this module's own scope, naming the plan's
