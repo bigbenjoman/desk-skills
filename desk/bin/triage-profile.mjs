@@ -9,8 +9,8 @@
 // On macOS Codex starts its own program again inside the sandbox, by the path it was started from, to read
 // the checkout's instructions. So where that program is in a denied folder, it is opened too: the file, and
 // the link the PATH finds. A folder link on the way (`current`, in Codex's own installer) is not, as Codex
-// opens what such a link leads to, a whole folder; so a call is started from the real file, by its real path
-// (`program`), which passes no link.
+// opens what such a link leads to, a whole folder; so a call, and the probe before it, is started from the
+// real file, by its real path (`program`), which passes no link.
 //
 // Codex drops the profile without a word when `--sandbox` is passed or any config layer sets
 // `sandbox_mode`, so worker-policy.mjs fixedExec refuses both, and profileFault runs a probe under the
@@ -137,7 +137,7 @@ export function profileFault(p, env) {
       fix: 'Rename the file or folder above the checkout whose name holds one of * ? [ ] { } \\ or a line break and otherwise matches its neighbour, or move the checkout' };
   }
   let out;
-  try { out = execFileSync('codex', probeArgs(p), { cwd: p.root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }); }
+  try { out = execFileSync(p.program ?? 'codex', probeArgs(p), { cwd: p.root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }); }
   catch (e) {
     const how = { ETIMEDOUT: 'it took over a minute', ENOENT: 'codex was not found' }[e.code] ?? `it exited ${e.status ?? e.signal ?? e.code}`;
     return { why: `Codex would not run a command under the ${TRIAGE_PROFILE} profile (${how})`, fix: UPDATE, said: String(e.stderr || e.message).trim() };

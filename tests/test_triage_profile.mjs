@@ -45,7 +45,9 @@ t('macOS: a name Codex would read as a pattern is denied as one, with what it ho
 
 // ---- the codex program, installed under the home folder ----
 // As Codex's own installer lays it out: the PATH finds a link, through a folder link, to the real file.
-const program = (path, body = 'echo codex-cli 1') => { put(path); rmSync(path); writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); return path; };
+// Asked for a sandbox, the stand-in runs the command under the rules in the file BOX names, or none.
+const SANDBOX = 'if [ "$1" = sandbox ]; then while [ "$1" != -- ]; do shift; done; shift; [ -z "$BOX" ] || exec sandbox-exec -f "$BOX" "$@"; exec "$@"; fi';
+const program = (path, body = 'echo codex-cli 1', sandbox = SANDBOX) => { put(path); rmSync(path); writeFileSync(path, `#!/bin/sh\n${sandbox}\n${body}\n`, { mode: 0o755 }); return path; };
 const link = (to, path) => { mkdirSync(join(path, '..'), { recursive: true }); symlinkSync(to, path); return path; };
 const release = join(codexHome, 'packages/releases/1'), current = join(codexHome, 'packages/current'), localBin = join(home, '.local/bin');
 const file = program(join(release, 'bin/codex'));
@@ -64,7 +66,7 @@ t('elsewhere the profile is as it was', [profile(repo, 'linux', at(localBin)).re
 t('a call given a program starts that file, whatever the PATH finds', (await groupExec({ bin: 'no-such-codex', program: file, args: [], timeout: 20, out: true })).stdout, 'codex-cli 1\n');
 
 // ---- what a failed probe says: each run by a codex that has no sandbox ----
-const open = stub('codex-open', 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"');
+const open = stub('codex-open', SANDBOX);
 // What the person is told holds no private path and points at no setting.
 const quiet = (f) => !!f?.fix && !`${f.why} ${f.fix}`.includes(T) && !/needs-you|subscription|setting/.test(f.fix);
 t('a checkout that can be read is no fault', profileFault(none(mac), env(open)), null);
@@ -77,7 +79,8 @@ f = profileFault(none(mac), env(open, stub('ls-fails', 'exit 1')));
 t('a listing failure names the listing', /^the checkout could not be listed .*ls exited 1/.test(f?.why) && /Run `ls`/.test(f.fix) && quiet(f));
 f = profileFault(mac, env(open));
 t('a denied file that can be read is a fault, whatever else holds, its path for the log alone', [/did not stop a read of \d+ file/.test(f?.why), quiet(f), f?.said.includes(secrets[1])], [true, true, true]);
-f = profileFault(mac, env(stub('codex-refuses', `echo "error in ${home}/.codex" >&2; exit 2`)));
+const refuses = stub('codex-refuses', `echo "error in ${home}/.codex" >&2; exit 2`);
+f = profileFault(mac, env(refuses));
 t('a codex that will not run says so, its words for the log alone', [/would not run a command .*it exited 2/.test(f?.why), quiet(f), f?.said.includes(home)], [true, true, true]);
 for (const [what, path] of [['the way to the checkout', join(home, 'cod?')], ['the triage records', join(home, '.d*sk')]]) {
   put(path); f = profileFault(none(profile(repo, 'darwin')), env(open)); rmSync(path);
@@ -85,11 +88,12 @@ for (const [what, path] of [['the way to the checkout', join(home, 'cod?')], ['t
 }
 f = profileFault(mac, env(stub('codex-silent', 'exit 0')));
 t('a probe that prints nothing is a fault', /gave no result/.test(f?.why));
-t('AC2 a program that starts is no fault', profileFault(none(installed), env(open)), null);
+t('AC2 a program that starts is no fault, the check started from its real file whatever the PATH finds', profileFault(none(installed), env(refuses)), null);
 const broken = program(join(T, 'broken/codex'), `echo "no library in ${home}" >&2; exit 3`);
 f = profileFault(none(profile(repo, 'darwin', at(join(broken, '..')))), env(open));
 t('AC2 one that does not is, its words for the log alone', [/^Codex could not start its own program .*codex --version exited 3/.test(f?.why), /^Run `codex --version`/.test(f?.fix), quiet(f), f?.said.includes(home)], [true, true, true, true]);
-f = profileFault(installed, env(stub('codex-reads', 'echo reads')));
+const reads = program(join(T, 'reads/codex'), 'echo reads', '');
+f = profileFault(profile(repo, 'darwin', at(join(reads, '..'))), env());
 t('AC2 a probe that does not say the program started is a fault', /gave no result/.test(f?.why));
 
 // ---- the profile under a real sandbox: the read rules Codex writes for macOS (codex-rs/sandboxing/src/seatbelt.rs) ----
@@ -110,7 +114,7 @@ const boxed = (p, ...cmd) => spawnSync('sandbox-exec', ['-p', seatbelt(p), ...cm
 if (process.platform !== 'darwin') console.log('SKIP the real sandbox: not macOS');
 else if (spawnSync('sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status !== 0) console.log('SKIP the real sandbox: none can be applied here (already inside one)');
 else {
-  const inBox = (p) => { const file = put(join(T, 'box.sb'), seatbelt(p)); return env(stub('codex-box', `while [ "$1" != -- ]; do shift; done; shift; exec sandbox-exec -f '${file}' "$@"`)); };
+  const inBox = (p) => ({ ...env(open), BOX: put(join(T, 'box.sb'), seatbelt(p)) });
   f = profileFault(linux, inBox(linux));
   t('a denied folder above the checkout stops git, and the fault says which read and why', /git rev-parse HEAD: it could not look up a folder above the checkout/.test(f?.why) && quiet(f));
   for (const [name, p] of [['the main checkout', named], ['a linked worktree', profile(wt, 'darwin')]]) {
@@ -119,7 +123,9 @@ else {
     t(`${name}: a triage record can be read`, boxed(p, 'cat', record).stdout, 'private\n');
     t(`${name}: no denied file can be read`, [...secrets, ...beside, ...odd].filter((s) => boxed(p, 'head', '-c', '1', s).status === 0), []);
   }
-  t('AC2 a program left in a denied folder cannot start, and the fault says so', [boxed(mac, file).status, /execvp\(\).*Operation not permitted/.test(boxed(mac, file).stderr)], [71, true]);
+  // macOS refuses a script either at its start (71) or, once started, when its shell goes to read it (126).
+  const shut = boxed(mac, file, '--version');
+  t('AC2 a program left in a denied folder cannot start', [[71, 126].includes(shut.status), /Operation not permitted/.test(shut.stderr), shut.stdout], [true, true, '']);
   f = profileFault({ ...named, program: file }, inBox(named));
   t('AC2 as the check finds', /^Codex could not start its own program/.test(f?.why) && quiet(f));
   const box = profile(repo, 'darwin', at(localBin)), short = profile(repo, 'darwin', at(join(home, '.direct')));
