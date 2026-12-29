@@ -7223,7 +7223,9 @@ function handAway(t, p) {
     report.parked.push(`${t.key}: ${line}`);
   };
   // This copy would refuse that admit until it is dropped, unless the admit names this repo as handing it over.
-  const admit = `DESK_ADMIT_FROM=${E.currentRepo().slug ?? ''} node intake.mjs admit ${t.key}`;
+  // An approved lane C ticket is admitted there on the same approval, or that repo refuses its lane.
+  const approval = t.approved_lane_c;
+  const admit = `DESK_ADMIT_FROM=${E.currentRepo().slug ?? ''} node intake.mjs admit ${t.key}${approval ? ` --by ${approval.by ?? '<who>'} --approved-lane-c` : ''}`;
   if (p.unknown) return park(`${p.why}, so no worker was spawned: which repo does it run in? Admit it in that repo's checkout with ${admit}, then queue.mjs drop ${t.key} here`);
   const behind = Object.values(queue().tickets).filter((o) => o.key !== t.key && [...blockersOf(o), ...behindRelease(o)].includes(t.key)).map((o) => o.key);
   if (behind.length) return park(`${p.why}, so no worker was spawned, but ${behind.join(', ')} ${behind.length === 1 ? 'is' : 'are'} held behind it here: release or drop ${behind.length === 1 ? 'it' : 'them'}, then admit ${t.key} in ${p.ghRepo}'s checkout with ${admit} and queue.mjs drop ${t.key} here`);
@@ -7231,7 +7233,7 @@ function handAway(t, p) {
     sayWait('rerun', `${t.key}: ${p.why}: would be admitted into ${p.ghRepo} and taken out of this queue (dry run)`);
     return;
   }
-  const h = E.admitInRepo(p, t.key, { by: 'pass' });
+  const h = E.admitInRepo(p, t.key, { by: 'pass', approvedLaneC: !!approval });
   if (!h.ok) return park(`${p.why}, so no worker was spawned, but admitting it into ${p.ghRepo} failed (${h.why}). Admit it there: ${h.cmd}, then queue.mjs drop ${t.key}`);
   if (q('drop', t.key)) report.done.push(`${t.key}: ${p.why}, so it was admitted into ${p.ghRepo} (${h.line}) and taken out of this queue, no worker spawned`);
   else report.failed.push(`${t.key}: admitted into ${p.ghRepo} (${h.line}), but not taken out of this queue: queue.mjs drop ${t.key}`);
