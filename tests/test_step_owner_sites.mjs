@@ -61,7 +61,7 @@ function unlisted(files, find, known) {
 const LINES = {
   'pass.mjs': [
     [': LEVERS — ', MACHINE], ['not-now register: unreadable', MACHINE], ['unreadable ${u.what}', QUEUE], ['unreadable AUTOPILOT_DISPUTE', QUEUE], ["sayWait('step', unparsed)", MACHINE],
-    ['host actions: none run this pass', MACHINE], ['waits on the person accepting review gaps', GAP], ['but the PR does not show it from', GAP],
+    ['HOST_ACTIONS.unparsed', MACHINE], ['waits on the person accepting review gaps', GAP], ['but the PR does not show it from', GAP],
     ['its push was refused at', HERE], ["cause: 'grant' };", HERE], ["return { why: r.why, cause: 'step' };", HERE],
     ['queued beside its triage record and never admitted', QUEUE], ['no idle claim is released until it is fixed', MACHINE], ['cloud sessions: none starts this pass', MACHINE], ["wait: (l) => sayWait('step', l)", BASE],
     ['could not be put on watch for a push', QUEUE], ['after it was recorded abandoned could not be recorded', QUEUE], ['function holdForTalk(', QUEUE], ['const worktreeHold = ', QUEUE], ['const pushCause = ', QUEUE],
