@@ -3,8 +3,8 @@
 // covers: desk/bin/desk-codex.mjs desk/bin/codex-catalog.mjs desk/bin/codex-exec.mjs desk/bin/codex-refusals.mjs desk/bin/needs-you-logins.mjs
 // Runs desk-codex and codex-exec.mjs review against the fake codex of tests/desk_codex_setup.mjs. How a call runs, times out and is
 // logged, and how long a probe stands, is test_desk_codex.mjs.
-import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { codexRefusedItems } from '../desk/bin/needs-you-logins.mjs';
 import { CATALOG, LISTED_MODELS, T, argv, catalog, codex, config, env, finish, mode, pair, record, root, t } from './desk_codex_setup.mjs';
@@ -160,9 +160,9 @@ t('DS-1481 AC5 and nothing where the catalog is unreadable', [r.status, r.stdout
 const EXEC = join(root, 'desk', 'bin', 'codex-exec.mjs');
 const models = (finder, recommended, lever) => config(`dropped-${lever}-${finder}-${recommended}`, `\`${lever}\``,
   `| Codex review | \`finder=${recommended}:medium refuter=${recommended}:low timeout=2\` | \`finder=${finder}:medium refuter=${finder}:low timeout=2\` |`);
-const review = (cfg) => {
+const review = (cfg, at = []) => {
   rmSync(join(T, 'calls'), { force: true });
-  const x = spawnSync('node', [EXEC, 'review', 'x'], { env: env(cfg), encoding: 'utf8', timeout: 30000 });
+  const x = spawnSync('node', [EXEC, 'review', ...at, 'x'], { env: env(cfg), encoding: 'utf8', timeout: 30000 });
   return { status: x.status, err: x.stderr, ran: existsSync(join(T, 'calls')) ? pair('-m') : null };
 };
 const standing = { slug: 'acme__widgets', batch: null, stateDir: join(T, 'state'), q: {} };
@@ -202,5 +202,41 @@ catalog(['gpt-reserve', 'codex-auto-review']);
 r = review(models(DROPPED, 'gpt-6.1-sol', 'none'));
 t('DS-2107 AC2 with no model to stand in the call is refused, naming the configured one', [r.status, r.ran, r.err.includes(`the login's catalog does not list ${DROPPED}`)], [78, null, true]);
 t('DS-2107 AC3 and needs-you names the models the catalog lists and offers setting the row', listed().map(([key, need]) => [key, need.includes('gpt-reserve, codex-auto-review'), /set config §3b Codex review/i.test(need)]), [['codex-stop:policy', true, true]]);
+
+// A role set to `default` runs at the model the Codex settings name. Where that one is refused, naming a model in
+// the row is a way out, so the item offers it, and the review that then names one runs. Settings naming a model desk
+// cannot verify hold every call (test_worker_policy.mjs), so there the item says to change them first.
+catalog(['gpt-6.1-astra', 'gpt-6.1-sol']);
+const TOML = join(T, 'codex', 'config.toml');
+const wasToml = readFileSync(TOML, 'utf8');
+const REPO = join(T, 'repo');
+const repoToml = join(REPO, '.codex', 'config.toml');
+mkdirSync(dirname(repoToml), { recursive: true });
+spawnSync('git', ['init', '-q', REPO]);
+const inRepo = (lever, model) => (lever === 'none' ? review(models(model, 'default', lever), ['--cd', REPO]) : codex(['refuter', '--cd', REPO, 'x'], { cfg: models(model, 'default', lever) }));
+for (const [what, own, repos, why] of [
+  ['a model the catalog dropped', `model = "${DROPPED}"\n`, '', `the login's catalog does not list ${DROPPED}`],
+  ['no model', '', '', "the login's config.toml names no model desk can verify"],
+  ['a model desk cannot verify', 'model = "gpt-5.5"\n', '', "unqualified model configuration in the login's config.toml"],
+  ['a model the repo sets otherwise', 'model = "gpt-6.1-sol"\n', 'model = "gpt-6.1-astra"\n', "conflicting model configuration in the repo's .codex/config.toml"],
+]) {
+  writeFileSync(TOML, own);
+  writeFileSync(repoToml, repos);
+  for (const lever of ['none', 'codex']) {
+    r = inRepo(lever, 'default');
+    t(`DS-2107 AC3 lever ${lever}: \`default\` with ${what} in the Codex settings: needs-you names the catalog's models and offers the row`,
+      [r.status, r.err.includes(why), listed().map(([key, need]) => [key, need.includes("Set config §3b Codex review to gpt-6.1-astra or gpt-6.1-sol (the login's catalog lists gpt-6.1-astra, gpt-6.1-sol)")])], [78, true, [['codex-stop:policy', true]]]);
+    const first = listed()[0]?.[1].includes('First change `model`, where the reason says it is, to one desk can verify. Set config');
+    t(`DS-2107 AC3 lever ${lever}: and says to change the settings first only where the row alone would not do`, [first, inRepo(lever, 'gpt-6.1-sol').status], own.includes('gpt-5.5') ? [true, 78] : [false, 0]);
+    if (first) writeFileSync(TOML, 'model = "gpt-6.1-astra"\n');
+    r = inRepo(lever, 'gpt-6.1-sol');
+    writeFileSync(TOML, own);
+    t(`DS-2107 AC3 lever ${lever}: and a row set to one of them runs on it, dropping the item`, [r.status, pair('-m'), listed()], [0, 'gpt-6.1-sol', []]);
+  }
+}
+const { readNative } = await import('../desk/bin/worker-policy.mjs');
+writeFileSync(TOML, `model = "${DROPPED}"\n`);
+t('DS-2107 AC3 a coding worker\'s call is not sent to the review row', readNative(join(T, 'codex'), T).refused.fix, 'Start codex once on that login, which reads its catalog again, or name a model it lists');
+writeFileSync(TOML, wasToml);
 
 finish('desk-codex models');

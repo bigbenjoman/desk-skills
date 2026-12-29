@@ -175,7 +175,7 @@ const shown = (model) => model ?? 'default';
 function pinDefaults(env, roles) {
   const defaults = ['finder', 'refuter'].filter((role) => !conf[role].model);
   if (!defaults.length) return [];
-  const native = readNative(codexHome(env), cdDir ?? process.cwd());
+  const native = readNative(codexHome(env), cdDir ?? process.cwd(), null, true);
   if (native.refused) return defaults.filter((role) => roles.includes(role)).map((role) => settingsFault(native.refused, role, null));
   for (const role of defaults) cfg = { ...cfg, [role]: { ...cfg[role], model: native.cfg.model } };
   return [];
