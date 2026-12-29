@@ -474,6 +474,7 @@ import {
   staleUpload,
 } from './harvest.mjs';
 import { reviewerRecord } from './health.mjs';
+import * as IA from './install-answer.mjs';
 import { isMain } from './is-main.mjs';
 import * as KA from './key-alerts.mjs';
 import {
@@ -3057,7 +3058,7 @@ function itemFor(r, x, reads, finds) {
     if (step) return { kind: 'parked', personOnly: step, need: `a step only a person or another account takes: ${plainTerms(step)}${one(parkText(r, t)) === step ? '' : ` (${need})`}`, note: resumeNote,
       actions: [['resume', null, PERSON_RESUME_NOTE], ['drop', null, DROP_NOTE], ['not-now'], ...moveAction(r), ...offer] };
     // No bare answer: it would leave the ticket parked, and desk-q still counting it.
-    return { kind: 'parked', need, note: resumeNote, actions: [...withDrop(r, t, [['resume', 'a worker finishes it once it has your answer'], ['not-now']]), ...moveAction(r), ...offer] };
+    return { kind: 'parked', need, note: resumeNote, actions: [...withDrop(r, t, [['resume', IA.installWhy(t) ?? 'a worker finishes it once it has your answer'], ['not-now']]), ...moveAction(r), ...offer] };
   }
   // Queued since before the last pass: no pass starts it and no answer admits it (desk-q-model admitCmds).
   if (x.k === 'unadmitted') {
@@ -3702,17 +3703,36 @@ function answerClearsPark(r, t, text, now) {
   return requeueAnswered(r, ticket, w, say, now, cond);
 }
 
+// The person's answer on the packages `ticket` asks for, taken back by a "not now" (answer.mjs
+// takeBackInstall), which asks them again and puts that off. `text` is what they said; `verbText`, for the
+// not-now verb, is its own text: how long to put it off, and who owns it.
+function takeBackInstall(r, ticket, verbText, text, now) {
+  const say = (ok, line) => ({ ok, line: `${r.name} ${ticket}: ${line}`, message: null });
+  const off = verbText == null ? null : putOffFor(verbText);
+  const words = !off ? text : off.days === DEFAULT_DAYS ? 'not now' : `not now ${off.days}d`;
+  const a = answer({ slug: r.slug, ticket, text: words, list: digestList(r), via: 'needs-you', now: new Date(now) });
+  if (!a.ok) return say(false, a.why);
+  const owner = off ? ownerOf(off.rest) : null;
+  if (owner) {
+    // Asked again, it has a row now, whose put-off is the named owner's.
+    const b = loadRepos(now, r.word).find((y) => y.q && y.queuePath === r.queuePath);
+    const x = b && needsRows(b).find((y) => y.t.key === ticket);
+    if (x) stampItem(b, x, itemOf(b, x, null, READS), owner);
+  }
+  return say(true, 'your earlier answer on the packages it asks for is withdrawn, and the question is put off (not-now register): nothing is installed until you say yes again.');
+}
+
 // A parked ticket's answer, recorded through answer.mjs, sent on to a worker: requeued, unless it
 // approved a step no worker can run (park.session_step, which answer.mjs sets, so read again) or a live
 // session runs the batch, which is asked to requeue it. `cond` describes the clears-when of a park a
 // pass settles (answerClearsPark), null for any other: a pass requeues one of those it finds answered
 // (pass.mjs answeredPark), so only there does a refused requeue get tried again.
 function requeueAnswered(r, ticket, w, say, now, cond = null) {
-  const park = readQueue(r.queuePath).tickets?.[ticket]?.park;
+  const t = readQueue(r.queuePath).tickets?.[ticket], park = t?.park, installs = IA.installSaidText(t);
   const step = park?.session_step;
-  // A park the ask gate asked on that waits on a live read or host action a pass runs: a requeued
-  // worker cannot run that step, so it would park on it again, asked again. The yes releases the gate
-  // instead (queue.mjs gate-yes), leaving the park for the pass to run the step and requeue it.
+  if (installs) return say(true, installs);
+  // An asked park on a live read or host action a pass runs: a requeued worker would only park on it
+  // again. The yes releases the gate instead (queue.mjs gate-yes), so the pass runs it and requeues it.
   if (!step && park?.gate?.asked && passRuns(park.clears_when?.kind)) {
     const g = queueCmd(r, ['gate-yes', ticket]);
     return g.ok
@@ -3780,6 +3800,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // A drop or done the ticket's own row does not take may name a put-off item by the ticket key desk-q shows.
   const offDrop = () => (verb === 'drop' ? dropPutOff(collect({ word, now, repos, reads: null }), ticket, now)
     : verb === 'done' ? donePutOff(collect({ word, now, repos, reads: null }), ticket, { word, now, repos, reads }) : null);
+  // A "not now" on packages the person has already answered for, by any verb, takes that answer back
+  // before a pass acts on it. While passes run such a park is the pass's, with no row here.
+  if (IA.installSaid(queued) && (verb === 'not-now' || (['answer', 'resume'].includes(verb) && NOT_NOW.test(text)))) {
+    return takeBackInstall(r, ticket, verb === 'not-now' ? text : null, text, now);
+  }
   if (!x && ['answer', 'resume'].includes(verb) && settlesByScript(queued) && text.trim()) {
     // A not-now answers nothing, and a park a pass settles has no ask to put off: it stays on its check.
     if (NOT_NOW.test(text)) return { ok: false, line: `${r.name} ${ticket}: it stays parked on ${describeCond(queued.park.clears_when)}, which a pass checks without you, so there is nothing to put off and nothing was recorded.` };
