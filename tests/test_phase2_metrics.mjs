@@ -146,8 +146,10 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     { began: T - 2 * H, asked: [1], counted: [['A-1', 1, 'none']], n: 2 });
   const home = scratch('phase2-home-'), config = join(home, 'config.md');
   writeFileSync(config, '# Config\n\n## 0. Repo\n\n| Field | Value |\n|---|---|\n| Default branch | `trunk` |\n');
+  // No DESK_* variable of the caller's reaches it: one could name another config or checkout.
+  const bare = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DESK_')));
   const baseOf = (extra) => execFileSync(process.execPath, ['--input-type=module', '-e', `import { repoRecords } from ${JSON.stringify(new URL('../desk/bin/phase2-metrics.mjs', import.meta.url).href)}; console.log(repoRecords('o__r', 'o/r').base);`],
-    { cwd: root, encoding: 'utf8', env: { ...process.env, HOME: home, DESK_CONFIG: config, DESK_REPO_OVERRIDE: 'o/r', DESK_BATCH: '', DESK_DEFAULT_BRANCH: '', ...extra } }).trim();
+    { cwd: root, encoding: 'utf8', env: { ...bare, HOME: home, DESK_CONFIG: config, DESK_REPO_ROOT: root, DESK_REPO_OVERRIDE: 'o/r', ...extra } }).trim();
   t('DS-2078 AC7: the default branch is the repo\'s own, whatever batch the gate is decided for', [baseOf({}), baseOf({ DESK_DEFAULT_BRANCH: 'feat/epic' })], ['trunk', 'trunk']);
   let lost = '';
   try { read([gave], { view: () => null }); } catch (err) { lost = err.message; }
