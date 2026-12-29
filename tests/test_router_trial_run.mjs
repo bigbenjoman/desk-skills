@@ -241,7 +241,12 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
 }
 
 // ---- AC7, AC8: how each went -------------------------------------------------------------------------------------
-const merge = (p, key, i, more = {}) => Object.assign(p.tk(key), { state: 'done', merged_at: iso(p.at.now), merge: { by: 'driver', pr: i, head_sha: String(i).padStart(40, 'a'), at: iso(p.at.now) }, ...more });
+// Merged by the driver, which claims the PR in the merge log at the head it checked, unless `more` says otherwise.
+const DRIVER = 'merge-driver acme', headOf = (i) => String(i).padStart(40, 'a');
+const claimed = (pr, more = {}) => ({ event: 'claim', repo: 'acme/app', pr, sha: headOf(pr), by: DRIVER, at: iso(START), ...more });
+const logged = (events) => writeFileSync(process.env.DESK_MERGE_LOG, events.map((e) => `${JSON.stringify(e)}\n`).join(''));
+const merge = (p, key, i, more = {}) => Object.assign(p.tk(key), { state: 'done', merged_at: iso(p.at.now), merge: { by: DRIVER, pr: i, head_sha: headOf(i), at: iso(p.at.now) }, ...more });
+logged([claimed(1), claimed(2)]);
 {
   const p = trial();
   // The ticket's build before its repair, which is not the trial's.
@@ -287,16 +292,19 @@ const merge = (p, key, i, more = {}) => Object.assign(p.tk(key), { state: 'done'
   // A pass names github-automerge for any merge it finds no maker of, so only the merge log's armed line tells them apart.
   const head = '1'.padStart(40, 'a'), armed = { event: 'armed', repo: 'Acme/app', pr: 1, sha: head, by: 'merge-driver acme', at: iso(START) };
   const gateOf = (log, by = 'github-automerge') => {
-    writeFileSync(process.env.DESK_MERGE_LOG, log.map((e) => `${JSON.stringify(e)}\n`).join(''));
+    logged(log);
     const p2 = trial();
     p2.start('AC-1'); p2.end('AC-1'); p2.settle();
     merge(p2, 'AC-1', 1, by ? { merge: { by, pr: 1, head_sha: head, at: iso(p2.at.now) } } : { merge: null }); p2.settle();
     const { accepted_head, gate } = p2.ledger().at(-1).outcome;
     return [accepted_head, gate?.passed ?? null];
   };
-  t('AC7 one merged by hand has no verified head', [gateOf([], null), gateOf([]), gateOf([], 'github ben'), gateOf([], 'unknown')], [[null, null], [null, null], [null, null], [null, null]]);
+  t('AC7 one merged by hand has no verified head, whatever name it is logged under', [null, 'github-automerge', 'github ben', 'unknown', 'hand', 'other'].map((by) => gateOf([], by)), Array(6).fill([null, null]));
+  t('AC7 one a desk merger merged at the head it claimed passed desk\'s gate', gateOf([claimed(1)], DRIVER), [head, true]);
+  t('AC7 one GitHub merged at a head pushed after the claim, or after its claim was given up, did not', [gateOf([claimed(1, { sha: 'b'.repeat(40) })], DRIVER), gateOf([claimed(1), claimed(1, { event: 'failed' })], DRIVER)], [[null, null], [null, null]]);
   t('AC7 one GitHub merged at the head desk armed it at passed desk\'s gate', gateOf([armed]), [head, true]);
   t('AC7 one disarmed since, or armed at another head, did not', [gateOf([armed, { ...armed, event: 'disarmed' }]), gateOf([{ ...armed, sha: 'b'.repeat(40) }])], [[null, null], [null, null]]);
+  logged([claimed(1), claimed(2)]);
 }
 
 // ---- AC9: how far it has got ---------------------------------------------------------------------------------------

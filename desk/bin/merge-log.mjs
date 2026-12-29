@@ -193,14 +193,16 @@ export function latest(events, { repo, pr }) {
   return ended ? null : mine[i];
 }
 
-// Whether `by` names a merger at all. A pass records github-automerge for any merge it finds no maker of
-// (pr-status.mjs mergerOf), a hand merge in GitHub's UI included, so that name proves nothing.
-export const namesMerger = (by) => by != null && !/^(github|unknown)\b/.test(by);
 // The auto-merge armed on a PR ({ repo, pr }) and not ended since, whether or not the PR has merged, else null.
 export const armedOn = (events, at) => latest(events.filter((e) => e?.event !== 'merged'), at);
-// Whether desk merged a PR at `head`, its merge recorded as made by `by`: a desk merger is named, or GitHub
-// merged the head desk armed its auto-merge at.
-export const deskMerged = (events, { repo, pr, by, head }) => namesMerger(by) || sameHead(armedOn(events, { repo, pr })?.sha, head);
+// Whether a PR merged at `head`, recorded as made by `by`, was merged by desk at the head desk checked. A name proves
+// nothing: a hand merge is logged under several, and GitHub can merge a head pushed after the check. What does is `by`'s
+// own claim on the PR, which every desk merger makes at the head it checked and closes with a `failed` line where it
+// gives up, or the auto-merge desk armed there.
+export function deskMerged(events, { repo, pr, by, head }) {
+  const own = events.findLast((e) => ['claim', 'failed'].includes(e?.event) && e.by === by && E.sameRepo(e.repo, repo) && String(e.pr) === String(pr));
+  return (own?.event === 'claim' && sameHead(own.sha, head)) || sameHead(armedOn(events, { repo, pr })?.sha, head);
+}
 
 const USAGE = 'usage: merge-log.mjs claim <PR> <sha> --by <who> | record <PR> <sha> --by <who> --event merged|armed|disarmed|failed [--ticket <key>] [--why <text>] | show [--pr <n>] | show --pr <n> --latest   [--repo <owner/name>]';
 const die = (m) => { console.error(`merge-log: ${m}`); process.exit(EXIT.SHOW_PERSON); };
