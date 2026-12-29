@@ -406,6 +406,14 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   t('a build that started applies nothing', j([types(as).includes('check-build'), applied(as).length]), j([true, 0]));
   const failed = drive(snap([[tk(), redPr()]]), { reads: () => reads({ ctx: { builds: [{ name: 'Backend tests' }, { name: 'Lint' }], build: () => build } }), 'check-build': { call: 'person', lead: 'its check build could not start', action: 'run it' } });
   t('one that could not start is stuck, with what to run', j([applied(failed)[0]?.call.call, applied(failed)[0]?.call.checks?.[0]]), j(['stuck', { name: 'Image', command: 'run it' }]));
+  // No try left on Lint, and the build of the other red check failed: the stuck reason names neither build nor failure.
+  const lead = 'its check build `make it` exited 1', broke = { call: 'person', why: `${lead} at abc`, lead, each: { build: 'make it', error: 'boom' } };
+  const spent = tk({ fix_tries: ['b', 'c'].map((h, i) => ({ try: i + 1, head: h.repeat(40), kind: 'checks', what: 'red: Lint' })) });
+  const beside = (o = {}) => drive(snap([[{ ...spent, ...o }, redPr()]]), { reads: () => reads({ ctx: { builds: [{ name: 'Backend tests' }], build: () => broke } }) });
+  const first = beside(), why = applied(first)[0]?.call.why;
+  const said = (as) => lines(as).filter((l) => l.includes('its check build'));
+  t('DS-2106 a build that failed beside another stuck check is said on its own line', j([why, said(first)]), j(['still red after 2 fix tries: Backend tests says "boom", Lint', [`fix tries: PR #${redPr().pr} (T-1) is out of draft: ${lead}`]]));
+  t('DS-2106 once: a later pass with the same stuck record says nothing more', j(said(beside({ stuck: { why, head: HEAD } }))), '[]');
 }
 
 // How the report names a try.

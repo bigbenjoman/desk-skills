@@ -11,9 +11,8 @@
 // reads again what Desk has saved and nothing else: no read here asks a provider, runs a model or changes a subscription.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRead } from './connection.jsx';
-import { Icon } from './icons.jsx';
 import { useKept } from './kept.js';
-import { ResourceStamp, Unanswered } from './loading.jsx';
+import { RefreshButton, ResourceStamp, Unanswered } from './loading.jsx';
 import {
   activeFilters, arenaText, byEffort, costText, creditsOf, daysOld, dayText, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, localBrief, localSaid, macText, memoryText, nameAt,
   OLD_DAYS, optionsOf, pickOf, pickWhy, planNames, readText, rowsOf, runsOn, SCOPE_SAID, SCOPES, scoreText, timeText, verdictOf,
@@ -524,7 +523,7 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
           className="ml-auto text-[13px] font-medium text-focus tabular-nums no-underline underline-offset-2 hover:underline">{at ? `Scores read ${dayText(at)}` : 'Sources'}</a>}
         {/* A catalogue read that gave nothing is the panel's to say (Feed), so the stamp never says it a second time. */}
         {(own || !kept) && <span className={`text-xs text-muted-fg tabular-nums ${own ? 'ml-auto' : ''}`}><ResourceStamp url={url} aged={false} className="w-auto! max-w-none!">{ended && <span data-last-ended="">Last attempt ended {readText(ended)}</span>}</ResourceStamp></span>}
-        <button type="button" data-place="refresh" aria-disabled={refreshing || undefined} onClick={refresh} className={`${BTN} gap-1.5 aria-disabled:opacity-50`}><Icon name="rotate-cw" size={14} />{refreshing ? 'Refreshing…' : 'Refresh'}</button>
+        <RefreshButton busy={refreshing} onClick={refresh} className={BTN}>Refresh</RefreshButton>
       </header>
       <nav aria-label="Models pages" className="mt-1.5 mb-[18px] flex gap-6 border-b border-border text-[13px]">
         {tab('/models', own || view === 'compare' ? undefined : view === 'sources' ? 'true' : 'page', 'Catalogue')}{tab(COMPARE, view === 'compare' ? 'page' : undefined, 'Compare')}{tab(ROUTING, routing ? 'page' : undefined, 'Routing & capacity')}{tab(PERFORMANCE, path === PERFORMANCE ? 'page' : undefined, 'My performance')}
