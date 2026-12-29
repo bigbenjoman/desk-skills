@@ -22,7 +22,7 @@ mkdirSync(join(T, 'home'), { recursive: true });
 
 const A = await import('../desk/bin/levers-audit.mjs');
 const { append, read } = await import('../desk/bin/lever-log.mjs');
-const { leverStatesIn, trialId } = await import('../desk/bin/levers-auto.mjs');
+const { exposureOf, leverStatesIn, trialId } = await import('../desk/bin/levers-auto.mjs');
 const { LEVERS } = await import('../desk/bin/desk-env.mjs');
 const { repoTickets } = await import('../desk/bin/batches.mjs');
 const { REGISTRY, REASON_CODES } = await import('../desk/bin/lever-registry.mjs');
@@ -143,7 +143,7 @@ t('AC3 the audit model stays the trial\'s for its life', h2.spawns[1].model, 'op
 t('AC1 an audited ticket is never queued again', [Object.keys(queueOf(S2).items), A.sampleAudits({ slug: S2, events: read(S2).events, tickets: all2, states: AUTO }).length], [['C-off5'], 2]);
 t('AC4 an off-arm P0 is recorded and trips nothing', await (async () => {
   await h2.finish('C-off5', ENDED + 20 * MIN, workerLog({ head: sha(110), p0: 1 }));
-  return [auditRows(S2)[1].p0, auditRows(S2)[1].arm, read(S2).events.filter((e) => e.kind === 'trip').length, leverStatesIn(read(S2).events).codex.state];
+  return [auditRows(S2)[1].p0, auditRows(S2)[1].arm, read(S2).events.filter((e) => ['trip', 'ramp', 'needs_you'].includes(e.kind)).length, leverStatesIn(read(S2).events).codex.state];
 })(), [1, 'off', 0, 'trial']);
 
 // ---- AC5, AC10: a tight window defers -------------------------------------------------------------
@@ -176,24 +176,151 @@ const nextWeek = await h4.pass(Date.parse('2026-11-23T08:00:00Z'));
 t('AC6 the next week it starts', nextWeek.started.map((i) => i.ticket), ['C-off5']);
 t('AC6 the cap is 5% of the measured weekly ticket spend', A.BUDGET_SHARE, 0.05);
 
-// ---- AC7, AC8: a P0 on an on-arm PR is a hard trip ------------------------------------------------
+// ---- AC7, AC8: P0s on two more on-arm PRs than off-arm ones are a hard trip --------------------------
+// Ends one audit after another: each [ticket, whether it found a P0], ten minutes apart from `from`.
+// -> each pass's result
+async function endAll(h, list, { from = NOW + 10 * MIN, defects = (k) => [`${k}: a defect`] } = {}) {
+  const out = [];
+  for (const [i, [k, p0]] of list.entries()) out.push(await h.finish(k, from + i * 10 * MIN, workerLog({ head: 'f'.repeat(12), p0: p0 ? 1 : 0, defects: p0 ? defects(k) : [] })));
+  return out;
+}
 const S5 = 'acme__p0';
 const tid5 = repo(S5);
-const h5 = harness(S5, tickets(tid5, 5, 5));
+// The third audit of each arm merges last, so both still wait when the lever is reverted.
+const all5 = tickets(tid5, 15, 15).map((x) => (['C-on15', 'C-off15'].includes(x.key) ? { ...x, merged_at: iso(NOW - 10 * DAY) } : x));
+const h5 = harness(S5, all5);
 await h5.pass(NOW);
 const defect = 'desk/bin/x.mjs:12: the lock is released before the write it guards';
-const tripped = await h5.finish('C-on5', NOW + 10 * MIN, workerLog({ head: sha(105), p0: 1, defects: [defect] }));
+const kinds = (slug, ...k) => read(slug).events.filter((e) => k.includes(e.kind));
+const uneven5 = await endAll(h5, [['C-on5', true], ['C-on10', true], ['C-off5', false]], { defects: (k) => [k === 'C-on10' ? defect : 'another defect'] });
+t('DS-2067 AC2 a lead of two while fewer are audited without the lever: still on trial, one item for each bug',
+  [leverStatesIn(read(S5).events).codex.state, kinds(S5, 'trip').length, kinds(S5, 'needs_you').map((e) => [e.reason_code, e.ticket])],
+  ['trial', 0, [['audit_p0_held', 'C-on5'], ['audit_p0_held', 'C-on10']]]);
+t('DS-2067 AC1 the report line names the share it dropped to', /codex trial at 10% of tickets \(audit-p0 on C-on5\)/.test(uneven5[0].line), true);
+const askedBefore = kinds(S5, 'needs_you').length;
+const waiting5 = Object.keys(queueOf(S5).items);
+const [tripped] = await endAll(h5, [['C-off10', false]], { from: NOW + 40 * MIN });
 const trips = read(S5).events.filter((e) => e.kind === 'trip');
-const needs = read(S5).events.filter((e) => e.kind === 'needs_you');
-t('AC7 the lever is reverted in the repo as a hard trip', [leverStatesIn(read(S5).events).codex.state, trips.map((e) => [e.lever, e.from, e.to, e.actor, e.trip, e.reason_code, e.ticket])],
-  ['reverted', [['codex', 'trial', 'reverted', 'trip', 'audit-p0', 'audit_p0', 'C-on5']]]);
-t('AC7 the trip cites the audit line', [trips[0].evidence_file, trips[0].evidence_line], [A.auditFile(S5), 1]);
+const needs = read(S5).events.filter((e) => e.kind === 'needs_you').slice(askedBefore);
+t('AC7 once as many are audited on each side, the lever is reverted in the repo as a hard trip', [leverStatesIn(read(S5).events).codex.state, trips.map((e) => [e.lever, e.from, e.to, e.actor, e.trip, e.reason_code, e.ticket])],
+  ['reverted', [['codex', 'trial', 'reverted', 'trip', 'audit-p0', 'audit_p0', 'C-on10']]]);
+t('AC7 the trip cites the audit line of the latest P0 with the lever', [trips[0].evidence_file, trips[0].evidence_line], [A.auditFile(S5), 2]);
 t('AC7 one needs-you item describes the defect', [needs.length, needs[0].lever, needs[0].reason.includes(defect)], [1, 'codex', true]);
-t('AC7 the report line says so', /codex trial → reverted \(audit-p0 on C-on5\)/.test(tripped.line), true);
+t('AC7 the report line says so', /codex trial → reverted \(audit-p0 on C-on10\)/.test(tripped.line), true);
 t('AC7 the registry declares the trip and its reason codes', [REGISTRY.codex.trips.some((x) => x.id === 'audit-p0'), ['audit_p0', 'audit_recorded', 'window_tight', 'weekly_cap'].every((c) => REASON_CODES[c])], [true, true]);
-t('AC7 a reverted lever samples no more audits, and its queued ones are dropped', [A.sampleAudits({ slug: S5, events: read(S5).events, tickets: tickets(tid5, 5, 5), states: AUTO }).length, tripped.started.length, Object.keys(queueOf(S5).items)], [0, 0, []]);
+t('AC7 a reverted lever samples no more audits, and its queued ones are dropped', [waiting5.filter((k) => k.endsWith('15')).length, A.sampleAudits({ slug: S5, events: read(S5).events, tickets: all5, states: AUTO }).length, tripped.started.length, Object.keys(queueOf(S5).items)], [2, 0, 0, []]);
 t('AC8 no audit wrote to the tracker', existsSync(join(T, 'jira-calls')), false);
 t('AC8 the task forbids every tracker write', /no Jira ticket, comment or transition/.test(h5.spawns[0].task) && /jira=none/.test(h5.spawns[0].task), true);
+
+// ---- DS-2067: a P0 is weighed against the trial's other arm -----------------------------------------
+{
+  // The trial `tid` of `lever` in `slug`: its share now.
+  const shareOf = (slug, tid, lever = 'codex') => exposureOf(read(slug).events, { key: lever, id: tid }, REGISTRY[lever].ramp).share;
+  const rampTo = (slug, tid, to, more = { lever: 'codex' }) => append(slug, { kind: 'ramp', ...more, actor: 'levers-auto', reason_code: 'ramp_clean', from: 0.1, to, trial_id: tid, reason: 'clean so far', at: iso(NOW - DAY) });
+
+  const W1 = 'acme__weigh1';
+  const w1 = repo(W1);
+  rampTo(W1, w1, 0.5);
+  const hw1 = harness(W1, tickets(w1, 5, 5));
+  await hw1.pass(NOW);
+  await endAll(hw1, [['C-on5', true]], { defects: () => [defect] });
+  const drop = kinds(W1, 'ramp').at(-1);
+  t('DS-2067 AC1 one P0 with the lever: the trial goes on, at the first share', [leverStatesIn(read(W1).events).codex.state, shareOf(W1, w1), [drop.from, drop.to, drop.reason_code, drop.ticket]], ['trial', 0.1, [0.5, 0.1, 'audit_p0_held', 'C-on5']]);
+  t('DS-2067 AC1 and one needs-you item names the bug', kinds(W1, 'needs_you').map((e) => [e.lever, e.ticket, e.reason.includes(defect)]), [['codex', 'C-on5', true]]);
+  t('DS-2067 AC3 the audit is reported as before', [auditRows(W1)[0].p0, kinds(W1, 'audit').length], [1, 1]);
+
+  // P0s without the lever count against those with it, and a ticket counts once however many it had.
+  const W2 = 'acme__weigh2';
+  const w2 = repo(W2);
+  const hw2 = harness(W2, tickets(w2, 15, 15));
+  await hw2.pass(NOW);
+  await hw2.finish('C-on5', NOW + 10 * MIN, workerLog({ head: 'f'.repeat(12), p0: 3, defects: ['three'] }));
+  await endAll(hw2, [['C-on10', true], ['C-on15', false], ['C-off5', true], ['C-off10', false], ['C-off15', false]], { from: NOW + 20 * MIN });
+  t('DS-2067 AC1 two with the lever and one without, three audited a side: still on trial', [auditRows(W2).length, leverStatesIn(read(W2).events).codex.state, kinds(W2, 'trip').length], [6, 'trial', 0]);
+  const W3 = 'acme__weigh3';
+  const hw3 = harness(W3, tickets(repo(W3), 5, 5));
+  await hw3.pass(NOW);
+  await hw3.finish('C-on5', NOW + 10 * MIN, workerLog({ head: 'f'.repeat(12), p0: 3, defects: ['three'] }));
+  await endAll(hw3, [['C-off5', false]], { from: NOW + 20 * MIN });
+  t('DS-2067 AC1 one ticket with three P0s counts once', [auditRows(W3).length, leverStatesIn(read(W3).events).codex.state], [2, 'trial']);
+
+  // A share raised again while the lead waits for even sides goes back at the next audit.
+  const W4 = 'acme__weigh4';
+  const w4 = repo(W4);
+  const hw4 = harness(W4, tickets(w4, 10, 10));
+  await hw4.pass(NOW);
+  await endAll(hw4, [['C-on5', true], ['C-on10', true]]);
+  append(W4, { kind: 'ramp', lever: 'codex', actor: 'levers-auto', reason_code: 'ramp_clean', from: 0.1, to: 0.25, trial_id: w4, reason: 'clean so far', at: iso(NOW + 25 * MIN) });
+  await endAll(hw4, [['C-off5', false]], { from: NOW + 30 * MIN });
+  t('DS-2067 AC2 a lead of two still waiting holds the trial at its first share', [shareOf(W4, w4), kinds(W4, 'needs_you').length], [0.1, 2]);
+
+  // AC4: an earlier trial's P0s are not counted.
+  const W5 = 'acme__weigh5';
+  const old = repo(W5);
+  const hw5 = harness(W5, tickets(old, 5, 5, 'A'));
+  await hw5.pass(NOW);
+  await endAll(hw5, [['A-on5', true], ['A-off5', false]]);
+  const again = append(W5, { kind: 'override', lever: 'codex', from: 'trial', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'a fresh trial', at: iso(NOW + 60 * MIN) });
+  const hw5b = harness(W5, tickets(trialId(W5, 'codex', { id: again.id }), 5, 5, 'B'));
+  await hw5b.pass(NOW + 61 * MIN);
+  await endAll(hw5b, [['B-on5', true], ['B-off5', false]], { from: NOW + 70 * MIN });
+  t('DS-2067 AC4 one P0 in an earlier trial and one in this one: still on trial', [auditRows(W5).filter((r) => r.p0).length, leverStatesIn(read(W5).events).codex.state], [2, 'trial']);
+
+  // A row that names other arms starts another trial, though the lever's state never changed.
+  const W7 = 'acme__weigh7';
+  const finder = leverStatesIn([])['finder-model'];
+  const [everyArm, sonnetOnly] = [trialId(W7, 'finder-model', finder), trialId(W7, 'finder-model', finder, ['sonnet'])];
+  const drawn7 = (ticket, value, p0, id) => ({ v: 1, at: iso(NOW), ticket, pr: 1, merge_commit: 'a'.repeat(40), lever: 'finder-model', arm: value === 'config' ? 'off' : 'on', arms: { 'finder-model': value }, trial_id: id, trial_ids: { 'finder-model': id }, p0 });
+  const afterRow = (firstTrial) => {
+    mkdirSync(dirname(A.auditFile(W7)), { recursive: true });
+    writeFileSync(A.auditFile(W7), jsonl([drawn7('a', 'sonnet', 1, firstTrial), drawn7('b', 'config', 0, firstTrial), drawn7('c', 'sonnet', 1, sonnetOnly), drawn7('d', 'config', 0, sonnetOnly)]));
+    return A.auditP0Replay({ slug: W7, events: [], states: AUTO, arms: { 'finder-model': ['sonnet'] }, at: iso(NOW) }).map((e) => [e.kind, e.ticket]);
+  };
+  t('DS-2067 AC4 a P0 from before the row named other arms is not counted, and one in the same trial is',
+    [afterRow(everyArm), afterRow(sonnetOnly).map(([k]) => k)], [[['ramp', 'c'], ['needs_you', 'c']], ['trip', 'needs_you']]);
+
+  // Audits another trial's sample took make up a side that is short, and never leave the sides uneven.
+  const W6 = 'acme__weigh6';
+  const w6 = repo(W6);
+  const row = (ticket, on, p0, own) => ({ v: 1, at: iso(NOW), ticket, pr: 1, merge_commit: 'a'.repeat(40), lever: own ? 'codex' : 'effort', arm: on ? 'on' : 'off', arms: { codex: on ? 'on' : 'off' }, trial_id: own ? w6 : `${W6}/effort/initial`, trial_ids: { codex: w6 }, p0 });
+  // What the audits do to the codex trial: the trial that took another's audit weighs it too.
+  const replay = (rows) => { mkdirSync(dirname(A.auditFile(W6)), { recursive: true }); writeFileSync(A.auditFile(W6), jsonl(rows)); return A.auditP0Replay({ slug: W6, events: read(W6).events, states: AUTO, at: iso(NOW) }).filter((e) => e.lever === 'codex').map((e) => e.kind); };
+  const two = [row('a', true, 1, true), row('b', true, 1, true)];
+  t('DS-2067 off-arm audits another trial sampled: extra ones do not hold the sides uneven, and one fills a missing own one',
+    [replay([row('x', false, 0, false), row('y', false, 0, false), row('z', false, 0, false), row('c', false, 0, true), ...two]), replay([row('c', false, 0, true), ...two])], [['trip', 'needs_you'], ['ramp', 'needs_you', 'needs_you']]);
+  // AC5: a trial that would have been turned off part way is, though a later P0 without the lever closes the lead.
+  t('DS-2067 AC5 a replay turns off a trial the live rule would have at an earlier audit', replay([row('c', false, 0, true), row('d', false, 0, true), ...two, row('e', false, 1, true)]), ['trip', 'needs_you']);
+
+  // An on-arm audit another trial sampled adds no P0 to a side the other does not match.
+  const own22 = [row('c', false, 0, true), row('d', false, 0, true), row('a', true, 1, true), row('b', true, 0, true)];
+  const held = ['ramp', 'needs_you', 'needs_you'];
+  t('DS-2067 AC2 two with the lever, one from another trial\'s audit, at 3 audited against 2: held, and turned off once the sides are even',
+    [replay([...own22, row('p', true, 1, false)]), replay([...own22, row('p', true, 1, false), row('q', false, 0, false)])], [held, ['trip', 'needs_you']]);
+  t('DS-2067 AC2 three with the lever against one, at 3 audited against 2: held',
+    replay([row('c', false, 1, true), row('d', false, 0, true), ...two, row('p', true, 1, false)]), [...held, 'needs_you']);
+  // An audit that ended with no findings line found nothing either way, so it does not even the sides.
+  t('DS-2067 AC2 an audit with no findings line is not counted as a clean one', replay([row('c', false, 0, true), row('d', false, null, true), ...two]), held);
+
+  // AC5: the replay of each log ends where the live rule did, for every mix of up to two P0s a side.
+  const order = ['C-on5', 'C-on10', 'C-off5', 'C-off10'];
+  const differ = [];
+  for (let m = 0; m < 16; m++) {
+    const L = `acme__live${m}`;
+    const lid = repo(L);
+    const h = harness(L, tickets(lid, 10, 10));
+    const before = read(L).events;
+    await h.pass(NOW);
+    await endAll(h, order.map((k, i) => [k, !!(m & (1 << i))]));
+    const live = read(L).events.slice(before.length);
+    const again5 = A.auditP0Replay({ slug: L, events: before, states: AUTO, at: iso(NOW) });
+    const end = (es) => [leverStatesIn([...before, ...es]).codex.state, es.some((e) => e.kind === 'ramp')];
+    const [a, b] = [end(live), end(again5)];
+    // A replay that turns the trial off has no share to drop first.
+    if (a[0] !== b[0] || (a[0] === 'trial' && a[1] !== b[1])) differ.push([m, a, b]);
+    if ((a[0] === 'reverted') !== (m === 3)) differ.push([m, 'reverted only with both P0s with the lever', a]);
+  }
+  t('DS-2067 AC5 a replay reaches the live rule\'s result for every mix of P0s', differ, []);
+}
 
 // ---- DS-1000 AC6, AC8: the finder-model lever is audited and tripped as the other quality-risk levers are ----
 // Its arms are its models: drawn on, sonnet or haiku; off, config.
@@ -201,7 +328,7 @@ t('AC8 the task forbids every tracker write', /no Jira ticket, comment or transi
   const SM = 'acme__finder';
   const tidM = trialId(SM, 'finder-model', leverStatesIn([])['finder-model']);
   const model = (x, i) => (x.levers.arms.codex === 'on' ? (i % 2 ? 'haiku' : 'sonnet') : 'config');
-  const fm = tickets(tidM, 5, 5, 'F').map((x, i) => ({ ...x, levers: { ...x.levers, set: x.levers.set.length ? ['finder-model'] : [], arms: { 'finder-model': model(x, i) }, trial_ids: { 'finder-model': tidM }, values: { 'finder-model': model(x, i) } } }));
+  const fm = tickets(tidM, 10, 10, 'F').map((x, i) => ({ ...x, levers: { ...x.levers, set: x.levers.set.length ? ['finder-model'] : [], arms: { 'finder-model': model(x, i) }, trial_ids: { 'finder-model': tidM }, values: { 'finder-model': model(x, i) } } }));
   const hm = harness(SM, fm);
   await hm.pass(NOW);
   const fmDefect = 'desk/bin/y.mjs:3: the guard reads the wrong field';
@@ -209,8 +336,9 @@ t('AC8 the task forbids every tracker write', /no Jira ticket, comment or transi
   const r = auditRows(SM)[0];
   t('DS-1000 AC6 the audit row carries lever finder-model, its arm and the usual fields', [r.lever, r.arm, r.usd, r.duration_s, r.p0, r.p1, r.p2, r.fixed, r.carried], ['finder-model', 'on', 2, 600, 1, 1, 0, 0, false]);
   t('DS-1036 and the model the audited ticket drew', ['sonnet', 'haiku'].includes(r.arms?.['finder-model']), true);
+  await endAll(hm, [['F-on10', true], ['F-off5', false], ['F-off10', false]], { from: NOW + 20 * MIN });
   const tr = read(SM).events.filter((e) => e.kind === 'trip');
-  t('DS-1000 AC8 a P0 on an on-arm PR reverts finder-model, reason audit_p0', [leverStatesIn(read(SM).events)['finder-model'].state, tr.map((e) => [e.lever, e.to, e.trip, e.reason_code])], ['reverted', [['finder-model', 'reverted', 'audit-p0', 'audit_p0']]]);
+  t('DS-1000 AC8 P0s on two on-arm PRs, on whichever model, and none off revert finder-model, reason audit_p0', [leverStatesIn(read(SM).events)['finder-model'].state, tr.map((e) => [e.lever, e.to, e.trip, e.reason_code])], ['reverted', [['finder-model', 'reverted', 'audit-p0', 'audit_p0']]]);
 }
 
 // A P0 from an audit drawn under one trial trips nothing on a fresh trial levers decide started since.
@@ -223,7 +351,7 @@ t('AC8 the task forbids every tracker write', /no Jira ticket, comment or transi
   const fresh = append(SF, { kind: 'override', lever: 'codex', from: 'trial', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'a fresh trial', at: iso(NOW + 5 * MIN) });
   await hF.finish('C-on5', NOW + 10 * MIN, workerLog({ head: sha(105), p0: 1, defects: ['a defect'] }));
   const s = leverStatesIn(read(SF).events).codex;
-  t('a P0 drawn under an earlier trial is recorded and trips nothing on the fresh trial', [auditRows(SF)[0]?.p0, read(SF).events.filter((e) => e.kind === 'trip').length, s.state, s.id], [1, 0, 'trial', fresh.id]);
+  t('a P0 drawn under an earlier trial is recorded and trips nothing on the fresh trial', [auditRows(SF)[0]?.p0, read(SF).events.filter((e) => ['trip', 'ramp', 'needs_you'].includes(e.kind)).length, s.state, s.id], [1, 0, 'trial', fresh.id]);
   // A lever adopted from the trial since the audit was drawn still trips, as it did.
   const SA = 'acme__adopted';
   const hA = harness(SA, tickets(repo(SA), 5, 5));
@@ -280,8 +408,8 @@ const soon = await h8.pass(NOW + 12 * MIN);
 t('a recording in hand is not claimed again at once', soon.recorded.length, 0);
 h8.logs.set('C-on5', workerLog({ head: sha(105), p0: 1, defects: ['a.mjs:1: x'] }));
 const resumed = await h8.pass(NOW + 30 * MIN);
-t('a later pass finishes it: one row, one audit event, the trip and its needs-you', [resumed.recorded.length, auditRows(S8).length, read(S8).events.filter((e) => e.kind === 'audit').length,
-  read(S8).events.filter((e) => e.kind === 'trip').length, read(S8).events.filter((e) => e.kind === 'needs_you').length, h8.cleaned], [1, 1, 1, 1, 1, ['C-on5']]);
+t('a later pass finishes it: one row, one audit event, the share drop and its needs-you', [resumed.recorded.length, auditRows(S8).length, read(S8).events.filter((e) => e.kind === 'audit').length,
+  read(S8).events.filter((e) => e.kind === 'ramp').length, read(S8).events.filter((e) => e.kind === 'needs_you').length, h8.cleaned], [1, 1, 1, 1, 1, ['C-on5']]);
 
 const S9 = 'acme__limit';
 const h9 = harness(S9, tickets(repo(S9), 5, 5));
@@ -313,19 +441,25 @@ t('AC3 the audit model is recorded on the trial when it is first seen running, b
 
 // ---- DS-646: a pair trial of two kept quality-risk levers is audited too -----------------------------------------------
 {
-  const { pairTrial } = await import('../desk/bin/levers-auto.mjs');
+  const { pairAsked, pairTrial } = await import('../desk/bin/levers-auto.mjs');
   const SP = 'acme__pair';
   for (const [lever, to, days] of [['codex', 'adopted', 60], ['review-reuse', 'settled', 40]]) append(SP, { kind: 'override', lever, to, actor: 'ben', reason_code: 'ben_override', reason: `${lever} ${to}`, at: iso(NOW - days * DAY) });
   const pt = pairTrial({ slug: SP, events: read(SP).events, states: AUTO, values: null, now: NOW });
   const KEY = 'codex+review-reuse';
-  const pairTickets = tickets('x', 5, 5, 'P').map((x) => ({ ...x, levers: { ...x.levers, set: x.levers.arms.codex === 'on' ? ['codex', 'review-reuse'] : ['codex'], arms: { [KEY]: x.levers.arms.codex }, trial_ids: { [KEY]: pt.id } } }));
+  const pairTickets = tickets('x', 10, 10, 'P').map((x) => ({ ...x, levers: { ...x.levers, set: x.levers.arms.codex === 'on' ? ['codex', 'review-reuse'] : ['codex'], arms: { [KEY]: x.levers.arms.codex }, trial_ids: { [KEY]: pt.id } } }));
   const s = A.sampleAudits({ slug: SP, events: read(SP).events, tickets: pairTickets, states: AUTO, now: NOW });
-  t('the pair trial\'s merged PRs are sampled like a lever\'s, every 5th per arm', s.map((x) => [x.ticket, x.pair, x.lever, x.arm, x.trial_id === pt.id]), [['P-on5', KEY, 'codex', 'on', true], ['P-off5', KEY, 'codex', 'off', true]]);
+  t('the pair trial\'s merged PRs are sampled like a lever\'s, every 5th per arm', s.map((x) => [x.ticket, x.pair, x.lever, x.arm, x.trial_id === pt.id]), [['P-on5', KEY, 'codex', 'on', true], ['P-on10', KEY, 'codex', 'on', true], ['P-off5', KEY, 'codex', 'off', true], ['P-off10', KEY, 'codex', 'off', true]]);
   const hp = harness(SP, pairTickets);
+  append(SP, { kind: 'ramp', pair: KEY, levers: pt.levers, actor: 'levers-auto', reason_code: 'ramp_clean', from: 0.1, to: 0.25, trial_id: pt.id, reason: 'clean so far', at: iso(NOW - DAY) });
   await hp.pass(NOW);
-  const done = await hp.finish('P-on5', NOW + 10 * MIN, workerLog({ head: sha(105), p0: 1, defects: ['src/a.js:3: drops the error'] }));
+  await hp.finish('P-on5', NOW + 10 * MIN, workerLog({ head: sha(105), p0: 1, defects: ['src/a.js:3: drops the error'] }));
+  const asked = read(SP).events.filter((e) => e.kind === 'needs_you');
+  const ptNow = () => pairTrial({ slug: SP, events: read(SP).events, states: AUTO, values: null, now: NOW + 11 * MIN });
+  t('DS-2067 one P0 on the pair\'s on arm drops the pair trial to its first share, and one item, asked while it runs, names the bug',
+    [ptNow().state, exposureOf(read(SP).events, { key: KEY, id: pt.id }, REGISTRY.codex.ramp).share, asked.map((e) => [e.pair, e.ticket, e.reason.includes('src/a.js:3: drops the error'), pairAsked(e, ptNow())])], ['trial', 0.1, [[KEY, 'P-on5', true, true]]]);
+  const done = (await endAll(hp, [['P-on10', true], ['P-off5', false], ['P-off10', false]], { from: NOW + 20 * MIN })).at(-1);
   const pe = read(SP).events.filter((e) => e.kind === 'pair');
-  t('a P0 on the pair\'s on arm ends the pair trial, the levers kept alone', [pe.map((e) => [e.from, e.to, e.reason_code, e.trial_id === pt.id]), pairTrial({ slug: SP, events: read(SP).events, states: AUTO, values: null, now: NOW + 11 * MIN }).state], [[['trial', 'reverted', 'audit_p0', true]], 'reverted']);
+  t('P0s on two of the pair\'s on arm and none off end the pair trial, the levers kept alone', [pe.map((e) => [e.from, e.to, e.reason_code, e.trial_id === pt.id]), ptNow().state], [[['trial', 'reverted', 'audit_p0', true]], 'reverted']);
   t('and trips neither lever alone', read(SP).events.filter((e) => e.kind === 'trip').length + (done.events.some((e) => e.kind === 'trip') ? 1 : 0), 0);
 }
 

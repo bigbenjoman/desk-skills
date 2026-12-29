@@ -7128,7 +7128,7 @@ function heldAnyway(git, wt, branch, tip, lost) {
 }
 
 // A key in a worker's transcript is a security ask (key-scan.mjs), scanned before its worktree is removed (endReview, for a review).
-function scanTranscript(state, key, session) { scanWorker({ stateDir: state, key, session, repo: MAIN, ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }), say: (text) => sayWait('step', text) }); }
+function scanTranscript(state, key, session) { scanWorker({ stateDir: state, key, session, repo: MAIN, ask: (text, choice) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security', choice }), say: (text) => sayWait('step', text) }); }
 function endReview(item) { scanTranscript(item.state_dir ?? STATE, item.key, item.session); if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); }
 // Recorded each time the pass finds a worker exited: the head its worktree was left at.
 function recordWorkerHead(t) {
@@ -8104,7 +8104,7 @@ const admitCandidate = (key) => {
 const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !CW.newWorkWaits(CTX, PIN_MOVED) && !lowMemory && !MAINT.hold && !TIMED.hold;
 if (FREE_SLOT) {
   // Both listings read PRs through the pass's own lists and kept reads, the admit's open list brought up to date first.
-  const listing = (now) => (o) => runList({ ...o, prs: passPrs({ lists: prListsNow(), view: (n) => keptPr(n, 'state,mergedAt'), now }) });
+  const listing = (now) => (o) => runList({ ...o, dry: DRY, prs: passPrs({ lists: prListsNow(), view: (n) => keptPr(n, 'state,mergedAt'), now }) });
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn(), list: listing(false) }));
   // The person's own left out as outside work are routed to whoever can take the step (route-step.mjs
   // routeIdle), so none sits in no batch with nothing moving it.

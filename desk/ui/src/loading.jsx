@@ -1,6 +1,7 @@
 // One presentation for pending, fresh, old and unanswered reads. Space stays before ink appears.
 import { useEffect, useState } from 'react';
 import { useQuery, skipToken } from '@tanstack/react-query';
+import { Icon } from './icons.jsx';
 import { client, fallbackOf, FRESH_MS, readAgain, refusal, usePresented } from './resources.js';
 import { clock } from './system.jsx';
 import { useNow } from './usage-figures.js';
@@ -110,6 +111,12 @@ export function HeadLine({ line, url, retry, ...data }) {
     <ResourceStamp className="w-auto! max-w-none!" url={url} retry={retry} />
   </>;
 }
+
+// A page's refresh, `children` its words while idle and `className` the page's own button. `blocked` is why it cannot be
+// pressed now, or null. It keeps the focus while it cannot be pressed, so its `onClick` ignores a press then.
+export const RefreshButton = ({ busy, blocked = null, onClick, className, children }) => (
+  <button type="button" data-place="refresh" title={blocked ?? undefined} aria-disabled={busy || !!blocked || undefined} onClick={onClick} className={`${className} gap-1.5 aria-disabled:opacity-50`}><Icon name="rotate-cw" size={14} />{busy ? 'Refreshing…' : children}</button>
+);
 
 // Observe the pane's read without starting another one. A refusal the server gave (its own words) is the
 // pane's to show, so the stamp says nothing over it. `retry` is for a screen that reads `url` itself, which
