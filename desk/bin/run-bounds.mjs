@@ -6,10 +6,12 @@
 // turbo, a package manager running its binary (`pnpm turbo run test`), or when it runs a package.json
 // script one level deep (`bun|npm|pnpm|yarn run <script>`, `npm|pnpm|yarn test`, or the script's bare
 // name, which npm does not take) whose own command does. Jest's bound is --maxWorkers, turbo's
-// --concurrency; a command or script that already sets it is left alone. A command's own flags end at its first `--`, so the bound goes in before it and a
-// flag after it is not the tool's. A script is added to only when it is one simple command with no
-// `--`, as a script runner appends the flag to its end; npm takes it after a `--`, and keeps the
-// flags before that `--` for itself.
+// --concurrency; a command or script that already sets it is left alone. A command's own flags end at
+// its first `--`, so the bound goes in before it and a flag after it is not the tool's. A script is
+// added to only when it is one simple command with no `--`, as a script runner appends the flag to its
+// end; npm takes it after a `--`, and keeps the flags before that `--` for itself. Yarn 1 drops the
+// first `--` of any command where later yarns pass it on, so which one the repo uses (yarnOf) decides
+// whether a turbo run it starts is given one more.
 //
 // A `turbo run` passes the words after its own `--` to every task it runs, so the test cap goes there
 // only when every workspace script those tasks name starts Jest or Vitest, which both take
@@ -379,7 +381,7 @@ export function bound(ws, limits, opts = {}) {
     const flag = flagFor('jest', cap);
     const turboAdded = added.length > 0;
     if (!a.simple) why = `the ${a.via} script's turbo run cannot be given more words`;
-    else if (a.yarn) why = `yarn 1 drops a -- in ${a.via ? `the ${a.via} script's` : 'its'} arguments where later yarns keep it, so turbo's -- cannot be passed the same way to both`;
+    else if (a.yarn) why = `yarn 1 drops a -- in ${a.via ? `the ${a.via} script's` : 'its'} arguments where later yarns keep it, so turbo's own -- may not reach it`;
     else if (!a.via) out = [...out, ...(a.dashed ? [] : ['--']), flag];
     else if (a.takes) out = [...out, ...(a.dashed || turboAdded ? [] : ['--']), '--', flag];
     else if (a.passed || turboAdded) out = [...out, '--', flag];

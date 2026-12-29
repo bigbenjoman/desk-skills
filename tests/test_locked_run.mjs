@@ -68,7 +68,7 @@ t('#1753 AC1 a package the turbo run\'s --filter leaves out does not stop the fl
   [['bun run test --concurrency=1 -- --maxWorkers=4', null], ['turbo run test --filter @s/* --concurrency=1 -- --maxWorkers=4', null], ['turbo run test -F=@s/web -F @s/api --concurrency=1 -- --maxWorkers=4', null]]);
 t('#1753 AC2 a filter it cannot read, or one naming no package, narrows nothing', [bj(['turbo', 'run', 'test', '--filter=./apps/*'], portal), bj(['turbo', 'run', 'test', '--filter=@s/web...'], portal), bj(['turbo', 'run', 'test', '--filter=web'], portal)],
   [['turbo run test --filter=./apps/* --concurrency=1', { JEST_WORKER_CAP: 4 }], ['turbo run test --filter=@s/web... --concurrency=1', { JEST_WORKER_CAP: 4 }], ['turbo run test --filter=web --concurrency=1', { JEST_WORKER_CAP: 4 }]]);
-t('#1753 AC2 yarn sets JEST_WORKER_CAP, as yarn 1 and later yarns treat a -- in a script\'s arguments differently', bj(['yarn', 'run', 'test']), ['yarn run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
+t('#1753 AC2 a yarn of no known version sets JEST_WORKER_CAP, as yarn 1 and later yarns treat a -- in a script\'s arguments differently', bj(['yarn', 'run', 'test']), ['yarn run test --concurrency=1', { JEST_WORKER_CAP: 4 }]);
 t('#1753 AC2 so does a turbo -- that would be the first word bun passes the script', bj(['bun', 'run', 'capped']), ['bun run capped', { JEST_WORKER_CAP: 4 }]);
 t('#1753 AC2 and a script whose command this does not follow', bj(['bun', 'run', 'unit']), ['bun run unit', { JEST_WORKER_CAP: 4 }]);
 t('#1753 AC2 and a script holding jest it cannot append to', bj(['bun', 'run', 'both'], jestPkgs, scripts), ['bun run both', { JEST_WORKER_CAP: 4 }]);
@@ -105,7 +105,7 @@ t('DS-2099 AC2 so is a script that starts it that way, and turbo\'s short form',
 t('DS-2099 AC2 so is a script run by its bare name, but not where a command of the package manager\'s has it', [only(['pnpm', 'test:unit', '--maxWorkers=2'], jestPkgs, { 'test:unit': 'turbo run test' }), only(['bun', '--silent', 'run', 'test'], jestPkgs, { test: 'turbo run test' }), only(['bun', 'test', '--maxWorkers=2'], jestPkgs, { test: 'turbo run test' })],
   ['pnpm test:unit --concurrency=1 -- --maxWorkers=2', 'bun --silent run test --concurrency=1 -- --maxWorkers=4', 'bun test --maxWorkers=2']);
 t('DS-2099 a direct Jest behind exec -- is capped too', [b(['npm', 'exec', '--', 'jest']), b(['pnpm', 'exec', '--', 'jest'])], ['npm exec -- jest --maxWorkers=4', 'pnpm exec -- jest --maxWorkers=4']);
-t('DS-2099 AC2 yarn running turbo gets no --, which yarn 1 drops', bj(['yarn', 'turbo', 'run', 'test', '--maxWorkers=2']), ['yarn turbo run test --concurrency=1', { JEST_WORKER_CAP: 2 }]);
+t('DS-2099 AC2 a yarn of no known version running turbo gets no --, which yarn 1 drops', bj(['yarn', 'turbo', 'run', 'test', '--maxWorkers=2']), ['yarn turbo run test --concurrency=1', { JEST_WORKER_CAP: 2 }]);
 t('DS-2099 a script named turbo is still read as a script', only(['pnpm', 'run', 'turbo'], jestPkgs, { turbo: 'turbo run test' }), 'pnpm run turbo --concurrency=1 -- --maxWorkers=4');
 t('DS-2099 AC4 a direct Jest or Vitest row keeps the flag as given', [['jest', '--maxWorkers=2'], ['pnpm', 'jest', '--maxWorkers=2'], ['vitest', 'run', '--maxWorkers=2'], ['pnpm', 'vitest', 'run', '--maxWorkers=2'], ['pnpm', 'unit', '--maxWorkers=2']].map((ws) => only(ws)),
   ['jest --maxWorkers=2', 'pnpm jest --maxWorkers=2', 'vitest run --maxWorkers=2', 'pnpm vitest run --maxWorkers=2', 'pnpm unit --maxWorkers=2']);
@@ -126,6 +126,34 @@ writeFileSync(join(WS, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n  - pac
 t('#1753 workspacePackages gives the scripts of each package pnpm-workspace.yaml names', workspacePackages(WS).map((p) => p.scripts.test).sort(), ['jest', 'jest -w 1']);
 t('DS-2099 AC2 pnpm -w runs the root\'s script from the workspace root, and elsewhere one this cannot read', [WS, join(WS, 'apps/web')].map((cwd) => bound(['pnpm', '-w', 'test', '--maxWorkers=2'], L, { cwd, scripts: { test: 'turbo run test' } }).words.join(' ')),
   ['pnpm -w test --concurrency=1', 'pnpm -w test --maxWorkers=2']);
+// turbo's own flags may come before `run` or the task, and its --cwd names the workspace it runs in.
+t('DS-2099 AC1 a turbo run with flags before run or the task is given none either', [['turbo', '--cwd', 'apps/web', 'run', 'test', '--maxWorkers=2'], ['pnpm', 'turbo', '--filter=web', 'test', '--maxWorkers=2'], ['turbo', '--filter', 'web', '--no-color', 'run', 'test', '--maxWorkers', '2']].map((ws) => only(ws)),
+  ['turbo --cwd apps/web run test --concurrency=1 -- --maxWorkers=2', 'pnpm turbo --filter=web test --concurrency=1 -- --maxWorkers=2', 'turbo --filter web --no-color run test --concurrency=1 -- --maxWorkers=2']);
+t('DS-2099 a leading flag before one of turbo\'s own commands, or with no task, starts no run', [only(['turbo', '--cwd', 'x', 'prune', 'web']), only(['turbo', '--version'])], ['turbo --cwd x prune web', 'turbo --version']);
+const SUB = scratch('locked-run-sub-');
+mkdirSync(join(SUB, 'mono', 'apps', 'web'), { recursive: true });
+writeFileSync(join(SUB, 'mono', 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+writeFileSync(join(SUB, 'mono', 'apps', 'web', 'package.json'), JSON.stringify({ name: 'web', scripts: { test: 'vitest run' } }));
+t('DS-2099 AC5 turbo --cwd <dir> reads that directory\'s workspaces', [['turbo', '--cwd', 'mono', 'run', 'test'], ['turbo', 'run', 'test', '--cwd=mono'], ['turbo', 'run', 'test']].map((ws) => { const x = bound(ws, L, { cwd: SUB }); return [x.words.join(' '), x.env]; }),
+  [['turbo --cwd mono run test --concurrency=1 -- --maxWorkers=4', null], ['turbo run test --cwd=mono --concurrency=1 -- --maxWorkers=4', null], ['turbo run test --concurrency=1', { JEST_WORKER_CAP: 4 }]]);
+t('DS-2099 AC2 pnpm --filter-prod takes its value as the next word', only(['pnpm', '--filter-prod', 'web', 'turbo', 'run', 'test', '--maxWorkers=2']), 'pnpm --filter-prod web turbo run test --concurrency=1 -- --maxWorkers=2');
+
+// Yarn 1 takes the first `--` of a command for itself, so its turbo run is given one; later yarns pass
+// it on, as pnpm does. The repo's packageManager says which it uses, else its yarn.lock.
+const Y1 = scratch('locked-run-yarn1-'), Y2 = scratch('locked-run-yarn2-'), Y4 = scratch('locked-run-yarn4-');
+mkdirSync(join(Y1, 'apps', 'web'), { recursive: true });
+writeFileSync(join(Y1, 'yarn.lock'), '# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\n# yarn lockfile v1\n\n');
+writeFileSync(join(Y2, 'yarn.lock'), '# This file is generated by running "yarn install" inside your project.\n\n__metadata:\n  version: 8\n');
+writeFileSync(join(Y4, 'package.json'), JSON.stringify({ packageManager: 'yarn@4.5.0' }));
+writeFileSync(join(Y4, 'yarn.lock'), '# yarn lockfile v1\n');
+const yarn = (cwd, ws, sc = { test: 'turbo run test' }) => { const x = bound(ws, L, { cwd, scripts: sc, workspaces: jestPkgs }); return [x.words.join(' '), x.env]; };
+t('DS-2099 AC2 yarn 1 running turbo is given a -- of its own, from a package\'s directory too', [yarn(Y1, ['yarn', 'turbo', 'run', 'test', '--maxWorkers=2']), yarn(join(Y1, 'apps', 'web'), ['yarn', 'turbo', 'run', 'test']), yarn(Y1, ['yarn', 'turbo', 'run', 'test', '--', '--maxWorkers=2']), yarn(Y1, ['yarn', 'turbo', '--', 'run', 'test', '--maxWorkers=2'])],
+  [['yarn turbo -- run test --concurrency=1 -- --maxWorkers=2', null], ['yarn turbo -- run test --concurrency=1 -- --maxWorkers=4', null], ['yarn turbo -- run test --concurrency=1 -- --maxWorkers=2', null], ['yarn turbo -- run test --concurrency=1 -- --maxWorkers=2', null]]);
+t('DS-2099 AC2 so is a yarn 1 script that is a turbo run, with words of its own or none', [yarn(Y1, ['yarn', 'test']), yarn(Y1, ['yarn', 'test', '--maxWorkers=2']), yarn(Y1, ['yarn', 'run', 'test', '--force', '--maxWorkers=2'])],
+  [['yarn test -- --concurrency=1 -- --maxWorkers=4', null], ['yarn test -- --concurrency=1 -- --maxWorkers=2', null], ['yarn run test -- --force --concurrency=1 -- --maxWorkers=2', null]]);
+t('DS-2099 AC4 a yarn 1 script that is Jest takes the cap as before', yarn(Y1, ['yarn', 'test'], { test: 'jest' }), ['yarn test --maxWorkers=4', null]);
+t('DS-2099 AC2 a later yarn, by packageManager over yarn.lock or by yarn.lock alone, is given the form pnpm is', [Y2, Y4].map((cwd) => [yarn(cwd, ['yarn', 'turbo', 'run', 'test', '--maxWorkers=2']), yarn(cwd, ['yarn', 'test'])]),
+  [0, 1].map(() => [['yarn turbo run test --concurrency=1 -- --maxWorkers=2', null], ['yarn test --concurrency=1 -- --maxWorkers=4', null]]));
 // A wildcard mid-path, or in part of a segment, is expanded too: a package it names that runs another
 // tool keeps -- --maxWorkers off the turbo run.
 const MID = scratch('locked-run-mid-');
@@ -248,6 +276,9 @@ const READS = "export default { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%'
 turboJson({ env: ['CI', 'TZ'] });
 jestCfg(READS);
 const cr = (ws = ['turbo', 'run', 'test']) => capReach(ws, { cwd: reach });
+const BARE = scratch('locked-run-bare-');
+writeFileSync(join(BARE, 'package.json'), JSON.stringify({ scripts: { unit: 'tsc && jest' } }));
+t('DS-2099 a script run by its bare name is followed to the Jest it starts', capReach(['pnpm', 'unit'], { cwd: BARE }).map((x) => x.why), ['the root has no Jest config to read JEST_WORKER_CAP']);
 t('#1946 AC3 a turbo.json without passthrough, under strict env mode, is named', cr(), [TURBO_DROP]);
 turboJson({ env: ['CI'], passThroughEnv: ['JEST_WORKER_CAP'] });
 jestCfg("export default { maxWorkers: process.env.CI ? 2 : '50%' };\n");
