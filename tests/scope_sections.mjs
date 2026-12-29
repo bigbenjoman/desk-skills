@@ -119,6 +119,12 @@ export const isSuite = (p) => /^tests\/test_[^/]+\.(sh|mjs)$/.test(p);
 // A root file that is not a document or a script is config for the whole repo (.gitignore, a lockfile).
 const rootConfig = (p) => !p.includes('/') && !/\.md$/.test(p) && !CODE_EXT.test(p);
 
+// `f`, a pure function of one string, with each answer kept: never change what it returns.
+function once(f) {
+  const got = new Map();
+  return (k) => { if (!got.has(k)) got.set(k, f(k)); return got.get(k); };
+}
+
 // Top-level statements: a line at column 0 that does not close a bracket starts one. Trailing blank
 // lines are dropped, so moving a blank line between statements changes none.
 function topLevel(text) {
@@ -209,8 +215,8 @@ function fnValue(v) {
 // -> { name, exported, kind: 'function' | 'const' | 'let' }, or null for anything else: a class (its
 // static members and extends run on load), a destructuring, a call or any other value, a name written
 // with an escape. HTML-like comments (`<!--`, `-->`) are refused: a script reads them as comments, a
-// module not.
-function declOf(chunk) {
+// module not. Kept by its text, as a module's two versions share nearly every statement.
+const declOf = once((chunk) => {
   if (/<!--|-->/.test(chunk)) return null;
   const exported = /^export\s+(?!default\b)/.test(chunk);
   const c = exported ? chunk.replace(/^export\s+/, '') : chunk;
@@ -221,7 +227,7 @@ function declOf(chunk) {
   }
   const v = c.match(/^(const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*([\s\S]*?)\s*;?\s*$/);
   return v && (literal(v[3]) || frozenLiteral(v[3]) || fnValue(v[3])) ? { name: v[2], exported, kind: v[1] } : null;
-}
+});
 // `Object.freeze` of an array or object literal(), and nothing after it: it only holds data. Any other
 // call, or a spread, call or reference inside it, may run code on load.
 function frozenLiteral(v) {
@@ -671,8 +677,10 @@ export function buildMap(files, read) {
   }
   const text = new Map();
   const textOf = (p) => { if (!text.has(p)) text.set(p, read(p) ?? ''); return text.get(p); };
-  // Asked of every path for every suite, so each path's answer is kept.
-  const once = (f) => { const got = new Map(); return (p) => { if (!got.has(p)) got.set(p, f(p)); return got.get(p); }; };
+  // Asked of every path for every suite, or for every narrowed change, so each path's answer is kept.
+  const loadsOf = once((p) => loads(p, textOf(p)));
+  const loadMentions = once((p) => mentions(loadsOf(p)));
+  const codeOf = once((p) => uncommented(p, textOf(p)));
   const isCode = once((p) => CODE_EXT.test(p) || (!/\.[A-Za-z0-9]+$/.test(p.slice(p.lastIndexOf('/') + 1)) && /^#!/.test(textOf(p))));
   const followed = once((p) => isCode(p) && !isFoundation(p) && p !== CLI);
   const named = new Map();
@@ -680,8 +688,8 @@ export function buildMap(files, read) {
   const namedBy = (p) => {
     if (!named.has(p)) {
       const out = new Set();
-      const loaded = isSuite(p) ? null : loads(p, textOf(p));
-      for (const k of mentions(loaded ?? textOf(p))) for (const q of names.get(k) ?? []) if (q !== p) out.add(q);
+      const loaded = isSuite(p) ? null : loadsOf(p);
+      for (const k of loaded == null ? mentions(textOf(p)) : loadMentions(p)) for (const q of names.get(k) ?? []) if (q !== p) out.add(q);
       // A script's load is also read from its own directory, so a basename two files share
       // (`join(BIN, 'base-gate.mjs')` beside pass/base-gate.mjs) still claims the one it names.
       if (loaded) for (const l of loaded.split('\n')) { const q = posix.join(posix.dirname(p), l.trim()); if (q !== p && nodeSet.has(q)) out.add(q); }
@@ -780,7 +788,7 @@ export function buildMap(files, read) {
         for (const f of files) {
           // `seen` holds the modules this one was reached from (desk-env.mjs, for its command line).
           if (f === mod || f === from || seen.has(f) || !(isSuite(f) || isCode(f))) continue;
-          const code = uncommented(f, textOf(f));
+          const code = codeOf(f);
           const hit = (!need || code.includes(need)) && code.match(re);
           if (!hit) continue;
           if (isSuite(f)) { if (!ALWAYS.includes(f.slice(6))) got.add(f.slice(6)); continue; }
@@ -799,11 +807,11 @@ export function buildMap(files, read) {
     if (!r.exported.length) return { suites: got };
     const imports = (code) => r.exported.find((n) => importedNames(code, mod).has(n));
     if (!named) for (const s of uses(r.exported)) got.add(s);
-    else for (const s of suites) if (direct.get(mod)?.has(s.slice(6)) && imports(uncommented(s, textOf(s)))) got.add(s.slice(6));
+    else for (const s of suites) if (direct.get(mod)?.has(s.slice(6)) && imports(codeOf(s))) got.add(s.slice(6));
     const re = wordsRe(r.exported);
     for (const f of nodes) {
-      if (seen.has(f) || !isCode(f) || ![...mentions(loads(f, textOf(f)))].some((k) => names.get(k)?.has(mod))) continue;
-      const code = uncommented(f, textOf(f));
+      if (seen.has(f) || !isCode(f) || !loadsMod(f, mod)) continue;
+      const code = codeOf(f);
       const hit = named ? imports(code) : code.match(re)?.[0];
       if (!hit) continue;
       if (EXPORTS_ONLY.has(f)) {
@@ -839,7 +847,7 @@ export function buildMap(files, read) {
     for (const s of suites) if (!ALWAYS.includes(s.slice(6)) && (re.test(textOf(s)) || /\b(?:CONFIG_ROWS|PERMISSION_KEYS)\b/.test(textOf(s)))) got.add(s.slice(6));
     for (const f of nodes) {
       if (f === SCHEMA || !isCode(f)) continue;
-      const code = uncommented(f, textOf(f));
+      const code = codeOf(f);
       const hit = code.match(re)?.[0];
       if (!hit) continue;
       if (f === 'desk/bin/desk-env.mjs') {
@@ -853,6 +861,8 @@ export function buildMap(files, read) {
     }
     return { suites: got };
   };
+  // Whether what script `f` loads names `mod`.
+  const loadsMod = (f, mod) => { for (const k of loadMentions(f)) if (names.get(k)?.has(mod)) return true; return false; };
   // Whether an import specifier (or an `import()` argument) names `mod`, or names another repo file.
   const isMod = (spec, mod) => [...mentions(spec)].some((k) => names.get(k)?.has(mod));
   const isOther = (spec, mod) => !isMod(spec, mod) && [...mentions(spec)].some((k) => names.get(k)?.size);
@@ -927,10 +937,10 @@ export function buildMap(files, read) {
       return rest;
     };
     const isDirect = (s) => direct.get(mod)?.has(s.slice(6));
-    const takers = [...suites.filter(isDirect), ...nodes.filter((f) => f !== mod && isCode(f) && isMod(loads(f, textOf(f)), mod))];
+    const takers = [...suites.filter(isDirect), ...nodes.filter((f) => f !== mod && isCode(f) && loadsMod(f, mod))];
     const whole = [];
     if (r.exported.length) for (const f of takers) {
-      const why = untraced(f, uncommented(f, textOf(f)), mod, r.exported);
+      const why = untraced(f, codeOf(f), mod, r.exported);
       if (!why) continue;
       if (!isSuite(f)) return { full: why };
       whole.push(f.slice(6));
@@ -953,7 +963,7 @@ export function buildMap(files, read) {
     };
     if (r.exported.length) for (const f of shells) {
       if (f === mod || isSuite(f)) continue;
-      const lines = uncommented(f, textOf(f)).split('\n').filter((l) => (/\bimport\b/.test(l) && l.includes(file)) || quotedFile.test(l));
+      const lines = codeOf(f).split('\n').filter((l) => (/\bimport\b/.test(l) && l.includes(file)) || quotedFile.test(l));
       let hit = false;
       for (const l of lines) {
         const imported = importedNames(l, mod);
@@ -965,7 +975,8 @@ export function buildMap(files, read) {
       if (hit) for (const s of claims.get(f) ?? []) got.add(s);
     }
     if (r.main) for (const f of nodes) {
-      if (f === mod || !isCode(f) || !isMod(loads(f, unimported(textOf(f))), mod)) continue;
+      // Every mention of a desk/bin/ module ends in its file name, so a text without that names it nowhere.
+      if (f === mod || !isCode(f) || !textOf(f).includes(file) || !isMod(loads(f, unimported(textOf(f))), mod)) continue;
       if (isFoundation(f)) return { full: `${f}, shared by every suite, runs ${mod}` };
       for (const s of claims.get(f) ?? []) got.add(s);
     }
