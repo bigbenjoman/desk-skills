@@ -31,7 +31,7 @@ import * as E from './desk-env.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
 import { headlessCall, readMarked } from './decider.mjs';
 import { highestFilable, priorityOf } from './candidates.mjs';
-import { exportTree } from './host-head-run.mjs';
+import { exportTree } from './export-tree.mjs';
 import { jiraSearch } from './jira-search.mjs';
 import { INVESTIGATOR_OPENING } from './prompt-openings.mjs';
 import { INVESTIGATOR_TIMEOUT_MS, resultPath, sentryApi } from './sentry-watch.mjs';
