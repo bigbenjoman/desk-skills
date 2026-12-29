@@ -218,8 +218,14 @@ async function restartJourney(port, token, restart, was) {
 }
 
 const ms = (x) => (x == null ? '' : `${Math.round(x)} ms`);
+// A rounded change with its sign: one that rounds to zero is +0, whichever way it went.
+const signed = (n) => `${n >= 0 ? '+' : ''}${n}`;
 const pct = (was, is) => (was > 0 ? ` (${is >= was ? '+' : ''}${Math.round(((is - was) / was) * 100)}%)` : '');
-const change = (was, is) => (was == null || is == null ? '' : `${is - was >= 0 ? '+' : ''}${Math.round(is - was)} ms${pct(was, is)}`);
+const change = (was, is) => {
+  if (was == null || is == null) return '';
+  const by = Math.round(is - was);
+  return `${signed(by)} ms${by === 0 ? pct(was, was) : pct(was, is)}`;
+};
 const pad = (s, n) => String(s).padEnd(n);
 const padL = (s, n) => String(s).padStart(n);
 
@@ -238,7 +244,7 @@ export function report(result, before) {
   }
   const m = result.memory;
   const size = (b) => (b == null ? 'unread' : `${mb(b)} MB`);
-  const memDelta = (k) => (before?.memory?.[k] != null && m[k] != null ? ` (${m[k] - before.memory[k] >= 0 ? '+' : ''}${mb(m[k] - before.memory[k])} MB)` : '');
+  const memDelta = (k) => (before?.memory?.[k] != null && m[k] != null ? ` (${signed(mb(m[k] - before.memory[k]))} MB)` : '');
   lines.push(`server memory: start ${size(m.start)}${memDelta('start')} · peak ${size(m.peak || null)}${memDelta('peak')} · end ${size(m.end)}${memDelta('end')} · budget ${mb(MEMORY_BUDGET)} MB`);
   lines.push(`needs-you children at once: at most ${result.needs_you_max}`);
   return lines.join('\n');
