@@ -121,7 +121,10 @@ import {
   placement,
   runsText,
 } from './cloud-worker.mjs';
-import { isNone } from './config-schema.mjs';
+import {
+  isNone,
+  onUnlessOff,
+} from './config-schema.mjs';
 import { coveredPark } from './covered.mjs';
 import {
   cutText,
@@ -146,6 +149,7 @@ import {
   configValues,
   configuredRepos,
   deskHome,
+  gateReviewers,
   ghRepo,
   githubHandle,
   isBaseRedKey,
@@ -211,6 +215,11 @@ import {
   stuckAtHead,
   stuckFindings,
 } from './fix-tries.mjs';
+import {
+  gapPlacesAt,
+  gateRows,
+  ticketCarryIn,
+} from './gap-places.mjs';
 import {
   fetchPrHead,
   handoffTarget,
@@ -446,6 +455,7 @@ function holdUntil(q, args) {
   if (merged) { holdDraft(q, key, merged, reason); return; }
   const p = parseUntil(until);
   if (!p.ok) throw new Error(`hold --until: ${p.why}. Nothing was changed`);
+  if (p.cond.kind === 'repair-pr') throw new Error(`hold --until: only a pass holds a ticket on "${until}": give ${UNTIL_FORMS}. Nothing was changed`);
   const repoDir = p.cond.kind === 'running' ? join(deskHome(), 'repos', p.cond.slug) : null;
   if (repoDir && !existsSync(repoDir)) throw new Error(`hold --until: ${p.cond.repo} has never run a batch on this computer (no ${repoDir}), so its running tickets could not be counted. Nothing was changed`);
   const t = ticket(q, key);
@@ -742,6 +752,9 @@ let unstarted = null;
 // pr, fetchError }, its own open PR (handoff.mjs openPrOf), whether its head could be fetched, and the
 // queue fields that chose it, checked again under the lock.
 let prePr = null;
+// Read there as well, for a `handback` of a ticket done on an open PR: { pr, body, … }, that PR and the gap
+// places of the review at its head (gap-places.mjs gapPlacesAt), or null with §3b "Review: gap place lists" off.
+let preReview = null;
 // The kept PR reads of the pass that started this command (batches.mjs readAsPass), or null for any other.
 let asPass = null;
 // Read before the queue lock as well, for `finish`: the PR it names, as GitHub shows it, or { error }.
@@ -1191,7 +1204,9 @@ function handback(q, key, note) {
 // it as a try being sent; a refused requeue takes it back.
 function handbackPr(q, key, t, pr, note) {
   const s = Number(t.pr_status?.pr) === Number(pr) ? t.pr_status : null;
-  const fix = instructionFix(t, { pr, head: s?.head ?? null, ready: s?.isDraft === false, answer: note, from: 'handback' });
+  // The gaps the review at the PR's head left go with it, each with its places, as they do with a resume's.
+  const places = preReview?.pr === pr ? { ...preReview, t } : null;
+  const fix = instructionFix(t, { pr, head: s?.head ?? null, ready: s?.isDraft === false, answer: note, from: 'handback', places });
   const { class: cls, class_rule } = fixClass(fix, t);
   const was = t.fix;
   t.fix = { ...fix, ...(cls ? { class: cls, class_rule } : {}), at: new Date().toISOString() };
@@ -1988,6 +2003,14 @@ if (['handback', 'requeue', 'step-done', 'reject'].includes(cmd) && args[0] && e
     // A requeue moves only to its recorded PR: one found by naming the ticket may be another's.
     const pr = openPrOf({ key: args[0], pr: ownPr(t), repo: hereRepo(), worktree: t.worktree, naming: cmd === 'handback', view: asPass?.view });
     prePr = { key: args[0], worktree: t.worktree, branch: t.branch, recordedPr: ownPr(t), pr, fetchError: fetchPrHead({ worktree: t.worktree, pr }) };
+  }
+  const done = cmd === 'handback' && t ? doneOnOpenPr(t) : null;
+  if (done != null && onUnlessOff(configValue('gap-places'))) {
+    const { prView } = await import('./needs-you-mirror.mjs');
+    const { v } = hereRepo() ? prView(hereRepo(), done, 'headRefOid,baseRefName,reviews', { fresh: true }) : { v: null };
+    const root = () => { try { return repoRoot(); } catch { return null; } };
+    const dir = t.worktree && existsSync(t.worktree) ? t.worktree : root();
+    preReview = { ...gapPlacesAt(t, v, { logins: verdictLogins(), carry: ticketCarryIn(dir, t, v), gates: gateRows(configValues, gateReviewers) }), pr: done };
   }
 }
 // finish's gh read, like handback's, runs before the lock.

@@ -2,7 +2,8 @@
 # DS-763 AC4, one part of it: the real pass shell suites replayed against the same tree list nothing,
 # as whatever differs between two runs of one tree is noise. tests/test_compare_pass_full_<k>.sh runs
 # part k of the n parts here: the whole replay takes over 6000 CPU seconds on main's 4-CPU runners,
-# past one shard's 40 minutes, so each part has a shard of its own (tests.yml --alone).
+# past one shard's 40 minutes, so each part has a shard of its own (tests.yml --alone). Alone there, a part
+# has no other suite for run.sh to judge the runner's speed by, so its main budget holds a slow runner's CPU.
 #   bash tests/compare_pass_full.sh <k> <n>
 # The suites are split by size, largest first, each into the part with the least so far, so the parts
 # take about as long as each other and every suite is in exactly one, which every run checks.
@@ -44,12 +45,21 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/test-compare-full.XXXXXX")"; trap 'rm -rf "$T"' 
 # The replay never touches the real cache: the trees are directories, which are never cached.
 export XDG_CACHE_HOME="$T/cache"
 args=(); for s in "${mine[@]}"; do args+=(--suite "$s"); done
+# At most half as many replays again as CPUs at once: with every suite at once each run stretches several
+# times over, its wall-clock windows fall differently on the two trees, and each suite that then differs is
+# replayed again on both, which can double the part's CPU.
+if [ -z "${PASS_CMP_JOBS:-}" ]; then
+  cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null); case "$cpus" in ''|*[!0-9]*|0) cpus=4 ;; esac
+  export PASS_CMP_JOBS=$(((cpus * 3 + 1) / 2))
+fi
 out=$(bash "$S/compare_pass.sh" "${args[@]}" "$SRC" "$SRC" 2>"$T/err"); rc=$?
 if [ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [0-9]{3,} pass run\(s\) compared, 0 differ, 0 not compared(, [0-9]+ flaked .*)?$"; then
   echo "ok   DS-763 AC4 the pass shell suites of part $k of $n against the same tree list nothing"
   # What flaked is printed in the suite's own output, so a passing run still shows it. Its lines quote
   # the pass's own output (`FAILED   S-5`), and tests/run.sh fails a suite whose output holds FAIL
   # anywhere, so each FAIL in them is printed as `fail`.
+  # tests/run.sh prints only a passing suite's `warning: ` lines, so one names the suites replayed again.
+  sed -n 's/^compare_pass: \(.*\) listed differences, so replaying them once more on both trees$/warning: replayed again, as the first replay differed: \1/p' "$T/err"
   if echo "$out" | grep -q "^flaked "; then echo "$out" | grep -A 40 "^flaked " | sed 's/FAIL/fail/g; s/^/     flaked: /'; fi
   echo "$((P + 1)) checks passed, $F failed"
 else

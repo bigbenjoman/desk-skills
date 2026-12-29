@@ -3,7 +3,7 @@
 // pass takes at its head (pass/shared.mjs cloudHead, undraft.mjs verdictReadAt `cloud`) is also reviewed
 // here, at that same head, in the background, so it gets the cross-vendor review a local PR gets. Not
 // one whose cloud verdict is cross-vendor already (its marker's vendor=codex-cross), nor any where §3b
-// "Shadow review of cloud PRs" is `off` (shadowOn). The first SHADOW_LIMIT logged make the trial whose
+// "Shadow review of cloud PRs" is `off`. The first SHADOW_LIMIT logged make the trial whose
 // summary the pass prints once; the reviews go on past it.
 //
 // Each enrolled PR is an item in <repo state>/shadow-review.json, keyed `<ticket>#<pr>`, holding the
@@ -51,8 +51,6 @@ import { reviewFindings } from './fix-tries.mjs';
 
 // The trial's size: its summary is printed once this many PRs are logged. Enrollment is not capped.
 export const SHADOW_LIMIT = 10;
-// §3b "Shadow review of cloud PRs": `on` (unset, or anything but `off`) or `off`.
-export const shadowOn = (value) => String(value ?? '').trim().toLowerCase() !== 'off';
 // Two findings in one file this many lines apart or fewer are the same finding.
 export const LINE_NEAR = 3;
 export const SEVERITIES = ['P0', 'P1', 'P2'];

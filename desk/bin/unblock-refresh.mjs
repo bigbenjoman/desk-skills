@@ -5,6 +5,7 @@
 // note naming the failure. Run by each supervisor tick, and by desk-q before it opens an old map.
 //
 //   node unblock-refresh.mjs                                     one refresh; prints its result as one JSON line, and exits 0
+//   node unblock-refresh.mjs --force                             the same, building a new view though nothing changed
 //   node unblock-refresh.mjs --stopped timeout|error <detail> [<started>]   records a build that was stopped or died,
 //                                                                started at ISO time <started>
 //
@@ -26,6 +27,8 @@ import { REBUILD_MS, mapPagesDir, unblockDir, unblockView, unreadOf } from './un
 
 const VERSION = 1;
 const LOCK_WAIT_MS = 10_000;
+// A forced refresh waits out a build another process is making: past the supervisor's 60-second limit on one.
+const FORCE_WAIT_MS = 70_000;
 
 const filesIn = (dir) => ({ record: join(dir, 'pages.json'), pages: mapPagesDir(dir), lock: join(dir, 'pages.lock'), lost: join(dir, 'unexplained.jsonl') });
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
@@ -73,7 +76,8 @@ function recordFailed(f, { attempted, why, detail }) {
 
 // One refresh. -> { ran: false, why: 'up_to_date' | 'busy' }, or { ran: true, ok, pages, where?, lost? }: `where`
 // names each failure, `lost` each repo whose tickets that no root holds have changed. Never throws for a failed build.
-export function refresh({ now = Date.now(), dir = unblockDir(), waitMs = LOCK_WAIT_MS, build = () => unblockView({ now, dir }) } = {}) {
+// With `force` the kept view never stands for a new one, so it is never up_to_date.
+export function refresh({ now = Date.now(), dir = unblockDir(), force = false, waitMs = force ? FORCE_WAIT_MS : LOCK_WAIT_MS, build = () => unblockView({ now, dir, force, waitMs }) } = {}) {
   const f = filesIn(dir), attempted = iso(now);
   mkdirSync(f.pages, { recursive: true });
   try { lock(f.lock, { waitMs }); } catch { return { ran: false, why: 'busy' }; }
@@ -145,6 +149,6 @@ export const mapDrawn = (slug, { dir = unblockDir() } = {}) => drawnIn(filesIn(d
 if (isMain(import.meta.url, process.argv[1])) {
   const [flag, reason, detail = null, startedAt = null] = process.argv.slice(2);
   let r;
-  try { r = flag === '--stopped' ? recordStopped({ reason, detail, startedAt }) : refresh(); } catch (e) { r = { ran: true, ok: false, where: firstLine(e?.message ?? e) }; }
+  try { r = flag === '--stopped' ? recordStopped({ reason, detail, startedAt }) : refresh({ force: flag === '--force' }); } catch (e) { r = { ran: true, ok: false, where: firstLine(e?.message ?? e) }; }
   console.log(JSON.stringify(r));
 }

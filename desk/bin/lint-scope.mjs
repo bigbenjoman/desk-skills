@@ -8,7 +8,7 @@
 // package with ESLint, and the Related lint item to propose for it (desk-env drift's FULLLINT).
 // Pure: the package.json scripts are passed in.
 import { words } from './run-bounds.mjs';
-import { isConfig, isLockfile, nearestDir } from './test-scope.mjs';
+import { holds, isConfig, isLockfile, nearestDir, touchedPaths, wanted } from './test-scope.mjs';
 
 const LINT_CONFIG = /(^|\/)(\.eslintrc[^/]*|\.eslintignore|eslint\.config\.[^/]+|biome\.jsonc?|\.oxlintrc[^/]*|\.stylelintrc[^/]*|stylelint\.config\.[^/]+|ruff\.toml|\.ruff\.toml|\.flake8|\.pylintrc)$/;
 export const isLintConfig = (path) => LINT_CONFIG.test(path);
@@ -22,12 +22,21 @@ const LINTERS = [
 // Whether `cmd`'s linter reads `path`; a command naming none of these linters is given every file.
 export const lintable = (cmd, path) => { const l = LINTERS.find(([tool]) => tool.test(cmd)); return l ? l[1].test(path) : true; };
 
+// The Lint items in full, less one whose filter leaves out all that was touched (test-scope.mjs wanted),
+// `skipped` naming the files only such a filter keeps from being linted.
+const inFull = ({ files, touched }, reason, fullItems) => ({
+  scope: 'full', reason, files, touched,
+  skipped: files.filter((f) => !nearestDir(fullItems, f) && fullItems.some((i) => i.covers?.(f) === false)),
+  runs: fullItems.filter((i) => wanted(i, touched)).map((i) => ({ dir: i.dir, cmd: i.cmd, files: [] })),
+});
+
 // `changes` as test-scope.mjs parseNameStatus gives them; the items are { dir, cmd } from §4 Related
-// lint and §4 Lint. -> { scope: 'related' | 'full' | 'none', reason, files, skipped: [paths], runs: [{ dir, cmd, files }] }
+// lint and §4 Lint. -> { scope: 'related' | 'full' | 'none', reason, files, touched: touchedPaths(), skipped: [paths], runs: [{ dir, cmd, files }] }
 export function lintRuns(changes, { relatedItems = [], fullItems = [] } = {}) {
   const files = [...new Set(changes.filter((c) => c.status !== 'D').map((c) => c.path))];
-  if (!changes.length) return { scope: 'none', reason: 'nothing changed against the base', files, skipped: [], runs: [] };
-  const full = (reason) => ({ scope: 'full', reason, files, skipped: [], runs: fullItems.map((i) => ({ dir: i.dir, cmd: i.cmd, files: [] })) });
+  const touched = touchedPaths(changes);
+  if (!changes.length) return { scope: 'none', reason: 'nothing changed against the base', files, touched, skipped: [], runs: [] };
+  const full = (reason) => inFull({ files, touched }, reason, fullItems);
   if (!relatedItems.length) return full('§4 Related lint is none or unset');
   const moved = changes.flatMap((c) => [c.path, c.from]).find((p) => p && (isLockfile(p) || isConfig(p) || isLintConfig(p)));
   if (moved) return full(isLockfile(moved) ? `${moved} is a lockfile` : `${moved} is ${moved.includes('/') ? 'lint, test or build' : 'root'} config`);
@@ -37,8 +46,8 @@ export function lintRuns(changes, { relatedItems = [], fullItems = [] } = {}) {
   for (const f of files) {
     const near = nearestDir([...relatedItems, ...fullItems], f);
     if (!near) { skipped.push(f); continue; }
-    const rel = relatedItems.filter((i) => i.dir === near.dir);
-    const lint = fullItems.filter((i) => i.dir === near.dir);
+    const rel = relatedItems.filter((i) => i.dir === near.dir && holds(i, f));
+    const lint = fullItems.filter((i) => i.dir === near.dir && holds(i, f));
     const takers = rel.filter((i) => lintable(i.cmd, near.rel));
     for (const i of takers) {
       if (!related.has(i)) related.set(i, []);
@@ -51,14 +60,14 @@ export function lintRuns(changes, { relatedItems = [], fullItems = [] } = {}) {
     ...relatedItems.filter((i) => related.has(i)).map((i) => ({ dir: i.dir, cmd: i.cmd, files: related.get(i) })),
     ...fullItems.filter((i) => whole.has(i)).map((i) => ({ dir: i.dir, cmd: i.cmd, files: [] })),
   ];
-  return { scope: 'related', reason: `${files.length} changed file(s): no lockfile or lint, test or build config`, files, skipped, runs };
+  return { scope: 'related', reason: `${files.length} changed file(s): no lockfile or lint, test or build config`, files, touched, skipped, runs };
 }
 
 // A plan's pre-push form (`desk-env lint-scope --push`, `desk-env baseline lint --push`): §4 Lint in
 // full, unless §4 Full lint before push (`fullLint`) is `ci`, which leaves the full lint to CI.
 export function forPush(d, { fullLint, fullItems = [] } = {}) {
   if (d.scope !== 'related' || String(fullLint ?? '').trim().toLowerCase() === 'ci') return d;
-  return { ...d, scope: 'full', reason: '--push and §4 Full lint before push is local', skipped: [], runs: fullItems.map((i) => ({ dir: i.dir, cmd: i.cmd, files: [] })) };
+  return inFull(d, '--push and §4 Full lint before push is local', fullItems);
 }
 
 // ESLint's flags that take their value as the next word, which is then not a path to lint.

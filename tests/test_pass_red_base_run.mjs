@@ -48,7 +48,7 @@ function redCtx(tickets = [], { answer = () => '', head = 'failure', rows = {}, 
   const state = join(T, `state-${++n}`);
   mkdirSync(join(state, 'tickets'), { recursive: true });
   const q = { tickets: Object.fromEntries(tickets.map((x) => [x.key, x])) };
-  const rec = { q: [], calls: [], lines: [], rotated: [], taken: [], ended: [] };
+  const rec = { q: [], calls: [], lines: [], rotated: [], taken: [], ended: [], killed: [], stops: [] };
   const lists = Object.fromEntries(['advanced', 'clears', 'done', 'failed', 'recovered', 'stalled'].map((k) => [k, []]));
   const ctx = {
     state, dry: false, main: '/main', bin: '/release/bin', report: lists,
@@ -69,12 +69,15 @@ function redCtx(tickets = [], { answer = () => '', head = 'failure', rows = {}, 
     PHASE_HANDLERS: { report: (a) => rec.lines.push(`${a.list}: ${a.line}`) },
     CLEARS_HANDLERS: { write: (a) => { rec.q.push(['set', a.key, ...a.fields]); return true; }, 'drop-worktree': () => 'its worktree was removed' },
     facts: { write: (what, a, run) => run() },
+    ADVANCE_HANDLERS: { kill: (a) => { rec.killed.push(a.sid); return { read: true, left: [] }; } }, advanceLog: () => null, recordStopRow: (x, log, acts) => rec.stops.push([x.key, log, acts]),
     baseRedRepair: null, baseRedRepairKey: null, baseRedRepairMark: null, baseRedRepairSince: null,
     ...extra,
   };
   return { ctx, rec, state };
 }
 const ticketFile = (state, key) => join(state, 'tickets', `${key}.md`);
+// The calls besides the read of the open PRs a red base makes, to find another desk's repair of it.
+const otherCalls = (rec) => rec.calls.filter((c) => !(c[0] === 'gh' && c[1] === 'pr' && c[2] === 'list'));
 
 // A green base asks for nothing.
 {
@@ -92,7 +95,7 @@ const ticketFile = (state, key) => join(state, 'tickets', `${key}.md`);
   t('AC3 its state for the batch line', j(ctx.baseRedRepair), j({ key: KEY, state: 'admitted to start as a slot frees' }));
   t('AC3 its ticket file and triage record are written, and an earlier round moved aside',
     j([readFileSync(ticketFile(state, KEY), 'utf8') === repairTicket(ctx.BASE_RED), j(JSON.parse(readFileSync(join(state, 'triage', `${KEY}.json`), 'utf8'))) === j(repairTriage(ctx.BASE_RED)), rec.rotated]), j([true, true, [KEY]]));
-  t('AC3 no process, git or GitHub call is made', j(rec.calls), '[]');
+  t('AC3 its one call reads the open PRs', j([rec.calls.length, otherCalls(rec)]), '[1,[]]');
 }
 {
   const { ctx, state } = redCtx([], { qTry: () => ({ ok: false, out: 'busy\nqueue locked' }) });
@@ -123,7 +126,7 @@ const ticketFile = (state, key) => join(state, 'tickets', `${key}.md`);
   const { ctx, rec } = redCtx([], { ghRun: () => jobs });
   repairRedBase(ctx);
   t('a run whose setup step failed is re-run, kept as re-run, and admits nothing yet',
-    j([rec.calls, rec.taken, JSON.parse(readFileSync(ctx.BASE_RERAN_FILE, 'utf8')).runs, rec.q, ctx.baseRedRepair.key, !!ctx.baseRedRepair.first]),
+    j([otherCalls(rec), rec.taken, JSON.parse(readFileSync(ctx.BASE_RERAN_FILE, 'utf8')).runs, rec.q, ctx.baseRedRepair.key, !!ctx.baseRedRepair.first]),
     j([[['gh', 'run', 'rerun', '901', '--repo', 'o/r', '--failed']], ['reran run 901 on the red base'], ['901'], [], KEY, true]));
 }
 
@@ -146,7 +149,7 @@ const ticketFile = (state, key) => join(state, 'tickets', `${key}.md`);
   rec.q.length = 0;
   repairRedBase(ctx);
   t('a second pass finds that ask and raises no other', j([readAsks(state).length, rec.q]), '[1,[]]');
-  t('no process, git or GitHub call is made', j(rec.calls), '[]');
+  t('no call is made but the reads of the open PRs', j(otherCalls(rec)), '[]');
 }
 
 // An earlier spell's repair still open is told of this red instead.
@@ -181,6 +184,30 @@ const openPr = { number: 55, headRefOid: HEAD_SHA, statusCheckRollup: [{ __typen
   const { ctx, rec } = redCtx([parked], { answer: () => { throw new Error('unread'); } });
   repairRedBase(ctx);
   t('with the open PRs unread nothing is admitted until a later pass', j([rec.q, ctx.baseRedRepair.dead, ctx.baseRedRepair.state]), j([[], true, 'parked (which way?), and the open PRs could not be read, so no second repair starts until a later pass reads it']));
+}
+
+// Another desk's open repair PR for the same red holds this one back (pass/repair-yield.mjs, DS-2108).
+{
+  const theirs = { number: 60, headRefOid: HEAD_SHA, headRefName: `fix/${E.baseRedKey('main', ago(3))}`, body: '', url: 'https://github.com/o/r/pull/60', author: { login: 'second-account' }, statusCheckRollup: [] };
+  const answer = (a) => (a[0] === 'pr' ? j([theirs]) : 'ahead');
+  {
+    const { ctx, rec } = redCtx([], { answer });
+    const y = repairRedBase(ctx);
+    t('another desk\'s open repair PR: none is admitted, and the wait is returned for later phases', j([rec.q, y.pr, y.branch, y.author]), j([[], 60, theirs.headRefName, 'second-account']));
+    t('the red\'s line and mark name that PR', j([ctx.baseRedRepair, ctx.baseRedRepairMark]), j([{ key: KEY, line: y.line }, `${KEY} waits on #60`]));
+  }
+  {
+    const { ctx, rec } = redCtx([{ key: KEY, state: 'running', session_id: 's-1', branch: `fix/${KEY}` }], { answer });
+    repairRedBase(ctx);
+    t('a repair running here is stopped by its session, parked on that PR, and its stop recorded', j([rec.killed, rec.q.map((a) => a.slice(0, 2)), rec.stops]),
+      j([['s-1'], [['park', KEY], ['set', KEY]], [[KEY, { h: '' }, [{ type: 'kill', key: KEY }]]]]));
+  }
+  {
+    const waiting = { key: KEY, state: 'parked', session_id: 's-1', branch: `fix/${KEY}`, wait_pr: { pr: 60, url: theirs.url, branch: theirs.headRefName, author: 'second-account', since: ago(1), stopped: true } };
+    const { ctx, rec } = redCtx([waiting], { BASE_RED: null, answer: (a) => (a[1] === 'list' ? '[]' : j({ state: 'CLOSED', mergedAt: null, mergeCommit: null })) });
+    const y = repairRedBase(ctx);
+    t('on a base not red, a repair waiting on a PR that closed unmerged goes on', j([y, rec.q.length, rec.q[0]?.slice(0, 3), ctx.baseRedRepair]), j([null, 1, ['set', KEY, 'state=triaged'], null]));
+  }
 }
 
 // The format settle on a batch base.

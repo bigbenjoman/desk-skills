@@ -68,6 +68,7 @@ import {
   decideSupersededRepairs,
   unpushedRepair,
 } from './repair-superseded.mjs';
+import { yieldRepair } from './repair-yield.mjs';
 import { runSteps } from './run-phase.mjs';
 import {
   BASE_FORMAT,
@@ -117,12 +118,19 @@ export function checkOwedBase(ctx) {
 // kept in BASE_RERAN_FILE, so a rerun that fails again admits the repair on a later pass. So are the jobs
 // re-run for a timeout, with when: one that times out on the base again within a day is not re-run again.
 // No repair, first, next or second, is admitted while the base's current head has passed or may yet (headWaits).
+// -> the other desk's open PR this batch's repair of the red waits on (pass/repair-yield.mjs), its rows
+// parked or let go on, or null. That is read on a base not red too, for a row still waiting on such a PR.
 export function repairRedBase(ctx) {
   const {
     dry: DRY, queue, shOut, E, GH_REPO, BASE_RED, BASE_PUSH, BASE_RERAN_FILE,
     baseReran, baseTimeouts, ghRun, jobAnnotations, repairScope, takenRerun,
+    ADVANCE_HANDLERS, advanceLog, recordStopRow,
   } = ctx;
-  if (!BASE_RED) return;
+  const REPAIR_YIELD = yieldRepair(ctx, BASE_RED, {
+    openPrs: () => readOpenPrs(ctx), contains: (sha, head) => inHistory(ctx, sha, head), prState: (pr) => prStateNow(ctx, pr), kill: ADVANCE_HANDLERS.kill,
+    stopRow: (t) => recordStopRow(t, advanceLog(t) ?? { h: '' }, [{ type: 'kill', key: t.key }]),
+  });
+  if (!BASE_RED) return REPAIR_YIELD;
   const qB = queue();
   // A PR the pass closed to reopen for its CI (reopening, naming that PR) is not closed for good; a marker
   // left from an earlier PR owes the current one nothing.
@@ -143,7 +151,8 @@ export function repairRedBase(ctx) {
   const had = was && !closed ? was : null;
   const noBasePush = `config §3 ${BASE_PUSH.key} is "${BASE_PUSH.perm}", so no worker is started to repair it`;
   const merged = chain.last ? `Repair ticket ${chain.last.key}${chain.last.row.result?.pr != null ? ` (PR #${chain.last.row.result.pr})` : ''} merged at ${chain.last.row.merged_at}` : '';
-  if (chain.wait === 'before') ctx.baseRedRepair = { key, line: `${merged}, and ${BASE_RED.branch}'s newest failed run is on a commit from before it (its merge commit ${String(chain.merge ?? '?').slice(0, 12)}), so no second repair starts: waiting for a run that includes the repair` };
+  if (REPAIR_YIELD) [ctx.baseRedRepair, ctx.baseRedRepairMark] = [{ key, line: REPAIR_YIELD.line }, `${key} waits on #${REPAIR_YIELD.pr}`];
+  else if (chain.wait === 'before') ctx.baseRedRepair = { key, line: `${merged}, and ${BASE_RED.branch}'s newest failed run is on a commit from before it (its merge commit ${String(chain.merge ?? '?').slice(0, 12)}), so no second repair starts: waiting for a run that includes the repair` };
   else if (chain.wait) ctx.baseRedRepair = { key, line: `${merged}, and whether ${BASE_RED.branch}'s newest failed run includes it could not be read${chain.why ? ` (${chain.why})` : ''}, so no second repair starts: waiting for a run that includes the repair` };
   // An earlier spell's repair still open takes this red as a note, cap or not: none would be admitted beside it.
   else if (chain.cap && openRepair(ctx, key, qB)) noteOnOpen(ctx, openRepair(ctx, key, qB), key);
@@ -186,6 +195,7 @@ export function repairRedBase(ctx) {
       admitBaseRepair(ctx, key, was, closed, qB, notes.join('; ') || null, after);
     }
   }
+  return REPAIR_YIELD;
 }
 // A batch base red only on checks §4 "Checks a format or codegen run fixes" names (pass/settle.mjs
 // baseFormat, under §3b settle-base-format) has §4 Format or §4 Codegen run in its own worktree, keyless,
@@ -459,13 +469,18 @@ function writeFollow(ctx, rec) {
 // The open PRs into the red base, each with the queue ticket whose PR it is, or null where unread. A repair is
 // admitted or a PR followed on them, so they are read live.
 function readOpenPrs(ctx) {
-  const { queue, readOrThrow, BASE_RED, LIVE } = ctx;
+  const { queue, readOrThrow, DEFAULT_BRANCH, LIVE } = ctx;
   let list = null;
-  try { list = PRR.openPrsNow(BASE_RED.branch, { ...LIVE, read: (what, args, o) => readOrThrow(what, 'gh', args, o) }); } catch { /* unread */ }
+  try { list = PRR.openPrsNow(DEFAULT_BRANCH, { ...LIVE, read: (what, args, o) => readOrThrow(what, 'gh', args, o) }); } catch { /* unread */ }
   if (!Array.isArray(list)) return null;
   const tickets = Object.values(queue().tickets);
   const keyOf = (n) => tickets.find((t) => String(t.result?.pr ?? t.draft_pr ?? '') === String(n))?.key ?? null;
-  return list.map((p) => ({ number: p.number, head: p.headRefOid, checks: p.statusCheckRollup ?? [], key: keyOf(p.number) }));
+  return list.map((p) => ({ number: p.number, head: p.headRefOid, checks: p.statusCheckRollup ?? [], key: keyOf(p.number), branch: p.headRefName, body: p.body, url: p.url, author: p.author?.login }));
+}
+// PR `pr` as gh reads it now: { state, mergedAt, mergeCommit }, or null unread.
+function prStateNow(ctx, pr) {
+  const r = ctx.shOut('gh', ['pr', 'view', String(pr), '--repo', ctx.GH_REPO, '--json', 'state,mergedAt,mergeCommit'], { fresh: true });
+  try { const v = r.ok ? JSON.parse(r.out) : null; return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null, mergeCommit: v.mergeCommit?.oid ?? null } : null; } catch { return null; }
 }
 // Whether closeNeedlessRepairs pushes repair `t`'s committed fix this pass: it has one to push, and none of
 // pushDraft's own checks refuses it, so a fix that can never go (a dirty worktree, a row not granted, a push
@@ -500,15 +515,12 @@ const REPAIR_HANDLERS = (ctx) => {
   const { facts: FACTS, report, queue, q, shOut, GH_REPO, PHASE_HANDLERS, CLEARS_HANDLERS, ownFixTree, pushRepairFix } = ctx;
   return {
     ...PHASE_HANDLERS,
-    superseded: (a, s) => supersededRead(ctx, s.tickets[a.key]),
+    superseded: (a, s) => supersededRead(ctx, s.tickets[a.key], (pr) => prStateNow(ctx, pr)),
     'own-fix': (a, s) => !!ownFixTree(s.tickets[a.key]),
     'flaky-ticket': (a) => noteFlakyTicket(ctx, a),
     'flaky-pr': (a) => noteFlakyPr(ctx, a),
     'pr-close': (a) => FACTS.write('close', a, () => shOut('gh', ['pr', 'close', a.pr, '--repo', GH_REPO, '--comment', a.comment])),
-    'pr-state': (a) => {
-      const r = shOut('gh', ['pr', 'view', a.pr, '--repo', GH_REPO, '--json', 'state,mergedAt'], { fresh: true });
-      try { const v = r.ok ? JSON.parse(r.out) : null; return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; }
-    },
+    'pr-state': (a) => prStateNow(ctx, a.pr),
     merged: (a) => { const before = report.failed.length; q('merged', a.key, ...(a.at ? [a.at] : []), '--pr', a.pr); return report.failed.length === before; },
     // The row as it is now: the step may have marked it flaky just before.
     'push-fix': (a) => pushRepairFix(queue().tickets[a.key]),

@@ -9,6 +9,7 @@ import {
   runHandler, handleRequest, logFile, actionRecord, hostActionAsk, ticketCallFacts, parseSmokeTier, holdCheckIds, runHoldCheck, hostFixtureName, hostFixtureHead, LOCK_ENV,
 } from '../desk/bin/host-actions.mjs';
 import { GATEWAY_URL, broker, catalogueRows, main as brokerMain, modelPrice, readInput } from '../desk/bin/gateway-broker.mjs';
+import { compareJobs } from '../desk/bin/host-head-run.mjs';
 import { saveFixture, copyFixtures, worktreeHead } from '../desk/bin/live-read.mjs';
 import { criteria } from '../desk/bin/ticket-refresh.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
@@ -419,12 +420,15 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('compare-pass takes no parameter', checkParams(cp, { suite: 'x' }).error, 'handler compare-pass takes no parameter suite');
   t('a head run given no head commit builds nothing', runHandler(cp, {}, { dir: scratch('host-nohead-'), ctx: { repo: '/x', base: 'b' } }).error, 'handler compare-pass failed to build its command: it was given no head commit');
   t('each is a read, with a limit covering the lock wait and the run', ['compare-pass', 'replay', 'cpu-profile'].every((id) => REGISTRY.get(id).capability === 'read' && REGISTRY.get(id).timeoutMs > 30 * 60 * 1000), true);
+  t('each head run may take 45 minutes once it has the lock, and its limit allows for the lock wait before that',
+    j(['compare-pass', 'replay', 'cpu-profile'].map((id) => { const { args } = REGISTRY.get(id).run({ suite: 'test_pass_x.sh' }, ctx); const after = (name) => Number(args[args.indexOf(name) + 1]); return [after('--limit-ms') / 60000, REGISTRY.get(id).timeoutMs > after('--lock-wait') * 1000 + after('--limit-ms')]; })),
+    j([[45, true], [45, true], [45, true]]));
 
   // AC4: the environment a head run is given holds no provider, cloud or tracker credential, whatever
   // the pass's own holds, and the run asks with-lock.sh to clear any that remain (DESK_NO_KEYS).
   const dir = scratch('host-scrub-');
   const keys = { AWS_SECRET_ACCESS_KEY: 'x'.repeat(20), AWS_PROFILE: 'prod', ANTHROPIC_API_KEY: ['sk', 'ant', 'x'].join('-'), JIRA_API_TOKEN: 'j'.repeat(20), GH_TOKEN: ['ghp', 'x'.repeat(20)].join('_'), OPENAI_API_KEY: 'o'.repeat(20),
-    DESK_LOCK_DIR: '/x/locks', DESK_LEASE_DIR: '/x/leases', DESK_TEST_LOCK_SLOTS: '2' };
+    DESK_LOCK_DIR: '/x/locks', DESK_LEASE_DIR: '/x/leases', DESK_TEST_LOCK_SLOTS: '2', PASS_CMP_JOBS: '5' };
   const was = Object.fromEntries(Object.keys(keys).map((k) => [k, process.env[k]]));
   Object.assign(process.env, keys);
   const probe = { ...cp, id: 'fixture-head-env', run: (p, c) => ({ ...cp.run(p, c), args: [join(code, 'whoami.mjs')] }) };
@@ -433,8 +437,9 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   try { r = runHandler(probe, {}, { dir, deskCode: code, ctx }); lockSeen = cp.run({}, ctx).env; }
   finally { for (const [k, v] of Object.entries(was)) { if (v == null) delete process.env[k]; else process.env[k] = v; } }
   const seen = JSON.parse(r.out);
-  t('AC4 a head run\'s environment is the fixed one plus DESK_NO_KEYS and the lock settings: no provider, cloud or tracker key',
-    j(seen.keys.filter((k) => k !== '__CF_USER_TEXT_ENCODING')), j(['DESK_LEASE_DIR', 'DESK_LOCK_DIR', 'DESK_NO_KEYS', 'DESK_TEST_LOCK_SLOTS', 'HOME', 'LANG', 'PATH']));
+  t('AC4 a head run\'s environment is the fixed one plus DESK_NO_KEYS, the lock settings and PASS_CMP_JOBS: no provider, cloud or tracker key',
+    j(seen.keys.filter((k) => k !== '__CF_USER_TEXT_ENCODING')), j(['DESK_LEASE_DIR', 'DESK_LOCK_DIR', 'DESK_NO_KEYS', 'DESK_TEST_LOCK_SLOTS', 'HOME', 'LANG', 'PASS_CMP_JOBS', 'PATH']));
+  t('DS-2113 AC2 and the pass\'s own PASS_CMP_JOBS reaches it', lockSeen.PASS_CMP_JOBS, '5');
   t('AC1 and it queues on the pass\'s own test lock, not the default one', j(LOCK_ENV.map((k) => lockSeen[k])), j(['/x/locks', '/x/leases', '2']));
   const names = execFileSync(process.execPath, [fileURLToPath(new URL('../desk/bin/env-secrets.mjs', import.meta.url)), 'names'], { env: Object.fromEntries(seen.keys.map((k) => [k, k === 'DESK_NO_KEYS' ? '1' : 'x'])), encoding: 'utf8' }).trim();
   t('AC4 and env-secrets.mjs finds no key variable in it', names, '');
@@ -447,8 +452,9 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const repo = join(S, 'repo');
   mkdirSync(join(repo, 'tests'), { recursive: true });
   const g = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
-  // A stand-in compare_pass.sh: says its arguments, the lock it ran under and whether a key reached it.
-  const stub = (tag) => `#!/usr/bin/env bash\necho "${tag} lock=\${DESK_LOCK_CLASS:-none} key=\${AWS_SECRET_ACCESS_KEY:-none} cwd=$(pwd -P)"\nfor a in "$@"; do echo "arg $a"; [ -d "$a" ] && ls "$a" | tr '\\n' ' ' && echo; done\nexit 1\n`;
+  // A stand-in compare_pass.sh: says its arguments, the lock it ran under, whether a key reached it and how
+  // many suites it may run at once.
+  const stub = (tag) => `#!/usr/bin/env bash\necho "${tag} lock=\${DESK_LOCK_CLASS:-none} key=\${AWS_SECRET_ACCESS_KEY:-none} jobs=\${PASS_CMP_JOBS:-none} cwd=$(pwd -P)"\nfor a in "$@"; do echo "arg $a"; [ -d "$a" ] && ls "$a" | tr '\\n' ' ' && echo; done\nexit 1\n`;
   writeFileSync(join(repo, 'tests', 'compare_pass.sh'), stub('base-tree'));
   writeFileSync(join(repo, 'tests', 'test_pass_x.sh'), 'exit 0\n');
   writeFileSync(join(repo, 'tests', 'test_spin.mjs'), "let x = 0; for (let i = 0; i < 2e6; i++) x += Math.sqrt(i); console.log('spun', x > 0);\n");
@@ -465,9 +471,9 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const env = { PATH: process.env.PATH, HOME: S, LANG: 'C.UTF-8', DESK_NO_KEYS: '1', DESK_LOCK_DIR: locks, DESK_LEASE_DIR: locks, DESK_TEST_LOCK_SLOTS: '1',
     DESK_MACHINE: join(S, 'no-profile.md'), DESK_CONFIG: join(S, 'no-config.md'), AWS_SECRET_ACCESS_KEY: 'k'.repeat(20) };
   const runner = fileURLToPath(new URL('../desk/bin/host-head-run.mjs', import.meta.url));
-  const run = (mode, extra = []) => {
-    const out = join(S, `out-${mode}-${extra.join('')}`);
-    const r = spawnSync(process.execPath, [runner, mode, '--repo', repo, '--head', head, '--base', 'trunk', '--out', out, '--lock-wait', '60', ...extra], { env, encoding: 'utf8' });
+  const run = (mode, extra = [], more = {}) => {
+    const out = join(S, `out-${mode}-${extra.join('')}${Object.values(more).join('')}`);
+    const r = spawnSync(process.execPath, [runner, mode, '--repo', repo, '--head', head, '--base', 'trunk', '--out', out, '--lock-wait', '60', ...extra], { env: { ...env, ...more }, encoding: 'utf8' });
     return { code: r.status, err: r.stderr, out, json: (() => { try { return JSON.parse(r.stdout); } catch { return null; } })() };
   };
   const c = run('compare-pass');
@@ -481,6 +487,11 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('the result names the head it ran at', c.json?.head, head);
   const rp = run('replay', ['--suite', 'test_pass_x.sh']);
   t('replay passes its one suite on', rp.json?.output.includes('arg --suite\narg test_pass_x.sh'), true);
+  t('DS-2113 AC1 a third of the CPUs run suites at once, and at least 2', j([18, 12, 8, 4, 1].map((n) => compareJobs(undefined, n))), j(['6', '4', '2', '2', '2']));
+  t('DS-2113 AC2 a number set is used, and anything else set is not one', j(['1', '40', '', '0', 'all'].map((v) => compareJobs(v, 18))), j(['1', '40', '6', '6', '6']));
+  const jobsOf = (r) => /jobs=(\S+)/.exec(r.json?.output ?? '')?.[1];
+  t('DS-2113 AC1 compare-pass and replay are each given that cap', j([jobsOf(c), jobsOf(rp)]), j([compareJobs(), compareJobs()]));
+  t('DS-2113 AC2 and each the number set instead', j([jobsOf(run('compare-pass', [], { PASS_CMP_JOBS: '7' })), jobsOf(run('replay', ['--suite', 'test_pass_x.sh'], { PASS_CMP_JOBS: '7' }))]), j(['7', '7']));
   const absent = run('replay', ['--suite', 'test_pass_absent.sh']);
   t('replay of a suite the base does not hold runs nothing and is not a result', `${absent.code} ${absent.err.includes('has no tests/test_pass_absent.sh')}`, '2 true');
   t('replay refuses a suite name that is not a pass suite', `${run('replay', ['--suite', '../x.sh']).code}`, '2');

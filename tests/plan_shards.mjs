@@ -46,7 +46,7 @@ import { readFileSync, writeFileSync, appendFileSync, copyFileSync, existsSync, 
 import { basename, join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { repoMap } from './scope_sections.mjs';
+import { repoSuites } from './scope_sections.mjs';
 import { quantile } from '../desk/bin/quantile.mjs';
 
 // The number of CI runners the suites are spread over; tests/test_plan_shards.mjs holds it to 6 to 8.
@@ -229,7 +229,7 @@ export function mergeRecorded(was, got, files) {
 // can post one, so nothing else counts. Suites whose result depends on the machine's tools never
 // count: the lint suite (shellcheck), the browser suites (Playwright) and the relay suite (cfn-lint),
 // the ones the shard job requires those tools for.
-export const NEVER_LOCAL = ['test_lint.sh', 'test_stitch.mjs', 'test_design.mjs', 'test_approved_boards.mjs', 'test_github_relay.mjs'];
+export const NEVER_LOCAL = ['test_lint.sh', 'test_stitch.mjs', 'test_design.mjs', 'test_approved_boards.mjs', 'test_desk_app_check.mjs', 'test_github_relay.mjs'];
 
 // context: local-gate.mjs's CONTEXT; statuses: the head commit's statuses as GitHub lists them;
 // appIdOf(slug): the id of the App with that slug, or null. -> { suites, why }: the suites passed
@@ -305,7 +305,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exit(0);
   }
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-  const all = repoMap(root).suites;
+  const all = repoSuites(root);
   const committed = args.includes('--macos') ? MACOS_DURATIONS : DURATIONS;
   if (args.includes('--record')) {
     const byLabel = new Map(all.map((s) => [s.label, s.file]));
