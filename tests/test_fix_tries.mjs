@@ -2285,6 +2285,7 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-548 AC3 negative control: with a try left, no build starts under the worker', a3?.build, undefined);
   const a3f = fixCall(tk({ fix_tries: two }), mixed, bctx(failed));
   t('DS-548 AC3 its tries spent and its build already failed, that build joins the stuck checks with its line', JSON.stringify(a3f?.checks), '[{"name":"Flows image","build":"./scripts/ensure-flows-image.sh","error":"ECR denied the push"},{"name":"Lint"}]');
+  t('DS-2106 and as its reason does not say the build failed, `failedBuild` does; a refused re-run, a person\'s step, has none', `${a3f?.why.includes('its check build')} | ${a3f?.failedBuild} | ${fixCall(tk({ fix_tries: two }), mixed, bctx({ ...built, reran: { ok: false, out: 'HTTP 403' } }))?.failedBuild}`, 'false | its check build `./scripts/ensure-flows-image.sh` exited 1 | undefined');
   t('DS-548 AC3 once the rest are green, its build runs, tries spent or not', fixCall(tk({ fix_tries: two }), only, bctx(null))?.call, 'build');
   t('DS-548 AC3 negative control: with ci-rerun not yes the built check is the person\'s beside it, as before', fixCall(tk({ fix_tries: two }), mixed, bctx(null, { rerun: 'no' }))?.why, 'still red after 2 fix tries: Lint; Flows image · ./scripts/ensure-flows-image.sh');
   const a4 = fixCall(tk(), only, bctx(failed));

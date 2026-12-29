@@ -473,6 +473,9 @@ function* fixTry(t, p, s) {
   }
   // A stop is new where the ticket's stuck record is not this one already.
   const stopNew = c.call === 'stuck' && (t.stuck?.head !== p.head || t.stuck?.why !== c.why);
+  // A build that failed beside another stuck check is said once, as the stuck reason does not name it and
+  // the promises check (promises.mjs `check-build`) would read it as still owed.
+  if (stopNew && c.failedBuild) yield out(`fix tries: PR #${n} (${t.key}) is out of draft: ${c.failedBuild}`);
   const applied = yield { type: 'apply', key: t.key, pr: n, head: p.head, call: c };
   if (c.repeat && (c.call === 'stuck' ? stopNew : applied === 'requeued' || s.dry)) yield* repeatReport(t, p, c, s);
 }

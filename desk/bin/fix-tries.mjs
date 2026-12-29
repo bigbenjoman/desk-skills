@@ -1725,12 +1725,13 @@ function buildStep(t, s, built, notMine, ctx) {
 }
 // A stuck answer with a ready PR's built checks beside it: their build to start rides on it as `build`,
 // one still running leaves it as it is, and one that failed (no try left to sync it) joins its checks.
+// Where the answer's own lead stands, its reason never says the build failed: `failedBuild` does.
 function besideStuck(c, built) {
   if (!built || c.call !== 'stuck') return c;
   const b = built.call;
   if (b.call === 'build' || b.call === 'rebuilt') return { ...c, build: b };
   if (b.call === 'wait') return c;
-  return { ...c, ...builtStuck(c.lead ?? b.lead ?? 'its check build failed', built.names, b.each ?? {}, c.checks) };
+  return { ...c, ...builtStuck(c.lead ?? b.lead ?? 'its check build failed', built.names, b.each ?? {}, c.checks), ...(c.lead && b.each?.build ? { failedBuild: b.lead } : {}) };
 }
 
 // A line of a posted desk-review body that opens a section: a `###` heading, an all-caps one as the
