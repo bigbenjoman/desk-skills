@@ -81,7 +81,9 @@ the checks branch protection requires, so where another check runs (a path-filte
 it would merge past that check failing. **Never arm it while §4 Merge extra checks (`desk-env list merge-extra-checks`) names a check**
 (`gate.mjs may-arm` refuses then, exit 3, and `gate.mjs pr <n>` prints the reason as
 `autoMergeHold`): auto-merge would merge past it still queued. Nor on a batch's promotion or epic PR
-whose children are not all through (`gate.mjs may-arm <n>` refuses that too, exit 3). Otherwise do not arm it: undraft, and merge when the head is green by the definition below,
+whose children are not all through (`gate.mjs may-arm <n>` refuses that too, exit 3). Nor on a PR whose clean review ran with no Codex seat, in a
+repo Codex reviews: it refuses that, and `gate.mjs may-arm <n> --merge`, which every merge of your own runs
+first, refuses that alone. Otherwise do not arm it: undraft, and merge when the head is green by the definition below,
 which `node ~/.claude/desk/bin/gate.mjs pr <n> --repo <repo>` reads as `.gate.state` `pass`, naming
 any check still pending in `.gate.reasons`. Merging needs the head
 **green** as the config defines it (desk-config "Green": every §4 Required checks entry completed

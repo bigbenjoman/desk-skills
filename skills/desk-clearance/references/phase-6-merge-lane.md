@@ -22,8 +22,9 @@ Before each merge, from freshly derived state:
    `jira`, the ticket key in it is what links the merge to the ticket.
 5. **§4 Merge method, and only that.** The render prints it and warns if a ruleset allows
    something else. Unstacked: the render prints the exact pinned command for each ready PR,
-   `gh pr merge <n> --repo <§0 GitHub repo> --<method> --match-head-commit <head>`; run that one,
-   after confirming step 3's SHA is still that head (or leave armed auto-merge, armed with the same
+   `node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && gh pr merge <n> --repo <§0 GitHub repo> --<method> --match-head-commit <head>`
+   (its first half refuses, exit 3, while the PR's clean review ran with no Codex seat in a repo Codex reviews:
+   report it, and merge nothing); run that one, after confirming step 3's SHA is still that head (or leave armed auto-merge, armed with the same
    `--match-head-commit`, to fire). While §4 Merge extra checks names a check, the render lists a PR
    only once each has passed on its head, names the one it waits on in the PR's note, and prints
    **DISARM** for any PR with auto-merge armed: GitHub's auto-merge would merge past that check, so

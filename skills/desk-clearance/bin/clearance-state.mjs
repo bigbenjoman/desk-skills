@@ -683,7 +683,7 @@ function render(state) {
   // Every merge is pinned to the head the gate evaluated, so a push after the check cannot land unchecked.
   if (ready.length && state.mergeMethod?.method) {
     console.log('\n  merge commands (pinned to the head that was checked):')
-    for (const p of ready) console.log(`    gh pr merge ${p.number} --repo ${state.repo} --${state.mergeMethod.method} --match-head-commit ${p.head}`)
+    for (const p of ready) console.log(`    node ~/.claude/desk/bin/gate.mjs may-arm ${p.number} --merge && gh pr merge${p.number} --repo ${state.repo} --${state.mergeMethod.method} --match-head-commit ${p.head}`)
   }
   const armed = prs.filter((p) => p.autoMerge && p.mergeState !== 'DIRTY')
   if (armed.length) console.log('  AUTO-MERGE ARMED, not DIRTY - going green merges these: ' + list(armed.map((p) => p.number)))

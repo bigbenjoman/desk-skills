@@ -1,6 +1,6 @@
 // suite: DS-2107 a clean review that ran with no Codex seat merges nothing until Codex has read that head
 // layer: L2
-// covers: desk/bin/codex-seat.mjs desk/bin/codex-login.mjs desk/bin/undraft.mjs desk/bin/review-threads.mjs desk/bin/fix-tries.mjs desk/bin/pass/undraft.mjs desk/bin/pass/fix-tries.mjs desk/bin/shadow-review.mjs skills/desk-review/bin/verdict.mjs
+// covers: desk/bin/codex-seat.mjs desk/bin/shadow-items.mjs desk/bin/gate.mjs desk/bin/codex-login.mjs desk/bin/undraft.mjs desk/bin/review-threads.mjs desk/bin/fix-tries.mjs desk/bin/pass/undraft.mjs desk/bin/pass/fix-tries.mjs desk/bin/shadow-review.mjs skills/desk-review/bin/verdict.mjs
 // The review bodies are verdict.mjs's own. Scratch config, home, state and login only; no GitHub call.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -87,6 +87,20 @@ t('nor one told to do without Codex', under({ AUTOPILOT_ALLOW_NO_CODEX: '1' }, (
 const payload = (...nodes) => ({ data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes } } } } });
 const cli = (...nodes) => JSON.parse(spawnSync('node', [join(BIN, 'review-threads.mjs'), 'verdict', '--handle', 'ben', '--clean', CLEAN, '--base', 'main', '--pr', '7'], { input: JSON.stringify(payload(...nodes)), encoding: 'utf8' }).stdout);
 t('AC2 the merge driver reads it as not clean, and merges on the one with a Codex seat', [cli(without).clean, cli(without).seat, cli(without, withSeat).clean], [false, true, true]);
+
+// ---- a session's own arming and merge, which gate.mjs may-arm goes before
+const mayArm = (nodes, args, vars = {}) => {
+  writeFileSync(join(T, 'pr.json'), JSON.stringify({ headRefOid: HEAD, reviews: nodes }));
+  writeFileSync(join(T, 'bin', 'gh'), nodes ? `#!/bin/sh\ncat "${join(T, 'pr.json')}"\n` : '#!/bin/sh\necho "HTTP 502" >&2\nexit 1\n', { mode: 0o755 });
+  const r = spawnSync('node', [join(BIN, 'gate.mjs'), 'may-arm', ...args], { env: { ...process.env, DESK_GITHUB_HANDLE: 'ben', ...vars }, encoding: 'utf8' });
+  return [r.status, /ran with no Codex seat/.test(r.stderr)];
+};
+t('AC2 no session arms or merges a PR Codex has not read', [mayArm([without], ['7']), mayArm([without], ['7', '--merge'])], [[3, true], [3, true]]);
+t('AC2 nor one with that review at an older head', mayArm([post(results(false, {}, OLD))], ['7', '--merge']), [3, true]);
+t('and it may once Codex has', [mayArm([without, withSeat], ['7']), mayArm([without, withSeat], ['7', '--merge'])], [[0, false], [0, false]]);
+t('or in a repo Codex does not review', mayArm([without], ['7', '--merge'], { DESK_CONFIG: config('no') }), [0, false]);
+t('one whose reviews cannot be read is neither', mayArm(null, ['7', '--merge']), [1, false]);
+t('a flag it does not know is refused', mayArm([withSeat], ['7', '--merged'])[0], 1);
 
 // ---- when a review sent for it could run
 catalog('gpt-reserve');
