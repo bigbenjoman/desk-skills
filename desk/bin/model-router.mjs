@@ -216,7 +216,7 @@ export function loadPolicy(dir = usageDir()) {
 // naming an account no login here is signed in to has no login to run on.
 //   -> { login } or { missing: why }
 export function claudeRouteLogin({ env = process.env, now = Date.now(), call = callLogin } = {}) {
-  const c = call({ env, now });
+  const c = call({ env, now, fixed: true });
   if (c.refuse) return { missing: c.refuse };
   return { login: c.login ?? loginOf(env.CLAUDE_CONFIG_DIR) };
 }
