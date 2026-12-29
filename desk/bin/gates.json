@@ -70,11 +70,13 @@
         "standing lock wait p90 not worse than the baseline",
         "paid calls with no ledger row equal 0",
         "host-class parks at most 3 per 2 weeks",
-        "hand merges under 10%"
+        "hand merges under 10%",
+        "merged tickets with local tests given up on and never run under 10%"
       ],
       "measured": ["DS-1149"],
       "window_days": 14,
       "baseline": { "from": "2026-11-24", "to": "2026-11-28" },
+      "saved_baseline": { "standing_lock_wait_p90_s": { "value": 860, "waits": 1611, "gate": "0-1" } },
       "admit": ["DS-1164", "DS-1165", "DS-1166", "DS-1167", "DS-1168", "DS-1169", "DS-1170"],
       "next_gate": null,
       "decision_blocked": { "DS-1164": "D5", "DS-1166": "D3", "DS-1168": "D2" },

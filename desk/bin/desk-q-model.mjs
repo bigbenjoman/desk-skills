@@ -59,6 +59,7 @@ import {
   mergeAfterKinds,
   repoBatchKeys,
 } from './batches.mjs';
+import { sideOf } from './before-levers.mjs';
 import { billRows } from './bills-rows.mjs';
 import {
   CAP_HOLDS,
@@ -307,6 +308,14 @@ import {
   target,
 } from './desk-q-words.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import {
+  draftHoldNow,
+  draftWaits,
+  heldDraft,
+  overWords,
+  refOf,
+  unreadWords,
+} from './draft-hold.mjs';
 import * as Endpoints from './endpoint-subscriptions.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
@@ -425,6 +434,7 @@ import {
 import * as MS from './merge-stages.mjs';
 import { loginNote } from './move-handoff.mjs';
 import { andList } from './needs-you-contract.mjs';
+import * as OH from './needs-you-outage.mjs';
 import {
   TEXT_ACTIONS,
   followCheckText,
@@ -444,6 +454,10 @@ import {
   outsideStatus,
   outsideWait,
 } from './outside-blocker.mjs';
+import {
+  changeRange,
+  changeWords,
+} from './page-words.mjs';
 import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
@@ -823,7 +837,7 @@ export function holdContext(r) {
   // What holds PR `pr` for the repo's shadow review (shadow-review.mjs holdOf), the file read once.
   let shadow;
   const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
-  return { levers: gate.levers, afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t) => (r.ctx ? OW.needsOwner(r, t) : null), mergeOwner: (t) => SO.mergeTaker(r.slug, t, triageOf(r, t.key)), answeredStep: (t, w) => SO.answeredStep(r.slug, t, triageOf(r, t.key), w), besideStep: (t, w) => SO.besideStep(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: gate.required, advisory: gate.advisory, uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: gate.levers, afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, outageHold: reruns ? null : OH.outageHoldOf(r), rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t) => (r.ctx ? OW.needsOwner(r, t) : null), mergeOwner: (t) => SO.mergeTaker(r.slug, t, triageOf(r, t.key)), answeredStep: (t, w) => SO.answeredStep(r.slug, t, triageOf(r, t.key), w), besideStep: (t, w) => SO.besideStep(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: gate.required, advisory: gate.advisory, uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -981,7 +995,7 @@ export const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD
 // unfinished check's age is left out. A `needs` also carries `why`, the reason as a code with what it
 // names, which needs-you words for the person (prWhy). A `merging` that is not on its way to a merge but
 // behind something else carries `on`, what that is, for the unblock map (unblock-asks.mjs prWaits):
-// `reviewer`, `outage` and `base-push`, each one needs-you item for the repo or batch rather than the
+// `reviewer`, `outage`, `outage-hold` and `base-push`, each one needs-you item for the repo or batch rather than the
 // PR's own, and `feedback` and `shadow`, which desk clears.
 export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const ps = prStatusOf(t);
@@ -989,6 +1003,9 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const needs = (why, ...segs) => { const next = ctx.answeredStep?.(t, why), beside = next ? null : ctx.besideStep?.(t, why), mine = next ? [[next, WARN]] : beside && why.code === 'red' ? [segs[0]] : segs; return { k: 'needs', why, segs: beside ? [...mine, [` · ${beside}`, null]] : mine, ...(beside ? { mine, beside } : {}) }; }, merging = (...segs) => ({ k: 'merging', segs });
   if (ps.state === 'CLOSED' && owesReopen(t)) return merging(['closed to start its CI', WARN], [' · the next pass reopens it', null]);
   if (ps.state === 'CLOSED') return needs({ code: 'closed' }, ['closed unmerged: requeue or drop it', null]);
+  // Put back to draft and held until another PR merges (draft-hold.mjs): nothing of it is the person's until then.
+  const first = draftWaits(t);
+  if (first) return { k: 'waiting', on: 'first-pr', first: refOf(first.hold), segs: [['held in draft', null], [` · until ${refOf(first.hold)} merges${unreadWords(first.unread)}`, null]] };
   // Held at this head by the repo's failing reviewer check (pass.mjs gate_hold): needs-you lists that
   // check once, naming every PR it holds, so the PR itself is not a second item.
   if (gateHeldAt(t)) return { ...merging(['red only on its review gate', WARN], [' · held by the reviewer check, one item for the repo', null]), on: 'reviewer' };
@@ -1049,6 +1066,8 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // rerun, so it waits on the reviewer (one repo-level ask on needs-you), its rerun count untouched.
     const down = waitingOnDown(red, ctx.stateChecks, ctx.outages);
     if (down) return { ...merging([`waiting on ${down.login} (down${down.since ? ` since ${todayOrDay(Date.parse(down.since), now)}` : ''})`, WARN]), on: 'outage', login: down.login };
+    const held = OH.outageHeld(ctx, ps, red, merging);
+    if (held) return held;
     // Only the merge driver reruns a red check, where the grant runs it, §3 ci-rerun lets it and a rerun could
     // change it (t.no_rerun). Else the pass sends a fix try left at once (fix-tries.mjs fixCall), so the PR waits on
     // that worker, and it is the person's only once the tries are spent (issue-1747, 19:52). After both, the pass
@@ -1188,7 +1207,10 @@ export function draftConflictGone(t) {
 // its next pass), else what the person has to do first, as the pass recorded it (undraft.mjs).
 function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   const u = t.undraft;
-  if (heldDraft(t)) return needs({ code: 'held' }, ['held by you in draft', null], [' · undraft it to release it', null]);
+  if (heldDraft(t)) {
+    const d = draftHoldNow(t);
+    return needs({ code: 'held' }, ['held by you in draft', null], [` · ${d ? `its hold is over, as ${overWords(d)}: ` : ''}undraft it to release it`, null]);
+  }
   // A check stuck pending, rate-limited, or ended by the runner or a GitHub read error, re-run once (desk-q-waits.mjs).
   if (draftRerunTail(u)) return merging(['draft', null], [draftRerunTail(u), null]);
   // Checks whose failed logs name no file the PR changes are re-run once before any fix worker
@@ -1243,7 +1265,8 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   if (u?.call === 'checks' && b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head && red?.length && red.every((n) => b.checks.includes(n))) {
     return merging(...baseRedRow(b.checks, ctx.base));
   }
-  return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
+  const held = OH.outageHeldDraft(ctx, t, red, merging);
+  return held ?? needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
 
 // The row of a PR held on `checks`, which its base `base` is red on too.
@@ -1308,7 +1331,7 @@ export const STALL_MS = 2 * 60 * 60 * 1000;
 export const STALL_FOR = span(STALL_MS);
 const stalledFor = (t, now) => {
   const ps = prStatusOf(t), at = Date.parse(ps?.changed_at ?? '');
-  if (t.undraft?.call === 'evidence-fix' || gateHeldAt(t)) return null;
+  if (t.undraft?.call === 'evidence-fix' || gateHeldAt(t) || draftWaits(t)) return null;
   return ps?.state === 'OPEN' && !keysOf(t.merge_after).length && !keysOf(t.merge_order).length && Number.isFinite(at) && now - at >= STALL_MS ? now - at : null;
 };
 // A PR the pass holds for the repo's failing reviewer check (gate_hold), at the head it read.
@@ -1316,12 +1339,7 @@ export const gateHeldAt = (t) => !!t?.gate_hold && prStatusOf(t)?.state === 'OPE
 // A done ticket whose PR the last pass read as open or closed unmerged. One merged, with no PR, or not
 // read yet is done, as unmergedBlockers takes it.
 export const prRow = (t) => !t?.merged_at && ['OPEN', 'CLOSED'].includes(prStatusOf(t)?.state);
-// A PR the user put back to draft, which the last pass recorded as their hold (`undraft` held):
-// nothing undrafts or merges it until they undraft it.
-export const heldDraft = (t) => {
-  const ps = prStatusOf(t);
-  return ps?.state === 'OPEN' && ps.isDraft === true && t.undraft?.call === 'held' && (t.undraft.pr == null || t.undraft.pr === ps.pr);
-};
+export { heldDraft };
 // The fix try a requeued ticket is on, until its worker finishes.
 export const fixOn = (t) => (t.fix && !t.fix.finished && t.state !== 'done' ? t.fix : null);
 
@@ -3271,6 +3289,18 @@ const LEVERS_ARROW = ' ↗';
 const agoShort = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // What stops the page updating, in words: build.json's failure, else a page built with a broken line.
 export const leversFault = (p) => p.failed?.where ?? (p.view?.line?.state === 'broken' ? whereOf(p.view.line.error, p.view.repos) : null);
+// The Levers line's headline, from the view's comparison with before levers (before-levers.mjs compareCost):
+// what a ticket costs since against before with its 90% interval, coloured only where the whole interval is on
+// one side, or why there is no comparison. `named` says whose it is (the view's `compared_named`).
+function comparedRuns(c, named) {
+  if (!c) return [['○ Levers no cost comparison yet', GREY]];
+  if (c.state === 'maturing') return [['○ Levers cost comparison maturing', GREY]];
+  if (c.state !== 'ready') return [['○ Levers too few tickets to compare cost', GREY]];
+  const words = (x) => changeWords(x, 'cheaper', 'dearer');
+  const text = c.ratio >= 2 ? `cost ${words(c.ratio)} as much per ticket` : `${words(c.ratio)}${words(c.ratio) === 'the same' ? ' cost' : ''} per ticket`;
+  const [mark, sgr] = { over: ['▲', WARN], under: ['▼', STATE_SGR.running], same: ['○', GREY] }[sideOf(c)];
+  return [[`${mark} Levers ${text}${named ? ` in ${c.repo}` : ''}`, sgr], [` (90%: ${changeRange(c.lo90, c.hi90, 'cheaper', 'dearer')})`, GREY]];
+}
 // With `personHeld` (a shown repo's passes run but the person using this computer holds them), a stale
 // page says nothing of the supervisor: the passes show it running, and the repo's note says what holds it.
 /** @param {any} p @param {number} now @param {number | null} [width] @param {{ personHeld?: boolean, origin?: string | null }} [opts] */
@@ -3291,13 +3321,11 @@ function leversLine(p, now, width = null, { personHeld: held = false, origin } =
       segs = [['○ Levers not running yet', GREY], BAR, ...fig('repos on auto ', `${l.on_auto} of ${l.repos}`),
         ...[...byLever].flatMap(([lever, repos]) => [[' · ', GREY], [`${lever} pinned in `, GREY], [repos.join(', '), BOLD]]), ...needs];
     } else if (l.state === 'early') {
-      segs = [['○ Levers too early to say', GREY], BAR, ...fig('testing ', l.testing),
+      segs = [...(l.compared ? comparedRuns(l.compared, l.compared_named) : [['○ Levers too early to say', GREY]]), BAR, ...fig('testing ', l.testing),
         ...(l.smaller_arm ? [[' · ', GREY], ...fig('smaller arm ', `${l.smaller_arm.n} of ${l.smaller_arm.min}`), [' tickets', GREY]] : []), ...needs];
     } else {
-      const pct = l.cheaper_pct;
-      const head = pct == null ? ['○ Levers no cost figure yet', GREY]
-        : pct >= 0 ? [`▼ Levers ${pct.toFixed(1)}% cheaper per ticket`, STATE_SGR.running] : [`▲ Levers ${(-pct).toFixed(1)}% dearer per ticket`, WARN];
-      segs = [head, BAR, ...fig('kept ', l.kept), [' · ', GREY], ...fig('testing ', l.testing), ...needs];
+      // What needs you goes ahead of the counts, so a narrow screen cuts those first.
+      segs = [...comparedRuns(l.compared, l.compared_named), BAR, ...needs.slice(1), ...(needs.length ? [[' · ', GREY]] : []), ...fig('kept ', l.kept), [' · ', GREY], ...fig('testing ', l.testing)];
     }
     // The week's cloud sessions whose usage was never collected (levers-view.mjs cloudCapture).
     const cc = p.view.panels?.data_quality?.cloud_capture;
@@ -5926,7 +5954,9 @@ function moveOf(r, row, k, t, h, now) {
   const theirs = OW.takerOf(r, row);
   if (theirs) return { text: `Not yours: ${theirs.need}` };
   if (heldDraft(t)) {
-    return { text: `Needs you. Held by you: you put its PR #${t.result.pr} back to draft, so no pass undrafts it and nothing merges it.`,
+    const d = draftHoldNow(t);
+    if (d && !d.over) return { text: `${r.live ? 'Moves without you' : 'Will not move until passes resume'}: you held its PR #${t.result.pr} in draft until ${refOf(d.hold)} merges${unreadWords(d.unread)}. Your reason: ${d.hold.reason}.` };
+    return { text: `Needs you. Held by you: you put its PR #${t.result.pr} back to draft, so no pass undrafts it and nothing merges it.${d ? ` Your hold on it is over: ${overWords(d)}.` : ''}`,
       lead: 'Undraft it to release it, and it merges once it is green:', cmds: [`gh pr ready ${t.result.pr} --repo ${r.slug.replace('__', '/')}`] };
   }
   if (row.pr) {

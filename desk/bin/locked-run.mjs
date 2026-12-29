@@ -102,8 +102,12 @@ async function runRecord(lock, ws) {
     const E = await import('./desk-env.mjs');
     let start = null;
     try { start = (await import('./leases.mjs')).ledgerStarts([process.pid], E.psRows).get(process.pid) ?? null; } catch { /* unread */ }
-    TR.running({ wrapper, pid: process.pid, start, cls, pool, ticket: process.env.DESK_EXIT_KEY || null, worktree: process.cwd(), cmd: ws.join(' '), ms: TR.runMs(E.configValue) });
-    return (code, secs) => { try { TR.closed({ wrapper, code, secs }); } catch { /* the record is a measurement */ } };
+    const ticket = process.env.DESK_EXIT_KEY || null;
+    TR.running({ wrapper, pid: process.pid, start, cls, pool, ticket, worktree: process.cwd(), cmd: ws.join(' '), ms: TR.runMs(E.configValue) });
+    // What a worker's suite run tests is read beside its command, which does not wait for it.
+    const { SUITE_CLASSES, startedRunOf } = await import('./test-skips.mjs');
+    const run = ticket && SUITE_CLASSES.includes(cls) ? startedRunOf(ws.join(' ')) : null;
+    return async (code, secs) => { try { TR.closed({ wrapper, code, secs, run: await run }); } catch { /* the record is a measurement */ } };
   } catch { return null; }
 }
 
@@ -151,7 +155,7 @@ async function runMeasured(lock, ws, peak) {
   if (timer) clearInterval(timer);
   child = null;
   dropShortTmp(wrapper);
-  close?.(code, Math.round((Date.now() - t0) / 1000));
+  await close?.(code, Math.round((Date.now() - t0) / 1000));
   if (!peak) return code;
   if (timer) sample();
   const jest = lock === 'test' && workers ? { jest_workers: workers, jest_cap: (await limits().catch(() => ({}))).jest ?? null } : {};

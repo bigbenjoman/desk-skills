@@ -153,6 +153,8 @@ export function decode(text) {
 }
 
 export { only, plain };
+// Whether `o` is an object with every one of `keys` and no other.
+export const has = (o, keys) => only(o, keys) && keys.every((k) => Object.hasOwn(o, k));
 // `router` is the recommendation policy, which model-router.mjs reads and checks on its own, `observe`
 // the shadow observer's (model-router-observe.mjs) and `chance` the measured chance's (model-router-chance.mjs).
 const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router', 'observe', 'chance'];
