@@ -149,6 +149,12 @@ stub_claude(){ printf '#!/bin/sh\nif [ "$1" = -p ]; then echo "$*" >> "%s/probes
 # one field no briefing holds.
 hfile(){ node -e 'const [k, s, v, r] = process.argv.slice(1); require("fs").writeFileSync(`${process.env.DESK_AUTOPILOT_STATE}/handoffs/${k}.json`, JSON.stringify({ ticket: k, stage: s, criteria: ["AC1: the widget saves"], lane: "A", verification: [v], review: r ? [r] : [], evidence: [], scratch: "SCRATCH-FIELD" }))' "$@"; }
 
+# The time <seconds> ago, ISO.
+ago(){ node -e 'console.log(new Date(Date.now() - Number(process.argv[1]) * 1000).toISOString())' "$1"; }
+# red_rec <repair key> <since> [at]: the merge driver's record of main failing "tests" at its head, written
+# just now or at [at], in the state directory in use.
+red_rec(){ local sha; sha=$(git -C "$T/repo" rev-parse main); printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"%s","at":"%s"}\n' "$sha" "$sha" "$1" "$2" "${3:-$(ago 0)}" > "$DESK_AUTOPILOT_STATE/base-red.json"; }
+
 # Jira as the tracker: config §4, the ticket-facts script, and a desk-jira that knows T-50 and T-51
 # and the epic T-9, logging every call to $JIRA_CALLS.
 tracker_on(){

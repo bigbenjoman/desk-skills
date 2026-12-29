@@ -227,6 +227,7 @@ t('an unknown skill is refused', run(['--skill', 'nope', '--tasks', keepSet, '--
   mkdirSync(repo, { recursive: true });
   const g = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).stdout.trim();
   g('init', '-q', '-b', 'main');
+  g('remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
   for (const f of ['a.js', 'b.js', 'c.js']) writeFileSync(join(repo, f), 'a\n'.repeat(30));
   writeFileSync(join(repo, 'AGENTS.md'), '# rules\n');
   g('add', '-A'); g('commit', '-q', '-m', 'base');
@@ -257,6 +258,13 @@ t('an unknown skill is refused', run(['--skill', 'nope', '--tasks', keepSet, '--
   const fbin = join(F, 'bin');
   mkdirSync(fbin);
   const FIND = (sev, at, title) => `FINDING\nseverity: ${sev}\nfile: ${at}\ntitle: ${title}\ndetail: d\nevidence: ${at}\nsuggested_fix: none\n`;
+  // Either refuter stub's answer to each finding it is asked about: k<n> is the known bug `bug k<n>`,
+  // spurious-lena and elsewhere are real and no known bug, and any other finding is rejected.
+  const VERDICTS = `const verdictsOn = () => prompt.split(/^(?=\\d+\\. P[01] )/m).slice(1).map((f) => {
+  const [, id, about] = /^(\\d+)\\. P[01] \\S+: (.*)$/m.exec(f), bug = [...f.matchAll(/known bug ([A-Z]): \\S+: (.*)$/gm)].find((k) => k[2] === 'bug ' + about);
+  if (!bug && !['spurious-lena', 'elsewhere'].includes(about)) return 'VERDICT ' + id + ': REJECTED\\ncounter: y';
+  return 'VERDICT ' + id + ': CONFIRMED\\nproof: x' + (/known bug/.test(f) ? '\\nSAME ' + id + ': ' + (bug ? bug[1] : 'NONE') : '');
+}).join('\\n');`;
   writeFileSync(join(fbin, 'claude'), `#!/usr/bin/env node
 const fs = require('fs');
 const a = process.argv.slice(2);
@@ -272,13 +280,7 @@ const title = (/^## Intent\\n\\n(.*)$/m.exec(prompt) || [])[1] || '';
 const less = prompt.includes('open another file only to prove or disprove');
 const saysRead = !less ? 'a.js' : title.startsWith('less unread') ? 'other.js' : title.startsWith('less mute') ? null : 'a.js';
 let reply = 'NO FINDINGS';
-// The refuter's answer to each finding it is asked about: k<n> is the known bug \`bug k<n>\`, spurious-lena
-// and elsewhere are real and no known bug, and any other finding is rejected.
-const verdictsOn = () => prompt.split(/^(?=\\d+\\. P[01] )/m).slice(1).map((f) => {
-  const [, id, about] = /^(\\d+)\\. P[01] \\S+: (.*)$/m.exec(f), bug = [...f.matchAll(/known bug ([A-Z]): \\S+: (.*)$/gm)].find((k) => k[2] === 'bug ' + about);
-  if (!bug && !['spurious-lena', 'elsewhere'].includes(about)) return 'VERDICT ' + id + ': REJECTED\\ncounter: y';
-  return 'VERDICT ' + id + ': CONFIRMED\\nproof: x' + (/known bug/.test(f) ? '\\nSAME ' + id + ': ' + (bug ? bug[1] : 'NONE') : '');
-}).join('\\n');
+${VERDICTS}
 // One --compare-models reviewer: \`pair <case>\` is the PR, and Sonnet differs from Opus where the case says so.
 const paired = () => {
   const sonnet = val('--model') === 'sonnet', at = (t, line = 12) => find('P1', 'a.js:' + line, t);
@@ -286,6 +288,8 @@ const paired = () => {
   if ((title.startsWith('pair missed') || (title.startsWith('pair mira') && agent.startsWith('mira'))) && sonnet) return 'NO FINDINGS';
   if (title.startsWith('pair elsewhere')) return at(sonnet ? 'elsewhere' : 'k1', sonnet ? 14 : 12);
   if (title.startsWith('pair rejected')) return at(sonnet ? 'wrong' : 'k1');
+  if (title.startsWith('pair unanswered') && sonnet) return at('codex says nothing');
+  if (title.startsWith('pair two')) return at('k1') + at('spurious-lena', 2);
   return title.startsWith('pair ') ? at('k1') : 'NO FINDINGS';
 };
 if (agent === 'ada-devils-advocate' && prompt.includes('refute-dies')) process.exit(1);
@@ -313,10 +317,23 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
 const fs = require('fs');
 const a = process.argv.slice(2);
 if (a[0] === 'mcp' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+// \`exec --help\` and \`--version\`, desk's check of this CLI's flags: unread, which it takes as no fault.
+if (!a.includes('--output-last-message')) process.exit(1);
 console.error('model: ' + a[a.indexOf('-m') + 1]);
 console.error('provider: openai');
 const out = a[a.indexOf('--output-last-message') + 1];
 const prompt = a[a.length - 1];
+${VERDICTS}
+// A refuter's call: its session log names the model it ran, and it answers as Claude's does, but for the one it leaves unanswered.
+if (!prompt.includes('brief in ')) {
+  fs.appendFileSync(process.env.CODEX_LOG, JSON.stringify({ args: a, refute: prompt }) + '\\n');
+  const day = process.env.CODEX_HOME + '/sessions/2026/12/28';
+  fs.mkdirSync(day, { recursive: true });
+  fs.writeFileSync(day + '/rollout-' + process.pid + '-' + Date.now() + '.jsonl', [{ type: 'session_meta', payload: { cwd: a[a.indexOf('--cd') + 1] } }, { type: 'turn_context', payload: { model: a[a.indexOf('-m') + 1], effort: 'low' } },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] } }].map((e) => JSON.stringify(e) + '\\n').join(''));
+  fs.writeFileSync(out, prompt.startsWith('Reply with exactly') ? 'CODEX_OK' : prompt.includes('codex says nothing') ? 'I could not decide.' : verdictsOn());
+  process.exit(0);
+}
 const brief = fs.readFileSync(/brief in (\\S+) and/.exec(prompt)[1], 'utf8');
 fs.appendFileSync(process.env.CODEX_LOG, JSON.stringify({ args: a, brief }) + '\\n');
 const find = eval(${JSON.stringify(FIND.toString())});
@@ -342,6 +359,10 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
 | Phase 0 levers | \`none\` | \`codex\` |
 | Codex review | \`none\` | \`finder=gpt-6.1-sol:medium refuter=gpt-6.1-terra:low timeout=20\` |
 `);
+  // The replayed repo's own config, which its Codex calls run on; DESK_CONFIG below is the repo the eval is started in.
+  const repoCfg = join(home, '.config', 'desk', 'repos', 'acme__widgets', 'config.md');
+  mkdirSync(dirname(repoCfg), { recursive: true });
+  cpSync(cfg, repoCfg);
   const keyFile = join(F, 'go.key');
   writeFileSync(keyFile, 'sk-test-finder-eval\n');
   chmodSync(keyFile, 0o600);
@@ -479,9 +500,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   mkdirSync(join(repo, 'docs'));
   writeFileSync(join(repo, 'docs', 'bar.md'), 'ROW-BAR\n');
   g('add', '-A'); g('commit', '-q', '-m', 'bar');
-  g('remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
-  mkdirSync(join(home, '.config', 'desk', 'repos', 'acme__widgets'), { recursive: true });
-  writeFileSync(join(home, '.config', 'desk', 'repos', 'acme__widgets', 'config.md'), `${readFileSync(cfg, 'utf8')}\n## 4. Repo\n| Field | Value |\n|---|---|\n| Review bar | \`docs/bar.md\` |\n`);
+  writeFileSync(repoCfg, `${readFileSync(cfg, 'utf8')}\n## 4. Repo\n| Field | Value |\n|---|---|\n| Review bar | \`docs/bar.md\` |\n`);
   const inst = finders(['--eval', evalFile('installed', { pass_rule: RULE, prs: [prs[0], { id: 'b1', title: 'bar row', base, head: g('rev-parse', 'HEAD'), known: [] }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', join(F, 'out-installed')], join(release, 'skill-eval.mjs'));
   if (inst.status !== 0) console.log(inst.stderr);
   const ip = Object.fromEntries(read(flog).filter((c) => c.args.includes('lena-code-reviewer')).map((c) => [titleOf(c), c.args[c.args.indexOf('-p') + 1]]));
@@ -606,6 +625,28 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   // AC7
   const stopped = models('models-cap', [...[0, 1, 2].map((i) => pairPr('pair both', i)), prs[3]], ['--seat', 'simplicity=opus', '--total-budget-usd', '1.04']);
   t('DS-2063 AC7 the pairs a spent cap stopped are left out and counted', stopped.section('simplicity').some((l) => /^2 finished pairs, [12] in which Opus confirmed a known P0 or P1\. 2 unfinished pairs left out of the comparison\.$/.test(l)), true);
+
+  // ---- the same comparison with every finding refuted by Codex
+  const CODEX_REFUTER = 'codex (gpt-6.1-sol at low)';
+  const cxRun = models('models-codex', ['pair both', 'pair two', 'pair rejected', 'pair unanswered'].map((title) => pairPr(title)).concat(prs[3]), ['--seat', 'simplicity=opus', '--refuter-model', 'codex']);
+  if (cxRun.p.status !== 0) console.log(cxRun.p.stderr);
+  const [probe, ...asked] = read(clog).map((c) => c.refute);
+  tj('DS-2085 AC1 Codex answers a probe, and no finding of either model goes to Claude', [cxRun.p.status, probe, read(flog).filter((c) => argOf(c, '--agent') === 'ada-devils-advocate').length], [0, 'Reply with exactly: CODEX_OK', 0]);
+  // both: 1 + 1, two: 2 + 2, rejected: 1 + 1, unanswered: 1 on Opus, 2 on Sonnet, less Opus's where Sonnet's went first and did not finish.
+  tj('DS-2085 AC1 it is asked about every finding of both models, one a call', [asked.every((p) => p.match(/^\d+\. P1 /gm)?.length === 1), asked.filter((p) => p.includes('codex says nothing')).length, [10, 11].includes(asked.length)], [true, 2, true]);
+  t('DS-2085 AC1 the report names that refuter and the model it ran', cxRun.section('simplicity').includes(`Effort high · instructions ${version} · refuter ${CODEX_REFUTER}.`), true);
+  tj('DS-2085 AC1 so does results.json', [cxRun.results.refuter, cxRun.results.models[0].refuter], ['codex', CODEX_REFUTER]);
+  t('DS-2085 AC2 the pair with a finding Codex left unanswered is left out and counted', cxRun.section('simplicity').includes('4 finished pairs, 3 in which Opus confirmed a known P0 or P1. 1 unfinished pair left out of the comparison.'), true);
+  t('DS-2085 AC2 and named with why', cxRun.p.stdout.includes('- simplicity@sonnet:high on pair-unanswered-0: failed: its refutation: it left 1 finding(s) unanswered, asked twice'), true);
+  tj('DS-2085 its verdicts are scored as Claude\'s are, and its cost is not metered', cxRun.section('simplicity').filter((l) => l.startsWith('| claude-')), [
+    '| claude-opus-9-9 | 3/3 | 1 | 0 | $0.04 | not metered |', '| claude-sonnet-9-9 | 2/3 | 1 | 1 | $0.04 | not metered |']);
+  // The replayed repo says no to Codex, and the repo the eval is started in says yes.
+  const allowed = readFileSync(repoCfg, 'utf8');
+  writeFileSync(repoCfg, allowed.replace('| `codex-review` | Cross-vendor refutation | `yes` | `yes` |', '| `codex-review` | Cross-vendor refutation | `yes` | `no` |'));
+  const cannot = finders(['--eval', EVAL, '--compare-models', '--seat', 'simplicity=opus', '--refuter-model', 'codex', '--out', join(F, 'out-no-codex')]);
+  tj('DS-2085 a replayed repo that says no to Codex is never sent to it, and the run is refused before any paid call', [cannot.status, cannot.stderr.trim(), read(flog).length, read(clog).length], [2, 'refusing to start: the Codex refuter did not answer its probe: codex-exec exited 3 (config §3 codex-review is no)', 0, 0]);
+  writeFileSync(repoCfg, allowed);
+
   // Refused before any run.
   const refusedModels = (args) => { const p = finders(['--eval', EVAL, '--compare-models', '--out', join(F, 'out-refused'), ...args]); return [p.status, p.stderr.trim(), read(flog).length]; };
   tj('DS-2063 a seat not named on Opus is refused', refusedModels(['--seat', 'simplicity=sonnet']), [2, '--compare-models runs each seat on Opus and on Sonnet: name it simplicity=opus, not simplicity@sonnet:high', 0]);
