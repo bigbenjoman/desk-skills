@@ -384,7 +384,8 @@ logged([claimed(1), claimed(2)]);
   one.log('AC-11', 's-AC-11', { model: OPUS, effort: 'default', usd: 2, ms: 60 * MIN });
   t('AC2 AC8 a control its log shows at another effort than the plan\'s is no evidence for it', pilotReport({ ...one.opts, fx: { gbp: 1, as_of: '2026-12-20' } }).evidence.missing, { 'AC-11': ['ran_on_another_route'] });
   const resumedAs = (effort, model) => {
-    one.log('AC-11', 's-AC-11', { model: OPUS, usd: 2, ms: 60 * MIN, more: [{ type: 'desk_spawn', session: 's-AC-11', stage: 'resume', effort, at: iso(START) }, { type: 'system', subtype: 'init', session_id: 's-AC-11', model }] });
+    // Its first turn ended with its own result, so its time is known.
+    one.log('AC-11', 's-AC-11', { model: OPUS, usd: 2, ms: 30 * MIN, more: [{ type: 'result', session_id: 's-AC-11', duration_ms: 30 * MIN, total_cost_usd: 1 }, { type: 'desk_spawn', session: 's-AC-11', stage: 'resume', effort, at: iso(START) }, { type: 'system', subtype: 'init', session_id: 's-AC-11', model }] });
     return pilotReport({ ...one.opts, fx: { gbp: 1, as_of: '2026-12-20' } }).evidence.missing;
   };
   t('AC2 AC8 nor is one resumed at another effort or on another model, where one resumed as it started is', [resumedAs('medium', OPUS), resumedAs('high', SONNET), resumedAs('high', OPUS)], [{ 'AC-11': ['ran_on_another_route'] }, { 'AC-11': ['ran_on_another_route'] }, {}]);
