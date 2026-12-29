@@ -113,8 +113,9 @@ export function refusalOf(text) {
   return /\bpermission\b.*\bdenied\b/i.test(s) ? 'permission denied' : null;
 }
 export const refusedLine = (installer, reason) => `${USAGE_REFUSED} ${installer} ${reason}`;
-// The reason in PR comment `body` where it is installer `installer`'s refused line, or null.
-export const refusedReason = (body, installer) => new RegExp(`^\\s*${USAGE_REFUSED} ${installer} (${REASON})\\s*$`).exec(String(body ?? ''))?.[1].trim() ?? null;
+// The reason in PR comment `body` where its first line is installer `installer`'s refused line, or null.
+// Lines after it are ignored: a session's harness may add a footer of its own.
+export const refusedReason = (body, installer) => new RegExp(`^\\s*${USAGE_REFUSED} ${installer} (${REASON})\\s*(?:\\n|$)`).exec(String(body ?? ''))?.[1].trim() ?? null;
 // What the session is told on the stop the hook blocks.
 export const refusedAsk = (line) => 'desk could not record this session\'s token usage: the remote refused the push. Do one thing, then end your turn: ' +
   `post a comment on the pull request you opened or worked on, whose whole body is exactly this line:\n\n${line}\n\n` +
@@ -136,7 +137,10 @@ export function transcriptFiles(path, session = null) {
 // Every request in `files` counted once by its request id, a repeat keeping its largest output, as
 // cache-report.mjs requestOf reads them; a synthetic message is no request.
 //   -> { tokens: { input, output, cache_read, cache_write }, models: { <id>: tokens }, model_tokens: { <id>: { input,
-//        output, cache_read, cache_write } }, model, requests, subagents, started_at, ended_at }
+//        output, cache_read, cache_write } }, request_tokens: [[model, input, 5-minute cache writes, 1-hour cache
+//        writes, cache_read, output]], model, requests, subagents, started_at, ended_at }
+// `request_tokens` is what the pass prices, as a request's price turns on its size and its writes' lifetime;
+// writes of no said lifetime are read as worker-cost.mjs cacheWrites reads them.
 export function totalUsage(files) {
   const seen = new Map();
   let first = null;
@@ -149,6 +153,7 @@ export function totalUsage(files) {
       if (!u || d.message?.model === '<synthetic>') continue;
       const n = (v) => Number(v) || 0;
       const r = { model: d.message?.model ?? null, input: n(u.input_tokens), output: n(u.output_tokens), cache_read: n(u.cache_read_input_tokens), cache_write: n(u.cache_creation_input_tokens) };
+      r.write5m = u.cache_creation ? n(u.cache_creation.ephemeral_5m_input_tokens) : d.promptCacheRequested === '5m' ? r.cache_write : 0;
       const id = d.requestId ?? d.message?.id ?? `${file}:${seen.size}`;
       const had = seen.get(id);
       if (had) had.output = Math.max(had.output, r.output); else seen.set(id, r);
@@ -166,7 +171,8 @@ export function totalUsage(files) {
   }
   const model = Object.entries(models).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
   const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
-  return { tokens, models, model_tokens: modelTokens, model, requests: seen.size, subagents: files.length - 1, started_at: iso(first), ended_at: iso(last) };
+  const requestTokens = [...seen.values()].map((r) => [r.model, r.input, r.write5m, r.cache_write - r.write5m, r.cache_read, r.output]);
+  return { tokens, models, model_tokens: modelTokens, request_tokens: requestTokens, model, requests: seen.size, subagents: files.length - 1, started_at: iso(first), ended_at: iso(last) };
 }
 
 // ---- the hook --------------------------------------------------------------------------------------

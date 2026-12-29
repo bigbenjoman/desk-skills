@@ -1296,13 +1296,26 @@ export function payloadUsage(p) {
   return { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write, model: p.model ?? null, why: null, models: p.models ?? {}, ...(mt ? { model_tokens: mt } : {}) };
 }
 
+// A usage payload's dollars at API list prices, as a local transcript's are (cache-report.mjs sumRequests):
+// each request's by `priceOf` (its requestUsd). `usd` is null, with why, where the payload lists no requests
+// (a hook installed before it did) or one ran on a model with no price.
+//   -> { usd, why }
+export function payloadCost(p, priceOf) {
+  const rows = Array.isArray(p?.request_tokens) ? p.request_tokens : [];
+  if (!priceOf || !rows.length) return { usd: null, why: 'its usage record lists no requests to price, so its cost is unknown' };
+  const priced = rows.map(([model, uncached, w5m, w1h, read, output]) => ({ model, usd: priceOf({ model, uncached, w5m, w1h, read, output })?.total }));
+  const none = [...new Set(priced.filter((r) => !Number.isFinite(r.usd)).map((r) => r.model ?? 'an unnamed model'))];
+  if (none.length) return { usd: null, why: `no API price is known for ${none.join(', ')}, so its cost is unknown` };
+  return { usd: Math.round(priced.reduce((n, r) => n + r.usd, 0) * 1e6) / 1e6, why: null };
+}
+
 // The ledger line (usage-ledger.mjs) of an ended cloud session `e` whose payload `p` was collected: the
-// same fields as a local worker's, `location` cloud, with what a cloud session does not report null. One
-// whose push was refused has no payload (`p` {}) and a `usage` of nulls with its `why`, and keeps its run
-// (`usage_run`) should a payload turn up after, so that line takes its place. Its
+// same fields as a local worker's, `location` cloud, with its `cost` (payloadCost) and what a cloud session
+// does not report null. One whose push was refused has no payload (`p` {}) and a `usage` of nulls with its
+// `why`, and keeps its run (`usage_run`) should a payload turn up after, so that line takes its place. Its
 // login and account are the session's own: the ended record's `login` (finishedCloud), else the ticket's
 // `cloud.login` (start-cloud.mjs), never the ticket's top-level `login`, which is a local start's.
-export function cloudLedgerLine({ repo, batch, e, t = null, p, usage }) {
+export function cloudLedgerLine({ repo, batch, e, t = null, p, usage, cost = { usd: null, why: null } }) {
   const ms = Date.parse(p.ended_at ?? '') - Date.parse(p.started_at ?? '');
   const run = e.usage_run ?? `${e.session}@${p.started_at ?? 'unknown'}`;
   const who = e.login ?? t?.cloud?.login ?? null;
@@ -1312,8 +1325,8 @@ export function cloudLedgerLine({ repo, batch, e, t = null, p, usage }) {
     started_at: p.started_at ?? null, ended_at: p.ended_at ?? null, caller: 'worker', location: 'cloud', start: 'fresh', start_stage: null, stage: null, finders: null,
     model: usage.model, effort: null, runner: 'claude', subscription: null, login: who?.name ?? null, account: email,
     tokens: usage.input == null ? null : { input: usage.input, output: usage.output, cache_read: usage.cache_read, cache_write: usage.cache_write }, ...(usage.models ? { models: usage.models } : {}),
-    ...(usage.model_tokens ? { model_tokens: usage.model_tokens } : {}), why: usage.why,
-    usd: null, preflight_usd: null, ms: Number.isFinite(ms) && ms >= 0 ? ms : null, windows: null,
+    ...(usage.model_tokens ? { model_tokens: usage.model_tokens } : {}), why: usage.why ?? cost.why,
+    usd: cost.usd, preflight_usd: null, ms: Number.isFinite(ms) && ms >= 0 ? ms : null, windows: null,
     arms: null, arm_applied: false, arm_why: null, escalated: false, escalation: null, stopped_mid: false, allowance: null,
   };
   return { id: `usage:${e.key}:${run}:${createHash('sha256').update(JSON.stringify(line.tokens)).digest('hex').slice(0, 12)}`, ...line };
@@ -1329,9 +1342,10 @@ const stampMs = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 
 // Why the remote refused the usage push of the session that ended a span (`from`, `to`, ms), from the
 // newest refused line (cloud-usage-hook.mjs refusedReason) posted in it on the PR, or null. `comments` are
 // gh's. Only the login the session writes as counts: `opener` (cloud.opener), or with none recorded the
-// one gh is signed in as.
+// one gh is signed in as. gh names an App `app/<slug>` as a PR's author and `<slug>` as a comment's.
 export function usageRefusal(comments, { installer, opener = null, from, to }) {
-  const own = (c) => (opener ? String(c?.author?.login ?? '').toLowerCase() === String(opener).toLowerCase() : c?.viewerDidAuthor === true);
+  const bare = (login) => String(login ?? '').trim().toLowerCase().replace(/^app\//, '');
+  const own = (c) => (opener ? bare(c?.author?.login) === bare(opener) : c?.viewerDidAuthor === true);
   return (comments ?? []).filter(own).map((c) => ({ ms: Date.parse(c.createdAt ?? ''), why: refusedReason(c.body, installer) }))
     .filter((c) => c.why && c.ms > from && c.ms <= to).sort((a, b) => a.ms - b.ms).at(-1)?.why ?? null;
 }
@@ -1344,23 +1358,23 @@ export function usageRefusal(comments, { installer, opener = null, from, to }) {
 // ledger line goes to `append` (usage-ledger.mjs recordCloudUsage's, which writes each id once), then the
 // record takes it, then that span's refs are deleted; a step that fails leaves the record missing, and
 // the next pass repeats it. Refs in the span of a record already filled are left over from a delete that
-// failed, and are deleted. A ref stamped after a branch's last end is a session still running: left for
-// a later pass. A record of a session given up on (via `abandoned`, pass.mjs lateCloudPush) is a watch,
+// failed, and are deleted: the record holds `refs_left` until its refs are gone. A ref stamped after a
+// branch's last end is a session still running: left for a later pass. A record of a session given up on (via `abandoned`, pass.mjs lateCloudPush) is a watch,
 // not an end, so it spans nothing, and its own usage stays missing. A ref that does not decrypt with this
 // installer's key, or names another branch, is left in place and records nothing, as is every ref under
-// another installer, which is never listed. Nothing is read with no key, or with no session ended in the
-// last CLOUD_END_WATCH_MS still missing its usage.
+// another installer, which is never listed. Nothing is read with no key, or with no session holding
+// `refs_left` and none ended in the last CLOUD_END_WATCH_MS still missing its usage.
 // Such a session with no ref in its span may have been refused the push: its PR's comments are read
 // (`prComments(pr)`, gh's list, throwing where it cannot be read; null reads none) for the line its hook
 // had it post (usageRefusal), and a refusal goes to the ledger and its record as the reason its usage is
 // unknown. The comments are read until one read made USAGE_STAMP_SKEW_MS after its end finds none
 // (`refusal_read`), as the session posts it before it ends.
 //   -> report lines: what was collected, and what could not be
-export function collectCloudUsage({ cwd, stateDir, repo, batch = null, tickets = {}, append, key = readUsageKey(), git = gitRun(cwd), prComments = null, now = Date.now() }) {
+export function collectCloudUsage({ cwd, stateDir, repo, batch = null, tickets = {}, append, key = readUsageKey(), git = gitRun(cwd), prComments = null, priceOf = null, now = Date.now() }) {
   if (!key) return [];
   const ended = [...readEnded(stateDir).values()].filter((e) => e.branch && e.via !== 'abandoned' && Number.isFinite(Date.parse(e.at ?? '')));
   const missing = (e) => e.usage?.input == null;
-  if (!ended.some((e) => missing(e) && now - Date.parse(e.at) <= CLOUD_END_WATCH_MS)) return [];
+  if (!ended.some((e) => e.refs_left || missing(e) && now - Date.parse(e.at) <= CLOUD_END_WATCH_MS)) return [];
   const prefix = `${USAGE_REF_ROOT}${key.installer}/`;
   const ls = git(['ls-remote', 'origin', `${prefix}*`]);
   if (ls.status !== 0) return [`cloud usage: origin's usage refs could not be read (${gitWhy(ls)}); the next pass tries again`];
@@ -1373,7 +1387,14 @@ export function collectCloudUsage({ cwd, stateDir, repo, batch = null, tickets =
     byBranch.get(u.branch).push({ sha, ref, stamp: u.stamp, ms: stampMs(u.stamp) });
   }
   const out = [];
-  const del = (refs) => git(['push', '--quiet', '--no-verify', 'origin', '--delete', ...refs.map((r) => r.ref)]);
+  const cleared = (e) => {
+    try { recordEnded(stateDir, [{ session: e.session, refs_left: false }], now); } catch { /* the next pass looks again */ }
+  };
+  const del = (e, refs) => {
+    const d = git(['push', '--quiet', '--no-verify', 'origin', '--delete', ...refs.map((r) => r.ref)]);
+    if (d.status === 0) cleared(e);
+    return d;
+  };
   // The refusal a session with no ref in its span reported, into the ledger and its record.
   const refused = (e, from, to) => {
     const t = tickets[e.key] ?? null;
@@ -1395,9 +1416,9 @@ export function collectCloudUsage({ cwd, stateDir, repo, batch = null, tickets =
       const from = i ? Date.parse(ends[i - 1].at) + USAGE_STAMP_SKEW_MS : -Infinity;
       const to = Date.parse(e.at) + USAGE_STAMP_SKEW_MS;
       const refs = all.filter((r) => r.ms > from && r.ms <= to).sort((a, b) => a.stamp.localeCompare(b.stamp));
-      if (!refs.length) { refused(e, from, to); continue; }
+      if (!refs.length) { if (e.refs_left) cleared(e); refused(e, from, to); continue; }
       if (!missing(e)) {
-        const d = del(refs);
+        const d = del(e, refs);
         if (d.status !== 0) out.push(`cloud usage: ${e.key}'s usage is recorded, but ${refs.length} leftover usage ref(s) could not be deleted (${gitWhy(d)}); the next pass tries again`);
         continue;
       }
@@ -1411,10 +1432,10 @@ export function collectCloudUsage({ cwd, stateDir, repo, batch = null, tickets =
       const usage = p?.branch === branch ? payloadUsage(p) : null;
       if (!usage) { out.push(`cloud usage: ${e.key}'s ${newest.ref} does not open with this installer's key as a payload for ${branch}: left in place, nothing recorded`); continue; }
       try {
-        append([cloudLedgerLine({ repo, batch, e, t: tickets[e.key] ?? null, p, usage })]);
-        recordEnded(stateDir, [{ ...e, usage, usage_ref: newest.ref }], now);
+        append([cloudLedgerLine({ repo, batch, e, t: tickets[e.key] ?? null, p, usage, cost: payloadCost(p, priceOf) })]);
+        recordEnded(stateDir, [{ ...e, usage, usage_ref: newest.ref, refs_left: true }], now);
       } catch (err) { out.push(`cloud usage: ${e.key}'s usage could not be recorded (${String(err?.message ?? err).split('\n')[0]}); the next pass tries again`); continue; }
-      const d = del(refs);
+      const d = del(e, refs);
       out.push(d.status === 0 ? `cloud usage: ${e.key}'s session ${e.url ?? e.session} used ${usage.input + usage.output + usage.cache_read + usage.cache_write} tokens; its ${refs.length} usage ref(s) deleted`
         : `cloud usage: ${e.key}'s usage is recorded, but its usage refs could not be deleted (${gitWhy(d)}): the next pass tries again`);
     }

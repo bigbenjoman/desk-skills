@@ -1109,9 +1109,10 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
 {
   const tq = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
   const { newKey, runHook, usageRef, stampOf, USAGE_REF_ROOT, briefMark, refusedLine } = await import('../desk/bin/cloud-usage-hook.mjs');
-  const { collectCloudUsage, usageRefusal, readUsageKey, ensureUsageKey, usageKeyPath, CLOUD_USAGE_WHY: WHY } = await import('../desk/bin/cloud-worker.mjs');
+  const { collectCloudUsage, payloadCost, usageRefusal, readUsageKey, ensureUsageKey, usageKeyPath, CLOUD_USAGE_WHY: WHY } = await import('../desk/bin/cloud-worker.mjs');
   const { readUsageLog, readLines, rollup } = await import('../desk/bin/usage-ledger.mjs');
   const { noTokens } = await import('../desk/bin/worker-cost.mjs');
+  const { requestUsd } = await import('../desk/bin/cache-report.mjs');
   const U = join(S, 'usage');
   mkdirSync(U, { recursive: true });
   const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
@@ -1153,7 +1154,7 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   const said098 = {};
   const asked = [];
   const prComments = (pr) => { asked.push(pr); if (said098[pr] instanceof Error) throw said098[pr]; return said098[pr] ?? []; };
-  const collect = (key, now = NOW) => collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append, key, now, prComments });
+  const collect = (key, now = NOW) => collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append, key, now, prComments, priceOf: requestUsd });
   const ended = (k, sess, branch, at = '2026-12-09T10:00:00.000Z') => recordEnded(state, [{ key: k, session: sess, name: null, url: `https://claude.ai/code/${sess}`, branch, head: null, at, via: 'archive', writer: null, unclaimed: null, usage: noTokens(WHY) }], Date.parse(at));
 
   // Two stops of the K-1 session (the second the newer total), and a ref by installer B on K-2's branch.
@@ -1174,6 +1175,11 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   tq('DS-1445 AC3 the ended cloud record is filled from the newest ref', [rec.usage.input, rec.usage.output, rec.usage.cache_read, rec.usage.cache_write, rec.usage.model, rec.usage.why, rec.usage_ref], [150, 20, 300, 40, 'claude-opus-x', null, r2]);
   const lines = readUsageLog(ledger);
   tq('DS-1445 AC3 one matching line is appended to the usage ledger', lines.map((l) => [l.ticket, l.session, l.location, l.caller, l.pr, l.login, l.tokens]), [['K-1', 'session_k1', 'cloud', 'worker', 42, 'work', { input: 150, output: 20, cache_read: 300, cache_write: 40 }]]);
+  // Opus list prices: 150 in at $4, 20 out at $20, 300 read at $0.20 and 40 written for an hour at $8, a million.
+  tq('DS-2098 AC2 the line holds the session\'s cost at list prices', lines.map((l) => [l.usd, l.why]), [[0.00138, null]]);
+  const row = (model) => [model, 1, 0, 0, 0, 1];
+  tq('DS-2098 AC2 a cost that cannot be priced is null, with why', [{ request_tokens: [row('claude-opus-x'), row('other-model')] }, {}].map((x) => payloadCost(x, requestUsd)),
+    [{ usd: null, why: 'no API price is known for other-model, so its cost is unknown' }, { usd: null, why: 'its usage record lists no requests to price, so its cost is unknown' }]);
   tq('DS-1446 the line names its cloud login\'s account, and each model\'s tokens by kind', lines.map((l) => [l.account, l.model_tokens]), [['work@example.com', { 'claude-opus-x': { input: 150, output: 20, cache_read: 300, cache_write: 40 } }]]);
   tq('DS-1445 AC3 the line rolls up under its PR', rollup(readLines(lines), { pr: 42 }).map((r) => [r.ticket, r.sessions, r.unknown]), [['K-1', 1, 0]]);
   tq('DS-1445 AC3 every one of its branch\'s refs is deleted', usageRefs().filter((r) => r.includes('/feat/K-1-x/')), []);
@@ -1251,6 +1257,20 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   tq('DS-2098 with no refusal said its record stays as it was, and the reads stop', [asked.filter((p) => p === 60).length, readEnded(state).get('session_k6').usage.why], [2, WHY]);
   const span = { installer: A.installer, from: Date.parse('2026-12-09T09:00:00Z'), to: Date.parse('2026-12-09T10:00:00Z') };
   tq('DS-2098 with no opener recorded, only the signed-in login\'s own line counts', [[{ ...at098('2026-12-09T09:55:00Z', line5), viewerDidAuthor: true }], [at098('2026-12-09T09:55:00Z', line5)]].map((c) => usageRefusal(c, span)), ['HTTP 403', null]);
+  tq('DS-2098 an App\'s comments are its own, though gh writes its login as a PR\'s author with app/ before it', usageRefusal([at098('2026-12-09T09:55:00Z', line5)], { ...span, opener: 'app/cw-bot' }), 'HTTP 403');
+
+  // DS-2098 AC3: a delete the remote refused is tried again, though no session is missing its usage by then.
+  const state3 = join(U, 'state3');
+  mkdirSync(state3);
+  const collect3 = () => collectCloudUsage({ cwd: main, stateDir: state3, repo: 'widgets', tickets, append, key: A, now: NOW, priceOf: requestUsd });
+  const k7 = stop('sess-k7', 'feat/K-7-t', A.installer, 44, '2026-12-09T09:45:00.000Z');
+  recordEnded(state3, [{ key: 'K-7', session: 'session_k7', branch: 'feat/K-7-t', at: '2026-12-09T10:00:00.000Z', via: 'archive', usage: noTokens(WHY) }], NOW);
+  g(origin, 'config', 'receive.denyDeletes', 'true');
+  const kept = collect3();
+  tq('DS-2098 AC3 a branch that could not be deleted is said, its usage recorded', [kept.some((l) => l.includes('could not be deleted')), readEnded(state3).get('session_k7').usage.input, usageRefs().includes(k7)], [true, 44, true]);
+  g(origin, 'config', 'receive.denyDeletes', 'false');
+  collect3();
+  tq('DS-2098 AC3 the next pass deletes it, with no session missing its usage', [usageRefs().includes(k7), readEnded(state3).get('session_k7').refs_left, readUsageLog(ledger).filter((l) => l.ticket === 'K-7').length], [false, false, 1]);
   tq('DS-2098 the refused line is no reply to a fix try', [cloudFixReply({ comments: [at098('2026-12-09T09:55:00Z', line5)], opener: 'cw-bot', since: '2026-12-09T09:00:00Z' }), cloudFixReply({ comments: [at098('2026-12-09T09:55:00Z', 'Fixed.')], opener: 'cw-bot', since: '2026-12-09T09:00:00Z' }) !== null], [null, true]);
 
   // The installer key: made once, chmod 600, read back.
