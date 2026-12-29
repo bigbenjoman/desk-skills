@@ -13,9 +13,9 @@
 //   node installed.mjs rollback            make the release before the current one current (exit 1: none)
 //
 // install.sh puts each install in a release folder of its own, so a running merge driver keeps its old copy until it is
-// started again. A driver is restarted only while it waits between loops (its one child is `sleep`):
-// one mid-loop may be merging, so it is left, and a supervisor tick restarts it the same way once it
-// waits between loops (supervisor.mjs moveDriver). Each one is
+// started again. A driver is restarted only while it waits between loops (its one child is `sleep`, or
+// `mirror.mjs wait` with mirror reads on): one mid-loop may be merging, so it is left, and a supervisor
+// tick restarts it the same way once it waits between loops (supervisor.mjs moveDriver). Each one is
 // started again with the tickets and deps it was given, from its repo's §2 Primary repo root, except
 // that the repo's one driver (--all-batches) starts again as one, and so does a handed-over batch's
 // driver that was given no deps: a repo's per-batch drivers become its one driver.
@@ -343,6 +343,11 @@ export function driverEnv(env = process.env) {
 // Whether the batch's queue is handed over to the supervisor, whose one driver merges for it.
 const supervised = (queue) => { try { return JSON.parse(readFileSync(queue, 'utf8')).supervised === true; } catch { return false; } };
 
+// Whether a driver's child is its pause between loops (merge-driver-lib.sh): pause_for's sleep, or
+// mirror_slice's wait on the GitHub mirror. Any other mirror.mjs command runs mid-loop.
+const MIRROR_WAIT = /^(?:\S*\/)?node (?:.*\/)?mirror\.mjs wait /;
+const isPause = (p) => p.comm === 'sleep' || MIRROR_WAIT.test(p.args);
+
 // One line saying what became of a running driver. `queue`, where given, is the queue it is started on
 // again; a named batch's is otherwise that batch's, the standing batch's the repo's own. It reads a
 // fresh ps: a partial list could miss its tickets, so a ps that fails leaves it running. The repo's one
@@ -358,12 +363,12 @@ export function restartDriver({ slug, batch = null, dir, pid, queue = null }) {
   if (!args) return `${name}: left running on the old code, its command line names no tickets to start it again with`;
   const asRepo = args.all || (!args.deps.length && supervised(queue ?? E.batchPaths(slug, batch).queue));
   const kids = ps.filter((p) => p.ppid === pid);
-  if (!kids.length || kids.some((k) => k.comm !== 'sleep')) {
+  if (!kids.length || !kids.every(isPause)) {
     return `${name}: left running on the old code, it is mid-loop and may be merging; a supervisor tick moves it to the new code once it waits between loops`;
   }
   const root = E.repoDirs(slug).root;
   if (!root || !existsSync(root)) return `${name}: left running on the old code, ${slug} has no §2 Primary repo root here to start it from`;
-  // The driver stops on TERM in its pause; its sleep is stopped too.
+  // The driver stops on TERM in its pause; its sleep or mirror wait is stopped too.
   for (const p of [pid, ...kids.map((k) => k.pid)]) { try { process.kill(p, 'SIGTERM'); } catch { /* gone */ } }
   if (!waitFor(() => !alive(pid) && lockPid(dir, args.all ? E.REPO_DRIVER_LOCK : BATCH_LOCK) !== pid)) return `${name}: did not stop within ${WAIT_MS / 1000}s of SIGTERM, so it was not started again`;
   if (asRepo) return restartRepo({ slug, batch, dir, pid, queue, args, root, name });

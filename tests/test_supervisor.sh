@@ -961,13 +961,13 @@ kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -rf "$T/state/merge-d
 held(){ cat "$T/state/merge-driver.lock.d/pid" 2>/dev/null; }
 # A driver an earlier tick left, detached, that runs from the older release old0 while installed.json
 # names new1: it writes its lock's version itself. It waits for the driver's sleep (or, mid-loop,
-# tail): the node writing its version has finished by then.
+# tail; or, with $T/mirror.args, mirror.mjs): the node writing its version has finished by then.
 old_release
 olddriver(){
-  kid='sleep'; [ -f "$T/busy" ] && kid='tail'
+  kid=(-x sleep); [ -f "$T/busy" ] && kid=(-x tail); [ -f "$T/mirror.args" ] && kid=(-f 'mirror/mirror\.mjs')
   echo loop > "$T/driver.mode"; rm -rf "$T/state/merge-driver.lock.d"
   (cd "$T/repo" && "$OLDREL/bin/merge-driver.sh" --tickets "A B" --deps "B:A" --log </dev/null >/dev/null 2>&1 &)
-  i=0; while { [ -z "$(held)" ] || ! pgrep -x -P "$(held)" "$kid" >/dev/null; } && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  i=0; while { [ -z "$(held)" ] || ! pgrep -P "$(held)" "${kid[@]}" >/dev/null; } && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 }
 # setdriver <pid> <from>: supervisor.json's record of the driver the supervisor itself started.
 setdriver(){ node -e 'const f = process.argv[1]; const s = JSON.parse(require("fs").readFileSync(f, "utf8")); s.driver = { failures: 0, notified: false, pid: Number(process.argv[2]), started: "then", from: Number(process.argv[3]) }; require("fs").writeFileSync(f, JSON.stringify(s))' "$T/state/supervisor.json" "$1" "$2"; }
@@ -996,7 +996,16 @@ touch "$T/busy"; olddriver; busy="$(held)"; n=$(count "$T/driver.calls")
 out=$(DESK_AGENT_VERSION=new1 tick); out=$(DESK_AGENT_VERSION=new1 tick)
 check "DS-666 AC2: a driver on old code that is mid-loop is left running" 'kill -0 "$busy" && [ "$(held)" = "$busy" ] && [ "$(count "$T/driver.calls")" = "$n" ]'
 check "DS-666 AC2: the log says, once, it was left because it is mid-loop" '[ "$(grep -c "merge driver for acme__widgets (pid $busy): left running on the old code, it is mid-loop and may be merging" "$LOG")" = 1 ]'
-rm -f "$T/busy"; stopdriver; rm -f "$T/driver.mode"
+rm -f "$T/busy"; stopdriver
+# DS-2088: with mirror reads on, the pause between loops is `mirror.mjs wait`; its other commands run mid-loop.
+echo "wait acme/widgets --since 1 --timeout 60" > "$T/mirror.args"; olddriver; old="$(held)"
+out=$(DESK_AGENT_VERSION=new1 tick); new="$(held)"
+check "DS-2088 AC1: the tick restarts a driver on old code whose only child is mirror.mjs wait" '[ -n "$old" ] && ! kill -0 "$old" 2>/dev/null && [ -n "$new" ] && [ "$new" != "$old" ] && [ "$(cat "$T/state/merge-driver.lock.d/version")" = new1 ] && grep -q "restarted on the new code (pid $old -> $new) for A B$" "$LOG"'
+stopdriver
+echo "touch acme/widgets 7" > "$T/mirror.args"; olddriver; busy="$(held)"; n=$(count "$T/driver.calls")
+out=$(DESK_AGENT_VERSION=new1 tick)
+check "DS-2088 AC3: one whose child is another node command is left running and logged as mid-loop" 'kill -0 "$busy" && [ "$(held)" = "$busy" ] && [ "$(count "$T/driver.calls")" = "$n" ] && grep -q "(pid $busy): left running on the old code, it is mid-loop and may be merging" "$LOG"'
+rm -f "$T/mirror.args"; stopdriver; rm -f "$T/driver.mode"
 kill "$REPOHOLD" 2>/dev/null; wait "$REPOHOLD" 2>/dev/null; rm -rf "$RL"
 
 # Let any detached fake driver finish before the scratch directory goes.
