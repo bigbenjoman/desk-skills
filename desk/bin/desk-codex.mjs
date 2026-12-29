@@ -59,7 +59,7 @@
 //
 // A configured model the reviews subscription will not serve: the probe tries each §3b Codex review
 // model, the finder's and the refuter's, and a call codex answers with a model not found, not
-// accessible or not in its catalog (codex-catalog.mjs modelRefusal) records the model in the probe
+// accessible or not in its catalog (codex-catalog.mjs unservedModel) records the model in the probe
 // record and runs again at the role's fallback, saying `desk-codex: model fallback: …`. Later
 // calls on that login run the role at its fallback from the start, and settings adds
 // ` unservable=<role>:<model>` while the row still names it. Only where no fallback is left (every
@@ -88,7 +88,7 @@ import { cdAndPrompt, diffFiles, execArgs, finderRun, readOnlyCall, recordFallba
 import { noteFallback, noteReviewCall, refusal } from './codex-refusals.mjs';
 import { catalogRefusal, isFixedNativeModel, ownSlug, readNative, routeGuard, unqualifiedModel } from './worker-policy.mjs';
 import { slowWhy } from './codex-holds.mjs';
-import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
+import { REVIEW_ROW, notListed, readCatalog, roleModel, unreadableLine, unservedModel } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
 import { SUBCOMMANDS } from './desk-codex-commands.mjs';
@@ -198,19 +198,15 @@ function unreadableExit(cat, roles) {
 // `refused`), runs at its fallback in `cfg`; for each of `roles` that is said on stderr.
 // -> the fault line for each of `roles` left with no fallback
 function fallBack(cat, refused, roles) {
-  const gone = (m) => !isFixedNativeModel(m) || !cat.models.includes(m) || refused.includes(m);
   const faults = [];
   for (const role of ['finder', 'refuter']) {
     const m = conf[role].model;
-    if (!m || !gone(m)) continue;
-    if (!isFixedNativeModel(m)) {
-      if (roles.includes(role)) faults.push(settingsFault(unqualifiedModel(m, cat), role, m));
-      continue;
-    }
-    const why = notListed(cat, m, `${REVIEW_ROW} ${role} model`) ?? unservableLine(role, m);
-    const to = fallbackModel(cat, conf, role, gone, recommended);
+    const { model: to, from, fault } = roleModel(cat, conf, role, { verified: isFixedNativeModel, recommended, refused });
+    if (!from && !fault) continue;
     if (to) cfg = { ...cfg, [role]: { ...cfg[role], model: to } };
     if (!roles.includes(role)) continue;
+    if (fault === 'unverified') { faults.push(settingsFault(unqualifiedModel(m, cat), role, m)); continue; }
+    const why = notListed(cat, m, `${REVIEW_ROW} ${role} model`) ?? unservableLine(role, m);
     // A fault is posted on the PR, so it never takes notListed's text, which names the catalog's path.
     const unlisted = catalogRefusal(cat, m, true);
     if (to) say(`model fallback: ${why}, so the ${role} runs at ${to}; set a model this login offers, or default; ${recordFallback(m, to)}`);
@@ -270,7 +266,7 @@ const writeRecord = (ok, refused = [], fault = false) => {
 };
 
 // A codex call that answered that its model is not servable on this subscription.
-const refusedModel = (r) => pick.runner !== 'claude' && !r.error && !r.timedOut && r.code !== 0 && modelRefusal(`${r.tail ?? ''}\n${r.message ?? ''}`);
+const refusedModel = (r) => pick.runner !== 'claude' && unservedModel(r);
 const where = () => (pick.label ? `subscription ${pick.label}` : onLogin() ? `Codex login ${onLogin()}` : 'this Codex login');
 const unservableLine = (role, model) => `${REVIEW_ROW} ${role} model ${shown(model)} is not servable on ${where()}`;
 // The roles running at a pinned model: a probe

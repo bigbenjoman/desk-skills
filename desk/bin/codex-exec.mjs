@@ -27,7 +27,7 @@
 // codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
 import { fixedExec, FIXED_MODEL, HOLD, isFixedNativeModel, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
-import { fallbackModel, modelRefusal, readCatalog } from './codex-catalog.mjs';
+import { readCatalog, roleModel, unservedModel } from './codex-catalog.mjs';
 import { SILENT, START_LIMIT_MS, slowWhy, startReported, startSilent, takeStart } from './codex-holds.mjs';
 import { fixedClaude, modelsRan, otherModel, withoutCompeting } from './claude-policy.mjs';
 import { noteFallback, noteReviewCall, refusal } from './codex-refusals.mjs';
@@ -357,26 +357,24 @@ export const recordFallback = (from, to) => `record it in the results file: "cod
 
 // The review form's call on a Codex login (its environment `env`), at the model config §3b Codex review (`conf`)
 // names for the finder. Where the login's catalog does not list that model, or codex answers that it does not
-// serve it, the call runs at its stand-in (codex-catalog.mjs fallbackModel), said through `say` and recorded for
+// serve it, the call runs at its stand-in (codex-catalog.mjs roleModel), said through `say` and recorded for
 // needs-you. With none to stand in it is made as configured, for the policy or codex to refuse.
 //   -> { r: readOnlyCall's result, since: when that call started }
 async function servedCall({ conf, recommended, env, say }, call) {
   const named = conf.finder.model;
-  const listed = readCatalog(env).models ?? [];
-  const usable = listed.filter(isFixedNativeModel);
+  const models = readCatalog(env).models ?? [];
   const refused = [];
-  const standIn = () => fallbackModel({ models: usable }, conf, 'finder', (m) => !usable.includes(m) || refused.includes(m), recommended);
-  const swaps = isFixedNativeModel(named);
-  let model = swaps && usable.length && !usable.includes(named) ? standIn() : named;
+  const runsAt = () => roleModel({ models }, conf, 'finder', { verified: isFixedNativeModel, recommended, refused }).model;
+  let model = runsAt() ?? named;
   for (;;) {
     if (model !== named) say(`model fallback: config §3b Codex review names ${named}, which this Codex login does not serve, so the call runs at ${model}; ${recordFallback(named, model)}`);
     const since = Date.now();
     const r = await readOnlyCall({ ...call, model, env, review: true });
-    const unserved = swaps && !r.refused && !r.error && !r.timedOut && r.code !== 0 && modelRefusal(`${r.tail}\n${r.message}`);
+    const unserved = unservedModel(r);
     if (unserved) refused.push(model);
-    const next = unserved ? standIn() : null;
+    const next = unserved ? runsAt() : null;
     if (!next) {
-      if (!r.refused && !unserved) noteFallback(model === named ? null : { [named]: model }, usable);
+      if (!r.refused && !unserved) noteFallback(model === named ? null : { [named]: model }, models.filter(isFixedNativeModel));
       return { r, since };
     }
     model = next;

@@ -15,7 +15,14 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const T = scratch('codex-seat-');
 const [home, login, claude] = ['home', 'login', 'claude'].map((d) => join(T, d));
 const SHADOW = join(home, '.desk-autopilot', 'acme__widgets', 'shadow-review.json');
-for (const d of [login, claude, dirname(SHADOW)]) mkdirSync(d, { recursive: true });
+for (const d of [login, claude, dirname(SHADOW), join(T, 'bin')]) mkdirSync(d, { recursive: true });
+// A codex signed in while its login folder holds auth.json, which takes every flag desk passes.
+writeFileSync(join(T, 'bin', 'codex'), `#!/bin/sh
+[ "$1 $2" = "login status" ] && { [ -e "$CODEX_HOME/auth.json" ] || { echo "Not logged in"; exit 1; }; }
+exit 0
+`, { mode: 0o755 });
+const signedIn = (yes) => (yes ? writeFileSync(join(login, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' })) : rmSync(join(login, 'auth.json')));
+signedIn(true);
 const config = (perm) => {
   const p = join(T, `config-${perm}.md`);
   writeFileSync(p, `## 0. Repo
@@ -46,7 +53,7 @@ const catalog = (...slugs) => writeFileSync(join(login, 'models_cache.json'), JS
 const ON_CODEX = subs('codex-reviews', 'codex main'), ON_CLAUDE = subs('claude-reviews', 'claude rev');
 // Set before desk's modules load, which read HOME once.
 for (const k of Object.keys(process.env)) if (/^(?:DESK_|AUTOPILOT_|CODEX_)/.test(k)) delete process.env[k];
-Object.assign(process.env, { HOME: home, DESK_HOME: join(T, 'desk'), DESK_CONFIG: config('yes'), DESK_REPO_OVERRIDE: 'acme/widgets', DESK_SUBSCRIPTIONS: ON_CODEX, DESK_AUTOPILOT_STATE: dirname(SHADOW), DESK_QUEUE: join(T, 'queue.json') });
+Object.assign(process.env, { PATH: `${join(T, 'bin')}:${process.env.PATH}`, HOME: home, DESK_HOME: join(T, 'desk'), DESK_CONFIG: config('yes'), DESK_REPO_OVERRIDE: 'acme/widgets', DESK_SUBSCRIPTIONS: ON_CODEX, DESK_AUTOPILOT_STATE: dirname(SHADOW), DESK_QUEUE: join(T, 'queue.json') });
 const { verdictAtHead } = await import('../desk/bin/undraft.mjs');
 const { driverReviewTry, fixBrief, seatTry } = await import('../desk/bin/fix-tries.mjs');
 const { seatWait } = await import('../desk/bin/codex-login.mjs');
@@ -88,6 +95,13 @@ rmSync(join(login, 'models_cache.json'));
 t('nor with the catalog unreadable', /catalog is unreadable/.test(seatWait(HEAD)), true);
 catalog('gpt-6.1-sol');
 t('and one is once a model can stand in', seatWait(HEAD), null);
+signedIn(false);
+t('AC2 none is sent while the reviews login is signed out', /is not signed in/.test(seatWait(HEAD)), true);
+signedIn(true);
+const slow = join(login, '.desk-slow-starts');
+writeFileSync(slow, JSON.stringify({ count: 3, at: Date.now(), until: Date.now() + 600_000, slug: null }));
+t('nor while it is held after slow starts', /is held until/.test(seatWait(HEAD)), true);
+rmSync(slow);
 
 // ---- a cloud session's PR, which its shadow review reads with Codex
 const shadow = (item) => writeFileSync(SHADOW, JSON.stringify({ items: { 'T-1#7': { ticket: 'T-1', pr: 7, head: HEAD, ...item } } }));
@@ -135,6 +149,9 @@ catalog('gpt-reserve');
 u = undraft([without]);
 t('AC2 and only waits while no model can stand in', [u.readied, u.fix?.call], [false, 'wait']);
 catalog('gpt-6.1-sol');
+signedIn(false);
+t('AC2 and spends no try while the reviews login is signed out', undraft([without]).fix?.call, 'wait');
+signedIn(true);
 t('AC2 a review with a Codex seat posted since stops the try', undraft([without], [without, withSeat]).fix?.call, 'wait');
 t('AC2 and with that one read, it leaves draft', undraft([without, withSeat]).readied, true);
 

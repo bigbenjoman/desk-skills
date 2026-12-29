@@ -139,7 +139,11 @@ catalog('recorded');
 const CAT = join(root, 'desk', 'bin', 'codex-catalog.mjs');
 const catCli = (args, cfg = TEMPLATE) => spawnSync('node', [CAT, ...args], { env: env(cfg), encoding: 'utf8', timeout: 30000 });
 r = catCli(['check']);
-t('DS-1481 AC1 the preflight check fails a model the catalog omits, exit 78, one line per role', [r.status, r.stdout.split('\n').filter(Boolean).map((l) => l.startsWith(`  CODEXCAT ${'FA'}IL     (${REVIEW_ROW.slice(0, 6)}`))], [78, [true, true]]);
+t('DS-2107 AC1 the preflight check passes a model the catalog omits where another stands in, naming both', [r.status, r.stdout], [0, `  CODEXCAT ok       (${['finder', 'refuter'].map((role) => `${role} gpt-5.6-sol in place of gpt-6.1-sol, which this login does not list`).join(', ')})\n`]);
+catalog(['gpt-reserve', 'codex-auto-review']);
+r = catCli(['check']);
+catalog('recorded');
+t('DS-1481 AC1 and fails it where none can, exit 78, one line per role', [r.status, r.stdout.split('\n').filter(Boolean).map((l) => l.startsWith(`  CODEXCAT ${'FA'}IL     (${REVIEW_ROW.slice(0, 6)}`))], [78, [true, true]]);
 r = catCli(['check'], LISTED);
 t('DS-1481 AC2 and passes models it lists', [r.status, r.stdout], [0, '  CODEXCAT ok       (finder gpt-5.6-sol, refuter default)\n']);
 catalog(null);
@@ -181,6 +185,8 @@ for (const role of ['finder', 'refuter']) {
 t('DS-2107 lever on: needs-you lists it too', listed().length, 1);
 t('DS-2107 a Recommended model that is `default`, or not listed, leaves it to the same family', ['default', 'gpt-6.2-luna'].map((rec) => review(models(DEC29, rec, 'none')).ran), ['gpt-6.1-sol', 'gpt-6.1-sol']);
 t('DS-2107 and with none of that family, to the catalog\'s first', review(models('gpt-5.6-luna', 'default', 'none')).ran, 'gpt-6.1-astra');
+t('DS-2107 AC1 a dropped model whose name desk cannot verify falls back too, lever off and on',
+  [review(models('gpt-5.5', 'gpt-6.1-sol', 'none')).ran, codex(['finder', 'x'], { cfg: models('gpt-5.5', 'gpt-6.1-sol', 'codex') }).status, pair('-m')], ['gpt-6.1-sol', 0, 'gpt-6.1-sol']);
 // What codex answered at 10:09Z on 29 Dec, its catalog still listing the model.
 t('DS-2107 a model not supported with the login\'s account is a refusal', modelRefusal("The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."), true);
 catalog([DEC29, 'gpt-6.1-sol']);

@@ -19,13 +19,13 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const MODEL = 'gpt-6.2-sol';
 const T = scratch('codex-refusals-');
-const [login, repo, state, ...others] = ['login', 'repo', 'state', 'no-catalog', 'old-catalog'].map((d) => join(T, d));
+const [login, repo, state, ...others] = ['login', 'repo', 'state', 'no-catalog', 'old-catalog', 'mixed-catalog'].map((d) => join(T, d));
 for (const d of [join(T, 'bin'), login, state, join(repo, '.codex'), ...others, join(T, 'claude-rev')]) mkdirSync(d, { recursive: true });
 spawnSync('git', ['init', '-q', repo]);
 const toml = join(login, 'config.toml');
 for (const d of [login, ...others]) writeFileSync(join(d, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
 for (const d of others) writeFileSync(join(d, 'config.toml'), `model = "${MODEL}"\n`);
-for (const [d, slug] of [[login, MODEL], [join(T, 'old-catalog'), 'gpt-5.5']]) writeFileSync(join(d, 'models_cache.json'), JSON.stringify({ models: [{ slug }] }));
+for (const [d, ...slugs] of [[login, MODEL], [join(T, 'old-catalog'), 'gpt-5.5'], [join(T, 'mixed-catalog'), MODEL, 'gpt-5.5']]) writeFileSync(join(d, 'models_cache.json'), JSON.stringify({ models: slugs.map((slug) => ({ slug })) }));
 writeFileSync(join(repo, '.codex', 'hooks.json'), '{"hooks":{}}');
 writeFileSync(join(T, 'bin', 'codex'), `#!/bin/sh
 if [ "$1" = mcp ]; then [ -e "${T}/block-first" ] && echo x > "${login}/.desk-model-mismatch"; echo '[]'; exit 0; fi
@@ -118,8 +118,8 @@ for (const [what, text, says] of [
 
 writeFileSync(toml, APP);
 for (const [lever, call] of [['none', review], ['codex', refute]]) {
-  r = call({ DESK_CONFIG: config(lever, 'gpt-5.5') });
-  t(`AC2 lever ${lever}: a model desk cannot verify in the review row is put down to that row, not to the login`,
+  r = call({ DESK_CONFIG: config(lever, 'gpt-5.5'), CODEX_HOME: join(T, 'mixed-catalog') });
+  t(`AC2 lever ${lever}: a listed model desk cannot verify in the review row is put down to that row, not to the login`,
     [r.status, r.ran, /config fault: worker-policy\.mjs refused the Codex call: gpt-5\.5 is not a model desk can verify; arguments: exec .* -m gpt-5\.5 /.test(r.err), readRefusal(state).fix.startsWith('Set config §3b Codex review')], [78, false, true, true]);
   r = call({ CODEX_HOME: join(T, 'no-catalog') });
   t(`AC2 lever ${lever}: so is an unreadable catalog, named`, [r.status, r.ran, r.err.includes("config fault: worker-policy.mjs refused the Codex call: the login's model catalog is unreadable; arguments: exec "), items().length], [78, false, true, 1]);
