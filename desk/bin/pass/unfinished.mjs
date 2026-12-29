@@ -72,8 +72,9 @@ function jobsOut({ tickets, builds, slug, state }) {
 
 // `left`: what the pass itself knows it left, each true or false. `said`: its report's lines, less
 // the ticket table, whose questions and reasons are anyone's words. `retries`: the failed tickets reconcile
-// holds, whose `due` no queue field holds. `tickets()`: the queue's tickets now.
-export const leftOver = ({ left, said, retries, ...jobs }) => ({
+// holds, whose `due` no queue field holds. `due`: other times (ISO, or null) a pass is needed by.
+// `tickets()`: the queue's tickets now.
+export const leftOver = ({ left, said, retries, due = [], ...jobs }) => ({
   unfinished: left.some(Boolean) || jobsOut(jobs) || promisesPass(said),
-  next_at: [...retries].map((f) => f.due).filter(Boolean).sort()[0] ?? null,
+  next_at: [...[...retries].map((f) => f.due), ...due].filter(Boolean).sort()[0] ?? null,
 });

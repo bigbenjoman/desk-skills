@@ -19,7 +19,7 @@ const HOME = join(T, 'home'), CONFIG = join(T, 'config'), FAKES = join(T, 'fakes
 const LOGINS = { one: join(HOME, '.claude-logins', 'one'), two: join(HOME, '.claude-logins', 'two'), codex: join(HOME, '.codex') };
 for (const d of [CONFIG, FAKES, ...Object.values(LOGINS)]) mkdirSync(d, { recursive: true });
 Object.assign(process.env, { HOME, DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_USAGE_DIR: join(T, 'usage'), DESK_COST_DIR: join(T, 'costs'),
-  DESK_TEST_ENDPOINT_SUBSCRIPTIONS: JSON.stringify([{ kind: 'test-pass', label: 'Test Pass', short: 'Pass', keys: 'test-pass-keys', models: ['maker/far-1', 'maker/none-1'] }]),
+  DESK_TEST_ENDPOINT_SUBSCRIPTIONS: JSON.stringify([{ kind: 'test-pass', label: 'Test Pass', short: 'Pass', keys: 'test-pass-keys', models: ['maker/far-1', 'maker/none-1'], contexts: { 'maker/far-1': 500000 }, efforts: { 'maker/far-1': ['high'] } }]),
   DESK_OPENCODE_MODELS_URL: pathToFileURL(GO_LIST).href, CALLS, PATH: `${FAKES}:${process.env.PATH}` });
 for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_SUBSCRIPTIONS']) delete process.env[k];
 
@@ -45,8 +45,8 @@ const put = (file, body) => writeFileSync(file, typeof body === 'string' ? body 
 const account = (dir, emailAddress) => put(join(dir, '.claude.json'), { oauthAccount: { emailAddress, planDisplayName: 'Ultra' } });
 const listed = (value, resolvedModel, supportedEffortLevels) => ({ value, resolvedModel, displayName: value, description: '', supportedEffortLevels });
 const CLAUDE = [listed('default', 'claude-glint-5-6[1m]', ['low', 'high']), listed('glint', 'claude-glint-5-6', ['low', 'high']), listed('small', 'claude-small-4-5-20260101'), listed('fable', 'claude-fable-5-2', ['high'])];
-const codexList = (fetched_at) => put(join(LOGINS.codex, 'models_cache.json'), { fetched_at, models: [{ slug: 'gpt-9.3-astra', priority: 1, supported_reasoning_levels: [{ effort: 'medium', description: '' }] }, { slug: 'gpt-9-new', priority: 2 }] });
-const goRow = (id, name, more = {}) => ({ id, object: 'model', owned_by: 'opencode', name, type: 'chat', capabilities: { reasoning: { effort: ['low', 'high', 'max'] } }, ...more });
+const codexList = (fetched_at) => put(join(LOGINS.codex, 'models_cache.json'), { fetched_at, models: [{ slug: 'gpt-9.3-astra', priority: 1, context_window: 272000, max_context_window: 872000, supported_reasoning_levels: [{ effort: 'medium', description: '' }] }, { slug: 'gpt-9-new', priority: 2 }] });
+const goRow = (id, name, more = {}) => ({ id, object: 'model', owned_by: 'opencode', name, type: 'chat', capabilities: { reasoning: { effort: ['low', 'high', 'max'] } }, limit: { context: 1048576, output: 131072 }, ...more });
 const goLists = (rows) => put(GO_LIST, { object: 'list', data: rows });
 const GO_ROWS = [goRow('kite-k3.1-pro', 'Kite K3.1 Pro'), goRow('kite-k3.1-pro-fast', 'Kite K3.1 Pro Fast'), goRow('twin-1', 'Twin 1'), goRow('pick-1', 'Pick 1', { type: 'decision' })];
 const subscriptions = (more = [], accounts = []) =>put(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| claude | one | ~/.claude-logins/one | default |', '| claude | two | ~/.claude-logins/two | unused |',
@@ -65,6 +65,7 @@ const { buildOnce, buildRoutes } = await import('../desk/bin/models-routes.mjs')
 const { importBenchmarks, readBenchmarks } = await import('../desk/bin/models-benchmarks.mjs');
 const { amend, publish, readModels } = await import('../desk/bin/models-store.mjs');
 const { modelsRead } = await import('../desk/bin/desk-ui-models.mjs');
+const { WORKER_TOOLS } = await import('../desk/bin/worker-tools.mjs');
 const { FEEDS } = await import('../desk/bin/models-catalogue.mjs');
 const { modelsDir } = await import('../desk/bin/usage-files.mjs');
 
@@ -111,6 +112,8 @@ t('AC10 the scores and their dates are as they were', observations() === scores,
 t('each match is recorded as an exact name', readModels('ben').aliases.map((a) => a.name).sort(), ['claude-glint-5-6', 'claude-small-4-5-20260101', 'gpt-9.3-astra', 'opencode-go/kite-k3.1-pro']);
 t('an effort its tool gives is a route of its own', readModels('ben').routes.map((r) => `${r.path} ${r.effort}`).sort(),
   ['claude-glint-5-6 high', 'claude-glint-5-6 low', 'claude-small-4-5-20260101 null', 'gpt-9.3-astra medium', 'opencode-go/kite-k3.1-pro high', 'opencode-go/kite-k3.1-pro low', 'opencode-go/kite-k3.1-pro max']);
+const facts = (path, now = NOW) => { const r = readModels('ben', { now }).routes.find((x) => x.path === path); return [r.harness, r.tools, r.context]; };
+t('DS-1993 AC2 each route names its harness\'s tools and its model\'s context', ['claude-glint-5-6', 'gpt-9.3-astra', 'opencode-go/kite-k3.1-pro'].map((p) => facts(p)), [['claude', WORKER_TOOLS, 200000], ['codex', ['Bash', 'Edit'], 272000], ['claude', WORKER_TOOLS, 1048576]]);
 const ids = () => { const m = readModels('ben'); return ['aliases', 'routes', 'pools'].map((k) => m[k].map((r) => r.id).sort()); };
 const kept = JSON.stringify(ids());
 await build(NOW + 1000);
@@ -168,6 +171,12 @@ t('a fixed-list subscription with no key is named, and offers nothing', [(await 
 writeFileSync(join(HOME, 'team.key'), 'k\n', { mode: 0o600 });
 t('with one, its models are matched by the name after their vendor', [(await build(T1)).lines.filter((l) => l.includes('test-pass/')), (await shown(T1)).find((m) => m.release === 'Far 1').routes.map((r) => [r.path, r.harness, r.runnable])],
   [["  no exact match in Desk's models: test-pass/maker/none-1"], [['test-pass/maker/far-1', 'claude', true]]]);
+t('DS-1993 AC2 and its route has the context and the effort recorded beside the list', [facts('test-pass/maker/far-1', T1), readModels('ben', { now: T1 }).routes.filter((r) => r.path === 'test-pass/maker/far-1').map((r) => r.effort)], [['claude', WORKER_TOOLS, 500000], ['high']]);
+goLists(GO_ROWS.map(({ limit, ...r }) => r));
+await build(T1);
+t('DS-1993 AC4 a model whose list gives no context has none, saying why', readModels('ben', { now: T1 }).routes.filter((r) => r.path === 'opencode-go/kite-k3.1-pro').map((r) => [r.context, r.missing.context]), Array(3).fill([null, 'not_published']));
+goLists(GO_ROWS);
+await build(T1);
 
 // ---- a login with no readable account, on a name whose allowance has since been recorded for an account
 const KEYS = ['lone', 'mate'], keyRow = (n) => `| opencode-go | ${n} | ~/${n}.key | unused |`, onAccount = (n) => `| ${n} | d@x.io | Go Plus | - |`;

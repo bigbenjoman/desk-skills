@@ -85,12 +85,13 @@ const NOT_CODEX = { policy: 'codex-exec.mjs', why: "the repo's reviews subscript
 // Runs codex with `args` (whose --output-last-message is `last`).
 //   -> Promise<{ code, timedOut, message, tail, error }>: `tail` is the end of codex's stderr, `error`
 //      why it did not start (code 127), else null. `profile` is the `-c` items of the permission profile
-//      it runs under in place of a sandbox mode (triage-profile.mjs). A call that reports no model or
+//      it runs under in place of a sandbox mode (triage-profile.mjs), and `program` the codex file that
+//      profile lets start, else the one the PATH finds. A call that reports no model or
 //      provider within `startLimit` is ended and fails, and counts towards the login's slow-start hold
 //      (codex-holds.mjs). A call refused by that hold also has `heldUntil`, when it lifts (epoch ms):
 //      nothing ran, and its caller waits rather than fails. A call desk refused has `refused`, what refused
 //      it (codex-refusals.mjs refusal), and, but for that hold, the error HOLD.
-export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null, startLimit = START_LIMIT_MS }) {
+export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null, program = null, startLimit = START_LIMIT_MS }) {
   const { args: pinned, refused } = fixedExec(args, env, cwd, review, profile);
   const quarantine = pinned && routeGuard(env);
   if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD, refused: refusal(refused ?? BLOCKED, args) };
@@ -101,7 +102,7 @@ export async function codexExec({ args, last, env = process.env, cwd = undefined
     return { code: 1, timedOut: false, message: '', tail: '', error: why, heldUntil: until, refused: refusal({ ...BLOCKED, why }, args) };
   }
   const since = Date.now();
-  const r = await groupExec({ bin: 'codex', args: pinned, env, cwd, timeout, quarantine, startLimit, reported: () => startReported(home) });
+  const r = await groupExec({ bin: 'codex', program, args: pinned, env, cwd, timeout, quarantine, startLimit, reported: () => startReported(home) });
   if (!r.error || r.silent) {
     const { reviewCallEvidence } = await import('./codex-usage.mjs');
     const wt = args.includes('--cd') ? args[args.indexOf('--cd') + 1] : cwd ?? process.cwd();
@@ -118,14 +119,15 @@ export async function codexExec({ args, last, env = process.env, cwd = undefined
 }
 
 // Runs `bin` with `args` in its own process group, stdin closed, ended with the group at the timeout.
-// With `out`, its stdout is collected and returned as `stdout`; otherwise it is dropped.
+// `program` is the file to start it from, else the PATH finds `bin`. With `out`, its stdout is collected
+// and returned as `stdout`; otherwise it is dropped.
 // A codex call reporting another model or provider is ended and quarantined; one reporting neither within
 // `startLimit` ms, or by the time it exits 0, is ended as `silent`; `reported` runs once it has reported both.
 //   -> Promise<{ code, timedOut, stdout, tail, error, silent }>
-export function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, quarantine = null, startLimit = START_LIMIT_MS, reported = null, out = false }) {
+export function groupExec({ bin, program = null, args, env = process.env, cwd = undefined, timeout, quarantine = null, startLimit = START_LIMIT_MS, reported = null, out = false }) {
   if (bin === 'codex' && !quarantine) throw new Error(HOLD);
   return new Promise((resolve) => {
-    const child = spawn(bin, args, { stdio: ['ignore', out ? 'pipe' : 'ignore', 'pipe'], detached: true, env, cwd });
+    const child = spawn(program ?? bin, args, { stdio: ['ignore', out ? 'pipe' : 'ignore', 'pipe'], detached: true, env, cwd });
     let tail = '';
     let stdout = '';
     let provider = false;
@@ -406,7 +408,7 @@ function stdinCall() {
     console.error(`codex-exec: ${e.message}`);
     process.exit(2);
   }
-  codexExec({ ...call, review: false, profile: null, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
+  codexExec({ ...call, review: false, profile: null, program: null, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
 }
 // What each subcommand runs, given its arguments; '' with none named.
 export const SUBCOMMANDS = { '': stdinCall, review };

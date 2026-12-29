@@ -44,7 +44,7 @@ reported as failed:
 ```
 node ~/.claude/desk/bin/skill-eval.mjs --finders --eval evals/finders/<set>.json --repo <checkout> \
   --seat lena-code-reviewer=opus --seat lena-code-reviewer=sonnet --seat codex --max-budget-usd 2 \
-  [--total-budget-usd 20] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout 1200] [--refuter-model opus]
+  [--total-budget-usd 20] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout 1200] [--refuter-model opus|codex]
 ```
 
 With `--compare-reading`, each Claude seat runs twice on every PR, on the live prompt and on the same
