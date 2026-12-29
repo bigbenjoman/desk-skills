@@ -28,6 +28,10 @@ t('AC1 SV-4017 is two sentences at most', sv.split(/(?<=[.?!])\s+/).length <= 2,
 t('AC3 SV-4017\'s raw question keeps its not-reached list for the worker log', /Not reached: Merl's pipeline/.test(SV4017), true);
 t('AC2 SV-4017 is no aws park: its "@aws-sdk" packages are no aws command', `${neverStep(SV4017)} ${sessionPark(SV4017)}`, 'null false');
 
+t('DS-2003 a request for desk to add packages names them, not its JSON',
+  parkWords('host action dependency-install {"packages": ["zod@^3", "@aws-sdk/client-s3"], "dir": "apps/merl", "dev": true}. Not reached: Stage 4 verify, the PR'),
+  'its worker asks desk to add `zod@^3`, `@aws-sdk/client-s3` (for development) in `apps/merl`.');
+
 // A lane C demotion on a refused grant and an AC, with a "Steps not reached" tail.
 t('AC4 a lane, a grant id with its value and an AC are put in plain words',
   parkWords('Demoted to lane C: config §3 `staging-write` is `no` and AC3 needs a staging row. Steps not reached: Stage 7 PR, Stage 8 Jira'),
