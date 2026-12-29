@@ -347,6 +347,7 @@ import {
   ticketlessWaiver,
   userOnlyPriorities,
 } from './desk-env.mjs';
+import { conflictRecord } from './desk-q-conflict.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
 import {
   BATCH_MERGES,
@@ -359,7 +360,6 @@ import {
   busyPark,
   capital,
   checkoutOf,
-  conflictRecord,
   gateHeldAt,
   ghRepoOf,
   heldAsks,
@@ -791,7 +791,7 @@ const prShut = (pr, state) => (state === 'MERGED' ? `PR #${pr} is merged, so no 
 // one: the queue writes that record it (`sets`), the head it was read at, and what comes next; else null.
 function conflictFree(r, t, v) {
   const ps = t.pr_status ?? {}, w = prWhy(r, t) ?? {};
-  const draft = w.code === 'draft' && conflictRecord(t.undraft);
+  const draft = (w.code === 'draft' || (w.code === 'conflict' && ps.isDraft === true)) && conflictRecord(t.undraft);
   const stuck = w.code === 'stuck' && !w.stuck.checks.length && /conflict/.test(String(w.stuck.why ?? ''));
   if (!draft && !stuck && w.code !== 'conflict') return null;
   if (v.state !== 'OPEN' || v.mergeable !== 'MERGEABLE' || v.mergeStateStatus === 'DIRTY') return null;
@@ -1228,7 +1228,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'merge-ref': return `${n} looks stuck on GitHub: ${plainWords(w.text).replace(/: push a new commit .*$/, '')}. Push a new commit to its branch (an empty one will do) for a fresh merge ref, or open a new PR from it; desk then merges it once it is green.`;
     // A note the merge driver holds it under (desk-q-merge-holds.mjs blockedNote), whose own words may ask it already.
     case 'blocked': return `The merge driver holds ${n}: ${plainWords(w.text)}. ${capital(w.step)}; ${thenMerge(r)}.`;
-    case 'conflict': return conflictPlain(r, t, n, w.base);
+    case 'conflict': return conflictPlain(r, t, n, w.base, w.text);
     case 'red': {
       const red = ask ? ask.left : w.names;
       return `${n} has ${red.length === 1 ? 'a failing check' : `${red.length} failing checks`}, ${andList(red.map((c) => `"${c}"`))}, and nothing here re-runs or repairs ${red.length === 1 ? 'it' : 'them'}. Fix or re-run ${red.length === 1 ? 'it' : 'them'}; ${thenMerge(r)}.${also}`;
@@ -2905,7 +2905,7 @@ function itemFor(r, x, reads, finds) {
     return { kind: 'base-push', need: `${base} is behind ${source}, and config §3 batch-base-push is "ask", so no pass merges ${source} into it: approve it once for this batch${starts ? `.${starts}` : ''}`,
       actions: [['approve', `it is only code: the next pass merges ${source} into ${base} and pushes it, and every later sync in this batch runs without asking`], ['not-now']] };
   }
-  if (heldDraft(t)) return { ...DR.heldItem(t,r.slug.replace('__', '/')), note: doneNote(t) };
+  if (heldDraft(t) && prWhy(r, t)?.code !== 'conflict') return { ...DR.heldItem(t,r.slug.replace('__', '/')), note: doneNote(t) };
   // An unmerged PR: only the person's step on GitHub moves it. A draft whose review left gaps also
   // takes their call on them, which a worker on the PR carries out.
   if (x.pr) {

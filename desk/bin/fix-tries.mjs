@@ -1141,7 +1141,7 @@ export const lastTrySaid = (t, kind = 'conflict') => (t?.fix?.kind === kind && w
 const lastSaid = (t, kind = 'conflict') => (lastTrySaid(t, kind) ? `; the last try said: ${lastTrySaid(t, kind)}` : '');
 // At the overall limit the reason always names the files (`capFiles`), which the person resolves by hand.
 // A merged-tree failure (`check`) names the check and its last line instead.
-const stillInConflict = (t, done, base, files, now, capFiles = files, check = null) => {
+export const stillInConflict = (t, done, base, files, now, capFiles = files, check = null) => {
   const capped = repairsCapped(done), named = capped ? capFiles : files;
   const after = capped ? `${CONFLICT_REPAIRS_MAX} repairs, the most one PR gets` : tries(conflictTriesMade(done, now));
   if (check) return `merged into ${base}, still failing §4 Merged-tree check \`${check.command}\` after ${after}: ${lastLine(check.output)}${lastSaid(t)}`;

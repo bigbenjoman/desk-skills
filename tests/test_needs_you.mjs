@@ -7585,6 +7585,17 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   onGitHub(196, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h196', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
   const d196 = N.record({ word: 'c1933', ticket: 'C-6', action: 'done' });
   t('issue-1933 negative control: done where merge-tree found a conflict at that head is refused', `${d196.ok} ${'C-6' in c1933()}`, 'false true');
+  // DS-2087: a draft §3 lets a conflict try go for, its one try made at this head, and one the person holds in draft until another PR merges.
+  const atHead = [{ try: 1, head: 'h199', kind: 'conflict', files: ['src/cart.ts'] }];
+  put('c2087', { port: 5987, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'C-9': draftAt(199, 'h199', { call: 'conflict', why: conflicted, sha: 'h199' }, { pr_status: dirty, fix_tries: atHead }),
+    'C-10': draftAt(200, 'h199', { call: 'held', why: 'it was put back to draft', sha: 'h199' }, { pr_status: dirty, fix_tries: atHead, draft_hold: { pr: 200, repo: 'acme/web', n: 9, reason: 'web ships first', at: at2019 } }),
+  } });
+  const c2087 = () => Object.fromEntries(N.collect({ word: 'c2087' }).items.map((i) => [i.t.key, i.need]));
+  t('DS-2087 a draft with no conflict try left is the person\'s, held until another PR or not', ['C-9', 'C-10'].map((k) => /^PR #\d+ is in conflict with main/.test(c2087()[k])).join(), 'true,true');
+  onGitHub(199, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h199new', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
+  const d199 = N.record({ word: 'c2087', ticket: 'C-9', action: 'done' });
+  t('DS-2087 done once it is resolved clears it, for a review try at its new head', `${d199.ok} ${queueOf('c2087').tickets['C-9'].undraft.call} ${'C-9' in c2087()}`, 'true resolved false');
 }
 
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started

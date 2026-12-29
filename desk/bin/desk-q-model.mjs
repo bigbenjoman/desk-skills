@@ -216,6 +216,12 @@ import {
   recordedCap,
   setRepoCaps,
 } from './desk-q-cap.mjs';
+import {
+  conflictLeft,
+  conflictRecord,
+  draftConflictGone,
+  withConflict,
+} from './desk-q-conflict.mjs';
 import * as EP from './desk-q-endpoints.mjs';
 import {
   DAY,
@@ -333,7 +339,6 @@ import {
   repoGate,
   repoLevers,
   stuckLeft,
-  treeConflicting,
   triesMade,
 } from './fix-tries.mjs';
 import * as Full from './full-use.mjs';
@@ -997,7 +1002,9 @@ export const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD
 // behind something else carries `on`, what that is, for the unblock map (unblock-asks.mjs prWaits):
 // `reviewer`, `outage`, `outage-hold` and `base-push`, each one needs-you item for the repo or batch rather than the
 // PR's own, and `feedback` and `shadow`, which desk clears.
-export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
+// One in conflict with no conflict try left is the person's whatever else holds it (withConflict).
+export const prNeed = (q, t, ctx = NOBODY, now = Date.now()) => withConflict(t, prNeedOf(q, t, ctx, now), ctx.base);
+function prNeedOf(q, t, ctx, now) {
   const ps = prStatusOf(t);
   // Where a reviewer's answer left the step on the person's own PR theirs, it is said in place of why the PR waits; another's step beside theirs is said last.
   const needs = (why, ...segs) => { const next = ctx.answeredStep?.(t, why), beside = next ? null : ctx.besideStep?.(t, why), mine = next ? [[next, WARN]] : beside && why.code === 'red' ? [segs[0]] : segs; return { k: 'needs', why, segs: beside ? [...mine, [` · ${beside}`, null]] : mine, ...(beside ? { mine, beside } : {}) }; }, merging = (...segs) => ({ k: 'merging', segs });
@@ -1182,25 +1189,6 @@ function pendingPast(checks, now) {
   const ages = (checks ?? []).filter((c) => c.status !== 'completed' && startedMs(c) != null).map((c) => ({ name: c.name, age: now - startedMs(c) }));
   const c = ages.sort((a, b) => b.age - a.age)[0];
   return c && c.age >= PENDING_LIMIT_MS ? c : null;
-}
-
-// A draft's undraft record that says it has a merge conflict with its base (undraft.mjs undraftCall).
-export const conflictRecord = (u) => /merge conflict with its base/.test(String(u?.why ?? ''));
-// Whether PR status ps shows its head free of conflict with its base: GitHub reads it MERGEABLE, or
-// merge-tree (fix-tries.mjs confirmMergeable) found no conflict at that head; never where merge-tree
-// found one there.
-export function conflictGoneAt(ps) {
-  if (!ps?.head || prInConflict(ps) || treeConflicting(ps, ps.head)) return false;
-  return ps.mergeable === 'MERGEABLE' || (ps.tree_merge?.head === ps.head && ps.tree_merge.base_head === ps.base_head && Array.isArray(ps.tree_merge.files));
-}
-// A draft recorded in conflict whose conflict is gone: the person said done once GitHub read it
-// mergeable (needs-you.mjs prDone, call `resolved`), or its head has moved off the one the conflict was
-// recorded at and reads free of conflict.
-export function draftConflictGone(t) {
-  const u = t?.undraft, ps = prStatusOf(t);
-  if (!conflictRecord(u)) return false;
-  if (u.call === 'resolved') return u.sha && u.sha === ps?.head ? !prInConflict(ps) : conflictGoneAt(ps);
-  return !!u.sha && !!ps?.head && u.sha !== ps.head && conflictGoneAt(ps);
 }
 
 // A draft PR: merging while the pass takes it out of draft (checks still running, or out of draft at
@@ -5953,7 +5941,7 @@ function moveOf(r, row, k, t, h, now) {
   if (k === 'finishing') return { text: `Moves without you: ${f ? segText(fixSegs(f, false, null, { done: true })) : FINISHING_TEXT}.` };
   const theirs = OW.takerOf(r, row);
   if (theirs) return { text: `Not yours: ${theirs.need}` };
-  if (heldDraft(t)) {
+  if (heldDraft(t) && !conflictLeft(t)) {
     const d = draftHoldNow(t);
     if (d && !d.over) return { text: `${r.live ? 'Moves without you' : 'Will not move until passes resume'}: you held its PR #${t.result.pr} in draft until ${refOf(d.hold)} merges${unreadWords(d.unread)}. Your reason: ${d.hold.reason}.` };
     return { text: `Needs you. Held by you: you put its PR #${t.result.pr} back to draft, so no pass undrafts it and nothing merges it.${d ? ` Your hold on it is over: ${overWords(d)}.` : ''}`,
