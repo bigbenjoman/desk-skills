@@ -12,9 +12,9 @@
 //   - the Jest config. Jest reads no JEST_WORKER_CAP itself: a config must, or a module it imports or
 //     names as its `preset`, relative or a package (a workspace package or one in node_modules).
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, join, posix, relative, resolve } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { workspacePackages } from './test-scope.mjs';
-import { MENTIONS_JEST, analyse, classify, filtered, globRe, turboArgs, unwrap, words } from './run-bounds.mjs';
+import { MENTIONS_JEST, analyse, classify, filtered, globRe, scriptName, turboArgs, unwrap, words } from './run-bounds.mjs';
 
 const VAR = 'JEST_WORKER_CAP';
 export const CONFIG_READ = `maxWorkers: process.env.${VAR} ?? '50%'`;
@@ -159,9 +159,9 @@ export function capReach(ws, { cwd = process.cwd(), root = cwd, cap = null } = {
   const a = analyse(ws, { cwd });
   const rel = (f) => posix.normalize(relative(root, f).split('\\').join('/') || '.');
   if (a?.tool === 'turbo') {
-    const at = turboRoot(cwd) ?? cwd;
     const args = a.args.slice(0, (a.args.findIndex((w) => OPERATOR.test(w)) + 1 || a.args.length + 1) - 1);
-    const { tasks, filters } = turboArgs(args);
+    const { tasks, filters, dir } = turboArgs(args);
+    const at = turboRoot(resolve(cwd, dir)) ?? resolve(cwd, dir);
     const pkgs = filtered(workspacePackages(at), filters);
     const out = [];
     for (const task of tasks) {
@@ -175,7 +175,7 @@ export function capReach(ws, { cwd = process.cwd(), root = cwd, cap = null } = {
   let body = ws.join(' ');
   if (a?.via || !a) {
     const s = readJson(join(cwd, 'package.json'))?.scripts ?? {};
-    const name = a?.via ?? (/^(?:bun|npm|pnpm|yarn)$/.test(basename(ws[0] ?? '')) ? (ws[1] === 'run' ? ws[2] : ws[1] === 'test' ? 'test' : null) : null);
+    const name = a?.via ?? scriptName(ws, cwd);
     if (typeof s[name] === 'string') body = s[name];
   }
   if (a?.tool !== 'jest' && !startsJest(cwd, '.', body)) return [];

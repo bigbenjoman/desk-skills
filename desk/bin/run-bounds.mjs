@@ -5,8 +5,8 @@
 // an `env`, VAR=value words, a `mise exec … --` prefix, a one-off runner (npx, bunx, pnpm exec) or, for
 // turbo, a package manager running its binary (`pnpm turbo run test`), or when it runs a package.json
 // script one level deep (`bun|npm|pnpm|yarn run <script>`, `npm|pnpm|yarn test`, or the script's bare
-// name, which npm does not take) whose own command does. Jest's bound is --maxWorkers, turbo's --concurrency; a command or script that already sets it
-// is left alone. A command's own flags end at its first `--`, so the bound goes in before it and a
+// name, which npm does not take) whose own command does. Jest's bound is --maxWorkers, turbo's
+// --concurrency; a command or script that already sets it is left alone. A command's own flags end at its first `--`, so the bound goes in before it and a
 // flag after it is not the tool's. A script is added to only when it is one simple command with no
 // `--`, as a script runner appends the flag to its end; npm takes it after a `--`, and keeps the
 // flags before that `--` for itself.
@@ -17,7 +17,7 @@
 // environment instead; Vitest reads no such variable, so there its own config is the limit. turbo
 // itself refuses --maxWorkers, so bound takes one out of turbo's own words and passes its value on.
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { workspacePackages } from './test-scope.mjs';
 
 export const PMS = new Set(['bun', 'npm', 'pnpm', 'yarn']);
@@ -37,14 +37,26 @@ export const MENTIONS_JEST = /(?:^|[\s/])jest(?:\s|$)/;
 // The words before the first `--`: a tool's own flags.
 const flagsOf = (ws) => (ws.includes('--') ? ws.slice(0, ws.indexOf('--')) : ws);
 const readScripts = (cwd) => { try { return JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')).scripts ?? {}; } catch { return {}; } };
-// The package a command runs in: its scripts (`scripts` where given), and whether it is a pnpm
-// workspace's root, whose own scripts `pnpm -w` runs.
-const pkgOf = ({ cwd = process.cwd(), scripts = null } = {}) => ({ scripts: scripts ?? readScripts(cwd), root: existsSync(join(cwd, 'pnpm-workspace.yaml')) });
+const read = (f) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } };
+// The yarn the repo holding `cwd` uses, from the nearest package.json's packageManager or yarn.lock:
+// 1, 2 for any later one, or null where neither says.
+function yarnOf(cwd) {
+  for (let d = resolve(cwd); ; d = dirname(d)) {
+    const named = /"packageManager"\s*:\s*"yarn@(\d+)/.exec(read(join(d, 'package.json')));
+    if (named) return named[1] === '1' ? 1 : 2;
+    const lock = read(join(d, 'yarn.lock'));
+    if (lock) return /^# yarn lockfile v1$/m.test(lock) ? 1 : 2;
+    if (dirname(d) === d) return null;
+  }
+}
+// The package a command runs in: its scripts (`scripts` where given), whether it is a pnpm workspace's
+// root, whose own scripts `pnpm -w` runs, and its repo's yarn (yarnOf's).
+const pkgOf = ({ cwd = process.cwd(), scripts = null } = {}) => ({ scripts: scripts ?? readScripts(cwd), root: existsSync(join(cwd, 'pnpm-workspace.yaml')), get yarn() { return yarnOf(cwd); } });
 
 // turbo's binary, with the version a one-off runner may name (`npx turbo@2`).
 const TURBO = /^turbo(?:@.+)?$/;
 // The package managers' and one-off runners' own flags that take their value as the next word.
-const PM_VALUE = new Set(['--filter', '-F', '-C', '--dir', '--cwd', '--package', '-p', '--workspace']);
+export const PM_VALUE = new Set(['--filter', '--filter-prod', '-F', '-C', '--dir', '--cwd', '--package', '-p', '--workspace']);
 // The index in `w` of the turbo binary a package manager or one-off runner runs, past its own flags and
 // its exec word, or -1. bun and yarn also run a binary through `run`, where `pkg` (pkgOf's) has no
 // script of that name; npm runs one only through exec.
@@ -86,36 +98,47 @@ function pastFlags(ws, pkg) {
   return turbo > 0 ? w.slice(turbo) : past(w);
 }
 
-// The tool a command's own words start: { tool: 'jest' | 'turbo', args, from, start, at, yarn, loose } or
-// null, `from` the index in `ws` of the tool, `start` the one its args begin at, `at` the one its bound
-// goes in at (its first `--`, else the end), `yarn` whether yarn runs it, and `loose` whether it is a
-// turbo that `npm exec` runs with no `--` before it, whose flags and first `--` npm takes for itself.
+// The tool a command's own words start: { tool: 'jest' | 'turbo', args, from, start, at, loose } or null.
+// `args` are its own words, less turbo's `run`; `from` is the index in `ws` of the tool, `start` the one
+// its words begin at, and `at` the one its bound goes in at (its first `--`, else the end). `loose` is
+// the package manager that takes a turbo's flags and first `--` for itself, having no `--` of its own:
+// 'npm' (through exec), 'yarn' (yarn 1) or 'yarn?' (a yarn of no known version), else null.
 function toolOf(ws, pkg) {
   const w = pastFlags(ws, pkg);
-  const first = TURBO.test(basename(w[0] ?? '')) ? 'turbo' : basename(w[0] ?? '');
-  const task = w[1] && !w[1].startsWith('-') && !TURBO_COMMANDS.has(w[1]);
-  const n = first === 'jest' ? 1 : first === 'turbo' && w[1] === 'run' ? 2 : first === 'turbo' && task ? 1 : 0;
-  if (!n) return null;
-  const args = w.slice(n);
-  const start = ws.length - args.length;
-  const from = start - n;
+  const from = ws.length - w.length;
+  const at = (start) => { const i = ws.indexOf('--', start); return i < 0 ? ws.length : i; };
+  if (basename(w[0] ?? '') === 'jest') return { tool: 'jest', args: w.slice(1), from, start: from + 1, at: at(from + 1), loose: null };
+  if (!TURBO.test(basename(w[0] ?? ''))) return null;
   const before = ws.slice(0, from).map((x) => basename(x));
-  return { tool: first, args, from, start, at: args.includes('--') ? start + args.indexOf('--') : ws.length,
-    yarn: before.includes('yarn'), loose: first === 'turbo' && before.includes('npm') && !before.slice(before.indexOf('npm')).includes('--') };
+  const pm = ['npm', 'yarn'].find((x) => before.includes(x));
+  // `yarn turbo -- <words>`: the `--` is yarn 1's.
+  const first = pm === 'yarn' && w[1] === '--' ? 2 : 1;
+  let i = first;
+  while (w[i]?.startsWith('-') && w[i] !== '--') i += TURBO_VALUE.has(w[i]) || /^(?:--filter|-F)$/.test(w[i]) ? 2 : 1;
+  if (!w[i] || w[i] === '--' || TURBO_COMMANDS.has(w[i])) return null;
+  const own = pm && (first === 2 || before.slice(before.indexOf(pm)).includes('--'));
+  const loose = !pm || own ? null : pm === 'npm' ? 'npm' : ['yarn?', 'yarn', null][pkg?.yarn ?? 0];
+  return { tool: 'turbo', args: [...w.slice(first, i), ...w.slice(w[i] === 'run' ? i + 1 : i)], from, start: from + first, at: at(from + first), loose };
 }
 
-// `ws` with a loose turbo's words put after a `--` of npm's, as npm passes them on, or null where it
-// starts none.
-function npmDashed(ws, pkg) {
+// `ws` with the words a package manager passes to turbo put after a `--` of its own, so that it takes
+// none of them for itself, or null where they need none: a loose turbo's under npm or yarn 1, and those
+// yarn 1 gives a script that is one turbo run.
+function dashedFor(ws, pkg) {
   const t = toolOf(ws, pkg);
-  if (!t?.loose) return null;
-  const rest = ws.slice(t.from);
-  const d = rest.indexOf('--');
-  return [...ws.slice(0, t.from), '--', ...rest.filter((_, i) => i !== d)];
+  let i = t?.loose === 'npm' ? t.from : t?.loose === 'yarn' ? t.from + 1 : -1;
+  const s = t ? null : scriptOf(ws, pkg);
+  if (s?.pm === 'yarn' && s.extra.length && !s.extra.includes('--') && pkg.yarn === 1) {
+    const body = pkg.scripts[s.script] ?? '';
+    if (!COMPOUND.test(body) && toolOf(words(body), pkg)?.tool === 'turbo') i = ws.length - s.extra.length;
+  }
+  if (i < 0) return null;
+  const d = ws.indexOf('--', i);
+  return [...ws.slice(0, i), '--', ...ws.slice(i).filter((_, n) => n !== d - i)];
 }
 
 // Package manager commands that win over a script of the same name.
-const PM_COMMANDS = new Set(['add', 'audit', 'create', 'dlx', 'exec', 'init', 'install', 'link', 'pack', 'publish', 'remove', 'unlink', 'update', 'why', 'x']);
+export const PM_COMMANDS = new Set(['add', 'audit', 'config', 'create', 'dlx', 'env', 'exec', 'i', 'init', 'install', 'link', 'pack', 'patch', 'publish', 'remove', 'rm', 'run', 'set', 'store', 'unlink', 'up', 'update', 'upgrade', 'why', 'x']);
 // The script of `pkg` (pkgOf's) a command runs: { pm, script, extra } or null. A flag that picks another
 // package or directory (`--filter`, `-C`, `-w` outside the root) runs a script `pkg` does not hold: null.
 function scriptOf(ws, pkg) {
@@ -131,21 +154,25 @@ function scriptOf(ws, pkg) {
   const bare = pm !== 'npm' && !PM_COMMANDS.has(script) && !(pm === 'bun' && ['build', 'test'].includes(script)) && typeof pkg.scripts[script] === 'string';
   return run || bare || (script === 'test' && pm !== 'bun') ? { pm, script, extra: w.slice(i + 1) } : null;
 }
+// The name of the package.json script of `cwd` that `ws` runs, or null.
+export const scriptName = (ws, cwd) => scriptOf(ws, pkgOf({ cwd }))?.script ?? null;
 
 // turbo's flags that take their value as the next word, which is then not a task.
-const TURBO_VALUE = new Set(['--concurrency', '--cache-dir', '--output-logs', '--log-order', '--log-prefix', '--env-mode', '--cache', '--ui', '--profile', '--team', '--token', '--scope', '--since', '--ignore']);
-// The tasks a `turbo run`'s args name (a `<package>#<task>` as its task) and its --filter values.
+const TURBO_VALUE = new Set(['--anon-profile', '--api', '--cache', '--cache-dir', '--cache-workers', '--concurrency', '--cwd', '--env-mode', '--global-deps', '--heap', '--ignore', '--log-order', '--log-prefix', '--login', '--output-logs', '--pkg-inference-root', '--profile', '--remote-cache-timeout', '--root-turbo-json', '--scope', '--since', '--team', '--token', '--trace', '--ui', '--verbosity']);
+// The tasks a `turbo run`'s args name (a `<package>#<task>` as its task), its --filter values and the
+// directory its --cwd runs it in ('.' for none).
 export function turboArgs(args) {
   const tasks = [];
   const filters = [];
+  let dir = '.';
   const f = flagsOf(args);
   for (let i = 0; i < f.length; i++) {
-    const m = /^(?:--filter|-F)(?:=(.*))?$/.exec(f[i]);
-    if (m) { const v = m[1] ?? f[++i]; if (v) filters.push(v); continue; }
+    const m = /^(--filter|-F|--cwd)(?:=(.*))?$/.exec(f[i]);
+    if (m) { const v = m[2] ?? f[++i]; if (v && m[1] === '--cwd') dir = v; else if (v) filters.push(v); continue; }
     if (f[i].startsWith('-')) { if (TURBO_VALUE.has(f[i])) i++; continue; }
     tasks.push(f[i].split('#').pop());
   }
-  return { tasks, filters };
+  return { tasks, filters, dir };
 }
 
 // The packages a turbo run's filters leave in. A package-name glob (`web`, `@x/*`) keeps what it
@@ -185,8 +212,8 @@ export function classify(body) {
 // 'unknown', as it is for a package list workspacePackages marks partial. `opts.workspaces`
 // (workspacePackages' list) stands in for reading them from `opts.cwd`.
 function turboTests(args, opts) {
-  const { tasks, filters } = turboArgs(args);
-  const all = opts.workspaces ?? workspacePackages(opts.cwd ?? process.cwd());
+  const { tasks, filters, dir } = turboArgs(args);
+  const all = opts.workspaces ?? workspacePackages(resolve(opts.cwd ?? process.cwd(), dir));
   if (!tasks.length || all.partial) return 'unknown';
   const pkgs = filtered(all, filters);
   const seen = new Set();
@@ -211,19 +238,20 @@ function scriptState(ws, opts) {
 }
 
 // What `ws` starts, with `scripts` (else `cwd`'s package.json) for a script it runs:
-// -> { tool, via: null | script, yarn, simple, has, npm, dashed, at, passed, tests, args, span } or null
-// where it starts neither tool, `yarn` whether yarn runs it. `simple` is false for a script that is not
-// one simple command or holds a `--`, `has` whether the bound is set already, `at` where it goes in (a
-// script's: the end), `passed` how many words reach the script, `tests` for a turbo run what its tasks start (turboTests' states), and `dashed`
-// for a turbo run of its own whether it has a `--` already. `args` are the tool's own words after it
-// (for a script, its flags and the flags passed to it).
+// -> { tool, via: null | script, yarn, simple, has, takes, dashed, at, passed, tests, args } or null
+// where it starts neither tool. `yarn` is whether a yarn runs it that may drop turbo's `--`, `simple` is
+// false for a script that is not one simple command or holds a `--`, `has` whether the bound is set
+// already, `takes` whether what runs the script takes its first `--` for itself (npm, and yarn 1 for a
+// turbo run), `dashed` whether the command has a `--` already, `at` where the bound goes in (a script's:
+// the end), `passed` how many words reach the script, and `tests` for a turbo run what its tasks start
+// (turboTests' states). `args` are the tool's own words (for a script, its flags and those passed to it).
 export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = null } = {}) {
   const after = (xs) => (xs.includes('--') ? xs.slice(xs.indexOf('--') + 1) : []);
   const testsOf = (args, extra = []) => ([...after(args), ...extra].some((a) => FLAG.jest.test(a) || FLAG.vitest.test(a)) ? 'capped' : turboTests(args, { cwd, workspaces }));
   const pkg = pkgOf({ cwd, scripts });
   const own = toolOf(ws, pkg);
   if (own) {
-    return { tool: own.tool, via: null, yarn: own.yarn, simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), npm: false,
+    return { tool: own.tool, via: null, yarn: own.loose === 'yarn?', simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), takes: false,
       dashed: own.args.includes('--'), at: own.at, passed: 0, tests: own.tool === 'turbo' ? testsOf(own.args) : null, args: own.args };
   }
   const s = scriptOf(ws, pkg);
@@ -232,12 +260,13 @@ export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = 
   if (typeof body !== 'string') return null;
   const t = toolOf(words(body), pkg);
   if (!t) return null;
-  const npm = s.pm === 'npm';
+  const takes = s.pm === 'npm' || (s.pm === 'yarn' && t.tool === 'turbo' && pkg.yarn === 1);
   const dashed = s.extra.includes('--');
   // What reaches the script: npm keeps the words before its `--`; another runner passes them all on.
-  const passed = npm ? (dashed ? s.extra.slice(s.extra.indexOf('--') + 1) : []) : s.extra;
-  const simple = !COMPOUND.test(body) && !t.loose && !t.args.includes('--') && !passed.includes('--') && (npm || !dashed);
-  return { tool: t.tool, via: s.script, yarn: s.pm === 'yarn' || t.yarn, simple, has: [...t.args, ...passed].some((a) => FLAG[t.tool].test(a)), npm, dashed, at: ws.length,
+  const passed = takes && dashed ? after(s.extra) : s.pm === 'npm' ? [] : s.extra;
+  const simple = !COMPOUND.test(body) && t.loose !== 'npm' && !t.args.includes('--') && !passed.includes('--') && (takes || !dashed);
+  const yarn = t.loose?.startsWith('yarn') || (s.pm === 'yarn' && pkg.yarn === null);
+  return { tool: t.tool, via: s.script, yarn, simple, has: [...t.args, ...passed].some((a) => FLAG[t.tool].test(a)), takes, dashed, at: ws.length,
     passed: passed.length, tests: t.tool === 'turbo' ? testsOf(t.args, after(passed)) : null, args: [...flagsOf(t.args), ...flagsOf(passed)] };
 }
 
@@ -270,7 +299,7 @@ function strayCap(ws, pkg) {
     // Words added to a script whose turbo run has its own `--` go to its tasks, so they stay.
     if (t.args.includes('--')) return { cut, cap };
     const { pm, extra } = scriptOf(ws, pkg);
-    const passed = pm === 'npm' && extra.includes('--') ? extra.slice(extra.indexOf('--') + 1) : extra;
+    const passed = (pm === 'npm' || (pm === 'yarn' && pkg.yarn === 1)) && extra.includes('--') ? extra.slice(extra.indexOf('--') + 1) : extra;
     from = ws.length - extra.length;
     to = passed.includes('--') ? ws.length - passed.length + passed.indexOf('--') : ws.length;
   }
@@ -306,8 +335,8 @@ export const flagFor = (tool, n) => (tool === 'jest' ? `--maxWorkers=${n}` : `--
 // through a package script that `--` must not be the first word the script is given, as some versions of
 // bun consume a leading one. Where Jest may run and its cap cannot be passed, `env` asks for
 // JEST_WORKER_CAP, with `why` saying what stopped the flag. A --maxWorkers among turbo's own words is
-// taken out first (`dropped`, as given), its value standing in for `limits.jest`. A turbo that `npm exec`
-// runs with no `--` before it is given one, or npm would keep the bounds for itself.
+// taken out first (`dropped`, as given), its value standing in for `limits.jest`. A turbo run that npm
+// or yarn 1 starts is given a `--` of the package manager's (dashedFor), or it would keep the bounds.
 // -> { words, added: [{ tool, flag, via }], env: null | { JEST_WORKER_CAP }, why, dropped: null | string },
 // an added `tool` being 'jest', 'turbo', or under a turbo run turboTests' 'jest', 'vitest' or 'both'.
 export function bound(ws, limits, opts = {}) {
@@ -319,7 +348,7 @@ export function bound(ws, limits, opts = {}) {
   }
   const own = w?.inner ?? ws;
   const pkg = pkgOf(opts);
-  const dashed = w ? null : npmDashed(ws, pkg);
+  const dashed = w ? null : dashedFor(ws, pkg);
   if (dashed) return bound(dashed, limits, opts);
   const { cut, cap: given } = w && COMPOUND.test(ws[2]) ? { cut: new Set() } : strayCap(own, pkg);
   if (cut.size) {
@@ -342,7 +371,7 @@ export function bound(ws, limits, opts = {}) {
   const n = a ? limits[a.tool] : null;
   if (a && !a.has && a.simple && n) {
     const flag = flagFor(a.tool, n);
-    out = [...ws.slice(0, a.at), ...(a.npm && !a.dashed ? ['--'] : []), flag, ...ws.slice(a.at)];
+    out = [...ws.slice(0, a.at), ...(a.takes && !a.dashed ? ['--'] : []), flag, ...ws.slice(a.at)];
     added.push({ tool: a.tool, flag, via: null });
   }
   let why = null;
@@ -352,7 +381,7 @@ export function bound(ws, limits, opts = {}) {
     if (!a.simple) why = `the ${a.via} script's turbo run cannot be given more words`;
     else if (a.yarn) why = `yarn 1 drops a -- in ${a.via ? `the ${a.via} script's` : 'its'} arguments where later yarns keep it, so turbo's -- cannot be passed the same way to both`;
     else if (!a.via) out = [...out, ...(a.dashed ? [] : ['--']), flag];
-    else if (a.npm) out = [...out, ...(a.dashed || turboAdded ? [] : ['--']), '--', flag];
+    else if (a.takes) out = [...out, ...(a.dashed || turboAdded ? [] : ['--']), '--', flag];
     else if (a.passed || turboAdded) out = [...out, '--', flag];
     else why = `turbo's -- would be the first word the ${a.via} script is given, which some package managers drop`;
     if (!why) added.push({ tool: a.tests, flag, via: 'turbo' });
