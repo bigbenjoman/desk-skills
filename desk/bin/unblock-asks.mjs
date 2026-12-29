@@ -19,7 +19,7 @@ import { approvalAsk } from './step-owner.mjs';
 const VERBS = {
   merge: 'merge',
   approve: 'approve',
-  hold: 'settle the merge hold of',
+  hold: 'approve and merge by hand',
   undraft: 'undraft',
   conflict: 'resolve the conflict on',
   checks: 'fix or re-run the checks on',

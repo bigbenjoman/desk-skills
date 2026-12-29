@@ -216,7 +216,7 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf, takerOf, now }) {
     case 'design': return { who: 'an interactive session', authority: 'session:an interactive session', action: `render ${n.urls?.length || 'the'} design(s)` };
     case 'health': return /^none needed/i.test(n.fix ?? '') ? desk(`wait out ${n.key}`) : person(me, `fix ${n.key}${n.fix ? `: ${n.fix}` : ''}`, fixAction(n.fix), 'fix');
     case 'review': return now - Date.parse(earliest(incoming.map((e) => e.since)) ?? '') > REVIEW_WAIT_MS ? person(me, `chase ${n.key}`, 'chase') : desk(`wait for ${n.key}`);
-    case 'backlog': return n.reasons?.length ? desk(`make one of ${n.reasons.length} refused candidate(s) ready to start`, 'desk-ask') : person(me, 'add work: no candidate was found', 'backlog');
+    case 'backlog': return n.reasons?.length ? desk(backlogStep(n.reasons), 'desk-ask') : person(me, 'add work: no candidate was found', 'backlog');
     case 'outside': {
       const from = n.seenFrom?.[0], owner = from ? graph.ownerFrom(from.stateDir, n.key).owner : 'unknown';
       const does = lands ? `land the code of ${n.key}` : `finish ${n.key}`;
@@ -234,6 +234,14 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf, takerOf, now }) {
       // One held back, for capacity or until a day, is let start as any other hold the person lifts is.
       return isHeld(n.t) ? person(me, `let ${n.key} start`, 'release') : person(me, `clear ${n.key}`, sharedAction(n), 'clear');
   }
+}
+
+// A backlog root's step in plain words, naming the first tickets desk checked and could not start.
+const NAMED_MAX = 3;
+export function backlogStep(reasons) {
+  const keys = reasons.map((r) => r.key), more = keys.length - NAMED_MAX;
+  const named = `${keys.slice(0, NAMED_MAX).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+  return `settle what stops desk starting a backlog ticket, such as missing details or a step only a person can take: ${named}`;
 }
 
 const RANK = ['desk-auto', 'desk-ask', 'person', 'session', 'outside'];

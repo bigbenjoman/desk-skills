@@ -1,7 +1,8 @@
 // The levers controller's daily evaluation: once a day, in every repo whose levers row reads `auto`,
 // each trialled lever on trial, adopted or reverted is weighed on its tickets' outcomes and adopted,
 // reverted, settled or held. A quality-risk lever on trial adopts only once a blind audit of its merged
-// PRs is recorded in that repo and none due is still waiting (levers-audit.mjs), at the layer's 40 per
+// PRs is recorded in that repo and none due is still waiting (levers-audit.mjs), and while its audited P0s
+// do not lead its other arm's by the margin that turns it off (levers-auto.mjs p0sLead), at the layer's 40 per
 // arm; so does a pair trial of two quality-risk levers kept alone (levers-auto.mjs pairTrial), weighed
 // on the cost and time bounds and the guardrails, which on an adopt becomes the repo's default. The mechanism metric and the cost ratio pool every such repo's tickets
 // (cost through a Student-t fit of log cost with repo, band and week as covariates); the guardrails are
@@ -80,7 +81,7 @@ import * as E from './desk-env.mjs';
 import { REGISTRY, DECISION_RULE, BALANCED_TIME, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, notDrawing, stopsArms, trialArms, trialValues, inBand } from './lever-registry.mjs';
 import { bandTest, binomialTest, boundaryOf, breakEven, sequentialTest } from './lever-sprt.mjs';
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
-import { leverStatesIn, tripHeldFor, trialId, trialIdArms, holdbackEnd, pairAsked, pairTrial, armStops, armClears, sinceClears, ACTOR } from './levers-auto.mjs';
+import { leverStatesIn, p0sLead, tripHeldFor, trialId, trialIdArms, holdbackEnd, pairAsked, pairTrial, armStops, armClears, sinceClears, ACTOR } from './levers-auto.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
 import { seededRandom } from './seeded-random.mjs';
@@ -229,6 +230,10 @@ const auditCount = (a, id) => ({
   recorded: a.rows.filter((x) => x.trial_id === id && !x.findings_missing && Number.isInteger(x.p0)).length,
   pending: a.items.filter((i) => i.trial_id === id && AUDIT_PENDING.includes(i.state)).length,
 });
+// The decision `d` held where it would adopt a trial whose audited P0s lead by the margin that turns it off
+// (levers-auto.mjs p0sLead): it waits on more audits, as the sides are not evenly audited yet.
+const heldByP0s = (d) => ({ decision: 'hold', to: null, reason_code: 'audit_p0_held', reason: `would ${d.decision} (${d.reason}), but its audited P0s lead those without it by enough to turn it off once as many are audited on each side`,
+  next: { earliest_change: null, needs: 'more blind audits, to turn it off or bring its lead in P0s down' }, ...(d.value ? { value: d.value } : {}) });
 // The share of the repo's tickets admitted in the 7 days to `now` that carried every one of `levers`.
 function shareOf(events, levers, now) {
   const assigns = (events ?? []).filter((e) => e.kind === 'assign' && Date.parse(e.at) >= now - WEEK_MS && Date.parse(e.at) <= now);
@@ -1322,7 +1327,9 @@ export function evaluate({
       // A quality-risk lever on trial, or reverted from one, adopts only on audit evidence from this repo
       // for the trial its tickets drew under; one reverted by a blind audit's P0 never adopts again here.
       const quality = reg.layer === 'quality-risk' && ['trial', 'reverted'].includes(s.state);
-      const audits = quality ? auditCount(r.audits, s.state === 'trial' ? trialId(r.slug, lever, s, r.arms?.[lever]) : p.rows[0]?.pin?.trial_ids?.[lever] ?? null) : null;
+      const auditedId = s.state === 'trial' ? trialId(r.slug, lever, s, r.arms?.[lever]) : p.rows[0]?.pin?.trial_ids?.[lever] ?? null;
+      const audits = quality ? auditCount(r.audits, auditedId) : null;
+      const p0sHold = (recs) => quality && d.to === 'adopted' && p0sLead(recs, { key: lever, id: auditedId }, registry);
       const auditP0 = quality && s.state === 'reverted' && (r.log.events ?? []).filter((e) => e.lever === lever && e.id === s.id).some((e) => e.reason_code === 'audit_p0');
       // A model lever's minimum per arm pools its tickets across every repo weighing it; its guardrails are
       // still read on this repo's tickets alone.
@@ -1432,10 +1439,12 @@ export function evaluate({
       if (d.decision !== 'revert' && d.to && tripHeldFor(r.log.events, lever, s.id)) {
         d = { decision: 'hold', to: null, reason_code: 'trip_held', reason: `would ${d.decision} (${d.reason}), but a trip held for your call is open on it`, next: { earliest_change: null, needs: 'your call on the held trip (levers decide or levers undo)' }, ...(d.value ? { value: d.value } : {}) };
       }
+      if (p0sHold(r.audits.rows)) d = heldByP0s(d);
 
       const said = withMissing(d, lacking, named);
       let to = null;
-      let heldLate = false;
+      // What stopped the change while this ran: { reason_code, why, next }.
+      let heldLate = null;
       if (d.to) {
         const holdback = d.to === 'adopted' ? { share: reg.ramp.holdback, until: day(holdbackEnd(now, reg.ramp.holdback_weeks)) } : undefined;
         const e = appendWith(r.slug, () => {
@@ -1445,7 +1454,16 @@ export function evaluate({
           const nowState = leverStatesIn(events, registry)[lever];
           if (nowState.state !== s.state || nowState.id !== s.id) return null;
           // A trip held for Ben's call while this ran stops an adopt or a settle as one held before it does.
-          if (d.decision !== 'revert' && tripHeldFor(events, lever, s.id)) { heldLate = true; return null; }
+          if (d.decision !== 'revert' && tripHeldFor(events, lever, s.id)) {
+            heldLate = { reason_code: 'trip_held', why: 'a trip was held for your call', next: { earliest_change: null, needs: 'your call on the held trip (levers decide or levers undo)' } };
+            return null;
+          }
+          // So does a P0 audited while this ran that takes the lead to the margin.
+          if (p0sHold(auditsOf(r.state).rows)) {
+            const { reason_code, next } = heldByP0s(d);
+            heldLate = { reason_code, why: 'a blind audit found a P0', next };
+            return null;
+          }
           return {
             kind: 'transition', lever, from: s.state, to: d.to, ...(d.value && !OFF_STATES.includes(d.to) ? { value: d.value } : {}),
             actor: ACTOR, reason_code: d.reason_code, reason: said, ...evidence, at: stampAfter(events, at),
@@ -1488,8 +1506,8 @@ export function evaluate({
       }
       lines.push({
         ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, cost_complete: costCompleteByArm(p.rows), ...(proof ? { arm_proof: proof, arm_quota: quota } : {}), ...(launch ? { launch_proof: launch } : {}), mechanism, cost, time, guardrails,
-        decision: to ? d.decision : 'hold', reason_code: heldLate ? 'trip_held' : d.reason_code,
-        reason: d.to && !to ? `${said}; not written, as ${heldLate ? 'a trip was held for your call' : 'the lever changed state'} while it was evaluated` : said, next: heldLate ? { earliest_change: null, needs: 'your call on the held trip (levers decide or levers undo)' } : d.next,
+        decision: to ? d.decision : 'hold', reason_code: heldLate?.reason_code ?? d.reason_code,
+        reason: d.to && !to ? `${said}; not written, as ${heldLate?.why ?? 'the lever changed state'} while it was evaluated` : said, next: heldLate?.next ?? d.next,
         ...(stopping ? { stopped_arms: stopped } : {}),
         ...(lacking ? { missing_outcomes: lacking } : {}), ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}), ...(w.shadow_rounds ? { shadow_rounds: w.shadow_rounds } : {}),
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
@@ -1554,8 +1572,10 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
   const lacking = missingOutcomes(rated, key, paired);
   const audits = auditCount(r.audits, pt.id);
   const kept = pt.levers.map((l) => Date.parse(r.byLever[l]?.at)).filter(Number.isFinite);
-  const d = decide({ state: 'trial', n, minN, maxN: DECISION_RULE.max_per_arm, mechanism: null, cost, time, guardrails, missing: missingCases(rated, guardOpts), frozen,
+  let d = decide({ state: 'trial', n, minN, maxN: DECISION_RULE.max_per_arm, mechanism: null, cost, time, guardrails, missing: missingCases(rated, guardOpts), frozen,
     changedAt: kept.length ? Math.max(...kept) : null, now, holdbackWeeks: registry[pt.levers[0]].ramp.holdback_weeks, audits, pair: true });
+  const p0sHold = (recs) => d.to === 'adopted' && p0sLead(recs, pt, registry);
+  if (p0sHold(r.audits.rows)) d = heldByP0s(d);
   const said = withMissing(d, lacking, incomplete.map((f) => shortName(r.state, f)));
   const evidence = writeEvidence(r.state, evalId, drew);
   // A hold for harm holds the pair trial: Ben is asked once for each signal in this trial. The item names
@@ -1577,7 +1597,8 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
       // Written only while the same pair trial is still running.
       const events = read(r.slug).events;
       const live = pairTrial({ slug: r.slug, events, states: r.states, values: null, registry, now });
-      if (live?.id !== pt.id || live.state !== 'trial') return null;
+      // A P0 audited while this ran that takes the lead to the margin stops an adopt too.
+      if (live?.id !== pt.id || live.state !== 'trial' || p0sHold(auditsOf(r.state).rows)) return null;
       return { kind: 'pair', levers: pt.levers, pair: key, trial_id: pt.id, from: 'trial', to: d.to === 'frozen' ? 'reverted' : d.to, actor: ACTOR, reason_code: d.reason_code, reason: said, ...evidence, at: stampAfter(events, at), n, cost, time, guardrails };
     });
     if (e) { written.events.push(e); to = e.to; }

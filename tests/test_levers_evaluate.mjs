@@ -892,6 +892,30 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   evalQ([r7b]);
   t('AC7 with the audits recorded and none due, the quality-risk lever adopts', [rowOf(Q7b, 'review-reuse').decision, transitionOf(Q7b, 'review-reuse').map((e) => [e.from, e.to])], ['adopt', [['trial', 'adopted']]]);
 
+  // A trial whose audited P0s lead by the margin that turns it off, its sides not evenly audited yet, is
+  // held where it would adopt; one P0 up, it still adopts.
+  const auditRowsOf = (slug, tid, list) => writeFileSync(join(stateOf(slug), 'audit.jsonl'), list.map(([ticket, arm, p0]) => `${JSON.stringify({ v: 1, at: at(-2), repo: slug, ticket, arm, trial_id: tid, reviewer: 'audit', p0, p1: 0, usd: 4.2 })}\n`).join(''));
+  const TWO_UP = [['T-a', 'off', 0], ['T-b', 'on', 1], ['T-c', 'on', 1]];
+  const onP0s = (slug, list) => {
+    const tid = `${slug}/review-reuse/${byHand(slug, 'review-reuse', 'trial', at(-30)).id}`;
+    const r = repo(slug, qarms(slug, 'review-reuse', tid, 40));
+    auditRowsOf(slug, tid, list);
+    evalQ([r]);
+    return rowOf(slug, 'review-reuse');
+  };
+  const p2 = onP0s('acme__p0two', TWO_UP);
+  t('DS-2067 a trial two audited P0s up is not adopted while its sides are uneven', [p2.decision, p2.state, p2.reason_code, transitionOf('acme__p0two', 'review-reuse').length], ['hold', 'trial', 'audit_p0_held', 0]);
+  // The second P0 is recorded after evaluate read the audits and before it writes the adopt, as above.
+  const PL = 'acme__p0late';
+  const tidL = `${PL}/review-reuse/${byHand(PL, 'review-reuse', 'trial', at(-30)).id}`;
+  const rL = repo(PL, qarms(PL, 'review-reuse', tidL, 40));
+  auditRowsOf(PL, tidL, TWO_UP.slice(0, 2));
+  const reuse = QR['review-reuse'];
+  const lateP0 = { ...reuse, ramp: { ...reuse.ramp, get holdback() { auditRowsOf(PL, tidL, TWO_UP); return reuse.ramp.holdback; } } };
+  evaluate({ repos: [rL], now: NOW, tz: 'UTC', root: join(T, `pooled-q-${++seq}`), frozen: false, fingerprints: FP, registry: { ...QR, 'review-reuse': lateP0 } });
+  t('DS-2067 a second P0 recorded while the adopt is being written stops it', [rowOf(PL, 'review-reuse').decision, rowOf(PL, 'review-reuse').reason_code, transitionOf(PL, 'review-reuse').length], ['hold', 'audit_p0_held', 0]);
+  t('DS-2067 one audited P0 up it still adopts',onP0s('acme__p0one', TWO_UP.slice(0, 2)).decision, 'adopt');
+
   // A quality-risk lever reverted from its trial is weighed under the same audit gate, on the trial its
   // tickets drew under; one a blind audit's P0 reverted never adopts again.
   const revertedFrom = (slug, reasonCode, kind = 'transition') => {
@@ -943,6 +967,14 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   byHand(Q10b, 'codex', 'adopted', at(-60));
   byHand(Q10b, 'review-reuse', 'settled', at(-40));
   const ptb = pairTrial({ slug: Q10b, events: read(Q10b).events, states: AUTO, values: null, registry: QR, now: NOW });
+  const Q10c = 'acme__q10c';
+  byHand(Q10c, 'codex', 'adopted', at(-60));
+  byHand(Q10c, 'review-reuse', 'settled', at(-40));
+  const ptc = pairTrial({ slug: Q10c, events: read(Q10c).events, states: AUTO, values: null, registry: QR, now: NOW });
+  const r10c = repo(Q10c, qarms(Q10c, ptc.key, ptc.id, 40), seat);
+  auditRowsOf(Q10c, ptc.id, TWO_UP);
+  evalQ([r10c]);
+  t('DS-2067 nor is a pair trial two audited P0s up', [rowOf(Q10c, ptc.key).decision, rowOf(Q10c, ptc.key).reason_code, eventsOf(Q10c, 'pair').length], ['hold', 'audit_p0_held', 0]);
   const r10b = repo(Q10b, qarms(Q10b, ptb.key, ptb.id, 40), seat);
   audit(Q10b, ptb.id);
   evalQ([r10b]);
