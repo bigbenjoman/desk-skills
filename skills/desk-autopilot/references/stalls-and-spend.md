@@ -426,8 +426,8 @@ The pass starts a pilot of review repairs alone: a plan with `"activity": "repai
 router policy's `activities.repairs` names, approved with the adapter `desk-worker`. That name contains nothing.
 Signing it accepts that an attempt runs with desk's ordinary worker permissions, since a repair pushes to its pull
 request. A named repair then starts on the plan's model and effort, given nine tenths of the plan's per-attempt
-limit, and its matched control on the configured model. With no approval in force, a stop, or the limit reached,
-both start as usual, and the pass's line says why. An attempt's session is never resumed: one cut short ends there,
+limit, and its matched control on the configured model, at the effort of the plan's `control_route`. With no
+approval in force, a stop, or the limit reached, both start as usual, and the pass's line says why. An attempt's session is never resumed: one cut short ends there,
 and its repair starts again. Its pull request goes through the same reviews, checks and merge gate as any other.
 An approval names the desk commit it was signed for, so installing another release holds new attempts until a
 person signs again. Routing shows the pairs finished, the pairs needed and what attempts have cost.
