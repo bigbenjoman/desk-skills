@@ -17,10 +17,10 @@ import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { workspacePackages } from './test-scope.mjs';
 
-const PMS = new Set(['bun', 'npm', 'pnpm', 'yarn']);
+export const PMS = new Set(['bun', 'npm', 'pnpm', 'yarn']);
 const RUNNERS = new Set(['npx', 'bunx', 'pnpx']);
 // A shell metacharacter: a command holding one is not one simple command, so nothing is added to it.
-const COMPOUND = /[;&|<>`$()\n]/;
+export const COMPOUND = /[;&|<>`$()\n]/;
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const FLAG = { jest: /^(?:--maxWorkers(?:=|$)|-w$)/, turbo: /^--concurrency(?:=|$)/ };
 
@@ -34,7 +34,7 @@ const flagsOf = (ws) => (ws.includes('--') ? ws.slice(0, ws.indexOf('--')) : ws)
 const readScripts = (cwd) => { try { return JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')).scripts ?? {}; } catch { return {}; } };
 
 // The command past what only sets up its environment or fetches the tool. -> the remaining words.
-function past(ws) {
+export function past(ws) {
   let w = ws;
   if (['env', 'cross-env'].includes(basename(w[0] ?? ''))) w = w.slice(1);
   while (w.length && ASSIGN.test(w[0])) w = w.slice(1);

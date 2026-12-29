@@ -49,6 +49,7 @@ import { cutText } from '../cut-text.mjs';
 import { draftHoldOn, draftHoldPast, draftReleased, mergeFirstIn, overWords, refOf, unreadWords } from '../draft-hold.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
 import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { gapPlacesAt } from '../gap-places.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
@@ -284,11 +285,12 @@ export function* decideUndraft(snap) {
     // A red required check goes to a fix worker, and a head with no verdict to read to a review worker.
     let rf = null;
     if (hold) rf = null;
-    else if (asked) rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at }) };
+    // Ahead of the review fix below, so gaps the review that holds at its head left go with it, each with its places.
+    else if (asked) rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at, places: cfg.gapPlaces ? gapPlacesAt(t, v, { logins: cfg.handle, carry, gates: { ...snap.gates, stateChecks: cfg.stateChecks, reviewers: cfg.gateReviewers }, status: s }) : null }) };
     else if (gated) rf = null;
     else if (gateFix) rf = gateFix;
     else if (c.call === 'findings') {
-      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [],
+      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, gapPlaces: cfg.gapPlaces, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [],
         // The gaps the person accepted since the review, read off this same PR view: no fix try for them (DS-1674).
         // With settleAcceptance's logins (cfg.handle), never the widened `handle`: a gap is dropped only where
         // that step can send the worker that records it.

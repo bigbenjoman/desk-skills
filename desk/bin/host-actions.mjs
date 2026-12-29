@@ -247,9 +247,9 @@ export function createRegistry(defs) {
 const HEAD_RUN = join(DESK_CODE, 'bin', 'host-head-run.mjs');
 // The longest a head run waits for the test lock, and then the longest it runs (host-head-run.mjs).
 // Together they are longer than a pass, so each is a `job`: the pass starts it and a later one collects it
-// (host-jobs.mjs).
+// (host-jobs.mjs). A comparison takes about 15 minutes on an idle computer, and longer beside running workers.
 export const HEAD_LOCK_WAIT_S = 2 * 60 * 60;
-export const HEAD_RUN_LIMIT_MS = 20 * 60 * 1000;
+export const HEAD_RUN_LIMIT_MS = 45 * 60 * 1000;
 // What a `job` handler's run exits with when the test lock stayed busy, so nothing ran.
 export const BUSY_EXIT = 75;
 // The pass's own lock and lease settings, so a head run queues on the same test lock as every worker

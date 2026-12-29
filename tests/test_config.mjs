@@ -15,6 +15,7 @@ import {
   checkRow,
   coverage,
   norm,
+  onUnlessOff,
   ownCellPerm,
   parseLocalShare,
   parseRow,
@@ -75,6 +76,9 @@ t('DS-844 a note after the doubled display form is the one note: a parenthesis i
 // #770: a note quoting a run of three or four backticks keeps the spans in step, as CommonMark reads them.
 t('#770 a note quoting a fenced block adds no item', items('`none` (it carries a fenced ```` ```evidence ```` block, as `` `<file>.yml` ``)'), 'none');
 t('#770 an unclosed run is plain text', items('`A` (a stray ``` here)'), 'A');
+
+// The rows that are on unless `off`: gap place lists, the shared cause, the shadow review of cloud PRs.
+t('issue-1981 AC2 DS-2057 AC6 DS-2056 AC7 only off is off', ['off', ' Off ', 'on', '', null, undefined, 'maybe'].map(onUnlessOff).join(), 'false,false,true,true,true,true,true');
 
 // #770: every template row whose value starts `TODO`, answered `none` with the template's note kept,
 // reads as `none` alone, as the pass's configValues does.
@@ -1478,6 +1482,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
     'recheck-base|4|Re-check on a newer base', // DS-1527: the merge driver's re-check reads it
     'fix-repeat-stop|3b|Stop a repeated fix try', // DS-1833: the fix tries step reads it
+    'gap-places|3b|Review: gap place lists', // the undraft and fix tries steps read it
     'fix-shared-cause|3b|Shared cause in a second repair', // the fix brief reads it
     'second-rerun-skip|3b|Skip a second rerun that would repeat', // DS-2059: second-rerun.mjs reads it
     'fix-try-wake|3b|Fix try: wake its batch', // the end of a pass reads it

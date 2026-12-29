@@ -419,6 +419,14 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   t('a build that started applies nothing', j([types(as).includes('check-build'), applied(as).length]), j([true, 0]));
   const failed = drive(snap([[tk(), redPr()]]), { reads: () => reads({ ctx: { builds: [{ name: 'Backend tests' }, { name: 'Lint' }], build: () => build } }), 'check-build': { call: 'person', lead: 'its check build could not start', action: 'run it' } });
   t('one that could not start is stuck, with what to run', j([applied(failed)[0]?.call.call, applied(failed)[0]?.call.checks?.[0]]), j(['stuck', { name: 'Image', command: 'run it' }]));
+  // No try left on Lint, and the build of the other red check failed: the stuck reason names neither build nor failure.
+  const lead = 'its check build `make it` exited 1', broke = { call: 'person', why: `${lead} at abc`, lead, each: { build: 'make it', error: 'boom' } };
+  const spent = tk({ fix_tries: ['b', 'c'].map((h, i) => ({ try: i + 1, head: h.repeat(40), kind: 'checks', what: 'red: Lint' })) });
+  const beside = (o = {}) => drive(snap([[{ ...spent, ...o }, redPr()]]), { reads: () => reads({ ctx: { builds: [{ name: 'Backend tests' }], build: () => broke } }) });
+  const first = beside(), why = applied(first)[0]?.call.why;
+  const said = (as) => lines(as).filter((l) => l.includes('its check build'));
+  t('DS-2106 a build that failed beside another stuck check is said on its own line', j([why, said(first)]), j(['still red after 2 fix tries: Backend tests says "boom", Lint', [`fix tries: PR #${redPr().pr} (T-1) is out of draft: ${lead}`]]));
+  t('DS-2106 once: a later pass with the same stuck record says nothing more', j(said(beside({ stuck: { why, head: HEAD } }))), '[]');
 }
 
 // How the report names a try.
@@ -1222,6 +1230,8 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const own = callOf(run([GAPS], [], { fb: { verdict: null, review: { id: 'R', verdict: { p0: '0', p1: '0', p2: '0', gaps: '2' }, body: TWO_GAPS.join('\n') } } }));
   t('DS-2011 AC2 its gaps go to the fix worker desk\'s own review\'s gaps go to', j([g?.fix?.kind, g?.fix?.gaps]), j([own?.fix?.kind, own?.fix?.gaps]));
   t('DS-2011 AC2 both of them', g?.fix?.gaps?.length, 2);
+  const besideP2 = callOf(run([FINDING], [mine, review(BOT, { p2: 1, gaps: 1 }, P2, { at: 2 })], { more: { gapPlaces: true } }));
+  t('DS-2056 AC3 a gap its verdict counts and does not list, beside a finding, is to be read in that account\'s review', j(besideP2?.fix?.gap_lists), j([{ unread: true, from: `${BOT}'s newest review` }]));
   const persons = review(BOT, { gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 });
   t('DS-2011 AC2 a gap only the person can settle is put to them', callOf(run(['1 open requirement gap(s).'], [mine, persons]))?.why.startsWith('review gaps only you can settle: '), true);
   const accepting = ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — takes 90s on the largest tenant. Recommended: accept AC2 as built"];
@@ -1374,7 +1384,17 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
     reads: () => reads({ ctx: { ...cfg.gate, stateChecks: [{ name: GATE, kind: 'verdict' }] } }) }));
   t('DS-2073 without autopilot-judgement, gaps alone in desk\'s own verdict stay the person\'s on a verdict gate', j([ungranted?.call, ungranted?.fix ?? null]), j(['stuck', null]));
   const besideGap = deferredIn(review(BOT, { gaps: 1 }, ['Deferred: the retry cap is left for a later change', '', '### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 }));
-  t('DS-2073 AC5 a deferral beside a gap only the person settles still gets its try', j([callOf(run(['1 open requirement gap(s).'], [mine, besideGap])), verdictCall([besideGap])].map((c) => holds(c, 'the retry cap is left'))), j(Array(2).fill(['requeue', 'feedback', true, false])));
+  for (const gapPlaces of [undefined, true]) {
+    const tries = [callOf(run(['1 open requirement gap(s).'], [mine, besideGap], { more: { gapPlaces } })), verdictCall([besideGap], { more: { gapPlaces } })];
+    const row = gapPlaces ? 'on' : 'unset';
+    t(`DS-2073 AC5 a deferral beside a gap only the person settles still gets its try, the gap places row ${row}`, j(tries.map((c) => holds(c, 'the retry cap is left'))), j(Array(2).fill(['requeue', 'feedback', true, false])));
+    t(`DS-2056 that try asks for no work on the gap, the row ${row}`, j(tries.map((c) => ['gap_lists' in (c?.fix ?? {}), /list them, then work|- Gap:/.test(briefOf(c)), briefOf(c).includes('change nothing for it and do not park on it')])), j(Array(2).fill([false, false, !!gapPlaces])));
+  }
+  // The outside reviewer an external check reads: its gaps go with their places only under autopilot-judgement.
+  const outside = (reviews, judgement) => verdictCall(reviews, { stateChecks: [{ name: GATE, kind: 'external', login: BOT }], more: { gapPlaces: true, judgement } });
+  t('DS-2056 without autopilot-judgement an outside reviewer\'s gaps are not asked for place by place',
+    j(['yes', 'no'].map((judgement) => outside([gapReview], judgement)).map((c) => [c?.fix?.kind, c?.fix?.gap_lists?.length ?? 0])), j([['feedback', 2], ['feedback', 0]]));
+  t('DS-2056 nor are they on a verdict gate', j(['yes', 'no'].map((judgement) => verdictCall([deferredIn(review(BOT, { gaps: 2 }, ['Deferred: the retry cap is left for a later change', '', ...TWO_GAPS], { at: 2 }))], { more: { gapPlaces: true, judgement } })).map((c) => !!c?.fix && /list them, then work/.test(briefOf(c)))), j([true, false]));
   // A gap the brief lists is worked, or left, as it says there, whatever tag the quoted body gives it.
   const ABOVE = 'A gap listed above is handled as said there, whether or not that review tags it PERSON\'S CALL';
   const takeable = verdictCall([review(BOT, { gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — src/a.ts:1 lacks it. Recommended: log the skipped row"], { at: 2 })]);

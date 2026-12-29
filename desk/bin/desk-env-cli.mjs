@@ -98,11 +98,12 @@
 //                                             (full-ci: most suites, left to CI, the suite line naming the few to
 //                                             run here), reason=, changed=, workspace= per uncovered workspace, then
 //                                             DIR<TAB>CMD<TAB>FILES per suite to run (a workspace-test line per
-//                                             uncovered one), then UNCOVERED<TAB>DIR<TAB>WHY per touched workspace
-//                                             nothing runs
+//                                             uncovered one), then UNKNOWN<TAB>CMD<TAB>WHY per suite whose filter
+//                                             could not be read, then UNCOVERED<TAB>DIR<TAB>WHY per touched
+//                                             workspace nothing runs
 //   node desk-env.mjs lint-scope [--push] [--base <ref>]   what a worker lints: scope=related|full|none, reason=,
 //                                             changed=, skipped=, then DIR<TAB>CMD<TAB>FILES per lint to run under
-//                                             the tsc lock; --push, the pre-push check, runs §4 Lint in full unless
+//                                             the tsc lock, and UNKNOWN as test-scope's; --push, the pre-push check, runs §4 Lint in full unless
 //                                             §4 Full lint before push is ci
 //   node desk-env.mjs workspace-test <dir>    run workspace package <dir>'s package.json test script there,
 //                                             capped for Vitest or Jest; PASS|FAIL line
@@ -474,6 +475,7 @@ import {
 import { VERCEL_TOKEN_PASS, endpointRow, isEndpointKind } from './endpoint-subscriptions.mjs';
 import * as LS from './lint-scope.mjs';
 import * as M from './machine.mjs';
+import { withReach } from './row-filter.mjs';
 import * as TS from './test-scope.mjs';
 import { treeStatus } from './untracked.mjs';
 import { benchedModels } from './usage-files.mjs';
@@ -529,11 +531,18 @@ function branchChanges(name) {
   const untracked = git(top, '-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean);
   return { top, ref, changes: [...tracked, ...untracked.map((path) => ({ status: 'A', path }))] };
 }
-// What this branch lints (lint-scope.mjs lintRuns), in its pre-push form (forPush) with --push.
-function branchLint(name, fullItems) {
-  const d = LS.lintRuns(branchChanges(name).changes, { relatedItems: commandItems('related-lint-cmd'), fullItems });
-  return args.includes('--push') ? LS.forPush(d, { fullLint: configValue('full-lint'), fullItems }) : d;
+// What this branch lints (lint-scope.mjs lintRuns), in its pre-push form (forPush) with --push, and
+// `unknown`, its UNKNOWN lines (test-scope.mjs unknownCoverage).
+function branchLint(name, lintItems) {
+  const { top, changes } = branchChanges(name);
+  const pkgs = TS.workspacePackages(top);
+  const relatedItems = withReach(commandItems('related-lint-cmd'), pkgs, top);
+  const fullItems = withReach(lintItems, pkgs, top);
+  const related = LS.lintRuns(changes, { relatedItems, fullItems });
+  const d = args.includes('--push') ? LS.forPush(related, { fullLint: configValue('full-lint'), fullItems }) : related;
+  return { ...d, unknown: TS.unknownCoverage(d.runs, d.scope === 'full' ? fullItems : [...relatedItems, ...fullItems], d.touched) };
 }
+const skippedLine = (d) => `skipped=${d.skipped.length}${d.skipped.length ? ` (covered by no Lint item, or a kind its linter does not read: ${d.skipped.join(' ')})` : ''}`;
 
 const [cmd, ...args] = process.argv.slice(2);
 if (process.env.DESK_AUTOPILOT_WORKER === '1' && WORKER_DENIED_WRITES.includes(`${cmd} ${args[0]}`)) {
@@ -967,9 +976,9 @@ try {
       // What a worker tests before it pushes: the branch's changes against the merge base with
       // origin/<default> (committed, staged, unstaged and untracked), decided by test-scope.mjs.
       const { top, ref, changes } = branchChanges('test-scope');
-      const relatedItems = commandItems('related-test-cmd');
       const pkgs = TS.workspacePackages(top);
-      const suites = { relatedItems, fullItems: commandItems('test-cmd') };
+      const relatedItems = withReach(commandItems('related-test-cmd'), pkgs, top);
+      const suites = { relatedItems, fullItems: withReach(commandItems('test-cmd'), pkgs, top) };
       let d = TS.decide(changes, { shared: TS.sharedPackages(pkgs), related: relatedItems.length > 0 });
       // With §4 Large related runs `ci`, the one Related tests command, where it plans its own runs, says
       // whether the change reaches most suites. A plan that fails leaves the decision as it was. The plan
@@ -989,8 +998,10 @@ try {
       console.log(`reason=${d.reason}`);
       console.log(`changed=${d.files.length}`);
       for (const w of loose.filter((x) => x.test)) console.log(`workspace=${label(w)} has a changed file no §4 Related or Unit tests item covers, so its suite line runs its package.json test script (${w.test}) there; workspace-test caps it, so add no --maxWorkers`);
-      for (const r of TS.runs(d, suites)) console.log(`${r.dir}\t${r.cmd}\t${r.files.join(' ')}`);
+      const ran = TS.runs(d, suites);
+      for (const r of ran) console.log(`${r.dir}\t${r.cmd}\t${r.files.join(' ')}`);
       for (const w of loose.filter((x) => x.test)) console.log(`.\tdesk-env workspace-test ${w.dir}\t`);
+      for (const l of TS.unknownCoverage(ran, d.scope === 'full' ? suites.fullItems : [...relatedItems, ...suites.fullItems], d.touched)) console.log(l);
       for (const w of loose.filter((x) => !x.test)) console.log(`UNCOVERED\t${label(w)}\thas a changed file no §4 Related or Unit tests item covers and no package.json test script: nothing ran for it, so the PR's Testing names it untested and never says its tests passed`);
       break;
     }
@@ -1002,8 +1013,9 @@ try {
       console.log(`scope=${d.scope}`);
       console.log(`reason=${d.reason}`);
       console.log(`changed=${d.files.length}`);
-      console.log(`skipped=${d.skipped.length}${d.skipped.length ? ` (under no Lint item, or a kind its linter does not read: ${d.skipped.join(' ')})` : ''}`);
+      console.log(skippedLine(d));
       for (const r of d.runs) console.log(`${r.dir}\t${r.cmd}\t${r.files.join(' ')}`);
+      for (const l of d.unknown) console.log(l);
       break;
     }
     case 'workspace-test': {
@@ -1053,6 +1065,8 @@ try {
       if (name === 'lint') {
         const d = branchLint('baseline', list);
         console.log(`lint scope=${d.scope}: ${d.reason}`);
+        if (d.skipped.length) console.log(skippedLine(d));
+        for (const l of d.unknown) console.log(l);
         plan = B.lintPlan(d, list);
       }
       let pass = true;

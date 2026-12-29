@@ -144,6 +144,7 @@ const html = (slug) => readFileSync(join(dir, 'pages', `${slug}.html`), 'utf8');
   t('before any build there is no map, and desk-q says so', [mapState({ now: NOW }).repos, unblockLine(['acme__shop'], NOW).line], [[], 'Unblock: no map built yet │ Open the map ↗']);
   t('AC2 the first refresh builds a page per repo', [refresh({ now: NOW }), html('acme__shop').includes('Which name should it have?'), text(html('acme__app')).includes('Nothing is holding the queue')], [{ ran: true, ok: true, pages: 2 }, true, true]);
   t('AC2 with no input changed it builds nothing', refresh({ now: NOW + min }), { ran: false, why: 'up_to_date' });
+  t('DS-2091 AC3 forced, it builds with no input changed', [refresh({ now: NOW + min, force: true }), mapState({ now: NOW + min }).repos.map((r) => r.builtAt)], [{ ran: true, ok: true, pages: 2 }, [NOW + min, NOW + min]]);
   writeFileSync(shop, JSON.stringify(queue({ 'S-1': { state: 'running' }, 'S-3': asks('Which colour should it be?') })));
   t('AC2 a changed queue rebuilds the pages', [refresh({ now: NOW + 2 * min }).ok, html('acme__shop').includes('Which colour should it be?'), html('acme__shop').includes('Which name should it have?')], [true, true, false]);
   t('AC1 and the root that is gone is in the cleared list', rowsIn(html('acme__shop'), 'cleared'), ['14:04 Answer S-1 It was with you 1 Ticket']);

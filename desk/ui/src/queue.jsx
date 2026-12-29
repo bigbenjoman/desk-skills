@@ -491,7 +491,7 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
         </p>
       ))}
       {tab === 'root' ? (
-        <ByRoot read={mapRead} slug={slug} batch={id.includes(':') ? id.slice(id.indexOf(':') + 1) : null} rows={q.rows} go={go} routes={routes}
+        <ByRoot read={mapRead} get={get} slug={slug} batch={id.includes(':') ? id.slice(id.indexOf(':') + 1) : null} rows={q.rows} go={go} routes={routes}
           putOff={() => { setNarrowing({ find: '', only: 'putoff' }); setTab('all'); }} />
       ) : !q.rows.length ? (
         <p data-empty="" className="m-0 rounded-lg border border-border bg-card px-5 py-10 text-center text-[13px] text-muted-fg">
