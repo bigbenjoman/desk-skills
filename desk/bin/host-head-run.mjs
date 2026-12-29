@@ -19,6 +19,7 @@
 // the tree or the run took longer than --limit-ms, counted from when it got the lock.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RUN_FOR_STOPPED, stoppedLine } from './baseline.mjs';
@@ -37,6 +38,10 @@ export const SUITE = {
   replay: /^test_pass[A-Za-z0-9_-]*\.sh$/,
   'cpu-profile': /^test_[A-Za-z0-9_-]+\.mjs$/,
 };
+
+// The most suite replays a comparison runs at once (compare_pass.sh PASS_CMP_JOBS): the number `set` where
+// it is one, else a third of the computer's CPUs and at least 2, as workers are running beside it.
+export const compareJobs = (set, cpus = availableParallelism()) => (/^0*[1-9]\d*$/.test(set ?? '') ? set : String(Math.max(2, Math.floor(cpus / 3))));
 
 function fail(why, code = 2) {
   console.error(`host-head-run: ${why}`);
@@ -131,6 +136,7 @@ function headRun(o, { check, profiled = false }) {
     if (baseExported) fail(baseExported);
     // compare_pass.sh replays the base's suites, so a suite the base lacks is a run that cannot start.
     if (o.suite && !existsSync(join(baseTree, 'tests', o.suite))) fail(`the base ${base} has no tests/${o.suite}`);
+    env.PASS_CMP_JOBS = compareJobs(process.env.PASS_CMP_JOBS);
     cmd = [...lock, 'bash', join(headTree, 'tests', 'compare_pass.sh'), ...(o.suite ? ['--suite', o.suite] : []), baseTree, headTree];
   }
   const r = spawnSync('bash', cmd, { cwd: headTree, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: lockWait * 1000 + limitMs + STOP_GRACE_MS, killSignal: 'SIGTERM', stdio: ['ignore', 'pipe', 'pipe'] });

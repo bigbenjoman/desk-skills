@@ -262,7 +262,8 @@ const headRun = (mode) => (p, { dir, head, repo, base, lockWait = HEAD_LOCK_WAIT
   return {
     bin: 'node',
     args: [HEAD_RUN, mode, '--repo', repo, '--head', head, '--base', base, '--out', dir, '--lock-wait', String(lockWait), '--limit-ms', String(HEAD_RUN_LIMIT_MS), ...(p.suite ? ['--suite', p.suite] : [])],
-    env: { DESK_NO_KEYS: '1', ...lockEnv() },
+    // How many suites a comparison runs at once, where the pass has it set (host-head-run.mjs compareJobs).
+    env: { DESK_NO_KEYS: '1', ...lockEnv(), ...(process.env.PASS_CMP_JOBS ? { PASS_CMP_JOBS: process.env.PASS_CMP_JOBS } : {}) },
   };
 };
 const headTimeout = HEAD_LOCK_WAIT_S * 1000 + HEAD_RUN_LIMIT_MS + 5 * 60 * 1000;
