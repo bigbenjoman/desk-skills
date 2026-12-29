@@ -43,7 +43,7 @@ log('W-1', 3); log('W-2', 4);
 
 const jsonl = (file) => { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const { evaluationStep } = await import('../desk/bin/levers-evaluate-job.mjs');
-const { evaluate, repoRows } = await import('../desk/bin/levers-evaluate.mjs');
+const { evaluateDue, repoRows } = await import('../desk/bin/levers-evaluate.mjs');
 const job = () => JSON.parse(readFileSync(join(levers, 'evaluate-job.json'), 'utf8'));
 const ended = () => until(() => { try { return JSON.parse(readFileSync(join(levers, 'evaluate-job.result.json'), 'utf8')).id === job().id; } catch { return false; } });
 const asked = () => { try { return readFileSync(calls, 'utf8').trim().split('\n').length; } catch { return 0; } };
@@ -88,15 +88,17 @@ const ran = evals();
 const evidence = jsonl(join(state, ran.find((x) => x.lever === 'wrappers').evidence_file));
 t('AC4 a ticket read before the stop was not read again', evidence.map((r) => [r.key, r.log_cost]).sort(), [['W-1', 3], ['W-2', 4]]);
 
-// AC6: the same history evaluated in this process, with nothing kept.
+// AC6: the same history evaluated in this process, with nothing kept and the day's rows and record gone, as
+// a repo with rows of today is not evaluated again.
 log('W-1', 3);
 {
-  const now = Date.now();
-  const { rows, batches } = repoRows({ slug: SLUG, ghRepo: 'acme/widgets', now });
-  const states = Object.fromEntries(ran.map((x) => [x.lever, 'auto']));
-  evaluate({ repos: [{ slug: SLUG, ghRepo: 'acme/widgets', name: 'widgets', state, states, trial: [], arms: {}, timeTest: 'current', rows, batches }], now, root: join(T, 'elsewhere') });
-  const seen = (xs) => xs.map(({ lever, state: s, decision, reason_code, reason, n, mechanism, cost, time, guardrails }) => ({ lever, s, decision, reason_code, reason, n, mechanism, cost, time, guardrails }));
-  t('AC6 its lever rows and decisions are those of an evaluation that keeps nothing', JSON.stringify(seen(evals().slice(ran.length))) === JSON.stringify(seen(ran)) && ran.length > 1, true);
+  for (const f of [join(levers, 'pooled-evals.jsonl'), join(state, 'lever-evals.jsonl')]) rmSync(f);
+  const plain = evaluateDue({ rowsFor: ({ memo: _memo, ...o }) => repoRows(o) });
+  const again = evals();
+  // Each field that differs, but for when a row was written and how old its inputs were then.
+  const differs = ran.flatMap((x, i) => [...new Set([...Object.keys(x), ...Object.keys(again[i] ?? {})])]
+    .filter((k) => !['at', 'inputs_age_s'].includes(k) && JSON.stringify(x[k]) !== JSON.stringify(again[i]?.[k])).map((k) => `${x.lever}.${k}`));
+  t('AC6 its lever rows and decisions are those of an evaluation that keeps nothing', [plain.status, ran.length > 1, again.length === ran.length, differs], ['ran', true, true, []]);
 }
 
 // One that fails: the day's record cannot be written.
