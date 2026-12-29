@@ -10,11 +10,9 @@
 # shellcheck source=pass_setup.sh
 . "$(dirname "$0")/pass_setup.sh"
 export DESK_QUEUE="$T/queue-h.json" DESK_AUTOPILOT_STATE="$T/state-h"; mkdir -p "$T/state-h/logs" "$T/state-h/merge-driver/said.1"
-ago(){ node -e 'console.log(new Date(Date.now() - Number(process.argv[1]) * 1000).toISOString())' "$1"; }
 MS=$(git -C "$T/repo" rev-parse main); SINCE=$(ago 600); K=base-red-main-20261228090000
-# The merge driver's record of main, rewritten each loop, so a pass reads it as live.
-red(){ printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"%s","at":"%s"}\n' "$MS" "$MS" "$K" "$SINCE" "$(ago 0)" > "$T/state-h/base-red.json"; }
-pass(){ red; out=$(AUTOPILOT_BASE_PUSH_APPROVED="${1:-}" node "$B/pass.mjs" 2>&1); }
+# The merge driver's record of main is rewritten each loop, so a pass reads it as live.
+pass(){ red_rec "$K" "$SINCE"; out=$(AUTOPILOT_BASE_PUSH_APPROVED="${1:-}" node "$B/pass.mjs" 2>&1); }
 # Each hold on the batch's red record: its step, whether it still stands, and why.
 holds(){ jq -r '.base_red.holds // [] | .[] | "\(.step) \(if .to then "over" else "on" end): \(.why)"' "$DESK_QUEUE"; }
 q init h; q set-batch concurrency=2
