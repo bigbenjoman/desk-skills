@@ -64,14 +64,16 @@ DESK_STATE="$T/state"
 DESK_QUEUE="$T/queue.json"
 for var in ${!LC_STUB_@}; do export "${var#LC_}=${!var}"; done
 [ "$1" != mcp ] || { echo '[]'; exit 0; }
+[ "$*" != --version ] || { echo 'codex-cli 0.0.0'; exit 0; }
 # The probe of the read limits: its argv kept, then the probe itself run. This stub has no sandbox, so the
 # denied files are left out of it, as if refused, unless STUB_SANDBOX is `leak`; `none` cannot run one.
 if [ "$1" = sandbox ]; then
   printf '%s\0' "$@" > "$T/probe-argv"
   [ "${STUB_SANDBOX:-}" != none ] || { echo "error: profile not enforceable" >&2; exit 1; }
   while [ "$1" != -- ]; do shift; done; shift
-  if [ "${STUB_SANDBOX:-}" = leak ]; then exec "$@"; else exec "${@:1:5}"; fi
+  if [ "${STUB_SANDBOX:-}" = leak ]; then exec "$@"; else exec "${@:1:6}"; fi
 fi
+printf '%s\n' "$0" > "$T/started-as"
 # What codex says it started on, which codex-exec.mjs checks before it lets the call run on.
 printf 'model: %s\nprovider: openai\n' "${STUB_START_MODEL:-gpt-6.1-sol}" >&2
 prompt="${@: -1}"

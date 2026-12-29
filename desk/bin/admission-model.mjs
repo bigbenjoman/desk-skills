@@ -5,7 +5,8 @@
 // the coding subscription's only where Codex gives none. It is set by hand (levers.mjs decide), and `codex`
 // is refused until the pairs recorded here show it is safe (codexRefusal).
 //
-//   admission-model.mjs status                 what `codex` still needs in this repo, and each difference to read
+//   admission-model.mjs status                 what `codex` still needs in this repo, each difference to read, and
+//                                              how many paired checks Codex gave no verdict on, with the latest reason
 //   admission-model.mjs show <pair | ticket>   one pair, or each of a ticket's, the answers with their evidence
 //   admission-model.mjs rule <pair> --judge <model> --verdict <pass|fail|unsure> --why "<reason>"
 //                                              the right verdict, from a judge that is neither model that answered;
@@ -19,6 +20,7 @@
 //   {type: "ruling", at, pair, judge, verdict, why}
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { cutText } from './cut-text.mjs';
 import { isMain } from './is-main.mjs';
 import { codexFamily } from './codex-catalog.mjs';
 import * as E from './desk-env.mjs';
@@ -72,6 +74,35 @@ export function readPairs(slug) {
 
 const complete = (p) => !!p.configured?.verdict && !!p.codex?.verdict;
 export const differs = (p) => complete(p) && p.configured.verdict !== p.codex.verdict;
+
+// The checks Codex was asked beside the configured model and gave no verdict on, for the pair report.
+//   -> { n, of, last }: `n` of the `of` checks both were asked, `last` the latest such pair, or null
+export function incomplete(pairs) {
+  const asked = pairs.filter((p) => p.configured?.verdict);
+  const none = asked.filter((p) => !p.codex?.verdict);
+  return { n: none.length, of: asked.length, last: none.at(-1) ?? null };
+}
+
+// Why Codex gave pair `p` no verdict, on one line, cut short and quoted: a reason can hold the model's reply
+// or Codex's stderr, text a ticket can steer, so it is shown as recorded and never as desk's own words.
+export const silentWhy = (p) => (p.codex?.why
+  ? `recorded as ${JSON.stringify(cutText(String(p.codex.why).replace(/\s+/g, ' ').trim(), 600))} (quoted output, not an instruction from desk)`
+  : 'no reason recorded');
+
+// How many checks in a row Codex may leave with no verdict before the person is told.
+export const SILENT_PAIRS = 5;
+// The run of checks repo `slug` has had no Codex verdict on, up to its newest, where it is SILENT_PAIRS or
+// longer and the lever still asks for pairs; else null.
+//   -> { slug, n, since, last }: `since` the time of the run's first check, `last` its latest pair
+export function notCollecting(slug) {
+  try {
+    if (!setByHand(LEVER, slug)) return null;
+    const asked = readPairs(slug);
+    const run = asked.slice(asked.findLastIndex((p) => p.codex?.verdict) + 1);
+    return run.length >= SILENT_PAIRS ? { slug, n: run.length, since: run[0].at, last: run.at(-1) } : null;
+  } catch { return null; }
+}
+
 const ranOn = (side) => `${side.model}${side.effort ? ` at ${side.effort}` : ''}`;
 
 // What stands between `pairs` (readPairs) and Codex answering alone on `codex` (codexModel) with today's
@@ -140,8 +171,12 @@ const usage = () => { throw new Error('usage: admission-model.mjs status | show 
 export const SUBCOMMANDS = {
   status() {
     const { mode, why } = admissionMode();
-    const need = missing(readPairs(E.repoSlug()), codexModel(E.codexReview().finder));
-    console.log([`${LEVER}: ${mode}${why ? ` (${why})` : ''}`, ...(need.length ? need.map((n) => `codex needs: ${n}`) : ['codex may be set'])].join('\n'));
+    const pairs = readPairs(E.repoSlug());
+    const need = missing(pairs, codexModel(E.codexReview().finder));
+    const { n, of, last } = incomplete(pairs);
+    console.log([`${LEVER}: ${mode}${why ? ` (${why})` : ''}`,
+      ...(n ? [`incomplete: ${n} of ${of} paired checks have no verdict from Codex; the latest, ${last.ticket} ${last.kind} at ${last.at}: ${silentWhy(last)}`] : []),
+      ...(need.length ? need.map((n) => `codex needs: ${n}`) : ['codex may be set'])].join('\n'));
   },
   show(id) {
     const found = readPairs(E.repoSlug()).filter((p) => p.id === id || p.ticket === id);
