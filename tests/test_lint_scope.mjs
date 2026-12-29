@@ -127,7 +127,7 @@ const LINT = `| Lint | \`${WEB}: bun run lint\` |\n`;
 const RELATED = `| Related lint | \`${WEB}: bunx eslint --max-warnings=0\` |\n`;
 const withRelated = cfg(LINT + RELATED);
 t('AC1 cli: the self-check lints the changed files with Related lint', cli(withRelated, 'lint-scope'),
-  `scope=related | reason=3 changed file(s): no lockfile or lint, test or build config | changed=3 | skipped=1 (under no Lint item, or a kind its linter does not read: packages/api/x.ts) | ${WEB}\tbunx eslint --max-warnings=0\tsrc/a.ts src/new.ts`);
+  `scope=related | reason=3 changed file(s): no lockfile or lint, test or build config | changed=3 | skipped=1 (covered by no Lint item, or a kind its linter does not read: packages/api/x.ts) | ${WEB}\tbunx eslint --max-warnings=0\tsrc/a.ts src/new.ts`);
 t('AC1 cli: the pre-push check keeps Lint in full by default', cli(withRelated, 'lint-scope', '--push'),
   `scope=full | reason=--push and §4 Full lint before push is local | changed=3 | skipped=0 | ${WEB}\tbun run lint\t`);
 t('AC1 cli: Full lint before push ci leaves the full lint to CI', cli(cfg(`${LINT}${RELATED}| Full lint before push | \`ci\` |\n`), 'lint-scope', '--push').split(' | ').pop(),

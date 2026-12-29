@@ -48,7 +48,10 @@ worktree, the seconds waited, how many other runs wait, the one-minute load aver
 percentage and the compressed memory in GB (a reading that fails is left `null`). The log holds about two
 days; the test lock's `grant` and `gave-up` lines are kept 90 days, a file a day, in `lock-waits/` beside it. With the slot lease
 kind on, a run that fell back to the lock files names why in `fallback` (`store unreadable: …` or
-`broker failed: …`), and in `leases_unread` why it could not count the held leases there. A suite that fails
+`broker failed: …`), and in `leases_unread` why it could not count the held leases there. A worker's run that
+gave up on the lock is also kept, with its ticket, commit, suites and time, in
+`~/.desk-autopilot/machine/test-skips/<month>.jsonl`, beside its suite runs that finished: Gate 2 to 3 reads
+there how many tickets merged with suites given up on and never run locally. A suite that fails
 runs once more: passing then, the run passes, the suite's report shows its first run's failure, and
 the summary names it under `flaked:` (CI's `tests` job prints each shard's); failing again, the run
 fails with both runs printed. `test_compare_pass.sh` is never retried. `run.sh` finds every `tests/test_*.sh` and `tests/test_*.mjs` itself, so a new suite
