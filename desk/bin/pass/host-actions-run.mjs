@@ -39,7 +39,9 @@ import {
   sweepJobs,
 } from '../host-jobs.mjs';
 import {
+  installAdded,
   installSaid,
+  installStage,
   installUnchanged,
 } from '../install-answer.mjs';
 import { worktreeHead } from '../live-read.mjs';
@@ -91,24 +93,41 @@ export function hostActionsRun({ env, dir, dry, q, qRun, report, main, base, slu
       q('set', t.key, `cleared=${JSON.stringify({ what: done })}`);
       report.clears.push(`${t.key}: ${done}: requeued`);
     };
+    // Desk's `commit` on `t`'s branch, `asks` being what its files ask for (addedAt). Recorded before the
+    // requeue, which may be refused. It is desk's own on the worker's head `from`, so a fix try pushes it
+    // as the worker's (pass.mjs busyWorktree).
+    const added = (commit, from, asks) => {
+      q('set', t.key, `deps_added=${JSON.stringify({ ...t.deps_added, ...asks })}`,
+        ...(t.worker_head?.sha === from ? [`worker_head=${JSON.stringify({ sha: commit, at: new Date().toISOString() })}`] : []));
+      back(`desk added ${what} in ${short(commit)}, approved by ${said.by}: the manifest and lockfile only, with package scripts off. Run config §4 Install to bring them into the worktree`);
+    };
+    // A pass killed part way leaves its installer running: its add is waited for, and its commit recorded
+    // here, as that pass would have.
+    const stage = installStage(t);
+    if (stage === 'adding') { report.clears.push(`${t.key}: ${what} is still being added by the installer an earlier pass started: left parked`); return; }
+    if (stage) { added(installAdded(t), said.adding.head, said.adding.files); return; }
     if (!said.yes) { back(`${said.by} did not approve adding ${what}, so nothing was installed: their answer is in this briefing`); return; }
     const head = t.worktree && existsSync(t.worktree) ? worktreeHead(t.worktree) : null;
     if (!head) { askAgain(`desk could not add ${what}: the ticket's worktree is gone or unreadable`); return; }
     // The yes is marked as acted on in the queue, under its lock and only while it still stands, so one
     // taken back up to here installs nothing, and one taken back later is told it came too late.
-    const mark = qRun(['set', t.key, `park.install.adding=${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}`,
+    const adding = { pid: process.pid, at: new Date().toISOString() };
+    const mark = qRun(['set', t.key, `park.install.adding=${JSON.stringify(adding)}`,
       ...installUnchanged(t), '--if', 'park.install.yes=true', '--if', 'state=parked', '--if', 'park.gate.asked=false', '--if', 'park.claim.session=']);
     if (!mark.ok) { report.parked.push(`${t.key}: the yes to adding ${what} could not be confirmed as still standing, so nothing was installed this pass: ${mark.out.split('\n').pop()}`); return; }
     const r = handleRequest({ key: t.key, head, handler: INSTALL_ID, params },
-      { enabled: enabled(), dir, registry, repo: t.worktree, base: base(), managers: managers(), added: t.deps_added, approval: said });
+      { enabled: enabled(), dir, registry, repo: t.worktree, base: base(), managers: managers(), added: t.deps_added, approval: { ...said, adding } });
+    if (!r.ok) {
+      // One stopped at its time limit may have made its commit first, and a ticket sent on, dropped or
+      // answered again meanwhile is no longer this yes's to ask about.
+      const now = ticketNow(t.key), claim = installSaid(now)?.adding, commit = installAdded(now);
+      if (commit) { added(commit, claim.head, claim.files); return; }
+      if (!claim) { report.parked.push(`${t.key}: its park changed while desk was adding ${what}, so nothing was installed: ${r.error}`); return; }
+    }
     if (!r.ok) { askAgain(`desk could not add ${what}, so nothing was installed and the worktree is as it was: ${r.error.replace(/^handler \S+ exited \d+: /, '')}`); return; }
     const { commit, files } = JSON.parse(r.out);
     if (!commit) { back(`${what} is already on the branch at ${short(head)}, so nothing was added`); return; }
-    // Recorded before the requeue, which may be refused. The commit is desk's own on the worker's head, so
-    // a fix try pushes it as the worker's (pass.mjs busyWorktree).
-    q('set', t.key, `deps_added=${JSON.stringify({ ...t.deps_added, ...addedAt(t.worktree, commit, files) })}`,
-      ...(t.worker_head?.sha === head ? [`worker_head=${JSON.stringify({ sha: commit, at: new Date().toISOString() })}`] : []));
-    back(`desk added ${what} in ${short(commit)}, approved by ${said.by}: the manifest and lockfile only, with package scripts off. Run config §4 Install to bring them into the worktree`);
+    added(commit, head, addedAt(t.worktree, commit, files));
   }
 
   return {

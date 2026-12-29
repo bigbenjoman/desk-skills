@@ -19,6 +19,7 @@ import { criteria } from '../desk/bin/ticket-refresh.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
 import { waitingOnRead } from '../desk/bin/batch-state.mjs';
 import { describeCond } from '../desk/bin/clears-when.mjs';
+import { alive, sleepSync } from '../desk/bin/dir-lock.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -686,7 +687,8 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const root = scratch('host-install-');
   const pmDir = join(root, 'pm');
   mkdirSync(pmDir);
-  // DURING, where it exists, is a command the stand-in npm runs as it adds: an answer given mid-install.
+  // DURING, where it exists, is a command the stand-in npm runs as it adds: an answer given mid-install. Its
+  // `kill` names a file holding the pid of the pass, killed first as the supervisor kills one past its limit.
   const SCRIPT_RAN = join(root, 'SCRIPT-RAN'), CALLS = join(root, 'calls'), DURING = join(root, 'during.json');
   writeFileSync(join(pmDir, 'npm'), `#!/usr/bin/env node
 const fs = require('fs');
@@ -700,7 +702,9 @@ if (pkgs.includes('sneaky')) m.dependencies.uninvited = '1.0.0';
 fs.writeFileSync('package.json', JSON.stringify(m, null, 2) + '\\n');
 let up = process.cwd(); while (!fs.existsSync(up + '/package-lock.json')) up = require('path').dirname(up);
 fs.appendFileSync(up + '/package-lock.json', pkgs.join(' ') + '\\n');
-if (fs.existsSync(${j(DURING)})) { const c = JSON.parse(fs.readFileSync(${j(DURING)}, 'utf8')); const r = require('child_process').spawnSync(process.execPath, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8' }); fs.writeFileSync(${j(DURING)}, JSON.stringify({ ...c, status: r.status, out: r.stdout + r.stderr })); }
+if (fs.existsSync(${j(DURING)})) { const c = JSON.parse(fs.readFileSync(${j(DURING)}, 'utf8'));
+  if (c.kill) { const pass = Number(fs.readFileSync(c.kill, 'utf8')); process.kill(pass, 'SIGKILL'); for (let up = true; up;) try { process.kill(pass, 0); } catch { up = false; } }
+  const r = require('child_process').spawnSync(process.execPath, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8' }); fs.writeFileSync(${j(DURING)}, JSON.stringify({ ...c, status: r.status, out: r.stdout + r.stderr })); }
 if (pkgs.includes('stray')) fs.writeFileSync('left-behind.txt', 'x');
 if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the registry'); process.exit(1); }
 `, { mode: 0o755 });
@@ -740,6 +744,22 @@ fs.appendFileSync('yarn.lock', 'added\\n');
   writeFileSync(join(root, 'stub', 'launchctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   env.PATH = `${join(root, 'stub')}:${env.PATH}`;
 
+  const deskOf = (e) => Object.fromEntries(Object.entries(e).filter(([k]) => k.startsWith('DESK_')));
+  // The pass's host action step on one ticket, as a process of its own that can be killed.
+  const PASS = join(root, 'pass.mjs');
+  writeFileSync(PASS, `import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createRegistry } from ${j(join(BIN, 'host-actions.mjs'))};
+import { dependencyInstall } from ${j(join(BIN, 'dep-install.mjs'))};
+import { hostActionsRun } from ${j(join(BIN, 'pass', 'host-actions-run.mjs'))};
+const [key, dir, wt, pidFile] = process.argv.slice(2);
+writeFileSync(pidFile, String(process.pid));
+const ticket = () => JSON.parse(readFileSync(process.env.DESK_QUEUE, 'utf8')).tickets[key];
+const qRun = (a) => { const r = spawnSync(process.execPath, [${j(join(BIN, 'queue.mjs'))}, ...a], { encoding: 'utf8' }); return { ok: r.status === 0, out: (r.stdout + r.stderr).trim() }; };
+hostActionsRun({ ticketNow: ticket, env: { configValues: (id) => (id === 'package-manager' ? ['npm'] : ['none']), permission: () => 'ask' }, dir, dry: false, q: (...a) => qRun(a), qRun, report: { parked: [], clears: [] },
+  main: wt, base: () => 'base', slug: 'acme/widgets', ticketText: () => '', isSpine: () => false, requeueWithFixtures: () => {}, registry: createRegistry([dependencyInstall({ path: ${j(path)} })]) }).step([ticket()]);
+`);
+
   let n = 0;
   // A ticket parked by its worker on `question`, as the pass harvests it, in a worktree of its own.
   function parked(question, { perm = 'ask', managers = ['npm'], files = {}, spine = false, listed = false } = {}) {
@@ -768,6 +788,7 @@ fs.appendFileSync('yarn.lock', 'added\\n');
     const ticket = () => JSON.parse(readFileSync(file, 'utf8')).tickets[key];
     const report = { parked: [], clears: [] };
     let read = ticket;
+    const registry = createRegistry([echo, dependencyInstall({ path, env: () => deskOf(qEnv) })]);
     const run = hostActionsRun({ ticketNow: () => read(), env: { configValues: (id) => (id === 'package-manager' ? managers : ['none']), permission: () => perm }, dir: join(dir, 'host'), dry: false,
       q: (cmd, ...a) => { const r = node('queue.mjs', [cmd, ...a]); if (!r.ok) throw new Error(r.out); }, qRun: (a) => node('queue.mjs', a), report,
       main: wt, base: () => 'base', slug: 'acme/widgets', ticketText: () => '', isSpine: () => spine, requeueWithFixtures: () => { throw new Error('an install saves no fixture'); }, registry });
@@ -791,6 +812,20 @@ fs.appendFileSync('yarn.lock', 'added\\n');
       passFrom: (snap, now = null) => { read = now ? () => now : ticket; run.step([snap]); read = ticket; },
       // The pass, with `args` answered as it adds the packages: what that answer said.
       passDuring: (...args) => { writeFileSync(DURING, j({ args: [join(BIN, 'answer.mjs'), key, ...args], cwd: wt, env: qEnv })); run.step([ticket()]); const r = JSON.parse(readFileSync(DURING, 'utf8')); rmSync(DURING); return r; },
+      // A pass killed as npm adds the packages, with desk's `script` run on `args` straight after: what that
+      // said, once the installer the pass left behind has ended.
+      passKilled: (script, args) => {
+        const kill = join(dir, 'pass.pid');
+        writeFileSync(DURING, j({ kill, args: [join(BIN, script), ...args], cwd: wt, env: qEnv }));
+        const pass = spawnSync(process.execPath, [PASS, key, join(dir, 'host'), wt, kill], { cwd: wt, encoding: 'utf8', env: qEnv });
+        const runs = join(dir, 'host', 'run'), until = Date.now() + 120000;
+        const during = () => { try { return JSON.parse(readFileSync(DURING, 'utf8')); } catch { return {}; } };
+        // It removes its export as it ends, and the yes names it while it runs.
+        while (Date.now() < until && (during().status === undefined || readdirSync(runs).some((d) => existsSync(join(runs, d, 'tree'))) || alive(ticket().park?.install?.adding?.pid))) sleepSync(100);
+        const r = during();
+        rmSync(DURING);
+        return { killed: pass.signal === 'SIGKILL', ...r };
+      },
       answer: (args, more) => node('answer.mjs', [key, ...args], more), taken: (call) => node('answer.mjs', ['--taken', key, j(call)]), gateYes: () => node('queue.mjs', ['gate-yes', key]),
       pass: () => run.step([ticket()]), clean: () => git(wt, 'status', '--porcelain') === '' };
   }
@@ -903,6 +938,35 @@ fs.appendFileSync('yarn.lock', 'added\\n');
   t('DS-2003 a "not now" after a pass died adding them takes the yes back', died.answer(['not now']).out.includes('is withdrawn'), true);
   died.pass();
   t('DS-2003 and nothing is installed', `${died.head() === died.start} ${died.ticket().park.install ?? null}`, 'true null');
+  // A pass killed as its installer runs leaves the installer going. The add still counts as under way, and
+  // the next pass records the commit it left, as the killed one would have.
+  const orphan = parked(ASK);
+  orphan.answer(['yes']);
+  const midway = orphan.passKilled('answer.mjs', [orphan.key, 'not now']);
+  t('DS-2003 a "not now" after the pass is killed, as its installer still runs, is told it came too late',
+    `${midway.killed} ${midway.status !== 0} ${midway.out?.includes('a pass is already adding')} ${midway.out?.includes('nothing is installed')}`, 'true true true false');
+  t('DS-2003 and that installer commits them, with no pass left to record it', `${orphan.head() !== orphan.start} ${orphan.clean()} ${orphan.ticket().state} ${orphan.ticket().deps_added ?? null}`, 'true true parked null');
+  for (const text of ['not now', 'no, write it by hand']) {
+    const x = orphan.answer([text]);
+    t(`DS-2003 "${text}" once they are committed is told they are, never that nothing is installed`, `${x.out.includes('desk has already added')} ${/nothing is installed/.test(x.out)} ${orphan.ticket().park.install.yes}`, 'true false true');
+  }
+  const byOrphan = orphan.head();
+  orphan.pass();
+  t('DS-2003 the next pass records that commit and sends the ticket back, told what was added',
+    `${orphan.head() === byOrphan} ${orphan.ticket().state} ${orphan.ticket().cleared?.what.startsWith(`desk added \`zod@^3\`, \`@aws-sdk/client-s3\` in ${byOrphan.slice(0, 9)}`)} ${orphan.ticket().worker_head.sha === byOrphan} ${Object.keys(orphan.ticket().deps_added ?? {}).sort()}`,
+    'true triaged true true package-lock.json,package.json');
+  t('DS-2003 and a later request on that branch is still put to the person', orphan.park(`host action dependency-install ${j({ packages: ['date-fns'] })}. Not reached: the PR`)?.handler, 'dependency-install');
+  // Where the yes is gone from the queue by the time it would commit, the installer commits nothing.
+  const gone2 = parked(ASK);
+  gone2.answer(['yes']);
+  const cut = gone2.passKilled('queue.mjs', ['set', gone2.key, 'park.install=null', 'park.gate.asked=true']);
+  t('DS-2003 an installer whose yes is gone before it commits leaves the worktree as it was', `${cut.killed} ${cut.status} ${gone2.head() === gone2.start} ${gone2.clean()} ${gone2.ticket().state}`, 'true 0 true true parked');
+  // A pass that comes round while an earlier one's installer still runs leaves it to finish.
+  const still = parked(ASK);
+  still.answer(['yes']);
+  still.set(`park.install.adding=${j({ pid: process.pid, at: new Date().toISOString() })}`);
+  still.pass();
+  t('DS-2003 a pass starts no second install beside one still running', `${still.head() === still.start} ${still.ticket().state} ${still.report.clears.some((l) => l.includes('is still being added'))}`, 'true parked true');
 
   // AC5: at no, it is no request to approve, and a yes to the park adds nothing.
   for (const perm of ['no', 'yes']) {

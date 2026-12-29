@@ -8,7 +8,12 @@
 // `dir` (the folder of the manifest, the repo root when left out) and `dev` may be left out.
 //
 //   dep-install.mjs add --pm <manager> --worktree <path> --head <sha> --dir <folder> --dev <yes|no>
-//       --out <dir> --by <who approved> --ticket <KEY> --path <folders to find the manager in> -- <package>...
+//       --out <dir> --by <who approved> --ticket <KEY> --path <folders to find the manager in>
+//       --mark <when the pass marked the yes> --cwd <the pass's folder> -- <package>...
+//
+// The pass that starts it may be killed while it runs, so it holds the yes itself (claimYes): once as it
+// starts, and once just before it writes, with what it is about to commit. A yes taken back before that
+// second claim installs nothing, and after it the commit can be found (addedCommit) whoever was killed.
 //
 // The ticket's head is exported to a fresh folder and the package manager resolves the new lockfile
 // there with every package script off, writing no node_modules or virtualenv. Only then are the manifest
@@ -124,6 +129,15 @@ function asksFor(path, text) {
 }
 // What `files` ask for as desk committed them at `head`: { path: hash }, kept on the ticket (deps_added).
 export const addedAt = (repo, head, files) => Object.fromEntries(files.map((f) => [f, asksFor(f, committed(repo, head, f))]));
+// The commit an installer made in `worktree` on its claim `adding` ({ head, files }, claimYes), or null:
+// the first one after that head, where it holds what the claim said it would.
+export function addedCommit(worktree, adding) {
+  if (!worktree || !adding?.head || !adding.files) return null;
+  const sha = git(worktree, ['rev-list', '--first-parent', '--ancestry-path', '--reverse', `${adding.head}..HEAD`]).stdout?.split('\n')[0];
+  if (!sha) return null;
+  const now = addedAt(worktree, sha, Object.keys(adding.files));
+  return Object.entries(adding.files).every(([f, asks]) => now[f] === asks) ? sha : null;
+}
 
 // Why an add on the branch at `head` could run or resolve something the person was not shown, or null: the
 // branch changed, since it left `base`, a file kindOf names, by anything but desk's own adds (`added`).
@@ -235,14 +249,18 @@ const HOME = process.env.HOME ?? '';
 const MANAGER_PATH = [dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin',
   ...(HOME ? ['.local/bin', '.bun/bin', 'Library/pnpm', '.local/share/pnpm', '.cargo/bin'].map((d) => join(HOME, d)) : [])];
 
-export const dependencyInstall = ({ path = MANAGER_PATH } = {}) => Object.freeze({
+// What queue.mjs is given to write to the queue the pass reads, beside the pass's folder: its DESK_ settings.
+const deskSettings = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => /^DESK_[A-Z0-9_]*$/.test(k)));
+
+export const dependencyInstall = ({ path = MANAGER_PATH, env = deskSettings } = {}) => Object.freeze({
   id: INSTALL_ID, capability: 'install', row: INSTALL_ROW, bins: ['node'], timeoutMs: ADD_TIMEOUT_MS + 2 * 60 * 1000,
   params: { packages: { type: 'strings', max: MAX_PACKAGES }, dir: { type: 'string', max: 200, default: '.' }, dev: { type: 'boolean', default: false } },
   admit: installRefusal,
   run: (p, { dir, head, repo, managers, key, approval }) => ({
     bin: 'node',
     args: [SELF, 'add', '--pm', managerAt(p, { managers, repo, head }) ?? '', '--worktree', repo, '--head', head, '--dir', p.dir, '--dev', p.dev ? 'yes' : 'no',
-      '--out', dir, '--by', approval.by, '--ticket', key, '--path', path.join(delimiter), '--', ...p.packages],
+      '--out', dir, '--by', approval.by, '--ticket', key, '--path', path.join(delimiter), '--mark', approval.adding?.at ?? '', '--cwd', process.cwd(), '--', ...p.packages],
+    env: env(),
   }),
 });
 
@@ -271,9 +289,23 @@ function findManager(pm, path) {
   throw new Error(`${pm} is not in ${path.join(', ')}`);
 }
 
+// Claims the yes to ticket `ticket`'s packages for this process, in the queue under its lock, only while the
+// claim made at `mark` still stands on it: `more` is what the claim says beside whose it is and when.
+// -> when it was made. Throws where the yes was taken back, or another pass has claimed it since.
+function claimYes({ ticket, mark, cwd }, more = {}) {
+  const at = new Date().toISOString();
+  const r = spawnSync(process.execPath, [join(dirname(SELF), 'queue.mjs'), 'set', ticket, `park.install.adding=${JSON.stringify({ pid: process.pid, at, ...more })}`,
+    '--if', 'state=parked', '--if', 'park.install.yes=true', '--if', `park.install.adding.at=${mark}`], { cwd, encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
+  if (r.status !== 0) throw new Error(`the yes to it could not be confirmed as still standing: ${lastLine(r)}`);
+  return at;
+}
+
 // Adds the packages and commits them. -> { commit (null where the branch already has them), files }.
-// Throws, with the worktree as it was, on anything that stops it.
-export function addPackages({ pm, packages, dir, dev, worktree, head, out, by, ticket, path }) {
+// Throws, with the worktree as it was, on anything that stops it. `mark` is when the pass marked the yes,
+// and `cwd` the folder it runs in, from which queue.mjs finds the same queue.
+export function addPackages({ pm, packages, dir, dev, worktree, head, out, by, ticket, path, mark, cwd }) {
+  // Before the run folder is touched, which a later pass's installer may be using by now.
+  const claimed = claimYes({ ticket, mark, cwd });
   if (git(worktree, ['rev-parse', 'HEAD']).stdout?.trim() !== head) throw new Error('the ticket\'s worktree has moved to another commit');
   const m = MANAGERS[pm];
   const names = packages.map(m.name);
@@ -325,18 +357,24 @@ export function addPackages({ pm, packages, dir, dev, worktree, head, out, by, t
     const wrong = manifestRefusal(m, committed(worktree, head, manifest), readFileSync(join(tree, manifest), 'utf8'), names);
     if (wrong) throw new Error(`${pm} did not add exactly those packages: ${wrong}`);
     if (!changed.length) return { commit: null, files: [] };
-    return { commit: commitFiles({ worktree, tree, files: changed, packages, by, ticket }), files: changed };
+    // Read back through git, whose settings may store a file with other line endings.
+    inTree(['add', '--', ...changed]);
+    const asks = Object.fromEntries(changed.map((f) => [f, asksFor(f, inTree(['cat-file', 'blob', `:${f}`]))]));
+    const claim = () => claimYes({ ticket, mark: claimed, cwd }, { head, files: asks });
+    return { commit: commitFiles({ worktree, tree, files: changed, packages, by, ticket, claim }), files: changed };
   } finally { clean(); }
 }
 
 // Copies `files` from the export into the worktree and commits them alone, whatever else it holds.
-function commitFiles({ worktree, tree, files, packages, by, ticket }) {
+// `claim()` is made once nothing is left to check, and throws where they may no longer be added.
+function commitFiles({ worktree, tree, files, packages, by, ticket, claim }) {
   const dirty = git(worktree, ['status', '--porcelain', '--', ...files]);
   if (dirty.status !== 0 || dirty.stdout.trim()) throw new Error(`the ticket's worktree has uncommitted changes in ${files.join(' or ')}`);
   const had = files.filter((f) => existsSync(join(worktree, f)));
   const link = had.find((f) => lstatSync(join(worktree, f)).isSymbolicLink());
   if (link) throw new Error(`${link} is a symlink in the ticket's worktree`);
   const step = (args) => { const r = git(worktree, args); if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${lastLine(r)}`); };
+  claim();
   try {
     for (const f of files) copyFileSync(join(tree, f), join(worktree, f));
     step(['add', '--', ...files]);
@@ -355,7 +393,7 @@ function add(argv) {
   const at = argv.indexOf('--');
   const o = {};
   for (let i = 0; i < at; i += 2) o[argv[i].replace(/^--/, '')] = argv[i + 1];
-  const missing = ['pm', 'worktree', 'head', 'dir', 'dev', 'out', 'by', 'ticket', 'path'].find((k) => !o[k]);
+  const missing = ['pm', 'worktree', 'head', 'dir', 'dev', 'out', 'by', 'ticket', 'path', 'mark', 'cwd'].find((k) => !o[k]);
   if (at < 0 || missing || at === argv.length - 1) { console.error(`dep-install: ${missing ? `--${missing} is needed` : 'no package named'}`); process.exit(2); }
   try { console.log(JSON.stringify(addPackages({ ...o, dev: o.dev === 'yes', path: o.path.split(delimiter), packages: argv.slice(at + 1) }))); }
   catch (e) { console.error(String(e?.message ?? e).replace(/\s*\n\s*/g, ' | ')); process.exit(1); }
