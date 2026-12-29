@@ -620,7 +620,9 @@ Costs view (and `--json costs`) lists each queued cloud ticket the same way, wit
 A ticket's per-ticket row (`phase0-report.mjs --per-ticket`) says where it ran (`location`) and holds
 its tokens by kind (fresh input, output, cache reads, cache writes) with the model that ran most of
 them; a cloud ticket's are null with the reason beside them, never 0, and the pass records the same
-on each cloud session it ends. `desk-q cloud-vs-local [--days <n>]` compares the two per repo over
+on each cloud session it ends. Where the remote refused a session's usage push, that reason names the
+refusal, in the usage ledger too: the session posts it on its PR as a `desk:usage-refused` comment.
+`desk-q cloud-vs-local [--days <n>]` compares the two per repo over
 the tickets admitted in the window (7 days) that a session or worker ran for: tickets merged, tokens
 per merged ticket, median hours from admission to merge, fix tries per ticket and park rate. A cloud
 ticket leaves no worker log, so without the ticket ledger its park rate counts only the tickets

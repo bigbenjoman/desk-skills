@@ -8,7 +8,7 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, OWN_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, SETUP_LOG, defaultEnvCheck, cloudLoginsOf, USAGE_REF_PREFIX, readProbe, flagResults, probeLines, usageRefCheck, shownRef } from '../desk/bin/cloud-env.mjs';
+import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, OWN_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, SETUP_LOG, defaultEnvCheck, cloudLoginsOf, PROBE_COMMIT, USAGE_REF_PREFIX, readProbe, flagResults, probeLines, usageRefCheck, shownRef } from '../desk/bin/cloud-env.mjs';
 import { CLOUD_ENV_VAR, DOCKER_START, defaultEnvironmentOf, startCloud } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { HOLD } from '../desk/bin/worker-policy.mjs';
@@ -412,7 +412,10 @@ t('issue-1550 AC3 with the row unset, hosts lists the env files\' names as befor
   g(work, 'init', '-q');
   g(work, 'remote', 'add', 'origin', origin);
   g(work, 'commit', '-q', '--allow-empty', '-m', 'base');
-  const commit = g(work, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'desk usage ref probe');
+  // The commit the prompt has the session make: the hook's shape, so a push of it starts what the hook's would.
+  t('DS-2098 AC4 the probe pushes a branch, the usage hook\'s kind', [USAGE_REF_PREFIX, p.includes(`\`${PROBE_COMMIT}\``)], ['refs/heads/desk-usage/', true]);
+  const commit = execFileSync('bash', ['-c', PROBE_COMMIT], { cwd: work, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.test' } }).trim();
+  t('DS-2098 AC4 its commit has no parent and holds the payload file alone', [g(work, 'rev-list', '--count', commit), g(work, 'ls-tree', '-r', '--name-only', commit)], ['1', 'usage.bin']);
   const ghBin = join(S, 'ds1444-bin');
   mkdirSync(ghBin, { recursive: true });
   const ghLog = join(S, 'ds1444-gh.txt');
