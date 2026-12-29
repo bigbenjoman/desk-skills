@@ -4,7 +4,7 @@
 // buildView over in-memory batches, and unblockView and desk-q over fixture queues under a throwaway HOME,
 // DESK_HOME and config root. Nothing touches your real ~/.claude or state.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -316,6 +316,15 @@ t('AC3 every step of a person\'s in the views above has an action code', [uncode
   at(last);
   t('AC5 one just under the limit stands', at(last + REBUILD_MS - 1000), new Date(last).toISOString());
   t(`AC5 one ${REBUILD_MS / 60_000} minutes old is built again, as a wait can turn a row with no file changed`, at(last + REBUILD_MS), new Date(last + REBUILD_MS).toISOString());
+  const pressed = last + REBUILD_MS + 1000, forced = (now, more) => unblockView({ now, dir, force: true, ...more }).at;
+  t('DS-2091 AC3 a forced one is built though the last stands, and is kept', [at(pressed) === new Date(pressed).toISOString(), forced(pressed), at(pressed + 1000)], [false, new Date(pressed).toISOString(), new Date(pressed).toISOString()]);
+  const lock = join(dir, 'build.lock');
+  mkdirSync(lock);
+  writeFileSync(join(lock, 'pid'), `${process.ppid}\n`);
+  let threw = null;
+  try { forced(pressed + 2000, { waitMs: 0 }); } catch (e) { threw = e.message; }
+  rmSync(lock, { recursive: true });
+  t('DS-2091 AC5 a forced one never runs beside another process\'s build', [/is locked by pid/.test(threw), at(pressed + 3000)], [true, new Date(pressed).toISOString()]);
 }
 
 // ---- AC6: desk-q --json unblock <repo>
