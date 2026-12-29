@@ -77,7 +77,7 @@ t('#1753 AC2 a script, task or tool that starts no Jest sets nothing', [bj(['bun
 t('#1753 tasks that cap Jest themselves, or a cap after turbo\'s --, add nothing', [bj(['turbo', 'run', 'test'], [pkg('a', { test: 'jest -w 2' })]), bj(['turbo', 'run', 'test', '--', '--maxWorkers=2'])],
   [['turbo run test --concurrency=1', null], ['turbo run test --concurrency=1 -- --maxWorkers=2', null]]);
 
-// DS-2099: turbo refuses --maxWorkers, so one among its own words is taken out and its value passed to
+// turbo refuses --maxWorkers, so one among its own words is taken out and its value passed to
 // the tasks; turbo behind a package manager is the same run; Vitest tasks take the cap as Jest's do.
 const vitestPkgs = [pkg('@s/web', { test: 'vitest run' }), pkg('@s/api', { test: 'vitest' })];
 const only = (ws, workspaces, sc) => bj(ws, workspaces, sc)[0];
@@ -91,7 +91,12 @@ t('DS-2099 AC1 inside sh -c too, the rest of the string as written', [bound(['sh
   ['turbo run test --filter="@s/web" --concurrency=1', 'mise exec -- pnpm turbo run test --concurrency=1 -- --maxWorkers=2']);
 t('DS-2099 AC1 a flag added to a script whose turbo run has its own -- reaches the tasks, so it stays', only(['bun', 'run', 'dashed', '--maxWorkers=2'], jestPkgs, { dashed: 'turbo run test -- --ci' }), 'bun run dashed --maxWorkers=2');
 t('DS-2099 AC1 bound names what it took out, and nothing where it took none', [bound(['turbo', 'run', 'test', '--maxWorkers', '2'], L, { workspaces: jestPkgs }).dropped, bound(['jest', '--maxWorkers=2'], L).dropped], ['--maxWorkers 2', null]);
-const behind = [['pnpm'], ['pnpm', '-w'], ['pnpm', 'exec'], ['npm', 'exec', '--'], ['npx'], ['bun'], ['bunx']];
+t('DS-2099 AC1 nor one whose script ends in a turbo run, while one ending in the runner keeps the flag', ['turbo run build && turbo run test', 'rm -rf out && turbo run test', 'turbo run build && vitest run'].map((x) => only(['pnpm', 'test', '--maxWorkers=2'], jestPkgs, { test: x })),
+  ['pnpm test', 'pnpm test', 'pnpm test --maxWorkers=2']);
+t('DS-2099 AC2 npm exec with no -- is given one, as npm would keep turbo\'s flags and first --', [only(['npm', 'exec', 'turbo', 'run', 'test']), only(['npm', 'exec', 'turbo', 'run', 'test', '--', '--maxWorkers=2']), only(['npm', 'x', 'turbo', 'test'])],
+  ['npm exec -- turbo run test --concurrency=1 -- --maxWorkers=4', 'npm exec -- turbo run test --concurrency=1 -- --maxWorkers=2', 'npm x -- turbo test --concurrency=1 -- --maxWorkers=4']);
+t('DS-2099 AC2 a one-off runner may name turbo\'s version', only(['npx', '--yes', 'turbo@2', 'run', 'test', '--maxWorkers=2']), 'npx --yes turbo@2 run test --concurrency=1 -- --maxWorkers=2');
+const behind = [['pnpm'], ['pnpm', '-w'], ['pnpm', 'exec'], ['pnpm', 'dlx'], ['pnpm', '--filter', 'web'], ['pnpm', '-C', 'apps/web', 'exec'], ['npm', 'exec', '--'], ['npm', 'x', '-w', 'web', '--'], ['npx'], ['bun'], ['bun', 'run'], ['bunx']];
 t('DS-2099 AC2 turbo behind a package manager is capped as a plain turbo run is, with the flag and without',
   behind.flatMap((p) => [only([...p, 'turbo', 'run', 'test']), only([...p, 'turbo', 'run', 'test', '--maxWorkers=4'])].map((x) => x.slice(p.join(' ').length + 1))),
   behind.flatMap(() => ['turbo run test --concurrency=1 -- --maxWorkers=4', 'turbo run test --concurrency=1 -- --maxWorkers=4']));
@@ -206,7 +211,7 @@ t('#1753 AC2 a JEST_WORKER_CAP already set is kept', r.stdout.trim(), 'bun run u
 r = wm(['tsc', '--', 'bun', 'run', 'unit']);
 t('#1753 AC2 only a test run is given JEST_WORKER_CAP', r.stdout.trim(), 'bun run unit cap=unset');
 
-// DS-2099: with-lock.sh over a stub turbo that refuses the flag as the real one does.
+// with-lock.sh over a stub turbo that refuses the flag as the real one does.
 writeFileSync(join(bin2, 'turbo'), '#!/bin/sh\nfor a in "$@"; do case "$a" in --) break ;; --maxWorkers*) echo "unexpected argument $a" >&2; exit 1 ;; esac; done\necho "turbo $*"\n');
 writeFileSync(join(bin2, 'pnpm'), '#!/bin/sh\nexec "$@"\n');
 for (const f of ['turbo', 'pnpm']) chmodSync(join(bin2, f), 0o755);

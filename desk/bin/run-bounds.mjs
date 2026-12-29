@@ -38,38 +38,67 @@ export const MENTIONS_JEST = /(?:^|[\s/])jest(?:\s|$)/;
 const flagsOf = (ws) => (ws.includes('--') ? ws.slice(0, ws.indexOf('--')) : ws);
 const readScripts = (cwd) => { try { return JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')).scripts ?? {}; } catch { return {}; } };
 
+// turbo's binary, with the version a one-off runner may name (`npx turbo@2`).
+const TURBO = /^turbo(?:@.+)?$/;
+// The package managers' and one-off runners' own flags that take their value as the next word.
+const PM_VALUE = new Set(['--filter', '-F', '-C', '--dir', '--cwd', '--package', '-p', '--workspace']);
+// The index in `w` of the turbo binary a package manager or one-off runner runs, past its own flags and
+// its exec word, or -1. bun and yarn also run a binary through `run`, where `scripts` (package.json's)
+// has no script of that name; npm runs one only through exec.
+function turboAt(w, scripts) {
+  const pm = basename(w[0] ?? '');
+  const npm = pm === 'npm';
+  if (!PMS.has(pm) && !RUNNERS.has(pm)) return -1;
+  const skipFlags = (i) => { while (w[i]?.startsWith('-') && w[i] !== '--') i += PM_VALUE.has(w[i]) || (npm && w[i] === '-w') ? 2 : 1; return i; };
+  let i = skipFlags(1);
+  if (PMS.has(pm)) {
+    const runs = ['bun', 'yarn'].includes(pm) && scripts && scripts.turbo === undefined;
+    if (['exec', 'x', 'dlx'].includes(w[i]) || (runs && w[i] === 'run')) i = skipFlags(i + 1);
+    else if (npm) return -1;
+  }
+  if (w[i] === '--') i++;
+  return TURBO.test(basename(w[i] ?? '')) ? i : -1;
+}
+
 // The command past what only sets up its environment or fetches the tool. -> the remaining words.
-export function past(ws) {
+export function past(ws, scripts) {
   let w = ws;
   if (['env', 'cross-env'].includes(basename(w[0] ?? ''))) w = w.slice(1);
   while (w.length && ASSIGN.test(w[0])) w = w.slice(1);
   if (basename(w[0] ?? '') === 'mise' && w[1] === 'exec' && w.includes('--')) w = w.slice(w.indexOf('--') + 1);
+  const turbo = turboAt(w, scripts);
+  if (turbo > 0) return w.slice(turbo);
   if (RUNNERS.has(basename(w[0] ?? ''))) w = w.slice(1);
-  else if (['pnpm', 'npm'].includes(basename(w[0] ?? '')) && w[1] === 'exec') w = w.slice(w[2] === '--' ? 3 : 2);
-  else if (['bun', 'pnpm', 'yarn'].includes(basename(w[0] ?? ''))) {
-    // A package manager running turbo's binary, past its own valueless flags. npm has no such form.
-    let i = 1;
-    while (/^(?:-w|--workspace-root|-s|--silent|--bun)$/.test(w[i] ?? '')) i++;
-    if (['exec', 'x'].includes(w[i])) i++;
-    if (w[i] === '--') i++;
-    if (basename(w[i] ?? '') === 'turbo') w = w.slice(i);
-  }
+  else if (['pnpm', 'npm'].includes(basename(w[0] ?? '')) && w[1] === 'exec') w = w.slice(2);
   return w;
 }
 
-// The tool a command's own words start: { tool: 'jest' | 'turbo', args, start, at, yarn } or null,
-// `start` the index in `ws` its args begin at, `at` the one its bound goes in at (its first `--`, else
-// the end), and `yarn` whether yarn runs it.
-function toolOf(ws) {
-  const w = past(ws);
-  const first = basename(w[0] ?? '');
+// The tool a command's own words start: { tool: 'jest' | 'turbo', args, from, start, at, yarn, loose } or
+// null, `from` the index in `ws` of the tool, `start` the one its args begin at, `at` the one its bound
+// goes in at (its first `--`, else the end), `yarn` whether yarn runs it, and `loose` whether it is a
+// turbo that `npm exec` runs with no `--` before it, whose flags and first `--` npm takes for itself.
+function toolOf(ws, scripts) {
+  const w = past(ws, scripts);
+  const first = TURBO.test(basename(w[0] ?? '')) ? 'turbo' : basename(w[0] ?? '');
   const task = w[1] && !w[1].startsWith('-') && !TURBO_COMMANDS.has(w[1]);
   const n = first === 'jest' ? 1 : first === 'turbo' && w[1] === 'run' ? 2 : first === 'turbo' && task ? 1 : 0;
   if (!n) return null;
   const args = w.slice(n);
   const start = ws.length - args.length;
-  return { tool: first, args, start, at: args.includes('--') ? start + args.indexOf('--') : ws.length,
-    yarn: ws.slice(0, start - n).some((x) => basename(x) === 'yarn') };
+  const from = start - n;
+  const before = ws.slice(0, from).map((x) => basename(x));
+  return { tool: first, args, from, start, at: args.includes('--') ? start + args.indexOf('--') : ws.length,
+    yarn: before.includes('yarn'), loose: first === 'turbo' && before.includes('npm') && !before.slice(before.indexOf('npm')).includes('--') };
+}
+
+// `ws` with a loose turbo's words put after a `--` of npm's, as npm passes them on, or null where it
+// starts none.
+function npmDashed(ws, scripts) {
+  const t = toolOf(ws, scripts);
+  if (!t?.loose) return null;
+  const rest = ws.slice(t.from);
+  const d = rest.indexOf('--');
+  return [...ws.slice(0, t.from), '--', ...rest.filter((_, i) => i !== d)];
 }
 
 // The package.json script a command runs: { pm, script, extra } or null.
@@ -165,45 +194,65 @@ function scriptState(ws, opts) {
 // one simple command or holds a `--`, `has` whether the bound is set already, `at` where it goes in (a
 // script's: the end), `passed` how many words reach the script, `tests` for a turbo run what its tasks start (turboTests' states), and `dashed`
 // for a turbo run of its own whether it has a `--` already. `args` are the tool's own words after it
-// (for a script, its flags and the flags passed to it), and `span` the [from, to) of `ws` that holds
-// the flags the tool itself reads, or null where words added to its script reach something else.
+// (for a script, its flags and the flags passed to it).
 export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = null } = {}) {
   const after = (xs) => (xs.includes('--') ? xs.slice(xs.indexOf('--') + 1) : []);
   const testsOf = (args, extra = []) => ([...after(args), ...extra].some((a) => FLAG.jest.test(a) || FLAG.vitest.test(a)) ? 'capped' : turboTests(args, { cwd, workspaces }));
-  const own = toolOf(ws);
+  const all = scripts ?? readScripts(cwd);
+  const own = toolOf(ws, all);
   if (own) {
     return { tool: own.tool, via: null, yarn: own.yarn, simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), npm: false,
-      dashed: own.args.includes('--'), at: own.at, passed: 0, tests: own.tool === 'turbo' ? testsOf(own.args) : null, args: own.args, span: [own.start, own.at] };
+      dashed: own.args.includes('--'), at: own.at, passed: 0, tests: own.tool === 'turbo' ? testsOf(own.args) : null, args: own.args };
   }
   const s = scriptOf(ws);
   if (!s) return null;
-  const body = (scripts ?? readScripts(cwd))[s.script];
+  const body = all[s.script];
   if (typeof body !== 'string') return null;
-  const t = toolOf(words(body));
+  const t = toolOf(words(body), all);
   if (!t) return null;
   const npm = s.pm === 'npm';
   const dashed = s.extra.includes('--');
   // What reaches the script: npm keeps the words before its `--`; another runner passes them all on.
   const passed = npm ? (dashed ? s.extra.slice(s.extra.indexOf('--') + 1) : []) : s.extra;
-  const simple = !COMPOUND.test(body) && !t.args.includes('--') && !passed.includes('--') && (npm || !dashed);
-  const open = !COMPOUND.test(body) && !t.args.includes('--');
-  const end = passed.includes('--') ? ws.length - passed.length + passed.indexOf('--') : ws.length;
+  const simple = !COMPOUND.test(body) && !t.loose && !t.args.includes('--') && !passed.includes('--') && (npm || !dashed);
   return { tool: t.tool, via: s.script, yarn: s.pm === 'yarn' || t.yarn, simple, has: [...t.args, ...passed].some((a) => FLAG[t.tool].test(a)), npm, dashed, at: ws.length,
-    passed: passed.length, tests: t.tool === 'turbo' ? testsOf(t.args, after(passed)) : null, args: [...flagsOf(t.args), ...flagsOf(passed)],
-    span: open ? [ws.length - s.extra.length, end] : null };
+    passed: passed.length, tests: t.tool === 'turbo' ? testsOf(t.args, after(passed)) : null, args: [...flagsOf(t.args), ...flagsOf(passed)] };
 }
 
-// Whether the command line `cmd`, run in `cwd`, starts a turbo run, itself or through its package script.
-export const startsTurbo = (cmd, cwd) => { const ws = words(cmd); return analyse(unwrap(ws)?.inner ?? ws, { cwd })?.tool === 'turbo'; };
+// The last command of a line, the one that words added to the line's end reach.
+const lastOf = (s) => s.split(/&&|\|\||[;|]/).pop();
+// The tool (toolOf's) that words added to the end of `ws` reach: its own, or the last its script starts.
+function lastTool(ws, scripts) {
+  const own = toolOf(ws, scripts);
+  if (own) return own;
+  const body = scripts[scriptOf(ws)?.script];
+  return typeof body === 'string' ? toolOf(words(lastOf(body)), scripts) : null;
+}
+
+// Whether a flag added to the command line `cmd`, run in `cwd`, is given to a turbo run, which `cmd`
+// starts last, itself or through its package script.
+export function startsTurbo(cmd, cwd) {
+  const ws = words(lastOf(cmd));
+  return lastTool(unwrap(ws)?.inner ?? ws, readScripts(cwd))?.tool === 'turbo';
+}
 
 // The --maxWorkers flags among the words a turbo run reads itself: { cut: the indexes in `ws` of each
 // and its value, cap: the last one's value, a whole number or a percentage, or null }.
-function strayCap(ws, opts) {
+function strayCap(ws, { cwd = process.cwd(), scripts = null } = {}) {
   const cut = new Set();
   let cap = null;
-  const a = analyse(ws, opts);
-  if (a?.tool !== 'turbo' || !a.span) return { cut, cap };
-  const [from, to] = a.span;
+  const all = scripts ?? readScripts(cwd);
+  const t = lastTool(ws, all);
+  if (t?.tool !== 'turbo') return { cut, cap };
+  let [from, to] = [t.start, t.at];
+  if (!toolOf(ws, all)) {
+    // Words added to a script whose turbo run has its own `--` go to its tasks, so they stay.
+    if (t.args.includes('--')) return { cut, cap };
+    const { pm, extra } = scriptOf(ws);
+    const passed = pm === 'npm' && extra.includes('--') ? extra.slice(extra.indexOf('--') + 1) : extra;
+    from = ws.length - extra.length;
+    to = passed.includes('--') ? ws.length - passed.length + passed.indexOf('--') : ws.length;
+  }
   for (let i = from; i < to; i++) {
     if (!FLAG.vitest.test(ws[i])) continue;
     cut.add(i);
@@ -236,7 +285,8 @@ export const flagFor = (tool, n) => (tool === 'jest' ? `--maxWorkers=${n}` : `--
 // through a package script that `--` must not be the first word the script is given, as some versions of
 // bun consume a leading one. Where Jest may run and its cap cannot be passed, `env` asks for
 // JEST_WORKER_CAP, with `why` saying what stopped the flag. A --maxWorkers among turbo's own words is
-// taken out first (`dropped`, as given), its value standing in for `limits.jest`.
+// taken out first (`dropped`, as given), its value standing in for `limits.jest`. A turbo that `npm exec`
+// runs with no `--` before it is given one, or npm would keep the bounds for itself.
 // -> { words, added: [{ tool, flag, via }], env: null | { JEST_WORKER_CAP }, why, dropped: null | string },
 // an added `tool` being 'jest', 'turbo', or under a turbo run turboTests' 'jest', 'vitest' or 'both'.
 export function bound(ws, limits, opts = {}) {
@@ -247,6 +297,8 @@ export function bound(ws, limits, opts = {}) {
     return { ...r, words: [...ws.slice(0, 4), ...r.words] };
   }
   const own = w?.inner ?? ws;
+  const dashed = w ? null : npmDashed(ws, opts.scripts ?? readScripts(opts.cwd ?? process.cwd()));
+  if (dashed) return bound(dashed, limits, opts);
   const { cut, cap: given } = w && COMPOUND.test(ws[2]) ? { cut: new Set() } : strayCap(own, opts);
   if (cut.size) {
     const kept = w ? [ws[0], ws[1], withoutWords(ws[2], cut)] : ws.filter((_, i) => !cut.has(i));
@@ -256,7 +308,7 @@ export function bound(ws, limits, opts = {}) {
     const { inner } = w;
     if (COMPOUND.test(ws[2])) return none;
     const r = bound(inner, limits, opts);
-    if (!r.added.length) return { ...none, env: r.env, why: r.why };
+    if (!r.added.length && !r.dropped) return { ...none, env: r.env, why: r.why };
     const appended = inner.every((w, i) => r.words[i] === w);
     if (!appended && /['"\\]/.test(ws[2])) return { ...none, env: r.env, why: r.why };
     return { ...r, words: [ws[0], ws[1], appended ? [ws[2].trim(), ...r.words.slice(inner.length)].join(' ') : r.words.join(' ')] };

@@ -125,13 +125,13 @@ writeFileSync(join(repo, 'package.json'), '{"name":"r","type":"module"}\n');
 t('cli: an uncommitted root config change runs the full suites', scopeCli(withRelated), 'scope=full | reason=package.json is root config | changed=3 | .\tpnpm test\t');
 // A turbo row, plain, behind a package manager or through a package script, is said to take no cap flag.
 const NO_CAP = (cmd) => `turbo=${cmd} is a turbo run, which takes no worker cap flag: add no --maxWorkers, as with-lock.sh passes the cap to its tasks where it can`;
-writeFileSync(join(repo, 'package.json'), '{"name":"r","scripts":{"test":"turbo run test","unit":"vitest run"}}\n');
+writeFileSync(join(repo, 'package.json'), '{"name":"r","scripts":{"test":"turbo run test","unit":"vitest run","built":"turbo run build && vitest run"}}\n');
 for (const cmd of ['turbo run test', 'pnpm turbo run test', 'pnpm test']) {
   t(`DS-2099 AC3 cli: \`${cmd}\` is printed with the line`, scopeCli(cfg(`| Unit tests | \`${cmd}\` |\n| Related tests | \`none\` |\n`)),
     `scope=full | reason=§4 Related tests is none or unset | changed=3 | ${NO_CAP(cmd)} | .\t${cmd}\t`);
 }
-t('DS-2099 AC3 cli: a Jest or Vitest row is printed without it', scopeCli(cfg('| Unit tests | `pnpm jest` `pnpm vitest run` `pnpm run unit` |\n| Related tests | `none` |\n')),
-  'scope=full | reason=§4 Related tests is none or unset | changed=3 | .\tpnpm jest\t | .\tpnpm vitest run\t | .\tpnpm run unit\t');
+t('DS-2099 AC3 cli: a Jest or Vitest row is printed without it, one that builds with turbo first included', scopeCli(cfg('| Unit tests | `pnpm jest` `pnpm vitest run` `pnpm run unit` `pnpm run built` |\n| Related tests | `none` |\n')),
+  'scope=full | reason=§4 Related tests is none or unset | changed=3 | .\tpnpm jest\t | .\tpnpm vitest run\t | .\tpnpm run unit\t | .\tpnpm run built\t');
 
 // §4 Large related runs `ci`, with a Related tests command that plans its own runs (--plan): a change
 // reaching more than half the suites is full-ci, whatever this module's own scope, naming the plan's
