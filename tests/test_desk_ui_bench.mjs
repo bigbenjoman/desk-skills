@@ -81,7 +81,7 @@ sizes = [310];
 kids = 0;
 const second = await bench(['--runs', '1', '--results', RESULTS, '--no-restart']);
 t('AC5 a second run names the run it is compared with', second.text.split('\n')[0].endsWith(`· change against ${saved.at}`), true);
-t('AC5 and prints the change per journey', /^Costs\s+\d+ ms\s+\d+ ms\s+\d+ ms {3}[+-]\d+ ms( \([+-]\d+%\))? · [+-]\d+ ms( \([+-]\d+%\))?$/.test(row(second.text, 'Costs')), true);
+t('AC5 and prints the change per journey', /^Costs\s+\d+ ms\s+\d+ ms\s+\d+ ms {3}[+-]\d+ ms( \(([+-]\d+|0)%\))? · [+-]\d+ ms( \(([+-]\d+|0)%\))?$/.test(row(second.text, 'Costs')), true);
 t('AC5 and in memory', /^server memory: start 310 MB \(\+10 MB\) · /m.test(second.text), true);
 t('--no-restart skips the restart, and says so', [restarts, row(second.text, 'server restart').replace(/\s+/g, ' ')], [1, 'server restart skipped: --no-restart']);
 t('AC5 the second run is saved for the next', JSON.parse(readFileSync(RESULTS, 'utf8')).memory.start / MB, 310);
@@ -89,6 +89,13 @@ t('AC5 the second run is saved for the next', JSON.parse(readFileSync(RESULTS, '
 const r = report({ at: 'now', runs: 1, journeys: { a: { first: 10, complete: 20, server: 5 }, b: { skip: 'no ticket in any queue' }, c: { error: '/x answered 500' } }, memory: { start: null, peak: 0, end: null }, needs_you_max: 0 },
   { at: 'then', journeys: { a: { first: 20, complete: 10, server: 5 } }, memory: {} });
 t('the change halves and doubles in ms and per cent', row(r, 'a').replace(/\s+/g, ' '), 'a 10 ms 20 ms 5 ms -10 ms (-50%) · +10 ms (+100%)');
+const against = (was, is, memWas, memIs) => report({ at: 'now', runs: 1, journeys: { a: { first: is[0], complete: is[1], server: 5 } }, memory: { start: memIs, peak: memIs, end: memIs }, needs_you_max: 0 },
+  { at: 'then', journeys: { a: { first: was[0], complete: was[1], server: 5 } }, memory: { start: memWas, peak: memWas, end: memWas } });
+const delta = (was, is) => row(against(was, is, null, null), 'a').split(' ms   ').pop();
+t('a journey faster by less than half a millisecond reads +0 ms (+0%), however short it was', delta([300, 2], [299.7, 1.6]), '+0 ms (+0%) · +0 ms (+0%)');
+t('one slower or faster by a millisecond or more keeps its sign and its share', [delta([300, 100], [299, 101]), delta([4, 200], [2, 260])], ['-1 ms (0%) · +1 ms (+1%)', '-2 ms (-50%) · +60 ms (+30%)']);
+t('memory that falls by less than half a megabyte carries a plus sign', against([1, 1], [1, 1], 300 * MB, 299.7 * MB).split('\n').find((l) => l.startsWith('server memory')),
+  'server memory: start 300 MB (+0 MB) · peak 300 MB (+0 MB) · end 300 MB (+0 MB) · budget 600 MB');
 t('a journey with nothing to open is skipped, and one that failed names why', [row(r, 'b').replace(/\s+/g, ' '), row(r, 'c').replace(/\s+/g, ' ')], ['b skipped: no ticket in any queue', 'c failed: /x answered 500']);
 t('memory never read says so', /^server memory: start unread · peak unread · end unread/m.test(r), true);
 
