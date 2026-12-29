@@ -455,6 +455,7 @@ function holdUntil(q, args) {
   if (merged) { holdDraft(q, key, merged, reason); return; }
   const p = parseUntil(until);
   if (!p.ok) throw new Error(`hold --until: ${p.why}. Nothing was changed`);
+  if (p.cond.kind === 'repair-pr') throw new Error(`hold --until: only a pass holds a ticket on "${until}": give ${UNTIL_FORMS}. Nothing was changed`);
   const repoDir = p.cond.kind === 'running' ? join(deskHome(), 'repos', p.cond.slug) : null;
   if (repoDir && !existsSync(repoDir)) throw new Error(`hold --until: ${p.cond.repo} has never run a batch on this computer (no ${repoDir}), so its running tickets could not be counted. Nothing was changed`);
   const t = ticket(q, key);

@@ -419,6 +419,9 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('compare-pass takes no parameter', checkParams(cp, { suite: 'x' }).error, 'handler compare-pass takes no parameter suite');
   t('a head run given no head commit builds nothing', runHandler(cp, {}, { dir: scratch('host-nohead-'), ctx: { repo: '/x', base: 'b' } }).error, 'handler compare-pass failed to build its command: it was given no head commit');
   t('each is a read, with a limit covering the lock wait and the run', ['compare-pass', 'replay', 'cpu-profile'].every((id) => REGISTRY.get(id).capability === 'read' && REGISTRY.get(id).timeoutMs > 30 * 60 * 1000), true);
+  t('each head run may take 45 minutes once it has the lock, and its limit allows for the lock wait before that',
+    j(['compare-pass', 'replay', 'cpu-profile'].map((id) => { const { args } = REGISTRY.get(id).run({ suite: 'test_pass_x.sh' }, ctx); const after = (name) => Number(args[args.indexOf(name) + 1]); return [after('--limit-ms') / 60000, REGISTRY.get(id).timeoutMs > after('--lock-wait') * 1000 + after('--limit-ms')]; })),
+    j([[45, true], [45, true], [45, true]]));
 
   // AC4: the environment a head run is given holds no provider, cloud or tracker credential, whatever
   // the pass's own holds, and the run asks with-lock.sh to clear any that remain (DESK_NO_KEYS).
