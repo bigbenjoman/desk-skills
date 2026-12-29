@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { plan, matrix, describe, durationsFromLog, readDurations, chooseDurations, mergeDurations, localGate, dropLocal, NEVER_LOCAL, SHARDS, ARTIFACT } from './plan_shards.mjs';
 import { CONTEXT, describe as gateDescription, gateItems } from '../desk/bin/local-gate.mjs';
 import { parseWorkflow, jobSteps, mapping, unquote } from '../desk/bin/workflow-yaml.mjs';
-import { repoMap } from './scope_sections.mjs';
+import { repoSuites } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -149,7 +149,7 @@ t('a run.sh -j log gives each suite its own took: seconds, not the gap between r
 t('one job\'s raw log reads too',durationsFromLog('2026-11-16T05:11:24Z == beta\n2026-11-16T05:11:24.2Z all passed: 1 checks', (l) => labels.get(l)).seconds, { 'test_beta.mjs': 1 });
 
 // ---- this repo -----------------------------------------------------------------------------------
-const suites = repoMap(R).suites.map((s) => s.file);
+const suites = repoSuites(R).map((s) => s.file);
 const rec = readDurations();
 t('the recorded durations name only suites that exist', Object.keys(rec).filter((k) => !suites.includes(k)), []);
 const real = plan(suites, rec, SHARDS);

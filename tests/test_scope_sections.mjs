@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, addedExports, changedNames, changedEntries, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, nearest, coveredBy, BASH32_PR_SLOW } from './scope_sections.mjs';
+import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, repoSuites, addedExports, changedNames, changedEntries, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, nearest, coveredBy, BASH32_PR_SLOW } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -416,6 +416,7 @@ t('DS-818 AC2 on the real desk-env.mjs: an export at the end, and one beside oom
 ], [['zqDs818End'], ['zqDs818Mid']]);
 const listed = execFileSync('git', ['-C', R, 'ls-files', 'tests/test_*.sh', 'tests/test_*.mjs'], { encoding: 'utf8' }).trim().split('\n').map((f) => f.slice(6)).sort();
 t('every suite in the repo is in the map', real.suites.map((s) => s.file).sort(), listed);
+t('repoSuites() lists the map\'s suites, files and labels, without building it', repoSuites(R), real.suites.map(({ file, label }) => ({ file, label })));
 t('this suite and its script are foundational', [decide(M('tests/scope_sections.mjs'), real).scope, decide(M('tests/bash32_check.sh'), real).scope], ['full', 'full']);
 // Regressions from review: a script pass.mjs launches reaches the end-to-end batch suite, or runs all.
 for (const f of ['desk/bin/base-gate.mjs', 'desk/bin/with-lock.sh']) {

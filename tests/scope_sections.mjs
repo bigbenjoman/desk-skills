@@ -589,8 +589,8 @@ export function globRe(glob) {
 // desk/bin/x.sh, bin/x.sh and x.sh.
 export function mentions(text) {
   const out = new Set();
-  for (const m of String(text).matchAll(/[A-Za-z0-9_.@/-]+/g)) {
-    const tok = m[0].replace(/^[./]+(?=[A-Za-z0-9_@])/, '').replace(/[./-]+$/, '');
+  for (const raw of new Set(String(text).match(/[A-Za-z0-9_.@/-]+/g))) {
+    const tok = raw.replace(/^[./]+(?=[A-Za-z0-9_@])/, '').replace(/[./-]+$/, '');
     if (!tok) continue;
     const segs = tok.split('/').filter((s) => s && s !== '.' && s !== '..');
     for (let i = 0; i < segs.length; i++) out.add(segs.slice(i).join('/'));
@@ -671,7 +671,10 @@ export function buildMap(files, read) {
   }
   const text = new Map();
   const textOf = (p) => { if (!text.has(p)) text.set(p, read(p) ?? ''); return text.get(p); };
-  const isCode = (p) => CODE_EXT.test(p) || (!/\.[A-Za-z0-9]+$/.test(p.slice(p.lastIndexOf('/') + 1)) && /^#!/.test(textOf(p)));
+  // Asked of every path for every suite, so each path's answer is kept.
+  const once = (f) => { const got = new Map(); return (p) => { if (!got.has(p)) got.set(p, f(p)); return got.get(p); }; };
+  const isCode = once((p) => CODE_EXT.test(p) || (!/\.[A-Za-z0-9]+$/.test(p.slice(p.lastIndexOf('/') + 1)) && /^#!/.test(textOf(p))));
+  const followed = once((p) => isCode(p) && !isFoundation(p) && p !== CLI);
   const named = new Map();
   // A suite's whole text counts, comments too (naming what it tests is a claim); a script's loads only.
   const namedBy = (p) => {
@@ -706,7 +709,7 @@ export function buildMap(files, read) {
     const lres = listed.filter((g) => !g.includes('*')).map(globRe);
     const wres = listed.filter((g) => g.includes('*')).map(globRe);
     const wild = [];
-    for (const f of nodes) {
+    if (covers.length) for (const f of nodes) {
       if ((!isCode(f) && res.some((r) => r.test(f))) || lres.some((r) => r.test(f))) todo.push(f);
       else if (wres.some((r) => r.test(f))) wild.push(f);
     }
@@ -720,7 +723,7 @@ export function buildMap(files, read) {
         seen.add(f);
         // A suite reaching desk-env.sh (foundational, so not followed) runs the CLI it launches.
         if (f === 'desk/bin/desk-env.sh' && !seen.has(CLI) && nodeSet.has(CLI)) todo.push(CLI);
-        if (isCode(f) && !isFoundation(f) && f !== CLI) for (const q of namedBy(f)) if (!seen.has(q)) todo.push(q);
+        if (followed(f)) for (const q of namedBy(f)) if (!seen.has(q)) todo.push(q);
       }
     };
     walk(todo);
@@ -1104,7 +1107,8 @@ export function decide(changes, map, { l3Direct = false, byName = false, before 
   if (changes.some((c) => c.path.startsWith('tests/') || c.from?.startsWith('tests/'))) for (const s of TEST_CHECKS) if (all.includes(s)) pick.add(s);
   const suites = all.filter((s) => pick.has(s));
   const ci = all.filter((s) => left.has(s) && !pick.has(s));
-  const claimed = [...map.claims].filter(([, by]) => [...by].some((s) => pick.has(s))).map(([p]) => p);
+  // Only the shell scripts a picked suite claims: shellsOf() keeps no other path.
+  const claimed = [...map.shells].filter((p) => { for (const s of map.claims.get(p) ?? []) if (pick.has(s)) return true; return false; });
   const live = changes.filter((c) => c.status !== 'D').map((c) => c.path);
   const reason = `${changes.length} changed file(s) reach ${suites.length} of ${all.length} suites${ci.length ? `, and ${ci.length} L3 suite(s) only through imports, left for CI` : ''}${narrowed.length ? `, narrowed on the changed names in ${narrowed.join('; ')}` : ''}${kept.length ? `, not narrowed by name in ${kept.join('; ')}` : ''}${unclaimed.length ? `, and no suite claims ${unclaimed.join(', ')} (only ${ALWAYS.join(', ')} covers ${unclaimed.length === 1 ? 'it' : 'them'})` : ''}`;
   return { scope: 'some', reason, suites, shells: shellsOf([...live, ...suites.map((s) => `tests/${s}`), ...claimed]), bash32: shellChange ? shSuites(suites) : [], unclaimed, ...(l3Direct ? { ci } : {}), ...(byName || narrowed.length ? { narrowed } : {}) };
@@ -1192,6 +1196,16 @@ const git = (root, args) => execFileSync('git', ['-C', root, ...args], { encodin
 export function repoMap(root) {
   const files = git(root, ['ls-files', '-z']).split('\0').filter(Boolean);
   return buildMap(files, (p) => { try { return readFileSync(join(root, p), 'utf8'); } catch { return ''; } });
+}
+// repoMap()'s suites alone, as { file, label }, for a caller that needs no claims: it reads the suites'
+// headers and no other file.
+export function repoSuites(root) {
+  return git(root, ['ls-files', '-z', 'tests']).split('\0').filter(isSuite).sort()
+    .map((s) => {
+      let text = '';
+      try { text = readFileSync(join(root, s), 'utf8'); } catch { /* deleted in the working tree: repoMap reads it as empty too */ }
+      return { file: s.slice(6), label: suiteHeader(text).label || s.slice(6) };
+    });
 }
 // buildMap() of the tree at `ref` (the merge base, to read what claimed a deleted or renamed file): its
 // paths from one git ls-tree, their text from one git cat-file --batch.
