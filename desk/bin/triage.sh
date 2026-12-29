@@ -82,6 +82,16 @@ else
   STATUS_JSON='"<Jira status>"'
   ASSIGNEE_JSON='"<assignee display name, or null if unassigned>"'
 fi
+# Cloud sessions' usage branches (cloud-usage-hook.mjs) are no prior art, and a session leaves one a stop:
+# they are kept out of the branches listed, by --exclude or, where git does not know it (before 2.42), by
+# naming every other folder of remote branches (in the characters triage-tool-check.mjs takes).
+NO_USAGE="--exclude=refs/remotes/origin/desk-usage"
+REMOTE_REFS=refs/remotes
+if ! git -C "$MAIN" for-each-ref --count=1 "$NO_USAGE" >/dev/null 2>&1; then
+  NO_USAGE=''
+  REMOTE_REFS="$(git -C "$MAIN" for-each-ref --format='%(refname)' refs/remotes | cut -d/ -f1-4 | sort -u | grep -E '^[A-Za-z0-9_./-]+$' | grep -vx 'refs/remotes/origin/desk-usage' | tr '\n' ' ' || true)"
+  REMOTE_REFS="${REMOTE_REFS% }"
+fi
 ROUTING="$DESK_SKILLS_DIR/desk-ticket/references/desk-ticket-routing.md"
 ACTIVE="$STATE/triage/$TICKET.json"
 OUT="$ACTIVE"
@@ -466,7 +476,7 @@ Things that are not in that file and matter here:
   small can really be a redesign, or not a code fix at all.
 - **Look for prior art before sizing the ticket.** Another branch may already have done part of
   this, or done it the opposite way — that changes the lane and the scope more than anything in the
-  description does. \`git for-each-ref --sort=-committerdate --count=40 --format='%(refname:short)' refs/heads refs/remotes\`,
+  description does. \`git for-each-ref ${NO_USAGE:+$NO_USAGE }--sort=-committerdate --count=40 --format='%(refname:short)' refs/heads${REMOTE_REFS:+ $REMOTE_REFS}\`,
   then for any branch whose name or ticket looks related, \`git diff --stat $BASE...<branch>\` and
   check whether it touches your \`files_in_scope\`. $RELATED.
 - **Size the ticket AFTER prior art, not before.** This is the step that gets skipped: prior art is

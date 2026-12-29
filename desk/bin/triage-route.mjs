@@ -11,6 +11,7 @@ import { SILENT } from './codex-holds.mjs';
 import { KIND_LABEL, checkLogin, signInCommand } from './logins.mjs';
 import { catalogPath } from './codex-catalog.mjs';
 import { codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
+import { codexProgram } from './codex-program.mjs';
 import { CODEX_EFFORT, outcome, workerEnv } from './codex-worker.mjs';
 import { claudeModel, otherModel } from './claude-policy.mjs';
 import { codexCallLogin, reviewHold } from './codex-login.mjs';
@@ -88,13 +89,13 @@ function holdFor(error) {
   return { route, why: error.message, fix: `${error.fix ? `${error.fix}, or change` : 'Change'} ${setting} to a Claude or Codex login that is signed in` };
 }
 
-// The read limits a call from this checkout runs under (triage-profile.mjs).
-function readLimits(route) {
+// The read limits a call from this checkout runs under (triage-profile.mjs), codex found on `env`'s PATH.
+function readLimits(route, env) {
   const state = E.stateDir();
   let envFiles = null;
   try { envFiles = E.configValues('env-files'); } catch { /* unread: the dotenv names alone */ }
   return triageProfile({ root: process.cwd(), codexHome: route.home, home: E.HOME, states: [...new Set([state, E.repoStateOf(state)])],
-    skills: E.skillsDir(), creds: E.credsDir(), envFiles: envFiles && !E.isNone(envFiles) ? envFiles : [] });
+    skills: E.skillsDir(), creds: E.credsDir(), envFiles: envFiles && !E.isNone(envFiles) ? envFiles : [], codex: codexProgram(env) });
 }
 
 // One call on `route`, a fault of the route's own recorded for needs-you and a call that answers clearing it.
@@ -155,7 +156,7 @@ const tokensOf = (use) => use && { input: use.uncached, output: use.output, cach
 async function runCodex(route, prompt, timeout, { review = false, started = () => {} } = {}) {
   // The limits deny the person's own git config, which git refuses to start without reading.
   const env = { ...workerEnv(process.env, route.home), GIT_CONFIG_GLOBAL: '/dev/null' };
-  const limits = readLimits(route);
+  const limits = readLimits(route, env);
   const fault = profileFault(limits, env);
   if (fault) {
     if (fault.said) console.error(fault.said.split('\n').map((l) => `[codex] ${l}`).join('\n'));
@@ -170,7 +171,7 @@ async function runCodex(route, prompt, timeout, { review = false, started = () =
   try {
     const args = execArgs({ sandbox: null, cd: limits.root, model: route.model, effort: route.effort, last, prompt, config: ['approval_policy="never"'] });
     started();
-    r = await codexExec({ args, last, env, timeout, review, profile: limits.overrides });
+    r = await codexExec({ args, last, env, timeout, review, profile: limits.overrides, program: limits.program });
   } finally {
     stopTouching();
     evidence = reviewCallEvidence({ dir: route.home, wt: limits.root, since, prompt });
