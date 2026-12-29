@@ -5957,7 +5957,7 @@ const baseWorkerMay = !CTX.baseHeld && !baseWorkerHeld && !lowMemory && !LOCK_QU
 // gate conflict fix does, but only when this pass could start it: a claim it cannot use would keep the
 // slot from a sibling batch every pass. Only a clean review not yet acted on is counted wrongly, for
 // the one pass that takes the PR out of draft.
-const epicReviewDue = baseWorkerMay && epicDue(fresh) && epicTryDue(fresh.base_fix, epicPr, fresh.promotion?.review_stuck);
+const epicReviewDue = baseWorkerMay && epicDue(fresh) && epicTryDue(fresh.base_fix, epicPr, fresh.promotion?.review_stuck, fresh.promotion?.seat_try);
 // A red promotion PR's check try claims its one slot the same way, while no base gate holds the worktree.
 const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?.running && fresh.gate?.state !== 'running'
   && promotionChecksCall(fresh.base_fix, { pr: promoPr.pr, head: promoPr.head, failing: promoRed }, { alive: false, push: BASE_PUSH }).call === 'spawn';
@@ -9855,6 +9855,7 @@ runSteps({
     ready: readyPr,
     unready: (a) => shOut('gh', ['pr', 'ready', String(a.pr), '--undo', '--repo', GH_REPO]),
     'set-batch': (a) => q('set-batch', ...a.fields),
+    'seat-wait': (a) => seatWait(a.head),
     'start-try': (a) => { epicTry = startBaseTry(a.fix); },
     merger: () => spineMerger(queue()),
     'driver-running': () => E.mergeDriverHolder(STATE) != null,

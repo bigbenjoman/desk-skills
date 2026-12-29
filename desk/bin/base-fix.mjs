@@ -20,7 +20,7 @@
 //   stuck   no try is left: the person resolves it, and `why` names the last try's outcome
 //   person  §3 does not let a worker resolve it
 import { childDone, prStatusOf } from './batch-state.mjs';
-import { FIX_TRIES_MAX, tries, triesSpent } from './fix-tries.mjs';
+import { FIX_TRIES_MAX, REVIEW_TRIES_PER_HEAD, tries, triesSpent } from './fix-tries.mjs';
 import { FAILED, PENDING_LIMIT_MS } from './gate.mjs';
 
 export { FIX_TRIES_MAX };
@@ -208,17 +208,31 @@ export function epicReviewCall(rec, v, { alive }) {
   return prTryCall(rec, v, { alive, kind: 'review', lead: `no clean review at ${short(v.head)}` });
 }
 
+// An epic PR whose clean review at its head ran with no Codex seat (undraft.mjs verdictAtHead `seat`, `why` its
+// words) has that head reviewed again, as a child's PR has (fix-tries.mjs seatTry): REVIEW_TRIES_PER_HEAD
+// times at most, marked `seat` and outside FIX_TRIES_MAX, then it is the person's.
+//   -> wait | stuck (why, tried) | spawn (fix)
+export function epicSeatCall(rec, v, why, { alive }) {
+  const reviews = (rec?.tries ?? []).filter((x) => x.kind === 'review' && x.pr === v.pr);
+  const live = rec?.running && alive ? rec.tries.at(-1) : null;
+  if (live && live === reviews.at(-1)) return { call: 'wait', try: live };
+  const n = reviews.filter((x) => x.seat && x.head === v.head && countedTry(x)).length;
+  if (n >= REVIEW_TRIES_PER_HEAD) return { call: 'stuck', why: `${why}, still after ${n} review tries for it at that head`, tried: n };
+  return { call: 'spawn', fix: { kind: 'review', try: n + 1, of: REVIEW_TRIES_PER_HEAD, head: v.head, pr: v.pr, seat: why } };
+}
+
 // The tries on one PR of the base's (kind `review` or `checks`): at most FIX_TRIES_MAX per PR and one per
 // head. This PR's running try is waited on while its worker is live. Once its tries are spent it is
 // stuck, even while another kind's worker holds the worktree, so a spent PR stays the person's. A try
 // countedTry leaves out (one ended at a usage limit on a login new work had moved off) is neither a try
-// spent nor one made at its head: the next try takes that head over on the login new work starts on.
+// spent nor one made at its head: the next try takes that head over on the login new work starts on. Nor is
+// one for a Codex seat (epicSeatCall).
 //   -> wait | stuck (why, tried) | spawn (fix)
 function prTryCall(rec, v, { alive, kind, lead }) {
-  const done = (rec?.tries ?? []).filter((x) => x.kind === kind && x.pr === v.pr && countedTry(x));
+  const done = (rec?.tries ?? []).filter((x) => x.kind === kind && x.pr === v.pr && !x.seat && countedTry(x));
   const last = done[done.length - 1] ?? null;
   const live = rec?.running && alive ? (rec.tries?.[rec.tries.length - 1] ?? {}) : null;
-  if (live && live.kind === kind && live.pr === v.pr) return { call: 'wait', try: last };
+  if (live && live.kind === kind && live.pr === v.pr) return { call: 'wait', try: live };
   if (done.some((x) => x.head === v.head) || done.length >= FIX_TRIES_MAX) {
     return { call: 'stuck', why: `${lead} after ${done.length} ${kind === 'review' ? 'review' : 'check'} ${done.length === 1 ? 'try' : 'tries'}${last?.outcome ? `; the last try ${last.outcome}` : ''}`, tried: done.length };
   }
@@ -257,9 +271,12 @@ export function epicFreshCall(rec, v, stuck) {
 // claim its slot: it is an open draft whose head was read, no try of the base is running, and it is one
 // of its FIX_TRIES_MAX, or, once they are spent, the one more that `stuck` (promotion.review_stuck, as
 // pass/promotion-pr.mjs writes it) starts: by an acceptance an earlier pass recorded, or by a fresh grant.
-export function epicTryDue(rec, v, stuck) {
+// Where its clean review at that head lacks a Codex seat (`seat`, promotion.seat_try as it writes that),
+// its own tries are epicSeatCall's, once an earlier pass found one could run (`seat.due`).
+export function epicTryDue(rec, v, stuck, seat = null) {
   if (v?.state !== 'OPEN' || !v.isDraft || v.head == null || rec?.running) return false;
-  const c = epicReviewCall(rec, v, { alive: false }).call;
+  const unseated = seat?.pr === v.pr && seat.head === v.head;
+  const c = unseated && !seat.due ? 'wait' : (unseated ? epicSeatCall(rec, v, '', { alive: false }) : epicReviewCall(rec, v, { alive: false })).call;
   const acc = stuck?.pr === v.pr ? stuck.accepted : null;
   return c === 'spawn' || (c === 'stuck' && ((!!acc && epicAcceptCall(rec, v, acc).call === 'spawn') || epicFreshCall(rec, v, stuck) != null));
 }
@@ -285,6 +302,7 @@ export function epicReviewBrief({ base, source, epic, fix }) {
     fix.accepted
       ? `Its ${FIX_TRIES_MAX} review tries are spent, and ${acceptedBy(fix.accepted)}, so this one more try reviews its head with those gaps accepted: put each in the results file's \`accepted\` list, linked to that comment (desk-review Phase 5, "A gap the person accepted"). A head with no clean review after it goes to the person.`
       : fix.fresh ? `Its ${FIX_TRIES_MAX} review tries are spent, and ${fix.fresh.why}, so desk reviews its head once more, whatever verdict stands there: make it a new run over the whole change, as round 1 with no \`since\`. A head with no clean review after it goes to the person.`
+      : fix.seat ? `It stays draft because ${fix.seat}, so desk reviews that head again, whatever verdict stands there: make it a new run over the whole change, as round 1 with no \`since\`. This is try ${fix.try} of ${fix.of} at that head; without a Codex seat after try ${fix.of}, it goes to the person.`
       : `This is try ${fix.try} of ${fix.of}. A head with no clean review after a try, or after try ${fix.of}, goes to the person.`, '',
   ].join('\n');
 }

@@ -1,6 +1,6 @@
 // suite: base conflict fix (a batch base in conflict with the default branch goes to a worker, twice)
 // layer: L1
-import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, promotionTryRed, promotionTicketed, promotionInHand, repairPending, repairRecord, heldByPromotion, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
+import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicSeatCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, promotionTryRed, promotionTicketed, promotionInHand, repairPending, repairRecord, heldByPromotion, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
 import { epicDue, epicCarry } from '../desk/bin/batch-state.mjs';
 import { repairLine } from '../desk/bin/pass/promotion-checks.mjs';
 let fails = 0;
@@ -154,6 +154,23 @@ t('DS-1796 AC3 negative: nor another PR\'s record', epicTryDue(twice, draft, { p
 t('DS-1796 AC3 negative: nor with no PR, a PR not open, out of draft or whose head was not read',
   [null, { ...draft, state: 'MERGED' }, { ...draft, isDraft: false }, { ...draft, head: null }].map((v) => epicTryDue(null, v, null)).join(), 'false,false,false,false');
 t('DS-1796 AC3 negative: nor while a try of the base runs', epicTryDue({ tries: [], running: { pid: 1 } }, draft, null), false);
+// DS-2107 AC2: a clean review with no Codex seat has its head reviewed again, outside FIX_TRIES_MAX.
+{
+  const why = 'its clean review at 2 ran with no Codex seat', at = { pr: 300, head: H2 };
+  const rec = (n, running = null, more = {}) => ({ tries: [...twice.tries, ...Array.from({ length: n }, (_, i) => ({ kind: 'review', try: i + 1, head: H2, pr: 300, seat: true, ...more }))], running });
+  const call = (r, alive = false) => epicSeatCall(r, at, why, { alive });
+  t('DS-2107 AC2 with the review tries spent, a head Codex has not read is reviewed again', JSON.stringify(call(rec(0))), JSON.stringify({ call: 'spawn', fix: { kind: 'review', try: 1, of: 2, head: H2, pr: 300, seat: why } }));
+  t('DS-2107 AC2 twice at that head, then it is the person\'s', [call(rec(1)).fix?.try, `${call(rec(2)).call}: ${call(rec(2)).why}`].join(' | '), `2 | stuck: ${why}, still after 2 review tries for it at that head`);
+  t('DS-2107 a head since gets its own', epicSeatCall(rec(2), { pr: 300, head: H1 }, why, { alive: false }).fix?.try, 1);
+  t('DS-2107 a try that ended at a moved login\'s limit counts for none', call(rec(2, null, { usage_moved: true })).fix?.try, 1);
+  t('DS-2107 a live one is waited on', [call(rec(1, 'sid'), true).call, epicReviewCall(rec(1, 'sid'), at, { alive: true }).call].join(), 'wait,wait');
+  t('DS-2107 and none counts as a review try', epicReviewCall({ tries: rec(2).tries.slice(1), running: null }, { pr: 300, head: H1 }, { alive: false }).fix?.try, 2);
+  const due = (r, seat) => epicTryDue(r, draft, null, seat);
+  t('DS-2107 its slot is claimed once recorded due, not while it waits, for another head, or once spent',
+    [due(rec(0), { ...at, due: true }), due(rec(0), { ...at, due: false }), due(null, { ...at, due: false }), due(twice, { ...at, head: H1, due: true }), due(rec(2), { ...at, due: true })].join(), 'true,false,false,false,false');
+  const brief = epicReviewBrief({ ...ectx, fix: call(rec(0)).fix });
+  t('DS-2107 its briefing says why, and asks for a new run', brief.includes(why) && brief.includes('whatever verdict stands there: make it a new run'), true);
+}
 const actx = { ...ectx, fix: ac.fix };
 t('DS-1796 AC3 the briefing says the gaps were accepted, by whom, and how the review records them', epicReviewBrief(actx).includes("me accepted AC2, AC3 on the PR at 2026-11-20T11:00:00Z (https://x/300#c1), so this one more try reviews its head with those gaps accepted: put each in the results file's `accepted` list"), true);
 t('DS-1796 AC3 the ticket makes it a criterion', epicReviewTicket(actx).includes('- The review lists AC2, AC3 as accepted, not as gaps: me accepted'), true);

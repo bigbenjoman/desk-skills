@@ -11,7 +11,7 @@ const j = (x) => JSON.stringify(x);
 const NOW = Date.parse('2026-11-18T12:00:00.000Z');
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the action).
 const TYPES = ['set', 'report', 'set-batch', 'base-line', 'out', 'open-draft-promotion', 'promotion-merge', 'feedback', 'verdict', 'ready', 'unready',
-  'start-try', 'merger', 'driver-running', 'write-ledger', 'read-epics', 'epic-line', 'acceptance'];
+  'start-try', 'merger', 'driver-running', 'write-ledger', 'read-epics', 'epic-line', 'acceptance', 'seat-wait'];
 function drive(decide, s, answers = {}) {
   const handlers = Object.fromEntries(TYPES.map((type) => [type, (a) => { const v = answers[type]; return typeof v === 'function' ? v(a) : v; }]));
   const report = { failed: [] };
@@ -202,6 +202,22 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('DS-1668 AC1 so does an unclean verdict the kept read did not hold', types(live({ head: 'abc', review: { id: 'R9' }, payload: {} })).includes('start-try'), false);
   t('DS-1668 AC1 a live read that fails sends no review try', j(lines(live(null))), j(['epic PR #7: no review try this pass: its reviews could not be read live; the next pass reads it']));
   t('DS-1668 AC1 a head that moved since the kept read sends no review try', types(live({ head: 'def', payload: {} })).includes('start-try'), false);
+
+  // DS-2107 AC2: a clean review at its head that ran with no Codex seat keeps it a draft and is run again.
+  const noSeat = { clean: false, seat: true, why: 'its clean review at abc ran with no Codex seat' }, posted = { ...fb, verdict: 'abc' };
+  const seatRec = (due) => ({ promotion: { pr: 7, url: 'https://x/7', seat_try: { pr: 7, head: 'abc', due } } });
+  const seatRun = (fields = {}, answers = {}) => drive(decideEpicPr, epicSnap({ at: AT, bf: { running: null, tries: spent }, ...fields }), { feedback: posted, verdict: noSeat, acceptance: null, 'seat-wait': null, ...answers }).actions;
+  const seen = (as) => j([types(as).includes('start-try'), sets(as), as.some((a) => a.list === 'waiting')]);
+  const recorded = (due) => `promotion.seat_try=${j({ pr: 7, head: 'abc', due })}`;
+  t('DS-2107 AC2 first read, its try is recorded due, for the next pass to claim a slot', seen(seatRun()), j([false, [recorded(true)], false]));
+  t('DS-2107 AC2 and starts there though its review tries are spent and that verdict stands', j(seatRun(seatRec(true)).at(-1)), j({ type: 'start-try', fix: { kind: 'review', try: 1, of: 2, head: 'abc', pr: 7, seat: noSeat.why } }));
+  const waits = seatRun(seatRec(true), { 'seat-wait': 'the login is signed out' });
+  t('DS-2107 AC2 while no review could run it waits, no longer due', seen(waits), j([false, [recorded(false)], false]));
+  t('DS-2107 AC2 and says why', lines(waits).at(-1), `epic PR #7: stays draft: ${noSeat.why}; no review try yet: the login is signed out`);
+  t('DS-2107 AC2 a verdict with a Codex seat, read live, stops it', types(seatRun(seatRec(true), { verdict: (a) => (a.fb.live ? { clean: true } : noSeat), feedback: (a) => (a.fresh ? { ...posted, live: true } : posted) })).includes('start-try'), false);
+  const seatSpent = seatRun({ ...seatRec(true), bf: { running: null, tries: [...spent, ...[1, 2].map((n) => ({ kind: 'review', try: n, pr: 7, head: 'abc', seat: true }))] } });
+  t('DS-2107 AC2 after two at that head it is the person\'s, saying why', j([types(seatSpent).includes('start-try'), sets(seatSpent)[0].includes(`"why":"${noSeat.why}, still after 2 review tries`), seatSpent.some((a) => a.list === 'waiting')]), j([false, true, true]));
+  t('DS-2107 the record goes with that verdict', sets(clean(seatRec(true)))[0], 'promotion.seat_try=null');
 }
 {
   const out = (fields, answers) => lines(drive(decideEpicPr, epicSnap({ epicPr: { pr: 7, state: 'OPEN', isDraft: false, head: 'abc' }, ...fields }), answers).actions);

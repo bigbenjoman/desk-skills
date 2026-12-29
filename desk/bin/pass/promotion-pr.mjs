@@ -18,13 +18,15 @@
 //   verdict {fb, pr}                    -> the review verdict at its head (review-threads.mjs readVerdict)
 //   ready {pr}                          -> { ok, out } from taking the PR out of draft
 //   unready {pr}                        -> { ok, out } from putting the PR back in draft (gh pr ready --undo)
+//   seat-wait {head}                    -> why a review for its Codex seat could not run now (codex-login.mjs
+//                                          seatWait), or null
 //   start-try {fix}                     start the epic PR's review try in the base worktree
 //   write-ledger {pr, ledger}           -> syncLedger's answer: { ok, action } or { ok: false, why }
 //   read-epics {keys}                   -> { ok, out } from ticket-facts.mjs --epic
 //   epic-line {line}                    a line of the epics report
 import { lastPromotion } from '../batches.mjs';
 import { epicCarry, epicHolders, epicDue, promotionHolds, sliceMerged } from '../batch-state.mjs';
-import { epicAcceptCall, epicFreshCall, epicReviewCall, FIX_TRIES_MAX } from '../base-fix.mjs';
+import { epicAcceptCall, epicFreshCall, epicReviewCall, epicSeatCall, FIX_TRIES_MAX } from '../base-fix.mjs';
 import { ledgerHash } from '../ledger.mjs';
 import { epicUnread } from '../desk-q-eta.mjs';
 import { promotionNote } from '../desk-q-merge-holds.mjs';
@@ -175,6 +177,8 @@ export const epicPending = (s) => !!s.epicOn && !!s.due;
 // comment accepting every gap its review leaves open) or `fresh` (the unblock pass's grant,
 // unblock-tries.mjs) is set, each of which starts one more review try. The
 // record goes once the step no longer finds the tries spent; a PR or review that could not be read keeps it.
+// One whose clean review at its head ran with no Codex seat is recorded as `promotion.seat_try` ({ pr, head,
+// due }) until its verdict is another, `due` once a review there could run: the pass claims a slot by it.
 export function* decideEpicPr(s) {
   if (!epicPending(s)) return;
   const kept = yield* epicPrStep(s);
@@ -197,6 +201,7 @@ function* epicPrStep(s) {
     const fb = yield { type: 'feedback', pr: n };
     if (!fb) { yield out(`epic PR #${n}: its review could not be read; the next pass tries again`); return true; }
     const v = yield { type: 'verdict', fb, pr: n };
+    if (!v?.seat && p.seat_try && !s.dry) yield setBatch('promotion.seat_try=null');
     if (v?.clean) {
       const step = personStep(s, p, yield { type: 'merger' });
       if (step) { yield step.quiet ? out(`epic PR #${n}: stays draft, ${step.why}`) : waiting('step', `EPIC PR: #${n} stays draft: ${step.why}. ${READY_COST} ${link}`); return; }
@@ -210,7 +215,8 @@ function* epicPrStep(s) {
       yield out(`epic PR #${n}: ${why}, so it is out of draft; the merge driver merges it once it is green`);
       return;
     }
-    let c = epicReviewCall(s.bf, { pr: n, head: fb.head }, { alive: s.baseFixLive });
+    let c = v?.seat ? yield* seatReview(s, p, fb.head, v.why) : epicReviewCall(s.bf, { pr: n, head: fb.head }, { alive: s.baseFixLive });
+    if (!c) return false;
     // Out of tries, the person's acceptance of its gaps starts one more (spentReviews), as a try does.
     const spent = c.call === 'stuck';
     if (spent && !s.baseFixLive) {
@@ -227,8 +233,10 @@ function* epicPrStep(s) {
       // read live before the try: a verdict there it did not hold waits for the next pass to read it.
       const live = yield { type: 'feedback', pr: n, fresh: true };
       // A try carrying an acceptance follows the unclean verdict at its head, so only a newer review holds it.
-      // Nor does a clean one that ran with no Codex seat (`v.seat`) hold it: the try reviews that head again.
-      const posted = live && live.head === fb.head && ((!c.fix.accepted && !v?.seat && live.verdict) || (live.review && live.review.id !== fb.review?.id));
+      // Nor does a clean one that ran with no Codex seat hold it, while it is still the verdict there: the try
+      // reviews that head again.
+      const posted = live && live.head === fb.head && ((live.review && live.review.id !== fb.review?.id)
+        || (!c.fix.accepted && live.verdict && !(v?.seat && (yield { type: 'verdict', fb: live, pr: n })?.seat)));
       if (!live || live.head !== fb.head || posted) yield out(`epic PR #${n}: no review try this pass: ${!live ? 'its reviews could not be read live' : posted ? `a review verdict is posted at its head ${String(fb.head).slice(0, 12)}, read live` : 'its head moved since it was read'}; the next pass reads it`);
       else yield { type: 'start-try', fix: c.fix };
     }
@@ -253,7 +261,23 @@ function* epicPrStep(s) {
   else yield out(`epic PR #${n}: out of draft; the merge driver merges it once it is green`);
 }
 
-const READY_COST = 'Marking it ready starts its one full CI run, so mark it ready once the step is done.';
+// The review try owed a draft epic PR whose clean review at `head` ran with no Codex seat, for `why`: base-fix.mjs
+// epicSeatCall's answer, or null where none starts this pass. One waits while a review there would end the same
+// way, and until the pass after it was recorded due, which claims its slot (pass.mjs epicReviewDue).
+function* seatReview(s, p, head, why) {
+  const n = p.pr;
+  const c = epicSeatCall(s.bf, { pr: n, head }, why, { alive: s.baseFixLive });
+  if (c.call !== 'spawn') return c;
+  const wait = yield { type: 'seat-wait', head };
+  const was = p.seat_try?.pr === n && p.seat_try.head === head ? p.seat_try : null;
+  const rec = { pr: n, head, due: !wait };
+  if (!s.dry && was?.due !== rec.due) yield setBatch(`promotion.seat_try=${JSON.stringify(rec)}`);
+  if (!wait && was?.due) return c;
+  yield out(`epic PR #${n}: stays draft: ${why}; ${wait ? `no review try yet: ${wait}` : 'one more review try reviews that head, from the next pass'}`);
+  return null;
+}
+
+const READY_COST ='Marking it ready starts its one full CI run, so mark it ready once the step is done.';
 
 // A draft epic PR out of review tries: recorded as `promotion.review_stuck`, written only when it changes,
 // and put to the person, unless their comment on the PR accepts every gap its review leaves open and no
