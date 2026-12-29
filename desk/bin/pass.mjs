@@ -205,6 +205,7 @@ import {
   ANSWER_HEAD,
   saveAnswer,
 } from './briefing.mjs';
+import { requestUsd } from './cache-report.mjs';
 import { callLogin } from './call-login.mjs';
 import {
   admitRun,
@@ -615,7 +616,7 @@ import {
   reviewModel,
   runAudits,
 } from './levers-audit.mjs';
-import { evaluateDue } from './levers-evaluate.mjs';
+import { evaluationStep } from './levers-evaluate-job.mjs';
 import { runTrips } from './levers-trips.mjs';
 import {
   KEY as LINK_KEY,
@@ -9434,10 +9435,13 @@ if (!DRY) {
   saveUsage();
 }
 if ((auditDue || LOAD_ONE) && !baseKeepsLock) borrowLock?.release();
-// The levers are evaluated once a day across every repo, by the first pass to take its lock: past the
-// soft deadline, by a later one, as the day's evaluation stays due until one records it.
-if (!DRY && !SOFT.defer('the daily levers evaluation: it stays due')) {
-  try { const ev = evaluateDue(); if (ev.line) out.push(ev.line, ...(ev.detail ?? [])); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
+// The levers are evaluated once a day across every repo, in a process the first pass to find it due starts:
+// past the soft deadline, a later one, as the day's evaluation stays due until one records it. How one ended
+// is printed by the first pass after it, a late one included.
+let evaluation = null;
+if (!DRY) {
+  const late = SOFT.defer('the daily levers evaluation: it stays due');
+  try { evaluation = evaluationStep({ start: !late }); out.push(...evaluation.lines); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 const readPr = (n) => {
   if (!(n in prStates)) prStates[n] = FACTS.state(n);
@@ -10346,7 +10350,7 @@ if (!DRY && ledgerOn()) {
 // Each ended worker session's usage line, whatever the ledger lever says (usage-ledger.mjs recordSessions).
 if (!DRY) lines.push(...await recordSessions(STATE, { queue: QUEUE_FILE }));
 // And each ended cloud session's, from its usage hook's ref on origin (usage-ledger.mjs recordCloudUsage).
-if (!DRY) lines.push(...recordCloudUsage(STATE, { queue: QUEUE_FILE, cwd: MAIN }));
+if (!DRY) lines.push(...recordCloudUsage(STATE, { queue: QUEUE_FILE, cwd: MAIN, priceOf: requestUsd, prComments: (n) => keptPr(n, 'comments').comments }));
 {
   const l = DRY ? null : recordLine({ restore: LEDGER_RESTORE, ignored: RECORD.ignored });
   if (l) lines.push(l);
@@ -10489,7 +10493,8 @@ process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : st
   waiting, parked, ...verdictPushes(push), release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
   ...LEFT.leftOver({ left: [SOFT.deferred.length, report.failed.length, gatePending, followPending, previewDbPending, RERUNS.cooling()], said: [...lines.filter((_, i) => i !== tableAt), ...waiting],
-    retries: reconcileFailed.values(), tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
+    retries: reconcileFailed.values(), due: [evaluation?.next], tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
 });
 try { graphReport.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
+try { evaluation?.delivered(); } catch { /* unrecorded: the next pass prints how the evaluation ended again */ }
 wakeForTries(CTX);

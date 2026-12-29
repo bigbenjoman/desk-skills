@@ -5,12 +5,12 @@
 // transcript and its subagents, the payload sealed to the installer's key, the one usage ref a stop
 // pushes, the inert cases (a local session, a remote one without the marker), the hook run as a
 // script, and cloud-env.mjs usageBlock installing it. Scratch directories only.
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { briefMark, briefOf, installerOf, newKey, open, parseUsageRef, runHook, seal, stampOf, totalUsage, transcriptFiles, usageRef, USAGE_REF_ROOT, PAYLOAD_FILE } from '../desk/bin/cloud-usage-hook.mjs';
+import { briefMark, briefOf, installerOf, newKey, open, parseUsageRef, runHook, seal, stampOf, totalUsage, transcriptFiles, usageRef, refusalOf, refusedLine, refusedReason, USAGE_REF_ROOT, PAYLOAD_FILE } from '../desk/bin/cloud-usage-hook.mjs';
 import { cloudFixPrompt, cloudPrompt } from '../desk/bin/cloud-worker.mjs';
 import { usageBlock } from '../desk/bin/cloud-env.mjs';
 
@@ -55,7 +55,7 @@ t('two seals of one payload differ (a fresh key and iv each)', seal(plain, A.pub
 const at = new Date('2026-12-09T10:11:12.345Z');
 t('a stamp sorts by time, to the millisecond', stampOf(at), '20261209101112345');
 const ref = usageRef({ installer: A.installer, branch: BRANCH, stamp: stampOf(at) });
-t('AC1 the ref is refs/desk-usage/<installer>/<branch>/<stamp>', ref, `refs/desk-usage/${A.installer}/${BRANCH}/20261209101112345`);
+t('AC1 the ref is the branch desk-usage/<installer>/<branch>/<stamp>', ref, `refs/heads/desk-usage/${A.installer}/${BRANCH}/20261209101112345`);
 t('the ref parses back', parseUsageRef(ref), { installer: A.installer, branch: BRANCH, stamp: '20261209101112345' });
 t('a branch ref is no usage ref', parseUsageRef(`refs/heads/${BRANCH}`), null);
 
@@ -83,10 +83,21 @@ t('each model\'s tokens by kind add up to its total', Object.fromEntries(Object.
 t('and to the session\'s tokens', ['input', 'output', 'cache_read', 'cache_write'].map((k) => Object.values(total.model_tokens).reduce((s, x) => s + x[k], 0)), ['input', 'output', 'cache_read', 'cache_write'].map((k) => total.tokens[k]));
 t('its requests, subagents, start and end', [total.requests, total.subagents, total.started_at, total.ended_at], [3, 1, '2026-12-09T09:59:00.000Z', '2026-12-09T10:30:00.000Z']);
 
+t('DS-2098 AC2 each request\'s tokens, its cache writes by lifetime, for the pass to price', total.request_tokens, [['claude-opus-x', 10, 0, 20, 100, 7], ['claude-opus-x', 1, 0, 4, 3, 2], ['claude-haiku-y', 50, 0, 0, 0, 6]]);
+const ttls = join(S, 'ttls.jsonl');
+writeFileSync(ttls, [
+  asst('w1', 'm', { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 30, cache_creation: { ephemeral_5m_input_tokens: 10, ephemeral_1h_input_tokens: 20 } }),
+  asst('w2', 'm', { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 30 }, { promptCacheRequested: '5m' }),
+].map((d) => JSON.stringify(d)).join('\n'));
+t('DS-2098 AC2 a write\'s lifetime is the one its usage, or its request, says', totalUsage([ttls]).request_tokens.map((r) => [r[2], r[3]]), [[10, 20], [30, 0]]);
+
 // ---- the hook against an origin ----
 const origin = join(S, 'origin.git');
 const work = join(S, 'work');
 git(S, 'init', '--quiet', '--bare', origin);
+// As claude.ai's git proxy: only branches (and this fixture's tag) are taken.
+const takes = (body) => { writeFileSync(join(origin, 'hooks', 'update'), `#!/bin/sh\n${body}\n`); chmodSync(join(origin, 'hooks', 'update'), 0o755); };
+takes('case "$1" in refs/heads/*|refs/tags/v1) exit 0 ;; esac\nexit 1');
 git(S, 'clone', '--quiet', origin, work);
 git(work, 'checkout', '--quiet', '-b', BRANCH);
 writeFileSync(join(work, 'a.txt'), 'a\n');
@@ -115,11 +126,13 @@ t('AC5 a manual remote session changes no file, object or ref', JSON.stringify(s
 t('a marker naming an installer with no key here: nothing done', runHook({ input, env: remote, keysDir: join(S, 'none') }).skipped, `no key installed for installer ${A.installer}`);
 t('and nothing changed', JSON.stringify(state()) === JSON.stringify(s0), true);
 
+t('DS-2098 the fixture remote refuses a ref that is no branch', spawnSync('git', ['push', '-q', 'origin', 'HEAD:refs/desk-usage/x'], { cwd: work }).status === 0, false);
 const got = runHook({ input, env: remote, keysDir: keys, now: at });
-t('AC1 a desk cloud session\'s stop pushes its usage ref', got, { pushed: ref });
+t('DS-2098 AC1 a desk cloud session\'s stop pushes its usage ref', got, { pushed: ref });
 const after = refsOf();
 t('AC1 one ref is added, and it is the usage ref', after.filter((r) => !before.includes(r)), [ref]);
-t('AC6 no branch or tag on origin changed', after.filter((r) => !r.startsWith(USAGE_REF_ROOT)), before);
+t('DS-2098 AC6 the worker\'s own branch lists alone, by name', git(work, 'ls-remote', '--heads', 'origin', BRANCH).split('\n').map((l) => l.split('\t')[1]), [`refs/heads/${BRANCH}`]);
+t('AC6 no other branch or tag on origin changed', after.filter((r) => !r.startsWith(USAGE_REF_ROOT)), before);
 t('AC6 the branch and tags still point where they did', git(work, 'ls-remote', 'origin', `refs/heads/${BRANCH}`, 'refs/tags/v1').split('\n').map((l) => l.split('\t')[0]), [git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'v1')]);
 t('the working tree and HEAD are untouched', [git(work, 'status', '--porcelain'), git(work, 'rev-parse', '--abbrev-ref', 'HEAD')], ['', BRANCH]);
 git(work, 'fetch', '--quiet', 'origin', ref);
@@ -134,13 +147,32 @@ t('the commit names no one', git(work, 'log', '-1', '--format=%an <%ae> %s', pus
 // The hook as the Stop hook runs it: JSON on stdin, exit 0, whatever happens.
 const run = (env, stdin) => spawnSync(process.execPath, [HOOK], { input: stdin, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: S, ...env } });
 const r1 = run({ ...remote, DESK_USAGE_KEYS: keys }, JSON.stringify(input));
-t('the script pushes a second stamp and exits 0', [r1.status, /desk usage: pushed refs\/desk-usage\//.test(r1.stderr), refsOf().filter((r) => r.startsWith(USAGE_REF_ROOT)).length], [0, true, 2]);
+t('the script pushes a second stamp and exits 0', [r1.status, /desk usage: pushed refs\/heads\/desk-usage\//.test(r1.stderr), refsOf().filter((r) => r.startsWith(USAGE_REF_ROOT)).length], [0, true, 2]);
 const r2 = run({ DESK_USAGE_KEYS: keys }, JSON.stringify(input));
 t('AC5 the script in a local session exits 0 and prints nothing', [r2.status, r2.stdout, r2.stderr], [0, '', '']);
 const r3 = run({ ...remote, DESK_USAGE_KEYS: keys }, 'not json');
 t('a stop it cannot read exits 0, said on stderr', [r3.status, r3.stderr.startsWith('desk usage: not captured')], [0, true]);
 const r4 = run({ ...remote, DESK_USAGE_KEYS: keys }, JSON.stringify({ ...input, cwd: join(S, 'nogit') }));
-t('a push that fails exits 0, said on stderr', [r4.status, r4.stderr.startsWith('desk usage: not captured')], [0, true]);
+t('a push that fails exits 0, said on stderr, and stops no turn', [r4.status, r4.stderr.startsWith('desk usage: not captured'), r4.stdout], [0, true, '']);
+
+// ---- DS-2098 AC5: a push the remote refuses, handed back to the session once ----
+t('DS-2098 AC5 a refusal is its HTTP status or the remote\'s own reason, with no URL', [
+  "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nsend-pack: unexpected disconnect\nfatal: the remote end hung up unexpectedly\nEverything up-to-date",
+  "fatal: unable to access 'http://u:tok@127.0.0.1:9/git/acme/widgets/': The requested URL returned error: 403",
+  ' ! [remote rejected] abc -> desk-usage/x (pre-receive hook declined)\nerror: failed to push some refs to \'u\'',
+  'ERROR: Permission to acme/widgets.git denied to someone.',
+].map(refusalOf), ['HTTP 403', 'HTTP 403', 'pre-receive hook declined', 'permission denied']);
+t('DS-2098 AC5 a push that never reached the remote is no refusal', ['fatal: unable to access \'https://x/\': Could not resolve host: x', 'spawnSync git ETIMEDOUT', '', undefined].map(refusalOf), [null, null, null, null]);
+takes('exit 1');
+const stopped = (extra = {}) => { const r = run({ ...remote, DESK_USAGE_KEYS: keys }, JSON.stringify({ ...input, ...extra })); return { status: r.status, err: r.stderr, out: r.stdout ? JSON.parse(r.stdout) : null }; };
+const no = stopped();
+const line = refusedLine(A.installer, 'hook declined');
+t('DS-2098 AC5 the refused stop exits 0 and is blocked with the line to post on the PR', [no.status, no.out?.decision, no.out?.reason.split('\n').includes(line), no.err.includes('refused the push (hook declined)')], [0, 'block', true, true]);
+t('DS-2098 AC5 the line posted as told reads back as the reason, for its own installer alone', [refusedReason(line, A.installer), refusedReason(`${line}\n`, A.installer), refusedReason(line, B.installer), refusedReason(`see ${line}`, A.installer), refusedReason(`${line} [x](http://y)`, A.installer)], ['hook declined', 'hook declined', null, null, null]);
+t('DS-2098 AC5 a footer below the line, as a session\'s harness may add, is ignored', [refusedReason(`${line}\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_`, A.installer), refusedReason(`${line}\r\n\r\nfooter`, A.installer), refusedReason(`footer\n${line}`, A.installer)], ['hook declined', 'hook declined', null]);
+t('DS-2098 AC5 the stop that follows it is not blocked again', stopped({ stop_hook_active: true }).out, null);
+writeFileSync(tpath, `${readFileSync(tpath, 'utf8')}${JSON.stringify(user(`Stop hook feedback:\n${no.out.reason}`, { isMeta: true }))}\n`);
+t('DS-2098 AC5 nor is any later stop of that session', stopped().out, null);
 
 // ---- cloud-env.mjs usageBlock: the setup script's part ----
 const opt = join(S, 'opt');

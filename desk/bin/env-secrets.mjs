@@ -161,6 +161,13 @@ function cutFiller(text) {
 const VARIETY_MIN = 6;
 const WORDS = /^(?:[a-z]{1,12}(?:[-_][a-z]{1,12}){2,}|[A-Z]{1,12}(?:[-_][A-Z]{1,12}){2,})$/;
 const placeholder = (b) => WORDS.test(b) || new Set(cutFiller(b).match(/[A-Za-z0-9]/g)).size < VARIETY_MIN;
+// A body typed out to a key's length: its letters and digits end in one character 12 times or more
+// (`51Hq…000000000000000`), whatever comes before. Not where a `-` or `_` goes on, as a Slack token's ids do.
+const PADDED = /^[A-Za-z0-9]*([A-Za-z0-9])\1{11}(?![A-Za-z0-9_-])/;
+// The bodies of example secrets a provider's public documentation prints, each no one's key: Svix's
+// (docs.svix.com/receiving/verifying-payloads, `how` and `how-manual`).
+const PUBLISHED = new Map([['whsec_', ['MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw', '5WbX5kEWLlfzsGNjH64I8lOOqUB6e8FH', 'plJ3nmyCDGBKInavdOK15jsl']]]);
+const published = (prefix, tail) => !!PUBLISHED.get(prefix)?.includes(/^[A-Za-z0-9+=_-]*/.exec(tail)[0]);
 // The longest part of a body between dots or slashes: the secret, past a webhook's ids or a Doppler
 // token's config.
 const secretPart = (b) => b.split(/[./]/).reduce((a, p) => (p.length > a.length ? p : a), '');
@@ -181,7 +188,8 @@ function strictWords(text) { return text.split(WORD_SEP).flatMap((w) => tails(w)
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
 // Strict (free text) measures only what follows the prefix: a provider's own body (KEY_BODY), else a
 // key's shape, never an `sk-` fixture (skFixture), and never a placeholder: its filler is cut first
-// (cutFiller; not in a webhook URL, whose ids are plain digits) and what is left judged (placeholder).
+// (cutFiller; not in a webhook URL, whose ids are plain digits) and what is left judged (placeholder),
+// nor a body padded out with one character (PADDED) or printed in a provider's documentation (PUBLISHED).
 // -> the key's prefix, or null.
 function keyWord(w, strict = false) {
   const whole = WHOLE_VALUE.find(([r]) => r.test(w));
@@ -189,6 +197,7 @@ function keyWord(w, strict = false) {
   const p = SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
   if (!p) return null;
   const tail = w.slice(p[0].length);
+  if (strict && (PADDED.test(tail) || published(p[0], tail))) return null;
   const rest = strict && !WEBHOOK.test(w) ? cutFiller(tail) : tail;
   if (strict && KEY_BODY.has(p[0])) {
     const own = KEY_BODY.get(p[0]).exec(rest);
