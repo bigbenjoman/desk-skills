@@ -3,12 +3,12 @@
 //
 // A command starts Jest or `turbo run` (or `turbo <task>`, its short form) when its own words do, after
 // an `env`, VAR=value words, a `mise exec … --` prefix, a one-off runner (npx, bunx, pnpm exec) or, for
-// turbo, a package manager running its binary (`pnpm turbo run test`) or any other command running it
-// (`dotenv -- turbo run test`, wrappedAt), or when it runs a package.json script one level deep
-// (`bun|npm|pnpm|yarn run <script>`, `npm|pnpm|yarn test`, or the script's bare name, which npm does
-// not take) whose own command does. Jest's bound is --maxWorkers, turbo's --concurrency; a command or
-// script that already sets it is left alone. A command's own flags end at
-// its first `--`, so the bound goes in before it and a flag after it is not the tool's. A script is
+// turbo, a package manager running its binary (`pnpm turbo run test`), or when it runs a package.json
+// script (`bun|npm|pnpm|yarn run <script>`, `npm|pnpm|yarn test`, or the script's bare name, which npm
+// does not take) whose own command does. A turbo run is also found behind a wrapper (`dotenv -- pnpm
+// turbo test`, wrapAt) and through scripts that run other scripts (follow); Jest is not. Jest's bound is
+// --maxWorkers, turbo's --concurrency; a command or script that already sets it is left alone. A
+// command's own flags end at its first `--`, so the bound goes in before it and a flag after it is not the tool's. A script is
 // added to only when it is one simple command with no `--`, as a script runner appends the flag to its
 // end; npm takes it after a `--`, and keeps the flags before that `--` for itself. Yarn 1 drops the
 // first `--` of any command where later yarns pass it on, so which one the repo uses (yarnOf) decides
@@ -60,22 +60,34 @@ const pkgOf = ({ cwd = process.cwd(), scripts = null } = {}) => ({ scripts: scri
 const TURBO = /^turbo(?:@.+)?$/;
 // The package managers' and one-off runners' own flags that take their value as the next word.
 export const PM_VALUE = new Set(['--filter', '--filter-prod', '-F', '-C', '--dir', '--cwd', '--package', '-p', '--workspace']);
-// The index in `w` of the turbo binary a package manager or one-off runner runs, past its own flags and
-// its exec word, or -1. bun and yarn also run a binary through `run`, where `pkg` (pkgOf's) has no
-// script of that name; npm runs one only through exec.
-function turboAt(w, pkg) {
+// The binary a package manager or one-off runner runs, past its own flags and its exec word:
+// { i: its index in `w`, exec: whether an exec word or a runner names it as one, sure: whether no flag or
+// workspace name came before it }, or null. bun and yarn also run a binary through `run`, where `pkg`
+// (pkgOf's) has no script of that name; npm runs one only through exec.
+function binOf(w, pkg) {
   const pm = basename(w[0] ?? '');
   const npm = pm === 'npm';
-  if (!PMS.has(pm) && !RUNNERS.has(pm)) return -1;
+  let exec = RUNNERS.has(pm);
+  if (!PMS.has(pm) && !exec) return null;
   const skipFlags = (i) => { while (w[i]?.startsWith('-') && w[i] !== '--') i += PM_VALUE.has(w[i]) || (npm && w[i] === '-w') ? 2 : 1; return i; };
   let i = skipFlags(1);
-  if (pm === 'yarn' && w[i] === 'workspace') i = skipFlags(i + 2);
-  if (PMS.has(pm)) {
-    const runs = ['bun', 'yarn'].includes(pm) && pkg && pkg.scripts.turbo === undefined;
-    if (['exec', 'x', 'dlx'].includes(w[i]) || (runs && w[i] === 'run')) i = skipFlags(i + 1);
-    else if (npm) return -1;
+  const sure = i === 1;
+  const workspace = pm === 'yarn' && w[i] === 'workspace';
+  if (workspace) i = skipFlags(i + 2);
+  if (!exec) {
+    if (['exec', 'x', 'dlx'].includes(w[i])) { i = skipFlags(i + 1); exec = true; }
+    else if (npm) return null;
+    else if (w[i] === 'run' && ['bun', 'yarn'].includes(pm) && pkg) {
+      const j = skipFlags(i + 1);
+      if (pkg.scripts[basename(w[j] ?? '')] === undefined) i = j;
+    }
   }
   if (w[i] === '--') i++;
+  return { i, exec, sure: sure && !workspace };
+}
+// The index in `w` of the turbo binary a package manager or one-off runner runs (binOf), or -1.
+function turboAt(w, pkg) {
+  const i = binOf(w, pkg)?.i ?? -1;
   return TURBO.test(basename(w[i] ?? '')) ? i : -1;
 }
 
@@ -108,15 +120,82 @@ function pastTurboFlags(w, i) {
   return i;
 }
 
-// The index in `ws` of a turbo that a command this does not know runs (`dotenv -e .env -- turbo run
-// test`), or -1: one after a `--`, or one followed by `run`. A package script's own words, a flag's value
-// and what follows another command on the line are not one. bun and yarn `run` a binary too, where `pkg`
-// has no script of that name.
-function wrappedAt(ws, pkg) {
-  const s = scriptOf(ws, pkg ?? { scripts: {} });
-  if (s && !(pkg && ['bun', 'yarn'].includes(s.pm) && s.script !== 'test' && pkg.scripts[s.script] === undefined)) return -1;
-  const i = ws.findIndex((x, k) => k > 0 && TURBO.test(basename(x)) && (ws[k - 1] === '--' || (!ws[k - 1].startsWith('-') && ws[pastTurboFlags(ws, k + 1)] === 'run')));
-  return ws.slice(0, Math.max(i, 0)).some((x) => COMPOUND.test(x)) ? -1 : i;
+// Commands that only run the one named after them, with their flags that take the next word as a value.
+const WRAPPERS = new Map(Object.entries({
+  dotenv: ['-e', '-v', '-c', '-f'], 'dotenv-cli': ['-e', '-v', '-c', '-f'],
+  dotenvx: ['-e', '-f', '-fv', '-fk', '--env', '--env-file', '--env-vault-file', '--env-keys-file'],
+  'env-cmd': ['-e', '-f', '-r', '--environments', '--file', '--rc-file'],
+  caffeinate: ['-t', '-w'], ionice: ['-c', '-n', '--class', '--classdata'], nice: ['-n', '--adjustment'], nohup: [],
+  stdbuf: ['-i', '-o', '-e'], time: ['-f', '-o'], timeout: ['-k', '-s', '--kill-after', '--signal'], gtimeout: ['-k', '-s', '--kill-after', '--signal'],
+  'xvfb-run': ['-e', '-f', '-n', '-p', '-s', '-w', '--auth-file', '--error-file', '--server-args', '--server-num', '--wait'],
+}));
+// Commands whose later words are their own (a test filter, a task's arguments), never a command they run.
+const TAKES_WORDS = new Set(['ava', 'craco', 'cypress', 'jest', 'lerna', 'mocha', 'nx', 'playwright', 'pytest', 'react-scripts', 'tap', 'turbo', 'vitest']);
+const plainName = (x) => basename(x).replace(/(?:@.+|\.[cm]?js)$/, '');
+// A package manager's words that are not a binary: they run scripts.
+const RUNS_SCRIPTS = new Set(['m', 'multi', 'recursive', 'run', 'run-script', 'start', 't', 'test', 'tst', 'workspace', 'workspaces']);
+
+// Where the command a wrapper runs starts in `ws`: { at, loose } or null where `ws` is no wrapper. It is
+// the words after the wrapper's `--` (`dotenv -e .env -- pnpm turbo test`), those after a known wrapper's
+// own flags, or, for any other command, from the first package manager, one-off runner or
+// `turbo … run` that is not a flag's value. A package script, and what a package manager runs in a
+// package it picks by name, is no wrapper unless WRAPPERS names it. `loose` is whether a `--` in that
+// command may not arrive, as the wrapper, npm or yarn 1 may take it.
+function wrapAt(ws, pkg) {
+  const w = pastSetup(ws);
+  const pm = basename(w[0] ?? '');
+  const managed = PMS.has(pm) || RUNNERS.has(pm);
+  const bin = managed ? binOf(w, pkg) : { i: 0, exec: true, sure: true };
+  if (!bin || !w[bin.i]) return null;
+  const { i, exec, sure } = bin;
+  const name = plainName(w[i]);
+  if (!exec && (RUNS_SCRIPTS.has(name) || PM_COMMANDS.has(name) || pkg.scripts[w[i]] !== undefined || (!sure && !WRAPPERS.has(name)))) return null;
+  const dash = w.indexOf('--', i + 1);
+  const end = dash < 0 ? w.length : dash;
+  const values = WRAPPERS.get(name);
+  let k;
+  if (values) {
+    const skipFlags = (j) => { while (j < end && (w[j].startsWith('-') || ASSIGN.test(w[j]))) j += values.includes(w[j]) ? 2 : 1; return j; };
+    k = skipFlags(i + 1);
+    // dotenvx's `run`, or timeout's duration.
+    if (/^(?:run|\d[\d.]*[smhd]?)$/.test(w[k] ?? '')) k = skipFlags(k + 1);
+  } else {
+    const starts = (x, n) => PMS.has(basename(x)) || RUNNERS.has(basename(x)) || (TURBO.test(basename(x)) && w[pastTurboFlags(w, n + 1)] === 'run');
+    k = w.findIndex((x, n) => n < end && (n === i ? managed : n > i && !w[n - 1].startsWith('-')) && starts(x, n));
+  }
+  let loose = true;
+  if (k < 0 || k >= end) {
+    if (dash < 0) return null;
+    k = dash + 1;
+    const takes = pm === 'npm' || (pm === 'yarn' && pkg.yarn !== 2);
+    loose = takes && (w.includes('workspace') || !w.slice(0, i).includes('--'));
+  }
+  if (!w[k] || w.slice(0, k).some((x) => COMPOUND.test(x)) || w.slice(i, k).some((x, n) => TAKES_WORDS.has(plainName(x)) && !(n && w[i + n - 1].startsWith('-')))) return null;
+  return { at: ws.length - w.length + k, loose };
+}
+
+// The command `ws` comes to, past every wrapper (wrapAt) and package script, each script's own words
+// followed by those it is passed: { ws, lost, drops }. `lost` is whether npm keeps words added to the end
+// of `ws` for itself, `drops` whether a `--` among them may not arrive. A compound command is followed no
+// further, unless `last`, which follows the last command of each script, the one added words reach.
+function follow(ws, pkg, last = false, seen = []) {
+  const end = { ws, lost: false, drops: false };
+  if ((!last && ws.some((x) => COMPOUND.test(x))) || toolOf(ws, pkg)) return end;
+  const wrap = wrapAt(ws, pkg);
+  if (wrap) {
+    const r = follow(ws.slice(wrap.at), pkg, last, seen);
+    return { ...r, drops: r.drops || wrap.loose };
+  }
+  const s = scriptOf(ws, pkg);
+  const body = pkg.scripts[s?.script];
+  if (typeof body !== 'string' || seen.includes(s.script)) return end;
+  const dash = s.extra.indexOf('--');
+  const npm = s.pm === 'npm';
+  let passed = s.extra;
+  if (npm) passed = dash < 0 ? [] : s.extra.slice(dash + 1);
+  else if (s.pm === 'yarn' && pkg.yarn === 1 && dash >= 0) passed = s.extra.filter((_, n) => n !== dash);
+  const r = follow([...words(last ? lastOf(body) : body), ...passed], pkg, last, [...seen, s.script]);
+  return { ws: r.ws, lost: r.lost || (npm && dash < 0), drops: r.drops || (s.pm === 'yarn' && (pkg.yarn === null || (pkg.yarn === 1 && dash < 0))) };
 }
 
 // The tool a command's own words start: { tool: 'jest' | 'turbo', args, from, start, at, loose } or null.
@@ -124,30 +203,23 @@ function wrappedAt(ws, pkg) {
 // its words begin at, and `at` the one its bound goes in at (its first `--`, else the end). `loose` says
 // what becomes of a turbo's own `--`: 'npm' (through exec) or 'yarn' (yarn 1) where that package manager
 // takes the first one and the flags before it for itself, having no `--` of its own yet; '?' where it
-// may not arrive (a yarn of no known version, yarn 1's `workspace`, which drops two, or a wrapper that
-// may read it); else null.
+// may not arrive (a yarn of no known version, or yarn 1's `workspace`, which drops two); else null.
 function toolOf(ws, pkg) {
-  let w = pastFlags(ws, pkg);
+  const w = pastFlags(ws, pkg);
   const at = (start) => { const i = ws.indexOf('--', start); return i < 0 ? ws.length : i; };
   if (basename(w[0] ?? '') === 'jest') { const from = ws.length - w.length; return { tool: 'jest', args: w.slice(1), from, start: from + 1, at: at(from + 1), loose: null }; }
-  const direct = TURBO.test(basename(w[0] ?? ''));
-  if (!direct) {
-    const k = wrappedAt(ws, pkg);
-    if (k < 0) return null;
-    w = ws.slice(k);
-  }
+  if (!TURBO.test(basename(w[0] ?? ''))) return null;
   const from = ws.length - w.length;
   const before = ws.slice(0, from).map((x) => basename(x));
   const pm = ['npm', 'yarn'].find((x) => before.includes(x));
   const dashes = pm ? before.slice(before.indexOf(pm)).filter((x) => x === '--').length : 0;
   // `yarn turbo -- <words>`, `npm exec turbo -- <words>`: the `--` is the package manager's.
-  const first = direct && pm && !dashes && w[1] === '--' ? 2 : 1;
+  const first = pm && !dashes && w[1] === '--' ? 2 : 1;
   const i = pastTurboFlags(w, first);
   if (!w[i] || w[i] === '--' || TURBO_COMMANDS.has(w[i])) return null;
   const keeps = !pm || (pm === 'yarn' && pkg?.yarn === 2);
   let loose = null;
-  if (!direct) loose = ws[from - 1] === '--' && (keeps || dashes > 1) ? null : '?';
-  else if (!keeps && pm === 'yarn' && before.includes('workspace')) loose = '?';
+  if (!keeps && pm === 'yarn' && before.includes('workspace')) loose = '?';
   else if (!keeps && !dashes && first === 1) loose = pm === 'npm' ? 'npm' : pkg?.yarn === 1 ? 'yarn' : '?';
   return { tool: 'turbo', args: [...w.slice(first, i), ...w.slice(w[i] === 'run' ? i + 1 : i)], from, start: from + first, at: at(from + first), loose };
 }
@@ -160,8 +232,8 @@ function dashedFor(ws, pkg) {
   let i = t?.loose === 'npm' ? t.from : t?.loose === 'yarn' ? t.from + 1 : -1;
   const s = t ? null : scriptOf(ws, pkg);
   if (s?.pm === 'yarn' && s.extra.length && !s.extra.includes('--') && pkg.yarn === 1) {
-    const body = pkg.scripts[s.script] ?? '';
-    if (!COMPOUND.test(body) && toolOf(words(body), pkg)?.tool === 'turbo') i = ws.length - s.extra.length;
+    const body = follow(words(pkg.scripts[s.script]), pkg).ws;
+    if (!body.some((x) => COMPOUND.test(x)) && toolOf(body, pkg)?.tool === 'turbo') i = ws.length - s.extra.length;
   }
   if (i < 0) return null;
   const d = ws.indexOf('--', i);
@@ -219,6 +291,8 @@ export function filtered(pkgs, filters) {
 }
 
 const LAUNCHERS = /^(?:node|sh|bash|zsh|dash|turbo|nx|lerna|env|cross-env|mise)$/;
+// A package whose scripts are not known.
+const NO_PKG = { scripts: {}, root: false, yarn: null };
 // How a package.json script's command starts Jest or Vitest: 'jest' or 'vitest' (one simple command with
 // no cap and no `--`, so a flag appended to it reaches the runner), 'capped' (one that sets its own),
 // 'none' (it starts no Jest, nor a Vitest a flag can be appended to) or 'unknown' (it may start Jest,
@@ -228,7 +302,7 @@ export function classify(body) {
   if (basename(v[0] ?? '') === 'vitest' && !v.includes('--')) return v.some((a) => FLAG.vitest.test(a)) ? 'capped' : 'vitest';
   const t = COMPOUND.test(body) ? null : toolOf(words(body));
   if (t?.tool === 'jest') return flagsOf(t.args).some((a) => FLAG.jest.test(a)) ? 'capped' : t.args.includes('--') ? 'unknown' : 'jest';
-  if (MENTIONS_JEST.test(body) || t) return 'unknown';
+  if (MENTIONS_JEST.test(body) || t || toolOf(follow(words(body), NO_PKG).ws, NO_PKG)) return 'unknown';
   const opaque = body.split(/&&|\|\||[;|]/).some((part) => {
     const w = pastFlags(words(part));
     const first = basename(w[0] ?? '');
@@ -276,27 +350,35 @@ function scriptState(ws, opts) {
 // turbo run), `dashed` whether the command has a `--` already, `at` where the bound goes in (a script's:
 // the end), `passed` how many words reach the script, and `tests` for a turbo run what its tasks start
 // (turboTests' states). `args` are the tool's own words (for a script, its flags and those passed to it).
-export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = null } = {}) {
+// Behind a wrapper, or a script that runs another, only a turbo run is given. The `drops` option says
+// something outside `ws` may drop its `--`.
+export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = null, drops: outer = false } = {}) {
   const after = (xs) => (xs.includes('--') ? xs.slice(xs.indexOf('--') + 1) : []);
   const testsOf = (args, extra = []) => ([...after(args), ...extra].some((a) => FLAG.jest.test(a) || FLAG.vitest.test(a)) ? 'capped' : turboTests(args, { cwd, workspaces }));
   const pkg = pkgOf({ cwd, scripts });
   const own = toolOf(ws, pkg);
   if (own) {
-    return { tool: own.tool, via: null, drops: own.loose === '?', simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), takes: false,
+    return { tool: own.tool, via: null, drops: outer || own.loose === '?', simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), takes: false,
       dashed: own.args.includes('--'), at: own.at, passed: 0, tests: own.tool === 'turbo' ? testsOf(own.args) : null, args: own.args };
+  }
+  const wrap = wrapAt(ws, pkg);
+  if (wrap) {
+    const a = analyse(ws.slice(wrap.at), { cwd, scripts, workspaces, drops: outer || wrap.loose });
+    return a?.tool === 'turbo' ? { ...a, at: a.at + wrap.at } : null;
   }
   const s = scriptOf(ws, pkg);
   if (!s) return null;
   const body = pkg.scripts[s.script];
   if (typeof body !== 'string') return null;
-  const t = toolOf(words(body), pkg);
-  if (!t) return null;
+  const end = follow(words(body), pkg, false, [s.script]);
+  const t = toolOf(end.ws, pkg);
+  if (!t || (t.tool !== 'turbo' && !toolOf(words(body), pkg))) return null;
   const takes = s.pm === 'npm' || (s.pm === 'yarn' && t.tool === 'turbo' && pkg.yarn === 1);
   const dashed = s.extra.includes('--');
   // What reaches the script: npm keeps the words before its `--`; another runner passes them all on.
   const passed = takes && dashed ? after(s.extra) : s.pm === 'npm' ? [] : s.extra;
-  const simple = !COMPOUND.test(body) && t.loose !== 'npm' && !t.args.includes('--') && !passed.includes('--') && (takes || !dashed);
-  const drops = ['yarn', '?'].includes(t.loose) || (s.pm === 'yarn' && pkg.yarn === null);
+  const simple = !end.lost && !end.ws.some((x) => COMPOUND.test(x)) && t.loose !== 'npm' && !t.args.includes('--') && !passed.includes('--') && (takes || !dashed);
+  const drops = outer || end.drops || ['yarn', '?'].includes(t.loose) || (s.pm === 'yarn' && pkg.yarn === null);
   return { tool: t.tool, via: s.script, drops, simple, has: [...t.args, ...passed].some((a) => FLAG[t.tool].test(a)), takes, dashed, at: ws.length,
     passed: passed.length, tests: t.tool === 'turbo' ? testsOf(t.args, after(passed)) : null, args: [...flagsOf(t.args), ...flagsOf(passed)] };
 }
@@ -304,12 +386,7 @@ export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = 
 // The last command of a line, the one that words added to the line's end reach.
 const lastOf = (s) => s.split(/&&|\|\||[;|]/).pop();
 // The tool (toolOf's) that words added to the end of `ws` reach: its own, or the last its script starts.
-function lastTool(ws, pkg) {
-  const own = toolOf(ws, pkg);
-  if (own) return own;
-  const body = pkg.scripts[scriptOf(ws, pkg)?.script];
-  return typeof body === 'string' ? toolOf(words(lastOf(body)), pkg) : null;
-}
+const lastTool = (ws, pkg) => toolOf(follow(ws, pkg, true).ws, pkg);
 
 // Whether a flag added to the command line `cmd`, run in `cwd`, is given to a turbo run, which `cmd`
 // starts last, itself or through its package script.
@@ -318,27 +395,32 @@ export function startsTurbo(cmd, cwd) {
   return lastTool(unwrap(ws)?.inner ?? ws, pkgOf({ cwd }))?.tool === 'turbo';
 }
 
-// The --maxWorkers flags among the words a turbo run reads itself: { cut: the indexes in `ws` of each
-// and its value, cap: the last one's value, a whole number or a percentage, or null }.
+// The --maxWorkers flags among the words a turbo run reads itself, or that npm would keep on the way to
+// it: { cut: the indexes in `ws` of each and its value, cap: the last one's value, a whole number or a
+// percentage, or null }. Each is tagged with its index and followed (follow) to where it arrives, so one
+// that lands after turbo's own `--`, for its tasks, stays, and so does a wrapper's own.
 function strayCap(ws, pkg) {
   const cut = new Set();
   let cap = null;
-  const t = lastTool(ws, pkg);
-  if (t?.tool !== 'turbo') return { cut, cap };
-  let [from, to] = [t.start, t.at];
-  if (!toolOf(ws, pkg)) {
-    // Words added to a script whose turbo run has its own `--` go to its tasks, so they stay.
-    if (t.args.includes('--')) return { cut, cap };
-    const { pm, extra } = scriptOf(ws, pkg);
-    const passed = (pm === 'npm' || (pm === 'yarn' && pkg.yarn === 1)) && extra.includes('--') ? extra.slice(extra.indexOf('--') + 1) : extra;
-    from = ws.length - extra.length;
-    to = passed.includes('--') ? ws.length - passed.length + passed.indexOf('--') : ws.length;
+  const wrap = toolOf(ws, pkg) ? null : wrapAt(ws, pkg);
+  if (wrap) {
+    const r = strayCap(ws.slice(wrap.at), pkg);
+    return { cut: new Set([...r.cut].map((i) => i + wrap.at)), cap: r.cap };
   }
-  for (let i = from; i < to; i++) {
-    if (!FLAG.vitest.test(ws[i])) continue;
+  const tagged = ws.map((x, i) => (FLAG.vitest.test(x) ? `${x}\0${i}` : x));
+  const end = follow(tagged, pkg, true).ws;
+  const t = toolOf(end, pkg);
+  if (t?.tool !== 'turbo') return { cut, cap };
+  // A package manager that takes turbo's first `--` leaves the words up to the next one to turbo.
+  const next = ['npm', 'yarn'].includes(t.loose) ? end.indexOf('--', t.at + 1) : t.at;
+  const to = next < 0 ? end.length : next;
+  for (let i = 0; i < ws.length; i++) {
+    if (tagged[i] === ws[i]) continue;
+    const p = end.indexOf(tagged[i]);
+    if (p >= 0 && (p < t.start || p >= to)) continue;
     cut.add(i);
     let v = ws[i].split('=')[1];
-    if (v == null && i + 1 < to && /^\d+%?$/.test(ws[i + 1])) { v = ws[++i]; cut.add(i); }
+    if (v == null && /^\d+%?$/.test(ws[i + 1] ?? '')) { v = ws[++i]; cut.add(i); }
     if (/^[1-9]\d*%?$/.test(v ?? '')) cap = v.endsWith('%') ? v : Number(v);
   }
   return { cut, cap };
@@ -367,7 +449,8 @@ export const flagFor = (tool, n) => (tool === 'jest' ? `--maxWorkers=${n}` : `--
 // bun consume a leading one. Where Jest may run and its cap cannot be passed, `env` asks for
 // JEST_WORKER_CAP, with `why` saying what stopped the flag. A --maxWorkers among turbo's own words is
 // taken out first (`dropped`, as given), its value standing in for `limits.jest`. A turbo run that npm
-// or yarn 1 starts is given a `--` of the package manager's (dashedFor), or it would keep the bounds.
+// or yarn 1 starts is given a `--` of the package manager's (dashedFor), or it would keep the bounds. One
+// behind a wrapper is bounded as the command it is there.
 // -> { words, added: [{ tool, flag, via }], env: null | { JEST_WORKER_CAP }, why, dropped: null | string },
 // an added `tool` being 'jest', 'turbo', or under a turbo run turboTests' 'jest', 'vitest' or 'both'.
 export function bound(ws, limits, opts = {}) {
@@ -379,6 +462,11 @@ export function bound(ws, limits, opts = {}) {
   }
   const own = w?.inner ?? ws;
   const pkg = pkgOf(opts);
+  const wrap = w || toolOf(ws, pkg) ? null : wrapAt(ws, pkg);
+  if (wrap && lastTool(ws, pkg)?.tool === 'turbo') {
+    const r = bound(ws.slice(wrap.at), limits, { ...opts, drops: opts.drops || wrap.loose });
+    return { ...r, words: [...ws.slice(0, wrap.at), ...r.words] };
+  }
   const dashed = w ? null : dashedFor(ws, pkg);
   if (dashed) return bound(dashed, limits, opts);
   const { cut, cap: given } = w && COMPOUND.test(ws[2]) ? { cut: new Set() } : strayCap(own, pkg);
