@@ -179,12 +179,16 @@ export const BOOSTED = Object.freeze({
 });
 
 // ---- how good a forecast was -----------------------------------------------------------------------
-// The gap between the chance given and the share accepted, over BINS equal bands of chance, weighted by their tickets.
-const calibration = (pairs) => sum([...Map.groupBy(pairs, ([p]) => Math.min(BINS - 1, Math.floor(p * BINS))).values()].map((b) => Math.abs(sum(b.map(([p, y]) => p - y))))) / pairs.length;
+// The gap between the chance given and the share accepted, over each route's BINS equal bands of chance, weighted by their
+// tickets. Each route has its own, so one told too high never cancels one told too low.
+const calibration = (its) => sum([...Map.groupBy(its, ({ r, f }) => `${r.route} ${Math.min(BINS - 1, Math.floor(f.chance * BINS))}`).values()]
+  .map((band) => Math.abs(sum(band.map(({ r, f }) => f.chance - Number(r.accepted)))))) / its.length;
+// A difference smaller than this is rounding, not an error.
+const ROUNDING = 1e-9;
 const forecastsOf = (rows, forecast) => rows.map((r) => ({ r, f: forecast(r, r.route) }));
 // Lower is better in every one of these.
 const ERRORS = Object.freeze({
-  calibration: (its) => calibration(its.map(({ r, f }) => [f.chance, Number(r.accepted)])),
+  calibration,
   brier: (its) => mean(its.map(({ r, f }) => (f.chance - Number(r.accepted)) ** 2)),
   hours: (its) => mean(its.map(({ r, f }) => Math.abs(f.elapsed_ms - r.elapsed_ms) / HOUR_MS)),
   usd: (its) => mean(its.map(({ r, f }) => Math.abs(f.usd - r.usd))),
@@ -246,8 +250,8 @@ function keepWhy(holdouts, drift, t) {
     const { errors, throughput: tp } = holdouts[h];
     for (const [k, v] of Object.entries(drift[h])) if (v > t.psi_max) why.push(`drift: ${k} in the ${h} holdout moved by ${v.toFixed(3)}, above ${t.psi_max}`);
     if (errors.calibration.predictor > t.calibration_max) why.push(`calibration lost: off by ${errors.calibration.predictor.toFixed(3)} on the ${h} holdout, above ${t.calibration_max}`);
-    if (!(errors.calibration.interval[1] < 0)) why.push(`no measured gain: its calibration error on the ${h} holdout is not lower by the whole interval`);
-    for (const k of Object.keys(errors)) if (errors[k].interval[0] > 0) why.push(`no measured gain: its ${LABEL[k]} on the ${h} holdout is worse by the whole interval`);
+    if (!(errors.calibration.interval[1] < -ROUNDING)) why.push(`no measured gain: its calibration error on the ${h} holdout is not lower by the whole interval`);
+    for (const k of Object.keys(errors)) if (errors[k].interval[0] > ROUNDING) why.push(`no measured gain: its ${LABEL[k]} on the ${h} holdout is worse by the whole interval`);
     if (tp.interval === null) why.push(`no measured gain: verified throughput on the ${h} holdout cannot be compared, too few tickets ran on the routes picked`);
     else if (tp.interval[0] < t.throughput_min_ratio) why.push(`no measured gain: verified throughput on the ${h} holdout may be only ${tp.interval[0].toFixed(3)} times the simple estimates', below ${t.throughput_min_ratio}`);
   }

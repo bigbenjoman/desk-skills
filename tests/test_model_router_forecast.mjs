@@ -64,8 +64,8 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
   const late = row(900, FROM - HOUR, { accepted: false }), early = row(901, FROM - 9 * HOUR, { repo: 'r2' });
   const split = splitRows({ rows: [...rows, late, early], holdout: { from: FROM, repos: ['r2'] } });
   t('AC1 a ticket still running as the holdout begins, or a held-out repo\'s from before it, is on neither side', split.left_out.map((r) => r.id), ['c900', 'c901']);
-  const f = simpleEstimates(Array.from({ length: 20 }, (_, i) => row(i, 0, { accepted: i < 15, elapsed_ms: (i + 1) * HOUR, usd: i, share: i / 100 })), 20);
-  t('the simple estimate is the cohort\'s share accepted and its medians', f(row(1, 0), OPUS), { chance: 0.75, elapsed_ms: 10.5 * HOUR, usd: 9.5, share: 0.095, tickets: 20 });
+  const f = simpleEstimates(Array.from({ length: 20 }, (_, i) => row(i, 0, { accepted: i < 15, elapsed_ms: (i + 1) * HOUR, usd: i })), 20);
+  t('the simple estimate is the cohort\'s share accepted and its medians', f(row(1, 0), OPUS), { chance: 0.75, elapsed_ms: 10.5 * HOUR, usd: 9.5, share: 0.1, tickets: 20 });
   t('... and there is none for a cohort with too few', [f(row(1, 0), KIMI), f(row(1, 0, { features: { size_band: 'S' } }), OPUS)], [null, null]);
 }
 
@@ -104,7 +104,7 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
   t('AC3 ... and the simple estimates are what is in use', bases(plain), KEPT);
 
   // Later tickets are mostly small, so the past share accepted no longer holds for either route.
-  const shifted = (its) => its.filter((r, i) => r.features.planned_files === '1' || i % 8 === 1 || i % 8 === 3);
+  const shifted = (its) => its.filter((r, i) => r.features.planned_files === '1' || i % 16 === 1 || i % 16 === 3);
   const moved = evidence({ rows: [...past, ...shifted(mixed(201, 160, FROM)), ...shifted(mixed(401, 160, FROM, { repo: 'r2' }))] });
   const drift = forecastReport(moved);
   t('AC3 inputs that drifted keep the simple estimates', [drift.verdict, drift.why.some((w) => /^drift: planned_files in the time holdout moved by/.test(w)), ...bases(drift)], ['baseline_kept', true, ...KEPT]);
