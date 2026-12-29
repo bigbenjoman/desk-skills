@@ -331,6 +331,7 @@ import {
   RERUN_COOLDOWN_S,
   budgetOn,
   budgetTries,
+  conflictSpent,
   conflictTriesMade,
   fixTriesLeft,
   noRerunAt,
@@ -338,6 +339,7 @@ import {
   prInConflict,
   repoGate,
   repoLevers,
+  stillInConflict,
   stuckLeft,
   triesMade,
 } from './fix-tries.mjs';
@@ -1064,9 +1066,10 @@ function prNeedOf(q, t, ctx, now) {
   if (ref) return needs({ code: 'merge-ref', text: ref[1] }, [ref[1], WARN], [' · push a new commit', null]);
   if (prInConflict(ps)) {
     // A conflict has its own tries (fix-tries.mjs conflictTriesMade), whatever other kinds have used.
-    // One with none left is withConflict's, so a count at the limit is of a try still in flight.
-    const n = Math.min(conflictTriesMade(t.fix_tries) + 1, FIX_TRIES_MAX);
-    return merging([`merge conflict with ${ctx.base}`, FAIL], [` · the next pass sends it to a worker, try ${n} of ${FIX_TRIES_MAX}`, null]);
+    // With the last one made it is the person's even before that try is marked finished, which withConflict
+    // leaves alone. No head is given: a try in flight at this head may still have another after it.
+    if (conflictSpent(t.fix_tries, '')) return needs({ code: 'conflict', base: ctx.base }, [stillInConflict(t, t.fix_tries, ctx.base), FAIL]);
+    return merging([`merge conflict with ${ctx.base}`, FAIL], [` · the next pass sends it to a worker, try ${conflictTriesMade(t.fix_tries) + 1} of ${FIX_TRIES_MAX}`, null]);
   }
   if (red.length) {
     // Red only on an outside reviewer's gate while that reviewer is down: nothing failed and nothing is

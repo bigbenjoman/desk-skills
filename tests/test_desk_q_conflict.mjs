@@ -32,6 +32,10 @@ t('one try made at the PR\'s own head', need(ticket(atHead)), SPENT);
 const worked = ['a', 'b', 'c', 'd', 'e'].map((x, i) => tried(`h${x}`, { try: i + 1, base_sha: `b${x}`, merge_base: `m${x}` }));
 t('five repairs that each worked', need(ticket(worked)), 'needs: still in conflict with main after 5 repairs, the most one PR gets: src/cart.ts');
 t('no try recorded its files', need(ticket([tried('h2', { files: null })])), 'needs: still in conflict with main after 1 fix try');
+// The last one made, though not marked finished yet: no try comes after it.
+const inFlight = { fix: { try: 2, of: 2, pr: 55, kind: 'conflict' } };
+t('the last conflict try still in flight', need(ticket([tried('h0'), tried('h2', { try: 2 })], inFlight)), 'needs: still in conflict with main after 2 fix tries');
+t('the fifth repair still in flight', need(ticket(worked, inFlight)), 'needs: still in conflict with main after 5 repairs, the most one PR gets');
 t('its reason is the conflict\'s', code(ticket(atHead)), 'conflict');
 
 // Whatever else would show the PR merging or waiting never hides it.
@@ -61,7 +65,6 @@ t('no try made yet', need(ticket([])), next(1));
 t('one try, made at an older head', need(ticket([tried('h1')])), next(2));
 t('tries of other kinds at this head', need(ticket([tried('h1', { kind: 'checks' }), tried('h2', { kind: 'review' })])), next(1));
 t('a conflict try still in flight', need(ticket(atHead, { fix: { try: 1, of: 2, pr: 55, kind: 'conflict' } })), next(2));
-t('the last conflict try still in flight', need(ticket([tried('h0'), tried('h2', { try: 2 })], { fix: { try: 2, of: 2, pr: 55, kind: 'conflict' } })), next(2));
 const green = { mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [{ name: 'tests', status: 'completed', conclusion: 'success' }] };
 t('no conflict, its tries spent on an earlier one', need(ticket(atHead, {}, green)), 'merging: 1 check passed · merges at the next pass');
 
