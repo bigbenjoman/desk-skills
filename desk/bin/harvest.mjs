@@ -128,6 +128,10 @@ export function markersIn(texts) {
 
 export const workerMarkers = (logText) => markersIn(readLog(logText).said);
 
+// The last marker the worker said that ends its turn, as [name, value], or undefined.
+const ENDINGS = ['AUTOPILOT_DONE', 'AUTOPILOT_PARK', 'AUTOPILOT_HANDOFF', 'AUTOPILOT_REBOOT'];
+export const lastEnding = (logText) => workerMarkers(logText).findLast(([k]) => ENDINGS.includes(k));
+
 // Whether one parsed log or transcript event is an assistant message that marks a stage, in its text
 // or echoed at the start of a Bash command.
 export const marksStage = (d) => d?.type === 'assistant' && (d.message?.content ?? []).some((c) => markersIn([saidIn(c) ?? '']).some(([k, v]) => k === 'AUTOPILOT_STAGE' && v.trim()));

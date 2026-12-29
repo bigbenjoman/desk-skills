@@ -7583,8 +7583,9 @@ async function startHere(t, verdict) {
   const at = { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) }, own = LC.stageGate(CTX, CHAIN_IN.pin, t, pick, at);
   pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, at);
   if (!pick) { launch.end(own?.kind === 'limit' ? 'usage_limit' : 'no_login', { preflight: null, pre: null }); if (!own) { CW.pinRefused(CTX, t); loginRefused.push(t.key); } if (own || PIN_MOVED) giveSlotBack(t); return; }
+  const sid = E.uuid();
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds (limitPreflight).
-  const started = await PL.limitPreflight(CTX, t.key, pick, RT.trialPreflight(trial, base, (vars, env) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars, ...env }, rowModel, text?.text), () => workerEnv), baseEnv.AUTOPILOT_MODEL);
+  const started = await PL.limitPreflight(CTX, t.key, pick, RT.trialPreflight(CTX, t, trial, { sid, base }, (vars, env) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars, ...env }, rowModel, text?.text), () => workerEnv), baseEnv.AUTOPILOT_MODEL);
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); return; }
   // Held by its account's owner, its route's hold, or the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.
@@ -7607,6 +7608,7 @@ async function startHere(t, verdict) {
   const memWhy = memHeld(t.key);
   if (memWhy) {
     ended('memory_held');
+    RT.trialVoid(CTX, trial);
     logPreflight(t.key, pre.cost);
     sayWait('slot', `${t.key}: ${memWhy}; it and the tickets after it wait for the next pass, but for one that starts in a cloud session`);
     memStop = true;
@@ -7614,7 +7616,6 @@ async function startHere(t, verdict) {
     return;
   }
 
-  const sid = E.uuid();
   const port = await freePort(null, t.key);
 
   // Reset the stall counters: a respawn after a log rotation starts a smaller log than the stored
@@ -7626,7 +7627,7 @@ async function startHere(t, verdict) {
   const tryStart = fixStarted(t);
   // Recorded running only while no Desk conversation holds its worktree (recordUnlessTalk).
   const recorded = recordUnlessTalk(t.key, wt, () => {
-    if (!RT.trialBegin(CTX, t, trial, sid)) return false;
+    if (!RT.trialBegin(CTX, t, trial)) { logPreflight(t.key, pre.cost); return false; }
     E.rotateRound(t.key);
     const logBytes = logPreflight(t.key, pre.cost);
     return recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',

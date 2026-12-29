@@ -64,7 +64,7 @@ said(){ echo "$out" | grep '^spawned: ' | tr '|' '\n' | grep -E "(^spawned:)? *$
 : > "$T/rt-starts"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-2083 AC1 the approved repair starts on its route, at its effort and under its limit less its preflight" 'grep -qx "RT-1 trial=pilot model=claude-sonnet-5-6 effort=high budget=3.35" "$T/rt-starts" && echo "$out" | grep -qF "(router trial attempt RT-1.pilot.1.build)"'
 check "DS-2083 AC1 and the ledger has its reservation and its session" '[ "$(jq -r "select(.kind == \"launch\") | .session" "$LEDGER")" = "$(field RT-1 session_id | tr -d \")" ] && [ "$(jq -c "select(.kind == \"reserve\") | .usd" "$LEDGER")" = 4 ]'
-check "DS-2083 AC2 its control starts on the configured model, recorded with its pair" 'grep -qx "RT-2 trial=control model=opus effort= budget=" "$T/rt-starts" && [ "$(jq -r "select(.kind == \"control\") | .ticket + \" \" + .pair" "$LEDGER")" = "RT-2 RT-1" ]'
+check "DS-2083 AC2 its control starts on the configured model, at its route's effort, recorded with its pair" 'grep -qx "RT-2 trial=control model=opus effort=high budget=" "$T/rt-starts" && [ "$(jq -r "select(.kind == \"control\") | .ticket + \" \" + .pair" "$LEDGER")" = "RT-2 RT-1" ]'
 check "DS-2083 AC4 a repair in no plan starts as it always did, with nothing said of the trial" 'grep -qE "^RT-3 trial= model=[a-z]+ effort= budget=$" "$T/rt-starts" && said RT-3 | grep -q "model=" && ! said RT-3 | grep -q "router trial"'
 
 for k in RT-2 RT-3; do q set $k state=done; done; ready RT-4

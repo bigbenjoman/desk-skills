@@ -2,6 +2,7 @@
 // layer: L2
 // covers: desk/bin/pass/router-trial-run.mjs desk/bin/model-router-pilot.mjs desk/bin/worker-cost.mjs desk/bin/launched-model.mjs desk/bin/phase0-report.mjs
 // Synthetic approvals only, signed by a key made here. No worker is started: a session is the log it would have left.
+import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -54,22 +55,37 @@ function trial({ plan: planOver = {}, approval = {} } = {}) {
     pilotOpts: { repo: REPO, revision: FX.approval.repo_revision, now: () => at.now, policy: checkPolicy({ ...FX.policy, activities: { repairs: { routes: [ROUTE] } } }), standing: () => ({ allowance: 'ok' }),
       facts: (k) => ({ head: heads[k] ?? null, moved: moved.has(k), sensitivity: 'ordinary', authors: ['claude'] }) } };
   // The log session `sid` of `key` left: its start, the model it named, what it said last and its cost.
-  const log = (key, sid, { model = SONNET, said = 'AUTOPILOT_DONE: pr=7 jira=none', usd = 1, ms = 30 * MIN, round = 0, from = at.now, more = [] } = {}) => writeFileSync(join(state, 'logs', `${key}.log${round ? `.round${round}` : ''}`), [
-    { type: 'desk_spawn', session: sid, stage: 'task', model: 'default', effort: 'default', at: iso(from) }, ...(model ? [{ type: 'system', subtype: 'init', session_id: sid, model }] : []), ...more,
+  const log = (key, sid, { model = SONNET, effort = 'high', said = 'AUTOPILOT_DONE: pr=7 jira=none', usd = 1, ms = 30 * MIN, round = 0, from = at.now, more = [] } = {}) => writeFileSync(join(state, 'logs', `${key}.log${round ? `.round${round}` : ''}`), [
+    { type: 'desk_spawn', session: sid, stage: 'task', model: 'default', effort, at: iso(from) }, ...(model ? [{ type: 'system', subtype: 'init', session_id: sid, model }] : []), ...more,
     ...(said ? [{ type: 'assistant', session_id: sid, message: { content: [{ type: 'text', text: said }] } }] : []),
     ...(usd == null ? [] : [{ type: 'result', session_id: sid, duration_ms: ms, total_cost_usd: usd, modelUsage: { [model]: { inputTokens: 10, outputTokens: 10 } } }])].map((d) => JSON.stringify(d)).join('\n'));
   const tk = (key) => Q.tickets[key];
-  // One start as pass.mjs makes it: the offer, the reservation, its running record, and a control's line once it runs.
-  const start = (key, sid = `s-${key}`) => {
+  // The preflight of `offer`: `answers` is what each it makes says, one that passed at no cost where none is left.
+  //   -> the model each was asked for, the one answered last, and the budget its worker got
+  const preflight = async (key, offer, { sid = `s-${key}`, vars = {}, answers = [] } = {}) => {
+    const asked = [];
+    let env = null;
+    const pre = await TR.trialPreflight(ctx, tk(key), offer, { sid, base: 'opus' }, async (v, own) => {
+      asked.push(own.AUTOPILOT_MODEL ?? null);
+      const { model, during, ...a } = answers.shift() ?? {};
+      during?.();
+      env = { ...own, ...(model ? { AUTOPILOT_MODEL: model } : {}) };
+      return { failure: null, limit: false, cost: { usd: null, turns: null, skipped: true }, ...a };
+    }, () => env)(vars);
+    return { asked, pre, budget: env.AUTOPILOT_BUDGET_USD ?? null };
+  };
+  // One start as pass.mjs makes it: the offer, its preflight, its running record, and a control's line once it runs.
+  const start = async (key, sid = `s-${key}`) => {
     const offer = TR.trialOffer(ctx, tk(key));
-    if (offer?.arm === 'pilot') offer.preflight_usd = 0;
-    if (!offer?.arm ||!TR.trialBegin(ctx, tk(key), offer, sid)) return offer;
+    if (!offer?.arm) return offer;
+    await preflight(key, offer, { sid });
+    if (!offer.arm || !TR.trialBegin(ctx, tk(key), offer)) return offer;
     Object.assign(tk(key), { state: 'running', session_id: sid });
     TR.trialStarted(ctx, tk(key), offer, { sid, model: offer.model ?? 'opus', at: iso(at.now) });
     return offer;
   };
   const end = (key, how = {}) => { log(key, tk(key).session_id, how); tk(key).state = 'done'; };
-  return { out, plan, state, at, Q, ctx, tk, heads, moved, ended, report, approve, log, start, end, settle: () => TR.settleTrial(ctx), ledger: () => readLedger(out),
+  return { out, plan, state, at, Q, ctx, tk, heads, moved, ended, report, approve, log, preflight, start, end, settle: () => TR.settleTrial(ctx), ledger: () => readLedger(out),
     offer: (key) => TR.trialOffer(ctx, tk(key)), kinds: () => readLedger(out).map((r) => r.kind), last: () => readLedger(out).filter((r) => r.kind === 'attempt').at(-1)?.record,
     opts: { ...ctx.pilotOpts, out }, spend: () => ledgerState(readLedger(out)).total };
 }
@@ -78,18 +94,23 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
 // ---- AC1, AC2: what starts on the trial -------------------------------------------------------------------
 {
   const p = trial();
-  const a = p.start('AC-1');
+  const a = await p.start('AC-1');
   t('AC1 an approved review repair starts on the plan\'s model and effort', a.env, { AUTOPILOT_ROUTER_TRIAL: 'pilot', AUTOPILOT_MODEL: SONNET, AUTOPILOT_EFFORT: 'high' });
-  t('AC1 and is a trial attempt: its reservation, then the session it was started as', p.ledger().map((r) => [r.kind, r.attempt_id, r.session ?? null]), [['reserve', 'AC-1.pilot.1.build', null], ['launch', 'AC-1.pilot.1.build', 's-AC-1']]);
+  t('AC1 and is a trial attempt: its reservation, then the session it is started as, then what its preflight cost', p.ledger().map((r) => [r.kind, r.attempt_id, r.session ?? r.usd]), [['reserve', 'AC-1.pilot.1.build', 4], ['launch', 'AC-1.pilot.1.build', 's-AC-1'], ['preflight', 'AC-1.pilot.1.build', 0]]);
   t('AC1 the pass\'s line names it', TR.trialLine(a), ' (router trial attempt AC-1.pilot.1.build)');
-  const b = p.start('AC-11');
-  t('AC2 its control sets no model of the trial\'s, and is recorded with its pair', [b.arm, b.env, p.ledger().at(-1)], ['control', { AUTOPILOT_ROUTER_TRIAL: 'control' },
+  const b = await p.start('AC-11');
+  const usual = ROUTE.replace(':high', ':default'), plain = trial({ plan: { route: usual, control_route: FX.plan.control_route.replace(':high', ':default') } });
+  plain.ctx.pilotOpts.policy = checkPolicy({ ...FX.policy, candidates: [...FX.policy.candidates, { ...FX.policy.candidates[1], effort: 'default' }], activities: { repairs: { routes: [usual] } } });
+  t('AC1 AC2 a plan at the default effort sets that, never leaving it to the repo\'s row or a lever', ['AC-1', 'AC-11'].map((k) => plain.offer(k).env?.AUTOPILOT_EFFORT), ['default', 'default']);
+  const codex = trial({ plan: { control_route: 'codex/gpt-6.1-sol@codex:high' } });
+  t('AC2 a control on a route the pass cannot launch starts as usual', [codex.offer('AC-11').arm, /on Claude alone/.test(codex.offer('AC-11').why)], [null, true]);
+  t('AC2 its control sets no model of the trial\'s but its route\'s effort, and is recorded with its pair', [b.arm, b.env, p.ledger().at(-1)], ['control', { AUTOPILOT_ROUTER_TRIAL: 'control', AUTOPILOT_EFFORT: 'high' },
     { kind: 'control', plan_digest: p.plan.digest, ticket: 'AC-11', pair: 'AC-1', session: 's-AC-11', model: 'opus', ready_at: iso(START - 10 * MIN), at: iso(START) }]);
   p.tk('AC-11').state = 'triaged';
   t('AC2 a control is one start: its next repair is an ordinary one', p.offer('AC-11'), null);
   t('AC2 it reserves nothing', p.spend(), 4);
   p.settle();
-  t('a running attempt drains no one and settles nothing', [p.kinds(), p.report.advanced], [['reserve', 'launch', 'control'], []]);
+  t('a running attempt drains no one and settles nothing', [p.kinds(), p.report.advanced], [['reserve', 'launch', 'preflight', 'control'], []]);
 }
 
 // ---- AC3, AC4: what does not --------------------------------------------------------------------------------
@@ -100,7 +121,7 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
     ['one that names a sandbox adapter', { approval: { adapter: 'fixture-worker' } }, /this start would run on desk-worker/],
     ['a route the pass cannot launch', { plan: { route: 'codex/gpt-6.1-sol@codex:high' } }, /on Claude alone/],
   ]) {
-    const p = trial(how), offers = ['AC-1', 'AC-11'].map((k) => p.start(k));
+    const p = trial(how), offers = [await p.start('AC-1'), await p.start('AC-11')];
     t(`AC3 ${name}: neither a pilot nor, with no approval in force, its control starts on the trial`, [offers[0].arm, why.test(offers[0].why), p.kinds()], [null, true, name.startsWith('a route') || name.startsWith('one that') ? ['control'] : []]);
   }
   const p = trial();
@@ -122,36 +143,42 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
 
 // ---- the preflight ------------------------------------------------------------------------------------------
 {
-  const cost = (usd) => ({ usd, turns: 1, skipped: false });
-  const run = async (offer, vars, answers) => {
-    const asked = [];
-    let started = null;
-    const pre = await TR.trialPreflight(offer, 'opus', async (v, env) => { asked.push(env.AUTOPILOT_MODEL ?? null); const a = answers.shift(); started = { ...env, AUTOPILOT_MODEL: a.model ?? env.AUTOPILOT_MODEL }; return { failure: null, limit: false, cost: cost(1), ...a }; }, () => started)(vars);
-    budget = started.AUTOPILOT_BUDGET_USD ?? null;
-    return [asked, offer?.arm ?? null, pre.cost.usd];
+  const cost = (usd) => ({ cost: { usd, turns: 1, skipped: false } });
+  // Each on a trial of its own: the models asked for, what the start still is, what its preflights cost, its worker's
+  // budget, and what the ledger holds against the trial once the next pass has settled it.
+  const run = async (answers, { key = 'AC-1', vars = {} } = {}) => {
+    const p = trial(), offer = p.offer(key), { asked, pre, budget } = await p.preflight(key, offer, { vars, answers: answers.map((a) => ({ ...cost(1), ...a })) });
+    p.settle();
+    return [asked, offer.arm, pre.cost.usd, budget, p.spend()];
   };
-  let budget = null;
-  const fresh = () => trial().offer('AC-1');
-  t('AC1 a trial model that passes is the one preflight made', await run(fresh(), {}, [{}]), [[SONNET], 'pilot', 1]);
-  t('AC6 its worker gets the attempt\'s limit less the headroom and what its preflight cost', budget, '2.6');
-  await run(fresh(), {}, [{ cost: { usd: null, turns: null, skipped: true } }]);
-  t('AC6 a preflight that was skipped cost nothing', budget, '3.6');
-  t('AC6 one that does not say what it cost leaves no budget to hold it to, so it is no attempt', [await run(fresh(), {}, [{ cost: cost(null) }, {}]), budget], [[[SONNET, null], null, null], null]);
-  t('AC6 nor is one whose preflight took all of its limit', [await run(fresh(), {}, [{ cost: cost(3.6) }, {}]), budget], [[[SONNET, null], null, 4.6], null]);
-  t('one refused at the trial model\'s own limit holds nothing: the start goes on as an ordinary one', await run(fresh(), {}, [{ limit: true, failure: 'limit', limitDetails: { type: 'seven_day_sonnet' } }, {}]), [[SONNET, null], null, 2]);
-  t('one the CLI cannot start on is no attempt: the start goes on as an ordinary one, both costs counted', await run(fresh(), {}, [{ failure: 'MODEL FAIL' }, {}]), [[SONNET, null], null, 2]);
-  t('nor is one at its own weekly limit, which would run on Opus', await run(fresh(), {}, [{ model: 'opus' }, {}]), [[SONNET, null], null, 2]);
-  t('a login at its limit waits, and is still an attempt', await run(fresh(), {}, [{ limit: true, failure: 'limit', limitDetails: { type: 'seven_day' } }]), [[SONNET], 'pilot', 1]);
-  t('a start on Codex or OpenCode Go is none', [await run(fresh(), { AUTOPILOT_CODEX_HOME: '/c' }, [{}]), await run(fresh(), { AUTOPILOT_GO_KEY: '/k' }, [{}])], [[[null], null, 1], [[null], null, 1]]);
+  t('AC1 AC6 a trial model that passes is the one preflight made, and its worker gets the limit less the headroom and what that cost', await run([{}]), [[SONNET], 'pilot', 1, '2.6', 4]);
+  t('AC6 a preflight that was skipped cost nothing', (await run([{ cost: { usd: null, turns: null, skipped: true } }]))[3], '3.6');
+  t('AC6 one that does not say what it cost leaves no budget to hold it to, so it is no attempt and keeps its reservation', await run([cost(null), {}]), [[SONNET, null], null, null, null, 4]);
+  t('AC6 nor is one whose preflight took all of its limit, which the trial is charged', await run([cost(3.6), {}]), [[SONNET, null], null, 4.6, null, 3.6]);
+  t('one refused at the trial model\'s own limit: the start goes on as an ordinary one', await run([{ limit: true, failure: 'limit', limitDetails: { type: 'seven_day_sonnet' } }, {}]), [[SONNET, null], null, 2, null, 1]);
+  t('one the CLI cannot start on is no attempt: the start goes on as an ordinary one, both costs counted, one of them the trial\'s', await run([{ failure: 'MODEL FAIL' }, {}]), [[SONNET, null], null, 2, null, 1]);
+  t('nor is one at its own weekly limit, which would run on Opus', await run([{ model: 'opus' }, {}]), [[SONNET, null], null, 2, null, 1]);
+  t('a login at its limit waits, its attempt given up at what its preflight cost', await run([{ limit: true, failure: 'limit', limitDetails: { type: 'seven_day' } }]), [[SONNET], 'pilot', 1, null, 1]);
+  t('a start on Codex or OpenCode Go is none, and reserves nothing', [await run([{}], { vars: { AUTOPILOT_CODEX_HOME: '/c' } }), await run([{}], { vars: { AUTOPILOT_GO_KEY: '/k' } })], Array(2).fill([[null], null, 1, null, 0]));
+  t('AC2 a control runs on the model this repo configures, whatever its own levers drew', await run([{}], { key: 'AC-11' }), [['opus'], 'control', 1, null, 0]);
+  t('a start with nothing to say of the trial is preflighted as before', (await trial().preflight('AC-9', null)).asked, [null]);
+
   const p = trial();
-  t('AC2 a control runs on the model this repo configures, whatever its own levers drew', await run(p.offer('AC-11'), {}, [{}]), [['opus'], 'control', 1]);
-  t('a start with nothing to say of the trial is preflighted as before', await run(null, {}, [{}]), [[null], null, 1]);
+  let during = null;
+  await p.preflight('AC-1', p.offer('AC-1'), { answers: [{ ...cost(1), during: () => { during = [p.kinds(), p.spend()]; } }] });
+  t('AC6 its whole limit is reserved before its preflight is paid for', during, [['reserve', 'launch'], 4]);
+  const again = trial();
+  for (let i = 0; i < 3; i++) {
+    await again.preflight('AC-1', again.offer('AC-1'), { answers: [{ ...cost(0.5), limit: true, failure: 'limit', limitDetails: { type: 'seven_day' } }] });
+    again.settle();
+  }
+  t('AC6 attempts that never ran use up no retry of the plan\'s, and every preflight is charged', [again.offer('AC-1').arm, again.spend(), again.report.advanced], ['pilot', 1.5, []]);
 }
 
 // ---- AC5: another model ---------------------------------------------------------------------------------------
 {
   const p = trial();
-  p.start('AC-1'); p.start('AC-2');
+  await p.start('AC-1'); await p.start('AC-2');
   p.log('AC-1', 's-AC-1', { model: 'claude-sonnet-5-7', said: null, usd: null });
   p.log('AC-2', 's-AC-2', { said: null, usd: null });
   p.ctx.processRows = () => ['s-AC-1', 's-AC-2'].map((sid, i) => ({ pid: 90001 + i, ppid: 1, pgid: 90001 + i, args: `claude -p --session-id ${sid}` }));
@@ -163,14 +190,14 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
   t('AC5 and neither does a control', p.offer('AC-13').arm, null);
 
   const killed = trial();
-  killed.start('AC-1');
+  await killed.start('AC-1');
   writeFileSync(join(killed.state, 'logs', 'AC-1.log'), `${JSON.stringify({ type: 'desk_spawn', session: 's-AC-1', stage: 'task', at: iso(START) })}\nWorker held: Claude reported an unapproved model\n`);
   killed.tk('AC-1').state = 'failed';
   killed.settle();
   t('AC5 one desk\'s own wrapper ended for naming another family stops the trial too', [killed.last().status, killed.offer('AC-2').arm], ['failed', null]);
 
   const stubborn = trial();
-  stubborn.start('AC-1');
+  await stubborn.start('AC-1');
   stubborn.log('AC-1', 's-AC-1', { model: OPUS, said: null, usd: null });
   stubborn.ctx.endProcs = () => ({ ended: [], left: [9] });
   stubborn.settle();
@@ -180,27 +207,35 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
 // ---- AC6: the ceiling and the abort count -----------------------------------------------------------------------
 {
   const p = trial();
-  p.start('AC-1'); p.start('AC-2');
+  await p.start('AC-1'); await p.start('AC-2');
   t('AC6 with the approved 10 USD committed, the third repair starts as usual', [p.spend(), p.offer('AC-3').arm, /does not fit what is left/.test(p.offer('AC-3').why)], [8, null, true]);
   const f = trial({ approval: { cap_usd: 20 } });
-  for (const k of ['AC-1', 'AC-2']) { f.start(k); f.end(k, { said: 'AUTOPILOT_PARK: which way?' }); }
+  for (const k of ['AC-1', 'AC-2']) { await f.start(k); f.end(k, { said: 'AUTOPILOT_PARK: which way?' }); }
   f.settle();
   t('AC6 at the plan\'s abort count no new attempt starts, on the next pass or later', [f.offer('AC-3').arm, /2 attempt\(s\) failed/.test(f.offer('AC-3').why), f.offer('AC-13').arm], [null, true, null]);
-  const late = trial();
-  const offer = late.offer('AC-1');
-  late.approve(REVOKED);
-  t('AC3 an approval revoked between the offer and the start starts nothing, and the next pass decides it again', [TR.trialBegin(late.ctx, late.tk('AC-1'), offer, 's'), late.report.waits.length, late.kinds(), late.offer('AC-1').arm], [false, 1, [], null]);
-  const swapped = trial(), old = swapped.offer('AC-1');
-  const body = { ...swapped.plan, limits: { ...swapped.plan.limits, attempt_usd: 2 } }, next = { ...body, digest: planDigest(body) };
-  put(join(swapped.out, 'plan.json'), next);
-  swapped.approve({ plan_digest: next.digest });
-  t('AC6 nor does one offered under a plan another approved one has replaced since, which would run on the old limit', [TR.trialBegin(swapped.ctx, swapped.tk('AC-1'), old, 's'), swapped.kinds(), swapped.offer('AC-1').attempt_usd], [false, [], 2]);
+  // What may change on the approver's side while a start is being made.
+  const swap = (p) => {
+    const body = { ...p.plan, limits: { ...p.plan.limits, attempt_usd: 2 } }, next = { ...body, digest: planDigest(body) };
+    put(join(p.out, 'plan.json'), next);
+    p.approve({ plan_digest: next.digest });
+  };
+  for (const [name, change, then] of [['an approval revoked', (p) => p.approve(REVOKED), null], ['a plan another approved one replaced', swap, 2]]) {
+    const early = trial(), offered = early.offer('AC-1');
+    change(early);
+    t(`AC3 AC6 ${name} after the offer reserves nothing: the start goes on as an ordinary one`, [(await early.preflight('AC-1', offered)).asked, offered.arm, early.kinds(), early.offer('AC-1').attempt_usd ?? null], [[null], null, [], then]);
+    const late = trial(), offer = late.offer('AC-1');
+    await late.preflight('AC-1', offer, { answers: [{ cost: { usd: 0.25, turns: 1, skipped: false }, during: () => change(late) }] });
+    const began = TR.trialBegin(late.ctx, late.tk('AC-1'), offer);
+    TR.trialVoid(late.ctx, offer); TR.trialVoid(late.ctx, offer);
+    late.settle();
+    t(`AC3 AC6 ${name} while its preflight ran starts nothing, costs that preflight alone, and the next pass decides it again`, [began, late.report.waits.length, late.kinds().filter((k) => k === 'launch_void').length, late.last().status, late.spend(), late.offer('AC-1').attempt_usd ?? null], [false, 1, 1, 'not_run', 0.25, then]);
+  }
 }
 
 // ---- a session cut short, or that never was --------------------------------------------------------------------
 {
   const p = trial();
-  p.start('AC-1');
+  await p.start('AC-1');
   p.log('AC-1', 's-AC-1', { said: null, usd: 0.5 });
   Object.assign(p.tk('AC-1'), { state: 'triaged', resume: 'usage', resume_why: 'limit' });
   p.settle();
@@ -208,35 +243,59 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
   p.heads['AC-1'] = '7'.repeat(40);
   t('one retry is the plan\'s, from the commit the last attempt left', [p.last().left, p.offer('AC-1').why], [FX.plan.cases[0].head, `AC-1 is no longer at ${FX.plan.cases[0].head}`]);
   p.heads['AC-1'] = FX.plan.cases[0].head;
-  t('and starts there', p.start('AC-1', 's2').attempt_id, 'AC-1.pilot.2.build');
+  t('and starts there', (await p.start('AC-1', 's2')).attempt_id, 'AC-1.pilot.2.build');
 
   const pushed = trial();
-  pushed.start('AC-1');
+  await pushed.start('AC-1');
   pushed.heads['AC-1'] = '7'.repeat(40);
   pushed.settle();
-  t('an attempt\'s own push to its pull request is no stop', [pushed.kinds(), pushed.offer('AC-2').arm], [['reserve', 'launch'], 'pilot']);
+  t('an attempt\'s own push to its pull request is no stop', [pushed.kinds(), pushed.offer('AC-2').arm], [['reserve', 'launch', 'preflight'], 'pilot']);
   pushed.log('AC-1', 's-AC-1', { said: null, usd: 3.6 });
   Object.assign(pushed.tk('AC-1'), { state: 'triaged', resume: 'budget' });
   pushed.settle();
   t('one stopped at its budget has used its attempt, and gets no more of it', [pushed.last().left, pushed.tk('AC-1').resume], ['7'.repeat(40), null]);
   t('its retry starts from the commit it pushed', pushed.offer('AC-1').arm, 'pilot');
 
-  const none = trial();
-  const offer = Object.assign(none.offer('AC-1'), { preflight_usd: 0.25 });
-  TR.trialBegin(none.ctx, none.tk('AC-1'), offer, 's');
+  // The same with the head read as the pass reads it: from the worktree and the pull request's last status, which is of
+  // the commit before the attempt until a pass reads it again.
+  const real = trial(), wt = join(dir, 'wt'), git = (...a) => execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' } }).trim();
+  mkdirSync(wt);
+  const commit = (what) => { git('commit', '-q', '--allow-empty', '-m', what); return git('rev-parse', 'HEAD'); };
+  git('init', '-q');
+  const before = commit('before');
+  Object.assign(real.tk('AC-1'), { worktree: wt, result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', head: before, head_at: '2026-01-01T00:00:00Z' } });
+  const { facts: _made, ...rest } = real.ctx.pilotOpts;
+  real.ctx.pilotOpts = rest;
+  const body = { ...real.plan, cases: real.plan.cases.map((c) => (c.ticket === 'AC-1' ? { ...c, head: before } : c)) }, at = { ...body, digest: planDigest(body) };
+  put(join(real.out, 'plan.json'), at);
+  real.approve({ plan_digest: at.digest });
+  mkdirSync(join(real.state, 'triage'), { recursive: true });
+  put(join(real.state, 'triage', 'AC-1.json'), { ticket: 'AC-1', summary: 's', files_in_scope: ['src/list.ts'] });
+  t('T1 a repair at the plan\'s commit is offered its attempt on its real facts', [real.offer('AC-1').arm, real.offer('AC-1').why ?? null], ['pilot', null]);
+  await real.start('AC-1');
+  const made = commit('the attempt\'s');
+  real.log('AC-1', 's-AC-1', { said: null, usd: 1 });
+  Object.assign(real.tk('AC-1'), { state: 'triaged', resume: 'usage' });
+  real.settle();
+  t('one cut short after it committed leaves its case at that commit, and its retry starts there', [real.last().status, real.last().left === made, real.offer('AC-1').arm, real.offer('AC-1').why ?? null], ['cut_short', true, 'pilot', null]);
+  real.tk('AC-1').pr_status.head = '9'.repeat(40);
+  t('a push by someone else, which the worktree lacks, still refuses it', /is no longer at/.test(real.offer('AC-1').why), true);
+
+  const none = trial(), offer = none.offer('AC-1'), QUARTER = { answers: [{ cost: { usd: 0.25, turns: 1, skipped: false } }] };
+  await none.preflight('AC-1', offer, QUARTER);
   none.settle();
-  t('one whose worker is still starting is out of sight, not ended', none.kinds(), ['reserve', 'launch']);
+  t('one whose worker is still starting is out of sight, not ended', none.kinds(), ['reserve', 'launch', 'preflight']);
   TR.trialVoid(none.ctx, offer);
   none.settle();
   t('one that never started costs its preflight alone and stops nothing', [none.last().status, none.spend(), none.offer('AC-2').arm], ['not_run', 0.25, 'pilot']);
-  const dead = trial(), began = Object.assign(dead.offer('AC-1'), { preflight_usd: 0.25 });
-  TR.trialBegin(dead.ctx, dead.tk('AC-1'), began, 's');
+  const dead = trial();
+  await dead.preflight('AC-1', dead.offer('AC-1'), { sid: 's', ...QUARTER, answers: [{ cost: { usd: 0.25, turns: 1, skipped: false } }] });
   dead.log('AC-1', 's', { model: null, said: null, usd: null });
   dead.settle();
   t('nor does one whose worker ended before its session began', [dead.last().status, dead.spend()], ['not_run', 0.25]);
   const other = trial();
   other.tk('AC-9').resume = 'usage'; other.tk('AC-9').session_id = 'mine';
-  other.start('AC-1'); other.settle();
+  await other.start('AC-1'); other.settle();
   t('a session that is no attempt keeps its resume', other.tk('AC-9').resume, 'usage');
 }
 
@@ -251,7 +310,7 @@ logged([claimed(1), claimed(2)]);
   const p = trial();
   // The ticket's build before its repair, which is not the trial's.
   p.log('AC-1', 'build', { model: OPUS, usd: 30, ms: 300 * MIN, round: 1, from: START - 500 * MIN });
-  p.start('AC-1'); p.start('AC-11');
+  await p.start('AC-1'); await p.start('AC-11');
   p.end('AC-1', { usd: 1 }); p.end('AC-11', { model: OPUS, usd: 2, ms: 60 * MIN });
   p.at.now += 60 * MIN;
   p.settle();
@@ -272,7 +331,10 @@ logged([claimed(1), claimed(2)]);
   // Every other pair never started, so the arms have no totals yet; one plan of this pair alone has.
   const one = trial({ plan: { cases: [FX.plan.cases[0]], thresholds: { ...FX.plan.thresholds, min_pairs: 1 } } });
   one.log('AC-1', 'build', { model: OPUS, usd: 30, ms: 300 * MIN, round: 1, from: START - 500 * MIN });
-  one.start('AC-1'); one.start('AC-11');
+  // An attempt given up before its session began is spent, and no run its logs should hold.
+  await one.preflight('AC-1', one.offer('AC-1'), { answers: [{ cost: { usd: 1.5, turns: 1, skipped: false }, limit: true, failure: 'limit', limitDetails: { type: 'seven_day' } }] });
+  one.settle();
+  await one.start('AC-1'); await one.start('AC-11');
   one.end('AC-1', { usd: 1 }); one.end('AC-11', { model: OPUS, usd: 2, ms: 60 * MIN });
   one.at.now += 60 * MIN;
   one.settle(); merge(one, 'AC-1', 1); merge(one, 'AC-11', 2); one.settle();
@@ -281,29 +343,34 @@ logged([claimed(1), claimed(2)]);
   Object.assign(process.env, { DESK_AUTOPILOT_STATE: one.state, DESK_QUEUE: join(one.state, 'queue.json') });
   const r = pilotReport({ ...one.opts, fx: { gbp: 1, as_of: '2026-12-20' } });
   t('AC8 the report reads the repair\'s own cost and time, without the build before it, and what escaped', [r.arms.pilot.gbp, r.arms.pilot.hours, r.arms.control.gbp, r.arms.control.hours, r.arms.control.escaped, r.evidence.missing], [1, 0.5, 2, 1, 1, {}]);
+  t('AC8 and what a given-up attempt\'s preflight cost is in what was spent', r.debits.spent_usd, 2.5);
+  one.log('AC-11', 's-AC-11', { model: OPUS, effort: 'default', usd: 2, ms: 60 * MIN });
+  t('AC2 AC8 a control its log shows at another effort than the plan\'s is no evidence for it', pilotReport({ ...one.opts, fx: { gbp: 1, as_of: '2026-12-20' } }).evidence.missing, { 'AC-11': ['ran_on_another_route'] });
 
   const old = trial();
   old.tk('AC-1').merged_at = iso(START - 200 * MIN);
-  old.start('AC-1'); old.end('AC-1'); old.settle();
+  await old.start('AC-1'); old.end('AC-1'); old.settle();
   t('a merge before the trial\'s start is not its outcome', old.kinds().includes('end'), false);
   Object.assign(old.tk('AC-1'), { merged_at: null, result: { pr: 7 }, pr_status: { pr: 7, state: 'CLOSED' } });
   old.settle();
   t('one closed unmerged ended with nothing accepted', old.ledger().at(-1).outcome.accepted_head, null);
   // A pass names github-automerge for any merge it finds no maker of, so only the merge log's armed line tells them apart.
   const head = '1'.padStart(40, 'a'), armed = { event: 'armed', repo: 'Acme/app', pr: 1, sha: head, by: 'merge-driver acme', at: iso(START) };
-  const gateOf = (log, by = 'github-automerge') => {
-    logged(log);
+  // The log is written once its start is made, so several asked for together each read their own.
+  const gateOf = async (log, by = 'github-automerge') => {
     const p2 = trial();
-    p2.start('AC-1'); p2.end('AC-1'); p2.settle();
+    await p2.start('AC-1');
+    logged(log);
+    p2.end('AC-1'); p2.settle();
     merge(p2, 'AC-1', 1, by ? { merge: { by, pr: 1, head_sha: head, at: iso(p2.at.now) } } : { merge: null }); p2.settle();
     const { accepted_head, gate } = p2.ledger().at(-1).outcome;
     return [accepted_head, gate?.passed ?? null];
   };
-  t('AC7 one merged by hand has no verified head, whatever name it is logged under', [null, 'github-automerge', 'github ben', 'unknown', 'hand', 'other'].map((by) => gateOf([], by)), Array(6).fill([null, null]));
-  t('AC7 one a desk merger merged at the head it claimed passed desk\'s gate', gateOf([claimed(1)], DRIVER), [head, true]);
-  t('AC7 one GitHub merged at a head pushed after the claim, or after its claim was given up, did not', [gateOf([claimed(1, { sha: 'b'.repeat(40) })], DRIVER), gateOf([claimed(1), claimed(1, { event: 'failed' })], DRIVER)], [[null, null], [null, null]]);
-  t('AC7 one GitHub merged at the head desk armed it at passed desk\'s gate', gateOf([armed]), [head, true]);
-  t('AC7 one disarmed since, or armed at another head, did not', [gateOf([armed, { ...armed, event: 'disarmed' }]), gateOf([{ ...armed, sha: 'b'.repeat(40) }])], [[null, null], [null, null]]);
+  t('AC7 one merged by hand has no verified head, whatever name it is logged under', await Promise.all([null, 'github-automerge', 'github ben', 'unknown', 'hand', 'other'].map((by) => gateOf([], by))), Array(6).fill([null, null]));
+  t('AC7 one a desk merger merged at the head it claimed passed desk\'s gate', await gateOf([claimed(1)], DRIVER), [head, true]);
+  t('AC7 one GitHub merged at a head pushed after the claim, or after its claim was given up, did not', [await gateOf([claimed(1, { sha: 'b'.repeat(40) })], DRIVER), await gateOf([claimed(1), claimed(1, { event: 'failed' })], DRIVER)], [[null, null], [null, null]]);
+  t('AC7 one GitHub merged at the head desk armed it at passed desk\'s gate', await gateOf([armed]), [head, true]);
+  t('AC7 one disarmed since, or armed at another head, did not', [await gateOf([armed, { ...armed, event: 'disarmed' }]), await gateOf([{ ...armed, sha: 'b'.repeat(40) }])], [[null, null], [null, null]]);
   logged([claimed(1), claimed(2)]);
 }
 
@@ -312,7 +379,7 @@ logged([claimed(1), claimed(2)]);
   const p = trial();
   const seen = () => trialProgress(p.opts);
   t('AC9 an approved trial not yet started shows its pairs and its limit', seen(), { state: 'running', finished: 0, needed: 3, spent_usd: 0, limit_usd: 10 });
-  p.start('AC-1'); p.start('AC-11'); p.end('AC-1', { usd: 1.25 });
+  await p.start('AC-1'); await p.start('AC-11'); p.end('AC-1', { usd: 1.25 });
   p.at.now += 60 * MIN;
   merge(p, 'AC-1', 1); p.settle();
   t('AC9 a pair is finished only once both have ended, and what was spent is what attempts cost', [seen().finished, seen().spent_usd], [0, 1.25]);

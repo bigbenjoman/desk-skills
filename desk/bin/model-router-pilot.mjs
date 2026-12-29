@@ -29,9 +29,9 @@
 //     other; every other adapter must pass the containment probes.
 //   approvers.json {"<name>": "<Ed25519 public key, PEM>"}: whose signatures count. Desk never writes it.
 //   paid/ledger.jsonl  each reservation, attempt, settlement and `stop`, and of a live pilot:
-//     launch       {attempt_id, plan_digest, ticket, session, ready_at, preflight_usd, at}: the session an attempt was
-//                  started as, and what the preflight before it cost
-//     launch_void  {attempt_id}: that session never started
+//     launch       {attempt_id, plan_digest, ticket, session, ready_at, at}: the session an attempt is to start as
+//     preflight    {attempt_id, usd}: what the preflight made for it cost, null where that is not known
+//     launch_void  {attempt_id}: that session never started, so the attempt cost its preflight alone
 //     control      {plan_digest, ticket, pair, session, model, ready_at, at}: a matched control's start
 //     end          {plan_digest, ticket, pr, outcome}: how a ticket or control went once merged or closed, `outcome`
 //                  an outcomes.jsonl line
@@ -66,7 +66,7 @@ import { isEndpointKind } from './endpoint-subscriptions.mjs';
 import { runningVersion } from './installed.mjs';
 import { isMain } from './is-main.mjs';
 import { initModel, launchIdentity, namesRelease } from './launched-model.mjs';
-import { readLogFile, workerMarkers } from './harvest.mjs';
+import { lastEnding, readLogFile } from './harvest.mjs';
 import { evaluateActivities } from './model-router-activity.mjs';
 import { has, plain } from './model-router-classify.mjs';
 import { factsNow } from './model-router-observe.mjs';
@@ -225,6 +225,8 @@ function headFor(rows, plan, kase) {
 }
 
 // ---- a start ---------------------------------------------------------------------------------------
+const replaced = () => refusal('approval_changed', 'another plan was approved while the start was being decided');
+
 // What a start of `ticket` for `activity` is told, refused where `plan_digest` names another plan than the one there
 // now. With no launcher it is a simulation: nothing is written.
 // With one, the attempt's limit is reserved, under the ledger's lock and on a second reading of the approval, before
@@ -243,7 +245,7 @@ function startOf({ ticket, activity, plan_digest = null }, c) {
   const g = gate(c);
   if (g.refusal) return no(g.refusal);
   const { plan, approval } = g;
-  if (plan_digest !== null && plan_digest !== plan.digest) return no(refusal('approval_changed', 'another plan was approved while the start was being decided'));
+  if (plan_digest !== null && plan_digest !== plan.digest) return no(replaced());
   const kase = plan.cases.find((x) => x.ticket === ticket);
   if (!kase || activity !== plan.activity) return no(refusal('scope_mismatch', `the pilot does not cover ${activity ?? 'no activity'} on ${ticket}`));
   const rows = readLedger(c.out);
@@ -287,26 +289,33 @@ function startOf({ ticket, activity, plan_digest = null }, c) {
   return { ...yes, started: true, attempt_id };
 }
 
-// Whether matched control `ticket` may start as one now: while the approval holds and nothing has stopped the pilot.
-// It reserves nothing, as it runs on the model it would have run on anyway, and writes nothing.
-//   -> { admitted: true, plan_digest } | { admitted: false, refusal }
-export function controlStart({ ticket, activity }, opts = {}) {
-  const c = context(opts);
+// Whether the approval still holds, for the plan `plan_digest` names where given, and nothing has stopped the pilot.
+// It writes nothing.  -> { plan } | { refusal }
+export function pilotHolds({ plan_digest = null } = {}, opts = {}) {
   try {
-    const g = gate(c);
+    const c = context(opts), g = gate(c);
     const stop = g.refusal ?? replayOf(c, { record: false }).stops[0] ?? null;
-    if (stop) return { admitted: false, refusal: stop };
-    if (activity !== g.plan.activity || !g.plan.cases.some((x) => x.control === ticket)) return { admitted: false, refusal: refusal('scope_mismatch', `${ticket} is no control of the pilot`) };
-    return { admitted: true, plan_digest: g.plan.digest };
-  } catch (e) { return { admitted: false, refusal: refusal('pilot_unreadable', e.message) }; }
+    if (stop) return { refusal: stop };
+    return plan_digest !== null && plan_digest !== g.plan.digest ? { refusal: replaced() } : { plan: g.plan };
+  } catch (e) { return { refusal: refusal('pilot_unreadable', e.message) }; }
+}
+
+// Whether matched control `ticket` may start as one now, while the pilot holds. It reserves nothing, as it runs on the
+// model it would have run on anyway.
+//   -> { admitted: true, plan_digest, control_route } | { admitted: false, refusal }
+export function controlStart({ ticket, activity }, opts = {}) {
+  const { plan, refusal: no } = pilotHolds({}, opts);
+  if (no) return { admitted: false, refusal: no };
+  if (activity !== plan.activity || !plan.cases.some((x) => x.control === ticket)) return { admitted: false, refusal: refusal('scope_mismatch', `${ticket} is no control of the pilot`) };
+  return { admitted: true, plan_digest: plan.digest, control_route: plan.control_route };
 }
 
 // ---- what the pilot owns ---------------------------------------------------------------------------
 // Reads every attempt the pilot owns against the plan, the approval and `launcher.observe(attempt_id)`:
 // { live: <bool> | null, launched: <the model its session named> | null, ok, usd } or null where it cannot be seen. One
 // that ended is settled at its cost, and `launcher.stop(attempt_id)` is called on one proven on another model. With
-// `ran` false its session never started, so it cost `usd` or nothing, and says nothing of the model; with `cut` something other
-// than its own work ended it (a usage limit, a restart), which is no failure of the route.
+// `ran` false its session never started, so it cost `usd` (null where not known; nothing where not given), and says
+// nothing of the model; with `cut` something other than its own work ended it (a usage limit, a restart), which is no failure of the route.
 //   -> { starts: 'open' | 'stopped', stops: [{ type, why }],
 //        attempts: [{ attempt_id, action: 'run' | 'drain' | 'stop' | 'reconcile' | 'settled', identity, usd, work: 'held' }],
 //        debits: debitsOf them }
@@ -395,7 +404,7 @@ function openAttempt(c, id, r, { stop, write }) {
     write({ kind: 'settle', attempt_id: id, usd });
     return { record, usd };
   };
-  if (o?.live === false && o.ran === false) return settle({ status: 'not_run', identity: 'unproven', launched: null, head: r.head }, o.usd ?? 0);
+  if (o?.live === false && o.ran === false) return settle({ status: 'not_run', identity: 'unproven', launched: null, head: r.head }, o.usd === undefined ? 0 : o.usd);
   const route = parseRoute(r.route);
   const identity = launchIdentity(cliOf(route), leverOf(route), o?.launched);
   if (identity === 'mismatch') stop(refusal('identity_mismatch', `${id} was approved for ${r.route} and ran ${o.launched}`));
@@ -413,9 +422,10 @@ function openAttempt(c, id, r, { stop, write }) {
 }
 
 // ---- a live attempt's session ------------------------------------------------------------------------
-const ENDINGS = ['AUTOPILOT_DONE', 'AUTOPILOT_PARK', 'AUTOPILOT_HANDOFF', 'AUTOPILOT_REBOOT'];
 // What session `session` of ticket `key` left in its worker log: whether it ran at all (one ended for naming a model of
-// another family did, though its log holds no more than that line), the model it named, whether it said it was done, and its cost with its preflight's, null where either is not known.  -> { ran, launched, ok, usd } | null
+// another family did, though its log holds no more than that line), the model it named, the effort it was started at
+// (`default` where none was passed), whether it said it was done, and its cost with its preflight's, null where either
+// is not known.  -> { ran, launched, effort, ok, usd } | null
 export function sessionRun(state, key, session) {
   for (const f of workerLogs(state, key)) {
     let text;
@@ -424,7 +434,7 @@ export function sessionRun(state, key, session) {
     if (run.session !== session) continue;
     const p = preflightUsage(text), spent = runDollars(run, codexUsage(text));
     return { ran: !!run.init || run.events.some((d) => d.type === 'assistant' || d.type === 'result') || text.includes(UNAPPROVED_MODEL), launched: initModel(run.init),
-      ok: workerMarkers(text).findLast(([k]) => ENDINGS.includes(k))?.[0] === 'AUTOPILOT_DONE', usd: Number.isFinite(spent) && !p.unknown ? spent + p.cost : null };
+      effort: run.spawn?.effort ?? null, ok: lastEnding(text)?.[0] === 'AUTOPILOT_DONE', usd: Number.isFinite(spent) && !p.unknown ? spent + p.cost : null };
   }
   return null;
 }
@@ -442,15 +452,17 @@ export function liveStarts(rows, digest) {
   }
   return out;
 }
-const endsOf = (rows, digest) => rows.filter((r) => r.kind === 'end' && r.plan_digest === digest);
+export const endsOf = (rows, digest) => rows.filter((r) => r.kind === 'end' && r.plan_digest === digest);
 // What each ticket of this repo's batch took in all, by key (worker-cost.mjs taskCost). One started live is counted
-// from that start, on the model that session named: the work before it was not the pilot's.
+// from that start, on the model that session named and at its effort: the work before it was not the pilot's.
 function batchCosts(starts) {
   const state = stateDir(), byKey = new Map(batchTickets(readQueue(queueFile())).map((t) => [t.key, t]));
   return (key) => {
     if (!byKey.has(key)) return { runs: 0, usd: null, ms: null, model: null, why: ['not_in_the_queue'] };
     const start = starts.get(key);
-    return start ? { ...taskCost(state, byKey.get(key), { from: start.at }), model: sessionRun(state, key, start.session)?.launched ?? null } : taskCost(state, byKey.get(key));
+    if (!start) return taskCost(state, byKey.get(key));
+    const run = sessionRun(state, key, start.session);
+    return { ...taskCost(state, byKey.get(key), { from: start.at }), model: run?.launched ?? null, effort: run?.effort ?? null };
   };
 }
 // The defects this repo's outside reviewer found in pull request `pr` after desk had called it clean, or null where that
@@ -466,9 +478,11 @@ function outcomesOf(c, rows, digest, escapes) {
   const told = readResults(text), named = new Set(told.records.filter((o) => o?.plan_digest === digest).map((o) => o.ticket));
   return { ...told, records: [...told.records, ...endsOf(rows, digest).filter((r) => !named.has(r.ticket)).map((r) => ({ ...r.outcome, escaped: r.outcome.escaped ?? escapes(r.pr) }))] };
 }
-// `cost` as evidence of a ticket meant to run on `route`: with the figure, whether that is what ran.
+// `cost` as evidence of a ticket meant to run on `route`: with the figure, whether that is what ran, at its effort too
+// where the session's is known.
 function onRoute(cost, route) {
-  const r = parseRoute(route), ran = launchIdentity(cliOf(r), leverOf(r), cost.model);
+  const r = parseRoute(route), model = launchIdentity(cliOf(r), leverOf(r), cost.model);
+  const ran = model === 'matched' && cost.effort != null && cost.effort !== r.effort ? 'mismatch' : model;
   return { ...cost, why: [...cost.why, ...(ran === 'matched' ? [] : [ran === 'unproven' ? 'route_unproven' : 'ran_on_another_route'])] };
 }
 // A stop that says nothing against the pilot: its approval simply ran out.
@@ -486,7 +500,8 @@ export function pilotReport(opts = {}) {
   const rows = readLedger(c.out), attempts = reserved(rows, plan.digest), byTicket = Map.groupBy(attempts, ([, a]) => a.reserve.case);
   const costOf = opts.costs ?? batchCosts(liveStarts(rows, plan.digest));
   const costs = new Map(plan.cases.flatMap(({ ticket, control }) => {
-    const mine = byTicket.get(ticket) ?? [], cost = onRoute(costOf(ticket), plan.route), { spent_usd } = debitsOf(mine);
+    // One whose session never started is no run of the ticket's, and its preflight is in no start's log.
+    const mine = (byTicket.get(ticket) ?? []).filter(([, a]) => a.record?.status !== 'not_run'), cost = onRoute(costOf(ticket), plan.route), { spent_usd } = debitsOf(mine);
     return [[control, onRoute(costOf(control), plan.control_route)], [ticket, { ...cost, completed: mine.some(([, a]) => a.record?.status === 'completed'),
       // The logs hold every run, so attempts that cost more than all of them mean a run is missing.
       why: [...cost.why, ...(mine.length ? [] : ['no_pilot_attempt']), ...(cost.usd !== null && !fits(0, spent_usd, cost.usd) ? ['logs_short_of_the_ledger'] : [])] }]];

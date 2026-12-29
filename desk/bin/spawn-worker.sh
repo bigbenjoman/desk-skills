@@ -157,8 +157,8 @@ if ! EFFORT="$(node "$DESK_ENV_CLI" effort "$START" 2>/dev/null </dev/null)"; th
   exit 1
 fi
 # A start's own effort (AUTOPILOT_EFFORT: a Fable escalation try's, fix-tries.mjs escalationStep, or a
-# Stage 7 start's on the text-model lever's model) wins.
-case "${AUTOPILOT_EFFORT:-}" in low|medium|high|xhigh|max) EFFORT="$AUTOPILOT_EFFORT" ;; esac
+# Stage 7 start's on the text-model lever's model, or a router trial's, whose `default` passes none) wins.
+case "${AUTOPILOT_EFFORT:-}" in default|low|medium|high|xhigh|max) EFFORT="$AUTOPILOT_EFFORT" ;; esac
 EFFORT_ARGS=()
 [ "$EFFORT" != default ] && EFFORT_ARGS=(--effort "$EFFORT")
 
