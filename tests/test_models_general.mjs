@@ -168,7 +168,7 @@ const lost = await k.refresh();
 const filesIn = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => readFileSync(join(e.parentPath, e.name), 'utf8'));
 t('AC6 the key is in no answer, though the failure quotes it, and in no file Desk writes', [lost.status, JSON.stringify([noKey, open, noTerms, lost]).includes(KEY), filesIn(join(T, 'usage')).some((s) => s.includes(KEY))], ['unavailable', false, false]);
 
-// ---- AC3, AC13: the daily run
+// ---- AC3, AC13: the daily run, on days that are never today, as the command line below runs today's
 const now = Date.now();
 rights('ben');
 writeFileSync(join(CONFIG, 'models-owner'), 'ben\n');
@@ -179,16 +179,16 @@ const scores = () => JSON.stringify(readBenchmarks('ben', { now }).results);
 const held0 = scores(), day = desk();
 day.pages = pagesOf([model(1), model(2), model(3)]);
 const feed = { fetch: day.fetch, clock: () => now };
-const ran = await buildOnce({ day: '2026-12-26', feed });
-t('AC3 the day\'s run reads the feed once and says so', [lineOf(ran), day.sent.length, await buildOnce({ day: '2026-12-26', feed }), day.sent.length], ['Artificial Analysis: 3 models read, 0 new', 2, null, 2]);
+const ran = await buildOnce({ day: '2099-01-01', feed });
+t('AC3 the day\'s run reads the feed once and says so', [lineOf(ran), day.sent.length, await buildOnce({ day: '2099-01-01', feed }), day.sent.length], ['Artificial Analysis: 3 models read, 0 new', 2, null, 2]);
 t('AC13 the coding scores and their dates are as they were', scores() === held0, true);
 writeFileSync(join(CONFIG, 'subscriptions.md'), '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| claude | one | ~/x | sometimes |\n');
-const odd = await buildOnce({ day: '2026-12-27', feed });
+const odd = await buildOnce({ day: '2099-01-02', feed });
 t('AC3 it reads it though the routes could not be built', [odd.rev, odd.lines[0].startsWith('failed: the routes were not built: '), lineOf(odd), day.sent.length], [null, true, 'Artificial Analysis: 3 models read, 0 new', 4]);
 rmSync(join(CONFIG, 'subscriptions.md'));
 day.instead = { 1: answer('', 429, { 'retry-after': '3600' }) };
-t('AC8 a limit is said, with the time', lineOf(await buildOnce({ day: '2026-12-28', feed })), `Artificial Analysis: not read: page 1 could not be read (HTTP 429). The last good copy stays in force, and nothing is sent before ${isoAt(now + HOUR)}`);
-t('AC8 and so is a day that waits on it', [lineOf(await buildOnce({ day: '2026-12-29', feed })), day.sent.length], [`Artificial Analysis: not read, as it takes no more requests before ${isoAt(now + HOUR)}`, 5]);
+t('AC8 a limit is said, with the time', lineOf(await buildOnce({ day: '2099-01-03', feed })), `Artificial Analysis: not read: page 1 could not be read (HTTP 429). The last good copy stays in force, and nothing is sent before ${isoAt(now + HOUR)}`);
+t('AC8 and so is a day that waits on it', [lineOf(await buildOnce({ day: '2099-01-04', feed })), day.sent.length], [`Artificial Analysis: not read, as it takes no more requests before ${isoAt(now + HOUR)}`, 5]);
 
 // ---- the command line, with no key so that nothing is sent, and the Models screen
 rmSync(KEY_FILE);
