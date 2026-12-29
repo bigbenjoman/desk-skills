@@ -583,6 +583,51 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   t('one the outage step re-ran as its hold cleared waits for that run', run({ outageRerun: [701] }).includes('apply-fix'), false);
 }
 
+// DS-2096: a draft held only by an outage on a check GitHub's rules do not require is put to the person
+// with the two ways on; one the rules require, or where they cannot be read, is held as before.
+{
+  const red = (name, run) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/o/r/actions/runs/${run}/job/${run}0` });
+  const green = { __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/8/job/80' };
+  const text = 'Preview deploys are blocked';
+  const outage = new Map([['Deploy preview', { line: text, text, prs: [701, 702], runnable: true }]]);
+  const run = (rules, { rollup = [green, red('Deploy preview', 9)], tk = {}, cfg = {}, fields = {} } = {}) => {
+    const asked = [];
+    const snap = undraftSnap([{ t: ticket('A', tk), s: status({ checks: normaliseRollup(rollup) }) }], { outage, ...fields });
+    Object.assign(snap.cfg, cfg);
+    snap.reads.requiredByGitHub = (base) => { asked.push(base); return rules; };
+    const as = drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: rollup }) }).actions;
+    return { as, asked, rec: JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}'), fix: as.find((a) => a.type === 'apply-fix')?.fix };
+  };
+  const free = run({ names: ['tests'] });
+  t('DS-2096 AC1 the pass names the check, says it is not required, and says a reviewer skips drafts so nothing will move',
+    waits(free.as).map((l) => /^A: OUTAGE — PR #701 stays draft: its check "Deploy preview" \("Preview deploys are blocked"\) is red in a platform outage, and GitHub's rules for main do not require it\. A reviewer that skips drafts will not review it, so nothing will move until it passes or you choose\. /.test(l)).join(), 'true');
+  t('DS-2096 AC2 with the two ways on: advisory, or out of draft anyway',
+    waits(free.as)[0]?.split('or you choose. ')[1], 'List "Deploy preview" under §4 Advisory checks (/desk-setup) to let #701 through without it, or take #701 out of draft anyway (gh pr ready 701 --repo o/r): its review can then start, but it merges only once it passes');
+  t('DS-2096 it is not undrafted, and no fix try goes out', j(acts(free.as)), '[]');
+  t('DS-2096 AC3 its record says the same, for needs-you', j([free.rec.call, free.rec.not_required, waits(free.as)[0]?.includes(free.rec.why)]), j(['checks', ['Deploy preview'], true]));
+  t('DS-2096 the rules are read for the PR\'s own base', j(free.asked), '["main"]');
+  // The outside reviewer's gate, red on a draft it skips, is not what holds it.
+  const STATE = { stateChecks: [{ name: 'Review gate', kind: 'external' }] };
+  const beside = { rollup: [green, red('Deploy preview', 9), red('Review gate', 7)], cfg: STATE, tk: { stuck: { pr: 701, why: 'its Review gate waits on its reviewer' } } };
+  const gated = run({ names: ['tests', 'Review gate'] }, beside);
+  t('DS-2096 AC3 beside a red review gate, the check holds it and a stuck record on the reviewer goes', j([gated.rec.not_required, waits(gated.as).length, sets(gated.as).includes('stuck=null')]), j([['Deploy preview'], 1, true]));
+  t('DS-2096 a check §4 Required checks names is to leave that row too', run({ names: ['tests'] }, { cfg: { required: ['tests', 'Deploy preview'] } }).rec.action?.includes('(/desk-setup), taking "Deploy preview" out of §4 Required checks, to let #701 through'), true);
+
+  const none = (r) => j([r.fix?.call, r.fix?.label, r.rec.not_required ?? null, waits(r.as)]);
+  const AS_TODAY = j(['held', 'OUTAGE', null, []]);
+  const req = run({ names: ['tests', 'Deploy preview'] });
+  t('DS-2096 AC5 an outage on a required check is held and reported as before', none(req), AS_TODAY);
+  t('DS-2096 AC5 with not a word more', j(lines(req.as)), '[]');
+  t('DS-2096 AC5 beside a red review gate it goes where it went before', run({ names: ['tests', 'Deploy preview'] }, beside).fix?.call, 'stuck');
+  const unread = run({ unread: 'HTTP 502' });
+  t('DS-2096 AC6 where the rules cannot be read it is held as before', none(unread), AS_TODAY);
+  t('DS-2096 AC6 and the output says so', j(lines(unread.as)), j(["outage: GitHub's rules for main could not be read (HTTP 502), so whether they require what holds PR #701 (A) is not known, and it is held as if they do"]));
+  const other = run({ names: [] }, { rollup: [green, red('Deploy preview', 9), red('lint', 6)] });
+  t('DS-2096 one red on a check of its own too is not held only by the outage, so the rules are not read', j([other.rec.not_required ?? null, other.asked]), '[null,[]]');
+  t('DS-2096 nor with no outage', j(run({ names: [] }, { fields: { outage: null } }).asked), '[]');
+  t('DS-2096 its record kept, the next pass writes nothing new', sets(run({ names: ['tests'] }, { tk: { undraft: free.rec } }).as).some((f) => f.startsWith('undraft=')), false);
+}
+
 // issue-1743 (issue comment of 2026-11-29): a draft GitHub calls MERGEABLE whose head merge-tree found in
 // conflict with the base (this pass's status read, fix-tries.mjs confirmMergeable) reads as in conflict,
 // as a ready PR's does: it is not undrafted on its clean verdict.

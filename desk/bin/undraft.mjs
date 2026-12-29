@@ -1181,7 +1181,12 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
     // Beside a red code check, the red §4 State checks go with it, for the fix try to name as not its
     // worker's. With none, what holds the draft is in the gate's reasons, which its why already names.
     const state = codeRed.length ? gate.failing.filter((f) => (cfg.stateChecks ?? []).some((x) => x.name === f.name)) : [];
-    return { ...notGreen, call: 'checks', failing: codeRed, ...(state.length ? { state } : {}) };
+    // Whether those checks are all that holds it: its verdict is clean, no screenshot cell is left, and the
+    // gate passes without them and the review gates, which a clean draft leaves draft with red (below).
+    const names = new Set([...codeRed.map((f) => f.name), ...stateNames]);
+    const alone = codeRed.length > 0 && v.clean && !off.size && !stateRed.includes(VERDICT_CHECK)
+      && gateOf({ required: required.filter((c) => !names.has(c)), waived: [...names] }).state === 'pass' && (cellCall(t, pr, cfg)?.call ?? 'past') === 'past';
+    return { ...notGreen, call: 'checks', failing: codeRed, ...(state.length ? { state } : {}), ...(alone ? { alone } : {}) };
   }
   if (!v.clean && !v.settle) return { ...person('review', v.why, `review #${n} at its head`), call: 'review', ...(targeted ? { targeted } : {}) };
   if (!v.clean) return person('settle', v.why, `settle the findings or gaps on #${n}`);

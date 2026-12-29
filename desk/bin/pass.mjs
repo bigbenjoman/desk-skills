@@ -1284,6 +1284,7 @@ import {
   markRemoteHung,
   setGitStop,
 } from './remote-git.mjs';
+import { requiredReader } from './required-rules.mjs';
 import {
   ghIo as revertIo,
   revertFirstMode,
@@ -8978,7 +8979,7 @@ runSteps({
       missingShots: (body, t) => missingShots(body, ticketShots(t, STATE)), shotDir: (t) => ticketShotDir(t, STATE),
       nonUi: (t) => { const rec = triageRec(t.key); return !!rec && rec.renders !== true; },
       uploadBroken: (t, names) => UQ.uploadBroken(QUEUE_FILE, t.key, { names }),
-      baseReads, reviewComments: (id, a) => reviewComments(CTX, id, a), repos: () => E.configuredRepos(undefined, { tolerant: true }).map((r) => r.ghRepo),
+      baseReads, requiredByGitHub: requiredReader(GH_REPO), reviewComments: (id, a) => reviewComments(CTX, id, a), repos: () => E.configuredRepos(undefined, { tolerant: true }).map((r) => r.ghRepo),
     },
   }),
   decide: decideUndraft,

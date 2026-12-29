@@ -242,7 +242,11 @@ after each re-run that stays red up to 30 minutes. Once one run has been re-run 
 times at its PR's head (unset: 3; a re-run GitHub refused does not count) and stayed red, it re-runs the check no more until that head moves,
 and its `OUTAGE` line names the check and the run for you. Where the `ci-rerun` class is not `yes` it
 re-runs nothing: the line names the §3 row that says so, and needs-you lists the held PRs as one
-`outage-hold` item on that row rather than one each. Still held 2 hours after it began, it is
+`outage-hold` item on that row rather than one each. A draft with a clean review that only the outage
+holds, on checks GitHub's own rules for its base do not require, gets an `OUTAGE` line of its own under
+`WAITING ON YOU` and its own needs-you item: a reviewer that skips drafts never comes, so you list the
+check under §4 Advisory checks or take the PR out of draft anyway. Where those rules cannot be read,
+the pass says so and holds it like the rest. Still held 2 hours after it began, it is
 escalated to you once, with a `PLATFORM OUTAGE` line saying how long it has lasted. Once any open PR
 passes it, the hold and the record clear and the other PRs' runs are re-run. A re-run it cannot make yet (the PR's run still going, or the
 preview build taken) is kept as owed, made by a later pass even after the PR that passed has merged,

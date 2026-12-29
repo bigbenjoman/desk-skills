@@ -1,7 +1,7 @@
 // suite: config values (list items, trailing notes)
 // layer: L2
 // budget: 45 DS-1418 (36 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
-// covers: desk/bin/ci-commands.mjs desk/bin/waiver-label.mjs
+// covers: desk/bin/ci-commands.mjs desk/bin/required-rules.mjs desk/bin/waiver-label.mjs
 // Config value cells: one item per backtick span, except spans inside a trailing parenthesised note.
 import {
   ciCheckLine,
@@ -328,6 +328,44 @@ t('DS-1135 AC1 and exits 1', d.code, 1);
 t('DS-1135 AC1 desk-env drift with auto-merge on in GitHub is not drift', ghDrift('yes', '{"allow_auto_merge":true}').out, 'no drift');
 d = ghDrift('yes', '');
 t('DS-1135 AC1 desk-env drift where gh fails is not drift, and exits 0', `${d.out} ${d.code}`, 'no drift 0');
+
+// DS-2096 AC4: a check that runs on PRs, neither required by GitHub's rules nor advisory, is a NOTREQUIRED
+// line. The rules are the shape GitHub gave for bigbenjoman/desk-skills on 2026-12-29.
+{
+  const { requiredByGitHub, requiredReader, notRequired, notRequiredLine } = await import('../desk/bin/required-rules.mjs');
+  const RULES = [{ type: 'deletion' }, { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: 'tests' }] } }];
+  const OFF = { protected: true, protection: { enabled: false, required_status_checks: { checks: [], contexts: [], enforcement_level: 'off' } } };
+  const api = (rules, branch, seen = []) => (path) => { seen.push(path); const v = path.includes('/rules/') ? rules : branch; if (v instanceof Error) throw v; return v; };
+  const read = (rules, branch) => JSON.stringify(requiredByGitHub('acme/widgets', 'main', api(rules, branch)));
+  t('DS-2096 a ruleset\'s required checks are read', read(RULES, OFF), '{"names":["tests"]}');
+  t('DS-2096 with classic protection\'s, each once', read(RULES, { protected: true, protection: { enabled: true, required_status_checks: { contexts: ['tests', 'lint'], checks: [{ context: 'lint' }] } } }), '{"names":["tests","lint"]}');
+  t('DS-2096 an unprotected branch requires none', read([], { protected: false }), '{"names":[]}');
+  t('DS-2096 AC6 a refused read, no list, or a protected branch that does not say how, is unread, never "none required"',
+    [read(new Error('gh api: HTTP 502'), OFF), read({ message: 'x' }, OFF), read(RULES, { protected: true })].map((x) => Object.keys(JSON.parse(x)).join()).join(), 'unread,unread,unread');
+  const seen = [], once = requiredReader('acme/widgets', api(RULES, OFF, seen));
+  once('feat/a'); once('feat/a');
+  t('DS-2096 a pass reads a branch\'s rules once', seen.join(), 'repos/acme/widgets/rules/branches/feat%2Fa?per_page=100,repos/acme/widgets/branches/feat%2Fa');
+
+  const cfg = (rows) => { const c = join(T, `req-${grantN++}.md`); writeFileSync(c, `${P0}${conf()}${rows}`); return parseConfigFile(c); };
+  const ran = (...names) => ({ required: () => ({ names: ['tests'] }), checks: () => names.map((n) => ({ name: n, workflow: n === 'e2e' ? 'Nightly' : null })) });
+  const line = (parsed, reads) => { const x = notRequired(parsed, reads); return driftLines({ missing: [], stalls: [], optional: x && notRequiredLine(x) }).join('\n'); };
+  t('DS-2096 AC4 drift names it', line(cfg('| Advisory checks | `Nightly` `docs` |\n'), ran('tests', 'Deploy preview', 'docs', 'e2e', 'Deploy preview')),
+    'NOTREQUIRED "Deploy preview" runs on PRs, but GitHub\'s rules for main do not require it and §4 Advisory checks does not name it, so it holds a PR in draft and unmerged while red, an outage included: list it under §4 Advisory checks if it should not');
+  t('DS-2096 AC4 one §4 Required checks names is named too, saying so', /^NOTREQUIRED "a", "b" run on PRs.*\(§4 Required checks names "b": take it out of that row first\)$/.test(line(cfg('| Required checks | `tests` `b` |\n'), ran('b', 'a'))), true);
+  t('DS-2096 AC4 every check required or advisory is no drift', line(cfg('| Advisory checks | `docs` |\n'), ran('tests', 'docs')), 'no drift');
+  t('DS-2096 AC4 rules or checks GitHub does not give are unknown, not drift', [line(cfg(''), { ...ran('x'), required: () => ({ unread: 'x' }) }), line(cfg(''), { ...ran('x'), checks: () => { throw new Error('x'); } })].join(), 'no drift,no drift');
+
+  // The command itself, through a gh first on PATH that answers the three reads.
+  const bin = join(T, `gh-${grantN++}`), c = join(T, `req-${grantN++}.md`);
+  mkdirSync(bin);
+  const node = (name, conclusion = 'SUCCESS') => ({ __typename: 'CheckRun', name, conclusion, checkSuite: { workflowRun: { workflow: { name: 'ci' } } } });
+  const prs = { data: { repository: { pullRequests: { nodes: [{ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [node('tests'), node('shard ${{ matrix.n }}', 'SKIPPED'), { __typename: 'StatusContext', context: 'Vercel' }] } } } }] } }, { commits: { nodes: [{ commit: { statusCheckRollup: null } }] } }] } } } };
+  for (const [f, v] of [['rules', RULES], ['branch', OFF], ['prs', prs]]) writeFileSync(join(bin, f), JSON.stringify(v));
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\ncase "$*" in\n  *rules/branches/main*) cat '${bin}/rules';;\n  *branches/main*) cat '${bin}/branch';;\n  *graphql*) cat >/dev/null; cat '${bin}/prs';;\n  *) exit 1;;\nesac\n`, { mode: 0o755 });
+  writeFileSync(c, `${P0}${conf()}`);
+  const r = spawnSync('node', [BIN, 'drift'], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: c, PATH: `${bin}:${process.env.PATH}` }) });
+  t('DS-2096 AC4 desk-env drift prints the line for what the latest PRs ran, a skipped check left out, and exits 1', `${r.stdout.trim().split(' runs on PRs')[0]} ${r.status}`, 'NOTREQUIRED "Vercel" 1');
+}
 
 t('DS-1135 AC3 a row at yes, no, never or unset asks nothing', ['yes', 'no', 'never', 'unset'].map((v) => askVolume(v, true)).join(' | '),
   'no asks: done without asking | no asks: never done | no asks: never done | no asks: reads as no, so never done');

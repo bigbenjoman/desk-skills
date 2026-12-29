@@ -38,9 +38,11 @@ export function outageHeld(ctx, ps, red, merging) {
 
 // The same for ticket `t`'s draft, `red` the checks its undraft record says a code fix is wanted for. One red on
 // a cancelled or ended run is left to the person by the re-run row alone (undraft.mjs `held_by`), with no
-// such list, so its failed checks are read from the PR.
+// such list, so its failed checks are read from the PR. One held on checks GitHub does not require is the
+// person's choice (pass/undraft.mjs optionalOutage), an item of its own.
 export function outageHeldDraft(ctx, t, red, merging) {
   const u = t.undraft, ps = prStatusOf(t);
+  if (u?.not_required) return null;
   const names = u?.call === 'checks' ? red : u?.call === 'person' && u.held_by === 'ci-rerun' ? failedLatest(ps?.checks ?? []).map((c) => c.name) : null;
   return names?.length ? outageHeld(ctx, ps, names, merging) : null;
 }

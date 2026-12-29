@@ -1288,6 +1288,16 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
   t('#806 negative control: beside a red required check the words are unchanged', `${req?.call} | ${req?.action}`, 'checks | fix or re-run the checks on #806');
   const missing = optPr([{ name: 'types', status: 'completed', conclusion: 'success' }, report]);
   t('#806 negative control: nor beside a required check that has not reported', missing?.action, 'fix or re-run the checks on #806');
+  // DS-2096: `alone` says those checks are all that holds the draft, whatever §4 Required checks names.
+  const gate = { name: 'Review gate', status: 'completed', conclusion: 'failure', runId: 33 };
+  const stateChecks = [{ name: 'Review gate', kind: 'external' }];
+  t('DS-2096 a clean draft red on one check is held by it alone', opt?.alone, true);
+  t('DS-2096 so is one beside a review gate its reviewer has not turned green, red or never reported',
+    [optPr([...green, report, gate], { stateChecks }), optPr([...green, report], { stateChecks, required: ['tests', 'Review gate'] })].map((c) => c?.alone).join(), 'true,true');
+  t('DS-2096 and one §4 Required checks names', optPr([...green, report], { required: ['tests', 'test-report'] })?.alone, true);
+  t('DS-2096 not beside a required check that has not reported, an unread review, or screenshots left to take',
+    [missing, optPr([...green, report], { handle: 'someone-else' }), undraftCall(tk, { number: 806, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: 'x _drag a.png_', reviews: [review(marker(ALL_ZERO))], checks: [...green, report] },
+      { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], missingShots: () => ['a.png'] })].map((c) => `${c?.call} ${c?.alone}`).join(), 'checks undefined,checks undefined,checks undefined');
 }
 
 // A red check beside checks still running is a wait on CI, not the person's or a fix worker's, as long

@@ -81,7 +81,8 @@ item it prints, or `none` (step 1, *Related lint*). A `NODEV` line is offered as
 §4 Dev server item for its directory (step 1, *Dev server*), and each app a Dev server item names
 is asked for its §4 Test sign-in item where it has none (step 1, *Test sign-in*). A `CICHECK` line
 is offered as a §4 Lint value, beside the row's items or in place of its `none`: a required check
-runs that command and no row gives it to workers. A `WAIVER` line's label is offered as the §4
+runs that command and no row gives it to workers. A `NOTREQUIRED` line's checks are offered for §4
+Advisory checks, the user picking which may be red without holding a PR. A `WAIVER` line's label is offered as the §4
 Ticketless PR label in place of `none` (step 1, *Ticketless PR label*).
 
 **Where §3b Cloud environment names an environment** (the core's §3b calls ask it as the template
