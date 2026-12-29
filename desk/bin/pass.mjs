@@ -614,7 +614,7 @@ import {
   reviewModel,
   runAudits,
 } from './levers-audit.mjs';
-import { evaluateDue } from './levers-evaluate.mjs';
+import { evaluationStep } from './levers-evaluate-job.mjs';
 import { runTrips } from './levers-trips.mjs';
 import {
   KEY as LINK_KEY,
@@ -9433,10 +9433,12 @@ if (!DRY) {
   saveUsage();
 }
 if ((auditDue || LOAD_ONE) && !baseKeepsLock) borrowLock?.release();
-// The levers are evaluated once a day across every repo, by the first pass to take its lock: past the
-// soft deadline, by a later one, as the day's evaluation stays due until one records it.
-if (!DRY && !SOFT.defer('the daily levers evaluation: it stays due')) {
-  try { const ev = evaluateDue(); if (ev.line) out.push(ev.line, ...(ev.detail ?? [])); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
+// The levers are evaluated once a day across every repo, in a process the first pass to find it due starts:
+// past the soft deadline, a later one, as the day's evaluation stays due until one records it. How one ended
+// is printed by the first pass after it, a late one included.
+if (!DRY) {
+  const late = SOFT.defer('the daily levers evaluation: it stays due');
+  try { out.push(...evaluationStep({ start: !late })); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 const readPr = (n) => {
   if (!(n in prStates)) prStates[n] = FACTS.state(n);

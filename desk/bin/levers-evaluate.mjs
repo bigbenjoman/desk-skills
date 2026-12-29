@@ -63,7 +63,7 @@
 // sha256 the row holds; and transition, fp_reset, evidence_incomplete and needs_you events in the lever
 // log, with each adopt and revert logged as a taken call in decisions.jsonl (lever-changes.mjs). An
 // overridden lever is not evaluated. The pooled estimates go once a day to ~/.desk-autopilot/levers/pooled-evals.jsonl, by whichever
-// repo's pass takes the machine-wide lock first; that pass evaluates every `auto` repo.
+// run takes the machine-wide lock first; that run evaluates every `auto` repo.
 //
 // A ticket's recorded fingerprints are read through the recount's map (lever-fp-history.mjs), so one
 // recorded before a lever's fingerprint covered only its part counts where that part is today's.
@@ -83,7 +83,8 @@ import { bandTest, binomialTest, boundaryOf, breakEven, sequentialTest } from '.
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, p0sLead, tripHeldFor, trialId, trialIdArms, holdbackEnd, pairAsked, pairTrial, armStops, armClears, sinceClears, ACTOR } from './levers-auto.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
-import { tryLock, unlock } from './dir-lock.mjs';
+import { isHeld, tryLock, unlock } from './dir-lock.mjs';
+import { journalMemo } from './log-fingerprints.mjs';
 import { seededRandom } from './seeded-random.mjs';
 import { bootstrap, costRatio, interval, meanDiff, rateRatio, seedOf } from './lever-stats.mjs';
 import { guardrailStatus, leversDir, autopilotRoot, readJsonl } from './levers-view.mjs';
@@ -1699,8 +1700,8 @@ const FIRST_START_MS = 5 * 60_000;
 // no ticket. `older` are the admissions with no row of their own ({ key, batch, admitted_at }): those from
 // before the rows, and those of a ticket archived and then admitted again. A triage that led to one is not
 // a row's.
-// `ticketOf` gives an admission's queue entry.
-export function withLedgerCost(rows, batches, ticketOf, { slug, older = [], entries = readUsageLog(), calls = readCallLog() }) {
+// `ticketOf` gives an admission's queue entry, and `memo` is matchesLogs'.
+export function withLedgerCost(rows, batches, ticketOf, { slug, older = [], entries = readUsageLog(), calls = readCallLog(), memo = null }) {
   const lines = groupBy(entries.filter((l) => l.repo === slug), (l) => l.ticket);
   const records = groupBy(batches.flatMap((b) => spawnRecords(b.state).map((s) => ({ ticket: s.ticket, session: s.session, at: s.at, batch: b }))), (s) => s.ticket);
   const admissions = groupBy(rows, (r) => r.key);
@@ -1736,7 +1737,7 @@ export function withLedgerCost(rows, batches, ticketOf, { slug, older = [], entr
     const firstKept = !t?.moved_from || !t.spawned_at || recorded.some((s) => ours(s) && Date.parse(s.at) <= Date.parse(t.spawned_at) + FIRST_START_MS);
     const c = ticketRunCost(held, { starts, runs: r.runs, calls: [...callsOf.get(r) ?? [], ...seatsOf.get(r.key) ?? []] });
     const whole = r.cost_complete === true && c.cost != null && firstKept && recorded.every(ours) && held.every(ownLine)
-      && matchesLogs(held, batches.map((b) => b.state), r.key);
+      && matchesLogs(held, batches.map((b) => b.state), r.key, { memo });
     return { ...r, log_cost: r.cost, log_cost_complete: r.cost_complete, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage,
       // A ticket whose runs are not all read (a start with no line, a run with no dollars) has no quota reading:
       // its readings would be only the runs it has, read as the whole ticket's.
@@ -1746,10 +1747,11 @@ export function withLedgerCost(rows, batches, ticketOf, { slug, older = [], entr
 
 // The per-ticket rows the evaluation reads for one repo: every row admitted in the evidence window, its
 // cost the usage ledger's, with red CI counted from one list of the repo's failed runs since the earliest
-// admission among the tickets on an evaluated arm, and the text-model lever's tickets' hand edits.
-export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = ghBounded, search, entries, calls }) {
+// admission among the tickets on an evaluated arm, and the text-model lever's tickets' hand edits. With `memo`
+// (log-fingerprints.mjs journalMemo), a ticket's worker logs are read again only once they change.
+export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = ghBounded, search, entries, calls, memo = null }) {
   const since = now - EVIDENCE_KEEP_DAYS * DAY_MS;
-  const all = perTicket({ slug, batches, since, until: now, ci: false, repo: ghRepo });
+  const all = perTicket({ slug, batches, since, until: now, ci: false, repo: ghRepo, memo });
   // The rows name no branch or PR, so each is matched through its batch's queue.
   const tickets = new Map();
   const older = [];
@@ -1765,7 +1767,9 @@ export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = g
     } catch { /* no queue */ }
   }
   const ticketOf = (r) => tickets.get(`${r.batch ?? ''}|${r.key}`);
-  const costed = withLedgerCost(all.rows, batches, ticketOf, { slug, older, entries, calls });
+  const costed = withLedgerCost(all.rows, batches, ticketOf, { slug, older, entries, calls, memo });
+  // Every log is read by now, so the store keeps this run's reads alone.
+  memo?.save();
   const armed = costed.filter((r) => r.pin?.arms && Object.keys(r.pin.arms).length);
   if (!armed.length) return { rows: costed, batches };
   const rows = withHandEdits(costed, ticketOf, { slug, ghRepo, gh, search });
@@ -1826,13 +1830,24 @@ export function unattributedLine(calls, repos, now) {
   return `  unattributed control-plane spend, in no arm, over the last 24 hours: ${usd(all)} over ${all.length} call(s) (${per.map((r) => `${r.name} ${usd(r.calls)}`).join(', ')})${unknown ? `, ${unknown} with no cost recorded` : ''}`;
 }
 
-// The evaluation as a pass runs it: at most once a day across every repo on this computer, by whichever
-// pass takes the machine-wide lock first; a pass that finds it held, or today's run done, does nothing.
-// `line` sums the run up; `detail`, on one that ran, is what prints under it: the decision line of each
-// lever with missing outcomes, then the unattributed control-plane spend and the base-red repair spend.
-//   -> { status: 'ran' | 'not_due' | 'busy' | 'none', line, detail? }
-export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRoot = E.deskConfigRoot(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, rowsFor = repoRows, calls = readCallLog() } = {}) {
-  const repos = E.configuredRepos(configRoot).map((c) => {
+const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+const evaluateLock = (root) => join(leversDir(root), 'evaluate.lock.d');
+const ranOn = (root, day) => readJsonl(pooledFile(root)).rows.some((p) => p.day === day);
+// What an evaluation has read of repo `slug`'s worker logs, kept as it reads them. Under logs/, whose writes
+// the Desk app's watcher leaves out (desk-ui-events.mjs counts).
+const readsFile = (root, slug) => join(leversDir(root), 'logs', `evaluate-reads.${slug}.jsonl`);
+
+// Whether evaluateDue would run now, read without taking its lock.
+//   -> 'due' | 'not_due' | 'busy' | 'none'
+export function evaluationState({ now = Date.now(), root = autopilotRoot(), configRoot = E.deskConfigRoot(), tz = localZone() } = {}) {
+  if (!autoRepos(configRoot).length) return 'none';
+  if (isHeld(evaluateLock(root))) return 'busy';
+  return ranOn(root, dayOf(now, tz)) ? 'not_due' : 'due';
+}
+
+// The configured repos with a lever at `auto`, each with its levers row read.
+function autoRepos(configRoot) {
+  return E.configuredRepos(configRoot).map((c) => {
     let items = null;
     try { items = E.repoConfigValues(c.slug, 'levers', configRoot); } catch { /* read as off */ }
     // A lever whose trial names arms it does not have reads as off.
@@ -1841,16 +1856,25 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
     try { timeTest = String(E.repoConfigValue(c.slug, 'lever-time-test', configRoot) ?? '').trim().toLowerCase() === 'balanced' ? 'balanced' : 'current'; } catch { /* read as current */ }
     return { ...c, states: t.states, trial: t.trial, arms: t.arms, timeTest };
   }).filter((c) => Object.values(c.states).includes('auto'));
+}
+
+// The evaluation, run in a process of its own that a pass starts (levers-evaluate-job.mjs): at most once a
+// day across every repo on this computer, by whichever run takes the machine-wide lock first; one that finds
+// it held, or today's run done, does nothing. One stopped part way leaves what it had read of the worker logs.
+// `line` sums the run up; `detail`, on one that ran, is what prints under it: the decision line of each
+// lever with missing outcomes, then the unattributed control-plane spend and the base-red repair spend.
+//   -> { status: 'ran' | 'not_due' | 'busy' | 'none', line, detail? }
+export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRoot = E.deskConfigRoot(), tz = localZone(), rowsFor = repoRows, calls = readCallLog() } = {}) {
+  const repos = autoRepos(configRoot);
   if (!repos.length) return { status: 'none', line: null };
-  const lock = join(leversDir(root), 'evaluate.lock.d');
+  const lock = evaluateLock(root);
   mkdirSync(leversDir(root), { recursive: true });
   if (tryLock(lock) !== true) return { status: 'busy', line: null };
   try {
-    const today = dayOf(now, tz);
-    if (readJsonl(pooledFile(root)).rows.some((p) => p.day === today)) return { status: 'not_due', line: null };
+    if (ranOn(root, dayOf(now, tz))) return { status: 'not_due', line: null };
     const full = repos.map((c) => {
       const state = join(root, c.slug);
-      const { rows, batches } = rowsFor({ slug: c.slug, ghRepo: c.ghRepo, now, calls });
+      const { rows, batches } = rowsFor({ slug: c.slug, ghRepo: c.ghRepo, now, calls, memo: journalMemo(readsFile(root, c.slug)) });
       return { slug: c.slug, ghRepo: c.ghRepo ?? null, name: (c.ghRepo ?? c.slug).split('/').pop(), state, states: c.states, trial: c.trial, arms: c.arms, timeTest: c.timeTest, rows, batches };
     });
     const w = evaluate({ repos: full, now, tz, root });
@@ -1888,7 +1912,7 @@ export function recount({ repos, checkout, dryRun = true, root = autopilotRoot()
   if (dryRun) return recountUnder(opts);
   // A real run holds the daily evaluation's lock from its first read to its last write, so no evaluation
   // changes a lever's state or evidence under it, nor reads the map between its writes.
-  const lock = join(leversDir(root), 'evaluate.lock.d');
+  const lock = evaluateLock(root);
   const got = tryLock(lock);
   if (got !== true) throw new Error(`an evaluation is running (pid ${got ?? '?'}): run the recount again once it finishes`);
   try { return recountUnder(opts); } finally { unlock(lock); }
