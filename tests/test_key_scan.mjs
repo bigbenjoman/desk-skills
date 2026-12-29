@@ -9,6 +9,7 @@ import { writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync } fr
 import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { keyPrefixesIn, keyMaterialIn } from '../desk/bin/env-secrets.mjs';
 import { rsaKey, ecKey, edKey, pemOf, opensshPem } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
@@ -1151,7 +1152,7 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   t('DS-1191 no exposure line holds more of a key than its prefix', [FIXTURE, OLD, LEAK, REAL, keyBody.split('\n')[1]].some((k) => readFileSync(exposureLog(state), 'utf8').includes(k.slice(3, 12))), false);
 }
 
-// DS-2097: a string committed in the repo is asked about once, not once per session that read it.
+// A string committed in the repo is asked about once, not once per session that read it.
 {
   const STRIPE = `sk_test_${['51Hq', '7Wz2', 'Lk'].join('')}${'0'.repeat(15)}`;
   t('DS-2097 AC1 a Stripe test key that ends in 15 zeros is no key, however long the rest is, quoted or before a written newline',
@@ -1207,6 +1208,21 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   const [epic, nextEpic, done] = [batch('EP-1'), batch('EP-2'), batch('.done', 'EP-0')];
   t('DS-2097 AC3 a key asked about by one batch of the repo, archived since or not, is known to its others and to the standing one',
     [[epic, ONE], [nextEpic, ONE], [repoState, ONE], [done, TWO], [nextEpic, TWO]].map(([d, k]) => session(d, ['cat one.txt', `KEY=${k}`]).asked.length), [1, 0, 0, 1, 0]);
+  // An ask from before lines held marks: its line, and its session's log as `file` in `logs/`, read as far as ONE,
+  // TWO having come after that. -> how many asks a session that prints each of `keys` raises, and that line's marks
+  const older = (file, ...keys) => {
+    const d = own(), [key, id] = ['CC-old', 'old1'];
+    const read = init(id, main) + call('Bash', { command: 'cat one.txt' }, `KEY=${ONE}`), text = read + call('Bash', { command: 'cat two.txt' }, `KEY=${TWO}`, 'c9');
+    mkdirSync(join(d, 'logs'));
+    if (file) writeFileSync(join(d, 'logs', file), file.endsWith('.gz') ? gzipSync(text) : text);
+    writeFileSync(keyScanPath(d), JSON.stringify({ [id]: { key, bytes: Buffer.byteLength(read), prefixes: ['sk-'] } }));
+    addExposure(d, { at: BEGAN, key, session: id, prefixes: ['sk-'], committed: true, times: [BEGAN], ask: 1 });
+    const counts = keys.map((k) => session(d, ['cat it', `KEY=${k}`]).asked.length);
+    return [counts, JSON.parse(readFileSync(exposureLog(d), 'utf8').split('\n')[0]).marks?.length];
+  };
+  t('DS-2097 AC3 a key asked about before lines held marks is known by its session\'s log, set aside since or not; one that log printed after it was read is not',
+    [older('CC-old.log', ONE, TWO), older('CC-old.log.round1.gz', ONE, TWO)], Array(2).fill([[0, 1], 1]));
+  t('DS-2097 AC3 with that log gone, or another session\'s, it is asked about once more', [older(null, ONE, ONE), older('CC-other.log', ONE, ONE)], Array(2).fill([[1, 0], 0]));
   let threw = false;
   const failing = own(), failLog = join(failing, 'CC-0.log');
   writeFileSync(failLog, init('CC-0', main) + call('Bash', { command: 'cat one.txt' }, `KEY=${ONE}`));

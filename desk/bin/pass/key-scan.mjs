@@ -14,9 +14,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname, relative, resolve, isAbsolute } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
-import { archivedStates } from '../batches.mjs';
+import { stateFolders } from '../batches.mjs';
 import { cutText } from '../cut-text.mjs';
-import { BATCHES_DIR, namedBatches, repoStateOf } from '../desk-env.mjs';
+import { repoStateOf } from '../desk-env.mjs';
 import { keyPrefixesIn, keyMaterialIn, keyLineRegex, isSecret } from '../env-secrets.mjs';
 import { jsonEvents, jsonlRows } from '../jsonl-rows.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from '../dir-lock.mjs';
@@ -42,22 +42,26 @@ export const addExposure = (stateDir, row) => withExposures(stateDir, () => appe
 export const REAL_KEY = 'real-key';
 export const FALSE_ALARM = 'false-alarm';
 const ALERT_CHOICE = Object.freeze({ options: Object.freeze([REAL_KEY, FALSE_ALARM]) });
-// Writes `answer` to each line of the log whose ask is `ask`, every other line left as it is. -> how many
-export function answerExposures(stateDir, ask, answer) {
+// Adds what `more(e)` gives to each line `e` of the log it gives anything for, every other line left as it is.
+// -> how many
+function addToExposures(stateDir, more) {
   const file = exposureLog(stateDir);
-  if (!jsonlRows(file).some((e) => e.ask === ask)) return 0;
+  if (!jsonlRows(file).some(more)) return 0;
   return withExposures(stateDir, () => {
     let n = 0;
     const lines = readFileSync(file, 'utf8').split('\n').map((line) => {
       const [e] = jsonEvents(line);
-      if (e?.ask !== ask) return line;
+      const added = e && more(e);
+      if (!added) return line;
       n++;
-      return JSON.stringify({ ...e, answer });
+      return JSON.stringify({ ...e, ...added });
     });
     writeTextAtomic(file, lines.join('\n'));
     return n;
   });
 }
+// Writes `answer` to each line of the log whose ask is `ask`. -> how many
+export const answerExposures = (stateDir, ask, answer) => addToExposures(stateDir, (e) => (e.ask === ask ? { answer } : null));
 
 // A thinking block's opaque field, which the model's API wrote and nobody printed: a `thinking` block's
 // signature, a `redacted_thinking` block's encrypted data. Its base64 can hold a key's prefix by chance.
@@ -792,9 +796,32 @@ const marksOf = (strings) => [...new Set(strings.flatMap((s) => keyMaterialIn(s)
 // The marks of every key an exposure log of the repo has an ask for, open or answered: each batch keeps its own
 // log, archived ones included, and all their asks are on the one needs-you.
 function askedMarks(stateDir) {
-  const repo = repoStateOf(stateDir);
-  const states = new Set([stateDir, repo, ...namedBatches(repo).map((b) => join(repo, BATCHES_DIR, b)), ...archivedStates(repo)]);
-  return new Set([...states].flatMap((s) => jsonlRows(exposureLog(s)).flatMap((r) => r.marks ?? [])));
+  const states = new Set([stateDir, ...stateFolders(repoStateOf(stateDir))]);
+  return new Set([...states].flatMap((s) => {
+    markOlder(s);
+    return jsonlRows(exposureLog(s)).flatMap((r) => r.marks ?? []);
+  }));
+}
+// Gives each ask's line of the exposure log written before lines held `marks` its own, once: those of the keys
+// in what was read of its session's log, or none where that log is gone.
+function markOlder(stateDir) {
+  const found = new Map(jsonlRows(exposureLog(stateDir)).filter((e) => !e.marks && !e.log && !e.asked_before)
+    .map((e) => [JSON.stringify(e), marksRead(stateDir, e)]));
+  addToExposures(stateDir, (e) => { const marks = found.get(JSON.stringify(e)); return marks ? { marks } : null; });
+}
+// -> marks, or null where a log of the ticket could not be read, to be tried again
+function marksRead(stateDir, { key, session }) {
+  const dir = join(stateDir, 'logs');
+  try {
+    for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+      if (LOG.exec(name)?.[1] !== key) continue;
+      const buf = logBytes(join(dir, name)), whole = buf.toString('utf8');
+      if (!whole.includes(`"session_id":"${session}"`)) continue;
+      const read = buf.subarray(0, readSeen(stateDir)[session]?.bytes ?? buf.length).toString('utf8');
+      return [...new Set(transcriptSources(read, sessionStart(whole).cwd).flatMap((s) => s.held.flatMap((h) => marksOf(h.strings))))];
+    }
+    return [];
+  } catch { return null; }
 }
 
 // The security ask for session `session` of ticket `key` whose transcript holds keys with `prefixes`,
@@ -835,17 +862,18 @@ const inside = (root, file) => {
 //   times      (ISO) when the keys `committed` answers for showed: the unchecked ones where there are any,
 //              else the leaked ones, else all of them
 //   leaked     when the leaked ones showed, where there are unchecked ones too
-// A source that printed only committed keys whose marks are all in `asked` (askedMarks) is `known`; every other
-// has its `marks` (marksOf).
+// A source that printed only committed keys whose marks are all in `askedOf()` (askedMarks) is `known`; every
+// other has its `marks` (marksOf).
 // A key with no timestamp by its line takes the text's first, else `fallback` (ms). A plain read of one file
 // outside the worktree is looked for in that file's own repo too: a clone the worker may read. Given neither
 // the main checkout `repo` nor a working directory in the log, there is no commit to look in and every key
 // is taken for leaked.
-function readKeys(text, whole, fallback, repo = null, history = new Map(), asked = new Set()) {
+function readKeys(text, whole, fallback, repo = null, history = new Map(), askedOf = () => new Set()) {
   const over = new Set();
   const prefixes = transcriptKeys(text, over);
   const passed = [...over];
   if (!prefixes.length) return { prefixes, passed };
+  const asked = askedOf();
   const { began, cwd } = sessionStart(whole);
   const checked = new Map(); // each text judged once
   const look = (root, strings, away) => {
@@ -911,6 +939,7 @@ const resumeAt = (stateDir, session, was, buf) => Math.max(was <= buf.length ? w
 // rather than a moved log, so a key that did leak still counts whatever becomes of the log. A log that
 // cannot be read is an unchecked line of no known time, since a key in it would be missed.
 const LOG = /^(.+)\.log(?:\.round\d+(?:\.gz)?)?$/;
+const logBytes = (path) => { const buf = readFileSync(path); return path.endsWith('.gz') ? gunzipSync(buf) : buf; };
 export function unscanned(stateDir, since = 0, repo = null) {
   const dir = join(stateDir, 'logs');
   let names;
@@ -924,8 +953,7 @@ export function unscanned(stateDir, since = 0, repo = null) {
     try {
       ({ mtimeMs } = statSync(join(dir, name)));
       if (mtimeMs < since) return [];
-      buf = readFileSync(join(dir, name));
-      if (name.endsWith('.gz')) buf = gunzipSync(buf);
+      buf = logBytes(join(dir, name));
     } catch (e) {
       const stop = `worker log ${name} could not be read for keys (${e.message})`;
       return [{ key, session: null, committed: false, times: [null], unchecked: stop, stop }];
@@ -965,7 +993,7 @@ export function scanSession({ stateDir, key, session, log, ask, say = () => {}, 
   try { ({ mtimeMs } = statSync(log)); buf = readFileSync(log); } catch { return null; }
   const was = Number(seen[session]?.bytes) || 0;
   if (buf.length === was) return null;
-  const { sources: all = [], passed, ...found } = readKeys(buf.subarray(resumeAt(stateDir, session, was, buf)).toString('utf8'), buf.toString('utf8'), mtimeMs, repo, new Map(), askedMarks(stateDir));
+  const { sources: all = [], passed, ...found } = readKeys(buf.subarray(resumeAt(stateDir, session, was, buf)).toString('utf8'), buf.toString('utf8'), mtimeMs, repo, new Map(), () => askedMarks(stateDir));
   const known = all.filter((s) => s.known);
   const marks = [...new Set(all.flatMap((s) => s.marks ?? []))];
   const sources = all.filter((s) => !s.known).map(({ marks: _, ...s }) => s);
