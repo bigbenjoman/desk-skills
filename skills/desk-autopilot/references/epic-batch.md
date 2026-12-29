@@ -97,9 +97,8 @@ When the batch is idle with no held ticket left:
    Then record it on the batch, `node ~/.claude/desk/bin/queue.mjs set-batch promotion.pr=<n> --batch ABC-900`,
    so the supervisor archives the batch once it merges.
 
-   To merge it, give the user
-   `node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && gh pr merge <n> --merge --match-head-commit <sha>`,
-   which refuses while Codex has still to read its head, never GitHub's button.
+   To merge it, give the user the command `desk-pr`'s `references/opening.md` gives for a PR a person
+   merges, with `--merge`: it refuses while Codex has still to read its head, as GitHub's button does not.
 
    **Not in feature mode, the pass opens it for you** once every child has merged into the base (a
    child done with no PR, a ticket held behind the epic key itself, one parked until a commit already
