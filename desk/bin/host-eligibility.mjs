@@ -9,11 +9,12 @@
 //       reads this host's evidence now (a Codex login's from its folder, else CODEX_HOME or ~/.codex), judges it against the ledger, appends the result to this host's
 //       eligibility history (<DESK_HOME>/hosts/<host>.eligibility.jsonl) and prints it; exit 1 when held
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { codexProgram } from './codex-program.mjs';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { modelSelection } from './launched-model.mjs';
@@ -153,16 +154,8 @@ export const codexCliFile = (name = hostname(), home = E.deskHome()) => hostFile
 
 // The command that upgrades the codex PATH finds, by where its file really is.
 function upgradeCommand(env) {
-  for (const d of String(env.PATH ?? '').split(delimiter)) {
-    if (!d) continue;
-    try {
-      const path = realpathSync(join(d, 'codex'));
-      const s = statSync(path);
-      if (!s.isFile() || !(s.mode & 0o111)) continue;
-      return /\/Caskroom\//.test(path) ? 'brew upgrade --cask codex' : /\/node_modules\//.test(path) ? 'npm install -g @openai/codex@latest' : 'codex update';
-    } catch { /* not in this folder */ }
-  }
-  return 'codex update';
+  const file = codexProgram(env)?.file ?? '';
+  return /\/Caskroom\//.test(file) ? 'brew upgrade --cask codex' : /\/node_modules\//.test(file) ? 'npm install -g @openai/codex@latest' : 'codex update';
 }
 
 // Why no codex call can run on this host, or null: its codex lacks a flag desk passes. The CLI's help is read

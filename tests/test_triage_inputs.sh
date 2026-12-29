@@ -513,6 +513,8 @@ check "DS-1864: and opens the checkout, the triage records and the skills" \
   '[[ "$LIM" == *"\":workspace_roots\"={\".\"=\"read\""* ]] && [[ "$LIM" == *"\"$(real "$T/state/triage")\"=\"read\""* ]] && [[ "$LIM" == *"\"$(real "$T/skills")\"=\"read\""* ]]'
 check "DS-1864: the probe before a call tries the sign-in and the env file under the same profile" \
   '[ "$(limits_of "$T/probe-argv")" = "$LIM" ] && tr "\0" "\n" < "$T/probe-argv" | grep -qxF "$(real "$T/repo")/.env" && tr "\0" "\n" < "$T/probe-argv" | grep -qF "/.codex/auth.json"'
+[ "$(uname)" != Darwin ] || check "DS-2105 AC1: on macOS the probe starts codex, and the call does, from its real file" \
+  '[ "$(cat "$T/started-as")" = "$(real "$T/stub")/codex" ] && tr "\0" "\n" < "$T/probe-argv" | grep -qxF "$(real "$T/stub")/codex"'
 cp "$FT" "$T/old-triage.json"
 for box in leak none; do
   rm -f "$STUB_LOG".*

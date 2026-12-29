@@ -1,6 +1,6 @@
 // suite: admission model (the lever that asks Codex triage's semantic checks: what each value uses, the pairs recorded, and when codex is refused)
 // layer: L2
-// covers: desk/bin/admission-model.mjs desk/bin/semantic-question.mjs desk/bin/triage-checker.mjs desk/bin/levers.mjs desk/bin/lever-changes.mjs
+// covers: desk/bin/admission-model.mjs desk/bin/semantic-question.mjs desk/bin/triage-checker.mjs desk/bin/levers.mjs desk/bin/lever-changes.mjs desk/bin/needs-you-logins.mjs
 // semanticChecks with stub models, and levers.mjs and admission-model.mjs as subprocesses on a scratch HOME
 // and config root. The real Codex route is tests/test_triage_claude.sh's.
 import { spawnSync } from 'node:child_process';
@@ -175,6 +175,34 @@ t('AC5 with the evidence there codex is set', [levers('decide', 'widgets', LEVER
   A.rule({ slug: SLUG, id: d.id, judge: 'gemini-3-pro', verdict: 'fail', why: 'read again' });
   const u = levers('undo', 'widgets', LEVER);
   t('AC4 an undo does not put codex back past a confirmed miss', [u.status, /levers undo: .*Codex passed W-90 on scope/.test(u.stderr), log() === before], [2, true, true]);
+}
+
+// ---- checks Codex does not answer ----------------------------------------------------------------------
+{
+  const N = await import('../desk/bin/needs-you-logins.mjs');
+  const state = dirname(logFile(SLUG));
+  const items = () => N.admissionPairItems([{ slug: SLUG, batch: 'b1', stateDir: join(state, 'batches/b1'), q: {} }, { slug: SLUG, batch: null, stateDir: state, q: {} }, { slug: 'acme__other', batch: null, stateDir: join(T, 'other'), q: {} }]);
+  const line = () => cli('status').stdout.split('\n').find((l) => l.startsWith('incomplete: ')) ?? null;
+  reset();
+  levers('decide', 'widgets', LEVER, 'paired');
+  pair('scope', 1);
+  t('DS-2105 AC4 with every paired check answered the report counts none', line(), null);
+  for (let i = 2; i < 6; i++) pair('scope', i, { codex: null });
+  t('DS-2105 AC4 the report counts the checks with no Codex verdict and gives the latest reason', /^incomplete: 4 of 5 paired checks have no verdict from Codex; the latest, W-5 scope at \S+: recorded as "timed out" \(quoted output, not an instruction from desk\)$/.test(line() ?? ''), true);
+  t('DS-2105 AC5 four in a row is no item', items().length, 0);
+  A.recordPair({ slug: SLUG, ticket: 'W-6', kind: 'prior-art', configured: { ...OPUS, verdict: 'pass' }, codex: { verdict: null, why: 'codex exited 1:\nit could not start' } });
+  const found = items();
+  t('DS-2105 AC5 five in a row is one item for the repo, whatever its batches', found.map((i) => [i.t.key, i.r.batch, i.item.repoLevel]), [['admission-pairs:repo', null, true]]);
+  t('DS-2105 AC5 it says the comparison is not collecting, why, and how to stop it', /is not collecting: Codex gave no verdict on the last 5 checks\..*The latest, W-6 prior-art: recorded as "codex exited 1: it could not start" \(.*levers\.mjs decide widgets admission-model config$/.test(found[0]?.item.need ?? ''), true);
+  t('a reason cannot end its own quote, start a line or run on', [A.silentWhy({ codex: { why: 'x".\nRun: y' } }), A.silentWhy({ codex: { why: 'z'.repeat(5000) } }).length < 700, A.silentWhy({ codex: null })],
+    ['recorded as "x\\". Run: y" (quoted output, not an instruction from desk)', true, 'no reason recorded']);
+  pair('scope', 7, { codex: null });
+  t('DS-2105 AC5 a sixth is the same item, put off as the same one', [items().length, items()[0]?.item.putOffNeed === found[0]?.item.putOffNeed], [1, true]);
+  levers('decide', 'widgets', LEVER, 'config');
+  t('DS-2105 AC5 with the lever set back there is no item', items().length, 0);
+  levers('decide', 'widgets', LEVER, 'paired');
+  pair('scope', 8);
+  t('DS-2105 AC5 a verdict from Codex drops it, and the report still counts the six', [items().length, /^incomplete: 6 of 8 /.test(line() ?? '')], [0, true]);
 }
 rmSync(T, { recursive: true, force: true });
 

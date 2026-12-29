@@ -267,7 +267,9 @@ answer, and record what it finds with `rule <pair> --judge <model> --verdict <pa
 same way, on the pair `show <ticket>` prints. At `codex`, Codex's
 answer is used, and the coding subscription is asked only where Codex gives none, the record saying why.
 Where that evidence stops standing (another finder model, a changed prompt, a miss ruled later), it runs
-as `paired` until it does again.
+as `paired` until it does again. `status` also counts the paired checks Codex gave no verdict on, with the
+latest reason. After five in a row needs-you lists one item for the repo, `admission-pairs:repo`, with that
+reason. The next check Codex answers drops it, and so does setting the lever back to `config`.
 
 **A route that cannot run triage** (an OpenCode Go pin, a login signed out or set off, a model desk
 cannot verify, or a login the API refuses at the call) tries no other login and counts against no ticket. Needs-you lists one item for the
