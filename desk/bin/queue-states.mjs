@@ -34,6 +34,15 @@ export function repairWaitLine(red, now = Date.now()) {
   return `${w.key}, the repair of ${red.branch}, has not started in ${span(waited)}${Number.isFinite(redFor) ? `, and ${red.branch} has been red for ${span(redFor)}` : ''}. Why: ${w.why}.`;
 }
 
+// The red base's line on desk-q: the other desk's repair PR this batch waits on (the record's `waits_on`,
+// pass/repair-yield.mjs), which needs nobody, else its own repair waiting to start (repairWaitLine), or null.
+export function redBaseLine(red, now = Date.now()) {
+  const w = red?.waits_on;
+  if (w?.pr == null) return repairWaitLine(red, now);
+  const redFor = now - Date.parse(red.since ?? '');
+  return `${red.branch} ${Number.isFinite(redFor) ? `has been red for ${span(redFor)}` : 'is red'}. Its repair waits on PR #${w.pr} (${w.branch}${w.author ? `, by ${w.author}` : ''}), already open for the same red: ${w.url}`;
+}
+
 // Queue `q` with each ticket that has a held_by given `holds`, the same blockers as a list. -> `q`.
 export function holdsLaid(q) {
   for (const t of Object.values(q?.tickets ?? {})) {
