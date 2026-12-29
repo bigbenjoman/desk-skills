@@ -41,6 +41,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { dirname, join, resolve } from 'node:path';
+import { codexUnread } from './codex-seat.mjs';
 import { isMain } from './is-main.mjs';
 import { batchPaths, expandHome, repoSlug } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
@@ -519,7 +520,8 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
       const done = withFile(file, (q) => {
         const i = q.items[idOf(item)];
         if (!i) return null;
-        Object.assign(i, { state: 'logged', logged_at: iso, local, missed, round, tries: 0, ...(hold ? { hold } : {}) });
+        // `codex_at`: the head its Codex seat read, which codex-seat.mjs counts as the PR's.
+        Object.assign(i, { state: 'logged', logged_at: iso, local, missed, round, tries: 0, codex_at: local && !codexUnread(text) ? item.head : null, ...(hold ? { hold } : {}) });
         if (round === 1) i.first = { head: item.head, local, missed, logged_at: iso };
         if (outcome) (i.outcomes ??= []).push({ outcome: outcome.outcome, head_sha: outcome.head, at: iso });
         return { ...i };

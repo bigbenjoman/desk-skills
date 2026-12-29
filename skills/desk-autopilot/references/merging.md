@@ -473,6 +473,10 @@ forever) and **no preview build starts without its team's preview-build lease** 
   cost this stage exists to avoid paying seven more times. A conflict in a generated file (one whose
   header says it is generated) is resolved by taking `<default>`'s version and re-running only that
   generator.
+- **A clean review that ran with no Codex seat is no clean review** where §3 `codex-review` is `yes` and the
+  reviews subscription is a Codex one (`desk/bin/codex-seat.mjs`): its PR neither leaves draft nor merges. The
+  pass sends the head for review again, twice at most and only while a Codex model can run there, then puts it
+  to the person. A shadow review whose Codex seat read that head counts.
 - **Undraft only once the PR is done and reviewed with no findings**, and only where config §3
   `pr-ready` is `yes`, or is `ask` and the user approved undrafting for this batch at Stage 3 (the
   queue's `approved.undraft` is `true`), then do whatever is needed to merge it immediately. Under

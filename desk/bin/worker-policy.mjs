@@ -191,11 +191,22 @@ function settingsWhy(e) {
   const err = String(e.stderr ?? '').trim();
   return /^refused: (.+)$/.exec(err)?.[1] ?? `its check failed (${/^\w+/.exec(err.split('\n').at(-1))?.[0] ?? 'no error text'})`;
 }
+// The person's step for a review model the login does not serve: the models its catalog `cat` lists, and those
+// of them the row can name.
+const REREAD = 'Start codex once on that login, which reads its catalog again';
+function rowFix(cat) {
+  if (!cat?.models) return `${REREAD}, then set config §3b Codex review to a model it lists`;
+  const usable = cat.models.filter(isFixedNativeModel);
+  const lists = `the login's catalog lists ${cat.models.join(', ')}`;
+  return usable.length ? `Set config §3b Codex review to ${usable.join(' or ')} (${lists}). If the model it names is newer than that list: ${REREAD}`
+    : `${REREAD}, then set config §3b Codex review to one desk can verify: ${lists}, and desk can verify none of those`;
+}
 // What refuses a configured `model` desk cannot verify, whatever the login's own settings name.
-export const unqualifiedModel = (model) => no(`${model} is not a model desk can verify`, "Set config §3b Codex review to a model the login's catalog lists, or to default").refused;
+export const unqualifiedModel = (model, cat = null) => no(`${model} is not a model desk can verify`, rowFix(cat)).refused;
 // What refuses `model` on a login whose catalog reads `cat` (readCatalog), null where the catalog lists it.
-export const catalogRefusal = (cat, model) => (cat.models?.includes(model) ? null
-  : no(cat.unreadable ? "the login's model catalog is unreadable" : `the login's catalog does not list ${model}`, 'Start codex once on that login, which reads its catalog again, or name a model it lists').refused);
+// `row`: the model is config §3b Codex review's, or stands in for it.
+export const catalogRefusal = (cat, model, row = false) => (cat.models?.includes(model) ? null
+  : no(cat.unreadable ? "the login's model catalog is unreadable" : `the login's catalog does not list ${model}`, row ? rowFix(cat) : `${REREAD}, or name a model it lists`).refused);
 // nativeConfig's reading, or which policy file refused the login's settings and why.
 //   -> { cfg } | { refused: { policy, why, fix } }
 export function readNative(home, cwd = process.cwd(), reviewModel = null) {
@@ -207,7 +218,7 @@ export function readNative(home, cwd = process.cwd(), reviewModel = null) {
   } catch (e) { return no(settingsWhy(e),'If that setting is yours, change it where the reason says it is', SETTINGS); }
   if (!Array.isArray(cfg.servers) || cfg.servers.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) return no('an MCP server in the Codex settings has a name desk cannot turn off', 'Rename that server with letters, digits, - and _ only');
   if (!isFixedNativeModel(cfg.model)) return no("the login's config.toml names no model desk can verify", "Set `model` in the login's config.toml to one its catalog lists");
-  const refused = catalogRefusal(readCatalog({ CODEX_HOME: home }), cfg.model);
+  const refused = catalogRefusal(readCatalog({ CODEX_HOME: home }), cfg.model, !!reviewModel);
   return refused ? { refused } : { cfg };
 }
 
@@ -349,12 +360,12 @@ export function fixedExec(args, env, cwd, review = false, profile = null) {
     else if (!['--cd', '--sandbox', '--output-last-message'].includes(flag)) return badFlag(flag);
   }
   if (!sandbox || (review && sandbox !== 'read-only')) return no('it does not name the sandbox the policy allows');
-  if (model && !isFixedNativeModel(model)) return { refused: unqualifiedModel(model) };
   const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
+  if (model && !isFixedNativeModel(model)) return { refused: unqualifiedModel(model, readCatalog({ CODEX_HOME: home })) };
   const native = readNative(home, cwd, sandbox === 'read-only' && !codingWorker ? model : null);
   if (native.refused) return native;
   if (!model) return no('it names no model');
-  const unlisted = catalogRefusal(readCatalog({ CODEX_HOME: home }), model);
+  const unlisted = catalogRefusal(readCatalog({ CODEX_HOME: home }), model, review);
   if (unlisted) return { refused: unlisted };
   if (codingWorker && model !== native.cfg.model) return no(`a coding worker runs on the login's own model, ${native.cfg.model}`);
   if (profile && native.cfg.sandboxMode !== false) return no('the Codex settings name a sandbox_mode, which would drop the permission profile it runs under');

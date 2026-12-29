@@ -10,8 +10,9 @@
 // §3b "Codex review" names for its role, passed on the command line so ~/.codex/config.toml's own
 // never apply; `default` pins the login's verified native model. Before
 // any call each role's model is checked against the Codex login's catalog (codex-catalog.mjs): a role
-// whose model it does not list runs at its fallback (codex-catalog.mjs fallbackModel: the other role's
-// model where the catalog lists it, else the catalog's first), said on stderr as `desk-codex: model
+// whose model it does not list runs at its fallback (codex-catalog.mjs fallbackModel: the first the catalog
+// lists of the row's Recommended model, one of the same family, the other role's model and the catalog's
+// own order), said on stderr as `desk-codex: model
 // fallback: <the row, the role, the model and the models the login offers>, so the <role> runs at
 // <model>`; settings prints the model it falls back to. With no model left to fall back to it is a
 // config fault, exit 78. An unreadable catalog also holds the call. Where §3b "Codex risky paths" names globs, the finder runs at the row's
@@ -83,8 +84,8 @@ import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { codexCallLogin, reviewHold } from './codex-login.mjs';
 import { callClaudeReviewer, claudeCallWait, claudeRunAt, sayClaudeModels, sayReviewWait } from './claude-reviewer.mjs';
-import { cdAndPrompt, diffFiles, execArgs, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
-import { noteReviewCall, refusal } from './codex-refusals.mjs';
+import { cdAndPrompt, diffFiles, execArgs, finderRun, readOnlyCall, recordFallback, reportCall } from './codex-exec.mjs';
+import { noteFallback, noteReviewCall, refusal } from './codex-refusals.mjs';
 import { catalogRefusal, isFixedNativeModel, ownSlug, readNative, routeGuard, unqualifiedModel } from './worker-policy.mjs';
 import { slowWhy } from './codex-holds.mjs';
 import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
@@ -100,13 +101,14 @@ const usage = () => { say('usage: desk-codex probe [--cd <dir>] | finder [--cd <
 
 // `conf` is the row as configured; `cfg` the same with each role's model the login cannot serve
 // replaced by its fallback (fallBack below).
-let cfg, conf, riskyGlobs;
+let cfg, conf, recommended, riskyGlobs;
 // --subcommands prints the roles (subcommands.mjs asker) and calls no codex, so nothing here stops it.
 const print = process.argv[2] === '--subcommands';
 if (!print) try {
   if (!E.leverOn('codex')) { say('the codex lever is off (config §3b Phase 0 levers): run codex as the review skill says for the lever off'); process.exit(3); }
   if (E.permission('codex-review') === 'no') { say('config §3 codex-review is no: nothing is sent to codex'); process.exit(3); }
   conf = cfg = E.codexReview();
+  recommended = E.codexRecommended();
   riskyGlobs = E.codexRiskyPaths();
 } catch (e) { say(e.message); process.exit(3); }
 
@@ -189,7 +191,7 @@ function settingsFault(refused, role, model) {
 // No role can run on a login whose catalog `cat` is unreadable: a configuration fault, exit 78.
 function unreadableExit(cat, roles) {
   say(unreadableLine(cat));
-  for (const role of roles) say(`config fault: ${settingsFault(catalogRefusal(cat), role, conf[role].model)}`);
+  for (const role of roles) say(`config fault: ${settingsFault(catalogRefusal(cat, null, true), role, conf[role].model)}`);
   process.exit(EXIT_FAULT);
 }
 // Each role whose configured model the catalog `cat` does not list, or codex refused (one of
@@ -202,16 +204,16 @@ function fallBack(cat, refused, roles) {
     const m = conf[role].model;
     if (!m || !gone(m)) continue;
     if (!isFixedNativeModel(m)) {
-      if (roles.includes(role)) faults.push(settingsFault(unqualifiedModel(m), role, m));
+      if (roles.includes(role)) faults.push(settingsFault(unqualifiedModel(m, cat), role, m));
       continue;
     }
     const why = notListed(cat, m, `${REVIEW_ROW} ${role} model`) ?? unservableLine(role, m);
-    const to = fallbackModel(cat, conf, role, gone);
+    const to = fallbackModel(cat, conf, role, gone, recommended);
     if (to) cfg = { ...cfg, [role]: { ...cfg[role], model: to } };
     if (!roles.includes(role)) continue;
     // A fault is posted on the PR, so it never takes notListed's text, which names the catalog's path.
-    const unlisted = catalogRefusal(cat, m);
-    if (to) say(`model fallback: ${why}, so the ${role} runs at ${to}; set a model this login offers, or default`);
+    const unlisted = catalogRefusal(cat, m, true);
+    if (to) say(`model fallback: ${why}, so the ${role} runs at ${to}; set a model this login offers, or default; ${recordFallback(m, to)}`);
     else faults.push(unlisted ? settingsFault(unlisted, role, m) : why);
   }
   return faults;
@@ -219,7 +221,7 @@ function fallBack(cat, refused, roles) {
 // The models `roles` run at, checked against the Codex login's catalog and `refused` before any call:
 // one with no safe route is a configuration fault, exit 78.
 function vetModels(roles, refused = []) {
-  if (pick.runner === 'claude') return;
+  if (pick.runner === 'claude') { noteFallback(null); return; }
   const cat = readCatalog(pick.env);
   if (cat.unreadable) unreadableExit(cat, roles);
   const faults = [...pinDefaults(pick.env, roles), ...fallBack(cat, refused.map((x) => x.model), roles)];
@@ -280,12 +282,17 @@ function faultExit(refused) {
   writeRecord(false, refused, true);
   process.exitCode = EXIT_FAULT;
 }
+// The models the roles run in place of the row's, recorded for needs-you, or none.
+function noteRoles() {
+  const swapped = ['finder', 'refuter'].filter((role) => conf[role].model && cfg[role].model !== conf[role].model);
+  noteFallback(Object.fromEntries(swapped.map((role) => [conf[role].model, cfg[role].model])), (readCatalog(pick.env).models ?? []).filter(isFixedNativeModel));
+}
 // A Codex call desk's own policy refused: said as a configuration fault, exit 78, and recorded for
 // needs-you, which any call the policy lets through clears. A login blocked since `choose` read no block
 // is said as the call not starting, exit 127: needs-you lists that login.   -> whether it was refused
 function policyFault({ refused }) {
   noteReviewCall(refused);
-  if (!refused) return false;
+  if (!refused) { noteRoles(); return false; }
   say(`${refused.blocked ? 'codex did not start' : 'config fault'}: ${refused.text}`);
   writeRecord(false, refusedNow);
   process.exitCode = refused.blocked ? 127 : EXIT_FAULT;

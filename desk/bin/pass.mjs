@@ -306,6 +306,7 @@ import {
   writerSaid,
 } from './cloud-worker.mjs';
 import { codexFixUp } from './codex-attempt.mjs';
+import { seatWait } from './codex-login.mjs';
 import {
   SAFE_GIT,
   SUPERVISOR_MARK,
@@ -8965,7 +8966,7 @@ runSteps({
         const again = baseHead && String(baseHead) === String(qNow.reopened_at ?? '');
         return { behind: x.behind, reopen: again ? {} : x.reopen };
       },
-      baseMoves, driver: driverReruns, built: (n, head) => buildRecord(BUILD_DIR, n, head), waived: waivedAt,
+      seatWait, baseMoves, driver: driverReruns, built: (n, head) => buildRecord(BUILD_DIR, n, head), waived: waivedAt,
       outside: (n, head, key) => scopeOutside(CTX, n, head, key), title: (key) => triageTitle(CTX, key), settled: settledOf,
       evidenceRun: (n, head) => evidenceRecord(EVIDENCE_DIR, n, head, viewRun), evidenceHold: (n) => evidenceHold(STATE, n),
       uploadHold: (n, t, shots) => uploadHold(STATE, n, ticketShotDir(t, STATE), shots),

@@ -47,7 +47,8 @@
 //                                          comments(id) (a review's inline comments), accepted() (the gaps
 //                                          the person accepted on the PR since it: acceptedGaps), atHead(payload, carry, scope)
 //                                          and verdict(payload, carry, scope) (the verdict at the head, read
-//                                          whether or not anything waits on it: mergeOnlyOf)
+//                                          whether or not anything waits on it: mergeOnlyOf), and seatWait()
+//                                          (codex-login.mjs seatWait for the head)
 //   feedback {key, pr, fresh?}          -> the PR's review threads (review-threads.mjs readThreads, with its payload), or null;
 //                                          `fresh` reads GitHub, not the copy kept while the PR is unchanged
 //   settle-worked {key, pr, head, worked}   -> the ids of the threads a finished feedback try worked, replied on and resolved
@@ -600,7 +601,7 @@ function* heldTry(t, p, s) {
   if (!worked && !review && s.reviewer?.kind === 'mismatch') {
     const moves = reads.moves();
     const { carry, scope, baseMerge } = moves;
-    const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge, mergeOnly: mergeOnlyOf({ ...fb, review }, reads, moves) });
+    const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge, mergeOnly: mergeOnlyOf({ ...fb, review }, reads, moves), seatWait: reads.seatWait });
     c = r?.call === 'requeue' ? r : null;
   }
   // A review at the head the live read finds is worked as one the kept read held is, and lifts the hold.
@@ -636,6 +637,13 @@ function* liveReviewHold(t, p, c, s, reads, findings) {
   const fb = yield { type: 'feedback', key: t.key, pr: p.pr, fresh: true };
   if (!fb) return { call: 'wait', why: 'its reviews could not be read live before a review try; the next pass tries again' };
   if (fb.head !== p.head) return { call: 'wait', why: `its head moved to ${String(fb.head ?? '').slice(0, 12) || '(unread)'} since it was read; the next pass reads that head` };
+  // A try for a review that ran with no Codex seat goes to a head that has one posted: it is dropped only
+  // where the live read has another, which the next pass takes.
+  if (c.fix.seat) {
+    const { carry, scope } = reads.moves();
+    const now = reads.verdict(fb.payload, carry, scope);
+    return now?.seat ? c : { call: 'wait', why: `the review at its head ${String(p.head).slice(0, 12)} changed since it was read, so no review try goes out; the next pass reads it` };
+  }
   const posted = !!(fb.verdict || fb.review);
   if (posted) reads.posted(fb.payload);
   // A relist try may be for a review a gate counts (countedCall) that is not desk's latest at the head, so
@@ -801,7 +809,7 @@ function* feedbackRoute(t, p, s, fb, gates, waived, reads, settled) {
   // A red verdict state check with no unclean review at the head to fix: a review worker posts one. So
   // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
   // verdict: the verdict at the head whatever waits on it, for a review gate that never reported there.
-  const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, verdict: () => reads.verdict?.(fb.payload, carry, scope) ?? null, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
+  const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, verdict: () => reads.verdict?.(fb.payload, carry, scope) ?? null, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly, seatWait: reads.seatWait });
   const feedback = s.feedbackFirst && (fb.left.length || fb.decision === 'CHANGES_REQUESTED');
   // A review try the open threads wait on, marked so liveReviewHold does not put `held` in its place.
   const ahead = (rv) => (held ? { ...rv, ahead: true } : rv);

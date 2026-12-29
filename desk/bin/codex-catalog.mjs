@@ -41,23 +41,27 @@ export const notListed = (cat, model, what) => (!model || cat.models.includes(mo
 
 export const REVIEW_ROW = 'config §3b Codex review (codex-models)';
 
-// The model `role` runs at in place of its configured one, which the login cannot serve: the other
-// role's configured model (in `cfg`, the parsed Codex review row) where it is not `gone`, else the
-// catalog's first by priority that is not; null where every one is gone.
-export function fallbackModel(cat, cfg, role, gone = (m) => !cat.models.includes(m)) {
-  const other = cfg[role === 'finder' ? 'refuter' : 'finder'].model;
-  if (other && !gone(other)) return other;
-  return cat.models.find((m) => !gone(m)) ?? null;
+// A model's family, its name less the version: `sol` for gpt-6.1-sol. Null for a name of another shape.
+const familyOf = (model) => /^gpt-\d+(?:\.\d+)*-([a-z]+)$/.exec(model ?? '')?.[1] ?? null;
+// The model `role` runs at in place of its configured one (in `cfg`, the parsed Codex review row), which the
+// login cannot serve: the first that is not `gone` of the row's Recommended model for the role (`recommended`,
+// desk-env.mjs codexRecommended), the catalog's models of the same family, the other role's configured model
+// and the catalog's own, each in its priority order; null where every one is gone.
+export function fallbackModel(cat, cfg, role, gone = (m) => !cat.models.includes(m), recommended = null) {
+  const family = familyOf(cfg[role].model);
+  const kin = family ? cat.models.filter((m) => familyOf(m) === family) : [];
+  return [recommended?.[role], ...kin, cfg[role === 'finder' ? 'refuter' : 'finder'].model, ...cat.models].find((m) => m && !gone(m)) ?? null;
 }
 
 // The refusal line for each of `roles` whose model in `cfg` (the parsed Codex review row) the catalog does not list.
 export const reviewFaults = (cat, cfg, roles) => roles.map((r) => notListed(cat, cfg[r].model, `${REVIEW_ROW} ${r} model`)).filter(Boolean);
 
 // Codex's answer to a model the subscription will not serve, read from a call's error output and any final
-// message: `model not found`, `model_not_found`, a model `not in catalog`, or a model `not accessible`
-// (`model-not-accessible`, `model_not_accessible`). A bare `not accessible` names no model (GitHub's
+// message: `model not found`, `model_not_found`, a model `not in catalog`, a model `not accessible`
+// (`model-not-accessible`, `model_not_accessible`), or a model `not supported when using Codex` with the
+// login's kind of account. A bare `not accessible` names no model (GitHub's
 // `Resource not accessible by integration`), so it is no refusal.
-const MODEL_REFUSED = /\bmodel\b[^\n]*\bnot (?:found|accessible)\b|\bmodel[-_]not[-_](?:found|accessible)\b|\bnot in (?:the )?(?:model )?catalog\b/i;
+const MODEL_REFUSED = /\bmodel\b[^\n]*\bnot (?:found|accessible|supported when using codex)\b|\bmodel[-_]not[-_](?:found|accessible)\b|\bnot in (?:the )?(?:model )?catalog\b/i;
 export const modelRefusal = (text) => MODEL_REFUSED.test(text ?? '');
 
 // The repo's reviews login as desk-codex picks it, so `check` and `default` read the catalog its calls run on.

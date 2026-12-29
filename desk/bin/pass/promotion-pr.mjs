@@ -227,7 +227,8 @@ function* epicPrStep(s) {
       // read live before the try: a verdict there it did not hold waits for the next pass to read it.
       const live = yield { type: 'feedback', pr: n, fresh: true };
       // A try carrying an acceptance follows the unclean verdict at its head, so only a newer review holds it.
-      const posted = live && live.head === fb.head && ((!c.fix.accepted && live.verdict) || (live.review && live.review.id !== fb.review?.id));
+      // Nor does a clean one that ran with no Codex seat (`v.seat`) hold it: the try reviews that head again.
+      const posted = live && live.head === fb.head && ((!c.fix.accepted && !v?.seat && live.verdict) || (live.review && live.review.id !== fb.review?.id));
       if (!live || live.head !== fb.head || posted) yield out(`epic PR #${n}: no review try this pass: ${!live ? 'its reviews could not be read live' : posted ? `a review verdict is posted at its head ${String(fb.head).slice(0, 12)}, read live` : 'its head moved since it was read'}; the next pass reads it`);
       else yield { type: 'start-try', fix: c.fix };
     }

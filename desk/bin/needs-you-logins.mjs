@@ -4,7 +4,7 @@
 // start on. needs-you.mjs lists, counts and answers each.
 import { resolve } from 'node:path';
 import { SLOW_HOLD_MS, SLOW_STARTS, loginStop } from './codex-holds.mjs';
-import { readRefusal } from './codex-refusals.mjs';
+import { readFallback, readRefusal } from './codex-refusals.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import { deskHome, subscriptionsPath, untrustedByLogin } from './desk-env.mjs';
 import { andList, clock, timeOf } from './desk-q-model.mjs';
@@ -132,9 +132,14 @@ export function codexCliItem(r, fault) {
 }
 // ---- a repo whose reviews' Codex calls desk's own policy refuses (codex-refusals.mjs): one item a repo --
 // Its PRs are reviewed without Codex until a review's call passes the policy, which drops it, so done
-// records nothing. Put off as the one cause it is: another cause is listed again.
+// records nothing. Put off as the one cause it is: another cause is listed again. With no refusal, a repo whose
+// reviews run a model in place of one the login does not serve is listed for its config row to be set.
 export function codexRefusedItems(batches) {
-  return eachRepo(batches).flatMap((r) => { const rec = readRefusal(standingDir(r)); return rec ? [codexRefusedItem(r, rec)] : []; });
+  return eachRepo(batches).flatMap((r) => {
+    const rec = readRefusal(standingDir(r));
+    const fell = rec ? null : readFallback(standingDir(r));
+    return rec ? [codexRefusedItem(r, rec)] : fell ? [codexFallbackItem(r, fell)] : [];
+  });
 }
 // One of each repo's batches, its standing one where it is listed.
 function eachRepo(batches) {
@@ -191,6 +196,17 @@ export function codexRefusedItem(r, rec) {
     actions: [['done', done], ['not-now']],
     doneSays: `noted: ${done}; done records nothing.`,
     since: timeOf(rec.at) } };
+}
+// The item, in batch `r`, for the fallback readFallback gave.
+export function codexFallbackItem(r, { at, subs, models }) {
+  const done = 'the first review that runs on the models the row names drops this item; until one does, it stays';
+  const swaps = Object.entries(subs).map(([from, to]) => `${one(to)} in place of ${one(from)}`);
+  return { r, dir: standingDir(r), t: { key: `${CODEX_STOP}:model` }, item: { kind: CODEX_STOP, repoLevel: true,
+    need: `${r.slug}'s reviews run Codex on ${andList(swaps)}, which their login does not serve. Reviews and merges go on. Set config §3b Codex review to a model the login's catalog lists (${models.map(one).join(', ')}), or to default`,
+    putOffNeed: swaps.join('; '),
+    actions: [['done', done], ['not-now']],
+    doneSays: `noted: ${done}; done records nothing.`,
+    since: timeOf(at) } };
 }
 // One login's item, in batch `r`, for what loginStop says stops it.
 export function codexStopItem(r, login, stop) {

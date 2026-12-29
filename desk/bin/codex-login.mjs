@@ -8,7 +8,9 @@
 // off, a pin that names no subscription (a Claude or Go one waits), or a kind desk cannot review on: no call runs, and `dead` says why. `runner` says what runs the call:
 // `codex`, or `claude` for a Claude login and for an OpenCode Go subscription (claude on OpenCode's
 // endpoint with that subscription's model and key, through worker-endpoint.mjs).
-import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
+import { benchGoKeyFile, codexRecommended, codexReview, subscriptionsPath } from './desk-env.mjs';
+import { fallbackModel, readCatalog } from './codex-catalog.mjs';
+import { codexReviews, reviewerKind, shadowsAt } from './codex-seat.mjs';
 import { slowHold, slowWhy } from './codex-holds.mjs';
 import { codexHome, codexLogins, codexReading, readCodexUsage } from './codex-usage.mjs';
 import { codexCliFault } from './host-eligibility.mjs';
@@ -19,7 +21,7 @@ import { ledgerPath, readLedger } from './bench-quota.mjs';
 import { stillWaiting } from './retry-wait.mjs';
 import { fullWindow, newestReading } from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
-import { HOLD, isFixedEndpointModel, routeGuard } from './worker-policy.mjs';
+import { HOLD, isFixedEndpointModel, isFixedNativeModel, routeGuard } from './worker-policy.mjs';
 import { claudeModel } from './claude-policy.mjs';
 
 // codexReading lives in codex-usage.mjs (see the note there); kept importable here.
@@ -102,9 +104,7 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
     : role.pinned ? `${slug}'s reviewer pin, ${sub ? subLabel(sub) : pinWord(role.pin)}`
       : subs.reviewer ? `the reviews default, ${sub ? subLabel(sub) : pinWord(subs.reviewer)}` : `the Codex default, ${sub?.name}`;
   const dead = (why) => ({ ...keep, dead: `${who}, ${why}` });
-  // The kind the reviewer is of, also where its pin names no subscription (a pin by email is a Claude account's).
-  const pin = role.pin ?? subs.reviewer;
-  const kind = sub?.tool ?? (pin?.email ? 'claude' : pin?.kind ?? 'codex');
+  const kind = reviewerKind(role, subs);
   const wait = (why, until = null) => ({ ...keep, runner: kind === 'codex' ? 'codex' : 'claude', wait: { why: `${who}, ${why}`, until } });
   if (!sub) return (['claude', GO].includes(kind) ? wait : dead)(role.pinned || subs.reviewer ? 'names no subscription (desk-env subscription list)' : 'is not listed (desk-env subscription list)');
   if (!REVIEWS_ON.includes(sub.tool)) return dead(`is ${KIND_LABEL[sub.tool]}, and desk cannot review on ${KIND_LABEL[sub.tool]} yet`);
@@ -134,6 +134,23 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   const until = sub.tool === 'codex' ? codexReading(sub, now).until : claudeUntil(sub, now);
   if (until && until * 1000 > now) return wait(`is at its limit until ${new Date(until * 1000).toISOString()}`, until);
   return { ...keep, runner: sub.tool === 'codex' ? 'codex' : 'claude', login: sub, env: loginEnv(sub, callEnv) };
+}
+
+// Why a review sent to give PR head `head` its Codex seat (codex-seat.mjs seatMissing) would wait or end with
+// none, or null: a shadow review of that head is still to be logged, or the reviews login's catalog lists no
+// model the review can run at. Read from files alone.
+export function seatWait(head) {
+  if (shadowsAt(head).some((i) => !['logged', 'failed'].includes(i.state) && !i.timed_out)) return "desk's local review of that head, beside its cloud one, is not logged yet";
+  const on = codexReviews();
+  if (!on) return null;
+  const cat = readCatalog(on.sub ? { CODEX_HOME: on.sub.dir } : process.env);
+  if (cat.unreadable) return `the reviews login's model catalog is unreadable (${cat.unreadable})`;
+  let conf;
+  try { conf = codexReview(); } catch { return null; }
+  const gone = (m) => !isFixedNativeModel(m) || !cat.models.includes(m);
+  const named = conf.finder.model;
+  return named && gone(named) && !fallbackModel(cat, conf, 'finder', gone, codexRecommended())
+    ? `the reviews login lists no model that can stand in for ${named} (it lists ${cat.models.join(', ')})` : null;
 }
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.

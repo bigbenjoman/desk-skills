@@ -37,7 +37,8 @@
 //           verdict check alone is red, as it is on a carried verdict: the pass sends
 //           it to a review worker (fix-tries.mjs reviewTry), and to the person once no try is left.
 //           `targeted`, when set, is what an older clean review that did not carry still needs
-//           read at the head (reviewScope), so that review worker reads only that
+//           read at the head (reviewScope), so that review worker reads only that. `seat`: its review is
+//           clean but ran with no Codex seat, so it is reviewed again (fix-tries.mjs seatTry)
 //   checks  a required check is red: the pass sends it to a fix worker (fix-tries.mjs draftChecksFix),
 //           and to the person once no try is left; `failing` is the gate's failing checks
 //   findings  the review at its head found a P0, a P1 or a listed P2 not deferred, or a requirement gap where §3
@@ -81,6 +82,7 @@ import {
   isBaseMerge,
   treeOf,
 } from './base-merge.mjs';
+import { seatMissing } from './codex-seat.mjs';
 import { pairs } from './desk-env.mjs';
 import { draftReleased } from './draft-hold.mjs';
 import {
@@ -239,8 +241,9 @@ export function cleanAtHead(reviews, handle, head, row) {
 // (carry(sha, body), given the review's body: verdictCarries, or restsOnCarries with the review-reuse
 // lever on) is read as at the head; `carried` names its commit, and `range` the base range checked when
 // carry returns one. A clean one that does not hold there gets `targeted`, what scope(sha, body) says
-// the head still needs read (reviewScope), when it says one.
-export function verdictAtHead(reviews, handle, head, clean, carry, scope = null) {
+// the head still needs read (reviewScope), when it says one. A clean one `seat(body, sha)` gives a reason to
+// hold (codex-seat.mjs seatMissing: it ran with no Codex seat) is not clean, and `v.seat` says that is all.
+export function verdictAtHead(reviews, handle, head, clean, carry, scope = null, seat = seatMissing) {
   const plain = !Object.keys(pairs(clean)).length;
   const review = latestReview(reviews, handle);
   const verdict = plain ? null : review?.verdict ?? null;
@@ -257,6 +260,8 @@ export function verdictAtHead(reviews, handle, head, clean, carry, scope = null)
   } else if (older && was.clean) targeted = scope?.(found.sha, review?.body) || null;
   // The older head a clean verdict that does not hold here was posted for.
   const cleanAt = !held && older && was.clean ? found.sha : null;
+  const unread = v.clean && found ? seat(plain && !carried ? v.review?.body : review?.body, carried ?? head) : null;
+  if (unread) v = { clean: false, settle: true, seat: true, why: unread };
   return { plain, review, verdict, found, carried, range, targeted, cleanAt, v };
 }
 
@@ -1183,6 +1188,7 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
     const state = codeRed.length ? gate.failing.filter((f) => (cfg.stateChecks ?? []).some((x) => x.name === f.name)) : [];
     return { ...notGreen, call: 'checks', failing: codeRed, ...(state.length ? { state } : {}) };
   }
+  if (v.seat) return { ...person('review', v.why, `review #${n} at its head with Codex`), call: 'review', seat: true };
   if (!v.clean && !v.settle) return { ...person('review', v.why, `review #${n} at its head`), call: 'review', ...(targeted ? { targeted } : {}) };
   if (!v.clean) return person('settle', v.why, `settle the findings or gaps on #${n}`);
   // Red on any other state check alone, a clean draft leaves draft as a green one does: the reviewer

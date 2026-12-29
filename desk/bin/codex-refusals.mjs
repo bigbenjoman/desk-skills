@@ -1,6 +1,7 @@
 // A review's Codex call that one of desk's own policy files refused before codex started, in the words the
 // review posts (its results file's `codex.fault`) and needs-you lists. The repo's last one is kept in its
-// state directory until a review's call there passes the policy.
+// state directory until a review's call there passes the policy. Beside it, the models its reviews run in
+// place of ones the login does not serve, until a call needs none.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { clipText } from './cut-text.mjs';
@@ -38,6 +39,30 @@ export function noteReviewCall(refused) {
     mkdirSync(state, { recursive: true });
     writeFileSync(refusalPath(state), `${JSON.stringify({ at: same ? was.at : new Date().toISOString(), policy: refused.policy, why: refused.why, fix: refused.fix, text: refused.text })}\n`);
   } catch { /* unrecorded: the review's own text still says it */ }
+}
+
+const fallbackPath = (state) => join(state, 'codex-model-fallback.json');
+
+// Records the models the repo's review calls ran in place of the ones config §3b Codex review names, `subs` as
+// { <configured>: <ran> }, and the `models` the login's catalog lists, `at` when that began; with none, removes
+// the record.
+export function noteFallback(subs, models = []) {
+  try {
+    const state = E.repoStateOf(E.stateDir());
+    if (!Object.keys(subs ?? {}).length) { rmSync(fallbackPath(state), { force: true }); return; }
+    const was = readFallback(state);
+    const same = JSON.stringify(was?.subs) === JSON.stringify(subs);
+    mkdirSync(state, { recursive: true });
+    writeFileSync(fallbackPath(state), `${JSON.stringify({ at: same ? was.at : new Date().toISOString(), subs, models })}\n`);
+  } catch { /* unrecorded: the call's own stderr still says it */ }
+}
+
+// The repo's recorded fallback, read from its state directory.   -> { at, subs, models } | null
+export function readFallback(state) {
+  try {
+    const r = JSON.parse(readFileSync(fallbackPath(state), 'utf8'));
+    return Object.keys(r?.subs ?? {}).length && Array.isArray(r.models) ? r : null;
+  } catch { return null; }
 }
 
 // The repo's recorded refusal, read from its state directory.   -> { at, policy, why, fix, text } | null

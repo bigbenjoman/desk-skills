@@ -114,7 +114,7 @@ function readNow(r, t, reads) {
   const head = String(pr?.headRefOid ?? '');
   if (!head) return null;
   const row = String(repoConfigValue(r.slug, 'clean-verdict') ?? '').trim();
-  const { v } = verdictAtHead(pr.reviews, logins, head, /^(todo|none)?$/i.test(row) ? DESK_REVIEW_CLEAN : row);
+  const { v } = verdictAtHead(pr.reviews, logins, head, /^(todo|none)?$/i.test(row) ? DESK_REVIEW_CLEAN : row, undefined, null, () => null);
   if (v.clean) return { at: true, head, clean: true, left: [] };
   if (v.settle) {
     const left = (/not clean \(([^)]*)\)/.exec(v.why)?.[1] ?? '').split(/\s+/).map((p) => p.split('=')).map(([k, n]) => [k, Number(n)]).filter(([, n]) => n > 0);

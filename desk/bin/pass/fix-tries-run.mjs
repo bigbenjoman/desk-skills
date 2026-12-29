@@ -8,6 +8,7 @@ import { driverHolds } from '../base-reads.mjs';
 import { readTriage } from '../batch-state.mjs';
 import { listBatches } from '../batches.mjs';
 import { buildRecord } from '../check-build.mjs';
+import { seatWait } from '../codex-login.mjs';
 import { onUnlessOff } from '../config-schema.mjs';
 import { askCategoryIn } from '../decisions.mjs';
 import {
@@ -190,6 +191,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
       return r && owed ? { ...r, owed: true } : r;
     },
     posted: (payload) => recordPosted(ctx, t, s, payload),
+    seatWait: () => seatWait(s.head),
   };
 }
 // The repo's named batches that still exist, or null where they cannot be listed.
@@ -426,7 +428,7 @@ export function sendFixTry(t, f, { at, set, requeue, fields = {} }) {
     set(`fix=${prevFix ? JSON.stringify(prevFix) : 'null'}`, ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
     return no;
   }
-  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh', 'relist'].filter((k) => f[k]).map((k) => [k, true]));
+  const flags = Object.fromEntries(['extra', 'red', 'ready', 'fresh', 'relist', 'seat'].filter((k) => f[k]).map((k) => [k, true]));
   set(`fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...fixTryQuote(f), ...flags, ...(f.class ? { class: f.class } : {}), at }])}`, 'stuck=null');
   return null;
 }
