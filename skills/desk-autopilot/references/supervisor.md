@@ -271,9 +271,9 @@ as `paired` until it does again.
 
 **A route that cannot run triage** (an OpenCode Go pin, a login signed out or set off, a model desk
 cannot verify, or a login the API refuses at the call) tries no other login and counts against no ticket. Needs-you lists one item for the
-repo, `triage-route:repo`, naming the route and the setting to change, and intake says it in one line,
-however many tickets wait. The next triage
-that runs drops the item.
+repo, `triage-route:repo`, naming the route and the step to take, and intake says both in one line,
+however many tickets wait: a repo with no batch yet has no item, so that line is all there is. The next
+triage that runs drops the item.
 
 **A route no worker can start on** (a model the policy refuses, a key its provider refuses, a Codex
 setting desk cannot verify) is held once for the repo, not once a ticket (config §3b "Hold a refused
@@ -297,8 +297,11 @@ comparisons stops it: triage runs on the usual model, with one item in the Inbox
 
 On Codex, every one of those calls runs under a Codex permission profile (`triage-profile.mjs`) that denies the
 home folder, desk's state, the credentials and the checkout's env files, and opens only the checkout,
-the triage records, the design snapshots and the desk skills. It is probed before each call, and triage
-holds where Codex does not enforce it or a Codex config sets `sandbox_mode`, which switches it off.
+the triage records, the design snapshots and the desk skills. On macOS git cannot run below a denied
+folder, so each folder above the checkout is closed entry by entry instead: the names in it can be listed,
+and a file made there while a call runs can be read. The profile is probed before each call, and triage
+holds where a read of the checkout fails, naming which, where Codex does not enforce it or where a Codex
+config sets `sandbox_mode`, which switches it off.
 
 #### Raising a ticket from an event: push
 

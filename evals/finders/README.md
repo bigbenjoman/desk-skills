@@ -94,6 +94,17 @@ SKILL.md, and its version is `desk-kiss` and the first 12 characters of that fil
 review it is a general-purpose agent that can also read the ticket; here it has the PR's title and
 description.
 
+To let live reviews use the result, record it and then approve it (Ben's call), in that order:
+
+```
+node ~/.claude/desk/bin/levers.mjs replay <repo> <out>/results.json
+node ~/.claude/desk/bin/levers.mjs approve <repo> finder-model sonnet-light
+```
+
+Each reviewer that passed can then run on Sonnet in tickets the `finder-model` lever draws
+`sonnet-light` for, while its instructions, effort and refuter are still the replay's. Replay at the
+effort live reviews start at (`--seat simplicity=opus:medium`, say; `desk-env effort 4b` prints it).
+
 A set's known bugs are the ones any seat found, not only these two reviewers. `desk-skills.json` has 24
 PRs with one, so a reviewer is judged only if on Opus it finds the known bug in 20 of those 24. One that
 rarely finds a P0 or P1 will read as too few to judge until the set holds more of the bugs it does find.
