@@ -108,8 +108,10 @@ export function kindOf(h) {
 // The relay state the daemon keeps between turns.
 // `unread` holds, by repo, when each PR's hinted read did not happen: { all: <ms> | null, prs: Map(<n> -> <ms>) },
 // `all` for every PR of a repo whose hint work failed. `reconcile_due` holds the slugs a reconnect left to
-// reconcile: their pending work waits (dueWork, nextDue) until each is.
-export const newState = () => ({ heartbeat_at: null, mode: 'polling', since: null, why: 'no relay heartbeat yet',
+// reconcile: their pending work waits (dueWork, nextDue) until each is. `rechecked` is the last events cycle's
+// recheck, { at: <ms>, left: recheckRepos' answer, marked: <ms> }, `marked` the time it last marked the stored
+// PRs current as of (mirror.mjs relayTurn), or null with none that still holds.
+export const newState = () => ({ rechecked: null, heartbeat_at: null, mode: 'polling', since: null, why: 'no relay heartbeat yet',
   queue: { ok: null, down_since: null, error: null, retry_at: 0, read_at: null }, reconcile_at: null, reconcile_due: new Set(),
   pending: new Map(), unread: new Map(), reconciles: [], hints: 0 });
 

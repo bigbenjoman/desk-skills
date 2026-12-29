@@ -26,7 +26,7 @@ const S = await import('../desk/bin/mirror/store.mjs');
 const SH = await import('../desk/bin/mirror/shadow.mjs');
 const { appendRecord, readCalls } = await import('../desk/bin/gh-calls.mjs');
 const { prOf } = await import('../desk/bin/mirror/mirror.mjs');
-const { normaliseRollup: normalise } = await import('../desk/bin/gate.mjs');
+const { latestPerCheck: latest, normaliseRollup: normalise } = await import('../desk/bin/gate.mjs');
 
 const NOW = Date.parse('2026-12-03T12:00:00Z');
 const iso = (ms) => new Date(ms).toISOString();
@@ -67,7 +67,7 @@ const passView = (n, { state = 'OPEN', head = 'h1', headAt = NOW - 3600000, merg
   return { ...v, state, mergeable, reviews, commits: [{ oid: head, committedDate: iso(headAt) }] };
 };
 const { localDay } = await import('../desk/bin/machine.mjs');
-const rec = (root, n, view, reader = 'gate', extra = {}) => SH.shadowRecord({ slug: SLUG, n, reader, view, normalise, root, now: NOW, ...extra });
+const rec = (root, n, view, reader = 'gate', extra = {}) => SH.shadowRecord({ slug: SLUG, n, reader, view, normalise, latest, root, now: NOW, ...extra });
 const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, mismatches: (r.mismatches ?? []).map((m) => [m.field, m.live, m.mirror, m.explained]) };
 
 // ---- AC1: a fresh copy is compared, each differing field logged with both values and the age ----------
@@ -143,26 +143,27 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
     { at: iso(NOW - 3 * 86400000), repo: SLUG, pr: 7, reader: 'gate', result: 'compared', fields: ['draft'], mismatches: [{ field: 'draft' }] },
   ];
   const s = SH.summarise(lines.slice(0, 6));
-  t('AC3 per field: comparisons, mismatches, how many the age explains and how many had no time to judge by', s.fields,
-    { draft: { compared: 4, mismatched: 1, explained: 0, untimed: 1, unjudged: 0 }, checks: { compared: 4, mismatched: 2, explained: 1, untimed: 0, unjudged: 0 } });
-  t('AC3 skipped reads counted by why', [s.compared, s.skipped], [4, { old: 1, missing: 1 }]);
+  t('AC3 per repo and field: comparisons, harmful mismatches by why, and those only delayed', s.repos[SLUG].fields,
+    { draft: { compared: 4, harmful: 1, lacked: 0, unexplained: 0, untimed: 1, delayed: 0, unjudged: 0 }, checks: { compared: 4, harmful: 1, lacked: 0, unexplained: 1, untimed: 0, delayed: 1, unjudged: 0 } });
+  t('AC3 skipped reads counted by why', [s.repos[SLUG].compared, s.repos[SLUG].skipped], [4, { old: 1, missing: 1 }]);
   const dir = join(T, 'log-ac3');
   for (const l of lines) appendRecord(l, dir, new Date(Date.parse(l.at)));
   const from = new Date(NOW - 86400000), to = new Date(NOW);
   const got = readCalls(dir, from, to);
   t('AC3 a day of lines is read, an older day left out', got.length, 6);
   const out = SH.reportLines(got, { from, to }).join('\n');
-  t('AC3 the report prints each field with its rate and the age-explained count',
-    out.split('\n').slice(3), ['field   compared  mismatched    rate  explained by age  no change time  unknown',
-      'checks         4           2  50.00%                 1               0        0', 'draft          4           1  25.00%                 0               1        0',
-      '', 'Check-run lag: the mirror\'s age on the 2 reads with a checks mismatch, median 30s, p90 30s']);
+  t('AC3 the report prints each repo\'s field with its harmful rate, why, and those delayed',
+    out.split('\n').slice(3).map((l) => l.split(/ {2,}/)), [['repo', 'field', 'compared', 'harmful', 'rate', 'pass GitHub lacks', 'not explained by age', 'no change time', 'delayed', 'unknown'],
+      [SLUG, 'checks', '4', '1', '25.00%', '0', '1', '0', '1', '0'], [SLUG, 'draft', '4', '1', '25.00%', '0', '0', '1', '0', '0'],
+      [''], ['Check-run lag: the mirror\'s age on the 2 reads with a checks mismatch, median 30s, p90 30s'], [''],
+      [`The mirror fails: ${SLUG} checks 25.00% harmful (1 of 4 reads), against under 1%`], [`The mirror fails: ${SLUG} draft 25.00% harmful (1 of 4 reads), against under 1%`]]);
   t('AC3 and the reads compared and skipped', out.split('\n')[1], '4 reads compared, 2 skipped (1 old, 1 missing)');
-  t('AC3 a window with no comparisons says so', SH.reportLines([], { from, to }).slice(-1), ['No comparisons in this window.']);
+  t('AC3 a window with no comparisons says so', SH.reportLines([], { from, to }).slice(-3), ['No comparisons in this window.', '', 'Too little to judge: no reads in this window']);
   // The CLI, over the last 24 hours of the folder DESK_MIRROR_SHADOW_DIR names.
   const cliDir = join(T, 'log-cli');
   appendRecord({ ...L(1, [{ field: 'draft', explained: false }]), at: iso(Date.now() - 60000) }, cliDir, new Date());
   const cli = spawnSync(process.execPath, [join(BIN, 'mirror', 'mirror.mjs'), 'shadow'], { encoding: 'utf8', env: { ...process.env, DESK_MIRROR_SHADOW_DIR: cliDir } });
-  t('AC3 mirror.mjs shadow prints the report', [cli.status, /^draft\s+1\s+1\s+100\.00%\s+0\s+0\s+0$/m.test(cli.stdout)], [0, true]);
+  t('AC3 mirror.mjs shadow prints the report', [cli.status, /^acme__widgets\s+draft\s+1\s+1\s+100\.00%\s+0\s+1\s+0\s+0\s+0$/m.test(cli.stdout)], [0, true]);
   // A day of 23 hours: in London the clocks go forward on Sunday 2027-03-28, so stepping 24 hours from
   // 23:30 the Saturday before lands on Monday. Every day file the window touches is still read.
   const tz = process.env.TZ;
@@ -212,15 +213,66 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   t('DS-1694 AC3 one committed before the fetch: not explained', pick(rec(root, 1, threads('h2', NOW - 600000), 'threads')).mismatches.map(([f, , , e]) => [f, e]),
     [['head_sha', false], ['head_at', false]]);
   // The report: unjudged reads counted apart, and the mirror's age on reads with a checks mismatch.
-  const L = (age_s, mismatches, unjudged) => ({ result: 'compared', age_s, fields: ['checks', 'mergeable'], mismatches, ...(unjudged ? { unjudged } : {}) });
+  const L = (age_s, mismatches, unjudged) => ({ repo: SLUG, result: 'compared', age_s, fields: ['checks', 'mergeable'], mismatches, ...(unjudged ? { unjudged } : {}) });
   const recs = [L(10, [{ field: 'checks', explained: true }]), L(40, [{ field: 'check_workflows', explained: false }]), L(90, [{ field: 'checks', explained: false }, { field: 'check_workflows', explained: false }]),
     L(115, [{ field: 'mergeable', explained: false }]), L(20, [], ['mergeable']), L(30, [{ field: 'checks', explained: true }])];
   const s = SH.summarise(recs);
-  t('DS-1694 AC2 the report counts a live UNKNOWN apart from the mismatches', s.fields.mergeable, { compared: 6, mismatched: 1, explained: 0, untimed: 0, unjudged: 1 });
+  t('DS-1694 AC2 the report counts a live UNKNOWN apart from the mismatches', s.repos[SLUG].fields.mergeable, { compared: 6, harmful: 1, lacked: 0, unexplained: 1, untimed: 0, delayed: 0, unjudged: 1 });
   t('DS-1694 AC4 the mirror\'s age on each read with a checks mismatch, once per read', s.checkAges, [10, 40, 90, 30]);
   const out = SH.reportLines(recs, { from: new Date(NOW - 86400000), to: new Date(NOW) });
-  t('DS-1694 AC4 the report names the check-run lag, median and p90', out.slice(-1), ['Check-run lag: the mirror\'s age on the 4 reads with a checks mismatch, median 35s, p90 75s']);
-  t('DS-1694 AC4 with no checks mismatch it says so', SH.reportLines([L(10, [])], { from: new Date(NOW - 86400000), to: new Date(NOW) }).slice(-1), ['Check-run lag: no read with a checks mismatch']);
+  const lag = (ls) => ls.filter((l) => l.startsWith('Check-run lag'));
+  t('DS-1694 AC4 the report names the check-run lag, median and p90', lag(out), ['Check-run lag: the mirror\'s age on the 4 reads with a checks mismatch, median 35s, p90 75s']);
+  t('DS-1694 AC4 with no checks mismatch it says so', lag(SH.reportLines([L(10, [])], { from: new Date(NOW - 86400000), to: new Date(NOW) })), ['Check-run lag: no read with a checks mismatch']);
+}
+
+// ---- DS-2111: only a harmful mismatch fails the report, judged for each repo ------------------------------
+{
+  const field = (records, f = 'checks') => { const { harmful, lacked, unexplained, untimed, delayed } = SH.summarise(records).repos[SLUG].fields[f]; return { harmful, lacked, unexplained, untimed, delayed }; };
+  const HARMFUL = { harmful: 1, lacked: 1, unexplained: 0, untimed: 0, delayed: 0 };
+  // The mirror's copy holds `tests` as passed; the live read, a minute later, has it otherwise from a run that
+  // began 10s ago, so the copy's age explains every one of them.
+  const root = mirror('harm', { 1: { node: node(1), fetchedAgo: 60000 }, 2: { node: node(2, { checks: [['tests', 'COMPLETED', 'SKIPPED']] }), fetchedAgo: 60000 },
+    3: { node: node(3, { checks: [['a', 'IN_PROGRESS', null], ['b', 'IN_PROGRESS', null]] }), fetchedAgo: 60000 }, 4: { node: node(4, { checks: [['tests', 'COMPLETED', 'SUCCESS'], ['lint', 'COMPLETED', 'FAILURE']] }), fetchedAgo: 60000 } });
+  const run = (name, status, conclusion, { id = 9, started = NOW - 10000, done = NOW - 5000 } = {}) => ({ __typename: 'CheckRun', name, status, conclusion, workflowName: 'ci',
+    startedAt: started == null ? null : iso(started), completedAt: conclusion ? iso(done) : null, detailsUrl: `https://github.com/acme/widgets/actions/runs/${id}/job/${id}` });
+  const live = (n, ...runs) => rec(root, n, { ...gateView(n), statusCheckRollup: runs });
+  const old = { started: NOW - 600000, done: NOW - 300000 };
+  t('DS-2111 AC1 a pass GitHub has running, queued, failed or missing is harmful, though the copy\'s age explains it',
+    [live(1, run('tests', 'IN_PROGRESS', null)), live(1, run('tests', 'QUEUED', null)), live(1, run('tests', 'COMPLETED', 'FAILURE')), live(1)].map((r) => field([r])), [HARMFUL, HARMFUL, HARMFUL, HARMFUL]);
+  t('DS-2111 AC1 so is a skipped check, which the gate passes too', field([live(2, run('tests', 'QUEUED', null))]), HARMFUL);
+  t('DS-2111 AC1 and one GitHub lists again beside its old pass, queued in a newer run', field([live(1, run('tests', 'COMPLETED', 'SUCCESS', old), run('tests', 'QUEUED', null, { id: 10 }))]), HARMFUL);
+  t('DS-2111 AC1 a record from before the lacked passes were recorded is judged by its lines',
+    ['tests: in_progress/-', 'tests: queued/-', 'tests: completed/failure', null].map((l) => field([{ at: iso(NOW), repo: SLUG, result: 'compared', age_s: 60, fields: ['checks'],
+      mismatches: [{ field: 'checks', live: l ? [l] : [], mirror: ['tests: completed/success'], changed_at: iso(NOW - 10000), explained: true }] }])), [HARMFUL, HARMFUL, HARMFUL, HARMFUL]);
+
+  const done = { started: NOW - 600000, done: NOW - 5000 };
+  t('DS-2111 AC2 a check that changed before the fetch is harmful, beside one that changed after it', field([live(3, run('a', 'COMPLETED', 'SUCCESS', done), run('b', 'COMPLETED', 'SUCCESS', old))]),
+    { harmful: 1, lacked: 0, unexplained: 1, untimed: 0, delayed: 0 });
+  t('DS-2111 AC2 so is one with no change time, and one only the mirror holds',
+    [field([live(3, run('a', 'QUEUED', null, { started: null }), run('b', 'IN_PROGRESS', null))]), field([live(3, run('a', 'COMPLETED', 'SUCCESS', done))])],
+    [{ harmful: 1, lacked: 0, unexplained: 0, untimed: 1, delayed: 0 }, { harmful: 1, lacked: 0, unexplained: 0, untimed: 1, delayed: 0 }]);
+  t('DS-2111 AC2 and a draft that differs, which carries no change time', field([rec(root, 1, gateView(1, { draft: true }))], 'draft'), { harmful: 1, lacked: 0, unexplained: 0, untimed: 1, delayed: 0 });
+
+  const window = { from: new Date(NOW - 86400000), to: new Date(NOW) };
+  const verdict = (records) => { const ls = SH.reportLines(records, window); return ls.slice(ls.lastIndexOf('') + 1); };
+  const of = (repo, n, mismatches = [], fields = ['checks', 'draft']) => Array.from({ length: n }, () => ({ at: iso(NOW), repo, result: 'compared', age_s: 60, fields, mismatches }));
+  const skipped = (repo, n, skip) => Array.from({ length: n }, () => ({ at: iso(NOW), repo, result: 'skipped', skip }));
+  const bad = [{ field: 'checks', live: ['tests: queued/-'], mirror: ['tests: completed/success'], explained: true, lacked: ['tests'] }];
+  // Every check in the copy still running, each finished since: half of the reads differ, none harmfully.
+  const late = live(3, run('a', 'COMPLETED', 'SUCCESS', done), run('b', 'COMPLETED', 'FAILURE', done));
+  const PASSES = 'The mirror passes: every field is under 1% harmful in every repo, and at least half of each repo\'s reads were compared';
+  t('DS-2111 AC3 checks that started or finished after the fetch are delayed, and do not fail the field',
+    [field([late]), field([live(4, run('tests', 'COMPLETED', 'SUCCESS', old), run('lint', 'IN_PROGRESS', null))]), verdict([...of(SLUG, 1), late])],
+    [{ harmful: 0, lacked: 0, unexplained: 0, untimed: 0, delayed: 1 }, { harmful: 0, lacked: 0, unexplained: 0, untimed: 0, delayed: 1 }, [PASSES]]);
+  t('DS-2111 AC4 under 1% harmful in every field of every repo, and half of each repo\'s reads compared: passes',
+    verdict([...of('a__one', 200), ...of('a__one', 1, bad), ...skipped('a__one', 201, 'old'), ...of('a__two', 3)]), [PASSES]);
+  t('DS-2111 AC5 1% in one repo fails, naming the repo, the field and the rate, though it is under 1% over them all',
+    verdict([...of('a__one', 99), ...of('a__one', 1, bad), ...of('a__two', 1000)]), ['The mirror fails: a__one checks 1.00% harmful (1 of 100 reads), against under 1%']);
+  t('DS-2111 AC6 over half of one repo\'s reads skipped: too little to judge, naming the repo and the share by reason',
+    verdict([...of('a__one', 4), ...skipped('a__one', 5, 'old'), ...skipped('a__one', 1, 'missing'), ...of('a__two', 1000)]),
+    ['Too little to judge: a__one had 60.00% of its 10 reads skipped (50.00% old, 10.00% missing)']);
+  t('DS-2111 AC6 a repo with every read skipped too, and a field that fails is still named',
+    verdict([...skipped('a__one', 3, 'stale'), ...of('a__two', 1, bad)]), ['The mirror fails: a__two checks 100.00% harmful (1 of 1 read), against under 1%', 'Too little to judge: a__one had 100.00% of its 3 reads skipped (100.00% stale)']);
 }
 
 // A running daemon reads as running by its pid and its last cycle, so this mirror is stamped now: it
@@ -277,7 +329,7 @@ const stub = join(T, 'stub');
   t('DS-1391 AC9 the same thread on both sides: no mismatch', logged[1].mismatches, []);
   const s = SH.summarise([wf, base, newer, ...logged]);
   t('DS-1391 AC9 the report counts each new field\'s mismatches apart',
-    ['check_workflows', 'base_sha', 'merge_commit', 'reviews', 'threads'].map((f) => [f, s.fields[f]?.mismatched]),
+    ['check_workflows', 'base_sha', 'merge_commit', 'reviews', 'threads'].map((f) => [f, Object.values(s.repos).reduce((a, r) => a + (r.fields[f]?.harmful ?? 0) + (r.fields[f]?.delayed ?? 0), 0)]),
     [['check_workflows', 1], ['base_sha', 1], ['merge_commit', 1], ['reviews', 1], ['threads', 1]]);
 }
 

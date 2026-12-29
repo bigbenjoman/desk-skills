@@ -40,8 +40,8 @@
 // again for 2, 4, 8, 16, then every 30 minutes (store.mjs snapshotBackoffMs), whatever makes it due. A
 // snapshot that got no HTTP answer at all is tried again the next cycle, with no back-off. A cycle that
 // read no snapshot rechecks the repo's open PRs, while its hourly budget has room: one query reads every
-// PR's merge state and rollup state, and one the checks of each PR with a check running or failed, or
-// whose rollup state moved. A 304 with no change waiting for a snapshot then counts every stored PR as
+// PR's merge state, rollup state and how many of its checks are in each state, and one the checks of each PR
+// with a check running, or whose rollup state or counts moved. A 304 with no change waiting for a snapshot then counts every stored PR as
 // fetched, bar one found UNKNOWN, closed or at another head, one whose checks were due and not read, and
 // one the recheck did not cover that has a check running or failed or reads BLOCKED. A snapshot that changes any stored PR, or the open set, bumps the repo's
 // sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining, or refused a read
@@ -88,7 +88,9 @@ import { appAuth } from './app-token.mjs';
 export const JITTER_MS = 120 * 1000;
 // Below the reserve, a repo is read at most this often.
 export const RESERVE_EVERY_MS = 5 * 60 * 1000;
-const PAGE = 100, CONTEXTS = 50, MORE_CONTEXTS = 100, THREADS = 20, MORE_THREADS = 100, COMMENTS = 100;
+// Between rechecks, the stored PRs are marked current again once that moves their time on by this much.
+const REMARK_MS = 10 * 1000;
+const PAGE = 100, CONTEXTS = 100, MORE_CONTEXTS = 100, THREADS = 20, MORE_THREADS = 100, COMMENTS = 100;
 // A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
 // as many PRs, down to MIN_PAGE. After PAGE_GROW_AFTER snapshots in a row succeed at a reduced size with
 // no step-down, the next one asks for twice as many, up to PAGE.
@@ -119,12 +121,14 @@ const PR_LIGHT = `${PR_SCALARS}
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state } } } }`;
 const CONTEXT_NODE = `__typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
       ... on StatusContext { context state description targetUrl createdAt }`;
-const COMMENTS_FIELD = `comments(first: ${COMMENTS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.COMMENT_NODE} } }`;
+// How many of a head's checks are in each state (countsOf), which costs no more however many there are.
+const COUNTS = 'checkRunCountsByState { state count } statusContextCountsByState { state count }';
+const COMMENTS_FIELD =`comments(first: ${COMMENTS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.COMMENT_NODE} } }`;
 const PR_FIELDS = `${PR_SCALARS}
   reviews(last: ${S.REVIEWS_LAST}) { nodes { ${S.REVIEW_NODE} } }
   reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } }
   ${COMMENTS_FIELD}
-  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage endCursor }
+  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage endCursor } ${COUNTS}
     nodes { ${CONTEXT_NODE} } } } } } }`;
 // The snapshot: a page of a repo's open PRs (`page` of them), oldest first, with what the gate and the
 // merge driver read of each. The repo is written into the query, not passed as a variable, so the call
@@ -157,17 +161,24 @@ const PR_REVIEWS = `number headRefOid updatedAt ${MERGE_FIELDS} reviewDecision
 const PR_COMMENTS = `number headRefOid updatedAt ${MERGE_FIELDS}
   ${COMMENTS_FIELD}`;
 const PR_CHECKS = `number headRefOid updatedAt ${MERGE_FIELDS}
-  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage endCursor }
+  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage endCursor } ${COUNTS}
     nodes { ${CONTEXT_NODE} } } } } } }`;
-// What a recheck reads of every stored open PR: its merge state, and its head's check rollup state.
+// What a recheck reads of every stored open PR: its merge state, and its head's check rollup state and counts.
 const PR_MERGE = `number state headRefOid baseRefOid ${MERGE_FIELDS}
-  commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }`;
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 1) { ${COUNTS} } } } } }`;
 // Named PRs, open or not, in one query: each under the alias `pr<n>`, with `fields` of each (the
 // mirror's own by default; the supervisor tick's status read gives its own, pr-status-batch.mjs).
 export const prsQuery = (owner, name, numbers, fields = PR_FIELDS) => `query { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { ${numbers.map((n) => `pr${Number(n)}: pullRequest(number: ${Number(n)}) { ${fields} }`).join(' ')} } }`;
 
 const PENDING = new Set(['PENDING', 'EXPECTED']);
+// A check contexts connection's COUNTS as one line, the states no check is in left out, or null where the
+// read has none.
+function countsOf(ctx) {
+  const of = (kind, list) => (list ?? []).filter((c) => c.count > 0).map((c) => `${kind} ${c.state} ${c.count}`);
+  if (!Array.isArray(ctx?.checkRunCountsByState) || !Array.isArray(ctx.statusContextCountsByState)) return null;
+  return [...of('check', ctx.checkRunCountsByState), ...of('status', ctx.statusContextCountsByState)].sort().join(', ');
+}
 // One snapshot node as the store keeps it. `more` is the rest of its review threads, where it had more
 // than the snapshot carried: { nodes, complete }; `moreChecks` the rest of its head's check contexts,
 // and `moreComments` the rest of its conversation comments, alike. A node read without its comments (a
@@ -180,6 +191,7 @@ export function prOf(n, more = null, moreChecks = null, moreComments = null) {
     : { kind: 'check', name: c.name, status: c.status, conclusion: c.conclusion ?? null, started_at: c.startedAt ?? null, completed_at: c.completedAt ?? null, url: c.detailsUrl ?? null, workflow: c.checkSuite?.workflowRun?.workflow?.name ?? null }));
   const firstPage = th?.pageInfo?.hasNextPage ? false : true;
   const list = [...(th?.nodes ?? []), ...(more?.nodes ?? [])].map(S.threadOf);
+  const counts = countsOf(ctx);
   const headAt = commit && (!n.headRefOid || commit.oid === n.headRefOid) ? commit.committedDate ?? null : null;
   return {
     number: n.number, title: n.title ?? null, url: n.url ?? null, body: n.body ?? null, created_at: n.createdAt ?? null,
@@ -189,7 +201,7 @@ export function prOf(n, more = null, moreChecks = null, moreComments = null) {
     base_ref: n.baseRefName ?? null, base_sha: n.baseRefOid ?? null, merge_commit: n.mergeCommit?.oid ?? null, updated_at: n.updatedAt ?? null,
     merge_state: n.mergeStateStatus ?? null, mergeable: n.mergeable ?? null, review_decision: n.reviewDecision ?? null,
     auto_merge: n.autoMergeRequest ? { enabled_at: n.autoMergeRequest.enabledAt ?? null, method: n.autoMergeRequest.mergeMethod ?? null } : null,
-    checks: { state: roll?.state ?? null, complete: !ctx?.pageInfo?.hasNextPage || !!moreChecks?.complete, contexts },
+    checks: { state: roll?.state ?? null, complete: !ctx?.pageInfo?.hasNextPage || !!moreChecks?.complete, ...(counts == null ? {} : { counts }), contexts },
     reviews: (n.reviews?.nodes ?? []).map(S.reviewOf),
     threads: {
       total: th?.totalCount ?? 0,
@@ -218,8 +230,11 @@ export const unknownMerge = (pr) => pr?.merge_state === 'UNKNOWN' || pr?.mergeab
 const settled = (pr) => !running(pr) && !failedCheck(pr) && !unknownMerge(pr) && pr?.merge_state !== 'BLOCKED';
 
 // Whether the checks of `v`, a stored PR's value, need reading again, its head's rollup state now being
-// `state`: that moved, a check is running or failed (one may have been re-run), or not every check was read.
-const checksDue = (v, state) => running(v) || failedCheck(v) || v.checks?.complete === false || (v.checks?.state ?? null) !== state;
+// `state`: that moved, a check is running, not every check was read, or one may have been re-run. With none
+// running, a re-run moves how many checks are in each state (`counts`, countsOf), and one that has finished
+// again sends a relay hint; where either read has no counts, any failed check may have been re-run.
+const checksDue = (v, state, counts = null) => running(v) || v.checks?.complete === false || (v.checks?.state ?? null) !== state
+  || (counts != null && v.checks?.counts != null ? v.checks.counts !== counts : failedCheck(v));
 
 // A stored PR's checks, reviews and review threads are read in full again at least this often, however
 // unchanged the light snapshot finds it: a thread resolved need not move the PR's updatedAt.
@@ -457,19 +472,22 @@ function withThreads(owner, name, nodes, ctx) {
   return { prs, calls, cost };
 }
 
-// Named PRs of a repo, open or not, PAGE to a query, held to the graphql bucket, each with `fields`
-// (PR_FIELDS, the whole PR, by default; a part's fields leave the rest of prOf's answer empty).
+// Named PRs of a repo, open or not, `page` to a query, held to the graphql bucket, each with `fields`
+// (PR_FIELDS, the whole PR, by default; a part's fields leave the rest of prOf's answer empty). A query
+// GitHub fails with a 5xx or a timeout is asked again at half as many, down to MIN_PAGE.
 //   -> { prs, gone: [numbers GitHub has no PR for], calls, cost }; a PR in neither could not be read now.
-export function fetchPrs(owner, name, numbers, ctx, fields = PR_FIELDS) {
+export function fetchPrs(owner, name, numbers, ctx, fields = PR_FIELDS, page = PAGE) {
   const nodes = [], gone = [];
   let calls = 0, cost = 0;
-  for (let i = 0; i < numbers.length; i += PAGE) {
-    const chunk = numbers.slice(i, i + PAGE);
+  for (let i = 0, chunk; i < numbers.length; i += chunk.length) {
+    chunk = numbers.slice(i, i + page);
     if (!bucketOpen(ctx, 'graphql')) break;
     const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${prsQuery(owner, name, chunk, fields)}`]);
     calls++;
     noteRate(ctx, a, 'graphql');
     cost += a.json?.data?.rateLimit?.cost ?? 0;
+    const half = halved(a, chunk.length, ctx, `${owner}/${name}: ${chunk.length} PRs a query`);
+    if (half) { page = half; chunk = []; continue; }
     const repo = a.json?.data?.repository;
     if (a.status !== 200 || !repo) { ctx.log(`${owner}/${name}: PRs ${chunk.join(', ')} could not be read: ${failure(a)}`); continue; }
     for (const n of chunk) {
@@ -602,8 +620,8 @@ function listIssues({ slug, ghRepo }, ctx) {
 
 // Reads again what GitHub changes of a repo's stored open PRs (`open`, its prs.json) with no relay hint
 // and no move of its open-PR list: every PR's merge state (BLOCKED turned CLEAN after its last check, a
-// conflict from a base that moved), then the checks of each PR with one running or failed (a re-run), or
-// whose rollup state moved. Folds both into `open`, leaving fetched_at to the caller. A read the reserve,
+// conflict from a base that moved), then the checks of each PR checksDue names, at the page size the repo's
+// snapshots answer at. Folds both into `open`, leaving fetched_at to the caller. A read the reserve,
 // a closed bucket or the repo's hourly budget (`repo`, its repo.json, whose spend it adds to) has no
 // room for is not made.
 //   -> { left: Set(<n>), moved: [n] }: `left`, the PRs whose copy may not count as fetched now; `moved`,
@@ -611,9 +629,9 @@ function listIssues({ slug, ghRepo }, ctx) {
 function recheck({ ghRepo }, open, repo, ctx) {
   const [owner, name] = ghRepo.split('/');
   const values = () => Object.values(open.prs ?? {}).map((p) => p.value).filter(Boolean);
-  const read = (numbers, fields, points, why) => {
+  const read = (numbers, fields, points, why, page) => {
     if (!numbers.length || reserveLow(ctx) || !bucketOpen(ctx, 'graphql') || !hasRoom(repo, points, ctx)) return { prs: [], gone: [] };
-    const got = fetchPrs(owner, name, numbers, ctx, fields);
+    const got = fetchPrs(owner, name, numbers, ctx, fields, page);
     ctx.fetches.push({ repo: ghRepo, numbers, calls: got.calls, cost: got.cost, why });
     repo.spent = spentAfter(repo, got.cost, ctx.now);
     return got;
@@ -627,11 +645,11 @@ function recheck({ ghRepo }, open, repo, ctx) {
     return true;
   };
   const all = values(), pages = Math.ceil(all.length / PAGE);
-  const merge = read(all.map((v) => v.number), PR_MERGE, pages, 'merge state recheck');
+  const merge = read(all.map((v) => v.number), PR_MERGE, 2 * pages, 'merge state recheck');
   const moved = new Set(merge.gone), states = new Map();
-  for (const pr of merge.prs) if (fold(pr, { base_sha: pr.base_sha })) states.set(pr.number, pr.checks.state); else moved.add(pr.number);
-  const due = values().filter((v) => states.has(v.number) && checksDue(v, states.get(v.number)));
-  const checks = read(due.map((v) => v.number), PR_CHECKS, checkPoints(due), 'check recheck');
+  for (const pr of merge.prs) if (fold(pr, { base_sha: pr.base_sha })) states.set(pr.number, pr.checks); else moved.add(pr.number);
+  const due = values().filter((v) => states.has(v.number) && checksDue(v, states.get(v.number).state, states.get(v.number).counts));
+  const checks = read(due.map((v) => v.number), PR_CHECKS, checkPoints(due), 'check recheck', repo.page);
   for (const n of checks.gone) moved.add(n);
   const unread = new Set(due.map((v) => v.number));
   for (const pr of checks.prs) if (fold(pr, { checks: pr.checks, head_at: pr.head_at })) unread.delete(pr.number); else moved.add(pr.number);
@@ -1003,7 +1021,8 @@ export function markCurrent({ repos, root = S.mirrorRoot(), now = Date.now(), at
 // last turn (or null), is taken into `ev`; on a cycle (`tick`), the mode is checked. Every repo is
 // reconciled first where a read answered after a failed one (each repo's hints held until it is), and on
 // an events-mode cycle every RECONCILE_MS, its count of changes the events missed logged; another events-mode cycle rechecks the
-// stored PRs (recheck) and marks them current; a polling-mode cycle is the usual one. Then the relay work due is applied.
+// stored PRs (recheck) and marks them current, and each queue read that answers before the next cycle marks
+// them current again, up to the recheck's time; a polling-mode cycle is the usual one. Then the relay work due is applied.
 // `args` are cycle's. -> { mode, reconciled: { repos, changed } | null, cycled, hinted, reserved }, `reserved`
 // the cycle's where one read GitHub
 export function relayTurn({ ev, read = null, tick = false, defaultBranch = () => null, ...args }) {
@@ -1021,6 +1040,18 @@ export function relayTurn({ ev, read = null, tick = false, defaultBranch = () =>
   const owed = new Set(ev.reconcile_due);
   const periodic = tick && mode === 'events' && (ev.reconcile_at == null || now - ev.reconcile_at >= V.RECONCILE_MS);
   const pollTick = tick && mode !== 'events';
+  // Marks the stored PRs current as of what both the last recheck and the queue reads since cover.
+  const mark = () => {
+    const { at, left, marked } = ev.rechecked;
+    const asOf = Math.min(at, V.currentAt(ev, now));
+    if (asOf <= marked || (asOf < at && asOf - marked < REMARK_MS)) return;
+    ev.rechecked.marked = asOf;
+    markCurrent({ repos, root: args.root, now, at: asOf, startedAt: args.startedAt,
+      pending: (slug, n, p) => ev.reconcile_due.has(slug) || V.pendingFor(ev, slug, n) || unread(slug, n, p) || !!left[slug]?.left.has(Number(n)) });
+  };
+  // A failed queue read, or polling, leaves changes no recheck covers.
+  if ((read && !read.ok) || mode !== 'events') ev.rechecked = null;
+  if (read?.ok && ev.rechecked && (!tick || periodic)) mark();
   if (periodic || (owed.size && (tick || fresh))) {
     // A polling cycle reads every repo, the owed ones forced; any other reads only the repos reconciled.
     const only = periodic || pollTick ? null : owed;
@@ -1033,6 +1064,7 @@ export function relayTurn({ ev, read = null, tick = false, defaultBranch = () =>
     log(`reconciled ${r.reconciled.length} repo${r.reconciled.length === 1 ? '' : 's'}: ${changed} change${changed === 1 ? '' : 's'} the relay events missed`
       + (left.length ? `; ${left.join(', ')} could not be reconciled yet, so ${left.length === 1 ? 'its' : 'their'} hints wait` : ''));
     reconciled = { repos: r.reconciled.length, changed };
+    ev.rechecked = null;
     cycled = !only;
   }
   if (tick && !cycled && mode === 'events') {
@@ -1040,8 +1072,8 @@ export function relayTurn({ ev, read = null, tick = false, defaultBranch = () =>
     // One reconciled this turn, or still to be, is not rechecked.
     const rechecked = recheckRepos({ ...args, repos: repos.filter((r) => !owed.has(r.slug)) });
     for (const [slug, { moved }] of Object.entries(rechecked)) for (const n of moved) V.owe(ev, slug, n, now);
-    markCurrent({ repos, root: args.root, now, at: V.currentAt(ev, now), startedAt: args.startedAt,
-      pending: (slug, n, p) => ev.reconcile_due.has(slug) || V.pendingFor(ev, slug, n) || unread(slug, n, p) || !!rechecked[slug]?.left.has(Number(n)) });
+    ev.rechecked = { at: now, left: rechecked, marked: -Infinity };
+    mark();
     serve({ ...args, cycleAt: now });
     cycled = true;
   } else if (tick && !cycled) {

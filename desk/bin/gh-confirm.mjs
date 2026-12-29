@@ -11,7 +11,8 @@
 //       exit 3  `moved\t<head>`     open at another head: not merged on a verdict for <sha>
 //               `changed\t<why>`    open at <sha>, but a draft, closed, its review decision changed or
 //                                   a check failed since the PR's state the loop read (--state, merge-driver.sh
-//                                   pr_state), or it targets another branch than --base (GitHub pins a
+//                                   pr_state), a required check that had passed (its `passed`, the gate's
+//                                   checksPassed) is queued or running again, or it targets another branch than --base (GitHub pins a
 //                                   merge to its head, never to its target): not merged on that verdict
 //       exit 4  `unread\t<why>`     the read failed, or this script did
 //       exit 5  `merged\t<line>`    GitHub already shows it merged: recorded in the merge log as
@@ -30,7 +31,7 @@
 // (pass/pr-facts.mjs).
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
-import { failedChecks, failedLatest, normaliseRollup } from './gate.mjs';
+import { failedChecks, failedLatest, latestPerCheck, normaliseRollup } from './gate.mjs';
 import { ghMerged, recordOutside, sameHead } from './merge-log.mjs';
 
 export const CONFIRM_ENV = Object.freeze({ DESK_GH_CONFIRM: '1' });
@@ -66,6 +67,12 @@ export const newlyFailed = (before, nodes) => {
   const was = new Set(before);
   return failedNames(nodes).filter((n) => !was.has(n));
 };
+// The checks of `passed`, names that passed when the decision was made, whose latest run in `nodes` has not
+// finished.
+export function runningAgain(passed, nodes) {
+  const open = new Set(latestPerCheck(normaliseRollup(nodes)).filter((c) => c.status !== 'completed').map((c) => c.name));
+  return passed.filter((n) => open.has(n));
+}
 // A pr_state `checks` entry (merge-driver.sh pr_state: a JSON array of type, name, workflow, status,
 // conclusion or state, link, startedAt, completedAt) back as the rollup node it was read from.
 const nodeOf = (s) => {
@@ -89,7 +96,9 @@ export function changedFrom(g, state) {
   const before = Array.isArray(state.failed) ? state.failed
     : failedNames((Array.isArray(state.checks) ? state.checks : []).map(nodeOf).filter(Boolean));
   const now = newlyFailed(before, g.rollup ?? []);
-  return now.length ? `${now.join(', ')} failed` : null;
+  if (now.length) return `${now.join(', ')} failed`;
+  const again = runningAgain(state.passed ?? [], g.rollup ?? []);
+  return again.length ? `${again.join(', ')} ${again.length === 1 ? 'is' : 'are'} queued or running again` : null;
 }
 
 // What the merge driver does with PR at `sha`, from one confirming read. -> { code, line }
