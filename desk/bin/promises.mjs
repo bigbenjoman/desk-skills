@@ -328,9 +328,10 @@ export const FLOWS = Object.freeze([
   { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md "A trip pins the previous release"',
     window: '1h', evidence: { kind: 'log', path: RELEASE_CHECK_LOG, pattern: '^release watch: raised a needs-you item: ' },
     trigger: { kind: 'log', path: RELEASE_CHECK_LOG, pattern: '^release watch: desk \\S+ -> \\S+ tripped' } },
-  // Started: the build's line names its pid. Then the checks' re-run, or the build's failure put to the person.
+  // Started: the build's line names its pid. Then the checks' re-run. A failed build settles only its own PR's
+  // call (`settled`), never evidence, so it cannot hide another PR's build that stopped.
   { id: 'check-build', what: 'a PR red only on §4 Check builds checks gets the command run once at its head, then the checks re-run', source: 'skills/desk-autopilot/SKILL.md "red only on these gets the command run once at its head, then the checks re-run"',
-    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(run\\(s\\) \\d|its check build (`[^`]*` could not start|failed)' },
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(run\\(s\\) \\d|its check build `[^`]*` could not start' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'PR #(?<pr>\\d+) \\(\\S+\\) (stays draft|is out of draft): .*\\(started from the pass\'s clean checkout .*; pid \\d+\\)',
       // A build that failed or stopped, or whose re-run was refused, as a draft's step, a ready PR's stuck line
       // (fix-tries.mjs builtStuck, which words a refused re-run only as its command) or a sync try says it.

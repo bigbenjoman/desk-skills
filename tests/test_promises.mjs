@@ -576,9 +576,11 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-2106 a build still running, or waiting to re-run its checks, is still owed',
     [call(12, { state: 'running', command: 'make x' }), buildCall({ ...gate, running: [{ name: 'lint', runId: '991' }] }, { rerun: 'yes', builds: [{ name: 'build', command: 'make x' }], built: () => done({}) }, 12, HEAD, {})]
       .map((c) => settledBy(`undraft: PR #12 (DS-12) stays draft for now: ${c.why}\n`)[0]), ['never', 'never']);
-  const two = on(`${began}${start(12)}${start(13)}${later}${draft(12, call(12, FAILED))}`);
-  t('DS-2106 AC3 another open PR\'s build with no later line is reported, naming only that PR',
-    [two.state, two.why.startsWith('called for 2d ago for PR #13 ('), two.why.includes('#12'), two.calls], ['never', true, false, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]]);
+  for (const [as, line] of [['a draft\'s step', draft(12, call(12, FAILED))], ['a sync try', sync(12, call(12, FAILED, 'main'))], ['a ready PR\'s stuck line', stuck(12, call(12, FAILED))]]) {
+    const two = on(`${began}${start(12)}${start(13)}${later}${line}`);
+    t(`DS-2106 AC3 one build failed, logged as ${as}: another open PR's with no later line is reported, naming only that PR`,
+      [two.state, !!two.why?.startsWith('called for 2d ago for PR #13 ('), !!two.why?.includes('#12'), two.calls], ['never', true, false, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]]);
+  }
   t('DS-2106 a build started again after the failure is owed, timed by its own start',
     on(`${began}${start(12)}${draft(12, call(12, FAILED))}${later}${start(12)}`).calls, [{ pr: 12, at: '2026-12-07T09:00:00.000Z' }]);
 }
