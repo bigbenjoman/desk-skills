@@ -2941,11 +2941,12 @@ EOF_RESOLVE
   # so the merge log names them as GitHub does (`github <login>`, `unknown` where it names none) at the
   # head GitHub merged, and nothing is merged here. Open at another head than the gate read, or at it but
   # a draft, closed, its review decision changed, a check failed, or a required one the gate judged passed
-  # queued or running again, since the state this loop read (pr_state): not merged on that verdict. GitHub pins a merge to its head, never to its target, so the
-  # read also checks the PR still targets the branch its gate read (--base): one retargeted since is not
-  # merged into. Unread: a verdict that rests on the mirror's copy (the gate's `read`, or mirror reads
-  # on), or a promotion or epic PR whose target went unread, is never merged on alone, so it waits;
-  # otherwise it merges as before, pinned to the head the gate read.
+  # queued or running again, since the state this loop read (pr_state): not merged on that verdict. GitHub
+  # pins a merge to its head, never to its target, so the read also checks the PR still targets the branch
+  # its gate read (--base): one retargeted since is not merged into. Unread: a verdict that rests on the
+  # mirror's copy (the gate's `read`, or mirror reads on), or a promotion or epic PR whose target went
+  # unread, is never merged on alone, so it waits; otherwise it merges as before, pinned to the head the
+  # gate read.
   # A merge it gives up here closes its claim (a `failed` event), so the claim neither holds off another
   # merger nor credits this driver with a merge someone else makes meanwhile.
   # The checks already failed are the ones the gate judged (its checksFailed), not the loop's list, which

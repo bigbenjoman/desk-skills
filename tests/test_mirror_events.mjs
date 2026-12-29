@@ -281,7 +281,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   turn(at(2.9), { ...ok(), began: at(2.8) });
   turn(at(3), null, true);
   const next = S.readPrs(REPO.slug, root).prs;
-  t('DS-1788 AC2 one GitHub answers UNKNOWN for does not count current', [next[1].fetched_at, next[2].fetched_at], [iso(at(2.3)), iso(at(1.3))]);
+  t('DS-1788 AC2 one GitHub answers UNKNOWN for does not count current', [next[1].fetched_at, next[2].fetched_at], [iso(at(2.3)), iso(at(2))]);
 }
 
 // ---- what GitHub changes with no hint is read again within a minute -------------------------------
@@ -306,7 +306,7 @@ const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: {
   turn(at(2.9), { ...ok(), began: at(2.8) });
   turn(at(3), null, true);
   const prs = S.readPrs(REPO.slug, root).prs;
-  t('DS-2072 AC1 a PR whose checks moved, or failed, and could not be read does not count current', [prs[1].fetched_at, prs[2].fetched_at], [iso(at(1.3)), iso(at(1.3))]);
+  t('DS-2072 AC1 a PR whose checks moved, or failed, and could not be read does not count current', [prs[1].fetched_at, prs[2].fetched_at], [iso(at(2)), iso(at(2))]);
   w.failKinds.delete('checks');
   turn(at(4), null, true);
   t('DS-2072 AC1 a passed check started again is read at the next cycle', S.readPrs(REPO.slug, root).prs[2].value.checks.contexts.map((c) => c.status), ['QUEUED']);

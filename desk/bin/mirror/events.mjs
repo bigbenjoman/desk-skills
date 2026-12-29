@@ -21,13 +21,15 @@
 //
 // The mode: `events` while a heartbeat came in the last HEARTBEAT_QUIET_MS and the last queue read
 // answered, else `polling`, the mirror's minute cycle as with no relay. In events mode a cycle reads
-// only what no hint tells (mirror.mjs recheck): a check started again, a merge state GitHub worked out
-// late, and one a move of the base changed. Every repo is reconciled (a snapshot) each RECONCILE_MS,
-// counting the stored PRs it found changed, which are the changes the events missed. A queue read that answers after one that
-// failed has every repo reconciled before its hints are handled. A PR whose hinted read did not happen
-// (below the reserve, a closed bucket, a failed read or write) is not counted current, nor kept as stored
-// by a snapshot, until a snapshot, a request or a hint reads it whole, and an events cycle counts the rest current only as of HINT_LAG_MS before the last queue
-// read began, so a change whose hint is still on its way is never read as already seen.
+// only what no hint tells (mirror.mjs recheck): a check started again, which moves a PR's count of checks
+// in each state, a merge state GitHub worked out late, and one a move of the base changed. Every repo is
+// reconciled (a snapshot) each RECONCILE_MS, counting the stored PRs it found changed, which are the
+// changes the events missed. A queue read that answers after one that failed has every repo reconciled
+// before its hints are handled. A PR whose hinted read did not happen (below the reserve, a closed bucket, a
+// failed read or write) is not counted current, nor kept as stored by a snapshot, until a snapshot, a
+// request or a hint reads it whole. The rest are counted current at each events cycle, and again as each
+// queue read between cycles answers, as of the last recheck or HINT_LAG_MS before the last queue read
+// began, whichever is earlier, so a change whose hint is still on its way is never read as already seen.
 import { execFile } from 'node:child_process';
 import * as E from '../desk-env.mjs';
 import { RELAY_PROFILE_KEY, RELAY_QUEUE_KEY } from '../machine.mjs';

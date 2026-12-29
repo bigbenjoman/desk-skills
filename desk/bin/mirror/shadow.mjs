@@ -213,7 +213,7 @@ export function shadowActive({ root = S.mirrorRoot(), now = Date.now(), live } =
 // The comparison for one live read `view` of PR `n` in repo `slug` by `reader` ('gate', 'pass' or 'threads'):
 // the log record, or null where none is logged (the PR not open, no mirror daemon running, or the
 // mirror off). Reads files only.
-export function shadowRecord({ slug, n, reader, view, normalise, latest: latestRuns, root =S.mirrorRoot(), now = Date.now(), live } = {}) {
+export function shadowRecord({ slug, n, reader, view, normalise, latest: latestRuns, root = S.mirrorRoot(), now = Date.now(), live } = {}) {
   if (!view || typeof view !== 'object') return null;
   if (view.state != null && String(view.state).toUpperCase() !== 'OPEN') return null;
   if (!shadowActive({ root, now, live })) return null;

@@ -1304,7 +1304,7 @@ const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => 
 {
   const root = join(T, 'ds2072-poll-budget');
   const w = github([{ ...node(1), mergeStateStatus: 'BLOCKED' }, node(2)]);
-  const cycle = (m) => M.cycle({ repos: [REPO], root, now: at(m), run: w.run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: 4 });
+  const cycle = (m) => M.cycle({ repos: [REPO], root, now: at(m), run: w.run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: 5 });
   cycle(0);
   cycle(1);
   w.calls.length = 0;

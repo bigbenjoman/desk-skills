@@ -40,13 +40,14 @@
 // again for 2, 4, 8, 16, then every 30 minutes (store.mjs snapshotBackoffMs), whatever makes it due. A
 // snapshot that got no HTTP answer at all is tried again the next cycle, with no back-off. A cycle that
 // read no snapshot rechecks the repo's open PRs, while its hourly budget has room: one query reads every
-// PR's merge state, rollup state and how many of its checks are in each state, and one the checks of each PR
-// with a check running, or whose rollup state or counts moved. A 304 with no change waiting for a snapshot then counts every stored PR as
-// fetched, bar one found UNKNOWN, closed or at another head, one whose checks were due and not read, and
-// one the recheck did not cover that has a check running or failed or reads BLOCKED. A snapshot that changes any stored PR, or the open set, bumps the repo's
-// sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining, or refused a read
-// whatever its headers say is left, is not read again until its reset plus a random 0 to 120 seconds. The daemon stays idle, reading nothing, while the machine
-// profile's `github-mirror` row is off, and exits after desk is updated so the service starts the new
+// PR's merge state, rollup state and how many of its checks are in each state, and another the checks of
+// each PR with one running, or whose rollup state or counts moved, at the size its snapshots answer at. A
+// 304 with no change waiting for a snapshot then counts every stored PR as fetched, bar one found UNKNOWN,
+// closed or at another head, one whose checks were due and not read, and one the recheck did not cover that
+// has a check running or failed or reads BLOCKED. A snapshot that changes any stored PR, or the open set,
+// bumps the repo's sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining, or
+// refused a read whatever its headers say is left, is not read again until its reset plus a random 0 to 120
+// seconds. The daemon stays idle, reading nothing, while the machine profile's `github-mirror` row is off, and exits after desk is updated so the service starts the new
 // code. Its gh calls carry the mirror role in the GitHub call log (gh-calls.mjs), and each answer's
 // rate-limit headers become the machine's budget figure for the token identity that answered it
 // (gh-budget.mjs): the App installation's for a repo read as the App, else the gh login's.
@@ -123,7 +124,7 @@ const CONTEXT_NODE = `__typename ... on CheckRun { name status conclusion starte
       ... on StatusContext { context state description targetUrl createdAt }`;
 // How many of a head's checks are in each state (countsOf), which costs no more however many there are.
 const COUNTS = 'checkRunCountsByState { state count } statusContextCountsByState { state count }';
-const COMMENTS_FIELD =`comments(first: ${COMMENTS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.COMMENT_NODE} } }`;
+const COMMENTS_FIELD = `comments(first: ${COMMENTS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.COMMENT_NODE} } }`;
 const PR_FIELDS = `${PR_SCALARS}
   reviews(last: ${S.REVIEWS_LAST}) { nodes { ${S.REVIEW_NODE} } }
   reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } }
@@ -587,8 +588,9 @@ export function repoBudget(ctx) {
 // Whether `points` more fit in the hourly budget of the repo being read, whose repo.json is `r`.
 const hasRoom = (r, points, ctx) => spentIn(r, ctx.now) + points <= repoBudget(ctx);
 // The points reading the checks (PR_CHECKS) of the stored PR values `prs` may cost: their commits, their
-// check contexts, and a query for each PR with more than CONTEXTS of them.
-const checkPoints = (prs) => 2 * Math.ceil(prs.length / PAGE) + prs.filter((v) => (v.checks?.contexts ?? []).length > CONTEXTS).length;
+// check contexts, at least one for each query of `page` PRs, and a query for each PR with more than CONTEXTS
+// of them.
+const checkPoints = (prs, page = PAGE) => Math.max(2 * Math.ceil(prs.length / PAGE), Math.ceil(prs.length / page)) + prs.filter((v) => (v.checks?.contexts ?? []).length > CONTEXTS).length;
 // The points reading `n` PRs whole may cost: GitHub counts a point for each 100 of their connections.
 const PR_CONNECTIONS = 5;
 const wholePoints = (n) => Math.ceil((PR_CONNECTIONS * n) / 100);
@@ -649,7 +651,7 @@ function recheck({ ghRepo }, open, repo, ctx) {
   const moved = new Set(merge.gone), states = new Map();
   for (const pr of merge.prs) if (fold(pr, { base_sha: pr.base_sha })) states.set(pr.number, pr.checks); else moved.add(pr.number);
   const due = values().filter((v) => states.has(v.number) && checksDue(v, states.get(v.number).state, states.get(v.number).counts));
-  const checks = read(due.map((v) => v.number), PR_CHECKS, checkPoints(due), 'check recheck', repo.page);
+  const checks = read(due.map((v) => v.number), PR_CHECKS, checkPoints(due, repo.page), 'check recheck', repo.page);
   for (const n of checks.gone) moved.add(n);
   const unread = new Set(due.map((v) => v.number));
   for (const pr of checks.prs) if (fold(pr, { checks: pr.checks, head_at: pr.head_at })) unread.delete(pr.number); else moved.add(pr.number);
@@ -1020,11 +1022,12 @@ export function markCurrent({ repos, root = S.mirrorRoot(), now = Date.now(), at
 // One daemon turn with the relay queue read (events.mjs): `read`, the queue read that answered since the
 // last turn (or null), is taken into `ev`; on a cycle (`tick`), the mode is checked. Every repo is
 // reconciled first where a read answered after a failed one (each repo's hints held until it is), and on
-// an events-mode cycle every RECONCILE_MS, its count of changes the events missed logged; another events-mode cycle rechecks the
-// stored PRs (recheck) and marks them current, and each queue read that answers before the next cycle marks
-// them current again, up to the recheck's time; a polling-mode cycle is the usual one. Then the relay work due is applied.
-// `args` are cycle's. -> { mode, reconciled: { repos, changed } | null, cycled, hinted, reserved }, `reserved`
-// the cycle's where one read GitHub
+// an events-mode cycle every RECONCILE_MS, its count of changes the events missed logged; another
+// events-mode cycle rechecks the stored PRs (recheck) and marks them current, and each queue read that
+// answers before the next cycle marks them current again, up to the recheck's time; a polling-mode cycle is
+// the usual one. Then the relay work due is applied. `args` are cycle's.
+//   -> { mode, reconciled: { repos, changed } | null, cycled, hinted, reserved }, `reserved` the cycle's
+//      where one read GitHub
 export function relayTurn({ ev, read = null, tick = false, defaultBranch = () => null, ...args }) {
   const { repos, now, log = say } = args;
   const wasDown = ev.queue.ok === false;

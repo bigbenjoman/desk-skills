@@ -12,8 +12,9 @@
 //               `changed\t<why>`    open at <sha>, but a draft, closed, its review decision changed or
 //                                   a check failed since the PR's state the loop read (--state, merge-driver.sh
 //                                   pr_state), a required check that had passed (its `passed`, the gate's
-//                                   checksPassed) is queued or running again, or it targets another branch than --base (GitHub pins a
-//                                   merge to its head, never to its target): not merged on that verdict
+//                                   checksPassed) is queued or running again, or it targets another
+//                                   branch than --base (GitHub pins a merge to its head, never to its
+//                                   target): not merged on that verdict
 //       exit 4  `unread\t<why>`     the read failed, or this script did
 //       exit 5  `merged\t<line>`    GitHub already shows it merged: recorded in the merge log as
 //                                   recordOutside records it, and not merged again
