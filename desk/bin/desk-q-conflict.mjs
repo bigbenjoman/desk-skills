@@ -9,19 +9,23 @@ import {
   treeConflicting,
 } from './fix-tries.mjs';
 
+const inFlight = (t) => !!t.fix && !t.fix.finished;
 // The files ticket `t`'s last conflict try named, [] where none did, once its PR is in conflict with no
-// conflict try left (the pass's own test, fix-tries.mjs conflictSpent) and no fix try in flight; else null.
-export function conflictLeft(t) {
+// conflict try left (the pass's own test, fix-tries.mjs conflictSpent); else null. While a fix try is in
+// flight only the caps count, not a try made at the PR's head: that may be the one in flight, with another after it.
+export function conflictShown(t) {
   const ps = prStatusOf(t);
-  if (!prInConflict(ps) || (t.fix && !t.fix.finished) || !conflictSpent(t.fix_tries, ps.head ?? null)) return null;
+  if (!prInConflict(ps) || !conflictSpent(t.fix_tries, inFlight(t) ? '' : ps.head ?? null)) return null;
   return (t.fix_tries ?? []).filter((f) => f?.kind === 'conflict' && f.files?.length).at(-1)?.files ?? [];
 }
+// The same for the audit (desk-q-audit-input.mjs), which leaves out a PR with a fix try in flight.
+export const conflictLeft = (t) => (inFlight(t) ? null : conflictShown(t));
 
 // `need` (desk-q-model.mjs prNeed) of a PR with a conflict no try is left for: the person's, whatever else
 // it waits on, since nothing merges it until they resolve it. A step of theirs already said keeps its reason and gains
 // the conflict and its files where it names neither. Any other PR's need is given back as it is.
 export function withConflict(t, need, base = 'its base') {
-  const files = conflictLeft(t);
+  const files = conflictShown(t);
   if (!files) return need;
   const text = stillInConflict(t, t.fix_tries, base, files);
   if (need.k !== 'needs' || need.why.code === 'conflict') return { k: 'needs', why: { code: 'conflict', base, text }, segs: [[text, FAIL]] };

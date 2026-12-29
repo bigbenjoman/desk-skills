@@ -1130,7 +1130,7 @@ export const conflictTriesMade = (done, now) => {
 // head and the time it was made: [{ i (its index in done), head, at }].
 export const conflictReadsMissing = (done) => (done ?? []).flatMap((x, i) => (x?.kind === 'conflict' && !readsBase(x) && x.head && x.at ? [{ i, head: x.head, at: x.at }] : []));
 const repairsCapped = (done) => conflictTries(done).length >= CONFLICT_REPAIRS_MAX;
-// Exported for desk-q's rows and its audit (desk-q-conflict.mjs conflictLeft), which pick spent PRs by the pass's own test.
+// Exported for desk-q's rows and its audit (desk-q-conflict.mjs conflictShown), which pick spent PRs by the pass's own test.
 export const conflictSpent = (done, head, now) => repairsCapped(done) || conflictTriesMade(done, now) >= FIX_TRIES_MAX || conflictTries(done).some((x) => x.head === head);
 const nextConflictTry = (done, pr, head, fix, now) => ({ call: 'requeue', fix: { try: conflictTriesMade(done, now) + 1, of: FIX_TRIES_MAX, pr, head, ...fix } });
 // A try a worker finished, not one the pass ended before any worker ran it (pass.mjs fixTryStale,
