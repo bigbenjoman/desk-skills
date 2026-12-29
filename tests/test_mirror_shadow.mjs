@@ -26,7 +26,7 @@ const S = await import('../desk/bin/mirror/store.mjs');
 const SH = await import('../desk/bin/mirror/shadow.mjs');
 const { appendRecord, readCalls } = await import('../desk/bin/gh-calls.mjs');
 const { prOf } = await import('../desk/bin/mirror/mirror.mjs');
-const { latestPerCheck: latest, normaliseRollup: normalise } = await import('../desk/bin/gate.mjs');
+const { latestPerCheck: latest, normaliseRollup: normalise, requiredPasses: passes } = await import('../desk/bin/gate.mjs');
 
 const NOW = Date.parse('2026-12-03T12:00:00Z');
 const iso = (ms) => new Date(ms).toISOString();
@@ -67,7 +67,7 @@ const passView = (n, { state = 'OPEN', head = 'h1', headAt = NOW - 3600000, merg
   return { ...v, state, mergeable, reviews, commits: [{ oid: head, committedDate: iso(headAt) }] };
 };
 const { localDay } = await import('../desk/bin/machine.mjs');
-const rec = (root, n, view, reader = 'gate', extra = {}) => SH.shadowRecord({ slug: SLUG, n, reader, view, normalise, latest, root, now: NOW, ...extra });
+const rec = (root, n, view, reader = 'gate', extra = {}) => SH.shadowRecord({ slug: SLUG, n, reader, view, normalise, latest, passes, root, now: NOW, ...extra });
 const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, mismatches: (r.mismatches ?? []).map((m) => [m.field, m.live, m.mirror, m.explained]) };
 
 // ---- AC1: a fresh copy is compared, each differing field logged with both values and the age ----------
@@ -261,6 +261,16 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   // Every check in the copy still running, each finished since: half of the reads differ, none harmfully.
   const late = live(3, run('a', 'COMPLETED', 'SUCCESS', done), run('b', 'COMPLETED', 'FAILURE', done));
   const PASSES = 'The mirror passes: every field is under 1% harmful in every repo, and at least half of each repo\'s reads were compared';
+  // One check's name on two runs: the copy holds the first passed, and the second still running or not yet there.
+  const first = run('gate', 'COMPLETED', 'SUCCESS', { ...old, id: 1 });
+  const twice = mirror('twice', { 5: { node: node(5, { checks: [['gate', 'COMPLETED', 'SUCCESS'], ['gate', 'IN_PROGRESS', null]] }), fetchedAgo: 60000 },
+    6: { node: node(6, { checks: [['gate', 'COMPLETED', 'SUCCESS']] }), fetchedAgo: 60000 } });
+  const again = (n, second) => rec(twice, n, { ...gateView(n), statusCheckRollup: [first, second] });
+  const DELAYED = { harmful: 0, lacked: 0, unexplained: 0, untimed: 0, delayed: 1 };
+  t('DS-2111 AC3 a second run of a check that finished or started after the fetch is judged by its own time, not the first run\'s',
+    [field([again(5, run('gate', 'COMPLETED', 'SUCCESS', { ...done, id: 10 }))]), field([again(6, run('gate', 'IN_PROGRESS', null, { id: 10 }))], 'check_workflows')], [DELAYED, DELAYED]);
+  t('DS-2111 AC2 a second run that finished before the fetch is still harmful', field([again(5, run('gate', 'COMPLETED', 'SUCCESS', { ...old, id: 10 }))]),
+    { harmful: 1, lacked: 0, unexplained: 1, untimed: 0, delayed: 0 });
   t('DS-2111 AC3 checks that started or finished after the fetch are delayed, and do not fail the field',
     [field([late]), field([live(4, run('tests', 'COMPLETED', 'SUCCESS', old), run('lint', 'IN_PROGRESS', null))]), verdict([...of(SLUG, 1), late])],
     [{ harmful: 0, lacked: 0, unexplained: 0, untimed: 0, delayed: 1 }, { harmful: 0, lacked: 0, unexplained: 0, untimed: 0, delayed: 1 }, [PASSES]]);

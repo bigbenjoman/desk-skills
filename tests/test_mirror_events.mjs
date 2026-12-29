@@ -434,10 +434,10 @@ const counted = (p) => {
   t('DS-2111 AC8 a failed queue read ends it until the next recheck', [ev.rechecked, fetched()], [null, [iso(at(2)), iso(sec(60))]]);
 }
 {
-  // The daemon for 75 minutes on a repo as studia-web was on 2026-12-29: 169 open PRs, 161 with a failed
-  // check, 6 with one queued, most BLOCKED, and nothing changing. GitHub answers a query for the checks of more than 25
-  // of them 504 after 10 seconds; any other read takes a second, or three where it reads checks. The queue
-  // answers empty after 20 seconds, or at once with the heartbeat it is sent every 5 minutes.
+  // The daemon for 75 minutes on a large repo: 169 open PRs, 161 with a failed check, 6 with one queued, most
+  // BLOCKED, and nothing changing. GitHub answers a query for the checks of more than 25 of them 504 after 10
+  // seconds; any other read takes a second, or three where it reads checks. The queue answers empty after 20
+  // seconds, or at once with the heartbeat it is sent every 5 minutes.
   const root = join(T, 'ds2111-large');
   const prs = Array.from({ length: 169 }, (_, i) => counted(withRuns({ ...node(i + 1), mergeStateStatus: i < 115 ? 'BLOCKED' : i < 153 ? 'DIRTY' : 'CLEAN' }, i < 161 ? 'FAILURE' : 'SUCCESS',
     run2('a', 'COMPLETED', 'SUCCESS'), run2('b', 'COMPLETED', i < 161 ? 'FAILURE' : 'SUCCESS'), ...(i < 6 ? [run2('c', 'QUEUED', null)] : []))));

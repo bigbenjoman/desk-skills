@@ -41,9 +41,9 @@
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-// gate.mjs normaliseRollup and latestPerCheck come in as `normalise` and `latest` from each caller that reads
-// checks rather than imported here: gate.mjs loads this module from inside its own top-level await, and an
-// import of gate.mjs back would wait on it.
+// gate.mjs normaliseRollup, latestPerCheck and requiredPasses come in as `normalise`, `latest` and `passes` from
+// each caller that reads checks rather than imported here: gate.mjs loads this module from inside its own
+// top-level await, and an import of gate.mjs back would wait on it.
 import { appendRecord } from '../gh-calls.mjs';
 import { ghTime as time } from '../gh-time.mjs';
 import { quantile } from '../quantile.mjs';
@@ -149,13 +149,20 @@ function linesDiff(left, right) {
   for (const e of [...left].sort()) { const i = rest.indexOf(e); if (i >= 0) rest.splice(i, 1); else onlyLive.push(e); }
   return { live: onlyLive, mirror: rest };
 }
-// Whether a check reads as passed, as the gate passes a required one: success, or skipped by its workflow.
-const PASSED = new Set(['success', 'skipped']);
-const passed = (c) => c.status === 'completed' && PASSED.has(c.conclusion);
 // The checks whose latest run the mirror holds as passed and GitHub does not.
-function lackedPasses(live, mirror, latestRuns) {
-  const names = (checks) => latestRuns(checks).filter(passed).map((c) => c.name);
+function lackedPasses(live, mirror, latestRuns, passes) {
+  const names = (checks) => latestRuns(checks).filter(passes).map((c) => c.name);
   return [...new Set(linesDiff(names(live), names(mirror)).mirror)];
+}
+// The live checks behind `lines`, those only the live side holds, as { name, at }: as many of each line as it
+// has there. Where more checks share a line, the ones the mirror holds by job are left out first, then the oldest.
+function newChecks(live, mirror, lines, lineOf) {
+  const job = (c) => `${c.jobId} ${lineOf(c)}`;
+  const held = new Set(mirror.filter((c) => c.jobId).map(job));
+  const left = [...lines];
+  return live.map((c) => ({ name: c.name, at: time(c.completedAt) ?? time(c.startedAt), line: lineOf(c), held: held.has(job(c)) }))
+    .sort((a, b) => a.held - b.held || (Date.parse(b.at) || Infinity) - (Date.parse(a.at) || Infinity) || 0)
+    .filter(({ line }) => { const i = left.indexOf(line); if (i >= 0) left.splice(i, 1); return i >= 0; });
 }
 // What differs between two check lists by `lineOf`: linesDiff's sides, `changed_at` the latest time a live
 // check the mirror does not hold finished or started, and `explained`: true where every check that differs
@@ -163,7 +170,7 @@ function lackedPasses(live, mirror, latestRuns) {
 // mirror holds has none).
 function checksDiff(live, mirror, lineOf, after) {
   const d = linesDiff(live.map(lineOf), mirror.map(lineOf));
-  const news = live.filter((c) => d.live.includes(lineOf(c))).map((c) => ({ name: c.name, at: time(c.completedAt) ?? time(c.startedAt) }));
+  const news = newChecks(live, mirror, d.live, lineOf);
   const gone = mirror.some((c) => d.mirror.includes(lineOf(c)) && !news.some((x) => x.name === c.name));
   const judged = news.map((x) => after(x.at));
   return { ...d, changed_at: latest(news.map((x) => x.at)), explained: judged.includes(false) ? false : gone || judged.includes(null) ? null : true };
@@ -172,8 +179,9 @@ function checksDiff(live, mirror, lineOf, after) {
 // Compares a live read's fields with the mirror's stored PR value `p`, fetched at `fetchedAt`.
 // -> { fields, mismatches, unjudged }. The checks and the review threads are compared only where the
 // mirror holds every one of them. A mergeability or merge state either side holds as UNKNOWN is not
-// compared: its field goes in `unjudged`. `latestRuns` keeps the latest run of each check.
-export function compareFields(live, p, fetchedAt, normalise, latestRuns = (checks) => checks) {
+// compared: its field goes in `unjudged`. `latestRuns` keeps the latest run of each check, and `passes` says
+// whether one passes; without them no `lacked` is recorded, and the report judges by the lines (lackedIn).
+export function compareFields(live, p, fetchedAt, normalise, latestRuns, passes) {
   const fields = [], mismatches = [], unjudged = [];
   // null where the read carries no time for the change: the report cannot say either way.
   const after = (t) => (t == null ? null : Date.parse(t) > Date.parse(fetchedAt));
@@ -190,7 +198,7 @@ export function compareFields(live, p, fetchedAt, normalise, latestRuns = (check
       fields.push(field);
       const held = mirrorValue(p, field, normalise);
       const d = checksDiff(value, held, CHECK_LINES[field], after);
-      if (d.live.length || d.mirror.length) mismatches.push({ field, ...d, ...(field === 'checks' ? { lacked: lackedPasses(value, held, latestRuns) } : {}) });
+      if (d.live.length || d.mirror.length) mismatches.push({ field, ...d, ...(field === 'checks' && latestRuns && passes ? { lacked: lackedPasses(value, held, latestRuns, passes) } : {}) });
       continue;
     }
     fields.push(field);
@@ -213,7 +221,7 @@ export function shadowActive({ root = S.mirrorRoot(), now = Date.now(), live } =
 // The comparison for one live read `view` of PR `n` in repo `slug` by `reader` ('gate', 'pass' or 'threads'):
 // the log record, or null where none is logged (the PR not open, no mirror daemon running, or the
 // mirror off). Reads files only.
-export function shadowRecord({ slug, n, reader, view, normalise, latest: latestRuns, root = S.mirrorRoot(), now = Date.now(), live } = {}) {
+export function shadowRecord({ slug, n, reader, view, normalise, latest: latestRuns, passes, root = S.mirrorRoot(), now = Date.now(), live } = {}) {
   if (!view || typeof view !== 'object') return null;
   if (view.state != null && String(view.state).toUpperCase() !== 'OPEN') return null;
   if (!shadowActive({ root, now, live })) return null;
@@ -225,15 +233,15 @@ export function shadowRecord({ slug, n, reader, view, normalise, latest: latestR
   if (!(now - Date.parse(r.fetched_at) <= FRESH_S * 1000)) return { ...base, result: 'skipped', skip: 'old', why: `fetched ${r.age_s}s ago, over ${FRESH_S}s`, age_s: r.age_s };
   // A fresh copy the mirror still marks stale: a write has asked for a newer one, so no reader would use it.
   if (r.stale) return { ...base, result: 'skipped', skip: 'stale', why: r.why, age_s: r.age_s };
-  const { fields, mismatches, unjudged } = compareFields(liveFields(view, normalise), r.value ?? {}, r.fetched_at, normalise, latestRuns);
+  const { fields, mismatches, unjudged } = compareFields(liveFields(view, normalise), r.value ?? {}, r.fetched_at, normalise, latestRuns, passes);
   return { ...base, result: 'compared', fetched_at: r.fetched_at, age_s: r.age_s, fields, mismatches, ...(unjudged.length ? { unjudged } : {}) };
 }
 
 // The gate's and the pass's call, `repo` a slug or owner/name: compares and logs, and returns the
 // record (null where none). Never throws, so a live read is never held up by its shadow.
-export function shadowRead({ repo, n, reader, view, normalise, latest: latestRuns, root, now, dir, live } = {}) {
+export function shadowRead({ repo, n, reader, view, normalise, latest: latestRuns, passes, root, now, dir, live } = {}) {
   try {
-    const rec = shadowRecord({ slug: S.slugOf(repo), n, reader, view, normalise, latest: latestRuns, root: root ?? S.mirrorRoot(), now: now ?? Date.now(), live });
+    const rec = shadowRecord({ slug: S.slugOf(repo), n, reader, view, normalise, latest: latestRuns, passes, root: root ?? S.mirrorRoot(), now: now ?? Date.now(), live });
     if (rec) appendRecord(rec, dir ?? logDir(), new Date(Date.parse(rec.at)));
     return rec;
   } catch { return null; }

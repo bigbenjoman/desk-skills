@@ -1299,7 +1299,7 @@ async function prView(repo, n, fields, { shadowExtra = '', kept = null } = {}) {
   const shadowing = !kept && !!SH?.shadowActive();
   const args = ['pr', 'view', n, '--repo', repo, '--json', `${fields}${shadowing ? shadowExtra : ''}`];
   const pr = JSON.parse(kept ? kept.through(args, gh, { proven: true }) : gh(args));
-  if (shadowing) SH.shadowRead({ repo, n, reader: 'gate', view: pr, normalise: normaliseRollup, latest: latestPerCheck });
+  if (shadowing) SH.shadowRead({ repo, n, reader: 'gate', view: pr, normalise: normaliseRollup, latest: latestPerCheck, passes: requiredPasses });
   return { ...pr, read: 'live' };
 }
 
