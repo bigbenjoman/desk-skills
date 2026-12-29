@@ -45,7 +45,7 @@ export const LINKS = { pr: (_, n) => `https://github.com/acme/shop/pull/${n}`, t
 // The server's answer for `view` (desk-ui-unblock.mjs), `more` over it.
 export const mapBody = (view = VIEW, { failed = null, ...more } = {}) => {
   const m = mapModel(view, { at: AT, links: LINKS });
-  return { slug: SLUG, name: 'shop', at: AT, stale: false, updating: false, failed: failed && failedNote(failed, AT), lost: m.figures.unexplained ? lostNote(m.figures.unexplained) : null, ...m, ...more };
+  return { slug: SLUG, name: 'shop', at: AT, stale: false, updating: false, refreshing: false, failed: failed && failedNote(failed, AT), lost: m.figures.unexplained ? lostNote(m.figures.unexplained) : null, ...m, ...more };
 };
 
 // Its Queue, as GET /api/repos/<slug> gives it: every held ticket, one ready and one running.

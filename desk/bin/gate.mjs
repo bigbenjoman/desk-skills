@@ -168,7 +168,7 @@ import { cutText } from './cut-text.mjs';
 import { openCache } from './read-cache.mjs';
 import { sleepSync } from './dir-lock.mjs';
 import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
-import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON, designDirOf } from './config-schema.mjs';
+import { gateListsOf, parseFlaky,parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON, designDirOf } from './config-schema.mjs';
 import { REGISTRY, holdCheckIds } from './host-actions.mjs';
 import { ghTime } from './gh-time.mjs';
 import { lowered, selfHosted } from './offline-runners.mjs';
@@ -1118,8 +1118,8 @@ export async function readKeyedFiles({ repo, base, head, files, holds, run }) {
 // ---- CLI -------------------------------------------------------------------------------------
 async function loadConfigLists() {
   const E = await import('./desk-env.mjs');
-  const list = (id) => { const v = E.configValues(id); return v && !E.isNone(v) ? v : []; };
-  return { E, required: list('required-checks'), advisory: list('advisory-checks'), extra: list('merge-extra-checks'), holds: parseHolds(E.configValues('merge-holds')) };
+  const extra = E.configValues('merge-extra-checks');
+  return { E, ...gateListsOf({ required: E.configValues('required-checks'), advisory: E.configValues('advisory-checks') }), extra: extra && !E.isNone(extra) ? extra : [], holds: parseHolds(E.configValues('merge-holds')) };
 }
 // §0 Default branch, `main` where it is unset.
 function defaultOf(E) {
