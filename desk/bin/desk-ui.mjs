@@ -18,6 +18,7 @@
 // CORS header. POST /api/auth/exchange {token} trades the token file's token for an HttpOnly,
 // SameSite=Strict session cookie and a per-load token; every other /api route needs both, the
 // per-load token in the X-Desk-Load header. Sessions live in memory, so a restart signs everyone out.
+// {token, measure: true} is the app opened to be measured, whose sign-in ends no other window's.
 // GET /api/events is the change stream (desk-ui-events.mjs), under the same guard, and refused as a
 // POST is unless it carries the app's Origin (Desk.app adds it to its window's stream request);
 // /api/snapshot reads the same model and revision, with `inbox` (the Inbox's held list figures) once one is held. A WebSocket upgrade is refused: 403 from any Origin but the app's, 404
@@ -328,6 +329,8 @@ const COOKIE = 'desk_ui';
 const LOAD_HEADER = 'x-desk-load';
 const SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 32;
+// Copies of the app opened to be measured (desk-app-check.mjs) sign in beside those, so they sign no window out.
+const MAX_MEASURING = 4;
 const MAX_BODY = 4096;
 const MODELS_READ = /^\/api\/(?:models(?:\/[^/]+)?|compare|performance|policy|sources)$/;
 const MODELS_PER_S = 30;
@@ -775,7 +778,7 @@ const openFile = (file) => new Promise((resolve) => {
 export function makeServer({ restart: restartOptions = {}, p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {}, panes = {}, preload = {}, needsYou = {} } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
-  const sessions = new Map(); // session id -> { load, expires }
+  const sessions = new Map(); // session id -> { load, measure, expires }
   const lanes = new Map(); // repo slug -> the end of its last queued write
   // Names this run of the server on every response, so Desk.app can tell a restart (which signed
   // everyone out) from the same server refusing it again. It grants nothing.
@@ -854,10 +857,11 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
     }
     return null;
   }
-  function signIn() {
-    if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
+  function signIn(measure) {
+    const alike = [...sessions].filter(([, s]) => s.measure === measure);
+    if (alike.length >= (measure ? MAX_MEASURING : MAX_SESSIONS)) sessions.delete(alike[0][0]);
     const id = randomBytes(32).toString('hex'), load = randomBytes(32).toString('hex');
-    sessions.set(id, { load, expires: Date.now() + SESSION_MS });
+    sessions.set(id, { load, measure, expires: Date.now() + SESSION_MS });
     return { id, load };
   }
 
@@ -2808,10 +2812,10 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
       if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
       if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return refuse(res, 415, 'content_type', 'JSON only.');
       let given = null;
-      try { given = JSON.parse(await readBody(req))?.token; } catch { return refuse(res, 400, 'body', 'Send {"token": "..."} as JSON.'); }
+      try { given = JSON.parse(await readBody(req)); } catch { return refuse(res, 400, 'body', 'Send {"token": "..."} as JSON.'); }
       const want = readToken();
-      if (!want || !same(String(given ?? ''), want)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
-      const s = signIn();
+      if (!want || !same(String(given?.token ?? ''), want)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
+      const s = signIn(given.measure === true);
       return send(res, 200, { loadToken: s.load }, undefined,
         { 'Set-Cookie': `${COOKIE}=${s.id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}` });
     }
