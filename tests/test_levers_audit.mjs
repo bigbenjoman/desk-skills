@@ -186,7 +186,9 @@ async function endAll(h, list, { from = NOW + 10 * MIN, defects = (k) => [`${k}:
 }
 const S5 = 'acme__p0';
 const tid5 = repo(S5);
-const h5 = harness(S5, tickets(tid5, 10, 10));
+// The third audit of each arm merges last, so both still wait when the lever is reverted.
+const all5 = tickets(tid5, 15, 15).map((x) => (['C-on15', 'C-off15'].includes(x.key) ? { ...x, merged_at: iso(NOW - 10 * DAY) } : x));
+const h5 = harness(S5, all5);
 await h5.pass(NOW);
 const defect = 'desk/bin/x.mjs:12: the lock is released before the write it guards';
 const kinds = (slug, ...k) => read(slug).events.filter((e) => k.includes(e.kind));
@@ -196,6 +198,7 @@ t('DS-2067 AC2 a lead of two while fewer are audited without the lever: still on
   ['trial', 0, [['audit_p0_held', 'C-on5'], ['audit_p0_held', 'C-on10']]]);
 t('DS-2067 AC1 the report line names the share it dropped to', /codex trial at 10% of tickets \(audit-p0 on C-on5\)/.test(uneven5[0].line), true);
 const askedBefore = kinds(S5, 'needs_you').length;
+const waiting5 = Object.keys(queueOf(S5).items);
 const [tripped] = await endAll(h5, [['C-off10', false]], { from: NOW + 40 * MIN });
 const trips = read(S5).events.filter((e) => e.kind === 'trip');
 const needs = read(S5).events.filter((e) => e.kind === 'needs_you').slice(askedBefore);
@@ -205,7 +208,7 @@ t('AC7 the trip cites the audit line of the latest P0 with the lever', [trips[0]
 t('AC7 one needs-you item describes the defect', [needs.length, needs[0].lever, needs[0].reason.includes(defect)], [1, 'codex', true]);
 t('AC7 the report line says so', /codex trial → reverted \(audit-p0 on C-on10\)/.test(tripped.line), true);
 t('AC7 the registry declares the trip and its reason codes', [REGISTRY.codex.trips.some((x) => x.id === 'audit-p0'), ['audit_p0', 'audit_recorded', 'window_tight', 'weekly_cap'].every((c) => REASON_CODES[c])], [true, true]);
-t('AC7 a reverted lever samples no more audits, and its queued ones are dropped', [A.sampleAudits({ slug: S5, events: read(S5).events, tickets: tickets(tid5, 5, 5), states: AUTO }).length, tripped.started.length, Object.keys(queueOf(S5).items)], [0, 0, []]);
+t('AC7 a reverted lever samples no more audits, and its queued ones are dropped', [waiting5.filter((k) => k.endsWith('15')).length, A.sampleAudits({ slug: S5, events: read(S5).events, tickets: all5, states: AUTO }).length, tripped.started.length, Object.keys(queueOf(S5).items)], [2, 0, 0, []]);
 t('AC8 no audit wrote to the tracker', existsSync(join(T, 'jira-calls')), false);
 t('AC8 the task forbids every tracker write', /no Jira ticket, comment or transition/.test(h5.spawns[0].task) && /jira=none/.test(h5.spawns[0].task), true);
 
@@ -262,6 +265,19 @@ t('AC8 the task forbids every tracker write', /no Jira ticket, comment or transi
   await hw5b.pass(NOW + 61 * MIN);
   await endAll(hw5b, [['B-on5', true], ['B-off5', false]], { from: NOW + 70 * MIN });
   t('DS-2067 AC4 one P0 in an earlier trial and one in this one: still on trial', [auditRows(W5).filter((r) => r.p0).length, leverStatesIn(read(W5).events).codex.state], [2, 'trial']);
+
+  // A row that names other arms starts another trial, though the lever's state never changed.
+  const W7 = 'acme__weigh7';
+  const finder = leverStatesIn([])['finder-model'];
+  const [everyArm, sonnetOnly] = [trialId(W7, 'finder-model', finder), trialId(W7, 'finder-model', finder, ['sonnet'])];
+  const drawn7 = (ticket, value, p0, id) => ({ v: 1, at: iso(NOW), ticket, pr: 1, merge_commit: 'a'.repeat(40), lever: 'finder-model', arm: value === 'config' ? 'off' : 'on', arms: { 'finder-model': value }, trial_id: id, trial_ids: { 'finder-model': id }, p0 });
+  const afterRow = (firstTrial) => {
+    mkdirSync(dirname(A.auditFile(W7)), { recursive: true });
+    writeFileSync(A.auditFile(W7), jsonl([drawn7('a', 'sonnet', 1, firstTrial), drawn7('b', 'config', 0, firstTrial), drawn7('c', 'sonnet', 1, sonnetOnly), drawn7('d', 'config', 0, sonnetOnly)]));
+    return A.auditP0Replay({ slug: W7, events: [], states: AUTO, arms: { 'finder-model': ['sonnet'] }, at: iso(NOW) }).map((e) => [e.kind, e.ticket]);
+  };
+  t('DS-2067 AC4 a P0 from before the row named other arms is not counted, and one in the same trial is',
+    [afterRow(everyArm), afterRow(sonnetOnly).map(([k]) => k)], [[['ramp', 'c'], ['needs_you', 'c']], ['trip', 'needs_you']]);
 
   // Audits another trial's sample took make up a side that is short, and never leave the sides uneven.
   const W6 = 'acme__weigh6';

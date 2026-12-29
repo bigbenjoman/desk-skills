@@ -323,12 +323,10 @@ export const P0_MARGIN = 2;
 // ([{ rec, line }]), in the order recorded:
 //   [{ rec, line, on, own, p0 }]
 // `on` is its arm, `own` whether the trial's own sample took it rather than another trial's, and `p0`
-// whether it found one. A lever's rows are those of its trial's run, whatever arms its row named
-// (inTrialRun), so an earlier trial's are never read. An audit that ended with no findings line measured
-// nothing, so it is left out.
+// whether it found one. The id must match whole, its set of arms included (trialId), so an earlier trial's
+// are never read. An audit that ended with no findings line measured nothing, so it is left out.
 export function auditsUnder(rows, { key, id }, registry = REGISTRY) {
-  const run = (x) => (typeof x === 'string' ? x.split('=')[0] : null);
-  const under = (x) => run(x) != null && run(x) === run(id);
+  const under = (x) => x != null && x === id;
   return rows.flatMap((r) => {
     const own = under(r.rec.trial_id);
     if (!Number.isInteger(r.rec.p0) || (!own && !under(r.rec.trial_ids?.[key]))) return [];
