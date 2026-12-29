@@ -7754,6 +7754,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     const ci = NY.codexStopItem(kr, { name: 'work' }, stop); SEEN.push({ r: ci.r, t: ci.t, ...ci.item });
   }
   if (kr) { const ri = NY.codexRefusedItem(kr, { at: null, policy: 'p.mjs', why: 'w', fix: null, text: 'p.mjs refused the Codex call: w; arguments: exec' }); SEEN.push({ r: ri.r, t: ri.t, ...ri.item }); }
+  if (kr) { const fi = NY.codexFallbackItem(kr, { at: null, subs: { 'gpt-5.6-sol': 'gpt-6.1-sol' }, models: ['gpt-6.1-sol'] }); SEEN.push({ r: fi.r, t: fi.t, ...fi.item }); }
   if (kr) { const hi = NY.triageRouteItem(kr, { at: null, route: 'Claude work', why: 'it is signed out', fix: 'Sign it in' }); SEEN.push({ r: hi.r, t: hi.t, ...hi.item }); }
   if (kr) { const oi = NY.routeHoldItem(kr, 'claude-1', { label: 'Claude work', reason: 'w', since: null }, [['K-1', { batch: null }]]); SEEN.push({ r: oi.r, t: oi.t, ...oi.item }); }
   const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)|its text was not recorded/;

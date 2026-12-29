@@ -3872,7 +3872,7 @@ export function fixBrief(t, review = null, { sharedCause = false } = {}) {
       ...targetedBrief(ownReview(review) ? null : f.targeted),
       ...adoptedFirstBrief(f, ownReview(review)),
       ...savedChecksBrief(f.target, ownReview(review)),
-      `This is review try ${f.try} of ${f.of} at this head, and not one of the fix tries. ${f.try < f.of ? 'A PR with no verdict readable at its head after it gets one more review try there.' : 'A PR with no verdict readable at its head after it goes to the person, with what you said in your AUTOPILOT_DONE line: if the review could not be posted, say why there.'}`, ''].join('\n');
+      `This is review try ${f.try} of ${f.of} at this head, and not one of the fix tries. A PR ${f.seat ? 'Codex has not read' : 'with no verdict readable'} at its head after it ${f.try < f.of ? 'gets one more review try there.' : 'goes to the person, with what you said in your AUTOPILOT_DONE line: if the review could not be posted, say why there.'}`, ''].join('\n');
   }
   const lines = [f.person ? `## Fix try the person sent: PR #${f.pr}` : syncInPlace(f) ? `## Fix try (a sync try): PR #${f.pr}` : f.extra ? `## Extra fix try, for what the failing log names: PR #${f.pr}` : `## Fix try ${f.try} of ${f.of}: PR #${f.pr}`, ''];
   if (f.kind === 'conflict' && f.check) {

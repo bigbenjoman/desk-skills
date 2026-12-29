@@ -231,7 +231,7 @@ export function readVerdict(payload, { handle, clean, carry, scope, cloudHead = 
   if (v.clean) return { head, clean: true, carried, range, said: range ? carryComment(carried, head, range) : null, why: null, settle: false, person: false, location };
   // An unclean verdict carried from an older head is not at this one: reviewing the head posts it there.
   // `cleanAt`: the older head whose clean verdict does not hold here (verdictAtHead).
-  return { head, clean: false, carried: null, why: v.why, settle: !!v.settle && !carried, person: false, location, ...(v.seat ? { seat: true } : {}),...(targeted ? { targeted } : {}), ...(cleanAt ? { cleanAt } : {}) };
+  return { head, clean: false, carried: null, why: v.why, settle: !!v.settle && !carried, person: false, location, ...(v.seat ? { seat: true } : {}), ...(targeted ? { targeted } : {}), ...(cleanAt ? { cleanAt } : {}) };
 }
 
 // When the PR last had an approval at its head: the newest of an APPROVED review of the head and a clean
