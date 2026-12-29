@@ -29,9 +29,10 @@ import {
   designAskText,
   designAsker,
   designLinks,
+  designOnly,
   leftOut,
+  lintFlags,
   listCandidates,
-  missingSections,
   namedFiles,
   onMain,
   overlapOf,
@@ -246,13 +247,16 @@ t('AC2 a key inside another word is not named', onMain('ACME-1', { prs: [{ numbe
 
 // AC3: no Acceptance criteria or no Design section is said, as triage's lint reads them.
 const NO_DESIGN = 'no Design section (no design link or "No UI." line)';
-t('AC3 wiki headings', missingSections(CLEAN), []);
-t('AC3 markdown headings', missingSections('## Acceptance criteria\n- AC1\n## Design\nNo UI.'), []);
-t('AC3 neither section', missingSections('h2. Problem\nIt breaks.'), ['no Acceptance criteria', NO_DESIGN]);
-t('AC3 the words in prose are not a section', missingSections('The design has no acceptance criteria yet.'), ['no Acceptance criteria', NO_DESIGN]);
-t('AC3 an empty criteria section is no criteria', missingSections('h2. Acceptance criteria\n\nh2. Design\nNo UI.'), ['no Acceptance criteria']);
-t('AC3 a Design section with no link and no "No UI." is said', missingSections('h2. Acceptance criteria\n* AC1\nh2. Design\nTo follow.'), [NO_DESIGN]);
-t('AC3 a Figma link anywhere is a design, as lint takes it', missingSections('h2. Acceptance criteria\n* AC1\nSee https://www.figma.com/file/abc/x'), []);
+t('AC3 wiki headings', lintFlags(CLEAN), []);
+t('AC3 markdown headings', lintFlags('## Acceptance criteria\n- AC1\n## Design\nNo UI.'), []);
+t('AC3 neither section', lintFlags('h2. Problem\nIt breaks.'), ['no Acceptance criteria', NO_DESIGN]);
+t('AC3 the words in prose are not a section', lintFlags('The design has no acceptance criteria yet.'), ['no Acceptance criteria', NO_DESIGN]);
+t('AC3 an empty criteria section is no criteria', lintFlags('h2. Acceptance criteria\n\nh2. Design\nNo UI.'), ['no Acceptance criteria']);
+t('AC3 a Design section with no link and no "No UI." is said', lintFlags('h2. Acceptance criteria\n* AC1\nh2. Design\nTo follow.'), [NO_DESIGN]);
+t('AC3 a Figma link anywhere is a design, as lint takes it', lintFlags('h2. Acceptance criteria\n* AC1\nSee https://www.figma.com/file/abc/x'), []);
+t('DS-2090 AC1 an open decision, said once however many, and a criterion no worker can do are said too',
+  [lintFlags(`${CLEAN}\nh2. Notes\nColour TBD.\nSize TBD.`), lintFlags('h2. Acceptance criteria\n* AC1: Given x, when y, then the operator signs off\nh2. Design\nNo UI.')],
+  [['an open decision or question in its text'], ['a criterion no worker can do in its branch']]);
 
 // AC4: a named file a PR merged in the last 7 days changed names that PR.
 t('AC4 the files a description names', [...namedFiles('Fix `desk/bin/pass.mjs` and intake.mjs; see https://example.com/a/b.html and v1.2 notes.')], ['desk/bin/pass.mjs', 'intake.mjs']);
@@ -290,7 +294,7 @@ t('AC4 a bare name matches it in any directory', overlapOf(new Set(['intake.mjs'
   t('only the first checkMax are checked, the rest counted, and no lower tier searched', [got.offered.length, got.unchecked, got.more, unassigned(r).length], [3, 17, true, 2]);
   t('the listing says so', renderLines(got, { project: 'ACME' }).at(-2), '3 checked, 17+ more not checked: a look checks 15 by priority, or up to 60 while none can start');
 }
-// DS-2090: tickets that cannot start do not hide one below them that can.
+// Tickets that cannot start do not hide one below them that can.
 {
   const T1 = '2026-11-20T10:00:00.000+0000';
   const T2 = '2026-11-24T10:00:00.000+0000';
@@ -368,6 +372,20 @@ t('AC4 a bare name matches it in any directory', overlapOf(new Set(['intake.mjs'
     t('DS-2090 one whose blocker is done is read, though unedited', w.look().n.get, ['ACME-940']);
   }
   {
+    // An open decision keeps a ticket from starting as a missing section does.
+    const high = many(15, 1200, 'P0');
+    const w = world([...high, ...many(1, 1220, 'P2')], Object.fromEntries(high.map((i) => [i.key, `${CLEAN}\nh2. Notes\nColour TBD.`])));
+    t('DS-2090 AC1 15 with an open decision do not hide the one that can start', w.look().clean, ['ACME-1220']);
+    t('DS-2090 AC4 nor are they read again', w.look().n.get, ['ACME-1220']);
+  }
+  {
+    // With the open or merged PRs unread every ticket is flagged, so reading on would find none.
+    const all = many(40, 1300, 'P0');
+    const blind = (over) => { const r = readsOf({ issues: all, desc: Object.fromEntries(all.map((i) => [i.key, CLEAN])) }); return list({ ...r, ...over }); };
+    t('DS-2090 AC3 with the open or the merged PRs unread a look still reads 15',
+      [blind({ openPrs: () => null }), blind({ mergedPrs: () => null })].map((g) => [g.checked, g.unchecked]), [[15, 25], [15, 25]]);
+  }
+  {
     // A failed read is no finding of the ticket's own text.
     const w = world(many(1, 970, 'P0'), {});
     const r = readsOf({ issues: w.issues });
@@ -411,10 +429,10 @@ t('AC4 a bare name matches it in any directory', overlapOf(new Set(['intake.mjs'
   reads(false).keepUnready(entry);
   t('DS-2090 a dry look keeps nothing, a real one keeps what it found', [dry, reads(false).unready()], [{}, entry]);
   const now = Date.parse('2026-11-25T12:00:00Z');
-  writeFileSync(join(S, 'candidate-admit.json'), JSON.stringify({ at: '2026-11-25T11:00:00Z', refused: [{ key: 'ACME-2', why: 'x' }, { key: 'ACME-3', why: 'limit', retry: true }],
+  writeFileSync(join(S, 'candidate-admit.json'), JSON.stringify({ at: '2026-11-25T11:00:00Z', refused: [{ key: 'ACME-2', why: 'x', clean: true }, { key: 'ACME-3', why: 'limit', retry: true }, { key: 'ACME-6', why: 'no Acceptance criteria' }],
     passed_over: { 'ACME-4': { at: '2026-11-25T11:00:00Z' }, 'ACME-5': { at: '2026-11-20T11:00:00Z' } } }));
   const f = reads(false).refusals(now);
-  t('DS-2090 the last day\'s refusals are read, less one a usage limit stopped', [Object.keys(f.passed), [...f.refused]], [['ACME-4'], ['ACME-2']]);
+  t('DS-2090 the last day\'s refusals are read, less one a usage limit stopped and one refused for a flag, which may be fixed since', [Object.keys(f.passed), [...f.refused]], [['ACME-4'], ['ACME-2']]);
   if (old === undefined) delete process.env.DESK_AUTOPILOT_STATE; else process.env.DESK_AUTOPILOT_STATE = old;
 }
 {
@@ -597,6 +615,7 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
       'free slot: refused ACME-20 (no Acceptance criteria), ACME-21 (blocker ACME-9 is merged into feat/ACME-100-epic, not main)',
     ]);
     t('#1710 AC3 the run is kept for desk-q', [r.kept.at, r.kept.admitted, r.kept.refused.map((x) => x.key)], ['2026-11-28T12:00:00.000Z', { key: 'ACME-22', note: 'assigned to you' }, ['ACME-20', 'ACME-21']]);
+    t('DS-2090 a refusal is kept as clean only where the listing had nothing against the ticket', r.kept.refused.map((x) => x.clean ?? false), [false, true]);
     t('#1710 AC3 desk-q\'s repo screen shows the last run and its reasons', admitHead({ stateDir: S }, now + 5 * 60_000), [
       'free-slot admit 5m ago: admitted ACME-22 (assigned to you) · refused ACME-20 (no Acceptance criteria), ACME-21 (blocker ACME-9 is merged into feat/ACME-100-epic, not main)']);
     t('#1710 AC3 and nothing before a run', admitHead({ stateDir: scratch('candidates-admit-none-') }, now), []);
@@ -755,8 +774,12 @@ esac
       const S4 = scratch('candidates-design-open-');
       asks.length = 0;
       const searchedBefore = jqls.length;
-      tickets['ACME-72'] = { summary: 'Tutor profiles: badges', description: `${NO_DESIGN}\nh2. Notes\nBadge colours TBD` };
-      const open = runWith(S4, offered('ACME-72'), { design: design('yes') });
+      // Edited after it was listed: listed with the open decision, it is not refused for its design alone.
+      tickets['ACME-72'] = { summary: 'Tutor profiles: badges', description: NO_DESIGN };
+      const listed = offered('ACME-72');
+      tickets['ACME-72'].description = `${NO_DESIGN}\nh2. Notes\nBadge colours TBD`;
+      t('DS-2090 one listed with an open decision is not refused for its design alone', designOnly(offered('ACME-72')[0]), false);
+      const open = runWith(S4, listed, { design: design('yes') });
       t('DS-1613 a candidate that also lints blocking for an open decision is neither searched for nor asked about', [open.calls.admit, jqls.length - searchedBefore, asks.length, open.lines[0]],
         [[], 0, 0, 'free slot: refused ACME-72 (no Design section (no design link or "No UI." line): it also lints blocking for open-decision, which a design link does not settle)']);
       delete tickets['ACME-72'];

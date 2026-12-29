@@ -19,16 +19,17 @@
 // covered and has not edited since (covered.mjs droppedWhy) is left out too. Jira is searched a priority tier at a time, and
 // each ticket found is read from Jira and GitHub in priority order until CHECK_MAX are and one of them
 // can start; while none can, the look goes on to later tickets and tiers, up to READ_MAX read. One with
-// an open blocker, one whose admit refused it in the last day, and one an earlier look found lacking a
-// section and not edited since (UNREADY_FILE) cannot start and is not read. Of each one read:
+// an open blocker, one whose admit refused it in the last day, and one an earlier look found triage's
+// lint refuses and not edited since (UNREADY_FILE) cannot start and is not read. With the open or merged
+// PRs unread every ticket is flagged, so that look stops at CHECK_MAX. Of each one read:
 //   - a PR merged into §0 Default branch whose title or head branch names its key, or a commit on
 //     origin/<default> whose subject is its own (subjectOwns), not one that only cites it: "already
 //     on main (PR #n)", and not offered;
 //   - an open PR, draft or not, whose title or head branch names its key: by anyone but §1 GitHub
 //     handle, left out as "open PR #n by <author>"; by the person, offered flagged "open PR #n", for
 //     the batch to adopt; with the open PRs unread, flagged as not checked for one;
-//   - no Acceptance criteria or no design, as triage's lint reads them: said, so it is not sent
-//     expecting a clean admit;
+//   - no Acceptance criteria, no design, an open decision or a criterion no worker can do, as triage's
+//     lint reads them: said, so it is not sent expecting a clean admit;
 //   - a file its description names that a PR merged in the last OVERLAP_DAYS days changed: that PR is
 //     named as possible overlap.
 // The person's own come first, in priority order; then clean unassigned candidates, then flagged ones,
@@ -237,11 +238,12 @@ export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answ
 }
 
 // The flag each of triage's lint rules a candidate list names is said as.
-const SECTION_FLAGS = { criteria: 'no Acceptance criteria', design: 'no Design section (no design link or "No UI." line)' };
-// What triage's lint (ticket-lint.mjs) refuses a description on that the list says: no Acceptance
-// criteria, no design.
-export function missingSections(text, key) {
-  return lintTicket({ key, text }).filter((f) => f.severity === 'blocking' && SECTION_FLAGS[f.rule]).map((f) => SECTION_FLAGS[f.rule]);
+const LINT_FLAGS = { criteria: 'no Acceptance criteria', design: 'no Design section (no design link or "No UI." line)',
+  'open-decision': 'an open decision or question in its text', criterion: 'a criterion no worker can do in its branch' };
+// What triage's lint (ticket-lint.mjs) refuses a description on that the list says, each once: no
+// Acceptance criteria, no design, an open decision, a criterion only a person can meet.
+export function lintFlags(text, key) {
+  return [...new Set(lintTicket({ key, text }).filter((f) => f.severity === 'blocking' && LINT_FLAGS[f.rule]).map((f) => LINT_FLAGS[f.rule]))];
 }
 
 const EXT = 'mjs|cjs|js|jsx|ts|tsx|py|sh|md|json|ya?ml|toml|css|scss|sql|go|rs|rb|java|kt|swift|php|html|vue|svelte';
@@ -336,7 +338,7 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 // own open PR naming it, for the batch to adopt, and `epic` the parent epic whose live feature batch the
 // admit places it in. Of those that cannot start, the first `checkMax` are offered, flagged, and the rest
 // are keys in `unready`. `checked` counts the tickets read, `skipped` those known unready without a read.
-export function listCandidates({ project, priority, person = null, handle = null, ownOnly = false, reads, now = Date.now(), checkMax = CHECK_MAX, readMax = READ_MAX }) {
+export function listCandidates({ project, priority, person = null, handle = null, ownOnly = false, reads, now = Date.now(), checkMax = CHECK_MAX }) {
   const pr = priorityOf(priority);
   const repoFields = reads.repositoryFields?.() ?? [];
   const fields = ['issuelinks', 'parent', 'created', 'updated', ...(pr.field === 'priority' ? [] : [pr.field]), ...repoFields];
@@ -369,6 +371,7 @@ export function listCandidates({ project, priority, person = null, handle = null
   let candidates = 0; // found that are not left out
   let checked = 0; // of those, read
   let startable = 0; // of those, with nothing against them
+  let blind = false; // the open or merged PRs could not be read, which flags every ticket, so reading on finds none that can
   let waiting = 0; // offered though they cannot start
   let skipped = 0;
   let unchecked = 0;
@@ -384,10 +387,10 @@ export function listCandidates({ project, priority, person = null, handle = null
     // A word like "policy" can name a page in the repo: one whose description names repo files, or
     // whose Repository field names this repo, is repo work whatever its summary says.
     if (why?.startsWith(OUTSIDE_WHY) && !seen?.outside) {
-      if (!seen && read.size >= readMax) { unchecked += 1; return; }
+      if (!seen && read.size >= READ_MAX) { unchecked += 1; return; }
       if (!seen) read.add(i.key);
       const d = seen ? null : describe(i.key);
-      // One remembered for its missing sections was read as repo work.
+      // One remembered for what lint refuses was read as repo work.
       if (seen || repoWorkOf(d, { ownRepo: (r) => reads.ownRepo?.(r) ?? false, files: repoFiles })) why = leftOut(i, ctx, { own: mine, repoWork: true });
       else {
         // The search shows no Repository field where its id could not be read: the ticket's own read does,
@@ -423,11 +426,12 @@ export function listCandidates({ project, priority, person = null, handle = null
       offer(c, false);
       return;
     }
-    if ((read.size >= readMax && !read.has(i.key)) || (startable && checked >= checkMax)) { unchecked += 1; return; }
+    if ((read.size >= READ_MAX && !read.has(i.key)) || ((startable || blind) && checked >= checkMax)) { unchecked += 1; return; }
     read.add(i.key);
     checked += 1;
     const prs = reads.mergedPrs(i.key);
     const commits = reads.commits(i.key);
+    if (!open || !prs) blind = true;
     const landed = onMain(i.key, { prs: prs ?? [], commits: commits ?? [] });
     if (landed) { main.push({ ...c, ...landed }); return; }
     if (!prs || !commits) c.flags.push(`not checked against ${prs ? 'the default branch\'s commits' : 'merged PRs'}: it could not be read`);
@@ -438,9 +442,9 @@ export function listCandidates({ project, priority, person = null, handle = null
     c.updated = d?.fields?.updated ?? null;
     if (!d?.ok) c.flags.push(`its description could not be read (${d?.why ?? 'desk-jira get failed'})`);
     else {
-      const missing = missingSections(d.text, i.key);
-      remember(i.key, d, missing.length ? { flags: missing } : null);
-      c.flags.push(...missing);
+      const found = lintFlags(d.text, i.key);
+      remember(i.key, d, found.length ? { flags: found } : null);
+      c.flags.push(...found);
       const names = namedFiles(d.text);
       if (names.size) {
         if (recent === undefined) recent = reads.recent(new Date(now - OVERLAP_DAYS * DAY_MS));
@@ -453,7 +457,7 @@ export function listCandidates({ project, priority, person = null, handle = null
     offer(c, clean);
   };
   const inOrder = (a, b) => rankOf(a, pr) - rankOf(b, pr) || unlistedOrder(a, b, pr) || bugFirst(a) - bugFirst(b) || createdAt(b) - createdAt(a);
-  const enough = () => read.size >= readMax || (startable > 0 && candidates >= checkMax);
+  const enough = () => read.size >= READ_MAX || ((startable > 0 || blind) && candidates >= checkMax);
   let pages = 0;
   for (const { jql, mine } of searches) {
     if (enough()) { more = true; break; }
@@ -813,7 +817,7 @@ export function designAskText(c, who, { found = null, why = null, command = null
 }
 
 // Whether offered candidate `c` is refused for its missing design link and nothing else.
-export const designOnly = (c) => c.flags?.length === 1 && c.flags[0] === SECTION_FLAGS.design;
+export const designOnly = (c) => c.flags?.length === 1 && c.flags[0] === LINT_FLAGS.design;
 
 // ---- the free-slot step's own needs-you items -----------------------------------------------
 // The step puts two kinds of item on needs-you: a design-link one (designAskText), for one ticket, and a
@@ -875,7 +879,7 @@ export function settleSlotAsks({ state, now = Date.now(), dry = false, admits, p
   for (const a of mine) {
     const read = a.until.map((key) => ({ key, d: from.description(key) }));
     if (read.some(({ d }) => !d?.ok)) continue;
-    const reasons = read.map(({ key, d }) => ({ key, why: gone(key, d) ?? (designAskKey(a) && !missingSections(d.text, key).includes(SECTION_FLAGS.design) ? 'has its design' : null) }));
+    const reasons = read.map(({ key, d }) => ({ key, why: gone(key, d) ?? (designAskKey(a) && !lintFlags(d.text, key).includes(LINT_FLAGS.design) ? 'has its design' : null) }));
     const left = reasons.filter((r) => !r.why).map((r) => r.key);
     const said = reasons.filter((r) => r.why).map((r) => `${r.key} ${r.why}`).join(', ');
     const allOn = isWaitAsk(a) && admits;
@@ -935,13 +939,14 @@ export const ADMIT_RETRY_MS = 24 * 60 * 60 * 1000;
 // The entries of `m` ({ KEY: { at } }) under ADMIT_RETRY_MS old.
 const freshAt = (m, now) => Object.fromEntries(Object.entries(m ?? {}).filter(([, v]) => now - Date.parse(v?.at) < ADMIT_RETRY_MS));
 // What the free-slot admits kept in `state` refused in the last ADMIT_RETRY_MS: `passed`, those still
-// passed over ({ KEY: { at, why } }), and `refused`, the keys the last run refused, less one a usage limit
-// or service error stopped. Neither counts as one that can start, so a look goes on past them.
+// passed over ({ KEY: { at, why } }), and `refused`, the keys the last run's own checks refused though the
+// listing had nothing against them (`clean`): one refused for a flag or a blocker is judged by the listing
+// again. Neither counts as one that can start, so a look goes on past them.
 function admitRefused(state, now) {
   let run = null;
   try { run = JSON.parse(readFileSync(join(state, ADMIT_FILE), 'utf8')); } catch { /* no run yet */ }
   const refused = now - Date.parse(run?.at) < ADMIT_RETRY_MS ? run.refused ?? [] : [];
-  return { passed: freshAt(run?.passed_over, now), refused: new Set(refused.filter((x) => !x?.retry).map((x) => x?.key)) };
+  return { passed: freshAt(run?.passed_over, now), refused: new Set(refused.filter((x) => x?.clean).map((x) => x.key)) };
 }
 // How many admits one run tries before it stops, each refused one passed over: a triage each, so a run of
 // refusals costs at most this many.
@@ -1029,7 +1034,7 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
         if (d.link) { borrowed = `design link taken from ${d.link.from}`; why = admitRefusal({ ...c, flags: [] }, base, checks); }
         else why = `${why}: ${d.why}`;
       }
-      if (why) { run.refused.push({ key: c.key, why }); continue; }
+      if (why) { run.refused.push({ key: c.key, why, ...(c.flags?.length || openBlockers(c).length ? {} : { clean: true }) }); continue; }
       if (dry) { run.admitted = { key: c.key, dry: true, ...(borrowed ? { note: borrowed } : {}) }; break; }
       if (tries && deadline != null && clock() >= deadline) { run.why = `${run.why}, and the pass has no time left for another admit`; break; }
       const a = admit(c.key);
