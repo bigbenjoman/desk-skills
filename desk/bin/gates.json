@@ -70,7 +70,8 @@
         "standing lock wait p90 not worse than the baseline",
         "paid calls with no ledger row equal 0",
         "host-class parks at most 3 per 2 weeks",
-        "hand merges under 10%"
+        "hand merges under 10%",
+        "merged tickets with local tests given up on and never run under 10%"
       ],
       "measured": ["DS-1149"],
       "window_days": 14,

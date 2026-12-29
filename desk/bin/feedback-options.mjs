@@ -237,7 +237,8 @@ export function pickFindings(findings, text, { needsText }) {
 // now: a thread finding by its id, else its text; one whose thread is resolved since is left out, and a
 // review body's finding has no thread. ctx: { r (its batch), t (the ticket), repo (owner/name), reads
 // (needs-you READS: threads, gh), readPr(pr, fields) -> { v }, say(ok, line), send(fix) -> null once the queue
-// reads it back sent, or why not, waitOn(login) -> where it was put off, dropCache() }.
+// reads it back sent, or why not, waitOn(login) -> where it was put off, dropCache(), places() -> the review
+// its gaps are taken from (needs-you-draft.mjs gapPlacesOf), read for a review body's findings only }.
 // The findings a pick named that GitHub shows no open thread for, said rather than passed over.
 const unmatched = (missed) => (missed?.length ? ` Not posted on ${missed.map(findingText).join('; ')}: GitHub shows no open thread matching ${missed.length === 1 ? 'it' : 'them'} now (resolved, or its text changed).` : '');
 
@@ -287,7 +288,7 @@ export function feedbackAnswer(verb, text, item, ctx) {
   if (verb === 'fix') {
     const l = live();
     if (l.error) return say(false, l.error);
-    const fix = personFeedbackFix(t, { pr, head: t.pr_status?.head, threads: l.findings, external: t.fix?.kind === 'feedback' ? t.fix.external ?? null : null });
+    const fix = personFeedbackFix(t, { pr, head: t.pr_status?.head, threads: l.findings, external: t.fix?.kind === 'feedback' ? t.fix.external ?? null : null, places: l.findings.some((f) => f.body) ? ctx.places?.() ?? null : null });
     if (!fix) return say(false, `GitHub shows no open thread matching PR #${pr}'s findings now (resolved, or their text changed), so nothing was sent; the next pass reads the PR again.`);
     // send reads the queue back: null only where the ticket is triaged with this try on it, unfinished.
     const no = ctx.send(fix);

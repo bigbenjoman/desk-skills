@@ -14,7 +14,7 @@ const T = scratch('unblock-view-');
 process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
-const { REBUILD_MS, actionOf, buildView, mergeSay, unblockView } = await import('../desk/bin/unblock-view.mjs');
+const { REBUILD_MS, actionOf, backlogStep, buildView, mergeSay, unblockView } = await import('../desk/bin/unblock-view.mjs');
 const { NOBODY } = await import('../desk/bin/desk-q-model.mjs');
 const { isAct } = await import('../desk/bin/step-acts.mjs');
 const { loadBatches } = await import('../desk/bin/wait-graph.mjs');
@@ -238,6 +238,8 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   const label = asks('the person\'s step: labelled needs-sign-off (config §4 Person-step labels), so no worker can do it. Take the step, mark it Done in Jira, then drop it from the batch');
   const steps = (one, two) => view(batch({ 'S-1': label, 'D-1': pr(7), 'D-2': pr(8), 'H-1': held('D-1'), 'H-2': held('D-2') }, { ...after({ 'D-1': { steps: ['S-1'] }, 'D-2': { steps: ['S-2'] } }), ...record({ 'S-1': { summary: one }, 'D-2': { blockers: [{ key: 'S-2', category: 'new', summary: two }] } }) }));
   t('AC3 the person\'s steps that PRs merge after are one step by their summaries, one parked by its label among them', lines(steps('Phone check of the greeting', 'Confirm the menu on a real phone')), [['one phone session: S-1, S-2', ['S-1', '#7', 'S-2', '#8']]]);
+  const reasons = (n) => Array.from({ length: n }, (_, i) => ({ key: `B-${i + 1}`, outcome: 'refused', why: 'no Acceptance criteria' }));
+  t('a backlog step says in plain words what to settle, and on which tickets', [backlogStep(reasons(2)).split(': ')[1], backlogStep(reasons(5)).split(': ')[1]], ['B-1, B-2', 'B-1, B-2, B-3 and 2 more']);
   t('negative control: unlike steps stay two, and a label\'s words are no action', lines(steps('Set up the account', 'Send the letter')).map(([a]) => a), ['take your step S-1', 'take your step S-2']);
   const mine = view(batch({ 'H-1': held('X-1', { held_outside: 'X-1' }), 'H-2': held('X-2', { held_outside: 'X-2' }) }, record({ 'H-1': { blockers: [{ key: 'X-1', category: 'new', assignee: 'Sam Person', summary: 'Phone session with the clinic' }] }, 'H-2': { blockers: [{ key: 'X-2', category: 'new', assignee: 'Sam Person', summary: 'Test on a real phone' }] } })), { person: 'Sam Person' });
   t('AC3 tickets in no batch that are the person\'s are one step by their summaries', lines(mine), [['one phone session: X-1, X-2', ['X-1', 'X-2']]]);
