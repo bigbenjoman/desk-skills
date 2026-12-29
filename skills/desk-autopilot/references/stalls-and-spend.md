@@ -396,7 +396,7 @@ their 95% intervals, with a simulated queue delay and idle minutes. A pick that 
 the tickets that did run on that route, and with under five of them the policy's figures there are withheld.
 Its best verdict is `eligible_for_confirmation`, never a win, and no start reads it.
 `model-router-report.mjs --forecast <forecast.json>` checks forecasts of a route's chance of passing, worker time,
-cost and share of allowance against tickets that finished later, and against tickets of repos held out. It sets a
+tokens, cost and share of allowance against tickets that finished later, and against tickets of repos held out. It sets a
 small predictor trained on this CPU beside each route's own past figures by issue type and size (the simple
 estimates), on calibration error and on verified heads per worker hour. A feature not known before launch is
 `rejected` as a leak, and a cohort under 20 tickets leaves training `deferred`. Drift, lost calibration or no measured gain

@@ -27,7 +27,7 @@ const FROM = 10_000 * HOUR;
 // ---- evidence ------------------------------------------------------------------------------------
 const features = (over = {}) => ({ issue_type: 'story', size_band: 'M', planned_files: '1', coverage: 'some', open_questions: '0', ...over });
 const row = (i, launched, over = {}) => ({ id: `c${i}`, repo: 'r1', route: OPUS, launched, observed: launched, settled: launched + 5 * HOUR, features: features(over.features),
-  accepted: true, elapsed_ms: 2 * HOUR, usd: 20, share: 0.1, ...over, ...(over.features ? { features: features(over.features) } : {}) });
+  accepted: true, elapsed_ms: 2 * HOUR, tokens: 1e6, usd: 20, share: 0.1, ...over, ...(over.features ? { features: features(over.features) } : {}) });
 // Two routes and few or many planned files in turn, with one ticket in five going against the rule that Opus passes the
 // big ones and Kimi the small.
 const mixed = (first, n, start, over = {}) => Array.from({ length: n }, (_, k) => {
@@ -44,7 +44,7 @@ const rows = [...past, ...later, ...away];
 const whole = evidence({ rows });
 // A predictor that must never be reached.
 const untouchable = { name: 'fake', version: '0', fit() { throw new Error('trained'); } };
-const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed_ms: 2 * HOUR, usd: 20, share: 0.1, ...f }) });
+const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed_ms: 2 * HOUR, tokens: 1e6, usd: 20, share: 0.1, ...f }) });
 
 // ---- AC1: both holdouts, against the simple estimates --------------------------------------------
 {
@@ -54,11 +54,13 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
   for (const h of ['time', 'repo']) {
     const { errors, throughput } = r.holdouts[h];
     t(`AC1 ${h}: calibration error of both, with an interval of the difference`, [errors.calibration.simple < 0.05, errors.calibration.predictor < 0.05, errors.calibration.interval.length], [true, true, 2]);
-    t(`AC1 ${h}: the predictor tells the tickets apart`, errors.brier.interval[1] < 0, true);
+    t(`AC1 ${h}: the predictor tells the tickets apart`, [errors.brier.interval[1] < 0, errors.log_loss.interval[1] < 0], [true, true]);
     t(`AC1 ${h}: verified throughput of both picks, the predictor's higher by the whole interval`, [throughput.simple.value, throughput.predictor.value > 0.3, throughput.interval[0] > 1], [0.25, true, true]);
-    t(`AC1 ${h}: time, cost and allowance are compared too`, ['hours', 'usd', 'allowance'].map((k) => [errors[k].simple, Math.abs(errors[k].predictor) < 1e-9]), Array(3).fill([0, true]));
+    t(`AC1 ${h}: time, tokens, cost and allowance are compared too`, ['hours', 'tokens', 'usd', 'allowance'].map((k) => [errors[k].simple, Math.abs(errors[k].predictor) < 1e-9]), Array(4).fill([0, true]));
   }
   t('the report repeats for the same evidence', JSON.stringify(forecastReport(whole)) === JSON.stringify(r), true);
+  const two = forecastReport(evidence({ rows, features: ['coverage', 'planned_files'] })).predictor.contributions;
+  t('it says how much of the chance each feature taught it, by route', two, { [OPUS]: { coverage: 0, planned_files: 1 }, [KIMI]: { coverage: 0, planned_files: 1 } });
   t('it names the predictor, its version and what it learnt from', renderForecast(r).filter((l) => /predictor: /.test(l)), ['  predictor: boosted one-split trees 1 on route, planned_files: trained for this report only']);
 }
 {
@@ -67,7 +69,7 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
   const split = splitRows({ rows: [...rows, late, early], holdout: { from: FROM, repos: ['r2'] } });
   t('AC1 a ticket still running as the holdout begins, or a held-out repo\'s from before it, is on neither side', split.left_out.map((r) => r.id), ['c900', 'c901']);
   const f = simpleEstimates(Array.from({ length: 20 }, (_, i) => row(i, 0, { accepted: i < 15, elapsed_ms: (i + 1) * HOUR, usd: i })), 20);
-  t('the simple estimate is the cohort\'s share accepted and its medians', f(row(1, 0), OPUS), { chance: 0.75, elapsed_ms: 10.5 * HOUR, usd: 9.5, share: 0.1, tickets: 20 });
+  t('the simple estimate is the cohort\'s share accepted and its medians', f(row(1, 0), OPUS), { chance: 0.75, elapsed_ms: 10.5 * HOUR, tokens: 1e6, usd: 9.5, share: 0.1, tickets: 20 });
   t('... and there is none for a cohort with too few', [f(row(1, 0), KIMI), f(row(1, 0, { features: { size_band: 'S' } }), OPUS)], [null, null]);
 }
 
@@ -101,7 +103,7 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
   const easy = forecastReport(evidence({ rows: rows.map((r) => (r.route === KIMI ? { ...r, accepted: true } : r)) }), { predictor: untouchable });
   t('AC2 a route that never failed has nothing to learn from', easy.why, [`route ${KIMI}: 100 accepted and 0 not, of the 5 of each it needs`]);
   const unpriced = forecastReport(evidence({ rows: [{ ...rows[0], usd: null }, ...rows.slice(1)] }), { predictor: untouchable });
-  t('AC2 a cost nobody recorded defers it, and is never filled in', [unpriced.why, unpriced.cohorts[0].simple.estimates[OPUS].usd, unpriced.cohorts[0].simple.ranking], [['1 finished ticket(s) have a time, cost or allowance nobody recorded'], null, [KIMI]]);
+  t('AC2 a cost nobody recorded defers it, and is never filled in', [unpriced.why, unpriced.cohorts[0].simple.estimates[OPUS].usd, unpriced.cohorts[0].simple.ranking], [['1 finished ticket(s) have a time, token count, cost or allowance nobody recorded'], null, [KIMI]]);
   t('AC2 so does a small holdout', forecastReport(evidence({ rows: [...past, ...later, ...away.slice(0, 19)] }), { predictor: untouchable }).why, ['repo holdout: 19 of the 20 finished tickets it needs']);
   t('AC2 no evidence at all is deferred, with nothing in use', [forecastReport(evidence({ rows: [] })).verdict, forecastReport(evidence({ rows: [] })).in_use], ['deferred', null]);
   t('AC2 a plan cannot set the minimums below the floor', ['min_cohort', 'min_holdout', 'min_each'].map((k) => checkForecast(evidence({ rows, thresholds: { [k]: 4 } }))), Array(3).fill('thresholds'));
@@ -126,7 +128,11 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
   const wrong = forecastReport(whole, { predictor: always({ chance: 0.95 }) });
   t('AC3 a predictor that lost its calibration is named', [wrong.verdict, wrong.why.some((w) => /^calibration lost: off by 0\.4/.test(w)), ...bases(wrong)], ['baseline_kept', true, ...KEPT]);
   const slow = forecastReport(whole, { predictor: always({ chance: 0.5, elapsed_ms: 9 * HOUR }) });
-  t('AC3 worse on time by the whole interval is no gain', slow.why.some((w) => /its error in worker hours on the time holdout is worse/.test(w)), true);
+  t('AC3 worse on time by the whole interval is no gain', slow.why.some((w) => /its error in worker hours on the time holdout may be worse, by up to 7\.000/.test(w)), true);
+  // Tickets cost $10 or $30: against the $20 median, $22 is $2 further from one and $2 nearer the other, so no worse on average.
+  const uneven = forecastReport(evidence({ rows: rows.map((r, i) => ({ ...r, usd: Math.floor(i / 4) % 2 ? 30 : 10 })) }), { predictor: always({ chance: 0.5, usd: 22 }) });
+  const { interval } = uneven.holdouts.time.errors.usd;
+  t('AC3 an interval that leaves room for it to be worse on cost is no gain either', [interval[0] < 0, interval[1] > 0, uneven.why.some((w) => /its error in dollars at API prices on the time holdout may be worse/.test(w))], [true, true, true]);
 
   // The same shift, under a limit on drift that allows it: the best there is, and still nothing is promoted.
   const best = forecastReport(evidence({ ...moved, digest: undefined, thresholds: { ...THRESHOLDS, psi_max: 5 } }));
@@ -143,7 +149,7 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
   t('one ticket cannot be in it twice', bad({ rows: [rows[0], rows[0]] }), 'rows');
   t('no evidence is refused, with no crash', [null, [], {}].map((x) => forecastReport(x).verdict), Array(3).fill('invalid'));
 
-  const open = { settled: null, accepted: null, elapsed_ms: null, usd: null, share: null };
+  const open = { settled: null, accepted: null, elapsed_ms: null, tokens: null, usd: null, share: null };
   t('an unfinished ticket cannot carry a result', bad({ rows: [row(1, 0, { ...open, accepted: true })] }), 'rows');
   const held = [row(700, HOUR, open), row(701, FROM + HOUR, open)];
   const withHeld = forecastReport(evidence({ rows: [...rows, ...held] })), without = forecastReport(whole);

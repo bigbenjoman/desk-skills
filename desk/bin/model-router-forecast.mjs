@@ -1,4 +1,4 @@
-// Route forecasts checked against what happened: how well a ticket's chance of passing the gate, worker time, cost and
+// Route forecasts checked against what happened: how well a ticket's chance of passing the gate, worker time, tokens, cost and
 // share of its plan's allowance could have been told before it started, by simple estimates and by a small predictor
 // trained on this CPU. Pure: it reads the frozen evidence it is given, starts nothing and changes no routing.
 // model-router-report.mjs --forecast prints it.
@@ -11,9 +11,9 @@
 //     holdout: { from: <time>, repos: ['r2'] },
 //     thresholds: { min_cohort, min_each, min_holdout, throughput_min_ratio, calibration_max, psi_max },
 //     rows: [{ id: 'c1', repo: 'r1', route, launched, observed, settled, features: { <classify SCHEMA>: <value> },
-//              accepted, elapsed_ms, usd, share }] }
+//              accepted, elapsed_ms, tokens, usd, share }] }
 // A row is one ticket with every attempt at it, so a retry is never on both sides of the holdout: `accepted` that a head
-// of it passed the gate and merged, `elapsed_ms` and `usd` (API prices) over all its attempts, `share` the part (0 to 1)
+// of it passed the gate and merged, `elapsed_ms`, `tokens` and `usd` (API prices) over all its attempts, `share` the part (0 to 1)
 // of its plan's allowance they used. `observed` is when its features were read. An unfinished row has a null `settled`
 // and results: it is listed as `held`, and is in no figure. Desk writes no such file yet.
 //
@@ -22,7 +22,7 @@
 // across `from`, or a held-out repo's from before it, is on neither side and is counted.
 //
 // The simple estimate for a ticket is its cohort's (route, issue type and size): the share accepted, and the median time,
-// cost and allowance. The predictor is boosted one-split trees for each route, over `features`. Both choose a route by
+// tokens, cost and allowance. The predictor is boosted one-split trees for each route, over `features`. Both choose a route by
 // model-router-rank.mjs's rule (expectedCost). The allowance a ticket uses is forecast beside it and is no part of that rule.
 //
 // The verdict, and under every one the simple estimates stay in use and nothing is promoted:
@@ -30,8 +30,10 @@
 //   rejected         a feature is not one known before launch, or was read after it: nothing is trained
 //   deferred         a cohort is too small, a route has too few passes or failures, or a figure is not known
 //   baseline_kept    the inputs drifted, the predictor lost its calibration, or it shows no measured gain
-//   eligible_for_confirmation   better on both holdouts by the whole interval, and worse on nothing: only a person may
-//                               take it further, to a paired trial
+//   eligible_for_confirmation   on both holdouts better calibrated by the whole interval, and no interval leaves room for
+//                               it to be worse on anything: only a person may take it further, to a paired trial
+// Both forecasts' picks are compared on the same tickets drawn together, so the regret of one against the other is the
+// throughput ratio: what the best pick would have got is the same for both.
 import { SCHEMA, has, notKnownAtLaunch, plain, unit } from './model-router-classify.mjs';
 import { bootstrap, middle95, seedOf } from './lever-stats.mjs';
 import { expectedCost } from './model-router-rank.mjs';
@@ -48,21 +50,22 @@ const BINS = 5;
 const HOUR_MS = 3_600_000;
 const HOLDOUTS = Object.freeze(['time', 'repo']);
 // The figures forecast beside the chance, by the row's field.
-const AMOUNTS = Object.freeze(['elapsed_ms', 'usd', 'share']);
+const AMOUNTS = Object.freeze(['elapsed_ms', 'tokens', 'usd', 'share']);
 
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
 const time = (v) => Number.isInteger(v);
 const whole = (v, least) => Number.isInteger(v) && v >= least;
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
-const clip = (v, low, high) => Math.min(high, Math.max(low, v));
+// A chance kept off 0 and 1, whose logs are infinite.
+const sure = (p) => Math.min(0.99, Math.max(0.01, p));
 
 // ---- the evidence --------------------------------------------------------------------------------
 const amount = (v) => v === null || (num(v) && v >= 0);
-const rowOk = (r) => has(r, ['id', 'repo', 'route', 'launched', 'observed', 'settled', 'features', 'accepted', 'elapsed_ms', 'usd', 'share'])
+const rowOk = (r) => has(r, ['id', 'repo', 'route', 'launched', 'observed', 'settled', 'features', 'accepted', ...AMOUNTS])
   && /^c\d+$/.test(r.id) && /^r\d+$/.test(r.repo) && !!parseRoute(r.route) && !isFable(r.route) && time(r.launched) && time(r.observed)
   && plain(r.features) && Object.entries(SCHEMA).every(([k, values]) => values.includes(r.features[k]))
   && (r.settled === null ? [r.accepted, ...AMOUNTS.map((k) => r[k])].every((v) => v === null)
-    : time(r.settled) && r.settled >= r.launched && typeof r.accepted === 'boolean' && amount(r.usd) && (r.share === null || unit(r.share)) && (r.elapsed_ms === null || (num(r.elapsed_ms) && r.elapsed_ms > 0)));
+    : time(r.settled) && r.settled >= r.launched && typeof r.accepted === 'boolean' && amount(r.tokens) && amount(r.usd) && (r.share === null || unit(r.share)) && (r.elapsed_ms === null || (num(r.elapsed_ms) && r.elapsed_ms > 0)));
 const thresholdsOk = (t) => has(t, ['min_cohort', 'min_each', 'min_holdout', 'throughput_min_ratio', 'calibration_max', 'psi_max'])
   && whole(t.min_cohort, MIN_ATTEMPTS) && whole(t.min_each, MIN_DONORS) && whole(t.min_holdout, MIN_ATTEMPTS)
   && num(t.throughput_min_ratio) && t.throughput_min_ratio >= 1 && unit(t.calibration_max) && num(t.psi_max) && t.psi_max > 0;
@@ -112,7 +115,7 @@ function shortfalls({ train, time: later, repo }, { thresholds: t, economics: { 
   const why = [];
   const used = [...train, ...later, ...repo];
   const partial = used.filter((r) => AMOUNTS.some((k) => r[k] === null));
-  if (partial.length) why.push(`${partial.length} finished ticket(s) have a time, cost or allowance nobody recorded`);
+  if (partial.length) why.push(`${partial.length} finished ticket(s) have a time, token count, cost or allowance nobody recorded`);
   const count = Map.groupBy(train, cohortOf);
   for (const k of [...new Set(used.map(cohortOf))].sort()) {
     const n = count.get(k)?.length ?? 0;
@@ -129,7 +132,7 @@ function shortfalls({ train, time: later, repo }, { thresholds: t, economics: { 
 }
 
 // ---- the simple estimates ------------------------------------------------------------------------
-// -> (row, route) => { chance, elapsed_ms, usd, share, tickets } from `train`'s cohort of that route and the row's issue
+// -> (row, route) => { chance, elapsed_ms, tokens, usd, share, tickets } from `train`'s cohort of that route and the row's issue
 //    type and size, or null with under `least` of them. A figure any of them is missing is null.
 export function simpleEstimates(train, least) {
   const cells = new Map([...Map.groupBy(train, cohortOf)].filter(([, its]) => its.length >= least).map(([k, its]) => [k, {
@@ -142,10 +145,11 @@ const ROUNDS = 60, RATE = 0.1, LEAF = 5, SHRINK = 1;
 const sigmoid = (z) => 1 / (1 + Math.exp(-z));
 const LOSSES = {
   // [the constant to start from, a row's gradient, its hessian]
-  chance: [(ys) => { const p = clip(mean(ys), 0.01, 0.99); return Math.log(p / (1 - p)); }, (y, z) => y - sigmoid(z), (z) => sigmoid(z) * (1 - sigmoid(z))],
+  chance: [(ys) => { const p = sure(mean(ys)); return Math.log(p / (1 - p)); }, (y, z) => y - sigmoid(z), (z) => sigmoid(z) * (1 - sigmoid(z))],
   amount: [mean, (y, z) => y - z, () => 1],
 };
-// Boosted trees of one split each, `feature is value`, on `xs` (rows' features) and `ys`.  -> (features) => score
+// Boosted trees of one split each, `feature is value`, on `xs` (rows' features) and `ys`.
+//   -> (features) => score, with `contributions`: { <feature>: its share (0 to 1) of the trees' gain }
 function boost(xs, ys, features, loss) {
   const [start, gradient, hessian] = LOSSES[loss];
   const base = start(ys), trees = [];
@@ -163,22 +167,24 @@ function boost(xs, ys, features, loss) {
     trees.push(best);
     best.s.on.forEach((on, i) => { zs[i] += on ? best.yes : best.no; });
   }
-  return (x) => trees.reduce((z, { s, yes, no }) => z + (x[s.f] === s.v ? yes : no), base);
+  const all = sum(trees.map((tree) => tree.gain));
+  return Object.assign((x) => trees.reduce((z, { s, yes, no }) => z + (x[s.f] === s.v ? yes : no), base),
+    { contributions: Object.fromEntries(features.map((f) => [f, all ? sum(trees.filter((tree) => tree.s.f === f).map((tree) => tree.gain)) / all : 0])) });
 }
 
 // The predictor in use here, and the shape any other takes: `fit(train, features)` -> (row, route) => { chance,
-// elapsed_ms, usd, share }, or null for a route it was not trained on. Amounts are learnt as logs, so one runaway ticket
-// cannot move them on its own.
-const BOOSTED =Object.freeze({
+// elapsed_ms, tokens, usd, share }, or null for a route it was not trained on, with any `contributions` to the chance by
+// route. Amounts are learnt as logs, so one runaway ticket cannot move them on its own.
+const BOOSTED = Object.freeze({
   name: 'boosted one-split trees', version: '1',
   fit(train, features) {
     const models = new Map([...Map.groupBy(train, (r) => r.route)].map(([route, its]) => {
       const xs = its.map((r) => r.features);
       const chance = boost(xs, its.map((r) => Number(r.accepted)), features, 'chance');
       const amounts = AMOUNTS.map((k) => [k, boost(xs, its.map((r) => Math.log1p(r[k])), features, 'amount')]);
-      return [route, (x) => ({ chance: sigmoid(chance(x)), ...Object.fromEntries(amounts.map(([k, f]) => [k, Math.max(0, Math.expm1(f(x)))])) })];
+      return [route, { of: (x) => ({ chance: sigmoid(chance(x)), ...Object.fromEntries(amounts.map(([k, f]) => [k, Math.max(0, Math.expm1(f(x)))])) }), contributions: chance.contributions }];
     }));
-    return (row, route) => models.get(route)?.(row.features) ?? null;
+    return Object.assign((row, route) => models.get(route)?.of(row.features) ?? null, { contributions: Object.fromEntries([...models].map(([route, m]) => [route, m.contributions])) });
   },
 });
 
@@ -194,6 +200,8 @@ const forecastsOf = (rows, forecast) => rows.map((r) => ({ r, f: forecast(r, r.r
 const ERRORS = Object.freeze({
   calibration,
   brier: (its) => mean(its.map(({ r, f }) => (f.chance - Number(r.accepted)) ** 2)),
+  log_loss: (its) => mean(its.map(({ r, f }) => { const p = sure(f.chance); return -Math.log(r.accepted ? p : 1 - p); })),
+  tokens: (its) => mean(its.map(({ r, f }) => Math.abs(f.tokens - r.tokens) / 1e6)),
   hours: (its) => mean(its.map(({ r, f }) => Math.abs(f.elapsed_ms - r.elapsed_ms) / HOUR_MS)),
   usd: (its) => mean(its.map(({ r, f }) => Math.abs(f.usd - r.usd))),
   allowance: (its) => mean(its.map(({ r, f }) => Math.abs(f.share - r.share))),
@@ -253,7 +261,7 @@ function keepWhy(holdouts, drift, t) {
     for (const [k, v] of Object.entries(drift[h])) if (v > t.psi_max) why.push(`drift: ${k} in the ${h} holdout moved by ${v.toFixed(3)}, above ${t.psi_max}`);
     if (errors.calibration.predictor > t.calibration_max) why.push(`calibration lost: off by ${errors.calibration.predictor.toFixed(3)} on the ${h} holdout, above ${t.calibration_max}`);
     if (!(errors.calibration.interval[1] < -ROUNDING)) why.push(`no measured gain: its calibration error on the ${h} holdout is not lower by the whole interval`);
-    for (const k of Object.keys(errors)) if (errors[k].interval[0] > ROUNDING) why.push(`no measured gain: its ${LABEL[k]} on the ${h} holdout is worse by the whole interval`);
+    for (const k of Object.keys(errors)) if (k !== 'calibration' && errors[k].interval[1] > ROUNDING) why.push(`no measured gain: its ${LABEL[k]} on the ${h} holdout may be worse, by up to ${fmt(errors[k].interval[1])}`);
     if (tp.interval === null) why.push(`no measured gain: verified throughput on the ${h} holdout cannot be compared, too few tickets ran on the routes picked`);
     else if (tp.interval[0] < t.throughput_min_ratio) why.push(`no measured gain: verified throughput on the ${h} holdout may be only ${tp.interval[0].toFixed(3)} times the simple estimates', below ${t.throughput_min_ratio}`);
   }
@@ -263,7 +271,7 @@ function keepWhy(holdouts, drift, t) {
 // The forecasts of evidence `e`, judged.
 //   opts: draws, predictor (BOOSTED's shape)
 //   -> { verdict, why: [<text>], in_use: 'simple_estimates' | null (no usable estimate), promoted: false, held: [id],
-//        counts: { train, time, repo, held, left_out } | null, predictor: { name, version, features, trained },
+//        counts: { train, time, repo, held, left_out } | null, predictor: { name, version, features, trained, contributions },
 //        cohorts: [{ kind, size, simple: { ranking: [<route>], estimates: { <route>: simpleEstimates' } } }],
 //        holdouts: { time, repo } (compareOn's) | null, drift: { time, repo } | null }
 export function forecastReport(e, { draws = DRAWS, predictor = BOOSTED } = {}) {
@@ -272,7 +280,7 @@ export function forecastReport(e, { draws = DRAWS, predictor = BOOSTED } = {}) {
   if (bad) return { verdict: 'invalid', why: [`the evidence is invalid: ${bad}`], ...none };
   const split = splitRows(e), t = e.thresholds;
   const about = { ...none, digest: e.digest, held: split.held.map((r) => r.id), counts: Object.fromEntries(Object.entries(split).map(([k, its]) => [k, its.length])),
-    predictor: { name: predictor.name, version: predictor.version, features: e.features, trained: false } };
+    predictor: { name: predictor.name, version: predictor.version, features: e.features, trained: false, contributions: null } };
   const leaks = leaksOf(e);
   // Rows that leak spoil the simple estimates too, which read their issue type and size.
   if (leaks.rows.length) return { verdict: 'rejected', why: leaks.rows.map((l) => `leak: ${l.id} ${l.why}`), ...about };
@@ -291,13 +299,13 @@ export function forecastReport(e, { draws = DRAWS, predictor = BOOSTED } = {}) {
   const holdouts = Object.fromEntries(HOLDOUTS.map((h) => [h, compareOn(split[h], { simple, predictor: trained, routes, e, name: h, draws })]));
   const drift = Object.fromEntries(HOLDOUTS.map((h) => [h, driftOf(split.train, split[h], e.features)]));
   const why = keepWhy(holdouts, drift, t);
-  const judged = { ...kept, predictor: { ...kept.predictor, trained: true }, holdouts, drift };
+  const judged = { ...kept, predictor: { ...kept.predictor, trained: true, contributions: trained.contributions ?? null }, holdouts, drift };
   return why.length ? { verdict: 'baseline_kept', why, ...judged }
     : { verdict: 'eligible_for_confirmation', why: ['better than the simple estimates on both holdouts: eligible only for a paired trial a person approves'], ...judged };
 }
 
 // ---- rendering -----------------------------------------------------------------------------------
-const LABEL = { calibration: 'calibration error', brier: 'Brier score', hours: 'error in worker hours', usd: 'error in dollars at API prices', allowance: 'error in share of allowance' };
+const LABEL = { calibration: 'calibration error', brier: 'Brier score', log_loss: 'log loss', tokens: 'error in million tokens', hours: 'error in worker hours', usd: 'error in dollars at API prices', allowance: 'error in share of allowance' };
 const fmt = (v) => (v === null ? 'unknown' : v.toFixed(3));
 const range = (i) => (i ? `[${fmt(i[0])}, ${fmt(i[1])}]` : 'no interval');
 
@@ -309,10 +317,11 @@ export function renderForecast(r) {
     out.push(`  Unverified work still held, in no figure: ${r.held.join(', ') || 'none'}`);
     out.push(`  predictor: ${r.predictor.name} ${r.predictor.version} on route, ${r.predictor.features.join(', ')}: ${r.predictor.trained ? 'trained for this report only' : 'not trained'}`);
   }
+  for (const [route, parts] of Object.entries(r.predictor?.contributions ?? {})) out.push(`    ${route}, share of what it learnt the chance from: ${Object.entries(parts).map(([f, v]) => `${f} ${fmt(v)}`).join(', ')}`);
   for (const c of r.cohorts) {
     out.push(`  Simple estimates, ${c.kind} ${c.size}, cheapest accepted ticket first: ${c.simple.ranking.join(', ') || 'too few tickets on any route'}`);
     for (const [route, f] of Object.entries(c.simple.estimates)) {
-      out.push(`    ${route}: accepted ${fmt(f.chance)}, ${fmt(f.elapsed_ms === null ? null : f.elapsed_ms / HOUR_MS)} worker hours, $${fmt(f.usd)}, ${fmt(f.share)} of its allowance, from ${f.tickets} ticket(s)`);
+      out.push(`    ${route}: accepted ${fmt(f.chance)}, ${fmt(f.elapsed_ms === null ? null : f.elapsed_ms / HOUR_MS)} worker hours, ${fmt(f.tokens === null ? null : f.tokens / 1e6)} million tokens, $${fmt(f.usd)}, ${fmt(f.share)} of its allowance, from ${f.tickets} ticket(s)`);
     }
   }
   for (const [h, x] of Object.entries(r.holdouts ?? {})) {
