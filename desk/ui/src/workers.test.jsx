@@ -899,7 +899,8 @@ describe('Open conversation about this worker (DS-1044)', () => {
     const sheet = document.querySelector('[data-start-panel]');
     // The panel reads its terminals (DS-749) before it shows the sheet.
     expect(await within(sheet).findByRole('heading', { name: 'Start a conversation about DS-676' })).toBeTruthy();
-    expect(s.get).toHaveBeenCalledWith(`/api/sessions/start?repo=${SLUG}&ticket=DS-676`);
+    // The sheet sends its request just after it is drawn.
+    await waitFor(() => expect(s.get).toHaveBeenCalledWith(`/api/sessions/start?repo=${SLUG}&ticket=DS-676`));
     expect(document.querySelector('[data-stream]')).toBeTruthy();
     fireEvent.click(within(sheet).getByRole('button', { name: 'Keep reading' }));
     expect(document.querySelector('[data-start-panel]')).toBeNull();

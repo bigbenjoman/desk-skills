@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { json } from './test-server.js';
 import { VisitState } from './kept.js';
@@ -319,7 +319,8 @@ describe('Open conversation on the ticket page (DS-1044)', () => {
     // The panel reads its terminals (DS-749) before it shows the sheet.
     expect(await within(sheet()).findByRole('heading', { name: 'Start a conversation about DS-563' })).toBeTruthy();
     expect(screen.getByText(DS563.title)).toBeTruthy();
-    expect(get).toHaveBeenCalledWith('/api/sessions/start?repo=bigbenjoman__desk-skills&ticket=DS-563');
+    // The sheet sends its request just after it is drawn.
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/api/sessions/start?repo=bigbenjoman__desk-skills&ticket=DS-563'));
     fireEvent.click(within(sheet()).getByRole('button', { name: 'Keep reading' }));
     expect(sheet()).toBeNull();
   });
