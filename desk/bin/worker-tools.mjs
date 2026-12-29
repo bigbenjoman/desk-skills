@@ -17,6 +17,9 @@ export const WORKER_TOOLS = [
   'TaskStop', 'ToolSearch', 'WebFetch', 'WebSearch', 'Write',
 ];
 
+// The tools each harness gives a worker, by desk's names for them: Codex's are its shell and its apply_patch.
+export const HARNESS_TOOLS = Object.freeze({ claude: WORKER_TOOLS, codex: ['Bash', 'Edit'] });
+
 // The list each subcommand prints.
 export const SUBCOMMANDS = { worker: WORKER_TOOLS, none: [] };
 
