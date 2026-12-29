@@ -9,7 +9,7 @@
 // not measured. Output from any other runner is not read: its checks are not measured.
 import { clipText } from './cut-text.mjs';
 
-const IDENT ='[A-Za-z_$][\\w$]*';
+const IDENT = '[A-Za-z_$][\\w$]*';
 const DEFS = [
   new RegExp(`\\b(?:const|let|var)\\s+(${IDENT})\\s*=\\s*(?:async\\s*)?(?:\\(|function\\b|${IDENT}\\s*=>)`),
   new RegExp(`\\bfunction\\s+(${IDENT})\\s*\\(`),
