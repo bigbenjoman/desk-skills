@@ -82,6 +82,10 @@ else
   STATUS_JSON='"<Jira status>"'
   ASSIGNEE_JSON='"<assignee display name, or null if unassigned>"'
 fi
+# Cloud sessions' usage branches (cloud-usage-hook.mjs) are no prior art, and a session leaves one a stop:
+# they are kept out of the branches listed, where git knows --exclude (2.42 on).
+NO_USAGE="--exclude=refs/remotes/origin/desk-usage"
+git -C "$MAIN" for-each-ref --count=1 "$NO_USAGE" >/dev/null 2>&1 || NO_USAGE=''
 ROUTING="$DESK_SKILLS_DIR/desk-ticket/references/desk-ticket-routing.md"
 ACTIVE="$STATE/triage/$TICKET.json"
 OUT="$ACTIVE"
@@ -466,7 +470,7 @@ Things that are not in that file and matter here:
   small can really be a redesign, or not a code fix at all.
 - **Look for prior art before sizing the ticket.** Another branch may already have done part of
   this, or done it the opposite way — that changes the lane and the scope more than anything in the
-  description does. \`git for-each-ref --sort=-committerdate --count=40 --format='%(refname:short)' refs/heads refs/remotes\`,
+  description does. \`git for-each-ref ${NO_USAGE:+$NO_USAGE }--sort=-committerdate --count=40 --format='%(refname:short)' refs/heads refs/remotes\`,
   then for any branch whose name or ticket looks related, \`git diff --stat $BASE...<branch>\` and
   check whether it touches your \`files_in_scope\`. $RELATED.
 - **Size the ticket AFTER prior art, not before.** This is the step that gets skipped: prior art is

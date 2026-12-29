@@ -34,7 +34,8 @@
 //                  ran on them, arm_why why not: stage7-text-model, escalation or model-fallback
 //   location       cloud on a cloud session's line (cloud-worker.mjs cloudLedgerLine), written once its
 //                  usage hook's ref is collected (recordCloudUsage): it leaves no log here, so what it
-//                  does not report (cost, effort, stage, windows) is null; none on a local worker's
+//                  does not report (cost, effort, stage, windows) is null; none on a local worker's. One
+//                  whose usage push the remote refused has null tokens, with the refusal in `why`
 //   attempt        the pass's launch attempt it started as (model-router-evidence.mjs), null where its start
 //                  names none
 //   actual_model   the model its init event named, null with none: `model` may be only the one asked for

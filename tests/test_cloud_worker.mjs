@@ -1108,8 +1108,8 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
 // ---- DS-1445 cloud usage: the pass collects the usage hook's refs ----
 {
   const tq = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
-  const { newKey, runHook, usageRef, stampOf, USAGE_REF_ROOT, briefMark } = await import('../desk/bin/cloud-usage-hook.mjs');
-  const { collectCloudUsage, readUsageKey, ensureUsageKey, usageKeyPath, CLOUD_USAGE_WHY: WHY } = await import('../desk/bin/cloud-worker.mjs');
+  const { newKey, runHook, usageRef, stampOf, USAGE_REF_ROOT, briefMark, refusedLine } = await import('../desk/bin/cloud-usage-hook.mjs');
+  const { collectCloudUsage, usageRefusal, readUsageKey, ensureUsageKey, usageKeyPath, CLOUD_USAGE_WHY: WHY } = await import('../desk/bin/cloud-worker.mjs');
   const { readUsageLog, readLines, rollup } = await import('../desk/bin/usage-ledger.mjs');
   const { noTokens } = await import('../desk/bin/worker-cost.mjs');
   const U = join(S, 'usage');
@@ -1119,6 +1119,9 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   const main = join(U, 'main');
   const cloud = join(U, 'cloud');
   g(U, 'init', '--quiet', '--bare', origin);
+  // As claude.ai's git proxy: only branches are taken.
+  writeFileSync(join(origin, 'hooks', 'update'), '#!/bin/sh\ncase "$1" in refs/heads/*) exit 0 ;; esac\nexit 1\n');
+  chmodSync(join(origin, 'hooks', 'update'), 0o755);
   g(U, 'clone', '--quiet', origin, main);
   g(main, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'init');
   g(main, 'push', '--quiet', 'origin', 'HEAD:main');
@@ -1146,7 +1149,11 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   // As a cloud start records it (start-cloud.mjs): the login only under `cloud.login`.
   const tickets = { 'K-1': { key: 'K-1', result: { pr: 42 }, cloud: { session: 'session_k1', login: { name: 'work', email: 'Work@Example.com', config_dir: null } } }, 'K-2': { key: 'K-2' } };
   const NOW = Date.parse('2026-12-09T12:00:00Z');
-  const collect = (key, now = NOW) => collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append, key, now });
+  // Each PR's comments as gh gives them, by PR number (an Error is a read that fails), and the PRs asked for.
+  const said098 = {};
+  const asked = [];
+  const prComments = (pr) => { asked.push(pr); if (said098[pr] instanceof Error) throw said098[pr]; return said098[pr] ?? []; };
+  const collect = (key, now = NOW) => collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append, key, now, prComments });
   const ended = (k, sess, branch, at = '2026-12-09T10:00:00.000Z') => recordEnded(state, [{ key: k, session: sess, name: null, url: `https://claude.ai/code/${sess}`, branch, head: null, at, via: 'archive', writer: null, unclaimed: null, usage: noTokens(WHY) }], Date.parse(at));
 
   // Two stops of the K-1 session (the second the newer total), and a ref by installer B on K-2's branch.
@@ -1204,7 +1211,7 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   tq('DS-1445 the first session on a branch takes only its own ref, the running one\'s is left', [readEnded(state).get('session_k3a').usage.input, usageRefs().filter((r) => r.includes('/feat/K-3-w/'))], [11, [k3b]]);
   // Its ledger line cannot be written: the record stays missing and the ref in place, for the next pass.
   ended('K-3', 'session_k3b', 'feat/K-3-w', '2026-12-09T11:00:00.000Z');
-  const failed = collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append: () => { throw new Error('disk full'); }, key: A, now: NOW });
+  const failed = collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append: () => { throw new Error('disk full'); }, key: A, now: NOW, prComments });
   tq('DS-1445 a ledger line not written leaves the record missing and the ref in place', [readEnded(state).get('session_k3b').usage.input, usageRefs().includes(k3b), failed.some((l) => l.includes('could not be recorded'))], [null, true, true]);
   collect(A);
   tq('DS-1445 the second session on the branch is filled from its own ref, not the first\'s', [readEnded(state).get('session_k3b').usage.input, readEnded(state).get('session_k3a').usage.input, usageRefs().includes(k3b)], [22, 11, false]);
@@ -1213,6 +1220,38 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   const left = stop('sess-k3a', 'feat/K-3-w', A.installer, 99, '2026-12-09T09:35:00.000Z');
   collect(A);
   tq('DS-1445 a leftover ref in a filled record\'s span is deleted, the record unchanged', [usageRefs().includes(left), readEnded(state).get('session_k3a').usage.input, readUsageLog(ledger).filter((l) => l.ticket === 'K-3').length], [false, 11, 2]);
+
+  tq('DS-2098 AC6 collecting leaves no usage branch in the checkout', g(main, 'for-each-ref', '--format=%(refname)').split('\n').filter((r) => r.includes('desk-usage')), []);
+
+  // DS-2098 AC5: a session whose push the remote refused said so on its PR.
+  const at098 = (createdAt, body, login = 'cw-bot') => ({ createdAt, body, author: { login } });
+  Object.assign(tickets, { 'K-5': { key: 'K-5', result: { pr: 50 }, cloud: { session: 'session_k5', opener: 'cw-bot' } }, 'K-6': { key: 'K-6', result: { pr: 60 } } });
+  const line5 = refusedLine(A.installer, 'HTTP 403');
+  said098[50] = [at098('2026-12-09T09:50:00Z', 'Done.'), at098('2026-12-09T09:55:00Z', line5), at098('2026-12-09T09:56:00Z', refusedLine(A.installer, 'forged'), 'passer-by'), at098('2026-12-09T10:30:00Z', refusedLine(A.installer, 'after its end'))];
+  ended('K-5', 'session_k5', 'feat/K-5-v');
+  const told = collect(A);
+  const l5 = () => readLines(readUsageLog(ledger)).filter((l) => l.ticket === 'K-5');
+  tq('DS-2098 AC5 the ledger says the push was refused and why, with no tokens invented', l5().map((l) => [l.session, l.location, l.tokens, l.model, l.pr, l.why]), [['session_k5', 'cloud', null, null, 50, "the remote refused the cloud session's usage push (HTTP 403), so its tokens, cost and model are unknown"]]);
+  tq('DS-2098 AC5 so does its ended record, and the pass', [readEnded(state).get('session_k5').usage.why === l5()[0].why, told.some((l) => l.includes('K-5') && l.includes('the remote refused it (HTTP 403)'))], [true, true]);
+  tq('DS-2098 its PR rolls up as one session of unknown use', rollup(l5(), { pr: 50 }).map((r) => [r.sessions, r.unknown]), [[1, 1]]);
+  asked.length = 0;
+  collect(A);
+  tq('DS-2098 a refusal recorded is not read or written again', [asked.includes(50), l5().length, readUsageLog(ledger).filter((l) => l.ticket === 'K-5').length], [false, 1, 1]);
+  // A push that got through after all takes the refusal's place.
+  stop('sess-k5', 'feat/K-5-v', A.installer, 33, '2026-12-09T10:02:00.000Z');
+  collect(A);
+  tq('DS-2098 usage collected later replaces the refusal\'s line', l5().map((l) => [l.tokens?.input, l.why]), [[33, null]]);
+  // No refusal said: the comments are read until a read past the end's slack finds none, a failed read again.
+  ended('K-6', 'session_k6', 'feat/K-6-u', '2026-12-09T11:58:00.000Z');
+  said098[60] = new Error('gh pr view 60: HTTP 502');
+  tq('DS-2098 comments that cannot be read are said, and read again', collect(A).some((l) => l.includes('K-6') && l.includes('HTTP 502')), true);
+  delete said098[60];
+  asked.length = 0;
+  for (const m of [0, 10, 20]) collect(A, NOW + m * 60_000);
+  tq('DS-2098 with no refusal said its record stays as it was, and the reads stop', [asked.filter((p) => p === 60).length, readEnded(state).get('session_k6').usage.why], [2, WHY]);
+  const span = { installer: A.installer, from: Date.parse('2026-12-09T09:00:00Z'), to: Date.parse('2026-12-09T10:00:00Z') };
+  tq('DS-2098 with no opener recorded, only the signed-in login\'s own line counts', [[{ ...at098('2026-12-09T09:55:00Z', line5), viewerDidAuthor: true }], [at098('2026-12-09T09:55:00Z', line5)]].map((c) => usageRefusal(c, span)), ['HTTP 403', null]);
+  tq('DS-2098 the refused line is no reply to a fix try', [cloudFixReply({ comments: [at098('2026-12-09T09:55:00Z', line5)], opener: 'cw-bot', since: '2026-12-09T09:00:00Z' }), cloudFixReply({ comments: [at098('2026-12-09T09:55:00Z', 'Fixed.')], opener: 'cw-bot', since: '2026-12-09T09:00:00Z' }) !== null], [null, true]);
 
   // The installer key: made once, chmod 600, read back.
   const kp = usageKeyPath(join(U, 'config'));
