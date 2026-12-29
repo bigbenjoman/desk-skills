@@ -48,7 +48,7 @@ const ON_CODEX = subs('codex-reviews', 'codex main'), ON_CLAUDE = subs('claude-r
 for (const k of Object.keys(process.env)) if (/^(?:DESK_|AUTOPILOT_|CODEX_)/.test(k)) delete process.env[k];
 Object.assign(process.env, { HOME: home, DESK_HOME: join(T, 'desk'), DESK_CONFIG: config('yes'), DESK_REPO_OVERRIDE: 'acme/widgets', DESK_SUBSCRIPTIONS: ON_CODEX, DESK_AUTOPILOT_STATE: dirname(SHADOW), DESK_QUEUE: join(T, 'queue.json') });
 const { verdictAtHead } = await import('../desk/bin/undraft.mjs');
-const { driverReviewTry, fixTask, seatTry } = await import('../desk/bin/fix-tries.mjs');
+const { driverReviewTry, fixBrief, seatTry } = await import('../desk/bin/fix-tries.mjs');
 const { seatWait } = await import('../desk/bin/codex-login.mjs');
 const { decideUndraft } = await import('../desk/bin/pass/undraft.mjs');
 const { decideFixTries } = await import('../desk/bin/pass/fix-tries.mjs');
@@ -109,7 +109,7 @@ t('twice at most, then it is the person\'s', [seatTry(tk([made]), { pr: 7, head:
 t('and a wait spends none', seatTry(tk(), { pr: 7, head: HEAD, why, wait: 'nothing can run' }), { call: 'wait', why: `${why}: nothing can run` });
 const ready = driverReviewTry(tk(), { pr: 7, head: HEAD, checks: [] }, { atHead: () => readVerdict(payload(without), { handle: 'ben', clean: CLEAN }), seatWait: () => null });
 t('a ready PR the driver holds for it gets that try, marked ready', [ready.call, ready.fix.seat, ready.fix.ready], ['requeue', true, true]);
-const brief = fixTask({ ...tk(), fix: ready.fix });
+const brief = fixBrief({ ...tk(), fix: ready.fix });
 t('its worker is told why, that what it finds goes to a fix worker, and when it is tried again', [brief.includes(why), /goes to a fix worker at the next pass/.test(brief), /A PR Codex has not read at its head after it gets one more review try/.test(brief)], [true, true, true]);
 
 // ---- the pass's undraft step
