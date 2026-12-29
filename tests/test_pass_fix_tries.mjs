@@ -1376,7 +1376,17 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
     reads: () => reads({ ctx: { ...cfg.gate, stateChecks: [{ name: GATE, kind: 'verdict' }] } }) }));
   t('DS-2073 without autopilot-judgement, gaps alone in desk\'s own verdict stay the person\'s on a verdict gate', j([ungranted?.call, ungranted?.fix ?? null]), j(['stuck', null]));
   const besideGap = deferredIn(review(BOT, { gaps: 1 }, ['Deferred: the retry cap is left for a later change', '', '### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 }));
-  t('DS-2073 AC5 a deferral beside a gap only the person settles still gets its try', j([callOf(run(['1 open requirement gap(s).'], [mine, besideGap])), verdictCall([besideGap])].map((c) => holds(c, 'the retry cap is left'))), j(Array(2).fill(['requeue', 'feedback', true, false])));
+  for (const gapPlaces of [undefined, true]) {
+    const tries = [callOf(run(['1 open requirement gap(s).'], [mine, besideGap], { more: { gapPlaces } })), verdictCall([besideGap], { more: { gapPlaces } })];
+    const row = gapPlaces ? 'on' : 'unset';
+    t(`DS-2073 AC5 a deferral beside a gap only the person settles still gets its try, the gap places row ${row}`, j(tries.map((c) => holds(c, 'the retry cap is left'))), j(Array(2).fill(['requeue', 'feedback', true, false])));
+    t(`DS-2056 that try asks for no work on the gap, the row ${row}`, j(tries.map((c) => ['gap_lists' in (c?.fix ?? {}), /list them, then work|- Gap:/.test(briefOf(c)), briefOf(c).includes('change nothing for it and do not park on it')])), j(Array(2).fill([false, false, !!gapPlaces])));
+  }
+  // The outside reviewer an external check reads: its gaps go with their places only under autopilot-judgement.
+  const outside = (reviews, judgement) => verdictCall(reviews, { stateChecks: [{ name: GATE, kind: 'external', login: BOT }], more: { gapPlaces: true, judgement } });
+  t('DS-2056 without autopilot-judgement an outside reviewer\'s gaps are not asked for place by place',
+    j(['yes', 'no'].map((judgement) => outside([gapReview], judgement)).map((c) => [c?.fix?.kind, c?.fix?.gap_lists?.length ?? 0])), j([['feedback', 2], ['feedback', 0]]));
+  t('DS-2056 nor are they on a verdict gate', j(['yes', 'no'].map((judgement) => verdictCall([deferredIn(review(BOT, { gaps: 2 }, ['Deferred: the retry cap is left for a later change', '', ...TWO_GAPS], { at: 2 }))], { more: { gapPlaces: true, judgement } })).map((c) => !!c?.fix && /list them, then work/.test(briefOf(c)))), j([true, false]));
   // A gap the brief lists is worked, or left, as it says there, whatever tag the quoted body gives it.
   const ABOVE = 'A gap listed above is handled as said there, whether or not that review tags it PERSON\'S CALL';
   const takeable = verdictCall([review(BOT, { gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — src/a.ts:1 lacks it. Recommended: log the skipped row"], { at: 2 })]);

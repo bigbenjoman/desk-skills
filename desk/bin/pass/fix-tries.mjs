@@ -715,8 +715,8 @@ function* gateReviewCall(t, p, s, fb, reads, of, gate, review) {
   const call = fix ?? (said?.call === 'requeue' ? said : left ?? said);
   return quoteVerdicts(outside ? outsideGaps(call, gate, review) : call, [{ name: gate.name, review, own: !outside }], reads.accepted, placesOn(s));
 }
-// Whether a verdict quoted beside a try goes with its gaps' places (quoteVerdicts): only under §3
-// autopilot-judgement are those gaps the worker's to close.
+// Whether a verdict quoted beside a try (quoteVerdicts), or as one (bodyFix, externalTry), goes with its gaps'
+// places: only under §3 autopilot-judgement are those gaps the worker's to close.
 const placesOn = (s) => !!s.gapPlaces && s.judgement === 'yes';
 // Whether a review's verdict leaves more than requirement gaps: a finding or a deferral.
 const leavesWork = ({ verdict: v }) => ['p0', 'p1', 'p2', 'deferred'].some((k) => Number(v?.[k]) > 0);
@@ -728,7 +728,7 @@ const leavesWork = ({ verdict: v }) => ['p0', 'p1', 'p2', 'deferred'].some((k) =
 function bodyFix(t, p, s, reads, gate, review, own) {
   const theirs = (own || gate.counted) && s.judgement !== 'yes';
   if (!workableWords(review.body) || unfetched(review, reads) || (theirs && !leavesWork(review))) return null;
-  return reviewerFeedback(t, { pr: p.pr, head: p.head, check: gate.name, review, own, places: !!s.gapPlaces && !theirs });
+  return reviewerFeedback(t, { pr: p.pr, head: p.head, check: gate.name, review, own, places: placesOn(s) });
 }
 // What the verdict a red review gate reads at the head gives it (counted-gate.mjs reviewerVerdicts), read off
 // `fb`: { call, passed, review }, `call` a fix try for what `review`, that verdict, leaves open, quoting it,
@@ -772,7 +772,7 @@ function* feedbackRoute(t, p, s, fb, gates, waived, reads, settled) {
   const seen = [];
   const external = (login) => { const r = externalReview(fb.payload, login); seen.push({ login, r }); return r; };
   // mergedOnly: git is read only for a review carried forward with a reply after it (carriedAnswered).
-  const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, gapPlaces: s.gapPlaces, resolvedNow: settled, mergedOnly: (from) => !!reads.moves().mergedOnly?.(from) });
+  const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, gapPlaces: placesOn(s), resolvedNow: settled, mergedOnly: (from) => !!reads.moves().mergedOnly?.(from) });
   for (const { login, r } of seen) yield { type: 'external-seen', key: t.key, pr: n, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
   if (ext !== undefined) return ext;
   // Ahead of a late post's fix try, which takes P0s and P1s alone: one worker gets all the gate counts.

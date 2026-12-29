@@ -25,10 +25,10 @@ import { cutText } from './cut-text.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone, rowValue, shellQuote as shq } from './desk-env.mjs';
 import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
-import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
+import { mergeFixRows, onUnlessOff, parseCommandItem, parseServicePort,LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
-import { closesGaps, disputeLine, fixItems, formatScope, gapListLines, gateVerdictLines, upheldLines } from './fix-tries.mjs';
+import { closesGaps, disputeLine, fixItems, formatScope, gapListLines, gateVerdictLines, leftGapLines, upheldLines } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 import { LFS_PULL } from './lfs.mjs';
@@ -684,7 +684,7 @@ export const cloudName = (ghRepo, key) => `${String(ghRepo ?? '').split('/').pop
 // start in Auto": `auto`, or null (the CLI's default mode) where the row is `off`. Unset, or anything
 // but `off`, is on.
 export const CLOUD_AUTO_MODE = 'auto';
-export const cloudStartMode = (raw) => (String(raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'off' ? null : CLOUD_AUTO_MODE);
+export const cloudStartMode = (raw) => (onUnlessOff(raw) ? CLOUD_AUTO_MODE : null);
 
 // A ticket whose `cloud` record is a session that ran for it: one placed in the cloud, one the pass
 // moved to this computer after that session went idle (cloud.moved_local_at, pass.mjs cloudUnfinished),
@@ -954,8 +954,8 @@ function fixAsks(fix, cause = []) {
         : 'The review body itself, for any finding it states with no file:line:';
     if (it.whole.length) lines.push('', lead, '', ...it.whole.map((x) => `> ${x.text}`));
     if (it.cut) lines.push('', `That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`);
-    if (f.gap_lists?.length) lines.push('', ...gapListLines(f.gap_lists, 'in a PR comment', { quote: true }).slice(0, -1));
-    lines.push('', 'Fix what is right, and answer each thread with a PR comment naming it, saying what you changed or why the code stands. Do not resolve threads yourself.');
+    lines.push('', ...gapListLines(f.gap_lists, 'in a PR comment', { quote: true }), ...leftGapLines(f));
+    lines.push('Fix what is right, and answer each thread with a PR comment naming it, saying what you changed or why the code stands. Do not resolve threads yourself.');
   } else if (f.kind === 'conflict' && f.check) {
     // A merged-tree check desk runs on this computer (fix-tries.mjs treeTry): the session is told what
     // failed and to re-run it where it can; desk reads the check again on the head it pushes.

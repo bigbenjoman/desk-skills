@@ -722,6 +722,31 @@ t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr
   const again = (places, body = true) => personFeedbackFix(tk(), { pr: 702, head: HEAD, threads: [{ id: body ? null : 'T1', text: "agent-pullbot's review body: x", ...(body ? { body: true, whole: true } : {}) }], external: { login: 'agent-pullbot', check: EXT_CHECK }, places });
   t('AC2 one more feedback try the person sends has them too, for a review body\'s findings alone', JSON.stringify([again({ ...heldOn(withList([LIST])), by: 'agent-pullbot' }).gap_lists?.[0].places, 'gap_lists' in again({ ...heldOn(withList([LIST])), by: 'agent-pullbot' }, false), 'gap_lists' in again(null)]), JSON.stringify([LIST.places, false, false]));
 
+  // Beside a gap a worker may close, one tagged the person's call: left out of the lists, and not taken for one nobody listed.
+  const TAGGED = PERSON_GAP.slice(2), LEAVE = "A requirement gap the review tags PERSON'S CALL is only the person's to settle, so it is not part of this try: change nothing for it and do not park on it";
+  const besideTagged = withList([LIST, { ...LIST, gap: 'AC2' }], personBody(2, `- ${EVERY}`, PERSON_GAP)), onlyTagged = withList([{ ...LIST, gap: 'AC2' }], personBody(1, PERSON_GAP));
+  const leftIn = (f) => [f?.gap_lists?.map((x) => x.texts ?? x) ?? null, f?.person_gaps ?? null, feedbackTexts(f).map((b) => [b.includes(LEAVE), b.includes(`- ${TAGGED}`), b.includes(`- Gap: ${TAGGED}`)])];
+  const said = [[true, true, false], [true, true, false]];
+  t('AC2 a feedback try leaves out a gap tagged the person\'s call, and its brief, a cloud session\'s too, says to change nothing for it',
+    JSON.stringify([extOn(besideTagged), extOn(onlyTagged)].map(leftIn)), JSON.stringify([[[[EVERY]], [TAGGED], said], [null, [TAGGED], said]]));
+  t('its task says the same', ['but change nothing for a gap tagged PERSON\'S CALL', 'place by place'].map((x) => fixTask(tk({ fix: extOn(onlyTagged) })).includes(x)).join(), 'true,false');
+  t('AC3 a third gap the verdict counts beside them is still to be read', JSON.stringify(extOn(personBody(3, `- ${EVERY}`, PERSON_GAP)).gap_lists.at(-1)), JSON.stringify({ unread: true, from: "agent-pullbot's newest review" }));
+  t('AC7 with the row off nothing is said of that gap', `${'person_gaps' in extOn(besideTagged, false)} ${feedbackTexts(extOn(besideTagged, false)).some((b) => b.includes(LEAVE))}`, 'false false');
+  t('the person\'s fix leaves it out too', JSON.stringify(leftIn(again({ ...heldOn(besideTagged), by: 'agent-pullbot' }))), JSON.stringify([[[EVERY]], [TAGGED], said]));
+
+  // The person's `fix` on review feedback while the PR cannot be read.
+  const resent = (last, o = {}) => personFeedbackFix(tk(last ? { fix: { pr: 702, kind: 'feedback', finished: 'x', ...last } } : {}), { pr: 702, head: HEAD, threads: [{ id: null, text: "agent-pullbot's review body: x", body: true, whole: true }], external: { login: 'agent-pullbot', check: EXT_CHECK }, places: heldOn(null), ...o });
+  const lastTry = { ...extOn(besideTagged), pr: 702 };
+  t('AC3 the person\'s fix on feedback, the PR unread, keeps the last try\'s lists and the gaps it left the person', JSON.stringify(leftIn(resent(lastTry))), JSON.stringify([[[EVERY]], [TAGGED], said]));
+  t('AC2 so its brief quotes the search and every place', feedbackTexts(resent(lastTry)).every((b) => b.includes(`- AC1, searched with: ${LIST.search}`) && b.includes(`  - ${LIST.places[1]}`)), true);
+  t('AC3 with none kept its worker reads that reviewer\'s gaps and lists the places first', JSON.stringify([undefined, {}, { ...lastTry, kind: 'review' }, { ...lastTry, pr: 701 }].map((x) => feedbackTexts(resent(x)).map((b) => READ_FIRST.test(b) && b.includes("read them first in agent-pullbot's newest review on the PR")))), JSON.stringify(Array(4).fill([true, true])));
+  t('AC3 the reviewer is the one the finding names where the last try names none', JSON.stringify(resent(null, { external: null }).gap_lists), JSON.stringify([{ unread: true, from: "agent-pullbot's newest review" }]));
+  t('AC5 and its task asks for a report on each place', [lastTry, undefined].map((x) => fixTask(tk({ fix: resent(x) })).includes('said=<for each place of each gap, fixed, or why it does not apply>.')).join(), 'true,true');
+  const ownLast = resent(asBody({ own: true, places: true }), { external: null, places: heldOn(withList([{ ...LIST, places: ['src/new.mjs:2'] }])) });
+  t('AC2 a finding of desk\'s own review takes the places of that review as it stands', JSON.stringify(ownLast.gap_lists.map((x) => x.places)), '[["src/new.mjs:2"]]');
+  t('AC7 with the row off, or for a thread alone, nothing is asked', JSON.stringify([resent(lastTry, { places: null }), resent(lastTry, { threads: [{ id: 'T1', text: 'x' }] })].map((f) => 'gap_lists' in f || 'person_gaps' in f)), '[false,false]');
+  t('nor beside a PullBot body\'s open findings', 'gap_lists' in resent(null, { threads: [{ id: null, text: '`src/a.ts:3` x', body: true }, { id: null, text: "agent-pullbot's review body: x", body: true, whole: true, open_only: true }] }), false);
+
   t('AC3 so does a cloud session\'s', READ_FIRST.test(cloudFixMsg({ pr: 702, branch: 'b', fix: besideP1.fix })), true);
   t('AC3 one listed beside it keeps its own places', JSON.stringify(fixOf(oneOfTwo, {}, relisted, { gaps: '2' })?.fix?.gap_lists.map((x) => x.places ?? x)), JSON.stringify([LIST.places, { unread: true }]));
   t('a gap that is not a worker\'s to close is not asked for', JSON.stringify([fixOf(both(none), { judgement: 'no' }, relisted, counts), fixOf(both(personBody(1, PERSON_GAP)), {}, relisted, counts), fixOf(both(old), { accepted: [EVERY] }, relisted, counts)].map((c) => [c?.fix?.kind, 'gap_lists' in (c?.fix ?? {})])), '[["review",false],["review",false],["review",false]]');

@@ -1920,12 +1920,33 @@ function callLists(places, gapsCall) {
 }
 const listFields = (lists) => (lists.length ? { gap_lists: lists } : {});
 // The same for a feedback try on the review `body` login `by` posted (null for desk's), quoted as `items`
-// (bodyItems): the gaps it lists, and any more its verdict counts. None beside a PullBot body's open findings,
-// which are then all its brief has worked (`open_only`), nor where the body is not quoted.
+// (bodyItems): the gaps it lists, and any more its verdict counts. One tagged the person's call is no
+// worker's, so it goes as `person_gaps`, which the brief says to leave, and never among the lists. None where
+// gapsUnworked.
 function feedbackLists(body, items, by) {
-  if (!items.length || (items.length > 1 && items.at(-1).open_only)) return {};
-  const gaps = reviewGaps(body);
-  return listFields(gapLists(body, gaps, gapsCounted(body) > gaps.length, gapsFrom({ by })));
+  if (gapsUnworked(items)) return {};
+  const all = reviewGaps(body);
+  const theirs = all.filter(personsCall);
+  return { ...listFields(gapLists(body, all.filter((g) => !personsCall(g)), gapsCounted(body) > all.length, gapsFrom({ by }))),
+    ...(theirs.length ? { person_gaps: theirs } : {}) };
+}
+// Whether a feedback try quoting `items` of a review body has none of its gaps worked: the body is not
+// quoted, or it is a PullBot body beside its open findings, which are then all the brief has worked (`open_only`).
+const gapsUnworked = (items) => !items.length || (items.length > 1 && !!items.at(-1).open_only);
+// The same for the feedback try the person sends again (personFeedbackFix), quoting `items` of a review body:
+// from the review `places` gives, where a red check reads another account's, or desk's own where the last try
+// on the PR quoted that. Where that review was not read, the last try's own lists; with none, and the PR
+// unread, a word to read the gaps in the review of whoever posted that body.
+function feedbackAgain(t, { pr, items, external, places }) {
+  if (!places || gapsUnworked(items)) return {};
+  if (places.by) return feedbackLists(places.body, items, places.by);
+  const last = t.fix?.kind === 'feedback' && Number(t.fix.pr) === Number(pr) ? t.fix : null;
+  const kept = last?.gap_lists?.length || last?.person_gaps?.length ? last : null;
+  if (kept && !external?.login && places.body != null) return feedbackLists(places.body, items, null);
+  if (kept) return { ...listFields(kept.gap_lists ?? []), ...(kept.person_gaps?.length ? { person_gaps: kept.person_gaps } : {}) };
+  if (places.body != null) return {};
+  const by = external?.login ?? items.map((x) => BODY_LABEL.exec(x.text)?.[1]).find(Boolean) ?? null;
+  return listFields(gapLists(null, [], true, gapsFrom(by ? { by } : places)));
 }
 export { recommendedOf };
 // What a recommendation may need that §3 can deny workers: the row, what it reads like, and the action.
@@ -2704,15 +2725,15 @@ function gapsBeside(why, findings, { body, accepted = [], by, missing }) {
 
 // A review feedback stuck reason's findings as the feedback fix the person sends back for one more try
 // (desk-needs-you `fix`), marked `person` as personReviewFix's is. threads: [{ id, text, body, whole }],
-// as a feedback try quotes them. null with none. `places` as personReviewFix's: the gaps another account's
-// review left go with a finding of a review body.
+// as a feedback try quotes them. null with none. `places` as personReviewFix's: the gaps of the review a
+// finding of a review body is from go with it (feedbackAgain).
 export function personFeedbackFix(t, { pr, head, threads, external = null, places = null }) {
   const left = (threads ?? []).filter((x) => x?.text);
   if (!left.length) return null;
   const n = triesMade(t.fix_tries) + 1;
   return { try: n, of: n, kind: 'feedback', person: true, pr, head: head ?? null, what: 'review feedback: sent back by the person for one more try', decision: null,
     threads: left.map(({ id, text, body, whole, open_only }) => ({ id: id ?? null, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}) })),
-    ...(external?.login ? { external } : {}), ...(places?.by && left.some((x) => x.body) ? callLists(places, false) : {}) };
+    ...(external?.login ? { external } : {}), ...feedbackAgain(t, { pr, items: left.filter((x) => x.body), external, places }) };
 }
 // A try the person sent (byPerson) that no worker has started: needs-you writes it before its requeue, so
 // nothing but its own worker ends it, whatever the ticket's own tries left.
@@ -3245,7 +3266,7 @@ export function reviewerFeedback(t, { pr, head, check, review, own = false, plac
 // the worker posts no desk review, and the PR waits for that reviewer's next review). undefined where
 // no such check is red. ctx: { required, advisory, stateChecks, external(login) (review-threads.mjs
 // externalReview), clean (§4 Clean review verdict), resolvedNow (thread ids the pass resolved this pass),
-// gapPlaces (config §3b "Review: gap place lists" is on), mergedOnly(from) (undraft.mjs mergedOnly: merges from the base alone moved the head since `from`) }; gate: evaluateGate's read of s, where the caller has it.
+// gapPlaces (its gaps are a worker's to close and config §3b "Review: gap place lists" is on), mergedOnly(from) (undraft.mjs mergedOnly: merges from the base alone moved the head since `from`) }; gate: evaluateGate's read of s, where the caller has it.
 // A review carried forward with findings a reply already answered goes to the person (carriedAnswered).
 export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] })) {
   const reds = stateFailing(gate.failing, ctx.stateChecks).filter((x) => x.kind === 'external');
@@ -3736,6 +3757,12 @@ export const gapListLines = (lists, where, { quote = false, call = null } = {}) 
   '', `When you finish, say for each place, listed or found by you, whether you fixed it or why it does not apply, ${where}.`, '',
 ] : []);
 const SAID = 'in the said= field of your AUTOPILOT_DONE line';
+// What a feedback brief says of the gaps only the person settles (feedbackLists), a gap the worker is still to
+// read included, for a local worker and a cloud session alike. None for a try with no gap.
+export const leftGapLines = (f) => (!f.gap_lists?.length && !f.person_gaps?.length ? [] : [
+  `A requirement gap the review tags PERSON'S CALL is only the person's to settle, so it is not part of this try: change nothing for it and do not park on it${f.person_gaps?.length ? ', these included:' : '.'}`, '',
+  ...(f.person_gaps?.length ? [...f.person_gaps.map((g) => `- ${g}`), ''] : []),
+]);
 // Whether review fix `f` has gaps to close by a call of its worker's: those it quotes, or those its review
 // counts and does not list. Its brief and its task both ask this, so they never disagree.
 export const closesGaps = (f) => !!f.gaps?.length || !!f.gap_lists?.some((x) => x.unread);
@@ -3899,7 +3926,7 @@ export function fixBrief(t, review = null, { sharedCause = false } = {}) {
           ? 'Fix each open finding listed above, as you would a thread; leave the ones the body refutes or checks off as they are. Having no thread, a body finding is answered in your gh pr comment, naming its file:line, not on a thread.'
           : 'Fix each finding the review body still holds open, as you would a thread. One the body itself marks refuted, or not a finding, needs no fix: say so in your comment. Having no thread, a body finding is answered in your gh pr comment, naming its file:line (or quoting it, where it names none), not on a thread.', '');
     }
-    lines.push(...gapListLines(f.gap_lists, SAID, { quote: true }));
+    lines.push(...gapListLines(f.gap_lists, SAID, { quote: true }), ...leftGapLines(f));
     lines.push('Read each thread in full (gh pr view --json reviews,comments, or desk-gh read for the thread), and validate it with desk-review-response before changing any code: fix what is right, and for what is not, say why.',
       'Answer every thread with gh pr comment, naming it by its file:line and quoting its first line, saying what you changed in which commit or why the code stands. Do not resolve threads yourself: once you have pushed past this head and finished, the pass replies on each thread quoted here and resolves it.',
       'A thread you cannot fix, or one that needs a product call or another person\'s ruling, is not yours: park (AUTOPILOT_PARK) naming the thread and exactly what blocks it.');
@@ -4183,7 +4210,7 @@ function fixTaskText(t, review = null) {
     : f.kind === 'conflict'
     ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push) and resolve the conflicts, ${MERGE_FIXES}: this task is your authority to resolve them`
     : f.kind === 'sync' ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push), run the repo's checks on the merged head, and fix each break the merge brought in, in a commit of its own after the merge, ${MERGE_FIXES}: this task is your authority to merge it`
-    : f.kind === 'feedback' ? `validate each review thread it quotes (desk-review-response), fix what is right, answer every thread with gh pr comment naming it, and park on one you cannot fix, naming it and what blocks it${f.gap_lists?.length ? ', and work each requirement gap it names place by place' : ''}${whole}`
+    : f.kind === 'feedback' ? `validate each review thread it quotes (desk-review-response), fix what is right, answer every thread with gh pr comment naming it, and park on one you cannot fix, naming it and what blocks it${f.gap_lists?.length ? ', and work each requirement gap it names place by place' : ''}${f.person_gaps?.length ? ", but change nothing for a gap tagged PERSON'S CALL" : ''}${whole}`
     : gaps ? 'do what the call says about each gap, and nothing else'
     : instruction ? (f.from === 'review' ? `fix each finding it quotes, or dispute one you are sure is wrong${only}` : 'do what the instruction says, and nothing else')
       : f.kind === 'review' ? (closesGaps(f) || f.taken?.length

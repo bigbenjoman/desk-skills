@@ -237,8 +237,8 @@ export function pickFindings(findings, text, { needsText }) {
 // now: a thread finding by its id, else its text; one whose thread is resolved since is left out, and a
 // review body's finding has no thread. ctx: { r (its batch), t (the ticket), repo (owner/name), reads
 // (needs-you READS: threads, gh), readPr(pr, fields) -> { v }, say(ok, line), send(fix) -> null once the queue
-// reads it back sent, or why not, waitOn(login) -> where it was put off, dropCache(), places() -> the gaps
-// another account's review left (needs-you-draft.mjs gapPlacesOf), read for a review body's findings only }.
+// reads it back sent, or why not, waitOn(login) -> where it was put off, dropCache(), places() -> the review
+// its gaps are taken from (needs-you-draft.mjs gapPlacesOf), read for a review body's findings only }.
 // The findings a pick named that GitHub shows no open thread for, said rather than passed over.
 const unmatched = (missed) => (missed?.length ? ` Not posted on ${missed.map(findingText).join('; ')}: GitHub shows no open thread matching ${missed.length === 1 ? 'it' : 'them'} now (resolved, or its text changed).` : '');
 
