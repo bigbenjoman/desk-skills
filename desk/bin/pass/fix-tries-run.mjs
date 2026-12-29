@@ -383,8 +383,9 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     ctx.sayWait(stepCause(ctx, now, c), `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
-  // A relist try answers the review already at the head, so it waits for no change there.
-  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && !c.fix.relist && heldRound(ctx, t, n, status ?? t.pr_status)) return;
+  // A relist try answers the review already at the head, and a seat try is for the Codex seat the last one ended
+  // without (REVIEW_TRIES_PER_HEAD of them at most), so neither waits for a change there.
+  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && !c.fix.relist && !c.fix.seat && heldRound(ctx, t, n, status ?? t.pr_status)) return;
   // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the
   // PR is named in the step's one line, and the next pass with space back decides it afresh.
   const full = ctx.hostFullNow();
