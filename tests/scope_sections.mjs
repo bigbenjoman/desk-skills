@@ -119,7 +119,7 @@ export const isSuite = (p) => /^tests\/test_[^/]+\.(sh|mjs)$/.test(p);
 // A root file that is not a document or a script is config for the whole repo (.gitignore, a lockfile).
 const rootConfig = (p) => !p.includes('/') && !/\.md$/.test(p) && !CODE_EXT.test(p);
 
-// `f`, a pure function of one string, with each answer kept: never change what it returns.
+// `f`, a function of one string whose answer stays the same, called once for each: never alter what it returns.
 function once(f) {
   const got = new Map();
   return (k) => { if (!got.has(k)) got.set(k, f(k)); return got.get(k); };
@@ -643,6 +643,9 @@ export function suiteHeader(text, read = null) {
   };
 }
 
+// How the map lists the suite at path `s`: its file name, and its label or, with none, that name.
+const suiteRow = (s, { label }) => ({ file: s.slice(6), label: label || s.slice(6) });
+
 // -> { suites: [{ file, label, layer, covers: [glob] }], claims: Map(path -> Set(suite file)),
 //      direct: Map(path -> Set(suite file)), the claims made before any load is followed }
 // `files` is every tracked path; `read(path)` returns its text (or '' when unreadable).
@@ -675,28 +678,23 @@ export function buildMap(files, read) {
     const segs = dir.split('/');
     for (let i = 0; i < segs.length - 1; i++) for (const f of fs) add(segs.slice(i).join('/'), f);
   }
-  const text = new Map();
-  const textOf = (p) => { if (!text.has(p)) text.set(p, read(p) ?? ''); return text.get(p); };
+  const textOf = once((p) => read(p) ?? '');
   // Asked of every path for every suite, or for every narrowed change, so each path's answer is kept.
   const loadsOf = once((p) => loads(p, textOf(p)));
   const loadMentions = once((p) => mentions(loadsOf(p)));
   const codeOf = once((p) => uncommented(p, textOf(p)));
   const isCode = once((p) => CODE_EXT.test(p) || (!/\.[A-Za-z0-9]+$/.test(p.slice(p.lastIndexOf('/') + 1)) && /^#!/.test(textOf(p))));
   const followed = once((p) => isCode(p) && !isFoundation(p) && p !== CLI);
-  const named = new Map();
   // A suite's whole text counts, comments too (naming what it tests is a claim); a script's loads only.
-  const namedBy = (p) => {
-    if (!named.has(p)) {
-      const out = new Set();
-      const loaded = isSuite(p) ? null : loadsOf(p);
-      for (const k of loaded == null ? mentions(textOf(p)) : loadMentions(p)) for (const q of names.get(k) ?? []) if (q !== p) out.add(q);
-      // A script's load is also read from its own directory, so a basename two files share
-      // (`join(BIN, 'base-gate.mjs')` beside pass/base-gate.mjs) still claims the one it names.
-      if (loaded) for (const l of loaded.split('\n')) { const q = posix.join(posix.dirname(p), l.trim()); if (q !== p && nodeSet.has(q)) out.add(q); }
-      named.set(p, out);
-    }
-    return named.get(p);
-  };
+  const namedBy = once((p) => {
+    const out = new Set();
+    const loaded = isSuite(p) ? null : loadsOf(p);
+    for (const k of loaded == null ? mentions(textOf(p)) : loadMentions(p)) for (const q of names.get(k) ?? []) if (q !== p) out.add(q);
+    // A script's load is also read from its own directory, so a basename two files share
+    // (`join(BIN, 'base-gate.mjs')` beside pass/base-gate.mjs) still claims the one it names.
+    if (loaded) for (const l of loaded.split('\n')) { const q = posix.join(posix.dirname(p), l.trim()); if (q !== p && nodeSet.has(q)) out.add(q); }
+    return out;
+  });
   const claims = new Map();
   const direct = new Map(); // path -> the suites claiming it directly, not through what it is loaded by
   const weak = new Map(); // path -> the suites claiming it only through a covers file glob's scripts
@@ -704,8 +702,9 @@ export function buildMap(files, read) {
   const runsOf = new Map(); // a suite -> the suites its runs: lines name
   for (const s of suites) {
     const t = textOf(s);
-    const { label, layer, covers, coversFiles, listed, importsOnly, runs } = suiteHeader(t, textOf);
-    out.push({ file: s.slice(6), label: label || s.slice(6), layer, covers, coversFiles, listed, importsOnly });
+    const header = suiteHeader(t, textOf);
+    const { layer, covers, coversFiles, listed, importsOnly, runs } = header;
+    out.push({ ...suiteRow(s, header), layer, covers, coversFiles, listed, importsOnly });
     if (ALWAYS.includes(s.slice(6))) continue;
     const ran = runs.filter((r) => r !== s && suites.includes(r));
     if (ran.length) runsOf.set(s, ran);
@@ -1204,19 +1203,17 @@ export function loads(path, text, { importsOnly = false } = {}) {
 }
 
 const git = (root, args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 << 20 });
+// A reader of the working tree at `root`: a file deleted there reads as empty.
+const treeText = (root) => (p) => { try { return readFileSync(join(root, p), 'utf8'); } catch { return ''; } };
 export function repoMap(root) {
   const files = git(root, ['ls-files', '-z']).split('\0').filter(Boolean);
-  return buildMap(files, (p) => { try { return readFileSync(join(root, p), 'utf8'); } catch { return ''; } });
+  return buildMap(files, treeText(root));
 }
 // repoMap()'s suites alone, as { file, label }, for a caller that needs no claims: it reads the suites'
 // headers and no other file.
 export function repoSuites(root) {
-  return git(root, ['ls-files', '-z', 'tests']).split('\0').filter(isSuite).sort()
-    .map((s) => {
-      let text = '';
-      try { text = readFileSync(join(root, s), 'utf8'); } catch { /* deleted in the working tree: repoMap reads it as empty too */ }
-      return { file: s.slice(6), label: suiteHeader(text).label || s.slice(6) };
-    });
+  const read = treeText(root);
+  return git(root, ['ls-files', '-z', 'tests']).split('\0').filter(isSuite).sort().map((s) => suiteRow(s, suiteHeader(read(s))));
 }
 // buildMap() of the tree at `ref` (the merge base, to read what claimed a deleted or renamed file): its
 // paths from one git ls-tree, their text from one git cat-file --batch.
