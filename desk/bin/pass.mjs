@@ -5284,7 +5284,7 @@ PASS_CLOCK.mark('a conflict try saved without where its head stood'); // -------
 // Its base reads are filled before any step judges the PR's conflict tries (pass/fix-tries.mjs
 // decideConflictReads): the merge base by the try's own head, the base's tip from origin as fetched now.
 // A done ticket is read too, as its open PR is the one the fix-try steps judge; one whose PR has
-// merged or closed is not.
+// merged or closed is not. The conflicting files of a done ticket's PR are filled here too, where no try kept them.
 runSteps({
   name: 'conflict try reads',
   snapshot: () => ({ tickets: Object.values(queue().tickets).filter((t) => !(t.state === 'done' && ['MERGED', 'CLOSED'].includes(t.pr_status?.state))), dry: DRY }),
@@ -5298,6 +5298,7 @@ runSteps({
       const r = mainGit(['rev-list', '-1', '--first-parent', `--before=${a.at}`, `origin/${DEFAULT_BRANCH}`]);
       return r.ok ? r.out.trim() : null;
     },
+    'conflict-files': (a) => conflictFiles(CTX, a.branch),
     fill: (a) => q('set', a.key, `fix_tries=${JSON.stringify(a.tries)}`),
   },
 });

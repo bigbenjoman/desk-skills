@@ -67,7 +67,8 @@
 //                                       (sweep-redo.mjs rebuildSweep)
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
-import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
+import { prStatusOf } from '../batch-state.mjs';
+import { prInConflict, resumeConflict, conflictReadsMissing, conflictTryFiles, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
 import { countedGate, countedReview, countedStuck, otherAccount, outsideGaps, reviewerVerdicts, staleGate } from '../counted-gate.mjs';
 import { reviewerGated, set, say, waitOn, stepOn, judgeDisputes, verdictHandle } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
@@ -348,26 +349,47 @@ function* parkResume(t, parked, dry, why) {
 // Actions, beside `set` and `report` ("->" is what the handler returns):
 //   merge-base {key, head}           -> the head's merge base with the base, or null
 //   base-tip {key, at}               -> the base's first-parent tip at time `at`, or null
+//   conflict-files {key, branch}     -> the files the PR conflicts on now, or null
 //   fill {key, tries}                write the ticket's fix_tries
 export function* decideConflictReads(s) {
   for (const t of s.tickets) {
-    const missing = conflictReadsMissing(t.fix_tries);
-    if (!missing.length) continue;
-    const tries = [...t.fix_tries];
-    const filled = [];
-    for (const { i, head, at } of missing) {
-      const merge_base = yield { type: 'merge-base', key: t.key, head };
-      const base_sha = merge_base ? yield { type: 'base-tip', key: t.key, at } : null;
-      if (!SHA.test(merge_base ?? '') || !SHA.test(base_sha ?? '')) continue;
-      tries[i] = { ...tries[i], base_sha, merge_base };
-      filled.push(tries[i].try ?? i + 1);
-    }
-    if (!filled.length) continue;
-    const line = `${t.key}: conflict ${filled.length > 1 ? 'tries' : 'try'} ${filled.join(', ')}, saved without ${filled.length > 1 ? 'their' : 'its'} base reads`;
-    if (s.dry) { yield say(t.key, 'recovered', `${line}: would fill them (dry run)`); continue; }
-    yield { type: 'fill', key: t.key, tries };
-    yield say(t.key, 'recovered', `${line}: filled`);
+    const tries = yield* fillBaseReads(t, s);
+    yield* fillFiles({ ...t, fix_tries: tries }, s);
   }
+}
+// A done ticket's PR still in conflict, none of whose conflict tries kept the files (tries made before
+// fixTryQuote kept them, or whose read failed), gets those it conflicts on now on its last conflict try,
+// so desk-q can name them (desk-q-conflict.mjs conflictShown). Unread, it is asked again next pass.
+function* fillFiles(t, s) {
+  const ps = prStatusOf(t);
+  const last = (t.fix_tries ?? []).findLastIndex((x) => x?.kind === 'conflict');
+  if (last < 0 || !prInConflict(ps) || conflictTryFiles(t).length) return;
+  const files = yield { type: 'conflict-files', key: t.key, branch: ps.branch ?? t.branch };
+  if (!files?.length) return;
+  const line = `${t.key}: conflict try ${t.fix_tries[last].try ?? last + 1}, saved without its conflicting files`;
+  if (s.dry) { yield say(t.key, 'recovered', `${line}: would fill them (dry run)`); return; }
+  yield { type: 'fill', key: t.key, tries: t.fix_tries.with(last, { ...t.fix_tries[last], files }) };
+  yield say(t.key, 'recovered', `${line}: filled`);
+}
+// -> the ticket's tries, those it filled included.
+function* fillBaseReads(t, s) {
+  const missing = conflictReadsMissing(t.fix_tries);
+  if (!missing.length) return t.fix_tries;
+  const tries = [...t.fix_tries];
+  const filled = [];
+  for (const { i, head, at } of missing) {
+    const merge_base = yield { type: 'merge-base', key: t.key, head };
+    const base_sha = merge_base ? yield { type: 'base-tip', key: t.key, at } : null;
+    if (!SHA.test(merge_base ?? '') || !SHA.test(base_sha ?? '')) continue;
+    tries[i] = { ...tries[i], base_sha, merge_base };
+    filled.push(tries[i].try ?? i + 1);
+  }
+  if (!filled.length) return tries;
+  const line = `${t.key}: conflict ${filled.length > 1 ? 'tries' : 'try'} ${filled.join(', ')}, saved without ${filled.length > 1 ? 'their' : 'its'} base reads`;
+  if (s.dry) { yield say(t.key, 'recovered', `${line}: would fill them (dry run)`); return tries; }
+  yield { type: 'fill', key: t.key, tries };
+  yield say(t.key, 'recovered', `${line}: filled`);
+  return tries;
 }
 const SHA = /^[0-9a-f]{40}$/;
 

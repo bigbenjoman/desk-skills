@@ -34,6 +34,7 @@ import {
   latestLine,
 } from '../desk/bin/pass-metrics.mjs';
 import { decideSlots } from '../desk/bin/pass/eligibility.mjs';
+import { fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { FLOWS } from '../desk/bin/promises.mjs';
 import { scratch } from './scratch.mjs';
 import {
@@ -581,8 +582,10 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
 
 // ---- issue comment: a DIRTY PR with no conflict tries left shows as needs you, naming its file
 {
+  // Conflict try `n` as the pass records it (pass/shared.mjs fixTryQuote).
+  const tried = (n, head, at = {}) => ({ try: n, head, kind: 'conflict', what: 'conflicts with main', ...fixTryQuote({ kind: 'conflict', pr: 55, base: 'main', files: ['src/cart.ts'], ...at }) });
   const dirty = (more = {}) => ({ state: 'done', result: { pr: 55 }, pr_status: { pr: 55, state: 'OPEN', url: null, isDraft: false, mergeable: 'CONFLICTING', mergeState: 'DIRTY', checks: [], at: minsAgo(1) },
-    fix_tries: [{ try: 1, kind: 'conflict', head: 'h1', files: ['src/cart.ts'] }, { try: 2, kind: 'conflict', head: 'h2', files: ['src/cart.ts'] }], ...more });
+    fix_tries: [tried(1, 'h1'), tried(2, 'h2')], ...more });
   const W = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty() }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   const audited = (w) => { const a = w.run('audit', 'shop'); return `${a.code} ${a.out.trim()}`; };
   t('DS-2087 a conflict with both tries made, its file named on its screen, audits clean', audited(W), '0 desk-q audit: shop clean');
@@ -598,13 +601,13 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   t('AC1 one shown stuck naming its file on its screen passes', `${s.code} ${s.out.trim()}`, '0 desk-q audit: shop clean');
   // Spent by the pass's own test (fix-tries.mjs conflictSpent), not by try count alone: a try already
   // made at the PR's head, or the repair cap reached by tries that each worked.
-  const atHead = { fix_tries: [{ try: 1, kind: 'conflict', head: 'h1', files: ['src/cart.ts'] }] };
+  const atHead = { fix_tries: [tried(1, 'h1')] };
   const H = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...atHead, pr_status: { ...dirty().pr_status, head: 'h1' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   t('DS-2087 one conflict try made at the PR\'s head leaves none: it needs you in every view', shown(H),
     '0 desk-q audit: shop clean | needs you | 1 needs you, 0 merging | Needs you: PR #55, still in conflict with main after 1 fix try: src/cart.ts');
   const N = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...atHead, pr_status: { ...dirty().pr_status, head: 'h2' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   t('AC1 one conflict try made at an older head leaves a try', N.run('audit', 'shop').code, 0);
-  const worked = ['a', 'b', 'c', 'd', 'e'].map((x, i) => ({ try: i + 1, kind: 'conflict', head: `h${x}`, base_sha: `b${x}`, merge_base: `m${x}`, files: ['src/cart.ts'] }));
+  const worked = ['a', 'b', 'c', 'd', 'e'].map((x, i) => tried(i + 1, `h${x}`, { base_sha: `b${x}`, merge_base: `m${x}` }));
   const R = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ fix_tries: worked, pr_status: { ...dirty().pr_status, head: 'hf' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   t('DS-2087 the repair cap reached, shown as needs you, audits clean', audited(R), '0 desk-q audit: shop clean');
 }

@@ -4,6 +4,7 @@ import { prStatusOf } from './batch-state.mjs';
 import { FAIL } from './desk-q-model.mjs';
 import {
   conflictSpent,
+  conflictTryFiles,
   prInConflict,
   stillInConflict,
   treeConflicting,
@@ -16,7 +17,7 @@ const inFlight = (t) => !!t.fix && !t.fix.finished;
 export function conflictShown(t) {
   const ps = prStatusOf(t);
   if (!prInConflict(ps) || !conflictSpent(t.fix_tries, inFlight(t) ? '' : ps.head ?? null)) return null;
-  return (t.fix_tries ?? []).filter((f) => f?.kind === 'conflict' && f.files?.length).at(-1)?.files ?? [];
+  return conflictTryFiles(t);
 }
 // The same for the audit (desk-q-audit-input.mjs), which leaves out a PR with a fix try in flight.
 export const conflictLeft = (t) => (inFlight(t) ? null : conflictShown(t));
