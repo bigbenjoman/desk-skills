@@ -1,0 +1,165 @@
+// suite: pass undraft step: the undraft step's reads and the queue writes and report lines it makes, against a stand-in context
+// layer: L1
+import { reportAction, causedReport } from '../desk/bin/pass/causes.mjs';
+import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
+import * as UNDRAFT_STEP_MOD from '../desk/bin/pass/undraft-step.mjs';
+import { scratch } from './scratch.mjs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const {
+  OUTAGE_FILE,
+  baseReads,
+  clearsRows,
+  draftHold,
+  faultOf,
+  fixRowErrors,
+  gatedByReviewer,
+  readOutage,
+  refundTries,
+  releaseBaseRed,
+  releasePersonHolds,
+  runOf,
+  settleDraftGaps,
+  takenRerun,
+  undraftStep,
+} = UNDRAFT_STEP_MOD;
+let fails = 0;
+const j = (x) => JSON.stringify(x);
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${j(got)}${ok ? '' : ` (want ${j(want)})`}`); };
+
+const AT = '2026-12-08T12:00:00.000Z';
+const HEAD = 'a'.repeat(40);
+const ROW = { checks: [], errors: [] };
+const LINE = 'Error: The project is blocked by the platform, please retry later';
+let dirs = 0;
+
+// The context pass.mjs builds, as far as the step reads it. Every queue write, command and undraft goes
+// to a list the test reads; a command `sh` does not answer is an empty success, and none starts a process.
+const fakeCtx = ({ drafts = [], undrafted = [], sh = () => null, views = {}, perms = {}, queue = {}, ...over } = {}) => {
+  const state = join(scratch('desk-pass-undraft-step-'), `s${dirs++}`);
+  mkdirSync(state, { recursive: true });
+  const log = { q: [], sh: [], ready: [], accepted: [] };
+  const report = causedReport({ advanced: [], recovered: [], failed: [], waiting: [], waits: [] });
+  const out = [], cache = new Map();
+  const perm = (key) => perms[key] ?? 'yes';
+  const q = (...args) => { log.q.push(args); return ''; };
+  const ctx = {
+    state, main: '/repo', dry: false, bin: '/desk/bin', GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', REPO_DEFAULT: 'main', PASS_AT: AT, QUEUE_FILE: join(state, 'queue.json'),
+    HOST_FULL_FILE: join(state, 'host-full.json'), HOST_FULL: null, BUILD_DIR: join(state, 'builds'), EVIDENCE_DIR: join(state, 'evidence'), DRIVER_DIR: join(state, 'driver'),
+    get OUTAGE_FILE() { return OUTAGE_FILE(this); },
+    POSTS_MARKED_SINCE: null, PR_TICK: null, UNREADS: prUnreads(() => null), BASE_RED: null, BASE_GREEN_NOW: false, promotionHolds: [], uploadFaults: [],
+    drafts, undrafted, out, report, q, queue: () => ({ tickets: {}, ...queue }), qNow: { tickets: {}, spine: null },
+    OUT_HANDLERS: { out: (a) => out.push(a.line), set: (a) => q('set', a.key, ...a.fields), report: reportAction(report), wait: (a) => report.say(a.cause, a.line) },
+    E: {
+      permission: perm, permissionOrUnset: perm, classPerm: perm, classKey: (k) => k, permissionKey: (k) => k, standingAnswer: () => 'yes', configValue: () => null, configValues: () => [],
+      repoStateOf: () => state, configuredRepos: () => [], adoptedTicketless: () => false, repoSlug: () => 'o__r',
+    },
+    health: { reviewer: null }, gateLists: () => ({ required: ['tests', 'Deploy preview'], advisory: [] }), gateHandle: () => [], conflictHandle: 'ben', uploadPerm: 'no', acceptAgent: true,
+    operatorRow: ROW, preMergeRow: ROW, stateRow: ROW, buildRow: ROW, evidenceRow: null, leverFor: () => false, configOr: () => null, triageRec: () => null,
+    cached: (key, make) => { if (!cache.has(key)) cache.set(key, make()); return cache.get(key); },
+    shOut: (cmd, args) => { log.sh.push([cmd, ...args]); return sh(cmd, args) ?? { ok: true, out: '' }; },
+    jobAnnotations: () => [],
+    facts: { draft: (n) => views[n] ?? null, liveReviews: (n) => views[n] ?? null, wrote: () => {}, confirm: () => null },
+    baseReader: { forHead: () => ({}), baseAtOf: () => null, callers: {} },
+    driverReruns: () => ({ reruns: () => 0, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }),
+    untriggeredOf: () => ({}), triggersOf: () => ({ behind: null, reopen: {} }), workflowsAt: () => [], waivedAt: () => false, viewRun: () => null, settledOf: () => [], prFiles: () => [],
+    readyPr: (a) => { log.ready.push(a.pr); return { ok: true, out: '' }; }, judgeDispute: () => null, recordVerdict: () => {}, enrollShadow: () => {}, prBody: () => ({ body: '' }),
+    settleAcceptance: (x) => { log.accepted.push(x.key); return true; }, sayWait: (cause, line) => report.say(cause, line),
+    previewSlot: () => ({}), keepSlot: () => {}, freeSlot: () => {}, takenRerun: () => {}, hostFullNow: () => null, stuckWaits: [], baseRedHeld: [], frozen: { prs: [], why: null }, outageHeld: null, outageRerun: [],
+    ...over,
+  };
+  return { ctx, log };
+};
+const ticket = (key, n, fields = {}) => ({ key, state: 'done', branch: `task/${key}`, result: { pr: n }, ...fields });
+const check = (name, conclusion, runId, fields = {}) => ({ name, status: 'completed', conclusion, runId, ...fields });
+const status = (n, checks, fields = {}) => ({ pr: n, state: 'OPEN', isDraft: true, head: HEAD, base: 'main', branch: 'task/x', checks, ...fields });
+const fieldOf = (log, key, name) => log.q.filter((a) => a[1] === key).flatMap((a) => a.slice(2)).find((f) => f.startsWith(`${name}=`))?.slice(name.length + 1);
+const outageDraft = (key, n) => ({ t: ticket(key, n), s: status(n, [check('tests', 'success', '1'), check('Deploy preview', 'failure', String(900 + n), { errors: [LINE] })]) });
+const view = (conclusion) => ({
+  headRefOid: HEAD, headRefName: 'task/x', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', body: '', comments: [], reviews: [],
+  statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'Deploy preview', status: 'COMPLETED', conclusion, detailsUrl: 'https://github.com/o/r/actions/runs/1601/job/1' }],
+});
+
+// A deploy platform failing on two drafts at once: each is held by the outage, with no fix try and no undraft.
+{
+  const { ctx, log } = fakeCtx({ drafts: [outageDraft('A', 701), outageDraft('B', 702)], views: { 701: view('FAILURE'), 702: view('FAILURE') } });
+  const errors = undraftStep(ctx);
+  t('a draft held by an outage: the check is held on the context for the fix tries step', j([...ctx.outageHeld.keys()]), j(['Deploy preview']));
+  t('its hold is kept in the outage file for the next pass', Object.keys(JSON.parse(readFileSync(OUTAGE_FILE(ctx), 'utf8'))).join(), 'Deploy preview');
+  t('the batch records one outage', log.q.filter((a) => a[0] === 'set-batch' && a[1].startsWith('platform_outage={')).length, 1);
+  t('the outage is said once for both PRs', ctx.report.waits.concat(ctx.report.waiting).filter((l) => l.startsWith('OUTAGE') && l.includes('#701, #702')).length, 1);
+  t('each draft is held with no fix try', ctx.out.filter((l) => /^outage: PR #70[12] \([AB]\) is held, with no fix try/.test(l)).length, 2);
+  t('no fix try is written and none leaves draft', j([fieldOf(log, 'A', 'fix'), fieldOf(log, 'B', 'fix'), log.ready]), j([null, null, []]));
+  t('each keeps its undraft record at its head', j(['A', 'B'].map((k) => { const u = JSON.parse(fieldOf(log, k, 'undraft')); return [u.call, u.sha, u.at]; })), j([['checks', HEAD, AT], ['checks', HEAD, AT]]));
+  t('the step met no error, and nothing failed', j([errors, ctx.report.failed]), j([[], []]));
+}
+
+// The outage's hold: dropped from disk once no check is held, and not kept on a dry run.
+{
+  const { ctx, log } = fakeCtx({ queue: { platform_outage: { check: '"Deploy preview"', since: AT } } });
+  writeFileSync(OUTAGE_FILE(ctx), j({ 'Deploy preview': { text: LINE, since: AT, seen: [], reruns: [] } }));
+  readOutage(ctx);
+  t('an outage no open PR is red on is dropped: no file, no record, nothing held', j([existsSync(OUTAGE_FILE(ctx)), log.q, ctx.outageHeld]), j([false, [['set-batch', 'platform_outage=null']], null]));
+  const dry = fakeCtx({ dry: true, drafts: [outageDraft('A', 701), outageDraft('B', 702)] });
+  readOutage(dry.ctx);
+  t('a dry run holds the check and writes nothing', j([[...dry.ctx.outageHeld.keys()], existsSync(OUTAGE_FILE(dry.ctx)), dry.log.q]), j([['Deploy preview'], false, []]));
+}
+
+// A red base's spell is kept, and the try that failed in it given back, on the ticket this pass holds too.
+{
+  const tries = [{ try: 1, of: 2, kind: 'checks', head: HEAD, what: 'red: tests', at: '2026-12-08T10:00:00.000Z', finished: '2026-12-08T10:30:00.000Z', failing: [{ name: 'tests' }] }];
+  const tk = ticket('C', 703, { fix_tries: tries });
+  const { ctx, log } = fakeCtx({ undrafted: [{ t: tk, s: status(703, [check('tests', 'failure', '7')], { isDraft: false }) }], queue: { base_red: { since: '2026-12-08T09:00:00.000Z', checks: ['tests'] } } });
+  refundTries(ctx);
+  t('the red base\'s spell is kept from pass to pass', j(JSON.parse(readFileSync(ctx.HOST_FULL_FILE, 'utf8')).base.map((b) => [b.from, b.to, b.checks])), j([['2026-12-08T09:00:00.000Z', null, ['tests']]]));
+  t('the try that failed in it is given back in one queue write', j([log.q.length, JSON.parse(fieldOf(log, 'C', 'fix_tries'))[0].refunded_why]), j([1, 'base red']));
+  t('and the steps after read it so', tk.fix_tries[0].refunded, AT);
+}
+
+// A base red hold with a check that passes on the base now is released.
+{
+  const tk = ticket('D', 704, { base_red: { head: HEAD, checks: ['tests'], since: AT, held: true } });
+  const { ctx, log } = fakeCtx({ drafts: [{ t: tk, s: status(704, []) }] });
+  releaseBaseRed(ctx);
+  t('a base red hold nothing has passed for is left as it is', j([log.q, tk.base_red.checks]), j([[], ['tests']]));
+}
+
+// A person's own undraft releases their hold.
+{
+  const { ctx, log } = fakeCtx({ undrafted: [{ t: ticket('E', 705, { undraft: { call: 'held', pr: 705 } }), s: status(705, [], { isDraft: false }) }] });
+  releasePersonHolds(ctx);
+  t('a held PR a person undrafted is recorded ready', JSON.parse(fieldOf(log, 'E', 'undraft')).call, 'ready');
+  t('and said so', ctx.out[0], 'released: PR #705 (E) was undrafted by a person; the merge driver merges it once it is green');
+}
+
+// The gaps desk settles itself: none is asked where the pass is not the one that settles them.
+{
+  const { ctx, log } = fakeCtx({ acceptAgent: false, queue: { tickets: { F: ticket('F', 706, { undraft: { at: AT } }) } } });
+  settleDraftGaps(ctx);
+  t('no draft\'s gaps are settled where §3 accept-review-gaps is set', j(log.accepted), j([]));
+}
+
+// The reads.
+{
+  const jobs = { jobs: [{ name: 'tests', databaseId: 5, conclusion: 'failure', steps: [{ name: 'Set up job', conclusion: 'success', number: 1 }, { name: 'Run tests', conclusion: 'failure', number: 2 }] }] };
+  const { ctx, log } = fakeCtx({ sh: (cmd, args) => (args[0] === 'run' ? { ok: true, out: j(jobs) } : null) });
+  const rows = clearsRows(ctx);
+  t('the steps a red run failed at are read from its jobs', j(rows.steps({ runId: 7, name: 'tests' })).includes('Run tests'), true);
+  rows.setup({ runId: 7, name: 'tests' }); faultOf(ctx, { runId: 7, name: 'tests' });
+  t('and the run is read once however many ask', log.sh.length, 1);
+  t('a check with no run has no fault', faultOf(ctx, { name: 'tests' }), null);
+  const lost = fakeCtx({ sh: () => ({ ok: false, out: 'HTTP 502' }) });
+  t('a run gh cannot read is null', runOf(lost.ctx, 9), null);
+  t('a person\'s events that cannot be read say why', j(draftHold(lost.ctx, ticket('G', 707), 707)), j({ unread: 'HTTP 502' }));
+  const back = fakeCtx({ sh: () => ({ ok: true, out: '2026-12-08T11:00:00Z\tann' }) });
+  t('a draft a person put back is held', draftHold(back.ctx, ticket('G', 707), 707).hold.why, 'it was put back to draft by ann at 2026-12-08T11:00:00Z');
+  t('no head reads nothing off the base', j(baseReads(ctx, null)), j({}));
+  t('a head reads it, refreshed where §3 allows', j([baseReads(ctx, HEAD).refreshBase, baseReads(ctx, HEAD).formatBase]), j([true, false]));
+  t('no reviewer fault holds no PR', !!gatedByReviewer(ctx, status(701, [])), false);
+  t('a row that does not parse is named', j(fixRowErrors({ ...ctx, preMergeRow: { checks: [], errors: ['x'] } })), j(['§4 Pre-merge steps does not parse: x (want `<check>: <what fixes it>`)']));
+  takenRerun(ctx, 'reran run 5');
+  t('a log that takes no rerun undoes nothing', true, true);
+}
+
+if (fails) { console.log(`${fails} FAILED`); process.exit(1); }

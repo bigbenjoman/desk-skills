@@ -59,7 +59,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-// What git says about ticket t's PR head against the base (pass.mjs baseMoves, which says what each is
+// What git says about ticket t's PR head against the base (pass/undraft-step.mjs baseMoves, which says what each is
 // for), fetched once for this head however many of these ask. The review-reuse lever is read per ticket.
 export function baseMovesOf(ctx, t, head) {
   const reviewReuse = ctx.leverFor('review-reuse', t);
