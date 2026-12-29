@@ -8,6 +8,7 @@ import { driverHolds } from '../base-reads.mjs';
 import { readTriage } from '../batch-state.mjs';
 import { listBatches } from '../batches.mjs';
 import { buildRecord } from '../check-build.mjs';
+import { onUnlessOff } from '../config-schema.mjs';
 import { askCategoryIn } from '../decisions.mjs';
 import {
   WAITING_CLASSES,
@@ -441,7 +442,7 @@ export function wakeForTries(ctx) {
   try {
     const q = ctx.queue();
     const t = q.supervised === true && Object.values(q.tickets ?? {}).find((x) => x.state === 'triaged' && x.fix?.at === ctx.PASS_AT && !x.fix.finished);
-    if (!t || ctx.E.configValue(TRY_WAKE) === 'off') return null;
+    if (!t || !onUnlessOff(ctx.E.configValue(TRY_WAKE))) return null;
     return ctx.E.wakeBatch(ctx.E.repoSlug(), t.key, 'fix-try', ctx.E.batchName());
   } catch { return null; /* the timer's pass starts it */ }
 }

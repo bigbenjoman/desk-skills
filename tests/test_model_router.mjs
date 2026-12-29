@@ -121,7 +121,7 @@ t('DS-1895 AC2 a provider paid per use has no approved spend', reasons({ provide
   t('DS-1895 AC2 ... and both do for an ordinary one', both('ordinary').join(), `${OPUS},${OPUS},`);
 }
 t('AC2 a bench that has not passed', reasons({ provider: 'opencode-go', model: 'glm-5' }, () => ({ allowance: 'unread', bench: 'unpassed', why: 'no bench report' })).excluded.join(), 'bench_unpassed,context_unknown');
-t('AC2 every failing check is reported, in order', reasons({ evidence: undefined, harness: 'x', tools: [] }).excluded.join(), 'evidence_missing,harness_unsupported,tools_insufficient');
+t('AC2 every failing check is reported, in order', reasons({ evidence: undefined, harness: 'x', tools: [] }).excluded.join(), 'evidence_missing,harness_unsupported,tools_unknown');
 t('AC2 an endpoint whose key or allowance cannot be read is unusable', reasons({}, () => ({ allowance: 'unusable', bench: 'passed', why: 'no key' })).excluded.join(), 'endpoint_unusable');
 t('AC2 evidence verified after the snapshot is unverified', reasons({ evidence: { verified_at: '2026-12-04T00:00:00.000Z', expires_at: EVIDENCE.expires_at } }).excluded.join(), 'evidence_unverified');
 t('AC2 a Codex route\'s window is looked up as codex/<model>, so with none recorded it is unknown', reasons({ provider: 'codex', model: 'gpt-6.1-sol' }).excluded.join(), 'context_unknown');
@@ -159,7 +159,8 @@ t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy,
   const picks = (login, refuse = null) => () => ({ login, env: {}, wait: refuse, refuse });
   t('the Claude route\'s login is the one new work starts on', claudeRouteLogin({ call: picks(work) }).login.name, 'work');
   t('with no subscriptions file, the caller\'s own login (CLAUDE_CONFIG_DIR) is read', claudeRouteLogin({ env: { CLAUDE_CONFIG_DIR: '/logins/own' }, call: picks(null) }).login.dir, '/logins/own');
-  t('a subscription no login here is signed in to has no login', claudeRouteLogin({ call: picks(null, 'not signed in') }).missing, 'not signed in');
+  t('a subscription no login here is signed in to has no login', claudeRouteLogin({ call: picks(null, 'not signed in'), other: () => null }).missing, 'not signed in');
+  t('DS-1993 AC1 the login is asked for as a call whose model is fixed', claudeRouteLogin({ call: ({ fixed }) => picks(work, fixed ? null : 'model not fixed')(), other: () => null }).login?.name, 'work');
   const now = Date.now(), SOON = Math.round(now / 1000) + 3600;
   const usage = scratch('model-router-usage-');
   const line = (u) => `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: u, resetsAt: SOON }, seven_day: { utilization: 0.2, resetsAt: SOON } } } })}\n`;
@@ -193,8 +194,18 @@ t('readStanding: an endpoint route with no bench row is unpassed', readStanding(
   const arm = (a, model, x) => ({ arm: a, model, ran: ['t1', 't2'], accepted: 2, rejected: 0, failed: 0, gbp_per_task: 1, ...x });
   const rows = [{ at: '2026-12-02T00:00:00.000Z', report: '/bench/report.md', plans, baseline: 'opus', arms: [arm('opus', 'opus', { gbp_per_task: 2 }), arm('go-kimi', EP)] }];
   const ledger = (name, entry) => { const p = join(ep, name); writeFileSync(p, entry ? `${JSON.stringify({ id: 'r1', account: `opencode-go:${EP}`, model: EP, at: new Date(NOW).toISOString(), ended: new Date(NOW).toISOString(), ...entry })}\n` : ''); return p; };
-  const read = (l, settings = { cap: 50, reserve: 10 }) => readStanding({ provider: 'opencode-go', model: 'kimi-k3.1-pro' }, NOW, { rows, providers, ledger: l, settings });
-  t('readStanding: a passed endpoint with room in its allowance is ok', JSON.stringify(read(ledger('empty.jsonl'))), '{"allowance":"ok","bench":"passed"}');
+  const sub = { n: 1, tool: 'opencode-go', name: 'go', dir: join(ep, 'keys', 'go.key'), rule: 'unused' };
+  const read = (l, settings = { cap: 50, reserve: 10 }, snapshots = []) => readStanding({ provider: 'opencode-go', model: 'kimi-k3.1-pro' }, NOW, { rows, providers, ledger: l, settings, subs: [sub], snapshots });
+  const roomy = (snapshots) => { const s = read(ledger('empty.jsonl'), undefined, snapshots); return [s.allowance, s.bench, s.price.share, s.price.window, s.price.why].join(); };
+  t('readStanding: a passed endpoint with room in its allowance is ok, its price unknown with no reading', roomy([]), 'ok,passed,,,no_reading');
+  const at = (ms) => new Date(NOW + ms).toISOString(), DAY = 86_400_000;
+  const used = (five, week, month) => ({ five_hour: { used: five, resets_at: at(DAY / 8) }, seven_day: { used: week, resets_at: at(3 * DAY) }, monthly: { used: month, resets_at: at(15 * DAY) } });
+  const row = (windows, over = {}) => ({ v: 1, day: '2026-12-03', at: at(-60_000), read_at: at(-60_000), kind: 'opencode-go', name: 'go', windows, ...over });
+  t('DS-1993 AC3 readStanding: its price is its dearest recorded window\'s, the monthly one included', roomy([row(used(1, 1, 60))]), 'ok,passed,1,monthly,');
+  t('DS-1993 AC3 ... and nothing while every window will end well under its line', roomy([row(used(1, 1, 2))]).split(',')[2], '0'); // cut-ok: a list
+  t('DS-1993 AC3 ... unknown with a window unread, a reading too old or another subscription\'s alone',
+    [roomy([row({ ...used(1, 1, 2), monthly: { used: null, resets_at: null, why: 'x' } })]), roomy([row(used(1, 1, 2), { read_at: at(-DAY / 4) })]), roomy([row(used(1, 1, 2), { name: 'other' })])].join(' '),
+    'ok,passed,,,window_unread ok,passed,,,reading_too_old ok,passed,,,no_reading');
   t('readStanding: a spent allowance is exhausted', read(ledger('spent.jsonl', { allowance: 0.3 }), { cap: 0.4, reserve: 10 }).allowance, 'exhausted');
   t('readStanding: an allowance that cannot be read (a run with none recorded) is unusable, never exhausted', read(ledger('unknown.jsonl', { why: 'no usage in the response' })).allowance, 'unusable');
 }

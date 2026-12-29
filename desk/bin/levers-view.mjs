@@ -48,7 +48,7 @@ import { recordBroken } from './levers-refresh.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
-import { REVIEW_LEVER, TRIAGE_LEVER, armStops, codingWhy, harmHeld, laneStop, leverStatesIn, lightGate, pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
+import { ASKED_RUNNING, REVIEW_LEVER, TRIAGE_LEVER, armStops, codingWhy, harmHeld, laneStop, leverStatesIn, lightGate, pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
@@ -583,11 +583,11 @@ const STEP_ERROR = /^(.+?) exited (\d+)(?::|$)/;
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
   // An item on an ended pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key. A
-  // breach held for want of a bound, or a hold for harm, is asked while its trial runs, which `levers decide`
-  // refuses: no choices.
+  // breach held for want of a bound, a hold for harm, or an audited P0 is asked while its trial runs, which
+  // `levers decide` refuses: no choices.
   if (e.pair != null) {
     return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
-      choices: ['revert_held_no_bound', 'held_for_harm'].includes(e.reason_code) ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+      choices: ASKED_RUNNING.includes(e.reason_code) ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
   }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};

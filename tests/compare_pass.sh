@@ -103,7 +103,7 @@ run(){ echo "compare_pass: $2 on the $1${3:+ $3}" >&2
 # minutes, a lock waited for a few seconds) can fall differently on the two trees, which the second
 # replay of a suite that differed settles. A cap is not the default: the suites spend much of their time
 # waiting, so on main's 4-CPU shard a cap of 8 ran the whole replay past the job's 40 minutes, where
-# no cap takes about 28.
+# no cap takes about 28. compare_pass_full.sh, each of whose parts has a shard to itself, sets one.
 maxjobs=${PASS_CMP_JOBS:-}
 case "$maxjobs" in ''|*[!0-9]*|0) maxjobs=100000 ;; esac
 # Stopped, it ends each suite it started and everything under it before the scratch dir goes: a

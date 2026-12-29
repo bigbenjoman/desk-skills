@@ -5,6 +5,7 @@
 import { psRows } from '../desk/bin/desk-env.mjs';
 import { ledgerStarts } from '../desk/bin/leases.mjs';
 import { usageLocks } from '../desk/bin/prose-facts.mjs';
+import { readSkips } from '../desk/bin/test-skips.mjs';
 import { scratch } from './scratch.mjs';
 import {
   spawn,
@@ -575,6 +576,19 @@ try {
         [existsSync(a.mark), lightFiles(env).length > 0, r.status], [true, true, 75]);
       a.release(); await a.done;
     }
+    // A store that turns unreadable while a worker's run waits for its token: the run goes on to the light slot.
+    {
+      const env = caseEnv({ leases: fresh('l'), locks: fresh('k'), profile: rows('off', '1', '1') });
+      const h = await hold(env, ['light']);
+      const c = spawn('bash', [script, 'light', '--', 'true'], { cwd: root, env: { ...env, DESK_EXIT_KEY: 'DS-1' }, stdio: ['ignore', 'ignore', 'pipe'] });
+      let err = '', code = null; c.stderr.on('data', (d) => { err += d; }); c.on('exit', (x) => { code = x; });
+      await until(() => err.includes('waits for a job token'));
+      // Written until the run ends, as a try under way can write the store back.
+      await until(() => { if (code == null) writeFileSync(join(env.DESK_LEASE_DIR, 'leases.json'), 'not json'); return code != null; }, 30_000);
+      t('DS-2078 a run whose wait for a job token the broker failed, which then runs in the light slot, is logged as run and not as given up',
+        [code, err.includes('runs without a job token'), readSkips(env.DESK_LEASE_DIR).map((x) => [x.kind, x.ticket])], [0, true, [['ran', 'DS-1']]]);
+      h.release(); await h.done;
+    }
     // AC3: job tokens off: a light run takes the light slot for the whole run, as before.
     {
       const env = caseEnv({ leases: fresh('l'), locks: fresh('k'), profile: rows('off', '1', '4', 'off') });
@@ -661,6 +675,8 @@ try {
       t('DS-1149 a run whose pool has room runs at once', free.status, 0);
       const bounded = wl(e.worker, ['test', '--timeout', '1', '--', 'true']);
       t('DS-1149 a run bounded by --timeout (the pre-push hook) gives up as before, not for a resume', bounded.status, 75);
+      t('DS-2078 AC1 the run that gave up is logged for the phase gates, and the one that exits 76 to be resumed is not',
+        readSkips(e.leases).map((x) => [x.kind, x.cls, x.repo, x.ticket]), [['ran', 'light', 'acme__web', 'DS-1'], ['gave-up', 'test', 'acme__web', 'DS-1']]);
       h.release(); await h.done;
       t('DS-1149 a run outside a worker, or of another class, reads off',
         [modeOf(e.holder), modeOf(e.worker, 'browser'), modeOf({ ...e.worker, DESK_EXIT_KEY: '' })], ['off', 'off', 'off']);

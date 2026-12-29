@@ -68,6 +68,25 @@ as `file:line`, never a sample: search the reviewed tree for the thing itself (`
 and say in the gap how you searched. A sample leaves the next round to find the rest, and each fix
 try is spent finding sites rather than closing them.
 
+**Such a gap's places are also listed apart from its text**, unless `desk-env get gap-places` (config
+§3b "Review: gap place lists") prints `off`: then leave the list out. Bea adds two lines to that
+gap's block, `search:` (the one search that found them, on one line) and `places:` (every place, one
+`file:line` each), and the gap's own text stays as above. The reviewer (not Bea) puts them in the
+results file's `places` list, under the criterion's label as the posted gap names it:
+
+```json
+"places": [ { "gap": "AC2", "search": "git grep -n 'readRow(' <TIP> -- desk/bin", "places": ["desk/bin/pass.mjs:88", "desk/bin/gate.mjs:41"] } ]
+```
+
+verdict.mjs refuses an entry with no search or no place, or a criterion listed twice, and prints
+`<!-- desk-review:places v=1 gaps=<n> items=<json> -->` as the last opening line. The list changes no
+count, and the pass matches, routes and accepts the gap as it would without it: it only quotes the
+search and every place in the fix worker's brief (`desk/bin/fix-tries.mjs` `gapLists`).
+
+**The list is where a fix starts, never the limit of what a review may raise.** On every later round
+Bea measures the whole criterion again at `<TIP>`, with a search of her own: places outside the last
+round's list included, and a place the worker says does not apply judged, not taken on its word.
+
 **Settled calls amend the criteria.** Bea's prompt carries, beside the ticket, every call already
 taken on it: each line of the PR body's `### Decisions taken` section (`desk-pr`), and each entry of
 the triage record's `decided` list (`$DESK_STATE/triage/<KEY>.json`, where one exists). She measures

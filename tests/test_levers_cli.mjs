@@ -180,14 +180,32 @@ t('undo back to adopted: a ticket pinned on before the call still counts toward 
   writeFileSync(logFile(AA), raw(AA).split('\n').filter((l) => l && JSON.parse(l).kind !== 'pair' && !JSON.parse(l).decision_id).map((l) => `${l}\n`).join(''));
   t('a fresh kept pair is on trial', pair().state, 'trial');
   levers('decide', 'ai-agents', 'codex', 'off');
-  writeFileSync(auditFile(AA), `${JSON.stringify({ v: 1, at: at(0), repo: AA, ticket: 'AA-9', pr: 9, merge_commit: 'a'.repeat(40), lever: 'codex', arm: 'on', trial_id: p0.id, p0: 1, p1: 0, p2: 0 })}\n`);
+  // Audits of trial `id`: each [ticket, arm, P0s].
+  const audited = (id, list) => writeFileSync(auditFile(AA), list.map(([ticket, arm, p0], i) => `${JSON.stringify({ v: 1, at: at(0), repo: AA, ticket, pr: i + 1, merge_commit: 'a'.repeat(40), lever: 'codex', arm, trial_id: id, p0, p1: 0, p2: 0 })}\n`).join(''));
+  const TWO_UP = [['AA-5', 'off', 0], ['AA-6', 'off', 0], ['AA-8', 'on', 1], ['AA-9', 'on', 1]];
+  audited(p0.id, TWO_UP);
   const rP = levers('undo', 'ai-agents', 'codex');
   t('undo back to a pair with a P0 recorded while it was off: the pair trial is reverted in the same call, and it says so', [rP.status, pair().id, pair().state, / so that trial is reverted now\.$/.test(rP.stdout.trim())], [0, p0.id, 'reverted', true]);
+
+  // One P0 recorded while the lever was off, under the margin: the undo restores the trial at its first
+  // share, with one item naming the bug, and a second undo of a later call adds nothing for the same P0.
+  reset(AA);
+  const tid = `${AA}/codex/initial`;
+  levers('decide', 'ai-agents', 'codex', 'off');
+  audited(tid, [['AA-5', 'off', 0], ['AA-8', 'on', 1]]);
+  const rH = levers('undo', 'ai-agents', 'codex');
+  const held = () => events(AA).filter((e) => e.reason_code === 'audit_p0_held');
+  t('DS-2067 AC5 undo back to a trial one P0 up: it is on trial at its first share, one item names the P0, and it says so',
+    [rH.status, leverStatesIn(events(AA)).codex.state, held().map((e) => [e.kind, e.to ?? null, e.ticket]), / so that trial is at its smallest share now\.$/.test(rH.stdout.trim())],
+    [0, 'trial', [['ramp', 0.1, 'AA-8'], ['needs_you', null, 'AA-8']], true]);
+  levers('decide', 'ai-agents', 'codex', 'off');
+  levers('undo', 'ai-agents', 'codex');
+  t('DS-2067 AC5 undone again, the item is listed once more and no second one is raised', [held().filter((e) => e.kind === 'ramp').length, held().filter((e) => e.kind === 'needs_you' && !e.relisted_from).length, buildView({ root: autopilotRoot(), configRoot: CONFIG }).panels.waiting.items.filter((x) => x.lever === 'codex' && x.reason_code === 'audit_p0_held').length], [1, 1, 1]);
 
   // The same for a lever on trial alone: the undo that restores its trial trips it in the same write.
   reset(AA);
   levers('decide', 'ai-agents', 'codex', 'off');
-  writeFileSync(auditFile(AA), `${JSON.stringify({ v: 1, at: at(0), repo: AA, ticket: 'AA-8', pr: 8, merge_commit: 'b'.repeat(40), lever: 'codex', arm: 'on', trial_id: `${AA}/codex/initial`, p0: 1, p1: 0, p2: 0 })}\n`);
+  audited(tid, TWO_UP);
   const rT = levers('undo', 'ai-agents', 'codex');
   const tripped = events(AA).filter((e) => e.kind === 'trip');
   t('undo back to a trial with a P0 recorded while it was off: the trial is tripped in the same call, and the trip is logged', [rT.status, leverStatesIn(events(AA)).codex.state, tripped.map((e) => [e.from, e.to, e.trip]), decisions(AA).some((d) => d.lever_event != null && d.lever_event === tripped[0]?.id)], [0, 'reverted', [['trial', 'reverted', 'audit-p0']], true]);

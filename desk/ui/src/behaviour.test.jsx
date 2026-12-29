@@ -333,7 +333,7 @@ describe('Settings · Behaviour', () => {
     pick('Changed');
     expect(rows().sort()).toEqual(['fix-try-wake', 'job-tokens', 'slot-candidates']);
     pick('On');
-    expect(rows().sort()).toEqual(['cloud-auto-mode', 'conflict-carry', 'fix-shared-cause', 'fix-try-wake', 'job-tokens', 'shadow-review', 'slot-candidates']);
+    expect(rows().sort()).toEqual(['cloud-auto-mode', 'conflict-carry', 'fix-shared-cause', 'fix-try-wake', 'gap-places', 'job-tokens', 'shadow-review', 'slot-candidates']);
     pick('Off');
     expect(rows()).toContain('slot-candidates');
     expect(rows()).not.toContain('job-tokens');

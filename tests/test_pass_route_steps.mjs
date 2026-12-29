@@ -1,6 +1,7 @@
 // suite: pass phase: steps routed to another person (pass/route-steps.mjs decideRouteSteps)
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
+import { routedGaps } from '../desk/bin/pass/route-gaps-run.mjs';
 import { decideRouteSteps } from '../desk/bin/pass/route-steps.mjs';
 import { routedOpen, HELD_PREFIX } from '../desk/bin/batch-state.mjs';
 import { shownState } from '../desk/bin/desk-q.mjs';
@@ -273,6 +274,38 @@ const gapSnap = (tk, more = {}) => snap(byKey(tk), { gapHeld: new Set([tk.key]),
   t('a route spent on an earlier review leaves new gaps routable', types(drive(gapSnap(spent), { gaps: { gaps: [DESIGN_GAP] } })).includes('route'), true);
   const left = onPr('SV-26', { gap_step: { pr: 77, routed: { ...ROUTED_GAP, answered: PASS_AT } } });
   t('one answered but not sent is not routed again', j(drive(gapSnap(left), { gaps: { gaps: [DESIGN_GAP] } })), '[]');
+}
+
+// ---- the gaps read off the PR, and the answer sent as the gaps call (pass/route-gaps-run.mjs routedGaps) ----
+{
+  const SHA = 'a'.repeat(40);
+  const PLACES = { gap: 'AC2', search: "git grep -n 'columns' -- src", places: ['src/a.tsx:4', 'src/b.tsx:9'] };
+  const body = `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${SHA} p0=0 p1=0 p2=0 deferred=0 gaps=1 unrefuted=0 partial=0 vendor=codex round=1 -->\n<!-- desk-review:places v=1 gaps=1 items=${j([PLACES])} -->\n\n### Requirement gaps\n- ${DESIGN_GAP}\n`;
+  const run = ({ view = () => ({ headRefOid: SHA, reviews: [{ author: { login: 'me' }, body }] }), gapPlaces = 'on', requeue = { ok: true, out: '' }, tk = onPr('SV-31'), gates, carryOf = () => () => false } = {}) => {
+    const wrote = [];
+    const g = routedGaps({ ticket: () => tk, logins: 'me', view, gapPlaces, gates, carryOf, at: PASS_AT, qTry: (a) => { wrote.push(a); return { ok: true, out: '' }; }, qRun: (a) => { wrote.push(a); return requeue; } });
+    return { g, wrote, sent: (answer) => { g.fix('SV-31', answer); return JSON.parse(wrote[0][2].slice('fix='.length)); } };
+  };
+  const unread = () => { throw new Error('gh pr view 77\nHTTP 502'); };
+  t('the routable gaps are read off desk\'s review at the head', j(run().g.gaps('SV-31')), j({ gaps: [DESIGN_GAP] }));
+  t('and one that cannot be read gives why', j(run({ view: unread }).g.gaps('SV-31')), j({ why: 'HTTP 502' }));
+  const f = run().sent('Joni Park (Designer) answered on the ticket: Two columns.');
+  t('DS-2056 AC2 the answer goes to a worker as the gaps call, with the gap, its search and every place', j([f.kind, f.pr, f.at, f.answer.endsWith('Two columns.'), f.gap_lists]), j(['gaps', 77, PASS_AT, true, [{ gap: 'AC2', texts: [DESIGN_GAP], search: PLACES.search, places: PLACES.places }]]));
+  const MERGED = 'b'.repeat(40);
+  const moved = { view: () => ({ headRefOid: MERGED, reviews: [{ author: { login: 'me' }, body }] }) };
+  t('DS-2056 AC2 so it does once a base merge moved the head the review still holds at', j(run({ ...moved, carryOf: (tk, head) => (sha) => tk.key === 'SV-31' && head === MERGED && sha === SHA }).sent('Two columns.').gap_lists), j(f.gap_lists));
+  t('DS-2056 AC3 where it no longer holds, the gaps are marked unread', j(run(moved).sent('Two columns.').gap_lists), j([{ unread: true }]));
+  const session = { view: () => ({ headRefOid: SHA, reviews: [{ author: { login: 'session' }, body }] }) };
+  t('DS-2056 AC2 and on a cloud ticket whose session posted the review', j(run({ ...session, tk: onPr('SV-31', { location: 'cloud', cloud: { pr: 77, opener: 'session' } }) }).sent('Two columns.').gap_lists), j(f.gap_lists));
+  // A ready PR whose red gate counts another account's review, desk's own there clean.
+  const counted = { gates: { required: ['gate'], advisory: [], stateChecks: [{ name: 'gate', kind: 'approval' }], reviewers: null },
+    tk: onPr('SV-31', { pr_status: { pr: 77, state: 'OPEN', isDraft: false, head: SHA, checks: [{ name: 'gate', status: 'completed', conclusion: 'failure', runId: '9', errors: ['1 open requirement gap(s).'] }] } }),
+    view: () => ({ headRefOid: SHA, reviews: [{ author: { login: 'me' }, body: body.replace('gaps=1 unr', 'gaps=0 unr').replace(/<!-- desk-review:places[^]*/, '') }, { author: { login: 'agent-pullbot' }, body }] }) };
+  t('DS-2056 AC2 and for another account\'s review a red gate counts', j(run(counted).sent('Two columns.').gap_lists), j(f.gap_lists));
+  t('DS-2056 AC3 a review it cannot read still sends the answer, the gaps marked unread', j(run({ view: unread }).sent('Two columns.').gap_lists), j([{ unread: true }]));
+  t('DS-2056 AC7 with the row off the call names no places', 'gap_lists' in run({ gapPlaces: 'off' }).sent('Two columns.'), false);
+  const refused = run({ requeue: { ok: false, out: 'refused' } });
+  t('a refused requeue takes the fix back', j([refused.g.fix('SV-31', 'x').ok, refused.wrote.at(-1)]), j([false, ['set', 'SV-31', 'fix=null']]));
 }
 
 // ---- which gaps are routable (fix-tries.mjs routableGaps) ----
