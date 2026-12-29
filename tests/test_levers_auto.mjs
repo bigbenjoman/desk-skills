@@ -416,6 +416,21 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   append('q3h', { kind: 'needs_you', lever: 'codex', actor: 'trip', reason_code: 'trip_held', reason: 'held', ticket: `H-${k3h}`, trip: 'post-merge-revert', from_id: leverStatesIn(read('q3h').events).codex.id, evidence_file: '/x/post-merge.jsonl', evidence_line: 1, at: NOW.toISOString() });
   Array.from({ length: 50 }, (_, j) => assignPin(`H2-${j}`, { slug: 'q3h', size: 'S', random: r3h, now: NOW, inFlight: IDLE, merged: MERGED, values: LOCAL }));
   t('DS-1327 a held trip in its first 15 tickets: no ramp event while it waits', [n3h, read('q3h', { kinds: ['ramp'] }).events.length], [15, 0]);
+  // An audited P0 short of turning the lever off puts the trial back at its first share, and the
+  // ramp counts its 15 tickets from there: the 15 it already had do not raise it.
+  only('q3p', 'codex');
+  const r3p = seededRandom(2);
+  let n3p = 0;
+  let k3p = 0;
+  const admitP = () => assignPin(`P-${++k3p}`, { slug: 'q3p', size: 'S', random: r3p, now: NOW, inFlight: IDLE, merged: MERGED, values: LOCAL }).pin;
+  while (n3p < 15 && k3p < 2000) if (admitP().set.includes('codex')) n3p++;
+  append('q3p', { kind: 'ramp', lever: 'codex', actor: 'audit', reason_code: 'audit_p0_held', reason: 'a P0', from: 0.1, to: 0.1, trial_id: 'q3p/codex/initial', ticket: `P-${k3p}`, at: NOW.toISOString() });
+  let m3p = 0;
+  while (m3p < 15 && k3p < 4000) if (admitP().set.includes('codex')) m3p++;
+  const stepsP = () => read('q3p', { kinds: ['ramp'] }).events.filter((e) => e.reason_code === 'ramp_clean').map((e) => [e.from, e.to]);
+  const heldP = stepsP().length;
+  admitP();
+  t('DS-2067 AC1 after an audited P0 the trial takes 15 more clean tickets to step', [m3p, heldP, stepsP()], [15, 0, [[0.1, 0.25]]]);
   // A pair trial's breach held for want of an upper bound is asked while the trial runs; an end no longer counting, once it has ended.
   const { pairAsked } = await import('../desk/bin/levers-auto.mjs');
   const heldAsk = { trial_id: 'p/1', reason_code: 'revert_held_no_bound' };
