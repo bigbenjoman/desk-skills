@@ -77,7 +77,9 @@ reached for a real Windows program on WSL (it is not started, as under `run.sh`)
 directory and prints that directory and the `compare_pass.mjs diff` command that lists them again,
 in seconds and without replaying a suite. Both trees and every suite run side by side, as each pass
 suite gives its stand-in workers session ids of its own (`SID_SUFFIX` in `tests/pass_setup.sh`);
-`PASS_CMP_SERIAL=1`, or a base whose suites predate those ids, runs them one after the other. A base given as a
+`PASS_CMP_SERIAL=1`, or a base whose suites predate those ids, runs them one after the other.
+`PASS_CMP_JOBS=<n>` caps how many run at once. Desk's own `compare-pass` and `replay` host actions,
+which run beside workers, use a third of the computer's CPUs (at least 2) unless it is set. A base given as a
 commit is replayed once: its recording is cached under `${XDG_CACHE_HOME:-~/.cache}/desk-skills/compare-pass`
 (the 5 most recently used), keyed by the commit, the node, git and bash versions, the suites and
 `compare_pass.sh`, `compare_pass.mjs`, `suite_env.sh`, `lib/automount_path.sh` and the usage probe the recorder holds probe stamps
