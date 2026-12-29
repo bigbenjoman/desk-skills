@@ -267,7 +267,7 @@ const ROUTE_TABLE = {
   conversations: [[], [id]],
   models: [[], [oneOf('efforts', 'local', 'compare', 'routing', 'performance', 'sources')]],
   // Settings' sections (desk/ui/src/settings.jsx sectionOf).
-  settings: [[], [oneOf('app', 'subscriptions', 'install')], [oneOf('repos'), id]],
+  settings: [[], [oneOf('app', 'behaviour', 'subscriptions', 'install')], [oneOf('repos'), id]],
 };
 // desk://<route> -> the route it opens.
 export function deepLinkRoute(url) {

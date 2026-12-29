@@ -11,7 +11,7 @@ import { readText } from './models-catalogue.js';
 import { BTN, CELL, chosen, GROUP, Notice, Placeholder, Sub, Table, Tag, Th } from './models-parts.jsx';
 import { ticketPath, workerPath } from './routes.js';
 import { eventText, graphText, holdText, lastPass, passedOver, pickText, poolsOf, shadowsOf, stageText, standing, stateOf, stopped, taskPick, TASKS, taskText, ticketsOf } from './routing.js';
-import { DETAILS, Executed, NotAStart, Recommended, Route, Stages, Stopped } from './routing-stages.jsx';
+import { DETAILS, Executed, NotAStart, Recommended, Route, Silent, Stages, Stopped } from './routing-stages.jsx';
 import { plural, short } from './words.js';
 
 // The shadow picks listed, newest first.
@@ -174,6 +174,7 @@ export function Routing({ snapshot, page: { policy, shadow, stages, urls }, now,
       <Standing s={standing(snapshot, now)} />
       {pools.length > 0 && <ul aria-label="Subscriptions" className="m-0 mb-6 grid list-none items-start grid-cols-[repeat(auto-fit,minmax(250px,1fr))] gap-3.5 p-0">{pools.map((p) => <Pool key={p.id} p={p} />)}</ul>}
       <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5 gap-y-1"><h2 className={H2}>Task decisions</h2><span data-policy="" className="text-[13px] text-muted-fg">{policyText(policy, on)} · paid overflow off</span></div>
+      <Silent repos={(stages?.body ?? shadow?.body)?.silent} />
       <Decisions tickets={tickets} graph={graphText(snapshot)} picked={picked} on={on} />
       <p className="mt-3 mb-0 text-xs leading-[17px] text-muted-fg">A recommendation that names a ticket is the shadow router’s own; the others are the policy’s proposed rules. None of them starts a worker.</p>
       <Waiting tickets={tickets} now={now} go={go} />

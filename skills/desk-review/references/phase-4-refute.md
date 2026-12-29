@@ -95,6 +95,10 @@ refutation; the other is recorded as `DUPLICATE` of it (Phase 7). Requirement ga
 phase (Phase 5 owns them), and neither does a `PREMISE`: it is a claim nobody could prove, so a
 refuter reading the same code has nothing to add.
 
+**Where a reviewer ran on both models (Phase 3's `both:`), mark every finding its two runs share as a
+`DUPLICATE`**: a P0 or P1 left on the `-opus` run alone is read as a bug Sonnet missed, and one ends the
+trial. Never mark two that differ to save it.
+
 **Existing bot comments** (interactive, on a PR): tag any surviving finding an automated reviewer
 already raised, so the report shows what is new. `references/gotchas.md#bot-comments` has the call;
 it is the `pulls/<n>/comments` endpoint, overlap is **positional** (same path, line inside the bot's

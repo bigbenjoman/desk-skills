@@ -372,11 +372,11 @@ function readTranscript(file, worktrees) {
 // their transcripts, by minute and model, each at its minute's middle: headless for a `claude -p`
 // session, interactive for an interactive one, a subagent's its session's. The usage probe's, tiny and
 // on a model no calibration weighs, are left out. A transcript is read again only once its size or time
-// has changed since `cache` ({ files: { <path>: { mtimeMs, size, session, caller, buckets } } }, updated
-// in place); new reads stop once `budgetMs` has passed, the rest `pending` for the next build.
+// has changed since `memo` (log-fingerprints.mjs logMemo, by path, which the caller saves) kept it; new
+// reads stop once `budgetMs` has passed, the rest `pending` for the next build.
 //   -> { requests: [{ at, account, mode, model, tokens }], files, pending }
-export function localRequests({ logins, from, worktrees = [], cache = { files: {} }, budgetMs = 30_000, clock = Date.now }) {
-  const start = clock(), keep = {}, out = [];
+export function localRequests({ logins, from, worktrees = [], memo, budgetMs = 30_000 }) {
+  const start = Date.now(), out = [];
   let files = 0, pending = 0;
   for (const l of logins) {
     const mine = transcripts(join(l.dir, 'projects')).flatMap((f) => { try { const s = statSync(f); return s.mtimeMs >= from ? [{ f, s }] : []; } catch { return []; } })
@@ -384,12 +384,12 @@ export function localRequests({ logins, from, worktrees = [], cache = { files: {
     const read = [];
     for (const { f, s } of mine) {
       files += 1;
-      let e = cache.files?.[f];
-      if (!e || e.mtimeMs !== s.mtimeMs || e.size !== s.size) {
-        if (clock() - start > budgetMs) { pending += 1; continue; }
-        try { e = { mtimeMs: s.mtimeMs, size: s.size, ...readTranscript(f, worktrees) }; } catch { continue; }
+      const sig = `${s.size}:${s.mtimeMs}`;
+      let e = memo.get(f, sig);
+      if (!e) {
+        if (Date.now() - start > budgetMs) { pending += 1; continue; }
+        try { e = memo.put(f, sig, readTranscript(f, worktrees)); } catch { continue; }
       }
-      keep[f] = e;
       read.push(e);
     }
     const callers = new Map(read.filter((e) => e.caller).map((e) => [e.session, e.caller]));
@@ -403,7 +403,6 @@ export function localRequests({ logins, from, worktrees = [], cache = { files: {
       }
     }
   }
-  cache.files = keep;
   return { requests: out, files, pending };
 }
 

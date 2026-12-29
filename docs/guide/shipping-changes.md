@@ -24,7 +24,8 @@ and limits, so a change must never quietly change how someone else's desk behave
   handoff thresholds and what desk-q's home shows. You turn it on in your own machine or repo config.
   Each such on/off setting has a row in the behaviour registry,
   [`desk/bin/behaviours.mjs`](../../desk/bin/behaviours.mjs): its name, one line on what it does and
-  why, the day it shipped, its default (`off`) and `isNew: true`. A repo row also goes in the config
+  why, its label and short description in the Desk app's Settings (and, for a machine row, its group
+  there), the day it shipped, its default (`off`) and `isNew: true`. A repo row also goes in the config
   schema, which takes its default from the registry; a machine row is set with `desk-env machine set`.
   An on/off setting left out of the registry fails the test suite. A row that ships off with
   `isNew: false` never reaches an early computer and never graduates, so the `behaviour change` check
@@ -41,7 +42,9 @@ and limits, so a change must never quietly change how someone else's desk behave
   `desk-q whats-new on <setting>`) sets one `on` in your machine profile, keeping the previous file as
   `.bak`. A repo setting set there holds for every repo whose config leaves it unset. In the tab, `o`
   switches the selected setting either way, and on a repo's row under a setting it sets that repo's
-  config (`desk-env repo set <repo> <setting>=on|off`).
+  config (`desk-env repo set <repo> <setting>=on|off`). The Desk app's Settings · Behaviour lists them
+  all too: a repo setting's switch changes every repo's config, or one repo's, and a machine setting's
+  this computer's machine profile.
 - **Proven settings graduate.** A new setting that has been on for 7 days on an early computer, with
   no issue labelled `serious` naming it in its body, is due to be on by default. Once a day the
   supervisor of any configured repo runs `graduation.mjs daily`: on an early computer it records which
@@ -51,7 +54,7 @@ and limits, so a change must never quietly change how someone else's desk behave
   that set the setting itself keeps its value.
 
 For example, a new `quiet-merges` setting ships as
-`{ name: 'quiet-merges', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: true, what: '…' }`
+`{ name: 'quiet-merges', where: 'repo', label: 'Quiet merges', short: '…', shipped: '2026-12-01', default: 'off', isNew: true, what: '…' }`
 with an on/off row in the config template. On an early computer, `desk-env get quiet-merges` reads
 `on`; on a stable one it reads as unset, which is off, until a repo sets it.
 

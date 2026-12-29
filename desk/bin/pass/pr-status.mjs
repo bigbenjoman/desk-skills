@@ -73,6 +73,7 @@
 //                                      unread, so with their merger unknown
 import { cutText } from '../cut-text.mjs';
 import { criteriaNamed } from '../decisions-change.mjs';
+import { sameRepo } from '../desk-env.mjs';
 import {
   finishedTries,
   personSending,
@@ -158,7 +159,6 @@ export function statusOfView(v, n, { handle = null, now = new Date(), cleanRow =
 
 // Who a merge no merge-log line names was made by: GitHub, under auto-merge, as no desk process made it.
 const GITHUB_AUTOMERGE = 'github-automerge';
-const sameRepo = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 // Whether ticket t's PR #n is this repo's: a status kept from needs-you's elsewhereDone names another
 // repo's PR of the same number, whose merge-log lines are not this ticket's.
 const ownRepoPr = (s, t, n) => !(t.pr_status?.pr === n && t.pr_status.url && s.repo)
