@@ -94,6 +94,7 @@ import {
   VERDICT_CHECK,
   absentReviewGates,
   captureTry,
+  markerItems,
   openFindings,
   prInConflict,
   relistFix,
@@ -327,16 +328,11 @@ export function restsOn(body) {
 // The criteria a desk-review leaves for after the merge, as verdict.mjs records them on a
 // line of their own after the accepted line: { gap, needs, step } each, which verdict.mjs checked
 // before posting. [] when the body records none, or not in that form.
-const POST_MERGE = /^<!-- desk-review:post-merge v=1 gaps=(\d+) items=(\[.*\]) -->$/m;
 const oneLine = (s) => typeof s === 'string' && !!s.trim() && !/[\r\n]/.test(s);
 export function postMergeIn(body) {
-  const m = POST_MERGE.exec(String(body ?? ''));
-  if (!m) return [];
-  try {
-    const items = JSON.parse(m[2]);
-    const ok = Array.isArray(items) && items.length === Number(m[1]) && items.every((p) => oneLine(p?.gap) && oneLine(p.needs) && oneLine(p.step));
-    return ok ? items.map((p) => ({ gap: p.gap.trim(), needs: p.needs.trim(), step: p.step.trim() })) : [];
-  } catch { return []; }
+  const { count, items } = markerItems('post-merge', 'gaps', body) ?? { count: 0, items: [] };
+  const ok = items.length === count && items.every((p) => oneLine(p?.gap) && oneLine(p.needs) && oneLine(p.step));
+  return ok ? items.map((p) => ({ gap: p.gap.trim(), needs: p.needs.trim(), step: p.step.trim() })) : [];
 }
 // Those criteria as the follow-on steps a merged ticket keeps for the person (pass.mjs follow_on,
 // needs-you followItems): no §3 row runs them, since nothing of desk's checks a live system. What a
