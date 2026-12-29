@@ -2083,7 +2083,7 @@ t('DS-413 AC2 a code-owner hold another person owns names that owner\'s approval
   const w = N.collect({ word: 'unseated' }).named, m = N.collect({ word: 'unseatedmerges' }).named;
   const verdict = (r) => prVerdictJson(r, 'S-1', r.q.tickets['S-1'].pr_status).text;
   t('the desk app does not call it ready to merge', `${verdict(w)} | ${verdict(m)}`, '1 check passed, review its head with Codex, then merge it. | 1 check passed, held until Codex has read its head.');
-  t('nor does the unblock map ask for its merge', JSON.stringify([...['S-1', 'S-3'].map((k) => prAsk('#7', w.q.tickets[k], prWhy(w, w.q.tickets[k])).act), prAsk('#7', w.q.tickets['S-2'], prWhy(w, w.q.tickets['S-2'])).action.includes('no Codex seat'), prWaits(m, m.q.tickets['S-1'], '#171')]),
+  t('nor does the unblock map ask for its merge', JSON.stringify([...['S-1', 'S-3'].map((k) => prAsk('#7', w.q.tickets[k], prWhy(w, w.q.tickets[k]), w.slug).act), prAsk('#7', w.q.tickets['S-2'], prWhy(w, w.q.tickets['S-2']), w.slug).action.includes('no Codex seat'), prWaits(m, m.q.tickets['S-1'], '#171')]),
     JSON.stringify(['review', 'review', true, { by: 'desk', action: 'clear #171 (a review with a Codex seat)' }]));
 }
 
@@ -2754,6 +2754,7 @@ writeFileSync(nuTemplates, JSON.stringify({ at: minsAgo(5), installed: null, ref
 ] }));
 const nuT = nu().filter((i) => i.kind === 'templates');
 t('DS-389 AC7 one item for the repo, naming the behind file and the PR desk-update opens', `${nuT.length} ${nuT[0]?.t.key} ${nuT[0]?.need.startsWith("nu's committed scripts/desk/pre-push.sh is behind desk's template")} ${/opens one PR, off main, that applies the template's changes and keeps this repo's own edits/.test(nuT[0]?.need)}`, '1 templates true true');
+t('DS-2107 AC2 and how to merge that PR', nuT[0]?.need.includes('Merge it, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge --repo '), true);
 t('DS-389 AC7 it has waited since the copy was first found behind', Math.round((NOW - nuT[0]?.since) / 60000), 50);
 // done checks again, here with no committed copy left behind (the fixture repo has none): off the list.
 const tDone = N.record({ word: 'nu', ticket: 'templates', action: 'done' });
@@ -3709,7 +3710,7 @@ if (PART === 2) {
   const nu = N.collect({ word: 'nu685' }).items;
   t('DS-685 AC2 one item for a step holding one ticket\'s build and another\'s merge', nu.map((i) => `${i.t.key} ${i.kind}`).join(), 'step:OPS-7 step');
   t('DS-685 AC2 it names one ticket waiting to start and the other waiting to merge', nu[0]?.need,
-    'OPS-7 ("Record the webhook payload") is a step only you can take, and one ticket waits to start on it: H-1, and one waits to merge on it: PR #91 (H-2). Do it and move OPS-7 to Done in Jira; the next pass that reads it lifts the hold, and H-1 can start, and you merge them on GitHub');
+    'OPS-7 ("Record the webhook payload") is a step only you can take, and one ticket waits to start on it: H-1, and one waits to merge on it: PR #91 (H-2). Do it and move OPS-7 to Done in Jira; the next pass that reads it lifts the hold, and H-1 can start, and you merge them, each pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge --repo acme/nu685 && gh pr merge <n> --repo acme/nu685 --match-head-commit <sha>)');
   t('DS-685 AC2 its put-off inputs name both tickets waiting on it', nu[0]?.waiting.join(), 'H-1,H-2');
   // Held behind the step and behind a blocker that needs its own action, the ticket keeps its own item
   // for that blocker; released from the step by hand (held_outside left behind) and held again, the
@@ -5821,10 +5822,11 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const a = split('assigned1861');
   t('DS-1861 AC2 a step on a ticket assigned to someone else is not the person\'s; theirs, no one\'s and one unread are', `${a.mine} | ${a.fyi}`, 'S-7,step:OPS-2,step:OPS-3,step:OPS-4,step:OPS-5 | S-6,step:OPS-1,step:OPS-8');
   t('DS-1861 AC2 and it is not counted as theirs', `${a.shown} ${a.theirs}`, '5 S-6,step:OPS-1,step:OPS-8');
+  const pinned = 'each pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge --repo acme/assigned1861 && gh pr merge <n> --repo acme/assigned1861 --match-head-commit <sha>)';
   t('DS-1861 AC2 the step names its assignee as its owner', `${a.of('step:OPS-1')?.owner} | ${a.of('step:OPS-1')?.need}`,
-    'Chris Anthony | OPS-1 ("Add the agent to the help desk") is a step only Chris Anthony can take, and one ticket waits to merge on it: PR #211 (S-1). Once they do it and move OPS-1 to Done in Jira, the next pass that reads it lifts the hold, and you merge them on GitHub. This is Chris Anthony\'s step, not yours: its ticket is assigned to them in Jira.');
+    `Chris Anthony | OPS-1 ("Add the agent to the help desk") is a step only Chris Anthony can take, and one ticket waits to merge on it: PR #211 (S-1). Once they do it and move OPS-1 to Done in Jira, the next pass that reads it lifts the hold, and you merge them, ${pinned}. This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira.`);
   t('DS-1861 AC2 a ticket of theirs in no batch is not offered to the person to admit', a.of('step:OPS-8')?.need,
-    'OPS-8 ("Add the agent to the help desk") is in no batch, so desk does not build it, and one ticket waits to merge on it: PR #218 (S-8). Once Chris Anthony has it Done in Jira, the next pass lifts the hold, and you merge them on GitHub. This is Chris Anthony\'s step, not yours: its ticket is assigned to them in Jira.');
+    `OPS-8 ("Add the agent to the help desk") is in no batch, so desk does not build it, and one ticket waits to merge on it: PR #218 (S-8). Once Chris Anthony has it Done in Jira, the next pass lifts the hold, and you merge them, ${pinned}. This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira.`);
   // Each row's text whole: with no merge driver running it says so first (DS-1797), which the drawn cell has room for and little more.
   const r2 = world('assigned1861'), rows2 = r2.prs.map((x) => rowText(r2, x)).join('\n');
   t('DS-1861 AC2 desk-q\'s rows for the PRs behind each name them too', ['OPS-1', 'OPS-8'].filter((k) => rows2.includes(`waits on Chris Anthony's step ${k}`)).join(), 'OPS-1,OPS-8');

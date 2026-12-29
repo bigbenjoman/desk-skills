@@ -46,6 +46,7 @@ import { CLASSES, WAITING_CLASSES } from './failure-class.mjs';
 import { isHeld, sleepSync, writeJsonAtomic } from './dir-lock.mjs';
 import { logMemo } from './log-fingerprints.mjs';
 import { gitAnswer } from './git-answers.mjs';
+import { mergeCommand } from './gate.mjs';
 import { openPrFrom } from './gh-confirm.mjs';
 import { tryBorrowLock } from './borrow.mjs';
 import { addAsk } from './asks.mjs';
@@ -351,11 +352,13 @@ export function openRevertPr({ src, dir, tripped, merges, title, body }) {
   }
 }
 
+// The GitHub repo (owner/name) the checkout `src` is a clone of, or null.
+const originOf = (src) => E.ownerRepoFromUrl(run('git', ['-C', src, 'config', '--get', 'remote.origin.url']).out);
 // The needs-you state folder for the desk-skills repo the checkout `src` is a clone of, else `fallback`:
 // by default the standing batch's of the repo this runs in, or null outside one.
 const ownState = () => { try { return E.batchPaths(E.repoSlug()).state; } catch { return null; } };
 export function fyiState(src, fallback = ownState()) {
-  const ownerRepo = E.ownerRepoFromUrl(run('git', ['-C', src, 'config', '--get', 'remote.origin.url']).out);
+  const ownerRepo = originOf(src);
   return ownerRepo ? E.batchPaths(E.slugOf(ownerRepo)).state : fallback;
 }
 
@@ -407,10 +410,12 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, sample
     }
   }
 
+  // Nothing records whether Codex read the revert PR, so its merge is by the command that asks.
+  const pinnedTo = (n) => `, pinned to its head (${mergeCommand(n, originOf(src) ?? '<owner/name>')}),`;
   const title = `revert: roll back desk release ${short(tripped)}`;
   const body = [`The release watch rolled back desk release ${short(tripped)} to ${short(previous)}.`, '',
     `Metric: ${metric}`, `Evidence: ${evidence}`, '', 'Reverts every merge between the two releases:', ...(merges ?? []).map((m) => `- ${short(m.sha)} ${m.subject}`), '',
-    'Merge this to bring main back to the previous release; close it unmerged to keep the release, which lifts the pin.'].join('\n');
+    `Merge this${pinnedTo('<n>')} to bring main back to the previous release; close it unmerged to keep the release, which lifts the pin.`].join('\n');
   const earlier = resumed ? before.pinned.pr : null;
   const pr = earlier ? { ok: true, pr: earlier, already: true } : merges?.length ? openRevertPr({ src, dir, tripped, merges, title, body }) : { ok: false, why: merges ? 'there is no merge between them to revert' : `git log ${short(previous)}..${short(tripped)} failed in ${src}` };
   lines.push(!pr.ok ? `release watch: no revert PR opened: ${pr.why}` : pr.already ? `release watch: revert PR #${pr.pr} was opened before` : `release watch: opened revert PR #${pr.pr} (${pr.url})`);
@@ -428,7 +433,7 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, sample
     + (samples ? `Weighed on the tickets started on ${short(tripped)}: ${keys(samples.now)}; against those started on ${short(previous)}: ${keys(samples.before)}. ` : '')
     + `${holds ? `The previous release ${short(pinned)} is pinned` : pinned ? `The previous release ${short(pinned)} was pinned, and the pin was lifted while the rollback ran` : `The previous release ${short(previous)} could not be pinned`}; `
     + `${pr.ok ? `revert PR #${pr.pr} reverts` : `no revert PR was opened (${pr.why}) for`} ${named}. `
-    + (pr.ok ? 'Merge it to keep the rollback, or close it unmerged to keep the release.' : `Revert those merges by hand${holds ?', then run desk-q rollback --unpin' : ''}.`)
+    + (pr.ok ? `Merge it${pinnedTo(pr.pr)} to keep the rollback, or close it unmerged to keep the release.` : `Revert those merges by hand${holds ?', then run desk-q rollback --unpin' : ''}.`)
     + (holds ? ` The pin holds only ${short(tripped)}: the next release past it that passes the auto-release's check is installed and watched. To lift it now: desk-q rollback --unpin` : '');
   const w = readWatch(dir);
   // The push goes out from the repo the needs-you item is raised in, once (rollbackPush).
@@ -443,7 +448,7 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, sample
 
 // The repo slug of the desk-skills checkout `src` (its origin), else the repo this runs in, else null.
 function noticeRepo(src) {
-  const ownerRepo = E.ownerRepoFromUrl(run('git', ['-C', src, 'config', '--get', 'remote.origin.url']).out);
+  const ownerRepo = originOf(src);
   if (ownerRepo) return E.slugOf(ownerRepo);
   try { return E.repoSlug(); } catch { return null; }
 }

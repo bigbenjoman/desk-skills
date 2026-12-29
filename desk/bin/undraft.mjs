@@ -114,6 +114,7 @@ import {
   isAdvisory,
   isHuman,
   latestPerCheck,
+  mergeCommand,
   loginIn,
   since,
   skippedOnly,
@@ -752,7 +753,7 @@ export function buildPark(question, readPr, cfg) {
 // where that PR is green at its head with a clean review there: nothing but a merge holds it, so it is
 // no park. Its wording is not read: post-merge steps in it depend on the merge and never block it.
 // readPr() -> { state, number, head, checks }; cfg: { required, advisory, verdict(pr) -> { clean },
-// ready (§3 pr-ready, or `yes` with the batch's approval), merge (desk-env mergeGrant) }. Returns null
+// ready (§3 pr-ready, or `yes` with the batch's approval), merge (desk-env mergeGrant), repo (owner/name) }. Returns null
 // to leave the park as it is; { call: 'done', pr, head } where desk may undraft and merge it, so the
 // ticket is recorded done on that PR; { call: 'ask', act, pr, head, question } where a row keeps desk from
 // it, the merge question for the person naming that row, `act` its code (step-acts.mjs).
@@ -766,7 +767,7 @@ export function mergePark(cond, readPr, cfg) {
   const said = { pr: pr.number, head: pr.head };
   const off = [...(cfg.ready === 'yes' ? [] : [`config §3 pr-ready is "${cfg.ready ?? 'unset'}"`]), ...(cfg.merge?.by ? [] : [cfg.merge?.why ?? 'no merge grant was read'])];
   if (!off.length) return { call: 'done', ...said };
-  return { call: 'ask', act: cfg.ready === 'yes' ? 'merge' : 'undraft', ...said, question: `PR #${pr.number} is green at ${at} with a clean review, and desk does not merge it because ${off.join(', and ')}: undraft and merge it on GitHub, or set that row to yes with /desk-setup, and desk merges it; the ticket is then done` };
+  return { call: 'ask', act: cfg.ready === 'yes' ? 'merge' : 'undraft', ...said, question: `PR #${pr.number} is green at ${at} with a clean review, and desk does not merge it because ${off.join(', and ')}: undraft it, then merge it pinned to its head (${mergeCommand(pr.number, cfg.repo, { head: pr.head })}), or set that row to yes with /desk-setup, and desk merges it; the ticket is then done` };
 }
 
 // A body with `_drag <file>_` cells left and a fenced ```evidence block, where §4 Evidence workflow

@@ -29,7 +29,7 @@ function open({ prs = [], unread = null, listed = { ok: true, out: '' }, made = 
     path: '/wt', carry: { slice: 2 }, title: 'E-8: promote feat/x to main', epic: 'E-8', feature: false, repo: 'acme/widgets', base: 'feat/x', source: 'main', sliceSize: 5,
     push: { perm: 'yes', key: 'base-push', ok: true }, slot: {}, shOut, openPerm: 'yes',
     lists: () => (prs && { openNow: () => { r.looks++; if (unread) throw new Error(unread); return { prs }; } }),
-    create: (args, waiver, label, opened) => { r.gh.push('pr create'); if (!made.ok) opened(); return made; },
+    create: (args, waiver, label, opened) => { r.gh.push('pr create'); r.body = args[args.indexOf('--body') + 1]; if (!made.ok) opened(); return made; },
     commit: () => ({ ok: true, ahead: 1, pushed: false }), keepSlot: (unit, n) => r.kept.push([unit, n]),
     record: ({ at, ...p }) => r.wrote.push(p), line: (l) => r.said.push(l), wait: (l) => r.waits.push(l), ...over,
   });
@@ -53,6 +53,7 @@ function open({ prs = [], unread = null, listed = { ok: true, out: '' }, made = 
 {
   const r = open({ commit: () => ({ ok: true, ahead: 1, pushed: true, unit: 'L-1' }) });
   t('with none open it is created, its number recorded and put on the push\'s unit', [r.gh, r.wrote, r.kept], [['pr create'], [{ slice: 2, pr: 300, url: URL }], [['L-1', 300]]]);
+  t('DS-2107 AC2 the body of either kind gives a person the merge command that checks for a Codex seat', [r.body, open({ feature: true }).body].map((b) => b.includes('`node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge --repo acme/widgets && gh pr merge <n> --repo acme/widgets --merge --match-head-commit <sha>`')), [true, true]);
 }
 {
   const r = open({ unread: 'gh pr list --state open: HTTP 502' });

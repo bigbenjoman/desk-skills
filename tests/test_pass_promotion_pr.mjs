@@ -129,7 +129,7 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('AC3 it is marked ready once, and the pass records that it did', j(clean({}).filter((a) => a.type === 'set-batch')), j([{ type: 'set-batch', fields: ['promotion.ready_by_pass=true'] }]));
   const step = (answers, fields = {}) => clean(fields, answers).filter((a) => a.type !== 'feedback' && a.type !== 'verdict' && a.type !== 'merger');
   t('AC1 a person step with every child merged and a clean review leaves it a draft: no ready', j(step({ merger: { driver: false, rows: '§3 pr-merge-green is "no"' } }).map((a) => a.type === 'ready' ? 'READY' : a.line)),
-    j(['EPIC PR: #7 stays draft: no merge driver merges it (§3 pr-merge-green is "no"), so the merge is yours. Marking it ready starts its one full CI run, so mark it ready once the step is done. https://x/7']));
+    j(['EPIC PR: #7 stays draft: no merge driver merges it (§3 pr-merge-green is "no"), so the merge is yours, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 7 --merge --repo o/r && gh pr merge 7 --repo o/r --match-head-commit <sha>). Marking it ready starts its one full CI run, so mark it ready once the step is done. https://x/7']));
   t('a note the merge driver wrote does not keep it a draft: the driver clears it only out of draft', j(step({}, { promotion: { pr: 7, url: 'https://x/7', merge_blocked: 'a merge hold' } }).map((a) => a.type)), '["ready","set-batch","out"]');
   t('AC1 holds carried by children keep it a draft', j(lines(step({}, { tickets: { A: kid('A', { merged_at: '2026-11-18T10:00:00Z', promotion_hold: 'sign-off' }) } }))),
     j(['epic PR #7: stays draft, its children carried holds into it']));
@@ -254,7 +254,7 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   const back = (fields, answers) => drive(decideEpicPr, epicSnap({ epicPr: { pr: 7, state: 'OPEN', isDraft: false, head: 'abc' }, promotion: { pr: 7, url: 'https://x/7', ready_by_pass: true }, ...fields }), { unready: { ok: true, out: '' }, ...answers }).actions;
   const noDriver = { merger: { driver: false, rows: '§3 pr-merge-green is "no"' } };
   t('AC2 a ready epic PR the pass readied goes back to draft when a person step appears, and says so', j(back({}, noDriver).map((a) => a.type === 'waiting' || a.line ? a.line : a.type)),
-    j(['merger', 'unready', 'set-batch', 'EPIC PR: #7 is back in draft: no merge driver merges it (§3 pr-merge-green is "no"), so the merge is yours. Marking it ready starts its one full CI run, so mark it ready once the step is done. https://x/7']));
+    j(['merger', 'unready', 'set-batch', `EPIC PR: #7 is back in draft: no merge driver merges it (§3 pr-merge-green is "no"), so the merge is yours, pinned to its head (${MERGE_7}). Marking it ready starts its one full CI run, so mark it ready once the step is done. https://x/7`]));
   t('AC2 the record that the pass readied it is cleared', j(back({}, noDriver).filter((a) => a.type === 'set-batch')), j([{ type: 'set-batch', fields: ['promotion.ready_by_pass=null'] }]));
   t('a ready epic PR the person readied is left alone', j(lines(back({ promotion: { pr: 7, url: 'https://x/7' } }, noDriver))),
     j([`EPIC PR: #7 is out of draft, but no merge driver merges it (§3 pr-merge-green is "no"): merge it yourself once it is green, pinned to its head (${MERGE_7}). https://x/7`]));

@@ -606,7 +606,7 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   const COND = { kind: 'pr-merged', pr: 871 };
   const GRANT = { by: 'config', why: 'config §3 autopilot-merge is "yes" and pr-merge-green is "yes"' };
   const pr871 = (more = {}) => ({ state: 'OPEN', number: 871, head: HEAD, checks: green, ...more });
-  const mp = (cond, pr, more = {}) => mergePark(cond, () => pr, { required: ['tests'], verdict: () => ({ clean: true }), ready: 'yes', merge: GRANT, ...more });
+  const mp = (cond, pr, more = {}) => mergePark(cond, () => pr, { required: ['tests'], verdict: () => ({ clean: true }), ready: 'yes', merge: GRANT, repo: 'o/r', ...more });
   t('DS-509 AC1 green at head, clean review, pr-ready and the merge grant yes: recorded done on the PR', JSON.stringify(mp(COND, pr871())), JSON.stringify({ call: 'done', pr: 871, head: HEAD }));
   t('DS-509 AC3 a clears-when other than its PR merging stays a park', mp({ kind: 'pr-ready', pr: 871 }, pr871()), null);
   t('DS-509 AC3 a clears-when on another PR stays a park', mp({ kind: 'pr-merged', pr: 900 }, pr871()), null);
@@ -617,7 +617,7 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   t('DS-509 AC3 an unread review stays a park', mp(COND, pr871(), { verdict: () => null }), null);
   const ask = mp(COND, pr871(), { merge: { by: null, why: 'config §3 pr-merge-green is "ask" with no batch approval' } });
   t('DS-509 AC4 pr-merge-green not yes: the merge question, naming the row', `${ask?.call} | ${ask?.question}`,
-    `ask | PR #871 is green at ${HEAD.slice(0, 9)} with a clean review, and desk does not merge it because config §3 pr-merge-green is "ask" with no batch approval: undraft and merge it on GitHub, or set that row to yes with /desk-setup, and desk merges it; the ticket is then done`);
+    `ask | PR #871 is green at ${HEAD.slice(0, 9)} with a clean review, and desk does not merge it because config §3 pr-merge-green is "ask" with no batch approval: undraft it, then merge it pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 871 --merge --repo o/r && gh pr merge 871 --repo o/r --match-head-commit ${HEAD}), or set that row to yes with /desk-setup, and desk merges it; the ticket is then done`);
   t('DS-509 AC4 pr-ready not yes: the question names it too', /config §3 pr-ready is "no"/.test(mp(COND, pr871(), { ready: 'no' })?.question ?? ''), true);
   // AC2: the DONE marker's follow-on steps.
   const fo = (s) => { const { steps, error } = followOnIn(s); return JSON.stringify({ steps, error }); };

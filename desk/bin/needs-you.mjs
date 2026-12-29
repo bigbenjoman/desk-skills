@@ -1497,7 +1497,7 @@ function templatesItem(r, rec) {
   if (!behind.length) return null;
   const paths = behind.map((f) => f.path);
   return { kind: 'templates', repoLevel: true,
-    need: `${r.repo}'s committed ${andList(paths)} ${paths.length === 1 ? 'is' : 'are'} behind desk's template, which changed since ${paths.length === 1 ? 'its copy was' : 'the copies were'} made. Run /desk-update in ${rootOf(r)}: it shows what changed and opens one PR, off ${String(rec.ref ?? 'the default branch').replace(/^origin\//, '')}, that applies the template's changes and keeps this repo's own edits. Merge it, then say done`,
+    need: `${r.repo}'s committed ${andList(paths)} ${paths.length === 1 ? 'is' : 'are'} behind desk's template, which changed since ${paths.length === 1 ? 'its copy was' : 'the copies were'} made. Run /desk-update in ${rootOf(r)}: it shows what changed and opens one PR, off ${String(rec.ref ?? 'the default branch').replace(/^origin\//, '')}, that applies the template's changes and keeps this repo's own edits. Merge it, pinned to its head (${mergeCommand('<n>', ghRepoOf(r))}), then say done`,
     actions: [['done', 'once that PR has merged, done checks the copies again and the item leaves the list'], ['not-now']],
     since: finite(Math.min(...behind.map((f) => timeOf(f.since) ?? timeOf(rec.at) ?? Infinity))) };
 }
@@ -1567,8 +1567,8 @@ function stepItem(key, ws) {
   const what = ({ t }) => (t.state === 'done' && t.result?.pr != null ? `PR #${t.result.pr} (${t.key})` : `${t.key} (${t.state === 'running' ? 'being built' : t.state === 'done' ? 'no PR' : 'not built yet'})`);
   const starts = ws.filter((w) => w.start).map(({ t }) => t.key), mw = ws.filter((w) => !w.start);
   const n = mw.length, merges = mw.filter(({ b }) => b.ctx?.merges || b.ctx?.batchMerges).length;
-  const merger = merges === n ? 'desk merges them in order' : merges === 0 ? 'you merge them on GitHub'
-    : 'desk merges those in batches it merges, and you merge the rest on GitHub';
+  const pinned = `, each pinned to its head (${mergeCommand('<n>', ghRepoOf(ws[0].b))})`;
+  const merger = merges === n ? 'desk merges them in order' : `${merges ? 'desk merges those in batches it merges, and you merge the rest' : 'you merge them'}${pinned}`;
   // `m` tickets wait to `verb` on it; after the first clause, one is "one", not "one ticket".
   const waits = (m, verb, first) => `${m === 1 ? (first ? 'one ticket waits' : 'one waits') : `${m} tickets wait`} to ${verb} on it`;
   const said = [starts.length && `${waits(starts.length, 'start', true)}: ${andList(starts)}`,
@@ -4377,7 +4377,7 @@ function answerRepoItem(i, { ticket, verb, text, by = null, now, reads }) {
     try { rec = templatesCheck({ slug: i.r.slug, force: true, now }).record; } catch (e) { return say(false, `could not check the copies again (${one(e.message)}), so it stays on your list.`); }
     const still = rec.files.filter((f) => f.status === 'BEHIND').map((f) => f.path);
     return still.length
-      ? say(false, `${andList(still)} ${still.length === 1 ? 'is' : 'are'} still behind on ${rec.ref}, so it stays on your list. Merge the PR /desk-update opened first.`)
+      ? say(false, `${andList(still)} ${still.length === 1 ? 'is' : 'are'} still behind on ${rec.ref}, so it stays on your list. First merge the PR /desk-update opened, pinned to its head (${mergeCommand('<n>', ghRepoOf(i.r))}).`)
       : say(true, `no copy is behind on ${rec.ref} now, so it is off your list.`);
   }
   const key = ticket.slice(UNSET.length);

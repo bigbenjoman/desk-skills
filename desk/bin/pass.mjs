@@ -2787,7 +2787,7 @@ function mergeParkOf(t, cond, { grantedOnly = false } = {}) {
     const fb = readFeedback(CTX, pr.number, false, t);
     return fb ? readVerdict(fb.payload, { handle: verdictHandle(t, pr.number, conflictHandle, fb.payload?.data?.repository?.pullRequest?.reviews?.nodes), clean: E.configValue('clean-verdict'), cloudHead: cloudHead(t) }) : null;
   };
-  return FACTS.onBranch(t, 'number,headRefOid,statusCheckRollup', (read) => mergePark(cond, readPr(read), { ...gateLists(), verdict, ready, merge }), { clear: grantedOnly, before: onBranchPr });
+  return FACTS.onBranch(t, 'number,headRefOid,statusCheckRollup', (read) => mergePark(cond, readPr(read), { ...gateLists(), verdict, ready, merge, repo: GH_REPO }), { clear: grantedOnly, before: onBranchPr });
 }
 
 // §4 Live reads (live-read.mjs): run on this computer for a park that asks for nothing but entries the

@@ -354,7 +354,7 @@ function* spentReviews(s, p, fb, c, link) {
 // only a PR out of draft, so a note it wrote would never clear on a draft.
 function personStep(s, p, merger) {
   const kept = epicKept(s.tickets, p.since, !!merger?.driver);
-  if (kept?.noDriver) return { why: `no merge driver merges it (${merger?.rows ?? 'unread'}), so the merge is yours` };
+  if (kept?.noDriver) return { why: `no merge driver merges it (${merger?.rows ?? 'unread'}), so the merge is yours, pinned to its head (${mergeCommand(p.pr, s.repo)})` };
   return kept ? { why: 'its children carried holds into it', quiet: true } : null;
 }
 

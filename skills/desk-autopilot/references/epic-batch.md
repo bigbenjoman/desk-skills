@@ -87,7 +87,9 @@ When the batch is idle with no held ticket left:
    already checked every criterion with a spec**: verify only the ones its `close-out:` line names
    (the criteria no spec covers, such as those left to the close-out at Stage 2), or every one when
    it says the criteria could not be read.
-3. The promotion PR (base → default) is the user's to merge. Title it with the epic
+3. The promotion PR (base → default) is the user's to merge, by the command
+   `node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && gh pr merge <n> --merge --match-head-commit <sha>`,
+   which refuses while Codex has still to read its head: give them that, never GitHub's button. Title it with the epic
    key so `/desk-review` checks the epic's criteria against the whole feature, and say so. In feature
    mode it is already open, titled that way, and the last slice's gate marked it ready; earlier
    slices' promotion PRs may already have merged. Otherwise open it now, under §3 `pr-open` (at

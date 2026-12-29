@@ -376,8 +376,8 @@ const ticketPrDone = (t, n) => Number(t.merge?.pr) === n || mergedPrs(t).some((x
 // someone else's step is not pushed, and one wanting an approval its opener cannot give is pushed as asking for
 // that. A Dependabot PR's author is never the person, so it is not asked about.
 // One whose clean review Codex has not read (seatOwed, promotionSeat) may not merge yet, so it is `keep` too, and
-// pushed once Codex has. No status is recorded of a PR no ticket owns, so its push gives the merge command
-// that refuses while Codex has not read it, for `repo`.
+// pushed once Codex has. No status is recorded of a PR no ticket owns, nor of a feature batch's promotion PR,
+// so every push gives the merge command that refuses while Codex has not read it, for `repo`.
 export function heldGreenPushes(queue, slug, isRepair = () => false, waitOf = () => null, repo = null) {
   const held = (g, hold) => !!g?.head && String(hold ?? '').startsWith('merge hold: ');
   const recs = Object.values(queue?.tickets ?? {})
@@ -402,7 +402,7 @@ export function heldGreenPushes(queue, slug, isRepair = () => false, waitOf = ()
     const urgent = id !== 'epic' && isRepair(id), waits = wait?.ask ? `waits on ${wait.ask}, then merge it,` : 'waits on you to merge it,';
     return {
       key: `${urgent ? 'urgent-hold' : 'hold'}:${slug}:${id}:${g.head}`,
-      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and ${waits} under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}${who && repo ? `. Merge it with ${mergeCommand(g.pr, repo, { head: g.head })}` : ''}`,
+      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and ${waits} under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}${repo ? `. Merge it with ${mergeCommand(g.pr, repo, { head: g.head, method: id === 'epic' ? 'merge' : null })}` : ''}`,
       ...(g.green === false || unread ? { keep: true } : {}),
     };
   });
