@@ -1064,9 +1064,9 @@ function prNeedOf(q, t, ctx, now) {
   if (ref) return needs({ code: 'merge-ref', text: ref[1] }, [ref[1], WARN], [' · push a new commit', null]);
   if (prInConflict(ps)) {
     // A conflict has its own tries (fix-tries.mjs conflictTriesMade), whatever other kinds have used.
-    const made = conflictTriesMade(t.fix_tries);
-    if (made >= FIX_TRIES_MAX) return needs({ code: 'conflict', base: ctx.base }, [`still in conflict with ${ctx.base} after ${FIX_TRIES_MAX} fix tries`, FAIL]);
-    return merging([`merge conflict with ${ctx.base}`, FAIL], [` · the next pass sends it to a worker, try ${made + 1} of ${FIX_TRIES_MAX}`, null]);
+    // One with none left is withConflict's, so a count at the limit is of a try still in flight.
+    const n = Math.min(conflictTriesMade(t.fix_tries) + 1, FIX_TRIES_MAX);
+    return merging([`merge conflict with ${ctx.base}`, FAIL], [` · the next pass sends it to a worker, try ${n} of ${FIX_TRIES_MAX}`, null]);
   }
   if (red.length) {
     // Red only on an outside reviewer's gate while that reviewer is down: nothing failed and nothing is

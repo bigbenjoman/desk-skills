@@ -61,6 +61,7 @@ t('no try made yet', need(ticket([])), next(1));
 t('one try, made at an older head', need(ticket([tried('h1')])), next(2));
 t('tries of other kinds at this head', need(ticket([tried('h1', { kind: 'checks' }), tried('h2', { kind: 'review' })])), next(1));
 t('a conflict try still in flight', need(ticket(atHead, { fix: { try: 1, of: 2, pr: 55, kind: 'conflict' } })), next(2));
+t('the last conflict try still in flight', need(ticket([tried('h0'), tried('h2', { try: 2 })], { fix: { try: 2, of: 2, pr: 55, kind: 'conflict' } })), next(2));
 const green = { mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [{ name: 'tests', status: 'completed', conclusion: 'success' }] };
 t('no conflict, its tries spent on an earlier one', need(ticket(atHead, {}, green)), 'merging: 1 check passed · merges at the next pass');
 

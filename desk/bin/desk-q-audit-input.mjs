@@ -1,7 +1,6 @@
 // @ts-check
 // What desk-q audit reads for each place, and the `desk-q audit` command; desk-q-model.mjs re-exports
 // all of it, and desk-q-audit.mjs holds the checks run on what it reads.
-import { prStatusOf } from './batch-state.mjs';
 import { orchestratorHolder } from './batches.mjs';
 import { BEHAVIOURS } from './behaviours.mjs';
 import { baseFixKey } from './desk-env.mjs';
@@ -14,6 +13,7 @@ import {
   ranAtPass,
 } from './desk-q-audit.mjs';
 import { passCap } from './desk-q-cap.mjs';
+import { conflictLeft } from './desk-q-conflict.mjs';
 import {
   costsJson,
   homeJson,
@@ -54,10 +54,6 @@ import {
   workersRunning,
 } from './desk-q-model.mjs';
 import { keysBroken } from './desk-q-open.mjs';
-import {
-  conflictSpent,
-  prInConflict,
-} from './fix-tries.mjs';
 import { needsCount } from './needs-you.mjs';
 import { runningHere } from './pass/shared.mjs';
 import {
@@ -171,12 +167,12 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     ready: all.filter((x) => groupOf(x.k) === 'ready').map((x) => ({ key: x.t.key, wait: startWait(of(x), x.t), heldBy: of(x).passLine?.held_by ?? null })),
     finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
     // Each PR in conflict with no conflict try left and none in flight, by the pass's own test
-    // (fix-tries.mjs conflictSpent: both tries made, the repair cap reached, or a try already made at
+    // (desk-q-conflict.mjs conflictLeft: both tries made, the repair cap reached, or a try already made at
     // its head): its group, the files its last conflict try named, and what shows it, its Queue row
     // (whose need column is cut short) and its own screen.
-    spent: all.filter((x) => x.t.result?.pr && prInConflict(prStatusOf(x.t)) && conflictSpent(x.t.fix_tries, prStatusOf(x.t)?.head ?? null) && !(x.t.fix && !x.t.fix.finished))
+    spent: all.map((x) => ({ ...x, files: x.t.result?.pr ? conflictLeft(x.t) : null })).filter((x) => x.files)
       .map((x) => ({ key: x.t.key, pr: x.t.result.pr, group: groupOf(x.k),
-        files: (x.t.fix_tries ?? []).filter((f) => f?.kind === 'conflict' && f.files?.length).at(-1)?.files ?? [],
+        files: x.files,
         row: [...(queue ? queue.rows.map(textOf).filter((l) => l.includes(`#${x.t.result.pr} `)) : []),
           ...lines.filter((l) => l.view === `ticket ${x.t.key}`).map((l) => l.text)].join('\n') })),
     countsLine: place.q ? (queueHead[0] ?? null) : null,
