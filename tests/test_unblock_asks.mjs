@@ -88,6 +88,8 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC4 one red only on the reviewer check the repo must fix is the person\'s, not desk\'s to clear', one({ gate_hold: { item: 'reviewer', head: HEAD, at: '2026-12-20T09:00:00.000Z' } }, { checks: [check('review-gate', 'failure')] }), mine('fix the reviewer check that holds #7'));
   const down = { ...DRIVEN, stateChecks: [{ name: 'bot-gate', kind: 'external', login: 'bot' }], outages: [{ login: 'bot', from: '2026-12-20T09:00:00.000Z' }] };
   t('AC4 so is one red only on an outside reviewer that is down', one({}, { checks: [check('bot-gate', 'failure')] }, { ctx: down }), mine('settle the outage of bot, whose review #7 waits on'));
+  const outage = { ...DRIVEN, reruns: false, rerunsRun: false, outageHold: { deploy: { since: '2026-12-15T09:00:00.000Z', seen: [{ pr: 7, head: HEAD, run: '1' }] } } };
+  t('DS-2013 so is one an outage holds while desk may re-run nothing, until its head moves', [one({}, { checks: [check('deploy', 'failure')] }, { ctx: outage }), one({}, { checks: [check('deploy', 'failure')], head: 'b'.repeat(40) }, { ctx: outage })], [mine('let desk re-run the checks an outage holds #7 on'), desks('clear #7 (failing checks)')]);
   const asksPush = { ctx: { ...DRIVEN, required: ['ci'] }, q: { base_push_ask: { since: '2026-12-20T09:00:00.000Z' } } };
   t('AC4 so is one whose base only the person may push', one({}, { base: 'feat/x', behind: { ci: 'only main runs it' } }, asksPush), mine('allow the push of feat/x that #7 waits on'));
   t('review feedback with a try left is desk\'s to clear, not to merge', one({ merge_blocked: 'review feedback: 1 unresolved thread on a green PR, first a.ts:1 "P1 x"' }), desks('clear #7 (review feedback)'));

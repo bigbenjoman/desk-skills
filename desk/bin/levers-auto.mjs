@@ -95,7 +95,7 @@ import { dirname } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, subscriptionsPath, thisRepoSubscription, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
-import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, stopsArms, trialArms, trialValues } from './lever-registry.mjs';
+import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, stopsArms, trialArms, trialValues, LIGHT_VALUE } from './lever-registry.mjs';
 import { workerModelMoved } from './launched-model.mjs';
 import { appendWith, isStateChange, logFile, read, spendsNeedsYou } from './lever-log.mjs';
 import { pinAtAdmission } from './lever-pin.mjs';
@@ -107,6 +107,7 @@ import { writeQueueFile } from './queue-store.mjs';
 import { endpointGate, isEndpointModel } from './bench-gate.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
 import { SHORT_KIND, readSubscriptions, repoSubscription } from './logins.mjs';
+import { lightWhy } from './light-reviewers.mjs';
 
 export const STATES = Object.freeze(['off', 'trial', 'adopted', 'settled', 'reverted', 'frozen', 'overridden']);
 export const BLOCK_SIZE = 4;
@@ -367,6 +368,10 @@ export function weighP0s(audits) {
 // adopted while that stands.
 export const p0sLead = (recs, t, registry = REGISTRY) => weighP0s(auditsUnder(recs.map((rec) => ({ rec })), t, registry)).lead >= P0_MARGIN;
 
+// The live review trials in a repo beside the finder-model lever's (qualityTrials, `o` its arguments): the
+// levers on trial there whose trial changes how a review runs (lever-registry.mjs `review`).
+export const reviewTrials = (o) => [...new Set(qualityTrials(o).flatMap((t) => t.levers))].filter((n) => (o.registry ?? REGISTRY)[n].review);
+
 // A quality-risk trial's exposure from the repo's log events: its share now, and how many tickets that
 // carried it since it reached that share (its last ramp, or the trial's start) have merged, so ran to
 // the end with every hard trip able to fire. `merged` holds the repo's merged ticket keys.
@@ -521,8 +526,9 @@ export function pendingPins(events, { saved, merged, key, now }) {
 }
 
 // The values of a lever with more than two arms a ticket may be drawn on: each but its baseline, or the
-// arms its row names (`arms`), less an endpoint model still waiting on the bench (bench-gate.mjs).
-const onValues = (l, gate, arms) => trialValues(l, arms).filter((v) => v !== l.baseline && gate(v)?.kind !== 'bench');
+// arms its row names (`arms`), less an endpoint model still waiting on the bench (bench-gate.mjs) and a
+// value waiting on its replay (lightGate).
+const onValues = (l, gate, arms) => trialValues(l, arms).filter((v) => v !== l.baseline && !['bench', 'replay'].includes(gate(v)?.kind));
 // One of those values, each as likely.
 const onValue = (l, random, gate, arms) => {
   const others = onValues(l, gate, arms);
@@ -548,8 +554,18 @@ const gateOf = (l, gate, coding) => (l.model !== 'worker' ? gate : (v) => {
   const why = v === l.baseline ? null : coding(v);
   return why ? { kind: 'provider', why } : gate(v);
 });
+// The gate `gate` with the finder-model lever's sonnet-light value refused, with why, until its replay passed
+// and Ben approved it, and while another review trial is live (light-reviewers.mjs).
+export const lightGate = (gate, { events, ...o }) => {
+  let why;
+  return (v) => {
+    if (v !== LIGHT_VALUE) return gate(v);
+    if (why === undefined) why = lightWhy(events, reviewTrials({ events, ...o }));
+    return why ? { kind: 'replay', why } : null;
+  };
+};
 // The refusals that stand until something on this computer changes, unlike a spent allowance.
-const STANDING = Object.freeze(['bench', 'endpoint', 'provider']);
+const STANDING = Object.freeze(['bench', 'endpoint', 'provider', 'replay']);
 
 // A worker model lever's draw is balanced: a ticket that enters its trial, by its exposure share under the
 // in-flight cap, draws whichever of its arms this machine can run and that are not held, its baseline
@@ -724,6 +740,7 @@ function sameModel({ registry, size, set, arms, trialIds, leverValues, byLever, 
 // the arms the row names for each lever's trial (lever-registry.mjs trialArms).
 function draw({ slug, key, size, machine = hostname(), events, states, frozen, values, random, now, registry, inFlight = [], gate = () => null, coding = () => null, evaluated = () => true, cloudShare = [], cloudOff = {}, trial, arms: rowArms = {} }) {
   const byLever = leverStatesIn(events, registry);
+  gate = lightGate(gate, { slug, events, states, values, registry, trial, arms: rowArms });
   const set = [];
   const arms = {};
   const trialIds = {};

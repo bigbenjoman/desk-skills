@@ -48,7 +48,7 @@ import { recordBroken } from './levers-refresh.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
-import { ASKED_RUNNING, REVIEW_LEVER, TRIAGE_LEVER, armStops, codingWhy, harmHeld, laneStop, leverStatesIn, pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
+import { ASKED_RUNNING, REVIEW_LEVER, TRIAGE_LEVER, armStops, codingWhy, harmHeld, laneStop, leverStatesIn, lightGate, pairAsked, pairTrial, qualityTrials } from './levers-auto.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
@@ -697,7 +697,9 @@ function leverMode(lever, r, { frozen, gate, coding }) {
   const only = [...pre.notes, ...(reg.same_model && reg.bands ? [`only tickets sized ${reg.bands.join(' or ')}`] : [])].join('; ');
   const on = (is, more = {}) => ({ is, ...more, ...(only ? { only } : {}) });
   const value = isValued(reg) && s.value ? { value: s.value } : {};
-  const refused = value.value && armOn(reg, s.value) ? (KEPT.includes(s.state) && reg.model === 'worker' ? coding(s.value) : null) ?? gate(s.value) : null;
+  const unfit = lightGate(gate, { slug: r.slug, events: r.log.rows, states: row.states, values: r.values, trial: row.trial, arms: row.arms });
+  const gated = (v) => { const g = unfit(v); return g?.why ?? g; };
+  const refused = value.value && armOn(reg, s.value) ? (KEPT.includes(s.state) && reg.model === 'worker' ? coding(s.value) : null) ?? gated(s.value) : null;
   if (refused) return off(`it is set to ${s.value}, which no ticket here can run on: ${refused}`, { status: `on ${reg.baseline}` });
   if (s.state === 'overridden') {
     if (lever === TRIAGE_LEVER && laneStop(r.log.rows, states)) return off(reasonWording('lane_differences'), { status: `on ${reg.baseline}` });
@@ -717,7 +719,7 @@ function leverMode(lever, r, { frozen, gate, coding }) {
     }
     if (isValued(reg)) {
       const stops = stopsArms(reg) ? armStops(r.log.rows, lever, states) : new Map();
-      const why = (v) => (stops.has(v) ? `${v} is stopped for harm until you clear it` : (reg.model === 'worker' ? coding(v) : null) ?? gate(v));
+      const why = (v) => (stops.has(v) ? `${v} is stopped for harm until you clear it` : (reg.model === 'worker' ? coding(v) : null) ?? gated(v));
       const whys = trialValues(reg, row.arms[lever]).filter((v) => v !== reg.baseline).map(why);
       if (whys.every(Boolean)) return off(`every ticket runs on ${reg.baseline}: ${[...new Set(whys)].join('; ')}`, { status: `on ${reg.baseline}` });
     }

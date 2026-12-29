@@ -17,6 +17,8 @@
 //                              the batch merged, or the person's answer saved. A blocker outside the
 //                              batch is lifted from the hold by the pass that reads it settled (Done
 //                              and landed), so a ticket still held behind one is not waiting past it
+//   sonnet-miss                a review round that ran a reviewer on Opus and on Sonnet recorded a P0 or P1
+//                              only the Opus run confirmed (findings.mjs `light`)
 //   post-merge-revert          post-merge.jsonl records a revert of the ticket's PR
 //   own-step-error             the lever's own step exited non-zero: a `lever_step` line in the ticket's
 //                              run record, or the worker's own call of that command, alone, in its log
@@ -52,7 +54,7 @@ import { isMain } from './is-main.mjs';
 import { REGISTRY, KEPT_STATES, AUDIT_P0, armOn } from './lever-registry.mjs';
 import { appendWith, isStateChange, read, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, inTrialRun } from './levers-auto.mjs';
-import { runsPath } from './findings.mjs';
+import { findingsPath, runsPath } from './findings.mjs';
 import { postMergePath } from './post-merge.mjs';
 import { readLogFile } from './harvest.mjs';
 import { logRound, workerLogs } from './worker-cost.mjs';
@@ -227,6 +229,12 @@ export const DETECTORS = Object.freeze({
   'post-merge-revert': ({ state, t }) => lines(postMergePath(state))
     .filter((l) => l.rec.kind === 'revert' && l.rec.ticket === t.key)
     .map((l) => ({ file: postMergePath(state), line: l.line, why: `its PR${l.rec.pr ? ` #${l.rec.pr}` : ''} was reverted after merging${l.rec.commit ? ` (${String(l.rec.commit).slice(0, 12)})` : ''}` })),
+
+  // A review run again at one head and round is in the run record, as round_repeat (findings.mjs).
+  'sonnet-miss': ({ state, t }) => [findingsPath, runsPath].map((path) => path(state, t.key)).flatMap((file) => lines(file).flatMap(({ line, rec }) => {
+    const m = (rec.round_repeat ?? rec).light?.misses?.[0];
+    return m ? [{ file, line, why: `the Opus run of ${m.role} confirmed a ${m.severity}${m.where ? ` at ${m.where}` : ''} that its Sonnet run missed` }] : [];
+  })),
 
   'own-step-error': ({ state, t, lever, trip, cache, registry = REGISTRY }) => {
     const file = runsPath(state, t.key);
