@@ -251,7 +251,7 @@ const MIN_INTERVAL = 60;
 // preflight). The pass is given this limit (DESK_PASS_LIMIT_MS) and starts nothing that can wait past its
 // soft deadline, nor a worker the time left does not cover (pass/soft-deadline.mjs), so it reaches its
 // verdict inside it. At the limit all it started ends with it, but for the jobs it detached, which lead
-// process groups of their own (group-sync.mjs). The tests shorten it.
+// sessions of their own (group-sync.mjs). The tests shorten it.
 const PASS_TIMEOUT_MS = Number(process.env.DESK_PASS_TIMEOUT_MS) || 20 * 60 * 1000;
 // What an install passes on to the agent: the location roots, so the tick reads the same config and
 // scripts, and the config check's switch.
