@@ -7,7 +7,7 @@
 //   - it writes only inside the folder;
 //   - it signals only processes the same script started, and never reaches launchd;
 //   - it has no network, localhost included, and no socket outside the folder, so no live desk server;
-//   - of the home folder it reads only what boxReads lists, and nowhere an env file or a sign-in desk knows of;
+//   - of the home folder it reads only what boxReads lists, and outside the folder no env file or sign-in desk knows of;
 //   - its `ps` shows no other process's environment: on macOS it is answered from outside the box, which gives
 //     the PS_COLUMNS and nothing else (answerPs), and on Linux it sees its own processes alone.
 //
