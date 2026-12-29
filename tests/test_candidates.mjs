@@ -333,7 +333,7 @@ t('AC4 a bare name matches it in any directory', overlapOf(new Set(['intake.mjs'
     w.issues = w.issues.map((i) => (i.key === 'ACME-503' ? { ...i, fields: { ...i.fields, updated: T2 } } : i));
     w.texts['ACME-503'] = CLEAN;
     const c = w.look();
-    t('DS-2090 AC4 one edited since is read again', [c.n.get, c.clean], [['ACME-503', 'ACME-600'], ['ACME-503', 'ACME-600']]);
+    t('DS-2090 AC4 one edited since is read again, and as it can start now no lower tier is searched', [c.n.get, c.clean, c.got.more], [['ACME-503'], ['ACME-503'], true]);
     t('DS-2090 AC4 and forgotten once it has its sections', ['ACME-503' in w.kept, 'ACME-504' in w.kept], [false, true]);
   }
   {
@@ -365,7 +365,7 @@ t('AC4 a bare name matches it in any directory', overlapOf(new Set(['intake.mjs'
     const a = w.look();
     t('DS-2090 blocked Bugs are passed over unread, and said to be blocked', [a.n.get, a.clean, w.kept, renderLines(a.got, { project: 'ACME' }).filter((l) => l.endsWith('— blocked by ACME-9')).length], [['ACME-960'], ['ACME-960'], {}, 15]);
     w.issues = w.issues.map((i) => (i.key === 'ACME-940' ? { ...i, fields: { ...i.fields, issuelinks: [blockedBy('ACME-9', 'done')] } } : i));
-    t('DS-2090 one whose blocker is done is read, though unedited', w.look().n.get, ['ACME-940', 'ACME-960']);
+    t('DS-2090 one whose blocker is done is read, though unedited', w.look().n.get, ['ACME-940']);
   }
   {
     // A failed read is no finding of the ticket's own text.
