@@ -1,4 +1,4 @@
-// suite: desk-ui's unblock map read (GET /api/unblock/<slug>) and the Inbox's grouped answers (POST /api/asks)
+// suite: desk-ui's unblock map read and refresh (/api/unblock/<slug>) and the Inbox's grouped answers (POST /api/asks)
 // layer: L2
 // covers: desk/bin/desk-ui-unblock.mjs desk/bin/desk-ui.mjs desk/bin/ask-groups.mjs desk/bin/unblock-page.mjs desk/bin/unblock-refresh.mjs
 // The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, over two repos of made-up
@@ -68,7 +68,55 @@ const root = map.body.rows.find((r) => r.ids.length === 2);
 t('AC1 each held ticket names the row that holds it', map.body.items.filter((i) => map.body.rows[i.row] === root).map((i) => i.key).sort(), ['S-1', 'S-2', 'S-4']);
 t('a question links to the app\'s own Inbox', [root.action.url, map.body.rows.find((r) => r.title.includes('S-3')).action.url], ['/inbox', '/inbox/acme__shop/S-3/parked']);
 {
+  // Refresh now (DS-2091). Each forced build is audited, so the audit counts them.
+  const REFRESH = '/api/unblock/acme__shop/refresh', JSON_TYPE = { 'Content-Type': 'application/json' };
+  const press = async (headers = { ...signed, Origin: ORIGIN }, body = '{}', path = REFRESH) => { const r = await call('POST', path, { headers: { ...JSON_TYPE, ...headers }, body }); return { status: r.status, body: JSON.parse(r.text) }; };
+  const builds = () => { try { return readFileSync(join(HOME, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"--force"')).length; } catch { return 0; } };
+  const settled = async () => { let r; for (let i = 0; i < 200; i++) { r = (await read('/api/unblock/acme__shop')).body; if (!r.updating) break; await new Promise((ok) => { setTimeout(ok, 50); }); } return r; };
+  const no = [await press({ Origin: ORIGIN }), await press({ ...signed, Origin: 'http://evil.example' }), await press({ ...signed }), await press({ Origin: ORIGIN, Cookie: signed.Cookie })];
+  t('DS-2091 AC7 a refresh from anywhere but a signed-in window is refused', no.map((r) => r.status), [401, 403, 403, 401]);
+  t('DS-2091 the route takes a POST with no fields, for a repo set up here', [(await call('GET', REFRESH, { headers: signed })).status, (await press(undefined, '{"force":true}')).status, (await press(undefined, '{}', '/api/unblock/acme__none/refresh')).status], [405, 400, 404]);
+  const before = await settled();
+  t('DS-2091 AC7 and builds nothing', [before.at, before.refreshing, builds()], [drawn.at, false, 0]);
+  const one = await press(), two = await press();
+  t('DS-2091 AC4 a press answers at once with the last map, refreshing', [one.status, one.body.refreshing, one.body.updating, one.body.at, one.body.rows.length, two.status], [202, true, true, drawn.at, map.body.rows.length, 202]);
+  const after = await settled();
+  t('DS-2091 AC1 AC3 a map just built, with nothing changed, is built again', [Date.parse(after.at) > Date.parse(drawn.at), after.refreshing, after.failed], [true, false, null]);
+  t('DS-2091 AC4 two presses are one build', builds(), 1);
+}
+{
+  // A press beside a build already running, and builds that fail, over a rebuild each step here ends itself.
+  const ran = [], tick = () => new Promise((ok) => { setTimeout(ok, 5); }), at = Date.parse(mapDrawn('acme__shop').at);
+  let now = at + 11 * 60_000;
+  const m = makeUnblock({ now: () => now, rebuild: ({ force }) => new Promise((resolve, reject) => { ran.push({ force, resolve, reject }); }) }), look = () => m.read('acme__shop').json;
+  const auto = look();
+  await tick();
+  t('DS-2091 AC5 a build of the server\'s own is no refresh, so the button can be pressed', [auto.updating, auto.refreshing, ran.map((r) => r.force)], [true, false, [false]]);
+  m.refresh('acme__shop'); m.refresh('acme__shop');
+  await tick();
+  t('DS-2091 AC5 no second build runs beside it', [ran.length, look().refreshing], [1, true]);
+  ran[0].resolve({ ran: true, ok: true });
+  await tick();
+  t('DS-2091 AC5 one built after the press follows it, and it is still refreshing', [ran.map((r) => r.force), look().refreshing], [[false, true], true]);
+  ran[1].reject(new Error('unblock-refresh exited 1: no room'));
+  await tick();
+  const bad = look();
+  t('DS-2091 AC6 a build that dies keeps the last map and says why', [bad.at === new Date(at).toISOString(), bad.rows.length, bad.refreshing, bad.failed.text.includes('desk hit an error'), bad.failed.detail], [true, map.body.rows.length, false, true, 'unblock-refresh exited 1: no room']);
+  m.refresh('acme__shop');
+  await tick();
+  t('DS-2091 AC6 and can be pressed again at once', [ran.length, look().refreshing], [3, true]);
+  ran[2].resolve({ ran: false, why: 'busy' });
+  await tick();
+  t('DS-2091 one that never got its turn says so', look().failed.text.includes('another update was still running'), true);
+  m.refresh('acme__shop');
+  await tick();
+  ran[3].resolve({ ran: true, ok: true });
+  await tick();
+  t('DS-2091 the next that takes clears the note', [look().failed, look().refreshing, ran.length], [null, false, 4]);
+}
+{
   // An old map is rebuilt behind the read, at most once a minute, and one that failed says why over the last good map.
+  const drawn = mapDrawn('acme__shop');
   let now = Date.parse(drawn.at) + 11 * 60_000, runs = 0;
   const m = makeUnblock({ now: () => now, rebuild: async () => { runs += 1; } }), again = async () => { const r = m.read('acme__shop').json; await new Promise((ok) => { setTimeout(ok, 5); }); return r; };
   const first = await again();
