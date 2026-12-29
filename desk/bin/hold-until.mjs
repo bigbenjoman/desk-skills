@@ -15,11 +15,18 @@ export const UNTIL_FORMS = '"<owner/name> has <N> running" or "after <ISO time w
 const REPO = /^([A-Za-z0-9][\w.-]*)(?:\/|__)([\w.-]+)\s+has\s+(\d+)\s+running$/i;
 const AFTER = new RegExp(`^(?:after\\s+)?(${ISO_TIME})$`, 'i');
 
-// `raw` as a condition: { ok: true, cond } with cond { kind: 'running', repo: '<owner/name>', slug, n }
-// or { kind: 'after', at: an ISO time in UTC }; else { ok: false, why }. The slug is lower case, as
-// desk-env slugOf names every repo's folders.
+// The wait only the pass lays, on a red base's repair while another desk's PR repairs the same red
+// (pass/repair-yield.mjs, which alone ends it, so untilMet never does): `red base repair PR <owner/name>#<n> ends`.
+const REPAIR_PR = /^red base repair PR ([A-Za-z0-9][\w.-]*\/[\w.-]+)#([1-9]\d*) ends$/;
+export const repairPrCond = (repo, n) => ({ kind: 'repair-pr', repo, n: Number(n), raw: `red base repair PR ${repo}#${n} ends` });
+
+// `raw` as a condition: { ok: true, cond } with cond { kind: 'running', repo: '<owner/name>', slug, n },
+// { kind: 'after', at: an ISO time in UTC } or repairPrCond's; else { ok: false, why }. The slug is lower
+// case, as desk-env slugOf names every repo's folders.
 export function parseUntil(raw) {
   const s = String(raw ?? '').trim().replace(/\s+/g, ' ');
+  const pr = REPAIR_PR.exec(s);
+  if (pr) return { ok: true, cond: repairPrCond(pr[1], pr[2]) };
   const r = REPO.exec(s);
   if (r) {
     const n = Number(r[3]);
@@ -35,7 +42,8 @@ export function parseUntil(raw) {
 }
 
 // The condition as words, after "starts once".
-export const describeUntil = (c) => (c.kind === 'running' ? `${c.repo} has ${c.n} running` : `${c.at} has passed`);
+export const describeUntil = (c) => (c.kind === 'running' ? `${c.repo} has ${c.n} running`
+  : c.kind === 'repair-pr' ? `#${c.n} closes unmerged, or merges and the base fails again after it` : `${c.at} has passed`);
 
 // Whether condition `c` is met: `now` in ms, and `runningOf(slug)` the tickets running across that
 // repo's live batches (borrow.mjs liveRunning).

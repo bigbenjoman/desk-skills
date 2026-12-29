@@ -286,9 +286,9 @@ refused, with why on the ticket's assign event and on the Levers page, until eac
   `rereview-seats`).
 
 Each review round then checks again (`desk-env light-seats`): a reviewer moves only while its
-instructions, its effort and the round's refuter are the ones it was replayed with. The replay's refuter
-is Claude, so a round whose findings Codex refutes moves neither reviewer. One round in five runs each on
-both models. A P0 or P1 only the Opus run confirms blocks the PR as any finding does, the pass reverts
+instructions, its effort and the round's refuter are the ones it was replayed with. A replay that Claude
+refuted moves no reviewer in a round Codex refutes: replay with `--refuter-model codex` for those. One
+round in five runs each on both models. A P0 or P1 only the Opus run confirms blocks the PR as any finding does, the pass reverts
 the lever, and every later round, of tickets already on it too, runs on the usual models until Ben
 approves again.
 
