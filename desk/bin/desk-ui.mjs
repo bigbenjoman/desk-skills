@@ -205,6 +205,8 @@
 //
 // The unblock map (desk-ui-unblock.mjs): GET /api/unblock/<slug> is what one repo's map says, from the view its page
 // was last drawn from; a map that is due is rebuilt behind the read (unblock-refresh.mjs).
+//   POST /api/unblock/<slug>/refresh {}   unblock-refresh.mjs --force behind a 202 of that read, one build at a time:
+//                                 a press while one runs builds once more after it.
 //
 // First run: GET /api/setup is { installed, checkout, repos, found }: whether desk's commands are
 // installed, the checkout install.sh last ran from (~-relative), how many repos are configured, and,
@@ -803,9 +805,11 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
   };
   // The unblock map's reads (desk-ui-unblock.mjs), loaded with the first one: they import desk-q's JSON views.
   let maps = null;
-  const mapsOf = async () => (maps ??= (await import('./desk-ui-unblock.mjs')).makeUnblock({ now: clock, rebuild: async () => {
-    const r = await run(join(binDir(), 'unblock-refresh.mjs'), [], { env: E.otherRepoEnv() });
+  const mapsOf = async () => (maps ??= (await import('./desk-ui-unblock.mjs')).makeUnblock({ now: clock, rebuild: async ({ force }) => {
+    const args = force ? ['--force'] : [], r = await run(join(binDir(), 'unblock-refresh.mjs'), args, { env: E.otherRepoEnv() });
+    if (force) audit('/api/unblock/refresh', ['unblock-refresh.mjs', ...args], r.exit);
     if (r.exit !== 0) throw new Error(`unblock-refresh exited ${r.exit}: ${cutText(r.stderr.trim(), 300)}`);
+    return JSON.parse(r.stdout.trim().split('\n').at(-1));
   } }));
   const prs = makePrReader(pr);
   const preloader = makePreloader(preload);
@@ -1160,6 +1164,18 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
       });
     } catch (e) { console.error(`desk-ui: levers rebuild: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     return send(res, ran.exit === 0 ? 200 : 500, ran);
+  }
+
+  // POST /api/unblock/<slug>/refresh {}: a new unblock map, built behind the answer (desk-ui-unblock.mjs refresh).
+  async function refreshMap(req, res, slugPart, query) {
+    const body = await jsonOnly(req, res, query, new Set());
+    if (!body) return undefined;
+    const slug = queueId(slugPart)?.id;
+    if (!slug) return refuse(res, 400, 'repo', 'That is not a repo.');
+    try {
+      const r = (await mapsOf()).refresh(slug);
+      return send(res, r.status, r.json);
+    } catch (e) { console.error(`desk-ui: unblock map: ${e.message}`); return refuse(res, 500, 'read', 'Could not refresh the unblock map; see the server log.'); }
   }
 
   // A write run on one batch's queue and state, from outside any repo's checkout.
@@ -2894,6 +2910,8 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
       if (lw) return method === 'POST' ? leverWrite(req, res, path, lw[1], query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/asks') return method === 'POST' ? answerAsk(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/levers/rebuild') return method === 'POST' ? rebuildLevers(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
+      const ur = path.match(/^\/api\/unblock\/([^/]+)\/refresh$/);
+      if (ur) return method === 'POST' ? refreshMap(req, res, ur[1], query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/sessions') {
         if (method === 'POST') return startConversation(req, res, query);
         if (method === 'GET') return send(res, 200, { items: broker.list() });

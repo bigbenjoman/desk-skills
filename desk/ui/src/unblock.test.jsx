@@ -9,9 +9,11 @@ import { AT, LINKS, LOST, mapBody, PROD, QUEUE, SLUG, SNAPSHOT, VIEW } from './u
 import { groupsOf } from './unblock.jsx';
 
 const NONE = { ...VIEW, counts: { waiting: 0, needs: 0, putoff: 0, running: 3 }, roots: [], path: [], items: [] };
+const REFRESH = `/api/unblock/${SLUG}/refresh`;
 async function open(path, { map = mapBody(), queue = QUEUE, routes = ROUTES } = {}) {
-  const s = { map };
-  const get = vi.fn(async (url) => (url === `/api/unblock/${SLUG}` ? (s.map.status ? json(s.map.body, s.map.status) : json(s.map)) : url === `/api/repos/${encodeURIComponent(queue.id)}` ? json(queue) : json({ error: { code: 'not_found', message: 'No such route.' } }, 404)));
+  // `press` answers a Refresh now: the server's 202 is the map as it now reads.
+  const s = { map, press: async () => json(s.map = { ...s.map, updating: true, refreshing: true }, 202) };
+  const get = vi.fn(async (url) => (url === REFRESH ? s.press() : url === `/api/unblock/${SLUG}` ? (s.map.status ? json(s.map.body, s.map.status) : json(s.map)) : url === `/api/repos/${encodeURIComponent(queue.id)}` ? json(queue) : json({ error: { code: 'not_found', message: 'No such route.' } }, 404)));
   const go = vi.fn();
   render(<ReposRoute path={path} go={go} snapshot={SNAPSHOT} get={get} routes={routes} />);
   await act(async () => {});
@@ -113,6 +115,62 @@ describe('the unblock map', () => {
     expect(mapAt(path)).toEqual({ slug: SLUG, at: PROD[0].id });
     expect([screenAt(path, ROUTES).id, screenAt(path, ROUTES).title(path)]).toEqual(['repos', 'shop · Unblock map']);
     expect(mapAt(`/repos/${SLUG}`)).toBeNull();
+  });
+});
+
+// The same button in both places, `at` what is on screen while the last map stays readable.
+describe.each([
+  ['the Unblock map page', mapPath(SLUG), null, () => rowsOf('What holds the queue').length],
+  ['the By root tab', `/repos/${SLUG}`, 'By root', () => document.querySelectorAll('[data-root-group]').length],
+])('Refresh now on %s (DS-2091)', (_name, path, tab, drawn) => {
+  const start = async (opts) => { const o = await open(path, opts); if (tab) await press(tab); return o; };
+  const button = () => screen.getByRole('button', { name: /^Refresh/ }), built = () => words(document.querySelector('[data-built]'));
+  const posts = (get) => get.mock.calls.filter(([u]) => u === REFRESH), again = () => act(async () => { await client.refetchQueries({ queryKey: [`/api/unblock/${SLUG}`] }); });
+
+  it('AC1 AC2 AC4 builds a new map in place, readable and pressed once meanwhile', async () => {
+    const { get, s } = await start();
+    expect([button().textContent, built().includes('14:02 UTC')]).toEqual(['Refresh now', true]);
+    button().focus();
+    await press('Refresh now');
+    expect(posts(get)).toEqual([[REFRESH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }]]);
+    expect([button().textContent, button().getAttribute('aria-disabled'), drawn()]).toEqual(['Refreshing…', 'true', 5]);
+    await press('Refreshing…');
+    expect(posts(get)).toHaveLength(1);
+    s.map = { ...mapBody(), at: '2026-12-23T14:09:00.000Z' };
+    await again();
+    expect([button().textContent, button().getAttribute('aria-disabled'), built().includes('14:09 UTC'), document.activeElement]).toEqual(['Refresh now', null, true, button()]);
+  });
+
+  it("AC5 can be pressed over a build of desk's own, and stays Refreshing… until the newer map is shown", async () => {
+    const { s } = await start({ map: mapBody(undefined, { updating: true }) });
+    expect(button().textContent).toBe('Refresh now');
+    await press('Refresh now');
+    s.map = { ...s.map, at: '2026-12-23T14:03:00.000Z' };
+    await again();
+    expect(button().textContent).toBe('Refreshing…');
+  });
+
+  it('AC6 a build that fails leaves the last map and why, and the button ready', async () => {
+    const { get, s } = await start();
+    await press('Refresh now');
+    s.map = mapBody(undefined, { failed: { at: '2026-12-23T14:20:00.000Z', why: 'desk hit an error', detail: 'no room' } });
+    await again();
+    expect(screen.getByText(/^The 14:20 update failed because desk hit an error/)).toBeTruthy();
+    expect([button().textContent, drawn()]).toEqual(['Refresh now', 5]);
+    await press('Refresh now');
+    expect(posts(get)).toHaveLength(2);
+  });
+
+  it('says why a press was not taken, and can be pressed again', async () => {
+    const { get, s } = await start();
+    s.press = async () => json({ error: { code: 'restarting', message: 'Desk is restarting, so nothing ran.' } }, 503);
+    await press('Refresh now');
+    expect(screen.getByText("The map wasn't refreshed")).toBeTruthy();
+    expect(screen.getByText('Desk is restarting, so nothing ran.')).toBeTruthy();
+    s.press = async () => { throw new TypeError('no server'); };
+    await press('Refresh now');
+    expect(screen.getByText("Desk couldn't reach its server, so nothing ran.")).toBeTruthy();
+    expect([button().textContent, drawn(), posts(get).length]).toEqual(['Refresh now', 5, 2]);
   });
 });
 

@@ -3,12 +3,14 @@
 // roots, the counts and the words are the same in all three.
 import { useEffect, useRef, useState } from 'react';
 import { Afresh, BTN, Callout, FIELD, matches, NoMatches, PAGE, Search, Summary, TABLE, TABLE_BOX, Tag, TD, TextLink, TH, TITLE } from './boards.jsx';
-import { useMoved, useRead } from './connection.jsx';
+import { useMoved, useRead, useWritesBlocked } from './connection.jsx';
 import { ExternalLink } from './frame.jsx';
+import { Icon } from './icons.jsx';
 import { useKept } from './kept.js';
 import { Hold, Unanswered } from './loading.jsx';
-import { mapUrl, readAgain } from './resources.js';
+import { mapUrl, readAgain, replaceHeld } from './resources.js';
 import { inboxRootPath, MAP_ITEMS, mapPath, queueName, ticketPath } from './routes.js';
+import { resultOf } from './system.jsx';
 import { useNow } from './usage-figures.js';
 import { passAgo, plural } from './words.js';
 
@@ -34,6 +36,27 @@ export function useMap(get, slug, again) {
   }, [url, updating]);
   return read;
 }
+
+// Refresh now over `map`, the repo `slug`'s as last read: { busy, refused, press }. The server's answer to a press says
+// it is refreshing, and so does each read until the new map is there. `refused` is what to say of a press it did
+// not take, until a newer map is read.
+function useRefresh(get, slug, map) {
+  const [sent, setSent] = useState(null), blocked = useWritesBlocked(), busy = !!sent?.busy || !!map?.refreshing;
+  const press = async () => {
+    if (busy || blocked) return;
+    setSent({ busy: true });
+    let text = null;
+    try {
+      const r = await get(`${mapUrl(slug)}/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (r.ok) await replaceHeld(mapUrl(slug), await r.json()); else text = (await resultOf(r)).message;
+    } catch { text = "Desk couldn't reach its server, so nothing ran."; }
+    setSent(text && { at: map.at, refused: { title: "The map wasn't refreshed", text } });
+  };
+  return { busy, blocked, refused: sent?.at === map?.at ? sent?.refused ?? null : null, press };
+}
+const RefreshNow = ({ refresh: { busy, blocked, press } }) => (
+  <button type="button" data-place="refresh" title={blocked ?? undefined} aria-disabled={busy || !!blocked || undefined} onClick={press} className={`${BTN} gap-1.5 aria-disabled:opacity-50`}><Icon name="rotate-cw" size={14} />{busy ? 'Refreshing…' : 'Refresh now'}</button>
+);
 
 const utc = (iso) => new Date(iso).toISOString().slice(11, 16);
 
@@ -66,10 +89,12 @@ function Note({ note, children }) {
 }
 const NoteLink = ({ onClick, children }) => <TextLink className="ml-auto text-inherit!" onClick={onClick}>{children}</TextLink>;
 
-// What to say of the map as a whole: its last update failed, nothing has rebuilt it, or tickets match no root.
-function Notes({ map, go, routes, now, items }) {
+// What to say of the map as a whole: a refresh was `refused`, its last update failed, nothing has rebuilt it, or tickets
+// match no root.
+function Notes({ map, refused, go, routes, now, items }) {
   const health = routes.health && <NoteLink onClick={() => go('/health')}>Check health<span aria-hidden="true"> →</span></NoteLink>;
   return <>
+    {refused && <Note note={refused} />}
     {map.failed ? <Note note={map.failed}>{health}</Note>
       : map.stale && <Note note={{ title: 'This map may be out of date', text: `It was built ${passAgo(map.at, now)}. ${map.updating ? 'Desk is updating it now.' : 'Desk updates it every few minutes while its supervisor runs.'}` }}>{health}</Note>}
     {map.lost && <Note note={map.lost}><NoteLink onClick={items}>{map.lost.link}</NoteLink></Note>}
@@ -177,7 +202,7 @@ function Cleared({ rows }) {
 // of tickets.
 export function UnblockMap({ slug, at = null, go, get = (u, o) => fetch(u, o), snapshot, routes = {} }) {
   const repo = snapshot?.repos?.find((r) => r.slug === slug), read = useMap(get, slug, useMoved(repo, snapshot?.tickets?.[slug]));
-  const map = read?.body, drawn = !!map?.at, box = useRef(null), now = useNow(AGAIN_MS);
+  const map = read?.body, drawn = !!map?.at, box = useRef(null), now = useNow(AGAIN_MS), refresh = useRefresh(get, slug, map);
   const name = map?.name ?? repo?.name ?? queueName(encodeURIComponent(slug)), found = drawn && at != null && map.rows.some((r) => r.ids.includes(at));
   // Once per path, as its map is first drawn: a later read never pulls the page back to it.
   const went = useRef(null);
@@ -193,12 +218,15 @@ export function UnblockMap({ slug, at = null, go, get = (u, o) => fetch(u, o), s
       <header className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <h1 className={TITLE}>Unblock map</h1>
-          {drawn && <p className="m-0 ml-auto text-xs text-muted-fg" data-built="">{name} · Built {utc(map.at)} UTC · {map.updating ? 'updating…' : passAgo(map.at, now)}</p>}
+          {drawn && <div className="ml-auto flex items-center gap-2.5">
+            <p className="m-0 text-xs text-muted-fg" data-built="">{name} · Built {utc(map.at)} UTC · {map.updating ? 'updating…' : passAgo(map.at, now)}</p>
+            <RefreshNow refresh={refresh} />
+          </div>}
         </div>
         <span><TextLink className="text-[13px]" onClick={() => go(`/repos/${encodeURIComponent(slug)}`)}><span aria-hidden="true">← </span>{name} queue</TextLink></span>
       </header>
       {!drawn ? <NoMap read={read} slug={slug} /> : <>
-        <Notes map={map} go={go} routes={routes} now={now} items={() => show(MAP_ITEMS)} />
+        <Notes map={map} refused={refresh.refused} go={go} routes={routes} now={now} items={() => show(MAP_ITEMS)} />
         {at != null && at !== MAP_ITEMS && !found && <Note note={{ title: 'That ask is not on this map', text: 'It may have cleared, or been asked, since the map was built.' }} />}
         {map.lead && <p className="m-0 text-[13px] text-muted-fg" data-lead="">{map.lead}</p>}
         <Summary data-map-counts="" items={[['running', 'Running'], ['waiting', 'Waiting'], ['needs', 'Needs you'], ['putoff', 'Put off']].map(([id, label]) => ({ id, label, value: c[id] }))} />
@@ -263,25 +291,28 @@ function Group({ id, title, sub, tag, action = null, items, open, turn, sizes, s
 }
 
 // `read` is the map's (useMap), `rows` the Queue's own, for each ticket's size, and `putOff()` shows its put-off rows.
-export function ByRoot({ read, slug, batch = null, rows, go, routes, putOff }) {
-  const map = read?.body, now = useNow(AGAIN_MS);
+export function ByRoot({ read, get, slug, batch = null, rows, go, routes, putOff }) {
+  const map = read?.body, now = useNow(AGAIN_MS), refresh = useRefresh(get, slug, map);
   // Kept out here, as the groups are drawn afresh: each one opened or shut, and how each was first drawn.
   const [turned, setTurned] = useState({}), first = useRef({});
   if (!map?.at) return <NoMap read={read} slug={slug} />;
   const { groups, lost, putOff: off } = groupsOf(map, batch), sizes = new Map(rows.map((x) => [x.key, x.size])), at = { sizes, slug, name: map.name, go, routes };
   const fold = (id, was) => { const open = turned[id] ?? (first.current[id] ??= was); return { id, open, turn: () => setTurned((t) => ({ ...t, [id]: !open })) }; };
   // What sets where each part stands: when a newer map or the Queue's sizes change it, they are drawn afresh.
-  const says = JSON.stringify([map.failed, map.stale && [map.updating, passAgo(map.at, now)], lost, off, groups, [...sizes]]);
+  const says = JSON.stringify([refresh.refused, map.failed, map.stale && [map.updating, passAgo(map.at, now)], lost, off, groups, [...sizes]]);
   return (
     <Afresh by={says} className="flex flex-col gap-3.5" data-by-root="">
-      <Notes map={{ ...map, lost: null }} go={go} routes={routes} now={now} />
+      <Notes map={{ ...map, lost: null }} refused={refresh.refused} go={go} routes={routes} now={now} />
       {lost.length > 0 && <Group key="lost" title="No known root" sub="This is usually a desk bug. Desk has logged it." tag={<Tag>Desk is on it</Tag>} items={lost} {...fold('lost', true)} {...at} />}
       {groups.map(({ row, items }, n) => (
         <Group key={row.ids.join('\n')} title={row.title} sub={<Why why={row.why} />} tag={<Who row={row} />} action={row.action?.inbox ? <Action row={row} go={go} routes={routes} /> : null} items={items} {...fold(row.ids.join('\n'), n === 0 && !lost.length)} {...at} />
       ))}
       {!groups.length && !lost.length && <p data-empty="" className="m-0 rounded-lg border border-border bg-card px-5 py-10 text-center text-[13px] text-muted-fg">Nothing is holding this queue.</p>}
       {off > 0 && <p className="m-0 text-[13px] text-muted-fg">{off} {groups.length || lost.length ? 'more ' : ''}ticket{off === 1 ? ' is' : 's are'} put off, so {off === 1 ? 'it holds' : 'they hold'} nothing. <TextLink data-place="put-off" onClick={putOff}>View {off === 1 ? 'it' : 'them'}</TextLink></p>}
-      <p key={map.at} className="m-0 text-xs text-muted-fg" data-built="">Map built {utc(map.at)} UTC · {map.updating ? 'updating…' : passAgo(map.at, now)}</p>
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        <p key={map.at} className="m-0 text-xs text-muted-fg" data-built="">Map built {utc(map.at)} UTC · {map.updating ? 'updating…' : passAgo(map.at, now)}</p>
+        <RefreshNow refresh={refresh} />
+      </div>
     </Afresh>
   );
 }

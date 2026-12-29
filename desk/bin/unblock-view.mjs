@@ -593,10 +593,12 @@ export function withHistory(view, last, ledgerOf = () => [], cappedOf = () => nu
 
 // The view of every configured repo: the kept one while no input has changed and it is under REBUILD_MS old,
 // else one built now and kept. A build another process is making is waited for up to `waitMs`, then made
-// here without being kept. With `keep` false nothing is written, and one built now is only answered with.
-export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOCK_WAIT_MS, keep = true } = {}) {
+// here without being kept. With `keep` false nothing is written, and one built now is only answered with. With
+// `force` the kept one never stands, and a build still running after `waitMs` throws rather than run beside it.
+export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOCK_WAIT_MS, keep = true, force = false } = {}) {
   const repos = E.configuredRepos(), options = graphOptions(), file = join(dir, 'view.json'), held = join(dir, 'build.lock');
   const kept = (fp) => {
+    if (force) return null;
     const v = readJson(file), age = now - Date.parse(v?.at ?? '');
     return v?.v === VERSION && v.fingerprint === fp && age >= 0 && age < REBUILD_MS ? v : null;
   };
@@ -609,7 +611,7 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
   if (last) return last;
   if (!keep) return build(fp);
   mkdirSync(dir, { recursive: true });
-  try { lock(held, { waitMs }); } catch { return build(fp); }
+  try { lock(held, { waitMs }); } catch (e) { if (force) throw e; return build(fp); }
   try {
     // Another process may have built it while this one waited. Read before the build, so a file that
     // changes during it makes the next view a new one.
