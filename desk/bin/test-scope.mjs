@@ -245,14 +245,14 @@ export function runs(decision, { relatedItems = [], fullItems = [] } = {}) {
   ];
 }
 
-// The workspace packages (from workspacePackages) holding a changed file that no suite runs() picks
-// holds: with scope related, no §4 Related or Unit tests item; with scope full, no Unit tests item.
-// Each file counts toward the deepest package holding it. -> [{ dir, name, test }]
+// The workspace packages (from workspacePackages) holding a changed file, one moved away included, that
+// no suite runs() picks holds: with scope related, no §4 Related or Unit tests item; with scope full, no
+// Unit tests item. Each file counts toward the deepest package holding it. -> [{ dir, name, test }]
 export function uncoveredWorkspaces(decision, pkgs, { relatedItems = [], fullItems = [] } = {}) {
   if (decision.scope === 'none') return [];
   const items = decision.scope === 'full' ? fullItems : [...relatedItems, ...fullItems];
   const hit = new Set();
-  for (const f of decision.files) {
+  for (const f of decision.touched) {
     const holder = holderOf(pkgs, f);
     if (holder && !nearestDir(items, f)) hit.add(holder);
   }

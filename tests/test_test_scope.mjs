@@ -237,6 +237,16 @@ for (const [cmd, want, scripts] of [
   ['npm test -- --filter=web', 'apps/web', { test: 'turbo run test' }],
   ['bun test', 'all', { test: 'turbo run test --filter=web' }],
   ['pnpm test', 'all', { test: 'pnpm test' }],
+  ['pnpm dlx turbo@latest run test --filter=web', 'unread pnpm dlx turbo@latest run test --filter=web'],
+  ['pnpm --workspace-concurrency 1 --filter web test', 'unread pnpm --workspace-concurrency 1 --filter web test'],
+  ['pnpm --reporter append-only test', 'unread pnpm --reporter append-only test', { test: 'turbo run test --filter=web' }],
+  ['pnpm dotenv -e .env -- turbo run test --filter=web', 'unread pnpm dotenv -e .env -- turbo run test --filter=web'],
+  ['dotenv -- pnpm test:web', 'unread dotenv -- pnpm test:web', { 'test:web': 'pnpm --filter web test' }],
+  ['concurrently "pnpm test:web"', 'unread concurrently "pnpm test:web"', { 'test:web': 'pnpm --filter web test' }],
+  ['pnpm test', 'unread pnpm run test:web && pnpm run test:ui', { test: 'pnpm run test:web && pnpm run test:ui', 'test:web': 'pnpm --filter web test', 'test:ui': 'pnpm --filter ui test' }],
+  ['pnpm test', 'all', { test: 'pnpm build && vitest run', build: 'turbo run build' }],
+  ['pnpm vitest run', 'all'],
+  ['bun run test -- --filter=web', 'unread bun run test -- --filter=web', { test: 'turbo run test' }],
 ]) t(`DS-2095 what a filter keeps: ${cmd}`, keeps(cmd, scripts), want);
 
 // A repo whose root rows leave packages out: core has a test script, bare has none, and web, which the
@@ -274,6 +284,13 @@ t('DS-2095 AC5 a root row with no filter is offered as before', fcli('test-scope
 const unknown = (cmd, f, ws) => `UNKNOWN\t${cmd}\tits filter could not be read (${f}), so whether it covers ${ws} is unknown: the PR's Testing says so, and never says it covered them`;
 const ODD = 'turbo run test --filter=web...';
 t('DS-2095 AC7 a filter desk cannot read: the row runs, its coverage said to be unknown', fcli('test-scope', `| Unit tests | \`${ODD}\` |\n`, edit('packages/core')), `scope=full | .\t${ODD}\t | ${unknown(ODD, 'web...', 'packages/core')}`);
+t('DS-2095 AC4 a file moved out of a left-out workspace runs both', fcli('test-scope', testRow, () => fg('mv', 'packages/core/src/a.ts', 'apps/web/src/b.ts')), `scope=full | .\t${ROOT}\t | ${own('core')}`);
+// The base commit with another root package.json, then an edit.
+const listed = (extra, ...dirs) => () => { fput('package.json', JSON.stringify({ name: 'root', workspaces: ['apps/*', 'packages/*'], ...extra })); fg('commit', '-qam', 'root'); fg('update-ref', 'refs/remotes/origin/main', 'HEAD'); edit(...dirs)(); };
+t('DS-2095 a workspace list naming the root: a root file still runs the filtered row', fcli('test-scope', testRow, listed({ workspaces: ['.', 'apps/*', 'packages/*'] }, '.')), `scope=full | .\t${ROOT}\t`);
+t('DS-2095 a row filtered to the root package keeps running for a workspace the root depends on', fcli('test-scope', '| Unit tests | `bun run --filter root test` |\n', listed({ dependencies: { core: '*' } }, 'packages/core')), `scope=full | .\tbun run --filter root test\t | ${own('core')}`);
+t('DS-2095 AC7 a workspace glob desk cannot read leaves the filtered row unknown', fcli('test-scope', testRow, listed({ workspaces: ['apps/*', 'packages/!(legacy)'] }, 'packages/core')), `scope=full | .\t${ROOT}\t | ${unknown(ROOT, 'web, with a workspace glob desk cannot read', 'packages/core/src')}`);
+fcli('test-scope', testRow, listed({}));
 t('DS-2095 AC7 no workspace changed, nothing is unknown', fcli('test-scope', `| Unit tests | \`${ODD}\` |\n`, edit('.')), `scope=full | .\t${ODD}\t`);
 
 const LINT = 'turbo run lint --filter=web';

@@ -6,7 +6,7 @@
 // `{./apps/*}` but for bun), and `!` before either. Not read, so the row's coverage is unknown: `...`,
 // `[ref]`, any other form, a filter matching no package, and one whose meaning differs by version.
 import { readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { COMPOUND, PMS, globRe, past, words } from './run-bounds.mjs';
 import { holderOf, segment } from './test-scope.mjs';
 
@@ -28,15 +28,20 @@ function filtersIn(tool, ws) {
   return filters.length ? { tool, filters } : null;
 }
 
+// The command a wrapper's words run (`dotenv -e .env -- pnpm test`), or '' for none.
+const wrapped = (w) => { const i = w.findIndex((x, n) => n > 0 && (x === 'turbo' || PMS.has(x))); return i < 0 ? '' : w.slice(i).join(' '); };
+
 // The filters `cmd` runs under, following the root package.json `scripts` it names.
 // -> { tool, filters } | { unread: what could not be read } | null where it has none
 export function rowFilters(cmd, scripts = {}, depth = 0) {
-  const lost = () => (MENTIONS.test(cmd) ? { unread: cmd } : null);
-  if (COMPOUND.test(cmd)) return lost();
+  if (depth > 4) return null; // a script that runs itself
+  // A form not followed is unread where it names a filter, or where a command in it (`parts`) has one.
+  const lost = (parts) => (MENTIONS.test(cmd) || parts.some((p) => rowFilters(p, scripts, depth + 1)) ? { unread: cmd } : null);
+  if (COMPOUND.test(cmd)) return lost(cmd.split(COMPOUND));
   const w = past(words(cmd).map(unquote));
   const pm = basename(w[0] ?? '');
   if (pm === 'turbo') return filtersIn('turbo', w.slice(1));
-  if (!PMS.has(pm)) return lost();
+  if (!PMS.has(pm)) return lost([wrapped(w), ...cmd.split(/['"]/).slice(1)]);
   let i = 1;
   while (i < w.length && (w[i].startsWith('-') || PM_WORDS.has(w[i]))) i += TAKES_VALUE.test(w[i]) ? 2 : 1;
   const flags = w.slice(1, i);
@@ -45,7 +50,11 @@ export function rowFilters(cmd, scripts = {}, depth = 0) {
   const [name, ...rest] = w.slice(i);
   if (name === 'turbo') return filtersIn('turbo', rest);
   // `bun test` is bun's own test runner, not the script.
-  if (typeof scripts[name] !== 'string' || depth > 2 || (pm === 'bun' && name === 'test' && !flags.includes('run'))) return null;
+  if (pm === 'bun' && name === 'test' && !flags.includes('run')) return null;
+  // No script: a tool that may wrap another command, or the value of the flag before it.
+  if (typeof scripts[name] !== 'string') return lost([wrapped(w.slice(i)), w[i - 1].startsWith('-') ? [pm, ...rest].join(' ') : '']);
+  // Some versions drop a `--` that comes first, which hands the script the filter after it.
+  if (pm !== 'npm' && rest[0] === '--' && rest.some((x) => /^(?:--filter|-F)/.test(x))) return { unread: cmd };
   // npm hands a script only the words after its `--`.
   const extra = pm !== 'npm' ? rest : rest.includes('--') ? rest.slice(rest.indexOf('--') + 1) : [];
   return rowFilters([scripts[name], ...extra].join(' '), scripts, depth + 1);
@@ -118,17 +127,23 @@ function dependants(pkgs, dir) {
 // The row items ({ dir, cmd }) of the repo at `root`, whose workspacePackages are `pkgs`. A root item
 // whose filter leaves a workspace out gains covers(path), false for a file in one, and reaches(path),
 // also true for a file there that a package the item does cover depends on. A root item with a filter
-// that cannot be read gains `unread`, the filter, and workspaceOf(path). Any other item is as it was.
+// that cannot be read, or in a repo whose workspace list is partial, gains `unread`, the filter, and
+// workspaceOf(path). Any other item is as it was.
 export function withReach(items, pkgs, root) {
   let manifest = {};
   try { manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) ?? {}; } catch { /* no root package */ }
+  // A file only the root package holds counts as in no workspace, even where the workspace list names the root.
+  const spaces = pkgs.filter((p) => p.dir !== '.');
+  const all = [{ dir: '.', name: manifest.name ?? null, deps: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }) }, ...spaces];
+  // On a partial list a file no listed workspace holds may be in one, so its directory stands for it.
+  const workspaceOf = (path) => holderOf(spaces, path)?.dir ?? (pkgs.partial && path.includes('/') ? dirname(path) : null);
   return items.map((item) => {
     const f = item.dir === '.' ? rowFilters(item.cmd, manifest.scripts ?? {}) : null;
     if (!f) return item;
-    const { kept, unread } = f.filters ? selected(f, pkgs, manifest.name) : f;
-    const workspaceOf = (path) => holderOf(pkgs, path)?.dir ?? null;
+    if (f.filters && pkgs.partial) return { ...item, unread: `${f.filters.join(' ')}, with a workspace glob desk cannot read`, workspaceOf };
+    const { kept, unread } = f.filters ? selected(f, spaces, manifest.name) : f;
     if (!kept) return { ...item, unread, workspaceOf };
     const covers = (path) => { const d = workspaceOf(path); return d === null || kept.has(d); };
-    return { ...item, covers, reaches: (path) => covers(path) || [...dependants(pkgs, workspaceOf(path))].some((d) => kept.has(d)) };
+    return { ...item, covers, reaches: (path) => covers(path) || [...dependants(all, workspaceOf(path))].some((d) => kept.has(d)) };
   });
 }
