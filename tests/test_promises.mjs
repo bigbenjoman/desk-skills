@@ -541,7 +541,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t(`AC3 ${id}: an ask raised while its PR was open clears once it merges`, [raised.length, cleared, Object.keys(readWatch(W).open)], [1, [1], []]);
 }
 
-// DS-2100: a check build is owed only while its PR is open at the head it was started at.
+// A check build is owed only while its PR is open at the head it was started at.
 {
   const O = join(S, 'check-build');
   mkdirSync(O, { recursive: true });
