@@ -22,7 +22,7 @@
 //   host_action          what was done with the ticket: record-done, park, mark-failed,
 //                        start-stage-<stage>, resume-<why>
 //   owner                who acts next: desk (the merge driver, a resume, a clears_when a script settles,
-//                        batch-state.mjs settlesByScript) or person
+//                        batch-state.mjs settlesByScript, or a hold a pass ends, untilHeld) or person
 //   clears_when          a parked ticket's clears_when as recorded, else null
 //   cause                only where the rest of the row cannot say what cut the session short: usage_limit
 //                        (moved off its login), machine (it could not run commands) or outage (its start was
@@ -30,7 +30,7 @@
 //                        briefing makes its class handoff
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { settlesByScript } from './batch-state.mjs';
+import { settlesByScript, untilHeld } from './batch-state.mjs';
 import { handoffPath } from './handoff.mjs';
 import { workerMarkers } from './harvest.mjs';
 import { logMarkers } from './pass/advance.mjs';
@@ -68,7 +68,7 @@ export function stopRowOf({ actions, markers = {}, after, handoffWritten = false
     : handoffWritten ? 'handoff'
       : killed ? 'killed'
         : after.state === 'done' ? 'done' : 'failed';
-  const owner = after.state === 'failed' || (after.state === 'parked' && !settlesByScript(after)) ? 'person' : 'desk';
+  const owner = after.state === 'failed' || (after.state === 'parked' && !settlesByScript(after) && !untilHeld(after)) ? 'person' : 'desk';
   const clears = after.state === 'parked' ? (after.park?.clears_when ?? null) : null;
   const died = cls === 'handoff' && !end && killed && !reaped;
   const cause = actions.find((a) => a.cause)?.cause ?? (died ? 'died' : null);

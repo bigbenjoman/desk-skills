@@ -621,7 +621,7 @@ export function neverStarted(t, { wrote, live, procs, locked, now }) {
   return Number.isNaN(at) || now - at >= FRESH_LOG_MS;
 }
 // A killed worker waiting to resume, and a session handed off to its next stage (both run here).
-export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget'].includes(r.resume);
+export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget', 'repair-pr'].includes(r.resume);
 export const toHandoff = (r) => r.handoff === 'pending';
 // Whether ticket `t`'s next session waits for its endpoint subscription's used-up credit, as its row records
 // (credit-waits.mjs): its own pass still asks for the credit, and clears the row on the first pass that can

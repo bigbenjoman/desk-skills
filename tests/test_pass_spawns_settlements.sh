@@ -330,7 +330,7 @@ q set C-19 state=done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex" "$
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)
 git -C "$T/repo" worktree add -q -b "fix/$RK" "$T/wt/$RK" main
 echo g > "$T/wt/$RK/guard.txt"; git -C "$T/wt/$RK" add guard.txt; git -C "$T/wt/$RK" commit -q -m "fix(guards): $RK add the missing guard"
-printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"2026-11-26T17:55:11Z","at":"%s"}\n' "$MS" "$MS" "$RK" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+red_rec "$RK" 2026-11-26T17:55:11Z
 q add "$RK"; q set "$RK" state=failed lane=A "branch=fix/$RK" "worktree=$T/wt/$RK"
 : > "$T/rc-gh.log"; out=$(node "$B/pass.mjs" 2>&1)
 check "#1532 AC4 a red spell's repair left with an unpushed fix is pushed and opened as its draft, titled by its commit" \
@@ -342,7 +342,7 @@ check "#1532 AC4 and it is recorded done on that draft, and the pass says so" \
 RK2="base-red-main-20261127090000"
 git -C "$T/repo" worktree add -q -b "fix/$RK2" "$T/wt/$RK2" main
 echo h > "$T/wt/$RK2/clock.txt"; git -C "$T/wt/$RK2" add clock.txt; git -C "$T/wt/$RK2" commit -q -m "pin the clock in the date spec"
-printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"2026-11-27T09:00:00Z","at":"%s"}\n' "$MS" "$MS" "$RK2" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+red_rec "$RK2" 2026-11-27T09:00:00Z
 q add "$RK2"; q set "$RK2" state=failed lane=A "branch=fix/$RK2" "worktree=$T/wt/$RK2"
 node -e 'const [f, g] = process.argv.slice(1), fs = require("fs"); fs.writeFileSync(g, fs.readFileSync(f, "utf8").replace(/^(\| `pr-open` .*\n)/m, "$1| `pr-edit` | Edit PRs | `yes` | `yes` |\n") + "\n## 4. Labels\n| Field | Value |\n|---|---|\n| Ticketless PR label | `no-jira` |\n\n## 5. Conventions\n| Field | Value |\n|---|---|\n| PR title | `type(scope): <TICKET> description` |\n")' "$T/config.md" "$T/config-tl.md"
 : > "$T/rc-gh.log"; out=$(DESK_CONFIG="$T/config-tl.md" node "$B/pass.mjs" 2>&1)
@@ -355,7 +355,7 @@ git -C "$T/repo" worktree add -q -b "fix/$RK3" "$T/wt/$RK3" main
 echo h > "$T/wt/$RK3/guard.txt"; git -C "$T/wt/$RK3" add guard.txt; git -C "$T/wt/$RK3" commit -q -m "fix(guards): $RK3 one"
 git -C "$T/wt/$RK3" push -q origin "fix/$RK3" 2>/dev/null
 git -C "$T/wt/$RK3" commit -q --amend -m "fix(guards): $RK3 two"
-printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"2026-11-26T18:00:00Z","at":"%s"}\n' "$MS" "$MS" "$RK3" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+red_rec "$RK3" 2026-11-26T18:00:00Z
 q add "$RK3"; q set "$RK3" state=failed lane=A "branch=fix/$RK3" "worktree=$T/wt/$RK3"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1125 a repair push origin refuses is said, and the head it refused is kept on the repair" \
@@ -369,7 +369,7 @@ rm -f "$T/state-rc/base-red.json"
 # gate has passed on the tip since the driver's last loop. The pass reads the base itself: no RED BASE
 # line, the batch's base_red cleared, and a line saying so.
 { cat "$T/config.md"; printf '\n## 4. Checks\n| Field | Value |\n|---|---|\n| Required checks | `tests` |\n'; } > "$T/config-rb.md"
-printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"base-red-main-20261201002434","since":"2026-12-01T00:24:34Z","at":"%s"}\n' "$MS" "$MS" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+red_rec base-red-main-20261201002434 2026-12-01T00:24:34Z
 q set-batch 'base_red={"branch":"main","check":"tests","checks":["tests"],"since":"2026-12-01T00:24:34Z","deadline":"2026-12-01T01:24:34Z","merges":[],"escalated":"2026-12-01T01:25:00Z"}'
 cp "$T/stub/gh" "$T/stub/gh.rc"
 cat > "$T/stub/gh" <<EOF
@@ -407,7 +407,7 @@ EOF
 owed_repair(){
   git -C "$T/repo" worktree add -q -b "fix/$1" "$T/wt/$1" main
   echo "$1" > "$T/wt/$1/owed.txt"; git -C "$T/wt/$1" add owed.txt; git -C "$T/wt/$1" commit -q -m "fix(guards): $1 owed"
-  printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"%s","at":"%s"}\n' "$MS" "$MS" "$1" "$2" "$(node -e 'console.log(new Date(Date.now() - 3600e3).toISOString())')" > "$T/state-rc/base-red.json"
+  red_rec "$1" "$2" "$(ago 3600)"
   q add "$1"; q set "$1" state=done lane=A "branch=fix/$1" "worktree=$T/wt/$1" push_owed=yes 'red_sig=["tests||"]' 'red_runs=["900"]'; }
 RK4="base-red-main-20261203080000"; echo failure > "$T/rc-main"
 owed_repair "$RK4" 2026-12-03T08:00:00Z

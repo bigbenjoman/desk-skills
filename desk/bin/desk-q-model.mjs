@@ -494,7 +494,7 @@ import { printable } from './printable.mjs';
 import {
   FINISHED,
   blockersOf,
-  repairWaitLine,
+  redBaseLine,
 } from './queue-states.mjs';
 import {
   attachArchive,
@@ -4589,10 +4589,10 @@ export function baseFailingText(f, when = null, credit = null) {
   return `${f.base} has not synced with ${f.source ?? 'the default branch'}${when ? ` since ${when}` : ''}: ` +
     `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${credit ? `waits: ${credit.what}` : `${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`}`;
 }
-// A red base's repair that has waited past the pass interval to start, in red: the merge driver merges
-// nothing into the base until it lands (queue-states.mjs repairWaitLine).
+// A red base's repair that waits on another desk's PR, or past the pass interval to start, in red: the
+// merge driver merges nothing into the base until it lands (queue-states.mjs redBaseLine).
 export function repairWaitNotes(r, now = Date.now()) {
-  const line = repairWaitLine(r.q?.base_red, now);
+  const line = redBaseLine(r.q?.base_red, now);
   return line ? [{ tag: `▲ ${r.repo}`, sgr: FAIL, text: [[`${r.batch != null ? `${batchName(r)}: ` : ''}${line}`, null]] }] : [];
 }
 
