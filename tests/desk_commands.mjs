@@ -133,6 +133,8 @@ export const COMMANDS = Object.freeze({
   'fix-try-inventory.mjs': { '': R },
   'fix-try-replay.mjs': { '': R },
   'follow-read.mjs': { rg: R, grep: R, find: R, ls: R, cat: R, head: R, tail: R, wc: R, jq: R },
+  // Runs a session's script boxed in its throwaway folder, the only place the script can write.
+  'follow-scratch.mjs': { '': R },
   'follow-tools.mjs': { probe: R },
   'gate-report.mjs': { '': R },
   'gate.mjs': {

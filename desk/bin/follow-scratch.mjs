@@ -31,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { sleepSync } from './dir-lock.mjs';
 import { ROOTS_ENV, readRoots } from './follow-read.mjs';
 import { isMain } from './is-main.mjs';
+import { runPs } from './ps-rows.mjs';
 import { onPath } from './wsl-tools.mjs';
 
 // The session's folder, in its environment; and the same in a boxed process's, which marks it as one.
@@ -175,7 +176,7 @@ export function boxFault(root, reads, { run = (file, args) => spawnSync(file, ar
 }
 
 // ps's text for every process, or for `pid`, each with its environment after its command line.
-const psText = (pid) => spawnSync('ps', pid ? ['eww', '-o', 'command=', '-p', String(pid)] : ['axeww', '-o', 'pid=,command='], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).stdout ?? '';
+const psText = (pid) => runPs(pid ? 'command=' : 'pid=,command=', {}, { environ: true, pids: pid && [pid] }).stdout ?? '';
 // The processes of folder `root`: those boxed in it, and with `whole` the session's own too, by the folder
 // in their environment (or, for a bash, whose environment macOS hides, by the script it runs). Never one
 // that only mentions the folder. A command line can run over several lines, so each is read again alone.
