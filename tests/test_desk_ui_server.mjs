@@ -187,6 +187,16 @@ t('a new build shows on the next load, with no restart', (await call('GET', '/',
 const meta = JSON.parse((await call('GET', '/api/meta', { headers: { Cookie: cookie, 'X-Desk-Load': load } })).text);
 t('/api/meta names the version and port', [meta.version, meta.port], ['c0ffee1234567890', PORT]);
 
+// ---- DS-2028: the app opened to be measured signs in beside the windows, and signs none of them out
+const measuring = () => call('POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN, measure: true }) });
+const reads = async (r) => (await call('GET', '/api/meta', { headers: { Cookie: String(r.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(r.text).loadToken } })).status;
+for (let n = 1; n < 32; n++) await exchange(TOKEN);
+const copies = [];
+for (let n = 0; n < 5; n++) copies.push(await measuring());
+t('DS-2028 AC7 with every window\'s place taken, five copies being measured sign out only the first of themselves', [await reads(ok), await reads(copies[0]), await reads(copies[1]), await reads(copies[4])], [200, 401, 200, 200]);
+await exchange(TOKEN);
+t('DS-2028 one window more still signs out the oldest', await reads(ok), 401);
+
 t('AC4 no response carried a CORS header', responses.flatMap((r) => Object.keys(r.headers).filter((h) => h.startsWith('access-control-'))), []);
 t('every response carries the CSP', responses.every((r) => /frame-ancestors 'none'/.test(r.headers['content-security-policy'] ?? '')), true);
 
