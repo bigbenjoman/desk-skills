@@ -8,11 +8,11 @@ import { creditKind, resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
 import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
 
-export { UPLOAD_STEP, uploadPr, staleUpload };
+export { UPLOAD_STEP, gateListsOf, uploadPr, staleUpload };
 import { FINISHED } from '../queue-states.mjs';
 import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
-import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY } from '../config-schema.mjs';
+import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY, gateListsOf } from '../config-schema.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { openFindings, otherTries } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
@@ -213,11 +213,6 @@ export const deskSteps = (steps, pr = null) => (Array.isArray(steps) ? steps : [
 // A park's own words, kept as the one follow-on step a merge-only park leaves for after its merge, after
 // any steps desk made in an earlier round (`had`, the ticket's follow_on).
 export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...deskSteps(had), { step: cutText(park.trim(), FOLLOW_ON_MAX), row: null }])}`;
-// What green means here, from config §4 Required and Advisory checks' values: unset or `none` is none.
-export function gateListsOf({ required, advisory }) {
-  const list = (v) => (v && !isNone(v) ? v : []);
-  return { required: list(required), advisory: list(advisory) };
-}
 // Config §4 Merge extra checks: unset or `none` is none. Not in gateListsOf, which undrafting reads as green.
 export function mergeExtra() {
   const row = configValues('merge-extra-checks');
@@ -255,7 +250,10 @@ export function conflictFilesIn(o) {
 // (fix-tries.mjs budgetSpent), and an escalation try its step (`escalate`), so a step is made once
 // (fix-tries.mjs escalationStep).
 export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}), ...(f.escalate ? { escalate: f.escalate } : {}) });
-const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
+// The gaps a review try is recorded as sent for: less those the person's `fix` took along with tries of
+// their own left (fix-tries.mjs gapsBeside), which it does not spend.
+const gapsTried = (f) => (f.gaps ?? []).filter((g) => !f.gaps_untried?.includes(g));
+const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(gapsTried(f).length ? { gaps: gapsTried(f) } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' ? { pr: f.pr, base: f.base, ...(f.files?.length ? { files: f.files } : {}), ...(f.check ? { check: true } : {}), ...(f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base } : {}) }
       : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length || c.own_steps?.length) ? { own: f.checks.filter((c) => c.own_tests?.length || c.own_steps?.length).map((c) => c.name) } : {}), ...(f.seen ? { seen: f.seen } : {}), ...(f.base_sha ? { base_sha: f.base_sha } : {}) }

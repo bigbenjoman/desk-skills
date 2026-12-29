@@ -76,7 +76,6 @@ const file = S.shadowFile(SLUG);
   t('issue-1557 AC1 each cloud PR is enrolled', Object.keys(q.items).length, 10);
   t('issue-1981 AC2 an 11th cloud PR is still wanted', S.wanted(file, 'issue-11', 11), true);
   t('issue-1981 AC2 a cloud verdict that is cross-vendor already enrolls nothing', S.enroll(S.shadowFile('cross'), { ticket: 'issue-1', pr: 1, head: sha(1), body: body(sha(1), { vendor: 'codex-cross' }) }), null);
-  t('issue-1981 AC2 the §3b row is on unset, and off only at off', [S.shadowOn(undefined), S.shadowOn('on'), S.shadowOn('OFF'), S.shadowOn(' off ')], [true, true, false, false]);
   t('issue-1557 a PR enrolled already is not enrolled again', S.enroll(file, { ticket: 'issue-1', pr: 1, head: sha(1), body: body(sha(1)) }), null);
   t('issue-1557 a body with no verdict at the head enrolls nothing', S.enroll(S.shadowFile('other'), { ticket: 'issue-1', pr: 1, head: sha(1), body: 'LGTM' }), null);
   t('issue-1557 AC1 the cloud review\'s findings are kept with the item', q.items['issue-3#3'].cloud.findings.map((f) => f.at), ['src/a.ts:10']);

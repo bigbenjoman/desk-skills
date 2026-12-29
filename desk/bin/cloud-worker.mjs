@@ -25,10 +25,10 @@ import { cutText } from './cut-text.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone, rowValue, shellQuote as shq } from './desk-env.mjs';
 import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
-import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
+import { mergeFixRows, onUnlessOff, parseCommandItem, parseServicePort,LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
-import { disputeLine, fixItems, formatScope, gateVerdictLines, upheldLines } from './fix-tries.mjs';
+import { closesGaps, disputeLine, fixItems, formatScope, gapListLines, gateVerdictLines, leftGapLines, upheldLines } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 import { LFS_PULL } from './lfs.mjs';
@@ -684,7 +684,7 @@ export const cloudName = (ghRepo, key) => `${String(ghRepo ?? '').split('/').pop
 // start in Auto": `auto`, or null (the CLI's default mode) where the row is `off`. Unset, or anything
 // but `off`, is on.
 export const CLOUD_AUTO_MODE = 'auto';
-export const cloudStartMode = (raw) => (String(raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'off' ? null : CLOUD_AUTO_MODE);
+export const cloudStartMode = (raw) => (onUnlessOff(raw) ? CLOUD_AUTO_MODE : null);
 
 // A ticket whose `cloud` record is a session that ran for it: one placed in the cloud, one the pass
 // moved to this computer after that session went idle (cloud.moved_local_at, pass.mjs cloudUnfinished),
@@ -933,7 +933,9 @@ function fixAsks(fix, cause = []) {
     if (f.upheld?.length) lines.push('', ...upheldLines(f.upheld));
     if (cause.length) lines.push('', ...cause.slice(0, -1));
     list('Close each requirement gap it lists, or, where the code should stand, say why in a PR comment:', f.gaps ?? []);
+    if (closesGaps(f) && !f.gaps?.length) lines.push('', 'Close each requirement gap it counts, or, where the code should stand, say why in a PR comment.');
     list('Settle each of these as the review recommends:', (f.taken ?? []).map((g) => `${g.gap} Recommended: ${g.answer}`));
+    if (f.gap_lists?.length) lines.push('', ...gapListLines(f.gap_lists, 'in a PR comment').slice(0, -1));
     list('These gaps are only the person\'s call, so they are not part of this try: change nothing for them.', f.person_gaps ?? []);
   } else if (f.kind === 'checks') {
     lines.push(`These checks are red at ${String(f.head ?? '').slice(0, 12)}${f.draft ? ', so it cannot leave draft' : ''}.`);
@@ -952,7 +954,8 @@ function fixAsks(fix, cause = []) {
         : 'The review body itself, for any finding it states with no file:line:';
     if (it.whole.length) lines.push('', lead, '', ...it.whole.map((x) => `> ${x.text}`));
     if (it.cut) lines.push('', `That body is cut here: read it in full with gh pr view ${f.pr} --json reviews.`);
-    lines.push('', 'Fix what is right, and answer each thread with a PR comment naming it, saying what you changed or why the code stands. Do not resolve threads yourself.');
+    lines.push('', ...gapListLines(f.gap_lists, 'in a PR comment', { quote: true }), ...leftGapLines(f));
+    lines.push('Fix what is right, and answer each thread with a PR comment naming it, saying what you changed or why the code stands. Do not resolve threads yourself.');
   } else if (f.kind === 'conflict' && f.check) {
     // A merged-tree check desk runs on this computer (fix-tries.mjs treeTry): the session is told what
     // failed and to re-run it where it can; desk reads the check again on the head it pushes.
@@ -968,7 +971,7 @@ function fixAsks(fix, cause = []) {
     lines.push('', `git fetch origin, then merge origin/${base} into the branch (git merge, never a rebase or a force push) and resolve the conflicts, keeping both sides' intent: this try is your authority to resolve them. ` +
       `A conflicting file a generator writes is not resolved by hand: take ${base}'s version of it and run the generator once the other conflicts are resolved, committing what it regenerates with the merge.${mergeFixes(base)}`);
   }
-  lines.push(...gateVerdictLines(f));
+  lines.push(...gateVerdictLines(f, 'in a PR comment'));
   return lines;
 }
 
