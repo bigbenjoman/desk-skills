@@ -244,6 +244,9 @@ function simplicityAgent() {
     version: `desk-kiss ${digest(text)}` };
 }
 
+// The version of a Claude seat's instructions, given the agents file's entries (worker-agents.mjs buildAgents).
+export const seatVersion = (seat, agents) => (seat === SIMPLICITY ? simplicityAgent().version : digest(agents[seat].prompt));
+
 // The refuter's prompt: every P0 and P1 a seat raised (Phase 4, one Ada call), each with the known bugs
 // `beside` it to compare it with.
 export function refutePrompt(findings) {
@@ -554,7 +557,7 @@ export function runFinderEval(o, log = () => {}) {
   // Each seat's instructions by version, and every endpoint seat's provider entry and key, before any run.
   const seats = o.seats.map((seat) => {
     if (seat.kind === 'codex') return seat;
-    const s = { ...seat, version: seat.seat === SIMPLICITY ? simplicity.version : digest(agents[seat.seat].prompt) };
+    const s = { ...seat, version: seatVersion(seat.seat, agents) };
     if (s.kind !== 'endpoint') return s;
     const { provider, model } = splitModel(s.model);
     const path = o.providers ? resolve(o.providers) : providersPath();

@@ -394,6 +394,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-2019 AC3 with §3 standing-undraft not yes it stays draft, and the line says the hold is over', `${j(acts(ask))} ${waits(ask)[0]}`,
     '[] A: HELD — PR #701 stays draft, and its hold is over: acme/web#9 merged. Undraft #701 to release it (gh pr ready 701 --repo o/r)');
   const closed = run(back(), { state: 'CLOSED' });
+  t('DS-2013 only a hold whose PR has merged is recorded as kept by that row', j([ask, open, closed].map((x) => recOf(x).held_by ?? null)), '["undraft",null,null]');
   t('DS-2019 AC4 closed without merging, it comes back to the person saying so', `${j(acts(closed))} ${/its hold is over: acme\/web#9 closed without merging/.test(waits(closed)[0])} ${seenOf(closed)?.state}`, '[] true CLOSED');
   const unread = run(back(), { error: 'gh pr view 9\nHTTP 502: Bad Gateway' });
   t('DS-2019 AC5 not readable, it stays held and the line says why', j([acts(unread), waits(unread), lines(unread).at(-1)]), j([[], [], 'A: HELD — PR #701 stays draft until acme/web#9 merges, which could not be read (HTTP 502: Bad Gateway)']));
@@ -461,6 +462,17 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const rec = { call: 'ready', why: null, action: null, sha: HEAD, carried_from: null, pr: 701 };
   t('a record that already says it is not written again', undraftWrite(ticket('A', { undraft: { ...rec, at: 'x' } }), rec, { dry: false, at: AT }), null);
   t('nor on a dry run', undraftWrite(ticket('A'), rec, { dry: true, at: AT }), null);
+}
+
+// DS-2013: the record keeps the standing class whose row alone holds the draft, for the ask to restore it.
+{
+  const cfg = { ...undraftSnap([]).cfg, perm: 'no' };
+  const run = (undraft, c = cfg) => sets(drive(decideUndraft, undraftSnap([{ t: ticket('A', undraft ? { undraft } : {}), s: status() }], { cfg: c }), { 'pr-view': view([review(marker(ALL_ZERO))]) }).actions).find((f) => f.startsWith('undraft='));
+  const rec = JSON.parse(run()?.slice(8) ?? '{}');
+  t('DS-2013 a draft only the undraft row holds has it on its record', `${rec.call} ${rec.held_by}`, 'person undraft');
+  const { held_by: _h, ...older } = rec;
+  t('DS-2013 a record from before it was kept gains it on the next pass, its start kept', j([JSON.parse(run({ ...older, at: '2026-11-01T00:00:00.000Z' })?.slice(8) ?? '{}')].map((r) => [r.held_by, r.at])), j([['undraft', '2026-11-01T00:00:00.000Z']]));
+  t('DS-2013 and one that has it is not written again', run(rec), undefined);
 }
 
 // DS-856: a draft with no mergeability answer past the limit has its branch updated once, where §3
