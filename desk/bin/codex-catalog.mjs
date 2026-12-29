@@ -44,14 +44,14 @@ export const notListed = (cat, model, what) => (!model || cat.models.includes(mo
 export const REVIEW_ROW = 'config §3b Codex review (codex-models)';
 
 // A model's family, its name less the version: `sol` for gpt-6.1-sol. Null for a name of another shape.
-const familyOf = (model) => /^gpt-\d+(?:\.\d+)*-([a-z]+)$/.exec(model ?? '')?.[1] ?? null;
+export const codexFamily = (model) => /^gpt-[\d.]+-([a-z]+)/.exec(model ?? '')?.[1] ?? null;
 // The model `role` runs at in place of its configured one (in `cfg`, the parsed Codex review row), which the
 // login cannot serve: the first that is not `gone` of the row's Recommended model for the role (`recommended`,
 // desk-env.mjs codexRecommended), the catalog's models of the same family, the other role's configured model
 // and the catalog's own, each in its priority order; null where every one is gone.
 export function fallbackModel(cat, cfg, role, gone = (m) => !cat.models.includes(m), recommended = null) {
-  const family = familyOf(cfg[role].model);
-  const kin = family ? cat.models.filter((m) => familyOf(m) === family) : [];
+  const family = codexFamily(cfg[role].model);
+  const kin = family ? cat.models.filter((m) => codexFamily(m) === family) : [];
   return [recommended?.[role], ...kin, cfg[role === 'finder' ? 'refuter' : 'finder'].model, ...cat.models].find((m) => m && !gone(m)) ?? null;
 }
 

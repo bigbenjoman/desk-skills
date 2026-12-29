@@ -53,9 +53,10 @@ Before each merge, from freshly derived state:
    <lease> --pid <owner>`, on every path out of the hold: a refused claim or a merge gh refuses
    releases it too, or it blocks every merge into that base until it lapses.
    **Stacked** (the render says `STACKED`): every ordinary path refuses, including `--auto`; the merge
-   goes through GitHub's enqueue-only call (`merge-async`), and one command makes the whole hold:
+   goes through GitHub's enqueue-only call (`merge-async`), and one command makes the whole hold, after
+   the same `may-arm` check, whose refusal (its own line says so) you report the same way:
    ```bash
-   node ~/.claude/desk/bin/merge-lease-hold.mjs <n> <head> --repo <§0 GitHub repo> --base <the PR's base> --method <method> --by "session <your session name>" --ticket <TICKET> --head <branch>
+   node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && node ~/.claude/desk/bin/merge-lease-hold.mjs <n> <head> --repo <§0 GitHub repo> --base <the PR's base> --method <method> --by "session <your session name>" --ticket <TICKET> --head <branch>
    ```
    Give it the Bash tool's longest timeout (600000 ms): it can wait six minutes for the lease and two
    for GitHub, and a call the tool cuts off at its two-minute default never releases the lease or

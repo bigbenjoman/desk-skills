@@ -58,12 +58,10 @@ const { verdictAtHead } = await import('../desk/bin/undraft.mjs');
 const { driverReviewTry, fixBrief, seatTry } = await import('../desk/bin/fix-tries.mjs');
 const { seatWait } = await import('../desk/bin/codex-login.mjs');
 const { decideUndraft } = await import('../desk/bin/pass/undraft.mjs');
-const { decideFixTries } = await import('../desk/bin/pass/fix-tries.mjs');
-const { runSteps } = await import('../desk/bin/pass/run-phase.mjs');
 const { readVerdict } = await import('../desk/bin/review-threads.mjs');
+const { ALL_ZERO: CLEAN, driveFixTries, driveUndraft, fixReads, fixSnap, undraftSnap } = await import('./pass_steps_setup.mjs');
 
 const HEAD = 'a'.repeat(40), OLD = 'b'.repeat(40);
-const CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0';
 const FAULT = "config fault: worker-policy.mjs refused the Codex call: the login's catalog does not list gpt-5.6-sol; arguments: exec";
 const seats = (codex) => [{ role: 'correctness', vendor: 'claude', status: 'ran' }, ...(codex ? [{ role: 'codex', vendor: 'codex', status: 'ran' }] : [])];
 const results = (codex, more = {}, sha = HEAD) => ({ sha, round: 1, gaps: 0, skipped_files: 0, seats: seats(codex), findings: [], ...more });
@@ -99,6 +97,14 @@ t('AC2 no session arms or merges a PR Codex has not read', [mayArm([without], ['
 t('AC2 nor one with that review at an older head', mayArm([post(results(false, {}, OLD))], ['7', '--merge']), [3, true]);
 t('and it may once Codex has', [mayArm([without, withSeat], ['7']), mayArm([without, withSeat], ['7', '--merge'])], [[0, false], [0, false]]);
 t('or in a repo Codex does not review', mayArm([without], ['7', '--merge'], { DESK_CONFIG: config('no') }), [0, false]);
+// A cloud ticket's review may be its session's, under the login that opened the PR.
+const cloudQueue = (pr) => writeFileSync(join(T, 'queue.json'), JSON.stringify({ tickets: { 'T-1': { key: 'T-1', state: 'done', location: 'cloud', cloud: { pr, opener: 'cloud-bot' } } } }));
+const byCloud = { ...without, author: { login: 'cloud-bot' } };
+cloudQueue(7);
+t('AC2 nor a cloud ticket\'s PR whose session reviewed it with no Codex', mayArm([byCloud], ['7', '--merge']), [3, true]);
+cloudQueue(8);
+t('that login\'s review of another PR is not read', mayArm([byCloud], ['7', '--merge']), [0, false]);
+rmSync(join(T, 'queue.json'));
 t('one whose reviews cannot be read is neither', mayArm(null, ['7', '--merge']), [1, false]);
 t('a flag it does not know is refused', mayArm([withSeat], ['7', '--merged'])[0], 1);
 
@@ -143,19 +149,11 @@ t('its worker is told why, that what it finds goes to a fix worker, and when it 
 // ---- the pass's undraft step
 const green = [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const draft = { headRefOid: HEAD, headRefName: 'fix/T-1', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', body: '', comments: [], statusCheckRollup: green };
-const reads = { untriggered: () => ({}), runOf: () => null, fault: () => null, stale: () => ({}), baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false, behind: () => null }),
-  driver: () => ({ reruns: () => 0, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }), built: () => null, evidenceRun: () => null, missingShots: () => [], shotDir: () => '/x', baseReads: () => ({}), reviewComments: () => ({ comments: [] }), seatWait };
 const undraft = (reviews, live = reviews) => {
-  const seen = [];
-  const handlers = Object.fromEntries(['set', 'report', 'out', 'set-batch', 'apply-fix', 'gate-hold', 'verdict-read', 'events', 'ready', 'comment', 'pr-view'].map((type) => [type, (a) => {
-    seen.push(a);
-    return type === 'pr-view' ? { ...draft, reviews: a.fresh ? live : reviews } : type === 'events' ? { hold: null } : { ok: true, out: '' };
-  }]));
-  runSteps({ name: 'undraft', decide: decideUndraft, handlers, report: { failed: [] }, snapshot: () => ({
-    drafts: [{ t: tk(), s: { pr: 7, state: 'OPEN', isDraft: true, head: HEAD, base: 'main', checks: [] } }], spine: null, dry: false, at: '2026-12-29T12:00:00.000Z', repo: 'acme/widgets', base: 'main',
-    cfg: { perm: 'yes', permKey: 'pr-ready', localReview: '/desk-review', clean: CLEAN, judgement: 'no', handle: 'ben', required: ['tests'], advisory: [], stateChecks: [], builds: [], evidence: null, upload: 'no' },
-    gates: { required: ['tests'], advisory: [] }, evidenceErrors: null, buildErrors: [], fixRowErrors: [], clearsRows: {}, failureClass: false, gatedByReviewer: () => false, reads }) });
-  return { readied: seen.some((a) => a.type === 'ready'), fix: seen.find((a) => a.type === 'apply-fix')?.fix ?? null };
+  const s = undraftSnap([{ t: tk(), s: { pr: 7, state: 'OPEN', isDraft: true, head: HEAD, base: 'main', checks: [] } }], { at: '2026-12-29T12:00:00.000Z', repo: 'acme/widgets' });
+  Object.assign(s.reads, { seatWait });
+  const { actions } = driveUndraft(decideUndraft, s, { 'pr-view': (a) => ({ ...draft, reviews: a.fresh ? live : reviews }) });
+  return { readied: actions.some((a) => a.type === 'ready'), fix: actions.find((a) => a.type === 'apply-fix')?.fix ?? null };
 };
 let u = undraft([without]);
 t('AC2 the pass leaves its draft in draft and sends the head for review', [u.readied, u.fix?.call, u.fix?.fix?.seat], [false, 'requeue', true]);
@@ -171,20 +169,13 @@ t('AC2 and with that one read, it leaves draft', undraft([without, withSeat]).re
 
 // ---- the pass's fix tries step, on a PR out of draft
 const fixTries = (live) => {
-  const seen = [];
   const fb = (nodes) => ({ head: HEAD, decision: 'NONE', verdict: HEAD, review: null, resolve: [], left: [], late: [], payload: payload(...nodes) });
   const verdict = (p, carry, scope) => readVerdict(p, { handle: 'ben', clean: CLEAN, carry, scope });
-  const handlers = Object.fromEntries(['set', 'report', 'out', 'gate-hold', 'human-seen', 'external-seen', 'apply', 'conflict-files', 'note-conflict', 'reads', 'feedback', 'settle-worked', 'fix-commits', 'answer-addressed', 'pr-body', 'tries-usd', 'repeat-log'].map((type) => [type, (a) => {
-    seen.push(a);
-    if (type === 'feedback') return fb(a.fresh ? live : [without]);
-    if (type !== 'reads') return null;
-    return { ctx: { repo: 'acme/widgets', base: 'main', required: ['tests'], advisory: [], stateChecks: [] }, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false }), baseMerge: () => false,
-      comments: () => [], accepted: () => [], settled: () => [], atHead: verdict, verdict, posted: () => true, seatWait: () => seatWait(HEAD) };
-  }]));
-  runSteps({ name: 'fix tries', decide: decideFixTries, handlers, report: { failed: [] }, snapshot: () => ({
-    undrafted: [{ t: tk(), s: { pr: 7, state: 'OPEN', isDraft: false, head: HEAD, base: 'main', mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [{ name: 'tests', status: 'completed', conclusion: 'success' }] } }],
-    rowErrors: [], dry: false, base: 'main', reviewer: null, gate: { required: ['tests'], advisory: [] }, stateChecks: [], handle: 'ben', gateReviewers: null, conflictRows: {}, feedbackFirst: true, judgement: 'no', prReply: 'no', outage: null, sweepRedo: 'off', push: 'yes', at: '2026-12-29T12:00:00.000Z', clean: CLEAN }) });
-  return seen.find((a) => a.type === 'apply')?.call ?? null;
+  const reads = fixReads({ repo: 'acme/widgets', base: 'main', required: ['tests'], advisory: [], stateChecks: [] }, { accepted: () => [], settled: () => [], atHead: verdict, verdict, seatWait: () => seatWait(HEAD) });
+  const s = fixSnap([[tk(), { pr: 7, state: 'OPEN', isDraft: false, head: HEAD, base: 'main', mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [{ name: 'tests', status: 'completed', conclusion: 'success' }] }]],
+    { handle: 'ben', gateReviewers: null, judgement: 'no', prReply: 'no', outage: null, sweepRedo: 'off', push: 'yes', at: '2026-12-29T12:00:00.000Z', clean: CLEAN });
+  const { actions } = driveFixTries(s, { reads, feedback: (a) => fb(a.fresh ? live : [without]) });
+  return actions.find((a) => a.type === 'apply')?.call ?? null;
 };
 t('AC2 a ready PR held for it is sent for review', [fixTries([without])?.call, fixTries([without])?.fix?.seat], ['requeue', true]);
 t('AC2 but not once the live read has a Codex seat', fixTries([without, withSeat])?.call ?? 'none', 'none');

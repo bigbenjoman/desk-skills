@@ -2,12 +2,12 @@
 // layer: L1
 // covers: desk/bin/draft-hold.mjs desk/bin/pass/undraft.mjs
 import { readFileSync } from 'node:fs';
-import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReopen, decideRenames, decideUndraft, decideRelease, undraftWrite, uploadPush } from '../desk/bin/pass/undraft.mjs';
 import { mergeFirstIn } from '../desk/bin/draft-hold.mjs';
 import { personHold } from '../desk/bin/undraft.mjs';
 import { conflictFilesIn, fixTryQuote, cloudHead, cloudPoster, sessionLogin, verdictHandle, verdictPosted } from '../desk/bin/pass/shared.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { ALL_ZERO, driveUndraft as drive, undraftSnap } from './pass_steps_setup.mjs';
 import { flakyWaiver, notesIn, parseFlaky, normaliseRollup } from '../desk/bin/gate.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -16,7 +16,6 @@ const j = (x) => JSON.stringify(x);
 const HEAD = 'a'.repeat(40);
 const BASE_HEAD = 'c'.repeat(40);
 const AT = '2026-11-19T12:00:00.000Z';
-const ALL_ZERO = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0';
 const marker = (counts) => `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${HEAD} ${counts} vendor=codex-cross round=1 -->\nclean`;
 const review = (body) => ({ id: 'R1', author: { login: 'ben' }, body, commit: { oid: HEAD } });
 const ticket = (key, fields = {}) => ({ key, state: 'done', branch: `task/${key}`, result: { pr: 701 }, ...fields });
@@ -26,35 +25,6 @@ const view = (reviews, fields = {}) => ({
   headRefOid: HEAD, headRefName: 'task/A', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', body: '', comments: [],
   reviews, statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...fields,
 });
-// The undraft snapshot, with stub readers: none starts a process or reads anything.
-const undraftSnap = (drafts, fields = {}) => ({
-  drafts, spine: null, dry: false, at: AT, repo: 'o/r', base: 'main',
-  cfg: { perm: 'yes', permKey: 'pr-ready', approved: false, rerun: 'yes', localReview: '/desk-review', clean: ALL_ZERO, judgement: 'no', conflictUnreviewed: 'no', conflictReviewed: 'no', handle: 'ben', required: ['tests'], advisory: [], stateChecks: [], builds: [], evidence: null, upload: 'no' },
-  gates: { required: ['tests'], advisory: [] }, evidenceErrors: null, buildErrors: [], fixRowErrors: [], clearsRows: {}, failureClass: false,
-  gatedByReviewer: () => false,
-  reads: {
-    untriggered: () => ({}), runOf: () => null, fault: () => null, stale: () => ({}),
-    baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false, behind: () => null }),
-    driver: () => ({ reruns: () => 0, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }),
-    built: () => null, evidenceRun: () => null, missingShots: () => [], shotDir: () => '/state/images/A', baseReads: () => ({}),
-    reviewComments: () => ({ comments: [] }),
-  },
-  ...fields,
-});
-
-// The runner with stub handlers: each read answers from `answers` (a value, or a function of the action).
-const READS = { 'pr-close': { ok: true, out: '' }, 'pr-reopen': { ok: true, out: '' }, fetch: true, 'child-renames': [], events: { hold: null }, 'first-pr': null, 'pr-view': null, 'pr-files': [], 'conflict-files': null, 'base-at': null, ready: { ok: true, out: '' }, comment: { ok: true, out: '' }, 'update-branch': { ok: true, out: '' } };
-const RECS = ['cancel', 'build', 'rebuilt', 'evidence'];
-const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note', 'forget-tries'];
-function drive(decide, s, answers = {}) {
-  const handlers = Object.fromEntries([...Object.keys(READS), ...RECS, ...WRITES].map((type) => [type, (a) => {
-    if (Object.hasOwn(answers, type)) return typeof answers[type] === 'function' ? answers[type](a) : answers[type];
-    return RECS.includes(type) ? a.rec : READS[type];
-  }]));
-  const report = { failed: [] };
-  const actions = runSteps({ name: 'undraft', snapshot: () => s, decide, handlers, report });
-  return { actions, failed: report.failed };
-}
 const types = (as) => as.map((a) => a.type);
 const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) => a.line);
 const waits = (as) => as.filter((a) => a.type === 'report' && a.list === 'waiting').map((a) => a.line);
