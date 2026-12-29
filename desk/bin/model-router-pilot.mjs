@@ -32,7 +32,7 @@
 //     launch       {attempt_id, plan_digest, ticket, session, ready_at, at}: the session an attempt is to start as
 //     preflight    {attempt_id, usd}: what the preflight made for it cost, null where that is not known
 //     launch_void  {attempt_id}: that session never started, so the attempt cost its preflight alone
-//     control      {plan_digest, ticket, pair, session, model, ready_at, at}: a matched control's start
+//     control      {plan_digest, ticket, pair, session, model, effort, ready_at, at}: a matched control's start
 //     end          {plan_digest, ticket, pr, outcome}: how a ticket or control went once merged or closed, `outcome`
 //                  an outcomes.jsonl line
 //   outcomes.jsonl how a ticket or control went as a person records it, which stands in place of its `end` line; its
@@ -77,7 +77,7 @@ import { ACTIVITIES, isoTime, leverOf, loadPolicy, parseRoute, takeSnapshot } fr
 import { FX } from './models-common.mjs';
 import { readMisses } from './review-misses.mjs';
 import { usageDir } from './usage-pace.mjs';
-import { batchTickets, codexUsage, preflightUsage, runDollars, runStart, taskCost, workerLogs } from './worker-cost.mjs';
+import { batchTickets, codexUsage, preflightUsage, runDollars, runStart, spawnStarts, taskCost, workerLogs } from './worker-cost.mjs';
 
 const VERSION = 1;
 const ARM = 'pilot';
@@ -225,8 +225,6 @@ function headFor(rows, plan, kase) {
 }
 
 // ---- a start ---------------------------------------------------------------------------------------
-const replaced = () => refusal('approval_changed', 'another plan was approved while the start was being decided');
-
 // What a start of `ticket` for `activity` is told, refused where `plan_digest` names another plan than the one there
 // now. With no launcher it is a simulation: nothing is written.
 // With one, the attempt's limit is reserved, under the ledger's lock and on a second reading of the approval, before
@@ -245,7 +243,7 @@ function startOf({ ticket, activity, plan_digest = null }, c) {
   const g = gate(c);
   if (g.refusal) return no(g.refusal);
   const { plan, approval } = g;
-  if (plan_digest !== null && plan_digest !== plan.digest) return no(replaced());
+  if (plan_digest !== null && plan_digest !== plan.digest) return no(refusal('approval_changed', 'another plan was approved while the start was being decided'));
   const kase = plan.cases.find((x) => x.ticket === ticket);
   if (!kase || activity !== plan.activity) return no(refusal('scope_mismatch', `the pilot does not cover ${activity ?? 'no activity'} on ${ticket}`));
   const rows = readLedger(c.out);
@@ -289,14 +287,16 @@ function startOf({ ticket, activity, plan_digest = null }, c) {
   return { ...yes, started: true, attempt_id };
 }
 
-// Whether the approval still holds, for the plan `plan_digest` names where given, and nothing has stopped the pilot.
-// It writes nothing.  -> { plan } | { refusal }
-export function pilotHolds({ plan_digest = null } = {}, opts = {}) {
+// Whether the approval still holds and nothing has stopped the pilot. Where `attempt_id` is given, it must be the very
+// one that attempt was reserved under: another may give a lower limit or accept another adapter. It writes nothing.
+//   -> { plan } | { refusal }
+export function pilotHolds({ attempt_id = null } = {}, opts = {}) {
   try {
     const c = context(opts), g = gate(c);
     const stop = g.refusal ?? replayOf(c, { record: false }).stops[0] ?? null;
     if (stop) return { refusal: stop };
-    return plan_digest !== null && plan_digest !== g.plan.digest ? { refusal: replaced() } : { plan: g.plan };
+    const same = attempt_id === null || ledgerState(readLedger(c.out)).attempts.get(attempt_id)?.reserve?.consent === g.consent;
+    return same ? { plan: g.plan } : { refusal: refusal('approval_changed', 'another approval was given after it was reserved') };
   } catch (e) { return { refusal: refusal('pilot_unreadable', e.message) }; }
 }
 
@@ -422,10 +422,13 @@ function openAttempt(c, id, r, { stop, write }) {
 }
 
 // ---- a live attempt's session ------------------------------------------------------------------------
+// What a session's starts were, as one value: theirs where they agree, else each in turn, which is no route's, and null
+// where none was given.
+const eachOf = (values) => [...new Set(values.filter((v) => v != null))].join(' then ') || null;
 // What session `session` of ticket `key` left in its worker log: whether it ran at all (one ended for naming a model of
-// another family did, though its log holds no more than that line), the model it named, the effort it was started at
-// (`default` where none was passed), whether it said it was done, and its cost with its preflight's, null where either
-// is not known.  -> { ran, launched, effort, ok, usd } | null
+// another family did, though its log holds no more than that line), the model it named and the effort it was started at
+// (`default` where none was passed), over every resume of it, whether it said it was done, and its cost with its
+// preflight's, null where either is not known.  -> { ran, launched, effort, ok, usd } | null
 export function sessionRun(state, key, session) {
   for (const f of workerLogs(state, key)) {
     let text;
@@ -433,20 +436,26 @@ export function sessionRun(state, key, session) {
     const run = runStart(text);
     if (run.session !== session) continue;
     const p = preflightUsage(text), spent = runDollars(run, codexUsage(text));
-    return { ran: !!run.init || run.events.some((d) => d.type === 'assistant' || d.type === 'result') || text.includes(UNAPPROVED_MODEL), launched: initModel(run.init),
-      effort: run.spawn?.effort ?? null, ok: lastEnding(text)?.[0] === 'AUTOPILOT_DONE', usd: Number.isFinite(spent) && !p.unknown ? spent + p.cost : null };
+    return { ran: !!run.init || run.events.some((d) => d.type === 'assistant' || d.type === 'result') || text.includes(UNAPPROVED_MODEL),
+      launched: eachOf(run.events.filter((d) => d.type === 'system' && d.subtype === 'init').map(initModel)), effort: eachOf(spawnStarts(text).map((s) => s.effort)), ok: lastEnding(text)?.[0] === 'AUTOPILOT_DONE', usd: Number.isFinite(spent) && !p.unknown ? spent + p.cost : null };
   }
   return null;
 }
 
 // ---- the report --------------------------------------------------------------------------------------
 const outcomesPath = (out) => join(out, 'outcomes.jsonl');
+// The ledger's lines of `kinds` for sessions that were started live: an attempt given up before its own began is none,
+// and its ticket's ordinary start may have taken that session's id.
+export function startsOf(rows, kinds = ['launch', 'control']) {
+  const given = new Set(rows.filter((r) => r.kind === 'launch_void').map((r) => r.attempt_id));
+  return rows.filter((r) => kinds.includes(r.kind) && !given.has(r.attempt_id));
+}
 // Each ticket and control the plan's ledger `rows` say was started live, by key: when it first was, when its repair was
 // ready, and the session of its last start.  -> Map key -> { at, ready_at, session }
 export function liveStarts(rows, digest) {
-  const void_ = new Set(rows.filter((r) => r.kind === 'launch_void').map((r) => r.attempt_id)), out = new Map();
-  for (const r of rows) {
-    if (!['launch', 'control'].includes(r.kind) || r.plan_digest !== digest || void_.has(r.attempt_id)) continue;
+  const out = new Map();
+  for (const r of startsOf(rows)) {
+    if (r.plan_digest !== digest) continue;
     const { at, ready_at } = out.get(r.ticket) ?? r;
     out.set(r.ticket, { at, ready_at, session: r.session });
   }

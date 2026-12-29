@@ -8,7 +8,7 @@
 //   trialPreflight its reservation, then its preflight on the trial's model, which falls back to the ordinary start
 //                  where either cannot be had
 //   trialBegin     a last reading of its approval, as it is recorded running, and trialVoid where no session came of it
-//   trialStarted   a control's start on the ledger, once its worker runs
+//   trialStarted   a control's start on the ledger, once its worker runs, and trialResumed what a resume of it keeps
 //   settleTrial    each pass, before the spawn loop: ended attempts settled, one on another model stopped, a cut-short
 //                  one given back, and each finished ticket's outcome recorded
 //
@@ -18,7 +18,7 @@ import { parseRoute, leverOf } from '../model-router.mjs';
 import { ticketOutcomes } from '../model-router-evidence.mjs';
 import { factsNow } from '../model-router-observe.mjs';
 import { append, ledgerFile, readLedger, withLedgerLock } from '../model-router-paid.mjs';
-import { LIVE_ACTIVITY, LIVE_ADAPTER, controlStart, endsOf, liveStarts, pilotDir, pilotHolds, pilotStart, planIn, replayPilot, sessionRun } from '../model-router-pilot.mjs';
+import { LIVE_ACTIVITY, LIVE_ADAPTER, controlStart, endsOf, liveStarts, pilotDir, pilotHolds, pilotStart, planIn, replayPilot, sessionRun, startsOf } from '../model-router-pilot.mjs';
 import { EFFORTS, recordStop, repoSlug } from '../desk-env.mjs';
 import { triesMade, workerFinished } from '../fix-tries.mjs';
 import { deskMerged, readLog } from '../merge-log.mjs';
@@ -26,6 +26,7 @@ import { everyTicket } from '../queue-store.mjs';
 import { limitModel } from '../usage-limit.mjs';
 import { endProcs, processRows, targetPids, workerProcs } from '../worker-stop.mjs';
 import { toResume } from './shared.mjs';
+import { preflightCost } from './start-login.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
@@ -72,7 +73,9 @@ export function trialOffer(ctx, t) {
   if (!named) return null;
   const { arm, plan, kase } = named, usual = (why) => ({ arm: null, why });
   if (arm === 'control') {
-    if (liveStarts(readLedger(outOf(ctx)), plan.digest).has(t.key)) return null;
+    // One control is one repair: the same one started again is still it, and a later one is an ordinary repair.
+    const begun = liveStarts(readLedger(outOf(ctx)), plan.digest).get(t.key);
+    if (begun && begun.ready_at !== (t.fix.at ?? null)) return null;
     const ask = controlStart({ ticket: t.key, activity: LIVE_ACTIVITY }, asking(ctx));
     if (!ask.admitted) return usual(ask.refusal.why);
     const own = parseRoute(ask.control_route), bad = routeFault(own);
@@ -102,8 +105,21 @@ export const trialPreflight = (ctx, t, trial, { sid, base }, run, settled) => as
   const held = pilotStart({ ticket: t.key, activity: LIVE_ACTIVITY, plan_digest: trial.plan_digest }, { ...asking(ctx), launcher: liveLauncher(ctx, { session: sid, ready_at: t.fix.at ?? null, now: ctx.pilotOpts?.now }) });
   if (!held.started) { drop(held.refusal?.why ?? held.why); return run(vars, {}); }
   trial.attempt_id = held.attempt_id;
-  const pre = await run(vars, trial.env), spent = pre.cost.skipped ? 0 : pre.cost.usd ?? null;
-  append(outOf(ctx), { kind: 'preflight', attempt_id: trial.attempt_id, usd: spent });
+  const charge = (cost) => {
+    const usd = cost.skipped ? 0 : cost.usd ?? null;
+    append(outOf(ctx), { kind: 'preflight', attempt_id: trial.attempt_id, usd });
+    return usd;
+  };
+  let pre;
+  try { pre = await run(vars, trial.env); } catch (e) {
+    // A start ahead of it stopped the loop (start-lane.mjs Dropped): `got` is what its preflight gave, null where none was
+    // made. It is settled now, as the loop may give the ticket again this pass. Any other throw leaves its cost unknown.
+    charge(e.got ? preflightCost(e.got.out) : { usd: null, skipped: e.got === null });
+    trialVoid(ctx, trial);
+    replayPilot({ ...asking(ctx), launcher: liveLauncher(ctx) });
+    throw e;
+  }
+  const spent = charge(pre.cost);
   const own = pre.limit && limitModel(pre.limitDetails?.type);
   if (pre.limit && !own) { trialVoid(ctx, trial); return pre; }
   if (own || (!pre.failure && settled().AUTOPILOT_MODEL !== trial.model)) drop(`${trial.model} is at its own limit`);
@@ -156,13 +172,13 @@ export function liveLauncher(ctx, { session = null, ready_at = null, now = Date.
   };
 }
 
-// A last reading, as an attempt is recorded running, of the plan it was reserved under, its approval and the stops, any
-// of which may have changed while its preflight ran.
+// A last reading, as an attempt is recorded running, of the approval it was reserved under and the stops, either of
+// which may have changed while its preflight ran.
 //   -> whether the start may go on; where not, the attempt is the caller's to give up (trialVoid), and the next pass
 //      decides the start afresh
 export function trialBegin(ctx, t, trial) {
   if (trial?.arm !== 'pilot') return true;
-  const { refusal } = pilotHolds({ plan_digest: trial.plan_digest }, asking(ctx));
+  const { refusal } = pilotHolds({ attempt_id: trial.attempt_id }, asking(ctx));
   if (!refusal) return true;
   ctx.report.say('rerun', `${t.key}: its router trial attempt was refused as it was about to start (${refusal.why}), so nothing started; the next pass decides it again`);
   return false;
@@ -175,7 +191,12 @@ export function trialVoid(ctx, trial) {
 }
 // `at` is a time before its worker was started, which its log's own start follows.
 export function trialStarted(ctx, t, trial, { sid, model, at }) {
-  if (trial?.arm === 'control') append(outOf(ctx), { kind: 'control', plan_digest: trial.plan_digest, ticket: t.key, pair: trial.pair, session: sid, model: model || 'default', ready_at: t.fix.at ?? null, at });
+  if (trial?.arm === 'control') append(outOf(ctx), { kind: 'control', plan_digest: trial.plan_digest, ticket: t.key, pair: trial.pair, session: sid, model: model || 'default', effort: trial.env.AUTOPILOT_EFFORT, ready_at: t.fix.at ?? null, at });
+}
+// The spawn variables ticket `t`'s session is resumed with where it is a control's: all of it runs at its route's effort.
+export function trialResumed(ctx, t) {
+  const own = startsOf(readLedger(outOf(ctx)), ['control']).find((r) => r.session === t.session_id);
+  return own ? { AUTOPILOT_ROUTER_TRIAL: 'control', AUTOPILOT_EFFORT: own.effort } : {};
 }
 export const trialLine = (trial) => (!trial ? '' : trial.arm === 'pilot' ? ` (router trial attempt ${trial.attempt_id})` : trial.arm === 'control' ? ` (router trial control for ${trial.pair})`
   : ` (named in the router trial, started as usual: ${trial.why})`);
@@ -219,7 +240,7 @@ export function settleTrial(ctx) {
     }
   } catch (e) { ctx.report.failed.push(`router trial: its attempts were not settled this pass (${e.message}); the next pass tries again`); }
   // Whatever was settled above, so that no attempt's session is resumed past its limit.
-  const mine = new Set(readLedger(out).filter((r) => r.kind === 'launch').map((r) => r.session));
+  const mine = new Set(startsOf(readLedger(out), ['launch']).map((r) => r.session));
   for (const t of Object.values(ctx.queue().tickets)) {
     if (!toResume(t) || !mine.has(t.session_id)) continue;
     ctx.q('set', t.key, 'resume=null', 'resume_why=null', 'usage_paused=null', 'budget_resumed=null');

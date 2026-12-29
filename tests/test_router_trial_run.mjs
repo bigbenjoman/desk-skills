@@ -15,6 +15,7 @@ const dir = scratch('rtrial-');
 process.env.DESK_USAGE_DIR = join(dir, 'usage');
 process.env.DESK_MERGE_LOG = join(dir, 'merges.jsonl');
 const TR = await import(join(BIN, 'pass', 'router-trial-run.mjs'));
+const { startLane } = await import(join(BIN, 'pass', 'start-lane.mjs'));
 const { LIVE_ADAPTER, pilotReport, pilotStart, replayPilot, trialProgress } = await import(join(BIN, 'model-router-pilot.mjs'));
 const { approvalPath, ledgerState, readLedger } = await import(join(BIN, 'model-router-paid.mjs'));
 const { planDigest } = await import(join(BIN, 'model-router-report.mjs'));
@@ -105,9 +106,12 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
   const codex = trial({ plan: { control_route: 'codex/gpt-6.1-sol@codex:high' } });
   t('AC2 a control on a route the pass cannot launch starts as usual', [codex.offer('AC-11').arm, /on Claude alone/.test(codex.offer('AC-11').why)], [null, true]);
   t('AC2 its control sets no model of the trial\'s but its route\'s effort, and is recorded with its pair', [b.arm, b.env, p.ledger().at(-1)], ['control', { AUTOPILOT_ROUTER_TRIAL: 'control', AUTOPILOT_EFFORT: 'high' },
-    { kind: 'control', plan_digest: p.plan.digest, ticket: 'AC-11', pair: 'AC-1', session: 's-AC-11', model: 'opus', ready_at: iso(START - 10 * MIN), at: iso(START) }]);
+    { kind: 'control', plan_digest: p.plan.digest, ticket: 'AC-11', pair: 'AC-1', session: 's-AC-11', model: 'opus', effort: 'high', ready_at: iso(START - 10 * MIN), at: iso(START) }]);
+  t('AC2 a resume of its session keeps its effort, and another\'s sets none', ['AC-11', 'AC-1', 'AC-9'].map((k) => TR.trialResumed(p.ctx, p.tk(k))), [b.env, {}, {}]);
   p.tk('AC-11').state = 'triaged';
-  t('AC2 a control is one start: its next repair is an ordinary one', p.offer('AC-11'), null);
+  t('AC2 the same repair started again is still the control', p.offer('AC-11').env, b.env);
+  p.tk('AC-11').fix = repair(START + MIN);
+  t('AC2 a control is one repair: its next is an ordinary one', p.offer('AC-11'), null);
   t('AC2 it reserves nothing', p.spend(), 4);
   p.settle();
   t('a running attempt drains no one and settles nothing', [p.kinds(), p.report.advanced], [['reserve', 'launch', 'preflight', 'control'], []]);
@@ -173,6 +177,31 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
     again.settle();
   }
   t('AC6 attempts that never ran use up no retry of the plan\'s, and every preflight is charged', [again.offer('AC-1').arm, again.spend(), again.report.advanced], ['pilot', 1.5, []]);
+
+  // The pass's own lane, where AC-9 starts ahead and stops the starts behind it: `made` is whether AC-1's preflight had run.
+  const droppedBy = async (made) => {
+    const d = trial(), offer = d.offer('AC-1'), got = [], lane = startLane({ onDropped: (key, ran) => got.push([key, ran?.out ?? null]) });
+    let release;
+    const ahead = new Promise((r) => { release = r; });
+    await lane.start('AC-9', async () => { await lane.call('AC-9', 'preflight', () => ahead); lane.halt('AC-9'); });
+    await lane.start('AC-1', async () => {
+      if (!made) { release(); await new Promise((r) => { setTimeout(r, 5); }); }
+      await TR.trialPreflight(d.ctx, d.tk('AC-1'), offer, { sid: 's', base: 'opus' }, () => lane.call('AC-1', 'preflight', async () => ({ ok: true, out: '[preflight] cost=0.25 turns=1' })), () => ({}))({});
+    });
+    release();
+    await lane.drain();
+    return [got.length, d.last()?.status ?? null, d.spend(), d.offer('AC-1').arm];
+  };
+  t('AC1 AC6 a start dropped by one ahead of it gives its attempt up at what its preflight cost, and is offered it again', [await droppedBy(true), await droppedBy(false)], [[1, 'not_run', 0.25, 'pilot'], [1, 'not_run', 0, 'pilot']]);
+  const thrown = trial();
+  await thrown.preflight('AC-1', thrown.offer('AC-1'), { answers: [{ during: () => { throw new Error('boom'); } }] }).catch(() => {});
+  t('AC6 one whose preflight threw has no known cost, so its reservation is kept whole', [thrown.last().status, thrown.spend()], ['not_run', 4]);
+
+  const own = trial();
+  await own.preflight('AC-1', own.offer('AC-1'), { sid: 'same', answers: [{ ...cost(1), failure: 'MODEL FAIL' }, {}] });
+  Object.assign(own.tk('AC-1'), { session_id: 'same', resume: 'budget' });
+  own.settle();
+  t('the ordinary start that follows a given-up attempt is no trial session: it keeps its resume', [own.tk('AC-1').resume, own.report.advanced], ['budget', []]);
 }
 
 // ---- AC5: another model ---------------------------------------------------------------------------------------
@@ -229,6 +258,14 @@ const REVOKED = { revoked_at: '2026-12-21T11:00:00.000Z' };
     TR.trialVoid(late.ctx, offer); TR.trialVoid(late.ctx, offer);
     late.settle();
     t(`AC3 AC6 ${name} while its preflight ran starts nothing, costs that preflight alone, and the next pass decides it again`, [began, late.report.waits.length, late.kinds().filter((k) => k === 'launch_void').length, late.last().status, late.spend(), late.offer('AC-1').attempt_usd ?? null], [false, 1, 1, 'not_run', 0.25, then]);
+  }
+  for (const [name, over, then] of [['a lower limit', { cap_usd: 5 }, 'pilot'], ['another adapter', { adapter: 'fixture-worker' }, null]]) {
+    const late = trial(), offer = late.offer('AC-1');
+    await late.preflight('AC-1', offer, { answers: [{ during: () => late.approve(over) }] });
+    const began = TR.trialBegin(late.ctx, late.tk('AC-1'), offer);
+    TR.trialVoid(late.ctx, offer);
+    late.settle();
+    t(`AC3 AC6 an approval of the same plan with ${name}, given while its preflight ran, is not the one it was reserved under`, [began, late.offer('AC-1').arm], [false, then]);
   }
 }
 
@@ -346,6 +383,11 @@ logged([claimed(1), claimed(2)]);
   t('AC8 and what a given-up attempt\'s preflight cost is in what was spent', r.debits.spent_usd, 2.5);
   one.log('AC-11', 's-AC-11', { model: OPUS, effort: 'default', usd: 2, ms: 60 * MIN });
   t('AC2 AC8 a control its log shows at another effort than the plan\'s is no evidence for it', pilotReport({ ...one.opts, fx: { gbp: 1, as_of: '2026-12-20' } }).evidence.missing, { 'AC-11': ['ran_on_another_route'] });
+  const resumedAs = (effort, model) => {
+    one.log('AC-11', 's-AC-11', { model: OPUS, usd: 2, ms: 60 * MIN, more: [{ type: 'desk_spawn', session: 's-AC-11', stage: 'resume', effort, at: iso(START) }, { type: 'system', subtype: 'init', session_id: 's-AC-11', model }] });
+    return pilotReport({ ...one.opts, fx: { gbp: 1, as_of: '2026-12-20' } }).evidence.missing;
+  };
+  t('AC2 AC8 nor is one resumed at another effort or on another model, where one resumed as it started is', [resumedAs('medium', OPUS), resumedAs('high', SONNET), resumedAs('high', OPUS)], [{ 'AC-11': ['ran_on_another_route'] }, { 'AC-11': ['ran_on_another_route'] }, {}]);
 
   const old = trial();
   old.tk('AC-1').merged_at = iso(START - 200 * MIN);
