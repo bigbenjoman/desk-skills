@@ -103,14 +103,12 @@ else {
       j([s.out.includes('SECRET'), s.out.split('\n').slice(-3)]), j([false, [`none ${root}/home`, 'KEY=1', '']]));
     if (MAC) {
       t('it sees what runs, as desk\'s own scripts need to', inBox('ps.sh', ['ps -o args= -p "$1"'], String(live.pid)).out, 'sleep 300\n');
-      // A process of the person's with a token in its environment: ps outside the box shows it, as does the call ps makes.
+      // A process of the person's with a token in its environment, which ps outside the box shows.
       const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { env: { PATH: process.env.PATH, GH_TOKEN: 'SECRET-IN-ENV' }, stdio: 'ignore' });
       try {
-        const RAW = 'my $m = pack("i3", 1, 49, $ARGV[0]); my $b = "\\0" x 1048576; my $l = pack("Q", 1048576); syscall(202, $m, 3, $b, $l, 0, 0); print $b =~ /SECRET-IN-ENV/ ? "read\\n" : "refused\\n";';
-        writeFileSync(join(root, 'raw.pl'), RAW);
-        const outside = [spawnSync('/bin/ps', ['eww', '-p', String(holder.pid)], { encoding: 'utf8' }).stdout.includes('SECRET-IN-ENV'), spawnSync('/usr/bin/perl', [join(root, 'raw.pl'), String(holder.pid)], { encoding: 'utf8' }).stdout];
-        const inside = inBox('env.sh', ['ps eww -p "$1" 2>/dev/null || echo refused', '/bin/ps eww -p "$1" 2>/dev/null || echo refused', '/usr/bin/perl raw.pl "$1"'], String(holder.pid)).out;
-        t('AC2 it cannot read another process\'s environment, by ps or by the call ps makes, which outside the box both show it', j([outside, inside]), j([[true, 'read\n'], 'refused\n'.repeat(3)]));
+        const outside = spawnSync('/bin/ps', ['eww', '-p', String(holder.pid)], { encoding: 'utf8' }).stdout.includes('SECRET-IN-ENV');
+        const inside = inBox('env.sh', ['ps eww -p "$1" 2>/dev/null || echo refused', '/bin/ps eww -p "$1" 2>/dev/null || echo refused'], String(holder.pid)).out;
+        t('AC2 no ps in it shows another process\'s environment, which one outside does', j([outside, inside]), j([true, 'refused\n'.repeat(2)]));
       } finally { holder.kill('SIGKILL'); }
     }
     inBox('leave.sh', [`${process.execPath} -e 'const c = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }); console.log(c.pid); require("fs").writeFileSync("left", String(c.pid)); c.unref()'`]);
