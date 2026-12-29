@@ -997,7 +997,7 @@ out=$(DESK_AGENT_VERSION=new1 tick); out=$(DESK_AGENT_VERSION=new1 tick)
 check "DS-666 AC2: a driver on old code that is mid-loop is left running" 'kill -0 "$busy" && [ "$(held)" = "$busy" ] && [ "$(count "$T/driver.calls")" = "$n" ]'
 check "DS-666 AC2: the log says, once, it was left because it is mid-loop" '[ "$(grep -c "merge driver for acme__widgets (pid $busy): left running on the old code, it is mid-loop and may be merging" "$LOG")" = 1 ]'
 rm -f "$T/busy"; stopdriver
-# DS-2088: with mirror reads on, the pause between loops is `mirror.mjs wait`; its other commands run mid-loop.
+# With mirror reads on, the pause between loops is `mirror.mjs wait`; its other commands run mid-loop.
 echo "wait acme/widgets --since 1 --timeout 60" > "$T/mirror.args"; olddriver; old="$(held)"
 out=$(DESK_AGENT_VERSION=new1 tick); new="$(held)"
 check "DS-2088 AC1: the tick restarts a driver on old code whose only child is mirror.mjs wait" '[ -n "$old" ] && ! kill -0 "$old" 2>/dev/null && [ -n "$new" ] && [ "$new" != "$old" ] && [ "$(cat "$T/state/merge-driver.lock.d/version")" = new1 ] && grep -q "restarted on the new code (pid $old -> $new) for A B$" "$LOG"'

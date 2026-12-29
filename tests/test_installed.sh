@@ -284,7 +284,7 @@ kill "$busy" 2>/dev/null; pkill -P "$busy"
 i=0; while [ -n "$(held)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 rm -rf "$ST/merge-driver.lock.d"
 
-# ---- DS-2088: a driver waiting on the GitHub mirror is between loops; on any other node command it is not ----
+# ---- a driver waiting on the GitHub mirror is between loops; on any other node command it is not ----
 echo "wait acme/widgets --since 1 --timeout 60" > "$T/mirror.args"; driver --tickets "A" --log; old="$(held)"
 # The wait's own arguments, in ps, before the restart reads them.
 i=0; while ! pgrep -P "$old" -f 'mirror\.mjs wait' >/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
