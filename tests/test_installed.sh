@@ -290,8 +290,8 @@ echo "wait acme/widgets --since 1 --timeout 60" > "$T/mirror.args"; driver --tic
 i=0; while ! pgrep -P "$old" -f 'mirror\.mjs wait' >/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 kid="$(pgrep -P "$old")"
 out=$(restart); new="$(held)"
-check "DS-2088 AC1: a driver whose only child is mirror.mjs wait is restarted on the new code" '[ -n "$old" ] && [ -n "$new" ] && [ "$new" != "$old" ] && ! kill -0 "$old" 2>/dev/null && grep -q "^merge driver for acme__widgets: restarted on the new code (pid $old -> $new) for A$" <<< "$out"'
-check "DS-2088 AC1: and its mirror wait is stopped with it" '[ -n "$kid" ] && ! kill -0 "$kid" 2>/dev/null'
+check "DS-2088 AC1: restart moves a driver to the new code when its only child is mirror.mjs wait" '[ -n "$old" ] && [ -n "$new" ] && [ "$new" != "$old" ] && ! kill -0 "$old" 2>/dev/null && grep -q "^merge driver for acme__widgets: restarted on the new code (pid $old -> $new) for A$" <<< "$out"'
+check "DS-2088 AC1: and it stops the driver's mirror wait" '[ -n "$kid" ] && ! kill -0 "$kid" 2>/dev/null'
 kill "$new" 2>/dev/null; pkill -P "$new"
 i=0; while [ -n "$(held)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 echo "touch acme/widgets 7" > "$T/mirror.args"; driver --tickets "A" --log; rm -f "$T/mirror.args"
