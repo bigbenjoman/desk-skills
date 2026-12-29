@@ -1289,13 +1289,15 @@ async function seatHold(E, n) {
   const { DESK_REVIEW_CLEAN, rowSet, verdictAtHead } = await import('./undraft.mjs');
   const { verdictHandle } = await import('./pass/shared.mjs');
   const { readSettled } = await import('./moved-out.mjs');
-  const pr = JSON.parse(gh(['pr', 'view', n, '--repo', E.ghRepo(), '--json', 'headRefOid,reviews']));
+  const { confirmPr } = await import('./gh-confirm.mjs');
+  const pr = confirmPr(E.ghRepo(), n, { reviews: true });
+  if (!pr?.head) throw new Error(`PR #${n}'s reviews could not be read from GitHub`);
   // A cloud ticket's PR may have its review under its session's login, as the merge driver reads it. A queue
   // that cannot be read holds no ticket of it.
   const tickets = E.repoQueueFiles({ archived: false }).flatMap((f) => { try { return Object.values(readSettled(f).tickets ?? {}); } catch { return []; } });
   const logins = verdictHandle(tickets.find((t) => Number(t.cloud?.pr) === Number(n)), n, E.verdictLogins(), pr.reviews);
   const row = E.configValue('clean-verdict');
-  const { v } = verdictAtHead(pr.reviews, logins, pr.headRefOid, rowSet(row) ? row : DESK_REVIEW_CLEAN, () => true);
+  const { v } = verdictAtHead(pr.reviews, logins, pr.head, rowSet(row) ? row : DESK_REVIEW_CLEAN, () => true);
   return v.seat ? v.why : null;
 }
 // The merge of PR n desk prints for a person or a session to run: pinned to its head, and refused first by
