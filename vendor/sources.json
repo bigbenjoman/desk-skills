@@ -725,12 +725,12 @@
         "path": "skills/neon-postgres/"
       },
       "pin": {
-        "commit": "e9c49e313",
-        "date": "2026-12-22"
+        "commit": "7fe7e4b6a",
+        "date": "2026-12-27"
       },
       "license": "Apache-2.0",
       "notes": "Listed in ~/skills-lock.json (source neondatabase/agent-skills). SKILL.md + all 3 references byte-identical at ca7821e; SKILL.md changed 4 times since (latest dd290a9, 2026-09-23) - local behind.",
-      "tree_sha256": "db73411d177937144206f207520e89b1e3852679bd13707f3e9146221ebd0f29"
+      "tree_sha256": "40e33b5ddfb7402e6aa0f485b15490905f0e86d9c3326b42240099415be247d6"
     },
     "openapi-spec-generation": {
       "source": {
