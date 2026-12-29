@@ -1,8 +1,8 @@
 // The output texts and field names a merged PR's hidden tests compare and its ticket does not give, read
 // from the test source with no model, for the task's prompt (bench.mjs promptFor).
 //
-// Only the checks the PR added or changed are read: calls to a check helper (bench-checks.mjs) or to a
-// function of the same file that calls one, and, in other test runners' files, `expect(…)` and `assert…`
+// Only the checks the PR added or changed are read: calls to a check helper (bench-checks.mjs, or one
+// the file defines itself, whatever it prints for a failure) or to a function of the same file that calls one, and, in other test runners' files, `expect(…)` and `assert…`
 // statements. A check is followed into what the same file defines for it: its constants, its functions
 // and the rows of a table a loop or a callback takes it through. In them these count:
 //   texts     a string it wants (the last argument), and one passed to a comparison (`includes`,
