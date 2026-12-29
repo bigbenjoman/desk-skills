@@ -41,7 +41,6 @@ import { MIN_ATTEMPTS } from './quota-snapshot.mjs';
 import { seededRandom } from './seeded-random.mjs';
 
 export const FORECAST_VERSION = 1;
-export const VERDICTS = Object.freeze(['invalid', 'rejected', 'deferred', 'baseline_kept', 'eligible_for_confirmation']);
 const DRAWS = 1000;
 const BINS = 5;
 const HOUR_MS = 3_600_000;

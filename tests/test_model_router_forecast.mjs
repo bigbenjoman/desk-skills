@@ -105,7 +105,8 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
 
   // Later tickets are mostly small, so the past share accepted no longer holds for either route.
   const shifted = (its) => its.filter((r, i) => r.features.planned_files === '1' || i % 16 === 1 || i % 16 === 3);
-  const moved = evidence({ rows: [...past, ...shifted(mixed(201, 160, FROM)), ...shifted(mixed(401, 160, FROM, { repo: 'r2' }))] });
+  // 200 in each holdout: with 100, the interval of the gain in calibration reaches zero.
+  const moved = evidence({ rows: [...past, ...shifted(mixed(201, 320, FROM)), ...shifted(mixed(601, 320, FROM, { repo: 'r2' }))] });
   const drift = forecastReport(moved);
   t('AC3 inputs that drifted keep the simple estimates', [drift.verdict, drift.why.some((w) => /^drift: planned_files in the time holdout moved by/.test(w)), ...bases(drift)], ['baseline_kept', true, ...KEPT]);
 
