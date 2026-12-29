@@ -752,6 +752,74 @@ const SHA586 = '65ad4e75a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const review586 = (login, sha, lines) => ({ author: { login }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} p0=0 p1=0 p2=0 deferred=0 gaps=${lines.length} unrefuted=0 partial=0 vendor=codex round=1 -->\n## desk-review: ${lines.length} requirement gaps\n\n### Requirement gaps\n${lines.map((l) => `- ${l}`).join('\n')}\n` });
 const GAP1 = 'PERSON\'S CALL · AC1: "the export lists every order" — the ticket does not say whether refunded orders count.';
 const GAP2 = 'PERSON\'S CALL · AC2: "totals match the invoice" — rounding differs by a cent on multi-currency orders.\n  Recommended: round per line, as the invoice does.';
+// ---- A call on a PR's gaps, and an instruction on it, carry each gap's places from the review at its head.
+{
+  const PLACES = { gap: 'AC1', search: "git grep -n 'orders' -- src", places: ['src/a.mjs:4', 'src/b.mjs:9'] };
+  const listed = review586('me', SHA586, [GAP1]);
+  listed.body = listed.body.replace('\n## desk-review', `\n<!-- desk-review:places v=1 gaps=1 items=${JSON.stringify([PLACES])} -->\n## desk-review`);
+  const held = (pr) => draftPr(pr, passed, { call: 'person', why: `its review verdict at ${SHA586.slice(0, 9)} is not clean (gaps=1)`, action: `settle the findings or gaps on #${pr}` });
+  put('gpl', { handle: 'me', port: 4208, beat: 1, supervised: true, tickets: { 'GL-1': held(311), 'GL-2': held(312), 'GL-3': held(313), 'GL-4': held(314) } });
+  for (const pr of [311, 312, 314]) onGitHub(pr, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: SHA586, reviews: [listed] });
+  const sent = (ticket, action, more = {}) => { const got = N.record({ word: 'gpl', ticket, action, text: 'count refunded orders too', ...more }); return [got.ok, queueOf('gpl').tickets[ticket].fix]; };
+  const want = JSON.stringify([{ gap: 'AC1', texts: [GAP1], search: PLACES.search, places: PLACES.places }]);
+  const [ok1, f1] = sent('GL-1', 'answer');
+  t('DS-2056 AC2 an answer on the gaps sends the worker each gap, its search and every place', `${ok1} ${f1?.kind} ${JSON.stringify(f1?.gap_lists) === want}`, 'true gaps true');
+  const [ok2, f2] = sent('GL-2', 'resume');
+  t('DS-2056 AC2 and so does an instruction on that PR', `${ok2} ${f2?.kind} ${JSON.stringify(f2?.gap_lists) === want}`, 'true instruction true');
+  const [ok3, f3] = sent('GL-3', 'answer');
+  t('DS-2056 AC3 a review GitHub does not give still sends the answer, the gaps marked unread', `${ok3} ${JSON.stringify(f3?.gap_lists)}`, 'true [{"unread":true}]');
+  // The person's `fix` on a PR stuck on a finding and a gap: each goes as its own, the gap with its places.
+  const AT = '7'.repeat(40), P1 = 'src/c.ts:4 drops a column', GAP = 'AC1: "the export lists every order" — src/a.mjs:4 skips refunds';
+  const withP1 = review586('me', AT, [GAP]);
+  withP1.body = withP1.body.replace('p1=0', 'p1=1').replace('\n## desk-review', `\n<!-- desk-review:places v=1 gaps=1 items=${JSON.stringify([PLACES])} -->\n## desk-review`).replace('### Requirement gaps', `### P1\n- ${P1}\n\n### Requirement gaps`);
+  put('gpf', { handle: 'me', port: 4209, beat: 1, supervised: true, tickets: { 'GF-1': { state: 'done', lane: 'A', result: { pr: 315 },
+    stuck: { pr: 315, head: AT, at: minsAgo(30), why: `review not clean after 2 fix tries (2 review): 1 P1, 1 gap — P1: ${P1}; ${GAP}` },
+    pr_status: { pr: 315, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: AT, checks: passed, at: minsAgo(1) } } } });
+  onGitHub(315, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: AT, reviews: [withP1], comments: [] });
+  const gf = N.record({ word: 'gpf', ticket: 'GF-1', action: 'fix' }), ff = queueOf('gpf').tickets['GF-1'].fix;
+  t('DS-2056 AC2 fix sends the finding and the gap apart, the gap with its search and every place', JSON.stringify([gf.ok, ff?.findings, ff?.gaps, ff?.gap_lists]),
+    JSON.stringify([true, [{ sev: 'P1', text: P1 }], [GAP], [{ gap: 'AC1', texts: [GAP], search: PLACES.search, places: PLACES.places }]]));
+  // The same three where the review is on an older commit it is carried from, or is a cloud session's own.
+  const root = join(T, 'repos', 'gpc'), bare = join(T, 'gpc.git');
+  const g = (...a) => { const r = spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
+  const doneOn = (pr, head, more = {}) => ({ ...draftPr(pr, passed, { call: 'person', why: 'its review verdict is not clean (gaps=1)', action: `settle the findings or gaps on #${pr}` }), ...more, pr_status: { pr, state: 'OPEN', url: null, isDraft: true, mergeable: 'MERGEABLE', head, checks: passed, at: minsAgo(1) } });
+  const stuckAt = (pr, head) => ({ stuck: { pr, head, at: minsAgo(30), why: `review not clean after 2 fix tries (2 review): 1 P1, 1 gap — P1: ${P1}; ${GAP}` } });
+  put('gpc', { handle: 'me', port: 4210, beat: 1, supervised: true });
+  spawnSync('git', ['init', '-q', '--bare', bare]);
+  g('remote', 'set-url', 'origin', bare);
+  g('commit', '-q', '--allow-empty', '-m', 'base'); g('push', '-q', 'origin', 'HEAD:refs/heads/main');
+  g('commit', '-q', '--allow-empty', '-m', 'reviewed'); const was = g('rev-parse', 'HEAD');
+  g('commit', '-q', '--allow-empty', '-m', 'moved'); const now = g('rev-parse', 'HEAD');
+  const cloudOn = (pr) => ({ location: 'cloud', cloud: { pr, opener: 'session' } });
+  const readsAs = (review, sha, login) => ({ ...review, author: { login }, body: review.body.replace(/ sha=\S+/, ` sha=${sha}`) });
+  const cases = { 'GC-1': [321, 'answer', listed, was, 'me'], 'GC-2': [322, 'resume', listed, was, 'me'], 'GC-3': [323, 'fix', withP1, was, 'me'],
+    'GC-4': [324, 'answer', listed, now, 'session'], 'GC-5': [325, 'resume', listed, now, 'session'], 'GC-6': [326, 'fix', withP1, now, 'session'] };
+  put('gpc', { handle: 'me', port: 4210, beat: 1, supervised: true, tickets: Object.fromEntries(Object.entries(cases).map(([k, [pr, action, , , login]]) => [k, doneOn(pr, now, { ...(login === 'session' ? cloudOn(pr) : {}), ...(action === 'fix' ? stuckAt(pr, now) : {}) })])) });
+  for (const [key, [pr, action, review, sha, login]] of Object.entries(cases)) {
+    g('push', '-q', 'origin', `HEAD:refs/pull/${pr}/head`);
+    onGitHub(pr, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: now, baseRefName: 'main', reviews: [readsAs(review, sha, login)], comments: [] });
+    const r = N.record({ word: 'gpc', ticket: key, action, text: action === 'fix' ? '' : 'count refunded orders too' });
+    const lists = queueOf('gpc').tickets[key].fix?.gap_lists;
+    t(`DS-2056 AC2 ${action} carries the gap, its search and every place from ${sha === was ? 'a review carried to a newer head' : 'a cloud session\'s own review'}`, JSON.stringify([r.ok, lists?.map((x) => [x.gap, x.search, x.places])]), JSON.stringify([true, [['AC1', PLACES.search, PLACES.places]]]));
+  }
+  // And where the gaps are another account's, whose review a red gate counts, desk's own at the head clean.
+  const gateRed = [...passed, { name: 'gate', status: 'completed', conclusion: 'failure', runId: '9', errors: ['1 open requirement gap(s).'] }];
+  const onGate = { 'GG-1': [331, 'answer', listed, `review gaps only you can settle: ${GAP1}`], 'GG-2': [332, 'resume', listed, 'its "gate" check says: 1 open requirement gap(s).'], 'GG-3': [333, 'fix', withP1, stuckAt(333, AT).stuck.why] };
+  put('gpo', { handle: 'me', port: 4211, beat: 1, supervised: true, tickets: Object.fromEntries(Object.entries(onGate).map(([k, [pr, , , why]]) => [k, { state: 'done', lane: 'A', result: { pr }, stuck: { pr, head: AT, at: minsAgo(30), why },
+    pr_status: { pr, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: AT, checks: gateRed, at: minsAgo(1) } }])) });
+  const cg = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gpo', 'config.md');
+  writeFileSync(cg, `${readFileSync(cg, 'utf8')}\n## 4. Toolchain\n\n| Field | Value |\n|---|---|\n| Required checks | \`gate\` |\n| State checks | \`gate: approval\` |\n`);
+  for (const [key, [pr, action, review]] of Object.entries(onGate)) {
+    const clean = { author: { login: 'me' }, body: review586('me', AT, []).body };
+    onGitHub(pr, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: AT, baseRefName: 'main', reviews: [clean, readsAs(review, AT, 'agent-pullbot')], comments: [] });
+    const r = N.record({ word: 'gpo', ticket: key, action, text: action === 'fix' ? '' : 'count refunded orders too' });
+    t(`DS-2056 AC2 ${action} carries them from another account's review a red gate counts`, JSON.stringify([r.ok, queueOf('gpo').tickets[key].fix?.gap_lists?.map((x) => [x.gap, x.search, x.places])]), JSON.stringify([true, [['AC1', PLACES.search, PLACES.places]]]));
+  }
+  const c = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gpl', 'config.md');
+  writeFileSync(c, `${readFileSync(c, 'utf8')}\n## 3b. Machine limits\n\n| Field | Value |\n|---|---|\n| Review: gap place lists | \`off\` |\n`);
+  const [ok4, f4] = sent('GL-4', 'answer');
+  t('DS-2056 AC7 with the row off the call names no places', `${ok4} ${f4?.kind} ${'gap_lists' in (f4 ?? {})}`, 'true gaps false');
+}
 put('gq', { handle: 'me', port: 4207, beat: 1, supervised: true, tickets: {
   'GQ-1': draftPr(301, passed, { call: 'person', why: `its review verdict at ${SHA586.slice(0, 9)} is not clean (gaps=2)`, action: 'settle the findings or gaps on #301' }),
   'GQ-2': draftPr(302, passed, { call: 'person', why: `its review verdict at ${SHA586.slice(0, 9)} is not clean (gaps=2)`, action: 'settle the findings or gaps on #302' }),

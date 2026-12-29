@@ -1,6 +1,5 @@
 // suite: CI scope (the suites a pull request's change reaches; anything unplaced runs every suite)
 // layer: L2
-// budget: 115 DS-1858 (92 CPU s at p90 over 49 CI runs, 2026-12-20 to 12-22)
 // claims: imports (repo file names below are test data, not what this suite runs)
 // budget: 60 DS-943 (this repo's map built in process and by four CLI runs, scratch git repos and run.sh; 37-46 s on CI)
 // tests/scope_sections.mjs on a made-up tree, then on this repo, then tests/run.sh's suite filter.
@@ -8,7 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, addedExports, changedNames, changedEntries, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, nearest, coveredBy, BASH32_PR_SLOW } from './scope_sections.mjs';
+import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, repoSuites, addedExports, changedNames, changedEntries, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, nearest, coveredBy, BASH32_PR_SLOW } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -416,6 +415,7 @@ t('DS-818 AC2 on the real desk-env.mjs: an export at the end, and one beside oom
 ], [['zqDs818End'], ['zqDs818Mid']]);
 const listed = execFileSync('git', ['-C', R, 'ls-files', 'tests/test_*.sh', 'tests/test_*.mjs'], { encoding: 'utf8' }).trim().split('\n').map((f) => f.slice(6)).sort();
 t('every suite in the repo is in the map', real.suites.map((s) => s.file).sort(), listed);
+t('repoSuites() lists the map\'s suites, files and labels, without building it', repoSuites(R), real.suites.map(({ file, label }) => ({ file, label })));
 t('this suite and its script are foundational', [decide(M('tests/scope_sections.mjs'), real).scope, decide(M('tests/bash32_check.sh'), real).scope], ['full', 'full']);
 // Regressions from review: a script pass.mjs launches reaches the end-to-end batch suite, or runs all.
 for (const f of ['desk/bin/base-gate.mjs', 'desk/bin/with-lock.sh']) {
@@ -476,7 +476,10 @@ t('DS-985 AC3 those include the pass, batch, merge driver and installer suites',
 // pass-phase trap loads it only to refuse every call) and writes no executable stub, which is there only
 // for the module under test to start.
 const startsNothing = (p) => !/child_process|(chmodSync\(.*|mode: )0o7[57][57]\b/.test(textOf(p));
-const inProcess = (f) => f.endsWith('.mjs') && importClosure(`tests/${f}`, textOf).filter((p) => p.startsWith('tests/') && p !== 'tests/pass_phase_trap.mjs').every(startsNothing);
+// Only tests/ files are read for their imports: no desk/bin/ module imports one (checked below).
+const helperText = (p) => (p.startsWith('tests/') ? textOf(p) : '');
+t('no script outside tests/ imports a tests/ file', execFileSync('git', ['-C', R, 'ls-files', '*.mjs', ':!tests/'], { encoding: 'utf8' }).trim().split('\n').filter((p) => /\b(?:from|import)\s*\(?\s*['"`](?:\.\.\/)+tests\//.test(textOf(p))), []);
+const inProcess = (f) => f.endsWith('.mjs') && importClosure(`tests/${f}`, helperText).filter((p) => p.startsWith('tests/') && p !== 'tests/pass_phase_trap.mjs').every(startsNothing);
 t('DS-985 AC4 a suite whose cases import modules and start no process is L1', real.suites.map((s) => s.file).filter((f) => inProcess(f) && layerOf(f) !== 'L1'), []);
 t('DS-985 AC4 and an L1 suite starts no process', real.suites.filter((s) => s.layer === 'L1' && !inProcess(s.file)).map((s) => s.file), []);
 const cw = decide(M('desk/bin/clears-when.mjs'), real);

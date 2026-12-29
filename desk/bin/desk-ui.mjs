@@ -289,6 +289,7 @@ import { isMain } from './is-main.mjs';
 import { cutText } from './cut-text.mjs';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
+import { gateListsIn } from './config-schema.mjs';
 import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
 import { collect, heapSizes, offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
@@ -1762,8 +1763,8 @@ export function makeServer({ restart: restartOptions = {}, p = port(), log = (li
   // A repo's required, advisory and known flaky checks (§4), by name, as the PR & CI tab labels them.
   async function checkKinds(slug) {
     const G = await import('./gate.mjs');
-    const list = (id) => { try { return (E.repoConfigValues(slug, id) ?? []).filter((v) => !E.isNone(v)); } catch { return []; } };
-    return { required: list('required-checks'), advisory: list('advisory-checks'), flaky: G.parseFlaky(list('flaky-checks')).flaky.map((f) => f.name) };
+    const flaky = () => { try { return (E.repoConfigValues(slug, 'flaky-checks') ?? []).filter((v) => !E.isNone(v)); } catch { return []; } };
+    return { ...gateListsIn((id) => E.repoConfigValues(slug, id)), flaky: G.parseFlaky(flaky()).flaky.map((f) => f.name) };
   }
 
   // The ticket page's reads: the ticket, its PR, one of its PR's job logs, or its Jira ticket (`sub`, `job`).

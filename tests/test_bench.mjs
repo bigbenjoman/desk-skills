@@ -1,6 +1,6 @@
 // suite: bench (frozen tasks in throwaway checkouts, scored by hidden tests)
 // layer: L2
-// budget: 95 DS-1418 (whole bench runs: a checkout, a stub session and the hidden tests per task and arm; 76 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+// budget: 115 DS-2065 (whole bench runs: a checkout, a stub session and the hidden tests per task and arm; about 93 CPU s locally with a whole calibration and a resumed run, x 1.2)
 import {
   armOrder,
   armSettings,
@@ -185,9 +185,9 @@ const RESET = Math.floor(Date.now() / 1000) + 3 * 24 * 3600;
 const usageFile = join(dir, 'usage.json');
 const setUsage = (used, reset = RESET) => writeFileSync(usageFile, JSON.stringify({ used, reset }));
 setUsage(0.1);
-const run = (args, extra = {}) => {
+const run = (args, extra = {}, script = SCRIPT) => {
   rmSync(log, { force: true });
-  return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: {
+  return spawnSync(process.execPath, [script, ...args], { cwd: dir, encoding: 'utf8', env: {
     ...gitEnv, PATH: `${bin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: bin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: log, DESK_CONFIG_ROOT: configRoot, DESK_LOCK_DIR: join(dir, 'locks'), DISABLE_PROMPT_CACHING: '1',
     STUB_USAGE: usageFile, DESK_USAGE_DIR: join(dir, 'usage'), ...extra,
   } });
@@ -347,11 +347,15 @@ t('DS-2004 AC3 Fable and an unknown family start no session and read no usage', 
 t('DS-2004 AC3 each is stopped, saying why', JSON.parse(readFileSync(join(dir, 'out-refused', 'run.json'), 'utf8')).arm_stops.map((x) => x.why).sort().join(' | '),
   "arm f's model claude-fable-5-2 is Fable, which no desk session may run on | arm x's model model-x is of no family a Claude session may run on (opus, sonnet, haiku)");
 
-// The whole-run budget: a run that does not fit is listed, never started.
-const capped = join(dir, 'out-cap');
-r = run(['--tasks', taskSet('cap', [task('one', 'FIX'), task('two', 'FIX')]), '--arm', 'a', '--max-budget-usd', '1', '--total-budget-usd', '1', '--out', capped, '--seed', '7']);
+// The whole-run budget: a run that does not fit is listed, never started. A failed run never holds up the
+// ones with no result: a resume starts those first, and where the budget then has no room for the failed
+// one again, it stays failed rather than not run.
+const cappedRun = ['--tasks', taskSet('cap', [task('one', 'CRASH now'), task('two', 'FIX')]), '--arm', 'a', '--max-budget-usd', '1', '--total-budget-usd', '1', '--out', join(dir, 'out-cap'), '--seed', '7'];
+r = run(cappedRun);
 t('a run past the total is not started', calls().length, 1);
-t('and is listed', /two a: not run/.test(r.stdout), true);
+t('and is listed', /one a: failed[^]*two a: not run/.test(r.stdout), true);
+r = run(cappedRun);
+t('a resume starts the run with no result first, and the failed one stands', `${calls().length} ${/one a: failed \(reused\)[^]*two a: accepted/.test(r.stdout)}`, '1 true');
 
 // The arm's own change is kept whether it committed or not; a new file counts.
 const newOut = join(dir, 'out-new');
@@ -453,6 +457,26 @@ r = qrun('q-badcap', [task('one', 'FIX')], { DESK_MACHINE: profile('badcap', { '
 t('DS-477 AC8 a bad cap refuses, naming it', r.status === 2 && /`bench-cap-points` is "ten"/.test(r.stderr) && calls().length === 0, true);
 r = qrun('q-badres', [task('one', 'FIX')], { DESK_MACHINE: profile('badres', { 'bench-reserve-percent': '25%' }) });
 t('DS-477 AC8 a bad reserve refuses, naming it', r.status === 2 && /`bench-reserve-percent` is "25%"/.test(r.stderr) && calls().length === 0, true);
+
+// DS-2065: a calibration and a comparison, whole: three Opus tries a task, the versioned set, and the
+// levers gate's results file left as it was. test_bench_calibrate.mjs holds the rest.
+const CALIBRATE = join(dirname(SCRIPT), 'bench-calibrate.mjs');
+const gateFile = join(dir, 'usage-calibrate', 'bench-results.jsonl');
+mkdirSync(dirname(gateFile), { recursive: true });
+writeFileSync(gateFile, '{"at":"2026-12-01T00:00:00Z","arms":[]}\n');
+const calEnv = { DESK_USAGE_DIR: dirname(gateFile) };
+const calSet = taskSet('calibrate', [task('fixed', 'FIX it')]);
+r = run(['run', '--tasks', calSet, '--max-budget-usd', '1'], calEnv, CALIBRATE);
+if (r.status !== 0) console.log(r.stderr);
+t('DS-2065 AC1 Opus tries each task three times', calls().map((c) => c.args[c.args.indexOf('--model') + 1]).join(' '), 'opus opus opus');
+const v1 = join(dir, 'calibrated', 'v1.json');
+t('DS-2065 AC1 the task it passed is saved in version 1', `${loadBenchTasks(v1).map((x) => x.id).join(' ')} ${/^Set v1: 1 task\(s\) kept, 0 left out$/m.test(r.stdout)}`, 'fixed true');
+r = run(['compare', '--tasks', v1, '--arm', 'sonnet=sonnet', '--max-budget-usd', '1'], calEnv, CALIBRATE);
+t('DS-2065 AC3 a comparison on one task says the bench cannot judge, and runs nothing', `${/The bench cannot judge: 1 task\(s\) remain/.test(r.stdout)} ${calls().length}`, 'true 0');
+const calRuns = join(dir, 'calibrated', readdirSync(join(dir, 'calibrated')).find((f) => f.startsWith('runs-')));
+r = run(['--tasks', calSet, '--out', calRuns], calEnv, join(dirname(SCRIPT), 'bench-report.mjs'));
+t('DS-2065 AC5 the report on what the bench itself wrote knows it for a calibration', /^A calibration run: /m.test(r.stdout), true);
+t('DS-2065 AC5 the results file the gate reads is unchanged', readFileSync(gateFile, 'utf8'), '{"at":"2026-12-01T00:00:00Z","arms":[]}\n');
 
 if (fails) { console.log(`FAIL ${fails} check(s) failed`); process.exit(1); }
 console.log('all bench checks passed');

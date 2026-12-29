@@ -44,12 +44,21 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/test-compare-full.XXXXXX")"; trap 'rm -rf "$T"' 
 # The replay never touches the real cache: the trees are directories, which are never cached.
 export XDG_CACHE_HOME="$T/cache"
 args=(); for s in "${mine[@]}"; do args+=(--suite "$s"); done
+# At most half as many replays again as CPUs at once: with every suite at once each run stretches several
+# times over, its wall-clock windows fall differently on the two trees, and each suite that then differs is
+# replayed again on both, which can double the part's CPU.
+if [ -z "${PASS_CMP_JOBS:-}" ]; then
+  cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null); case "$cpus" in ''|*[!0-9]*|0) cpus=4 ;; esac
+  export PASS_CMP_JOBS=$(((cpus * 3 + 1) / 2))
+fi
 out=$(bash "$S/compare_pass.sh" "${args[@]}" "$SRC" "$SRC" 2>"$T/err"); rc=$?
 if [ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [0-9]{3,} pass run\(s\) compared, 0 differ, 0 not compared(, [0-9]+ flaked .*)?$"; then
   echo "ok   DS-763 AC4 the pass shell suites of part $k of $n against the same tree list nothing"
   # What flaked is printed in the suite's own output, so a passing run still shows it. Its lines quote
   # the pass's own output (`FAILED   S-5`), and tests/run.sh fails a suite whose output holds FAIL
   # anywhere, so each FAIL in them is printed as `fail`.
+  # tests/run.sh prints only a passing suite's `warning: ` lines, so one names the suites replayed again.
+  sed -n 's/^compare_pass: \(.*\) listed differences, so replaying them once more on both trees$/warning: replayed again, as the first replay differed: \1/p' "$T/err"
   if echo "$out" | grep -q "^flaked "; then echo "$out" | grep -A 40 "^flaked " | sed 's/FAIL/fail/g; s/^/     flaked: /'; fi
   echo "$((P + 1)) checks passed, $F failed"
 else
