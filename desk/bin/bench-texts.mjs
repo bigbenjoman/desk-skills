@@ -4,7 +4,7 @@
 // Only the checks the PR added or changed are read: calls to a check helper (bench-checks.mjs) or to a
 // function of the same file that calls one, and, in other test runners' files, `expect(…)` and `assert…`
 // statements. A check is followed into what the same file defines for it: its constants, its functions
-// and the rows of a table a loop takes it through. In them these count:
+// and the rows of a table a loop or a callback takes it through. In them these count:
 //   texts     a string it wants (the last argument), and one passed to a comparison (`includes`,
 //             `=== '…'`, `grep -F`), directly or through a function's parameter
 //   patterns  a regular expression it tests with, or greps for
@@ -20,6 +20,8 @@ import { lexSource } from './bench-lex.mjs';
 // the page queries of testing-library.
 const COMPARES = /^(?:includes|startsWith|endsWith|indexOf|lastIndexOf|match|matchAll|search|(?:get|find|query)(?:All)?By\w+)$/;
 const EQUALS = /^[=!]==?$/;
+// The list methods that hand a callback each row.
+const WALKS = /^(?:every|some|filter|find|findIndex|map|flatMap|forEach)$/;
 // Properties of the language and of a finished process: no field of anybody's output.
 const BUILT_IN = new Set(['length', 'stdout', 'stderr', 'env', 'argv', 'meta', 'prototype', 'constructor']);
 const META = /[.*+?^${}()|[\]]/;
@@ -54,13 +56,13 @@ function sourceReader(source, helpers, python) {
     }
     return j;
   }
-  // The ranges between the commas of the bracket at `open`, empty ones left out.
-  function parts(open) {
+  // The ranges between the commas of the bracket at `open`, empty ones left out unless `holes`.
+  function parts(open, holes = false) {
     const out = [];
     let from = open + 1;
     for (let j = open + 1; j <= T[open].close; j = isOpen(j) ? T[j].close + 1 : j + 1) {
       if (j < T[open].close && !isP(j, ',')) continue;
-      if (j > from) out.push([from, j]);
+      if (j > from || holes) out.push([from, j]);
       from = j + 1;
     }
     return out;
@@ -68,16 +70,18 @@ function sourceReader(source, helpers, python) {
   // An object literal's [key token, its value's range].
   const entries = (open) => parts(open).map(([a, b]) => (isP(a + 1, ':') ? [T[a], [a + 2, b]] : [T[a], [a, b]]));
 
-  // What each name stands for: { from, to } where it holds, and one of value (a range), fn ({ params, body })
-  // or row ({ table, pick }), a name a loop binds to a part of each row. A bare { from, to } is a parameter.
+  // What each name stands for: { from, to } where it holds, and one of value (a range, or its part `pick`),
+  // fn ({ params, body }) or row ({ table, pick }), a name a loop or a callback binds to a part of each row.
+  // A bare { from, to } is a parameter.
   const decls = new Map();
   const declare = (name, d) => decls.set(name, [...(decls.get(name) ?? []), d]);
   const block = (i) => (T[i]?.up >= 0 ? [T[i].up, T[T[i].up].close] : [-1, T.length]);
-  // The names a pattern binds: [{ name, pick }], `pick` an index, a key or null for the whole.
+  // The names a pattern binds: [{ name, pick }], `pick` an index, a key or null for the whole. A name in a
+  // pattern inside it stands for that whole part.
   function binds(i) {
     if (isId(i)) return [{ name: T[i].v, pick: null }];
-    if (isP(i, '[')) return parts(i).filter(([a]) => isId(a)).map(([a]) => ({ name: T[a].v, pick: parts(i).findIndex(([b]) => b === a) }));
-    if (isP(i, '{')) return parts(i).filter(([a]) => isId(a)).map(([a, b]) => ({ name: isP(a + 1, ':') && isId(a + 2) && a + 2 < b ? T[a + 2].v : T[a].v, pick: T[a].v }));
+    if (isP(i, '[')) return parts(i, true).flatMap(([a, b], pick) => (a < b ? binds(a).map(({ name }) => ({ name, pick })) : []));
+    if (isP(i, '{')) return parts(i).filter(([a]) => isId(a)).flatMap(([a]) => binds(isP(a + 1, ':') ? a + 2 : a).map(({ name }) => ({ name, pick: T[a].v })));
     return [];
   }
   // A function's parameters, from its bracket or its one bare name: [{ name, arg, pick }].
@@ -86,7 +90,7 @@ function sourceReader(source, helpers, python) {
   function fnAt(i, body) {
     const range = isP(body, '{') ? [body, T[body].close] : [body, exprEnd(body)];
     const params = paramsAt(i);
-    for (const p of params) declare(p.name, { from: i, to: range[1] });
+    for (const p of params) { p.decl = { from: i, to: range[1] }; declare(p.name, p.decl); }
     return { params, body: range };
   }
   const fns = new Map(); // a function expression's first token -> its fn
@@ -101,12 +105,26 @@ function sourceReader(source, helpers, python) {
       if (named) { const [from, to] = block(i); declare(T[i + 1].v, { from, to, fn, at: i }); } else fns.set(i, fn);
     }
   });
+  // Every name of the declaration whose first name or pattern is at `j`. A pattern's names are followed only
+  // into a literal: what a call returns is not known here.
+  function declareAll(j) {
+    const [from, to] = block(j);
+    while (isId(j) || isOpen(j)) {
+      const eq = isOpen(j) ? T[j].close + 1 : j + 1;
+      let end = eq;
+      if (isP(eq, '=')) {
+        const value = [eq + 1, exprEnd(eq + 1)], fn = fns.get(isId(eq + 1, 'async') ? eq + 2 : eq + 1);
+        if (isId(j)) declare(T[j].v, { from, to, at: j, ...(fn ? { fn } : { value }) });
+        else if (isP(eq + 1, T[j].v)) for (const { name, pick } of binds(j)) declare(name, { from, to, at: j, value, pick });
+        [, end] = value;
+      }
+      if (!isP(end, ',')) return;
+      j = end + 1;
+    }
+  }
   T.forEach((tok, i) => {
-    if (isId(i) && /^(?:const|let|var)$/.test(tok.v) && isId(i + 1) && isP(i + 2, '=')) {
-      const fn = fns.get(isId(i + 3, 'async') ? i + 4 : i + 3);
-      const [from, to] = block(i);
-      declare(T[i + 1].v, { from, to, at: i, ...(fn ? { fn } : { value: [i + 3, exprEnd(i + 3)] }) });
-    } else if (python && isId(i) && isP(i + 1, '=') && T[i - 1]?.line !== tok.line) {
+    if (isId(i, /^(?:const|let|var)$/)) declareAll(i + 1);
+    else if (python && isId(i) && isP(i + 1, '=') && T[i - 1]?.line !== tok.line) {
       const [from, to] = block(i);
       declare(tok.v, { from, to, at: i, value: [i + 2, exprEnd(i + 2)] });
     } else if (isId(i, 'for') && isP(i + 1, '(') && isId(i + 2)) {
@@ -116,6 +134,26 @@ function sourceReader(source, helpers, python) {
       for (const { name, pick } of binds(target)) declare(name, { from: i, to: body, at: i, row: { table: [of + 1, end], pick } });
     }
   });
+  // Where the value a method is called on starts, from its last token: `TABLE`, `[…]`, `Object.entries(…)`.
+  function receiver(i) {
+    for (;;) {
+      if (T[i]?.open !== undefined) {
+        i = T[i].open;
+        if (!isId(i - 1) || isId(i - 1, /^(?:return|of|in|await|case|else|yield|typeof)$/)) return i;
+        i--;
+      }
+      if (!isId(i)) return null;
+      if (!isP(i - 1, /^\??\.$/)) return i;
+      i -= 2;
+    }
+  }
+  // A callback's first parameter is each row of the list it is called on.
+  for (const [first, fn] of fns) {
+    const open = isId(first - 1, 'async') ? first - 2 : first - 1;
+    if (!isP(open, '(') || !isId(open - 1, WALKS) || !isP(open - 2, /^\??\.$/)) continue;
+    const start = receiver(open - 3);
+    if (start !== null) for (const p of fn.params) if (p.arg === 0) p.decl.row = { table: [start, open - 2], pick: p.pick };
+  }
   // What the name at `i` stands for there: the innermost place it is declared, the last one before it.
   for (const list of decls.values()) list.sort((a, b) => a.from - b.from || (a.at ?? a.from) - (b.at ?? b.from));
   function resolve(i) {
@@ -142,7 +180,7 @@ function sourceReader(source, helpers, python) {
   const compared = (i) => (isP(i - 1, '(') && COMPARES.test(T[i - 2]?.v ?? '')) || isP(i - 1, EQUALS) || isP((T[i].close ?? i) + 1, EQUALS)
     || (isP(i + 1, '.') && /^(?:test|exec)$/.test(T[i + 2]?.v ?? ''));
   // Whether it sits directly in an array literal whose items a callback goes through.
-  const inCheckedList = (i) => isP(T[i].up, '[') && isP(T[T[i].up].close + 1, '.') && /^(?:every|some|filter|find|map|forEach)$/.test(T[T[T[i].up].close + 2]?.v ?? '');
+  const inCheckedList = (i) => isP(T[i].up, '[') && isP(T[T[i].up].close + 1, '.') && isId(T[T[i].up].close + 2, WALKS);
 
   // Which of a function's parameters it compares with something, by { arg, pick }.
   const wantedParams = new Map();
@@ -205,29 +243,48 @@ function sourceReader(source, helpers, python) {
     const d = resolve(i);
     if (!d) return [];
     if (d.row) return counts ? rowsOf(d.row) : [];
-    if (d.value) return inside(i, ...d.value) ? [] : read(d.value, counts, false);
+    if (d.value) { const range = inside(i, ...d.value) ? null : partOf(d.value, d.pick); return range ? read(range, counts, false) : []; }
     if (!d.fn || inside(i, ...d.fn.body)) return [];
-    const body = read(d.fn.body, false, false);
+    const body = [...read(d.fn.body, false, false), ...(counts ? returned(d.fn).flatMap((r) => read(r, true, false)) : [])];
     if (!called || !isP(i + 1, '(')) return body;
     const args = parts(i + 1);
     return [...body, ...paramsWanted(d.fn).flatMap((p) => (args[p.arg] ? pickOf(args[p.arg], p.pick) : []))];
   }
-  // One part of a value: all of it, a list's item or an object's field.
-  function pickOf([a, b], pick) {
-    if (pick === null) return read([a, b], true);
-    const list = typeof pick === 'number';
-    if (!isP(a, list ? '[' : '{')) return [];
-    const range = list ? parts(a)[pick] : entries(a).find(([k]) => k.v === pick)?.[1];
-    return range ? read(range, true) : [];
+  // The ranges a function returns.
+  const returned = (fn) => (isP(fn.body[0], '{')
+    ? T.slice(...fn.body).flatMap((x, n) => { const i = fn.body[0] + n; return isId(i, 'return') && !isP(i - 1, '.') ? [[i + 1, exprEnd(i + 1)]] : []; })
+    : [fn.body]);
+  // Where the value at `i` is written out: past the names that stand for it, and Object.freeze.
+  function literal(i, depth = 0) {
+    if (!isId(i) || depth > 9) return i;
+    if (isId(i, 'Object') && isId(i + 2, 'freeze') && isP(i + 3, '(')) return literal(i + 4, depth + 1);
+    const d = resolve(i), range = d?.value && !inside(i, ...d.value) ? partOf(d.value, d.pick, depth + 1) : null;
+    return range ? literal(range[0], depth + 1) : i;
+  }
+  // The range of a value's part: all of it, a list's item or an object's field. null where it is not written
+  // out, undefined where it has no such part.
+  function partOf([a, b], pick = null, depth = 0) {
+    if (pick === null) return [a, b];
+    const open = literal(a, depth), list = typeof pick === 'number';
+    if (!isP(open, list ? '[' : '{')) return null;
+    return list ? parts(open)[pick] : entries(open).find(([k]) => k.v === pick)?.[1];
+  }
+  // What a part of a value says, or all the value says where it cannot be taken apart.
+  function pickOf(range, pick) {
+    const part = partOf(range, pick);
+    return part === undefined ? [] : read(part ?? range, true);
   }
   function rowsOf({ table: [a, b], pick }) {
-    let open = a;
-    if (isId(a) && b === a + 1) { const d = resolve(a); if (!d?.value) return []; [open] = d.value; }
-    // Object.entries({ … }) goes through [key, value] pairs.
-    if (isId(open, 'Object') && isId(open + 2, 'entries') && isP(open + 4, '{')) {
-      return entries(open + 4).flatMap(([k, v]) => (pick === 0 ? [{ kind: 'text', v: k.v, line: k.line }] : read(v, true)));
+    // `.entries()` of a list gives [index, row].
+    if (isId(b - 3, 'entries') && isP(b - 2, '(') && !isId(a, 'Object')) pick = null;
+    const open = literal(a);
+    if (isId(open, 'Object') && isId(open + 2, /^(?:entries|keys|values)$/) && isP(open + 3, '(')) {
+      const how = T[open + 2].v, of = literal(open + 4);
+      if (!isP(of, '{')) return [];
+      return entries(of).flatMap(([k, v]) => (how === 'values' ? pickOf(v, pick) : how === 'keys' || pick === 0 ? [{ kind: 'text', v: k.v, line: k.line }] : read(v, true)));
     }
-    return isP(open, '[') ? parts(open).flatMap((row) => pickOf(row, pick)) : [];
+    if (!isP(open, '[')) return [];
+    return parts(open).flatMap(([from, to]) => (isP(from, '...') ? rowsOf({ table: [from + 1, to], pick }) : pickOf([from, to], pick)));
   }
   // A check helper's call: its name, what was got, then, with three arguments or more, what is wanted.
   function readHelper(i) {

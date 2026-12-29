@@ -1,7 +1,7 @@
 // suite: bench texts (the texts and field names a PR's hidden tests compare and its ticket does not give)
 // layer: L1
 // covers: desk/bin/bench-texts.mjs desk/bin/bench-lex.mjs desk/bin/bench-checks.mjs
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { comparedTexts, testNotes } from '../desk/bin/bench-texts.mjs';
 
 let fails = 0;
@@ -46,6 +46,16 @@ t('AC4 a wrapper of a check helper: the text it is handed, not its name or what 
 t('AC4 a pattern in a table', js("for (const [what, reply, why] of [['a limit', { error: 'hit the limit' }, /hit .* limit/]]) {\n  const r = run(reply);\n  t(what, why.test(r.why), true);\n}"), '[[],["hit .* limit"],["why"]]');
 t('AC4 a row added to the table of a check the PR left alone counts, and its other rows do not',
   js("  ['new', 'the new row'],", '', "for (const [name, want] of [\n  ['old', 'the old row'],\n", '\n]) t(name, f(name), want);'), '[["the new row"],[],[]]');
+t('AC4 a function that returns the text it wants, written as one expression or with a return',
+  js("const lacks = (n) => `the ledger lacks ${n}`;\nfunction says(x) {\n  const input = 'an in put';\n  return x ? 'it is held' : 'it is free';\n}\nt('n', f(), lacks(2));\nt('m', g(), says(h));\nt('o', says(h).length, 3);"),
+  '[["the ledger lacks …","it is held","it is free"],[],[]]');
+t('AC4 every name of one declaration, and a list taken apart into names',
+  js("const A = 'the first text', B = 'the second text', KEY = /no .* key/;\nconst [C, , D] = ['the third text', 'not used', 'the fourth text'];\nt('n', f(), A);\nt('m', out.includes(B) && KEY.test(out), true);\nt('o', g(), D);"),
+  '[["the first text","the second text","the fourth text"],["no .* key"],[]]');
+t('AC4 a table a callback goes through, by name or in place, frozen or spread',
+  js("const MORE = [['more rows', 'in 3']];\nconst ROWS = Object.freeze([['a park', 'in 1'], ['a stop', 'in 2'], ...MORE]);\nROWS.forEach(([want, input], i) => t(`n ${i}`, classOf(input), want));\nt('m', [[['--in'], 'checked by the last pass']].map(([args, want]) => run(args).includes(want)).join(), 'true');\nObject.values({ x: { say: 'a said text', arg: 'in 4' } }).forEach(({ say, arg }) => t('o', f(arg), say));"),
+  '[["a park","a stop","more rows","checked by the last pass","a said text"],[],[]]');
+t('a row that cannot be taken apart is listed whole', js("for (const [i, [name, want]] of [['a name', 'the wanted text']].entries()) t(name, f(i), want);"), '[["a name","the wanted text"],[],[]]');
 t('AC4 a shell function around a check helper: what it greps for in what it is handed',
   sh('says "n" "waiting for its code"', '', 'says(){ check "$1" "echo \\"\\$out\\" | grep -qF \\"$2\\""; }\n'), '[["waiting for its code"],[],[]]');
 t('a function a quoted command calls is no check, wherever its closing brace stands',
@@ -58,6 +68,10 @@ t('a text inside another word of the ticket is not given by it', js("t('n', f(),
 const real = read('tests/test_jira.sh', readFileSync(new URL('test_jira.sh', import.meta.url), 'utf8')).texts;
 t('no text of a real shell suite runs into the check after it', JSON.stringify(real.filter((x) => /\n\s*check "|=…; rc=…/.test(x)).slice(0, 3)), '[]');
 t('and its texts are read', real.length > 100, true);
+// A spread of the JavaScript suites here, each whole: none may stop the reader, and nearly all compare a text.
+const spread = readdirSync(new URL('.', import.meta.url)).filter((f) => /^test_.*\.mjs$/.test(f)).filter((f, i) => i % 40 === 0)
+  .map((f) => read(`tests/${f}`, readFileSync(new URL(f, import.meta.url), 'utf8')).texts.length > 0);
+t('real JavaScript suites are read to their end', spread.filter(Boolean).length >= spread.length * 0.7, true);
 
 const jest = read('src/x.test.ts', "expect(screen.getByText('Save changes')).toBeVisible();\nexpect(row.status).toEqual({ held_by: 'Nobody yet' });");
 t('another runner\'s expect(…) statements are read', show(jest), '[["Save changes","Nobody yet"],[],["status","held_by"]]');
