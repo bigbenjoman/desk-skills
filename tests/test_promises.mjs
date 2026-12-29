@@ -6,6 +6,7 @@
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
 import { batchFingerprint } from '../desk/bin/batches.mjs';
+import { builtStuck, syncFix } from '../desk/bin/fix-tries.mjs';
 import { handCapRefused } from '../desk/bin/hand-cap.mjs';
 import {
   decideImageSweep,
@@ -33,6 +34,7 @@ import {
   watchPlan,
   watchTick,
 } from '../desk/bin/promises.mjs';
+import { buildCall } from '../desk/bin/undraft.mjs';
 import {
   keyOf,
   mapping,
@@ -539,6 +541,46 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   states = { 4367: 'MERGED', 4418: 'MERGED' };
   await watchTick(W, deps, { now: T + 2 * 3600_000 });
   t(`AC3 ${id}: an ask raised while its PR was open clears once it merges`, [raised.length, cleared, Object.keys(readWatch(W).open)], [1, [1], []]);
+}
+
+// DS-2106: a check build the pass logged as failed, or as built with its re-run refused, is not owed. Its
+// lines are worded by buildCall (undraft.mjs), and a ready PR's by builtStuck and syncFix (fix-tries.mjs).
+{
+  const O = join(S, 'check-build-failed');
+  mkdirSync(O, { recursive: true });
+  const bflows = [{ ...flow('check-build'), when: undefined }];
+  const HEAD = `abc123456${'0'.repeat(31)}`;
+  const gate = { pending: [], failing: [{ name: 'build', runId: '991' }] };
+  const call = (n, rec, behind = null) => buildCall(gate, { rerun: 'yes', builds: [{ name: 'build', command: 'make x' }], built: () => rec, behind: () => behind }, n, HEAD, {});
+  const done = (over) => ({ state: 'done', command: 'make x', checks: ['build'], code: 0, tail: '', reran: null, ...over });
+  const FAILED = done({ code: 1, tail: 'compiling / error: no such file' }), STOPPED = done({ code: null });
+  const REFUSED = done({ reran: { ok: false, out: 'run 991: HTTP 403' } });
+  // As startCheckBuild (pass/undraft-run.mjs), pass/undraft.mjs and pass/fix-tries-run.mjs write them.
+  const start = (n) => `undraft: PR #${n} (DS-${n}) stays draft: ${call(n, null).why} (started from the pass's clean checkout of origin/main at 999999999, /x, with DESK_CHECK_TREE /y; pid 42)\n`;
+  const draft = (n, c) => `  DS-${n}: DRAFT — PR #${n} stays draft: ${c.why}. ${c.action}\n`;
+  const stuck = (n, c) => `  DS-${n}: STUCK — PR #${n}: ${builtStuck(c.lead, ['build'], c.each).why}\n`;
+  const sync = (n, c) => { const f = syncFix({}, { pr: n, head: HEAD, base: c.base, why: c.why }).fix; return `advanced: fix try ${f.try} of ${f.of}: DS-${n} requeued for PR #${n} — ${f.what}\n`; };
+  const began = '== 2026-12-07T07:00:00Z pass: exit 0\n', later = '== 2026-12-07T09:00:00Z pass: exit 0\n';
+  const on = (text, now = ctx.now) => {
+    writeFileSync(join(O, 'supervisor.log'), text);
+    return check(bflows, { ...ctx, now, dirs: { ...dirs, state: O }, gh: () => ({ state: 'OPEN', headRefOid: HEAD }) })[0];
+  };
+  const settledBy = (line) => { const r = on(`${began}${start(12)}${later}${line}`); return [r.state, r.why]; };
+  const settled = ['n/a', 'each build it was called for failed, stopped or had its checks\' re-run refused, or its PR merged or closed'];
+
+  t('DS-2106 a build with no later line is owed', on(`${began}${start(12)}`).state, 'never');
+  t('DS-2106 AC1 a build logged as failed or stopped is not owed: a draft\'s, one behind its base, one sent to a sync try, a ready PR\'s',
+    [draft(12, call(12, FAILED)), draft(12, call(12, STOPPED)), draft(12, call(12, FAILED, 'main')), sync(12, call(12, FAILED, 'main')), stuck(12, call(12, FAILED)), stuck(12, call(12, STOPPED))].map(settledBy), Array(6).fill(settled));
+  t('DS-2106 AC2 nor is one whose re-run was refused: as buildCall and rerunBuilt word it, and a ready PR\'s',
+    [draft(12, call(12, REFUSED)), `  DS-12: DRAFT — PR #12 stays draft: its check build ran at abc123456, but the re-run of "build" was refused: run 991: HTTP 403. Re-run "build" on #12\n`, stuck(12, call(12, REFUSED))].map(settledBy), Array(3).fill(settled));
+  t('DS-2106 a build still running, or waiting to re-run its checks, is still owed',
+    [call(12, { state: 'running', command: 'make x' }), buildCall({ ...gate, running: [{ name: 'lint', runId: '991' }] }, { rerun: 'yes', builds: [{ name: 'build', command: 'make x' }], built: () => done({}) }, 12, HEAD, {})]
+      .map((c) => settledBy(`undraft: PR #12 (DS-12) stays draft for now: ${c.why}\n`)[0]), ['never', 'never']);
+  const two = on(`${began}${start(12)}${start(13)}${later}${draft(12, call(12, FAILED))}`);
+  t('DS-2106 AC3 another open PR\'s build with no later line is reported, naming only that PR',
+    [two.state, two.why.startsWith('called for 2d ago for PR #13 ('), two.why.includes('#12'), two.calls], ['never', true, false, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]]);
+  t('DS-2106 a build started again after the failure is owed, timed by its own start',
+    on(`${began}${start(12)}${draft(12, call(12, FAILED))}${later}${start(12)}`).calls, [{ pr: 12, at: '2026-12-07T09:00:00.000Z' }]);
 }
 
 // DS-1753: merge-on-green is owed only for an undrafted PR that is still open and green. One merged or

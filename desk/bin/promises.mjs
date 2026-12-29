@@ -43,7 +43,7 @@
 // time, and only once the trigger is older than the window is its absence broken. A `log` trigger whose
 // named group `pr` captures a PR number is a call for a try on that PR: one whose PR has merged or
 // closed since is settled, not owed, and so is one its `settled` pattern (naming the same PR) logs after
-// it, a try the pass ended with no worker. A `log` trigger with `repeats` is logged on every pass the flow is
+// it, a try the pass ended with no worker or a check build that failed. A `log` trigger with `repeats` is logged on every pass the flow is
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
 // last, and never from a call older than the evidence log's first line read. With a `settled` pattern
 // too (`settledWords` saying it), a line matching it ends the calls before it in that log, and calls no
@@ -331,7 +331,11 @@ export const FLOWS = Object.freeze([
   // Started: the build's line names its pid. Then the checks' re-run, or the build's failure put to the person.
   { id: 'check-build', what: 'a PR red only on §4 Check builds checks gets the command run once at its head, then the checks re-run', source: 'skills/desk-autopilot/SKILL.md "red only on these gets the command run once at its head, then the checks re-run"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(run\\(s\\) \\d|its check build (`[^`]*` could not start|failed)' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(started from the pass\'s clean checkout .*; pid \\d+\\)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'PR #(?<pr>\\d+) \\(\\S+\\) (stays draft|is out of draft): .*\\(started from the pass\'s clean checkout .*; pid \\d+\\)',
+      // A build that failed or stopped, or whose re-run was refused, as a draft's step, a ready PR's stuck line
+      // (fix-tries.mjs builtStuck, which words a refused re-run only as its command) or a sync try says it.
+      settled: 'PR #(?<pr>\\d+)( stays draft)?(:| —) [^|]*?(its check build (`[^`]*` (exited -?\\d|stopped before it finished)|failed|(`[^`]*` )?ran at \\S+ but the re-run of )|with its check build failing | · re-run "[^|]*" on #\\d)',
+      settledWords: 'each build it was called for failed, stopped or had its checks\' re-run refused, or its PR merged or closed' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['check-builds', '!none']] } },
   { id: 'live-read', what: 'a park naming only §4 Live reads gets them run once per head, the output saved as fixtures and the ticket requeued', source: 'skills/desk-autopilot/SKILL.md "a park naming only these gets them run once per head"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'live read .*( ran from the pass\'s clean checkout .*: requeued|did not run|exited -?\\d|stopped before it finished|printed \\d+ bytes|has no record|is no longer in config)' },
@@ -995,7 +999,7 @@ function rowsOf(flows, ctx, now) {
         const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : prWait ? (c, pr) => prWait(c, pr, ctx, now) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) {
-          const why = open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
+          const why = open.ended ? f.trigger.settledWords ?? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
             : f.trigger.green ? 'each PR it was called for merged or closed since' : f.trigger.draft ? 'each PR it was called for merged, closed or left draft since' : 'the PR of each try it was called for merged or closed before the try started';
           return { ...base, ...seen, state: 'n/a', why };
         }
@@ -1022,7 +1026,8 @@ function rowsOf(flows, ctx, now) {
         // Each ticket still owed past the window, named with its PR and what keeps its upload back.
         shotCalls = owedCalls(live.owed.filter((o) => !dueYet(o.at) && (e.at == null || o.at > e.at)), ctx);
       }
-      const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
+      const forPrs = unanswered ? ` for ${unanswered.map((c) => `PR #${c.pr}`).join(', ')}` : '';
+      const why = `called for ${spanWords(Math.max(0, now - called))} ago${forPrs} (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
       // A spawn held on purpose names its hold as `held` too, so the report says each hold once (heldNotices).
       if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : f.trigger.draft ? 'no undraft is owed yet' : 'nothing has started for it'}: ${why}`, ...(f.spawns && onPurpose.has(hold) ? { held: hold } : {}) };
       const unwrittenCalls = unwritten?.filter((c) => !dueYet(c.at)).map((c) => ({ at: c.at, why: `${c.file} was not written` }));
