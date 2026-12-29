@@ -9,7 +9,9 @@
 // lock's express lane, job for a job token), cmd, pid (the process that holds it: the wrapper while it waits, the run's owner while it
 // runs), start (that process's start time, admit-ledger.mjs startStamp, or null), state (queued,
 // running or closed), queued_at, queue_deadline, started_at, run_deadline, closed_at, code, secs,
-// outcome (exited, gave-up or orphaned) }, times as ISO strings.
+// outcome (exited, gave-up or orphaned), run (what a worker's run tests, test-skips.mjs runOf, or null),
+// keeps_place (true on a gave-up one whose place in the queue is kept for its ticket's resume), goes_on
+// (true on a gave-up one whose run went on to wait for another lock) }, times as ISO strings. Closing a worker's record logs it for the phase gates (test-skips.mjs logClosed).
 //
 // A run is queued as it starts to wait (slot-lease.mjs, for the lock files and for a lease), running
 // once its command starts (locked-run.mjs run, which with-lock.sh always runs a test, tsc or light
@@ -25,6 +27,7 @@ import { dirname, join } from 'node:path';
 import { cutText } from './cut-text.mjs';
 import { alive, writeJsonAtomic } from './dir-lock.mjs';
 import { SLOTS, leaseDir, logText } from './leases.mjs';
+import { logClosed, runOf } from './test-skips.mjs';
 
 const MIN = 60_000;
 export const QUEUE_DEFAULT_MS = 120 * MIN;
@@ -80,6 +83,7 @@ function closeRec(rec, fields, dir, now) {
   const done = { ...rec, ...fields, state: 'closed', closed_at: iso(now) };
   write(join(closedDir(dir), `${rec.id}.json`), done);
   try { unlinkSync(openFile(rec.wrapper, dir)); } catch { /* already gone */ }
+  logClosed(done, { now, dir });
   return done;
 }
 // The open record for wrapper `pid`, or null. One left by an earlier process given the same pid (its
@@ -92,18 +96,19 @@ function openOf(pid, start, dir, now) {
 }
 
 // Records wrapper `pid`'s run of `cls` as queued, with its queue deadline `ms` from `now`: { ticket,
-// worktree, cmd, start (the wrapper's start time) }. A run already queued keeps its record. -> the record.
-export function queued({ pid, cls, pool = null, ticket = null, worktree = null, cmd = '', start = null, ms = QUEUE_DEFAULT_MS, now = Date.now(), dir = leaseDir() }) {
+// worktree, cmd, run, start (the wrapper's start time) }. A run already queued keeps its record. -> the record.
+export function queued({ pid, cls, pool = null, ticket = null, worktree = null, cmd = '', run = null, start = null, ms = QUEUE_DEFAULT_MS, now = Date.now(), dir = leaseDir() }) {
   const was = openOf(pid, start, dir, now);
   if (was) return was;
   return write(openFile(pid, dir), {
-    id: `${pid}-${now}`, ticket, worktree, cls, pool: pool ?? SLOTS[cls] ?? null, cmd: cutText(String(cmd), 160), wrapper: pid, wrapper_start: start, pid, start,
+    id: `${pid}-${now}`, ticket, worktree, cls, pool: pool ?? SLOTS[cls] ?? null, cmd: cutText(String(cmd), 160), run, wrapper: pid, wrapper_start: start, pid, start,
     state: 'queued', queued_at: iso(now), queue_deadline: iso(now + ms),
   });
 }
 
 // A wrapper's wait, as the lock clients record it (slot-lease.mjs for a slot, job-token.mjs for a job
-// token): wrapper `pid`'s `cls` run of `cmd` in `worktree` queued for the worker DESK_EXIT_KEY names,
+// token): wrapper `pid`'s `cls` run of `cmd` in `worktree` (or what it returns, asked only where the
+// run's own git read did not say) queued for the worker DESK_EXIT_KEY names,
 // with its queue deadline from `report` (gateReport) and the wrapper's start time from `startsOf` (a Map
 // pid -> start); and closed as gave-up `secs` in. A record that cannot be written never holds the run up.
 export function queueWait({ cls, pool = null, pid, cmd = '', worktree = null, report = null, startsOf = null }) {
@@ -111,12 +116,17 @@ export function queueWait({ cls, pool = null, pid, cmd = '', worktree = null, re
   try {
     let start = null;
     try { start = startsOf?.([pid]).get(pid) ?? null; } catch { /* unread */ }
-    queued({ pid, cls, pool, ticket: process.env.DESK_EXIT_KEY || null, worktree, cmd, start, ms: queueMsNow(report) });
+    const ticket = process.env.DESK_EXIT_KEY || null;
+    // The whole command here: the record cuts `cmd` short.
+    const run = ticket ? runOf(cmd) : null;
+    queued({ pid, cls, pool, ticket, worktree: typeof worktree === 'function' ? run?.worktree ?? worktree() : worktree, cmd, run, start, ms: queueMsNow(report) });
   } catch { /* the record is a measurement */ }
 }
-export function gaveUp({ cls, pid, secs }) {
+// `keepsPlace` for a run whose place in the queue is kept for its ticket's resume, so it did not go without.
+// `goesOn` for a wait that ended with no grant while its run goes on to another lock, with a record of its own.
+export function gaveUp({ cls, pid, secs, keepsPlace = false, goesOn = false }) {
   if (!RECORDED.includes(cls)) return;
-  try { closed({ wrapper: pid, outcome: 'gave-up', secs }); } catch { /* the record is a measurement */ }
+  try { closed({ wrapper: pid, outcome: 'gave-up', secs, keepsPlace, goesOn }); } catch { /* the record is a measurement */ }
 }
 
 // Records wrapper `wrapper`'s run as running, owned by `pid` (whose start time is `start`), with its
@@ -126,16 +136,17 @@ export function running({ wrapper, pid, start = null, cls, pool = null, ticket =
   return write(openFile(wrapper, dir), {
     ...(was ?? { id: `${wrapper}-${now}`, wrapper, wrapper_start: pid === wrapper ? start : null, queued_at: null, queue_deadline: null }),
     ticket: was?.ticket ?? ticket, worktree: was?.worktree ?? worktree, cls: was?.cls ?? cls, pool: pool ?? was?.pool ?? SLOTS[was?.cls ?? cls] ?? null, cmd: cutText(String(was?.cmd ?? cmd), 160),
-    pid, start, state: 'running', started_at: iso(now), run_deadline: iso(now + ms),
+    run: was?.run ?? null, pid, start, state: 'running', started_at: iso(now), run_deadline: iso(now + ms),
   });
 }
 
 // Closes wrapper `wrapper`'s run: `outcome` exited (with its exit `code`) or gave-up, `secs` how long its
-// command ran (or waited, for a gave-up). Records past KEEP_MS are pruned as it goes. -> the closed
+// command ran (or waited, for a gave-up). `run`, read as the command started, replaces the queued one:
+// the commit may have moved while it waited. Records past KEEP_MS are pruned as it goes. -> the closed
 // record, or null where there is none.
-export function closed({ wrapper, code = null, secs = null, outcome = 'exited', now = Date.now(), dir = leaseDir() }) {
+export function closed({ wrapper, code = null, secs = null, outcome = 'exited', run = null, keepsPlace = false, goesOn = false, now = Date.now(), dir = leaseDir() }) {
   const rec = readJson(openFile(wrapper, dir));
-  const done = rec ? closeRec(rec, { code, secs, outcome }, dir, now) : null;
+  const done = rec ? closeRec(rec, { code, secs, outcome, ...(run ? { run } : {}), ...(keepsPlace ? { keeps_place: true } : {}), ...(goesOn ? { goes_on: true } : {}) }, dir, now) : null;
   prune({ now, dir });
   return done;
 }
