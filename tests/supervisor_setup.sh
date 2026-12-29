@@ -148,17 +148,19 @@ case "\$(cat "$T/driver.mode" 2>/dev/null)" in
   # setup: still in the setup the real one runs before it takes the repo's lock.
   setup) echo "\$@" >> "$T/driver.calls"; exec sleep 30 ;;
   # loop: as the real one at rest, it records the version of the release it runs from in its lock,
-  # sleeps between loops (or, with $T/busy, is mid-loop: its child is not sleep), and on TERM drops the lock.
+  # sleeps between loops (or, with $T/busy, is mid-loop: its child is not sleep; or, with $T/mirror.args,
+  # runs a stub mirror.mjs with those arguments, which only waits), and on TERM drops the lock.
   loop) D="\${DESK_AUTOPILOT_STATE:-$HOME/.desk-autopilot/acme__widgets}/merge-driver.lock.d"
         case "\$*" in *--all-batches*) D="\${D%/merge-driver.lock.d}/merge-driver/repo.lock.d" ;; esac
         mkdir -p "\$D"; echo \$\$ > "\$D/pid"
         node "\$(dirname "\$0")/installed.mjs" running > "\$D/version"
         echo "\$@" >> "$T/driver.calls"
         trap 'rm -rf "\$D"; exit 143' TERM
-        while true; do if [ -f "$T/busy" ]; then tail -f /dev/null; else sleep 30; fi; done ;;
+        while true; do if [ -f "$T/busy" ]; then tail -f /dev/null; elif [ -f "$T/mirror.args" ]; then node "$T/mirror/mirror.mjs" \$(cat "$T/mirror.args"); else sleep 30; fi; done ;;
 esac
 echo "00:00:01Z merge driver exited 0"; echo "\$@" >> "$T/driver.calls"
 EOF
+mkdir -p "$T/mirror"; echo 'setTimeout(() => {}, 30000);' > "$T/mirror/mirror.mjs"
 cat > "$T/fakes/launchctl" <<EOF
 #!/bin/sh
 echo "\$@" >> "$T/launchctl.calls"
