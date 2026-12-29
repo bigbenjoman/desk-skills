@@ -31,17 +31,28 @@ function filtersIn(tool, ws) {
 // The command a wrapper's words run (`dotenv -e .env -- pnpm test`), or '' for none.
 const wrapped = (w) => { const i = w.findIndex((x, n) => n > 0 && (x === 'turbo' || PMS.has(x))); return i < 0 ? '' : w.slice(i).join(' '); };
 
+// The root scripts a command runs by bare name or pattern, each as a command: those the words of
+// npm-run-all or concurrently name (`run-s test:*`, `concurrently "npm:test:*"`), or a pnpm /regex/.
+const RUNS_NAMES = /^(?:run-[sp]|npm-run-all2?|concurrently)$/;
+const PNPM_REGEX = /\bpnpm\s+(?:run\s+|-\S+\s+)*['"]?\/(\S+)\/['"]?(?:\s|$)/;
+const asCommands = (scripts, test) => Object.keys(scripts).filter(test).map((n) => `pnpm run ${n}`);
+const byName = (w, scripts) => (RUNS_NAMES.test(basename(w[0] ?? ''))
+  ? w.slice(1).map((x) => x.replace(/^['"]|['"]$/g, '').replace(/^(?:npm|pnpm|yarn|bun):/, '')).flatMap((g) => asCommands(scripts, (n) => globRe(g).test(n))) : []);
+const byRegex = (source, scripts) => { try { const re = new RegExp(source); return asCommands(scripts, (n) => re.test(n)); } catch { return []; } };
+
 // The filters `cmd` runs under, following the root package.json `scripts` it names.
 // -> { tool, filters } | { unread: what could not be read } | null where it has none
 export function rowFilters(cmd, scripts = {}, depth = 0) {
   if (depth > 4) return null; // a script that runs itself
   // A form not followed is unread where it names a filter, or where a command in it (`parts`) has one.
   const lost = (parts) => (MENTIONS.test(cmd) || parts.some((p) => rowFilters(p, scripts, depth + 1)) ? { unread: cmd } : null);
-  if (COMPOUND.test(cmd)) return lost(cmd.split(COMPOUND));
+  const regex = PNPM_REGEX.exec(cmd);
+  const chained = COMPOUND.test(cmd) ? cmd.split(COMPOUND) : [];
+  if (regex || chained.length) return lost([...(regex ? byRegex(regex[1], scripts) : []), ...chained]);
   const w = past(words(cmd).map(unquote));
   const pm = basename(w[0] ?? '');
   if (pm === 'turbo') return filtersIn('turbo', w.slice(1));
-  if (!PMS.has(pm)) return lost([wrapped(w), ...cmd.split(/['"]/).slice(1)]);
+  if (!PMS.has(pm)) return lost([wrapped(w), ...byName(w, scripts), ...cmd.split(/['"]/).slice(1)]);
   let i = 1;
   while (i < w.length && (w[i].startsWith('-') || PM_WORDS.has(w[i]))) i += TAKES_VALUE.test(w[i]) ? 2 : 1;
   const flags = w.slice(1, i);
@@ -52,7 +63,7 @@ export function rowFilters(cmd, scripts = {}, depth = 0) {
   // `bun test` is bun's own test runner, not the script.
   if (pm === 'bun' && name === 'test' && !flags.includes('run')) return null;
   // No script: a tool that may wrap another command, or the value of the flag before it.
-  if (typeof scripts[name] !== 'string') return lost([wrapped(w.slice(i)), w[i - 1].startsWith('-') ? [pm, ...rest].join(' ') : '']);
+  if (typeof scripts[name] !== 'string') return lost([wrapped(w.slice(i)), ...byName(w.slice(i), scripts), w[i - 1].startsWith('-') ? [pm, ...rest].join(' ') : '']);
   // Some versions drop a `--` that comes first, which hands the script the filter after it.
   if (pm !== 'npm' && rest[0] === '--' && rest.some((x) => /^(?:--filter|-F)/.test(x))) return { unread: cmd };
   // npm hands a script only the words after its `--`.

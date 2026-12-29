@@ -245,6 +245,12 @@ for (const [cmd, want, scripts] of [
   ['concurrently "pnpm test:web"', 'unread concurrently "pnpm test:web"', { 'test:web': 'pnpm --filter web test' }],
   ['pnpm test', 'unread pnpm run test:web && pnpm run test:ui', { test: 'pnpm run test:web && pnpm run test:ui', 'test:web': 'pnpm --filter web test', 'test:ui': 'pnpm --filter ui test' }],
   ['pnpm test', 'all', { test: 'pnpm build && vitest run', build: 'turbo run build' }],
+  ['pnpm test', 'unread run-s test:web test:ui', { test: 'run-s test:web test:ui', 'test:web': 'pnpm --filter web test', 'test:ui': 'pnpm --filter ui test' }],
+  ['pnpm run-p test:*', 'unread pnpm run-p test:*', { 'test:web': 'pnpm --filter web test' }],
+  ['concurrently "npm:test:web"', 'unread concurrently "npm:test:web"', { 'test:web': 'pnpm --filter web test' }],
+  ['concurrently "pnpm:test:*"', 'unread concurrently "pnpm:test:*"', { 'test:web': 'pnpm --filter web test' }],
+  ['pnpm run "/^test:(web|ui)$/"', 'unread pnpm run "/^test:(web|ui)$/"', { 'test:web': 'pnpm --filter web test' }],
+  ['run-s lint test:unit', 'all', { lint: 'eslint .', 'test:unit': 'vitest run', dev: 'pnpm --filter web dev' }],
   ['pnpm vitest run', 'all'],
   ['bun run test -- --filter=web', 'unread bun run test -- --filter=web', { test: 'turbo run test' }],
 ]) t(`DS-2095 what a filter keeps: ${cmd}`, keeps(cmd, scripts), want);
