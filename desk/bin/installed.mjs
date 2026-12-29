@@ -175,6 +175,22 @@ export function forwardOnMain(git, from, to) {
 // forwardOnMain's merges in checkout `dir`, or undefined for no release: what desk-ui's toast counts,
 // run in a worker thread there (desk-ui-offthread.mjs), as git would hold the server's requests.
 export const releasedMerges = (dir, from, to) => forwardOnMain(gitIn(dir), from, to).merges;
+// Whether the installed release holds a merge into `repo` (owner/name), given as the commits it may have
+// landed as (`shas`, any of them missing): {holds, note?}, or {error} where that cannot be read. A merge into
+// any other repo than desk's own is in no release, so nothing has to wait for one.
+export function releaseHolds(shas, repo, installed = readInstalled()) {
+  if (!installed?.from) return { error: 'no installed desk release is recorded' };
+  const git = gitIn(installed.from);
+  const home = E.ownerRepoFromUrl(String(git('remote', 'get-url', 'origin').stdout ?? '').trim());
+  if (!home) return { error: `${installed.from}, which desk was installed from, names no GitHub repo` };
+  if (home.toLowerCase() !== String(repo).toLowerCase()) return { holds: true };
+  if (git('cat-file', '-e', `${installed.commit}^{commit}`).status !== 0) return { error: `the installed release ${installed.commit} is no commit in ${installed.from}` };
+  const known = shas.filter((s) => SHA.test(s ?? ''));
+  if (!known.length) return { holds: false, note: 'its merge commit is not recorded yet' };
+  // A merge that checkout has not fetched is not in the release either, as every commit in the release is there.
+  return known.some((s) => git('merge-base', '--is-ancestor', s, installed.commit).status === 0) ? { holds: true }
+    : { holds: false, note: `installed: ${installed.commit.slice(0, 12)}` }; // cut-ok: a sha
+}
 // Records the move in the release watch's releases.jsonl, the one row a release gets whoever installed it.
 async function recordMove(move) {
   const [{ recordRelease }, { maintDir }] = await Promise.all([import('./release-watch.mjs'), import('./maintenance.mjs')]);
