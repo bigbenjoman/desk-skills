@@ -98,6 +98,7 @@ const {
   gapsOnOpenPr,
   gateTry,
   grantedPost,
+  instructionFix,
   landingRefusal,
   landingRetries,
   matchFindings,
@@ -108,6 +109,7 @@ const {
   outageSource,
   outageText,
   parseOperatorChecks,
+  personFeedbackFix,
   personGapsCall,
   personGapsIn,
   personReviewFix,
@@ -123,6 +125,7 @@ const {
   reviewFindings,
   reviewFix: reviewFixRaw,
   reviewGaps,
+  reviewPlaces,
   reviewGates,
   reviewOnlyRefusal,
   reviewTry,
@@ -551,6 +554,226 @@ const stuckBeside = gapFix(`${p1Body}\n\n### Requirement gaps\n${PERSON_GAP}`, 1
 const sentBack = personReviewFix(tk(), { pr: 702, head: HEAD, why: stuckBeside?.why });
 t('DS-513 AC3 a try the person sends for the finding is not aimed at the person\'s gap', `${stuckBeside?.why.includes(PERSON_GAP.slice(2))} ${sentBack?.findings.length} ${sentBack?.findings.some((x) => x.text.includes('PERSON'))}`, 'true 1 false');
 t('DS-513 without autopilot-judgement yes nothing changes', reviewFix(tk(), { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: onlyPerson }), null);
+// ---- a gap on a criterion about every instance carries its search and places, apart from its text
+{
+  const EVERY = 'AC1: "the pass makes no such call" — src/a.mjs:4 still makes one';
+  const LIST = { gap: 'AC1', search: "git grep -n 'gh api' -- src", places: ['src/a.mjs:4', 'src/b.mjs:9 (in a retry)'] };
+  const line = (items) => `<!-- desk-review:places v=1 gaps=1 items=${typeof items === 'string' ? items : JSON.stringify(items)} -->`;
+  const old = personBody(1, `- ${EVERY}`);
+  const withList = (items, body = old) => body.replace('\n### Requirement gaps', `\n${line(items)}\n\n### Requirement gaps`);
+  const fixOf = (body, o = {}, done = [], verdict = { gaps: '1' }) => reviewFixRaw(tk({ fix_tries: done }), { pr: 702, head: HEAD, verdict, body }, { judgement: 'yes', gapPlaces: true, ...o });
+  const briefOf = (c) => fixBrief(tk({ fix: c.fix }));
+  const LIST_FIRST = '- AC1: the review gave no list. Before you change any code, search for every place the criterion covers and list them, then work through that list.';
+
+  t('DS-2056 AC1 the list is read back apart from the gap\'s text', JSON.stringify([reviewPlaces(withList([LIST])), reviewGaps(withList([LIST]))]), JSON.stringify([[LIST], [EVERY]]));
+  const listed = fixOf(withList([LIST]));
+  const lb = briefOf(listed);
+  t('DS-2056 AC2 the brief quotes the gap, the search and every place', [`- Gap: ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => lb.split('\n').includes(x)), true);
+  t('DS-2056 AC2 the list is a start, not the limit', lb.includes('never its limit: the next review checks each whole criterion again, places outside the list included'), true);
+  const cloud = cloudFixMsg({ pr: 702, branch: 'b', fix: listed.fix });
+  t('DS-2056 AC2 AC5 a cloud session\'s brief does too, and reports in a PR comment', [`- AC1, searched with: ${LIST.search}`, '  - src/b.mjs:9 (in a retry)', 'whether you fixed it or why it does not apply, in a PR comment.'].every((x) => cloud.includes(x)), true);
+  t('DS-2056 AC5 the worker reports on each place in its DONE line', `${lb.includes('whether you fixed it or why it does not apply, in the said= field of your AUTOPILOT_DONE line.')} ${fixTask(tk({ fix: listed.fix })).includes('said=<for each place of each gap, fixed, or why it does not apply>.')}`, 'true true');
+  const spentTries = [1, 2].map((n) => ({ try: n, head: `${n}`.repeat(40), kind: 'review', gaps: [EVERY] }));
+  const undiagnosed = fixOf(withList([LIST]), {}, spentTries);
+  t('DS-2056 AC2 AC5 so do the diagnosis try\'s brief and task', `${undiagnosed?.fix?.kind} ${briefOf(undiagnosed).includes('  - src/b.mjs:9 (in a retry)')} ${fixTask(tk({ fix: undiagnosed.fix })).includes('then each place of each gap, fixed or why it does not apply>')}`, 'diagnosis true true');
+  const TAKEN = `PERSON'S CALL · ${EVERY}. Recommended: split it to the already-filed follow-up`;
+  const outlasted = fixOf(withList([LIST], personBody(1, `- ${TAKEN}`)), {}, spentTries.map(({ gaps, ...x }) => ({ ...x, taken: [{ gap: TAKEN, answer: 'split it to the already-filed follow-up' }] })));
+  t('DS-2056 AC2 and for a gap whose recommendation the tries carried out', `${outlasted?.fix?.kind} ${briefOf(outlasted).includes('  - src/b.mjs:9 (in a retry)')}`, 'diagnosis true');
+
+  const unread = { 'an older review': old, 'an empty list': withList([]), 'a list with no places': withList([{ ...LIST, places: [] }]), 'a list with no search': withList([{ ...LIST, search: '' }]),
+    'JSON cut short': withList('[{"gap":"AC1"]'), 'entries that are no list': withList([null, 'AC1', { ...LIST, places: 'src/a.mjs:4' }]), 'another criterion\'s list': withList([{ ...LIST, gap: 'AC11' }]), 'two lists for it': withList([LIST, LIST]) };
+  for (const [name, body] of Object.entries(unread)) {
+    const b = briefOf(fixOf(body));
+    t(`DS-2056 AC3 ${name}: the brief quotes the gap and asks for the places first`, `${b.includes(`- Gap: ${EVERY}`)} ${b.includes(LIST_FIRST)}`, 'true true');
+  }
+
+  // AC4: the same call with any list as with none, but for what the brief quotes.
+  const same = (c) => JSON.stringify(c && { ...c, fix: c.fix && { ...c.fix, gap_lists: undefined } });
+  const bodies = [withList([LIST]), ...Object.values(unread), `${old}\n${line([LIST])}`, old.replace(`- ${EVERY}`, `- ${EVERY}\n${line([LIST])}`), old.replace(`- ${EVERY}`, `- ${EVERY}\n  ${line([LIST])}`)];
+  t('DS-2056 AC4 gaps are counted the same with any list, wherever it sits', JSON.stringify([...new Set(bodies.map((b) => JSON.stringify(reviewGaps(b))))]), JSON.stringify([JSON.stringify([EVERY])]));
+  t('DS-2056 AC4 and findings are, a list under a severity heading included', JSON.stringify(reviewFindings(`### P1\n- \`src/c.ts:4\` drops a column\n${line([LIST])}`)), JSON.stringify(reviewFindings('### P1\n- `src/c.ts:4` drops a column')));
+  const cases = { 'a first try': [{}, []], 'a second try': [{}, spentTries.slice(0, 1)], 'spent tries': [{}, spentTries], 'an accepted gap': [{ accepted: [EVERY] }, []],
+    'a widened criterion': [{ outside: () => ['src/a.mjs'] }, [{ try: 1, head: 'b'.repeat(40), kind: 'review', gaps: ['AC1: "the pass makes no such call" — src/z.mjs:1 makes one'] }]] };
+  for (const [name, [o, done]] of Object.entries(cases)) {
+    t(`DS-2056 AC4 ${name} routes the same with any list`, String(new Set(bodies.map((b) => same(fixOf(b, o, done)))).size === 1 && same(fixOf(bodies[0], o, done)) === same(fixOf(old, { ...o, gapPlaces: false }, done))), 'true');
+  }
+  t('DS-2056 AC4 the person\'s gap stays theirs beside a list', fixOf(withList([{ ...LIST, gap: 'AC2' }], onlyPerson)), null);
+  t('DS-2056 no try\'s record keeps the list', JSON.stringify(Object.keys(fixTryQuote(listed.fix))), JSON.stringify(['gaps', 'item_tries']));
+
+  // A place the fix missed: the next review's gap gets its next try, whose brief names it.
+  const missed = fixOf(withList([{ ...LIST, places: ['src/new.mjs:2'] }]), {}, spentTries.slice(0, 1));
+  t('DS-2056 AC6 a place missed by the first try is quoted in the second\'s brief', `${missed?.fix?.item_tries?.[0]?.try} ${briefOf(missed).includes('  - src/new.mjs:2')}`, '2 true');
+
+  // A person's or the decider's call on the gaps, and an instruction on a PR whose review left them.
+  const heldOn = (body) => ({ t: tk({ state: 'done', result: { pr: 702 }, pr_status: { pr: 702, state: 'OPEN', isDraft: true, head: HEAD } }), body });
+  const callOf = (body, o = {}) => gapsFix({ pr: 702, head: HEAD, ready: false, answer: 'fix it everywhere', places: heldOn(body), ...o });
+  const toldOf = (body) => instructionFix(tk(), { pr: 702, head: HEAD, ready: false, answer: 'fix it everywhere', places: heldOn(body) });
+  for (const [name, make, word] of [['a person\'s call', callOf, 'call'], ['the decider\'s call', (b) => callOf(b, { by: 'decider' }), 'call'], ['an instruction', toldOf, 'instruction']]) {
+    const f = tk({ fix: make(withList([LIST])) }), b = fixBrief(f).split('\n');
+    t(`AC2 the brief of ${name} quotes the gap, the search and every place`, [`- Gap: ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => b.includes(x)), true);
+    t(`AC5 ${name} asks for a report on each place, in its brief and its task`, `${b.some((x) => x.endsWith('whether you fixed it or why it does not apply, in the said= field of your AUTOPILOT_DONE line.'))} ${fixTask(f).includes(`said=<for each place of each gap the ${word} has you change code for, fixed, or why it does not apply>.`)}`, 'true true');
+    t(`${name}: a gap it accepts needs no work on its places`, b.includes(`What follows is for each gap the ${word} has you change code for. A gap it accepts or leaves as it stands needs none of it.`), true);
+    for (const [how, body] of Object.entries(unread)) {
+      const lines = fixBrief(tk({ fix: make(body) })).split('\n');
+      t(`AC3 ${name}, ${how}: the brief quotes the gap and asks for the places first`, `${lines.includes(`- Gap: ${EVERY}`)} ${lines.includes(LIST_FIRST)}`, 'true true');
+    }
+  }
+  t('AC3 a gaps call whose review could not be read has its worker read the gaps, then list the places first', /could not be read when this try was made, so read them first .*Before you change any code, search for every place/.test(fixBrief(tk({ fix: callOf(null) }))), true);
+  const stuckOn = { ...heldOn(null), t: tk({ state: 'done', result: { pr: 702 }, pr_status: { pr: 702, state: 'OPEN', isDraft: false, head: HEAD }, stuck: { head: HEAD, why: personGapsCall({ verdict: { gaps: '1' }, body: onlyPerson }, { judgement: 'yes' }).why } }) };
+  t('AC3 on a ready PR the gaps its stuck reason names are quoted instead', fixBrief(tk({ fix: callOf(null, { places: stuckOn }) })).includes(`- Gap: ${PERSON_GAP.slice(2)}`), true);
+  t('an instruction on a PR with no gap to read names no places', JSON.stringify(toldOf(null)), JSON.stringify(instructionFix(tk(), { pr: 702, head: HEAD, ready: false, answer: 'fix it everywhere' })));
+  const bare = gapsFix({ pr: 702, head: HEAD, ready: false, answer: 'fix it everywhere' });
+  t('AC7 with the row off a gaps call\'s fix, brief and task name no places', `${'gap_lists' in callOf(withList([LIST]), { places: null })} ${/places each gap covers|- Gap:/.test(fixBrief(tk({ fix: bare })))} ${fixTask(tk({ fix: bare })).includes('said=')}`, 'false false false');
+
+  // A finding that spent its tries beside a gap that has not: what the brief quotes as still open leaves the gap out.
+  const P1 = '### P1\n- `src/c.ts:4` drops a column';
+  const spentBeside = fixOf(`${P1}\n\n### Requirement gaps\n- ${EVERY}`, {}, tried.map((x) => ({ ...x, findings: reviewFindings(P1) })), { p0: '0', p1: '1', gaps: '1' });
+  const sb = briefOf(spentBeside).split('\n');
+  t('AC3 a diagnosis brief quotes each gap it asks for the places of, one its open items leave out included', `${spentBeside?.fix?.kind} ${spentBeside?.fix?.left?.some((x) => x.includes(EVERY))} ${sb.includes(`- Gap: ${EVERY}`)} ${sb.includes(LIST_FIRST)}`, 'diagnosis false true true');
+
+  // The person's `fix` on a PR stuck on a finding and a gap: the gap leaves the finding's text and takes its places.
+  const both = (body) => `${P1}\n\n${body}`;
+  const counts = { p0: '0', p1: '1', gaps: '1' };
+  const F1 = reviewFindings(P1)[0].text;
+  const twice = tried.map((x) => ({ ...x, findings: reviewFindings(P1), gaps: [EVERY] }));
+  const stuckWhy = fixOf(both(withList([LIST])), {}, [...twice, { try: 1, head: 'd'.repeat(40), kind: 'diagnosis' }], counts).why;
+  t('the stuck reason quotes the gap after the finding', stuckWhy.includes(`P1: ${F1}; ${EVERY}`), true);
+  const sentOn = (body, o = {}, why = stuckWhy) => personReviewFix(tk(), { pr: 702, head: HEAD, why, places: { t: tk(), body, ...o } });
+  const theirs = sentOn(both(withList([LIST])));
+  const pb = fixBrief(tk({ fix: theirs })).split('\n');
+  t('AC2 the person\'s fix parts the gap from the finding', JSON.stringify([theirs.findings, theirs.gaps]), JSON.stringify([[{ sev: 'P1', text: F1 }], [EVERY]]));
+  t('AC2 and its brief quotes the gap, the search and every place', [`- Gap: ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => pb.includes(x)), true);
+  t('AC5 and its task asks for a report on each place', fixTask(tk({ fix: theirs })).includes('said=<for each place of each gap, fixed, or why it does not apply>.'), true);
+  for (const [how, body] of [...Object.entries(unread).map(([k, b]) => [k, both(b)]), ['a review not read', null]]) {
+    const f = sentOn(body), lines = fixBrief(tk({ fix: f })).split('\n');
+    t(`AC3 the person's fix, ${how}: the brief quotes the gap and asks for the places first`, `${f.findings[0].text === F1} ${lines.includes(`- Gap: ${EVERY}`)} ${lines.includes(LIST_FIRST)}`, 'true true true');
+  }
+  const unlabelled = sentOn(null, {}, stuckWhy.replace(EVERY, 'the pass still makes one'));
+  t('AC3 with no review read and no label to part it by, the worker is told to read the gaps first', `${JSON.stringify(unlabelled.gap_lists)} ${unlabelled.findings[0].text.endsWith('; the pass still makes one')}`, '[{"unread":true}] true');
+  t('a gap the person accepted since is not sent', JSON.stringify([sentOn(both(old), { accepted: [EVERY] })].map((f) => [f.findings[0].text === F1, 'gaps' in f, 'gap_lists' in f])), '[[true,false,false]]');
+  const AC4_GAP = 'AC4: "each row is named" — src/d.mjs:7 names none';
+  const extra = sentOn(both(personBody(2, `- ${EVERY}`, `- ${AC4_GAP}`)));
+  t('AC4 a gap with tries of its own left goes along, and the try\'s record leaves it out', JSON.stringify([extra.gaps, extra.gap_lists.map((x) => x.gap), fixTryQuote(extra).gaps]), JSON.stringify([[EVERY, AC4_GAP], ['AC1', 'AC4'], [EVERY]]));
+  const tagged = sentOn(both(personBody(2, `- ${EVERY}`, PERSON_GAP)), {}, stuckWhy.replace(EVERY, `${EVERY}; ${PERSON_GAP.slice(2)}`));
+  t('AC4 the person\'s own gap is left out', JSON.stringify(tagged.gaps), JSON.stringify([EVERY]));
+  const p1Only = 'review not clean after 2 fix tries (2 review): 1 P1 — P1: src/c.ts:4 drops a column; AC1: is unaffected';
+  t('a reason that counts no gap keeps its finding whole', JSON.stringify(sentOn(both(withList([LIST])), {}, p1Only)), JSON.stringify(personReviewFix(tk(), { pr: 702, head: HEAD, why: p1Only })));
+  const rowOff = personReviewFix(tk(), { pr: 702, head: HEAD, why: stuckWhy, places: null });
+  t('AC7 with the row off the person\'s fix keeps the finding\'s text whole and names no gap', JSON.stringify([rowOff.findings, 'gaps' in rowOff, 'gap_lists' in rowOff]), JSON.stringify([[{ sev: 'P1', text: `${F1}; ${EVERY}` }], false, false]));
+
+  // An instruction whose PR's review could not be read, on a PR its records say has gaps.
+  const saidGaps = { ...heldOn(null), t: tk({ ...heldOn(null).t, undraft: { call: 'person', why: 'its review verdict at aaaa is not clean (gaps=1)' } }) };
+  t('AC3 an instruction on a PR whose gaps could not be read has its worker read them first', JSON.stringify(instructionFix(tk(), { pr: 702, head: HEAD, answer: 'x', places: saidGaps }).gap_lists), '[{"unread":true}]');
+
+  // A verdict that counts more gaps than its review lists, still so after the one try to post it again.
+  const relisted = [{ relist: true, head: HEAD, kind: 'rereview' }];
+  const UNREAD = '{"unread":true}';
+  const lastOf = (f) => JSON.stringify(f?.gap_lists?.at(-1) ?? null);
+  const none = personBody(1), oneOfTwo = withList([LIST], personBody(2, `- ${EVERY}`));
+  const READ_FIRST = /^- The review's (?:other )?gaps could not be read when this try was made, so read them first .*Before you change any code, search for every place/m;
+  t('AC3 an instruction on a review that counts a gap it does not list has its worker read it first', `${lastOf(toldOf(none))} ${READ_FIRST.test(fixBrief(tk({ fix: toldOf(none) })))}`, `${UNREAD} true`);
+  t('AC3 with one of two listed, that one keeps its places and the other is to be read', JSON.stringify([toldOf(oneOfTwo), callOf(oneOfTwo)].map((f) => [f.gap_lists[0].places, f.gap_lists.slice(1)])), JSON.stringify([[LIST.places, [{ unread: true }]], [LIST.places, [{ unread: true }]]]));
+  t('AC3 its brief says it is another gap', fixBrief(tk({ fix: toldOf(oneOfTwo) })).includes("- The review's other gaps could not be read"), true);
+  t('an instruction on a review that counts no gap names no places', 'gap_lists' in toldOf(none.replace('gaps=1', 'gaps=0')), false);
+
+  // A red gate's verdict quoted whole beside a try for something else (quoteVerdicts): the text quoted has no places line.
+  const beside = (kind, o = {}) => ({ call: 'requeue', fix: { try: 1, of: 2, kind, pr: 702, head: HEAD, ready: true, ...(kind === 'instruction' ? { from: 'review', answer: 'P1: x' } : kind === 'review' ? { findings: [{ sev: 'P1', text: 'src/c.ts:4 x', semantic: true }] } : kind === 'diagnosis' ? { stuck_why: 'x' } : { threads: [{ id: 'T', text: 'src/c.ts:4 x' }] }), ...o } });
+  const gateOf = (body, own = false) => [{ name: 'Review gate', review: { id: 'R', login: 'bot', body }, own }];
+  const quoted = (kind, body, { on = true, said = null, ...o } = {}) => FIX_TRIES_MOD.quoteVerdicts(beside(kind, o), gateOf(body), said, on);
+  for (const kind of ['instruction', 'feedback', 'review', 'diagnosis']) {
+    const c = quoted(kind, withList([LIST])), b = briefOf(c).split('\n');
+    t(`AC2 AC5 a ${kind} try that quotes a gate's verdict has its gap's search and places, and is asked to report on each`,
+      `${[`> - ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => b.includes(x))} ${/each place of each gap, fixed,? or why it does not apply/.test(fixTask(tk({ fix: c.fix })))}`, 'true true');
+    t(`AC3 a ${kind} try that quotes one with no list asks for the places first`, briefOf(quoted(kind, old)).split('\n').includes(LIST_FIRST), true);
+  }
+  t('AC2 a cloud session\'s too, reporting in a PR comment', ['  - src/b.mjs:9 (in a retry)', 'whether you fixed it or why it does not apply, in a PR comment.'].every((x) => cloudFixMsg({ pr: 702, branch: 'b', fix: quoted('review', withList([LIST])).fix }).includes(x)), true);
+  t('AC3 a gap the quoted verdict counts and does not list is read in that account\'s review', JSON.stringify(quoted('feedback', `${none}\nmore`).fix.gate_verdicts[0].gap_lists), JSON.stringify([{ unread: true, from: "bot's newest review" }]));
+  const placesIn = (c) => 'gap_lists' in c.fix.gate_verdicts[0];
+  t('a quoted gap the try lists already, one accepted and the person\'s own are not listed again', JSON.stringify([quoted('review', withList([LIST]), { gap_lists: listed.fix.gap_lists }), quoted('review', withList([LIST]), { said: () => [EVERY] }), quoted('review', onlyPerson)].map(placesIn)), '[false,false,false]');
+  t('AC7 with the row off a quoted verdict has no places', placesIn(quoted('review', withList([LIST]), { on: false })), false);
+  const asBody = (o) => FIX_TRIES_MOD.reviewerFeedback(tk(), { pr: 702, head: HEAD, check: 'Review gate', review: { login: 'bot', body: withList([LIST]) }, ...o })?.fix;
+  t('AC2 a verdict sent as feedback has its places too, and none with the row off', JSON.stringify([asBody({ places: true })?.gap_lists?.[0]?.places, 'gap_lists' in asBody({})]), JSON.stringify([LIST.places, false]));
+  const besideP1 = fixOf(both(none), {}, relisted, counts);
+  const bb = briefOf(besideP1);
+  t('AC3 a review fix for a finding beside such a gap has its worker read the gap first, and close it', `${besideP1?.fix?.kind} ${lastOf(besideP1?.fix)} ${READ_FIRST.test(bb)} ${bb.includes('Close each requirement gap it lists.')}`, `review ${UNREAD} true true`);
+  const bt = fixTask(tk({ fix: besideP1.fix }));
+  t('AC3 and its task says the same as its brief: close the gap, and comment the call on the ticket', `${bt.includes('fix each P0 and P1 finding it quotes and close each requirement gap it has you read on the PR by the call it needs, recorded as the briefing says')} ${bt.includes("leave the ticket's Jira status as it is, apart from the comments recording your calls")}`, 'true true');
+  t('a task for a finding alone still leaves the ticket\'s Jira', fixTask(tk({ fix: fixOf(P1, {}, [], { p1: '1' }).fix })).includes("leave the ticket's Jira as it is"), true);
+  const byOther = reviewFixRaw(tk(), { pr: 702, head: HEAD, verdict: counts, body: both(none), by: 'agent-pullbot' }, { judgement: 'yes', gapPlaces: true, relist: false }).fix;
+  t('AC3 one another account\'s verdict counts is to be read in that account\'s review, by a cloud session too', [fixBrief(tk({ fix: byOther })), cloudFixMsg({ pr: 702, branch: 'b', fix: byOther })].map((b) => b.includes("read them first in agent-pullbot's newest review on the PR")).join(), 'true,true');
+  const uncounted = instructionFix(tk(), { pr: 702, head: HEAD, answer: 'x', places: { ...heldOn(none.replace('gaps=1', 'gaps=0')), missing: 'Review gate' } });
+  t('AC3 gaps only a red gate counts are to be read in the review it counts', fixBrief(tk({ fix: uncounted })).includes('read them first in the review the "Review gate" check counts on the PR'), true);
+  const missedFix = sentOn(both(none.replace('gaps=1', 'gaps=0')), { missing: 'Review gate' }, stuckWhy);
+  t('AC3 so are they on the person\'s fix', JSON.stringify(missedFix.gap_lists.at(-1)), JSON.stringify({ unread: true, from: 'the review the "Review gate" check counts' }));
+
+  // An outside reviewer's review a check reads (externalTry): its gaps go to the feedback try with their places.
+  const EXT_CHECK = '🔐 Review gate';
+  const extOn = (body, gapPlaces = true) => externalTry(tk(), pr([ok('tests'), red(EXT_CHECK, '88')]), { required: ['tests'], stateChecks: [{ name: EXT_CHECK, kind: 'external', login: 'agent-pullbot' }], gapPlaces,
+    external: () => ({ reviewed: true, head: HEAD, state: 'COMMENTED', body, posts: [{ id: 'R1', state: 'COMMENTED', body }], threads: [], prior: null, replies: [] }) })?.fix;
+  const feedbackTexts = (fix) => [fixBrief(tk({ fix })), cloudFixMsg({ pr: 702, branch: 'b', fix })];
+  t('AC2 a feedback try on an outside reviewer\'s review quotes its gap, the search and every place, in the cloud too', JSON.stringify(feedbackTexts(extOn(withList([LIST]))).map((b) => [`- Gap: ${EVERY}`, `- AC1, searched with: ${LIST.search}`, ...LIST.places.map((p) => `  - ${p}`)].every((x) => b.split('\n').includes(x)))), '[true,true]');
+  t('AC3 with no list it asks for the places first', JSON.stringify(feedbackTexts(extOn(old)).map((b) => [b.split('\n').includes(`- Gap: ${EVERY}`), b.split('\n').includes(LIST_FIRST)])), '[[true,true],[true,true]]');
+  t('AC3 a gap its verdict counts and its body does not list is to be read in that review', JSON.stringify(feedbackTexts(extOn(none)).map((b) => b.includes("read them first in agent-pullbot's newest review on the PR"))), '[true,true]');
+  const extTask = fixTask(tk({ fix: extOn(old) }));
+  t('AC5 its task asks for the gaps worked and a report on each place', `${extTask.includes('work each requirement gap it names place by place')} ${extTask.includes('said=<for each place of each gap, fixed, or why it does not apply>.')}`, 'true true');
+  t('AC7 with the row off the try, its brief and its task name no places', /gap_lists|list them, then work|place by place/.test(JSON.stringify([extOn(old, false), feedbackTexts(extOn(old, false)), fixTask(tk({ fix: extOn(old, false) }))])), false);
+  const PB = (p2, ...items) => [pullbotRound(HEAD, `p0=0 p1=0 p2=${p2} deferred=0 gaps=1`), '', ...items, '', '### Requirement gaps', `- ${EVERY}`].join('\n');
+  t('a PullBot body\'s gap waits while its open findings are all the brief has worked', JSON.stringify([PB(1, '- [ ] **P2** `src/a.ts:3` drops the row'), PB(0)].map((b) => 'gap_lists' in extOn(b))), '[false,true]');
+  const again = (places, body = true) => personFeedbackFix(tk(), { pr: 702, head: HEAD, threads: [{ id: body ? null : 'T1', text: "agent-pullbot's review body: x", ...(body ? { body: true, whole: true } : {}) }], external: { login: 'agent-pullbot', check: EXT_CHECK }, places });
+  t('AC2 one more feedback try the person sends has them too, for a review body\'s findings alone', JSON.stringify([again({ ...heldOn(withList([LIST])), by: 'agent-pullbot' }).gap_lists?.[0].places, 'gap_lists' in again({ ...heldOn(withList([LIST])), by: 'agent-pullbot' }, false), 'gap_lists' in again(null)]), JSON.stringify([LIST.places, false, false]));
+
+  // Beside a gap a worker may close, one tagged the person's call: left out of the lists, and not taken for one nobody listed.
+  const TAGGED = PERSON_GAP.slice(2), LEAVE = "A requirement gap the review tags PERSON'S CALL is only the person's to settle, so it is not part of this try: change nothing for it and do not park on it";
+  const besideTagged = withList([LIST, { ...LIST, gap: 'AC2' }], personBody(2, `- ${EVERY}`, PERSON_GAP)), onlyTagged = withList([{ ...LIST, gap: 'AC2' }], personBody(1, PERSON_GAP));
+  const leftIn = (f) => [f?.gap_lists?.map((x) => x.texts ?? x) ?? null, f?.person_gaps ?? null, feedbackTexts(f).map((b) => [b.includes(LEAVE), b.includes(`- ${TAGGED}`), b.includes(`- Gap: ${TAGGED}`)])];
+  const said = [[true, true, false], [true, true, false]];
+  t('AC2 a feedback try leaves out a gap tagged the person\'s call, and its brief, a cloud session\'s too, says to change nothing for it',
+    JSON.stringify([extOn(besideTagged), extOn(onlyTagged)].map(leftIn)), JSON.stringify([[[[EVERY]], [TAGGED], said], [null, [TAGGED], said]]));
+  t('its task says the same', ['but change nothing for a gap tagged PERSON\'S CALL', 'place by place'].map((x) => fixTask(tk({ fix: extOn(onlyTagged) })).includes(x)).join(), 'true,false');
+  t('AC3 a third gap the verdict counts beside them is still to be read', JSON.stringify(extOn(personBody(3, `- ${EVERY}`, PERSON_GAP)).gap_lists.at(-1)), JSON.stringify({ unread: true, from: "agent-pullbot's newest review" }));
+  t('AC7 with the row off nothing is said of that gap', `${'person_gaps' in extOn(besideTagged, false)} ${feedbackTexts(extOn(besideTagged, false)).some((b) => b.includes(LEAVE))}`, 'false false');
+  t('the person\'s fix leaves it out too', JSON.stringify(leftIn(again({ ...heldOn(besideTagged), by: 'agent-pullbot' }))), JSON.stringify([[[EVERY]], [TAGGED], said]));
+
+  // The person's `fix` on review feedback while the PR cannot be read.
+  const resent = (last, o = {}) => personFeedbackFix(tk(last ? { fix: { pr: 702, kind: 'feedback', finished: 'x', ...last } } : {}), { pr: 702, head: HEAD, threads: [{ id: null, text: "agent-pullbot's review body: x", body: true, whole: true }], external: { login: 'agent-pullbot', check: EXT_CHECK }, places: heldOn(null), ...o });
+  const lastTry = { ...extOn(besideTagged), pr: 702 };
+  t('AC3 the person\'s fix on feedback, the PR unread, keeps the last try\'s lists and the gaps it left the person', JSON.stringify(leftIn(resent(lastTry))), JSON.stringify([[[EVERY]], [TAGGED], said]));
+  t('AC2 so its brief quotes the search and every place', feedbackTexts(resent(lastTry)).every((b) => b.includes(`- AC1, searched with: ${LIST.search}`) && b.includes(`  - ${LIST.places[1]}`)), true);
+  t('AC3 with none kept its worker reads that reviewer\'s gaps and lists the places first', JSON.stringify([undefined, {}, { ...lastTry, kind: 'review' }, { ...lastTry, pr: 701 }].map((x) => feedbackTexts(resent(x)).map((b) => READ_FIRST.test(b) && b.includes("read them first in agent-pullbot's newest review on the PR")))), JSON.stringify(Array(4).fill([true, true])));
+  t('AC3 the reviewer is the one the finding names where the last try names none', JSON.stringify(resent(null, { external: null }).gap_lists), JSON.stringify([{ unread: true, from: "agent-pullbot's newest review" }]));
+  // The last try was of another kind and the reason quotes the body bare: its reviewer is named before the dash.
+  const bareWhy = feedbackFix(tk({ fix_tries: [1, 2].map((n) => ({ try: n, head: `${n}`.repeat(40), kind: 'checks' })) }), { pr: 702, head: HEAD, decision: null, threads: [{ id: null, text: "agent-pullbot's review body: One criterion is unmet", body: true, whole: true }], external: { login: 'agent-pullbot', check: EXT_CHECK } }).why;
+  const bareText = bareWhy.split(' — ')[1];
+  t('AC3 and the one the stuck reason names where the finding is the body\'s bare quote', `${bareText.startsWith('"')} ${JSON.stringify(personFeedbackFix(tk({ stuck: { why: bareWhy }, fix: { pr: 702, kind: 'checks', finished: 'x' } }), { pr: 702, head: HEAD, threads: [{ id: null, text: bareText, body: true, whole: true }], places: heldOn(null) }).gap_lists)}`, `true ${JSON.stringify([{ unread: true, from: "agent-pullbot's newest review" }])}`);
+  // An untagged gap whose recommendation needs a route §3 denies workers is the person's too.
+  const RUN = 'AC2: "the E2E workflow runs its tests" — only a run can show it. Recommended: dispatch the E2E workflow on the branch';
+  const besideRun = withList([LIST, { ...LIST, gap: 'AC2' }], personBody(2, `- ${EVERY}`, `- ${RUN}`));
+  const noRuns = { workerMay: (row) => row !== 'worker-workflow-dispatch' };
+  const splitOf = (f) => [f?.gap_lists?.map((x) => x.texts), f?.person_gaps ?? null];
+  const runLeft = [[[EVERY]], [`PERSON'S CALL · ${RUN}`]];
+  t('a gap needing a route §3 denies workers is left out of a feedback try, an outside reviewer\'s, a gate\'s or the person\'s own',
+    JSON.stringify([extOn(besideRun, noRuns), FIX_TRIES_MOD.reviewerFeedback(tk(), { pr: 702, head: HEAD, check: 'Review gate', review: { login: 'bot', body: besideRun }, places: noRuns }).fix, again({ ...heldOn(besideRun), by: 'agent-pullbot', ...noRuns })].map(splitOf)), JSON.stringify([runLeft, runLeft, runLeft]));
+  t('and out of a quoted verdict\'s lists', JSON.stringify(FIX_TRIES_MOD.quoteVerdicts(beside('review'), gateOf(besideRun), null, noRuns).fix.gate_verdicts[0].gap_lists.map((x) => x.texts)), JSON.stringify([[EVERY]]));
+  t('with the route granted it is the worker\'s', JSON.stringify(splitOf(extOn(besideRun, { workerMay: () => true }))), JSON.stringify([[[EVERY], [RUN]], null]));
+  t('AC5 and its task asks for a report on each place', [lastTry, undefined].map((x) => fixTask(tk({ fix: resent(x) })).includes('said=<for each place of each gap, fixed, or why it does not apply>.')).join(), 'true,true');
+  const ownLast = resent(asBody({ own: true, places: true }), { external: null, places: heldOn(withList([{ ...LIST, places: ['src/new.mjs:2'] }])) });
+  t('AC2 a finding of desk\'s own review takes the places of that review as it stands', JSON.stringify(ownLast.gap_lists.map((x) => x.places)), '[["src/new.mjs:2"]]');
+  t('AC7 with the row off, or for a thread alone, nothing is asked', JSON.stringify([resent(lastTry, { places: null }), resent(lastTry, { threads: [{ id: 'T1', text: 'x' }] })].map((f) => 'gap_lists' in f || 'person_gaps' in f)), '[false,false]');
+  t('nor beside a PullBot body\'s open findings', 'gap_lists' in resent(null, { threads: [{ id: null, text: '`src/a.ts:3` x', body: true }, { id: null, text: "agent-pullbot's review body: x", body: true, whole: true, open_only: true }] }), false);
+
+  t('AC3 so does a cloud session\'s', READ_FIRST.test(cloudFixMsg({ pr: 702, branch: 'b', fix: besideP1.fix })), true);
+  t('AC3 one listed beside it keeps its own places', JSON.stringify(fixOf(oneOfTwo, {}, relisted, { gaps: '2' })?.fix?.gap_lists.map((x) => x.places ?? x)), JSON.stringify([LIST.places, { unread: true }]));
+  t('a gap that is not a worker\'s to close is not asked for', JSON.stringify([fixOf(both(none), { judgement: 'no' }, relisted, counts), fixOf(both(personBody(1, PERSON_GAP)), {}, relisted, counts), fixOf(both(old), { accepted: [EVERY] }, relisted, counts)].map((c) => [c?.fix?.kind, 'gap_lists' in (c?.fix ?? {})])), '[["review",false],["review",false],["review",false]]');
+  t('AC7 nor is any with the row off', 'gap_lists' in fixOf(both(none), { gapPlaces: false }, relisted, counts).fix, false);
+  const twoWhy = stuckWhy.replace('1 P1, 1 gap', '1 P1, 2 gaps');
+  t('AC3 the person\'s fix: a gap the reason counts and does not name is to be read, whether the review was read or not', JSON.stringify([sentOn(null, {}, twoWhy), sentOn(oneOfTwo.replace('\n### Requirement gaps', `\n${P1}\n\n### Requirement gaps`), {}, twoWhy)].map((f) => [f.gaps, f.gap_lists.slice(1)])), JSON.stringify([[[EVERY], [{ unread: true }]], [[EVERY], [{ unread: true }]]]));
+
+  const off = fixOf(withList([LIST]), { gapPlaces: false });
+  const today = reviewFix(tk(), { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: old }, { judgement: 'yes' });
+  t('DS-2056 AC7 with the row off the fix, brief and task are as with no list', JSON.stringify([off, briefOf(off), fixTask(tk({ fix: off.fix }))]), JSON.stringify([today, briefOf(today), fixTask(tk({ fix: today.fix }))]));
+  t('DS-2056 AC7 and name no list', /list them|searched with|gap_lists/.test(`${JSON.stringify(off)}${briefOf(off)}`), false);
+}
+
 // ---- a round whose gaps only widen a broad criterion an earlier try worked, past triage's files, asks the scope
 const BROAD1 = 'AC2: "an avatar wherever a person shows" — src/list.tsx:4 shows a name with no avatar';
 const BROAD2 = '- AC2: "an avatar wherever a person shows" — src/card.tsx:9 and src/menu.tsx:3 show a name with no avatar';
@@ -2765,7 +2988,6 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const ticket = at2(), was = JSON.stringify(ticket);
   FIX_TRIES_MOD.fixBrief(ticket, null, on);
   t('DS-2057 AC4 the brief records nothing on the ticket, so its head is checked and reviewed as before', JSON.stringify(ticket), was);
-  t('DS-2057 AC6 only off is off', ['off', ' Off ', 'on', '', null, undefined, 'maybe'].map(FIX_TRIES_MOD.sharedCauseOn).join(), 'false,false,true,true,true,true,true');
   const cause = FIX_TRIES_MOD.sharedCauseBrief(at2());
   const cloud = (o) => cloudFixMsg({ pr: 702, branch: 'b', fix: second, ...o });
   t('DS-2057 AC1 a cloud session\'s message asks it too', cloud({ cause }).includes(cause.join('\n').trim()), true);
