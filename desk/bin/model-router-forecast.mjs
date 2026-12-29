@@ -5,7 +5,8 @@
 //
 // The evidence (`checkForecast`), with times in ms from any fixed start, and no ticket, session, path or repo name:
 //   { v, digest: <digestOf the rest>, seed, fx: { gbp, as_of },
-//     economics: { value_of_time_gbp_per_hour, allowance_rate },   as model-router-rank.mjs has them
+//     economics: { value_of_time_gbp_per_hour, allowance_rate,   as model-router-rank.mjs has them
+//       allowance: { read: <time>, prices: { <route>: 0 to 1 } } },   each plan's allowance-price.mjs share, no later than `from`
 //     features: [<name>], what the predictor is to be trained on, besides the route
 //     holdout: { from: <time>, repos: ['r2'] },
 //     thresholds: { min_cohort, min_each, min_holdout, throughput_min_ratio, calibration_max, psi_max },
@@ -21,8 +22,8 @@
 // across `from`, or a held-out repo's from before it, is on neither side and is counted.
 //
 // The simple estimate for a ticket is its cohort's (route, issue type and size): the share accepted, and the median time,
-// cost and allowance. The predictor is boosted one-split trees for each route, over `features`. Both choose a route by the
-// same rule, model-router-rank.mjs's: the expected cost of the allowance and the time for each accepted ticket.
+// cost and allowance. The predictor is boosted one-split trees for each route, over `features`. Both choose a route by
+// model-router-rank.mjs's rule (expectedCost). The allowance a ticket uses is forecast beside it and is no part of that rule.
 //
 // The verdict, and under every one the simple estimates stay in use and nothing is promoted:
 //   invalid          the evidence cannot be used
@@ -33,7 +34,8 @@
 //                               take it further, to a paired trial
 import { SCHEMA, has, notKnownAtLaunch, plain, unit } from './model-router-classify.mjs';
 import { bootstrap, middle95, seedOf } from './lever-stats.mjs';
-import { MIN_DONORS, digestOf, heads_per_hour, middle, outcomes } from './model-router-replay.mjs';
+import { expectedCost } from './model-router-rank.mjs';
+import { MIN_DONORS, digestOf, found, fxOk, heads_per_hour, middle, outcomes, ratio } from './model-router-replay.mjs';
 import { parseRoute } from './model-router.mjs';
 import { isFable } from './models-common.mjs';
 import { mean, quantile } from './quantile.mjs';
@@ -70,11 +72,13 @@ export function checkForecast(e) {
   if (!plain(e) || e.v !== FORECAST_VERSION) return 'version';
   if (!has(e, ['v', 'digest', 'seed', 'fx', 'economics', 'features', 'holdout', 'thresholds', 'rows'])) return 'fields';
   if (!Number.isInteger(e.seed)) return 'seed';
-  if (!has(e.fx, ['gbp', 'as_of']) || !(num(e.fx.gbp) && e.fx.gbp > 0) || typeof e.fx.as_of !== 'string' || !e.fx.as_of) return 'fx';
+  if (!fxOk(e.fx)) return 'fx';
   const c = e.economics;
-  if (!has(c, ['value_of_time_gbp_per_hour', 'allowance_rate']) || !(num(c.value_of_time_gbp_per_hour) && c.value_of_time_gbp_per_hour > 0) || !(num(c.allowance_rate) && c.allowance_rate >= 0)) return 'economics';
+  if (!has(c, ['value_of_time_gbp_per_hour', 'allowance_rate', 'allowance']) || !(num(c.value_of_time_gbp_per_hour) && c.value_of_time_gbp_per_hour > 0) || !(num(c.allowance_rate) && c.allowance_rate >= 0)) return 'economics';
   if (!Array.isArray(e.features) || !e.features.length || !e.features.every((f) => typeof f === 'string' && f) || new Set(e.features).size !== e.features.length) return 'features';
   if (!has(e.holdout, ['from', 'repos']) || !time(e.holdout.from) || !Array.isArray(e.holdout.repos) || !e.holdout.repos.length) return 'holdout';
+  // Read once the holdout has begun, a price is not one its tickets could have been ranked by.
+  if (!has(c.allowance, ['read', 'prices']) || !time(c.allowance.read) || c.allowance.read > e.holdout.from || !plain(c.allowance.prices) || !Object.values(c.allowance.prices).every(unit)) return 'allowance prices';
   if (!thresholdsOk(e.thresholds)) return 'thresholds';
   if (!Array.isArray(e.rows) || !e.rows.every(rowOk) || new Set(e.rows.map((r) => r.id)).size !== e.rows.length) return 'rows';
   return null;
@@ -104,7 +108,7 @@ export function splitRows({ rows, holdout: { from, repos } }) {
 const cohortOf = (r) => `${r.route} ${r.features.issue_type} ${r.features.size_band}`;
 
 // Why a predictor may not be trained yet, or an empty list.
-function shortfalls({ train, time: later, repo }, t) {
+function shortfalls({ train, time: later, repo }, { thresholds: t, economics: { allowance: { prices } } }) {
   const why = [];
   const used = [...train, ...later, ...repo];
   const partial = used.filter((r) => AMOUNTS.some((k) => r[k] === null));
@@ -116,6 +120,7 @@ function shortfalls({ train, time: later, repo }, t) {
   }
   for (const [route, its] of [...Map.groupBy(train, (r) => r.route)].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const passed = its.filter((r) => r.accepted).length;
+    if (!Object.hasOwn(prices, route)) why.push(`route ${route}: no price of its plan's allowance was read`);
     if (Math.min(passed, its.length - passed) < t.min_each) why.push(`route ${route}: ${passed} accepted and ${its.length - passed} not, of the ${t.min_each} of each it needs`);
   }
   if (!train.length) why.push('no ticket finished before the holdout');
@@ -164,7 +169,7 @@ function boost(xs, ys, features, loss) {
 // The predictor in use here, and the shape any other takes: `fit(train, features)` -> (row, route) => { chance,
 // elapsed_ms, usd, share }, or null for a route it was not trained on. Amounts are learnt as logs, so one runaway ticket
 // cannot move them on its own.
-export const BOOSTED = Object.freeze({
+const BOOSTED =Object.freeze({
   name: 'boosted one-split trees', version: '1',
   fit(train, features) {
     const models = new Map([...Map.groupBy(train, (r) => r.route)].map(([route, its]) => {
@@ -195,11 +200,11 @@ const ERRORS = Object.freeze({
 });
 
 // The routes of `routes` as `forecast` ranks them for `row`, the least expected cost for each accepted ticket first. One
-// with no forecast, or a figure of it missing, is left out.
-function rankingOf(forecast, row, routes, { economics: { value_of_time_gbp_per_hour: value, allowance_rate: rate }, fx }) {
-  const score = (f) => (rate * f.share * f.usd * fx.gbp + value * (f.elapsed_ms / HOUR_MS)) / f.chance;
-  return routes.map((route) => ({ route, f: forecast(row, route) })).filter(({ f }) => f && AMOUNTS.every((k) => f[k] !== null))
-    .map(({ route, f }) => ({ route, score: f.chance > 0 ? score(f) : Infinity })).sort((a, b) => (a.score === b.score ? (a.route < b.route ? -1 : 1) : a.score - b.score)).map((x) => x.route);
+// with no forecast, no allowance price, or a cost or time missing, is left out; one that never passes comes last.
+function rankingOf(forecast, row, routes, { economics, fx }) {
+  const { prices } = economics.allowance;
+  return routes.map((route) => ({ route, f: forecast(row, route) })).filter(({ route, f }) => f && f.usd !== null && f.elapsed_ms !== null && Object.hasOwn(prices, route))
+    .map(({ route, f }) => ({ route, score: expectedCost({ gbp: f.usd * fx.gbp, hours: f.elapsed_ms / HOUR_MS, share: prices[route], chance: f.chance }, economics).score ?? Infinity })).sort((a, b) => (a.score === b.score ? (a.route < b.route ? -1 : 1) : a.score - b.score)).map((x) => x.route);
 }
 
 // Accepted heads per worker hour had each of `rows` gone to its `picks` route: its own result where it ran on it, else
@@ -207,11 +212,9 @@ function rankingOf(forecast, row, routes, { economics: { value_of_time_gbp_per_h
 function throughput(rows, picks, least) {
   const os = [...Map.groupBy(rows, (r) => `${r.features.issue_type} ${r.features.size_band}`).values()].flatMap((its) =>
     outcomes(its.map((r) => ({ ...r, ran: r.route, first_time: null })), (c) => ({ route: picks.get(c.id), reason: 'no_forecast' }), least));
-  const missing = os.filter((o) => !['observed', 'estimated'].includes(o.basis)).length;
+  const missing = os.filter((o) => !found(o)).length;
   return { value: missing ? null : heads_per_hour(os), missing, estimated: os.filter((o) => o.basis === 'estimated').length };
 }
-
-const ratio = (a, b) => (a === null || !b ? null : a / b);
 
 // One holdout: both forecasts of what ran, and what each one's own picks would have got through.
 function compareOn(rows, { simple, predictor, routes, e, name, draws }) {
@@ -281,7 +284,7 @@ export function forecastReport(e, { draws = DRAWS, predictor = BOOSTED } = {}) {
     simple: { ranking: rankingOf(simple, r, routes, e), estimates: Object.fromEntries(routes.flatMap((route) => { const f = simple(r, route); return f ? [[route, f]] : []; })) } }));
   const kept = { ...about, cohorts, in_use: cohorts.some((c) => c.simple.ranking.length) ? 'simple_estimates' : null };
   if (leaks.features.length) return { verdict: 'rejected', why: leaks.features.map((f) => `leak: ${f} is not known before launch`), ...kept };
-  const short = shortfalls(split, t);
+  const short = shortfalls(split, e);
   if (short.length) return { verdict: 'deferred', why: short, ...kept };
 
   const trained = predictor.fit(split.train, e.features);

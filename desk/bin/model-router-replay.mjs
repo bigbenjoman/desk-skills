@@ -86,6 +86,8 @@ const comparatorOk = (c) => has(c, ['policy', 'name', 'version', 'licence', 'sou
 const closureOk = (c) => has(c, ['provider', 'from', 'until', 'kind']) && text(c.provider) && time(c.from) && (c.until === null || (time(c.until) && c.until > c.from))
   && ['limit', 'outage'].includes(c.kind);
 
+export const fxOk = (fx) => has(fx, ['gbp', 'as_of']) && num(fx.gbp) && fx.gbp > 0 && text(fx.as_of);
+
 // Evidence checked. A field it does not know is refused, so nothing unredacted is read past.  -> null | why it is invalid
 export function checkReplay(e) {
   if (!plain(e) || e.v !== REPLAY_VERSION) return 'version';
@@ -93,7 +95,7 @@ export function checkReplay(e) {
   if (!Number.isInteger(e.unread) || e.unread < 0) return 'unread';
   if (!Number.isInteger(e.seed)) return 'seed';
   if (!Number.isInteger(e.slots) || e.slots < 1) return 'slots';
-  if (!has(e.fx, ['gbp', 'as_of']) || !(num(e.fx.gbp) && e.fx.gbp > 0) || !text(e.fx.as_of)) return 'fx';
+  if (!fxOk(e.fx)) return 'fx';
   if (!Array.isArray(e.notes) || !e.notes.every((n) => Object.hasOwn(NOTES, n))) return 'notes';
   const w = e.window;
   if (!has(w, ['from', 'until', 'days', 'covered_days']) || !isoTime(w.from) || !isoTime(w.until) || !(num(w.days) && w.days > 0) || !amount(w.covered_days) || w.covered_days === null
@@ -206,11 +208,11 @@ export function outcomes(cases, pick, least) {
     return p.route === null ? { basis: p.reason } : cell(p.route);
   });
 }
-const found = (o) => ['observed', 'estimated'].includes(o.basis);
+export const found = (o) => ['observed', 'estimated'].includes(o.basis);
 
 // Each measure of a list of outcomes, null where any part of it is unknown.
 const total = (os, k) => (os.length && os.every((o) => num(o[k])) ? sum(os.map((o) => o[k])) : null);
-const ratio = (a, b) => (a === null || !b ? null : a / b);
+export const ratio = (a, b) => (a === null || !b ? null : a / b);
 export const heads_per_hour = (os) => ratio(total(os, 'accepted'), (total(os, 'elapsed_ms') ?? 0) / HOUR_MS);
 const METRICS = Object.freeze({
   heads_per_hour,

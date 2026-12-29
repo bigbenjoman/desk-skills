@@ -9,7 +9,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SCHEMA, notKnownAtLaunch } from '../desk/bin/model-router-classify.mjs';
-import { BOOSTED, checkForecast, forecastReport as fullReport, renderForecast, simpleEstimates, splitRows } from '../desk/bin/model-router-forecast.mjs';
+import { checkForecast, forecastReport as fullReport, renderForecast, simpleEstimates, splitRows } from '../desk/bin/model-router-forecast.mjs';
 import { digestOf } from '../desk/bin/model-router-replay.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -35,8 +35,9 @@ const mixed = (first, n, start, over = {}) => Array.from({ length: n }, (_, k) =
   return row(first + k, start + k * HOUR, { route, features: { planned_files: big ? '3+' : '1' }, accepted: k % 20 < 2 || k % 20 === 10 || k % 20 === 11 ? !usual : usual, ...over });
 });
 const THRESHOLDS = { min_cohort: 20, min_each: 5, min_holdout: 20, throughput_min_ratio: 1, calibration_max: 0.25, psi_max: 0.25 };
+const economics = (prices = { [OPUS]: 1, [KIMI]: 1 }, over = {}) => ({ value_of_time_gbp_per_hour: 10, allowance_rate: 0.5, allowance: { read: FROM, prices }, ...over });
 const freeze = (body) => ({ ...body, digest: digestOf(body) });
-const evidence = ({ rows, thresholds = {}, ...over }) => freeze({ v: 1, seed: 1900, fx: { gbp: 0.8, as_of: '2026-12-01' }, economics: { value_of_time_gbp_per_hour: 10, allowance_rate: 0.5 },
+const evidence = ({ rows, thresholds = {}, ...over }) => freeze({ v: 1, seed: 1900, fx: { gbp: 0.8, as_of: '2026-12-01' }, economics: economics(),
   features: ['planned_files'], holdout: { from: FROM, repos: ['r2'] }, thresholds: { ...THRESHOLDS, ...thresholds }, rows, ...over });
 const past = mixed(1, 200, 0), later = mixed(201, 80, FROM), away = mixed(301, 80, FROM, { repo: 'r2' });
 const rows = [...past, ...later, ...away];
@@ -58,6 +59,7 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
     t(`AC1 ${h}: time, cost and allowance are compared too`, ['hours', 'usd', 'allowance'].map((k) => [errors[k].simple, Math.abs(errors[k].predictor) < 1e-9]), Array(3).fill([0, true]));
   }
   t('the report repeats for the same evidence', JSON.stringify(forecastReport(whole)) === JSON.stringify(r), true);
+  t('it names the predictor, its version and what it learnt from', renderForecast(r).filter((l) => /predictor: /.test(l)), ['  predictor: boosted one-split trees 1 on route, planned_files: trained for this report only']);
 }
 {
   // Finished tickets only count as prior evidence once they had finished.
@@ -67,6 +69,17 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
   const f = simpleEstimates(Array.from({ length: 20 }, (_, i) => row(i, 0, { accepted: i < 15, elapsed_ms: (i + 1) * HOUR, usd: i })), 20);
   t('the simple estimate is the cohort\'s share accepted and its medians', f(row(1, 0), OPUS), { chance: 0.75, elapsed_ms: 10.5 * HOUR, usd: 9.5, share: 0.1, tickets: 20 });
   t('... and there is none for a cohort with too few', [f(row(1, 0), KIMI), f(row(1, 0, { features: { size_band: 'S' } }), OPUS)], [null, null]);
+}
+
+{
+  // Both routes pass half the time. For an accepted ticket Opus costs (its price x $40 x 0.8 + £10 x 1 hour) / 0.5, and
+  // Kimi (its price x $5 x 0.8 + £10 x 2 hours) / 0.5: £84 to £48 with both plans running low, £20 to £48 with Opus's free.
+  const priced = rows.map((r) => ({ ...r, ...(r.route === OPUS ? { usd: 40, elapsed_ms: HOUR, share: 0.01 } : { usd: 5, elapsed_ms: 2 * HOUR, share: 0.002 }) }));
+  const order = (prices) => forecastReport(evidence({ rows: priced, features: ['rework'], economics: economics(prices, { allowance_rate: 1 }) })).cohorts[0].simple.ranking;
+  t('routes are ranked by how scarce each plan\'s allowance is, not by how much of it a ticket uses', [order({ [OPUS]: 1, [KIMI]: 1 }), order({ [OPUS]: 0, [KIMI]: 1 })], [[KIMI, OPUS], [OPUS, KIMI]]);
+  const unread = forecastReport(evidence({ rows, economics: economics({ [OPUS]: 1 }) }), { predictor: untouchable });
+  t('a plan whose allowance price was not read defers training, and its route is not ranked', [unread.verdict, unread.why, unread.cohorts[0].simple.ranking], ['deferred', [`route ${KIMI}: no price of its plan's allowance was read`], [OPUS]]);
+  t('a price read after the holdout began is refused', checkForecast(evidence({ rows, economics: economics(undefined, { allowance: { read: FROM + 1, prices: {} } }) })), 'allowance prices');
 }
 
 // ---- AC2: a leak is rejected, a sparse cohort waits -----------------------------------------------
@@ -159,6 +172,5 @@ const always = (f) => ({ name: 'fake', version: '0', fit: () => () => ({ elapsed
   t('with the evidence set aside there is no report', [run('--forecast', file)].map((r) => [r.status, r.stdout]), [[1, '']]);
 }
 
-t('the predictor is named with its version', [BOOSTED.name, BOOSTED.version], ['boosted one-split trees', '1']);
 console.log(fails ? `\n${fails} failure(s)` : '\nall ok');
 process.exit(fails ? 1 : 0);
