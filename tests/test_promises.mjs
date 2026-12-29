@@ -587,7 +587,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const soon = Date.parse('2026-12-08T10:00:00Z');
   const recent = on(`${began}${start(13)}== 2026-12-08T08:00:00Z pass: exit 0\n${start(12)}${draft(12, call(12, FAILED))}`, soon);
   t('DS-2106 AC3 a failed build started inside the window hides no other PR\'s past it',
-    [recent.state, !!recent.why?.startsWith('called for 1d ago for PR #13 ('), recent.calls], ['never', true, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]]);
+    [recent.state, !!recent.why?.startsWith('called for 27h ago for PR #13 ('), recent.calls], ['never', true, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]]);
   const young = on(`${began}${start(13)}== 2026-12-08T08:00:00Z pass: exit 0\n${start(12)}`, soon);
   t('DS-2106 nor is a build still inside its window named beside one past it', young.calls, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]);
   t('DS-2106 a build started again after the failure is owed, timed by its own start',
