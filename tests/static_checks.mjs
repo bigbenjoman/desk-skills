@@ -11,7 +11,8 @@
 //            baseline holds no entry that matches none (tests/prose_check.mjs)
 //   causes   the pass puts no waiting line on report.waiting or report.waits but through a cause on
 //            desk/bin/pass/causes.mjs's list (DS-1192)
-//   dead     no module nothing imports or runs, and no export only the suites use, but those the
+//   entry    no module under desk/bin/pass/ imports desk/bin/pass.mjs, which runs a whole pass when loaded
+//   dead    no module nothing imports or runs, and no export only the suites use, but those the
 //            dead-code baseline holds, and the baseline holds no entry that matches none (tests/dead_code.mjs)
 //   dates    no suite that reads the real clock holds a timestamp still to come, less than five years
 //            ahead, with no reason on its line (tests/fixture_dates.mjs, DS-1519)
@@ -31,6 +32,7 @@
 import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { relativeImports } from '../desk/bin/import-closure.mjs';
 import { deadCheck } from './dead_code.mjs';
 import { datesCheck } from './fixture_dates.mjs';
 import { fileProblems } from './import_shape.mjs';
@@ -123,12 +125,17 @@ async function causesCheck(root) {
   return causesProblems(passSource(root), CAUSES);
 }
 
+// ---- entry: src is the pass's source, as passSource gives it.
+export const entryProblems = (src) => Object.entries(src).filter(([f, text]) => relativeImports(f, text).includes('pass.mjs'))
+  .map(([f]) => `desk/bin/${f}: imports desk/bin/pass.mjs`);
+
 const CHECKS = {
   imports: { run: importsCheck, fix: 'Each named import of two or more names lists one name per line with a trailing comma, the names and the statements in code-point order of the module path: `node tests/import_order.mjs --fix <file>` rewrites a file into that shape.' },
   size: { run: sizeCheck, fix: 'Move text out of the core into a reference file the core names (tests/skill_size.mjs holds the caps).' },
   split: { run: splitCheck, fix: 'A split moves text word for word; a heading, row or paragraph a later ticket rewrote is listed under its skill in tests/split_cases.mjs.' },
   prose: { run: proseCheck, fix: 'Fix the reference, or keep it with "<!-- prose-ok: <reason> -->" (prose) or "# prose-ok: <reason>" (shell); delete a baseline entry that no longer matches: the baseline only shrinks.' },
   causes: { run: causesCheck, fix: 'Say a waiting line through report.say (sayWait) with a cause on desk/bin/pass/causes.mjs\'s list, which picks the list it goes on (DS-1192).' },
+  entry: { run: (root) => entryProblems(passSource(root)), fix: 'Take what the module needs from pass.mjs off the pass context it is given (desk/bin/pass/ctx.mjs), or move it into a module both import.' },
   dates: { run: (root) => datesCheck(root), fix: 'Date the block\'s fixture from its own clock, or have it read the file\'s fixed NOW so the file reads no real clock; or keep the timestamp with "fixture-date-ok: <reason>" on its line, saying why no block reads it on the real clock (the daily fixture-expiry issue names it 30 days before it comes).' },
   cuts: { run: cutsCheck, fix: 'Shorten text with cutText or clipText of desk/bin/cut-text.mjs; where the line cuts a list, or text no record holds, say so with "cut-ok: <reason>" in a comment on it.' },
   mains: { run: mainsCheck, fix: 'Import isMain from desk/bin/is-main.mjs and test `isMain(import.meta.url, process.argv[1])`; where a script cannot import it, or the line uses the path for something else, say so with "main-ok: <reason>" on the line.' },

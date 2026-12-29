@@ -19,6 +19,7 @@ import {
   IMPORT_FILES,
   MIN_NAMED,
   causesProblems,
+  entryProblems,
   importsCheck,
   proseCheck,
   sizeCheck,
@@ -153,6 +154,16 @@ t('DS-1192 a line put on either list but through its cause fails, by name, compu
   ]);
 t('a scan that finds too few causes named fails rather than passing on nothing', causesProblems({ 'pass.mjs': "sayWait('step', 'x');" }, CAUSES),
   [`desk/bin/pass.mjs: the pass names 1 causes where it says its waiting lines, fewer than ${MIN_NAMED}: the scan has stopped reading them`]);
+
+// ---- entry: no module under desk/bin/pass/ imports pass.mjs --------------------------------------
+t('DS-2050 AC5 pass.mjs importing its modules passes, as does a module that only names pass.mjs in a comment',
+  entryProblems({ 'pass.mjs': "import { a } from './pass/a.mjs';\n", 'pass/a.mjs': "// import { x } from '../pass.mjs';\nimport { b } from './b.mjs';\n", 'pass/b.mjs': 'export const b = 1;\n' }), []);
+const EN = scratch('desk-static-entry-');
+put(EN, 'desk/bin/pass.mjs', 'export const x = 1;\n');
+put(EN, 'desk/bin/pass/a.mjs', "import { x } from '../pass.mjs';\nexport const a = x;\n");
+const entry = stage('--only', 'entry', '--root', EN);
+t('DS-2050 AC5 a module under desk/bin/pass/ that imports pass.mjs fails the command, naming the module',
+  [entry.status, /^entry: desk\/bin\/pass\/a\.mjs: imports desk\/bin\/pass\.mjs$/m.test(entry.stdout)], [1, true]);
 
 // ---- dead: a module nothing imports or runs, an export only the suites use ---------------------
 const D = scratch('desk-static-dead-');

@@ -1151,7 +1151,7 @@ function update(stateDir, change) {
   try {
     let f = {};
     if (existsSync(file)) {
-      // `unreadable`: no retry clears it, so a caller can say it as the person's step (pass.mjs).
+      // `unreadable`: no retry clears it, so a caller can say it as the person's step (pass/cloud-ended-run.mjs).
       try { f = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw Object.assign(new Error(`${file} cannot be read (${e.message}); fix or remove it first`), { unreadable: true }); }
     }
     f.sessions = Array.isArray(f.sessions) ? f.sessions : [];
@@ -1213,7 +1213,7 @@ export function recordEnded(stateDir, rows, now = Date.now()) {
     const by = new Map(f.ended.filter((e) => e?.session).map((e) => [e.session, e]));
     for (const r of rows) by.set(r.session, { ...by.get(r.session), ...r });
     const done = new Set(f.sessions);
-    // One recorded abandoned (pass.mjs lateCloudPush) was never ended, so it stays until it is archived.
+    // One recorded abandoned (pass/cloud-ended-run.mjs lateCloudPush) was never ended, so it stays until it is archived.
     f.ended = [...by.values()].filter((e) => {
       if (done.has(e.session)) return false;
       if (e.error || e.pushed_at || e.via === 'abandoned' || !(now - (Date.parse(e.at) || now) > CLOUD_END_KEEP_MS)) return true;
@@ -1330,7 +1330,7 @@ const stampMs = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 
 // record takes it, then that span's refs are deleted; a step that fails leaves the record missing, and
 // the next pass repeats it. Refs in the span of a record already filled are left over from a delete that
 // failed, and are deleted. A ref stamped after a branch's last end is a session still running: left for
-// a later pass. A record of a session given up on (via `abandoned`, pass.mjs lateCloudPush) is a watch,
+// a later pass. A record of a session given up on (via `abandoned`, pass/cloud-ended-run.mjs lateCloudPush) is a watch,
 // not an end, so it spans nothing, and its own usage stays missing. A ref that does not decrypt with this
 // installer's key, or names another branch, is left in place and records nothing, as is every ref under
 // another installer, which is never listed. Nothing is read with no key, or with no session ended in the
@@ -1386,7 +1386,7 @@ export function collectCloudUsage({ cwd, stateDir, repo, batch = null, tickets =
   return out;
 }
 
-// ---- an abandoned session watched while its new writer works the PR (pass.mjs lateCloudPush) ----------
+// ---- an abandoned session watched while its new writer works the PR (pass/cloud-ended-run.mjs) --------
 // Its `ended` record (via 'abandoned') carries `writer`, the fix try's new writer: { kind: 'local',
 // worktree, started } or { kind: 'cloud', session, pr, started }. Its branch moving past `head` is the
 // new writer's push, or the abandoned session's, told apart as below.

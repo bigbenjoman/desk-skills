@@ -2928,7 +2928,7 @@ function cloudCostLines(repos, width) {
 // The cloud sessions the pass ended (cloud-worker.mjs readEnded) within CLOUD_END_WATCH_MS, once per
 // repo, newest first: `ended`, `end failed`, or `pushed after` where its branch moved since, which two
 // needs-you asks the person to archive, or `abandoned` for one given up on and watched while a new
-// writer works its PR (pass.mjs lateCloudPush), which needs-you also asks about.
+// writer works its PR (pass/cloud-ended-run.mjs lateCloudPush), which needs-you also asks about.
 const CLOUD_END_STATES = ['ended', 'end failed', 'pushed after', 'abandoned'];
 export const cloudEnded = (repos, now = Date.now()) => {
   const seen = new Set();

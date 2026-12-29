@@ -414,7 +414,7 @@ export const cloudSessionLive = (t) => Boolean(t?.cloud?.session) && !t.cloud.ab
 // conflict try (any: cloudFixRoute sends each to a live session first) on a session recorded abandoned after a fix try was sent to
 // it (`abandoned_after_send`: no push and no reply in its window, cloud-worker.mjs cloudFixWait, or a
 // send that failed): it starts elsewhere at once, and the archive item on needs-you is housekeeping. Its
-// new writer guards against a late push from it instead (pass.mjs lateCloudPush, and a new session's
+// new writer guards against a late push from it instead (cloud-ended-run.mjs lateCloudPush, and a new session's
 // leased pushes, cloud-worker.mjs cloudFixPrompt). A session recorded abandoned any other way (a stop,
 // or the archive wait's own abandoning) was sent nothing, so it is still waited on. -> its URL or id
 export function cloudArchiveWait(t, archived) {
