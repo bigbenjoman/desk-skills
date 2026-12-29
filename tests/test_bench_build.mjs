@@ -1,6 +1,6 @@
 // suite: bench-build (a task set frozen from merged PRs, kept only where the hidden tests fail at base and pass at merge)
 // layer: L2
-// budget: 60 DS-1418 (48 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+// budget: 85 DS-2084 (69 CPU s locally with five builds up to a target, x 1.2)
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
@@ -238,6 +238,28 @@ const rebasedSet = join(dir, 'rebased', 'tasks.json');
 r = run(['--set', rebasedSet, '--pr', 'acme/widgets#8']);
 const rebased = JSON.parse(readFileSync(rebasedSet, 'utf8'));
 t('a rebase-merged PR starts before its first commit, not at the merge\'s parent', rebased.tasks[0]?.base, c4);
+
+// DS-2084: what a frozen task's prompt will say, and a set built up to a number of tasks.
+t('AC5 a frozen task records the test command a run may use', JSON.stringify(task.test_commands), '["sh run-tests.sh"]');
+t('AC4 a PR whose checks cannot be read records why it lists no texts', /could be read for the texts/.test(task.compared.why), true);
+t('a target needs a repo', /--target and --repo go together/.test(throws(() => parseArgs(['--set', 'x', '--target', '2']))), true);
+const listed = (...ns) => writeFileSync(join(stub, 'gh', '--repo.json'), JSON.stringify(ns.map((number) => ({ number }))));
+const targetSet = join(dir, 'target', 'tasks.json');
+const target = (n) => run(['--set', targetSet, '--target', String(n), '--repo', 'acme/widgets']);
+const viewed = () => calls().filter((c) => c.kind === 'gh' && c.args[1] === 'view').map((c) => c.args[2]).join();
+listed(8, 4, 3, 1, 2);
+r = target(1);
+t('AC6 PRs are added newest first, only until enough tasks pass', `${r.status} ${viewed()} ${/^1 task\(s\) pass their own hidden tests, of the 1 asked for$/m.test(r.stdout)}`, '0 8 true');
+r = target(2);
+t('AC6 the next build goes on past the PRs it holds, dropping those that do not pass', `${r.status} ${viewed()} ${JSON.parse(readFileSync(targetSet, 'utf8')).tasks.map((x) => x.pr).join()}`, '0 4,3,1 8,1');
+r = target(3);
+t('AC6 with no PR left it says so', `${r.status} ${viewed()} ${/^Ran out of merged PRs: 2 task\(s\) pass their own hidden tests, of the 3 asked for$/m.test(r.stdout)}`, '1 2 true');
+writeFileSync(join(dir, 'target', 'acme__widgets-8', 'hidden', 'tests', 'test_rebased.sh'), 'exit 1\n');
+r = target(2);
+t('AC6 a task in the set whose merged fix fails now is not counted', `${r.status} ${/^not counted acme__widgets-8: its merged fix fails its own hidden tests/m.test(r.stdout)} ${/^Ran out of merged PRs: 1 task/m.test(r.stdout)}`, '1 true true');
+listed(90, 91, 92, 93, 94, 95);
+r = target(2);
+t('AC6 PRs that cannot be read end the build and are not recorded as dropped', `${r.status} ${viewed()} ${/5 PRs in a row could not be read/.test(r.stderr)} ${JSON.parse(readFileSync(targetSet, 'utf8')).dropped.some((d) => d.pr >= 90)}`, '2 90,91,92,93,94 true false');
 
 // A PR outside any desk config, or not merged, is dropped with the reason.
 r = run(['--set', join(dir, 'other.json'), '--pr', 'acme/other#1']);

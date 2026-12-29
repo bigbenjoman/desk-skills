@@ -2,6 +2,7 @@
 // tests tell a right answer from a wrong one: they fail at the PR's base commit and pass at its merge.
 //
 //   node bench-build.mjs --set <file.json> --pr <owner/name>#<n> [--pr …] [--rewrite] [--timeout <seconds>]
+//   node bench-build.mjs --set <file.json> --target <n> --repo <owner/name> [--pr …] [--rewrite] [--timeout <seconds>]
 //
 // A --pr may also be a PR URL. Each repo needs a desk config on this machine: its §2 Primary repo root
 // holds the commits, its §4 Unit tests score the hidden tests, and its Jira holds the ticket the PR's
@@ -10,7 +11,15 @@
 // edits are undone from the Jira changelog; comments are never read), and copies the PR's added or
 // changed test files at the merge commit to <set dir>/<task id>/hidden/. Each validation's test output
 // is kept under <set dir>/<task id>/validate/{base,merge}/. The task's added_checks names the checks
-// the PR added or changed in those files (bench-checks.mjs), with why when it names none.
+// the PR added or changed in those files (bench-checks.mjs), with why when it names none. Its
+// `compared` holds the texts and field names those checks compare and the ticket does not give
+// (bench-texts.mjs), and its `test_commands` the test commands a run may use: its prompt ends with both.
+//
+// --target <n> goes on from there: it adds --repo's merged PRs, newest first, until <n> of the set's
+// tasks pass their own hidden tests, or says it ran out of PRs. Tasks the set already held are run
+// again at their merge commit first, and one that fails now stays in the set without counting. A listed
+// PR that GitHub, Jira or git could not be read for is not recorded, so a later build tries it again,
+// and ERRORS_IN_A_ROW of those end the build.
 //
 // A PR already in the set, kept or dropped, is left exactly as it is unless --rewrite is given, which
 // builds the PRs named on this run again. The set file is written after each PR, and only when
@@ -21,30 +30,39 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { isMain } from './is-main.mjs';
 import { FILE_SAFE } from './skill-eval.mjs';
-import { deskEnv, makeCheckout, readRepo, score, testRuns } from './bench.mjs';
+import { deskEnv, loadBenchTasks, makeCheckout, readRepo, score, testCommands, testRuns } from './bench.mjs';
 import { keyRegex, SIZE_LINE } from './ticket-lint.mjs';
 import { SIZES } from './desk-q-eta.mjs';
-import { findChecks, suiteCounts } from './bench-checks.mjs';
+import { failingChecks, findChecks, suiteCounts } from './bench-checks.mjs';
+import { comparedTexts } from './bench-texts.mjs';
 import { LANDED_FORMAT, landedOf, mergeMethodOf } from './merge-landed.mjs';
 
-const USAGE = 'usage: bench-build.mjs --set <file.json> --pr <owner/name>#<n> [--pr …] [--rewrite] [--timeout <seconds>]';
+const USAGE = `usage: bench-build.mjs --set <file.json> --pr <owner/name>#<n> [--pr …] [--rewrite] [--timeout <seconds>]
+       bench-build.mjs --set <file.json> --target <n> --repo <owner/name> [--pr …] [--rewrite] [--timeout <seconds>]`;
 const SHA = /^[0-9a-f]{40}$/;
+const TIMEOUT = 3600;
+const ERRORS_IN_A_ROW = 5;
 
 // argv -> options. Throws, naming the flag, on anything missing or malformed.
 export function parseArgs(argv) {
-  const o = { prs: [], rewrite: false, timeout: 3600 };
+  const o = { prs: [], rewrite: false, timeout: TIMEOUT, target: null, repo: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--rewrite') { o.rewrite = true; continue; }
-    if (!['--set', '--pr', '--timeout'].includes(a)) throw new Error(`unknown argument ${a}\n${USAGE}`);
+    if (!['--set', '--pr', '--timeout', '--target', '--repo'].includes(a)) throw new Error(`unknown argument ${a}\n${USAGE}`);
     if (i + 1 >= argv.length) throw new Error(`${a} needs a value`);
     const v = argv[++i];
-    if (a === '--set') o.set = v;
-    else if (a === '--pr') o.prs.push(parsePr(v));
-    else o.timeout = v;
+    if (a === '--pr') o.prs.push(parsePr(v));
+    else o[a.slice(2)] = v;
   }
   if (!o.set) throw new Error(`refusing to start: --set is required\n${USAGE}`);
-  if (!o.prs.length) throw new Error(`refusing to start: --pr is required\n${USAGE}`);
+  if (!o.prs.length && o.target === null) throw new Error(`refusing to start: --pr is required, or a --target\n${USAGE}`);
+  if ((o.target === null) !== (o.repo === null)) throw new Error(`refusing to start: --target and --repo go together: how many tasks, and whose merged PRs to add\n${USAGE}`);
+  if (o.target !== null) {
+    if (!/^\d+$/.test(o.target) || !(Number(o.target) > 0)) throw new Error(`--target must be a positive whole number, not ${o.target}`);
+    if (!/^[^/\s#]+\/[^/\s#]+$/.test(o.repo)) throw new Error(`--repo ${o.repo}: want <owner>/<name>`);
+    o.target = Number(o.target);
+  }
   if (!/^\d+$/.test(String(o.timeout)) || !(Number(o.timeout) > 0)) throw new Error(`--timeout must be a positive number of seconds, not ${o.timeout}`);
   o.timeout = Number(o.timeout);
   return o;
@@ -105,6 +123,18 @@ function ghPr({ repo, pr }) {
   return JSON.parse(r.stdout);
 }
 
+// The numbers of a repo's merged PRs, newest first, a longer list asked for only once the last is used up.
+function* mergedPrs(repo) {
+  for (let limit = 100, seen = 0; ; limit *= 2) {
+    const r = run('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', String(limit), '--json', 'number']);
+    if (r.status !== 0) throw new Error(`could not list the merged PRs of ${repo}: ${(r.stderr || '').trim()}`);
+    const list = JSON.parse(r.stdout);
+    yield* list.slice(seen).map((p) => p.number); // cut-ok: a list
+    if (list.length < limit) return;
+    seen = list.length;
+  }
+}
+
 function jira(repo, path) {
   const r = run('desk-jira', ['api', path], { cwd: repo.root, env: repo.env });
   if (r.status !== 0) throw new Error(`desk-jira api ${path}: ${(r.stderr || r.stdout || '').trim()}`);
@@ -160,15 +190,25 @@ function validateAt(repo, task, commit, dir, timeout) {
 
 const fail = (why) => { throw Object.assign(new Error(why), { drop: true }); };
 
-// The checks the PR added or changed in the hidden files it runs (bench-checks.mjs), read from the
-// diff between its base and merge commits. `hidden` holds the run files' merge versions.
-export function addedChecks(root, base, merge, runs, hidden) {
+// Why the task's own merged fix does not pass its hidden tests on this computer, the failing check
+// named, or null where it passes. The test output is kept in `dir`.
+export function mergedFixFails(repo, task, dir) {
+  try { haveCommit(repo.root, task.merge); } catch (e) { return `its merged fix cannot be checked: ${e.message}`; }
+  const r = validateAt(repo, task, task.merge, dir, TIMEOUT);
+  if (r.status === 'accepted') return null;
+  if (r.status === 'failed') return `its merged fix cannot be checked: ${r.why}`;
+  return `its merged fix fails its own hidden tests: ${failingChecks(readFileSync(join(dir, 'test-output.log'), 'utf8')) || r.why}`;
+}
+
+// What bench-checks.mjs and bench-texts.mjs read the PR's test changes from: the diff of the hidden files
+// it runs between its base and merge commits. `hidden` holds the run files' merge versions.
+export function testChanges(root, base, merge, runs, hidden) {
   const diff = git(root, ['diff', '-U0', '--no-color', '--no-ext-diff', base, merge, '--', ...runs]);
   if (diff.status !== 0) fail(`cannot diff the hidden tests from the base to the merge commit: ${(diff.stderr || '').trim()}`);
   // Exit 1 is no match: no helper defined there.
   const defs = git(root, ['grep', '-h', '-e', 'FAIL', merge, '--', ...new Set(runs.map((f) => dirname(f)))]);
   const texts = Object.fromEntries(runs.map((f) => [f, readFileSync(join(hidden, f), 'utf8')]));
-  return findChecks({ diff: diff.stdout, defs: defs.status === 0 ? defs.stdout : '', texts });
+  return { diff: diff.stdout, defs: defs.status === 0 ? defs.stdout : '', texts };
 }
 
 // How many first-parent commits the PR put on the base branch. A merge commit or a squash is one. A
@@ -180,18 +220,29 @@ function commitsLanded(root, merge, commits) {
   return mergeMethodOf({ landed: landedOf(r.stdout), commits }) === 'rebase' ? commits.length : 1;
 }
 
+// One repo's desk facts, read once. Drops the PR where it has none.
+function repoOf(name, repos) {
+  if (!repos.has(name)) repos.set(name, (() => { try { return readRepo(name); } catch (e) { return e; } })());
+  const repo = repos.get(name);
+  if (repo instanceof Error) fail(repo.message);
+  return repo;
+}
+// The regex source of its Jira ticket keys.
+function keyPattern(repo) {
+  const pattern = keyRegex((id) => optional(repo, id));
+  if (!/^jira\b/i.test(optional(repo, 'tracker').trim()) || !pattern) fail(`${repo.name} has no Jira tracker to read the ticket from`);
+  return pattern;
+}
+
 // One PR to a validated task, or a thrown reason it was dropped.
 function freeze(want, setDir, opts, repos) {
-  if (!repos.has(want.repo)) repos.set(want.repo, (() => { try { return readRepo(want.repo); } catch (e) { return e; } })());
-  const repo = repos.get(want.repo);
-  if (repo instanceof Error) fail(repo.message);
+  const repo = repoOf(want.repo, repos);
   const pr = ghPr(want);
   if (pr.state !== 'MERGED' || !SHA.test(pr.mergeCommit?.oid ?? '')) fail('the PR is not merged');
   const { files, run: runs } = testFiles((pr.files ?? []).filter((f) => f.changeType !== 'DELETED').map((f) => f.path));
   if (!runs.length) fail('the PR changed no test files, so it has no tests to hide');
 
-  const pattern = keyRegex((id) => optional(repo, id));
-  if (!/^jira\b/i.test(optional(repo, 'tracker').trim()) || !pattern) fail(`${want.repo} has no Jira tracker to read the ticket from`);
+  const pattern = keyPattern(repo);
   const key = new RegExp(pattern).exec(`${pr.title}\n${pr.headRefName}`)?.[0];
   if (!key) fail(`no ticket key matching ${pattern} in the PR's title or branch`);
   const first = Math.min(...(pr.commits ?? []).map((c) => Date.parse(c.authoredDate)).filter(Number.isFinite));
@@ -221,9 +272,11 @@ function freeze(want, setDir, opts, repos) {
   if (orphans.length) fail(`no §4 Unit tests item covers ${orphans.join(', ')}`);
 
   const prompt = `${key}: ${ticket.summary}\n\n${ticket.description}`.trim();
+  const changes = testChanges(repo.root, base, merge, runs, hidden);
   const task = { id, repo: want.repo, pr: want.pr, base, merge, ticket, prompt,
+    test_commands: testCommands(repo), compared: comparedTexts(changes, prompt),
     hidden_tests: { dir: `${id}/hidden`, files, ...(runs.length < files.length ? { run: runs } : {}) },
-    added_checks: addedChecks(repo.root, base, merge, runs, hidden) };
+    added_checks: findChecks(changes) };
   const abs = { ...task, hidden_tests: { ...task.hidden_tests, dir: hidden } };
   const atMerge = validateAt(repo, abs, merge, join(taskDir, 'validate', 'merge'), opts.timeout);
   if (atMerge.status !== 'accepted') {
@@ -241,7 +294,8 @@ function freeze(want, setDir, opts, repos) {
 
 const same = (a) => (b) => a.repo === b.repo && a.pr === b.pr;
 
-// Builds the set. -> { path, written, tasks, dropped, counts }
+// Builds the set. -> { path, written, tasks, dropped, counts, target }, target null without --target:
+//   { want, passing, failing: [{ task, why }], ranOut }
 export function build(opts, log = () => {}) {
   const path = resolve(opts.set);
   const setDir = dirname(path);
@@ -261,26 +315,61 @@ export function build(opts, log = () => {}) {
     writeFileSync(path, text);
     written = true;
   };
-  for (const want of opts.prs) {
-    const name = `${want.repo}#${want.pr}`;
-    const t = tasks.findIndex(same(want)), d = dropped.findIndex(same(want));
-    if (!opts.rewrite && t >= 0) { log(`kept ${tasks[t].id}: already frozen`); continue; }
-    if (!opts.rewrite && d >= 0) { log(`kept ${name}: already dropped (${dropped[d].why})`); continue; }
-    if (t >= 0) tasks.splice(t, 1);
-    if (d >= 0) dropped.splice(d, 1);
-    log(`freezing ${name}`);
+  const frozen = new Set();
+  // One PR into `tasks` or `dropped`. -> the error where it could not be read and `retry` leaves it out.
+  const add = (want, retry = false) => {
+    log(`freezing ${want.repo}#${want.pr}`);
+    let unread = null;
     try {
       const task = freeze(want, setDir, opts, repos);
       tasks.push(task);
+      frozen.add(task.id);
       log(`  frozen as ${task.id}`);
+      if (task.compared.why) log(`  its prompt lists no compared texts: ${task.compared.why}`);
     } catch (e) {
-      dropped.push({ repo: want.repo, pr: want.pr, why: e.message });
-      log(`  dropped: ${e.message}`);
+      if (retry && !e.drop) unread = e;
+      else dropped.push({ repo: want.repo, pr: want.pr, why: e.message });
+      log(`  ${unread ? 'skipped, to try again another time' : 'dropped'}: ${e.message}`);
     }
     save();
+    return unread;
+  };
+  for (const want of opts.prs) {
+    const t = tasks.findIndex(same(want)), d = dropped.findIndex(same(want));
+    if (!opts.rewrite && t >= 0) { log(`kept ${tasks[t].id}: already frozen`); continue; }
+    if (!opts.rewrite && d >= 0) { log(`kept ${want.repo}#${want.pr}: already dropped (${dropped[d].why})`); continue; }
+    if (t >= 0) tasks.splice(t, 1);
+    if (d >= 0) dropped.splice(d, 1);
+    add(want);
   }
   save();
-  return { path, written, tasks, counts: counts(tasks), dropped };
+  const target = opts.target ? fill() : null;
+  return { path, written, tasks, counts: counts(tasks), dropped, target };
+
+  function fill() {
+    // Told before any PR is listed: every one of them would be dropped for it.
+    keyPattern(repoOf(opts.repo, repos));
+    const failing = [];
+    for (const task of tasks.length ? loadBenchTasks(path) : []) {
+      if (frozen.has(task.id)) continue;
+      log(`checking ${task.id}, already in the set, against its merged fix`);
+      const why = mergedFixFails(repoOf(task.repo, repos), task, join(setDir, task.id, 'validate', 'merge'));
+      if (why) { failing.push({ task: task.id, why }); log(`  not counted: ${why}`); }
+    }
+    const passing = () => tasks.length - failing.length;
+    const result = (ranOut) => ({ want: opts.target, passing: passing(), failing, ranOut });
+    if (passing() >= opts.target) return result(false);
+    let errors = 0;
+    for (const pr of mergedPrs(opts.repo)) {
+      const want = { repo: opts.repo, pr };
+      if (tasks.some(same(want)) || dropped.some(same(want))) continue;
+      const unread = add(want, true);
+      errors = unread ? errors + 1 : 0;
+      if (errors === ERRORS_IN_A_ROW) throw new Error(`stopped at ${passing()} of ${opts.target} task(s): ${errors} PRs in a row could not be read, the last with: ${unread.message}. The set keeps what was built; the same command goes on from there`);
+      if (passing() >= opts.target) return result(false);
+    }
+    return result(true);
+  }
 }
 
 if (isMain(import.meta.url, process.argv[1])) {
@@ -291,6 +380,12 @@ if (isMain(import.meta.url, process.argv[1])) {
     for (const [k, v] of Object.entries(r.counts.size)) console.log(`  size ${k}: ${v}`);
     if (r.dropped.length) console.log(`dropped ${r.dropped.length}:`);
     for (const d of r.dropped) console.log(`  ${d.repo}#${d.pr}: ${d.why}`);
+    if (r.target) {
+      const { want, passing, failing, ranOut } = r.target;
+      for (const f of failing) console.log(`not counted ${f.task}: ${f.why}`);
+      console.log(`${ranOut ? 'Ran out of merged PRs: ' : ''}${passing} task(s) pass their own hidden tests, of the ${want} asked for`);
+      if (ranOut) process.exitCode = 1;
+    }
   } catch (e) {
     console.error(e.message);
     process.exit(2);

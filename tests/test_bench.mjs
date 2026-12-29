@@ -1,6 +1,6 @@
 // suite: bench (frozen tasks in throwaway checkouts, scored by hidden tests)
 // layer: L2
-// budget: 115 DS-2065 (whole bench runs: a checkout, a stub session and the hidden tests per task and arm; about 93 CPU s locally with a whole calibration and a resumed run, x 1.2)
+// budget: 130 DS-2084 (whole bench runs: a checkout, a stub session and the hidden tests per task and arm; 108 CPU s locally with two whole calibrations, their merged-fix checks and a resumed run, x 1.2)
 import {
   armOrder,
   armSettings,
@@ -465,15 +465,34 @@ const gateFile = join(dir, 'usage-calibrate', 'bench-results.jsonl');
 mkdirSync(dirname(gateFile), { recursive: true });
 writeFileSync(gateFile, '{"at":"2026-12-01T00:00:00Z","arms":[]}\n');
 const calEnv = { DESK_USAGE_DIR: dirname(gateFile) };
-const calSet = taskSet('calibrate', [task('fixed', 'FIX it')]);
+// DS-2084: as bench-build.mjs freezes a task. `broken` holds a test its own merged fix fails.
+const frozenTask = (id, prompt, more = {}) => ({ ...task(id, prompt, ['tests/hidden.sh']), pr: 1, merge, test_commands: ['sh run-tests.sh'], compared: { texts: ['Done, waiting'], patterns: [], names: ['held_by'] }, ...more });
+writeFileSync(join(hidden, 'tests', 'broken.sh'), 'echo "== broken\nok: 0\nFAIL the row is there: out" | sed "s/^==/\\n==/"\nexit 1\n');
+const calSet = taskSet('calibrate', [frozenTask('fixed', 'FIX it'), frozenTask('broken', 'FIX it', { hidden_tests: { dir: 'hidden', files: ['tests/broken.sh'] } })]);
 r = run(['run', '--tasks', calSet, '--max-budget-usd', '1'], calEnv, CALIBRATE);
+t('DS-2084 AC2 too few tasks: no model runs, and it says how many more are needed', `${r.status} ${calls().length} ${/^Nothing run: 1 of 2 task\(s\) .* 20 are needed: 19 more\./m.test(r.stdout)}`, '1 0 true');
+t('DS-2084 AC1 the task its own merged fix fails is left out, naming the check', /^ {2}left out broken: its merged fix fails its own hidden tests: the row is there: out$/m.test(r.stdout), true);
+// The same calibration with one task enough, so the real bench is run whole.
+const ONE_TASK = join(dir, 'calibrate-one.mjs');
+writeFileSync(ONE_TASK, `import { calibrate, parseArgs } from ${JSON.stringify(CALIBRATE)};
+const r = calibrate(parseArgs(process.argv.slice(2)), (m) => console.error(m), { min: 1 });
+console.log(JSON.stringify({ kept: r.kept?.map((t) => t.id), left: r.leftOut.map((l) => l.task), halted: r.halted }));
+`);
+r = run(['run', '--tasks', calSet, '--max-budget-usd', '1'], calEnv, ONE_TASK);
 if (r.status !== 0) console.log(r.stderr);
 t('DS-2065 AC1 Opus tries each task three times', calls().map((c) => c.args[c.args.indexOf('--model') + 1]).join(' '), 'opus opus opus');
 const v1 = join(dir, 'calibrated', 'v1.json');
-t('DS-2065 AC1 the task it passed is saved in version 1', `${loadBenchTasks(v1).map((x) => x.id).join(' ')} ${/^Set v1: 1 task\(s\) kept, 0 left out$/m.test(r.stdout)}`, 'fixed true');
+t('DS-2065 AC1 the task it passed is saved in version 1', `${loadBenchTasks(v1).map((x) => x.id).join(' ')} ${r.stdout.trim()}`, 'fixed {"kept":["fixed"],"left":["broken"]}');
+const asked = argOf(calls()[0], '-p');
+t('DS-2084 AC5 the prompt gives the test command, and says other forms are refused', /^FIX it\n[^]*- `sh run-tests\.sh`\n\nAny other form is refused/.test(asked), true);
+t('DS-2084 AC4 the prompt lists the texts and names the hidden tests compare', asked.includes('- `Done, waiting`') && asked.includes('`held_by`'), true);
+r = run(['run', '--tasks', taskSet('hopeless', [frozenTask('hopeless', 'do nothing')]), '--max-budget-usd', '1'], calEnv, ONE_TASK);
+t('DS-2084 AC3 the real bench stops at the try after the last task is lost', `${calls().length} ${r.stdout.trim()}`, '2 {"left":[],"halted":{"kept":0,"lost":1,"spent":0.02}}');
+r = run(['run', '--tasks', join(dir, 'hopeless.json'), '--max-budget-usd', '1'], calEnv, ONE_TASK);
+t('DS-2084 AC3 resumed, it counts the stored tries first and pays for none', `${calls().length} ${/"lost":1,"spent":0\.02/.test(r.stdout)}`, '0 true');
 r = run(['compare', '--tasks', v1, '--arm', 'sonnet=sonnet', '--max-budget-usd', '1'], calEnv, CALIBRATE);
 t('DS-2065 AC3 a comparison on one task says the bench cannot judge, and runs nothing', `${/The bench cannot judge: 1 task\(s\) remain/.test(r.stdout)} ${calls().length}`, 'true 0');
-const calRuns = join(dir, 'calibrated', readdirSync(join(dir, 'calibrated')).find((f) => f.startsWith('runs-')));
+const calRuns = join(dir, 'calibrated', JSON.parse(readFileSync(v1, 'utf8')).calibration.runs);
 r = run(['--tasks', calSet, '--out', calRuns], calEnv, join(dirname(SCRIPT), 'bench-report.mjs'));
 t('DS-2065 AC5 the report on what the bench itself wrote knows it for a calibration', /^A calibration run: /m.test(r.stdout), true);
 t('DS-2065 AC5 the results file the gate reads is unchanged', readFileSync(gateFile, 'utf8'), '{"at":"2026-12-01T00:00:00Z","arms":[]}\n');

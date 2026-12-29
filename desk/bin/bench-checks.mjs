@@ -7,8 +7,9 @@
 // no line per passing one, under a `== <suite label>` heading, so a check passed when its suite ran to
 // the end and printed no FAIL line naming it. A run where a check's suite crashed or is missing is
 // not measured. Output from any other runner is not read: its checks are not measured.
+import { clipText } from './cut-text.mjs';
 
-const IDENT = '[A-Za-z_$][\\w$]*';
+const IDENT ='[A-Za-z_$][\\w$]*';
 const DEFS = [
   new RegExp(`\\b(?:const|let|var)\\s+(${IDENT})\\s*=\\s*(?:async\\s*)?(?:\\(|function\\b|${IDENT}\\s*=>)`),
   new RegExp(`\\bfunction\\s+(${IDENT})\\s*\\(`),
@@ -87,30 +88,40 @@ function namePattern(quote, body) {
   return { name: literal.join('…'), pattern: literal.map(escape).join('.*?') };
 }
 
+// Each call to one of `helpers` with a quoted name that the PR added or changed. -> [{ file, lines, row,
+// col (just past the helper's name), nameEnd (just past the quoted name), quote, name }]
+export function changedCalls({ diff, texts }, helpers) {
+  if (!helpers.length) return [];
+  const call = new RegExp(`(^|[^\\w$.])(${helpers.map(escape).join('|')})(?:\\(\\s*|\\s+)(['"\`])((?:\\\\.|(?!\\3)[^\\\\])*)\\3`, 'g');
+  const out = [];
+  for (const [file, at] of changedAt(diff)) {
+    if (!Object.hasOwn(texts, file)) continue;
+    const lines = String(texts[file]).split('\n');
+    lines.forEach((line, row) => {
+      for (const m of line.matchAll(call)) {
+        const col = m.index + m[1].length + m[2].length;
+        const end = line[col] === '(' ? callEnd(lines, row, col) : shellEnd(lines, row);
+        if (at.some((n) => n >= row + 1 && n <= end)) out.push({ file, lines, row, col, nameEnd: m.index + m[0].length, quote: m[3], name: m[4] });
+      }
+    });
+  }
+  return out;
+}
+
 // The checks the PR added or changed. `diff` is `git diff -U0 <base> <merge> -- <run files>`, `defs`
 // the merge commit's lines that mention FAIL in those files' directories, `texts` each run file's
 // text at the merge. -> { checks: [{ file, suite, name, pattern }], why? }
 export function findChecks({ diff, defs, texts }) {
   const helpers = [...helpersIn(defs)];
   if (!helpers.length) return { checks: [], why: 'no check helper that prints FAIL is defined beside the hidden tests' };
-  const call = new RegExp(`(^|[^\\w$.])(${helpers.map(escape).join('|')})(?:\\(\\s*|\\s+)(['"\`])((?:\\\\.|(?!\\3)[^\\\\])*)\\3`, 'g');
   const checks = [];
   const seen = new Set();
-  for (const [file, at] of changedAt(diff)) {
-    if (!Object.hasOwn(texts, file)) continue;
+  for (const { file, quote, name } of changedCalls({ diff, texts }, helpers)) {
     const suite = suiteLabel(texts[file], file);
-    const lines = String(texts[file]).split('\n');
-    lines.forEach((line, row) => {
-      for (const m of line.matchAll(call)) {
-        const col = m.index + m[1].length + m[2].length;
-        const end = line[col] === '(' ? callEnd(lines, row, col) : shellEnd(lines, row);
-        if (!at.some((n) => n >= row + 1 && n <= end)) continue;
-        const p = namePattern(m[3], m[4]);
-        if (!p || seen.has(`${suite}\n${p.pattern}`)) continue;
-        seen.add(`${suite}\n${p.pattern}`);
-        checks.push({ file, suite, ...p });
-      }
-    });
+    const p = namePattern(quote, name);
+    if (!p || seen.has(`${suite}\n${p.pattern}`)) continue;
+    seen.add(`${suite}\n${p.pattern}`);
+    checks.push({ file, suite, ...p });
   }
   return checks.length ? { checks } : { checks, why: 'no check the PR added or changed in its hidden tests calls a check helper with a quoted name' };
 }
@@ -148,6 +159,14 @@ export function suiteSections(log) {
     else if (RUN_SH.failed.test(line)) cur.failed = true;
   }
   return out;
+}
+
+// The checks a test-output.log says failed, for a sentence: the first one's FAIL line, cut to 200
+// characters, and how many more. '' where it names none.
+export function failingChecks(log) {
+  const fails = [...suiteSections(log).values()].flatMap((s) => s.fails);
+  if (!fails.length) return '';
+  return `${clipText(fails[0], 200)}${fails.length > 1 ? ` (and ${fails.length - 1} more)` : ''}`;
 }
 
 // The checks each suite ran in a run where all of them passed (bench-build's run at the merge
