@@ -5,9 +5,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Afresh, BTN, Callout, FIELD, matches, NoMatches, PAGE, Search, Summary, TABLE, TABLE_BOX, Tag, TD, TextLink, TH, TITLE } from './boards.jsx';
 import { useMoved, useRead, useWritesBlocked } from './connection.jsx';
 import { ExternalLink } from './frame.jsx';
-import { Icon } from './icons.jsx';
 import { useKept } from './kept.js';
-import { Hold, Unanswered } from './loading.jsx';
+import { Hold, RefreshButton, Unanswered } from './loading.jsx';
 import { mapUrl, readAgain, replaceHeld } from './resources.js';
 import { inboxRootPath, MAP_ITEMS, mapPath, queueName, ticketPath } from './routes.js';
 import { resultOf } from './system.jsx';
@@ -55,10 +54,11 @@ function useRefresh(get, slug, map) {
   return { busy, blocked, refused: sent?.at === map?.at ? sent?.refused ?? null : null, press };
 }
 const RefreshNow = ({ refresh: { busy, blocked, press } }) => (
-  <button type="button" data-place="refresh" title={blocked ?? undefined} aria-disabled={busy || !!blocked || undefined} onClick={press} className={`${BTN} gap-1.5 aria-disabled:opacity-50`}><Icon name="rotate-cw" size={14} />{busy ? 'Refreshing…' : 'Refresh now'}</button>
+  <RefreshButton busy={busy} blocked={blocked} onClick={press} className={BTN}>Refresh now</RefreshButton>
 );
 
-const utc = (iso) => new Date(iso).toISOString().slice(11, 16);
+// To the second, so a map built again within the minute reads as newer.
+const utc = (iso) => new Date(iso).toISOString().slice(11, 19);
 
 // The names a root's tickets, or its question, are told by (unblock-page.mjs whyOf).
 function Why({ why }) {

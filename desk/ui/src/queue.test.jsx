@@ -319,7 +319,7 @@ describe('reading the queue', () => {
     map = { ...mapBody(), at: '2026-12-23T14:09:00.000Z' };
     await act(() => client.refetchQueries({ queryKey: [mapUrl(SLUG)] }));
     expect(await screen.findByRole('button', { name: 'Refresh now' })).toBeTruthy();
-    expect(document.querySelector('[data-built]').textContent).toContain('Map built 14:09 UTC');
+    expect(document.querySelector('[data-built]').textContent).toContain('Map built 14:09:00 UTC');
   });
 
   // The snapshot as connection.jsx leaves it after each event: only the slices the event names are new.

@@ -118,7 +118,7 @@ describe('the unblock map', () => {
   });
 });
 
-// The same button in both places, `at` what is on screen while the last map stays readable.
+// The same button in both places, `drawn` counting what the last map shows there.
 describe.each([
   ['the Unblock map page', mapPath(SLUG), null, () => rowsOf('What holds the queue').length],
   ['the By root tab', `/repos/${SLUG}`, 'By root', () => document.querySelectorAll('[data-root-group]').length],
@@ -129,16 +129,16 @@ describe.each([
 
   it('AC1 AC2 AC4 builds a new map in place, readable and pressed once meanwhile', async () => {
     const { get, s } = await start();
-    expect([button().textContent, built().includes('14:02 UTC')]).toEqual(['Refresh now', true]);
+    expect([button().textContent, built().includes('14:02:00 UTC')]).toEqual(['Refresh now', true]);
     button().focus();
     await press('Refresh now');
     expect(posts(get)).toEqual([[REFRESH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }]]);
     expect([button().textContent, button().getAttribute('aria-disabled'), drawn()]).toEqual(['Refreshing…', 'true', 5]);
     await press('Refreshing…');
     expect(posts(get)).toHaveLength(1);
-    s.map = { ...mapBody(), at: '2026-12-23T14:09:00.000Z' };
+    s.map = { ...mapBody(), at: '2026-12-23T14:02:41.000Z' };
     await again();
-    expect([button().textContent, button().getAttribute('aria-disabled'), built().includes('14:09 UTC'), document.activeElement]).toEqual(['Refresh now', null, true, button()]);
+    expect([button().textContent, button().getAttribute('aria-disabled'), built().includes('14:02:41 UTC'), document.activeElement]).toEqual(['Refresh now', null, true, button()]);
   });
 
   it("AC5 can be pressed over a build of desk's own, and stays Refreshing… until the newer map is shown", async () => {
