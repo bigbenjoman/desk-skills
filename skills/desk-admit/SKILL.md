@@ -37,9 +37,7 @@ shows `already on main (PR #n)`, not offered. One an open PR names is left out a
 `open PR #n` when the person did, with `node ~/.claude/desk/bin/queue.mjs adopt <KEY> <n> --filed`,
 which takes it in on that PR (admitting it would open a second). With
 open PRs unread, each says it is unchecked. One missing its Acceptance criteria or Design section says so, and one naming a
-file a PR merged in the last 7 days changed names that PR as possible overlap. A look checks 15
-tickets, or up to 60 while none can start, and says how many it left unchecked; one found missing a
-section is not read again until it is edited. Show the list, ask
+file a PR merged in the last 7 days changed names that PR as possible overlap. Show the list, ask
 which to admit, then run steps 0 and 1 for those chosen (that adopt command for one flagged so); it
 admits nothing itself. Exit 3: no Jira tracker or project; say so. While a
 slot stays free, the pass prints under `free slot:` the person's own, the whole list with config §3b
