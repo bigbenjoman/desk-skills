@@ -37,8 +37,10 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { openCache, repoCachePath } from './read-cache.mjs';
-import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, carryComment, markerClean, rowSet } from './undraft.mjs';
+import { latestReview, verdictAt, verdictAtHead, verdictReadAt, carryComment, markerClean, rowSet } from './undraft.mjs';
 import { pairs, queueFile } from './desk-env.mjs';
+import { postsAt } from './fix-tries.mjs';
+import { carryIn } from './gap-places.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { readSettled } from './moved-out.mjs';
 import { LOCAL_MARKERS } from '../templates/scripts/desk/review-gate.mjs';
@@ -172,7 +174,9 @@ export function latePosts(pr, since, own = () => false) {
 // head's is its only review there): { head, body, at }, else null. `replies` are what anyone else, bots aside, posted
 // after `prior` and before the head's commit was made: each conversation comment and an edit of the PR's
 // body ({ by, at, what: 'comment' | 'body edit' }), [] with no prior or no time for the head's commit.
-// payload: THREADS_QUERY's response. -> { head, reviewed, state, body, threads, last, prior, replies } | null.
+// `posts` are its reviews of the head, oldest first, dismissed ones left out: { id, state, body }. Each thread's
+// `review` is the id of the review that began it.
+// payload: THREADS_QUERY's response. -> { head, reviewed, state, body, posts, threads, last, prior, replies } | null.
 export function externalReview(payload, login) {
   const pr = payload?.data?.repository?.pullRequest;
   if (!pr) return null;
@@ -180,11 +184,13 @@ export function externalReview(payload, login) {
   const mine = (pr.reviews?.nodes ?? []).filter((r) => loginIn(r.author?.login, login));
   const at = [...mine].reverse().find((r) => r.commit?.oid === head) ?? null;
   const ids = new Set(mine.map((r) => r.id));
-  const threads = (pr.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved && ids.has(t.comments?.nodes?.[0]?.pullRequestReview?.id)).map(threadOf);
+  const began = (t) => t.comments?.nodes?.[0]?.pullRequestReview?.id;
+  const threads = (pr.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved && ids.has(began(t))).map((t) => ({ ...threadOf(t), review: began(t) }));
+  const posts = postsAt(mine, login, head);
   const last = mine.map((r) => r.submittedAt).filter(Boolean).sort().at(-1) ?? null;
   const before = at ? mine[mine.indexOf(at) - 1] : null;
   const prior = before?.commit?.oid && before.commit.oid !== head ? { head: before.commit.oid, body: String(before.body ?? '').trim(), at: before.submittedAt ?? null } : null;
-  return { head, reviewed: !!at, state: at?.state ?? null, body: String(at?.body ?? '').trim(), threads, last, prior, replies: repliesBetween(pr, prior?.at, login) };
+  return { head, reviewed: !!at, state: at?.state ?? null, body: String(at?.body ?? '').trim(), posts, threads, last, prior, replies: repliesBetween(pr, prior?.at, login) };
 }
 // What a person other than `login` (gate.mjs isHuman) posted on the PR after `since` and before its head
 // commit was made (the push): its conversation comments and the last edit of its body, as externalReview's `replies`.
@@ -283,8 +289,6 @@ function readCommand() {
   console.log(JSON.stringify(r));
 }
 function verdictCommand() {
-  const base = at('--base');
-  const git = (args) => { try { return { ok: true, out: execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; } };
   let r = null;
   try {
     const payload = JSON.parse(readFileSync(0, 'utf8'));
@@ -293,10 +297,10 @@ function verdictCommand() {
     // Fetched only for a verdict at an older head, as the pass does before it asks the same thing, and
     // carried as the pass carries it: under the review-reuse lever, only while what it rests on holds.
     // The lever is the ticket's pin, as the pass reads it; a mangled pin reads no verdict.
-    // No queue: the row.
+    // No queue: the row. Read here and not inside carryIn, which takes a lever it cannot read as no carry.
     const ticket = ticketOf();
     const reuse = leverOnFor('review-reuse', ticket);
-    const carry = (sha, body) => git(['fetch', '-q', 'origin', base, `pull/${at('--pr')}/head`]).ok && reviewCarries({ reuse, from: sha, head, base: `origin/${base}`, body, git });
+    const carry = carryIn(process.cwd(), { pr: at('--pr'), head, base: at('--base'), reuse: () => reuse });
     // lever-part: review reuse end
     r = readVerdict(payload, { handle: handleFor(ticket, payload), clean: at('--clean'), carry });
   } catch { /* unreadable: null */ }

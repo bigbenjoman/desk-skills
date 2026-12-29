@@ -121,6 +121,8 @@
 // gets a line in the standing batch's log too.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
+// After every batch, a tick starts the model router's shadow observer for the repo, detached, where it is on and a
+// pass has ended since its last run (model-router-observer-run.mjs).
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs) and each repo's
 // unblock map (unblock-refresh.mjs), and the first of a UTC day records each subscription's quota use (quota-snapshot.mjs).
 // The first of a local day on this computer builds the Models screen's routes (models-routes.mjs),
@@ -159,6 +161,7 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, rmSync, renameSync, statSync, openSync, closeSync, fstatSync, readSync, utimesSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { spawn, spawnSync } from 'node:child_process';
+import { spawnGroupSync } from './group-sync.mjs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -231,6 +234,7 @@ import { recover } from './run-claims.mjs';
 import { recordCalls, recordDebits } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
+import { startObserver } from './model-router-observer-run.mjs';
 import { archiveDue, routesDue } from './models-owner.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
 import { asker } from './subcommands.mjs';
@@ -246,7 +250,8 @@ const MIN_INTERVAL = 60;
 // can take many minutes: it starts several workers, each a minute and more (spawn-worker.sh's
 // preflight). The pass is given this limit (DESK_PASS_LIMIT_MS) and starts nothing that can wait past its
 // soft deadline, nor a worker the time left does not cover (pass/soft-deadline.mjs), so it reaches its
-// verdict inside it. The tests shorten it.
+// verdict inside it. At the limit all it started ends with it, but for the jobs it detached, which lead
+// sessions of their own (group-sync.mjs). The tests shorten it.
 const PASS_TIMEOUT_MS = Number(process.env.DESK_PASS_TIMEOUT_MS) || 20 * 60 * 1000;
 // What an install passes on to the agent: the location roots, so the tick reads the same config and
 // scripts, and the config check's switch.
@@ -1080,6 +1085,14 @@ function startDriver(batches, { since, asked = false }) {
   }
 }
 
+// The model router's shadow observer, started detached once passes have ended (model-router-observer-run.mjs
+// startObserver): the round waits for none of it. Off, it starts nothing.
+function observeRouter(batches) {
+  try { startObserver(batches, { ended: killedThisRound.size > 0 }); } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} router observer: it could not be started, and a later tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
+}
+
 // <repo state>/supervisor.rounds.jsonl: one line per round, { at, pinned, woken, exits, offers, steps, first_pass_ms,
 // total_ms }, `pinned` the one batch a pinned tick runs, `woken` and `exits` the worker exits that woke it, `offers`
 // the tickets whose lock offer, unblocking or recorded fix try woke it (no worker exited for those), `steps` the wall milliseconds of each step run before the batch passes, in the order run,
@@ -1171,6 +1184,7 @@ function intervalRound(named, asks = null, exited = null, offered = []) {
     try { logTo(batches[0].state)([`== ${stamp()} unblock pass: the step failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
   startDriver(batches, { since: start, asked });
+  observeRouter(batches);
   leversRefresh(batches[0].state);
   mapRefresh(batches[0].state);
   // After the passes and the maps, which leave the evidence it reads: before them, the first round after the
@@ -1850,7 +1864,7 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
 
 // One command of the unblock pass (unblock-pass.mjs): its JSON, or null once its failure is logged as `what`.
 function unblockRun(log, what, args, timeout = CHECKIN_TIMEOUT_MS, then = 'the next tick tries again') {
-  const r = spawnSync(process.execPath, [join(HERE, 'unblock-pass.mjs'), ...args], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
+  const r = spawnGroupSync(process.execPath, [join(HERE, 'unblock-pass.mjs'), ...args], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout });
   try { return JSON.parse(String(r.stdout ?? '').trim()); } catch {
     log([`== ${stamp()} ${what}: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); ${then}`]);
     return null;
@@ -1996,7 +2010,7 @@ function pushOnce(state, s, log, stamp, what, p) {
 // An idle batch runs no pass, so a pass's scheduled steps run from here: `script step`, whose JSON
 // {lines, push} is logged as `idle <what>`, and each push sent once per key, as a pass's would.
 function idleStep(state, s, log, stamp, { script, what, env = process.env }) {
-  const r = spawnSync(process.execPath, [join(HERE, script), 'step'], { cwd: process.cwd(), env, encoding: 'utf8', timeout: PASS_TIMEOUT_MS });
+  const r = spawnGroupSync(process.execPath, [join(HERE, script), 'step'], { cwd: process.cwd(), env, encoding: 'utf8', timeout: PASS_TIMEOUT_MS });
   let m;
   try { m = JSON.parse(String(r.stdout ?? '').trim()); } catch {
     log([`== ${stamp()} idle ${what}: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ')})`]);
@@ -2032,7 +2046,7 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
   const passStart = Date.parse(startedAt);
   const woken = passStart - countedAt(state) < countDueMs();
   if (!woken) noteCounted(state, passStart);
-  const r = spawnSync(process.execPath, [join(HERE, 'pass.mjs'), '--json', '--by', 'supervisor', ...(every > 0 ? ['--next', `+${every}`] : []), ...(woken ? ['--woken'] : [])], {
+  const r = spawnGroupSync(process.execPath, [join(HERE, 'pass.mjs'), '--json', '--by', 'supervisor', ...(every > 0 ? ['--next', `+${every}`] : []), ...(woken ? ['--woken'] : [])], {
     cwd: process.cwd(), env, encoding: 'utf8', timeout: PASS_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024,
   });
   const killed = killedPass(r, startedAt);

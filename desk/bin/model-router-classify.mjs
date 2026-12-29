@@ -70,6 +70,8 @@ export const SCHEMA = Object.freeze({
   coverage: ['some', 'none recorded', 'unknown'],
   open_questions: ['0', '1', '2+', 'unknown'],
 });
+// The `names` a forecast may not learn from: only the projection's fields are known before a ticket launches.
+export const notKnownAtLaunch = (names) => names.filter((n) => !Object.hasOwn(SCHEMA, n));
 
 const SIGNALS = 'The state is a JSON object of signals about one software ticket: issue_type, size_band, planned_files '
   + '(how many files its plan expects to change), coverage (whether automated tests are recorded as already exercising it) '
@@ -153,6 +155,8 @@ export function decode(text) {
 }
 
 export { only, plain };
+// Whether `o` is an object with every one of `keys` and no other.
+export const has = (o, keys) => only(o, keys) && keys.every((k) => Object.hasOwn(o, k));
 // `router` is the recommendation policy, which model-router.mjs reads and checks on its own, `observe`
 // the shadow observer's (model-router-observe.mjs) and `chance` the measured chance's (model-router-chance.mjs).
 const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router', 'observe', 'chance'];

@@ -73,11 +73,13 @@
 //                                      unread, so with their merger unknown
 import { cutText } from '../cut-text.mjs';
 import { criteriaNamed } from '../decisions-change.mjs';
+import { sameRepo } from '../desk-env.mjs';
 import {
   finishedTries,
   personSending,
   roundSeenOwed,
 } from '../fix-tries.mjs';
+import { RELEASE_KIND, waitCond } from '../follow-waits.mjs';
 import {
   FAILED,
   PREVIEW_CHECK,
@@ -157,7 +159,6 @@ export function statusOfView(v, n, { handle = null, now = new Date(), cleanRow =
 
 // Who a merge no merge-log line names was made by: GitHub, under auto-merge, as no desk process made it.
 const GITHUB_AUTOMERGE = 'github-automerge';
-const sameRepo = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 // Whether ticket t's PR #n is this repo's: a status kept from needs-you's elsewhereDone names another
 // repo's PR of the same number, whose merge-log lines are not this ticket's.
 const ownRepoPr = (s, t, n) => !(t.pr_status?.pr === n && t.pr_status.url && s.repo)
@@ -213,7 +214,9 @@ const PR_FINAL = ['MERGED', 'CLOSED'];
 // merge commit, which a merge recorded without reading the PR (needs-you's done, a hand-ship) lacks, so
 // that PR is read again for it. GitHub names a merged PR's merge commit, so one read records it.
 const gatedFollow = (t) => followOnPending(t) && t.follow_on.some((x) => (x?.after ?? 'merge') !== 'merge');
-const commitOwed = (t) => gatedFollow(t) && !t.pr_status?.merge_commit;
+// So does one waiting for the installed release to hold its merge (follow-waits.mjs), unless that PR is another repo's.
+const awaitsRelease = (s, t, n) => followOnPending(t) && ownRepoPr(s, t, n) && t.follow_on.some((x) => waitCond(t, x)?.kind === RELEASE_KIND);
+const commitOwed = (s, t, n) => !t.pr_status?.merge_commit && (gatedFollow(t) || awaitsRelease(s, t, n));
 // A ticket's follow-on steps as the follow-on write compares them: as read, or as that write leaves them.
 export const followState = (x) => JSON.stringify([x.follow_on ?? null, x.follow_on_done ?? null]);
 // Ticket o took PR n's post-merge criteria: read for it, and named no other ticket as their owner.
@@ -400,8 +403,8 @@ export function* decidePrStatus(s) {
       // prStates is this repo's PRs by number: a status naming another repo's PR (needs-you's
       // elsewhereDone) never fills the slot of this repo's PR of the same number.
       if (!t.pr_status.url || !s.repo || repoOfPr(t.pr_status.url) === repoOfPr(`https://github.com/${s.repo}/pull/${n}`)) prStates[n] = t.pr_status.state;
-      if (t.pr_status.state !== 'MERGED' || (t.merged_at && !postMergeOwed(t, n) && !commitOwed(t) && !laterMerge(t, n, t.pr_status))) { yield* fold(); continue; }
-      if (t.pr_status.merged_at && !commitOwed(t)) st = t.pr_status;
+      if (t.pr_status.state !== 'MERGED' || (t.merged_at && !postMergeOwed(t, n) && !commitOwed(s, t, n) && !laterMerge(t, n, t.pr_status))) { yield* fold(); continue; }
+      if (t.pr_status.merged_at && !commitOwed(s, t, n)) st = t.pr_status;
     }
     if (!st) {
       const again = n in reads;

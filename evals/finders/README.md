@@ -80,19 +80,36 @@ brief, instructions, effort and refuter. The report adds a section per reviewer:
 of its instructions, the model versions that ran, finished pairs, known P0s and P1s confirmed, new
 confirmed findings, rejected findings and cost for each model, and every known bug Opus confirmed and
 Sonnet missed. A reviewer passes where Opus confirmed a known bug in 20 finished pairs or more and Sonnet
-missed none of those bugs. Each is judged alone. A pair with either run unfinished, by a failure or the
-spend cap, is left out and counted.
+missed none of those bugs. Each is judged alone. A pair with either run unfinished, by a failure, the
+spend cap or a finding its refuter left unanswered, is left out and counted.
 
 ```
 node ~/.claude/desk/bin/skill-eval.mjs --finders --compare-models --eval evals/finders/desk-skills.json \
-  --repo <checkout> --seat simplicity=opus --seat mira-playwright-expert=opus \
+  --repo <checkout> --seat simplicity=opus --seat mira-playwright-expert=opus --refuter-model codex \
   --max-budget-usd <usd> --total-budget-usd <usd>
 ```
+
+`--refuter-model codex` has Codex refute every P0 and P1 finding of both models, one finding a call, as it
+does in most live rounds. A result counts only in rounds whose refuter is the replay's: leave the flag out
+and Claude refutes, and the result then moves no reviewer in a round Codex refutes. Codex must answer a
+probe before the run starts. Its calls use the Codex login's allowance, outside both spend caps, and the
+report gives their cost as `not metered`.
 
 The tests reviewer is `mira-playwright-expert`. The `simplicity` seat runs on the installed desk-kiss
 SKILL.md, and its version is `desk-kiss` and the first 12 characters of that file's SHA-256. In a live
 review it is a general-purpose agent that can also read the ticket; here it has the PR's title and
 description.
+
+To let live reviews use the result, record it and then approve it (Ben's call), in that order:
+
+```
+node ~/.claude/desk/bin/levers.mjs replay <repo> <out>/results.json
+node ~/.claude/desk/bin/levers.mjs approve <repo> finder-model sonnet-light
+```
+
+Each reviewer that passed can then run on Sonnet in tickets the `finder-model` lever draws
+`sonnet-light` for, while its instructions, effort and refuter are still the replay's. Replay at the
+effort live reviews start at (`--seat simplicity=opus:medium`, say; `desk-env effort 4b` prints it).
 
 A set's known bugs are the ones any seat found, not only these two reviewers. `desk-skills.json` has 24
 PRs with one, so a reviewer is judged only if on Opus it finds the known bug in 20 of those 24. One that

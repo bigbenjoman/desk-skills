@@ -88,6 +88,8 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC4 one red only on the reviewer check the repo must fix is the person\'s, not desk\'s to clear', one({ gate_hold: { item: 'reviewer', head: HEAD, at: '2026-12-20T09:00:00.000Z' } }, { checks: [check('review-gate', 'failure')] }), mine('fix the reviewer check that holds #7'));
   const down = { ...DRIVEN, stateChecks: [{ name: 'bot-gate', kind: 'external', login: 'bot' }], outages: [{ login: 'bot', from: '2026-12-20T09:00:00.000Z' }] };
   t('AC4 so is one red only on an outside reviewer that is down', one({}, { checks: [check('bot-gate', 'failure')] }, { ctx: down }), mine('settle the outage of bot, whose review #7 waits on'));
+  const outage = { ...DRIVEN, reruns: false, rerunsRun: false, outageHold: { deploy: { since: '2026-12-15T09:00:00.000Z', seen: [{ pr: 7, head: HEAD, run: '1' }] } } };
+  t('DS-2013 so is one an outage holds while desk may re-run nothing, until its head moves', [one({}, { checks: [check('deploy', 'failure')] }, { ctx: outage }), one({}, { checks: [check('deploy', 'failure')], head: 'b'.repeat(40) }, { ctx: outage })], [mine('let desk re-run the checks an outage holds #7 on'), desks('clear #7 (failing checks)')]);
   const asksPush = { ctx: { ...DRIVEN, required: ['ci'] }, q: { base_push_ask: { since: '2026-12-20T09:00:00.000Z' } } };
   t('AC4 so is one whose base only the person may push', one({}, { base: 'feat/x', behind: { ci: 'only main runs it' } }, asksPush), mine('allow the push of feat/x that #7 waits on'));
   t('review feedback with a try left is desk\'s to clear, not to merge', one({ merge_blocked: 'review feedback: 1 unresolved thread on a green PR, first a.ts:1 "P1 x"' }), desks('clear #7 (review feedback)'));
@@ -98,7 +100,7 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('control: an epic PR with nothing recorded is desk\'s to merge', epic({}), desks('merge epic #9'));
   const approval = 'approval: an approving review is required at aaaaaaaaa: a person approves it before desk merges it';
   t('AC4 one that needs an approving review is the person\'s to approve', epic({ merge_blocked: approval }), mine(`approve epic #9: ${approval}`));
-  t('AC4 one under a merge hold is theirs', epic({ merge_blocked: 'merge hold: infra — terraform/**' }), mine('settle the merge hold of epic #9: merge hold: infra — terraform/**'));
+  t('AC4 one under a merge hold is theirs', epic({ merge_blocked: 'merge hold: infra — terraform/**' }), mine('approve and merge by hand epic #9: merge hold: infra — terraform/**'));
   t('AC4 one that fails the merged-tree check is theirs', epic({ merge_blocked: 'merged-tree check: two heads' }), mine('fix the merged-tree check of epic #9: merged-tree check: two heads'));
   const stuck = { pr: 9, head: HEAD, why: 'no clean review after 2 review tries', tried: 2, since: '2026-12-20T09:00:00.000Z' };
   t('AC4 a draft out of review tries is theirs to settle', epic({ review_stuck: stuck }), mine('settle the review of epic #9: no clean review after 2 review tries'));
@@ -109,10 +111,10 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC4 where §3 leaves the undraft to the person, that is their step, but for a review try at it', [epic(draft, { repo: 'acme__asks' }), epic(draft, { repo: 'acme__asks', q: { base_fix: { running: 's-1' } } })], [mine('undraft epic #9: once a clean review stands at its head'), desks('clear epic #9 (a clean review stands at its head)')]);
   // What the pass keeps in draft for the person, its review clean or not (pass/promotion-pr.mjs personStep).
   const infra = { child: { promotion_hold: 'infra — terraform/**' } }, trying = { q: { base_fix: { running: 's-1' } } };
-  t('AC4 a draft whose children carried merge holds is the person\'s, naming them, though desk may undraft', epic(draft, infra), mine('settle the merge hold of epic #9: C-1 (#3): infra — terraform/**'));
+  t('AC4 a draft whose children carried merge holds is the person\'s, naming them, though desk may undraft', epic(draft, infra), mine('approve and merge by hand epic #9: C-1 (#3): infra — terraform/**'));
   t('AC4 so is one no merge driver merges', epic(draft, { repo: 'acme__nomerge' }), mine('merge epic #9: no merge driver merges it'));
   t('AC4 with no owner recorded it is still a draft: the person\'s where they undraft it, or it is kept for them, and not once the pass took it out',
-    [epic({}, { repo: 'acme__asks' }), epic({}, infra), epic({ ready_by_pass: true }, { repo: 'acme__asks' })], [mine('undraft epic #9: once a clean review stands at its head'), mine('settle the merge hold of epic #9: C-1 (#3): infra — terraform/**'), desks('merge epic #9')]);
+    [epic({}, { repo: 'acme__asks' }), epic({}, infra), epic({ ready_by_pass: true }, { repo: 'acme__asks' })], [mine('undraft epic #9: once a clean review stands at its head'), mine('approve and merge by hand epic #9: C-1 (#3): infra — terraform/**'), desks('merge epic #9')]);
   t('AC4 a push of its base the person is asked for is that approval, as on a ticket\'s PR, with an owner recorded or none', [owner('its checks go green at its head'), {}].map((p) => epicView(p, { q: { base_push_ask: { since: '2026-12-20T09:00:00.000Z' } } }).roots.map((r) => [r.act, r.action])), Array(2).fill([['base-push:epic/E-1', 'allow the push of epic/E-1 that epic #9 waits on']]));
   t('a review try running on either is still desk\'s', [epic(draft, { ...infra, ...trying }), epic(draft, { repo: 'acme__nomerge', ...trying })], Array(2).fill(desks('clear epic #9 (a clean review stands at its head)')));
   const noted = 'red on required check "tests", listed as flaky: never waived; a person merges it once it passes';

@@ -8,11 +8,11 @@ import { creditKind, resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
 import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
 
-export { UPLOAD_STEP, uploadPr, staleUpload };
+export { UPLOAD_STEP, gateListsOf, uploadPr, staleUpload };
 import { FINISHED } from '../queue-states.mjs';
 import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
-import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY } from '../config-schema.mjs';
+import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY, gateListsOf } from '../config-schema.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { openFindings, otherTries } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
@@ -213,11 +213,6 @@ export const deskSteps = (steps, pr = null) => (Array.isArray(steps) ? steps : [
 // A park's own words, kept as the one follow-on step a merge-only park leaves for after its merge, after
 // any steps desk made in an earlier round (`had`, the ticket's follow_on).
 export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...deskSteps(had), { step: cutText(park.trim(), FOLLOW_ON_MAX), row: null }])}`;
-// What green means here, from config §4 Required and Advisory checks' values: unset or `none` is none.
-export function gateListsOf({ required, advisory }) {
-  const list = (v) => (v && !isNone(v) ? v : []);
-  return { required: list(required), advisory: list(advisory) };
-}
 // Config §4 Merge extra checks: unset or `none` is none. Not in gateListsOf, which undrafting reads as green.
 export function mergeExtra() {
   const row = configValues('merge-extra-checks');
@@ -255,7 +250,10 @@ export function conflictFilesIn(o) {
 // (fix-tries.mjs budgetSpent), and an escalation try its step (`escalate`), so a step is made once
 // (fix-tries.mjs escalationStep).
 export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}), ...(f.escalate ? { escalate: f.escalate } : {}) });
-const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
+// The gaps a review try is recorded as sent for: less those the person's `fix` took along with tries of
+// their own left (fix-tries.mjs gapsBeside), which it does not spend.
+const gapsTried = (f) => (f.gaps ?? []).filter((g) => !f.gaps_untried?.includes(g));
+const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(gapsTried(f).length ? { gaps: gapsTried(f) } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' ? { pr: f.pr, base: f.base, ...(f.check ? { check: true } : {}), ...(f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base } : {}) }
       : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length || c.own_steps?.length) ? { own: f.checks.filter((c) => c.own_tests?.length || c.own_steps?.length).map((c) => c.name) } : {}), ...(f.seen ? { seen: f.seen } : {}), ...(f.base_sha ? { base_sha: f.base_sha } : {}) }
@@ -472,7 +470,8 @@ export function cloudFixRoute(t, { effort: on = false, unpushed = () => null } =
   if (t.cloud?.local_pr && !(conflictOnly(t) && unpushed() === 0)) return null;
   if (f.kind === 'conflict' && cloudSessionLive(t)) return 'send';
   if (!cloudTakes(f) || toResume(t) || toHandoff(t) || effort) return null;
-  return cloudSessionLive(t) ? 'send' : 'new';
+  if (cloudSessionLive(t)) return 'send';
+  return endpointHere(t) ? null : 'new';
 }
 // Whether ticket t's pin carries a value of the effort lever: an arm of its trial, its baseline `medium`
 // included, which is not in the pin's set, or a kept or hand-set value. Every one is a launch effort.
@@ -517,15 +516,18 @@ export function placeTicket(t, { where, why, cloudFix, at, pushed = false }) {
   return [`location=${t.location ?? 'auto'}`, ...(cloudOk ? ['cloud_ok=true'] : []), `start_place=${JSON.stringify(t.start_place)}`,
     ...(localPr ? [`cloud=${JSON.stringify(t.cloud)}`] : [])];
 }
+// A ticket whose last session ran on an endpoint subscription stays on this computer: no cloud session runs
+// there (start-login.mjs subscriptionCloudGap), whatever the repo codes on now.
+const endpointHere = (t) => t?.login?.go ?? null;
 // A conflict-only try on a PR built on this computer that may run in a new cloud session, from the PR's
 // pushed branch: the ticket may run in the cloud by its triage record (cloud_ok, written at
 // admission under §3b "Worker location" `cloud`), is not pinned here, has no cloud PR of its own and was
 // never moved here from one (cloud.pr_at: such a ticket never goes back), is no resume or handoff
-// (which run here), and its worktree holds nothing origin lacks: `unpushed()` -> the count of its
-// commits not on origin and files not committed, or null where that could not be read. Anything else in
-// that worktree would be forked, so the try stays local.
+// (which run here), did not run on an endpoint subscription (endpointHere), and its worktree holds nothing
+// origin lacks: `unpushed()` -> the count of its commits not on origin and files not committed, or null
+// where that could not be read. Anything else in that worktree would be forked, so the try stays local.
 export const localConflictCloud = (t, unpushed = () => null) => t?.cloud_ok === true && !pinnedLocal(t) && !cloudPrHere(t)
-  && t.cloud?.pr_at == null && t.fix?.pr != null && conflictOnly(t) && !toResume(t) && !toHandoff(t) && unpushed() === 0;
+  && !endpointHere(t) && t.cloud?.pr_at == null && t.fix?.pr != null && conflictOnly(t) && !toResume(t) && !toHandoff(t) && unpushed() === 0;
 // The §3b row that lets a handoff or a fix try of a ticket worked on this computer go to a cloud session
 // from its pushed branch while no local slot is free and a cloud session is. Off by default.
 export const PUSHED_CLOUD_ROW = 'pushed-cloud';
@@ -558,6 +560,8 @@ export function pushedCloud(t, { on = false, route = null, effort = false, unpus
   if (t.cloud_ok !== true) return no('its triage record says it needs this computer');
   if (pinnedLocal(t)) return no('it is pinned to this computer (location=local)');
   if (effort || effortDrawn(t)) return no('the effort lever is on, and a cloud session cannot be given an effort');
+  const go = endpointHere(t);
+  if (go) return no(`it started on ${go.label ?? go.name}, and no cloud session runs there`);
   if (!t.branch) return no('it has no branch recorded');
   const n = unpushed();
   if (n == null) return no('its worktree could not be read for work origin lacks');
@@ -617,7 +621,7 @@ export function neverStarted(t, { wrote, live, procs, locked, now }) {
   return Number.isNaN(at) || now - at >= FRESH_LOG_MS;
 }
 // A killed worker waiting to resume, and a session handed off to its next stage (both run here).
-export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget'].includes(r.resume);
+export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget', 'repair-pr'].includes(r.resume);
 export const toHandoff = (r) => r.handoff === 'pending';
 // Whether ticket `t`'s next session waits for its endpoint subscription's used-up credit, as its row records
 // (credit-waits.mjs): its own pass still asks for the credit, and clears the row on the first pass that can
@@ -873,9 +877,9 @@ export const startsSoon = (t, collides) => readyToStart(t) && !waitsForCredit(t)
 // on a usage limit (`usageHeld`). One that cannot start fills none until it can.
 export const handoffCanStart = (t, usageHeld) => toHandoff(t) && readyToStart(t) && !blockersOf(t).length && !usageHeld;
 // The pairs that put back what a start's recordRunning wrote (`running`, plus the state and clocks it adds,
-// pass.mjs), from ticket `t` as it was read, when an environment outage or its route's hold keeps the start
-// from being the ticket's failure. No stored location is location=auto (queue-writer.mjs locationOf takes no
-// null), and a pin's reason, which a location write drops, goes back with it.
+// pass.mjs), from ticket `t` as it was read, when an environment outage, its route's hold or a changed coding
+// default keeps the start from being the ticket's failure. No stored location is location=auto (queue-writer.mjs
+// locationOf takes no null), and a pin's reason, which a location write drops, goes back with it.
 export function runningBack(t, running) {
   const keys = ['state', ...running.map((p) => p.slice(0, p.indexOf('='))), 'progress_at', 'progress_sha', 'output_at', 'running_at'];
   const was = (k) => k.split('.').reduce((v, part) => v?.[part], t);

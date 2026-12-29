@@ -87,17 +87,23 @@ export const POST_MERGE_REVERT = Object.freeze({ id: 'post-merge-revert', when: 
 // it for the person's call (levers-trips.mjs tripEvents). start-text's post-merge revert is one (DS-1437
 // AC6): its diet arm only drops desk text a worker reads, so turning it off costs nothing.
 const POST_MERGE_REVERT_HARD = Object.freeze({ ...POST_MERGE_REVERT, hard: true });
-// A quality-risk lever's blind post-merge audit finding a P0 on an on-arm PR. `by` names the module that
+// A quality-risk lever's blind post-merge audits finding P0s on its on-arm PRs. `by` names the module that
 // applies it, where it is not one of levers-trips.mjs's detectors.
-export const AUDIT_P0 = Object.freeze({ id: 'audit-p0', by: 'levers-audit.mjs', when: 'the blind audit of a merged PR drawn on for the lever finds a P0' });
+export const AUDIT_P0 = Object.freeze({ id: 'audit-p0', by: 'levers-audit.mjs', when: 'blind audits of merged PRs find a P0 on two more tickets with the lever than without, or, once it is kept, on one with it' });
 // The codex lever's dead seats: a desk-codex review call that timed out (exit 124), found no Codex
 // login to take it (75) or ran a model other than the one config §3b Codex review names (77). More than
 // `rate` of the last `calls` such calls on on-arm tickets trips it.
 const CODEX_DEAD_SEATS = Object.freeze({ id: 'codex-dead-seats', exits: Object.freeze([124, 75, 77]), calls: 10, rate: 0.2, when: 'more than 20% of the last 10 desk-codex calls on on-arm tickets died (exit 124, 75 or 77)' });
 const ownStepError = (step) => Object.freeze({ id: 'own-step-error', step, when: `a start on an on-arm ticket records ${step} exiting non-zero` });
 
+// A round that ran a light reviewer on both models (light-reviewers.mjs) and whose Opus run alone confirmed
+// a P0 or P1. One is enough: the rule is that one missed bug ends the trial.
+export const SONNET_MISS = Object.freeze({ id: 'sonnet-miss', hard: true, when: 'the Opus run of a reviewer run on both models confirms a P0 or P1 its Sonnet run did not' });
+
 // The models each model lever tries against its baseline.
 const FINDER_MODELS = Object.freeze(['sonnet', 'haiku']);
+// The finder-model value that moves only the simplicity and tests reviewers, to Sonnet (light-reviewers.mjs).
+export const LIGHT_VALUE = 'sonnet-light';
 // An endpoint model (`<provider>/<model>`) among them is drawn only once its bench row passes and while
 // its allowance has room (bench-gate.mjs), and its workers run through the endpoint (worker-endpoint.mjs).
 const WORKER_MODELS = Object.freeze(['sonnet', `${OPENCODE_GO.kind}/kimi-k3.1-pro`]);
@@ -140,6 +146,9 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // A lever whose dropped review seats run in shadow beside it declares `shadow: true`, and like a finder
 // model lever is loaded with SHADOW_MISSES as its `shadow` guardrail. One that may adopt only once enough
 // of its arm's rounds ran in shadow names how many in `shadow_rounds`.
+// A quality-risk lever whose trial changes how a review runs declares `review: true`, but for the
+// finder-model lever, whose sonnet-light value runs beside no such trial (levers-auto.mjs reviewTrials). A
+// valued lever names in `named_only` the values its trial draws only where the levers row names them.
 export const ENTRIES = Object.freeze({
   // How a start's preflight runs: `config` runs every check on the worker's model at its default effort;
   // `fingerprint` skips a preflight whose inputs passed before (preflight-fingerprint.mjs) and runs the
@@ -180,7 +189,7 @@ export const ENTRIES = Object.freeze({
   // confirms per run, and the share of a review's confirmed findings that only it raised. Either falling
   // past its margin is worse.
   codex: {
-    layer: 'quality-risk', trialled: true,
+    layer: 'quality-risk', trialled: true, review: true,
     mechanism: metric('codex seats died per review', 0.2),
     guardrails: {
       'codex-p0-p1': { metric: 'confirmed P0 and P1 findings per Codex run', margin: { min_rate_ratio: 0.8 } },
@@ -192,7 +201,7 @@ export const ENTRIES = Object.freeze({
   },
   // It acts at Stage 7, where the undraft and the merge driver read a review carried to a moved head.
   'review-reuse': {
-    layer: 'quality-risk', trialled: true, stage: 7,
+    layer: 'quality-risk', trialled: true, review: true, stage: 7,
     mechanism: metric('review runs per ticket', null),
     trips: [POST_MERGE_REVERT, ownStepError('undraft.mjs'), AUDIT_P0],
     code: [code('desk/bin/undraft.mjs', 'review reuse'), code('desk/bin/review-threads.mjs', 'review reuse')],
@@ -211,12 +220,13 @@ export const ENTRIES = Object.freeze({
     preconditions: [Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'effort is set on the local claude launch; a cloud worker never takes it' })],
   },
   // desk-review's Claude finder seats on each model against §3b Worker models' finders (`config`). Bea,
-  // the refuters, codex and the audit keep theirs.
+  // the refuters, codex and the audit keep theirs. `sonnet-light` moves the simplicity and tests reviewers
+  // alone, each only once its replay passed and Ben approved it (light-reviewers.mjs).
   'finder-model': {
-    layer: 'quality-risk', trialled: true, model: 'finder', values: [MODEL_BASELINE, ...FINDER_MODELS], baseline: MODEL_BASELINE,
+    layer: 'quality-risk', trialled: true, model: 'finder', values: [MODEL_BASELINE, ...FINDER_MODELS, LIGHT_VALUE], baseline: MODEL_BASELINE, named_only: [LIGHT_VALUE],
     mechanism: metric('dollars per start', null),
-    trips: [POST_MERGE_REVERT, ownStepError('desk-env model finder'), AUDIT_P0],
-    code: [code('desk/bin/desk-env.mjs', 'model finder'), code('desk/bin/desk-env-cli.mjs', 'model finder')],
+    trips: [SONNET_MISS, POST_MERGE_REVERT, ownStepError('desk-env model finder'), AUDIT_P0],
+    code: [code('desk/bin/desk-env.mjs', 'model finder'), code('desk/bin/desk-env-cli.mjs', 'model finder'), code('desk/bin/light-reviewers.mjs'), code('desk/bin/light-seats.mjs')],
     preconditions: [
       Object.freeze({ id: 'worker-finder-model', not: FINDER_MODELS, status: `finders already on ${FINDER_MODELS.join('/')}`, why: `§3b Worker models already runs its finders on one of ${FINDER_MODELS.join(', ')}, so that value would be the baseline` }),
       Object.freeze({ id: 'worker-location', want: 'local', status: 'review runs in the cloud', why: 'a cloud session\'s review never gets the pin, and runs its finders on §3b Worker models\' finder=' }),
@@ -229,7 +239,7 @@ export const ENTRIES = Object.freeze({
   // what review costs (levers-evaluate.mjs reviewCost), and adopts only once `shadow_rounds` of its arm's
   // rounds have run their dropped seats in shadow.
   'rereview-seats': {
-    layer: 'quality-risk', trialled: true, values: REREVIEW_ARMS, baseline: 'config', shadow: true, shadow_rounds: 20,
+    layer: 'quality-risk', trialled: true, review: true, values: REREVIEW_ARMS, baseline: 'config', shadow: true, shadow_rounds: 20,
     mechanism: metric('review-stage dollars per merged ticket', 0.15),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env seats'), AUDIT_P0],
     code: [code('desk/bin/rereview-seats.mjs'), code('desk/bin/desk-env-cli.mjs', 'seats')],
@@ -429,6 +439,10 @@ export const REASON_CODES = Object.freeze({
   trip_held: 'a single event tripped the lever, which is not firm enough to turn it off, so it is held and Ben decides',
   audit_recorded: 'a blind audit of a merged PR was recorded',
   audit_p0: 'a blind audit found a P0 in a merged PR drawn on for the lever',
+  audit_p0_held: 'a blind audit found a P0 in a merged PR drawn on for the lever, too few to turn it off, so its trial is at its smallest share',
+  sonnet_miss: 'a reviewer run on both models confirmed a P0 or P1 on Opus that its Sonnet run missed',
+  replay_recorded: 'a reviewer\'s replay on Opus and Sonnet was recorded',
+  ben_approved: 'Ben approved running the reviewers whose replay passed on Sonnet',
   state_unreadable: 'the repo\'s lever log could not be read, so its tickets cannot be assigned arms',
   codex_dead_seats: 'more than 20% of the last 10 codex calls on its tickets died',
   ramp_clean: 'its tickets so far ran with no hard trip, so it reaches more tickets',
@@ -478,10 +492,11 @@ function valuesOf(name, e) {
   if (!v.includes(e.baseline)) throw bad(`has baseline "${e.baseline}"; want one of its values (${v.join(', ')})`);
   if ('model' in e) {
     if (e.baseline !== MODEL_BASELINE) throw bad(`has model "${e.model}" and baseline "${e.baseline}"; a model lever's baseline is ${MODEL_BASELINE}`);
-    const alias = e.model === 'finder' && v.find((x) => x !== MODEL_BASELINE && !ALIAS.test(x));
+    const alias = e.model === 'finder' && v.find((x) => ![MODEL_BASELINE, LIGHT_VALUE].includes(x) && !ALIAS.test(x));
     if (alias) throw bad(`has finder model "${alias}"; want an Agent tool alias`);
   }
   const onValue = (x) => typeof x === 'string' && x !== e.baseline && v.includes(x);
+  if ('named_only' in e && !(Array.isArray(e.named_only) && e.named_only.length && e.named_only.every(onValue) && v.some((x) => onValue(x) && !e.named_only.includes(x)))) throw bad('has "named_only" that is not a list of some of its values but the baseline');
   if ('row_value' in e && !onValue(e.row_value)) throw bad(`has row_value "${e.row_value}"; want one of its values but the baseline`);
   if ('row_set' in e && !(e.row_set === true && !('row_value' in e))) throw bad(`has row_set "${e.row_set}"; want true on a lever with no row_value, or no row_set key`);
   if ('after_evaluation' in e) {
@@ -491,6 +506,7 @@ function valuesOf(name, e) {
     if (!v.some((x) => onValue(x) && !a.includes(x))) throw bad('has "after_evaluation" naming every value but the baseline, so none could be drawn before an evaluation');
   }
   return { values: Object.freeze([...v]), baseline: e.baseline, ...('row_value' in e ? { row_value: e.row_value } : {}), ...(e.row_set ? { row_set: true } : {}),
+    ...('named_only' in e ? { named_only: Object.freeze([...e.named_only]) } : {}),
     ...('after_evaluation' in e ? { after_evaluation: Object.freeze([...e.after_evaluation]) } : {}) };
 }
 
@@ -564,7 +580,7 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
     if ('shadow_rounds' in e && !(shadow && Number.isInteger(e.shadow_rounds) && e.shadow_rounds > 0)) throw new LeverRegistryError(`lever-registry: lever "${name}" has shadow_rounds "${e.shadow_rounds}"; want a whole number above 0 on a lever judged on its shadow sample`);
     out[name] = Object.freeze({
       name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...(shadow ? { shadow: SHADOW_MISSES } : {}),
-      ...(e.same_model ? { same_model: true } : {}),
+      ...(e.same_model ? { same_model: true } : {}), ...(e.review ? { review: true } : {}),
       ...('shadow_rounds' in e ? { shadow_rounds: e.shadow_rounds } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
       ...('rows' in e ? { rows: e.rows } : {}), guardrails: ownGuardrails(name, e), trips: Object.freeze([...e.trips]), code: Object.freeze([...e.code]),
       ramp: RAMPS[e.layer], ...scope, preconditions: Object.freeze([...e.preconditions]),
@@ -617,15 +633,15 @@ export const armOff = (l, arm) => (isValued(l) ? valueOf(l, arm) === l.baseline 
 // lever with no band scope.
 export const inBand = (l, size) => !l?.bands || l.bands.includes(size ?? 'unsized');
 // The choices `levers decide` takes for a lever: off or trial, or a lever with more than two arms'
-// values, and trial where it is trialled.
-export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, ...(registry[name].trialled ? ['trial'] : [])] : ['off', 'trial']);
+// values but any `named_only`, and trial where it is trialled.
+export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...trialValues(registry[name]), ...(registry[name].trialled ? ['trial'] : [])] : ['off', 'trial']);
 // The choices it takes for an ended pair trial (levers.mjs decidePair): off leaves it ended, trial tests it again.
 export const PAIR_CHOICES = Object.freeze(['off', 'trial']);
 
 // The arms a levers row names for each valued lever's trial (`trial:<lever>=<arm>[,<arm>]`, desk-env
 // leverStates `arms`), checked: the trial draws the lever's baseline and those arms alone. A row naming
 // a value the lever does not have, or arms of a lever with none, is refused, and that lever reads as
-// off (`states`, its `trial` dropped). One naming every value but the baseline draws as if it named none.
+// off (`states`, its `trial` dropped). One naming the very values the trial draws with none named draws so.
 //   -> { states, trial, arms: { <lever>: [arm but the baseline] }, refused: { <lever>: message } }
 export function trialArms({ states = {}, trial = [], arms = {} } = {}, registry = REGISTRY) {
   const out = { arms: {}, refused: {} };
@@ -641,13 +657,14 @@ export function trialArms({ states = {}, trial = [], arms = {} } = {}, registry 
       out.refused[name] = `${row} names ${bad.length ? `${bad.join(', ')}, not ${bad.length === 1 ? 'one' : 'any'} of ${name}'s values` : `no value of ${name}'s but its baseline`} (${others.join(', ')}, beside its baseline ${l.baseline}); ${name} reads as off`;
       continue;
     }
-    if (drawn.length < others.length) out.arms[name] = drawn;
+    if (drawn.join() !== trialValues(l).filter((v) => v !== l.baseline).join()) out.arms[name] = drawn;
   }
   const off = Object.keys(out.refused);
   return { states: Object.fromEntries(Object.entries(states ?? {}).map(([n, s]) => [n, off.includes(n) ? 'off' : s])), trial: (trial ?? []).filter((n) => !off.includes(n)), ...out };
 }
-// The values a valued lever's trial draws: its values, or with arms named (trialArms) its baseline and those.
-export const trialValues = (l, arms) => (arms?.length ? l.values.filter((v) => v === l.baseline || arms.includes(v)) : l.values);
+// The values a valued lever's trial draws: its values but any `named_only`, or with arms named (trialArms)
+// its baseline and those.
+export const trialValues = (l, arms) => l.values.filter((v) => (arms?.length ? v === l.baseline || arms.includes(v) : !l.named_only?.includes(v)));
 
 // Whether lever `l`, in `state` in a repo whose levers row leaves it to `auto`, is eligible for a trial
 // but draws no ticket: a quality-risk lever on trial that the row's `trial:` names (`trial`) leave out.

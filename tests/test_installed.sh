@@ -37,8 +37,9 @@ EOF
 
 # installed.mjs beside the real supervisor and the modules it imports, and a fake merge driver that
 # behaves as the real one does at rest: it holds the lock, sleeps between loops, and on TERM drops the
-# lock once its sleep returns. With $T/busy it is mid-loop instead (its child is not `sleep`). With no
-# state folder named, its lock is the standing batch's, and with --all-batches it is the repo's.
+# lock once its sleep returns. With $T/busy it is mid-loop instead (its child is not `sleep`). With
+# $T/mirror.args its child is `mirror.mjs` with those arguments, a stub that only waits. With no state
+# folder named, its lock is the standing batch's, and with --all-batches it is the repo's.
 # shellcheck source=link_bin.sh
 . "$S/link_bin.sh"
 cp "$B/installed.mjs" "$B/is-main.mjs" "$T/bin/"
@@ -52,8 +53,9 @@ D="\${DESK_AUTOPILOT_STATE:-$HOME/.desk-autopilot/acme__widgets}/merge-driver.lo
 case "\$*" in *--all-batches*) D="\${D%/merge-driver.lock.d}/merge-driver/repo.lock.d" ;; esac
 mkdir -p "\$D"; echo \$\$ > "\$D/pid"
 trap 'rm -rf "\$D"; exit 143' TERM
-while true; do if [ -f "$T/busy" ]; then tail -f /dev/null; else sleep 30; fi; done
+while true; do if [ -f "$T/busy" ]; then tail -f /dev/null; elif [ -f "$T/mirror.args" ]; then node "$T/mirror/mirror.mjs" \$(cat "$T/mirror.args"); else sleep 30; fi; done
 EOF
+mkdir -p "$T/mirror"; echo 'setTimeout(() => {}, 30000);' > "$T/mirror/mirror.mjs"
 # With $T/linger.n holding N, a bootout returns while the job is still torn down: the next N prints
 # still find it, and a bootstrap before it has gone fails. With $T/bsfail holding N, the next N
 # bootstraps fail as launchd's generic I/O error does.
@@ -132,6 +134,21 @@ out=$(node "$T/bin/installed.mjs" record "$G" 2>&1); rc=$?
 check "issue-1455: a move from a checkout with uncommitted changes adds no row, and says so" '[ $rc -eq 0 ] && [ "$(count "$RJ")" = 1 ] && grep -q "the checkout has uncommitted changes" <<< "$out"'
 git -C "$G" checkout -q -- f
 head_sha="$four_sha"
+# ---- DS-2028: whether the installed release holds a merge -----------------------------------------
+holds(){ node --input-type=module -e "import { releaseHolds } from '$T/bin/installed.mjs'; console.log(JSON.stringify(releaseHolds(JSON.parse(process.argv[1]), process.argv[2])));" "$1" "${2:-acme/desk}" 2>&1; }
+git -C "$G" remote add origin https://github.com/Acme/desk.git
+git -C "$G" checkout -q --detach "$new_sha"; node "$T/bin/installed.mjs" record "$G" >/dev/null 2>&1
+out="$(holds "[\"$new_sha\"]") $(holds "[\"$four_sha\"]") $(holds "[\"$four_sha\",\"$new_sha\"]")"
+check "DS-2028 AC11: the release holds its own commit, not one after it, and a merge that landed under either name" '[ "$out" = "{\"holds\":true} {\"holds\":false,\"note\":\"installed: ${new_sha:0:12}\"} {\"holds\":true}" ]'
+out="$(holds "[\"$(printf 'b%.0s' $(seq 40))\"]") $(holds '[null]')"
+check "DS-2028 AC11: a merge not fetched, or not recorded yet, is in no release" '[ "$out" = "{\"holds\":false,\"note\":\"installed: ${new_sha:0:12}\"} {\"holds\":false,\"note\":\"its merge commit is not recorded yet\"}" ]'
+out="$(holds "[\"$four_sha\"]" acme/widgets)"
+check "DS-2028 AC11: another repo's merge waits for no release" '[ "$out" = "{\"holds\":true}" ]'
+git -C "$G" remote remove origin
+out="$(holds "[\"$new_sha\"]")"
+check "DS-2028 AC11: a checkout that names no repo is an error, not an answer" 'grep -q "^{\"error\":\".*names no GitHub repo\"}$" <<< "$out"'
+git -C "$G" checkout -q "$br"; node "$T/bin/installed.mjs" record "$G" >/dev/null 2>&1
+rm -f "$RJ"
 # ---- DS-810: a driver records the version of the release it runs from ----------------------------
 # Two release folders under a desk home of their own: relA (commit aaa1), relB (bbb2, installed), and
 # relC with no release.json. `current` links to relB, as install.sh leaves it.
@@ -263,6 +280,25 @@ busy="$(held)"; n=$(count "$T/driver.calls")
 out=$(restart)
 check "AC2: a driver mid-loop is left running" 'kill -0 "$busy" && [ "$(held)" = "$busy" ] && [ "$(count "$T/driver.calls")" = "$n" ]'
 check "AC2: the line names it and says when it moves to the new code" 'grep -q "^merge driver for acme__widgets (pid $busy): left running on the old code, it is mid-loop and may be merging; a supervisor tick moves it to the new code once it waits between loops$" <<< "$out"'
+kill "$busy" 2>/dev/null; pkill -P "$busy"
+i=0; while [ -n "$(held)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+rm -rf "$ST/merge-driver.lock.d"
+
+# ---- a driver waiting on the GitHub mirror is between loops; on any other node command it is not ----
+echo "wait acme/widgets --since 1 --timeout 60" > "$T/mirror.args"; driver --tickets "A" --log; old="$(held)"
+# The wait's own arguments, in ps, before the restart reads them.
+i=0; while ! pgrep -P "$old" -f 'mirror\.mjs wait' >/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+kid="$(pgrep -P "$old")"
+out=$(restart); new="$(held)"
+check "DS-2088 AC1: restart moves a driver to the new code when its only child is mirror.mjs wait" '[ -n "$old" ] && [ -n "$new" ] && [ "$new" != "$old" ] && ! kill -0 "$old" 2>/dev/null && grep -q "^merge driver for acme__widgets: restarted on the new code (pid $old -> $new) for A$" <<< "$out"'
+check "DS-2088 AC1: and it stops the driver's mirror wait" '[ -n "$kid" ] && ! kill -0 "$kid" 2>/dev/null'
+kill "$new" 2>/dev/null; pkill -P "$new"
+i=0; while [ -n "$(held)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+echo "touch acme/widgets 7" > "$T/mirror.args"; driver --tickets "A" --log; rm -f "$T/mirror.args"
+busy="$(held)"; n=$(count "$T/driver.calls")
+i=0; while ! pgrep -P "$busy" -f 'mirror\.mjs touch' >/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+out=$(restart)
+check "DS-2088 AC3: one whose child is another node command is left running, as mid-loop" 'kill -0 "$busy" && [ "$(held)" = "$busy" ] && [ "$(count "$T/driver.calls")" = "$n" ] && grep -q "^merge driver for acme__widgets (pid $busy): left running on the old code, it is mid-loop" <<< "$out"'
 kill "$busy" 2>/dev/null; pkill -P "$busy"
 i=0; while [ -n "$(held)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 rm -rf "$ST/merge-driver.lock.d"

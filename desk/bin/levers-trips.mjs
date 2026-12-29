@@ -2,9 +2,10 @@
 // The levers controller's hard trips: every pass, in a repo whose levers row reads `auto`, a lever
 // that did visible harm on one of its tickets is looked for, with no statistics. One event is too thin to
 // turn a lever off on, so such a trip holds the lever and raises one needs_you item (`trip_held`) naming
-// it; only a confirmed P0, a blind audit's (levers-audit.mjs, trip `audit-p0`), and a trip the registry
-// declares `hard` for its lever (start-text's post-merge revert) revert at once. Each
-// trip is one the lever registry declares for that lever (lever-registry.mjs ENTRIES `trips`):
+// it; only confirmed P0s, the blind audits' once levers-audit.mjs has weighed them against the other arm
+// (trip `audit-p0`), and a trip the registry declares `hard` for its lever (start-text's post-merge
+// revert) revert at once. Each trip is one the lever registry declares for that lever (lever-registry.mjs
+// ENTRIES `trips`):
 //
 //   skipped-preflight-failure  a start that skipped its preflight on a matching fingerprint was refused
 //                              a tool or permission the preflight checks (a write in its own worktree,
@@ -16,6 +17,8 @@
 //                              the batch merged, or the person's answer saved. A blocker outside the
 //                              batch is lifted from the hold by the pass that reads it settled (Done
 //                              and landed), so a ticket still held behind one is not waiting past it
+//   sonnet-miss                a review round that ran a reviewer on Opus and on Sonnet recorded a P0 or P1
+//                              only the Opus run confirmed (findings.mjs `light`)
 //   post-merge-revert          post-merge.jsonl records a revert of the ticket's PR
 //   own-step-error             the lever's own step exited non-zero: a `lever_step` line in the ticket's
 //                              run record, or the worker's own call of that command, alone, in its log
@@ -51,7 +54,7 @@ import { isMain } from './is-main.mjs';
 import { REGISTRY, KEPT_STATES, AUDIT_P0, armOn } from './lever-registry.mjs';
 import { appendWith, isStateChange, read, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, inTrialRun } from './levers-auto.mjs';
-import { runsPath } from './findings.mjs';
+import { findingsPath, runsPath } from './findings.mjs';
 import { postMergePath } from './post-merge.mjs';
 import { readLogFile } from './harvest.mjs';
 import { logRound, workerLogs } from './worker-cost.mjs';
@@ -226,6 +229,12 @@ export const DETECTORS = Object.freeze({
   'post-merge-revert': ({ state, t }) => lines(postMergePath(state))
     .filter((l) => l.rec.kind === 'revert' && l.rec.ticket === t.key)
     .map((l) => ({ file: postMergePath(state), line: l.line, why: `its PR${l.rec.pr ? ` #${l.rec.pr}` : ''} was reverted after merging${l.rec.commit ? ` (${String(l.rec.commit).slice(0, 12)})` : ''}` })),
+
+  // A review run again at one head and round is in the run record, as round_repeat (findings.mjs).
+  'sonnet-miss': ({ state, t }) => [findingsPath, runsPath].map((path) => path(state, t.key)).flatMap((file) => lines(file).flatMap(({ line, rec }) => {
+    const m = (rec.round_repeat ?? rec).light?.misses?.[0];
+    return m ? [{ file, line, why: `the Opus run of ${m.role} confirmed a ${m.severity}${m.where ? ` at ${m.where}` : ''} that its Sonnet run missed` }] : [];
+  })),
 
   'own-step-error': ({ state, t, lever, trip, cache, registry = REGISTRY }) => {
     const file = runsPath(state, t.key);
@@ -409,9 +418,9 @@ export function tripEvents({ events, name, x, at, registry = REGISTRY }) {
   // Stamped no earlier than what the log already holds (lever-log.mjs stampAfter): a trip read before a
   // levers undo restored the lever, and written after it, would otherwise replay before the restore.
   at = stampAfter(events, at);
-  // Only a confirmed P0 (a blind audit's, which levers-audit.mjs hands in as `audit-p0`), or a trip the
-  // registry declares `hard` for this lever (start-text's post-merge revert), turns a lever off on one
-  // event. Any other single trip holds the lever and asks Ben, once for each record it cites.
+  // Only a confirmed P0 (a blind audit's, which levers-audit.mjs weighs and hands in as `audit-p0`), or a
+  // trip the registry declares `hard` for this lever (start-text's post-merge revert), turns a lever off
+  // here. Any other single trip holds the lever and asks Ben, once for each record it cites.
   const hard = x.trip === AUDIT_P0.id || (registry[x.lever]?.trips ?? []).some((y) => y.id === x.trip && y.hard);
   if (!hard) {
     if (events.some((y) => heldCites(y, x.lever, x.trip, x.file, x.line))) return [];

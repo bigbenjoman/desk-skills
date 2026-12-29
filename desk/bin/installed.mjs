@@ -13,9 +13,9 @@
 //   node installed.mjs rollback            make the release before the current one current (exit 1: none)
 //
 // install.sh puts each install in a release folder of its own, so a running merge driver keeps its old copy until it is
-// started again. A driver is restarted only while it waits between loops (its one child is `sleep`):
-// one mid-loop may be merging, so it is left, and a supervisor tick restarts it the same way once it
-// waits between loops (supervisor.mjs moveDriver). Each one is
+// started again. A driver is restarted only while it waits between loops (its one child is `sleep`, or
+// `mirror.mjs wait` with mirror reads on): one mid-loop may be merging, so it is left, and a supervisor
+// tick restarts it the same way once it waits between loops (supervisor.mjs moveDriver). Each one is
 // started again with the tickets and deps it was given, from its repo's §2 Primary repo root, except
 // that the repo's one driver (--all-batches) starts again as one, and so does a handed-over batch's
 // driver that was given no deps: a repo's per-batch drivers become its one driver.
@@ -175,6 +175,22 @@ export function forwardOnMain(git, from, to) {
 // forwardOnMain's merges in checkout `dir`, or undefined for no release: what desk-ui's toast counts,
 // run in a worker thread there (desk-ui-offthread.mjs), as git would hold the server's requests.
 export const releasedMerges = (dir, from, to) => forwardOnMain(gitIn(dir), from, to).merges;
+// Whether the installed release holds a merge into `repo` (owner/name), given as the commits it may have
+// landed as (`shas`, any of them missing): {holds, note?}, or {error} where that cannot be read. A merge into
+// any other repo than desk's own is in no release, so nothing has to wait for one.
+export function releaseHolds(shas, repo, installed = readInstalled()) {
+  if (!installed?.from) return { error: 'no installed desk release is recorded' };
+  const git = gitIn(installed.from);
+  const home = E.ownerRepoFromUrl(String(git('remote', 'get-url', 'origin').stdout ?? '').trim());
+  if (!home) return { error: `${installed.from}, which desk was installed from, names no GitHub repo` };
+  if (home.toLowerCase() !== String(repo).toLowerCase()) return { holds: true };
+  if (git('cat-file', '-e', `${installed.commit}^{commit}`).status !== 0) return { error: `the installed release ${installed.commit} is no commit in ${installed.from}` };
+  const known = shas.filter((s) => SHA.test(s ?? ''));
+  if (!known.length) return { holds: false, note: 'its merge commit is not recorded yet' };
+  // A merge that checkout has not fetched is not in the release either, as every commit in the release is there.
+  return known.some((s) => git('merge-base', '--is-ancestor', s, installed.commit).status === 0) ? { holds: true }
+    : { holds: false, note: `installed: ${installed.commit.slice(0, 12)}` }; // cut-ok: a sha
+}
 // Records the move in the release watch's releases.jsonl, the one row a release gets whoever installed it.
 async function recordMove(move) {
   const [{ recordRelease }, { maintDir }] = await Promise.all([import('./release-watch.mjs'), import('./maintenance.mjs')]);
@@ -327,6 +343,11 @@ export function driverEnv(env = process.env) {
 // Whether the batch's queue is handed over to the supervisor, whose one driver merges for it.
 const supervised = (queue) => { try { return JSON.parse(readFileSync(queue, 'utf8')).supervised === true; } catch { return false; } };
 
+// Whether a driver's child is its pause between loops (merge-driver-lib.sh): pause_for's sleep, or
+// mirror_slice's wait on the GitHub mirror. Any other mirror.mjs command runs mid-loop.
+const MIRROR_WAIT = /^(?:\S*\/)?node (?:.*\/)?mirror\.mjs wait /;
+const isPause = (p) => p.comm === 'sleep' || MIRROR_WAIT.test(p.args);
+
 // One line saying what became of a running driver. `queue`, where given, is the queue it is started on
 // again; a named batch's is otherwise that batch's, the standing batch's the repo's own. It reads a
 // fresh ps: a partial list could miss its tickets, so a ps that fails leaves it running. The repo's one
@@ -342,12 +363,12 @@ export function restartDriver({ slug, batch = null, dir, pid, queue = null }) {
   if (!args) return `${name}: left running on the old code, its command line names no tickets to start it again with`;
   const asRepo = args.all || (!args.deps.length && supervised(queue ?? E.batchPaths(slug, batch).queue));
   const kids = ps.filter((p) => p.ppid === pid);
-  if (!kids.length || kids.some((k) => k.comm !== 'sleep')) {
+  if (!kids.length || !kids.every(isPause)) {
     return `${name}: left running on the old code, it is mid-loop and may be merging; a supervisor tick moves it to the new code once it waits between loops`;
   }
   const root = E.repoDirs(slug).root;
   if (!root || !existsSync(root)) return `${name}: left running on the old code, ${slug} has no §2 Primary repo root here to start it from`;
-  // The driver stops on TERM in its pause; its sleep is stopped too.
+  // The driver stops on TERM in its pause; its sleep or mirror wait is stopped too.
   for (const p of [pid, ...kids.map((k) => k.pid)]) { try { process.kill(p, 'SIGTERM'); } catch { /* gone */ } }
   if (!waitFor(() => !alive(pid) && lockPid(dir, args.all ? E.REPO_DRIVER_LOCK : BATCH_LOCK) !== pid)) return `${name}: did not stop within ${WAIT_MS / 1000}s of SIGTERM, so it was not started again`;
   if (asRepo) return restartRepo({ slug, batch, dir, pid, queue, args, root, name });

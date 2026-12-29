@@ -11,6 +11,7 @@
 // mirror's reads off (the mirror keeps its own copies): pass.mjs PR_CHANGES and KEPT.
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { sameRepo } from '../desk-env.mjs';
 import { condGet, openCache, repoCachePath } from '../read-cache.mjs';
 import { FRESH_PR_FIELDS, prViewOf, prWritten, pushedBranch } from '../pr-reads.mjs';
 
@@ -103,7 +104,7 @@ const PUSHED = ['headRefOid', 'commits'];
 // `gh pr list --head <branch>` of fields that move only with updated_at. Null for any other command. A
 // body or comments only where the caller takes them on a recent change read (`proven`).
 function askOf(repo, args, proven) {
-  const here = (r) => String(r ?? '').toLowerCase() === String(repo).toLowerCase();
+  const here = (r) => sameRepo(r, repo);
   const still = (fields) => fields.every((f) => STILL.has(f) || (proven && FRESH_PR_FIELDS.has(f)));
   const v = prViewOf(args);
   if (v) {

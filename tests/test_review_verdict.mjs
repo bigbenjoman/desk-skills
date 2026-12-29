@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { render, tally, isClean, carriedSection, acceptedSection, postMergeSection, settledSection, settlingEntry, methodLine, savedRound, CLEAN, VerdictError, gateRejects, validateResults, checkAnchors, anchorLine } from '../skills/desk-review/bin/verdict.mjs'
-import { reviewGaps, reviewFix, personGapsCall, personGapsIn, measureOf, personGapLines, ANSWERED_ITEM } from '../desk/bin/fix-tries.mjs'
+import { reviewGaps, reviewPlaces, reviewFix, personGapsCall, personGapsIn, measureOf, personGapLines, ANSWERED_ITEM } from '../desk/bin/fix-tries.mjs'
 import { settledCriteria, answerEntry, ticketDecisions } from '../desk/bin/decisions-change.mjs'
 import { parseVerdict as undraftVerdict, verdictAt, postMergeIn, postMergeSteps } from '../desk/bin/undraft.mjs'
 import { scratch } from './scratch.mjs';
@@ -521,6 +521,21 @@ t('DS-570 CLI with post-merge criteria prints five lines', `${pmCli.status} ${pm
 const pmOut = spawnSync('node', [SCRIPT, '--post-merge', join(T, 'pm.json')], { encoding: 'utf8' })
 t('DS-570 CLI --post-merge prints the section', `${pmOut.status} ${pmOut.stdout.startsWith('### After the merge\n')}`, '0 true')
 const noPm = spawnSync('node', [SCRIPT, '--post-merge', join(T, 'ok.json')], { encoding: 'utf8' })
+// ---- a gap's search and places go on a line of their own, which the pass reads back
+{
+  const list = (o = {}) => ({ gap: 'AC2', search: "git grep -n 'a --> b' -- src", places: ['src/a.mjs:4', 'src/b.mjs:9'], ...o })
+  const lines = render(base({ gaps: 1, places: [list()] })).split('\n')
+  t('DS-2056 AC1 the places line is the last opening line, and closes only at its end', `${lines.at(-1).startsWith('<!-- desk-review:places v=1 gaps=1 items=[')} ${lines.at(-1).indexOf('-->') === lines.at(-1).length - 3}`, 'true true')
+  t('DS-2056 AC1 the pass reads the search and every place back', JSON.stringify(reviewPlaces(lines.join('\r\n'))), JSON.stringify([list()]))
+  t('DS-2056 AC4 every other line is as without it', lines.slice(0, -1).join('\n'), render(base({ gaps: 1 })))
+  t('DS-2056 AC7 no list, or an empty one, prints no line', render(base({ gaps: 1, places: [] })), render(base({ gaps: 1 })))
+  want('DS-2056 refuses a list with no search', base({ gaps: 1, places: [list({ search: '' })] }), 'search is the search that found them')
+  want('DS-2056 refuses a list with no place', base({ gaps: 1, places: [list({ places: [] })] }), 'places lists each place found')
+  want('DS-2056 refuses a place over two lines', base({ gaps: 1, places: [list({ places: ['src/a.mjs:4\nsrc/b.mjs:9'] })] }), 'places lists each place found')
+  want('DS-2056 refuses a criterion listed twice', base({ gaps: 1, places: [list(), list()] }), 'places of AC2 are listed twice')
+  want('DS-2056 refuses a list naming no criterion', base({ gaps: 1, places: [list({ gap: ' ' })] }), "places[0].gap names the gap's criterion")
+}
+
 t('DS-570 CLI --post-merge with none prints nothing', `${noPm.status} ${JSON.stringify(noPm.stdout)}`, '0 ""')
 
 // ---- DS-596: a requirement gap's results file through the CLI, then as the pass reads the posted
@@ -758,6 +773,50 @@ t('DS-1217 whole falls back to the merge base', rangeRule.includes('`since` is t
   const pass = (e) => settledCriteria(`## Decisions\n* ${e}\n`)
   t('issue-1694 the pass and the review read every entry alike', entries.filter((e) => JSON.stringify(review(e)) !== JSON.stringify(pass(e))).join(' / '), '')
   t('issue-1694 and they settle what the rule says', JSON.stringify(entries.map(pass)), JSON.stringify([['AC3'], ['AC3', 'DOD2'], [], [], [], [], [], ['DOD1'], ['DOD4']]))
+}
+
+// ---- DS-2064: the simplicity and tests reviewers on Sonnet, one round in five on both models
+{
+  const on = (role, model, status = 'ran') => ({ ...seat(role, 'claude', status), model })
+  const both = (o = {}) => base({ light: { seats: ['tests'], both: true }, seats: [seat('correctness'), seat('codex', 'codex'), on('tests-opus', 'opus'), on('tests-sonnet', 'sonnet')], ...o })
+  const o1 = f({ id: 'O1', seat: 'tests-opus', title: 'the guard is never run' })
+  const s1 = f({ id: 'S1', seat: 'tests-sonnet' })
+  const misses = (r) => tally(r).light.misses.map((m) => `${m.role} ${m.id} ${m.severity}`).join(', ') || 'none'
+
+  const single = (model) => base({ light: { seats: ['simplicity'], both: false }, seats: [seat('correctness'), seat('codex', 'codex'), on('simplicity', model)] })
+  t('DS-2064 AC1 a reviewer moved to Sonnet records its model', tally(single('sonnet')).finderSeats.find((s) => s.role === 'simplicity').model, 'sonnet')
+  t('DS-2064 AC1 one whose recorded model is not Sonnet is refused', refused(single('opus')), 'seat simplicity runs on sonnet this round, so its model is "sonnet" ("opus")')
+  t('DS-2064 AC2 no other reviewer can be named as moved', /light\.seats lists the reviewers that moved, of simplicity, tests/.test(refused(base({ light: { seats: ['correctness'], both: false } }))), true)
+
+  t('DS-2064 AC4 a round with both runs and nothing found is clean', reads(both()), true)
+  t('DS-2064 AC4 confirmed findings from both runs count', marker(both({ findings: [o1, { ...s1, where: 'src/b.ts:4' }] })).includes(' p1=2 '), true)
+  t('DS-2064 AC4 one both raised, marked a duplicate, counts once', marker(both({ findings: [o1, { ...s1, result: 'DUPLICATE', duplicate_of: 'O1' }] })).includes(' p1=1 '), true)
+  t('DS-2064 AC4 a run no light names is refused', /so light is required/.test(refused(both({ light: undefined }))), true)
+  t('DS-2064 AC4 and so is one seat standing for both runs', /seat tests is not a run light names/.test(refused(both({ seats: [seat('correctness'), on('tests', 'sonnet')] }))), true)
+
+  for (const run of ['tests-opus', 'tests-sonnet']) {
+    const dead = both({ seats: both().seats.map((s) => (s.role === run ? { ...s, status: 'died' } : s)) })
+    const gone = both({ seats: both().seats.filter((s) => s.role !== run) })
+    t(`DS-2064 AC5 ${run} died: partial, never clean`, [marker(dead).includes(' partial=1 '), reads(dead)].join(), 'true,false')
+    t(`DS-2064 AC5 ${run} never ran: partial, and the heading names it`, [marker(gone).includes(' partial=1 '), heading(gone).includes(`${run} (did not run) seat died`)].join(), 'true,true')
+  }
+
+  t('DS-2064 AC6 a P1 only the Opus run confirms blocks, and is a miss', [marker(both({ findings: [o1] })).includes(' p1=1 '), reads(both({ findings: [o1] })), misses(both({ findings: [o1] }))].join(), 'true,false,tests O1 P1')
+  t('DS-2064 AC6 one correctness raised too is still a miss of the Sonnet run', misses(both({ findings: [f(), { ...o1, result: 'DUPLICATE', duplicate_of: 'F1' }] })), 'tests O1 P1')
+  t('DS-2064 AC6 one the Sonnet run raised at P2 alone is a miss, since a P2 can be carried', misses(both({ findings: [o1, { ...s1, severity: 'P2' }] })), 'tests O1 P1')
+  t('DS-2064 AC6 no miss: a duplicate, the same line, a P2, a rejected finding, or one Sonnet alone found',
+    [[o1, { ...s1, result: 'DUPLICATE', duplicate_of: 'O1' }], [o1, s1], [{ ...o1, severity: 'P2' }], [{ ...o1, result: 'REJECTED' }], [s1]].map((findings) => misses(both({ findings }))).join(), 'none,none,none,none,none')
+  t('DS-2064 AC5 a Sonnet run that died missed nothing', misses(both({ findings: [o1], seats: both().seats.map((s) => (s.role === 'tests-sonnet' ? { ...s, status: 'died' } : s)) })), 'none')
+
+  const dir = scratch('verdict-light-')
+  const file = join(dir, 'desk-review-results-abc-1.json')
+  writeFileSync(file, JSON.stringify(both({ findings: [o1] })))
+  const line = JSON.parse(spawnSync('node', [SCRIPT, '--findings', file, '--reviewer', 'self'], { encoding: 'utf8' }).stdout.replace('AUTOPILOT_FINDINGS: ', ''))
+  t('DS-2064 AC6 the findings line records the miss', JSON.stringify(line.light), JSON.stringify({ seats: ['tests'], both: true, misses: [{ id: 'O1', role: 'tests', severity: 'P1', where: 'src/a.ts:12', title: 'the guard is never run' }] }))
+
+  // A comparison round names reviewers, so a reviewer's two runs are the one it names.
+  const compared = both({ round: 2, since: 'f'.repeat(40), comparison: { kept: ['correctness', 'codex'], left_out: ['tests'] }, findings: [o1] })
+  t('DS-2064 a comparison round reads both runs as the one reviewer', JSON.stringify(tally(compared).comparison), JSON.stringify({ left_out: ['tests'], misses: [{ id: 'O1', seats: ['tests'], severity: 'P1', where: 'src/a.ts:12', title: 'the guard is never run' }], incomplete: [] }))
 }
 
 console.log(fails ? `${fails} failed` : 'all verdict checks passed')

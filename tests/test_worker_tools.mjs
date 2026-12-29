@@ -194,20 +194,11 @@ const finderCall = (log) => {
   return null;
 };
 
-// AC1: the worker's own claude -p call, in a dry run.
-let r = spawnWorker(SID, 'run', { AUTOPILOT_DRY_RUN: '1' });
-let a = argv('run', 0);
-t('AC1 dry-run spawn launches the worker', r.status === 0 && !!a && a.includes('-p') && a.includes('--append-system-prompt'), true);
+// Each launch is a whole spawn-worker.sh run, so one serves every check that reads it alike.
 const plainPrompt = (c) => !!c && JSON.parse(c[c.indexOf('--settings') + 1]).env?.CLAUDE_CODE_DISABLE_FILE_MENTIONS === '1';
-t('an @path in the worker\'s prompt stays text', plainPrompt(a), true);
-t('AC1 the worker is launched with --tools <worker list>', toolsOf(a), LIST);
-t('the worker is named <repo>-ticket-<KEY>', a && a[a.indexOf('--name') + 1], 'widgets-ticket-fix-thing');
-t('AC1 its --tools excludes Workflow', (toolsOf(a) || '').split(',').includes('Workflow'), false);
-t('DS-887 AC5 the spawned worker is offered neither SendMessage nor ListAgents',
-  (toolsOf(a) || 'unset').split(',').filter((x) => ['SendMessage', 'ListAgents'].includes(x)), []);
 
 // AC3: the preflight offers the same list; the finder model check offers none.
-r = spawnWorker('preflight', 'pre', { AUTOPILOT_PREFLIGHT: '1', AUTOPILOT_FINDER_MODEL: 'opus' });
+let r = spawnWorker('preflight', 'pre', { AUTOPILOT_PREFLIGHT: '1', AUTOPILOT_FINDER_MODEL: 'opus' });
 const pre = argv('pre', 0);
 t('AC3 the preflight runs', !!pre && pre.includes('-p') && pre.includes('--settings'), true);
 t('and in the preflight\'s', plainPrompt(pre), true);
@@ -216,7 +207,7 @@ t('the finder model check is offered no tool', toolsOf(finderCall('pre')), '');
 
 // AC6: the off switch gives every call Claude Code's default list.
 r = spawnWorker(SID, 'off', { AUTOPILOT_DRY_RUN: '1', AUTOPILOT_DEFAULT_TOOLS: '1' });
-a = argv('off', 0);
+let a = argv('off', 0);
 t('AC6 off switch: the worker still launches', !!a && a.includes('-p'), true);
 t('AC6 off switch: no --tools, so the default list', toolsOf(a), undefined);
 r = spawnWorker('preflight', 'preoff', { AUTOPILOT_PREFLIGHT: '1', AUTOPILOT_FINDER_MODEL: 'opus', AUTOPILOT_DEFAULT_TOOLS: '1' });
@@ -241,6 +232,16 @@ const two = launch('fix-two', 'two');
 t('briefing: both dry-run spawns launch a worker', [one.status, two.status, !!one.prompt, !!two.prompt], [0, 0, true, true]);
 if (one.status) console.log(one.stderr);
 
+// AC1: the worker's own claude -p call.
+a = one.argv;
+t('AC1 dry-run spawn launches the worker', one.status === 0 && a.includes('-p') && a.includes('--append-system-prompt'), true);
+t('an @path in the worker\'s prompt stays text', plainPrompt(a), true);
+t('AC1 the worker is launched with --tools <worker list>', toolsOf(a), LIST);
+t('the worker is named <repo>-ticket-<KEY>', a[a.indexOf('--name') + 1], 'widgets-ticket-fix-one');
+t('AC1 its --tools excludes Workflow', (toolsOf(a) || '').split(',').includes('Workflow'), false);
+t('DS-887 AC5 the spawned worker is offered neither SendMessage nor ListAgents',
+  (toolsOf(a) || 'unset').split(',').filter((x) => ['SendMessage', 'ListAgents'].includes(x)), []);
+
 t('briefing AC1 both workers carry the same appended system prompt', one.system === two.system && one.system.length > 0, true);
 t('briefing AC1 and it names neither ticket', [one.system, two.system].some((s) => /fix-one|fix-two/.test(s)), false);
 t('briefing AC2 each includes --exclude-dynamic-system-prompt-sections',
@@ -251,18 +252,7 @@ t('briefing AC3 its binding answer included', one.prompt.includes('For fix-one: 
 t('briefing AC3 and each worker gets only its own', two.prompt.includes('For fix-two: use makeFixture') && !two.prompt.includes('fix-one'), true);
 t('briefing AC3 the system prompt holds no briefing', one.system.includes('Briefing for this ticket'), false);
 
-const later = launch('fix-one', 'later', { AUTOPILOT_START_STAGE: '4b' });
-t('briefing AC4 a later-stage worker starts at its stage', later.prompt.includes('This session starts at Stage 4b'), true);
-t('briefing AC4 and is pointed at the briefing in its first message', later.prompt.includes('the briefing below in this message is what it left for you'), true);
-t('briefing AC4 not at its system prompt', /briefing in your system prompt/.test(later.prompt), false);
-t('briefing AC4 which follows', later.prompt.includes('# Briefing for this ticket') && !later.system.includes('Briefing for this ticket'), true);
-t('briefing AC4 the same system prompt as a Stage 0 worker', later.system === one.system, true);
-
 const RESUME = 'Your previous run of this session was killed before it finished. Carry on.';
-const resumed = launch('fix-one', 'resumed', { AUTOPILOT_RESUME: RESUME });
-t('briefing AC5 a resumed worker resumes its session', resumed.argv.includes('--resume'), true);
-t('briefing AC5 and is not handed a second copy of the briefing', [resumed.prompt, resumed.system].some((s) => s.includes('Briefing for this ticket')), false);
-t('briefing AC5 its prompt is the resume text', resumed.prompt, RESUME);
 
 // The memory lever (config §3b Phase 0 levers): on, the memory folder is not added and the first
 // message carries the index's digest, its size logged; off, the folder is added and there is no digest.
@@ -287,8 +277,6 @@ t('memory AC2 the digest size is logged', digestLines().map((l) => JSON.parse(l)
 t('memory the system prompt is unchanged', memOn.system === one.system, true);
 const memResumed = launch('fix-one', 'memresumed', { DESK_CONFIG: leverCfg, AUTOPILOT_RESUME: RESUME });
 t('memory a resumed worker gets no second digest', [memResumed.prompt, digestLines().length], [RESUME, 1]);
-const memOff = launch('fix-two', 'memoff');
-t('memory AC5 lever off: the worker is given the memory folder, with no digest', [memOff.status, addsMem(memOff), memOff.prompt.includes('# Memory digest')], [0, true, false]);
 
 // A named batch's worker is given the repo's design snapshots folder; a standing batch's is not.
 const BATCH = join(T, 'state', 'batches', 'b1');
@@ -298,6 +286,7 @@ mkdirSync(BATCH, { recursive: true });
 const addsDesigns = (w) => w.argv.some((x, i) => x === DESIGNS && w.argv[i - 1] === '--add-dir');
 const inBatch = launch('fix-one', 'designsbatch', { DESK_STATE: BATCH, DESK_AUTOPILOT_STATE: BATCH });
 const standing = launch('fix-two', 'designsstanding');
+t('memory AC5 lever off: the worker is given the memory folder, with no digest', [standing.status, addsMem(standing), standing.prompt.includes('# Memory digest')], [0, true, false]);
 t('designs a named batch\'s worker is given the repo\'s designs folder, a standing batch\'s is not',
   [inBatch.status, addsDesigns(inBatch), standing.status, addsDesigns(standing)], [0, true, 0, false]);
 rmSync(join(T, 'state', 'batches'), { recursive: true, force: true });
@@ -322,14 +311,24 @@ const startsOf = (key) => { const f = join(T, 'state', 'logs', `${key}.log`); re
 const row = '0=low 4b=high 7=xhigh task=max resume=low';
 const on = { DESK_CONFIG: effortCfg(row) };
 t('effort AC1 a Stage 0 session runs at the effort named', flagOf(launch('eff-a', 'e0', on)), 'low');
-t('effort AC1 a later start runs at its own', flagOf(launch('eff-a', 'e4b', { ...on, AUTOPILOT_START_STAGE: '4b' })), 'high');
+const later = launch('eff-a', 'e4b', { ...on, AUTOPILOT_START_STAGE: '4b' });
+t('effort AC1 a later start runs at its own', flagOf(later), 'high');
+t('briefing AC4 a later-stage worker starts at its stage', later.prompt.includes('This session starts at Stage 4b'), true);
+t('briefing AC4 and is pointed at the briefing in its first message', later.prompt.includes('the briefing below in this message is what it left for you'), true);
+t('briefing AC4 not at its system prompt', /briefing in your system prompt/.test(later.prompt), false);
+t('briefing AC4 which follows', later.prompt.includes('# Briefing for this ticket') && !later.system.includes('Briefing for this ticket'), true);
+t('briefing AC4 the same system prompt as a Stage 0 worker', later.system === one.system, true);
 t('effort AC2 a start the row does not name runs at medium, passed', flagOf(launch('eff-a', 'e5', { ...on, AUTOPILOT_START_STAGE: '5' })), 'medium');
 t('effort AC2 with no row every start runs at medium', flagOf(launch('eff-a', 'enorow', { DESK_CONFIG: effortCfg('') })), 'medium');
 t('effort AC6 a task session runs at task', flagOf(launch('eff-a', 'etask', { ...on, AUTOPILOT_TASK: TASK })), 'max');
 t('effort AC6 a resume wins over a task, as its prompt does', flagOf(launch('eff-a', 'eres', { ...on, AUTOPILOT_RESUME: RESUME, AUTOPILOT_TASK: TASK })), 'low');
 const noTask = { DESK_CONFIG: effortCfg('0=low') };
-t('effort AC6 task and resume unnamed run at medium, passed',
-  [flagOf(launch('eff-a', 'etask2', { ...noTask, AUTOPILOT_TASK: TASK })), flagOf(launch('eff-a', 'eres2', { ...noTask, AUTOPILOT_RESUME: RESUME }))], ['medium', 'medium']);
+const task = launch('eff-a', 'etask2', { ...noTask, AUTOPILOT_TASK: TASK });
+const resumed = launch('eff-a', 'eres2', { ...noTask, AUTOPILOT_RESUME: RESUME });
+t('effort AC6 task and resume unnamed run at medium, passed', [flagOf(task), flagOf(resumed)], ['medium', 'medium']);
+t('briefing AC5 a resumed worker resumes its session', resumed.argv.includes('--resume'), true);
+t('briefing AC5 and is not handed a second copy of the briefing', [resumed.prompt, resumed.system].some((s) => s.includes('Briefing for this ticket')), false);
+t('briefing AC5 its prompt is the resume text', resumed.prompt, RESUME);
 t('effort AC3 the log records each start, model and effort', startsOf('eff-a').slice(0, 2).map((s) => `${s.stage} ${s.model} ${s.effort}`), ['0 opus low', '4b opus high']);
 t('effort AC3 a task and a resume are recorded as those starts', startsOf('eff-a').map((s) => s.stage), ['0', '4b', '5', '0', 'task', 'resume', 'task', 'resume']);
 

@@ -10,7 +10,9 @@
 //   GET /api/decisions?of=routing          what the shadow router would have chosen for each new build, newest first, with
 //                                          what its session `ran` on
 //   GET /api/decisions?of=stages           the same for every stage ahead of each ticket a pass judged (stageDecisions);
-//                                          `observer` on both is whether it is recording now (recording)
+//                                          `observer` on both is whether it is recording now (recording), and `silent` each
+//                                          repo it is on for and has recorded nothing of for a day while workers started,
+//                                          with the last error (model-router-observer-run.mjs silentRepos)
 //   GET /api/performance?month=&activity=&host=&repo=&size=&harness=&effort=   what the owner's attempts came to, a route an item
 //   GET /api/policy                        the shadow router's candidates, in its order, and its rules
 //   GET /api/sources                       where all of it comes from: each source's last good reading and what is wrong with it
@@ -575,11 +577,12 @@ function stageDecisions(repos, usage, { auditLines, activityLines }, ran) {
 
 async function decisions(cw, usage, of, now) {
   const { activityLines, auditLines, inWindow, observeSettings } = await import('./model-router-observe.mjs');
+  const { silentRepos } = await import('./model-router-observer-run.mjs');
   const observer = recording(observeSettings(usage), now, inWindow);
-  if (!cw.body) return { items: [], more: { observer }, from: { rev: null, asOf: null, state: cw.state, stale: true } };
-  const repos = reposOf(cw), ran = await executions(repos);
+  if (!cw.body) return { items: [], more: { observer, silent: [] }, from: { rev: null, asOf: null, state: cw.state, stale: true } };
+  const repos = reposOf(cw), ran = await executions(repos), silent = silentRepos(repos, { dir: usage, now });
   const items = of === 'stages' ? stageDecisions(repos, usage, { auditLines, activityLines }, ran) : startDecisions(repos, usage, auditLines, ran);
-  return { items, more: { observer }, from: { rev: hash(items), asOf: newest(items.map((i) => i.at)), state: 'current', stale: false } };
+  return { items, more: { observer, silent }, from: { rev: hash(items), asOf: newest(items.map((i) => i.at)), state: 'current', stale: false } };
 }
 
 // What the attempts at the owner's tickets came to in one month (route-performance.mjs): those every filter keeps

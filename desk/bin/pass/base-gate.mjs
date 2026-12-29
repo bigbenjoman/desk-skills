@@ -40,7 +40,7 @@
 import { cutText } from '../cut-text.mjs';
 import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
 import { repairWaitLine } from '../queue-states.mjs';
-import { spellRepairs, stampRepairs, spellLine, spellWords, recordSpell, spellsPath } from '../base-red-spells.mjs';
+import { spellRepairs, stampRepairs, stampHolds, stampPauses, spellLine, spellWords, recordSpell, spellsPath } from '../base-red-spells.mjs';
 export { recordSpell, spellGreenAfter, spellsPath } from '../base-red-spells.mjs';
 import { evaluateGate, latestPerCheck } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
@@ -241,7 +241,7 @@ function* gate(s) {
 // ---- the red base ----------------------------------------------------------
 // A red base (base-red.mjs: the merge driver's record of its base failing a §4 Required check) is a
 // condition of the batch, kept as the queue's `base_red` { branch, check, since, deadline, merges,
-// repair?, escalated?, repair_wait? } for as long as the spell lasts, and not copied onto the PRs it holds: its line names them,
+// repair?, escalated?, repair_wait?, waits_on?, repairs_seen?, holds?, pauses? } for as long as the spell lasts, and not copied onto the PRs it holds: its line names them,
 // and each keeps only its own hold, the checks red at its merge base (fix-tries.mjs againstBase). Its one line is
 // said on the pass that first records the spell, and again only when the repair it is on changes; past its deadline it is escalated once
 // (pass/deadlines.mjs baseRedWait). It is cleared once the driver reads the base green, and left as it
@@ -256,12 +256,17 @@ function* gate(s) {
 //   liveRepair whether a live repair holds the spell (pass.mjs baseRedLive), which sets its deadline
 //   repairStart the live red's repair still waiting to start after the spawn loop, { key, since, why,
 //              every_ms }, or null (pass.mjs REPAIR_WAIT)
+//   waitsOn    the other desk's open PR its repair waits on (repair-yield.mjs yieldRepair), or null: kept as
+//              `waits_on` { pr, url, branch, author, since }, which desk-q shows on the red base's line
 //   repairWait the WAITING ON YOU line for a repair that needs the person (it could not be admitted or
 //              dropped, or it merged with the base still red), or null
 //   capAsks    [{ key, id }]: each needs-you ask a capped red put there, with the live repair row marked with
 //              it (cap_asked), or key null where none is (capAsksOf)
 //   repairRows the batch's repair rows for this base, archived ones included: their spawn, PR and merge
 //              times are kept on the record as `repairs_seen` (base-red-spells.mjs stampRepairs)
+//   hold       what holds its repair from starting or its PR from merging now (repair-holds.mjs
+//              repairHold), or null: kept on the record as `holds` (stampHolds)
+//   pause      the usage limit its repair waits at now, { since, until }, or null: kept as `pauses` (stampPauses)
 //   greenRead  the latest green the spells log holds for the branch since the driver's red `since`
 //              (base-red-spells.mjs spellGreenAfter), or null: a new record's spell starts there, as
 //              `spell_from`, since a pass read that green and the driver did not
@@ -278,11 +283,18 @@ function* gate(s) {
 // before the record is cleared, so a drop that fails can keep it (pass.mjs) and be tried again.
 export function decideBaseRed(s) {
   const was = s.recorded ?? null;
+  // The recorded spell as it ends: its repairs as this pass reads them (`until`, spellRepairs), its last
+  // hold over by now, and a pause ended or still on.
+  const ending = (until = null) => {
+    const since = was.spell_from ?? was.since;
+    return { ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since, key: was.repair?.split(' ')[0], until }), s.at),
+      holds: stampHolds(was.holds, null, s.at), pauses: stampPauses(was.pauses, s.pause ?? null, { at: s.at, since }) };
+  };
   if (!s.red) {
     if (!s.known || s.dry) return [];
     const drops = (s.capAsks ?? []).filter((a) => a.key || was).map((a) => ({ type: 'drop-cap-ask', key: a.key, id: a.id }));
     // The spell's phase times, with its repairs as this pass reads them, go to the spells log first.
-    const line = was ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.spell_from ?? was.since, key: was.repair?.split(' ')[0] }), s.at) }, s.at) : null;
+    const line = was ? spellLine(ending(), s.at) : null;
     return [...drops, ...(line ? [{ type: 'spell', line, words: spellWords(line) }] : []), ...(was ? [setBatch('base_red=null')] : [])];
   }
   const acts = [];
@@ -309,13 +321,16 @@ export function decideBaseRed(s) {
   const deadline = new Date(Date.parse(s.red.since) + (s.liveRepair ? BASE_RED_REPAIR_MS : BASE_RED_MS)).toISOString();
   // The live red's repair waiting to start, and why (pass.mjs REPAIR_WAIT), kept as `repair_wait` for
   // desk-q and needs-you, which draw a red line once it has waited past the pass interval.
-  const { repair_wait: _rw, ...prior } = was ?? {};
-  const wait = s.repairStart ? { repair_wait: s.repairStart } : {};
+  const { repair_wait: _rw, waits_on: _wo, ...prior } = was ?? {};
+  const on = s.waitsOn;
+  const wait = { ...(s.repairStart ? { repair_wait: s.repairStart } : {}), ...(on ? { waits_on: { pr: on.pr, url: on.url, branch: on.branch, author: on.author, since: on.since } } : {}) };
   // Its repairs' spawn, PR and merge times (base-red-spells.mjs), kept for the spell's line once it ends.
   // A red the driver has read since before a green only a pass read began at that green (`spell_from`).
   const from = same ? prior.spell_from : greenRead ?? undefined;
   const seen = stampRepairs(same ? prior.repairs_seen : null, spellRepairs(s.repairRows, { since: from ?? s.red.since, key: s.repair?.split(' ')[0] }), s.at);
-  const phases = Object.keys(seen).length ? { repairs_seen: seen } : {};
+  const holds = stampHolds(same ? prior.holds : null, s.hold ?? null, s.at);
+  const pauses = stampPauses(same ? prior.pauses : null, s.pause ?? null, { at: s.at, since: from ?? s.red.since });
+  const phases = { ...(Object.keys(seen).length ? { repairs_seen: seen } : {}), ...(holds.length ? { holds } : {}), ...(pauses.length ? { pauses } : {}) };
   const kept = same ? { ...prior, ...live, ...mark, deadline, ...wait, ...phases }
     : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, ...(from ? { spell_from: from } : {}), deadline, merges: live.merges, ...mark, ...wait, ...phases };
   const { escalated: _e, ...unescalated } = kept;
@@ -336,7 +351,7 @@ export function decideBaseRed(s) {
   // held through a green only a pass read ends at that green, which a pass did read: no `green_by`.
   const end = passGreen ? greenRead : s.red.since;
   const ended = !same && !s.dry && was?.since
-    ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.spell_from ?? was.since, key: was.repair?.split(' ')[0], until: end }), s.at) }, end) : null;
+    ? spellLine(ending(end), end) : null;
   if (ended) { const line = passGreen ? ended : { ...ended, green_by: 'next red' }; acts.unshift({ type: 'spell', line, words: spellWords(line) }); }
   return acts;
 }

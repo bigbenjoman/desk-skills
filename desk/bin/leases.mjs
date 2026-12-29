@@ -20,6 +20,7 @@
 //                               lock-durable-requests on, a resumable place: keep (its owner left, and it
 //                               stays), resume (its resume took it back), offer, wake, miss, decline,
 //                               requeue and idle (the handoff of a freed slot to its resume, below)
+//   <dir>/lock-waits/         the test lock's waits, by day, kept past the log's rotation (lock-waits.mjs)
 //
 // <dir> is DESK_LEASE_DIR, else ~/.desk-autopilot/machine. A lease's owner is a pid and that process's
 // start time, read just before the store lock is waited for (readProcs), so a lease whose owner has
@@ -66,6 +67,7 @@ import {
   unlock,
   writeJsonAtomic,
 } from './dir-lock.mjs';
+import { keepWaits, keptWaits } from './lock-waits.mjs';
 import {
   DEFAULT_LEASE_MODE,
   LEASE_KINDS,
@@ -170,6 +172,8 @@ export function logText(dir = leaseDir()) {
   for (const f of [rotatedLogFile(dir), logFile(dir)]) try { text += readFileSync(f, 'utf8'); } catch { /* none */ }
   return text;
 }
+// The test lock's waits in the log and in the days kept past its rotation (lock-waits.mjs keptWaits).
+export const waitLog = (dir = leaseDir()) => keptWaits(dir, [logFile(dir), rotatedLogFile(dir)]);
 
 export const whole = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) > 0 ? Number(v) : null);
 // The heavy and light slot pools, each { floor, ceiling, current }, as admit-ledger.mjs poolRows gives
@@ -463,12 +467,14 @@ const appendLog = (dir, entries, hold, { rotate = true } = {}) => {
 };
 // Rotates the log once it has reached `cap` bytes, under the store lock: its trial start, and the
 // clashes of the rotated file it replaces that a reader still counts (since the trial began, or within
-// CLASH_DAYS), are written to logStartFile first, so a rotation cut short loses nothing readLog reads.
+// CLASH_DAYS), are written to logStartFile first, so a rotation cut short loses nothing readLog reads. The
+// test lock's waits are kept before that (lock-waits.mjs), and where they cannot be, it does not rotate.
 // -> whether it rotated.
 export function rotateLog(dir = leaseDir(), cap = LOG_ROTATE_BYTES, now = Date.now()) {
   let size;
   try { size = statSync(logFile(dir)).size; } catch { return false; }
   if (size < cap) return false;
+  keepWaits(dir, [rotatedLogFile(dir), logFile(dir)], now);
   const log = readLog({ dir });
   const since = Math.min(trialOf(log)?.start ?? Infinity, now - CLASH_DAYS * 86_400_000);
   // `merged`: the rotated log whose clashes these are, so a reader before the rename counts them once.

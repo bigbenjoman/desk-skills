@@ -160,6 +160,14 @@ is still going, was cancelled or cannot be read is waited on: the RED BASE line 
 failure stands, and the repair is admitted, where the head tested nothing: the check was skipped, its
 pass ran no work, or 30 minutes after desk first read that head it has no result and no run going.
 
+**One repair for each red, whichever desk opened it.** An open PR from any account, on a repair branch
+of the same base, whose head holds the red commit or whose body names it, holds this batch's repair
+back: none is admitted, and one waiting or running is parked on that PR, its worker stopped with its
+session kept and its slot freed. desk-q's red-base line names the PR (`base_red.waits_on`). The repair
+goes on by itself once that PR closes unmerged, or once the base fails again on a run that includes its
+merge; a base that goes green after the merge closes it. Where both desks have a PR open, the
+higher-numbered one yields.
+
 ### Dependencies from Jira links
 
 `triage.sh` records each ticket's "is blocked by" (Blocks) links and size from Jira, and
@@ -311,6 +319,17 @@ never counts it as needing the person. A park, `queue.mjs park`, would put every
 list. Holding it again replaces the condition and reason. To let it start, `queue.mjs set <TICKET>
 state=triaged park=null held_until=null held_reason=null`: a ticket left triaged with its condition is
 held on it again, as one is once a blocker hold that took it over (a blocker link) is released.
+
+**A PR the person put back to draft can be held until another PR merges.** The same command on its
+ticket, `queue.mjs hold <TICKET> --until "<owner/name>#<n> merged" --reason "<why>"`, takes a PR of this
+repo or another configured one (`desk/bin/draft-hold.mjs`). It then leaves needs-you, desk-q shows it
+waiting on that PR, and each pass reads that PR. Once it merges, the held one goes on as any draft does
+(its checks, its review, then out of draft) where §3 `standing-undraft` is `yes`; at any other setting,
+and where that PR closes without merging, it comes back to the person saying the hold is over. A PR that
+cannot be read keeps it held, and the pass and desk-q say why. Only the person records this hold, never
+a worker or the orchestrator on its own: where the held PR's body says not to merge before a PR it
+names, needs-you recommends the hold with the command. Undrafting the PR ends the hold, and so does
+`queue.mjs set <TICKET> draft_hold=null`, which puts it back on their list.
 
 **With no condition desk can read, hold it for capacity.** `queue.mjs hold <TICKET> --for "<why, and
 until when>" [--by <who>]` holds a queued or triaged ticket back to free capacity for other work. No

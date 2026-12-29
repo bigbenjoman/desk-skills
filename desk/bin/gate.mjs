@@ -90,6 +90,7 @@
 //   failureMessage(repo, jobId) -> the first of them; undefined when they cannot be read
 //   approvalFiles(line)      an error line asking for an approval for protected files -> { files, more }, or null
 //   staleVerdict(line)       an error line saying the review verdict is missing, stale or in a form it cannot read
+//   uncleanVerdict(line)     an error line saying the review verdict there is not clean, counting nothing countedIn reads
 //   countedIn(line)          the findings and gaps an error line counts as open -> { findings, gaps, p0?, p1?, p2? }, or null
 //   reviewFrom(line)         the account an error line says a review is missing from, or null
 //   skippedOnly(checks)      every check finished, at least one was skipped, and the rest passed
@@ -167,7 +168,7 @@ import { cutText } from './cut-text.mjs';
 import { openCache } from './read-cache.mjs';
 import { sleepSync } from './dir-lock.mjs';
 import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
-import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON, designDirOf } from './config-schema.mjs';
+import { gateListsOf, parseFlaky,parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON, designDirOf } from './config-schema.mjs';
 import { REGISTRY, holdCheckIds } from './host-actions.mjs';
 import { ghTime } from './gh-time.mjs';
 import { lowered, selfHosted } from './offline-runners.mjs';
@@ -1117,8 +1118,8 @@ export async function readKeyedFiles({ repo, base, head, files, holds, run }) {
 // ---- CLI -------------------------------------------------------------------------------------
 async function loadConfigLists() {
   const E = await import('./desk-env.mjs');
-  const list = (id) => { const v = E.configValues(id); return v && !E.isNone(v) ? v : []; };
-  return { E, required: list('required-checks'), advisory: list('advisory-checks'), extra: list('merge-extra-checks'), holds: parseHolds(E.configValues('merge-holds')) };
+  const extra = E.configValues('merge-extra-checks');
+  return { E, ...gateListsOf({ required: E.configValues('required-checks'), advisory: E.configValues('advisory-checks') }), extra: extra && !E.isNone(extra) ? extra : [], holds: parseHolds(E.configValues('merge-holds')) };
 }
 // §0 Default branch, `main` where it is unset.
 function defaultOf(E) {
@@ -1237,6 +1238,9 @@ export const staleVerdict = (line) => {
     && /\bno\b[^.]*\bverdict\b|\bnot (?:at )?the head\b|\bstale\b|\bold(?:-|\s+)format\b|\bolder (?:head|commit)\b|\boutdated\b|\blegacy\b|\b(?:cannot|could not|can't|does not|doesn't) (?:be )?(?:parse|read)|\bunparse|\bunrecogni[sz]/i.test(s);
   return verdict || /\bno (?:[\w.-]+ ){0,2}review (?:from \S+ )?(?:at|for|on) |\breview\b[^.]*\bnot (?:at |for )?the head\b/i.test(s);
 };
+// An error line saying the review verdict at the head is there and not clean, in no count countedIn reads
+// (`The desk-review verdict at <sha> is not clean: p2=1.`). Never one asking an approval.
+export const uncleanVerdict = (line) => /\b(?:verdict|review)\b.*\bnot clean\b/i.test(String(line ?? '')) && !/approv/i.test(line);
 // What an error line counts as left open by the review at the head (`1 outstanding finding(s) at <sha>
 // (P0=0 P1=0 P2=1).`, `2 open requirement gap(s)`): { findings, gaps, p0?, p1?, p2? }, the severities where
 // it gives them. null where it counts none, or asks an approval, which is a person's whatever it counts.

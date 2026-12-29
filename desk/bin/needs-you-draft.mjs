@@ -4,11 +4,33 @@
 // off-head verdict, needs-you reads the review again, as the pass does: at the head and not clean, the item
 // names what it found and offers a worker to fix it, never another review; still off the head, it names
 // both commits.
-import { repoConfigValue, repoVerdictLogins } from './desk-env.mjs';
+import { onUnlessOff } from './config-schema.mjs';
+import { repoConfigValue, repoConfigValues, repoDirs, repoGateReviewers, repoPermission, repoVerdictLogins } from './desk-env.mjs';
 import { ghRepoOf } from './desk-q-model.mjs';
-import { UNFETCHED, relistFix, relistedAt, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { draftHoldNow, holdCmd, overWords, refOf } from './draft-hold.mjs';
+import { UNFETCHED, acceptedGaps, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { gapPlacesAt, gateRows, ticketCarryIn } from './gap-places.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { DESK_REVIEW_CLEAN, parseVerdict, verdictAtHead } from './undraft.mjs';
+
+// The item of a PR the person put back to draft (draft-hold.mjs heldDraft) in GitHub repo `repo`. One held
+// until another PR merges is listed only once that hold is over, and says how it ended. With none, one
+// whose body says not to merge before a PR (its undraft record's `first`) recommends that hold; only the
+// person records it.
+export function heldItem(t, repo) {
+  const n = t.result.pr, d = draftHoldNow(t), first = d ? null : t.undraft.first;
+  const ready = `gh pr ready ${n} --repo ${repo}`;
+  const undraft = 'undraft runs gh pr ready for you, then reads the PR on GitHub there and then: out of draft, it is released and the merge driver takes it on; still a draft, it stays on your list with that note';
+  const rest = [['done', null, 'if you undrafted it yourself, done reads it on GitHub there and then: out of draft, it is released; still a draft, it stays on your list with that note'], ['not-now']];
+  if (first) {
+    return { kind: 'held', need: `you put PR #${n} back to draft, so nothing undrafts or merges it, and its body says not to merge it before ${first}: hold it until that merges (${holdCmd(t.key, first)}, run in ${repo}'s checkout), or undraft it to release it now (${ready})`,
+      actions: [['hold', `its body says not to merge it before ${first}: hold records that for you, the PR leaves your list, and each pass reads ${first} until it merges or closes`], ['undraft', null, undraft], ...rest] };
+  }
+  const why = !d?.over ? `you put PR #${n} back to draft, so nothing undrafts or merges it`
+    : `your hold on PR #${n} until ${refOf(d.hold)} merged is over: ${overWords(d)}${d.over === 'MERGED' ? ', and config §3 standing-undraft is not yes, so desk leaves the undraft to you' : ', so nothing else releases it'}`;
+  return { kind: 'held', need: `${why}: undraft it to release it (${ready})`,
+    actions: [['undraft', `you put it back to draft, so desk undrafts it only on your word: ${undraft}`], ...rest] };
+}
 
 // A draft's review, read from GitHub: the latest of desk's own reviews whose verdict is the one its
 // undraft record names (`verdict at <sha>`). null when there are no reads, or the PR or that review
@@ -19,6 +41,17 @@ export function draftReviewOf(r, t, reads) {
   if (!reads || t?.result?.pr == null || !at || !logins) return null;
   const { v } = reads.pr(r, t.result.pr, ',reviews');
   return verdictReviewAt(v?.reviews, logins, at);
+}
+
+// The places a fix on ticket t's PR takes its gap lists from (gap-places.mjs gapPlacesAt), from `v`, the PR
+// as GitHub has it now with its base and reviews (null unread), and `accepted`, the gaps the person
+// accepted there, where `v` holds its comments, and `workerMay` the repo's §3 grants. null where config §3b "Review: gap place lists" is off.
+export function gapPlacesOf(r, t, v) {
+  if (!onUnlessOff(repoConfigValue(r.slug, 'gap-places'))) return null;
+  const logins = repoVerdictLogins(r.slug);
+  const carry = ticketCarryIn(repoDirs(r.slug).root, t, v, () => repoLevers(r.slug));
+  const gates = gateRows((id) => repoConfigValues(r.slug, id), () => repoGateReviewers(r.slug));
+  return { ...gapPlacesAt(t, v, { logins, carry, gates }), accepted: acceptedGaps(t, v, { logins }), workerMay: (row) => repoPermission(r.slug, row) === 'yes' };
 }
 
 // A review's own page on GitHub, which the mirror's copy of it holds, or its PR's where that could not be read.

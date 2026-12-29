@@ -204,12 +204,12 @@
         "path": "skills/find-skills"
       },
       "pin": {
-        "commit": "d466dd73a",
-        "date": "2026-12-22"
+        "commit": "69d73634c",
+        "date": "2026-12-29"
       },
       "license": "MIT",
       "notes": "Whole folder tree-identical (c2f31172). 3 newer commits on the path, latest 773fb2c7b 2026-07-10.",
-      "tree_sha256": "785fe71ce30164eed4a3e0d5a5067ef32b0f24e523ad47baa3c7aff36a9aa3b0"
+      "tree_sha256": "166019b477f8463b5f3e874a3eadffe786c2e5e1b9e7b26620c744db33b81937"
     },
     "gdpr-data-handling": {
       "source": {
@@ -725,12 +725,12 @@
         "path": "skills/neon-postgres/"
       },
       "pin": {
-        "commit": "e9c49e313",
-        "date": "2026-12-22"
+        "commit": "7fe7e4b6a",
+        "date": "2026-12-27"
       },
       "license": "Apache-2.0",
       "notes": "Listed in ~/skills-lock.json (source neondatabase/agent-skills). SKILL.md + all 3 references byte-identical at ca7821e; SKILL.md changed 4 times since (latest dd290a9, 2026-09-23) - local behind.",
-      "tree_sha256": "db73411d177937144206f207520e89b1e3852679bd13707f3e9146221ebd0f29"
+      "tree_sha256": "40e33b5ddfb7402e6aa0f485b15490905f0e86d9c3326b42240099415be247d6"
     },
     "openapi-spec-generation": {
       "source": {
@@ -795,12 +795,12 @@
         "path": "skills/schema/"
       },
       "pin": {
-        "commit": "a6df23b66",
-        "date": "2026-11-11"
+        "commit": "095a8c292",
+        "date": "2026-12-28"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-09-27 (lock). All files incl. references/ and evals/ byte-identical; folder tree == lock skillFolderHash; current with upstream HEAD 5b2c000. Upstream renamed skills/schema-markup -> skills/schema in 30f9b9a. Commit shown is when this exact SKILL.md was introduced; un",
-      "tree_sha256": "bc7da667bb5c4d27f9747febf9616c8ac145fe7296f499565e561263325b3697"
+      "tree_sha256": "765145c6ba12b94a9ce0d9c6c33be75e29d1cc420e96407c1c7436d4086cf3d6"
     },
     "site-architecture": {
       "source": {

@@ -32,6 +32,7 @@ import {
   refusedQuestion,
   takenOver,
 } from '../codex-attempt.mjs';
+import { onUnlessOff } from '../config-schema.mjs';
 import {
   decisionsBrief,
   decisionsSince,
@@ -49,7 +50,6 @@ import {
   EMPTY_STAGES,
   SHARED_CAUSE,
   fixBrief,
-  sharedCauseOn,
 } from '../fix-tries.mjs';
 import { loginIn } from '../gate.mjs';
 import {
@@ -96,6 +96,7 @@ import {
 import { whyOf } from './spawn-loop.mjs';
 import { startCall } from './start-lane.mjs';
 import {
+  defaultMoved,
   goResumeHitLimit,
   limitPreflight,
   loginVars,
@@ -138,12 +139,14 @@ function parkRefused(ctx, key, what, out, { sets = [], stage = null } = {}) {
 }
 
 // The spawn loop's start of ticket `key` whose preflight `pre` failed, on `pick` with spawn variables `env`.
-// Its route held (route-holds-run.mjs heldStart) or an environment outage (pass/env-outage.mjs) keeps the
-// ticket as it was for a later pass; a `later` session refused before any worker ran parks (parkRefused);
-// anything else fails it.
-//   -> 'route_held' | 'env_outage', which stops the loop | 'preflight_failed'
+// Refused as the coding default changed since the pass began (defaultMoved, asked first, as the route it left is
+// not at fault), its route held (route-holds-run.mjs heldStart) or an environment outage (pass/env-outage.mjs)
+// keeps the ticket as it was for a later pass; a `later` session refused before any worker ran parks
+// (parkRefused); anything else fails it.
+//   -> 'not_recorded' | 'route_held' | 'env_outage', which stops the loop | 'preflight_failed'
 export async function preflightFailed(ctx, key, pre, { later, env = {}, pick = {} }) {
   ctx.logPreflight(key, pre.cost);
+  if (defaultMoved(ctx, key, pre.failure)) return 'not_recorded';
   if (await heldStart(ctx, key, pre.failure, env, { on: pick })) return 'route_held';
   // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
   if (later && parkRefused(ctx, key, 'its next session', pre.failure, { sets: ['spawn_failed=true'] })) return 'preflight_failed';
@@ -151,20 +154,24 @@ export async function preflightFailed(ctx, key, pre, { later, env = {}, pick = {
   ctx.markFailed(key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`] });
   return 'preflight_failed';
 }
-// Ticket `t`'s start was recorded running and then refused by its route, now held: its row goes back to what
-// it was. A start from Stage 0 moved its last round's files aside, so that round is not put back to resume.
-// `ctx.ranWith` holds each ticket's own recorded pairs by key, as starts overlap (start-lane.mjs).
+// Ticket `t`'s start was recorded running and then refused by its route, now held, or as the coding default
+// changed: its row goes back to what it was. A start from Stage 0 moved its last round's files aside, so that
+// round is not put back to resume. `ctx.ranWith` holds each ticket's own recorded pairs by key, as starts
+// overlap (start-lane.mjs).
 function putBack(ctx, t, { fresh = false } = {}) {
   const wrote = (ctx.ranWith?.[t.key] ?? []).filter((p) => !(fresh && p.startsWith('last_round=')));
   ctx.q('set', t.key, ...runningBack(t, wrote));
 }
 // The spawn loop's start of ticket `t` that spawn-worker.sh refused, saying `refused`, on `pick` with spawn
-// variables `env`: with its route held it goes back as it was; a `later` session's refusal parks at `stage`
-// where the start check or its endpoint gave it (parkRefused), and any other fails the ticket. `tried`: it
-// had recorded a fix try as started, which is still unrun, as no worker ran.
-//   -> 'route_held' | 'spawn_refused'
+// variables `env`: a start from Stage 0 refused as the coding default changed (defaultMoved), one that starts
+// over with a PR behind it included, and any start with its route held go back as they were; a `later`
+// session's refusal parks at `stage` where the start check or its endpoint gave it (parkRefused), and any other
+// fails the ticket. `tried`: it had recorded a fix try as started, which is still unrun, as no worker ran.
+//   -> 'not_recorded' | 'route_held' | 'spawn_refused'
 export async function spawnFailed(ctx, t, refused, { later, stage, tried, env = {}, pick = {} }) {
-  if (await heldStart(ctx, t.key, refused, env, { on: pick })) { putBack(ctx, t, { fresh: stage == null }); return 'route_held'; }
+  const fresh = stage == null;
+  if (fresh && defaultMoved(ctx, t.key, refused)) { putBack(ctx, t, { fresh }); return 'not_recorded'; }
+  if (await heldStart(ctx, t.key, refused, env, { on: pick })) { putBack(ctx, t, { fresh }); return 'route_held'; }
   const sets = ['session_id=null', 'port=null', 'spawn_failed=true', ...(tried ? ['fix.started=null'] : [])];
   if (!later || !parkRefused(ctx, t.key, 'its next session', refused, { sets, stage })) ctx.markFailed(t.key, refused, { sets });
   return 'spawn_refused';
@@ -174,7 +181,8 @@ export async function spawnFailed(ctx, t, refused, { later, stage, tried, env = 
 // so inside the worker sandbox, with AUTOPILOT_RESUME as its next prompt. Its briefing is the one it
 // was spawned with. A worker that exited at the usage limit (resume=usage) resumes the same way, but
 // was not killed: it is not counted against config §3b "Resume a killed worker (times)". Nor is one the
-// maintenance window stopped at its drain limit (resume=maintenance), or one asked to stop for a
+// maintenance window stopped at its drain limit (resume=maintenance), a red base's repair stopped while
+// another desk's PR repaired the same red (resume=repair-pr, repair-yield.mjs), or one asked to stop for a
 // planned reboot (resume=reboot), which names the restart, or that none came, as its reason. One
 // stopped at the per-worker budget (resume=budget) resumes once, with BUDGET_RESUME_USD more and the
 // instruction to commit, push and finish its stage, not counted either; the advance step parks a
@@ -182,12 +190,13 @@ export async function spawnFailed(ctx, t, refused, { later, stage, tried, env = 
 export async function resumeKilled(ctx, t) {
   const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, spawnRefusal, textModel, fixStarted } = ctx;
   const usage = t.resume === 'usage';
-  const maint = t.resume === 'maintenance';
+  const yielded = t.resume === 'repair-pr';
+  const maint = t.resume === 'maintenance' || yielded;
   const budget = t.resume === 'budget';
   const boot = t.resume === 'reboot' ? rebootReady(t).why : null;
   if (boot) t = { ...t, resume_why: boot };
   const n = (t.resumes ?? 0) + (usage || maint || boot || budget ? 0 : 1);
-  const ended = usage ? `exited at ${limitName(t.usage_paused?.type)}` : maint ? 'stopped for the maintenance window' : boot ? 'stopped for a planned reboot'
+  const ended = usage ? `exited at ${limitName(t.usage_paused?.type)}` : yielded ? 'stopped to wait on another desk\'s repair PR' : maint ? 'stopped for the maintenance window' : boot ? 'stopped for a planned reboot'
     : budget ? 'stopped at the per-worker budget' : 'killed before it finished';
   // spawn_failed: no worker ran, so a requeue does not read this as the model falling short. Each way out
   // returns how it ended (pass-decisions.mjs launchOutcome): `outcome` is this one's.
@@ -295,7 +304,7 @@ export async function resumeKilled(ctx, t) {
   // Its prompt told it of the refresh's Decisions entry, so a handoff before the next review does not
   // restart it at Stage 3 for that entry again.
   if (refreshed.seen && !DRY) q('set', t.key, `decisions_seen=${refreshed.seen}`);
-  report.spawned.push(`${t.key} resumed ${usage ? (t.resume_why?.startsWith('switching model after ') ? `on ${model} after ${limitName(t.usage_paused?.type)}` : `after ${limitName(t.usage_paused?.type)} lifted`) : maint ? 'after the maintenance window' : boot ? 'after its stop for a planned reboot'
+  report.spawned.push(`${t.key} resumed ${usage ? (t.resume_why?.startsWith('switching model after ') ? `on ${model} after ${limitName(t.usage_paused?.type)}` : `after ${limitName(t.usage_paused?.type)} lifted`) : yielded ? 'after its wait on another desk\'s repair PR' : maint ? 'after the maintenance window' : boot ? 'after its stop for a planned reboot'
     : budget ? `once after it stopped at the per-worker budget, with $${BUDGET_RESUME_USD} more to commit, push and finish its stage` : `after it was killed (${n} of ${RESUME.limit})`} — ${t.resume_why ?? 'reboot or crash'}; session ${t.session_id} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}${onSubscription(ctx, login)}`}${refreshed.line}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
@@ -392,7 +401,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, setup =
     // notes, or to the end of the file, so nothing but answers may follow one.
     h,
     ownedBrief(t, wt),
-    fixBrief(t, reviewRun(), { sharedCause: t.fix?.kind === 'review' && sharedCauseOn(E.configValue(SHARED_CAUSE)) }),
+    fixBrief(t, reviewRun(), { sharedCause: t.fix?.kind === 'review' && onUnlessOff(E.configValue(SHARED_CAUSE)) }),
     baselineBrief(),
     triageBrief(t),
     mergeGateBrief(t),
@@ -661,6 +670,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
+    if (defaultMoved(ctx, t.key, pre.failure)) return { outcome: 'not_recorded' };
     if (await heldStart(ctx, t.key, pre.failure, workerEnv, { on: pick })) return { outcome: 'route_held' };
     // An environment outage (pass/env-outage.mjs): what it starts from is kept, for once a probe start succeeds.
     if (!startRefusal(pre.failure) && ctx.envOutage(t.key, { pre, stage: outageStage })) return { outcome: 'env_outage' };

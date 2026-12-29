@@ -26,6 +26,9 @@
 // never labelled while it is decision-blocked with no Decisions line saying Ben decided it, or while its
 // Verification starts with a Precondition line.
 //
+// A row may name a baseline figure an earlier gate's record saved, for a baseline whose records are no longer
+// kept: `saved_baseline`, { standing_lock_wait_p90_s: { value, waits, gate } } (gate-report.mjs savedWait).
+//
 // A row may also carry `requires` (machine rows, levers and config rows that must be in force for the
 // whole window), `window_rule` (where its window starts and how long it runs, in active days) and
 // criteria beyond gate 0 to 1's (gate-conditions.mjs). A window whose requirements were not in force,
@@ -117,6 +120,12 @@ function extensionFor(gate, w, activity = null) {
 }
 export const baselineOf = (gate) => rangeWindow('baseline', `${gate.baseline.from}..${gate.baseline.to}`);
 
+// The standing lock wait a row's `saved_baseline` gives in place of its baseline's days, or `st`, theirs.
+const standingBase = (gate, st) => {
+  const saved = gate.saved_baseline?.standing_lock_wait_p90_s;
+  return saved ? G.savedWait(saved) : st;
+};
+
 // The gate's figures and metrics over `w`: { checks, verdict, metrics, baseline }. A "phase1-exit" or
 // "phase2-exit" gate's metrics are its repo's (phase1-metrics.mjs, phase2-metrics.mjs), by slug.
 export const PHASE1 = 'phase1-exit';
@@ -130,11 +139,13 @@ export function judge(gate, records, w, cycle) {
     return { ...j, baseline: { from: base.from, to: base.to } };
   }
   if (gate.metrics === PHASE2) {
-    const j = P2.judge({ slug: records.slug, baseline: P2.figuresOf(records, base), current: P2.figuresOf(records, w) });
+    const was = P2.figuresOf(records, base);
+    const j = P2.judge({ slug: records.slug, baseline: { ...was, standing: standingBase(gate, was.standing) }, current: P2.figuresOf(records, w) });
     return { ...j, baseline: { from: base.from, to: base.to } };
   }
   const rules = C.criteriaRules(gate.criteria);
   const baseline = G.figuresOf(records, base), current = G.figuresOf(records, w);
+  baseline.locks.all.classes.standing = standingBase(gate, baseline.locks.all.classes.standing);
   const holdRange = rules.hold ? rangeWindow('hold', `${rules.hold.from}..${rules.hold.to}`) : null;
   const g = G.gate({ baseline, current, cycleS: cycle.s, rules, holdRef: holdRange ? G.figuresOf(records, holdRange) : null });
   const cls = current.locks.all.classes, was = baseline.locks.all.classes;
@@ -275,6 +286,7 @@ export function reportText(gate, rec) {
   return [`# Gate ${gate.id}: ${rec.verdict.toUpperCase()}`, '',
     `Decided ${rec.decided_at} over ${day(rec.window.from)}..${day(rec.window.to - 1)}${rec.extended ? ' (extended once)' : ''}, against the baseline ${gate.baseline.from}..${gate.baseline.to}. One cycle is ${G.secs(rec.cycle.s)} (${rec.cycle.from}).`,
     ...(rec.why ? ['', `Why: ${rec.why}.`] : []), '', '## Criteria', ...rec.checks.map((c) => `- ${c.text}: ${c.verdict}`), '',
+    ...(rec.notes?.length ? ['## Not counted', ...rec.notes.map((n) => `- ${n}`), ''] : []),
     '## Recommendation', gate.on_fail ?? 'Re-plan before the next phase is admitted.', '',
     `Nothing was admitted: the ${gate.admit.length} tickets on the admit list${gate.next_gate ? ` and ${gate.next_gate}` : ''} stay unlabelled.`, ''].join('\n');
 }
@@ -319,8 +331,9 @@ function stepLocked({ gate, state, mode, times, read, jira = deskJira, now = Dat
     say(`gate ${gate.id}: too few to judge (${d.why}); the window is extended once by ${gate.window_days} ${d.active_ms != null ? 'active ' : ''}days, decided after ${d.until === Infinity ? 'a usage pause ends' : when(d.until)}; waiting on nobody`);
   } else if (d.kind === 'verdict') {
     Object.assign(rec, { gate: gate.id, verdict: d.verdict, mode, decided_at: when(now), window: d.window, baseline: d.baseline, cycle: d.cycle,
-      checks: d.checks, metrics: d.metrics, last_merge: { key: d.lastKey, at: when(d.last) }, ...(d.why ? { why: d.why } : {}) });
+      checks: d.checks, metrics: d.metrics, last_merge: { key: d.lastKey, at: when(d.last) }, ...(d.notes?.length ? { notes: d.notes } : {}), ...(d.why ? { why: d.why } : {}) });
     lines.push(`gate ${gate.id}: ${d.verdict.toUpperCase()}${mode === 'dry' ? ' (dry: nothing written to Jira)' : ''}: ${checksText(d.checks)}${d.why ? `; ${d.why}` : ''}`);
+    lines.push(...(d.notes ?? []).map((n) => `gate ${gate.id}: ${n}`));
     if (d.verdict === 'fail') { mkdirSync(dirname(reportPath(state, gate.id)), { recursive: true }); writeFileSync(reportPath(state, gate.id), reportText(gate, rec)); rec.report = reportPath(state, gate.id); }
     save();
   }
@@ -423,7 +436,7 @@ function dryText(gate, { times, read, jira, state, now, activity = activityFor(g
   const { records, cycle } = read(gate, w);
   const j = judge(gate, records, w, cycle);
   out.push(`${d.kind === 'verdict' || d.kind === 'extend' ? 'verdict' : 'if decided now'} over ${day(w.from)}..${day(w.to - 1)}: ${j.verdict.toUpperCase()}: ${checksText(j.checks)}`);
-  out.push(...metricLines(j.metrics), ...(j.requires ?? []).map((l) => `  requires: ${l}`));
+  out.push(...metricLines(j.metrics), ...(j.notes ?? []).map((n) => `  ${n}`), ...(j.requires ?? []).map((l) => `  requires: ${l}`));
   const scratch = {};
   admit({ gate, rec: scratch, mode: 'dry', jira, now });
   out.push(`would label (${scratch.would_label.length}): ${scratch.would_label.join(' ') || 'none'}`);

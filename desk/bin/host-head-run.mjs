@@ -14,16 +14,22 @@
 // holds no key: with-lock.sh clears every one under DESK_NO_KEYS, which the handler sets.
 //
 // Prints one JSON object: { handler, head, base, suite?, code, verdict, output (its last lines), profile? }.
-// Exits 0 once the run gave a result (a comparison that differs is a result), 2 when it could not run:
-// the head or base did not export, the suite is not in the tree, the lock stayed busy or the run ran out
-// of time.
+// Exits 0 once the run gave a result (a comparison that differs is a result), BUSY_EXIT when the lock stayed
+// busy for --lock-wait, and 2 when it could not run: the head or base did not export, the suite is not in
+// the tree or the run took longer than --limit-ms, counted from when it got the lock.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { RUN_FOR_STOPPED, stoppedLine } from './baseline.mjs';
+import { BUSY_EXIT, HEAD_LOCK_WAIT_S, HEAD_RUN_LIMIT_MS } from './host-actions.mjs';
 import { isMain } from './is-main.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// The file in the run folder that says the run got the lock.
+export const GOT_LOCK = 'got-lock';
+// How long past its limit a run has to stop before it is killed from outside the lock.
+const STOP_GRACE_MS = 2 * 60 * 1000;
 const OUTPUT_TAIL = 200 * 1024;
 const TOP = 30;
 export const SUITE = {
@@ -31,9 +37,9 @@ export const SUITE = {
   'cpu-profile': /^test_[A-Za-z0-9_-]+\.mjs$/,
 };
 
-function fail(why) {
+function fail(why, code = 2) {
   console.error(`host-head-run: ${why}`);
-  process.exit(2);
+  process.exit(code);
 }
 
 function args(argv) {
@@ -99,8 +105,8 @@ function headRun(o, { check, profiled = false }) {
   if (!/^[0-9a-f]{40}$/.test(String(o.head ?? ''))) fail('--head is not a full commit sha');
   if (!o.repo || !o.base || !o.out) fail('--repo, --base and --out are all needed');
   check(o);
-  const lockWait = Number(o['lock-wait'] ?? 600);
-  const limitMs = Number(o['limit-ms'] ?? 20 * 60 * 1000);
+  const lockWait = Number(o['lock-wait'] ?? HEAD_LOCK_WAIT_S);
+  const limitMs = Number(o['limit-ms'] ?? HEAD_RUN_LIMIT_MS);
 
   if (git(o.repo, 'rev-parse', '--verify', '-q', `${o.head}^{commit}`).status !== 0) fail(`${o.repo} holds no commit ${o.head}`);
   const headTree = join(o.out, 'head');
@@ -112,7 +118,12 @@ function headRun(o, { check, profiled = false }) {
   // The node running this script is desk's own, so it goes first on the run's PATH: the fixed system
   // path the handler was given may not hold one.
   const env = { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ''}`, DESK_NO_KEYS: '1', TMPDIR: scratch };
-  const lock = [join(HERE, 'with-lock.sh'), 'test', '--timeout', String(lockWait), '--'];
+  // Inside the lock the run is timed, and first leaves GOT_LOCK, which tells an exit 75 of its own from the
+  // lock's.
+  const gotLock = join(o.out, GOT_LOCK);
+  rmSync(gotLock, { force: true });
+  const lock = [join(HERE, 'with-lock.sh'), 'test', '--timeout', String(lockWait), '--',
+    process.execPath, join(HERE, 'run-for.mjs'), String(limitMs), '--', 'sh', '-c', ': > "$0" && exec "$@"', gotLock];
   let cmd;
   let base = null;
   let prof = null;
@@ -135,11 +146,13 @@ function headRun(o, { check, profiled = false }) {
     if (o.suite && !existsSync(join(baseTree, 'tests', o.suite))) fail(`the base ${base} has no tests/${o.suite}`);
     cmd = [...lock, 'bash', join(headTree, 'tests', 'compare_pass.sh'), ...(o.suite ? ['--suite', o.suite] : []), baseTree, headTree];
   }
-  const r = spawnSync('bash', cmd, { cwd: headTree, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: lockWait * 1000 + limitMs, killSignal: 'SIGTERM', stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = spawnSync('bash', cmd, { cwd: headTree, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: lockWait * 1000 + limitMs + STOP_GRACE_MS, killSignal: 'SIGTERM', stdio: ['ignore', 'pipe', 'pipe'] });
   const output = tail(`${r.stdout ?? ''}${r.stderr ? `\n${r.stderr}` : ''}`);
-  if (r.error?.code === 'ETIMEDOUT') fail(`the run did not finish within ${Math.round((lockWait * 1000 + limitMs) / 1000)}s. Its last output:\n${output.slice(-2000)}`);
+  const late = r.status === RUN_FOR_STOPPED && String(r.stderr ?? '').includes(stoppedLine(limitMs));
+  // The reason goes last: a failed handler's last line is what the person is shown.
+  if (late || r.error?.code === 'ETIMEDOUT') fail(`its last output:\n${output.slice(-2000)}\nhost-head-run: the run did not finish within ${Math.round(limitMs / 1000)}s of getting the test lock`);
   if (r.error) fail(`the run could not start: ${r.error.message}`);
-  if (r.status === 75) fail(`the test lock stayed busy for ${lockWait}s, so nothing ran`);
+  if (r.status === BUSY_EXIT && !existsSync(gotLock)) fail(`the test lock stayed busy for up to ${lockWait}s, so nothing ran`, BUSY_EXIT);
   const code = r.status;
   const verdict = profiled
     ? (code === 0 ? 'suite passed' : `suite exited ${code ?? r.signal}`)

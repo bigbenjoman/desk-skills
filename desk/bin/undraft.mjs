@@ -82,6 +82,7 @@ import {
   treeOf,
 } from './base-merge.mjs';
 import { pairs } from './desk-env.mjs';
+import { draftReleased } from './draft-hold.mjs';
 import {
   dragCells,
   dragFiles,
@@ -93,6 +94,7 @@ import {
   VERDICT_CHECK,
   absentReviewGates,
   captureTry,
+  markerItems,
   openFindings,
   prInConflict,
   relistFix,
@@ -326,16 +328,11 @@ export function restsOn(body) {
 // The criteria a desk-review leaves for after the merge, as verdict.mjs records them on a
 // line of their own after the accepted line: { gap, needs, step } each, which verdict.mjs checked
 // before posting. [] when the body records none, or not in that form.
-const POST_MERGE = /^<!-- desk-review:post-merge v=1 gaps=(\d+) items=(\[.*\]) -->$/m;
 const oneLine = (s) => typeof s === 'string' && !!s.trim() && !/[\r\n]/.test(s);
 export function postMergeIn(body) {
-  const m = POST_MERGE.exec(String(body ?? ''));
-  if (!m) return [];
-  try {
-    const items = JSON.parse(m[2]);
-    const ok = Array.isArray(items) && items.length === Number(m[1]) && items.every((p) => oneLine(p?.gap) && oneLine(p.needs) && oneLine(p.step));
-    return ok ? items.map((p) => ({ gap: p.gap.trim(), needs: p.needs.trim(), step: p.step.trim() })) : [];
-  } catch { return []; }
+  const { count, items } = markerItems('post-merge', 'gaps', body) ?? { count: 0, items: [] };
+  const ok = items.length === count && items.every((p) => oneLine(p?.gap) && oneLine(p.needs) && oneLine(p.step));
+  return ok ? items.map((p) => ({ gap: p.gap.trim(), needs: p.needs.trim(), step: p.step.trim() })) : [];
 }
 // Those criteria as the follow-on steps a merged ticket keeps for the person (pass.mjs follow_on,
 // needs-you followItems): no §3 row runs them, since nothing of desk's checks a live system. What a
@@ -852,7 +849,8 @@ export function cellCall(t, pr, cfg) {
     if (cfg.nonUi === true && !cfg.evidence?.workflow) return { call: 'past', why: said, action: fix, crashed: crash };
     return { ...person(said, fix), crashed: crash };
   }
-  if (t.images_reported === true && t.images_uploaded !== true) {
+  // Reported while the upload row was not yes. Once it is, the pass's own upload below takes them.
+  if (cfg.upload !== 'yes' && t.images_reported === true && t.images_uploaded !== true) {
     return { ...person(`${left}, whose files are saved, but config §3 pr-images leaves their upload to a person`, `approve it with \`DESK_UPLOAD_APPROVED=1 node ~/.claude/desk/bin/upload-images.mjs ${n} <its screenshot directory>\``), unapproved: true };
   }
   // Files desk holds for every cell (cfg.missingShots found none missing) that no upload was tried for:
@@ -971,7 +969,9 @@ export function redraftAsk(t, redrafts, posts, { session = null, marked = null }
 }
 // What the person does for PR #n once a fresh merge ref is all that is left to try.
 export const freshMergeRef = (n) => `push a new commit to #${n} (an empty one will do) for a fresh merge ref; if it still has no answer, open a new PR from its branch`;
+// A hold the person recorded until another PR merges, which a pass has released (draft-hold.mjs), holds nothing more.
 export function personHold(t, n, redrafts = []) {
+  if (draftReleased(t, n, redrafts)) return null;
   const was = t.undraft?.pr == null || t.undraft.pr === n ? t.undraft ?? {} : {};
   if (was.call === 'held') return { why: was.why, action: was.action };
   const last = redrafts.at(-1);
@@ -1004,12 +1004,32 @@ export function personHold(t, n, redrafts = []) {
 export function undraftCall(t, pr, cfg) {
   if (cfg.spine) return null;
   const waits = runnerChecks(pr.checks, cfg, pr.head);
-  const c = draftCall(t, pr, cfg, waits);
+  const call = draftCall(t, pr, cfg, waits);
+  const cls = call?.call === 'person' ? classHolding(t, pr, cfg) : null;
+  const c = cls ? { ...call, held_by: cls } : call;
   if (!c || !waits.off.size) return c;
   const others = new Set(latestPerCheck(pr.checks ?? []).filter((x) => !waits.aside.has(x)).map((x) => x.name));
   const untested = [...new Set([...waits.aside].map((x) => x.name))].filter((name) => !others.has(name));
   return { ...c, offline: [...waits.off.values()], untested };
 }
+
+// The standing class (standing.mjs CLASSES) whose §3 row alone leaves a draft's `person` call to the
+// person, kept on the call as `held_by`: the one that, at yes, makes the same call desk's own act of that
+// class. Null where no row would move it.
+const CLASS_ACTS = {
+  undraft: { at: 'perm', calls: ['ready'] },
+  'ci-rerun': { at: 'rerun', calls: ['rerun', 'cancel', 'build', 'rebuilt', 'wait'] },
+  upload: { at: 'upload', calls: ['upload'] },
+};
+function classHolding(t, pr, cfg) {
+  return Object.keys(CLASS_ACTS).find((cls) => {
+    const { at, calls } = CLASS_ACTS[cls];
+    if (cfg[at] === 'yes') return false;
+    const trial = { ...cfg, [at]: 'yes' };
+    return calls.includes(draftCall(t, pr, trial, runnerChecks(pr.checks, trial, pr.head))?.call);
+  }) ?? null;
+}
+
 function draftCall(t, pr, cfg, { off, idle, aside }) {
   const n = pr.number;
   // `act`: what the person does, as its code (step-acts.mjs), which the unblock map joins steps by.
