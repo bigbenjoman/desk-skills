@@ -439,6 +439,7 @@ import {
   recordFindings,
 } from './findings.mjs';
 import {
+  OUTAGE_HOLD_FILE,
   acceptedFix,
   awaitsAcceptance,
   baseSpells,
@@ -565,6 +566,11 @@ import {
   spendLedger,
   ticketCallFacts,
 } from './host-actions.mjs';
+import {
+  jobStep,
+  readJob,
+  sweepJobs,
+} from './host-jobs.mjs';
 import * as HK from './housekeeping.mjs';
 import {
   DEFAULT_PASS_INTERVAL_S,
@@ -595,6 +601,7 @@ import {
   leverOnFor,
   leverValueFor,
 } from './lever-pin.mjs';
+import { LIGHT_VALUE } from './lever-registry.mjs';
 import {
   auditWanted,
   auditsIn,
@@ -668,6 +675,7 @@ import { readsOn } from './mirror/reads.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import { pilotStart } from './model-router-pilot.mjs';
+import { askNarrowed } from './narrowed-rows.mjs';
 import {
   followGateHeld,
   itemOwner,
@@ -1708,7 +1716,7 @@ const PR_TICK = new PRR.PrTick(readTick(process.env[TICK_ENV], GH_REPO), TICKED 
 const KEPT_IN = TICKED ? E.cacheDir() : null;
 const KEPT_HERE = keptIn(KEPT_IN, GH_REPO, { branchOf: (n) => PRR.branchIn(PR_TICK, prListsNow, n) });
 const { changes: PR_CHANGES, kept: KEPT } = KEPT_HERE;
-const isHere = (repo) => repo.toLowerCase() === GH_REPO.toLowerCase();
+const isHere = (repo) => E.sameRepo(repo, GH_REPO);
 // Another repo's reads are kept on that repo's own change read.
 const keptOf = (repo) => (isHere(repo) ? KEPT_HERE : cached(`kept:${repo}`, () => keptIn(KEPT_IN, repo)));
 // PR `n`'s `fields` in `repo`, for a step that asks every pass while it waits; this repo's are kept by readOrThrow itself.
@@ -3218,7 +3226,9 @@ PASS_CLOCK.mark('host actions'); // --------------------------------------------
 // handleRequest): no shell, a fresh folder under HOST_DIR, only the binaries the handler names. What it
 // printed is saved as the ticket's fixture host-<id>-<head>.json and the ticket requeued; a refusal or a run
 // that did not finish puts the park to the person, and nothing is requeued. A park a session has
-// claimed is the session's.
+// claimed is the session's. A `job` handler's run is longer than a pass, so it is started here and
+// collected by a later pass (host-jobs.mjs jobStep), and its ticket stays parked on it meanwhile.
+if (!DRY) sweepJobs(HOST_DIR, { state: STATE, bootMs, waiting: (r) => { const w = queue().tickets[r.key]?.park?.clears_when; return w?.kind === HOST_ACTION && w.handler === r.handler && w.head === r.head; } });
 for (const t of Object.values(queue().tickets)) {
   if (!waitingOnRead(t) || t.park.clears_when.kind !== HOST_ACTION || t.park?.claim?.session) continue;
   const c = t.park.clears_when;
@@ -3227,8 +3237,10 @@ for (const t of Object.values(queue().tickets)) {
     report.parked.push(`${t.key}: ${why}`);
   };
   if (DRY) { report.clears.push(`${t.key}: host action ${c.handler} would run (dry run): left parked`); continue; }
+  const req = { key: t.key, head: c.head, handler: c.handler, params: c.params };
+  const job = !!HOST_REGISTRY.get(c.handler)?.job;
   const done = actionRecord(HOST_DIR, t.key, c.head, c.handler);
-  if (done) {
+  if (done && !(job && readJob(HOST_DIR, req))) {
     // Desk handles a request once per head: a ran, refused or asked one is the person's from then on.
     const how = !done.outcome || done.outcome === 'ran' || done.outcome === 'failed' ? 'already ran' : `was already ${done.outcome === 'asked' ? 'asked about' : done.outcome}, without running,`;
     toPerson(`host action ${c.handler} ${how} at ${String(c.head).slice(0, 9)}`);
@@ -3244,8 +3256,10 @@ for (const t of Object.values(queue().tickets)) {
     paid = { ticket: ticketCallFacts(text, ticketCriteria), smokeTier: parseSmokeTier(E.configValues('smoke-tier')),
       spend: spendLedger({ repo: GH_REPO, key: t.key, ceiling: E.machineValue(SPEND_CEILING_KEY) }) };
   }
-  const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params },
-    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, slug: GH_REPO, ...paid });
+  const opts = { enabled: hostRow.ids, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, slug: GH_REPO };
+  const step = job ? jobStep(HOST_DIR, req, { opts, state: STATE, bootMs }) : null;
+  if (step?.wait) { report.clears.push(`${t.key}: ${step.wait}: left parked`); continue; }
+  const r = step?.result ?? handleRequest(req, { ...opts, dir: HOST_DIR, ...paid });
   // A paid call the spend ledger refused stops here: one ask naming the budget, and desk never runs it
   // again at this head (actionRecord above) or raises a budget on its own.
   const ask = hostActionAsk(c.handler, r);
@@ -6778,10 +6792,12 @@ async function preflightStart(t, wt, workerEnv, base, text = null) {
   }
   return pre;
 }
-// The Agent tool alias the ticket's pin's finder-model lever drew, other than its baseline, or null.
+// The Agent tool alias the ticket's pin's finder-model lever drew, other than its baseline, or null: for
+// its sonnet-light value, the alias it moves its reviewers to.
 function startFinder(t) {
   let v = null;
   try { v = leverValueFor('finder-model', t); } catch { /* a mangled pin: the row's finder */ }
+  if (v === LIGHT_VALUE) return 'sonnet';
   return v && v !== E.MODEL_BASELINE && ALIAS.test(v) ? v : null;
 }
 // A start's preflight into its worker's log (worker-cost.mjs logPreflight). A base worker or an audit has
@@ -8814,8 +8830,8 @@ const UNDRAFT_HANDLERS = {
   'pr-view': (a) => (a.fresh ? UNREADS.next(a, (unread) => FACTS.liveReviews(a.pr, unread)) : FACTS.draft(a.pr, PR_TICK, (why) => UNREADS.note(a, why))),
   'gate-hold': (a) => markGateHold(CTX, a.t, a.s, a.on),
   'pr-files': (a) => prFiles(a.pr, a.head),
-  'conflict-files': (a) => conflictFiles(CTX, a.branch),
-  'base-at': (a) => baseAtOf(a.head),
+  'conflict-files': (a) => conflictFiles(CTX, a.branch), 'base-at': (a) => baseAtOf(a.head),
+  'first-pr': (a) => { try { return { state: clearsRead.pr(a.pr, a.repo).state }; } catch (e) { return { error: String(e?.message ?? e).trim() }; } },
   upload: (a) => uploadShots(CTX, a.t, a.pr, a.dir),
   ...rerunHandlers(CTX),
   build: (a) => startCheckBuild(CTX, a.t, a.pr, a.head, a.c, a.rec),
@@ -8856,7 +8872,7 @@ const UNDRAFT_HANDLERS = {
 // and fix tries steps hold each PR it covers. Its reruns are `gh run rerun --failed`, under §3 ci-rerun
 // and behind the preview-build lease, and not rerun.sh, whose two reruns per head the driver has spent
 // by the time a hold reruns anything.
-const OUTAGE_FILE = join(STATE, 'outage-hold.json');
+const OUTAGE_FILE = join(STATE, OUTAGE_HOLD_FILE);
 // A rerun the ci-rerun class took, listed under Taken for you where its standing row is yes (standing.mjs).
 function takenRerun(what, { pr = null, ticket = null } = {}) {
   try { logTaken(STATE, 'ci-rerun', E.standingAnswer('ci-rerun'), { what, pr, ticket }); } catch { /* the log never undoes the rerun */ }
@@ -8918,7 +8934,7 @@ runSteps({
 runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(CTX), now: Date.now(), unread: UNREADS.unread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
-    baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.classPerm('ci-rerun'),
+    baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.classPerm('ci-rerun'), ciRerunKey: E.classKey('ci-rerun'),
     staleOf: (t, p, names) => { const r = baseReads(p?.head); return r.refreshBase ? staleChecks(t, p.head, names, r.baseRead) : []; } }),
   decide: decideOutage,
   handlers: {
@@ -8946,7 +8962,7 @@ runSteps({
     drafts: [...drafts], spine: qNow.spine, dry: DRY, at: PASS_AT, repo: GH_REPO, base: DEFAULT_BRANCH,
     cfg: {
       perm: E.classPerm('undraft'), permKey: E.classKey('undraft'), approved: qNow.approved?.undraft === true, rerun: E.classPerm('ci-rerun'),
-      updateBranch: E.permission('pr-update-branch'),
+      updateBranch: E.permission('pr-update-branch'), holdRelease: E.permissionOrUnset('standing-undraft') === 'yes',
       localReview: E.configValue('local-review'), clean: E.configValue('clean-verdict'), judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
       conflictUnreviewed: E.permission('pr-conflict-unreviewed'), conflictReviewed: E.permission('pr-conflict-reviewed'),
       handle: conflictHandle,
@@ -8972,7 +8988,7 @@ runSteps({
       missingShots: (body, t) => missingShots(body, ticketShots(t, STATE)), shotDir: (t) => ticketShotDir(t, STATE),
       nonUi: (t) => { const rec = triageRec(t.key); return !!rec && rec.renders !== true; },
       uploadBroken: (t, names) => UQ.uploadBroken(QUEUE_FILE, t.key, { names }),
-      baseReads, reviewComments: (id, a) => reviewComments(CTX, id, a),
+      baseReads, reviewComments: (id, a) => reviewComments(CTX, id, a), repos: () => E.configuredRepos(undefined, { tolerant: true }).map((r) => r.ghRepo),
     },
   }),
   decide: decideUndraft,
@@ -9243,6 +9259,10 @@ if (!DRY && E.batchName() == null) {
     // A config-drift ask (drift-asks.mjs) stops asking about a row for each repo whose config now has it.
     out.push(...recheckDrift({ slug: REPO_SLUG, state: STATE, config: E.configPathOrNull() }));
   } catch (e) { out.push(`needs-you: the recorded asks could not be rechecked (${String(e?.message ?? e).split('\n')[0]})`); }
+}
+// The §3 standing rows an earlier release set to no over the person's yes (narrowed-rows.mjs): one ask for the repo.
+if (!DRY && REPO_SLUG != null) {
+  try { out.push(...askNarrowed({ slug: REPO_SLUG, config: E.configPathOrNull(), state: E.repoStateOf(STATE) })); } catch (e) { out.push(`needs-you: the §3 standing rows could not be checked (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 
 PASS_CLOCK.mark('held tickets and releases'); // -------------------------------------------

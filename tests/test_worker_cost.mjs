@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { addSplits, codexUsageEvent, costSplit, logUsage, ticketCost, batchCost, batchTickets, costTable, wallTime, preflightLine, lastSpawnStart, spawnEvent, spawnStarts, wroteSince } from '../desk/bin/worker-cost.mjs';
+import { addSplits, codexUsageEvent, costSplit, logUsage, ticketCost, batchCost, batchTickets, costTable, wallTime, preflightLine, lastSpawnStart, spawnEvent, spawnStarts, taskCost, wroteSince } from '../desk/bin/worker-cost.mjs';
 import { attachArchive, archivePath, archiveDone } from '../desk/bin/queue-store.mjs';
 import { execFileSync } from 'node:child_process';
 import { parseWorkerLocation } from '../desk/bin/desk-env.mjs';
@@ -268,6 +268,28 @@ t('anything else is refused', loc('remote'), 'refused: names the row');
   const codex = (usd) => costSplit(codexUsageEvent({ model: 'gpt-6.1-sol', tokens: { input: 1e6, output: 0, cache_read: 0, cache_write: 0 }, usd }));
   t('DS-2036 AC3 a Codex run at its model\'s rates, unknown with no dollars to check its tier by', `${cents(codex(2))} ${codex(null).no_price.tokens}`, 'input 2.00 1000000');
   t('DS-2036 a run whose tokens by model were not read has no split, nor has a ticket with one', `${split(say('hi'))} ${addSplits([opusRun, null])}`, 'null null');
+}
+// DS-1899: what a ticket took in all, or unknown where any run of it did not say.
+{
+  const all = (k, more = {}) => { const { runs, usd, ms, why } = taskCost(S, { ...tk(k), ...more }); return `${runs} ${usd} ${ms} ${why.join(',')}`; };
+  t('DS-1899 AC1 a retried ticket\'s cost and time are every round\'s', all('T-2'), '2 1 3660000 ');
+  t('DS-1899 AC1 a preflight counts, one whose spawn was refused too', all('P-2'), `1 ${0.1 + 0.2 + 1} 1000 `);
+  t('DS-1899 AC1 a preflight that named no cost leaves the ticket\'s unknown', all('P-1'), '2 null null preflight_cost_unknown');
+  t('DS-1899 AC1 a round that was killed leaves it unknown, never the sum of the rest', all('T-6'), '2 null null run_cost_unknown,run_time_unknown');
+  t('DS-1899 a ticket nothing ran has no cost, not a zero one', all('T-9'), '0 null null no_run');
+  log('R-1.log', result({ cost: 1, ms: 1000 }), spawnEvent({ session: 's', stage: '4' }).trim(), say('killed'));
+  t('DS-1899 nor is a resume that died counted at what its session had cost before', all('R-1'), '1 null null run_cost_unknown,run_time_unknown');
+  const start = () => spawnEvent({ session: 's', stage: '4' }).trim();
+  log('R-2.log', start(), say('killed'), start(), result({ cost: 3, ms: 1000 }));
+  t('DS-1899 AC1 a killed start\'s time is not in the total of the resume that finished', all('R-2'), '1 null null run_time_unknown');
+  log('R-3.log', start(), result({ cost: 1, ms: 1000 }), start(), result({ cost: 3, ms: 2000 }));
+  t('DS-1899 AC1 two starts that each ended add up', all('R-3'), '1 3 3000 ');
+  log('R-4.log', start(), result({ cost: 1 }));
+  t('DS-1899 a run that names no duration took an unknown time, not none', all('R-4'), '1 null null run_time_unknown');
+  const at = (s) => new Date(Date.UTC(2026, 11, 1, 0, 0, s));
+  const used = (usd) => codexUsageEvent({ model: 'gpt-6.1-sol', tokens: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, usd }, at(90));
+  log('X-1.log', spawnEvent({ session: 's' }, at(0)).trim(), used(2));
+  t('DS-1899 a Codex run\'s cost is its usage event\'s, and its time from its start to that', `${all('X-1')}${taskCost(S, tk('X-1')).model}`, '1 2 90000 gpt-6.1-sol');
 }
 rmSync(S, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'worker cost: all checks passed');

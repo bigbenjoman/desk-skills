@@ -121,6 +121,8 @@
 // gets a line in the standing batch's log too.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
+// After every batch, a tick starts the model router's shadow observer for the repo, detached, where it is on and a
+// pass has ended since its last run (model-router-observer-run.mjs).
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs) and each repo's
 // unblock map (unblock-refresh.mjs), and the first of a UTC day records each subscription's quota use (quota-snapshot.mjs).
 // The first of a local day on this computer builds the Models screen's routes (models-routes.mjs),
@@ -231,6 +233,7 @@ import { recover } from './run-claims.mjs';
 import { recordCalls, recordDebits } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
+import { startObserver } from './model-router-observer-run.mjs';
 import { archiveDue, routesDue } from './models-owner.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
 import { asker } from './subcommands.mjs';
@@ -1080,6 +1083,14 @@ function startDriver(batches, { since, asked = false }) {
   }
 }
 
+// The model router's shadow observer, started detached once passes have ended (model-router-observer-run.mjs
+// startObserver): the round waits for none of it. Off, it starts nothing.
+function observeRouter(batches) {
+  try { startObserver(batches, { ended: killedThisRound.size > 0 }); } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} router observer: it could not be started, and a later tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
+}
+
 // <repo state>/supervisor.rounds.jsonl: one line per round, { at, pinned, woken, exits, offers, steps, first_pass_ms,
 // total_ms }, `pinned` the one batch a pinned tick runs, `woken` and `exits` the worker exits that woke it, `offers`
 // the tickets whose lock offer, unblocking or recorded fix try woke it (no worker exited for those), `steps` the wall milliseconds of each step run before the batch passes, in the order run,
@@ -1171,6 +1182,7 @@ function intervalRound(named, asks = null, exited = null, offered = []) {
     try { logTo(batches[0].state)([`== ${stamp()} unblock pass: the step failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
   startDriver(batches, { since: start, asked });
+  observeRouter(batches);
   leversRefresh(batches[0].state);
   mapRefresh(batches[0].state);
   // After the passes and the maps, which leave the evidence it reads: before them, the first round after the
