@@ -88,6 +88,52 @@ const half = comparedTexts({ diff: '+++ b/tests/a.mjs\n@@ -0,0 +1,1 @@\n+++ b/te
   texts: { 'tests/a.mjs': "t('n', f(), 'the wanted text');", 'tests/b.mjs': "t('n', f(), 'an unread text');\nconst t = (a, b, c) => { note(a, b, c); };" } }, '');
 t('AC4 a file whose checks cannot be read is named, beside one that is read', `${half.texts} | ${half.why}`, 'the wanted text | no check the PR added or changed in tests/b.mjs could be read for the texts it compares');
 
+// A helper that loops over the texts it is handed, one around assert, and a condition apart from its check.
+const HOLDS = 'const holds = (c, ...said) => [c?.call, said.every((x) => briefOf(c).includes(x))];\n';
+t('AC4 a helper whose callback goes through the texts it is handed',
+  js("t('n', j(holds(run('in put'), 'the first text', 'a second text')), j(['requeue', true]));", '', HOLDS), '[["the first text","a second text","requeue"],[],["call"]]');
+t('AC4 and one with a loop over its list, in a constant',
+  js("t('n', ordered(ask, ['the first text', 'a second text']), true);", '', 'const ordered = (text, parts) => { let at = -1; for (const p of parts) { const i = text.indexOf(p, at + 1); if (i < 0) return p; at = i; } return true; };\n'),
+  '[["the first text","a second text"],[],[]]');
+t('AC4 a function around assert, whatever it is called', js("saysNow('its name', refusal('in put'), 'the first text', `for ${m}`);", '',
+  'const saysNow = (what, got, ...parts) => { assert.equal(got[0], HOLD, what); for (const p of parts) assert.ok(got[1].includes(p), `${what}: ${p}`); };\n'), '[["the first text","for …"],[],[]]');
+t('an assert\'s message is no text of the output, and what it wants is', js("assert.equal(f('in put'), 'the wanted text', 'its message');\nassert.ok(out.includes('a part of it'), 'its message');\nassert.match(out, /no .* key/);"),
+  '[["the wanted text","a part of it"],["no .* key"],[]]');
+t('AC4 a text in a list, a call that reshapes it, or a choice of two', js("t('n', ['one state', 'two states'].includes(r.kept_as), true);\nt('m', g() === JSON.stringify(['a said text']), true);\nt('o', out.includes(ok ? 'all is well' : 'it is not'), true);"),
+  '[["one state","two states","a said text","all is well","it is not"],[],["kept_as"]]');
+t('AC4 a name set again stands for its new value', js("let hit = false;\nhit = out.includes('the wanted text');\nt('n', hit, true);"), '[["the wanted text"],[],[]]');
+const ELSE = (cond) => `${cond}; then\n  ok "n"\nelse bad "n: $out"; fi`;
+const BAD = 'bad(){ echo "FAIL $1"; }\n';
+const shBad = (body, kept = '') => show(comparedTexts({ diff: `+++ b/tests/test_x.sh\n@@ -${kept.split('\n').length},0 +${kept.split('\n').length + 1},${body.split('\n').length} @@\n`, defs: DEFS + BAD, texts: { 'tests/test_x.sh': `${BAD}${kept}${body}` } }, ''));
+t('AC4 a shell check on the else line of its if', shBad(ELSE('if [ "$rc" -eq 1 ] && grep -qF "$BT/x.sh: declares no layer" <<< "$out"')), '[["…/x.sh: declares no layer"],[],[]]');
+t('AC4 with an if closed before it, an elif and a loop between', shBad('if grep -qF "the first text" o; then\n  if grep -qF "not of this check" o; then ok a; fi\nelif grep -qF "a second text" o; then ok b\nelse while read -r l; do\n  bad "n"; done; fi').includes('not of this'), false);
+t('and both of its conditions are read', shBad('if grep -qF "the first text" o; then ok a\nelif grep -qF "a second text" o; then ok b\nelse while read -r l; do\n  bad "n"; done; fi'), '[["a second text","the first text"],[],[]]');
+t('AC4 the arms of a case above it', shBad('case "$out" in\n  *"the wanted text"*|held*) ok "n" ;;\n  *) bad "n" ;;\nesac'), '[["held","the wanted text"],[],[]]');
+t('AC4 a condition on the line before', shBad('grep -qF "the wanted text" o ||\n  bad "n"'), '[["the wanted text"],[],[]]');
+t('AC4 a variable set from a command: what that command looks for', sh("n=$(grep -cF 'the wanted text' o)\ngot=$(jq -r .held_by f)\ncheck \"n\" '[ \"$n\" = 1 ] && [ \"$got\" = \"$n\" ]'"), '[["the wanted text"],[],["held_by"]]');
+
+// What cannot be told is named by its line, though the rest of its file is read.
+const named = (body, kept) => read('tests/test_x.mjs', body, '', kept).why;
+t('AC4 a check whose text only reaches a comparison through a call is named',
+  named("t('n', near('the wanted text'), 'yes');\nt('m', f(), 'read');", 'const near = (x) => (score(x, out) === best ? "yes" : "no");\n'), 'these checks may compare a text that could not be read: tests/test_x.mjs:2');
+t('and one where nothing at all could be read', named("t('n', f(), WANTED);\nt('m', f(), 'read');"), 'these checks may compare a text that could not be read: tests/test_x.mjs:1');
+t('a check that is read whole is not', named("t('n', f(), 'the wanted text');"), undefined);
+
+// Every suite here, against a second, rough reading of its lines: each text a comparison on them plainly holds.
+const FAILS = readdirSync(new URL('.', import.meta.url)).filter((f) => /\.(?:mjs|sh)$/.test(f)).map((f) => [f, readFileSync(new URL(f, import.meta.url), 'utf8')]);
+const allDefs = FAILS.flatMap(([, text]) => text.split('\n').filter((l) => /FAIL/.test(l))).join('\n');
+const ROUGH = { mjs: [/\.(?:includes|startsWith|endsWith|indexOf)\('([^'\\]+)'/g, /[!=]== '([^'\\]+)'/g], sh: [/\bgrep(?: -\w+)* (?:-- )?'([^'\\]+)'/g, /\bgrep(?: -\w+)* (?:-- )?"([^"$\\]+)"/g, /\*"([^"$\\]+)"\*/g, / = "([^"$\\]+)" \]/g] };
+const lost = [], open = [];
+for (const [f, text] of FAILS.filter(([f]) => f.startsWith('test_'))) {
+  const got = comparedTexts({ diff: `+++ b/${f}\n@@ -0,0 +1,${text.split('\n').length} @@\n`, defs: allDefs, texts: { [f]: text } }, '');
+  const all = [...got.texts, ...got.patterns].join('\n');
+  text.split('\n').forEach((l, i) => {
+    if (!/^\s*(?:#|\/\/)/.test(l)) for (const re of ROUGH[f.split('.').pop()]) for (const [, x] of l.matchAll(re)) if (/\p{L}\s+\S*\p{L}/u.test(x) && !all.includes(x)) lost.push(`${f}:${i + 1} ${x}`);
+  });
+  if (got.why) open.push(got.why);
+}
+console.log(`lost ${lost.length}\n${lost.slice(0, 120).join('\n')}\nopen ${open.length}\n${open.map((x) => x.slice(0, 300)).slice(0, 80).join('\n')}`);
+
 const jest = read('src/x.test.ts', "expect(screen.getByText('Save changes')).toBeVisible();\nexpect(row.status).toEqual({ held_by: 'Nobody yet' });");
 t('another runner\'s expect(…) statements are read', show(jest), '[["Save changes","Nobody yet"],[],["status","held_by"]]');
 t('and pytest\'s asserts', show(read('tests/test_x.py', "assert out['held_by'] == 'Nobody yet'  # a note")), '[["Nobody yet"],[],["held_by"]]');
