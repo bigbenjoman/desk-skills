@@ -621,6 +621,23 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
     t(`DS-2087 five repairs of src/a.ts, then a conflict in src/b.ts, with ${what}: src/b.ts only, and the audit is clean`,
       `${audited(M)} | ${['src/a.ts', 'src/b.ts'].filter((f) => seen.includes(f))}`, '0 desk-q audit: shop clean | src/b.ts');
   }
+  // A ticket assigned to someone else, its ready PR's conflict spent below the repair cap: the row and the
+  // screen give that person's step, which names the files whichever reason leads.
+  const theirs = (more) => {
+    const w = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...now('h2', ['a.ts', 'b.ts']), pr_status: { ...dirty().pr_status, head: 'h2' }, ...more }) }, line: { held_by: {}, cap: CAP }, agents: LIVE,
+      rows: '\n## 1. Identity\n\n| Field | Your setting |\n|---|---|\n| Name | `Avery Dev` |\n| Jira display name | `Avery Dev` |\n' });
+    mkdirSync(join(w.state, 'triage'), { recursive: true });
+    writeFileSync(join(w.state, 'triage', 'SH-5.json'), JSON.stringify({ ticket: 'SH-5', epic: null, assignee: 'Chris Anthony' }));
+    const screen = w.run('shop', 'show', 'SH-5', '--plain').out.replace(/[\s▌]+/g, ' ');
+    const row = w.run('shop', '--plain').out.split('\n').find((l) => /^\s+(\d+|-)\s+SH-5\s/.test(l)) ?? '';
+    return `${audited(w)} | ${/waiting on Chris/.test(screen)} | ${[row, /Not yours: .*? assigned to them in Jira/.exec(screen)?.[0] ?? ''].map((s) => /in conflict with (?:main|its base) in a\.ts, b\.ts/.test(s)).join()}`;
+  };
+  const review = { why: 'review not clean after 2 fix tries', act: 'review', pr: 55, head: 'h2' };
+  for (const [what, more] of [['no stuck reason', {}], ['the conflict its stuck reason', { stuck: { why: 'still in conflict with main after 2 fix tries: a.ts, b.ts', act: 'conflict', pr: 55, head: 'h2' } }]]) {
+    t(`DS-2087 AC5 someone else's ticket, a conflict spent below the cap, ${what}: its row and screen name the files, and it audits clean`, theirs(more), '0 desk-q audit: shop clean | true | true,true');
+  }
+  // The row's need column is cut short before the files where the review's reason comes first, as on the person's own ticket.
+  t('DS-2087 AC5 its review leading: its screen names the files after it, and it audits clean', theirs({ stuck: review }), '0 desk-q audit: shop clean | true | false,true');
   // Negative control: with no files read by a pass, the audit still breaks.
   const Z = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...forA, conflict_now: null }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   t('DS-2087 the tries\' own files never stand in for the ones in conflict now', audited(Z), "1 conflict: SH-5's PR #55 is in conflict with no conflict tries left, and no pass recorded its conflicting files to name");

@@ -7681,6 +7681,23 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   } });
   const c2087 = () => Object.fromEntries(N.collect({ word: 'c2087' }).items.map((i) => [i.t.key, i.need]));
   t('DS-2087 a draft with no conflict try left is the person\'s, held until another PR or not', ['C-9', 'C-10'].map((k) => /^PR #\d+ is in conflict with main/.test(c2087()[k])).join(), 'true,true');
+  // The files it conflicts on now are named at any try count, and after whatever other reason leads.
+  const now2087 = (pr) => ({ fix_tries: [{ try: 1, head: `h${pr}`, kind: 'conflict' }], conflict_now: { pr, head: `h${pr}`, files: ['src/a.ts', 'src/b.ts'] } });
+  const inConflict = (x, more = {}) => ({ ...x, ...now2087(x.result.pr), pr_status: { ...x.pr_status, head: `h${x.result.pr}`, ...dirty, ...more } });
+  put('c2087n', { port: 5988, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'N-1': inConflict(greenPr(301)),
+    'N-2': inConflict(stuckPr(302, passed, { why: 'still in conflict with main after 1 fix try: src/a.ts, src/b.ts' })),
+    'N-3': inConflict(stuckPr(303, passed, { why: 'review not clean after 2 fix tries: 1 P1 — P1: src/a.ts:4 the total is wrong' })),
+    'N-4': inConflict(stuckPr(304, passed, { why: 'review feedback still open after 2 fix tries: 1 unresolved thread — src/a.ts:9 "P1 rename this"' })),
+    'N-5': inConflict(draftAt(305, 'h305', { call: 'held', why: 'it was put back to draft', sha: 'h305' })),
+    'N-6': { ...inConflict(stuckPr(306, passed, { why: 'review not clean after 2 fix tries' })), fix_tries: [] },
+  } });
+  const n2087 = Object.fromEntries(N.collect({ word: 'c2087n' }).items.map((i) => [i.t.key, i.need]));
+  t('DS-2087 AC5 a conflict spent below the repair cap names its files, its reason the conflict\'s or none recorded',
+    ['N-1', 'N-2'].map((k) => /^PR #\d+ is in conflict with main in src\/a\.ts, src\/b\.ts, and /.test(n2087[k]) && n2087[k].match(/src\/a\.ts/g).length === 1).join(), 'true,true');
+  t('DS-2087 AC5 so does an item another reason leads: its review, its feedback, a draft the person holds',
+    ['N-3', 'N-4', 'N-5'].map((k) => /[.] It is also in conflict with main in src\/a\.ts, src\/b\.ts: resolve that on its branch too\.$/.test(n2087[k])).join(), 'true,true,true');
+  t('DS-2087 negative control: with a conflict try left, the item does not name it', /conflict/.test(n2087['N-6'] ?? 'conflict'), false);
   onGitHub(199, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h199new', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
   const d199 = N.record({ word: 'c2087', ticket: 'C-9', action: 'done' });
   t('DS-2087 done once it is resolved clears it, for a review try at its new head', `${d199.ok} ${queueOf('c2087').tickets['C-9'].undraft.call} ${'C-9' in c2087()}`, 'true resolved false');

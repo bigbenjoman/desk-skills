@@ -347,7 +347,10 @@ import {
   ticketlessWaiver,
   userOnlyPriorities,
 } from './desk-env.mjs';
-import { conflictRecord } from './desk-q-conflict.mjs';
+import {
+  conflictRecord,
+  conflictShown,
+} from './desk-q-conflict.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
 import {
   BATCH_MERGES,
@@ -1022,8 +1025,16 @@ function conflictPlain(r, t, n, base, why = '') {
   const done = /; the last try said: (.+)$/.exec(why)?.[1] ?? lastTrySaid(t);
   const said = done ? one(/\bsaid=(.+)$/.exec(done)?.[1] ?? done) : '';
   const how = made ? `${REPAIRED} it${said ? `: its last repair said "${said}"` : ''}` : 'no repair by desk has tried it yet';
-  const files = /^still in conflict with .+? repairs, the most one PR gets: ([^;]+)/.exec(why)?.[1];
+  // The files it conflicts on now, else those a reason at the repair cap names.
+  const files = conflictShown(t)?.join(', ') || /^still in conflict with .+? repairs, the most one PR gets: ([^;]+)/.exec(why)?.[1];
   return `${n} is in conflict with ${base ?? 'its base'}${files ? ` in ${files}` : ''}, and ${how}. Resolve the conflict on its branch; ${thenMerge(r)}.`;
+}
+// PR item `item` of ticket t, its need saying the conflict no try is left for, and its files, where another
+// reason leads and leaves them out, as desk-q's row does (desk-q-conflict.mjs withConflict).
+function withConflictFiles(r, t, item) {
+  const files = conflictShown(t) ?? [];
+  if (!files.length || (/\bconflict/i.test(item.need) && files.every((f) => item.need.includes(f)))) return item;
+  return { ...item, need: `${item.need}${/[.?!]$/.test(item.need) ? '' : '.'} It is also in conflict with ${r.ctx?.base ?? 'its base'} in ${files.join(', ')}: resolve that on its branch too.` };
 }
 
 function stuckPlain(r, n, s, t, reads = null) {
@@ -2825,7 +2836,7 @@ function deadRootItems(batches, inScope = batches) {
 // GitHub; without it only those repos' queues are read. A step that is another person's is theirs, for
 // information (step-owner.mjs handed), but for a park collect groups under one of the person's config rows.
 export function itemOf(r, x, reads = null, finds = reads) {
-  const item = itemFor(r, x, reads, finds), t = x.t;
+  const t = x.t, own = itemFor(r, x, reads, finds), item = x.pr ? withConflictFiles(r, t, own) : own;
   if (!SO.HANDED_KINDS.includes(item.kind) || OW.personsOwn(r, t)) return item;
   return SO.handed(r, t, item, { w: x.pr ? prWhy(r, t) : null, assignee: triageOf(r, t.key)?.assignee, text: x.pr ? '' : parkText(r, t), mine: () => item.kind === 'parked' && ownRowPark(r, t) });
 }
