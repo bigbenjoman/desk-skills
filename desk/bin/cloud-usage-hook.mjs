@@ -2,25 +2,29 @@
 // The cloud usage hook: a user-level Stop hook the cloud environment's setup script installs
 // (cloud-env.mjs usageBlock) at HOOK_PATH, with each installer's public key under KEYS_DIR. When a desk
 // cloud session stops, it totals the session's transcript and its subagents' and pushes the total,
-// encrypted to the installer's key, to refs/desk-usage/<installer>/<branch>/<stamp>, where the pass
-// collects it into the local usage ledger and deletes it (cloud-worker.mjs collectCloudUsage).
+// encrypted to the installer's key, to the branch desk-usage/<installer>/<branch>/<stamp>, where the pass
+// collects it into the local usage ledger and deletes it (cloud-worker.mjs collectCloudUsage). It is a
+// branch because claude.ai's git proxy answers a push to any other namespace with HTTP 403.
 //
 // It does nothing, and touches no file, unless the session is remote (CLAUDE_CODE_REMOTE=true) and its
 // first prompt carries the desk brief marker (briefMark, which cloud-worker.mjs cloudPrompt writes),
-// naming an installer whose key is installed. It writes only under refs/desk-usage/, never a branch or
-// tag. The payload is ciphertext: X25519 with a fresh key per payload, HKDF-SHA256 and AES-256-GCM, so
+// naming an installer whose key is installed. It writes only under desk-usage/, a prefix no worker's
+// branch has, and its commit has no parent and holds the payload alone, so it carries no workflow file.
+// The payload is ciphertext: X25519 with a fresh key per payload, HKDF-SHA256 and AES-256-GCM, so
 // without the installer's private key it names no ticket, model or usage. A session stops at the end of
 // every turn, so each stop pushes the whole session's total so far under a new stamp; the newest wins.
 //
 // It is copied alone into the container, so it imports Node's built-ins only. It always exits 0: a
-// failed capture is said on stderr and left missing, never a blocked stop.
+// failed capture is said on stderr and left missing. A push the remote refused is also handed back to the
+// session, once: that stop is blocked with the one line to post on its PR (USAGE_REFUSED), which the pass
+// reads the reason from, since nothing else the container says reaches it.
 //   node cloud-usage-hook.mjs            the hook: reads the Stop hook's JSON on stdin
 import { spawnSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-export const USAGE_REF_ROOT = 'refs/desk-usage/';
+export const USAGE_REF_ROOT = 'refs/heads/desk-usage/';
 export const USAGE_DIR = '/opt/desk-usage';
 export const HOOK_PATH = `${USAGE_DIR}/cloud-usage-hook.mjs`;
 export const KEYS_DIR = `${USAGE_DIR}/keys`;
@@ -90,9 +94,32 @@ export function usageRef({ installer, branch, stamp }) {
 }
 // A usage ref's parts, or null for any other ref: { installer, branch, stamp }.
 export function parseUsageRef(ref) {
-  const m = /^refs\/desk-usage\/([0-9a-f]{16})\/(.+)\/(\d{17})$/.exec(String(ref));
+  const m = /^refs\/heads\/desk-usage\/([0-9a-f]{16})\/(.+)\/(\d{17})$/.exec(String(ref));
   return m && BRANCH.test(m[2]) ? { installer: m[1], branch: m[2], stamp: m[3] } : null;
 }
+
+// ---- a refused push --------------------------------------------------------------------------------
+// The PR comment a session posts for a push the remote refused: `desk:usage-refused <installer> <reason>`.
+export const USAGE_REFUSED = 'desk:usage-refused';
+const REASON = '[\\w .,:/-]{1,80}';
+// Why the remote refused a push, from git's whole output, or null for any other failure (no network, a
+// timeout). It goes on a PR, so it is the HTTP status or the remote's own short reason, never a URL.
+export function refusalOf(text) {
+  const s = String(text ?? '');
+  const http = /\b(?:returned error:|HTTP) (4\d\d)\b/.exec(s);
+  if (http) return `HTTP ${http[1]}`;
+  const why = /\[remote rejected\].*\(([^()]+)\)\s*$/m.exec(s);
+  if (why) return why[1].replace(/[^\w .,:/-]/g, '').trim().slice(0, 80).trim() || 'remote rejected'; // cut-ok: kept to ASCII just before
+  return /\bpermission\b.*\bdenied\b/i.test(s) ? 'permission denied' : null;
+}
+export const refusedLine = (installer, reason) => `${USAGE_REFUSED} ${installer} ${reason}`;
+// The reason in PR comment `body` where its first line is installer `installer`'s refused line, or null.
+// Lines after it are ignored: a session's harness may add a footer of its own.
+export const refusedReason = (body, installer) => new RegExp(`^\\s*${USAGE_REFUSED} ${installer} (${REASON})\\s*(?:\\n|$)`).exec(String(body ?? ''))?.[1].trim() ?? null;
+// What the session is told on the stop the hook blocks.
+export const refusedAsk = (line) => 'desk could not record this session\'s token usage: the remote refused the push. Do one thing, then end your turn: ' +
+  `post a comment on the pull request you opened or worked on, whose whole body is exactly this line:\n\n${line}\n\n` +
+  'With no pull request yet, post it once you open one. Change no file, push nothing for this, and do not retry the usage push.';
 
 // ---- the total -------------------------------------------------------------------------------------
 const linesOf = (file) => {
@@ -110,7 +137,10 @@ export function transcriptFiles(path, session = null) {
 // Every request in `files` counted once by its request id, a repeat keeping its largest output, as
 // cache-report.mjs requestOf reads them; a synthetic message is no request.
 //   -> { tokens: { input, output, cache_read, cache_write }, models: { <id>: tokens }, model_tokens: { <id>: { input,
-//        output, cache_read, cache_write } }, model, requests, subagents, started_at, ended_at }
+//        output, cache_read, cache_write } }, request_tokens: [[model, input, 5-minute cache writes, 1-hour cache
+//        writes, cache_read, output]], model, requests, subagents, started_at, ended_at }
+// `request_tokens` is what the pass prices, as a request's price turns on its size and its writes' lifetime;
+// writes of no said lifetime are read as worker-cost.mjs cacheWrites reads them.
 export function totalUsage(files) {
   const seen = new Map();
   let first = null;
@@ -123,6 +153,7 @@ export function totalUsage(files) {
       if (!u || d.message?.model === '<synthetic>') continue;
       const n = (v) => Number(v) || 0;
       const r = { model: d.message?.model ?? null, input: n(u.input_tokens), output: n(u.output_tokens), cache_read: n(u.cache_read_input_tokens), cache_write: n(u.cache_creation_input_tokens) };
+      r.write5m = u.cache_creation ? n(u.cache_creation.ephemeral_5m_input_tokens) : d.promptCacheRequested === '5m' ? r.cache_write : 0;
       const id = d.requestId ?? d.message?.id ?? `${file}:${seen.size}`;
       const had = seen.get(id);
       if (had) had.output = Math.max(had.output, r.output); else seen.set(id, r);
@@ -140,25 +171,31 @@ export function totalUsage(files) {
   }
   const model = Object.entries(models).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
   const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
-  return { tokens, models, model_tokens: modelTokens, model, requests: seen.size, subagents: files.length - 1, started_at: iso(first), ended_at: iso(last) };
+  const requestTokens = [...seen.values()].map((r) => [r.model, r.input, r.write5m, r.cache_write - r.write5m, r.cache_read, r.output]);
+  return { tokens, models, model_tokens: modelTokens, request_tokens: requestTokens, model, requests: seen.size, subagents: files.length - 1, started_at: iso(first), ended_at: iso(last) };
 }
 
 // ---- the hook --------------------------------------------------------------------------------------
-// Git in `cwd`, as a nameless author: -> stdout trimmed, or throws with git's last line.
+// Git in `cwd`, as a nameless author: -> stdout trimmed, or throws with git's last line, and all it said
+// as `said`.
 const gitIn = (cwd) => (args, input = null) => {
   const who = { GIT_AUTHOR_NAME: 'desk', GIT_AUTHOR_EMAIL: 'desk@localhost', GIT_COMMITTER_NAME: 'desk', GIT_COMMITTER_EMAIL: 'desk@localhost' };
   const r = spawnSync('git', args, { cwd, input: input ?? undefined, encoding: 'utf8', env: { ...process.env, ...who }, timeout: 45_000 });
-  if (r.status !== 0) throw new Error(`git ${args[0]}: ${String(r.stderr || r.stdout || r.error?.message || '').trim().split('\n').at(-1)}`);
+  const said = String(r.stderr || r.stdout || r.error?.message || '').trim();
+  if (r.status !== 0) throw Object.assign(new Error(`git ${args[0]}: ${said.split('\n').at(-1)}`), { said });
   return r.stdout.trim();
 };
 
-// One stop: `input` is the Stop hook's JSON ({ session_id, transcript_path, cwd }).
-//   -> { skipped: why } where it did nothing, or { pushed: ref }; throws where the push failed.
+// One stop: `input` is the Stop hook's JSON ({ session_id, transcript_path, cwd, stop_hook_active }).
+//   -> { skipped: why } where it did nothing, { pushed: ref }, or { refused: reason, ask } where the remote
+//      refused the push, `ask` what to tell the session, null where it was told before (its transcript
+//      holds the line) or a stop hook already sent it on; throws where the push failed any other way.
 export function runHook({ input, env = process.env, keysDir = env.DESK_USAGE_KEYS || KEYS_DIR, now = new Date(), git = gitIn } = {}) {
   if (env.CLAUDE_CODE_REMOTE !== 'true') return { skipped: 'not a remote session' };
   const path = input?.transcript_path;
   if (!path) return { skipped: 'no transcript' };
-  const brief = briefOf(linesOf(path));
+  const lines = linesOf(path);
+  const brief = briefOf(lines);
   if (!brief) return { skipped: 'no desk brief marker' };
   let key = null;
   try { key = JSON.parse(readFileSync(join(keysDir, `${brief.installer}.json`), 'utf8')); } catch { /* none */ }
@@ -171,7 +208,12 @@ export function runHook({ input, env = process.env, keysDir = env.DESK_USAGE_KEY
   const blob = g(['hash-object', '-w', '--stdin'], seal(JSON.stringify(payload), key.public));
   const tree = g(['mktree'], `100644 blob ${blob}\t${PAYLOAD_FILE}\n`);
   const commit = g(['commit-tree', tree, '-m', 'desk usage']);
-  g(['push', '--quiet', '--no-verify', 'origin', `${commit}:${ref}`]);
+  try { g(['push', '--quiet', '--no-verify', 'origin', `${commit}:${ref}`]); } catch (e) {
+    const refused = refusalOf(e.said);
+    if (!refused) throw e;
+    const told = input.stop_hook_active === true || lines.some((d) => JSON.stringify(d).includes(`${USAGE_REFUSED} ${brief.installer} `));
+    return { refused, ask: told ? null : refusedAsk(refusedLine(brief.installer, refused)) };
+  }
   return { pushed: ref };
 }
 
@@ -181,6 +223,8 @@ async function main() {
   try {
     const got = runHook({ input: JSON.parse(text || '{}') });
     if (got.pushed) process.stderr.write(`desk usage: pushed ${got.pushed}\n`);
+    if (got.refused) process.stderr.write(`desk usage: not captured, the remote refused the push (${got.refused})\n`);
+    if (got.ask) process.stdout.write(`${JSON.stringify({ decision: 'block', reason: got.ask })}\n`);
   } catch (e) { process.stderr.write(`desk usage: not captured (${String(e?.message ?? e).split('\n')[0]})\n`); }
   return 0;
 }

@@ -28,7 +28,7 @@ const READS = {
   grep: { flags: ['--line-number', '--ignore-case', '--files-with-matches', '--files-without-match', '--name-only', '--count', '--word-regexp', '--extended-regexp', '--fixed-strings', '--perl-regexp', '--basic-regexp', '--only-matching', '--heading', '--break', '--show-function', '--function-context', '--no-color', '--full-name', '--all-match', '--and', '--or', '--not'],
     values: ['--max-depth', '--max-count', '--context', '--after-context', '--before-context'], short: 'nilLcwEFPGohHIrpWv', shortValues: 'ABCem' },
   'ls-tree': { flags: ['--name-only', '--name-status', '--long', '--full-name', '--full-tree', '--object-only'], values: ['--abbrev'], short: 'rdtl', shortValues: '' },
-  'for-each-ref': { flags: ['--ignore-case'], values: ['--sort', '--count', '--format', '--merged', '--no-merged', '--contains', '--no-contains', '--points-at'], short: '', shortValues: '' },
+  'for-each-ref': { flags: ['--ignore-case'], values: ['--sort', '--count', '--format', '--merged', '--no-merged', '--contains', '--no-contains', '--points-at', '--exclude'], short: '', shortValues: '' },
   'rev-parse': { flags: ['--verify', '--quiet', '--short', '--abbrev-ref', '--symbolic-full-name'], values: ['--short'], short: 'q', shortValues: '' },
   'merge-base': { flags: ['--all', '--is-ancestor', '--octopus'], values: [], short: 'a', shortValues: '' },
 };
