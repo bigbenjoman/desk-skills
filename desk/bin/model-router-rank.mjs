@@ -145,6 +145,17 @@ export function prepareRanking(loaded, data, { snapshot: seen = null, standing =
 }
 
 // ---- the ranking ----------------------------------------------------------------------------------
+// What an accepted build is expected to cost, by the rule at the top of this file, from one attempt's `gbp` (API price)
+// and `hours`, its plan's allowance `share` and its `chance`. A figure that is missing leaves null what needs it.
+//   -> { parts: { cash_gbp, allowance_gbp, time_gbp } of one attempt, per: (n) => n for each accepted build, score }
+export function expectedCost({ gbp, hours, share, chance }, { value_of_time_gbp_per_hour: value, allowance_rate: rate }) {
+  const parts = { cash_gbp: 0, allowance_gbp: rate == null || gbp == null || share == null ? null : rate * share * gbp,
+    time_gbp: value == null || hours == null ? null : value * hours };
+  // A route none of whose builds passed first time has no expected cost, and comes after every one that has.
+  const per = (n) => (n == null || !chance ? null : n / chance);
+  return { parts, per, score: per(parts.allowance_gbp == null || parts.time_gbp == null ? null : parts.cash_gbp + parts.allowance_gbp + parts.time_gbp) };
+}
+
 // One route's score at difficulty `level`, with what it is made of, and which of its figures are missing.
 function scoreOf(ready, route, { level, kind }) {
   const { data, economics, now } = ready;
@@ -155,14 +166,9 @@ function scoreOf(ready, route, { level, kind }) {
   const chance = c?.chance ?? null;
   const missing = Object.entries({ coding_index, price: price?.gbp, time: time_s, allowance: allowance.share, chance }).filter(([, v]) => v == null).map(([k]) => k);
   const hours = time_s == null ? null : time_s / 3600;
-  const { value_of_time_gbp_per_hour: value, allowance_rate: rate } = economics;
-  const parts = { cash_gbp: 0, allowance_gbp: rate == null || price?.gbp == null || allowance.share == null ? null : rate * allowance.share * price.gbp,
-    time_gbp: value == null || hours == null ? null : value * hours };
-  // A route none of whose builds passed first time has no expected cost, and comes after every one that has.
-  const per = (n) => (n == null || !chance ? null : n / chance);
-  const total = parts.allowance_gbp == null || parts.time_gbp == null ? null : parts.cash_gbp + parts.allowance_gbp + parts.time_gbp;
+  const { parts, per, score } = expectedCost({ gbp: price?.gbp, hours, share: allowance.share, chance }, economics);
   return {
-    route, score: per(total), missing,
+    route, score, missing,
     attempt: { ...parts, hours },
     expected: { attempts: per(1), gbp: per(parts.allowance_gbp == null ? null : parts.cash_gbp + parts.allowance_gbp), hours: per(hours) },
     chance: c ? { value: c.chance, status: c.status, tickets: c.tickets, accepted: c.accepted, minimum: c.minimum, from: c.from, to: c.to } : null,
