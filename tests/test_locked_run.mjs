@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync }
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { analyse, bound, unbounded } from '../desk/bin/run-bounds.mjs';
+import { analyse, bound, startsTurbo, unbounded } from '../desk/bin/run-bounds.mjs';
 import { capReach, envListed } from '../desk/bin/jest-cap-reach.mjs';
 import { workspacePackages } from '../desk/bin/test-scope.mjs';
 import { jestWorkers, usedGiB } from '../desk/bin/locked-run.mjs';
@@ -97,7 +97,7 @@ t('DS-2099 AC1 nor one whose script ends in a turbo run, while one ending in the
 t('DS-2099 AC2 npm exec with no -- is given one, as npm would keep turbo\'s flags and first --', [only(['npm', 'exec', 'turbo', 'run', 'test']), only(['npm', 'exec', 'turbo', 'run', 'test', '--', '--maxWorkers=2']), only(['npm', 'x', 'turbo', 'test'])],
   ['npm exec -- turbo run test --concurrency=1 -- --maxWorkers=4', 'npm exec -- turbo run test --concurrency=1 -- --maxWorkers=2', 'npm x -- turbo test --concurrency=1 -- --maxWorkers=4']);
 t('DS-2099 AC2 a one-off runner may name turbo\'s version', only(['npx', '--yes', 'turbo@2', 'run', 'test', '--maxWorkers=2']), 'npx --yes turbo@2 run test --concurrency=1 -- --maxWorkers=2');
-const behind = [['pnpm'], ['pnpm', '-w'], ['pnpm', 'exec'], ['pnpm', 'dlx'], ['pnpm', '--filter', 'web'], ['pnpm', '-C', 'apps/web', 'exec'], ['npm', 'exec', '--'], ['npm', 'x', '-w', 'web', '--'], ['npx'], ['bun'], ['bun', 'run'], ['bunx']];
+const behind = [['pnpm'], ['pnpm', '-w'], ['pnpm', 'exec'], ['pnpm', 'dlx'], ['pnpm', '--filter', 'web'], ['npm', 'exec', '--'], ['npm', 'x', '-w', 'web', '--'], ['npx'], ['bun'], ['bun', 'run'], ['bunx']];
 t('DS-2099 AC2 turbo behind a package manager is capped as a plain turbo run is, with the flag and without',
   behind.flatMap((p) => [only([...p, 'turbo', 'run', 'test']), only([...p, 'turbo', 'run', 'test', '--maxWorkers=4'])].map((x) => x.slice(p.join(' ').length + 1))),
   behind.flatMap(() => ['turbo run test --concurrency=1 -- --maxWorkers=4', 'turbo run test --concurrency=1 -- --maxWorkers=4']));
@@ -184,6 +184,44 @@ t('DS-2099 AC4 the same under yarn 1 and a later yarn', [Y1, Y2].map((cwd) => ya
 t('DS-2099 AC4 a yarn 1 script that is Jest takes the cap as before', yarn(Y1, ['yarn', 'test'], { test: 'jest' }), ['yarn test --maxWorkers=4', null]);
 t('DS-2099 AC2 a later yarn, by packageManager over yarn.lock or by yarn.lock alone, is given the form pnpm is', [Y2, Y4].map((cwd) => [yarn(cwd, ['yarn', 'turbo', 'run', 'test', '--maxWorkers=2']), yarn(cwd, ['yarn', 'test'])]),
   [0, 1].map(() => [['yarn turbo run test --concurrency=1 -- --maxWorkers=2', null], ['yarn test --concurrency=1 -- --maxWorkers=4', null]]));
+// A script is looked up in the package the command naming it runs in. The root's `test` is a turbo run, as
+// is that of `frontend`, a workspace of its own; `apps/web`, a package of the root's, runs Vitest.
+const MOVE = scratch('locked-run-move-');
+const ROOT = { test: 'turbo run test', 'test:web': 'cd apps/web && pnpm test', 'test:front': 'cd frontend && pnpm test', 'test:flag': 'pnpm -C apps/web test', 'test:back': 'cd apps/web && tsc && cd ../.. && pnpm test', 'test:sub': '(cd apps/web && tsc) && pnpm test',
+  'test:pop': 'pushd apps/web && tsc && popd && pnpm test', 'test:var': 'cd $WEB && pnpm test', 'test:turbo': 'cd apps/web && turbo run test', 'test:env': 'dotenv -- pnpm -C apps/web test' };
+for (const [d, p] of [['.', { workspaces: ['apps/*'], scripts: ROOT }], ['apps/web', { name: 'web', scripts: { test: 'vitest run' } }], ['frontend', { workspaces: ['pkgs/*'], scripts: { test: 'turbo run test', unit: 'vitest run' } }], ['frontend/pkgs/a', { name: 'a', scripts: { test: 'vitest run' } }]]) {
+  mkdirSync(join(MOVE, d), { recursive: true });
+  writeFileSync(join(MOVE, d, 'package.json'), JSON.stringify(p));
+}
+const moved = (cmd, limits = L, cwd = MOVE) => { const x = bound(cmd.split(' '), limits, { cwd }); return [x.words.join(' '), x.env]; };
+const rows = (xs, f) => xs.map((x) => [x, f(x)]);
+const TO_WEB = ['pnpm test:web', 'pnpm test:flag', 'pnpm test:env', 'pnpm test:var', 'pnpm -C apps/web test', 'yarn --cwd=apps/web test', 'bun --cwd apps/web run test', 'npm --prefix apps/web test --', 'npm test --prefix apps/web --',
+  'npm run test --workspace=web --', 'npm test -w web --', 'npm test --workspaces --', 'npm test -ws --', 'pnpm --filter web exec pnpm test', 'yarn workspace web dotenv -- yarn test', 'env -C apps/web pnpm test'].map((x) => `${x} --maxWorkers=2`);
+for (const [what, limits] of [['a turbo limit', L], ['none', { jest: 4, turbo: null }]]) {
+  t(`DS-2099 AC4 a row that reaches another package's Vitest script keeps the flag and gains none, with ${what}`, rows(TO_WEB, (x) => moved(x, limits)[0]), rows(TO_WEB, (x) => x));
+}
+t('DS-2099 AC4 test-scope\'s startsTurbo reads none of them as a turbo run', TO_WEB.map((x) => x.replace(' --maxWorkers=2', '')).filter((x) => startsTurbo(x, MOVE)), []);
+t('DS-2099 AC4 nor a row that changes directory itself', ['cd apps/web && pnpm test', 'cd frontend && pnpm test'].map((x) => startsTurbo(x, MOVE)), [false, true]);
+const TO_FRONT = ['pnpm -C frontend test', 'pnpm --dir=frontend run test', 'bun --cwd frontend run test', 'pnpm -C frontend turbo run test', 'env -C frontend pnpm turbo run test'];
+t('DS-2099 AC1 AC2 a turbo script in a directory a flag names is capped by that directory\'s tasks', rows([...TO_FRONT.slice(0, 4), 'npm --prefix frontend test --', 'npm test --prefix frontend --'], (x) => moved(`${x} --maxWorkers=2`)),
+  [...rows(TO_FRONT.slice(0, 4), (x) => [`${x} --concurrency=1 -- --maxWorkers=2`, null]), ...rows(['npm --prefix frontend test --', 'npm test --prefix frontend --'], (x) => [`${x} --concurrency=1 -- --maxWorkers=2`, null])]);
+t('DS-2099 AC1 a yarn of no known version there, or an env that may take the --, gets --concurrency alone', rows(['yarn --cwd frontend test', TO_FRONT[4]], (x) => moved(`${x} --maxWorkers=2`)[0]), rows(['yarn --cwd frontend test', TO_FRONT[4]], (x) => `${x} --concurrency=1`));
+t('DS-2099 AC3 and startsTurbo reads each as one', [...TO_FRONT, 'npm --prefix frontend test', 'yarn --cwd frontend test'].filter((x) => !startsTurbo(x, MOVE)), []);
+const BACK = ['pnpm test:front', 'pnpm test:back', 'pnpm test:sub', 'pnpm test:pop', 'pnpm test:turbo'];
+t('DS-2099 AC1 a script whose cd leads to a turbo run, or is undone before one, loses the flag', rows(BACK, (x) => [moved(`${x} --maxWorkers=2`)[0], startsTurbo(x, MOVE)]), rows(BACK, (x) => [x, true]));
+t('DS-2099 scripts of one name in two packages are not a circle', moved('pnpm all --maxWorkers=2', L, (writeFileSync(join(MOVE, 'apps', 'web', 'package.json'), JSON.stringify({ name: 'web', scripts: { all: 'pnpm -C ../../frontend all', test: 'vitest run' } })),
+  writeFileSync(join(MOVE, 'frontend', 'package.json'), JSON.stringify({ workspaces: ['pkgs/*'], scripts: { test: 'turbo run test', all: 'pnpm test' } })), join(MOVE, 'apps', 'web')))[0], 'pnpm all --concurrency=1 -- --maxWorkers=2');
+t('DS-2099 AC2 pnpm -C into a package of the workspace reads that workspace\'s tasks', moved('pnpm -C apps/web exec turbo run test --maxWorkers=2'), ['pnpm -C apps/web exec turbo run test --concurrency=1 -- --maxWorkers=2', null]);
+// cross-env only sets variables, wherever it stands.
+const CROSS = ['cross-env CI=1', 'pnpm cross-env CI=1', 'pnpm exec cross-env NODE_ENV=test', 'npx cross-env CI=1', 'npx -y cross-env@7 CI=1 B=2', 'bun run cross-env CI=1', 'npm exec -- cross-env CI=1', 'pnpm exec env CI=1', 'mise exec -- cross-env CI=1', 'env -u CI', 'cross-env-shell CI=1'];
+t('DS-2099 AC1 AC2 turbo behind cross-env, a package manager starting it or not, is capped as a plain turbo run is', rows(CROSS, (x) => given(`${x} turbo test`, {})), rows(CROSS, (x) => [`${x} turbo test --concurrency=1 -- --maxWorkers=2`, null]));
+t('DS-2099 AC1 so is one npm or yarn 1 starts, given a -- of the package manager\'s', [given('npm exec cross-env CI=1 turbo test', {})[0], yarn(Y1, ['yarn', 'cross-env', 'CI=1', 'turbo', 'test', '--maxWorkers=2'])[0]],
+  ['npm exec cross-env CI=1 -- turbo test --concurrency=1 -- --maxWorkers=2', 'yarn cross-env CI=1 turbo -- test --concurrency=1 -- --maxWorkers=2']);
+t('DS-2099 AC1 and a script cross-env runs, or one a command of its own starts it in', [given('pnpm cross-env CI=1 pnpm test', T1), given('with-env cross-env CI=1 turbo test', {})],
+  [['pnpm cross-env CI=1 pnpm test --concurrency=1 -- --maxWorkers=2', null], ['with-env cross-env CI=1 turbo test --concurrency=1', { JEST_WORKER_CAP: 2 }]]);
+t('DS-2099 AC4 a Vitest run behind cross-env keeps the flag', ['pnpm cross-env CI=1 vitest run', 'npx cross-env CI=1 vitest run turbo'].map((x) => given(x, {}, vitestPkgs)[0]), ['pnpm cross-env CI=1 vitest run --maxWorkers=2', 'npx cross-env CI=1 vitest run turbo --maxWorkers=2']);
+t('DS-2099 AC1 a script behind any flag of the package manager\'s, or by npm\'s short name, is read', ['pnpm --reporter=append-only test', 'pnpm run --if-present test', 'npm t --', 'npm run-script test --'].map((x) => given(x, T1)[0]),
+  ['pnpm --reporter=append-only test', 'pnpm run --if-present test', 'npm t --', 'npm run-script test --'].map((x) => `${x} --concurrency=1 -- --maxWorkers=2`));
 // A wildcard mid-path, or in part of a segment, is expanded too: a package it names that runs another
 // tool keeps -- --maxWorkers off the turbo run.
 const MID = scratch('locked-run-mid-');

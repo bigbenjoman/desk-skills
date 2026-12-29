@@ -14,7 +14,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { workspacePackages } from './test-scope.mjs';
-import { MENTIONS_JEST, analyse, classify, filtered, globRe, scriptName, turboArgs, unwrap, words } from './run-bounds.mjs';
+import { MENTIONS_JEST, analyse, classify, filtered, globRe, scriptAt, turboArgs, unwrap, words } from './run-bounds.mjs';
 
 const VAR = 'JEST_WORKER_CAP';
 export const CONFIG_READ = `maxWorkers: process.env.${VAR} ?? '50%'`;
@@ -161,7 +161,8 @@ export function capReach(ws, { cwd = process.cwd(), root = cwd, cap = null } = {
   if (a?.tool === 'turbo') {
     const args = a.args.slice(0, (a.args.findIndex((w) => OPERATOR.test(w)) + 1 || a.args.length + 1) - 1);
     const { tasks, filters, dir } = turboArgs(args);
-    const at = turboRoot(resolve(cwd, dir)) ?? resolve(cwd, dir);
+    if (!a.cwd) return [];
+    const at = turboRoot(resolve(a.cwd, dir)) ?? resolve(a.cwd, dir);
     const pkgs = filtered(workspacePackages(at), filters);
     const out = [];
     for (const task of tasks) {
@@ -173,13 +174,14 @@ export function capReach(ws, { cwd = process.cwd(), root = cwd, cap = null } = {
     return out.map((x) => ({ ...x, file: rel(join(at, x.file)) })).filter((x) => !seen.has(x.file) && seen.add(x.file));
   }
   let body = ws.join(' ');
-  if (a?.via || !a) {
-    const s = readJson(join(cwd, 'package.json'))?.scripts ?? {};
-    const name = a?.via ?? scriptName(ws, cwd);
-    if (typeof s[name] === 'string') body = s[name];
+  const s = a ? { script: a.via, cwd: a.cwd } : scriptAt(ws, cwd);
+  const at = s?.cwd ?? cwd;
+  if (s?.script) {
+    const own = readJson(join(at, 'package.json'))?.scripts?.[s.script];
+    if (typeof own === 'string') body = own;
   }
-  if (a?.tool !== 'jest' && !startsJest(cwd, '.', body)) return [];
-  return configDrops(cwd, [{ dir: '.', body }], cap).map((x) => ({ ...x, file: rel(join(cwd, x.file)) }));
+  if (a?.tool !== 'jest' && !startsJest(at, '.', body)) return [];
+  return configDrops(at, [{ dir: '.', body }], cap).map((x) => ({ ...x, file: rel(join(at, x.file)) }));
 }
 
 // with-lock.sh's note, or drift's, for capReach's list: "<why>: add <add> to <file>; …".
