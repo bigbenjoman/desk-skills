@@ -6,7 +6,7 @@
 // (beside an earlier admission's run, a later one's and another repo's); LC-2 one run read twice; LC-3 two
 // resumed runs of one session; LC-4 a start with no line; LC-5 a run with no cost; LC-6 a resume its run's
 // line ended before; LC-7 a ticket its queue says started, with no record and no line.
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 
@@ -20,6 +20,8 @@ mkdirSync(join(T, 'home'), { recursive: true });
 
 const { evaluateDue, excludedWhy, repairSpend, repoRows } = await import('../desk/bin/levers-evaluate.mjs');
 const { readCallLog, readUsageLog, runFacts, ticketRunCost } = await import('../desk/bin/usage-ledger.mjs');
+
+const { journalMemo } = await import('../desk/bin/log-fingerprints.mjs');
 
 const FIX = new URL('./fixtures/lever-cost/', import.meta.url).pathname;
 const NOW = Date.parse('2026-12-02T08:00:00.000Z');
@@ -154,6 +156,34 @@ t('AC1 a run whose log still gives its line\'s dollars keeps its known cost', lo
 t('AC5 a preflight in an ended run\'s log that its line does not hold yet makes the cost unknown', loggedCost([runStart, ranFor(3), refused]), [null, false, 'cost_incomplete']);
 t('AC1 once the line is written again the cost holds that preflight', loggedCost([runStart, ranFor(3), refused], [...entries, { ...ledgerRun, preflight_usd: 0.25 }]), [3.25, true, null]);
 t('AC5 so do dollars a resume in the same log added since the line', loggedCost([runStart, ranFor(3), ranFor(4)]), [null, false, 'cost_incomplete']);
+// What an evaluation read of the worker logs, kept in a journal as it reads them.
+{
+  const file = join(T, 'journal', 'reads.jsonl');
+  const at = new Date('2026-11-21T10:00:00.000Z');
+  const log = (key, session, usd) => {
+    const path = join(state, 'logs', `${key}.log`);
+    writeFileSync(path, [{ type: 'desk_spawn', session, at: '2026-11-20T09:00:00.000Z' }, { type: 'result', session_id: session, total_cost_usd: usd }].map((e) => `${JSON.stringify(e)}\n`).join(''));
+    utimesSync(path, at, at);
+  };
+  // The dollars each log gave, and whether the ticket's cost stands on its line's 3 dollars (LC-2) or its log's.
+  const read = (rs) => ['LC-2', 'LC-7'].map((k) => [row(k, rs).log_cost, row(k, rs).cost]);
+  log('LC-2', 's-2', 3); log('LC-7', 's-7', 5);
+  const plain = rowsWith();
+  const cold = rowsWith({ memo: journalMemo(file) });
+  t('DS-2093 AC6 rows read through a journal are those read without one', JSON.stringify(cold) === JSON.stringify(plain), true);
+  // Other dollars at the same size and time: only reading a log again would show them.
+  log('LC-2', 's-2', 8); log('LC-7', 's-7', 6);
+  const warm = rowsWith({ memo: journalMemo(file) });
+  t('DS-2093 AC4 a ticket already read is not read again, for its row or for its ledger check', [read(warm), JSON.stringify(warm) === JSON.stringify(plain)], [[[3, 3], [5, null]], true]);
+  // A run stopped while it wrote LC-7's row.
+  const kept = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  writeFileSync(file, `${kept.filter((l) => !l.includes('LC-7')).join('\n')}\n${kept.find((l) => l.includes('LC-7')).slice(0, 80)}`);
+  t('DS-2093 AC4 a run stopped part way reads only what it had not finished reading', read(rowsWith({ memo: journalMemo(file) })), [[3, 3], [6, null]]);
+  t('DS-2093 AC4 and what it then read is kept', readFileSync(file, 'utf8').split('\n').filter(Boolean).every((l) => JSON.parse(l).id), true);
+  writeFileSync(join(state, 'logs', 'LC-2.log'), readFileSync(join(state, 'logs', 'LC-2.log'), 'utf8'));
+  t('DS-2093 a log written to since is read again', read(rowsWith({ memo: journalMemo(file) })), [[8, null], [6, null]]);
+  for (const k of ['LC-2', 'LC-7']) rmSync(join(state, 'logs', `${k}.log`));
+}
 t('AC5 a run\'s latest line stands, so one written again as unknown is unknown', ticketRunCost([ledgerRun, { ...ledgerRun, usd: null }]).cost, null);
 t('AC5 a Codex run\'s zero, written before its missing cost was read as unknown, is unknown', [ticketRunCost([{ ...ledgerRun, runner: 'codex', usd: 0 }]).cost, ticketRunCost([{ ...ledgerRun, runner: 'claude', usd: 0 }]).cost], [null, 0]);
 

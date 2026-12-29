@@ -151,8 +151,8 @@ export function triageLimited(st, sessions = "echo '[]'") {
   writeFileSync(join(codexHome, 'config.toml'), `model = "${model}"\n`);
   writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| `codex` | `default` | `~/.codex` | `default` |', '',
     '## Coding', '', '| Coding default |', '|---|', '| `codex default` |', ''].join('\n'));
-  // `sandbox` is the probe of what a triage may read (triage-profile.mjs): the checkout reads, and no denied file does.
-  writeFileSync(join(stub, 'codex'), `#!/bin/sh\ncase "$1" in\n  login) exit 0 ;;\n  mcp) echo '[]'; exit 0 ;;\n  sandbox) echo reads; exit 0 ;;\n  exec) echo x >> '${tried}'; printf 'model: ${model}\\nprovider: openai\\nYou have hit your usage limit\\n' >&2; exit 1 ;;\nesac\nexit 1\n`, { mode: 0o755 });
+  // `sandbox` is the probe of what a triage may read (triage-profile.mjs): the checkout reads, codex starts, and no denied file does.
+  writeFileSync(join(stub, 'codex'), `#!/bin/sh\ncase "$1" in\n  login) exit 0 ;;\n  mcp) echo '[]'; exit 0 ;;\n  sandbox) echo reads; echo starts; exit 0 ;;\n  exec) echo x >> '${tried}'; printf 'model: ${model}\\nprovider: openai\\nYou have hit your usage limit\\n' >&2; exit 1 ;;\nesac\nexit 1\n`, { mode: 0o755 });
   writeFileSync(join(stub, 'claude'), `#!/bin/sh\ncase " $* " in *" -p "*) exit 1 ;; esac\n[ "$1" = auth ] && { echo '{"loggedIn":true,"email":"me@example.com"}'; exit 0; }\n${sessions}\n`, { mode: 0o755 });
   return () => (existsSync(tried) ? readFileSync(tried, 'utf8').length / 2 : 0);
 }
