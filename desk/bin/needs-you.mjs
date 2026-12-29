@@ -1160,12 +1160,13 @@ const whileBaseRed = (r, action) => advisoryWhileBaseRed(action, (r.q?.base_red 
 // first, so the need names it, or the check desk ran and why it failed. It says the head's check state
 // (desk-q heldChecks, w.checks), and offers the merge only while every required check is green (DS-1503).
 // `seated` (seatedMerge) is the merge where its review still owes a Codex read (w.seat); `pinned` (pinnedMerge) the
-// one once its step reads done on GitHub, at a head that can be newer than the one the pass read.
+// one while its checks are not green, as the head that turns green can be a new one, and the one once its step reads
+// done on GitHub, at a head that can be newer than the one the pass read.
 function holdPlain(n, w, done = null, seated = () => '', pinned = '') {
   const files = w.where ? ` (${one(w.where)})` : '';
   const ck = w.checks ?? null, green = !ck || ck.state === 'green';
   const state = ck ? ` ${heldCheckSentence(ck)}` : '';
-  const merge = w.seat ? `then ${seated(green)}` : green ? 'then merge it on GitHub' : 'and merge it on GitHub only once its checks are green';
+  const merge = w.seat ? `then ${seated(green)}` : green ? 'then merge it on GitHub' : `then merge it once its checks are green, ${pinned}`;
   if (w.failed) {
     return `${n} touches files under a merge hold${files}, and desk ran its check, \`${w.handler}\`, at ${w.failed.sha}: it failed: "${one(w.failed.step)}".${state} Settle that and take the hold's step yourself, ${merge}; the ticket is then done.`;
   }
@@ -1252,7 +1253,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'gate': return `${n} is not green: ${plainWords(w.text ?? 'a required check did not pass')}. Fix that check, or §4 Required checks if it should not be required; ${thenMerge(r, t)}.`;
     case 'green': return `${n} has ${w.checks === 1 ? 'its check' : `all ${w.checks} checks`} green${w.advisory ? ` (${w.advisory} advisory failed, which holds nothing)` : ''}, and desk may not merge in this repo. Merge it on GitHub; the ticket is then done.`;
     case 'seat': return `${n} has its checks green, and desk may not merge in this repo. ${capital(seatedMerge(r, t))}; the ticket is then done.`;
-    case 'running': return `${n}${w.checks ? `'s checks are still running (${w.done} of ${w.checks} done)` : ' has no checks reported yet'}, and desk may not merge in this repo. ${w.seat ? capital(seatedMerge(r, t, false)) : 'Merge it on GitHub once its checks are green'}; the ticket is then done.`;
+    case 'running': return `${n}${w.checks ? `'s checks are still running (${w.done} of ${w.checks} done)` : ' has no checks reported yet'}, and desk may not merge in this repo. ${w.seat ? capital(seatedMerge(r, t, false)) : `Merge it once its checks are green, ${pinnedMerge(r, t)}`}; the ticket is then done.`;
     default: return `${n} is waiting on a person. Settle it on GitHub; the next pass then picks it up.`;
   }
 }

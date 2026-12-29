@@ -31,7 +31,10 @@ const COMMENT = { mjs: /^\s*(?:\/\/|\*|\/\*)/, jsx: /^\s*(?:\/\/|\*|\/\*|\{\/\*)
 const wordsOf = (line, kind) => (COMMENT[kind].test(line) || (kind === 'sh' && !/\bqueue_note\b/.test(line)) ? '' : line.replace(/\/\*.*?\*\//g, '').replace(/\s\/\/ .*$/, ''));
 export const asksMerge = (line, kind = 'mjs') => ASKS.some((re) => re.test(wordsOf(line, kind)));
 // `pinned` is what a file calls the words it built from mergeCommand, so it counts only in one that calls it.
-const answered = (line, text) => /mergeCommand\(|byCommand\(|\bITS_COMMAND\b|codex|\bseat/i.test(line) || (/\bpinned(?:To)?\b/.test(line) && text.includes('mergeCommand('));
+// A line that sends a person to GitHub's button is never answered, whatever its other arm says: it needs an excuse.
+const BUTTON = /\bmerge (?:it|them|this|these|those) on GitHub\b/i;
+const answered = (line, text) => !BUTTON.test(line) && answers(line, text);
+const answers = (line, text) => /mergeCommand\(|byCommand\(|\bITS_COMMAND\b|codex|\bseat/i.test(line) || (/\bpinned(?:To)?\b/.test(line) && text.includes('mergeCommand('));
 
 // ---- the lines that need neither -----------------------------------------------------------------------
 // [file under desk/, a part of the line, why]. A row that matches no line that asks is to go.
@@ -53,6 +56,8 @@ const EXCUSED = [
   ['bin/desk-q-model.mjs', 'waits for a person to merge it', 'after the `seat` return'],
   ['bin/desk-q-model.mjs', "' · merge it', null]), green: true }", 'after the `seat` return'],
   ['bin/needs-you.mjs', "case 'green': return", 'a missing seat has its own case'],
+  ['bin/needs-you.mjs', "const merge = w.seat ? `then ${seated(green)}` : green ? 'then merge it on GitHub' : `then merge it once its checks are green, ${pinned}`;",
+    'only for a head the last pass read green with no missing seat; its other arms give the command'],
   ['bin/digest.mjs', 'that now need your merge', 'a count; each PR\'s line is nowNeedsText'],
   ['bin/digest.mjs', '### Now needs your merge', 'a heading; each PR\'s line is nowNeedsText'],
   ['ui/src/inbox.jsx', 'const MERGE_HOLD =', 'reads needs-you\'s words'],
@@ -113,6 +118,7 @@ t('control: it reads each of these as an ask', [
   "merge: { what: 'merge them on GitHub in one go' },", "'waits on you to merge it,'", "'Merge this to bring main back to the previous release'", "'Merge it to keep the rollback'",
   "undraft and merge it on GitHub, or set that row", "a person merges it once it passes", "merging it stays yours", "now needs your merge", "merge PR #${n} yourself", 'merge #${n}, or close it',
 ].map((l) => asksMerge(l)), Array(13).fill(true));
+t('DS-2107 AC2: naming the seat in one arm does not answer for GitHub\'s button in another', ["w.seat ? seated() : 'and merge it on GitHub only once its checks are green'", "w.seat ? seated() : 'then merge it'"].map((l) => answered(l, '')), [false, true]);
 t('and none of these', ['do not merge it yet', 'the merge driver does not merge it: it is red', 'so desk merges it', '// merge it on GitHub', 'const x = 1; // the person to merge it', 'merge origin/main into your branch'].map((l) => asksMerge(l)), Array(6).fill(false));
 t('a shell script\'s log asks nobody, and the note it puts on a queue does', ['log "a person merges it"', 'queue_note "$4" "a person merges it"'].map((l) => asksMerge(l, 'sh')), [false, true]);
 

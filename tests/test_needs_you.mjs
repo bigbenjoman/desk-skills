@@ -2104,12 +2104,21 @@ put('hold1503', { port: 5503, beat: 1, supervised: true, merge: 'yes', tickets: 
   'R-2': with1503(192, red1503, { fix_tries: [{ try: 1, head: 'h0', kind: 'checks' }, { try: 2, head: 'h192', kind: 'checks' }] }),
   'R-3': with1503(193, run1503),
 } });
+const unread1503 = (pr) => `Do what it asks first, then merge it once its checks are green, pinned to its head (${guardedMerge('hold1503', pr)}); the ticket is then done.`;
 const h1503 = Object.fromEntries(N.collect({ word: 'hold1503' }).items.map((i) => [i.t.key, i]));
 t('DS-1503 AC1 a held PR red with a fix try left is not put to the person', h1503['R-1']?.need ?? 'none', 'none');
 t('DS-1503 AC3 red with its tries spent: the item names the failing check and offers no merge yet', h1503['R-2']?.need,
-  'PR #192 is under a merge hold, so desk never merges it itself: "legal copy sign-off" (content/legal/**, 1 file(s), e.g. content/legal/terms.md). Its checks are failing: "tests", and desk\'s own repairs did not fix it, so fix it first. Do what it asks first, and merge it on GitHub only once its checks are green; the ticket is then done.');
+  'PR #192 is under a merge hold, so desk never merges it itself: "legal copy sign-off" (content/legal/**, 1 file(s), e.g. content/legal/terms.md). Its checks are failing: "tests", and desk\'s own repairs did not fix it, so fix it first. ' + unread1503(192));
 t('DS-1503 AC3 running: the item says so and offers no merge yet', h1503['R-3']?.need,
-  'PR #193 is under a merge hold, so desk never merges it itself: "legal copy sign-off" (content/legal/**, 1 file(s), e.g. content/legal/terms.md). Its checks are still running. Do what it asks first, and merge it on GitHub only once its checks are green; the ticket is then done.');
+  'PR #193 is under a merge hold, so desk never merges it itself: "legal copy sign-off" (content/legal/**, 1 file(s), e.g. content/legal/terms.md). Its checks are still running. ' + unread1503(193));
+{
+  // No missing seat is recorded on any of these: the head that turns green can be a new one, which only the command reads.
+  const checks1503 = (g, checks) => ({ ...g, pr_status: { ...g.pr_status, checks } });
+  put('running2107', { port: 5504, beat: 1, tickets: { 'N-1': checks1503(greenPr(194), run1503), 'N-2': checks1503(greenPr(195), []), 'N-3': greenPr(196) } });
+  const n = Object.fromEntries(N.collect({ word: 'running2107' }).items.map((i) => [i.t.key, i.need]));
+  t('DS-2107 AC2 a PR whose checks have not passed gives the command too, not GitHub\'s button', [['N-1', 194], ['N-2', 195]].map(([k, pr]) => [n[k]?.includes(`Merge it once its checks are green, pinned to its head (${guardedMerge('running2107', pr)})`), /on GitHub/.test(n[k] ?? '')].join()).join(' '), 'true,false true,false');
+  t('and one the last pass read green, with nothing missing, still says to merge it on GitHub', /Merge it on GitHub; the ticket is then done\.$/.test(n['N-3'] ?? ''), true);
+}
 
 // ---- A person's merge hold whose step reads done on GitHub (the PR changes the file its
 // reason names, and its checks are green) says only the merge is left; otherwise the line is unchanged.
