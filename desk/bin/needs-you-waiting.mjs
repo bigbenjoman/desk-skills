@@ -21,6 +21,7 @@ import {
   withDirLock,
   writeJsonAtomic,
 } from './dir-lock.mjs';
+import { draftWaits } from './draft-hold.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
   finite,
@@ -54,10 +55,11 @@ const REMINDED_FILE = 'reminders.json';
 // The PRs of ticket t of batch r that wait on a review, and on whom: [{ pr, by }], `by` each { login, at, person },
 // `at` null where no pass saw it asked and `person` false for a team or a bot. They are result.pr, on which alone desk
 // asks, and each other open PR of its that a pass recorded a request on. A merge note (merged_at) stays through a
-// rework, so it is of result.pr only where no earlier PR is kept as merged.
+// rework, so it is of result.pr only where no earlier PR is kept as merged. A draft the person holds until another
+// PR merges waits on that PR, not on a reviewer.
 function askedOn(r, t) {
   const last = t.result?.pr, first = t.merged_at && !mergedPrs(t).length ? last : null;
-  const over = (n) => samePr(n, first) || (samePr(n, t.pr_status?.pr) && ['MERGED', 'CLOSED'].includes(t.pr_status.state));
+  const over = (n) => samePr(n, first) || (samePr(n, t.pr_status?.pr) && (['MERGED', 'CLOSED'].includes(t.pr_status.state) || !!draftWaits(t)));
   const desks = t.state === 'done' && samePr(t.pr_status?.pr, last) && !over(last) ? stillAsked(t) : [];
   const recs = (r.q.review_requests ?? []).filter((p) => p?.key === t.key && !over(p.pr));
   const prs = [...(desks.length ? [last] : []), ...recs.map((p) => p.pr)];

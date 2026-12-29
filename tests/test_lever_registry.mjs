@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { scratch } from './scratch.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, BALANCED_TIME, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, decideChoices, startScoped, repoValuesOf } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, BALANCED_TIME, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, decideChoices, startScoped, repoValuesOf, trialArms, trialValues } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, leverRow, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -110,16 +110,24 @@ t('DS-1456 AC12 the note is exported as LOCAL_SHARE_ONLY', LOCAL_SHARE_ONLY, 'lo
 // The finder-model lever: its models against the row's finders, and its precondition on §3b Worker
 // models' finder=.
 const fm = lever('finder-model');
-t('DS-1036 AC3 finder-model carries sonnet and haiku against config, the row\'s finders', `${fm.model} ${fm.values.join(',')} ${fm.baseline} ${fm.baseline === MODEL_BASELINE}`, 'finder config,sonnet,haiku config true');
-t('DS-1000 each model is one the finder= check takes', fm.values.filter((v) => v !== fm.baseline).map((v) => parseWorkerModels(`default finder=${v}`).finder).join(' '), 'sonnet haiku');
+t('DS-1036 AC3 finder-model carries sonnet and haiku against config, the row\'s finders, and sonnet-light', `${fm.model} ${fm.values.join(',')} ${fm.baseline} ${fm.baseline === MODEL_BASELINE}`, 'finder config,sonnet,haiku,sonnet-light config true');
+// DS-2064: sonnet-light is drawn only where the levers row names it, is never set by hand, and one missed bug ends its trial.
+t('DS-2064 a trial naming no arm leaves sonnet-light out', trialValues(fm).join(), 'config,sonnet,haiku');
+t('DS-2064 a trial naming it draws it against config alone', trialValues(fm, trialArms({ arms: { 'finder-model': ['sonnet-light'] } }).arms['finder-model']).join(), 'config,sonnet-light');
+t('DS-2064 a trial naming sonnet and haiku is the one it always was, with no arm set of its own', JSON.stringify(trialArms({ arms: { 'finder-model': ['sonnet', 'haiku'] } }).arms), '{}');
+t('DS-2064 it is not one of the choices set by hand', decideChoices('finder-model').join(), 'config,sonnet,haiku,trial');
+t('DS-2064 AC6 one bug only Opus confirmed reverts the lever at once', fm.trips.some((x) => x.id === 'sonnet-miss' && x.hard), true);
+t('DS-2064 AC7 the levers whose trial changes a review', Object.values(REGISTRY).filter((l) => l.review).map((l) => l.name).join(' '), 'codex review-reuse rereview-seats');
+t('DS-2064 a named_only value that is the baseline fails loading', loadError(without('finder-model', (e) => { e.named_only = ['config']; return e; })), 'lever-registry: lever "finder-model" has "named_only" that is not a list of some of its values but the baseline');
+t('DS-1000 each model is one the finder= check takes', trialValues(fm).filter((v) => v !== fm.baseline).map((v) => parseWorkerModels(`default finder=${v}`).finder).join(' '), 'sonnet haiku');
 t('DS-1000 a lever with no model carries none', 'model' in lever('effort'), false);
 t('DS-1036 a finder model that is no alias fails loading', loadError(without('finder-model', (e) => { e.values = ['config', 'claude-sonnet-5-5']; return e; })), 'lever-registry: lever "finder-model" has finder model "claude-sonnet-5-5"; want an Agent tool alias');
 t('DS-1036 a model kind desk has not got fails loading', loadError(without('finder-model', (e) => { e.model = 'sonnet'; return e; })), 'lever-registry: lever "finder-model" has model "sonnet"; want finder, worker, text or triage');
 t('DS-1036 a model lever with no values fails loading', loadError(without('finder-model', (e) => { delete e.values; delete e.baseline; return e; })), 'lever-registry: lever "finder-model" is missing "values"');
 t('DS-1036 a model lever\'s baseline is config', loadError(without('finder-model', (e) => { e.baseline = 'sonnet'; return e; })), 'lever-registry: lever "finder-model" has model "finder" and baseline "sonnet"; a model lever\'s baseline is config');
 t('DS-1000 quality-risk, dollars per start, minimum unset', `${fm.layer} ${fm.mechanism.metric} ${fm.mechanism.minimum}`, 'quality-risk dollars per start null');
-t('DS-1000 trips: post-merge revert, its own step, a blind-audit P0', fm.trips.map((x) => `${x.id}${x.step ? `:${x.step}` : ''}`).join(' '), 'post-merge-revert own-step-error:desk-env model finder audit-p0');
-t('DS-1000 its code is desk-env model finder', JSON.stringify(fm.code), '[{"path":"desk/bin/desk-env.mjs","part":"model finder"},{"path":"desk/bin/desk-env-cli.mjs","part":"model finder"}]');
+t('DS-1000 trips: a bug Sonnet missed, post-merge revert, its own step, a blind-audit P0', fm.trips.map((x) => `${x.id}${x.step ? `:${x.step}` : ''}`).join(' '), 'sonnet-miss post-merge-revert own-step-error:desk-env model finder audit-p0');
+t('DS-1000 its code is desk-env model finder and the light reviewers', JSON.stringify(fm.code), '[{"path":"desk/bin/desk-env.mjs","part":"model finder"},{"path":"desk/bin/desk-env-cli.mjs","part":"model finder"},{"path":"desk/bin/light-reviewers.mjs"},{"path":"desk/bin/light-seats.mjs"}]');
 t('DS-1036 a repo whose finder= is already one of its models is ineligible', ['sonnet', 'haiku'].map((m) => preconditions('finder-model', { 'worker-finder-model': m }).eligible).join(' '), 'false false');
 t('DS-1036 and the reason names the model, which would be the baseline', /worker-finder-model" is already haiku .*that value would be the baseline/.test(preconditions('finder-model', { 'worker-finder-model': 'haiku' }).reasons[0]), true);
 t('DS-1000 AC4 finder= unset is eligible', preconditions('finder-model', { 'worker-location': 'local', 'worker-finder-model': 'none' }).eligible, true);

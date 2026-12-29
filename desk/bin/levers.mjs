@@ -19,6 +19,12 @@
 //   levers clear <repo> <lever> <arm>        clears the stop on a worker model lever's arm stopped for
 //                                            harm alone: one `arm_clear` event, actor ben; the arm draws
 //                                            again, tested on its tickets admitted from then
+//   levers replay <repo> <results.json>      records how each reviewer did in a finder eval's
+//                                            --compare-models results, one `replay` event each
+//   levers approve <repo> finder-model sonnet-light
+//                                            Ben's approval of the reviewers whose replay passed: one
+//                                            `approval` event, without which sonnet-light never draws
+//                                            (light-reviewers.mjs)
 //
 // <repo> is the repo's name as desk-q shows it, or its slug. The override is read by admission and
 // the levers view as any other (levers-auto.mjs leverStatesIn): `off` pins the lever off, `trial` puts it
@@ -30,13 +36,16 @@
 // decision line is finished by running it again, not repeated. Exits 0 once recorded (or with nothing
 // to undo), 2 on a refusal that writes nothing, 1 when a log could not be written.
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { codexRefusal } from './admission-model.mjs';
-import { batchPaths, deskConfigRoot, leverRow, namedRepos, repoConfigValues, rowArms, rowStates } from './desk-env.mjs';
+import { batchPaths, deskConfigRoot, leverRow, namedRepos, repoConfigValues, rowArms, rowStates, rowTrial } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
-import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, stopsArms, trialArms } from './lever-registry.mjs';
+import { KEPT_STATES, LIGHT_VALUE, PAIR_CHOICES, REGISTRY, decideChoices, isValued, repoValuesOf, stopsArms, trialArms } from './lever-registry.mjs';
 import { appendChecked, BY_HAND, byHand, isStateChange, keptByDesk, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
-import { armStops, exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, trialId } from './levers-auto.mjs';
+import { armStops, exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, reviewTrials, trialId } from './levers-auto.mjs';
+import { LEVER as LIGHT_LEVER, byHandWhy, lightRecord, lightWhy, replayEvents } from './light-reviewers.mjs';
 import { CATEGORY, VALUES, choicesOf, recordLeverDecision } from './lever-changes.mjs';
 import { appendDecisions } from './decisions.mjs';
 import { readDecisions } from './digest.mjs';
@@ -79,6 +88,16 @@ function checkRow(r, lever, root) {
   const row = leverRow(items);
   if (row.on.includes(lever)) refuse(`levers: ${lever} is named in ${r.name}'s Phase 0 levers row, so it is on for every ticket whatever its lever log says; take it out of the row first`);
   if (!row.auto) refuse(`levers: ${r.name}'s Phase 0 levers row is not auto, so admission never reads its lever log and this would change nothing; add auto to the row first`);
+}
+
+// Why `lever`'s trial may not start in repo `r`, or null: the row names sonnet-light alone for it, and that
+// is refused there (light-reviewers.mjs lightWhy).
+function lightTrialWhy(r, lever, root, registry) {
+  const items = repoConfigValues(r.slug, 'levers', root);
+  const row = trialArms({ states: rowStates(items), trial: rowTrial(items), arms: rowArms(items) }, registry);
+  if (lever !== LIGHT_LEVER || row.arms[lever]?.join() !== LIGHT_VALUE) return null;
+  const { events } = read(r.slug);
+  return lightWhy(events, reviewTrials({ slug: r.slug, events, ...row, values: repoValuesOf(r.slug, root), registry }));
 }
 
 const decisionId = (...parts) => createHash('sha256').update(['levers', ...parts].join('\0')).digest('hex').slice(0, 16);
@@ -151,11 +170,12 @@ export function decide({ repo, lever, choice, share = null, configRoot = deskCon
   const r = resolveRepo(repo, configRoot);
   checkLever(lever, registry);
   const choices = decideChoices(lever, registry);
+  if (byHandWhy(lever, choice)) refuse(`levers decide: ${byHandWhy(lever, choice)}`);
   if (!choices.includes(choice)) refuse(`levers decide: the choice ${isValued(registry[lever]) ? `for ${lever}, which has more than two arms, is one of its values${registry[lever].trialled ? ' or trial' : ''} (${choices.join(', ')})` : `is ${choices.join(' or ')}`}, not "${choice}"`);
   if (choice === 'trial' && !registry[lever].trialled) refuse(`levers decide: ${lever} is not trialled; name it in the repo's Phase 0 levers row to turn it on`);
   checkShare(lever, choice, share, registry);
   checkRow(r, lever, configRoot);
-  const unproven = codexRefusal(lever, choice, r.slug, configRoot);
+  const unproven = codexRefusal(lever, choice, r.slug, configRoot) ?? (choice === 'trial' ? lightTrialWhy(r, lever, configRoot, registry) : null);
   if (unproven) refuse(`levers decide: ${unproven}`);
   const state = batchPaths(r.slug).state;
   let pending = null;
@@ -406,7 +426,31 @@ export function clear({ repo, lever, arm, configRoot = deskConfigRoot(), now = n
   return { event, repo: r, text: `levers clear: arm_clear recorded in ${r.name}/levers.jsonl (${lever} ${arm} draws again, actor ${BY_HAND}); its tests count only its tickets admitted from ${event.at}` };
 }
 
-const USAGE = 'usage: levers decide <repo> <lever> off|trial|<value> [--share <s>] · levers undo <repo> <lever> · levers clear <repo> <lever> <arm>';
+// Records in `repo`'s lever log how each reviewer did in the finder eval's `--compare-models` results file
+// (light-reviewers.mjs replayEvents). -> { events, repo, text }
+export function replay({ repo, file, configRoot = deskConfigRoot(), now = new Date() }) {
+  const r = resolveRepo(repo, configRoot);
+  let built;
+  try { built = replayEvents(JSON.parse(readFileSync(file, 'utf8')), { file: resolve(file), actor: BY_HAND }); } catch (e) { refuse(`levers replay: ${e.message}`); }
+  const events = appendFrom(r.slug, (log) => built.map((e) => ({ ...e, at: stamp(log, now) })));
+  return { events, repo: r, text: events.map((e) => `levers replay: ${e.reason}`).join('\n') };
+}
+
+// Ben's approval, in `repo`, of running on Sonnet each reviewer whose latest replay passed. Refuses while
+// none has. -> { event, repo, text }
+export function approve({ repo, lever, value, configRoot = deskConfigRoot(), now = new Date() }) {
+  const r = resolveRepo(repo, configRoot);
+  if (lever !== LIGHT_LEVER || value !== LIGHT_VALUE) refuse(`levers approve: only ${LIGHT_LEVER} ${LIGHT_VALUE} is approved this way`);
+  const event = appendFrom(r.slug, (events) => {
+    const approval = { kind: 'approval', lever, value, actor: BY_HAND, reason_code: 'ben_approved', at: stamp(events, now) };
+    const { why, reviewers } = lightRecord([...events, approval]);
+    if (why) refuse(`levers approve: nothing to approve in ${r.name} (${why})`);
+    return { ...approval, reason: `approved ${value} for ${Object.keys(reviewers).filter((role) => reviewers[role].replay).join(' and ')} with levers approve` };
+  });
+  return { event, repo: r, text: `levers approve: ${event.reason} in ${r.name}. It draws tickets only where the levers row names trial:${lever}=${value}` };
+}
+
+const USAGE = 'usage: levers decide <repo> <lever> off|trial|<value> [--share <s>] · levers undo <repo> <lever> · levers clear <repo> <lever> <arm> · levers replay <repo> <results.json> · levers approve <repo> <lever> <value>';
 
 // `--share <s>` or `--share=<s>` from the arguments after the choice. -> { share, ok }
 function shareArg(extra) {
@@ -431,6 +475,14 @@ export const SUBCOMMANDS = {
   undo(repo, lever, choice, extra) {
     if (extra.length || choice != null) usage();
     return undo({ repo, lever });
+  },
+  replay(repo, file, choice, extra) {
+    if (extra.length || choice != null) usage();
+    return replay({ repo, file });
+  },
+  approve(repo, lever, choice, extra) {
+    if (extra.length || !choice) usage();
+    return approve({ repo, lever, value: choice });
   },
 };
 if (isMain(import.meta.url, process.argv[1])) {

@@ -1,6 +1,6 @@
 // suite: drift asks (the config rows a release added that a repo's config lacks: desk sets those it can, and asks the rest)
 // layer: L1
-// covers: desk/bin/drift-asks.mjs
+// covers: desk/bin/drift-asks.mjs desk/bin/narrowed-rows.mjs
 import { scratch } from './scratch.mjs';
 import {
   existsSync,
@@ -274,6 +274,116 @@ t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `
   install('rel00013');
   t('DS-1962 AC2 and a change after that is asked, naming what the row no longer says', `${readAsks(S).length} ${readAsks(S)[0]?.text.includes(`${row} said "with, in any case)", now says "with)"`)}`, '1 true');
   t('DS-1962 words only added or only taken out are said as that', [D.changeOf('| a | b |', '| a | x b |'), D.changeOf('| a | x b |', '| a | b |')].join(' / '), 'now also says "x" / no longer says "x"');
+}
+
+// DS-2013: the standing rows an earlier release filled in at `no` over older rows at yes, asked once for the repo.
+{
+  const NR = await import('../desk/bin/narrowed-rows.mjs');
+  const slug = 'acme__narrowed', S = E.batchPaths(slug).state, path = cfgPath(slug);
+  const OLD = `set by desk: ${NR.READS_AS_NO}, so this widens nothing workers may do; set it to yes to grant it`;
+  t('DS-2013 the note read is the one desk writes on a §3 row it fills in at no', `set by desk: ${D.considered(m('3', 'worker-preview-db')).why}`, OLD);
+  // `standing`: { <row>: [value, note] }.
+  const write = (standing, legacy = {}) => {
+    mkdirSync(join(T, 'cfg', 'repos', slug), { recursive: true });
+    const row = (k, v, note) => tplRow(k).replace(/\| `TODO` \|$/, `| \`${v}\`${note ? ` (${note})` : ''} |`);
+    writeFileSync(path, `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | \`${repo}\` |\n\n${head3}${LEGACY.map((k) => row(k, legacy[k] ?? 'yes')).join('\n')}\n${Object.entries(standing).map(([k, [v, note]]) => row(k, v, note)).join('\n')}\n`);
+  };
+  const cell = (k) => E.rowCell(path, k);
+  const pass = () => NR.askNarrowed({ slug, config: path, state: S });
+  const open = () => readAsks(S).filter((a) => a.settles === 'standing');
+  const three = { 'standing-undraft': ['no', OLD], 'standing-ci-rerun': ['no', OLD], 'standing-upload': ['no', OLD] };
+  const NOW = Date.parse('2026-12-20T10:00:00Z');
+
+  write({ ...three, 'standing-base-push': ['no', 'set 2026-12-05 by you in /desk-setup'], 'standing-merge': ['no'], 'standing-prod-deploy': ['no', OLD] });
+  const HEAD = 'a'.repeat(40);
+  mkdirSync(S, { recursive: true });
+  writeFileSync(join(S, 'outage-hold.json'), JSON.stringify({ 'Deploy preview': { prs: [277, 279], since: '2026-12-15T09:00:00.000Z', seen: [277, 279].map((pr) => ({ pr, head: HEAD, run: '1' })) } }));
+  mkdirSync(join(E.batchPaths(slug).queue, '..'), { recursive: true });
+  // The drafts the pass leaves to the person under each row, each record's call as undraft.mjs makes it with
+  // all three rows at no.
+  const { undraftCall } = await import('../desk/bin/undraft.mjs');
+  const check = (name, conclusion, runId) => ({ name, status: 'completed', conclusion, ...(runId ? { runId } : {}) });
+  const clean = { author: { login: 'ben' }, commit: { oid: HEAD }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${HEAD} p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=1 -->\nclean` };
+  const draft = (pr, { checks = [check('tests', 'success', '1')], body = '', more = {}, cfg = {}, ps = {} } = {}) => {
+    const u = undraftCall({ key: `N-${pr}`, ...more }, { number: pr, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body, reviews: [clean], checks },
+      { perm: 'no', permKey: 'standing-undraft', rerun: 'no', upload: 'no', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], missingShots: () => [], shotDir: '/shots', ...cfg });
+    return [`N-${pr}`, { key: `N-${pr}`, state: 'done', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: true, checks, ...ps }, undraft: u, ...more }];
+  };
+  const shot = '_drag a.png_';
+  const drafts = [
+    draft(281),
+    draft(282, { body: shot, more: { images_reported: true } }),
+    draft(283, { checks: [check('tests', 'success', '1'), check('Image', 'failure', '2')], cfg: { builds: [{ name: 'Image', command: 'make it' }] } }),
+    draft(284, { checks: [check('tests', 'skipped')] }),
+    draft(285, { body: shot, more: { images_uploaded: true } }),
+    draft(286, { body: shot, ps: { state: 'MERGED' } }),
+    draft(287, { body: shot }),
+    draft(288, { checks: [check('tests', 'cancelled', '11')] }),
+    draft(289, { checks: [check('tests', 'cancelled')] }),
+    // A cancelled check beside a red §4 State check: that one reads the review, so desk re-runs the other (DS-2012).
+    draft(290, { checks: [check('tests', 'cancelled', '12'), check('approvals', 'failure', '13')], cfg: { stateChecks: [{ name: 'approvals' }] } }),
+    // Two cancelled checks, one with no run: desk re-runs the one that has it.
+    draft(291, { checks: [check('tests', 'cancelled', '14'), check('lint', 'cancelled')] }),
+    // Cells an evidence run left, whose files desk holds.
+    draft(292, { body: `${shot}\n\n\`\`\`evidence\n{}\n\`\`\``, cfg: { evidence: { workflow: 'pr-evidence.yml' }, evidenceRun: () => ({ state: 'done', conclusion: 'success', runId: '7', url: null, cells: 2 }) } }),
+  ];
+  t('DS-2013 every one of those drafts is left to the person', drafts.map(([, x]) => x.undraft.call).join(), drafts.map(() => 'person').join());
+  t('DS-2013 each record names the class whose row alone holds it, or none', drafts.map(([, x]) => `${x.result.pr}:${x.undraft.held_by ?? '-'}`).join(' '),
+    '281:undraft 282:upload 283:ci-rerun 284:undraft 285:- 286:upload 287:upload 288:ci-rerun 289:- 290:ci-rerun 291:ci-rerun 292:upload');
+  t('DS-2013 a cancelled check whose reruns are spent waits on no row', draft(293, { checks: [check('tests', 'cancelled', '15')], cfg: { reruns: () => 2 } })[1].undraft.held_by, undefined);
+  const queued = (list) => writeFileSync(E.batchPaths(slug).queue, JSON.stringify({ version: 1, batch: 'b', tickets: Object.fromEntries(list) }));
+  // Drafts the person held (DS-2019): one until a PR that has merged, which only the row keeps, and one still theirs.
+  const heldDraft = (pr, more) => { const [key, x] = draft(pr); return [key, { ...x, undraft: { call: 'held', why: 'put back to draft', pr, ...more } }]; };
+  queued([...drafts, heldDraft(294, { held_by: 'undraft' }), heldDraft(295, {})]);
+  const before = readFileSync(path, 'utf8');
+  const said = pass();
+  const ask = open()[0] ?? {};
+  t('DS-2013 AC1 one item for the repo lists every such row', `${open().length} ${JSON.stringify(ask.rows)} ${said.length}`, `1 ${JSON.stringify(['standing-undraft', 'standing-ci-rerun', 'standing-upload'])} 1`);
+  t('DS-2013 AC1 saying what each has stopped', [/standing-undraft at no, though your pr-ready is yes: it stopped desk taking reviewed PRs out of draft, which #281, #284 and #294 wait on now;/, /standing-ci-rerun at no, though your ci-rerun is yes: it stopped desk re-running cancelled or flaky checks, which #277, #279, #283, #288, #290 and #291 wait on now, the first since 2026-12-15;/, /standing-upload at no, though your pr-images is yes: it stopped desk uploading screenshots to PRs, which #282, #287 and #292 wait on now\./].map((x) => x.test(ask.text)).join(), 'true,true,true');
+  t('DS-2013 AC1 and it recommends restoring them, never by itself', `${ask.recommended} ${ask.options} ${!!ask.never_default} ${checkItem(ask).ok}`, 'restore restore,keep true true');
+  t('DS-2013 AC4 a row the person set, one with no note and a production row are not listed', ['standing-base-push', 'standing-merge', 'standing-prod-deploy'].filter((k) => ask.text.includes(k)).join(), '');
+  rmSync(join(S, 'outage-hold.json'));
+  queued([]);
+  pass(); pass();
+  t('DS-2013 AC1 with no PR recorded as waiting it names none, and never says none waits', /waits? on|no open PR/.test(open()[0].text), false);
+  t('DS-2013 AC5 with no answer, later passes keep the one ask, as it now reads, and change no row', `${open().map((a) => a.id)} ${open()[0].text.includes('#277')} ${readFileSync(path, 'utf8') === before}`, `${ask.id} false true`);
+
+  const { answerAsk } = await import('../desk/bin/asks.mjs');
+  const answer = (chose) => { const id = open()[0].id, out = NR.answerNarrowed({ slug, state: S, id, chose, now: NOW }); answerAsk(S, id, { chose, at: NOW }); return out; };
+  t('DS-2013 an answer that is neither option writes nothing', (() => { try { NR.answerNarrowed({ slug, state: S, id: open()[0].id, chose: 'yes' }); return 'taken'; } catch { return String(readFileSync(path, 'utf8') === before); } })(), 'true');
+  const refused = (o, worker) => {
+    const was = process.env.DESK_AUTOPILOT_WORKER;
+    if (worker) process.env.DESK_AUTOPILOT_WORKER = '1'; else delete process.env.DESK_AUTOPILOT_WORKER;
+    try { NR.answerNarrowed({ slug, state: S, id: open()[0].id, chose: 'restore', ...o }); return 'taken'; } catch (e) { return `${/only the person/.test(e.message)} ${readFileSync(path, 'utf8') === before}`; } finally {
+      if (was === undefined) delete process.env.DESK_AUTOPILOT_WORKER; else process.env.DESK_AUTOPILOT_WORKER = was;
+    }
+  };
+  t('DS-2013 neither the decider nor a worker answers it: no row is written', `${refused({ by: 'decider' }, false)} ${refused({}, true)}`, 'true true true true');
+  delete process.env.DESK_AUTOPILOT_WORKER;
+  answer('restore');
+  t('DS-2013 AC2 restore: each row takes its older row\'s value, its note naming the answer and its date', Object.keys(three).map(cell).join(' | '),
+    '`yes` (set 2026-12-20 by you on needs-you: restored, as pr-ready is yes) | `yes` (set 2026-12-20 by you on needs-you: restored, as ci-rerun is yes) | `yes` (set 2026-12-20 by you on needs-you: restored, as pr-images is yes)');
+  t('DS-2013 AC2 desk then does each, and no other row moved', `${['undraft', 'ci-rerun', 'upload', 'base-push', 'prod-deploy'].map((c) => sa(slug, c).answer)} ${readFileSync(path, 'utf8').split('\n').filter((l, i) => l !== before.split('\n')[i]).length}`, 'yes,yes,yes,no,no 3');
+  t('DS-2013 AC2 and nothing is asked again', `${pass().length} ${open().length}`, '0 0');
+
+  write(three);
+  pass();
+  answer('keep');
+  t('DS-2013 AC3 keep: the rows stay at no, their notes saying the person chose it', Object.keys(three).map(cell)[1], '`no` (set 2026-12-20 by you on needs-you: kept at no, though ci-rerun is yes)');
+  t('DS-2013 AC3 and the item does not come back', `${pass().length} ${open().length}`, '0 0');
+
+  write({ 'standing-ci-rerun': ['no', OLD] }, { 'ci-rerun': 'no' });
+  t('DS-2013 a row that narrows nothing is not asked', `${pass().length} ${open().length}`, '0 0');
+  write(three);
+  pass();
+  write({ ...three, 'standing-upload': ['ask', 'mine'] });
+  answer('restore');
+  t('DS-2013 a row changed by hand since it was listed is left as it is', `${cell('standing-upload')} ${cell('standing-undraft').startsWith('`yes`')}`, '`ask` (mine) true');
+  write(three);
+  pass();
+  write({});
+  t('DS-2013 once no listed row is left at desk\'s no, a pass drops the ask', `${pass()[0]?.includes('dropped')} ${open().length}`, 'true 0');
+  t('DS-2013 merge stands over two older rows, and is asked only while both are yes', (() => { write({ 'standing-merge': ['no', OLD] }); const both = NR.narrowedRows(path).length; write({ 'standing-merge': ['no', OLD] }, { 'pr-merge-green': 'no' }); return `${both} ${NR.narrowedRows(path).length}`; })(), '1 0');
 }
 
 // DS-2015: a row that unset does something its default does not is never written as that default.

@@ -313,6 +313,11 @@ const lists = (acts) => acts.at(-1);
   t('DS-853 nor is one read for its post-merge criteria', j(lists(run(snap([owedPost]), {})).unread), j([]));
   const mergeOnly = done('X', 29, { merged_at: 'x', follow_on: [{ step: 's', row: null }], pr_status: status(29, 'MERGED', { merged_at: 'x' }) });
   t('a step gated on the merge alone needs neither', j(run(snap([mergeOnly])).map((a) => a.type)), j(['prune-builds', 'lists']));
+  const onRelease = (more) => done('Y', 31, { merged_at: 'x', follow_on: [{ step: 'run desk-app-check --shift', row: null }], pr_status: status(31, 'MERGED', { merged_at: 'x', ...more }) });
+  t('DS-2028 AC11 one that waits for the release to hold its merge has that commit read, once',
+    j([onRelease({}), onRelease({ merge_commit: 'c'.repeat(40) })].map((x) => ofType(run(snap([x])), 'read-pr').map((a) => a.pr))), j([[31], []]));
+  t('DS-2028 AC11 but never from this repo\'s PR where the merged one is another repo\'s',
+    ofType(run(snap([onRelease({ url: 'https://github.com/else/where/pull/31' })], { repo: 'acme/widgets' })), 'read-pr').length, 0);
 }
 {
   // A closed PR still owed its reopen is read again, and counts as open.
