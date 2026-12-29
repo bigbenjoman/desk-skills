@@ -352,6 +352,7 @@ t('DS-1135 AC1 desk-env drift where gh fails is not drift, and exits 0', `${d.ou
   t('DS-2096 AC4 drift names it', line(cfg('| Advisory checks | `Nightly` `docs` |\n'), ran('tests', 'Deploy preview', 'docs', 'e2e', 'Deploy preview')),
     'NOTREQUIRED "Deploy preview" runs on PRs, but GitHub\'s rules for main do not require it and §4 Advisory checks does not name it, so it holds a PR in draft and unmerged while red, an outage included: list it under §4 Advisory checks if it should not');
   t('DS-2096 AC4 one §4 Required checks names is named too, saying so', /^NOTREQUIRED "a", "b" run on PRs.*\(§4 Required checks names "b": take it out of that row first\)$/.test(line(cfg('| Required checks | `tests` `b` |\n'), ran('b', 'a'))), true);
+  t('DS-2096 AC4 and one §4 Merge extra checks names, which advisory alone does not free', /\(§4 Merge extra checks names "a": take it out of that row first\)$/.test(line(cfg('| Merge extra checks | `a` |\n'), ran('a'))), true);
   t('DS-2096 AC4 every check required or advisory is no drift', line(cfg('| Advisory checks | `docs` |\n'), ran('tests', 'docs')), 'no drift');
   t('DS-2096 AC4 rules or checks GitHub does not give are unknown, not drift', [line(cfg(''), { ...ran('x'), required: () => ({ unread: 'x' }) }), line(cfg(''), { ...ran('x'), checks: () => { throw new Error('x'); } })].join(), 'no drift,no drift');
 

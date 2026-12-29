@@ -214,21 +214,12 @@ async function ghMaybe404(args) {
 async function requiredChecks(base) {
   const rules = await gh(['api', `repos/${GH.full}/rules/branches/${encodeURIComponent(base)}`])
   if (!Array.isArray(rules)) die(`rules/branches/${base} did not return a list`)
-  const fromRules = rules
-    .filter((r) => r.type === 'required_status_checks')
-    .flatMap((r) => r.parameters?.required_status_checks || [])
-    .map((c) => c.context)
-    .filter(Boolean)
   const allowed = [...new Set(rules
     .filter((r) => r.type === 'pull_request')
     .flatMap((r) => r.parameters?.allowed_merge_methods || []))]
   const branch = await ghMaybe404(['api', `repos/${GH.full}/branches/${encodeURIComponent(base)}`])
   if (!branch) die(`the default branch ${base} does not exist on ${GH.full} - check config §0 Default branch`)
-  const bp = branch.protection?.required_status_checks
-  const fromProtection = [
-    ...(bp?.contexts || []),
-    ...((bp?.checks || []).map((c) => c.context)),
-  ].filter(Boolean)
+  const { ruleset: fromRules, classic: fromProtection } = G.requiredContexts(rules, branch)
   const live = [...new Set([...fromRules, ...fromProtection])]
 
   const cfgItems = cfgList('required-checks')

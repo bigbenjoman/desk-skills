@@ -1176,16 +1176,16 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
       ? person('checks', `its checks are not green: ${gate.reasons.join('; ')}${spent}; ${one ? 'it is not' : 'none of them is'} a §4 Required check`,
         `list ${optional.join(', ')} under §4 Advisory checks (/desk-setup) to let #${n} through without ${one ? 'it' : 'them'}, or fix ${one ? 'it' : 'them'} on #${n}: any red check holds the draft unless that row names it`)
       : person('checks', `its checks are not green: ${gate.reasons.join('; ')}${spent}`, `fix or re-run the checks on #${n}`);
-    // A cancelled or timed-out run tested no code, so a fix worker has nothing to fix until its reruns are spent.
-    if (!spent && codeRed.length && codeRed.every((f) => INTERRUPTED.has(f.conclusion))) return notGreen;
-    // Beside a red code check, the red §4 State checks go with it, for the fix try to name as not its
-    // worker's. With none, what holds the draft is in the gate's reasons, which its why already names.
-    const state = codeRed.length ? gate.failing.filter((f) => (cfg.stateChecks ?? []).some((x) => x.name === f.name)) : [];
     // Whether those checks are all that holds it: its verdict is clean, no screenshot cell is left, and the
     // gate passes without them and the review gates, which a clean draft leaves draft with red (below).
     const names = new Set([...codeRed.map((f) => f.name), ...stateNames]);
     const alone = codeRed.length > 0 && v.clean && !off.size && !stateRed.includes(VERDICT_CHECK)
       && gateOf({ required: required.filter((c) => !names.has(c)), waived: [...names] }).state === 'pass' && (cellCall(t, pr, cfg)?.call ?? 'past') === 'past';
+    // A cancelled or timed-out run tested no code, so a fix worker has nothing to fix until its reruns are spent.
+    if (!spent && codeRed.length && codeRed.every((f) => INTERRUPTED.has(f.conclusion))) return { ...notGreen, ...(alone ? { failing: codeRed, alone } : {}) };
+    // Beside a red code check, the red §4 State checks go with it, for the fix try to name as not its
+    // worker's. With none, what holds the draft is in the gate's reasons, which its why already names.
+    const state = codeRed.length ? gate.failing.filter((f) => (cfg.stateChecks ?? []).some((x) => x.name === f.name)) : [];
     return { ...notGreen, call: 'checks', failing: codeRed, ...(state.length ? { state } : {}), ...(alone ? { alone } : {}) };
   }
   if (!v.clean && !v.settle) return { ...person('review', v.why, `review #${n} at its head`), call: 'review', ...(targeted ? { targeted } : {}) };

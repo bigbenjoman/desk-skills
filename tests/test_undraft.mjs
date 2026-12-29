@@ -1295,6 +1295,9 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
   t('DS-2096 so is one beside a review gate its reviewer has not turned green, red or never reported',
     [optPr([...green, report, gate], { stateChecks }), optPr([...green, report], { stateChecks, required: ['tests', 'Review gate'] })].map((c) => c?.alone).join(), 'true,true');
   t('DS-2096 and one §4 Required checks names', optPr([...green, report], { required: ['tests', 'test-report'] })?.alone, true);
+  t('DS-2096 and one cancelled or timed out that desk may not re-run, still the person\'s',
+    ['cancelled', 'timed_out'].map((conclusion) => { const c = optPr([...green, { ...report, conclusion }]); return `${c?.call} ${c?.alone} ${c?.failing?.map((f) => f.name)}`; }).join(), 'person true test-report,person true test-report');
+  t('DS-2096 where desk may re-run it, it is re-run first', optPr([...green, { ...report, conclusion: 'cancelled' }], { rerun: 'yes' })?.call, 'rerun');
   t('DS-2096 not beside a required check that has not reported, an unread review, or screenshots left to take',
     [missing, optPr([...green, report], { handle: 'someone-else' }), undraftCall(tk, { number: 806, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: 'x _drag a.png_', reviews: [review(marker(ALL_ZERO))], checks: [...green, report] },
       { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], missingShots: () => ['a.png'] })].map((c) => `${c?.call} ${c?.alone}`).join(), 'checks undefined,checks undefined,checks undefined');

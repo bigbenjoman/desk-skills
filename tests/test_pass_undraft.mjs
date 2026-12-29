@@ -613,6 +613,19 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   t('DS-2096 AC3 beside a red review gate, the check holds it and a stuck record on the reviewer goes', j([gated.rec.not_required, waits(gated.as).length, sets(gated.as).includes('stuck=null')]), j([['Deploy preview'], 1, true]));
   t('DS-2096 a check §4 Required checks names is to leave that row too', run({ names: ['tests'] }, { cfg: { required: ['tests', 'Deploy preview'] } }).rec.action?.includes('(/desk-setup), taking "Deploy preview" out of §4 Required checks, to let #701 through'), true);
 
+  t('DS-2096 and §4 Merge extra checks, which advisory does not free either', run({ names: ['tests'] }, { cfg: { required: ['tests', 'Deploy preview'] }, fields: { mergeExtra: ['Deploy preview'] } }).rec.action?.includes('taking "Deploy preview" out of §4 Required checks and "Deploy preview" out of §4 Merge extra checks, to let #701 through'), true);
+
+  // Cancelled or timed out by the outage, where desk may not re-run it: the same line and record.
+  for (const conclusion of ['CANCELLED', 'TIMED_OUT']) {
+    const cut = { rollup: [green, { ...red('Deploy preview', 9), conclusion }], cfg: { rerun: 'no' } };
+    const r = run({ names: ['tests'] }, cut);
+    t(`DS-2096 AC1 AC2 AC3 one ${conclusion} by the outage is put to the person the same way`, j([waits(r.as), r.rec.not_required, acts(r.as)]), j([waits(free.as), ['Deploy preview'], []]));
+    const kept = [run({ names: ['tests', 'Deploy preview'] }, cut), run({ unread: 'HTTP 502' }, cut)];
+    const before = run({ names: ['tests'] }, { ...cut, fields: { outage: null } });
+    t(`DS-2096 AC5 AC6 one ${conclusion} on a required check, or with the rules unread, is reported as before`, j(kept.map((x) => [waits(x.as), x.rec, x.fix ?? null])), j(kept.map(() => [waits(before.as), before.rec, null])));
+    t(`DS-2096 AC6 one ${conclusion}: unread rules are said, and with no outage they are not read`, j([kept[1].as.length > before.as.length, lines(kept[1].as).some((l) => /could not be read \(HTTP 502\)/.test(l)), before.asked]), '[true,true,[]]');
+  }
+
   const none = (r) => j([r.fix?.call, r.fix?.label, r.rec.not_required ?? null, waits(r.as)]);
   const AS_TODAY = j(['held', 'OUTAGE', null, []]);
   const req = run({ names: ['tests', 'Deploy preview'] });

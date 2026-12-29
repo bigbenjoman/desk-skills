@@ -3189,6 +3189,12 @@ if (PART === 1) {
   const own = N.collect({ word: 'out2096' }).items;
   t('DS-2096 AC3 it shows as held by that check, with both ways on, not as waiting on the reviewer',
     `${own.map((i) => i.t.key).join()} ${['"Deploy preview" is red in a platform outage', 'do not require it', 'Advisory checks', 'gh pr ready 290'].every((x) => own[0]?.need.includes(x))} ${/waiting on (?:the|its) reviewer/i.test(own[0]?.need ?? '')}`, 'N-1 true false');
+  put('cut2096', { port: 3814, beat: 1, supervised: true, rows: { 'ci-rerun': 'yes', 'standing-ci-rerun': 'no' }, tickets: {
+    'N-2': pr(291, [{ ...fail('Deploy preview', '23'), conclusion: 'cancelled' }], { undraft: { call: 'person', act: 'checks', held_by: 'ci-rerun', not_required: ['Deploy preview'], why: 'its check "Deploy preview" is red in a platform outage', action: 'list "Deploy preview" under §4 Advisory checks' } }, { isDraft: true }),
+  } });
+  writeFileSync(join(env.HOME, '.desk-autopilot', 'acme__cut2096', 'outage-hold.json'), JSON.stringify({ 'Deploy preview': { line: 'x', text: 'x', prs: [291], since: '2026-12-15T09:00:00.000Z', reruns: [], seen: [{ pr: 291, head: HEAD, run: '1' }] } }));
+  const cut = N.collect({ word: 'cut2096' }).items;
+  t('DS-2096 AC3 so is one on a cancelled run, not folded into the repo\'s one item', `${cut.map((i) => i.t.key).join()} ${cut[0]?.need.includes('"Deploy preview" is red in a platform outage')}`, 'N-2 true');
   const noted = N.record({ word: 'out2013', ticket: 'outage-hold', action: 'done' });
   t('DS-2013 done records nothing and says what is read next', `${noted.ok} ${/the next pass reads §3 standing-ci-rerun/.test(noted.line)} ${held().length}`, 'true true 1');
 
