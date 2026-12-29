@@ -2127,9 +2127,9 @@ function linkItem(r, t, b, kind = 'wontDo') {
   // `queued`: settling it may take a command on the person's own queue, beside the link.
   let need, queued = kind !== 'wontDo';
   if (kind === 'openPr') {
-    const prs = openPrs(r, t, b).map((n) => `PR #${n}`);
+    const open = openPrs(r, t, b), prs = open.map((n) => `PR #${n}`);
     const base = baseOf(r);
-    need = `${t.key} is held behind ${about}, which is Done in Jira, but ${andList(prs)} naming it ${prs.length === 1 ? 'is' : 'are'} still open, so its code is not on ${base} and ${t.key} does not start. Merge ${prs.length === 1 ? 'it' : 'them'}, or close ${prs.length === 1 ? 'it' : 'them'} if ${b} shipped without ${prs.length === 1 ? 'it' : 'them'}, or reopen ${b} in Jira if work remains`;
+    need = `${t.key} is held behind ${about}, which is Done in Jira, but ${andList(prs)} naming it ${prs.length === 1 ? 'is' : 'are'} still open, so its code is not on ${base} and ${t.key} does not start. Merge ${prs.length === 1 ? 'it, pinned to its head' : 'them, each pinned to its head'} (${open.map((n) => mergeCommand(n, ghRepoOf(r))).join('; ')}), or close ${prs.length === 1 ? 'it' : 'them'} if ${b} shipped without ${prs.length === 1 ? 'it' : 'them'}, or reopen ${b} in Jira if work remains`;
     // The PR is b's, so it is b's assignee who merges or closes it.
     return SO.handItem({ kind: 'triage', ticket: t.key, blocker: b, openPr: prs.join(', '), need,
       actions: [['done', `once ${andList(prs)} ${prs.length === 1 ? 'merges or closes' : 'merge or close'}, the next pass that reads ${b} lifts the hold and clears this item`], ['not-now']],

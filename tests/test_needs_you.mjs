@@ -1318,6 +1318,11 @@ t('DS-2019 hold is no action where the body names no PR', N.record({ word: 'hold
   for (const id of Object.values(ids)) removeAsk(dir, id);
 }
 
+// The merge command every ask to merge PR `pr` of scratch repo `name` gives, which refuses while its clean review ran with
+// no Codex seat, and a PR no ticket owns put to the person with it.
+const guardedMerge = (name, pr, { method = '', head = '<sha>' } = {}) => `node ~/.claude/desk/bin/gate.mjs may-arm ${pr} --merge --repo acme/${name} && gh pr merge ${pr} --repo acme/${name}${method} --match-head-commit ${head}`;
+const settleIt = (name, pr) => `review it, then merge it yourself, pinned to its head (${guardedMerge(name, pr)}), or close it`;
+
 // ---- DS-347 AC3: a green PR the merge driver has held on two loops for an unresolved thread, with no
 // fix try left (DS-419), is the person's, naming the thread; a green PR it merges is not, and nor is
 // one held for a thread a fix try is still left for. Its head is the commit its merge note names, where it names one.
@@ -4501,7 +4506,8 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-786 AC2 a promotion PR red once its tries are spent is listed as a pr item', pi?.kind, 'pr');
   t('DS-786 AC2 it names the failing checks and what desk tried',
     /^promotion PR #1001 \(feat\/VPL-842 into the default branch\) is red, failing flows-image and portal \(1\/3\); it is still failing flows-image, portal \(1\/3\) after 2 check tries; the last try parked: the Flows image is missing, so no more workers go to it\. /.test(pi?.need ?? ''), true);
-  t('DS-786 AC3 it names the follow items waiting on it', (pi?.need ?? '').endsWith('The follow steps of P-1 and P-2 wait on it reaching the default branch'), true);
+  t('and gives the merge that refuses until Codex has read its head', pi?.need.includes(`merging it stays yours, pinned to its head (${guardedMerge('chi786', 1001)})`), true);
+  t('DS-786 AC3 it names the follow items waiting on it',(pi?.need ?? '').endsWith('The follow steps of P-1 and P-2 wait on it reaching the default branch'), true);
   t('DS-786 AC3 the follow items waiting on it stay held, so nothing waiting on it is listed above it', ci.map((i) => i.t.key).join(), 'promotion:1001');
   t('DS-727 list --json gives a promotion item its promotion PR', N.listItems({ word: 'chi786', reads: null }).items.find((i) => i.key === 'promotion:1001')?.pr, 1001);
   t('DS-786 AC2 desk-q counts it', N.needsCount(loadRepos().find((r) => r.slug === 'acme__chi786')).shown, 1);
@@ -4629,6 +4635,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-1152 AC4 a void approval is named, and asked again', /^Your approval at cccccccccccc into main is void: its head or target has moved since\. promotion PR #1152/.test(items().find((i) => i.t.key === `promotion-approve:1152@${head}`)?.need ?? ''), true);
   put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner: { ...owner, gate: undefined, next: 'a person merges it' } }) });
   t('DS-1152 AC6 negative: without the gate it is the stale-owner item, as before', items().map((i) => i.t.key).join(), 'promotion-owner:1152');
+  t('whose merge refuses until Codex has read its head', items()[0]?.need.includes(`its next step is: a person merges it, pinned to its head (${guardedMerge('app1152', 1152, { method: ' --merge', head })}).`), true);
   put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner: { ...owner, mode: 'shadow' } }) });
   t('DS-1152 negative: in shadow no item', items().map((i) => i.t.key).join(), '');
 }
@@ -4729,6 +4736,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-1107 AC4 one item, for the ticket still held behind it', li.map((i) => `${i.t.key} ${i.kind}`).join(), 'link:U-1:X-1 triage');
   t('DS-1107 AC4 and no promote item beside it for the same blocker', all.filter((i) => i.t.key.startsWith('unpromoted:')).map((i) => i.t.key).join(), '');
   t('DS-1107 AC4 it names the open PR', /^U-1 is held behind X-1 \("Add the flag"\), which is Done in Jira, but PR #12 naming it is still open, so its code is not on main and U-1 does not start\. Merge it/.test(li[0]?.need ?? ''), true);
+  t('and gives the merge that refuses until Codex has read its head', li[0]?.need.includes(`Merge it, pinned to its head (${guardedMerge('omega1107', 12)}), or close it if X-1 shipped without it`), true);
 }
 
 // DS-811: a DS-705-shaped hold. The blocker is Done, and its PR merged into a feature base with no
@@ -5911,18 +5919,19 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
     pr: 1861, merge_blocked: 'merge hold: a code owner must approve it — `db/**`', owner: { pr: 1861, owner: 'driver', next: 'a person merges it', owned: true, head: 'e1', since: minsAgo(25 * 60), mode: 'on' },
     review: { pr: 1861, state: 'OPEN', draft: false, head: 'e1', author: 'acme-dev', approvals: [] }, ...more } } });
   const staleItem = () => { const s = split('stale1861'), i = s.of('promotion-owner:1861'); return [has(s.mine, 'promotion-owner:1861'), has(s.counted, 'promotion-owner:1861'), i?.owner ?? null, i?.need.split('its next step is: ')[1]]; };
+  const theirMerge = `a person merges it, pinned to its head (${guardedMerge('stale1861', 1861, { method: ' --merge', head: 'e1' })})`;
   stale({});
   t('DS-1861 AC1 a promotion PR stale on an approval nobody was asked for is the person\'s, to ask', JSON.stringify(staleItem()),
-    JSON.stringify([true, true, 'driver', 'a person merges it. Your account opened it, so its approval is not yours to give: ask Chris Anthony to review it. Then say done']));
+    JSON.stringify([true, true, 'driver', `${theirMerge}. Your account opened it, so its approval is not yours to give: ask Chris Anthony to review it. Then say done`]));
   stale({ approval_asked: { pr: 1861, head: 'e1', to: ['mousedown'] } });
   t('DS-1861 AC1 and once they are asked it is the reviewer\'s, in no count', JSON.stringify(staleItem()),
-    JSON.stringify([false, false, 'Chris Anthony', 'a person merges it. Your account opened it, so its approval is not yours to give. Desk requested a review from @mousedown on GitHub.']));
+    JSON.stringify([false, false, 'Chris Anthony', `${theirMerge}. Your account opened it, so its approval is not yours to give. Desk requested a review from @mousedown on GitHub.`]));
   // An expired put-off's line is given its owner by itemOwner, as the item is.
   const promotionOwner = () => N.itemOwner({ slug: 'acme__stale1861', stateDir: world('stale1861').stateDir, q: world('stale1861').q }, 'promotion-owner:1861');
   const whenAsked = promotionOwner();
   stale({ approval_asked: { pr: 1861, head: 'e1', to: ['mousedown'], at: minsAgo(60) }, review: { pr: 1861, state: 'OPEN', draft: false, head: 'e1', author: 'acme-dev', approvals: [], answers: [{ by: 'mousedown', state: 'COMMENTED', at: minsAgo(30) }] } });
   t('DS-1861 AC1 and once the reviewer answers with a comment it is the person\'s again, saying so', JSON.stringify(staleItem()),
-    JSON.stringify([true, true, 'driver', 'a person merges it. Your account opened it, so its approval is not yours to give: @mousedown answered with a comment and no approval, so settle what it says, then ask @mousedown to review it again. Then say done']));
+    JSON.stringify([true, true, 'driver', `${theirMerge}. Your account opened it, so its approval is not yours to give: @mousedown answered with a comment and no approval, so settle what it says, then ask @mousedown to review it again. Then say done`]));
   t('DS-1861 AC1 a pass\'s line about that item names the reviewer while they are asked, and is the person\'s after', JSON.stringify([whenAsked, promotionOwner()]), JSON.stringify(['Chris Anthony', null]));
 
   // AC3: a step needing credentials config says the person lacks, as a check after merge, a park and a step.
@@ -7150,10 +7159,10 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const s = strays();
   t('DS-836 AC1/AC5 one item a PR, on the standing batch, however many batches record it', s.map((i) => `${i.t.key} ${i.r.batch ?? 'standing'}`).join(), 'ticketless:77 standing');
   t('DS-836 AC1 its need names the PR, that no ticket owns it, and what makes the merge the person\'s', s[0]?.need,
-    'PR #77 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but merging it into main deploys production (§4 Main deploys production is yes), so desk does not merge it: review it, then merge or close it yourself');
+    `PR #77 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but merging it into main deploys production (§4 Main deploys production is yes), so desk does not merge it: ${settleIt('stray836', 77)}`);
   put('bare1121', { port: 4838, beat: 1, batch: { ticketless_prs: [{ ...rec, pr: 78, fence: false }] }, tickets: { 'B-1': { state: 'triaged', lane: 'A' } } });
   t('DS-1460 AC3 a PR with no desk fence and no §3 grant to merge it is the person\'s, naming the rows', N.collect({ word: 'bare1121' }).items.find((i) => i.kind === 'ticketless')?.need,
-    'PR #78 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main is under your handle with no desk fence, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself');
+    `PR #78 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main is under your handle with no desk fence, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: ${settleIt('bare1121', 78)}`);
   // DS-1460 AC2: one the merge driver merges by itself (§3 grants it, a merge into main deploys nothing),
   // fenced or not, is no needs-you item: nothing in it waits on what only the person has.
   for (const [name, port, fence] of [['adopt1460', 7460, {}], ['bare1460', 7461, { fence: false }]]) {
@@ -7167,7 +7176,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   put('norev1460', { port: 7462, beat: 1, merge: 'yes', deploysProd: 'no', batch: { ticketless_prs: [{ ...rec, pr: 81, fence: false }] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
   const norev = N.collect({ word: 'norev1460' });
   t('DS-1460 AC3 with no §4 Local review command, a PR the driver can never merge stays the person\'s, naming the row', `${norev.items.find((i) => i.kind === 'ticketless')?.need} | ${norev.moving.filter((m) => m.key === 'ticketless:81').length}`,
-    'PR #81 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main is under your handle with no desk fence, and no ticket owns it, but no review can be read at its head (§4 Local review command is unset) and no worker reviews a PR no ticket owns, so desk does not merge it: review it, then merge or close it yourself | 0');
+    `PR #81 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main is under your handle with no desk fence, and no ticket owns it, but no review can be read at its head (§4 Local review command is unset) and no worker reviews a PR no ticket owns, so desk does not merge it: ${settleIt('norev1460', 81)} | 0`);
   // A PR only a named batch with no tickets records. The driver's sweep skips that batch
   // (merge-driver-repo.sh batches), so it is never shown as moving without you: it is the person's item.
   const named1482 = (name, batch, q) => {
@@ -7187,7 +7196,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const e1Item = e1.items.find((i) => i.kind === 'ticketless' && i.t.key === 'ticketless:12');
   t('DS-1482 AC1/AC3 a PR only a named batch with no tickets records is listed, naming why desk does not merge it',
     `${e1Item?.need} | ${e1.moving.filter((m) => m.key === 'ticketless:12').length}`,
-    'PR #12 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but no batch the merge driver sweeps records it (it skips batch E-1: not handed over (queue.mjs set-batch supervised=true)), so no batch\'s loop merges it: review it, then merge or close it yourself | 0');
+    `PR #12 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but no batch the merge driver sweeps records it (it skips batch E-1: not handed over (queue.mjs set-batch supervised=true)), so no batch's loop merges it: ${settleIt('empty1482', 12)} | 0`);
   const e2 = empty1482('nogrant1482', 7483, { merge: 'ask', deploysProd: 'no', localReview: '/desk-review' }, { tickets: {} });
   t('DS-1482 AC2 with merges not granted it is listed too', e2.items.filter((i) => i.kind === 'ticketless' && i.t.key === 'ticketless:12').length, 1);
   const e3 = empty1482('ticketed1482', 7484, granted1482, { supervised: true, tickets: { 'E-9': { state: 'triaged', lane: 'A' } } });
@@ -7222,7 +7231,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   put('standalone1482', { port: 7489, beat: 1, ...granted1482, batch: { ticketless_prs: [{ ...rec, pr: 13 }] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
   t('DS-1482 a standing batch not handed over that alone records a PR lists it, naming the standing batch',
     N.collect({ word: 'standalone1482' }).items.find((i) => i.kind === 'ticketless')?.need,
-    'PR #13 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but no batch the merge driver sweeps records it (it skips the standing batch: not handed over (queue.mjs set-batch supervised=true)), so no batch\'s loop merges it: review it, then merge or close it yourself');
+    `PR #13 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but no batch the merge driver sweeps records it (it skips the standing batch: not handed over (queue.mjs set-batch supervised=true)), so no batch's loop merges it: ${settleIt('standalone1482', 13)}`);
   // Scoped to the empty batch alone, the standing batch that records the same PR still counts.
   const e4b = N.collect({ word: 'both1482:E-1' });
   t('DS-1482 a view scoped to the empty batch reads the standing batch\'s record too: no item',
@@ -7279,11 +7288,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     return N.collect({ word: name }).items.filter((i) => i.kind === 'ticketless').map((i) => i.need);
   };
   t('DS-1121 AC3 into main with Main deploys production yes, its one item says desk does not merge it, as production deploys', need1121('prod1121', 7121, { merge: 'yes', deploysProd: 'yes' }).join(' | '),
-    'PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but merging it into main deploys production (§4 Main deploys production is yes), so desk does not merge it: review it, then merge or close it yourself');
+    `PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but merging it into main deploys production (§4 Main deploys production is yes), so desk does not merge it: ${settleIt('prod1121', 79)}`);
   t('DS-1121 AC3 with the row unset it is held the same way, saying how to set the row', need1121('unset1121', 7122, { merge: 'yes' }).join(' | '),
-    'PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but merging it into main deploys production (§4 Main deploys production is unset), so desk does not merge it: review it, then merge or close it yourself; if a merge into main deploys nothing, set the row to no with /desk-setup');
+    `PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but merging it into main deploys production (§4 Main deploys production is unset), so desk does not merge it: ${settleIt('unset1121', 79)}; if a merge into main deploys nothing, set the row to no with /desk-setup`);
   t('DS-1121 with §3 merging only by a batch approval, its item says desk does not merge it', need1121('ask1121', 7123, { merge: 'ask', deploysProd: 'no' }).join(' | '),
-    'PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself');
+    `PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: ${settleIt('ask1121', 79)}`);
   t('DS-836 AC1 it is aged from when the PR was opened, and offers done and not-now', `${s[0]?.since === Date.parse(rec.since)} ${s[0]?.actions.map((a) => a[0]).join()}`, 'true done,not-now');
   t('DS-727 list --json gives a ticketless item its PR', N.listItems({ word: 'stray836', reads: null }).items.find((i) => i.key === 'ticketless:77')?.pr, 77);
   t('DS-836 AC1 desk-q\'s count lists it once', N.needsCount(loadRepos(Date.now(), 'stray836').find((r) => r.slug === 'acme__stray836' && r.batch == null)).items.filter((i) => i.item.kind === 'ticketless').length, 1);

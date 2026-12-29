@@ -14,8 +14,8 @@
 //     waitOf  (hold, t with this read as its hold_read) -> what the PR waits on under merge hold note `hold` where
 //             that is not the person's merge (step-owner.mjs heldWait), or null: the line and the ask name its `who`, and the line gives its
 //             `ask`. `hold` is kept on the ask, so needs-you lists it as whoever's step it then is
-//     repo    §0 GitHub repo, for the merge command the ask gives (gate.mjs mergeCommand), which refuses while
-//             Codex has not read the head
+//     repo    §0 GitHub repo, for the merge command the line and the ask give (gate.mjs mergeCommand), which
+//             refuses while Codex has not read the head
 //     record  the next hold_read, but for the id of the ask recorded for `ask`, which the caller adds
 //     holds   the next new_holds: held at this head and not by the first read, so a reverted change
 //             clears it; changed: whether it differs from the ticket's
@@ -75,10 +75,11 @@ export function newHolds(t, s, { defaultBranch, read, waitOf = () => null, repo 
   const why = over(fresh).map((h) => `\`${h.glob}\`: ${h.why}`).join('; ');
   const it = fresh.length === 1 ? 'it' : 'them';
   const wait = waitOf(hold, { ...t, hold_read: record, merge_blocked_head: null }), who = wait?.who, needs = who ? `now needs ${who}` : NOW_NEEDS;
+  const pinned = repo ? `, pinned to its head (${mergeCommand(s.pr, repo)})` : '';
   return {
     record, holds, changed, fresh, drop, key: t.key, hold,
-    line: `${t.key}: PR #${s.pr} ${needs}: ${fresh.join(', ')}. A change pushed after the PR opened put ${it} under §4 Merge holds (${why}), so the merge driver leaves ${who ? `its step to ${who}` : 'the merge to you'}${wait?.ask ? `. It waits first on ${wait.ask}` : ''}`,
-    ask: `PR #${s.pr} (${t.key}) ${needs}: a change pushed after it opened touched ${andList(fresh)}, under §4 Merge holds (${why}), so desk will not merge it. Recommended: keep the change${who ? '' : ` and merge #${s.pr} yourself once it is green${repo ? `, pinned to its head (${mergeCommand(s.pr, repo)})` : ''}, then say done`}`,
+    line: `${t.key}: PR #${s.pr} ${needs}: ${fresh.join(', ')}. A change pushed after the PR opened put ${it} under §4 Merge holds (${why}), so the merge driver leaves ${who ? `its step to ${who}` : `the merge to you${pinned}`}${wait?.ask ? `. It waits first on ${wait.ask}` : ''}`,
+    ask: `PR #${s.pr} (${t.key}) ${needs}: a change pushed after it opened touched ${andList(fresh)}, under §4 Merge holds (${why}), so desk will not merge it. Recommended: keep the change${who ? '' : ` and merge #${s.pr} yourself once it is green${pinned}, then say done`}`,
   };
 }
 

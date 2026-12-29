@@ -155,7 +155,7 @@ catalog(null);
 r = catCli(['default']);
 t('DS-1481 AC5 and nothing where the catalog is unreadable', [r.status, r.stdout], [0, '']);
 
-// DS-2107: the login drops the model the row names. A review call falls back with the codex lever off
+// The login drops the model the row names. A review call falls back with the codex lever off
 // (codex-exec.mjs review) as with it on, to the row's Recommended model first, and says what to record.
 const EXEC = join(root, 'desk', 'bin', 'codex-exec.mjs');
 const models = (finder, recommended, lever) => config(`dropped-${lever}-${finder}-${recommended}`, `\`${lever}\``,
@@ -167,40 +167,40 @@ const review = (cfg) => {
 };
 const standing = { slug: 'acme__widgets', batch: null, stateDir: join(T, 'state'), q: {} };
 const listed = () => codexRefusedItems([standing]).map((i) => [i.t.key, i.item.need]);
-const DEC29 = 'gpt-5.6-sol';
+const DROPPED = 'gpt-5.6-sol';
 const said = (from, to) => `record it in the results file: "codex": {"fallback": {"${from}":"${to}"}}`;
 catalog(['gpt-6.1-astra', 'gpt-6.1-terra', 'gpt-6.1-sol']);
 rmSync(record, { force: true });
 mode('answer');
-r = review(models(DEC29, 'gpt-6.1-sol', 'none'));
+r = review(models(DROPPED, 'gpt-6.1-sol', 'none'));
 t('DS-2107 AC1 AC4 lever off: the configured model dropped, the Recommended one listed: the call runs on it', [r.status, r.ran], [0, 'gpt-6.1-sol']);
-t('DS-2107 AC1 lever off: and says the swap for the results file', r.err.includes(said(DEC29, 'gpt-6.1-sol')), true);
-t('DS-2107 needs-you lists the swap once, with the models to set the row to', listed().map(([key, need]) => [key, need.includes(`gpt-6.1-sol in place of ${DEC29}`), need.includes('gpt-6.1-astra, gpt-6.1-terra, gpt-6.1-sol')]), [['codex-stop:model', true, true]]);
+t('DS-2107 AC1 lever off: and says the swap for the results file', r.err.includes(said(DROPPED, 'gpt-6.1-sol')), true);
+t('DS-2107 needs-you lists the swap once, with the models to set the row to', listed().map(([key, need]) => [key, need.includes(`gpt-6.1-sol in place of ${DROPPED}`), need.includes('gpt-6.1-astra, gpt-6.1-terra, gpt-6.1-sol')]), [['codex-stop:model', true, true]]);
 review(models('gpt-6.1-sol', 'default', 'none'));
 t('DS-2107 and drops it once a call runs on the model the row names', listed(), []);
 for (const role of ['finder', 'refuter']) {
-  r = codex([role, 'x'], { cfg: models(DEC29, 'gpt-6.1-terra', 'codex') });
-  t(`DS-2107 AC1 lever on: so does the ${role}, before a model of the same family`, [r.status, pair('-m'), r.err.includes(said(DEC29, 'gpt-6.1-terra'))], [0, 'gpt-6.1-terra', true]);
+  r = codex([role, 'x'], { cfg: models(DROPPED, 'gpt-6.1-terra', 'codex') });
+  t(`DS-2107 AC1 lever on: so does the ${role}, before a model of the same family`, [r.status, pair('-m'), r.err.includes(said(DROPPED, 'gpt-6.1-terra'))], [0, 'gpt-6.1-terra', true]);
 }
 t('DS-2107 lever on: needs-you lists it too', listed().length, 1);
-t('DS-2107 a Recommended model that is `default`, or not listed, leaves it to the same family', ['default', 'gpt-6.2-luna'].map((rec) => review(models(DEC29, rec, 'none')).ran), ['gpt-6.1-sol', 'gpt-6.1-sol']);
+t('DS-2107 a Recommended model that is `default`, or not listed, leaves it to the same family', ['default', 'gpt-6.2-luna'].map((rec) => review(models(DROPPED, rec, 'none')).ran), ['gpt-6.1-sol', 'gpt-6.1-sol']);
 t('DS-2107 and with none of that family, to the catalog\'s first', review(models('gpt-5.6-luna', 'default', 'none')).ran, 'gpt-6.1-astra');
 t('DS-2107 AC1 a dropped model whose name desk cannot verify falls back too, lever off and on',
   [review(models('gpt-5.5', 'gpt-6.1-sol', 'none')).ran, codex(['finder', 'x'], { cfg: models('gpt-5.5', 'gpt-6.1-sol', 'codex') }).status, pair('-m')], ['gpt-6.1-sol', 0, 'gpt-6.1-sol']);
-// What codex answered at 10:09Z on 29 Dec, its catalog still listing the model.
+// Codex can refuse, in these words, a model its catalog still lists.
 t('DS-2107 a model not supported with the login\'s account is a refusal', modelRefusal("The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."), true);
-catalog([DEC29, 'gpt-6.1-sol']);
+catalog([DROPPED, 'gpt-6.1-sol']);
 mode('refuse');
-refuse(DEC29);
-r = review(models(DEC29, 'gpt-6.1-sol', 'none'));
-t('DS-2107 lever off: a listed model codex refuses falls back too', [r.status, tried(), r.err.includes(said(DEC29, 'gpt-6.1-sol'))], [0, [DEC29, 'gpt-6.1-sol'], true]);
-refuse(DEC29, 'gpt-6.1-sol');
-r = review(models(DEC29, 'gpt-6.1-sol', 'none'));
-t('DS-2107 lever off: with every one refused the call fails, each tried once', [r.status, tried()], [1, [DEC29, 'gpt-6.1-sol']]);
+refuse(DROPPED);
+r = review(models(DROPPED, 'gpt-6.1-sol', 'none'));
+t('DS-2107 lever off: a listed model codex refuses falls back too', [r.status, tried(), r.err.includes(said(DROPPED, 'gpt-6.1-sol'))], [0, [DROPPED, 'gpt-6.1-sol'], true]);
+refuse(DROPPED, 'gpt-6.1-sol');
+r = review(models(DROPPED, 'gpt-6.1-sol', 'none'));
+t('DS-2107 lever off: with every one refused the call fails, each tried once', [r.status, tried()], [1, [DROPPED, 'gpt-6.1-sol']]);
 mode('answer');
 catalog(['gpt-reserve', 'codex-auto-review']);
-r = review(models(DEC29, 'gpt-6.1-sol', 'none'));
-t('DS-2107 AC2 with no model to stand in the call is refused, naming the configured one', [r.status, r.ran, r.err.includes(`the login's catalog does not list ${DEC29}`)], [78, null, true]);
+r = review(models(DROPPED, 'gpt-6.1-sol', 'none'));
+t('DS-2107 AC2 with no model to stand in the call is refused, naming the configured one', [r.status, r.ran, r.err.includes(`the login's catalog does not list ${DROPPED}`)], [78, null, true]);
 t('DS-2107 AC3 and needs-you names the models the catalog lists and offers setting the row', listed().map(([key, need]) => [key, need.includes('gpt-reserve, codex-auto-review'), /set config §3b Codex review/i.test(need)]), [['codex-stop:policy', true, true]]);
 
 finish('desk-codex models');

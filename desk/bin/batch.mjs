@@ -37,7 +37,7 @@ import { capacityHold, readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PR
 import { blockersOf } from './queue-states.mjs';
 import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, prMergeCommit, lastPromotion, lastPromotionRecorded, recordedPromotion, recordedState, ticketPrOpen, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
-import { admissionRefusal, workflowsCache } from './gate.mjs';
+import { admissionRefusal, mergeCommand, workflowsCache } from './gate.mjs';
 import { followOnPending, postMergeUnmade } from './harvest.mjs';
 import { auditsIn } from './levers-audit.mjs';
 import { readRecords as readPreviewDbs } from './preview-db.mjs';
@@ -237,7 +237,7 @@ function checkArchive(b, { commit, state = prState, mergedAt = prMergedAt, now =
   // Only open ticket PRs of a shut promotion stay handed on: one merged or closed since goes.
   const openPrs = shut ? rows.filter(prOpen) : [];
   const items = openPrs.map((t) => ({ item: { id: `archive:${b.name}:${t.key}:${t.result.pr}`, ticket: t.key, kind: 'archive',
-    text: `PR #${t.result.pr} into ${q.base ?? 'the feature branch'} is still open, and batch ${b.name}'s promotion PR #${p} is ${ps.toLowerCase()}: merge or close it, and the batch is archived once no ticket PR is open` },
+    text: `PR #${t.result.pr} into ${q.base ?? 'the feature branch'} is still open, and batch ${b.name}'s promotion PR #${p} is ${ps.toLowerCase()}: merge it, pinned to its head (${mergeCommand(t.result.pr, E.ghRepoOfSlug(E.repoSlug()))}), or close it, and the batch is archived once no ticket PR is open` },
   why: 'desk never closes an epic\'s ticket PRs', pr: t.result.pr }));
   // A left-behind ticket's item stays while the ticket is still in the batch.
   const leftId = (t) => `archive:${b.name}:${t.key}:left`;

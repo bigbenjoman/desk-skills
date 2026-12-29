@@ -642,8 +642,9 @@ function stallContext(...tickets) {
   const run = (stalls) => runStalls(ctx, { stalls, seen, wake: () => {}, now: NOW, read: () => liveRead({ reviewed: true }) });
   const lines = run([x]);
   t('DS-1798 AC3 a clean live read sends no worker and records Needs you with the driver\'s reason', j([requeues.length, seen[x.pr].outcome?.kind, ticket.merge_stall?.said, lines.join('\n').includes(x.said)]), j([0, 'needs-you', x.said, true]));
-  const items = () => mergeStallItems([{ q: { tickets: { [x.key]: ticket } }, stateDir: '/state' }]);
+  const items = () => mergeStallItems([{ slug: 'acme__w', q: { tickets: { [x.key]: ticket } }, stateDir: '/state' }]);
   t('DS-1798 AC3 Needs you lists the stalled PR and the driver\'s own last word', j(items().map((i) => [i.t.key, i.item.kind, i.item.need.includes(x.said)])), j([[`merge-stall:${x.key}`, 'merge-stall', true]]));
+  t('and gives the merge that refuses until Codex has read its head', items()[0].item.need.includes(`Merge it yourself, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm ${x.pr} --merge --repo acme/w && gh pr merge ${x.pr} --repo acme/w --match-head-commit <sha>), or `), true);
   ticket.pr_status.head = 'b'.repeat(40);
   t('DS-1798 AC3 a new head takes it off', items().length, 0);
   ticket.pr_status.head = HEAD;

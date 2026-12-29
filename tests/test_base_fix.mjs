@@ -154,7 +154,7 @@ t('DS-1796 AC3 negative: nor another PR\'s record', epicTryDue(twice, draft, { p
 t('DS-1796 AC3 negative: nor with no PR, a PR not open, out of draft or whose head was not read',
   [null, { ...draft, state: 'MERGED' }, { ...draft, isDraft: false }, { ...draft, head: null }].map((v) => epicTryDue(null, v, null)).join(), 'false,false,false,false');
 t('DS-1796 AC3 negative: nor while a try of the base runs', epicTryDue({ tries: [], running: { pid: 1 } }, draft, null), false);
-// DS-2107 AC2: a clean review with no Codex seat has its head reviewed again, outside FIX_TRIES_MAX.
+// A clean review with no Codex seat has its head reviewed again, outside FIX_TRIES_MAX.
 {
   const why = 'its clean review at 2 ran with no Codex seat', at = { pr: 300, head: H2 };
   const rec = (n, running = null, more = {}) => ({ tries: [...twice.tries, ...Array.from({ length: n }, (_, i) => ({ kind: 'review', try: i + 1, head: H2, pr: 300, seat: true, ...more }))], running });

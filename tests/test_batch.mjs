@@ -397,6 +397,7 @@ const qs = run(`const D = await import('${join(BIN, 'digest.mjs')}'); console.lo
 const listedQs = (() => { try { return JSON.parse(qs.out); } catch { return []; } })();
 t('AC7 the digest lists each open PR', listedQs.filter((x) => x.kind === 'archive').map((x) => x.ticket).join(' '), 'X-7 X-8');
 t('AC7 naming the PR and the feature branch', listedQs.some((x) => x.text.includes('PR #11 into feat/x-3 is still open') && x.text.includes('promotion PR #9 is closed')), true);
+t('and giving the merge that refuses until Codex has read its head', listedQs.some((x) => /: merge it, pinned to its head \(node ~\/\.claude\/desk\/bin\/gate\.mjs may-arm 11 --merge --repo (\S+\/\S+) && gh pr merge 11 --repo \1 --match-head-commit <sha>\), or close it, and the batch/.test(x.text)), true);
 a = res(archive('X-3', { 9: 'CLOSED', 10: 'MERGED', 11: 'OPEN', 12: 'OPEN' }));
 t('AC7 a second check hands nothing new on', (a.lines ?? []).length, 0);
 // A pass's prune leaves the archive's items alone.

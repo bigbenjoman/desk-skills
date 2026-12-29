@@ -1,4 +1,4 @@
-// suite: DS-2107 a clean review that ran with no Codex seat merges nothing until Codex has read that head
+// suite: a clean review that ran with no Codex seat merges nothing until Codex has read that head
 // layer: L2
 // covers: desk/bin/codex-seat.mjs desk/bin/shadow-items.mjs desk/bin/gate.mjs desk/bin/codex-login.mjs desk/bin/undraft.mjs desk/bin/review-threads.mjs desk/bin/fix-tries.mjs desk/bin/pass/undraft.mjs desk/bin/pass/fix-tries.mjs desk/bin/pass/pr-status.mjs desk/bin/shadow-review.mjs skills/desk-review/bin/verdict.mjs
 // The review bodies are verdict.mjs's own. Scratch config, home, state and login only; no GitHub call.

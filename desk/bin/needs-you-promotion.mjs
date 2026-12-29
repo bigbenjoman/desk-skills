@@ -3,7 +3,8 @@
 // (ownerItems), and when a batch child's code is out (outAt, which needs-you.mjs exports as its own).
 import { heldOnBase } from './base-fix.mjs';
 import { epicBatch, heldInRepo, promotedAt } from './batch-state.mjs';
-import { andList, timeOf } from './desk-q-model.mjs';
+import { andList, ghRepoOf, timeOf } from './desk-q-model.mjs';
+import { mergeCommand } from './gate.mjs';
 import { followOnPending } from './harvest.mjs';
 import { plainWords } from './needs-you-shared.mjs';
 import { stopWords } from './needs-you-unblock.mjs';
@@ -43,7 +44,7 @@ export function promotionItems(r) {
   const waits = follows.length ? `. The follow steps of ${andList(follows)} wait on it reaching the default branch` : '';
   return [{ r, t: { key: `${PROMOTION}${red.pr}` }, behind: follows.length + held.length,
     item: { kind: 'pr', promotion: red.pr, head: red.head ?? '', checks,
-      need: `promotion PR #${red.pr} (${base} into the default branch) is red, failing ${andList(checks)}; ${what}, so no more workers go to it. Fix what fails on ${base} and push it, then say done; merging it stays yours${holds}${waits}`,
+      need: `promotion PR #${red.pr} (${base} into the default branch) is red, failing ${andList(checks)}; ${what}, so no more workers go to it. Fix what fails on ${base} and push it, then say done; merging it stays yours, pinned to its head (${mergeCommand(red.pr, ghRepoOf(r))})${holds}${waits}`,
       actions: [['done', 'once it is fixed on the base, the next pass reads its checks again and this item goes while they pass'], ['not-now']],
       since: timeOf(red.since) } }];
 }
@@ -86,6 +87,9 @@ function acceptanceTry(q) {
   const live = bf?.running ? bf.tries?.at(-1) : null;
   return (st?.pr === p.pr && !!(st.accepted || st.fresh)) || (live?.kind === 'review' && live.pr === p.pr && !!(live.accepted || live.fresh));
 }
+// Owner record `o`'s next step: where a person makes the merge, with the command that refuses while Codex has
+// not read its head.
+export const ownerNext = (r, o) => (/^a person merges it\b/.test(o.next) ? `${o.next}, pinned to its head (${mergeCommand(o.pr, ghRepoOf(r), { head: o.head ?? undefined, method: 'merge' })})` : o.next);
 export function ownerItems(r) {
   const o = staleOwner(r.q);
   if (!o || promotionItems(r).length || epicReviewItems(r).length || acceptanceTry(r.q)) return [];
@@ -93,7 +97,7 @@ export function ownerItems(r) {
   const next = s?.sent ? '' : ` ${s ? `${s.said} Then` : 'Take that step, or find what holds it, then'} say done`;
   return [{ r, t: { key: `${PROMOTION_OWNER}${o.pr}` }, behind: 0,
     item: SO.handItem({ kind: 'pr', promotionOwner: o.pr, head: o.head ?? '', owner: o.owner, next: o.next,
-      need: `promotion PR #${o.pr} (${base} into the default branch) has not moved for ${o.hours} hours. Its owner is ${ownerWords(o.owner)}, and its next step is: ${o.next}.${next}`,
+      need: `promotion PR #${o.pr} (${base} into the default branch) has not moved for ${o.hours} hours. Its owner is ${ownerWords(o.owner)}, and its next step is: ${ownerNext(r, o)}.${next}`,
       actions: [['done', 'once its state moves, the merge driver records it and this item goes'], ['not-now']],
       since: timeOf(o.since) }, s?.sent ? { name: s.who, said: s.said } : null) }];
 }

@@ -3565,7 +3565,7 @@ const runClears = (onBase) => runSteps({
   name: onBase ? 'parks waiting on the base' : 'parks whose condition cleared',
   snapshot: () => {
     const { tickets } = queue();
-    return { tickets, onBase, dry: DRY, passAt: PASS_AT, routeNote: ['jira-others', 'jira-comment'].some((k) => E.permission(k) === 'yes'), putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
+    return { tickets, onBase, dry: DRY, passAt: PASS_AT, repo: GH_REPO, routeNote: ['jira-others', 'jira-comment'].some((k) => E.permission(k) === 'yes'), putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
       answered: new Set(Object.values(tickets).filter(answeredPark).map((t) => t.key)) };
   },
   decide: decideClears,
@@ -9795,7 +9795,7 @@ async function promotionChecksStep(qx) {
   if (red) {
     setRepair(recordOf(ticketed, failing));
     if (!recorded) setRed(red);
-    sayWait('step', `PROMOTION PR: #${n} is red: ${c.why}. Fix it on ${BASE}; merging it stays yours. ${link}`);
+    sayWait('step', `PROMOTION PR: #${n} is red: ${c.why}. Fix it on ${BASE}; merging it stays yours, pinned to its head (${mergeCommand(n, GH_REPO)}). ${link}`);
     return true;
   }
   setRed(null);

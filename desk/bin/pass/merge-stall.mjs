@@ -52,6 +52,8 @@ import {
   reviewTry,
   workerFinished,
 } from '../fix-tries.mjs';
+import { ghRepoOfSlug } from '../desk-env.mjs';
+import { mergeCommand } from '../gate.mjs';
 import { sameHead } from '../merge-log.mjs';
 import { FRESH_MS } from '../mirror/reads.mjs';
 import { prNames } from '../recoveries.mjs';
@@ -381,7 +383,7 @@ export const mergeStallItems = (batches) => batches.filter((b) => !b.error && b.
   const whose = m.ticketless ? `PR #${m.pr}, which no ticket of this batch has,` : `${t.key}'s PR #${m.pr}`;
   const stands = m.blocking?.length ? `has been first in the merge order since ${minute(m.since)} with ${m.blocking.map((n) => `#${n}`).join(', ')} waiting behind it` : `has been ready to merge since ${minute(m.since)}`;
   return [{ r, dir: r.stateDir, t: { key: `${MERGE_STALL}:${t.key}` }, item: { kind: MERGE_STALL, repoLevel: true, ticket: t.key, pr: Number(m.pr),
-    need: `${whose} ${stands} and the merge driver has not merged it: ${m.why}; ${said}. Merge it yourself, or ${m.ticketless ? 'close it' : `send it to a worker: queue.mjs handback ${t.key} "<what to fix>"`}`,
+    need: `${whose} ${stands} and the merge driver has not merged it: ${m.why}; ${said}. Merge it yourself, pinned to its head (${mergeCommand(m.pr, ghRepoOfSlug(r.slug))}), or ${m.ticketless ? 'close it' : `send it to a worker: queue.mjs handback ${t.key} "<what to fix>"`}`,
     actions: [['done', null, 'records nothing: this item goes once the PR merges, gets a new head, or the driver gives a hold for it'], ['not-now']],
     doneSays: `noted: this item goes once PR #${m.pr} merges, gets a new head, or the merge driver gives a hold for it; done records nothing.`,
     since: m.since } }];

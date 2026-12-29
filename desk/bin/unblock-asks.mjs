@@ -9,7 +9,7 @@ import { prStatusOf } from './batch-state.mjs';
 import { NOBODY, prNeed } from './desk-q-model.mjs';
 import { RED_NOTE, mergeNote, noteOf, promotionNote, promotionSeat } from './desk-q-merge-holds.mjs';
 import { approvalOnly } from './feedback-options.mjs';
-import { epicReviewItems, ownerItems, promotionItems } from './needs-you-promotion.mjs';
+import { epicReviewItems, ownerItems, ownerNext, promotionItems } from './needs-you-promotion.mjs';
 import { stallOf } from './pass/merge-stall.mjs';
 import { REVIEW_STEP, UNDRAFT_STEP, draftStep, epicKept, mergeIsNext } from './promotion-owner.mjs';
 import { stepAct } from './step-acts.mjs';
@@ -135,7 +135,7 @@ function ownWaits(b, label) {
   }
   const base = q.base_push_ask && q.approved?.base_push !== true ? person(allowPush(q.base, label)) : q.base_sync_stuck ? person(onBase('sync', label, q.base)) : null;
   if (!o && base) return base;
-  if (!o || merges) return ownerItems(r).length ? person(find(label, o.next)) : null;
+  if (!o || merges) return ownerItems(r).length ? person(find(label, ownerNext(r, o))) : null;
   // Out of draft only where §3 lets desk take it there; a review try still running is desk's.
   if ((o.next === UNDRAFT_STEP || (o.next === REVIEW_STEP && !q.base_fix?.running)) && !mayUndraft(b.repo)) return person(does('undraft', label, o.next === REVIEW_STEP ? `once ${REVIEW_STEP}` : null));
   if (base) return base;

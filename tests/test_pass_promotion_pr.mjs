@@ -203,7 +203,7 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('DS-1668 AC1 a live read that fails sends no review try', j(lines(live(null))), j(['epic PR #7: no review try this pass: its reviews could not be read live; the next pass reads it']));
   t('DS-1668 AC1 a head that moved since the kept read sends no review try', types(live({ head: 'def', payload: {} })).includes('start-try'), false);
 
-  // DS-2107 AC2: a clean review at its head that ran with no Codex seat keeps it a draft and is run again.
+  // A clean review at its head that ran with no Codex seat keeps it a draft and is run again.
   const noSeat = { clean: false, seat: true, why: 'its clean review at abc ran with no Codex seat' }, posted = { ...fb, verdict: 'abc' };
   const seatRec = (due) => ({ promotion: { pr: 7, url: 'https://x/7', seat_try: { pr: 7, head: 'abc', due, why: noSeat.why } } });
   const seatRun = (fields = {}, answers = {}) => drive(decideEpicPr, epicSnap({ at: AT, bf: { running: null, tries: spent }, ...fields }), { feedback: posted, verdict: noSeat, acceptance: null, 'seat-wait': null, ...answers }).actions;
@@ -244,7 +244,7 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
 }
 {
   const out = (fields, answers) => lines(drive(decideEpicPr, epicSnap({ epicPr: { pr: 7, state: 'OPEN', isDraft: false, head: 'abc' }, ...fields }), answers).actions);
-  // The person's merge asks for the Codex seat first (DS-2107 AC2).
+  // The person's merge asks for the Codex seat first.
   const MERGE_7 = 'node ~/.claude/desk/bin/gate.mjs may-arm 7 --merge --repo o/r && gh pr merge 7 --repo o/r --match-head-commit <sha>';
   t('out of draft with no merge driver to merge it, it is the person\'s', j(out({}, { merger: { driver: false, rows: '§3 pr-merge-green is "no"' } })),
     j([`EPIC PR: #7 is out of draft, but no merge driver merges it (§3 pr-merge-green is "no"): merge it yourself once it is green, pinned to its head (${MERGE_7}). https://x/7`]));
