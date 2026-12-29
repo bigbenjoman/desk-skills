@@ -3,11 +3,10 @@
 // login desk's calls are stopped on, a repo whose coding login cannot run triage, one whose paired admission
 // checks Codex does not answer, and a route no worker can start on. needs-you.mjs lists, counts and answers each.
 import { resolve } from 'node:path';
-import { notCollecting } from './admission-model.mjs';
+import { notCollecting, silentWhy } from './admission-model.mjs';
 import { SLOW_HOLD_MS, SLOW_STARTS, loginStop } from './codex-holds.mjs';
 import { readRefusal } from './codex-refusals.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { cutText } from './cut-text.mjs';
 import { deskHome, shortName, subscriptionsPath, untrustedByLogin } from './desk-env.mjs';
 import { andList, clock, timeOf } from './desk-q-model.mjs';
 import { sessionFile } from './find-playwright.mjs';
@@ -173,7 +172,7 @@ export function admissionPairItems(batches) {
 export function admissionPairItem(r, { slug, n, since, last }) {
   const done = 'the next paired check Codex answers drops this item, and so does setting the lever back; until then it stays';
   return { r, dir: standingDir(r), t: { key: `${ADMISSION_PAIRS}:repo` }, item: { kind: ADMISSION_PAIRS, repoLevel: true,
-    need: `the comparison of Codex with the usual model on ${slug}'s admission checks is not collecting: Codex gave no verdict on the last ${n} checks. Tickets are still admitted on the usual model's answer. The latest, ${last.ticket} ${last.kind}: ${cutText(one(last.codex?.why ?? 'no reason recorded'), 600)}. Put that right, or stop the comparison: node ~/.claude/desk/bin/levers.mjs decide ${shortName(slug)} admission-model config`,
+    need: `the comparison of Codex with the usual model on ${slug}'s admission checks is not collecting: Codex gave no verdict on the last ${n} checks. Tickets are still admitted on the usual model's answer. The latest, ${last.ticket} ${last.kind}: ${silentWhy(last)}. Put that right, or stop the comparison: node ~/.claude/desk/bin/levers.mjs decide ${shortName(slug)} admission-model config`,
     putOffNeed: `no Codex verdict since ${since}`,
     actions: [['done', done], ['not-now']],
     doneSays: `noted: ${done}; done records nothing.`,

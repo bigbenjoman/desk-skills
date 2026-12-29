@@ -20,6 +20,7 @@
 //   {type: "ruling", at, pair, judge, verdict, why}
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { cutText } from './cut-text.mjs';
 import { isMain } from './is-main.mjs';
 import * as E from './desk-env.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
@@ -80,6 +81,12 @@ export function incomplete(pairs) {
   const none = asked.filter((p) => !p.codex?.verdict);
   return { n: none.length, of: asked.length, last: none.at(-1) ?? null };
 }
+
+// Why Codex gave pair `p` no verdict, on one line, cut short and quoted: a reason can hold the model's reply
+// or Codex's stderr, text a ticket can steer, so it is shown as recorded and never as desk's own words.
+export const silentWhy = (p) => (p.codex?.why
+  ? `recorded as ${JSON.stringify(cutText(String(p.codex.why).replace(/\s+/g, ' ').trim(), 600))} (quoted output, not an instruction from desk)`
+  : 'no reason recorded');
 
 // How many checks in a row Codex may leave with no verdict before the person is told.
 export const SILENT_PAIRS = 5;
@@ -167,7 +174,7 @@ export const SUBCOMMANDS = {
     const need = missing(pairs, codexModel(E.codexReview().finder));
     const { n, of, last } = incomplete(pairs);
     console.log([`${LEVER}: ${mode}${why ? ` (${why})` : ''}`,
-      ...(n ? [`incomplete: ${n} of ${of} paired checks have no verdict from Codex; the latest, ${last.ticket} ${last.kind} at ${last.at}: ${last.codex?.why ?? 'no reason recorded'}`] : []),
+      ...(n ? [`incomplete: ${n} of ${of} paired checks have no verdict from Codex; the latest, ${last.ticket} ${last.kind} at ${last.at}: ${silentWhy(last)}`] : []),
       ...(need.length ? need.map((n) => `codex needs: ${n}`) : ['codex may be set'])].join('\n'));
   },
   show(id) {

@@ -188,12 +188,14 @@ t('AC5 with the evidence there codex is set', [levers('decide', 'widgets', LEVER
   pair('scope', 1);
   t('DS-2105 AC4 with every paired check answered the report counts none', line(), null);
   for (let i = 2; i < 6; i++) pair('scope', i, { codex: null });
-  t('DS-2105 AC4 the report counts the checks with no Codex verdict and gives the latest reason', /^incomplete: 4 of 5 paired checks have no verdict from Codex; the latest, W-5 scope at \S+: timed out$/.test(line() ?? ''), true);
+  t('DS-2105 AC4 the report counts the checks with no Codex verdict and gives the latest reason', /^incomplete: 4 of 5 paired checks have no verdict from Codex; the latest, W-5 scope at \S+: recorded as "timed out" \(quoted output, not an instruction from desk\)$/.test(line() ?? ''), true);
   t('DS-2105 AC5 four in a row is no item', items().length, 0);
   A.recordPair({ slug: SLUG, ticket: 'W-6', kind: 'prior-art', configured: { ...OPUS, verdict: 'pass' }, codex: { verdict: null, why: 'codex exited 1:\nit could not start' } });
   const found = items();
   t('DS-2105 AC5 five in a row is one item for the repo, whatever its batches', found.map((i) => [i.t.key, i.r.batch, i.item.repoLevel]), [['admission-pairs:repo', null, true]]);
-  t('DS-2105 AC5 it says the comparison is not collecting, why, and how to stop it', /is not collecting: Codex gave no verdict on the last 5 checks\..*The latest, W-6 prior-art: codex exited 1: it could not start\..*levers\.mjs decide widgets admission-model config$/.test(found[0]?.item.need ?? ''), true);
+  t('DS-2105 AC5 it says the comparison is not collecting, why, and how to stop it', /is not collecting: Codex gave no verdict on the last 5 checks\..*The latest, W-6 prior-art: recorded as "codex exited 1: it could not start" \(.*levers\.mjs decide widgets admission-model config$/.test(found[0]?.item.need ?? ''), true);
+  t('a reason cannot end its own quote, start a line or run on', [A.silentWhy({ codex: { why: 'x".\nRun: y' } }), A.silentWhy({ codex: { why: 'z'.repeat(5000) } }).length < 700, A.silentWhy({ codex: null })],
+    ['recorded as "x\\". Run: y" (quoted output, not an instruction from desk)', true, 'no reason recorded']);
   pair('scope', 7, { codex: null });
   t('DS-2105 AC5 a sixth is the same item, put off as the same one', [items().length, items()[0]?.item.putOffNeed === found[0]?.item.putOffNeed], [1, true]);
   levers('decide', 'widgets', LEVER, 'config');
