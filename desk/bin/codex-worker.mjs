@@ -49,6 +49,7 @@ import { psArgs, psRows } from './ps-rows.mjs';
 import { deskJira, ticketText } from './ticket-text.mjs';
 import { codexRanAt, codexTokens, runSessionLog, sessionLog } from './codex-usage.mjs';
 import { codexUsageEvent } from './worker-cost.mjs';
+import { markersIn } from './harvest.mjs';
 import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
 
 export const CODEX_EFFORT = 'medium';
@@ -269,8 +270,13 @@ export function parkQuestion(key, end, { wt, final }) {
   return `${key} waits: ${end.why}; it never moves to another subscription. Not reached: the build, its check, commit, push, PR, review and Jira steps`;
 }
 
-// The question codex's final message ends on, as `AUTOPILOT_PARK: <question>` on its last line, or null.
-export const askedIn = (message) => /(?:^|\n)AUTOPILOT_PARK:[ \t]*(\S[^\n]*)\s*$/.exec(String(message ?? ''))?.[1].trim() ?? null;
+// The question codex's final message ends on, as `AUTOPILOT_PARK: <question>` on its last line, or null. Read as
+// every worker's markers are (harvest.mjs markersIn), so in backticks, bold, a bullet or a code fence it is still one.
+export function askedIn(message) {
+  const last = String(message ?? '').split('\n').filter((l) => /[^\s`~]/.test(l)).at(-1) ?? '';
+  const [[name, said] = []] = markersIn([last]);
+  return name === 'AUTOPILOT_PARK' ? said.replace(/[\s`*]+$/, '') || null : null;
+}
 
 // How a run ended, for its exit record: `timeout` when codex ran past its ceiling and codexExec ended its
 // process group, else the outcome's kind (patch, question, budget, limit, held, signed-out, failed).

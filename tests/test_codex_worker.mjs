@@ -208,7 +208,9 @@ const lastCall = () => { const call = JSON.parse(readFileSync(stubLog, 'utf8').t
   const park = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
   t('DS-2104 AC6 a build that ends on a question parks with that question, with nothing to publish',
     j([r.status, park.question.startsWith(ask), 'codex_patch' in park, 'codex_wait' in park, workerMarkers(r.stdout).map(([k, v]) => [k, v.startsWith(ask)])]), j([0, true, false, false, [['AUTOPILOT_PARK', true]]]));
-  t('DS-2104 AC6 only a question on the last line is one', j([askedIn('AUTOPILOT_PARK: x?\nThen I fixed it.'), askedIn('I print AUTOPILOT_PARK: x?'), askedIn('done'), askedIn(null)]), j([null, null, null, null]));
+  t('DS-2104 AC6 only a question on the last line is one', j([askedIn('AUTOPILOT_PARK: x?\nThen I fixed it.'), askedIn('I print AUTOPILOT_PARK: x?'), askedIn('done'), askedIn('AUTOPILOT_PARK:'), askedIn('AUTOPILOT_DONE: x'), askedIn(null)]), j(Array(6).fill(null)));
+  const dressed = ['`AUTOPILOT_PARK: x?`', '- AUTOPILOT_PARK: x?', '> AUTOPILOT_PARK: x?', '**AUTOPILOT_PARK: x?**', '- **`AUTOPILOT_PARK: x?`**', '```\nAUTOPILOT_PARK: x?\n```', '```text\nAUTOPILOT_PARK: x?\n```\n\n', 'AUTOPILOT_PARK: x?\r\n'];
+  t('DS-2104 AC6 a question in backticks, bold, a bullet, a quote or a code fence is still one', j(dressed.map((d) => askedIn(`Found it.\n\n${d}`))), j(dressed.map(() => 'x?')));
   git(wt, 'checkout', '--', 'src.txt');
 }
 
