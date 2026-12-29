@@ -1050,7 +1050,7 @@ function evaluateCommand(args) {
   // Not awaited: levers-evaluate.mjs imports this module, which must finish evaluating first.
   import('./levers-evaluate.mjs').then(({ evaluateDue }) => {
     const r = evaluateDue();
-    console.log(r.line ?? { none: 'levers evaluate: no repo on this computer has `auto` in its levers row', busy: 'levers evaluate: another pass is evaluating now', not_due: 'levers evaluate: today\'s evaluation has run' }[r.status]);
+    console.log(r.line ?? { none: 'levers evaluate: no repo on this computer has `auto` in its levers row', busy: 'levers evaluate: an evaluation is running now', not_due: 'levers evaluate: today\'s evaluation has run' }[r.status]);
     for (const l of r.detail ?? []) console.log(l);
   }).catch((e) => {
     console.error(`levers-auto: ${e.message ?? e}`);
