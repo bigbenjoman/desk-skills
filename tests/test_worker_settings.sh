@@ -448,6 +448,8 @@ for v in ask no; do
   PMROW='`pnpm`' settings '`bash tests/run.sh`' "$SVC" "$(rows3 worker-dependency-install=$v worker-screenshots=$v worker-local-services=$v)"
   check "AC2 dependency-install $v: refused, named"        'no "pnpm add zod" "pnpm install --frozen-lockfile" && denied_line worker-dependency-install $v'
   check "AC2 dependency-install $v: bare install still allowed" 'ok "pnpm install"'
+  check "DS-2003 dependency-install $v: the worker runs neither desk's install nor an answer to its own park" \
+    'no "node $B/dep-install.mjs add --pm pnpm -- zod" "node $B/answer.mjs X-1 yes" "node $B/queue.mjs set X-1 park.install={}"'
   check "AC4 screenshots $v: capture refused, named"       'no "$L browser node $W/node_modules/playwright/cli.js screenshot" "$L browser node ./shot.mjs" "$L browser ./node_modules/.bin/storybook build" "$L browser uv run python ./shot.py" && denied_line worker-screenshots $v'
   check "AC4 screenshots $v: desk-design render still allowed" 'ok "$L browser node $B/desk-design.mjs render docs/design/x"'
   check "DS-676 screenshots $v: stitch-boards still allowed" 'ok "$L browser node $B/stitch-boards.mjs /x/captures --out /x"'

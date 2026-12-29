@@ -16,7 +16,7 @@ import { spawn } from 'node:child_process';
 import { realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import * as E from '../desk/bin/desk-env.mjs';
-import { exportTree } from '../desk/bin/host-head-run.mjs';
+import { exportTree } from '../desk/bin/export-tree.mjs';
 import { recordedBase } from '../desk/bin/local-gate.mjs';
 import { scratch } from './scratch.mjs';
 
