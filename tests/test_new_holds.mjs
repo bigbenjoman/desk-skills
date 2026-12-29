@@ -53,6 +53,7 @@ t('AC3 the ask recommends keeping the change and leaving the merge to the person
   t('DS-1938 AC2 a new read is judged as later than the merge driver\'s record of the same commit', J([judged.hold_read.head, judged.merge_blocked_head]), J(['b2', null]));
   t('DS-1938 AC2 ... and is written so, with new_holds only where it changed', J([holdFields({ changed: true, holds: ['x'] }, { pr: 7 }), holdFields({ changed: false, holds: [] }, { pr: 7 })]),
     J([['hold_read={"pr":7}', 'merge_blocked_head=null', 'new_holds=["x"]'], ['hold_read={"pr":7}', 'merge_blocked_head=null']]));
+  t('with the repo known, the ask gives the merge command that refuses a head Codex has not read', newHolds(t1, s('b2'), { ...opts({ head: 'b2', holds: [ci, src] }), repo: 'o/r' }).ask.includes('yourself once it is green, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 7 --merge --repo o/r && gh pr merge 7 --repo o/r --match-head-commit <sha>), then say done'), true);
   const both = newHolds(t1, s('b2'), opts({ head: 'b2', holds: [{ glob: 'db/**', why: 'a code owner must approve it', files: ['db/m.sql'] }, src] }));
   t('DS-1861 AC1 held for an approval and another step, it is judged by the other step', both.hold, 'merge hold: deploys the stack — `infra/**`');
 }

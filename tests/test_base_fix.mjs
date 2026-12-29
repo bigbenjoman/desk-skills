@@ -168,6 +168,8 @@ t('DS-1796 AC3 negative: nor while a try of the base runs', epicTryDue({ tries: 
   const due = (r, seat) => epicTryDue(r, draft, null, seat);
   t('DS-2107 its slot is claimed once recorded due, not while it waits, for another head, or once spent',
     [due(rec(0), { ...at, due: true }), due(rec(0), { ...at, due: false }), due(null, { ...at, due: false }), due(twice, { ...at, head: H1, due: true }), due(rec(2), { ...at, due: true })].join(), 'true,false,false,false,false');
+  const out = (seat, stuck = null) => epicTryDue(rec(0), { ...draft, isDraft: false }, stuck, seat);
+  t('out of draft it claims one for that try alone, or for the one more an acceptance starts', [out({ ...at, due: true }), out({ ...at, due: false }), out({ ...at, unclean: true }), out(null), out({ ...at, unclean: true }, { pr: 300, accepted: acc })].join(), 'true,false,false,false,true');
   const brief = epicReviewBrief({ ...ectx, fix: call(rec(0)).fix });
   t('DS-2107 its briefing says why, and asks for a new run', brief.includes(why) && brief.includes('whatever verdict stands there: make it a new run'), true);
 }

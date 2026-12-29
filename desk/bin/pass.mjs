@@ -1443,6 +1443,7 @@ import {
   mergePark,
   parkOnlyNames,
   personHold,
+  unseatedWhy,
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -6496,7 +6497,8 @@ function readBasePr(qx, { extra = '', fresh = false } = {}) {
   try { v = JSON.parse(r.out); } catch { /* unreadable */ }
   UNREADS[v?.state ? 'got' : 'note']({ key: PUN.BATCH_PR, pr: p.pr }, r.ok ? 'GitHub gave no state for it' : r.out);
   if (!v?.state) return { pr: p.pr, unreadable: true };
-  const view = { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
+  const view = { pr: p.pr, state: v.state, isDraft: v.isDraft === true, head: v.headRefOid ?? null, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)),
+    unseated: v.state === 'OPEN' ? unseatedWhy(v.reviews, conflictHandle, v.headRefOid, E.configValue('clean-verdict')) : null };
   return { p: SO.keepReview(p, v, (field) => { if (!DRY) q('set-batch', field); }), v, view };
 }
 function promotionFails(v) { return promotionFailing(v, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks }); }
@@ -8281,7 +8283,7 @@ function readPrStatus(n, { finished = null, unread = null, gone = null, failed =
   // and logged; the status below is still the live read's. The tick's read is not live: it may predate
   // the mirror's copy, which would read as a mismatch the mirror's age does not explain.
   if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
-  return statusOfView(v, n, { handle: conflictHandle, cleanRow: () => E.configValue('clean-verdict') });
+  return statusOfView(v, n, { handle: conflictHandle, cleanRow: () => E.configValue('clean-verdict'), loginsOf: (reviews) => verdictHandle(Object.values(queue().tickets).find((t) => Number(t.cloud?.pr) === Number(n)), n, conflictHandle, reviews) });
 }
 // The workflows at a ref (a head sha or a branch), read once a pass, and once per commit across passes
 // (gate.mjs workflowsCache).
@@ -8614,7 +8616,7 @@ const heldAt = (n, ...more) => {
 {
   const askFailed = (t, what, e) => report.failed.push(`${t.key}: the ask that PR #${t.result?.pr ?? '?'} now needs ${((o) => (o.who ? `${o.who}'s` : 'your'))(whoseStep(t))} merge could not be ${what} (${String(e?.message ?? e).split('\n')[0]})`);
   for (const { t, s } of [...drafts, ...undrafted]) {
-    const r = newHolds(t, s, { defaultBranch: REPO_DEFAULT, read: () => heldAt(s.pr), waitOf: (hold, held) => SO.heldWait(REPO_SLUG, { hold, t: held, rec: triageRec(t.key) }) });
+    const r = newHolds(t, s, { defaultBranch: REPO_DEFAULT, repo: GH_REPO,read: () => heldAt(s.pr), waitOf: (hold, held) => SO.heldWait(REPO_SLUG, { hold, t: held, rec: triageRec(t.key) }) });
     if (!r || DRY) continue;
     const record = writeHoldAsks(STATE, r, (what, e) => askFailed(t, what, e));
     q('set', t.key, ...holdFields(r, record));
@@ -10139,7 +10141,7 @@ runPhase({
     try { reviewClash = E.reviewRows().clash; } catch { /* no rows to compare */ }
     return {
       ...baseSnapshot(), tickets: qx.tickets, report, drift, answerBin: join(SHOWN_BIN, 'answer.mjs'),
-      base: BASE, source: SOURCE, promotion: qx.promotion, approval: SO.batchPrStep(REPO_SLUG, qx),
+      base: BASE, source: SOURCE, repo: GH_REPO, promotion: qx.promotion, approval: SO.batchPrStep(REPO_SLUG, qx),
       overrides: readDecisions(STATE).overrides, overridesSeen: seenRead('overrides-reported.json', JSON.parse, []),
       reviewClash, reviewSeen: reviewClash ? seenRead('review-rows-reported.txt', (x) => x, '') : '',
       blocked, heldBack: heldBack.map((r) => ({
@@ -10201,7 +10203,7 @@ const SLUG = E.repoSlug();
 const push = [];
 runPhase({
   name: 'verdict',
-  snapshot: () => ({ ...verdictSnap, slug: SLUG, heldWait: (x) => SO.heldWait(SLUG, { ...x, rec: x.t && triageRec(x.t.key) }), isRepair: (k) => [DEFAULT_BRANCH, BASE].some((b) => b && E.isBaseRedKey(k, b)) }),
+  snapshot: () => ({ ...verdictSnap, slug: SLUG, repo: GH_REPO,heldWait: (x) => SO.heldWait(SLUG, { ...x, rec: x.t && triageRec(x.t.key) }), isRepair: (k) => [DEFAULT_BRANCH, BASE].some((b) => b && E.isBaseRedKey(k, b)) }),
   decide: decideVerdict,
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,

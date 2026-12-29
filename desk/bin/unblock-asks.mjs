@@ -7,7 +7,7 @@
 import * as E from './desk-env.mjs';
 import { prStatusOf } from './batch-state.mjs';
 import { NOBODY, prNeed } from './desk-q-model.mjs';
-import { RED_NOTE, mergeNote, noteOf, promotionNote } from './desk-q-merge-holds.mjs';
+import { RED_NOTE, mergeNote, noteOf, promotionNote, promotionSeat } from './desk-q-merge-holds.mjs';
 import { approvalOnly } from './feedback-options.mjs';
 import { epicReviewItems, ownerItems, promotionItems } from './needs-you-promotion.mjs';
 import { stallOf } from './pass/merge-stall.mjs';
@@ -53,9 +53,10 @@ export function prAsk(label, t, why) {
   if (approval && !approval.left.length) return does('approve', label);
   const u = why?.undraft, s = why?.stuck;
   switch (why?.code) {
-    case 'green': case 'running': return does('merge', label);
+    case 'seat': return does('review', label, why.seat);
+    case 'green': case 'running': return why.seat ? does('review', label, why.seat) : does('merge', label);
     case 'approval': return does('approve', label);
-    case 'hold': return does('hold', label);
+    case 'hold': return does('hold', label, why.seat ?? null);
     case 'held': case 'skipped': return does('undraft', label);
     case 'draft': if (!u) return does('review', label);
       return u.act === 'trigger' ? onBase('trigger', label, prStatusOf(t)?.base) : byAct(u.act, label, u.action || u.why);
@@ -86,7 +87,8 @@ export function prWaits(b, t, label) {
 
 const desk = (label, what) => ({ by: 'desk', action: `clear ${label} (${what})` });
 const person = (ask) => ({ by: 'person', ...ask });
-const UNCONFIRMED = 'whether its merge went through', unconfirmed = (note) => noteOf(note)?.act === 'confirm';
+const SEAT_REVIEW = 'a review with a Codex seat';
+const UNCONFIRMED ='whether its merge went through', unconfirmed = (note) => noteOf(note)?.act === 'confirm';
 
 function ticketWaits(b, t, label) {
   const ps = prStatusOf(t);
@@ -100,6 +102,7 @@ function ticketWaits(b, t, label) {
     case 'base-push': return person(allowPush(m.base, label));
     case 'feedback': return desk(label, 'review feedback');
     case 'shadow': return desk(label, 'shadow review');
+    case 'seat': return desk(label, SEAT_REVIEW);
     case 'first-pr': return desk(label, `held in draft until ${m.first} merges`);
     default:
   }
@@ -122,6 +125,7 @@ function ownWaits(b, label) {
   if (note) return unconfirmed(note) ? desk(label, UNCONFIRMED) : person(byNote(label, note));
   // Its gaps accepted, or a fresh review granted, one more review try is desk's (epicAcceptCall, epicFreshCall).
   if (p.review_stuck?.pr != null && p.review_stuck.pr === p.pr) return desk(label, 'one more review try');
+  if (!draft && promotionSeat(p)) return desk(label, SEAT_REVIEW);
   // With no owner recorded (the row off, or no look yet) it is still the draft it was opened as, unless the
   // pass took it out.
   if ((draft || (!o && !p.ready_by_pass)) && q.feature !== true && !q.base_fix?.running) {

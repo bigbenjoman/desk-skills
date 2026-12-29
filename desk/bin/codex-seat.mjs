@@ -15,15 +15,17 @@ export function reviewerKind(role, subs) {
 }
 
 // Whether Codex runs this repo's reviews: its config §3 codex-review is `yes` and its reviews subscription is a
-// Codex one.
+// Codex one. Throws where the config or the subscriptions file cannot be read, which is no answer: a caller
+// holds on it.
 export function codexReviews() {
-  try {
-    if (E.permission('codex-review') !== 'yes') return false;
-    const subs = withBenchGo(readSubscriptions(E.subscriptionsPath()), E.benchGoKeyFile());
-    const role = repoRole(subs, E.repoSlug(), 'reviews', numbered(subs));
-    return reviewerKind(role, subs) === 'codex';
-  } catch { return false; }
+  if (E.permission('codex-review') !== 'yes') return false;
+  const subs = withBenchGo(readSubscriptions(E.subscriptionsPath()), E.benchGoKeyFile());
+  if (subs.errors?.length) throw new Error(`${E.subscriptionsPath()}: ${subs.errors[0]}`);
+  const role = repoRole(subs, E.repoSlug(), 'reviews', numbered(subs));
+  return reviewerKind(role, subs) === 'codex';
 }
+// codexReviews' failure `e`, as a reason to hold.
+export const reviewerUnread = (e) => `whether Codex reviews this repo could not be read (${String(e?.message ?? e).split('\n')[0]})`;
 
 // Whether the desk-review `body` says, as verdict.mjs words its heading, that Codex did not read the diff.
 export const codexUnread = (body) => /\bcodex did not read the diff\b/.test(parseVerdict(String(body ?? ''))?.heading ?? '');
@@ -34,7 +36,9 @@ export const shadowsAt = (head) => Object.values(shadowItems(E.repoSlug())).filt
 // Why the clean desk-review `body`, posted at `sha`, holds its PR for want of a Codex seat, or null. A shadow
 // review whose Codex seat read that head counts as one, and AUTOPILOT_ALLOW_NO_CODEX accepts a review without.
 export function seatMissing(body, sha) {
-  if (!codexUnread(body) || process.env.AUTOPILOT_ALLOW_NO_CODEX || !codexReviews()) return null;
+  if (!codexUnread(body) || process.env.AUTOPILOT_ALLOW_NO_CODEX) return null;
+  const lead = `its clean review at ${String(sha).slice(0, 9)} ran with no Codex seat`;
+  try { if (!codexReviews()) return null; } catch (e) { return `${lead}, and ${reviewerUnread(e)}, so it does not merge until that is read`; }
   if (shadowsAt(sha).some((i) => i.codex_at === sha)) return null;
-  return `its clean review at ${String(sha).slice(0, 9)} ran with no Codex seat, and config §3 codex-review is yes, so it merges only once Codex has read that head`;
+  return `${lead}, and config §3 codex-review is yes, so it merges only once Codex has read that head`;
 }

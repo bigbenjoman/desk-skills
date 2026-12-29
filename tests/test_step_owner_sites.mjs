@@ -83,7 +83,7 @@ const LINES = {
   'pass/fix-tries.mjs': [['OUTAGE — ', BASE], ["if (line) yield waitOn(null, 'step', line)", BASE]],
   'pass/pr-unread.mjs': [['PR UNREAD — ', MACHINE]],
   'pass/promotion-pr.mjs': [
-    ['was closed without merging', BASE], ['stays draft: ${step.why}', BASE], ['has a clean review at its head, but config', BASE], ['stays draft: ${why}. Review it yourself', BASE], ['is back in draft', BASE], ['but no merge driver merges it', BASE],
+    ['was closed without merging', BASE], ['stays draft: ${step.why}', BASE], ['has a clean review at its head, but config', BASE], [': ${why}. Review it yourself', BASE], ['is back in draft', BASE], ['but no merge driver merges it', BASE],
     ["waiting(s.approval ?? 'step'", HERE], ['no merge driver is running to merge it', BASE],
   ],
   'pass/reconcile.mjs': [['its worktree ${d.path} is kept', MACHINE], ["type: 'failed', key: t.key, cause: 'step'", QUEUE]],

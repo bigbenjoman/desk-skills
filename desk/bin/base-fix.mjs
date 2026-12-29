@@ -268,15 +268,17 @@ export function epicFreshCall(rec, v, stuck) {
 }
 
 // Whether a review try of the epic PR `v` ({ pr, head, state, isDraft }, or null) is due, for the pass to
-// claim its slot: it is an open draft whose head was read, no try of the base is running, and it is one
-// of its FIX_TRIES_MAX, or, once they are spent, the one more that `stuck` (promotion.review_stuck, as
+// claim its slot: it is open and its head was read, no try of the base is running, and it is one
+// of a draft's FIX_TRIES_MAX, or, once they are spent, the one more that `stuck` (promotion.review_stuck, as
 // pass/promotion-pr.mjs writes it) starts: by an acceptance an earlier pass recorded, or by a fresh grant.
 // Where its clean review at that head lacks a Codex seat (`seat`, promotion.seat_try as it writes that),
-// its own tries are epicSeatCall's, once an earlier pass found one could run (`seat.due`).
+// its own tries are epicSeatCall's, once an earlier pass found one could run (`seat.due`). Out of draft, those
+// and the one more are all it gets.
 export function epicTryDue(rec, v, stuck, seat = null) {
-  if (v?.state !== 'OPEN' || !v.isDraft || v.head == null || rec?.running) return false;
-  const unseated = seat?.pr === v.pr && seat.head === v.head;
-  const c = unseated && !seat.due ? 'wait' : (unseated ? epicSeatCall(rec, v, '', { alive: false }) : epicReviewCall(rec, v, { alive: false })).call;
+  if (v?.state !== 'OPEN' || v.head == null || rec?.running) return false;
+  const unseated = seat?.pr === v.pr && seat.head === v.head && !seat.unclean;
+  const c = unseated ? (seat.due ? epicSeatCall(rec, v, '', { alive: false }).call : 'wait')
+    : v.isDraft ? epicReviewCall(rec, v, { alive: false }).call : 'stuck';
   const acc = stuck?.pr === v.pr ? stuck.accepted : null;
   return c === 'spawn' || (c === 'stuck' && ((!!acc && epicAcceptCall(rec, v, acc).call === 'spawn') || epicFreshCall(rec, v, stuck) != null));
 }
@@ -302,7 +304,7 @@ export function epicReviewBrief({ base, source, epic, fix }) {
     fix.accepted
       ? `Its ${FIX_TRIES_MAX} review tries are spent, and ${acceptedBy(fix.accepted)}, so this one more try reviews its head with those gaps accepted: put each in the results file's \`accepted\` list, linked to that comment (desk-review Phase 5, "A gap the person accepted"). A head with no clean review after it goes to the person.`
       : fix.fresh ? `Its ${FIX_TRIES_MAX} review tries are spent, and ${fix.fresh.why}, so desk reviews its head once more, whatever verdict stands there: make it a new run over the whole change, as round 1 with no \`since\`. A head with no clean review after it goes to the person.`
-      : fix.seat ? `It stays draft because ${fix.seat}, so desk reviews that head again, whatever verdict stands there: make it a new run over the whole change, as round 1 with no \`since\`. This is try ${fix.try} of ${fix.of} at that head; without a Codex seat after try ${fix.of}, it goes to the person.`
+      : fix.seat ? `It is not merged because ${fix.seat}, so desk reviews that head again, whatever verdict stands there: make it a new run over the whole change, as round 1 with no \`since\`. This is try ${fix.try} of ${fix.of} at that head; without a Codex seat after try ${fix.of}, it goes to the person.`
       : `This is try ${fix.try} of ${fix.of}. A head with no clean review after a try, or after try ${fix.of}, goes to the person.`, '',
   ].join('\n');
 }

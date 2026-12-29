@@ -22,7 +22,7 @@ Before each merge, from freshly derived state:
    `jira`, the ticket key in it is what links the merge to the ticket.
 5. **§4 Merge method, and only that.** The render prints it and warns if a ruleset allows
    something else. Unstacked: the render prints the exact pinned command for each ready PR,
-   `node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && gh pr merge <n> --repo <§0 GitHub repo> --<method> --match-head-commit <head>`
+   `node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge --repo <§0 GitHub repo> && gh pr merge <n> --repo <§0 GitHub repo> --<method> --match-head-commit <head>`
    (its first half refuses, exit 3, while the PR's clean review ran with no Codex seat in a repo Codex reviews:
    report it, and merge nothing); run that one, after confirming step 3's SHA is still that head (or leave armed auto-merge, armed with the same
    `--match-head-commit`, to fire, once `node ~/.claude/desk/bin/gate.mjs may-arm <n>` passes at this head:
@@ -57,7 +57,7 @@ Before each merge, from freshly derived state:
    goes through GitHub's enqueue-only call (`merge-async`), and one command makes the whole hold, after
    the same `may-arm` check, whose refusal (its own line says so) you report the same way:
    ```bash
-   node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && node ~/.claude/desk/bin/merge-lease-hold.mjs <n> <head> --repo <§0 GitHub repo> --base <the PR's base> --method <method> --by "session <your session name>" --ticket <TICKET> --head <branch>
+   node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge --repo <§0 GitHub repo> && node ~/.claude/desk/bin/merge-lease-hold.mjs <n> <head> --repo <§0 GitHub repo> --base <the PR's base> --method <method> --by "session <your session name>" --ticket <TICKET> --head <branch>
    ```
    Give it the Bash tool's longest timeout (600000 ms): it can wait six minutes for the lease and two
    for GitHub, and a call the tool cuts off at its two-minute default never releases the lease or

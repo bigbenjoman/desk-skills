@@ -149,7 +149,8 @@ has read it. Green is what `gate.mjs pr <n>` says, not
 the required checks alone: it holds the merge while a §4 Merge extra check is unreported, queued,
 running or skipped on that head, and names the check in `gate.reasons`. **A PR that touches a glob in §4 Merge
 holds (`desk-env list merge-holds`) is never merged or armed by you**, whatever §3 grants: report it ready with the hold's reason
-(the manual step the repo needs first) and let the user merge it. Then **shepherd it until it merges** rather than handing back at
+(the manual step the repo needs first) and let the user merge it with the pinned command above, not GitHub's button, which
+merges a clean review that ran with no Codex seat: `may-arm` refuses it, and where it does, say so in the report. Then **shepherd it until it merges** rather than handing back at
 "armed": the same rules the autopilot's merge driver follows, for one PR. If either row is `ask`,
 ask; otherwise stop at the draft and report the link. Once it merges, and it was the last open PR on
 the key, move the ticket to §4 Done state (`desk-env get done-state`) via `desk-jira` under §3 `jira-close-own-merged` (a

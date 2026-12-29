@@ -49,11 +49,11 @@ export function promotionItems(r) {
 }
 
 // ---- an epic PR out of review tries (pass/promotion-pr.mjs, promotion.review_stuck) -----------------
-// A draft epic PR with no clean review once its review tries are spent is one `pr` item,
+// An epic PR with no clean review once its review tries are spent, in draft or `ready`, is one `pr` item,
 // `epic-review:<n>`, naming the tickets held behind the epic key in any of the repo's batches
 // (heldInRepo), or that it holds none, and ranked by them. It goes once the pass records
 // the person's comment accepting the gaps its review lists (`accepted`) or the unblock pass grants it one
-// fresh review (`fresh`), the PR leaves draft or merges, or the record is cleared. done records nothing: the next pass reads the PR and its comments again.
+// fresh review (`fresh`), the PR merges, or the record is cleared. done records nothing: the next pass reads the PR and its comments again.
 export const EPIC_REVIEW = 'epic-review:';
 // What a PR out of review tries holds, by key: the held tickets waiting behind `key`, or none.
 export const holdsLine = (keys, key) => (keys.length ? `It holds ${keys.length} ticket${keys.length === 1 ? '' : 's'} behind ${key}: ${andList(keys)}.` : `It holds no tickets behind ${key}.`);
@@ -64,7 +64,7 @@ export function epicReviewItems(r) {
   const base = r.q.base ?? 'the base';
   return [{ r, t: { key: `${EPIC_REVIEW}${st.pr}` }, behind: holds.length,
     item: { kind: 'pr', epicReview: st.pr, head: st.head ?? '', holds,
-      need: `epic PR #${st.pr} (${base} into the default branch) stays in draft: ${plainWords(st.why ?? `no clean review after ${Number(st.tried) || 0} review tries`)}, so desk sends it no more review tries. ${holdsLine(holds, r.q.epic)}${p.unblock_stop?.pr === st.pr ? ` ${stopWords(p.unblock_stop)}` : ''} Review it yourself, fix it on ${base}, or post a clean review at its head; a comment from you accepting the gaps its review lists starts one more review try at the next pass. Then say done`,
+      need: `epic PR #${st.pr} (${base} into the default branch) ${st.ready ? 'is out of draft, but not to be merged yet' : 'stays in draft'}: ${plainWords(st.why ?? `no clean review after ${Number(st.tried) || 0} review tries`)}, so desk sends it no more review tries. ${holdsLine(holds, r.q.epic)}${p.unblock_stop?.pr === st.pr ? ` ${stopWords(p.unblock_stop)}` : ''} Review it yourself, fix it on ${base}, or post a clean review at its head; a comment from you accepting the gaps its review lists starts one more review try at the next pass. Then say done`,
       actions: [['done', 'once a clean review stands at its head, or you have accepted its gaps on the PR, the next pass reads it again and this item goes'], ['not-now']],
       since: timeOf(st.since) } }];
 }

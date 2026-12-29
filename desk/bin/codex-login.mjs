@@ -10,7 +10,7 @@
 // endpoint with that subscription's model and key, through worker-endpoint.mjs).
 import { benchGoKeyFile, codexRecommended, codexReview, repoSlug, subscriptionsPath } from './desk-env.mjs';
 import { readCatalog, roleModel } from './codex-catalog.mjs';
-import { codexReviews, reviewerKind, shadowsAt } from './codex-seat.mjs';
+import { codexReviews, reviewerKind, reviewerUnread, shadowsAt } from './codex-seat.mjs';
 import { slowHold, slowWhy } from './codex-holds.mjs';
 import { codexHome, codexLogins, codexReading, readCodexUsage } from './codex-usage.mjs';
 import { codexCliFault } from './host-eligibility.mjs';
@@ -140,7 +140,7 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
 // none, or null: a shadow review of that head is still to be logged, the reviews login can take no call now
 // (codexCallLogin, reviewHold), or its catalog lists no model the review can run at.
 export function seatWait(head) {
-  if (!codexReviews()) return null;
+  try { if (!codexReviews()) return null; } catch (e) { return reviewerUnread(e); }
   if (shadowsAt(head).some((i) => !['logged', 'failed'].includes(i.state) && !i.timed_out)) return "desk's local review of that head, beside its cloud one, is not logged yet";
   let pick, conf;
   try { pick = codexCallLogin({ slug: repoSlug() }); conf = codexReview(); } catch (e) { return `the reviews login or its models could not be read (${e.message})`; }

@@ -264,6 +264,13 @@ export function verdictAtHead(reviews, handle, head, clean, carry, scope = null,
   if (unread) v = { clean: false, settle: true, seat: true, why: unread };
   return { plain, review, verdict, found, carried, range, targeted, cleanAt, v };
 }
+// Why a merge of the PR with `reviews`, at `head`, waits for a Codex seat, or null: `logins`' latest desk review,
+// at whichever of its commits, is clean and ran with none (verdictAtHead `v.seat`). `row`: §4 Clean review verdict.
+export function unseatedWhy(reviews, logins, head, row) {
+  if (!logins || !head) return null;
+  const { v } = verdictAtHead(reviews ?? [], logins, head, rowSet(row) ? row : DESK_REVIEW_CLEAN, () => true);
+  return v.seat ? v.why : null;
+}
 
 // Whether a review verdict posted on `from` still holds at `head`: `head` is reached from `from` by
 // merges of the base and empty commits alone. Each merge is a two-parent merge whose second parent is

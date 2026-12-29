@@ -348,6 +348,7 @@ import {
   userOnlyPriorities,
 } from './desk-env.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
+import { seatOwed } from './desk-q-merge-holds.mjs';
 import {
   BATCH_MERGES,
   HOLD_CAVEAT,
@@ -965,9 +966,15 @@ export function refresh({ word = null, now = Date.now(), repos = loadRepos(now, 
 
 // Once the person's step is done: desk merges it where it may, whoever merges for the batch does where
 // the grant covers it with no merge driver running, else merging is theirs too.
-const thenMerge = (r) => (r.ctx?.merges ? 'desk then merges it once its checks are green'
+const thenMerge = (r, t) => (r.ctx?.merges ? 'desk then merges it once its checks are green'
   : r.ctx?.batchMerges ? `it then ${BATCH_MERGES} (its merge driver, or the session relaying its merge lines)${r.ctx.mergeHolds ? HOLD_CAVEAT : ''} once its checks are green`
-    : 'then merge it on GitHub once its checks are green');
+    : seatOwed(t) ? `then ${seatedMerge(r, t, false)}` : 'then merge it on GitHub once its checks are green');
+// The person's merge of ticket t's PR while its clean review has no Codex seat (seatOwed): by the one command that
+// refuses until Codex has read that head, never GitHub's own button, which checks nothing of it.
+function seatedMerge(r, t, green = true) {
+  const review = r.ctx?.merges || r.ctx?.batchMerges ? 'desk has it reviewed again' : 'run desk-review on it again, with one';
+  return `merge it once ${green ? '' : 'its checks are green and '}Codex has read its head (its clean review ran with no Codex seat: ${review}), by running \`${mergeCommand(t.result.pr, ghRepoOf(r))}\` in ${ghRepoOf(r)}'s checkout, which refuses until then`;
+}
 const REPAIRED = "desk's own repairs did not fix";
 // Done on an open PR: the person's own step on GitHub, read there and then (record's prDone).
 const UNCHANGED = ': unchanged, it stays on your list, noting what GitHub showed';
@@ -977,7 +984,7 @@ const PR_DONE = 'if you settled it on GitHub yourself, done reads the PR there a
 // and the options that settle it; null for any other PR, or clean approvals alone. `reads` lets a body recorded by its label alone be quoted.
 function feedbackOf(r, t, stuck, reads) {
   const w = prWhy(r, t) ?? {};
-  return feedbackItem(t, { why: one(stuck?.why ?? ''), note: w.code === 'feedback' ? one(w.text) : null, repaired: REPAIRED, then: thenMerge(r),
+  return feedbackItem(t, { why: one(stuck?.why ?? ''), note: w.code === 'feedback' ? one(w.text) : null, repaired: REPAIRED, then: thenMerge(r, t),
     me: repoConfigValue(r.slug, 'github-handle'), codeReviewer: SO.peopleRow(r.slug, 'code-reviewer'),
     reviews: reads ? () => { try { return reads.pr(r, t.result.pr, ',reviews')?.v?.reviews ?? null; } catch { return null; } } : null });
 }
@@ -1024,7 +1031,7 @@ function conflictPlain(r, t, n, base, why = '') {
   const said = done ? one(/\bsaid=(.+)$/.exec(done)?.[1] ?? done) : '';
   const how = made ? `${REPAIRED} it${said ? `: its last repair said "${said}"` : ''}` : 'no repair by desk has tried it yet';
   const files = /^still in conflict with .+? repairs, the most one PR gets: ([^;]+)/.exec(why)?.[1];
-  return `${n} is in conflict with ${base ?? 'its base'}${files ? ` in ${files}` : ''}, and ${how}. Resolve the conflict on its branch; ${thenMerge(r)}.`;
+  return `${n} is in conflict with ${base ?? 'its base'}${files ? ` in ${files}` : ''}, and ${how}. Resolve the conflict on its branch; ${thenMerge(r, t)}.`;
 }
 
 function stuckPlain(r, n, s, t, reads = null) {
@@ -1040,7 +1047,7 @@ function stuckPlain(r, n, s, t, reads = null) {
     const fix = [...built, ...mine];
     const todo = fix.length ? `${built.length ? 'Send it back to a worker on the PR with what to fix, or fix' : 'Fix'} ${fix.length === 1 ? 'it' : 'them'} on its branch${theirs.length ? ', and do that step' : ''}` : `Do ${theirs.length === 1 ? 'that step' : 'those steps'}`;
     const said = s?.said ?? mine.filter((c) => c.error).map((c) => ` "${c.name}" says: "${one(c.error)}".`).join(''); // `said`: a stopped repeat's words (fix-tries.mjs stuckLeft)
-    return `${n}: ${parts.join('; ')}.${said} ${todo}; ${thenMerge(r)}.`;
+    return `${n}: ${parts.join('; ')}.${said} ${todo}; ${thenMerge(r, t)}.`;
   }
   const why = String(s?.why ?? '');
   const shots = CAPTURE.exec(why);
@@ -1065,10 +1072,10 @@ function stuckPlain(r, n, s, t, reads = null) {
     const named = left.length ? `: ${left.map((f) => `${f.sev} ${one(f.text)}`).join('; ')}` : '';
     // After the diagnosis try (DS-1133) it says so, never the head it ran at.
     const diagnosed = DIAGNOSED.test(why) ? ' and its diagnosis try' : '';
-    return `${n}'s code review still has findings ${repairsMade(why) ?? REPAIRED}${diagnosed}${named}. ${left.length ? 'Send it back to a worker for one more try, or fix' : 'Fix'} them on its branch and post a fresh review; ${thenMerge(r)}.${yours ? ` It also left ${yours}` : ''}${holds}`;
+    return `${n}'s code review still has findings ${repairsMade(why) ?? REPAIRED}${diagnosed}${named}. ${left.length ? 'Send it back to a worker for one more try, or fix' : 'Fix'} them on its branch and post a fresh review; ${thenMerge(r, t)}.${yours ? ` It also left ${yours}` : ''}${holds}`;
   }
   const fb = /^review feedback still open[^:]*: (.+)$/.exec(why);
-  if (fb) return approvalOnly(t, why) ? `${n}'s review approved its latest commit with nothing left to fix, yet a check still holds it. Re-run a check that ran before that approval; ${thenMerge(r)}.` : `${n} still has review feedback open ${REPAIRED}: ${one(fb[1])}. Answer and resolve it, or fix it on its branch; ${thenMerge(r)}.`;
+  if (fb) return approvalOnly(t, why) ? `${n}'s review approved its latest commit with nothing left to fix, yet a check still holds it. Re-run a check that ran before that approval; ${thenMerge(r, t)}.` : `${n} still has review feedback open ${REPAIRED}: ${one(fb[1])}. Answer and resolve it, or fix it on its branch; ${thenMerge(r, t)}.`;
   // Before the conflict test too: this reason ends with what the last review try's worker said.
   if (/^no review verdict/.test(why)) {
     const said = /; the last try said: (.+)$/.exec(why)?.[1];
@@ -1081,7 +1088,7 @@ function stuckPlain(r, n, s, t, reads = null) {
   }
   if (/conflict/.test(why)) return conflictPlain(r, t, n, r.ctx?.base, why);
   const red = /^still red[^:]*:\s*(.+)$/.exec(why);
-  if (red) return `${n} has failing checks ${REPAIRED}: ${plainWords(red[1])}. Fix them on its branch; ${thenMerge(r)}.`;
+  if (red) return `${n} has failing checks ${REPAIRED}: ${plainWords(red[1])}. Fix them on its branch; ${thenMerge(r, t)}.`;
   return `${n} is stuck where desk can not move it${why ? ` (${plainWords(why)})` : ''}. Settle it on GitHub; the next pass then picks it up.`;
 }
 
@@ -1137,8 +1144,8 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
     return `${lead}, after desk re-ran it once. Nothing on its branch fixes that: ${RUNNER_FIX}, then re-run it; the next pass then picks it up.`;
   }
   if (/Clean review verdict is not set/.test(why)) return `${n} is a draft, and desk can not read its code review because §4 Clean review verdict is not set. Set it with /desk-setup; the next pass then reads the review.`;
-  if (/clean and green/.test(why)) return `${n} is a draft with a clean review and green checks. Undraft it; ${thenMerge(r)}.`;
-  if (!u) return `${n} is a draft with no review recorded. Review it, then undraft it; ${thenMerge(r)}.`;
+  if (/clean and green/.test(why)) return `${n} is a draft with a clean review and green checks. Undraft it; ${thenMerge(r, t)}.`;
+  if (!u) return `${n} is a draft with no review recorded. Review it, then undraft it; ${thenMerge(r, t)}.`;
   return `${n} is a draft: ${plainWords(why.replace(/^its? /, ''))}. ${capital(plainWords(whileBaseRed(r, u.action) ?? 'settle it'))}; the next pass then picks it up.`;
 }
 
@@ -1149,11 +1156,12 @@ const whileBaseRed = (r, action) => advisoryWhileBaseRed(action, (r.q?.base_red 
 // A PR into the default branch under a §4 Merge hold (desk-q parseHoldNote): the hold's step comes
 // first, so the need names it, or the check desk ran and why it failed. It says the head's check state
 // (desk-q heldChecks, w.checks), and offers the merge only while every required check is green (DS-1503).
-function holdPlain(n, w, done = null) {
+// `seated` (seatedMerge) is the merge where its review still owes a Codex read (w.seat).
+function holdPlain(n, w, done = null, seated = () => '') {
   const files = w.where ? ` (${one(w.where)})` : '';
   const ck = w.checks ?? null, green = !ck || ck.state === 'green';
   const state = ck ? ` ${heldCheckSentence(ck)}` : '';
-  const merge = green ? 'then merge it on GitHub' : 'and merge it on GitHub only once its checks are green';
+  const merge = w.seat ? `then ${seated(green)}` : green ? 'then merge it on GitHub' : 'and merge it on GitHub only once its checks are green';
   if (w.failed) {
     return `${n} touches files under a merge hold${files}, and desk ran its check, \`${w.handler}\`, at ${w.failed.sha}: it failed: "${one(w.failed.step)}".${state} Settle that and take the hold's step yourself, ${merge}; the ticket is then done.`;
   }
@@ -1166,7 +1174,7 @@ function holdPlain(n, w, done = null) {
   // desk ships a hold check to name; until then it is the person's step like any other.
   if (holdConfigGap(w)) return `${n} is under a merge hold whose step an agent can check, but the hold names no check desk runs: "${one(w.why)}"${files}.${state} Give this hold one: /desk-update proposes it (\`; desk checks: <handler id>\` on its §4 Merge holds item, naming a hold check desk ships, with §3 merge-hold-routine yes); desk then runs it and merges.`;
   // Otherwise the hold's reason is the step the person takes before merging, unless it reads done.
-  if (done && green) return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}. Its step is done: the PR changes ${andList(done.map((f) => `\`${f}\``))}, and its checks are green. Only the merge is left: merge it on GitHub; the ticket is then done.`;
+  if (done && green) return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}. Its step is done: the PR changes ${andList(done.map((f) => `\`${f}\``))}, and its checks are green. Only the merge is left: ${w.seat ? seated(true) : 'merge it on GitHub'}; the ticket is then done.`;
   return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}.${state} Do what it asks first, ${merge}; the ticket is then done.`;
 }
 // A held head's check state as a sentence: green, failing with the checks' names, running, or not green.
@@ -1214,32 +1222,33 @@ function prPlain(r, t, gapLines = null, reads = null) {
   const w = prWhy(r, t) ?? {};
   const ask = SO.approvalAsk(t, w), own = SO.ownPr(r.slug, t);
   const needsIt = ask && `needs ${SO.approverOf(r.slug, t)}: ${ask.cause.why}.${ask.cause.then}`;
-  if (ask && !ask.left.length) return `${n} ${needsIt} No code change clears it, only an approving review on GitHub at its latest commit; ${thenMerge(r)}.`;
+  if (ask && !ask.left.length) return `${n} ${needsIt} No code change clears it, only an approving review on GitHub at its latest commit; ${thenMerge(r, t)}.`;
   // Beside other red checks, those are worded as ever, and the approval is said after them.
   const also = ask ? ` It also ${needsIt}` : '';
   switch (w.code) {
     case 'closed': return `${n} was closed without merging, so nothing will merge it. Drop the ticket, or requeue it; a requeued ticket gets a worker that opens a new PR.`;
     case 'stuck': return `${stuckPlain(r, n, ask ? { ...w.stuck, checks: w.stuck.checks.filter((c) => !ask.names.has(c.name)) } : w.stuck, t, reads)}${also}`;
     case 'spine': return `${n} is the feature spine, still a draft. Approve its acceptance specs; desk then takes it out of draft.`;
-    case 'skipped': return `${n} is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; ${thenMerge(r)}.`;
+    case 'skipped': return `${n} is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; ${thenMerge(r, t)}.`;
     // Held on a verdict off its head: read again, as a later review may be at the head (needs-you-draft.mjs).
     case 'draft': return DR.offHeadNeed(n, DR.offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
-    case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads));
+    case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads), (green) => seatedMerge(r, t, green));
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
     case 'approval': return `${n} waits on ${own ? SO.approverOf(r.slug, t) : "a person's approval"}: ${SO.approvalReason(plainWords(w.text))}. ${own ? 'Only their approving review on GitHub clears it' : 'Review and approve it on GitHub'}; desk then merges it.`;
     case 'merge-ref': return `${n} looks stuck on GitHub: ${plainWords(w.text).replace(/: push a new commit .*$/, '')}. Push a new commit to its branch (an empty one will do) for a fresh merge ref, or open a new PR from it; desk then merges it once it is green.`;
     // A note the merge driver holds it under (desk-q-merge-holds.mjs blockedNote), whose own words may ask it already.
-    case 'blocked': return `The merge driver holds ${n}: ${plainWords(w.text)}. ${capital(w.step)}; ${thenMerge(r)}.`;
+    case 'blocked': return `The merge driver holds ${n}: ${plainWords(w.text)}. ${capital(w.step)}; ${thenMerge(r, t)}.`;
     case 'conflict': return conflictPlain(r, t, n, w.base);
     case 'red': {
       const red = ask ? ask.left : w.names;
-      return `${n} has ${red.length === 1 ? 'a failing check' : `${red.length} failing checks`}, ${andList(red.map((c) => `"${c}"`))}, and nothing here re-runs or repairs ${red.length === 1 ? 'it' : 'them'}. Fix or re-run ${red.length === 1 ? 'it' : 'them'}; ${thenMerge(r)}.${also}`;
+      return `${n} has ${red.length === 1 ? 'a failing check' : `${red.length} failing checks`}, ${andList(red.map((c) => `"${c}"`))}, and nothing here re-runs or repairs ${red.length === 1 ? 'it' : 'them'}. Fix or re-run ${red.length === 1 ? 'it' : 'them'}; ${thenMerge(r, t)}.${also}`;
     }
-    case 'trigger': return `${n} is not green: ${one(w.text)}. Re-running cannot help, as no run exists: add ${w.base ?? 'its base'} (or a pattern such as feat/**) to the pull_request branches of the workflow that runs ${andList(w.names.map((c) => `"${c}"`))}, a change to the repo; its next push then runs the check, and ${thenMerge(r)}.`;
-    case 'behind': return `${n} is not green: ${one(w.text)}. Nothing here may sync ${w.base ?? 'its base'}: merge the default branch into it, then close and reopen ${n} so its checks run; ${thenMerge(r)}.`;
-    case 'gate': return `${n} is not green: ${plainWords(w.text ?? 'a required check did not pass')}. Fix that check, or §4 Required checks if it should not be required; ${thenMerge(r)}.`;
+    case 'trigger': return `${n} is not green: ${one(w.text)}. Re-running cannot help, as no run exists: add ${w.base ?? 'its base'} (or a pattern such as feat/**) to the pull_request branches of the workflow that runs ${andList(w.names.map((c) => `"${c}"`))}, a change to the repo; its next push then runs the check, and ${thenMerge(r, t)}.`;
+    case 'behind': return `${n} is not green: ${one(w.text)}. Nothing here may sync ${w.base ?? 'its base'}: merge the default branch into it, then close and reopen ${n} so its checks run; ${thenMerge(r, t)}.`;
+    case 'gate': return `${n} is not green: ${plainWords(w.text ?? 'a required check did not pass')}. Fix that check, or §4 Required checks if it should not be required; ${thenMerge(r, t)}.`;
     case 'green': return `${n} has ${w.checks === 1 ? 'its check' : `all ${w.checks} checks`} green${w.advisory ? ` (${w.advisory} advisory failed, which holds nothing)` : ''}, and desk may not merge in this repo. Merge it on GitHub; the ticket is then done.`;
-    case 'running': return `${n}${w.checks ? `'s checks are still running (${w.done} of ${w.checks} done)` : ' has no checks reported yet'}, and desk may not merge in this repo. Merge it on GitHub once its checks are green; the ticket is then done.`;
+    case 'seat': return `${n} has its checks green, and desk may not merge in this repo. ${capital(seatedMerge(r, t))}; the ticket is then done.`;
+    case 'running': return `${n}${w.checks ? `'s checks are still running (${w.done} of ${w.checks} done)` : ' has no checks reported yet'}, and desk may not merge in this repo. ${w.seat ? capital(seatedMerge(r, t, false)) : 'Merge it on GitHub once its checks are green'}; the ticket is then done.`;
     default: return `${n} is waiting on a person. Settle it on GitHub; the next pass then picks it up.`;
   }
 }
@@ -3587,7 +3596,8 @@ export function causeOf(i) {
   const w = prWhy(i.r, i.t) ?? {};
   const ask = SO.approvalAsk(i.t, w);
   if (ask && !ask.left.length) return at('approval', ask.cause.why);
-  return PR_CAUSES[w.code] ? at(`pr-${w.code}`, PR_CAUSES[w.code](w)) : null;
+  // One whose merge waits on a Codex read is no part of a round of merges.
+  return PR_CAUSES[w.code] && !w.seat ? at(`pr-${w.code}`, PR_CAUSES[w.code](w)) : null;
 }
 
 // One item as data: what listText prints for it, with its key, its cause and how many held tickets wait

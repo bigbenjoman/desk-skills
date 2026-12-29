@@ -1,6 +1,6 @@
 // suite: DS-2107 a clean review that ran with no Codex seat merges nothing until Codex has read that head
 // layer: L2
-// covers: desk/bin/codex-seat.mjs desk/bin/shadow-items.mjs desk/bin/gate.mjs desk/bin/codex-login.mjs desk/bin/undraft.mjs desk/bin/review-threads.mjs desk/bin/fix-tries.mjs desk/bin/pass/undraft.mjs desk/bin/pass/fix-tries.mjs desk/bin/shadow-review.mjs skills/desk-review/bin/verdict.mjs
+// covers: desk/bin/codex-seat.mjs desk/bin/shadow-items.mjs desk/bin/gate.mjs desk/bin/codex-login.mjs desk/bin/undraft.mjs desk/bin/review-threads.mjs desk/bin/fix-tries.mjs desk/bin/pass/undraft.mjs desk/bin/pass/fix-tries.mjs desk/bin/pass/pr-status.mjs desk/bin/shadow-review.mjs skills/desk-review/bin/verdict.mjs
 // The review bodies are verdict.mjs's own. Scratch config, home, state and login only; no GitHub call.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -57,6 +57,8 @@ Object.assign(process.env, { PATH: `${join(T, 'bin')}:${process.env.PATH}`, HOME
 const { verdictAtHead } = await import('../desk/bin/undraft.mjs');
 const { driverReviewTry, fixBrief, seatTry } = await import('../desk/bin/fix-tries.mjs');
 const { seatWait } = await import('../desk/bin/codex-login.mjs');
+const { forgetReads } = await import('../desk/bin/desk-env.mjs');
+const { statusOfView } = await import('../desk/bin/pass/pr-status.mjs');
 const { decideUndraft } = await import('../desk/bin/pass/undraft.mjs');
 const { readVerdict } = await import('../desk/bin/review-threads.mjs');
 const { ALL_ZERO: CLEAN, driveFixTries, driveUndraft, fixReads, fixSnap, undraftSnap } = await import('./pass_steps_setup.mjs');
@@ -106,7 +108,23 @@ cloudQueue(8);
 t('that login\'s review of another PR is not read', mayArm([byCloud], ['7', '--merge']), [0, false]);
 rmSync(join(T, 'queue.json'));
 t('one whose reviews cannot be read is neither', mayArm(null, ['7', '--merge']), [1, false]);
-t('a flag it does not know is refused', mayArm([withSeat], ['7', '--merged'])[0], 1);
+t('a flag it does not know is refused', [['7', '--merged'], ['7', '--merge', '--repo'], ['7', '--merge', 'x', 'y']].map((a) => mayArm([withSeat], a)[0]), [1, 1, 1]);
+// The command desk prints names its repo, and is run from anywhere.
+t('AC2 the printed command, run in the PR\'s own repo, is held', mayArm([without], ['7', '--merge', '--repo', 'Acme/Widgets']), [3, true]);
+t('and goes through once Codex has read it', mayArm([without, withSeat], ['7', '--merge', '--repo', 'acme/widgets']), [0, false]);
+t('AC2 run in another repo\'s checkout it merges nothing, that repo not Codex\'s included', [{}, { DESK_CONFIG: config('no') }].map((vars) => mayArm([withSeat], ['7', '--merge', '--repo', 'acme/other'], vars)[0]), [1, 1]);
+t('AC2 nor in a folder with no desk config', [['7', '--merge'], ['7', '--merge', '--repo', 'acme/widgets']].map((a) => mayArm([without], a, { DESK_CONFIG: join(T, 'none.md') })[0]), [1, 1]);
+const BROKEN = join(T, 'broken.md');
+writeFileSync(BROKEN, '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| nonsense | x |\n');
+t('AC2 a config or subscriptions file that cannot be read holds, saying so', [{ DESK_CONFIG: join(T, 'none.md') }, { DESK_SUBSCRIPTIONS: BROKEN }].map((vars) => under(vars, () => { forgetReads(); const v = at(without); return [v.seat, /could not be read/.test(v.why), /could not be read/.test(seatWait(HEAD))]; })), [[true, true, true], [true, true, true]]);
+forgetReads();
+t('AC2 and no session merges past the second either', mayArm([without], ['7', '--merge'], { DESK_SUBSCRIPTIONS: BROKEN })[0], 1);
+
+// ---- what the pass records of an open PR, which each line asking a person to merge it reads
+const view = (more, ...reviews) => ({ state: 'OPEN', headRefOid: HEAD, reviews, ...more });
+const status = (v) => statusOfView(v, 7, { handle: 'ben', cleanRow: () => CLEAN }).unseated ?? null;
+t('AC2 an open PR whose clean review ran with no Codex seat is recorded so, until one has', [status(view({}, without)), status(view({}, without, withSeat)), status(view({ state: 'MERGED' }, without))], [at(without).why, null, null]);
+t('and one a cloud session\'s login reviewed', statusOfView(view({}, byCloud), 7, { handle: 'ben', cleanRow: () => CLEAN, loginsOf: () => 'ben,cloud-bot' }).unseated, at(without).why);
 
 // ---- when a review sent for it could run
 catalog('gpt-reserve');

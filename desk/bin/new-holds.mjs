@@ -14,6 +14,8 @@
 //     waitOf  (hold, t with this read as its hold_read) -> what the PR waits on under merge hold note `hold` where
 //             that is not the person's merge (step-owner.mjs heldWait), or null: the line and the ask name its `who`, and the line gives its
 //             `ask`. `hold` is kept on the ask, so needs-you lists it as whoever's step it then is
+//     repo    §0 GitHub repo, for the merge command the ask gives (gate.mjs mergeCommand), which refuses while
+//             Codex has not read the head
 //     record  the next hold_read, but for the id of the ask recorded for `ask`, which the caller adds
 //     holds   the next new_holds: held at this head and not by the first read, so a reverted change
 //             clears it; changed: whether it differs from the ticket's
@@ -32,6 +34,7 @@
 import { repoStateOf } from './desk-env.mjs';
 import { addAsk, removeAsk } from './asks.mjs';
 import { NOW_NEEDS, nowNeedsText } from './desk-q-merge-holds.mjs';
+import { mergeCommand } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { holdApproval, samePr } from './step-owner.mjs';
 
@@ -39,7 +42,7 @@ export { NOW_NEEDS, nowNeedsText };
 
 const filesOf = (holds) => [...new Set((holds ?? []).flatMap((h) => h.files ?? []))].sort();
 
-export function newHolds(t, s, { defaultBranch, read, waitOf = () => null }) {
+export function newHolds(t, s, { defaultBranch, read, waitOf = () => null, repo = null }) {
   if (s?.state !== 'OPEN' || !s.head || s.pr == null) return null;
   // A hold falls only on the merge into the default branch: one into a batch base merges past it.
   if (s.base && defaultBranch && s.base !== defaultBranch) return null;
@@ -75,7 +78,7 @@ export function newHolds(t, s, { defaultBranch, read, waitOf = () => null }) {
   return {
     record, holds, changed, fresh, drop, key: t.key, hold,
     line: `${t.key}: PR #${s.pr} ${needs}: ${fresh.join(', ')}. A change pushed after the PR opened put ${it} under §4 Merge holds (${why}), so the merge driver leaves ${who ? `its step to ${who}` : 'the merge to you'}${wait?.ask ? `. It waits first on ${wait.ask}` : ''}`,
-    ask: `PR #${s.pr} (${t.key}) ${needs}: a change pushed after it opened touched ${andList(fresh)}, under §4 Merge holds (${why}), so desk will not merge it. Recommended: keep the change${who ? '' : ` and merge #${s.pr} yourself once it is green, then say done`}`,
+    ask: `PR #${s.pr} (${t.key}) ${needs}: a change pushed after it opened touched ${andList(fresh)}, under §4 Merge holds (${why}), so desk will not merge it. Recommended: keep the change${who ? '' : ` and merge #${s.pr} yourself once it is green${repo ? `, pinned to its head (${mergeCommand(s.pr, repo)})` : ''}, then say done`}`,
   };
 }
 

@@ -91,7 +91,9 @@ with success, a skipped one passing as branch protection counts it; nothing else
 §4 Advisory checks names it; every §4 Merge extra check completed with success, a skipped one not
 passing; at least one success), and is always pinned to that head with
 `--match-head-commit`. A PR touching a glob in §4 Merge holds is never armed or merged by a skill:
-report it with the hold's reason and the user merges. Never `--admin`, never past a failing check
+report it with the hold's reason and the user merges, with
+`node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && gh pr merge <n> --<§4 Merge method> --match-head-commit <headRefOid>`,
+whose first half refuses while its clean review ran with no Codex seat. Never `--admin`, never past a failing check
 (`merge-bypass` is `never`). A draft cannot merge, so a PR left drafted is a merge silently deferred; if a row says
 `no`, say plainly it waits on the user. `desk-ticket`'s Stage 7 "Merging" section owns shepherding,
 including disarming auto-merge before any push to an armed PR and when review feedback lands under §3

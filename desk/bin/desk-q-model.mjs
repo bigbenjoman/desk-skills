@@ -257,10 +257,12 @@ import {
   heldChecks,
   holdText,
   mergeNote,
+  mergeTail,
   nowNeedsText,
   ownHolds,
   parseHoldNote,
   personMerge,
+  seatOwed,
 } from './desk-q-merge-holds.mjs';
 import {
   NO_DRIVER,
@@ -951,7 +953,7 @@ function rootWords(b, key) {
   if (bt.state === 'done' && bt.result?.pr != null) {
     const m = prNeed(b.q, bt, b.ctx ?? NOBODY, null);
     // A held head that is not green is not yet the person's merge (DS-1503).
-    const merge = ['green', 'running'].includes(m.why?.code) || (m.why?.code === 'hold' && m.why.checks?.state === 'green');
+    const merge = !m.why?.seat && (['green', 'running'].includes(m.why?.code) || (m.why?.code === 'hold' && m.why.checks?.state === 'green'));
     const who = m.k === 'needs' ? b.ctx?.ownerOf?.(bt) : null, what = m.k !== 'needs' ? m.k : merge && !who && !b.ctx?.answeredStep?.(bt, m.why) ? 'your merge' : `needs ${who ?? 'you'}`;
     return ` (PR #${bt.result.pr}, ${what}${noDriver(b.ctx, groupOf(m.k)) ? `, ${NO_DRIVER}` : ''})`;
   }
@@ -996,7 +998,7 @@ export const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD
 // names, which needs-you words for the person (prWhy). A `merging` that is not on its way to a merge but
 // behind something else carries `on`, what that is, for the unblock map (unblock-asks.mjs prWaits):
 // `reviewer`, `outage`, `outage-hold` and `base-push`, each one needs-you item for the repo or batch rather than the
-// PR's own, and `feedback` and `shadow`, which desk clears.
+// PR's own, and `feedback`, `shadow` and `seat`, which desk clears.
 export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const ps = prStatusOf(t);
   // Where a reviewer's answer left the step on the person's own PR theirs, it is said in place of why the PR waits; another's step beside theirs is said last.
@@ -1034,13 +1036,13 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // A hold stops only the merge (DS-1503): a held head red on a check a worker still repairs goes the way
   // a red PR with no hold goes (below), and is not put to the person as a merge step until it is green.
   // Otherwise the item names the head's check state (heldChecks), and offers the merge only while green.
-  const note = mergeNote(t), hold = parseHoldNote(note);
-  const held = hold && { ...hold, checks: heldChecks(gate) };
+  const note = mergeNote(t), hold = parseHoldNote(note), seat = seatOwed(t);
+  const held = hold && { ...hold, checks: heldChecks(gate), ...(seat ? { seat } : {}) };
   if (held && !(held.checks.state === 'failing' && triesLeft)) {
     const tail = held.checks.state === 'green' ? null : [`, checks ${heldCheckWords(held.checks)}`, held.checks.state === 'running' ? WARN : FAIL];
-    if (hold.failed) return needs({ code: 'hold', ...held }, [`merge hold check failed: ${hold.failed.step}`, WARN], ...(tail ? [tail] : []), [tail ? ' · settle it; merge it once its checks are green' : ' · settle it, then merge it', null]);
+    if (hold.failed) return needs({ code: 'hold', ...held }, [`merge hold check failed: ${hold.failed.step}`, WARN], ...(tail ? [tail] : []), [` · settle it${mergeTail(!tail, seat)}`, null]);
     if (holdConfigGap(hold)) return needs({ code: 'hold', ...held }, [`merge hold with no check desk runs: ${hold.why}`, WARN], ...(tail ? [tail] : []), [' · give the hold a check (/desk-update)', null]);
-    return needs({ code: 'hold', ...held }, [`${PERSON_MERGES}: ${hold.why}`, WARN], ...(tail ? [tail] : []), [tail ? ' · take that step; merge it once its checks are green' : ' · take that step, then merge it', null]);
+    return needs({ code: 'hold', ...held }, [`${PERSON_MERGES}: ${hold.why}`, WARN], ...(tail ? [tail] : []), [` · take that step${mergeTail(!tail, seat)}`, null]);
   }
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
   // first: the pass sends that to a fix worker (feedbackFix) while a try is left.
@@ -1129,8 +1131,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // Held by the merge driver for the batch's merge order (merge_order) until each named ticket's PR merges.
   const firsts = keysOf(t.merge_order);
   if (firsts.length) return merging([`merges after the PR of ${firsts.join(', ')}`, WARN], [' · the merge order holds it until then', null]);
-  const advisory = checks.filter(checkFailed).length;
-  const done = checks.filter((c) => c.status === 'completed').length;
+  const advisory = checks.filter(checkFailed).length, done = checks.filter((c) => c.status === 'completed').length;
   if (checks.length && done === checks.length) {
     // A skipped or neutral check did not pass, so the row counts each apart from the passes.
     const passed = checks.filter((c) => c.conclusion === 'success').length;
@@ -1139,21 +1140,20 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
       : passed === checks.length ? (passed === 1 ? '1 check passed' : `all ${passed} checks passed`)
         : `${passed} check${passed === 1 ? '' : 's'} passed`;
     const all = [[lead, ...others].join(', '), advisory ? WARN : GOOD];
-    // Held by the repo's shadow review (shadow-review.mjs heldBy): the merge driver waits on it, so the
-    // row says what holds it and for how long rather than promising the next pass.
+    // Held by the repo's shadow review (shadow-review.mjs heldBy): the row says what holds it and for how long.
     const shadow = ctx.shadowHold?.(ps.pr ?? t.result?.pr);
     if (shadow) {
       const waited = Number.isFinite(Date.parse(shadow.since ?? '')) ? ` ${span(Math.max(0, (now ?? Date.now()) - Date.parse(shadow.since)))}` : '';
       return { ...merging(all, [` · held${waited} for ${shadow.kind === 'review' ? 'shadow review' : 'a shadow-review P0/P1'}`, WARN]), on: 'shadow' };
     }
-    // Its files under §4 Merge holds (ownHolds): the driver leaves the merge to a person, which the row's
-    // tail names (prSegs), so it promises no merge by itself.
+    // With no Codex seat the pass has its head reviewed again where a driver may merge. Under §4 Merge holds (ownHolds) the merge is a person's (prSegs).
+    if (seat) return ctx.merges || ctx.batchMerges ? { ...merging(all, [' · held until Codex has read its head', WARN]), on: 'seat' } : needs({ code: 'seat', seat }, all, [' · review its head with Codex, then merge it', null]);
     if (ownHolds(t).length && (ctx.merges || ctx.batchMerges)) return { ...merging(all, [' · waits for a person to merge it', null]), green: true };
     if (ctx.merges) return { ...merging(all, [' · merges at the next pass', null]), green: true };
     return ctx.batchMerges ? { ...merging(all, [` · ${batchMergesText(ctx)}`, null]), byBatch: true, green: true } : { ...needs({ code: 'green', checks: checks.length, advisory }, all, [' · merge it', null]), green: true };
   }
   const progress = checks.length ? [runningCheck(checks, now), [` · ${done} of ${checks.length} done`, null]] : [['no checks reported yet', GREY]];
-  return ctx.merges || ctx.batchMerges ? merging(...progress) : needs({ code: 'running', done, checks: checks.length }, ...progress, [' · merge it once green', null]);
+  return ctx.merges || ctx.batchMerges ? merging(...progress) : needs({ code: 'running', done, checks: checks.length, ...(seat ? { seat } : {}) }, ...progress, [` · merge it once green${seat ? ' and Codex has read its head' : ''}`, null]);
 }
 
 // Where the merge driver is with a red PR's reruns, from what the pass read of its files (pr_status

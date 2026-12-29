@@ -1146,7 +1146,7 @@ rmSync(dir, { recursive: true, force: true });
   rmSync(rd, { recursive: true, force: true });
 
   // AC1: the record verdict.mjs prints is the one the pass reads back.
-  const seats = [{ role: 'correctness', vendor: 'claude', status: 'ran' }];
+  const seats = [{ role: 'correctness', vendor: 'claude', status: 'ran' }, { role: 'codex', vendor: 'codex', status: 'ran' }];
   const recorded = render({ sha: OLD, round: 1, gaps: 0, skipped_files: 0, seats, findings: [], rests_on: ['src/b.js', 'src/a>b.js', 'src/b.js'] });
   t('DS-448 AC1 the files a review rests on read back from its body', JSON.stringify(restsOn(recorded)), JSON.stringify(['src/a>b.js', 'src/b.js']));
   t('DS-448 AC1 a review that records none reads as null', restsOn(marker(ALL_ZERO)), null);

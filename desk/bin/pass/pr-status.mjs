@@ -71,6 +71,7 @@
 //                                      PR's state by number, the merge lines, the PRs whose read failed
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
+import { codexUnread } from '../codex-seat.mjs';
 import { cutText } from '../cut-text.mjs';
 import { criteriaNamed } from '../decisions-change.mjs';
 import { sameRepo } from '../desk-env.mjs';
@@ -108,6 +109,7 @@ import {
   latestReview,
   postMergeSteps,
   reviewStep,
+  unseatedWhy,
 } from '../undraft.mjs';
 import {
   deskStep,
@@ -126,8 +128,11 @@ import {
 // review logins (E.verdictLogins). `head_at` is when the head commit was committed, as GitHub holds it:
 // desk-q's STARTS counts a Merging row's age from it, so a restart or a migration does not reset it and
 // a new head does. With `cleanRow` (§4 Clean review verdict, read when called), whether `handle`'s
-// verdict is clean at the head is noted for the PR status step (stuck-prs.mjs noteCleanAt).
-export function statusOfView(v, n, { handle = null, now = new Date(), cleanRow = null } = {}) {
+// verdict is clean at the head is noted for the PR status step (stuck-prs.mjs noteCleanAt), and an open PR whose
+// clean review ran with no Codex seat has why as `unseated` (undraft.mjs unseatedWhy), which every line asking a
+// person to merge it reads (desk-q-merge-holds.mjs seatOwed). `loginsOf(reviews)` gives the logins that review
+// may be under, `handle` unset.
+export function statusOfView(v, n, { handle = null, now = new Date(), cleanRow = null, loginsOf = () => handle } = {}) {
   if (!v?.state) return null;
   if (cleanRow) noteCleanAt(v, n, handle, cleanRow);
   // gh writes a time GitHub has not set as the zero time, 0001-01-01 (gh-time.mjs). The checks are
@@ -145,7 +150,9 @@ export function statusOfView(v, n, { handle = null, now = new Date(), cleanRow =
   // The PR's reviews as a review round compares them (fix-tries.mjs roundMark): how many, and the latest's time.
   const reviews = v.reviews ?? [];
   const reviewMark = reviews.length ? `${reviews.length}@${reviews.map((r) => r?.submittedAt ?? '').sort().at(-1)}` : null;
+  const unseated = cleanRow && v.state === 'OPEN' && reviews.some((r) => codexUnread(r?.body)) ? unseatedWhy(reviews, loginsOf(reviews), v.headRefOid, cleanRow()) : null;
   return {
+    ...(unseated ? { unseated } : {}),
     ...(postMerge.length ? { post_merge: postMerge } : {}),
     ...(reviewMark ? { review_mark: reviewMark } : {}),
     ...(answers.length ? { answers } : {}),

@@ -2057,6 +2057,31 @@ t('DS-413 AC3 a hold that is not a code-owner approval quotes its reason as the 
 t('DS-413 AC3 negative control: it never says only "merge it on GitHub"', /^PR #161 [^"]*\. Merge it on GitHub/.test(h413['H-1']?.need ?? ''), false);
 t('DS-413 AC2 a code-owner hold another person owns names that owner\'s approval', /"CODEOWNERS path, needs your code-owner approval \(code-owner approval from @alice\)"/.test(h413['H-2']?.need ?? ''), true);
 
+// ---- a clean review Codex has not read (pr_status `unseated`): no item, row or ask offers its merge without saying so.
+{
+  const unread = (g) => ({ ...g, pr_status: { ...g.pr_status, unseated: 'its clean review at h ran with no Codex seat' } });
+  const running = greenPr(173);
+  const tickets = {
+    'S-1': unread(greenPr(171)), 'S-2': unread(greenPr(172, { merge_blocked: 'merge hold: legal copy sign-off — content/legal/**, 1 file(s), e.g. content/legal/terms.md' })),
+    'S-3': unread({ ...running, pr_status: { ...running.pr_status, checks: [{ name: 'tests', status: 'in_progress', conclusion: null }] } }),
+  };
+  put('unseated', { port: 5171, beat: 1, tickets });
+  put('unseatedmerges', { port: 5174, beat: 1, supervised: true, merge: 'yes', tickets });
+  const [own, desk] = ['unseated', 'unseatedmerges'].map((word) => Object.fromEntries(N.collect({ word }).items.map((i) => [i.t.key, i])));
+  const guarded = (i, pr) => [i?.need.includes(`node ~/.claude/desk/bin/gate.mjs may-arm ${pr} --merge --repo `), /ran with no Codex seat/.test(i?.need ?? ''), /merge it on GitHub/i.test(i?.need ?? '')].join();
+  t('a PR the person merges, green, held or running, gives the command that refuses until Codex has read it', [guarded(own['S-1'], 171), guarded(own['S-2'], 172), guarded(own['S-3'], 173)].join(' | '), Array(3).fill('true,true,false').join(' | '));
+  t('and says to review it again, which desk does where it may merge', `${/run desk-review on it again/.test(own['S-1']?.need)} ${/desk has it reviewed again/.test(desk['S-2']?.need)} ${desk['S-1']?.need ?? 'none'}`, 'true true none');
+  t('none is grouped with the merges to make', ['S-1', 'S-2', 'S-3'].map((k) => N.causeOf(own[k])).join(), ',,');
+  const { prVerdictJson } = await import('../desk/bin/desk-q-json.mjs');
+  const { prAsk, prWaits } = await import('../desk/bin/unblock-asks.mjs');
+  const { prWhy } = await import('../desk/bin/desk-q-model.mjs');
+  const w = N.collect({ word: 'unseated' }).named, m = N.collect({ word: 'unseatedmerges' }).named;
+  const verdict = (r) => prVerdictJson(r, 'S-1', r.q.tickets['S-1'].pr_status).text;
+  t('the desk app does not call it ready to merge', `${verdict(w)} | ${verdict(m)}`, '1 check passed, review its head with Codex, then merge it. | 1 check passed, held until Codex has read its head.');
+  t('nor does the unblock map ask for its merge', JSON.stringify([...['S-1', 'S-3'].map((k) => prAsk('#7', w.q.tickets[k], prWhy(w, w.q.tickets[k])).act), prAsk('#7', w.q.tickets['S-2'], prWhy(w, w.q.tickets['S-2'])).action.includes('no Codex seat'), prWaits(m, m.q.tickets['S-1'], '#171')]),
+    JSON.stringify(['review', 'review', true, { by: 'desk', action: 'clear #171 (a review with a Codex seat)' }]));
+}
+
 // ---- DS-1503: a held PR's item states its head's check state, and is a merge step only while green;
 // red with a fix try left, it is no item at all (a worker repairs it first).
 const red1503 = [{ name: 'tests', status: 'completed', conclusion: 'failure' }];
@@ -4598,7 +4623,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const it = items().find((i) => i.t.key === `promotion-approve:1152@${head}`);
   t('DS-1152 AC5 one prod-gate item, keyed by its head', items().map((i) => i.t.key).join(), `promotion-approve:1152@${head}`);
   t('DS-1152 AC5 it names the approve command (the standing batch: no DESK_BATCH)', new RegExp(`by running \`node ~/\\.claude/desk/bin/promotion-owner\\.mjs approve 1152 ${head} main\` in `).test(it?.need ?? ''), true);
-  t('DS-2107 AC2 the merge of their own it offers asks for the Codex seat first', new RegExp(`or merge it yourself there \\(node ~/\\.claude/desk/bin/gate\\.mjs may-arm 1152 --merge && gh pr merge 1152 --repo \\S+/\\S+ --merge --match-head-commit ${head}\\)$`).test(it?.need ?? ''), true);
+  t('DS-2107 AC2 the merge of their own it offers asks for the Codex seat first', new RegExp(`or merge it yourself there \\(node ~/\\.claude/desk/bin/gate\\.mjs may-arm 1152 --merge --repo \\S+/\\S+ && gh pr merge 1152 --repo \\S+/\\S+ --merge --match-head-commit ${head}\\)$`).test(it?.need ?? ''), true);
   t('DS-1152 AC5 it says the merge is only on the approval of that commit and target', /is green at bbbbbbbbbbbb, but merging it into main deploys production .*only on your approval of that commit and target/.test(it?.need ?? ''), true);
   put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner }, { promotion_approval: { pr: 1152, head: old, target: 'main' } }) });
   t('DS-1152 AC4 a void approval is named, and asked again', /^Your approval at cccccccccccc into main is void: its head or target has moved since\. promotion PR #1152/.test(items().find((i) => i.t.key === `promotion-approve:1152@${head}`)?.need ?? ''), true);
