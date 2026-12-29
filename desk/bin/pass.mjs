@@ -986,8 +986,8 @@ import {
 } from './pass/review-move.mjs';
 import { routedGaps } from './pass/route-gaps-run.mjs';
 import * as RH from './pass/route-holds-run.mjs';
-import * as RT from './pass/router-trial-run.mjs';
 import { decideRouteSteps } from './pass/route-steps.mjs';
+import * as RT from './pass/router-trial-run.mjs';
 import {
   runPhase,
   runSteps,

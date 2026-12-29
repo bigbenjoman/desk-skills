@@ -339,7 +339,7 @@ t('AC3 a second later it is answered again, with the policy as it was', [(await 
 // ---- nothing else reached a reader, a file or a model
 const every = (await Promise.all([...EVERY, '/api/models?order=cost', '/api/models?view=local'].map(async (p) => (await get(p)).text))).join('');
 t('no answer holds another owner\'s facts, a session, an approval, a dollar figure of the ledger or a path here', ['secret', '7391', HOME, T, 'a@x.io'].filter((s) => every.includes(s)), []);
-t('no read wrote a file or started a model', [files().length === before.length && JSON.stringify(files()) === JSON.stringify(before), existsSync(CALLS)], [true, false]);
+t('no read wrote a file or started a model', [files().length === before.length && JSON.stringify(files()) === JSON.stringify(before), existsSync(CALLS) && readFileSync(CALLS, 'utf8')], [true, false]);
 
 // ---- DS-1887: models side by side, each at one effort
 const at = (m, effort) => `${id(m)}:${effort}`;

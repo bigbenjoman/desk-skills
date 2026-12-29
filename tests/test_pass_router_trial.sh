@@ -33,11 +33,11 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-const { planDigest } = await import('$B/model-router-report.mjs'), { stable } = await import('$B/desk-ci.mjs');
+const { planDigest } = await import('$B/model-router-report.mjs'), { stable } = await import('$B/desk-ci.mjs'), { repoSlug } = await import('$B/desk-env.mjs');
 const usage = process.env.DESK_USAGE_DIR, out = join(usage, 'model-router-pilot'), at = (h) => new Date(Date.now() + h * 3600e3).toISOString();
 const head = (k) => execFileSync('git', ['-C', '$T/wt/' + k, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const put = (f, v) => writeFileSync(f, JSON.stringify(v)), route = 'claude/claude-sonnet-5-6@claude-code:high';
-const body = { v: 1, repo: 'acme__widgets', activity: 'repairs', frozen_at: at(-2), route, control_route: 'claude/claude-opus-5-6@claude-code:high',
+const body = { v: 1, repo: repoSlug(), activity: 'repairs', frozen_at: at(-2), route, control_route: 'claude/claude-opus-5-6@claude-code:high',
   cases: [{ ticket: 'RT-1', head: head('RT-1'), control: 'RT-2' }, { ticket: 'RT-4', head: head('RT-4'), control: 'RT-5' }], limits: { attempt_usd: 4, total_usd: 20, retries: 0 },
   thresholds: { min_pairs: 2, quality_min_diff: 0, throughput_min_ratio: 1, cost_max_ratio: 1, abort: { failed_attempts: 2, unknown_costs: 2 } } };
 const plan = { ...body, digest: planDigest(body) }, k = generateKeyPairSync('ed25519');
