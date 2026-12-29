@@ -298,9 +298,10 @@ export function pairTrial({ slug, events, states, values = repoValues(), registr
 // Whether a pair trial's needs-you item (levers-evaluate.mjs raisePairVoided) is Ben's to answer now, `pt`
 // the repo's pair trial (pairTrial): the trial it names, still ended. A lever change that moves the pair
 // off it (one turned off, another kept ahead of one) hides it, and an undo that puts the pair back shows it.
-// A breach held for want of an upper bound (`revert_held_no_bound`), or a hold for harm (`held_for_harm`),
-// is asked while its trial still runs.
-export const pairAsked = (item, pt) => pt != null && pt.id === item.trial_id && (pt.state === 'reverted' || (['revert_held_no_bound', 'held_for_harm'].includes(item.reason_code) && pt.state === 'trial'));
+// A breach held for want of an upper bound (`revert_held_no_bound`), a hold for harm (`held_for_harm`), or an
+// audited P0 short of ending the trial (`audit_p0_held`), is asked while its trial still runs.
+export const ASKED_RUNNING = Object.freeze(['revert_held_no_bound', 'held_for_harm', 'audit_p0_held']);
+export const pairAsked = (item, pt) => pt != null && pt.id === item.trial_id && (pt.state === 'reverted' || (ASKED_RUNNING.includes(item.reason_code) && pt.state === 'trial'));
 
 // Every quality-risk trial running in a repo, singles first in registry order, then the pair. `arms` is
 // the arms its row names for each (lever-registry.mjs trialArms), which the trial id carries.
@@ -313,6 +314,57 @@ export function qualityTrials({ slug, events, states, values = repoValues(), reg
   if (p?.state === 'trial') out.push({ key: p.key, id: p.id, levers: p.levers });
   return out;
 }
+
+// How many more audited tickets with a P0 a trial needs on the lever's arm than off it to be turned off
+// (levers-audit.mjs p0Events). While it leads by that many it is not adopted (levers-evaluate.mjs).
+export const P0_MARGIN = 2;
+
+// The blind audits recorded for the trial `id` names, `key` its lever or pair, among audit.jsonl's `rows`
+// ([{ rec, line }]), in the order recorded:
+//   [{ rec, line, on, own, p0 }]
+// `on` is its arm, `own` whether the trial's own sample took it rather than another trial's, and `p0`
+// whether it found one. The id must match whole, its set of arms included (trialId), so an earlier trial's
+// are never read. An audit that ended with no findings line measured nothing, so it is left out.
+export function auditsUnder(rows, { key, id }, registry = REGISTRY) {
+  const under = (x) => x != null && x === id;
+  return rows.flatMap((r) => {
+    const own = under(r.rec.trial_id);
+    if (!Number.isInteger(r.rec.p0) || (!own && !under(r.rec.trial_ids?.[key]))) return [];
+    const a = r.rec.arms?.[key];
+    return [{ ...r, on: a == null ? r.rec.arm === 'on' : armOn(registry[key], a), own, p0: r.rec.p0 > 0 }];
+  });
+}
+
+// Weighs a trial's audits (auditsUnder) in the order they were recorded: its lead is the audited tickets
+// with a P0 on the lever's arm less those off it. A ticket counts once however many P0s it had. It is turned
+// off at the first audit that leaves the lead at P0_MARGIN or more both over every audit and over as many
+// on each side: all the shorter side has, and as many of the longer's, the trial's own sample first. A side
+// whose own sample is longer than the other side waits for it. The other trials' audits past that number
+// never leave the sides uneven for good: a ticket off one lever is often off several.
+//   -> { off: the last on-arm audit with a P0 when it is turned off, or null, lead, p0: { on, off } }
+export function weighP0s(audits) {
+  const sides = { on: [], off: [] };
+  const found = (list) => list.filter((a) => a.p0).length;
+  const own = (list) => list.filter((a) => a.own);
+  const leadOver = (n) => {
+    const some = (list) => [...own(list), ...list.filter((a) => !a.own)].slice(0, n); // cut-ok: a list of audits
+    return found(some(sides.on)) - found(some(sides.off));
+  };
+  const result = (off) => ({ off, lead: leadOver(Infinity), p0: { on: found(sides.on), off: found(sides.off) } });
+  let latest = null;
+  for (const a of audits) {
+    sides[a.on ? 'on' : 'off'].push(a);
+    if (a.p0 && a.on) latest = a;
+    const n = Math.min(sides.on.length, sides.off.length);
+    const even = Math.max(own(sides.on).length, own(sides.off).length) <= n;
+    if (even && leadOver(Infinity) >= P0_MARGIN && leadOver(n) >= P0_MARGIN) return result(latest);
+  }
+  return result(null);
+}
+
+// Whether trial `t` ({ key, id }) leads by P0_MARGIN or more over audit.jsonl's records `recs`, so it is not
+// adopted while that stands.
+export const p0sLead = (recs, t, registry = REGISTRY) => weighP0s(auditsUnder(recs.map((rec) => ({ rec })), t, registry)).lead >= P0_MARGIN;
 
 // The live review trials in a repo beside the finder-model lever's (qualityTrials, `o` its arguments): the
 // levers on trial there whose trial changes how a review runs (lever-registry.mjs `review`).
@@ -998,7 +1050,7 @@ function evaluateCommand(args) {
   // Not awaited: levers-evaluate.mjs imports this module, which must finish evaluating first.
   import('./levers-evaluate.mjs').then(({ evaluateDue }) => {
     const r = evaluateDue();
-    console.log(r.line ?? { none: 'levers evaluate: no repo on this computer has `auto` in its levers row', busy: 'levers evaluate: another pass is evaluating now', not_due: 'levers evaluate: today\'s evaluation has run' }[r.status]);
+    console.log(r.line ?? { none: 'levers evaluate: no repo on this computer has `auto` in its levers row', busy: 'levers evaluate: an evaluation is running now', not_due: 'levers evaluate: today\'s evaluation has run' }[r.status]);
     for (const l of r.detail ?? []) console.log(l);
   }).catch((e) => {
     console.error(`levers-auto: ${e.message ?? e}`);

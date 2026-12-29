@@ -160,6 +160,14 @@ is still going, was cancelled or cannot be read is waited on: the RED BASE line 
 failure stands, and the repair is admitted, where the head tested nothing: the check was skipped, its
 pass ran no work, or 30 minutes after desk first read that head it has no result and no run going.
 
+**One repair for each red, whichever desk opened it.** An open PR from any account, on a repair branch
+of the same base, whose head holds the red commit or whose body names it, holds this batch's repair
+back: none is admitted, and one waiting or running is parked on that PR, its worker stopped with its
+session kept and its slot freed. desk-q's red-base line names the PR (`base_red.waits_on`). The repair
+goes on by itself once that PR closes unmerged, or once the base fails again on a run that includes its
+merge; a base that goes green after the merge closes it. Where both desks have a PR open, the
+higher-numbered one yields.
+
 ### Dependencies from Jira links
 
 `triage.sh` records each ticket's "is blocked by" (Blocks) links and size from Jira, and

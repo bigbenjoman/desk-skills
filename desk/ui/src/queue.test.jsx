@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Queue, WAITING_SHOWN } from './queue.jsx';
-import { client } from './resources.js';
+import { client, mapUrl } from './resources.js';
 import { passAgo } from './words.js';
 import { json } from './test-server.js';
 import { ALPHA, BETA } from './two-queues.fixture.js';
+import { mapBody, QUEUE as SHOP, SLUG } from './unblock.fixture.js';
 
 const NOW = Date.now();
 const ago = (min) => new Date(NOW - min * 60000).toISOString();
@@ -306,6 +307,19 @@ describe('reading the queue', () => {
     render(<Queue path="/repos/acme__desk-skills:DS-631" go={vi.fn()} snapshot={{ at: ago(0) }} get={get} />);
     await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
     expect(get).toHaveBeenCalledWith('/api/repos/acme__desk-skills%3ADS-631');
+  });
+
+  it('DS-2091 AC2 AC4 By root has Refresh now, which reads Refreshing… until the new map is read', async () => {
+    let map = mapBody();
+    const get = vi.fn(async (url) => json(url === mapUrl(SLUG) ? map : url === `${mapUrl(SLUG)}/refresh` ? (map = { ...map, updating: true, refreshing: true }) : SHOP));
+    render(<Queue path={`/repos/${SLUG}`} go={vi.fn()} snapshot={{ at: ago(0), repos: [] }} get={get} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'By root' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh now' }));
+    expect((await screen.findByRole('button', { name: 'Refreshing…' })).getAttribute('aria-disabled')).toBe('true');
+    map = { ...mapBody(), at: '2026-12-23T14:09:00.000Z' };
+    await act(() => client.refetchQueries({ queryKey: [mapUrl(SLUG)] }));
+    expect(await screen.findByRole('button', { name: 'Refresh now' })).toBeTruthy();
+    expect(document.querySelector('[data-built]').textContent).toContain('Map built 14:09:00 UTC');
   });
 
   // The snapshot as connection.jsx leaves it after each event: only the slices the event names are new.

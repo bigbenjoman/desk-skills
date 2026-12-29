@@ -42,6 +42,7 @@
 // and the smoke session names what is missing.
 import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { claudeHold } from './worker-policy.mjs';
+import { rowOrUnset } from './config-schema.mjs';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -715,7 +716,7 @@ export const SUBCOMMANDS = {
     const modelArgs = ['--model', 'opus'];
     console.log(`starting claude --cloud as ${who}${ids.length ? ` in environment ${ids.join(' or ')}` : ''}`);
     // In Auto unless config §3b "Cloud sessions start in Auto" is off, as a ticket's session starts.
-    const mode = W.cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
+    const mode = W.cloudStartMode(rowOrUnset(() => E.configValue('cloud-auto-mode')));
     const modeArgs = mode ? ['--permission-mode', mode] : [];
     const refusedHint = `this Claude Code will not start a cloud session with --permission-mode ${mode}: update it (claude update), then run this again`;
     if (process.stdin.isTTY) {
@@ -808,7 +809,7 @@ export async function cloudRoundTrip({ ctx, label, branch, file, minutes, prompt
   const { E, ghRepo, root } = ctx ?? await repoContext();
   const { env, who } = await loginEnv(E);
   const W = await import('./cloud-worker.mjs');
-  const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
+  const base = rowOrUnset(() => E.configValue('default-branch')) ?? 'main';
   const row = E.cloudEnvironment();
   const got = W.startCloud([...W.envCheck(row), prompt(base, ghRepo)].join('\n'), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-${label}`, mode: W.CLOUD_AUTO_MODE, flags, environment: ownEnvIds(E) });
   if (got.error) return { error: `the ${label} session did not start${got.environmentRefused ? `: claude --cloud refused --environment ${ownEnvIds(E)[0]}, so the pass will keep every ticket on this computer` : ''}: ${got.error}`, url: null, started: null };
@@ -837,7 +838,7 @@ export const REVIEW_BRANCH = 'desk/enable-cloud-self-review';
 // 0 where it is on or the PR opened, 1 where it is off, 2 where it could not be read or opened.
 async function runReview(args) {
   const { E, ghRepo, root } = await repoContext();
-  const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
+  const base = rowOrUnset(() => E.configValue('default-branch')) ?? 'main';
   const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
   if (git('fetch', '--quiet', 'origin', base).status !== 0) { console.log(`FAIL could not fetch origin/${base}`); return 2; }
   const shown = git('show', `origin/${base}:.claude/settings.json`);

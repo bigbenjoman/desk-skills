@@ -70,6 +70,8 @@ export const SCHEMA = Object.freeze({
   coverage: ['some', 'none recorded', 'unknown'],
   open_questions: ['0', '1', '2+', 'unknown'],
 });
+// The `names` a forecast may not learn from: only the projection's fields are known before a ticket launches.
+export const notKnownAtLaunch = (names) => names.filter((n) => !Object.hasOwn(SCHEMA, n));
 
 const SIGNALS = 'The state is a JSON object of signals about one software ticket: issue_type, size_band, planned_files '
   + '(how many files its plan expects to change), coverage (whether automated tests are recorded as already exercising it) '

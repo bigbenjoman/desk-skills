@@ -333,6 +333,8 @@ import {
 import { readWorkers } from './codex-worker.mjs';
 import {
   ALIAS,
+  gateReviewersHandle,
+  onUnlessOff,
   parseFixChecks,
 } from './config-schema.mjs';
 import {
@@ -452,7 +454,6 @@ import {
   fixTask,
   frozenLine,
   gapsAccepted,
-  gapsFix,
   gapsOnOpenPr,
   grantedPost,
   heldSpell,
@@ -467,11 +468,9 @@ import {
   redraftable,
   resumesAtSeven,
   reviewOwedHold,
-  routableGaps,
   stageSevenConflictPark,
   staleChecks,
   unrunFields,
-  verdictReviewAt,
   withVerdictHead,
 } from './fix-tries.mjs';
 import {
@@ -486,6 +485,10 @@ import {
   uncheckedRun,
 } from './follow-steps.mjs';
 import * as Full from './full-use.mjs';
+import {
+  carryIn,
+  gateRows,
+} from './gap-places.mjs';
 import * as GR from './gate-reviewer.mjs';
 import {
   FAILED,
@@ -611,7 +614,7 @@ import {
   reviewModel,
   runAudits,
 } from './levers-audit.mjs';
-import { evaluateDue } from './levers-evaluate.mjs';
+import { evaluationStep } from './levers-evaluate-job.mjs';
 import { runTrips } from './levers-trips.mjs';
 import {
   KEY as LINK_KEY,
@@ -952,6 +955,7 @@ import {
   decideSupersededRepairs,
   unpushedRepair,
 } from './pass/repair-superseded.mjs';
+import { yieldRepair } from './pass/repair-yield.mjs';
 import { repoWatches } from './pass/repo-watches.mjs';
 import {
   blockedOf,
@@ -982,6 +986,7 @@ import {
   parseStatus,
   parseTransitions,
 } from './pass/review-move.mjs';
+import { routedGaps } from './pass/route-gaps-run.mjs';
 import * as RH from './pass/route-holds-run.mjs';
 import { decideRouteSteps } from './pass/route-steps.mjs';
 import {
@@ -1330,7 +1335,6 @@ import {
   shadowFile,
   shadowHoldLimit,
   shadowItems,
-  shadowOn,
   shadowsRunning,
   trialFromLedger as shadowTrial,
   wanted as shadowWanted,
@@ -1438,7 +1442,6 @@ import {
   mergePark,
   parkOnlyNames,
   personHold,
-  reviewCarries,
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -2760,10 +2763,8 @@ function prAtHandoff(pr) {
     return v?.state ? { pr: Number(pr), state: v.state, head: v.headRefOid ?? null, verdict: conflictHandle ? latestReview(v.reviews, conflictHandle)?.verdict ?? null : null } : { pr: Number(pr), unread: 'gh gave no state for it' };
   } catch (e) { return { pr: Number(pr), unread: String(e?.message ?? e) }; }
 }
-// §4 Gate reviewers' logins as loginIn reads a list; null where the row is unset or does not read.
-const gateHandle = () => {
-  try { return E.gateReviewers()?.join(',') || null; } catch { return null; /* the reviewer check says it */ }
-};
+// A row that does not read is null here: the reviewer check says it.
+const gateHandle = () => gateReviewersHandle(E.gateReviewers);
 // A park whose only question is who merges its PR (undraft.mjs mergePark): its clears-when `cond` is
 // its own open PR merging, and that PR is green with a clean review at its head. Null when it is not,
 // or unread. `grantedOnly` reads nothing from GitHub unless desk may undraft and merge it.
@@ -3588,30 +3589,8 @@ runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, gate: gate
 // The decision is pass/route-steps.mjs decideRouteSteps: a park, or the review gaps of a done ticket's open
 // PR, whose step config §4 People gives another role is routed to that person under §3 jira-route, and their
 // answer on the ticket brings it back. Every Jira read and write is one of the handlers below (route-step.mjs).
-// The routable review gaps of ticket `key` done on an open PR (fix-tries.mjs routableGaps): a draft's
-// from desk's own review at the PR's head, read from GitHub. -> {gaps} or {why}.
-const routeGapsOf = (key) => {
-  const t = queue().tickets[key];
-  if (!t || !gapsOnOpenPr(t)) return { gaps: [] };
-  if (!gapsOnOpenPr(t).draft) return { gaps: routableGaps(t) };
-  try {
-    const v = JSON.parse(readOrThrow(`gh pr view ${t.result.pr}`, 'gh', ['pr', 'view', String(t.result.pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews']));
-    const review = verdictReviewAt(v.reviews, conflictHandle, v.headRefOid);
-    return { gaps: review ? routableGaps(t, String(review.body ?? '')) : [] };
-  } catch (e) { return { why: lastLine(e.message) }; }
-};
-// A routed person's answer to PR review gaps, sent to a worker on the PR as the call on them (gapsFix),
-// as the person's own answer through needs-you is. -> {ok, out}.
-const routedGapsFix = (key, answer) => {
-  const t = queue().tickets[key];
-  const fix = gapsFix({ pr: t.result.pr, head: t.pr_status?.head, ready: t.pr_status?.isDraft === false, answer });
-  const fc = fixClass(fix, t);
-  const w = qTry(['set', key, `fix=${JSON.stringify({ ...fix, class: fc.class, class_rule: fc.class_rule, at: PASS_AT })}`]);
-  if (!w.ok) return w;
-  const rq = qRun(['requeue', key]);
-  if (!rq.ok) qTry(['set', key, `fix=${t.fix ? JSON.stringify(t.fix) : 'null'}`]);
-  return rq;
-};
+const ROUTED_GAPS = routedGaps({ ticket: (key) => queue().tickets[key], logins: conflictHandle, gapPlaces: E.configValue('gap-places'), gates: gateRows(E.configValues, E.gateReviewers), carryOf: (t, head) => baseMovesOf(CTX, t, head).carry, at: PASS_AT, qTry, qRun,
+  view: (pr) => JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'])) });
 if (onJira) {
   const me = personName();
   const meAccount = personAccount();
@@ -3641,8 +3620,8 @@ if (onJira) {
       'assign-back': (a) => assignBack(a.key),
       'record-answer': (a) => recordAnswer(a.key, a.text, a.at, a.by),
       requeue: (a) => qRun(['requeue', a.key]),
-      gaps: (a) => routeGapsOf(a.key),
-      'gaps-fix': (a) => routedGapsFix(a.key, a.answer),
+      gaps: (a) => ROUTED_GAPS.gaps(a.key),
+      'gaps-fix': (a) => ROUTED_GAPS.fix(a.key, a.answer),
     },
     report,
   });
@@ -4888,6 +4867,8 @@ let baseRedRepairKey = null;
 // That key and whether it waits or is capped, kept on the batch's base_red so a change mid-spell is said.
 let baseRedRepairMark = null;
 let baseRedRepairSince = null;
+// The other desk's open PR this batch's repair of the red waits on (pass/repair-yield.mjs), its rows parked or let go on, or null.
+const REPAIR_YIELD = yieldRepair(CTX, BASE_RED, { openPrs: readOpenPrs, contains: inHistory, prState: prStateNow, kill: ADVANCE_HANDLERS.kill, stopRow: (t) => recordStopRow(t, advanceLog(t) ?? { h: '' }, [{ type: 'kill', key: t.key }]) });
 if (BASE_RED) {
   const qB = queue();
   // A PR the pass closed to reopen for its CI (reopening, naming that PR) is not closed for good; a marker
@@ -4909,7 +4890,8 @@ if (BASE_RED) {
   const had = was && !closed ? was : null;
   const noBasePush = `config §3 ${BASE_PUSH.key} is "${BASE_PUSH.perm}", so no worker is started to repair it`;
   const merged = chain.last ? `Repair ticket ${chain.last.key}${chain.last.row.result?.pr != null ? ` (PR #${chain.last.row.result.pr})` : ''} merged at ${chain.last.row.merged_at}` : '';
-  if (chain.wait === 'before') baseRedRepair = { key, line: `${merged}, and ${BASE_RED.branch}'s newest failed run is on a commit from before it (its merge commit ${String(chain.merge ?? '?').slice(0, 12)}), so no second repair starts: waiting for a run that includes the repair` };
+  if (REPAIR_YIELD) [baseRedRepair, baseRedRepairMark] = [{ key, line: REPAIR_YIELD.line }, `${key} waits on #${REPAIR_YIELD.pr}`];
+  else if (chain.wait === 'before') baseRedRepair = { key, line: `${merged}, and ${BASE_RED.branch}'s newest failed run is on a commit from before it (its merge commit ${String(chain.merge ?? '?').slice(0, 12)}), so no second repair starts: waiting for a run that includes the repair` };
   else if (chain.wait) baseRedRepair = { key, line: `${merged}, and whether ${BASE_RED.branch}'s newest failed run includes it could not be read${chain.why ? ` (${chain.why})` : ''}, so no second repair starts: waiting for a run that includes the repair` };
   // An earlier spell's repair still open takes this red as a note, cap or not: none would be admitted beside it.
   else if (chain.cap && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
@@ -5213,11 +5195,16 @@ function writeFollow(rec) {
 // admitted or a PR followed on them, so they are read live.
 function readOpenPrs() {
   let list = null;
-  try { list = PRR.openPrsNow(BASE_RED.branch, { ...LIVE, read: (what, args, o) => readOrThrow(what, 'gh', args, o) }); } catch { /* unread */ }
+  try { list = PRR.openPrsNow(DEFAULT_BRANCH, { ...LIVE, read: (what, args, o) => readOrThrow(what, 'gh', args, o) }); } catch { /* unread */ }
   if (!Array.isArray(list)) return null;
   const tickets = Object.values(queue().tickets);
   const keyOf = (n) => tickets.find((t) => String(t.result?.pr ?? t.draft_pr ?? '') === String(n))?.key ?? null;
-  return list.map((p) => ({ number: p.number, head: p.headRefOid, checks: p.statusCheckRollup ?? [], key: keyOf(p.number) }));
+  return list.map((p) => ({ number: p.number, head: p.headRefOid, checks: p.statusCheckRollup ?? [], key: keyOf(p.number), branch: p.headRefName, body: p.body, url: p.url, author: p.author?.login }));
+}
+// PR `pr` as gh reads it now: { state, mergedAt, mergeCommit }, or null unread.
+function prStateNow(pr) {
+  const r = shOut('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,mergedAt,mergeCommit'], { fresh: true });
+  try { const v = r.ok ? JSON.parse(r.out) : null; return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null, mergeCommit: v.mergeCommit?.oid ?? null } : null; } catch { return null; }
 }
 // Whether the red-base repairs step below pushes repair `t`'s committed fix this pass: it has one to push,
 // and none of pushDraft's own checks refuses it, so a fix that can never go (a dirty worktree, a row not
@@ -5257,15 +5244,12 @@ PASS_CLOCK.mark('red-base repairs another PR made needless'); // ---- (pass/repa
 const mainGit = (args) => shOut('git', ['-C', MAIN, ...args]);
 const REPAIR_HANDLERS = {
   ...PHASE_HANDLERS,
-  superseded: (a, s) => supersededRead(CTX, s.tickets[a.key]),
+  superseded: (a, s) => supersededRead(CTX, s.tickets[a.key], prStateNow),
   'own-fix': (a, s) => !!ownFixTree(s.tickets[a.key]),
   'flaky-ticket': (a) => noteFlakyTicket(CTX, a),
   'flaky-pr': (a) => noteFlakyPr(CTX, a),
   'pr-close': (a) => FACTS.write('close', a, () => shOut('gh', ['pr', 'close', a.pr, '--repo', GH_REPO, '--comment', a.comment])),
-  'pr-state': (a) => {
-    const r = shOut('gh', ['pr', 'view', a.pr, '--repo', GH_REPO, '--json', 'state,mergedAt'], { fresh: true });
-    try { const v = r.ok ? JSON.parse(r.out) : null; return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; }
-  },
+  'pr-state': (a) => prStateNow(a.pr),
   merged: (a) => { const before = report.failed.length; q('merged', a.key, ...(a.at ? [a.at] : []), '--pr', a.pr); return report.failed.length === before; },
   // The row as it is now: the step may have marked it flaky just before.
   'push-fix': (a) => pushRepairFix(queue().tickets[a.key]),
@@ -7149,7 +7133,7 @@ function heldAnyway(git, wt, branch, tip, lost) {
 }
 
 // A key in a worker's transcript is a security ask (key-scan.mjs), scanned before its worktree is removed (endReview, for a review).
-function scanTranscript(state, key, session) { scanWorker({ stateDir: state, key, session, repo: MAIN, ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }), say: (text) => sayWait('step', text) }); }
+function scanTranscript(state, key, session) { scanWorker({ stateDir: state, key, session, repo: MAIN, ask: (text, choice) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security', choice }), say: (text) => sayWait('step', text) }); }
 function endReview(item) { scanTranscript(item.state_dir ?? STATE, item.key, item.session); if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); }
 // Recorded each time the pass finds a worker exited: the head its worktree was left at.
 function recordWorkerHead(t) {
@@ -8125,7 +8109,7 @@ const admitCandidate = (key) => {
 const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !CW.newWorkWaits(CTX, PIN_MOVED) && !lowMemory && !MAINT.hold && !TIMED.hold;
 if (FREE_SLOT) {
   // Both listings read PRs through the pass's own lists and kept reads, the admit's open list brought up to date first.
-  const listing = (now) => (o) => runList({ ...o, prs: passPrs({ lists: prListsNow(), view: (n) => keptPr(n, 'state,mergedAt'), now }) });
+  const listing = (now) => (o) => runList({ ...o, dry: DRY, prs: passPrs({ lists: prListsNow(), view: (n) => keptPr(n, 'state,mergedAt'), now }) });
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn(), list: listing(false) }));
   // The person's own left out as outside work are routed to whoever can take the step (route-step.mjs
   // routeIdle), so none sits in no batch with nothing moving it.
@@ -8444,7 +8428,7 @@ function recordVerdict(key, pr, head, location, carried = false) {
 function enrollShadow(key, pr, head, reviews, handle, base = null) {
   // With no §4 Local review command there is no local review to run, nor a verdict for the driver to hold on.
   if (DRY || REPO_SLUG == null || !key || pr == null || !head || !localReviewSet(E.configValue('local-review'))) return;
-  if (!shadowOn(E.configValue('shadow-review'))) return;
+  if (!onUnlessOff(E.configValue('shadow-review'))) return;
   try {
     const file = shadowFile(REPO_SLUG);
     // The PRs taken are counted from the ticket ledger's shadow_review events (with no ledger, from the file).
@@ -8969,9 +8953,9 @@ runSteps({
     cfg: {
       perm: E.classPerm('undraft'), permKey: E.classKey('undraft'), approved: qNow.approved?.undraft === true, rerun: E.classPerm('ci-rerun'),
       updateBranch: E.permission('pr-update-branch'), holdRelease: E.permissionOrUnset('standing-undraft') === 'yes',
-      localReview: E.configValue('local-review'), clean: E.configValue('clean-verdict'), judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
+      localReview: E.configValue('local-review'), clean: E.configValue('clean-verdict'), gapPlaces: onUnlessOff(E.configValue('gap-places')), judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
       conflictUnreviewed: E.permission('pr-conflict-unreviewed'), conflictReviewed: E.permission('pr-conflict-reviewed'),
-      handle: conflictHandle,
+      handle: conflictHandle, gateReviewers: gateHandle(),
       ...gateLists(), stateChecks: stateRow.checks, builds: buildRow.checks, evidence: evidenceRow?.workflow ? evidenceRow : null,
       // Cells whose files desk holds and never tried to upload go to uploadShots (cellCall `upload`).
       upload: uploadPerm === 'yes' || process.env.DESK_UPLOAD_APPROVED ? 'yes' : uploadPerm,
@@ -9077,7 +9061,7 @@ const cleanNow = new Set();
       clean: E.configValue('clean-verdict'), handle: conflictHandle, gateReviewers: gateHandle(),
       conflictRows: Object.fromEntries(['pr-conflict-reviewed', 'pr-conflict-unreviewed'].map((r) => [r, { perm: E.permission(r), key: E.permissionKey(r) }])),
       feedbackFirst: E.permissionOrUnset('merge-feedback-first') !== 'no',
-      judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
+      judgement: E.permission('autopilot-judgement'), gapPlaces: onUnlessOff(E.configValue('gap-places')), workerMay: (row) => E.permission(row) === 'yes',
       prReply: E.permission('pr-reply'),
       outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
       sweepRedo: RECONCILE_MODES[SWEEP_REDO], push: E.permission('git-push'), at: PASS_AT,
@@ -9449,10 +9433,13 @@ if (!DRY) {
   saveUsage();
 }
 if ((auditDue || LOAD_ONE) && !baseKeepsLock) borrowLock?.release();
-// The levers are evaluated once a day across every repo, by the first pass to take its lock: past the
-// soft deadline, by a later one, as the day's evaluation stays due until one records it.
-if (!DRY && !SOFT.defer('the daily levers evaluation: it stays due')) {
-  try { const ev = evaluateDue(); if (ev.line) out.push(ev.line, ...(ev.detail ?? [])); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
+// The levers are evaluated once a day across every repo, in a process the first pass to find it due starts:
+// past the soft deadline, a later one, as the day's evaluation stays due until one records it. How one ended
+// is printed by the first pass after it, a late one included.
+let evaluation = null;
+if (!DRY) {
+  const late = SOFT.defer('the daily levers evaluation: it stays due');
+  try { evaluation = evaluationStep({ start: !late }); out.push(...evaluation.lines); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 const readPr = (n) => {
   if (!(n in prStates)) prStates[n] = FACTS.state(n);
@@ -9868,10 +9855,9 @@ runSteps({
   handlers: {
     ...OUT_HANDLERS,
     feedback: (a) => UNREADS.next(a, (unread) => readFeedback(CTX, a.pr, false, null, a.fresh, unread)),
-    verdict: ({ fb }) => {
-      const git = (args) => shOut('git', ['-C', MAIN, ...args]);
+    verdict: ({ fb, pr }) => {
       // The epic PR is no ticket, so it reads the review-reuse lever from the row, not a pin.
-      const carry = (sha, body) => git(['fetch', '-q', 'origin', SOURCE, BASE]).ok && reviewCarries({ reuse: ROW_LEVERS.on.includes('review-reuse'), from: sha, head: fb.head, base: `origin/${SOURCE}`, body, git });
+      const carry = carryIn(MAIN, { pr, head: fb.head, base: SOURCE, reuse: () => ROW_LEVERS.on.includes('review-reuse') });
       return readVerdict(fb.payload, { handle: conflictHandle, clean: E.configValue('clean-verdict'), carry });
     },
     ready: readyPr,
@@ -10098,7 +10084,7 @@ let capDropFailed = false, spellFailed = false;
       liveRepair: !!BASE_RED && baseRedLive(),
       capAsks: capAsksOf(queue().tickets, readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH))),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
-      repairStart: REPAIR_WAIT,
+      repairStart: REPAIR_WAIT, waitsOn: REPAIR_YIELD,
       at: PASS_AT, dry: DRY, greenRead: BASE_RED ? spellGreenAfter(E.repoStateOf(STATE), BASE_RED.branch, BASE_RED.since, PASS_AT) : null, readNow: BASE_NOW?.state ?? null,
     }),
     decide: decideBaseRed,
@@ -10505,7 +10491,8 @@ process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : st
   waiting, parked, ...verdictPushes(push), release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
   ...LEFT.leftOver({ left: [SOFT.deferred.length, report.failed.length, gatePending, followPending, previewDbPending, RERUNS.cooling()], said: [...lines.filter((_, i) => i !== tableAt), ...waiting],
-    retries: reconcileFailed.values(), tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
+    retries: reconcileFailed.values(), due: [evaluation?.next], tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
 });
 try { graphReport.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
+try { evaluation?.delivered(); } catch { /* unrecorded: the next pass prints how the evaluation ended again */ }
 wakeForTries(CTX);

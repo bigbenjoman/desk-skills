@@ -5,6 +5,7 @@
 import { readBaseRed, readGreenRec } from '../base-red.mjs';
 import { attemptsDisagree, flakyTicketNote, repairReds, withFlakyNote } from './repair-flaky.mjs';
 import { greenRead } from './repair-superseded.mjs';
+import { waitsOnPr } from './repair-yield.mjs';
 import { baseFixer } from './start-basefix.mjs';
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,8 +38,10 @@ export function readFlaky(ctx, t) {
 // all on the base already (each file it changed reads the same there). One with a change of its own whose
 // red run passed on a rerun is flaky instead, unless a PR landed since that changed its files; where the
 // green read is of the red commit itself no PR turned the base green, so it is flaky whatever landed. One
-// kept as flaky already is judged the same way on the evidence its row holds, its runs not read again.
-export function supersededRead(ctx, t) {
+// kept as flaky already is judged the same way on the evidence its row holds, its runs not read again. One
+// waiting on another desk's PR (repair-yield.mjs) that merged is done by that PR once the base is green:
+// `prState(n)` -> { state, mergedAt, mergeCommit } or null.
+export function supersededRead(ctx, t, prState = () => null) {
   const { mainGit, shOut, state: STATE, main: MAIN, DEFAULT_BRANCH } = ctx;
   const since = t.added_at ?? t.spawned_at ?? null;
   const began = Date.parse(since ?? '');
@@ -46,6 +49,8 @@ export function supersededRead(ctx, t) {
   const g = greenRead({ red: readBaseRed(STATE), greenRec: readGreenRec(STATE, DEFAULT_BRANCH), base: DEFAULT_BRANCH, began, closedGreen: t.closed_green ?? null });
   if (g.untested) return { why: 'untested', words: g.untested };
   const { green, mark, at: greenAt } = g;
+  const theirs = green && waitsOnPr(t) ? prState(t.wait_pr.pr) : null;
+  if (theirs?.state === 'MERGED') return { why: 'green', by: { pr: t.wait_pr.pr, at: theirs.mergedAt }, mark, ...(theirs.mergeCommit ? { tip: theirs.mergeCommit } : {}) };
   // Its own changes: its worktree's, else its branch's on origin, read into a ref of its own.
   let files = [], onBase = false;
   const ref = `refs/desk-repair/${t.key}`;

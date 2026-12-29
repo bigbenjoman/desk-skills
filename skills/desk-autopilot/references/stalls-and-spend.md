@@ -286,9 +286,9 @@ refused, with why on the ticket's assign event and on the Levers page, until eac
   `rereview-seats`).
 
 Each review round then checks again (`desk-env light-seats`): a reviewer moves only while its
-instructions, its effort and the round's refuter are the ones it was replayed with. The replay's refuter
-is Claude, so a round whose findings Codex refutes moves neither reviewer. One round in five runs each on
-both models. A P0 or P1 only the Opus run confirms blocks the PR as any finding does, the pass reverts
+instructions, its effort and the round's refuter are the ones it was replayed with. A replay that Claude
+refuted moves no reviewer in a round Codex refutes: replay with `--refuter-model codex` for those. One
+round in five runs each on both models. A P0 or P1 only the Opus run confirms blocks the PR as any finding does, the pass reverts
 the lever, and every later round, of tickets already on it too, runs on the usual models until Ben
 approves again.
 
@@ -353,7 +353,7 @@ init confirmed one.
 Each recorded route also carries its plan's `allowance_price` (`desk/bin/allowance-price.mjs`): the share
 of the API price its allowance is worth, 0 while it would otherwise expire unused and 1 from its reserve
 line, with the window that sets it, or null with the reason where no recent reading gives one. An
-endpoint plan's is always null. The optional `allowance` block in `model-router.json`'s `router` sets the
+endpoint plan's is read from the daily quota snapshot, so it is null once that is too old. The optional `allowance` block in `model-router.json`'s `router` sets the
 reserve lines, the band and the oldest usable reading. No start or usage hold reads it, and of the
 recommendations only the economic one below does.
 Each observed start, and each ticket of a pass with a build ahead of it, also has an `economic` pick
@@ -395,6 +395,14 @@ size it gives accepted heads per worker hour and per pound at API prices, the sh
 their 95% intervals, with a simulated queue delay and idle minutes. A pick that did not run is estimated from
 the tickets that did run on that route, and with under five of them the policy's figures there are withheld.
 Its best verdict is `eligible_for_confirmation`, never a win, and no start reads it.
+`model-router-report.mjs --forecast <forecast.json>` checks forecasts of a route's chance of passing, worker time,
+tokens, cost and share of allowance against tickets that finished later, and against tickets of repos held out. It sets a
+small predictor trained on this CPU beside each route's own past figures by issue type and size (the simple
+estimates), on calibration error and on verified heads per worker hour. A feature not known before launch is
+`rejected` as a leak, and a cohort under 20 tickets leaves training `deferred`. Drift, lost calibration or no measured gain
+is `baseline_kept`, and its best verdict is `eligible_for_confirmation`. Under every verdict the simple estimates stay in
+use and nothing is promoted. The file's format is at the top of `desk/bin/model-router-forecast.mjs`; nothing in
+desk writes one yet, and no start reads the report.
 `desk/bin/model-router-paid.mjs run --out <dir>` runs the same plan on the provider, started by hand
 and only behind the person's `approval.json` beside the plan. That file binds the plan digest, the
 desk revision, the routes, the fixed provider endpoints and prices, and each charged account's

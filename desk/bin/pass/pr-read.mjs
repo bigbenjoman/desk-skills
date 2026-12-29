@@ -164,17 +164,17 @@ export function onBranchPr({ repo, tick, lists, run }, t, fields, decide) {
   const r = decide(ticked ? () => ticked : () => live(listed()));
   return r && ticked ? decide(() => live(ticked.number)) : r;
 }
-// The open PRs into `base` read live, [{ number, state, headRefOid, statusCheckRollup, … }], for a step that
+// The open PRs into `base` read live, [{ number, headRefOid, headRefName, body, url, author, statusCheckRollup, … }], for a step that
 // acts on them; throws where they cannot be. For a pass with a tick they are its open list's as it is now
 // (`lists()`), read again in one query, and by a fresh `read(what, args, opts)` where that gives none; with
 // no tick (`lists()` null) they are a list of their own.
 export function openPrsNow(base, { repo, tick, lists, read }) {
   const l = lists();
-  if (!l) return JSON.parse(read('gh pr list', ['pr', 'list', '--repo', repo, '--state', 'open', '--base', base, '--limit', '100', '--json', 'number,headRefOid,statusCheckRollup']));
-  const numbers = l.openNow().prs.filter((p) => p.baseRefName === base).map((p) => p.number);
+  if (!l) return JSON.parse(read('gh pr list', ['pr', 'list', '--repo', repo, '--state', 'open', '--base', base, '--limit', '100', '--json', 'number,headRefOid,headRefName,body,url,author,statusCheckRollup']));
+  const listed = new Map(l.openNow().prs.filter((p) => p.baseRefName === base).map((p) => [p.number, p])), numbers = [...listed.keys()];
   tick.again(numbers);
   const one = (n) => JSON.parse(read(`gh pr view ${n}`, ['pr', 'view', String(n), '--repo', repo, '--json', 'state,headRefOid,statusCheckRollup'], { fresh: true }));
-  return numbers.map((n) => ({ ...(tick.get(n) ?? one(n)), number: n })).filter((p) => p.state === 'OPEN');
+  return numbers.map((n) => ({ ...listed.get(n), ...(tick.get(n) ?? one(n)), number: n })).filter((p) => p.state === 'OPEN');
 }
 // GitHub's mergeability answer read again now for each of `asks` ([key, PR number]), { <key>: { mergeable,
 // mergeState } }, one whose read fails left out: a mergeability wait about to be said, or said already,
