@@ -801,8 +801,8 @@ export function holdContext(r) {
   const gate = repoGate(r.slug);
   const list = (id) => { try { const v = repoConfigValues(r.slug, id); return v && !isNone(v) ? v : []; } catch { return []; } };
   // The merge driver reruns a red check only where §3 ci-rerun is yes, and a fix try waits for those reruns.
-  let reruns = false;
-  try { reruns = repoClassPerm(r.slug, 'ci-rerun') === 'yes'; } catch { /* a row that cannot be read is no */ }
+  let reruns = false, undrafts = false;
+  try { reruns = repoClassPerm(r.slug, 'ci-rerun') === 'yes'; undrafts = r.live && repoClassPerm(r.slug, 'undraft') === 'yes'; } catch { /* a row that cannot be read is no */ }
   // The pass syncs a batch base behind the default branch only where §3 batch-base-push is yes (or
   // standing-base-push, where set).
   let basePush = 'no';
@@ -837,7 +837,7 @@ export function holdContext(r) {
   // What holds PR `pr` for the repo's shadow review (shadow-review.mjs holdOf), the file read once.
   let shadow;
   const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
-  return { levers: gate.levers, afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, outageHold: reruns ? null : OH.outageHoldOf(r), rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t) => (r.ctx ? OW.needsOwner(r, t) : null), mergeOwner: (t) => SO.mergeTaker(r.slug, t, triageOf(r, t.key)), answeredStep: (t, w) => SO.answeredStep(r.slug, t, triageOf(r, t.key), w), besideStep: (t, w) => SO.besideStep(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: gate.required, advisory: gate.advisory, uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: gate.levers, afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, undrafts, outageHold: reruns ? null : OH.outageHoldOf(r), rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t) => (r.ctx ? OW.needsOwner(r, t) : null), mergeOwner: (t) => SO.mergeTaker(r.slug, t, triageOf(r, t.key)), answeredStep: (t, w) => SO.answeredStep(r.slug, t, triageOf(r, t.key), w), besideStep: (t, w) => SO.besideStep(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: gate.required, advisory: gate.advisory, uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -1238,14 +1238,14 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   // A check pending past the limit says how long, rather than reading as checks running.
   const old = u?.call === 'wait' && /^checks/.test(u.why ?? '') ? pendingPast(prStatusOf(t)?.checks, now) : null;
   if (old) return merging([`${old.name} pending ${since(old.age)}`, WARN], [' · stuck: the next pass re-runs it', null]);
-  if (u?.call === 'wait') return merging(['draft', null], [` · ${/^checks/.test(u.why ?? '') ? 'checks running' : 'GitHub is still checking for conflicts'}, out of draft once green`, null]);
+  if (u?.call === 'wait') return merging(['draft', null], [` · ${/^checks not listed/.test(u.why ?? '') ? 'GitHub has not listed its checks yet' : /^checks/.test(u.why ?? '') ? 'checks running' : 'GitHub is still checking for conflicts'}, out of draft once green`, null]);
   if (u?.call === 'ready' || u?.call === 'failed') return merging(['draft', null], [' · out of draft at the next pass', null]);
   // `filled`: the person said done on its screenshots and GitHub showed no cell left (needs-you.mjs);
   // whether the pass then undrafts it is §3 pr-ready's, which the next pass reads.
   if (u?.call === 'filled') return merging(['draft', null], [' · screenshots in, the next pass takes it on', null]);
   if (t.key === q?.spine) return needs({ code: 'spine' }, ['draft', null], [' · feature spine: approve its specs', null]);
-  // A pass from before skippedOnly recorded skipped checks as not green: its checks say otherwise.
-  if (u?.call === 'person' && /^its checks are not green/.test(u.why ?? '') && skippedOnly(prStatusOf(t)?.checks)) return needs({ code: 'skipped' }, ['draft', null], [` · ${SKIPPED_ON_DRAFT}: undraft #${t.result.pr}`, null]);
+  // Recorded as not green while its checks read skipped: the pass undrafts it where the undraft class is yes, else the person does.
+  if (['person', 'checks'].includes(u?.call) && /^its checks are not green/.test(u.why ?? '') && skippedOnly(prStatusOf(t)?.checks)) return ctx.undrafts ? merging(['draft', null], [' · out of draft at the next pass', null]) : needs({ code: 'skipped' }, ['draft', null], [` · ${SKIPPED_ON_DRAFT}: undraft #${t.result.pr}`, null]);
   // A draft recorded in conflict (undraft.mjs undraftCall): gone once a try or the person resolved it,
   // its next step a review try at the new head, which the pass gives on its own; and while
   // §3 lets a conflict try go (call `conflict`) and one is left, the pass sends it to that worker.

@@ -8,7 +8,7 @@ import { mergeFirstIn } from '../desk/bin/draft-hold.mjs';
 import { personHold } from '../desk/bin/undraft.mjs';
 import { conflictFilesIn, fixTryQuote, cloudHead, cloudPoster, sessionLogin, verdictHandle, verdictPosted } from '../desk/bin/pass/shared.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
-import { flakyWaiver, notesIn, parseFlaky, normaliseRollup } from '../desk/bin/gate.mjs';
+import { evaluateGate, flakyWaiver, notesIn, parseFlaky, normaliseRollup } from '../desk/bin/gate.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -616,6 +616,39 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   const spent = run(ticket('A', { result: { pr: 1944 }, fix_tries: [...reviewTries, { try: 1, head: 'f'.repeat(40), kind: 'diagnosis' }] }));
   const stuck = spent.find((a) => a.type === 'apply-fix')?.fix;
   t('DS-1233 AC2 with no tries left it is stuck, naming both findings', `${stuck?.call} ${/^review not clean after 2 fix tries .*— P0: desk\/bin\/park-cause\.mjs:94 .*; P0: desk\/bin\/park-cause\.mjs:95 /.test(stuck?.why ?? '')}`, 'stuck true');
+}
+
+// DS-2114: PR #3208's draft, its pushed head read before GitHub listed a check, then with its two checks
+// skipped, as CI that skips drafts leaves them.
+{
+  const node = (name, run, conclusion = 'SKIPPED', at = '2026-12-29T19:32:51Z') => ({ name, workflowName: name, status: 'COMPLETED', conclusion, startedAt: at, completedAt: at, detailsUrl: `https://github.com/o/r/actions/runs/${run}/job/1` });
+  const rollup3208 = [node('tests', 52597417358), node('behaviour change', 52597417388)];
+  const asked = [];
+  const pass = (rollup, undraft, fields = {}) => {
+    const snap = undraftSnap([{ t: ticket('A', undraft ? { undraft } : {}), s: status() }], fields);
+    snap.reads.draftSkips = (head, names) => { asked.push(`${names.join()}@${head.slice(0, 3)}`); return names; };
+    return drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: rollup }) }).actions;
+  };
+  const rec = (as) => JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
+  const live = (as) => as.find((a) => a.type === 'pr-view')?.live === true;
+  const first = pass([]);
+  t('DS-2114 AC1 a head whose checks are not listed yet is a wait, with nothing asked of the person', j([rec(first).call, rec(first).unlisted_since, waits(first), acts(first)]), j(['wait', AT, [], []]));
+  t('DS-2114 the workflows are asked about the missing required check at the head', j(asked), j(['tests@aaa']));
+  const second = pass(rollup3208, rec(first), { at: '2026-11-19T12:05:00.000Z' });
+  t('DS-2114 AC1 the next pass reads the checks live', j([live(first), live(second)]), j([false, true]));
+  t('DS-2114 AC1 AC4 #3208\'s rollup, its checks skipped on the draft and nothing else, is marked ready', j([acts(second), waits(second)]), j([['ready', 'comment'], []]));
+  t('DS-2114 AC1 and the record says the merge waits on the runs that starts', j([rec(second).call, rec(second).why, rec(second).unlisted_since]), j(['ready', 'CI does not run on a draft, so its checks were skipped; the merge waits on the runs marking it ready starts', undefined]));
+  t('DS-2114 AC1 so does the pass\'s line', lines(second).some((l) => l.startsWith('undrafted: PR #701 (A)') && l.endsWith('the merge waits on the runs marking it ready starts')), true);
+  t('DS-2114 a skipped required check beside a passing one is recorded so too', rec(pass([rollup3208[0], node('lint', 7, 'SUCCESS')])).why, rec(second).why);
+  // The wait ends: a head whose checks never list is a check that never reported, and waits once.
+  const late = pass([], rec(first), { at: '2026-11-19T12:30:00.000Z' });
+  t('DS-2114 still not listed 30 minutes on, it goes as a check that never reported', j([rec(late).call, rec(late).unlisted_since, waits(late).length]), j(['checks', AT, 1]));
+  t('DS-2114 and stays so at that head', rec(pass([], { ...rec(late), why: 'x' }, { at: '2026-11-19T12:31:00.000Z' })).call, 'checks');
+  t('DS-2114 a new head waits afresh', rec(pass([], { ...rec(late), sha: 'b'.repeat(40) }, { at: '2026-11-19T13:00:00.000Z' })).unlisted_since, '2026-11-19T13:00:00.000Z');
+  // AC3: marked ready, the PR merges only on the runs that started.
+  const READY = '2026-12-29T19:36:30Z';
+  const gate = (...more) => evaluateGate(normaliseRollup([...rollup3208, ...more]), { required: ['tests'], readyAt: READY }).state;
+  t('DS-2114 AC3 no run yet, then one that failed, then one that passed', j([gate(), gate(node('tests', 52598069612, 'FAILURE', '2026-12-29T19:36:36Z')), gate(node('tests', 52598069612, 'SUCCESS', '2026-12-29T19:36:36Z'))]), j(['pending', 'fail', 'pass']));
 }
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }

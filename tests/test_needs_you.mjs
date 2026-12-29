@@ -640,6 +640,20 @@ const { fixBrief, fixTask } = await import('../desk/bin/fix-tries.mjs');
 t('DS-323 AC2 the fix worker\'s briefing quotes the call, and its task is to carry it out', `${fixBrief(i1q).includes(`> ${call323}`)} ${/carry out the person's call on the review gaps of PR #71/.test(fixTask(i1q))} ${/leave the PR in draft/.test(fixTask(i1q))}`, 'true true true');
 t('DS-323 AC2 desk-q no longer counts it as needing you', N.collect({ word: 'iota' }).items.some((i) => i.t.key === 'I-1'), false);
 
+// ---- DS-2114 AC2: PR #3208's draft, its checks skipped as CI skips drafts, is no item where desk undrafts it.
+{
+  const skippedRun = (name) => ({ name, status: 'completed', conclusion: 'skipped' });
+  const checks = [skippedRun('tests'), skippedRun('behaviour change')];
+  const tickets = {
+    'S-1': draftPr(3208, checks, { call: 'checks', failing: [], why: 'its checks are not green: required check "tests" has not reported; no check has completed with success', action: 'fix or re-run the checks on #3208' }),
+    'S-2': draftPr(3209, [], { call: 'wait', why: 'checks not listed yet at h3209: required check "tests", which CI skips on a draft; the next pass reads them live', unlisted_since: minsAgo(1) }),
+  };
+  for (const [name, prReady] of [['skipyes', 'yes'], ['skipask', 'ask']]) put(name, { port: 3920, beat: 1, supervised: true, prReady, required: ['tests'], tickets });
+  const items = (word) => N.collect({ word }).items.map((i) => `${i.t.key} ${i.need}`).join(' | ');
+  t('DS-2114 AC2 under pr-ready yes neither the skipped nor the waiting draft is an item', items('skipyes'), '');
+  t('DS-2114 under pr-ready ask the skipped one is still the person\'s to undraft', items('skipask').startsWith('S-1 PR #3208 is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it') && !items('skipask').includes('S-2'), true);
+}
+
 // ---- DS-1241 AC3: the decider's take on a PR's gaps (record answer --by decider) is marked as desk's, not the person's.
 put('dkr', { port: 3910, beat: 1, supervised: true, tickets: {
   'D-1': draftPr(81, passed, { call: 'person', why: 'its review verdict at abc123456 is not clean (gaps=1)', action: 'settle the findings or gaps on #81' }),

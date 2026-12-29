@@ -22,6 +22,7 @@
 //   draftSkipped(check, readyAt)  a required check skipped in a run from before the PR was marked ready
 //   readReadyAt(repo, n)     when PR n was last marked ready (ISO), or null; throws when unread
 //   runsOnReady(check, workflows)  whether marking a PR ready starts a run reporting that check
+//   draftSkips(names, workflows)  those of the named checks whose jobs the workflows skip on a draft PR
 //     checks: normalised { name, status: 'queued'|'in_progress'|'completed', conclusion, runId }
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
 //   autoMergeHold({ required, extra }) -> why auto-merge is never armed, naming the §4 Merge extra checks
@@ -162,7 +163,7 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { parseWorkflow, branchEvents, checkNameOf, checkIsJob } from './desk-ci.mjs';
+import { parseWorkflow, branchEvents, checkNameOf, checkIsJob, textOf, tokens } from './desk-ci.mjs';
 import { ASK_TERMS } from './decisions.mjs';
 import { cutText } from './cut-text.mjs';
 import { openCache } from './read-cache.mjs';
@@ -334,6 +335,8 @@ export function skippedOnly(allChecks) {
   return checks.some((c) => c.conclusion === 'skipped') && checks.every(requiredPasses);
 }
 export const SKIPPED_ON_DRAFT = 'CI does not run on a draft, so its checks were skipped';
+// What a draft marked ready over checks skipped on it is recorded with (undraft.mjs undraftCall).
+export const READY_STARTS_CI = `${SKIPPED_ON_DRAFT}; the merge waits on the runs marking it ready starts`;
 
 // ---- Workflow triggers -------------------------------------------------------------------------
 // A required check that never reported may be one its workflow never runs on the PR's base: a workflow
@@ -400,6 +403,27 @@ export function runsOnReady(c, workflows) {
   if (!own.length) return !!c.runId;
   return own.some((w) => !w.on || w.on.events.some((e) => e.unread
     || ((e.event === 'pull_request' || e.event === 'pull_request_target') && (e.types ?? []).includes('ready_for_review'))));
+}
+
+// The checks of `names` that the workflows skip on a draft PR: every job reporting one has an `if:` that
+// wants the PR out of draft, or needs a job that has (GitHub skips a job whose need was skipped, unless
+// its `if:` calls a status function). None for a check no workflow read reports, or where one does not read.
+const NOT_DRAFT = /!\s*\(?\s*github\.event\.pull_request\.draft\b|\bgithub\.event\.pull_request\.draft\s*(?:!=\s*true|==\s*false)\b/;
+const RUNS_PAST_SKIP = /\b(?:always|cancelled|failure)\s*\(/;
+export function draftSkips(names, workflows) {
+  let read;
+  try { read = (workflows ?? []).map((w) => parseWorkflow(String(w.text ?? '')).jobs); } catch { return []; }
+  const skips = (job, jobs, seen = new Set()) => {
+    if (seen.has(job.id)) return false;
+    seen.add(job.id);
+    const cond = textOf(job.keys.if);
+    if (NOT_DRAFT.test(cond)) return true;
+    return !RUNS_PAST_SKIP.test(cond) && tokens(textOf(job.keys.needs)).some((id) => jobs.some((j) => j.id === id && skips(j, jobs, seen)));
+  };
+  return (names ?? []).filter((n) => {
+    const own = read.flatMap((jobs) => jobs.filter((job) => checkIsJob(n, checkNameOf(job))).map((job) => skips(job, jobs)));
+    return own.length > 0 && own.every(Boolean);
+  });
 }
 
 // A pull_request run takes its workflow from the merge of head into base, so a check the head's copy
