@@ -191,7 +191,7 @@ const meanOf = (rows, k) => (rows.every((c) => num(Number(c[k])) && c[k] !== nul
 
 // What is known of each of `cases` under `pick`: its own result, or the mean of those that ran on the pick, `least` of
 // them at the fewest.  -> [{ basis: 'observed' | 'estimated' | <why it is missing>, accepted, first_time, elapsed_ms, usd }]
-function outcomes(cases, pick, least) {
+export function outcomes(cases, pick, least) {
   const cells = new Map();
   const cell = (route) => {
     if (!cells.has(route)) {
@@ -211,14 +211,15 @@ const found = (o) => ['observed', 'estimated'].includes(o.basis);
 // Each measure of a list of outcomes, null where any part of it is unknown.
 const total = (os, k) => (os.length && os.every((o) => num(o[k])) ? sum(os.map((o) => o[k])) : null);
 const ratio = (a, b) => (a === null || !b ? null : a / b);
+export const heads_per_hour = (os) => ratio(total(os, 'accepted'), (total(os, 'elapsed_ms') ?? 0) / HOUR_MS);
 const METRICS = Object.freeze({
-  heads_per_hour: (os) => ratio(total(os, 'accepted'), (total(os, 'elapsed_ms') ?? 0) / HOUR_MS),
+  heads_per_hour,
   heads_per_gbp: (os, fx) => ratio(total(os, 'accepted'), (total(os, 'usd') ?? 0) * fx),
   quality: (os) => ratio(total(os, 'first_time'), os.length),
 });
 
 // The middle 95% of `values`, or null with none, or where too many draws left a pick with nothing to go by.
-function middle(values) {
+export function middle(values) {
   const v = values.filter((x) => x !== null);
   return v.length < 0.95 * values.length ? null : middle95(v);
 }
