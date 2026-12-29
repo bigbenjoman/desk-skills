@@ -1,92 +1,20 @@
 // The output texts and field names a merged PR's hidden tests compare and its ticket does not give, read
 // from the test source with no model, for the task's prompt (bench.mjs promptFor).
 //
-// Only the checks the PR added or changed are read: calls to a check helper (bench-checks.mjs), and, in
-// other test runners' files, `expect(…)` and `assert…` statements. In a check these count:
-//   texts     a string it wants (the last argument), one passed to a comparison (`includes`, `=== '…'`,
-//             `grep -F`), and a constant of the same file it names there
+// Only the checks the PR added or changed are read: calls to a check helper (bench-checks.mjs) or to a
+// function of the same file that calls one, and, in other test runners' files, `expect(…)` and `assert…`
+// statements. A check is followed into what the same file defines for it: its constants, its functions
+// and the rows of a table a loop takes it through. In them these count:
+//   texts     a string it wants (the last argument), and one passed to a comparison (`includes`,
+//             `=== '…'`, `grep -F`), directly or through a function's parameter
 //   patterns  a regular expression it tests with, or greps for
 //   names     a property it reads, an object key it wants, a jq path, a snake_case word in a shell check
+// Of a check the PR left alone, only what stands on a line the PR changed counts: a row added to its table.
 // It would rather list one too many than miss one: a name may be the test's own. A part of a text that is
 // put in when the test runs is written `…`.
 import { extname } from 'node:path';
 import { changedAt, changedCalls, helpersIn } from './bench-checks.mjs';
-
-const ESCAPES = { n: '\n', t: '\t', r: '\r', 0: '\0' };
-const unescape = (s) => s.replace(/\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([^]))/g,
-  (_, a, b, c, d) => (d === undefined ? String.fromCodePoint(parseInt(a ?? b ?? c, 16)) : ESCAPES[d] ?? d));
-
-// JavaScript (near enough Python) source from `at`, a bracket, to the one that closes it.
-// -> { toks: [{ k: 'str' | 're' | 'id' | 'p', v, arg, depth }], end, closed }, `arg` counting the
-// outermost commas. A template's text comes first, then each interpolation as a bracketed group.
-function tokensOf(src, at, { arg = 0, depth = 0, hash = false } = {}) {
-  const toks = [];
-  const push = (k, v) => toks.push({ k, v, arg, depth });
-  const outer = depth + 1;
-  let i = at;
-  while (i < src.length) {
-    const ch = src[i];
-    if (/\s/.test(ch)) { i++; continue; }
-    if (src.startsWith('//', i) || (hash && ch === '#')) { while (i < src.length && src[i] !== '\n') i++; continue; }
-    if (src.startsWith('/*', i)) { const e = src.indexOf('*/', i + 2); i = e < 0 ? src.length : e + 2; continue; }
-    if (ch === "'" || ch === '"') {
-      let e = i + 1;
-      while (e < src.length && src[e] !== ch) e += src[e] === '\\' ? 2 : 1;
-      push('str', unescape(src.slice(i + 1, e)));
-      i = e + 1;
-      continue;
-    }
-    if (ch === '`') {
-      const parts = [''], inner = [];
-      i++;
-      while (i < src.length && src[i] !== '`') {
-        if (src[i] === '\\') { parts[parts.length - 1] += src.slice(i, i + 2); i += 2; continue; } // cut-ok: the rest is added next
-        if (src.startsWith('${', i)) {
-          const r = tokensOf(src, i + 1, { arg, depth, hash });
-          inner.push(...r.toks);
-          parts.push('');
-          i = r.end;
-          continue;
-        }
-        parts[parts.length - 1] += src[i++];
-      }
-      i++;
-      push('str', parts.map(unescape).join('…'));
-      toks.push(...inner);
-      continue;
-    }
-    // An outermost comma leaves no token, and what follows one starts an expression.
-    const last = toks.at(-1)?.arg === arg ? toks.at(-1) : null;
-    if (ch === '/' && (!last || (last.k === 'p' && !/^[)\]]$/.test(last.v)) || (last.k === 'id' && last.v === 'return'))) {
-      let e = i + 1, set = false;
-      while (e < src.length && src[e] !== '\n' && (set || src[e] !== '/')) {
-        if (src[e] === '\\') e++;
-        else if (src[e] === '[') set = true;
-        else if (src[e] === ']') set = false;
-        e++;
-      }
-      push('re', src.slice(i + 1, e));
-      i = e + 1;
-      while (/[a-z]/.test(src[i] ?? '')) i++;
-      continue;
-    }
-    const id = /^[\p{L}_$][\p{L}\p{N}_$]*/u.exec(src.slice(i, i + 200)); // cut-ok: only matched
-    if (id) { push('id', id[0]); i += id[0].length; continue; }
-    if (/[([{]/.test(ch)) { depth++; push('p', ch); i++; continue; }
-    if (/[)\]}]/.test(ch)) {
-      push('p', ch);
-      depth--;
-      i++;
-      if (depth < outer) return { toks, end: i, closed: true };
-      continue;
-    }
-    if (ch === ',' && depth === outer) { arg++; i++; continue; }
-    const op = /^(?:[=!]==?|\?\.|=>|&&|\|\||\?\?)/.exec(src.slice(i, i + 3)); // cut-ok: only matched
-    push('p', op ? op[0] : ch);
-    i += op ? op[0].length : 1;
-  }
-  return { toks, end: i, closed: false };
-}
+import { lexSource } from './bench-lex.mjs';
 
 // The calls whose string or pattern argument is what the output is compared with: string methods, and
 // the page queries of testing-library.
@@ -94,79 +22,278 @@ const COMPARES = /^(?:includes|startsWith|endsWith|indexOf|lastIndexOf|match|mat
 const EQUALS = /^[=!]==?$/;
 // Properties of the language and of a finished process: no field of anybody's output.
 const BUILT_IN = new Set(['length', 'stdout', 'stderr', 'env', 'argv', 'meta', 'prototype', 'constructor']);
-
-const isP = (tok, v) => tok?.k === 'p' && (v instanceof RegExp ? v.test(tok.v) : tok.v === v);
-// The index of the bracket closing the one at `i`.
-const closeOf = (toks, i) => { const n = toks.findIndex((x, j) => j > i && x.k === 'p' && /[)\]}]/.test(x.v) && x.depth === toks[i].depth); return n < 0 ? toks.length : n; };
-// The index of the bracket the token at `i` sits directly in, -1 for none.
-function openOf(toks, i) {
-  let open = i - 1;
-  while (open >= 0 && !(isP(toks[open], /^[([{]$/) && toks[open].depth === toks[i].depth)) open--;
-  return open;
-}
-// Whether the token at `i`, with a colon after it, is an object literal's key.
-const isKey = (toks, i) => isP(toks[openOf(toks, i)], '{') && isP(toks[i - 1], /^[{,]$/);
-// Whether the token at `i` sits directly in an array literal whose items a callback goes through.
-function inCheckedList(toks, i) {
-  const open = openOf(toks, i);
-  if (!isP(toks[open], '[')) return false;
-  const close = closeOf(toks, open);
-  return isP(toks[close + 1], '.') && /^(?:every|some|filter|find|map|forEach)$/.test(toks[close + 2]?.v ?? '');
-}
-
 const META = /[.*+?^${}()|[\]]/;
+
 // A regular expression with nothing special in it is a plain text: that text, else null.
 function plainOf(source) {
   const bare = source.replace(/\\[^\w]/g, '');
   return META.test(bare) || /\\\w/.test(source) ? null : source.replace(/\\(.)/g, '$1');
 }
+const patternItem = (source, line) => { const plain = plainOf(source); return plain === null ? { kind: 'pattern', v: source, line } : { kind: 'text', v: plain, line }; };
+// A quoted key: a name, or a text where it is a sentence.
+const keyItem = (v, line) => ({ kind: /\s/.test(v) ? 'text' : 'name', v, line });
 
-function collector() {
-  const texts = new Set(), patterns = new Set(), names = new Set();
-  return {
-    texts, patterns, names,
-    text: (v) => texts.add(v),
-    pattern(source) { const plain = plainOf(source); if (plain === null) patterns.add(source); else texts.add(plain); },
-    name: (v) => names.add(v),
-  };
-}
+// Reads one JavaScript (near enough Python) file's checks. `read(i)` below gives what the call or range at
+// token `i` compares, as [{ kind: 'text' | 'pattern' | 'name', v, line }].
+function sourceReader(source, helpers, python) {
+  const T = lexSource(source, python);
+  const isP = (i, v) => T[i]?.k === 'p' && (v instanceof RegExp ? v.test(T[i].v) : T[i].v === v);
+  const isId = (i, v) => T[i]?.k === 'id' && (v === undefined || (v instanceof RegExp ? v.test(T[i].v) : T[i].v === v));
+  const isOpen = (i) => T[i]?.close !== undefined;
+  const inside = (i, from, to) => i >= from && i < to;
 
-// The string or pattern a constant of this file is declared as, on the declaration's own statement.
-function constant(source, name, out) {
-  const m = new RegExp(`(?:^|[\\s;])(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\s*=\\s*(?=['"\`/[])`).exec(source);
-  if (!m) return;
-  const from = m.index + m[0].length;
-  const { toks } = tokensOf(`(${source.slice(from, from + 4000).split(/;\s*(?:\n|$)|\n(?=\S)/)[0]})`, 0); // cut-ok: one statement of source
-  if (isP(toks[1], '[') && toks.some((x) => x.k === 'id')) return;
-  for (const tok of toks) { if (tok.k === 'str') out.text(tok.v); else if (tok.k === 're') out.pattern(tok.v); }
-}
+  // The end of the expression at `i`: a comma, a semicolon, its bracket's end, or a line that starts another,
+  // which is one with no operator before the line break or after it.
+  const joins = (i) => (T[i].k === 'p' && !isP(i, /^[)\]}]$/)) || isId(i, /^(?:and|or|in|not|instanceof)$/);
+  function exprEnd(i) {
+    let j = i;
+    while (j < T.length) {
+      if (isP(j, /^[,;)\]}]$/)) return j;
+      if (j > i && T[j].line > T[j - 1].line && !joins(j - 1) && !(joins(j) && (T[j].part || !isP(j, /^[{[(]$/)))) return j;
+      j = isOpen(j) ? T[j].close + 1 : j + 1;
+    }
+    return j;
+  }
+  // The ranges between the commas of the bracket at `open`, empty ones left out.
+  function parts(open) {
+    const out = [];
+    let from = open + 1;
+    for (let j = open + 1; j <= T[open].close; j = isOpen(j) ? T[j].close + 1 : j + 1) {
+      if (j < T[open].close && !isP(j, ',')) continue;
+      if (j > from) out.push([from, j]);
+      from = j + 1;
+    }
+    return out;
+  }
+  // An object literal's [key token, its value's range].
+  const entries = (open) => parts(open).map(([a, b]) => (isP(a + 1, ':') ? [T[a], [a + 2, b]] : [T[a], [a, b]]));
 
-// One check's arguments. `wants(arg)` says which argument holds what is wanted, whole.
-function readTokens(toks, wants, source, out) {
-  const before = out.texts.size + out.patterns.size;
-  toks.forEach((tok, i) => {
-    const prev = toks[i - 1], next = toks[i + 1];
-    const compared = (isP(prev, '(') && COMPARES.test(toks[i - 2]?.v ?? '')) || EQUALS.test(prev?.k === 'p' ? prev.v : '') || EQUALS.test(next?.k === 'p' ? next.v : '');
-    const key = tok.k === 'str' && isP(prev, '[') && isP(next, ']') && (toks[i - 2]?.k === 'id' || isP(toks[i - 2], /^[)\]]$/));
-    if (tok.k === 'str') {
-      if (key && !/\s/.test(tok.v)) out.name(tok.v);
-      else if (key) out.text(tok.v);
-      else if (wants(tok.arg) || compared || inCheckedList(toks, i)) out.text(tok.v);
-    } else if (tok.k === 're') {
-      if (wants(tok.arg) || compared || inCheckedList(toks, i) || (isP(next, '.') && /^(?:test|exec)$/.test(toks[i + 2]?.v ?? ''))) out.pattern(tok.v);
-    } else if (tok.k === 'id') {
-      const property = isP(prev, '.') || isP(prev, '?.');
-      const called = isP(next, '(') || (isP(next, '?.') && isP(toks[i + 2], '('));
-      if (property) {
-        if (!called && !BUILT_IN.has(tok.v) && !/^[A-Z][A-Z0-9_]*$/.test(tok.v)) out.name(tok.v);
-      } else if (wants(tok.arg) && isP(next, ':') && isKey(toks, i)) out.name(tok.v);
-      else if (!called && (wants(tok.arg) || compared)) constant(source, tok.v, out);
+  // What each name stands for: { from, to } where it holds, and one of value (a range), fn ({ params, body })
+  // or row ({ table, pick }), a name a loop binds to a part of each row. A bare { from, to } is a parameter.
+  const decls = new Map();
+  const declare = (name, d) => decls.set(name, [...(decls.get(name) ?? []), d]);
+  const block = (i) => (T[i]?.up >= 0 ? [T[i].up, T[T[i].up].close] : [-1, T.length]);
+  // The names a pattern binds: [{ name, pick }], `pick` an index, a key or null for the whole.
+  function binds(i) {
+    if (isId(i)) return [{ name: T[i].v, pick: null }];
+    if (isP(i, '[')) return parts(i).filter(([a]) => isId(a)).map(([a]) => ({ name: T[a].v, pick: parts(i).findIndex(([b]) => b === a) }));
+    if (isP(i, '{')) return parts(i).filter(([a]) => isId(a)).map(([a, b]) => ({ name: isP(a + 1, ':') && isId(a + 2) && a + 2 < b ? T[a + 2].v : T[a].v, pick: T[a].v }));
+    return [];
+  }
+  // A function's parameters, from its bracket or its one bare name: [{ name, arg, pick }].
+  const paramsAt = (i) => (isId(i) ? [{ name: T[i].v, arg: 0, pick: null }] : parts(i).flatMap(([a], arg) => binds(isP(a, '...') ? a + 1 : a).map((b) => ({ ...b, arg }))));
+  // The function whose parameters are at `i` and whose body starts at `body`.
+  function fnAt(i, body) {
+    const range = isP(body, '{') ? [body, T[body].close] : [body, exprEnd(body)];
+    const params = paramsAt(i);
+    for (const p of params) declare(p.name, { from: i, to: range[1] });
+    return { params, body: range };
+  }
+  const fns = new Map(); // a function expression's first token -> its fn
+  T.forEach((tok, i) => {
+    if (isP(i, '=>')) {
+      const first = isP(i - 1, ')') ? T[i - 1].open : i - 1;
+      fns.set(first, fnAt(first, i + 1));
+    } else if (isId(i, 'function') || (python && isId(i, 'def'))) {
+      const named = isId(i + 1), open = named ? i + 2 : i + 1;
+      if (!isOpen(open)) return;
+      const fn = fnAt(open, T[open].close + (python ? 2 : 1));
+      if (named) { const [from, to] = block(i); declare(T[i + 1].v, { from, to, fn, at: i }); } else fns.set(i, fn);
     }
   });
-  // A check whose own helper does the comparing: the sentences it hands that helper.
-  if (out.texts.size + out.patterns.size === before) {
-    for (const tok of toks) if (tok.k === 'str' && /\p{L}\s+\S*\p{L}/u.test(tok.v)) out.text(tok.v);
+  T.forEach((tok, i) => {
+    if (isId(i) && /^(?:const|let|var)$/.test(tok.v) && isId(i + 1) && isP(i + 2, '=')) {
+      const fn = fns.get(isId(i + 3, 'async') ? i + 4 : i + 3);
+      const [from, to] = block(i);
+      declare(T[i + 1].v, { from, to, at: i, ...(fn ? { fn } : { value: [i + 3, exprEnd(i + 3)] }) });
+    } else if (python && isId(i) && isP(i + 1, '=') && T[i - 1]?.line !== tok.line) {
+      const [from, to] = block(i);
+      declare(tok.v, { from, to, at: i, value: [i + 2, exprEnd(i + 2)] });
+    } else if (isId(i, 'for') && isP(i + 1, '(') && isId(i + 2)) {
+      const target = i + 3, of = isOpen(target) ? T[target].close + 1 : target + 1;
+      if (!isId(of, 'of')) return;
+      const end = T[i + 1].close, body = isP(end + 1, '{') ? T[end + 1].close : exprEnd(end + 1);
+      for (const { name, pick } of binds(target)) declare(name, { from: i, to: body, at: i, row: { table: [of + 1, end], pick } });
+    }
+  });
+  // What the name at `i` stands for there: the innermost place it is declared, the last one before it.
+  for (const list of decls.values()) list.sort((a, b) => a.from - b.from || (a.at ?? a.from) - (b.at ?? b.from));
+  function resolve(i) {
+    const list = decls.get(T[i].v) ?? [];
+    let best = null;
+    for (let n = list.length - 1; n >= 0; n--) {
+      const d = list[n];
+      if (best && d.from < best.from) break;
+      if (inside(i, d.from, d.to) && (!best || best.at > i)) best = d;
+    }
+    return best;
   }
+
+  // A helper this file defines prints FAIL itself; one of another file is taken by its name.
+  const printsFail = (fn) => (fn.fail ??= T.slice(...fn.body).some((x) => x.k === 'str' && /FAIL/.test(x.v)));
+  const isHelper = (i) => {
+    if (!isId(i) || !helpers.has(T[i].v) || !isP(i + 1, '(') || isP(i - 1, '.') || isId(i - 1, 'function')) return false;
+    const d = resolve(i);
+    return !d || (d.fn ? printsFail(d.fn) : false);
+  };
+  // The function of this file the call at `i` runs.
+  const calledFn = (i) => (isId(i) && isP(i + 1, '(') && !isP(i - 1, '.') ? resolve(i)?.fn ?? null : null);
+  // Whether the token at `i` is itself compared: an argument of a comparison, or beside an equals sign.
+  const compared = (i) => (isP(i - 1, '(') && COMPARES.test(T[i - 2]?.v ?? '')) || isP(i - 1, EQUALS) || isP((T[i].close ?? i) + 1, EQUALS)
+    || (isP(i + 1, '.') && /^(?:test|exec)$/.test(T[i + 2]?.v ?? ''));
+  // Whether it sits directly in an array literal whose items a callback goes through.
+  const inCheckedList = (i) => isP(T[i].up, '[') && isP(T[T[i].up].close + 1, '.') && /^(?:every|some|filter|find|map|forEach)$/.test(T[T[T[i].up].close + 2]?.v ?? '');
+
+  // Which of a function's parameters it compares with something, by { arg, pick }.
+  const wantedParams = new Map();
+  function paramsWanted(fn) {
+    if (wantedParams.has(fn)) return wantedParams.get(fn);
+    const out = [];
+    wantedParams.set(fn, out);
+    const hit = (from, to, all) => {
+      for (let i = from; i < to; i++) {
+        const p = isId(i) && !isP(i - 1, '.') && !(isP(i + 1, ':') && isP(T[i].up, '{')) ? fn.params.find((x) => x.name === T[i].v) : null;
+        if (p && !out.includes(p) && (all || compared(i)) && !resolve(i)?.value) out.push(p);
+      }
+    };
+    hit(...fn.body, false);
+    for (let i = fn.body[0]; i < fn.body[1]; i++) {
+      if (!isP(i + 1, '(')) continue;
+      const args = parts(i + 1);
+      if (isHelper(i)) { if (args.length > 2) hit(...args.at(-1), true); } else if (calledFn(i)) for (const p of paramsWanted(calledFn(i))) if (args[p.arg]) hit(...args[p.arg], true);
+    }
+    return out;
+  }
+
+  const memo = new Map();
+  // What the tokens of a range compare. `want`: the range is itself what is wanted, so its strings count.
+  // `own`: it stands in the check, where a call's strings count too.
+  function read([from, to], want, own = true) {
+    const key = `${from} ${to} ${want} ${own}`;
+    if (memo.has(key)) return memo.get(key);
+    const out = [];
+    memo.set(key, out);
+    const put = (items) => { for (const x of items) out.push(x); };
+    for (let i = from; i < to; i++) {
+      const tok = T[i], { line } = tok;
+      const quotedKey = tok.k === 'str' && ((isP(i - 1, '[') && isP(i + 1, ']') && (T[i - 2]?.k === 'id' || isP(i - 2, /^[)\]]$/))) || (isP(i + 1, ':') && isP(tok.up, '{') && isP(i - 1, /^[{,]$/) && want));
+      const counts = want || compared(i);
+      if (quotedKey) put([keyItem(tok.v, line)]);
+      else if (tok.k === 'str' && isId(i + 1, 'in')) put([keyItem(tok.v, line)]);
+      else if (tok.k === 'str' && /^(?:hasOwn|hasOwnProperty|toHaveProperty)$/.test(T[tok.up - 1]?.v ?? '')) put([keyItem(tok.v, line)]);
+      else if (tok.k === 'str' && (counts || inCheckedList(i))) put([{ kind: 'text', v: tok.v, line }]);
+      else if (tok.k === 're' && (counts || inCheckedList(i))) put([patternItem(tok.v, line)]);
+      else if (isHelper(i) && parts(i + 1).length > 1) { put(readHelper(i)); i = T[i + 1].close; }
+      else if (isP(i, /^[[{]$/) && !want && (isP(i - 1, EQUALS) || isP(tok.close + 1, EQUALS))) { put(read([i + 1, tok.close], true, own)); i = tok.close; }
+      else if (tok.k === 'id') {
+        const called = isP(i + 1, '(') || (isP(i + 1, '?.') && isP(i + 2, '('));
+        if (isP(i - 1, /^\??\.$/)) {
+          if (!called && !BUILT_IN.has(tok.v) && !/^[A-Z][A-Z0-9_]*$/.test(tok.v)) put([{ kind: 'name', v: tok.v, line }]);
+        } else if (isP(i + 1, ':') && isP(tok.up, '{') && isP(i - 1, /^[{,]$/)) {
+          if (want) put([{ kind: 'name', v: tok.v, line }]);
+        } else {
+          put(follow(i, counts, called));
+          // Strings handed to a call are not what a followed constant holds, but for one that only joins them.
+          if (called && want && !own && !/^(?:String|Array)$/.test(tok.v) && isOpen(i + 1)) { put(read([i + 2, T[i + 1].close], false, own)); i = T[i + 1].close; }
+        }
+      }
+    }
+    return out;
+  }
+  // What the name at `i` stands for, read as the check uses it.
+  function follow(i, counts, called) {
+    const d = resolve(i);
+    if (!d) return [];
+    if (d.row) return counts ? rowsOf(d.row) : [];
+    if (d.value) return inside(i, ...d.value) ? [] : read(d.value, counts, false);
+    if (!d.fn || inside(i, ...d.fn.body)) return [];
+    const body = read(d.fn.body, false, false);
+    if (!called || !isP(i + 1, '(')) return body;
+    const args = parts(i + 1);
+    return [...body, ...paramsWanted(d.fn).flatMap((p) => (args[p.arg] ? pickOf(args[p.arg], p.pick) : []))];
+  }
+  // One part of a value: all of it, a list's item or an object's field.
+  function pickOf([a, b], pick) {
+    if (pick === null) return read([a, b], true);
+    const list = typeof pick === 'number';
+    if (!isP(a, list ? '[' : '{')) return [];
+    const range = list ? parts(a)[pick] : entries(a).find(([k]) => k.v === pick)?.[1];
+    return range ? read(range, true) : [];
+  }
+  function rowsOf({ table: [a, b], pick }) {
+    let open = a;
+    if (isId(a) && b === a + 1) { const d = resolve(a); if (!d?.value) return []; [open] = d.value; }
+    // Object.entries({ … }) goes through [key, value] pairs.
+    if (isId(open, 'Object') && isId(open + 2, 'entries') && isP(open + 4, '{')) {
+      return entries(open + 4).flatMap(([k, v]) => (pick === 0 ? [{ kind: 'text', v: k.v, line: k.line }] : read(v, true)));
+    }
+    return isP(open, '[') ? parts(open).flatMap((row) => pickOf(row, pick)) : [];
+  }
+  // A check helper's call: its name, what was got, then, with three arguments or more, what is wanted.
+  function readHelper(i) {
+    const args = parts(i + 1).slice(1);
+    return args.flatMap((arg, n) => read(arg, n > 0 && n === args.length - 1));
+  }
+
+  // A function of this file that hands its first parameter to a check helper as the check's name.
+  const wrappers = new Set();
+  for (let size = -1; size !== wrappers.size;) {
+    size = wrappers.size;
+    for (const { fn } of [...decls.values()].flat()) {
+      if (!fn?.params.length || wrappers.has(fn)) continue;
+      for (let i = fn.body[0]; i < fn.body[1]; i++) {
+        if (!isHelper(i) && !wrappers.has(calledFn(i))) continue;
+        const name = parts(i + 1)[0];
+        if (name && T.slice(...name).some((x) => x.k === 'id' && x.v === fn.params[0].name)) { wrappers.add(fn); break; }
+      }
+    }
+  }
+
+  return {
+    // Every check: { from, to } its lines, and `items()` what it compares.
+    checks() {
+      const out = [];
+      T.forEach((tok, i) => {
+        const wrapped = !isHelper(i) && wrappers.has(calledFn(i));
+        if (!wrapped && !isHelper(i)) return;
+        const args = parts(i + 1);
+        if (!args.length) return;
+        out.push({ from: tok.line, to: T[T[i + 1].close]?.line ?? tok.line, items() {
+          const items = wrapped ? [...follow(i, false, true), ...args.slice(1).flatMap((a) => read(a, false))] : readHelper(i);
+          if (items.some((x) => x.kind !== 'name')) return items;
+          // A check whose own helper, from another file, does the comparing: the sentences it hands that helper.
+          return [...items, ...T.slice(args[0][1], T[i + 1].close).filter((x) => x.k === 'str' && /\p{L}\s+\S*\p{L}/u.test(x.v)).map((x) => ({ kind: 'text', v: x.v, line: x.line }))];
+        } });
+      });
+      return out;
+    },
+    // Every `expect(…)` and `assert…` statement, the same way.
+    statements() {
+      const out = [];
+      T.forEach((tok, i) => {
+        if (!isId(i) || !/^(?:expect$|assert)/.test(tok.v) || isId(i - 1, 'import') || isId(i - 1, 'def') || (isP(i - 1, '.') && !/^(?:self|t)$/.test(T[i - 2]?.v ?? ''))) return;
+        // Python's own assert is a statement, brackets or not.
+        if (python && tok.v === 'assert') {
+          const range = [i + 1, exprEnd(i + 1)];
+          out.push({ from: tok.line, to: T[range[1] - 1]?.line ?? tok.line, items: () => read(range, false) });
+          return;
+        }
+        let open = i + 1;
+        while (tok.v !== 'expect' && isP(open, '.') && isId(open + 1)) open += 2;
+        if (!isP(open, '(')) return;
+        const args = parts(open), chain = [];
+        let end = T[open].close;
+        while (tok.v === 'expect' && isP(end + 1, '.') && isId(end + 2)) {
+          end += 2;
+          if (!isP(end + 1, '(')) continue;
+          chain.push([end, T[end + 1].close]);
+          end = T[end + 1].close;
+        }
+        out.push({ from: tok.line, to: T[end]?.line ?? tok.line, items: () => [...args.flatMap((a) => read(a, args.length > 1)), ...chain.flatMap(([a, b]) => read([a, a + 2], false).concat(read([a + 2, b], !/^toHaveProperty$/.test(T[a].v))))] });
+      });
+      return out;
+    },
+  };
 }
 
 // The words of the shell command at the start of `src`, up to where it ends. -> [raw word]
@@ -207,92 +334,168 @@ const EQUAL = new RegExp(String.raw`\s(?:==?|!=)\s+${WORD}|(?:==|!=|=~)\s*${WORD
 const GLOBBED = /\*("(?:\\.|[^"\\])*"|'[^']*')\*/g;
 const JQ_PATH = /(?<![\w/$}*.~-])\.[A-Za-z_]\w*(?:(?:\[[^\]]*\])?\.[A-Za-z_]\w*)*(?![\w/])/g;
 const SNAKE = /(?<![\w$./{-])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![\w/(.-])/g;
+const SHELL_FN = /^[ \t]*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)\s*\{/gm;
 
-// One shell check: `words` after its name, or, with none, the line it stands on.
-function readShell(words, line, source, out) {
-  const wanted = words.length > 1 ? words.at(-1) : null;
-  if (wanted) out.text(shellText(wanted));
-  const code = words.length ? (wanted ? words.slice(0, -1) : words).map(unquoted).join(' ') : line;
-  for (const [, flags, word] of code.matchAll(GREP)) {
-    const text = shellText(word);
-    if (/\s-\w*F|--fixed-strings/.test(flags)) out.text(text);
-    else if (/\\[|(+?]/.test(text)) out.patterns.add(text); // special to a basic grep, plain to egrep
-    else out.pattern(text);
+// Reads one shell file's checks: { from, to } each one's lines and `items()` what it compares.
+function shellChecks(source, defs) {
+  const lines = source.split('\n');
+  const lineAt = (at) => source.slice(0, at).split('\n').length; // cut-ok: only counted
+  // The file's own functions, each with its body and the line that starts on.
+  const fns = new Map();
+  for (const m of source.matchAll(SHELL_FN)) {
+    const from = m.index + m[0].length;
+    fns.set(m[1], { body: source.slice(from, shellClose(source, from)), line: lineAt(from) }); // cut-ok: a function's own body
   }
-  for (const [, a, b] of code.matchAll(EQUAL)) out.text(shellText(a ?? b));
-  for (const [, word] of code.matchAll(GLOBBED)) out.text(shellText(word));
-  for (const [path] of code.matchAll(JQ_PATH)) for (const [n] of path.replace(/\[[^\]]*\]/g, '').matchAll(/\w+/g)) out.name(n);
-  // Not the file's own functions and variables.
-  for (const [n] of code.matchAll(SNAKE)) if (!new RegExp(`(?:^|;)\\s*(?:(?:function|local|export)\\s+)?${n}(?:\\s*\\(\\)|=)`, 'm').test(source)) out.name(n);
+  const helpers = new Set(defs);
+  for (let size = -1; size !== helpers.size;) {
+    size = helpers.size;
+    for (const [name, { body }] of fns) if (new RegExp(`(?:^|[\\s;{])(?:${[...helpers].join('|') || '(?!)'})\\s+"\\$\\{?1\\}?`).test(body)) helpers.add(name);
+  }
+  const variables = new Set([...source.matchAll(/(?:^|;)\s*(?:(?:local|export)\s+)?([A-Za-z_]\w*)=/gm)].map((m) => m[1]));
+  // The values the file gives a variable:assigned a quoted text, or a `for` loop's words.
+  const values = new Map();
+  const valuesOf = (name) => { if (!values.has(name)) values.set(name, readValues(name)); return values.get(name); };
+  const readValues = (name) => [
+    ...[...source.matchAll(new RegExp(`(?:^|[\\s;])${name}=("(?:\\\\.|[^"\\\\])*"|'[^']*')`, 'g'))].map((m) => ({ raw: m[1], line: lineAt(m.index + 1) })),
+    ...[...source.matchAll(new RegExp(`(?:^|[\\s;])for\\s+${name}\\s+in\\s([^]*?)(?:;|\\n)\\s*do\\b`, 'g'))].flatMap((m) => shellWords(m[1].replace(/\\\n/g, '  ')).map((raw) => ({ raw, line: lineAt(m.index + 1 + m[0].indexOf(raw)) }))),
+  ];
+  // What is compared at `line`, by each word: its text, or, for a variable alone, the values it is given.
+  const compare = (raw, line, item) => {
+    const alone = /^"?\$\{?([A-Za-z_]\w*)\}?"?$/.exec(raw);
+    return alone ? valuesOf(alone[1]).map((v) => item(shellText(v.raw), v.line)) : [item(shellText(raw), line)];
+  };
+  const text = (v, line) => ({ kind: 'text', v, line });
+  // The comparisons in shell code whose first line is `line`, and in the functions of the file it calls.
+  function readCode(code, line, seen = new Set()) {
+    const out = [];
+    const at = (m) => line + code.slice(0, m.index).split('\n').length - 1; // cut-ok: only counted
+    for (const m of code.matchAll(GREP)) {
+      const item = /\s-\w*F|--fixed-strings/.test(m[1]) ? text
+        : (v, l) => (/\\[|(+?]/.test(v) ? { kind: 'pattern', v, line: l } : patternItem(v, l)); // special to a basic grep, plain to egrep
+      out.push(...compare(m[2], at(m), item));
+    }
+    for (const m of code.matchAll(EQUAL)) if (!/^[[{]./.test(m[1] ?? m[2])) out.push(...compare(m[1] ?? m[2], at(m), text));
+    // A list or object a jq filter compares with: its texts, and its keys.
+    for (const m of code.matchAll(/[=!]=\s*(?=[[{])/g)) {
+      const from = m.index + m[0].length, wanted = code.slice(from, literalEnd(code, from)); // cut-ok: the literal alone
+      for (const [, v, key] of wanted.matchAll(/\\?"([^"\\]*)\\?"(\s*:)?/g)) out.push(key ? keyItem(v, at(m)) : text(v, at(m)));
+      for (const [, v] of wanted.replace(/\\?"[^"\\]*\\?"/g, '""').matchAll(/([A-Za-z_]\w*)\s*:/g)) out.push({ kind: 'name', v, line: at(m) });
+    }
+    for (const m of code.matchAll(GLOBBED)) out.push(...compare(m[1], at(m), text));
+    for (const m of code.matchAll(JQ_PATH)) for (const [n] of m[0].replace(/\[[^\]]*\]/g, '').matchAll(/\w+/g)) out.push({ kind: 'name', v: n, line: at(m) });
+    // Not the file's own functions and variables.
+    for (const m of code.matchAll(SNAKE)) if (!fns.has(m[0]) && !variables.has(m[0])) out.push({ kind: 'name', v: m[0], line: at(m) });
+    for (const m of code.matchAll(/(?:^|[\s;|&(!])([A-Za-z_]\w*)(?=[\s;)]|$)/gm)) {
+      const fn = fns.get(m[1]);
+      if (!fn || defs.has(m[1])) continue;
+      // A function that compares one of its arguments: the sentences it is handed.
+      if (/(?:grep|=)[^\n]*\$\{?[1-9@*]/.test(fn.body)) {
+        for (const raw of shellWords(code.slice(m.index + m[0].length))) if (/\p{L}\s+\S*\p{L}/u.test(raw)) out.push(...compare(raw, at(m), text));
+      }
+      if (!seen.has(m[1])) { seen.add(m[1]); out.push(...readCode(fn.body, fn.line, seen)); }
+    }
+    return out;
+  }
+  const call = new RegExp(`(?:^|[\\s;&|({])(${[...helpers].join('|') || '(?!)'})(?=\\s+["'$])`, 'g');
+  const out = [];
+  let last = { from: 0, to: 0 }; // the check before, whose quoted command may run over this line
+  lines.forEach((l, row) => {
+    if (/^\s*#/.test(l)) return;
+    for (const m of l.matchAll(call)) {
+      // A name inside a quoted command is a function that command calls, not a check of its own.
+      if (shellOpen([...(row < last.to ? lines.slice(last.from - 1, row) : []), l.slice(0, m.index)].join('\n'))) continue; // cut-ok: only scanned for quotes
+      const start = m.index + m[0].length;
+      const words = shellWords([l.slice(start), ...lines.slice(row + 1, row + 200)].join('\n')).slice(1);
+      let to = row, held = l.slice(start);
+      while (to + 1 < lines.length && shellOpen(held)) held += `\n${lines[++to]}`;
+      // A function of the file around a check helper, unless it runs its argument: what it compares itself,
+      // and the sentences it is handed.
+      const around = defs.has(m[1]) ? null : fns.get(m[1]);
+      last = { from: row + 1, to: to + 1 };
+      out.push({ from: row + 1, to: to + 1, items: () => {
+        if (around && !/\beval\b/.test(around.body)) {
+          return [...words.filter((raw) => /\p{L}\s+\S*\p{L}/u.test(raw)).flatMap((raw) => compare(raw, row + 1, text)), ...readCode(around.body, around.line)];
+        }
+        const wanted = words.length > 1 ? words.at(-1) : null;
+        const code = words.length ? (wanted ? words.slice(0, -1) : words).map(unquoted).join(' ') : l.slice(0, m.index); // cut-ok: ends before a helper's name
+        return [...(wanted ? compare(wanted, row + 1, text) : []), ...readCode(code, row + 1)];
+      } });
+    }
+  });
+  return out;
+}
+// Where the shell function whose body starts at `from` closes: its brace, those in quotes and comments
+// passed over. The body's first line where none does.
+function shellClose(src, from) {
+  let quote = null, depth = 0;
+  for (let i = from; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\\' && quote !== "'") i++;
+    else if (quote) { if (ch === quote) quote = null; } else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '#' && /\s/.test(src[i - 1])) { while (i + 1 < src.length && src[i + 1] !== '\n') i++; } else if (ch === '{') depth++;
+    else if (ch === '}' && --depth < 0) return i;
+  }
+  const eol = src.indexOf('\n', from);
+  return eol < 0 ? src.length : eol;
+}
+// The end of the bracketed literal that opens at `from`.
+function literalEnd(src, from) {
+  let depth = 0;
+  for (let i = from; i < src.length; i++) {
+    if (/[[{]/.test(src[i])) depth++;
+    else if (/[\]}]/.test(src[i]) && --depth === 0) return i + 1;
+  }
+  return src.length;
+}
+// Whether the shell command so far goes on to the next line: a backslash at its end, or an open quote.
+function shellOpen(src) {
+  let quote = null;
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] === '\\' && quote !== "'") { if (i === src.length - 1) return true; i++; } else if (quote) { if (src[i] === quote) quote = null; } else if (src[i] === '"' || src[i] === "'") quote = src[i];
+  }
+  return quote !== null;
 }
 
 const SHELL = (file, text) => ['.sh', '.bash', '.bats'].includes(extname(file)) || /^#!.*\b(?:ba|z)?sh\b/.test(text);
-const span = (lines, row, col = 0) => [lines[row].slice(col), ...lines.slice(row + 1, row + 200)].join('\n');
-const lineCount = (s) => s.split('\n').length - 1;
-
-// The `expect(…)` and `assert…` statements the PR added or changed in one file. -> how many were read
-function readStatements(lines, at, python, source, out) {
-  let n = 0;
-  lines.forEach((line, row) => {
-    for (const m of line.matchAll(/(?<![\w$.])(?:(?:self|t)\.)?(expect|assert\w*(?:\.\w+)*)\s*(\(|(?=\s))/g)) {
-      if (/^\s*(?:\/\/|#|\*|import\b|from\b)/.test(line)) continue;
-      // Python's own assert is a statement, brackets or not.
-      const bare = python && m[1] === 'assert';
-      if (!bare && m[2] !== '(') continue;
-      const from = m.index + m[0].length - m[2].length;
-      const src = bare ? `(${span(lines, row, from).split(/\n(?!\s*(?:and|or|in|not|==)\b)/)[0]})` : span(lines, row, from);
-      const first = tokensOf(src, 0, { hash: python });
-      let end = first.end;
-      const chain = [];
-      while (m[1] === 'expect') {
-        const dot = /^\s*\.\s*\w+\s*/.exec(src.slice(end));
-        if (!dot) break;
-        end += dot[0].length;
-        if (src[end] === '(') { const r = tokensOf(src, end); chain.push(r.toks); end = r.end; }
-      }
-      const last = row + 1 + lineCount(src.slice(0, end));
-      if (!at.some((x) => x >= row + 1 && x <= last)) continue;
-      n++;
-      const equal = m[1] !== 'expect' && (bare || first.toks.some((x) => x.arg > 0));
-      for (const toks of chain) readTokens(toks, () => true, source, out);
-      readTokens(first.toks, () => equal, source, out);
-    }
-  });
-  return n;
-}
 
 // Something a person could get wrong: a letter outside the plain values every test compares with.
 const SAYS = (s) => /\p{L}/u.test(s.replace(/\b(?:true|false|null|undefined|NaN)\b/g, ''));
 const flat = (s) => s.replace(/\s+/g, ' ').trim();
+const WORDY = /[\p{L}\p{N}_]/u;
+
+// Whether `ticket` gives a text, in whole words: `held` is not given by "withheld".
+function givenIn(ticket, part) {
+  for (let at = ticket.indexOf(part); at >= 0; at = ticket.indexOf(part, at + 1)) {
+    const end = at + part.length;
+    if (!(WORDY.test(part[0]) && WORDY.test(ticket[at - 1] ?? '')) && !(WORDY.test(part.at(-1)) && WORDY.test(ticket[end] ?? ''))) return true;
+  }
+  return false;
+}
 
 // What the checks a PR added or changed compare, less what `ticket` already gives. `diff`, `defs` and
 // `texts` are findChecks'. -> { texts, patterns, names, why? }, why when no such check could be read
 export function comparedTexts({ diff, defs, texts }, ticket) {
-  const out = collector();
-  const calls = changedCalls({ diff, texts }, [...helpersIn(defs)]);
-  let read = calls.length;
-  for (const { file, lines, row, col, nameEnd } of calls) {
+  const found = { text: new Set(), pattern: new Set(), name: new Set() };
+  const helpers = helpersIn(defs);
+  let read = changedCalls({ diff, texts }, [...helpers]).length;
+  for (const [file, at] of changedAt(diff)) {
+    if (!Object.hasOwn(texts, file)) continue;
     const source = String(texts[file]);
-    if (lines[row][col] === '(') {
-      const { toks } = tokensOf(span(lines, row, col), 0);
-      const args = toks.slice(1, -1).filter((x) => x.arg > 0);
-      const last = Math.max(0, ...args.map((x) => x.arg));
-      readTokens(args, (arg) => last > 1 && arg === last, source, out);
-    } else if (SHELL(file, source)) {
-      readShell(shellWords(span(lines, row, nameEnd)), lines[row].slice(0, col), source, out); // cut-ok: ends before a helper's name
+    const js = SHELL(file, source) ? null : sourceReader(source, helpers, extname(file) === '.py');
+    const changed = new Set(at);
+    for (const check of js ? [...js.checks(), ...js.statements()] : shellChecks(source, helpers)) {
+      const own = at.some((n) => n >= check.from && n <= check.to);
+      const items = check.items().filter((x) => own || changed.has(x.line));
+      if (own || items.length) read++;
+      for (const { kind, v } of items) found[kind].add(v);
     }
   }
-  for (const [file, at] of changedAt(diff)) {
-    if (!Object.hasOwn(texts, file) || SHELL(file, texts[file])) continue;
-    read += readStatements(String(texts[file]).split('\n'), at, extname(file) === '.py', String(texts[file]), out);
-  }
   const given = flat(ticket);
-  const words = new Set(given.match(/[\p{L}\p{N}_$]+/gu) ?? []);
-  const unsaid = (s) => SAYS(s) && !s.split('…').map(flat).every((part) => given.includes(part));
+  const unsaid = (s) => SAYS(s) && !s.split('…').map(flat).every((part) => !part || givenIn(given, part));
   return {
-    texts: [...out.texts].filter(unsaid),
-    patterns: [...out.patterns].filter((p) => SAYS(p.replace(/\\[a-zA-Z]/g, '')) && !given.includes(p)),
-    names: [...out.names].filter((n) => SAYS(n) && !words.has(n)),
+    texts: [...found.text].filter(unsaid),
+    patterns: [...found.pattern].filter((p) => SAYS(p.replace(/\\[a-zA-Z]/g, '')) && !givenIn(given, p)),
+    names: [...found.name].filter((n) => SAYS(n) && !givenIn(given, n)),
     ...(read ? {} : { why: 'no check the PR added or changed in its hidden tests could be read for the texts it compares' }),
   };
 }
@@ -306,12 +509,14 @@ function code(text) {
 }
 
 // The prompt's section on how the work is tested: the commands the run may use, then what the hidden
-// tests compare. '' where the task records neither.
-export function testNotes({ test_commands: commands = [], compared = null }) {
+// tests compare. '' where the task records neither. A command for a directory goes through with-lock.sh,
+// the one form a Claude run's settings allow it in; `direct` is for a run that has no such script.
+export function testNotes({ test_commands: commands = [], compared = null }, { direct = false } = {}) {
   const { texts = [], patterns = [], names = [] } = compared ?? {};
   const list = (title, items) => (items.length ? [`${title}\n\n${items.map((x) => `- ${code(x)}`).join('\n')}`] : []);
+  const command = ({ dir, cmd }) => (dir === '.' ? code(cmd) : direct ? `${code(cmd)}, run from ${code(dir)}` : code(`~/.claude/desk/bin/with-lock.sh test --cwd ${dir} -- ${cmd}`));
   const parts = [
-    ...(commands.length ? [`Run tests only like this, with the test files to run after it:\n\n${commands.map((c) => `- ${code(c)}`).join('\n')}\n\nAny other form is refused, such as running a test file with \`node\` or \`bash\` yourself.`] : []),
+    ...(commands.length ? [`Run tests only like this, with the test files to run after it:\n\n${commands.map((c) => `- ${command(c)}`).join('\n')}\n\nAny other form is refused, such as running a test file with \`node\` or \`bash\` yourself.`] : []),
     ...list('The work is checked by tests you cannot see. They compare with these exact texts, which the ticket does not give. `…` stands for a part that varies, and one text may join several values:', texts),
     ...list('They look for these regular expressions, some to be present and some absent:', patterns),
     ...(names.length ? [`They read these names, mostly fields of the output or of a record, a few the tests' own: ${names.map(code).join(', ')}.`] : []),

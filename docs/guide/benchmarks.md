@@ -235,13 +235,20 @@ node ~/.claude/desk/bin/bench-build.mjs --set <tasks.json> --target <n> --repo <
 With `--target`, it adds the repo's merged PRs, newest first, until that many tasks pass their own hidden
 tests, or says it ran out of PRs and exits 1. A task already in the set is run again at its merge first,
 and one that fails now stays in the set but is not counted. A PR that GitHub, Jira or git could not be
-read for is left for the next build, and five of those in a row end this one.
+read for is left for the next build, and five of those in a row end this one. A PR whose ticket Jira does
+not have is dropped.
 
 Each task's prompt is the ticket, then how the work is tested: the test commands a run may use, with a
 line saying any other form is refused, and every text, pattern and field name the hidden tests compare
-that the ticket does not give. Those are read from the checks the PR added or changed, with no model. The
-list can hold a name that is only the test's own. A PR whose checks cannot be read gets no list, and the
-build says so.
+that the ticket does not give. Those are read from the checks the PR added or changed, with no model, and
+from the constants, functions and tables of the same file that those checks use. The list can hold a name
+that is only the test's own. A PR whose checks cannot be read gets no list, and the build says so. A
+command for one directory goes through `with-lock.sh`, except on a Codex arm, which cannot reach that
+script and is told the plain command and the directory.
+
+Every bench that builds tasks gives the test commands: a hand-written task, which records none, gets
+those of its repo's config. A task frozen before prompts said how the work is tested is refused, with the
+command that freezes it again.
 
 ```json
 {"tasks": [{"id": "names-the-ticket", "prompt": "…", "checks": [{"name": "title has the key", "matches": "DS-[0-9]+"}]}]}

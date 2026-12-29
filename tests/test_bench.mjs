@@ -465,8 +465,8 @@ const gateFile = join(dir, 'usage-calibrate', 'bench-results.jsonl');
 mkdirSync(dirname(gateFile), { recursive: true });
 writeFileSync(gateFile, '{"at":"2026-12-01T00:00:00Z","arms":[]}\n');
 const calEnv = { DESK_USAGE_DIR: dirname(gateFile) };
-// DS-2084: as bench-build.mjs freezes a task. `broken` holds a test its own merged fix fails.
-const frozenTask = (id, prompt, more = {}) => ({ ...task(id, prompt, ['tests/hidden.sh']), pr: 1, merge, test_commands: ['sh run-tests.sh'], compared: { texts: ['Done, waiting'], patterns: [], names: ['held_by'] }, ...more });
+// As bench-build.mjs freezes a task. `broken` holds a test its own merged fix fails.
+const frozenTask = (id, prompt, more = {}) => ({ ...task(id, prompt, ['tests/hidden.sh']), pr: 1, merge, test_commands: [{ dir: '.', cmd: 'sh run-tests.sh' }], compared: { texts: ['Done, waiting'], patterns: [], names: ['held_by'] }, ...more });
 writeFileSync(join(hidden, 'tests', 'broken.sh'), 'echo "== broken\nok: 0\nFAIL the row is there: out" | sed "s/^==/\\n==/"\nexit 1\n');
 const calSet = taskSet('calibrate', [frozenTask('fixed', 'FIX it'), frozenTask('broken', 'FIX it', { hidden_tests: { dir: 'hidden', files: ['tests/broken.sh'] } })]);
 r = run(['run', '--tasks', calSet, '--max-budget-usd', '1'], calEnv, CALIBRATE);
@@ -490,7 +490,11 @@ r = run(['run', '--tasks', taskSet('hopeless', [frozenTask('hopeless', 'do nothi
 t('DS-2084 AC3 the real bench stops at the try after the last task is lost', `${calls().length} ${r.stdout.trim()}`, '2 {"left":[],"halted":{"kept":0,"lost":1,"spent":0.02}}');
 r = run(['run', '--tasks', join(dir, 'hopeless.json'), '--max-budget-usd', '1'], calEnv, ONE_TASK);
 t('DS-2084 AC3 resumed, it counts the stored tries first and pays for none', `${calls().length} ${/"lost":1,"spent":0\.02/.test(r.stdout)}`, '0 true');
-r = run(['compare', '--tasks', v1, '--arm', 'sonnet=sonnet', '--max-budget-usd', '1'], calEnv, CALIBRATE);
+const oldTasks = taskSet('old', [frozenTask('old', 'FIX it', { compared: undefined })]);
+r = run(['--tasks', oldTasks, '--arm', 'a=opus', '--max-budget-usd', '1'], calEnv);
+t('DS-2084 AC5 a plain bench refuses a task frozen before prompts gave the test command, naming the command that freezes it again',
+  `${r.status} ${calls().length} ${r.stderr.trim().endsWith(`node bench-build.mjs --set ${oldTasks} --rewrite --pr acme/widgets#1`)}`, '2 0 true');
+r = run(['compare', '--tasks', v1,'--arm', 'sonnet=sonnet', '--max-budget-usd', '1'], calEnv, CALIBRATE);
 t('DS-2065 AC3 a comparison on one task says the bench cannot judge, and runs nothing', `${/The bench cannot judge: 1 task\(s\) remain/.test(r.stdout)} ${calls().length}`, 'true 0');
 const calRuns = join(dir, 'calibrated', JSON.parse(readFileSync(v1, 'utf8')).calibration.runs);
 r = run(['--tasks', calSet, '--out', calRuns], calEnv, join(dirname(SCRIPT), 'bench-report.mjs'));

@@ -15,7 +15,7 @@ const usage = join(dir, 'usage');
 mkdirSync(usage);
 process.env.DESK_USAGE_DIR = usage;
 const { calibrate: realCalibrate, compare, parseArgs } = await import('../desk/bin/bench-calibrate.mjs');
-const { loadBenchTasks } = await import('../desk/bin/bench.mjs');
+const { freezeAgain, loadBenchTasks, promptFor, runKey } = await import('../desk/bin/bench.mjs');
 const { runCodex } = await import('../desk/bin/bench-arm3.mjs');
 
 // The file the live gate reads, with a line already in it.
@@ -28,6 +28,11 @@ t('run sets three Opus tries', parseArgs(['run', '--tasks', 's', ...budget]).arm
 t('compare adds Opus afresh, every arm at one effort', parseArgs(['compare', '--tasks', 's', '--arm', 'sonnet=sonnet', ...budget]).arms.map((a) => `${a.name}=${a.model}:${a.effort}`).join(' '), 'sonnet=sonnet:medium opus=opus:medium');
 t('run refuses an --arm', /sets its own arms/.test(throws(() => parseArgs(['run', '--tasks', 's', '--arm', 'a=opus', ...budget]))), true);
 t('a Codex model runs through Codex, and a Claude one does not', parseArgs(['compare', '--tasks', 's', '--arm', 'sol=gpt-6.1-sol', ...budget]).arms.map((a) => `${a.name}:${a.runner === runCodex}:${typeof a.refuse}`).join(' '), 'sol:true:function opus:false:undefined');
+const [sol, own] = parseArgs(['compare', '--tasks', 's', '--arm', 'sol=gpt-6.1-sol', ...budget]).arms;
+const scoped = { base: 'x', prompt: 'P', test_commands: [{ dir: 'apps/api', cmd: 'uv run pytest' }] };
+t('DS-2084 AC5 a Codex arm, with no ~/.claude, gets a folder\'s test command plain, and a Claude one through the script its settings allow', [sol, own].map((a) => /^- (.*)$/m.exec(promptFor(scoped, a))[1]).join(' | '),
+  '`uv run pytest`, run from `apps/api` | `~/.claude/desk/bin/with-lock.sh test --cwd apps/api -- uv run pytest`');
+t('and a changed command form is a new run', runKey(scoped, sol) === runKey(scoped, { ...sol, direct: false }), false);
 t('compare needs an --arm', /--arm is required/.test(throws(() => parseArgs(['compare', '--tasks', 's', ...budget]))), true);
 t('compare needs each arm\'s model', /name its model/.test(throws(() => parseArgs(['compare', '--tasks', 's', '--arm', 'a', ...budget]))), true);
 t('AC5 neither takes an --out', /a folder of its own/.test(throws(() => parseArgs(['run', '--tasks', 's', '--out', 'x', ...budget]))), true);
@@ -40,7 +45,7 @@ function source(name, n) {
   const tasks = Array.from({ length: n }, (_, i) => {
     writeFileSync(join(root, 'hidden', `t${i}.sh`), `check ${i}\n`);
     return { id: `t${i}`, repo: 'acme/widgets', pr: i, base: 'a'.repeat(40), merge: 'b'.repeat(40), prompt: `Ticket ${i}`,
-      test_commands: ['sh run-tests.sh'], compared: { texts: [], patterns: [], names: [] }, hidden_tests: { dir: 'hidden', files: [`t${i}.sh`] } };
+      test_commands: [{ dir: '.', cmd: 'sh run-tests.sh' }], compared: { texts: [], patterns: [], names: [] }, hidden_tests: { dir: 'hidden', files: [`t${i}.sh`] } };
   });
   const file = join(root, 'tasks.json');
   writeFileSync(file, JSON.stringify({ tasks }));
@@ -136,7 +141,7 @@ before = benchCalls.length;
 t('AC4 a changed hidden test refuses the comparison', /hidden tests of set v1 have changed since it was saved/.test(throws(() => compare(cmpOpts(bigSet), undefined, { bench: benchOf(() => 'accepted') }))) && benchCalls.length === before, true);
 t('a set never calibrated is refused', /is not a calibrated set/.test(throws(() => compare(cmpOpts(big.file)))), true);
 
-// DS-2084: what a calibration checks before, and between, the runs it pays for.
+// What a calibration checks before, and between, the runs it pays for.
 const pre = source('preflight', 21);
 before = benchCalls.length;
 let checked = [];
@@ -166,13 +171,16 @@ const rewrite = (edit) => { const s = JSON.parse(readFileSync(change.file, 'utf8
 const seen = [runsIn(), runsIn()];
 rewrite((x) => { x.prompt = 'Ticket 0, reworded'; }); seen.push(runsIn());
 rewrite((x) => { x.compared.texts = ['Done, waiting']; }); seen.push(runsIn());
-rewrite((x) => { x.test_commands = ['sh other.sh']; }); seen.push(runsIn());
+rewrite((x) => { x.test_commands = [{ dir: '.', cmd: 'sh other.sh' }]; }); seen.push(runsIn());
 appendFileSync(join(change.root, 'hidden', 't0.sh'), 'changed\n'); seen.push(runsIn());
 t('DS-2084 AC7 no try counts once the ticket text, the listed texts, the test command or a hidden test changes', seen.join(' '), '1 1 2 3 4 5');
 
 rewrite((x) => { delete x.compared; });
 t('DS-2084 a set frozen before its prompts gave the texts is refused, with the command that freezes it again',
   throws(() => runsIn()).endsWith(`--set ${change.file} --rewrite --pr acme/widgets#0`), true);
+
+const v1Of = join(pre.calibrated, 'v1.json');
+t('a calibrated set as old is frozen again in the set it came from', throws(() => freezeAgain(v1Of, loadBenchTasks(v1Of).slice(0, 1))).split('\n').at(-1), `node bench-build.mjs --set ${pre.file} --rewrite --pr acme/widgets#0`);
 
 t('AC5 the file the live gate reads is unchanged byte for byte', readFileSync(gateFile, 'utf8') === gateBefore, true);
 

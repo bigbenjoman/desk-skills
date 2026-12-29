@@ -1,6 +1,7 @@
 // suite: bench texts (the texts and field names a PR's hidden tests compare and its ticket does not give)
 // layer: L1
-// covers: desk/bin/bench-texts.mjs desk/bin/bench-checks.mjs
+// covers: desk/bin/bench-texts.mjs desk/bin/bench-lex.mjs desk/bin/bench-checks.mjs
+import { readFileSync } from 'node:fs';
 import { comparedTexts, testNotes } from '../desk/bin/bench-texts.mjs';
 
 let fails = 0;
@@ -8,9 +9,9 @@ const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; cons
 
 const DEFS = "const t = (name, got, want) => { console.log(`FAIL ${name}`); };\ncheck(){ if eval \"$2\"; then :; else echo \"FAIL $1\"; fi; }\n";
 // The texts of a file every line of which the PR added, after `kept` lines it did not.
-const read = (file, body, ticket = '', kept = '') => {
+const read = (file, body, ticket = '', kept = '', after = '') => {
   const from = kept.split('\n').length;
-  return comparedTexts({ diff: `+++ b/${file}\n@@ -${from - 1},0 +${from},${body.split('\n').length} @@\n`, defs: DEFS, texts: { [file]: `${kept}${body}` } }, ticket);
+  return comparedTexts({ diff: `+++ b/${file}\n@@ -${from - 1},0 +${from},${body.split('\n').length} @@\n`, defs: DEFS, texts: { [file]: `${kept}${body}${after}` } }, ticket);
 };
 const show = ({ texts, patterns, names }) => JSON.stringify([texts, patterns, names]);
 const js = (body, ...more) => show(read('tests/test_x.mjs', body, ...more));
@@ -36,12 +37,34 @@ t('a grep pattern stays one, and -F is a text', sh("check \"n\" 'grep -q \"^advi
 t('a helper given what it got and what it wants', sh('check "n" "$(run it)" "3 of $n rows"'), '[["3 of … rows"],[],[]]');
 t('a file\'s own functions and variables are no field', sh("check \"n\" 'my_run && [ $my_var = 1 ] && my_file'", '', 'my_run() { :; }\nmy_file=x\n'), '[[],[],[]]');
 
+// A check followed into what its file defines for it.
+t('AC4 a table a loop takes a check through: the column it compares, not its inputs',
+  js("for (const [name, input, waitsOn] of [\n  ['two tickets', 'an in put', 'waits on W-5, left in it'],\n  ['nothing', 'an in put', null],\n]) {\n  const says = (a) => (waitsOn ? a.lines.some((l) => l.includes(waitsOn)) : false);\n  t(`a ${name}`, says(ask(input)), true);\n}"),
+  '[["waits on W-5, left in it"],[],["lines"]]');
+t('AC4 a function of the file: the text it looks for', js("const due = (lines) => lines.some((l) => l.includes('is ready to archive'));\nt('n', due(r.lines), true);"), '[["is ready to archive"],[],["lines"]]');
+t('AC4 a wrapper of a check helper: the text it is handed, not its name or what is got', js("const has = (name, text, part) => t(name, text.includes(part), true);\nhas('a name of it', run('in put'), 'moved to Done');"), '[["moved to Done"],[],[]]');
+t('AC4 a pattern in a table', js("for (const [what, reply, why] of [['a limit', { error: 'hit the limit' }, /hit .* limit/]]) {\n  const r = run(reply);\n  t(what, why.test(r.why), true);\n}"), '[[],["hit .* limit"],["why"]]');
+t('AC4 a row added to the table of a check the PR left alone counts, and its other rows do not',
+  js("  ['new', 'the new row'],", '', "for (const [name, want] of [\n  ['old', 'the old row'],\n", '\n]) t(name, f(name), want);'), '[["the new row"],[],[]]');
+t('AC4 a shell function around a check helper: what it greps for in what it is handed',
+  sh('says "n" "waiting for its code"', '', 'says(){ check "$1" "echo \\"\\$out\\" | grep -qF \\"$2\\""; }\n'), '[["waiting for its code"],[],[]]');
+t('a function a quoted command calls is no check, wherever its closing brace stands',
+  sh("check \"it's the same\" 'same \"$P\" where && same \"$C\" where'\nn=1\ncheck \"next\" 'grep -q \"a next text\" o'", '', 'same() { local d="$1"\n  [ "$d" = 1 ] || { echo no; return 1; }; }\nother() { check "$1" "$2"\n}\n'),
+  '[["a next text"],[],[]]');
+t('a list a jq filter compares with: its texts and keys', sh("check \"n\" 'jq -e \".held == [{by: \\\"E-1 only\\\", since: 3}]\" f.json'"), '[["E-1 only"],[],["by","since","held"]]');
+t('a text inside another word of the ticket is not given by it', js("t('n', f(), 'held');\nt('m', g(), 'kept');", 'It is withheld, and kept.'), '[["held"],[],[]]');
+
+// A real suite, every line of it read: a misread quote would run one check's text into the next check.
+const real = read('tests/test_jira.sh', readFileSync(new URL('test_jira.sh', import.meta.url), 'utf8')).texts;
+t('no text of a real shell suite runs into the check after it', JSON.stringify(real.filter((x) => /\n\s*check "|=…; rc=…/.test(x)).slice(0, 3)), '[]');
+t('and its texts are read', real.length > 100, true);
+
 const jest = read('src/x.test.ts', "expect(screen.getByText('Save changes')).toBeVisible();\nexpect(row.status).toEqual({ held_by: 'Nobody yet' });");
-t('another runner\'s expect(…) statements are read', show(jest), '[["Save changes","Nobody yet"],[],["held_by","status"]]');
+t('another runner\'s expect(…) statements are read', show(jest), '[["Save changes","Nobody yet"],[],["status","held_by"]]');
 t('and pytest\'s asserts', show(read('tests/test_x.py', "assert out['held_by'] == 'Nobody yet'  # a note")), '[["Nobody yet"],[],["held_by"]]');
 t('a file with no check it can read says so', /could be read/.test(read('tests/test_x.sh', 'grep -q new src.txt').why), true);
 
-const notes = testNotes({ test_commands: ['bash tests/run.sh'], compared: { texts: ['a `quoted` word', 'two\nlines'], patterns: ['^a+'], names: ['held_by'] } });
+const notes = testNotes({ test_commands: [{ dir: '.', cmd: 'bash tests/run.sh' }], compared: { texts: ['a `quoted` word', 'two\nlines'], patterns: ['^a+'], names: ['held_by'] } });
 t('AC5 the notes give the command and refuse the rest', notes.includes('- `bash tests/run.sh`') && /Any other form is refused/.test(notes), true);
 t('AC4 the notes list every text, pattern and name', ['- ``a `quoted` word``', '- `"two\\nlines"`', '- `^a+`', '`held_by`'].every((s) => notes.includes(s)), true);
 t('a task that records neither has no notes', testNotes({}), '');

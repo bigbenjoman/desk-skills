@@ -19,7 +19,8 @@
 // tasks pass their own hidden tests, or says it ran out of PRs. Tasks the set already held are run
 // again at their merge commit first, and one that fails now stays in the set without counting. A listed
 // PR that GitHub, Jira or git could not be read for is not recorded, so a later build tries it again,
-// and ERRORS_IN_A_ROW of those end the build.
+// and ERRORS_IN_A_ROW of those, with no PR settled between them, end the build. One whose ticket Jira
+// does not have is dropped.
 //
 // A PR already in the set, kept or dropped, is left exactly as it is unless --rewrite is given, which
 // builds the PRs named on this run again. The set file is written after each PR, and only when
@@ -135,10 +136,15 @@ function* mergedPrs(repo) {
   }
 }
 
+// One Jira read. An issue that is not there (a 404) drops the PR, since no later build would find it; any
+// other failure may pass. Jira also answers 404 to a token it does not accept, so that is ruled out first.
 function jira(repo, path) {
-  const r = run('desk-jira', ['api', path], { cwd: repo.root, env: repo.env });
-  if (r.status !== 0) throw new Error(`desk-jira api ${path}: ${(r.stderr || r.stdout || '').trim()}`);
-  return JSON.parse(r.stdout);
+  const call = (p) => run('desk-jira', ['api', p], { cwd: repo.root, env: repo.env });
+  const r = call(path);
+  if (r.status === 0) return JSON.parse(r.stdout);
+  const why = `desk-jira api ${path}: ${(r.stderr || r.stdout || '').trim()}`;
+  if (/^HTTP 404 from /m.test(r.stderr ?? '') && call('api/2/myself').status === 0) fail(why);
+  throw new Error(why);
 }
 
 const optional = (repo, id) => { try { return deskEnv(repo, 'get', id); } catch { return ''; } };
@@ -362,7 +368,8 @@ export function build(opts, log = () => {}) {
     let errors = 0;
     for (const pr of mergedPrs(opts.repo)) {
       const want = { repo: opts.repo, pr };
-      if (tasks.some(same(want)) || dropped.some(same(want))) continue;
+      // One settled by an earlier build was readable, so the errors on either side of it are not in a row.
+      if (tasks.some(same(want)) || dropped.some(same(want))) { errors = 0; continue; }
       const unread = add(want, true);
       errors = unread ? errors + 1 : 0;
       if (errors === ERRORS_IN_A_ROW) throw new Error(`stopped at ${passing()} of ${opts.target} task(s): ${errors} PRs in a row could not be read, the last with: ${unread.message}. The set keeps what was built; the same command goes on from there`);

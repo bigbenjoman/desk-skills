@@ -33,7 +33,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
-import { loadBenchTasks, parseArgs as benchArgs, promptFor, readRepo, runBench, testCommands } from './bench.mjs';
+import { freezeAgain, loadBenchTasks, parseArgs as benchArgs, promptFor, readRepo, runBench, testCommands } from './bench.mjs';
 import { mergedFixFails } from './bench-build.mjs';
 import { CODEX_SIDE } from './bench-arm3.mjs';
 import { armVendor } from './bench-quota.mjs';
@@ -141,11 +141,7 @@ export function calibrate(opts, log = () => {}, { bench = runBench, check = merg
   const source = resolve(opts.tasks);
   const dir = join(dirname(source), 'calibrated');
   const tasks = loadBenchTasks(source);
-  const old = tasks.filter((t) => !t.merge || !t.compared || !t.test_commands);
-  if (old.length) {
-    throw new Error(`refusing to start: ${old.length} task(s) were frozen before a prompt said how the work is tested, so a good model would fail them. Freeze them again:\n`
-      + `node bench-build.mjs --set ${source} --rewrite ${old.map((t) => `--pr ${t.repo}#${t.pr ?? '<n>'}`).join(' ')}`);
-  }
+  freezeAgain(source, tasks.filter((t) => !t.merge || !t.compared || !t.test_commands));
   const out = runFolder(dir, `runs-${setDigest(tasks)}-`, opts.fresh);
   mkdirSync(out, { recursive: true });
   const broken = new Map();

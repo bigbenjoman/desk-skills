@@ -11,10 +11,12 @@
 //               "hidden_tests": {"dir": "<directory holding the copies>", "files": ["<repo path>", …],
 //                                "run": ["<repo path>", …]}}]}
 // Each file's copy is <dir>/<repo path>. `run` (default: every file) names the files handed to the
-// test command; the rest (fixtures, helpers) are only copied in. A task bench-build.mjs froze also names
-// the test commands a run may use (`test_commands`) and what the hidden tests compare that the ticket
-// does not say (`compared`), and its prompt ends with both. The repo needs a desk config on this machine: its §2 Primary
-// repo root is where the base is fetched from and its §4 Unit tests are what score the hidden tests.
+// test command; the rest (fixtures, helpers) are only copied in. A task bench-build.mjs froze (one with a
+// `pr`) also names the test commands a run may use (`test_commands`) and what the hidden tests compare
+// that the ticket does not say (`compared`), and its prompt ends with both; one that lacks either is
+// refused. A hand-written task's prompt ends with its repo's test commands. The repo needs a desk config
+// on this machine: its §2 Primary repo root is where the base is fetched from and its §4 Unit tests are
+// what score the hidden tests.
 //
 // A task's result is one of: accepted (every hidden test passed), rejected (one failed) or failed
 // (the run errored, timed out or was stopped, or the hidden tests could not finish), and failed counts
@@ -174,14 +176,35 @@ export function armOrder(arms, seed, taskId) {
 export const PACKET_HEADING = '## Task packet';
 
 // The prompt an arm starts from: the ticket text, with the task's packet after it on a packet arm, then
-// how the work is tested (bench-texts.mjs testNotes), where the task records it.
-export const promptFor = (task, arm) => [task.prompt, ...(arm.brief === 'packet' ? [`${PACKET_HEADING}\n\n${task.packet.trim()}`] : []), testNotes(task)].filter(Boolean).join('\n\n');
+// how the work is tested (bench-texts.mjs testNotes), where the task records it. An arm with `direct` has
+// no with-lock.sh to run a test command through.
+export const promptFor = (task, arm) => [task.prompt, ...(arm.brief === 'packet' ? [`${PACKET_HEADING}\n\n${task.packet.trim()}`] : []), testNotes(task, { direct: arm.direct })].filter(Boolean).join('\n\n');
 
-// The commands a run may use for the repo's §4 Unit tests, as its settings allow them (worker-settings.mjs).
-export const testCommands = (repo) => repo.items.map(({ dir, cmd }) => {
-  const line = `${repo.prefix ? `${repo.prefix} ` : ''}${cmd}`;
-  return dir === '.' ? line : `~/.claude/desk/bin/with-lock.sh test --cwd ${dir} -- ${line}`;
-});
+// The task with a prompt that asks for something other than its ticket's build: how that is tested goes.
+export const withPrompt = (task, prompt) => ({ ...task, prompt, test_commands: undefined, compared: undefined });
+
+// The commands a run may use for the repo's §4 Unit tests. -> [{ dir, cmd }]
+export const testCommands = (repo) => repo.items.map(({ dir, cmd }) => ({ dir, cmd: `${repo.prefix ? `${repo.prefix} ` : ''}${cmd}` }));
+
+// Refuses `old`, the tasks of set `file` frozen before a prompt said how the work is tested, with the
+// command that freezes them again. A calibrated set's tasks are frozen in the set it came from.
+export function freezeAgain(file, old) {
+  if (!old.length) return;
+  const { calibration } = JSON.parse(readFileSync(file, 'utf8'));
+  const set = calibration?.source ? resolve(dirname(file), calibration.source) : resolve(file);
+  throw new Error(`refusing to start: ${old.length} task(s) were frozen before a prompt said how the work is tested, so a good model would fail them. Freeze them again${calibration ? ', then calibrate that set again with bench-calibrate.mjs run' : ''}:\n`
+    + `node bench-build.mjs --set ${set} --rewrite ${old.map((t) => `--pr ${t.repo}#${t.pr ?? '<n>'}`).join(' ')}`);
+}
+
+// The tasks as their prompts are made from them: one written by hand, which records no test commands,
+// gets its repo's. A frozen one that lacks what its prompt gives is refused. `repos` keeps each repo read.
+export function toldTasks(file, tasks, repos = new Map()) {
+  freezeAgain(file, tasks.filter((t) => t.pr !== undefined && !(t.compared && t.test_commands)));
+  return tasks.map((t) => {
+    if (!repos.has(t.repo)) repos.set(t.repo, readRepo(t.repo));
+    return t.test_commands ? t : { ...t, test_commands: testCommands(repos.get(t.repo)) };
+  });
+}
 
 // What makes a stored result the same run: the base and everything the arm starts with, its system
 // pack included where it has one.
@@ -527,11 +550,10 @@ export function runBench(opts, log = () => {}) {
   const settings = Q.quotaSettings();
   const ledger = Q.ledgerPath();
   log(Q.settingsLine(settings));
-  const tasks = opts.taskList ?? loadBenchTasks(opts.tasks);
-  const set = opts.set ?? calibrationOf(opts.tasks);
   const repos = new Map();
+  const tasks = toldTasks(opts.tasks, opts.taskList ?? loadBenchTasks(opts.tasks), repos);
+  const set = opts.set ?? calibrationOf(opts.tasks);
   for (const t of tasks) {
-    if (!repos.has(t.repo)) repos.set(t.repo, readRepo(t.repo));
     const { orphans } = testRuns(repos.get(t.repo).items, runFiles(t));
     if (orphans.length) throw new Error(`task ${t.id}: no §4 Unit tests item covers ${orphans.join(', ')}`);
     for (const arm of opts.arms.filter((a) => isEndpointKind(Q.armVendor(a)))) {
