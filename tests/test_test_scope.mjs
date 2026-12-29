@@ -230,6 +230,7 @@ for (const [cmd, want, scripts] of [
   ['turbo run test --filter=admin', 'unread admin'],
   ['pnpm turbo run test --filter=web --filter=@acme/ui', 'apps/web packages/ui'],
   ['npx turbo run test --filter "!@acme/*"', 'apps/web'],
+  ['pnpm --filter web exec turbo run test', 'apps/web'],
   ['turbo run test --filter=!./apps/admin --filter=./apps/*', 'apps/web'],
   ['pnpm --filter !web --filter ./apps/* test', 'unread !web ./apps/*'],
   ['pnpm --filter root test', '.'],
@@ -280,7 +281,7 @@ const fcli = (cmd, rows, touch, ...flags) => {
   fg('reset', '-q', '--hard'); fg('clean', '-qfd');
   touch();
   return spawnSync('node', [BIN, cmd, ...flags], { cwd: filt, encoding: 'utf8', env: { ...process.env, DESK_CONFIG: cfg(rows), DESK_MACHINE: join(T, 'none.md'), HOME: T, DESK_DEFAULT_BRANCH: '' } })
-    .stdout.replace(/\n+$/, '').split('\n').filter((l) => !/^(reason|changed|workspace)=/.test(l)).join(' | ');
+    .stdout.replace(/\n+$/, '').split('\n').filter((l) => !/^(reason|changed|workspace|turbo)=/.test(l)).join(' | ');
 };
 const edit = (...dirs) => () => { for (const d of dirs) fput(`${d}/src/a.ts`, '2\n'); };
 const ROOT = 'bun run --filter web test';

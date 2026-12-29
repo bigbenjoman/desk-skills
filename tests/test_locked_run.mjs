@@ -102,6 +102,9 @@ t('DS-2099 AC2 turbo behind a package manager is capped as a plain turbo run is,
   behind.flatMap(() => ['turbo run test --concurrency=1 -- --maxWorkers=4', 'turbo run test --concurrency=1 -- --maxWorkers=4']));
 t('DS-2099 AC2 so is a script that starts it that way, and turbo\'s short form', [only(['pnpm', 'test'], jestPkgs, { test: 'pnpm turbo run test' }), only(['turbo', 'test']), only(['pnpm', 'turbo', 'test', '--maxWorkers=2'])],
   ['pnpm test --concurrency=1 -- --maxWorkers=4', 'turbo test --concurrency=1 -- --maxWorkers=4', 'pnpm turbo test --concurrency=1 -- --maxWorkers=2']);
+t('DS-2099 AC2 so is a script run by its bare name, but not where a command of the package manager\'s has it', [only(['pnpm', 'test:unit', '--maxWorkers=2'], jestPkgs, { 'test:unit': 'turbo run test' }), only(['bun', '--silent', 'run', 'test'], jestPkgs, { test: 'turbo run test' }), only(['bun', 'test', '--maxWorkers=2'], jestPkgs, { test: 'turbo run test' })],
+  ['pnpm test:unit --concurrency=1 -- --maxWorkers=2', 'bun --silent run test --concurrency=1 -- --maxWorkers=4', 'bun test --maxWorkers=2']);
+t('DS-2099 a direct Jest behind exec -- is capped too', [b(['npm', 'exec', '--', 'jest']), b(['pnpm', 'exec', '--', 'jest'])], ['npm exec -- jest --maxWorkers=4', 'pnpm exec -- jest --maxWorkers=4']);
 t('DS-2099 AC2 yarn running turbo gets no --, which yarn 1 drops', bj(['yarn', 'turbo', 'run', 'test', '--maxWorkers=2']), ['yarn turbo run test --concurrency=1', { JEST_WORKER_CAP: 2 }]);
 t('DS-2099 a script named turbo is still read as a script', only(['pnpm', 'run', 'turbo'], jestPkgs, { turbo: 'turbo run test' }), 'pnpm run turbo --concurrency=1 -- --maxWorkers=4');
 t('DS-2099 AC4 a direct Jest or Vitest row keeps the flag as given', [['jest', '--maxWorkers=2'], ['pnpm', 'jest', '--maxWorkers=2'], ['vitest', 'run', '--maxWorkers=2'], ['pnpm', 'vitest', 'run', '--maxWorkers=2'], ['pnpm', 'unit', '--maxWorkers=2']].map((ws) => only(ws)),
@@ -121,6 +124,8 @@ for (const [d, s] of [['apps/web', { test: 'jest' }], ['apps/old', { test: 'moch
 }
 writeFileSync(join(WS, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n  - packages/**\n  - "!apps/old"\nonlyBuiltDependencies:\n  - esbuild\n');
 t('#1753 workspacePackages gives the scripts of each package pnpm-workspace.yaml names', workspacePackages(WS).map((p) => p.scripts.test).sort(), ['jest', 'jest -w 1']);
+t('DS-2099 AC2 pnpm -w runs the root\'s script from the workspace root, and elsewhere one this cannot read', [WS, join(WS, 'apps/web')].map((cwd) => bound(['pnpm', '-w', 'test', '--maxWorkers=2'], L, { cwd, scripts: { test: 'turbo run test' } }).words.join(' ')),
+  ['pnpm -w test --concurrency=1', 'pnpm -w test --maxWorkers=2']);
 // A wildcard mid-path, or in part of a segment, is expanded too: a package it names that runs another
 // tool keeps -- --maxWorkers off the turbo run.
 const MID = scratch('locked-run-mid-');
