@@ -446,6 +446,28 @@ check "DS-1414 AC1 and under any other TMPDIR" '[ $rc = 0 ] && [ "$out" = "compa
 dcmp "$T/own-tmp/" mk-base mk-why
 check "DS-1414 AC2 runs that also differ in a park reason are still listed as differing" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 why: base \"no CI\", head \"red CI\"" && echo "$out" | grep -qxF "  output head: parked A-1: red CI" && ! echo "$out" | grep -q "pass-setup\|test-pass-other"'
 
+# A recording $1 of one run whose output names the file $3 in the scratch dir $2, each part of its path as
+# the pass prints it: hidden as … or shown, by how mktemp's letters read.
+mkhid(){ mkdir -p "$T/$1/test_pass_x.sh"
+  cat > "$T/$1/test_pass_x.sh/1.json" <<EOF
+{"run":1,"started":1000,"ended":2000,"at_line":0,"exit":0,"signal":null,"archive":null,"queue":null,
+ "out":"Printed by: the output of Read \`$2/wt/$3\`\n"}
+EOF
+}
+# Under tests/run.sh's run dir, in /tmp and elsewhere, and in the TMPDIR of a host action's run.
+HOSTRUN="/srv/state/run/DS-1-0123456789abcdef0123456789abcdef01234567-compare-pass"
+for d in /tmp /srv/ci; do for r in … desk-test.fTyohw; do for m in … pass-setup.fTyohw; do echo "/other $d/$r/tmp.0/$m"; done; done; done > "$T/hid-forms"
+for d in "$HOSTRUN" /srv/state/run/…; do for m in … pass-setup.fTyohw; do echo "$HOSTRUN/scratch $d/scratch/$m"; done; done >> "$T/hid-forms"
+printf '%s\n' "$HOSTRUN /srv/state/run/…" "$HOSTRUN /srv/state/run/…/pass-setup.fTyohw" >> "$T/hid-forms"
+mkhid hid-base /tmp/…/tmp.0/… a.txt
+bad=; while read -r tmp path; do
+  mkhid hid-form "$path" a.txt; dcmp "$tmp" hid-base hid-form
+  [ $rc = 0 ] && [ "$out" = "compare_pass: 1 pass run(s) compared, 0 differ, 0 not compared" ] || bad="$bad $tmp:$path"
+done < "$T/hid-forms"
+check "a scratch dir is the same dir whichever parts of its path the pass hid:${bad:- all}" '[ "$(wc -l < "$T/hid-forms")" -eq 14 ] && [ -z "$bad" ]'
+mkhid hid-file /tmp/…/tmp.0/… b.txt; dcmp /other hid-base hid-file
+check "a different file under a hidden scratch dir is still listed as differing" '[ $rc = 1 ] && echo "$out" | grep -qF "a.txt" && echo "$out" | grep -qF "b.txt"'
+
 # PASS_CMP_KEEP=1 ($1 is 1 or empty), each run in its own scratch TMPDIR $2: the list on stdout, the
 # directory it kept (if it says so) and the command it prints to list them again.
 keep(){ mkdir -p "$T/$2"

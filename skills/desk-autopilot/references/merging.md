@@ -240,7 +240,9 @@ the error line, and each PR red only on it is held with no fix try or stuck answ
 it on one PR whose run has completed, the driver's 12-minute rerun gap after the hold begins, doubling
 after each re-run that stays red up to 30 minutes. Once one run has been re-run §3b "Outage re-runs per run"
 times at its PR's head (unset: 3; a re-run GitHub refused does not count) and stayed red, it re-runs the check no more until that head moves,
-and its `OUTAGE` line names the check and the run for you. Still held 2 hours after it began, it is
+and its `OUTAGE` line names the check and the run for you. Where the `ci-rerun` class is not `yes` it
+re-runs nothing: the line names the §3 row that says so, and needs-you lists the held PRs as one
+`outage-hold` item on that row rather than one each. Still held 2 hours after it began, it is
 escalated to you once, with a `PLATFORM OUTAGE` line saying how long it has lasted. Once any open PR
 passes it, the hold and the record clear and the other PRs' runs are re-run. A re-run it cannot make yet (the PR's run still going, or the
 preview build taken) is kept as owed, made by a later pass even after the PR that passed has merged,
@@ -361,7 +363,10 @@ names any), goes to one review fix with its P2s beside its P0s and P1s, and its 
 desk-review's do. Where desk's own verdict at the head is clean and the check reads another account's
 review alone, no try is sent: the PR is stuck saying whose review is missing. A gap in another account's
 review that recommends acceptance is stuck too, naming that account, as an acceptance on the PR is
-recorded on desk's own review alone. On the epic or promotion PR, which no fix worker takes, the driver
+recorded on desk's own review alone. On any red review gate, however its line words it, the latest
+verdict at the head from the accounts it reads (any account where neither its line nor §4 Gate
+reviewers names one) decides: a clean one from another account starts no try, and a deferral alone,
+desk's own included, gets a try that quotes it. On the epic or promotion PR, which no fix worker takes, the driver
 records `review gate: at <sha> …` in the check's own words. A line desk does not
 recognise leaves the check the kind §4 gives it. A `merge_blocked` note naming a commit that is not
 the PR's head is left out by desk-q and needs-you until the driver looks again.
@@ -518,7 +523,7 @@ forever) and **no preview build starts without its team's preview-build lease** 
   to draft is theirs to hold**: one the pass undrafted before, or whose PR events hold a
   `convert_to_draft`, is recorded as `undraft` `held`. The pass then never undrafts it, re-runs or
   builds its checks, or sends it to a review or fix worker, and it is under WAITING ON YOU as `HELD` (desk-q and `/desk-needs-you` show it as needing the person). Their
-  own `gh pr ready` releases it, and the driver merges it once green. The driver merges a ready PR,
+  own `gh pr ready` releases it, or a hold they record until another PR merges (order-and-holds.md), and the driver merges it once green. The driver merges a ready PR,
   pinned, the moment it is green with a clean review at its head (never a PR under a §4 Merge holds glob). Under a §4 State check of kind `external`, that check passing at the head is the review there: the outside reviewer's, so the driver wants no desk verdict at that head as well, and the pass sends no review worker for one. A PR waiting on that reviewer is a line of the pass's report. Where the reviewer has posted no review across the repo for over four times its usual wait (at least an hour) while ready PRs wait on it, the pass puts one repo-level ask to the person in place of those lines, `gate reviewer down: …`, naming §4 Infra and security owner where it is set and holding a message to send as it is, what it blocks, and that the PRs wait for the reviewer if the person is silent; the ask goes on the reviewer's next review (`gate-reviewer.mjs`). It is raised only in working hours, Monday to Friday local time from the first §3b Check-in time to the last: outside them the pass line says the reviewer reads as down and when it will ask. An ask the person takes off the list is not raised again for the same quiet spell (the same "no review since" time). Each pass brings its text up to date under the same id, so a not-now on it holds for the whole outage; an outage after the reviewer has reviewed again is a fresh ask. A reviewer new to that record is read from GitHub first (its latest review, its recent waits, and when each PR began waiting), so an outage already under way reads as down at once, from when it began. Before the ask is raised or refreshed, its latest review across the repo is read again: one within its threshold, on PRs desk does not track, means it is only behind on desk's PRs, not down. Each down spell is kept as an outage, which the merge-time medians leave out: once a ticket's PR has merged, a pass reads its timeline from GitHub and splits its time into desk review rounds, undraft, the outside reviewer's wait and re-reviews, and last green to merge (`merge-stages.mjs`), shown as median and p75 on desk-q's repo screen and in the levers report. The same pass reads each merged PR's reviews for the findings that reviewer posted at a head desk had already called clean, after that verdict, classifies each by kind and logs it in the repo's `review-misses.jsonl` (a PR whose findings the model cannot classify is tried again hourly, and given up after three such tries; a GitHub read that fails is not one, nor a pass whose login could make no model call); a kind missed on two PRs or more becomes a checklist line, citing them, in the repo's `review-bar.learned.md`, which desk-review reads after the bar and only ever adds to (`review-misses.mjs`). The levers report shows that reviewer's re-reviews per PR and undraft-to-approval time before and after the first learned line. Do not arm auto-merge.
   Undrafting earlier pings the reviewer before the evidence is in.
 - **A draft whose every red check was cancelled or timed out is re-run by the pass**, where §3

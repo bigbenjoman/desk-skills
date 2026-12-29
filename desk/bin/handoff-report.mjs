@@ -72,6 +72,7 @@ import { commandWords, gitPushArgs, shellCommands } from './log-tool-calls.mjs';
 import { hookState } from './handoff.mjs';
 import { columns } from './machine.mjs';
 import { LARGE_WINDOW, SMALL_WINDOW, default1m } from './model-windows.mjs';
+import { mean } from './quantile.mjs';
 
 // The queue states a ticket is still in progress in: neither finished nor parked.
 const IN_PROGRESS = STATES.filter((s) => !FINISHED.includes(s) && s !== 'parked');
@@ -371,8 +372,6 @@ function mapSession(s, rows, { repo, base, pattern, tracker }) {
   for (const b of branches) if (!named.has(b)) refs.push({ head: b, from: s.start, to: s.end });
   return { tickets: [], why: keys.length ? 'no ticket' : 'no key', keys, refs };
 }
-
-const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 
 function armRows(sessions, now) {
   const by = new Map();

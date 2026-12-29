@@ -147,7 +147,7 @@ for k in one-thing two-thing; do printf '# %s\n\nSource: the user\n\nFix it.\n' 
 admit(){ fresh; out=$(cd "$T/repo" && node "$B/intake.mjs" admit one-thing two-thing --by ben --json 2>&1); rc=$?; res=$(grep '^{' <<< "$out" | tail -1); }
 touch "$T/signed-out"; admit
 check "AC3: two tickets on a signed-out login are refused in one line that names the route, with no model call" \
-  '[ "$(calls)" = 0 ] && [ "$(jq -r ".lines[]" <<< "$res" | grep -c "triage cannot run")" = 1 ] && jq -r ".lines[]" <<< "$res" | grep -q "^not admitted one-thing two-thing: triage cannot run on this repo.s coding subscription, Claude work: it is signed out: needs-you names the setting"'
+  '[ "$(calls)" = 0 ] && [ "$(jq -r ".lines[]" <<< "$res" | grep -c "triage cannot run")" = 1 ] && jq -r ".lines[]" <<< "$res" | grep -q "^not admitted one-thing two-thing: triage cannot run on this repo.s coding subscription, Claude work: it is signed out: Sign it in, in a terminal: .*desk-env subscription default coding.* Then run /desk-admit one-thing two-thing again"'
 check "AC3: neither ticket is blamed: both are to try again" '[ "$(jq -c "[(.failed | sort), .untriaged]" <<< "$res")" = "[[\"one-thing\",\"two-thing\"],[]]" ]'
 i=$(items); out="$i"
 check "AC3: needs-you lists one item for the repo, naming the route, the sign-in and the setting" \
