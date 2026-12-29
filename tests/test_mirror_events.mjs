@@ -412,7 +412,7 @@ const counted = (p) => {
   w.prs[0] = counted(withRuns(node(1), 'FAILURE', run2('shard 1', 'QUEUED', null), failed[1]));
   w.calls.length = 0;
   turn(at(3), null, true);
-  t('DS-2111 AC8 one of them run again, the rollup still FAILURE, moves the counts, so its checks are read',
+  t('DS-2111 AC8 one of them run again, the rollup state unmoved, moves the counts, so its checks are read',
     [w.calls, S.readPrs(REPO.slug, root).prs[1].value.checks.contexts.map((c) => c.status)], [[{ kind: 'merge', numbers: [1, 2] }, { kind: 'checks', numbers: [1] }], ['QUEUED', 'COMPLETED']]);
 }
 {
