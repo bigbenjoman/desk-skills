@@ -286,7 +286,8 @@ export function followWho(steps, labels = []) {
   const agent = (s) => {
     const text = String(s?.step ?? '');
     if (s?.row || deployStep(text)) return false;
-    const kind = followKind(s, labels);
+    // A listed step is past any desk session, so its mark says nothing of who takes it.
+    const kind = followKind(s, labels, { sessions: false });
     if (kind === 'person') return false;
     // What only names a run is taken out of a runnable step alone: any other is read as it is worded.
     const rest = (kind === 'runnable' ? wordsOf(text) : withoutReports(text, PLAIN_REPORTS)).replace(DESK_OWN, ' ');

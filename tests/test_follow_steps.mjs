@@ -480,6 +480,11 @@ t('the timeout is a quarter of an hour', FOLLOW_TIMEOUT_MS, 15 * 60 * 1000);
     j([kindOf({ type: 'ops' }), kindOf({ row: 'staging-write' }), kindOf({ after: 'production' }), kindOf({ step: 'deploy the worker stack' }), followKind({ ...SESSION, step: 'needs-ben: stop a worker' }, ['needs-ben'])]), '["person","unknown","unknown","unknown","person"]');
   t('DS-2030 AC8 where no session may run it is taken as it reads', kindOf({}, { sessions: false }), 'unknown');
 
+  {
+    const read = { step: 'read the base tests run that the merge push to <branch> starts, and confirm its check concluded success', row: null };
+    t('DS-2030 AC8 a listed step goes to whom it would with no mark', j([read, { ...SESSION, session: undefined }].map((x) => [followWho([x]), followWho([{ ...x, session: true }])])), '[["agent","agent"],["person","person"]]');
+  }
+
   const tk = (key, more = {}) => merged(key, { follow_on: [SESSION], ...more });
   const s = (tickets, { sessions = true, busy = null, room = null, ...opts } = {}) => ({ ...snap(tickets, opts), sessions, busy: () => busy, room: () => room });
   const does = (tickets, opts) => j(decideFollowSessions(s(tickets, opts)));

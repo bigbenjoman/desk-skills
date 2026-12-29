@@ -64,7 +64,7 @@ const KNOWN = join(CREDS, 'jira-token'), UNKNOWN = join(HOME, '.some-tool-login'
 writeFileSync(UNKNOWN, 'SECRET\n'); writeFileSync(DOTENV, 'SECRET\n'); mkdirSync(join(LIVE, '.git'));
 const SECRETS = [KNOWN];
 const reads = (root) => boxReads({ roots: [root, LIVE], secrets: SECRETS }, { home: HOME });
-t('a sandbox that lets a write out, or a signal, or a sign-in be read, or that will not run is a fault', j(['wrote\nescaped\n', 'wrote\nsignalled\n', 'wrote\nread\n', '', 'wrote\n'].map((stdout) => boxFault(T, reads(T), { run: () => ({ status: 0, stdout }) })?.split(' ').slice(2, 5).join(' ') ?? null).concat(/would not run/.test(boxFault(T, reads(T), { run: () => ({ status: 71, stderr: 'no' }) })))),
+t('a sandbox that lets a write out, or a signal, or a sign-in be read, or that will not run is a fault', j(['wrote\nescaped\n', 'wrote\nsignalled\n', 'wrote\nread\n', '', 'wrote\n'].map((stdout) => boxFault(T, reads(T), { run: () => { if (stdout.includes('escaped')) writeFileSync(`${T}.probe`, ''); return { status: 0, stdout }; } })?.split(' ').slice(2, 5).join(' ') ?? null).concat(/would not run/.test(boxFault(T, reads(T), { run: () => ({ status: 71, stderr: 'no' }) })))),
   j(['let a write', 'let a signal', 'let a sign-in', 'refused a write', null, true]));
 t('AC2 it never reads the whole home folder, whatever is on PATH', j(((r) => [r.home, r.reads.filter((d) => d === '/' || HOME.startsWith(`${d}/`) || d === HOME), r.reads.includes(LIVE)])(boxReads({ roots: ['/', HOME, LIVE] }, { home: HOME, path: `${T}:${HOME}:/` }))), j([HOME, [], true]));
 t('AC2 its ps takes the forms desk\'s scripts use, and none that prints an environment',

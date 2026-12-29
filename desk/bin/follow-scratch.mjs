@@ -67,7 +67,8 @@ export function boxProfile(root, { home, reads, hide }) {
     `(allow file-write*${all([root])} (literal "/dev/null") (literal "/dev/dtracehelper"))`,
     // A terminal the script opened itself, never one of the person's.
     '(allow pseudo-tty)', '(allow file-write* (literal "/dev/ptmx"))',
-    '(allow file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
+    '(deny file-read-data (regex #"^/dev/ttys[0-9]+$"))',
+    '(allow file-read-data file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
     '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.logger"))',
     '(allow system-socket (socket-domain 1))', `(allow network*${all([root])})`].join('\n');
 }
@@ -100,7 +101,7 @@ const boxEnv = (root, more = {}) => ({ PATH: [join(root, 'bin'), dirname(process
 // The real one is setuid, which a sandbox refuses to run, and could print environments. The box's `ps` (PS_SHIM)
 // asks this script, outside it, over a socket in the folder, which PS_ENV names.
 const PS_ENV = 'DESK_SCRATCH_PS';
-const PS_COLUMNS = new Set(['pid', 'ppid', 'pgid', 'uid', 'user', 'rss', 'vsz', '%cpu', '%mem', 'stat', 'state', 'tty', 'time', 'etime', 'lstart', 'comm', 'args', 'command']);
+const PS_COLUMNS = new Set(['pid', 'ppid', 'pgid', 'uid', 'user', 'rss', 'vsz', '%cpu', '%mem', 'pcpu', 'pmem', 'stat', 'state', 'tty', 'time', 'etime', 'lstart', 'comm', 'args', 'command']);
 // A socket's whole path must be short, so both ends use one relative to the folder.
 const PS_SHIM = `#!/usr/bin/env node
 process.chdir(process.env.${BOX_ENV});
@@ -154,17 +155,18 @@ export function makeScratch({ state, id, slug, config = null }) {
 }
 
 // Why the box does not hold here for folder `root`, from a probe run in it, or null: it must let a write in
-// the folder through, and refuse one beside it, a signal to this process and a read of a sign-in there is.
-const PROBE = '(: > "$1") 2>/dev/null && echo wrote; (: > "$2") 2>/dev/null && echo escaped; kill -0 "$3" 2>/dev/null && echo signalled; [ -n "$4" ] && cat "$4" >/dev/null 2>&1 && echo read; exit 0';
+// the folder through, and refuse a signal to this process and a read of a sign-in there is, and a write beside
+// the folder must not reach the disk (bwrap may take it into an empty folder of its own).
+const PROBE = '(: > "$1") 2>/dev/null && echo wrote; (: > "$2") 2>/dev/null; kill -0 "$3" 2>/dev/null && echo signalled; [ -n "$4" ] && cat "$4" >/dev/null 2>&1 && echo read; exit 0';
 export function boxFault(root, reads, { run = (file, args) => spawnSync(file, args, { cwd: root, env: boxEnv(root), encoding: 'utf8', timeout: 30_000 }) } = {}) {
   const inside = join(root, 'tmp', 'probe'), beside = `${root}.probe`;
   const secret = reads.hide.find((p) => existsSync(p) && !isDir(p)) ?? '';
   const [file, args] = boxed(root, reads, ['/bin/sh', '-c', PROBE, 'probe', inside, beside, String(process.pid), secret]);
   const r = run(file, args);
-  const said = String(r.stdout ?? '').split('\n');
+  const said = String(r.stdout ?? '').split('\n'), escaped = existsSync(beside);
   for (const f of [inside, beside]) rmSync(f, { force: true });
   if (r.error || r.status !== 0) return `${file} would not run (${r.error?.code ?? (String(r.stderr ?? '').trim().split('\n').pop() || `exit ${r.status}`)})`;
-  if (said.includes('escaped')) return 'its sandbox let a write outside the scratch folder through';
+  if (escaped) return 'its sandbox let a write outside the scratch folder through';
   if (said.includes('signalled')) return 'its sandbox let a signal to a process outside it through';
   if (said.includes('read')) return 'its sandbox let a sign-in be read';
   return said.includes('wrote') ? null : 'its sandbox refused a write in the scratch folder';
