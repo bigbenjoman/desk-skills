@@ -36,6 +36,9 @@ finish its stage. It waits like any spawn while the
 batch budget is spent, and the report says so. A second stop in that session parks it, naming the
 budget and whether its worktree holds uncommitted work.
 
+An approved lane C ticket's worker (`intake.mjs admit --approved-lane-c`) has a budget of its own, $40
+a session, in place of the per-worker one.
+
 **Every park, hold and stall is timed by its cause** (`stuck-time.mjs`). Each pass records in the
 repo's `stuck-intervals.jsonl`, and in the ticket ledger where that lever is on, when a ticket was
 parked (its park kind and failure class) or kept waiting by a hold (usage, by which: the login's own

@@ -4,6 +4,10 @@
 // helpers by their pass.mjs names (STATE, DRY, BIN, MAIN and INHERITS as its state, dry, bin, main and
 // inherits).
 import {
+  approvedLaneCBrief,
+  budgetEnvOf,
+} from '../approved-lane-c.mjs';
+import {
   leaseRefusedBrief,
   ownPr,
   ticketDbs,
@@ -273,7 +277,7 @@ export async function resumeKilled(ctx, t) {
   // A budget stop's resume runs on BUDGET_RESUME_USD alone (spawn-worker.sh reads AUTOPILOT_BUDGET_USD):
   // --max-budget-usd counts only the resumed run's spend, not the totals restored from earlier runs, so
   // that cap is the $5 more, and the per-worker budget plus $5 would allow the whole budget again.
-  const budgetEnv = budget ? { AUTOPILOT_BUDGET_USD: String(BUDGET_RESUME_USD) } : {};
+  const budgetEnv = budget ? { AUTOPILOT_BUDGET_USD: String(BUDGET_RESUME_USD) } : budgetEnvOf(t);
   const prompt = `Your previous run of this session ${usage || budget ? 'ended' : maint || boot ? 'was stopped before it finished' : 'was killed before it finished'} (${t.resume_why ?? 'reboot or crash'}). ` +
     `Carry on with ticket ${t.key} from where you stopped, in your worktree ${t.worktree} on branch ${t.branch}. ` +
     (budget
@@ -404,6 +408,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, setup =
     fixBrief(t, reviewRun(), { sharedCause: t.fix?.kind === 'review' && onUnlessOff(E.configValue(SHARED_CAUSE)) }),
     baselineBrief(),
     triageBrief(t),
+    approvedLaneCBrief(t),
     mergeGateBrief(t),
     migrateFailed && `## Your database did not migrate\n\nSetup could not apply migrations to ${migrateFailed} (with an app per database, a failed seed counts too), so it is empty or partial. The output is in ${join(wt, '.desk-migrate.log')}. ` +
       'Read it and run §4 Database migrate (and §4 Seed, where a seed failed) yourself, for the database that failed only, before trusting anything that needs data; if it still fails, say so rather than reporting a data-dependent check as passed.\n',
@@ -620,7 +625,7 @@ export async function startFromCheckpoint(ctx, t, pick) {
   if (why) return parkIt(why);
   const stage = roundStage(t.checkpoint.stage);
   // Only the fields the briefing's desk sections need: a last park or what cleared it is that session's.
-  const briefPath = writeBrief(ctx, { key: t.key, merge_after: t.merge_after ?? null, database: t.database ?? null }, t.worktree, renderCheckpoint(t));
+  const briefPath = writeBrief(ctx, { key: t.key, merge_after: t.merge_after ?? null, database: t.database ?? null, approved_lane_c: t.approved_lane_c ?? null }, t.worktree, renderCheckpoint(t));
   const started = await startSession(ctx, t, pick, { path: 'checkpoint', stage, briefPath, outageStage: stage, what: 'the checkpoint',
     fail: (cause) => parkIt(`the new session could not be spawned: ${cause}`, heldAgain(takenOver(t))),
     sets: (sid) => ['checkpoint=null', `checkpoint_from=${JSON.stringify(takenOver(t, sid, writerRecord(pidFileOf(ctx, t), t.session_id, t.checkpoint_from?.writer)))}`],
@@ -696,7 +701,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   onRecorded();
   const spawned = await startCall(ctx, t.key, 'spawn', 'bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, sid, briefPath], {
     cwd: MAIN,
-    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_START_STAGE: stage, AUTOPILOT_ATTEMPT: launch.attempt, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
+    env: { ...process.env, ...workerEnv, ...budgetEnvOf(t), AUTOPILOT_PORT: String(port), AUTOPILOT_START_STAGE: stage, AUTOPILOT_ATTEMPT: launch.attempt, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });
   const spawnRefused = spawnRefusal(spawned.out);
   ended(spawnRefused ? 'spawn_refused' : 'spawned', sid);

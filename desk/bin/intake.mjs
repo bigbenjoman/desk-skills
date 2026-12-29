@@ -11,9 +11,11 @@
 //   node intake.mjs readmit [--json]         admit again the tickets whose already-covered question was answered build or narrow,
 //                                            and act on a drop in Jira (covered.mjs dropCovered)
 //   node intake.mjs forget <TICKET>          take a ticket out of the register: the next intake triages it again
-//   node intake.mjs admit <TICKET>... [--by <who>] [--into <batch> | --base <branch>] [--session] [--front] [--until-release] [--draft-criteria] [--assign yes|no] [--json]
+//   node intake.mjs admit <TICKET>... [--by <who>] [--into <batch> | --base <branch>] [--session] [--front] [--until-release] [--approved-lane-c] [--draft-criteria] [--assign yes|no] [--json]
 //                                            /desk-admit: the same checks on tickets the person names, now
-//                                            (--until-release: held until queue.mjs release, so nothing starts; --draft-criteria: writes
+//                                            (--until-release: held until queue.mjs release, so nothing starts; --approved-lane-c, with --by: a
+//                                            lane C ticket whose Decisions hold the person's dated approval joins,
+//                                            for a debugging worker (approved-lane-c.mjs); --draft-criteria: writes
 //                                            the criteria triage drafted into a Jira ticket too, where no question is on a reserved topic; --into: into live named batch <batch>, as pass.mjs admits a
 //                                            held ticket's blockers into its own batch; --session: the
 //                                            session that runs the batch admits into it; --base: one
@@ -85,6 +87,7 @@
 // the approval. The open blockers in no batch of
 // what it admits are printed as `admit next: <KEY>...`, for /desk-admit to admit with no question.
 import { existsSync, readFileSync, writeFileSync, appendFileSync, renameSync, mkdirSync, rmSync } from 'node:fs';
+import { APPROVAL_FORM, APPROVED_LANE_C_USD, laneCApproval } from './approved-lane-c.mjs';
 import { cutText } from './cut-text.mjs';
 import { isMain } from './is-main.mjs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -183,13 +186,17 @@ const coveredRefusal = (r, state = null) => coveredOn(r, state ?? E.stateDir());
 // A ticket labelled as the person's step (labelPark) has none: it is admitted parked on it, whatever its
 // lane, lint or questions, since no worker takes it. A promise finding raised in another repo is kept out
 // first, whatever its label and config §3b "Triage rules first" (triage-rules.mjs saves the model call at on).
-export function intakeReasons(r) {
+// `laneC` is what a by-hand admit found on lane C (approvalFor), or null where nobody named the ticket.
+export function intakeReasons(r, laneC = null) {
   const away = r.raised_in ? raisedElsewhere(r, E.slugOf(E.ghRepo())) : null;
   const out = away ? [away] : [];
   if (labelPark(r, E.personStepLabels(), E.personInputLabels())) return out;
   const covered = coveredRefusal(r);
   if (covered) out.push(coveredWhy(covered));
-  if (needsPersonLane(r)) out.push(`lane ${r.lane}: ${r.lane === 'D' ? `${designGap(r)}; ` : ''}${cutText(String(r.lane_reason ?? 'needs a person'), 160)}`);
+  if (needsPersonLane(r) && !approvedLine(r, laneC)) {
+    out.push(`lane ${r.lane}: ${r.lane === 'D' ? `${designGap(r)}; ` : ''}${cutText(String(r.lane_reason ?? 'needs a person'), 160)}${r.lane === 'C' && laneC?.why ? ` — ${laneC.why}` : ''}`);
+  }
+  if (r.lane === 'D' && laneC?.asked) out.push('--approved-lane-c admits a lane C ticket, and this one is lane D: admit it without the flag');
   if (r.lint_error) out.push(`lint did not run (${r.lint_error})`);
   for (const f of lintBlocking(r)) out.push(`lint (blocking): ${f.message}${f.rule === 'design' ? rendersNothing(r) : f.rule === 'criteria' ? criteriaDrafted(r) : ''}`);
   // Sections desk drafted for an issue but could not write (ticket-fill.mjs): the whole new body is in a
@@ -202,6 +209,21 @@ export function intakeReasons(r) {
   if (sizePark(r.size)) out.push(`size ${String(r.size).toUpperCase()}: it needs splitting before a worker takes it`);
   return out;
 }
+
+// What a by-hand admit of ticket `key` goes on where triage finds it lane C: { asked, line }, the person's
+// dated approval in its Decisions, or { asked, why }, what is missing. `asked` is whether the call carried
+// --approved-lane-c; the ticket is read only then.
+async function approvalFor(key, asked) {
+  if (!asked) return { asked, why: `once the person approves working it in the batch, record that in its Decisions ("${APPROVAL_FORM}") and admit it with --approved-lane-c --by <who>` };
+  // Loaded here alone: triage-inputs.mjs imports digest.mjs, which imports this module.
+  const { ticketText } = await import('./triage-inputs.mjs');
+  const t = ticketText(key);
+  if (t.why) return { asked, why: `--approved-lane-c needs the person's approval line, and the ticket could not be read for it (${t.why})` };
+  const line = laneCApproval(t.text);
+  return line ? { asked, line } : { asked, why: `its approval line is missing: --approved-lane-c needs the person's dated approval in its Decisions ("${APPROVAL_FORM}")` };
+}
+// The approval line a ticket with triage record `rec` is admitted on, or null where it needed none or has none.
+const approvedLine = (rec, laneC) => (rec.lane === 'C' && laneC?.line) || null;
 
 // Blockers not yet done, by key.
 const openBlockers = (r) => (Array.isArray(r.blockers) ? r.blockers : []).filter((b) => b.category !== 'done').map((b) => b.key);
@@ -715,10 +737,10 @@ export const epicCallsLine = (key, t, s) => {
 // into its repo there (desk-env admitInRepo) -> {routed: text} or {refuse: why}; a refusal -> {refuse: why};
 // a hold -> {hold: [blocker keys], base, text}. A route whose repo's intake was running -> {busy: why}: nothing
 // refused it, so it is tried again.
-function ruleSettles(key, rule, by, untilRelease = false) {
+function ruleSettles(key, rule, by, untilRelease = false, approvedLaneC = false) {
   if (rule.verdict === 'route') {
     const p = { repository: rule.repository, ...rule.repo };
-    const h = E.admitInRepo(p, key, { by, untilRelease });
+    const h = E.admitInRepo(p, key, { by, untilRelease, approvedLaneC });
     if (h.ok) return { routed: `routed to ${p.ghRepo} by its Repository field: ${h.line}` };
     if (h.busy) return { busy: `routed to ${p.ghRepo} by its Repository field, but its intake is running (${h.why})` };
     return { refuse: `${rule.why}, so it runs there, but it was not admitted there: ${h.why}. Admit it there: ${h.cmd}` };
@@ -784,8 +806,8 @@ const heldLine = (keys, held) => `intake: ${keys.length} ticket(s) not triaged (
 
 // Every reason a triaged ticket stays out of this batch, given its holds (holdsFor): [] admits it. A
 // blocker that failed in the batch leaves nothing to release the ticket.
-function reasonsAgainst(rec, holds) {
-  const reasons = intakeReasons(rec);
+function reasonsAgainst(rec, holds, laneC = null) {
+  const reasons = intakeReasons(rec, laneC);
   for (const b of holds.failed) reasons.push(`blocked by ${b}, which failed in the batch: requeue or drop it, or settle the link`);
   reasons.push(...holds.ask);
   // A ticket refused as already covered puts its one question wherever it is refused (standing intake and
@@ -812,11 +834,13 @@ const holdArgs = ({ held, outside, merge = [] }) => [...(held.length ? ['--hold'
 // it runnable first: {held, outside, merge}, or why queue.mjs refused. One whose design no worker can
 // read is admitted parked on it, its holds kept for when it is requeued (queue.mjs admit). With
 // `untilRelease`, that write also holds it until queue.mjs release: `onRelease` says it did.
-function admitHeld(key, holds, by, untilRelease = false) {
-  const a = queueCmd('admit', key, '--by', by, ...holdArgs(holds), ...releaseArgs(untilRelease));
+// `approved` is the approval line a lane C one is admitted on.
+function admitHeld(key, holds, by, untilRelease = false, approved = null) {
+  const a = queueCmd('admit', key, '--by', by, ...holdArgs(holds), ...releaseArgs(untilRelease), ...approvedArgs(approved));
   return a.status === 0 ? { held: holds.held, outside: holds.outside, merge: holds.merge, gates: holds.gates, free: holds.free, runs: runsOf(a), onRelease: onRelease(a) } : { why: lastLine(a) };
 }
 const releaseArgs = (untilRelease) => (untilRelease ? ['--until-release'] : []);
+const approvedArgs = (line) => (line ? ['--approved-lane-c', line] : []);
 const onRelease = (a) => String(a.stdout ?? '').includes(': held until queue.mjs release ');
 // What an --until-release admit says of a ticket already in a batch as `t`: its record is left as it is,
 // so one there with no such hold is named, never taken for held.
@@ -834,6 +858,8 @@ function noteEpic(state, key, s, by, now) {
   writeIntake(state, reg);
 }
 const laneSize = (rec) => `lane ${rec.lane ?? '?'}${rec.size ? `, size ${rec.size}` : ''}${rec.verify_only ? ', verify-only' : ''}`;
+// What the admit line says of a lane C ticket admitted on the person's approval line, or ''.
+const approvedText = (line) => (line ? `, approved for a debugging worker with a $${APPROVED_LANE_C_USD} cap` : '');
 // How an admitted ticket is held, from its placement's {held, outside, merge, gates, free, base}.
 // `refused`, blockers this call did not admit, are named as such.
 const heldText = ({ held = [], outside = [], merge = [], gates = [], free = [], onBase = [], base = null, onRelease = false }, refused = new Set()) => {
@@ -945,7 +971,8 @@ function placedThere(key, held, own) {
 // With `bySession` (a repo whose §3b Batches run by is `session`), no standing batch is started, since no
 // supervisor would run it: the session that runs the batch (`session`) joins a finished one, and any
 // other caller is refused ('unrun'). A ticket routed to another live batch goes there as before.
-function placeOne(key, rec, { started, by, now, mayStart = true, session = false, bySession = false, untilRelease = false }) {
+// `laneC` is a by-hand admit's approvalFor.
+function placeOne(key, rec, { started, by, now, mayStart = true, session = false, bySession = false, untilRelease = false, laneC = null }) {
   let cur;
   try { cur = readQueue(); } catch (e) { return { unreadable: `the queue at ${E.queueFile()} cannot be read (${e.message})` }; }
   if (closed(cur, session)) return { closed: closed(cur, session), cur };
@@ -961,7 +988,7 @@ function placeOne(key, rec, { started, by, now, mayStart = true, session = false
   if (startNew && bySession) return { closed: 'unrun', cur };
   if (startNew && !mayStart) return { closed: 'free', cur };
   const holds = holdsFor(rec, startNew ? {} : cur?.tickets ?? {}, base);
-  const reasons = reasonsAgainst(rec, holds);
+  const reasons = reasonsAgainst(rec, holds, laneC);
   if (reasons.length) return { reasons };
   const dead = deadWait(key, rec, { stateDir: E.stateDir(), batch: E.batchName(), q: startNew ? null : cur, keys: holdKeys(holds), outside: holds.outside, base });
   if (dead?.send) return { dead: dead.line };
@@ -971,9 +998,10 @@ function placeOne(key, rec, { started, by, now, mayStart = true, session = false
     if (!st.name) return { startFailed: st.why };
     batch = started = st.name;
   }
-  const a = admitHeld(key, holds, by, untilRelease);
+  const approved = approvedLine(rec, laneC);
+  const a = admitHeld(key, holds, by, untilRelease, approved);
   const deadNote = dead?.line ?? null;
-  return a.held ? { batch, base, onRelease: a.onRelease, held: a.held, outside: a.outside, merge: a.merge, gates: a.gates, free: a.free, runs: a.runs, started: startNew ? started : null, note: epicFinishedNote(rec), sessionRun: !startNew && (sessionRun(cur) || joinFinished), deadNote } : { admitFailed: a.why, started: startNew ? started : null, deadNote };
+  return a.held ? { batch, base, approved, onRelease: a.onRelease, held: a.held, outside: a.outside, merge: a.merge, gates: a.gates, free: a.free, runs: a.runs, started: startNew ? started : null, note: epicFinishedNote(rec), sessionRun: !startNew && (sessionRun(cur) || joinFinished), deadNote } : { admitFailed: a.why, started: startNew ? started : null, deadNote };
 }
 
 // Records in the register what this run's search `found` and did not admit (`refused`, above). `whys` has
@@ -1315,13 +1343,15 @@ async function settle(key, rec, { state, reg, now, by, started, lines, admitted,
 // any triage, and `assign` ('yes' or 'no') is the person's answer.
 // With `untilRelease`, each ticket is admitted held until queue.mjs release, whatever becomes of its
 // blockers: the same checks, with no worker started and no plan drafted, so an epic is refused.
+// With `approvedLaneC`, a lane C ticket whose Decisions hold the person's dated approval is admitted
+// (approvalFor); one without it, and any lane D one, is refused.
 // With `draftCriteria` (the unblock pass, unblock-backlog.mjs) the criteria triage drafted are written into
 // a Jira ticket too. Nothing is written into a ticket with an open question on a reserved topic, and an epic
 // is refused, as admitting it starts its batch.
-export async function admitByHand(keys, { state = E.stateDir(), by = 'hand', front = false, into = null, base = null, session = false, assign = null, untilRelease = false, draftCriteria = false, now = new Date(), onLine = () => {} } = {}) {
+export async function admitByHand(keys, { state = E.stateDir(), by = 'hand', front = false, into = null, base = null, session = false, assign = null, untilRelease = false, approvedLaneC = false, draftCriteria = false, now = new Date(), onLine = () => {} } = {}) {
   mkdirSync(state, { recursive: true });
   const named = [...new Set(keys)];
-  const r = await withLock(state, () => byHand(named, { state, by, front, into, base, session, assign, untilRelease, draftCriteria, now, onLine }));
+  const r = await withLock(state, () => byHand(named, { state, by, front, into, base, session, assign, untilRelease, approvedLaneC, draftCriteria, now, onLine }));
   return r.ran === false ? { ...r, lines: [...r.lines, admitSummary(named, { refused: named })] } : r;
 }
 
@@ -1350,7 +1380,7 @@ function cutOffSummary(keys, printed) {
 // to merge, and its blockers in no batch until each is Done and on the batch's base.
 // -> {batch, base, held, outside, rec} or {why}, with `limit` when that triage stopped at a usage limit,
 // `routeHeld` when the route cannot run triage, `untriaged` when it failed short of either, and `failed` when a service did (its intake busy, its queue unread).
-async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false, untilRelease = false }) {
+async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false, untilRelease = false, laneC = null }) {
   const b = liveFeatureBatches().find((x) => x.name === epic);
   if (!b) return { why: `batch ${epic} is no longer live: run /desk-admit ${key} again` };
   const began = Date.now();
@@ -1363,7 +1393,7 @@ async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false, 
   say(callsLine(key, t));
   // A rule settled it there with no model call: routed to its own repo, or kept out with the rule's reason.
   if (t.rule) {
-    const s = ruleSettles(key, t.rule, by, untilRelease);
+    const s = ruleSettles(key, t.rule, by, untilRelease, !!laneC?.asked);
     if (s.busy) return { why: `${s.busy}: run /desk-admit ${key} again`, failed: true };
     // A hold also carries its typed condition (`hold`), so intake records the ticket held, not handed.
     return { why: s.routed ?? s.refuse ?? `${s.text}: run /desk-admit ${key} again once ${s.hold.length === 1 ? 'it has' : 'they have'} landed`, ...(s.hold ? { hold: s } : {}) };
@@ -1373,21 +1403,22 @@ async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false, 
   try { fq = readQueueAt(b.queue); } catch (e) { return { why: `feature batch ${epic}'s queue cannot be read (${e.message})`, failed: true }; }
   const base = fq.base ?? (E.configValue('default-branch') || 'main');
   const holds = holdsFor(t.rec, fq.tickets ?? {}, base, { freeOnBase });
-  const reasons = reasonsAgainst(t.rec, holds);
+  const reasons = reasonsAgainst(t.rec, holds, laneC);
   if (reasons.length) return { why: reasons.join('; ') };
   // Held behind the spine as well, which queue.mjs adds (--hold-spine).
   const dead = deadWait(key, t.rec, { stateDir: b.state, batch: b.name, q: fq, keys: [...new Set([...spineHolds(fq, key), ...holdKeys(holds)])], outside: holds.outside, base });
   if (dead?.send) return { why: dead.line };
   if (dead) say(dead.line);
   // queue.mjs adds the spine and an epic still waiting on its drafted plan (--hold-spine).
-  const a = queueCmdIn(batchEnv(b), ['admit', key, '--by', by, '--hold-spine', ...holdArgs(holds), ...releaseArgs(untilRelease)]);
+  const approved = approvedLine(t.rec, laneC);
+  const a = queueCmdIn(batchEnv(b), ['admit', key, '--by', by, '--hold-spine', ...holdArgs(holds), ...releaseArgs(untilRelease), ...approvedArgs(approved)]);
   if (a.status !== 0) return { why: lastLine(a) };
   let held = holds.held;
   try {
     const at = readQueueAt(b.queue).tickets?.[key];
     held = [...blockersOf(at), ...behindRelease(at)].filter((k) => !holds.outside.includes(k));
   } catch { /* admitted: say the holds asked for */ }
-  return { batch: b, base, onRelease: onRelease(a), held, outside: holds.outside, merge: holds.merge, gates: holds.gates, free: holds.free, onBase: holds.onBase, runs: runsOf(a), rec: t.rec, took: logTaken(key, t.rec, b.state, holds.free) };
+  return { batch: b, base, approved, onRelease: onRelease(a), held, outside: holds.outside, merge: holds.merge, gates: holds.gates, free: holds.free, onBase: holds.onBase, runs: runsOf(a), rec: t.rec, took: logTaken(key, t.rec, b.state, holds.free) };
 }
 
 // Up to triageConcurrency() triages run at once, a ticket's Jira blockers dispatched before it, and each
@@ -1398,7 +1429,7 @@ async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false, 
 // in flight finish, and the rest are named to admit again.
 // Every line is said as it happens, so whichever finishes first says so first, even while an epic's
 // children or a ticket joining a batch are being triaged: nothing here waits on a triage synchronously.
-async function byHand(keys, { state, by, front, into, base, session, assign, untilRelease, draftCriteria, now, onLine }) {
+async function byHand(keys, { state, by, front, into, base, session, assign, untilRelease, approvedLaneC, draftCriteria, now, onLine }) {
   const began = Date.now();
   const lines = [];
   const say = (line) => { lines.push(line); onLine(line); };
@@ -1567,7 +1598,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
     // and registered `held` on its typed condition, so a standing intake whose query finds it checks that
     // condition in code rather than triaging it again.
     if (t.rule) {
-      const s = ruleSettles(key, t.rule, by, untilRelease);
+      const s = ruleSettles(key, t.rule, by, untilRelease, approvedLaneC);
       if (s.busy) { failed.add(key); return refuse(key, `${s.busy}: run /desk-admit ${key} again`); }
       if (s.refuse) return refuse(key, s.refuse);
       const reg = readIntake(state);
@@ -1646,7 +1677,8 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
       if (o.assigned) assigned.push(key);
       say(o.line);
     }
-    let r = into ? { elsewhere: { route: into, why: `${key} was named for batch ${into}` } } : placeOne(key, rec, { started, by, now, mayStart, session, bySession, untilRelease });
+    const laneC = await approvalFor(key, approvedLaneC);
+    let r = into ? { elsewhere: { route: into, why: `${key} was named for batch ${into}` } } : placeOne(key, rec, { started, by, now, mayStart, session, bySession, untilRelease, laneC });
     if (r.dead) return refuse(key, r.dead);
     if (r.deadNote) say(r.deadNote);
     if (r.started) { started = r.started; say(`started standing batch ${started}, handed to the supervisor`); }
@@ -1660,7 +1692,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
     const joinTo = r.elsewhere?.epic ?? r.elsewhere?.route;
     if (joinTo) {
       if (limit) return putOff(key);
-      const j = await joinFeature(key, joinTo, { by, say, freeOnBase: !!onto, untilRelease });
+      const j = await joinFeature(key, joinTo, { by, say, freeOnBase: !!onto, untilRelease, laneC });
       if (j.routeHeld) return routeStops(key, j.routeHeld);
       limit ??= j.limit ?? null;
       if (j.limit) limited.add(key);
@@ -1679,12 +1711,12 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
     if (fail) return refuse(key, fail);
     took ??= logTaken(key, rec, state, r.free);
     const reg = readIntake(state);
-    reg.tickets[key] = { at: now.toISOString(), outcome: 'admitted', text: `${laneSize(rec)}${heldText(r)}${took}, by ${by}` };
+    reg.tickets[key] = { at: now.toISOString(), outcome: 'admitted', text: `${laneSize(rec)}${approvedText(r.approved)}${heldText(r)}${took}, by ${by}` };
     writeIntake(state, reg);
     admitted.push(key);
     if (r.onRelease) onHold.push(key);
     if (!feature && r.sessionRun) ours.push(key);
-    say(`admitted ${key} by ${by} into ${feature ? `feature batch ${feature.name}` : `batch ${r.batch ?? '?'}`} (${laneSize(rec)})${heldText(r, new Set(refused))}${took}${r.note ?? ''}${ownEpicText(rec)}${r.runs ? `; ${r.runs}` : ''}`);
+    say(`admitted ${key} by ${by} into ${feature ? `feature batch ${feature.name}` : `batch ${r.batch ?? '?'}`} (${laneSize(rec)})${approvedText(r.approved)}${heldText(r, new Set(refused))}${took}${r.note ?? ''}${ownEpicText(rec)}${r.runs ? `; ${r.runs}` : ''}`);
     const open = new Set(openBlockers(rec));
     for (const b of r.outside ?? []) if (open.has(b) && !keys.includes(b)) next.add(b);
     if (front) say(toFrontIn(feature ? batchEnv(feature) : process.env, key));
@@ -2080,9 +2112,11 @@ export const SUBCOMMANDS = {
     const into = intoAt >= 0 ? rest[intoAt + 1] : null;
     if (!E.SAFE_ID.test(by ?? '')) { console.error('intake: --by wants a name with no spaces'); process.exit(EXIT.SHOW_PERSON); }
     if (intoAt >= 0 && !E.SAFE_ID.test(into ?? '')) { console.error('intake: --into wants a batch name'); process.exit(EXIT.SHOW_PERSON); }
+    const approvedLaneC = rest.includes('--approved-lane-c');
+    if (approvedLaneC && byAt < 0) { console.error('intake: --approved-lane-c wants --by <who>, naming who approved it'); process.exit(EXIT.SHOW_PERSON); }
     const assign = assignAt >= 0 ? rest[assignAt + 1] : null;
     if (assignAt >= 0 && !['yes', 'no'].includes(assign)) { console.error('intake: --assign wants yes or no'); process.exit(EXIT.SHOW_PERSON); }
-    const r = await admitByHand(keys, { by, front: rest.includes('--front'), into, base, session: rest.includes('--session'), assign, untilRelease: rest.includes('--until-release'), draftCriteria: rest.includes('--draft-criteria'), onLine: json ? (line) => printed.push(line) : print });
+    const r = await admitByHand(keys, { by, front: rest.includes('--front'), into, base, session: rest.includes('--session'), assign, untilRelease: rest.includes('--until-release'), approvedLaneC, draftCriteria: rest.includes('--draft-criteria'), onLine: json ? (line) => printed.push(line) : print });
     if (json) console.log(JSON.stringify(r));
     else if (r.ran === false) r.lines.forEach(print);
     if (r.ran === false || r.refused.length) process.exitCode = EXIT.SHOW_PERSON;
@@ -2112,7 +2146,7 @@ if (isMain(import.meta.url, process.argv[1])) {
   const printed = [];
   const print = (line) => { printed.push(line); console.log(line); };
   const usage = () => {
-    console.error('usage: intake.mjs run [--json] [--force] | intake.mjs push <TICKET> [--json] | intake.mjs readmit [--json] | intake.mjs forget <TICKET> | intake.mjs admit <TICKET>... [--by <who>] [--into <batch> | --base <branch>] [--session] [--front] [--until-release] [--draft-criteria] [--assign yes|no] [--json]');
+    console.error('usage: intake.mjs run [--json] [--force] | intake.mjs push <TICKET> [--json] | intake.mjs readmit [--json] | intake.mjs forget <TICKET> | intake.mjs admit <TICKET>... [--by <who>] [--into <batch> | --base <branch>] [--session] [--front] [--until-release] [--approved-lane-c] [--draft-criteria] [--assign yes|no] [--json]');
     process.exit(EXIT.SHOW_PERSON);
   };
   const cli = { json, usage, EXIT, print, printed, admitting: [] };

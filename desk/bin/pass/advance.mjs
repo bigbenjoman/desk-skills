@@ -71,6 +71,7 @@
 //   outage {key, said, stage}      -> whether a start failing with `said` is an environment outage (pass.mjs envOutage), held if so
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
+import { APPROVED_LANE_C_USD } from '../approved-lane-c.mjs';
 import {
   HOST_ACTION,
   LIVE_READ,
@@ -759,7 +760,7 @@ export function* decideAdvance(s) {
     // to commit, push and finish its stage. A second stop in that session parks, naming the budget and
     // what the worktree holds.
     if (!wedged && t.session_id && budgetStop(log.text, s.budget)) {
-      const ceiling = `the per-worker budget (${s.budget?.usd ? `$${s.budget.usd}, ` : ''}${WORKER_BUDGET_ROW})`;
+      const ceiling = t.approved_lane_c ? `its approved debugging budget ($${APPROVED_LANE_C_USD})` : `the per-worker budget (${s.budget?.usd ? `$${s.budget.usd}, ` : ''}${WORKER_BUDGET_ROW})`;
       if (t.budget_resumed !== t.session_id) {
         yield* setAndSay(t.key, ['state=triaged', 'resume=budget', `resume_why=stopped at ${ceiling}`, `budget_resumed=${t.session_id}`],
           'advanced', `${t.key} stopped at ${ceiling}: queued to resume once in its own session with $${BUDGET_RESUME_USD} more, to commit, push and finish its stage`);
@@ -770,7 +771,7 @@ export function* decideAdvance(s) {
       const left = dirty == null ? `its worktree ${where} may hold uncommitted work (git status could not be read)`
         : dirty > 0 ? `its worktree ${where} holds uncommitted work (${dirty} changed file(s))`
           : `its worktree ${where} holds no uncommitted work, but may hold unpushed commits on ${t.branch}`;
-      const why = `stopped at ${ceiling} again after its one resume with $${BUDGET_RESUME_USD} more, and ${left}. Commit and push it by hand, or raise the budget and requeue it with queue.mjs requeue ${t.key}`;
+      const why = `stopped at ${ceiling} again after its one resume with $${BUDGET_RESUME_USD} more, and ${left}. Commit and push it by hand, or ${t.approved_lane_c ? '' : 'raise the budget and '}requeue it with queue.mjs requeue ${t.key}`;
       yield { type: 'decisions', key: t.key, pr: null };
       yield { type: 'park', key: t.key, act: 'requeue', question: why };
       yield say(t.key, 'parked', `${t.key}: ${why}`);
