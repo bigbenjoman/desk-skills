@@ -1,12 +1,14 @@
 // The needs-you items for the machine's logins: a browser profile's GitHub sign-in that fails, a Claude
 // login yet to trust repos' checkouts, the subscriptions with no owner while an owner rule is set, a Codex
-// login desk's calls are stopped on, a repo whose coding login cannot run triage, and a route no worker can
-// start on. needs-you.mjs lists, counts and answers each.
+// login desk's calls are stopped on, a repo whose coding login cannot run triage, one whose paired admission
+// checks Codex does not answer, and a route no worker can start on. needs-you.mjs lists, counts and answers each.
 import { resolve } from 'node:path';
+import { notCollecting } from './admission-model.mjs';
 import { SLOW_HOLD_MS, SLOW_STARTS, loginStop } from './codex-holds.mjs';
 import { readRefusal } from './codex-refusals.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { deskHome, subscriptionsPath, untrustedByLogin } from './desk-env.mjs';
+import { cutText } from './cut-text.mjs';
+import { deskHome, shortName, subscriptionsPath, untrustedByLogin } from './desk-env.mjs';
 import { andList, clock, timeOf } from './desk-q-model.mjs';
 import { sessionFile } from './find-playwright.mjs';
 import { browserSignins } from './health.mjs';
@@ -158,6 +160,24 @@ export function triageRouteItem(r, hold) {
     actions: [['done', done], ['not-now']],
     doneSays: `noted: ${done}; done records nothing.`,
     since: timeOf(hold.at) } };
+}
+// ---- a repo whose paired admission checks Codex does not answer (admission-model.mjs): one item a repo ---
+// Tickets are still admitted, on the configured model's answer, so nothing else says it. The next check
+// Codex answers drops the item, and so does setting the lever back, so done records nothing. Put off as the
+// one run of unanswered checks it is.
+export const ADMISSION_PAIRS = 'admission-pairs';
+export function admissionPairItems(batches) {
+  return eachRepo(batches).flatMap((r) => { const s = notCollecting(r.slug); return s ? [admissionPairItem(r, s)] : []; });
+}
+// The item, in batch `r`, for the run notCollecting gave.
+export function admissionPairItem(r, { slug, n, since, last }) {
+  const done = 'the next paired check Codex answers drops this item, and so does setting the lever back; until then it stays';
+  return { r, dir: standingDir(r), t: { key: `${ADMISSION_PAIRS}:repo` }, item: { kind: ADMISSION_PAIRS, repoLevel: true,
+    need: `the comparison of Codex with the usual model on ${slug}'s admission checks is not collecting: Codex gave no verdict on the last ${n} checks. Tickets are still admitted on the usual model's answer. The latest, ${last.ticket} ${last.kind}: ${cutText(one(last.codex?.why ?? 'no reason recorded'), 600)}. Put that right, or stop the comparison: node ~/.claude/desk/bin/levers.mjs decide ${shortName(slug)} admission-model config`,
+    putOffNeed: `no Codex verdict since ${since}`,
+    actions: [['done', done], ['not-now']],
+    doneSays: `noted: ${done}; done records nothing.`,
+    since: timeOf(since) } };
 }
 // ---- a route no worker of a repo can start on (route-holds.mjs): one item a route, whatever its batches --
 // It names the reason and each ticket that waits, with its batch, and goes with the hold, which a pass lifts

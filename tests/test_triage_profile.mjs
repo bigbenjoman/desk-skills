@@ -1,9 +1,11 @@
 // suite: triage profile: what a Codex triage may read, probed under a real macOS sandbox where there is one
 // layer: L2
-// covers: desk/bin/triage-profile.mjs
+// covers: desk/bin/triage-profile.mjs desk/bin/codex-program.mjs desk/bin/codex-exec.mjs
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { groupExec } from '../desk/bin/codex-exec.mjs';
+import { codexProgram } from '../desk/bin/codex-program.mjs';
 import { profileFault, triageProfile } from '../desk/bin/triage-profile.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -22,7 +24,7 @@ const secrets = [put(join(home, '.netrc')), put(join(codexHome, 'auth.json')), p
 const beside = [put(join(home, '.gitconfig'), '[user]\n'), put(join(home, 'code/other/file')), put(join(state, 'queue.json'))];
 const record = put(join(state, 'triage/X-1.json'));
 
-const profile = (root, platform) => triageProfile({ root, codexHome, home, states: [state], skills: null, creds, platform });
+const profile = (root, platform, codex = null) => triageProfile({ root, codexHome, home, states: [state], skills: null, creds, platform, codex });
 // The environment triage-route.mjs gives codex, with `dirs` first on PATH.
 const env = (...dirs) => ({ PATH: [...dirs, process.env.PATH].join(':'), HOME: home, CODEX_HOME: codexHome, GIT_CONFIG_GLOBAL: '/dev/null' });
 const none = (p) => ({ ...p, denied: [] });
@@ -40,6 +42,26 @@ t('elsewhere the home folder is denied whole, as git runs below it there', [rule
 const odd = [put(join(home, 'code/a[1].txt')), put(join(home, 'code/old {b}\\*/key')), put(join(home, 'code/old {b}\\*/line\nbreak')), put(join(home, 'code/why?/key')), put(join(home, 'code/b[\n.txt')), put(join(home, 'code/é[ü.txt'))];
 const named = profile(repo, 'darwin');
 t('macOS: a name Codex would read as a pattern is denied as one, with what it holds, and its folder is not', [join(home, 'code/a?1?.txt'), join(home, 'code/old ?b???'), join(home, 'code/old ?b???/**'), join(home, 'code')].map((d) => rule(named, d)), ['deny', 'deny', 'deny', null]);
+
+// ---- the codex program, installed under the home folder ----
+// As Codex's own installer lays it out: the PATH finds a link, through a folder link, to the real file.
+const program = (path, body = 'echo codex-cli 1') => { put(path); rmSync(path); writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); return path; };
+const link = (to, path) => { mkdirSync(join(path, '..'), { recursive: true }); symlinkSync(to, path); return path; };
+const release = join(codexHome, 'packages/releases/1'), current = join(codexHome, 'packages/current'), localBin = join(home, '.local/bin');
+const file = program(join(release, 'bin/codex'));
+link(release, current);
+const linked = link(join(current, 'bin/codex'), join(localBin, 'codex'));
+const direct = link(file, join(home, '.direct/codex'));
+const besideCodex = [put(join(release, 'bin/other')), put(join(release, 'notes')), put(join(localBin, 'other')), put(join(home, '.direct/other'))];
+const at = (dir) => codexProgram({ PATH: `${join(T, 'nowhere')}:${dir}` });
+t('the program the PATH finds is named with its real file, and none is null', [at(localBin), at(join(T, 'nowhere'))], [{ path: linked, file }, null]);
+const installed = profile(repo, 'darwin', at(localBin));
+t('AC1 macOS: the program and its real file are opened, and no folder that holds them', [linked, file, join(home, '.local'), codexHome, localBin, release, current].map((d) => rule(installed, d)), ['read', 'read', 'deny', 'deny', null, null, null]);
+t('AC1 macOS: the call starts from the real file', installed.program, file);
+const outside = program(join(T, 'opt/codex'));
+t('AC1 macOS: a program outside the denied folders needs nothing opened', [profile(repo, 'darwin', at(join(T, 'opt'))).reads, profile(repo, 'darwin', at(join(T, 'opt'))).program], [mac.reads, outside]);
+t('elsewhere the profile is as it was', [profile(repo, 'linux', at(localBin)).reads, profile(repo, 'linux', at(localBin)).program], [linux.reads, null]);
+t('a call given a program starts that file, whatever the PATH finds', (await groupExec({ bin: 'no-such-codex', program: file, args: [], timeout: 20, out: true })).stdout, 'codex-cli 1\n');
 
 // ---- what a failed probe says: each run by a codex that has no sandbox ----
 const open = stub('codex-open', 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"');
@@ -63,6 +85,12 @@ for (const [what, path] of [['the way to the checkout', join(home, 'cod?')], ['t
 }
 f = profileFault(mac, env(stub('codex-silent', 'exit 0')));
 t('a probe that prints nothing is a fault', /gave no result/.test(f?.why));
+t('AC2 a program that starts is no fault', profileFault(none(installed), env(open)), null);
+const broken = program(join(T, 'broken/codex'), `echo "no library in ${home}" >&2; exit 3`);
+f = profileFault(none(profile(repo, 'darwin', at(join(broken, '..')))), env(open));
+t('AC2 one that does not is, its words for the log alone', [/^Codex could not start its own program .*codex --version exited 3/.test(f?.why), /^Run `codex --version`/.test(f?.fix), quiet(f), f?.said.includes(home)], [true, true, true, true]);
+f = profileFault(installed, env(stub('codex-reads', 'echo reads')));
+t('AC2 a probe that does not say the program started is a fault', /gave no result/.test(f?.why));
 
 // ---- the profile under a real sandbox: the read rules Codex writes for macOS (codex-rs/sandboxing/src/seatbelt.rs) ----
 // Each opened path less the denied ones below it, then the patterns denied over all of them. One that ends
@@ -91,6 +119,14 @@ else {
     t(`${name}: a triage record can be read`, boxed(p, 'cat', record).stdout, 'private\n');
     t(`${name}: no denied file can be read`, [...secrets, ...beside, ...odd].filter((s) => boxed(p, 'head', '-c', '1', s).status === 0), []);
   }
+  t('AC2 a program left in a denied folder cannot start, and the fault says so', [boxed(mac, file).status, /execvp\(\).*Operation not permitted/.test(boxed(mac, file).stderr)], [71, true]);
+  f = profileFault({ ...named, program: file }, inBox(named));
+  t('AC2 as the check finds', /^Codex could not start its own program/.test(f?.why) && quiet(f));
+  const box = profile(repo, 'darwin', at(localBin)), short = profile(repo, 'darwin', at(join(home, '.direct')));
+  t('AC1 AC2 opened, it starts from its real file and the check passes', [boxed(box, box.program, '--version').stdout, profileFault(box, inBox(box))], ['codex-cli 1\n', null]);
+  t('AC1 and by a link straight to that file', boxed(short, direct, '--version').stdout, 'codex-cli 1\n');
+  t('AC1 AC3 nothing beside the program or its link can be read, nor any sign-in, env file or neighbour', [box, short].flatMap((p) => [...secrets, ...beside, ...odd, ...besideCodex].filter((s) => boxed(p, 'head', '-c', '1', s).status === 0)), []);
+  t('AC1 AC3 nor can their folders be listed', [box, short].flatMap((p) => [localBin, release, join(release, 'bin'), codexHome].filter((d) => boxed(p, 'ls', d).status === 0)), []);
 }
 rmSync(T, { recursive: true, force: true });
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
