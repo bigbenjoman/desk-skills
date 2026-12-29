@@ -590,10 +590,11 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   const green = { __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/8/job/80' };
   const text = 'Preview deploys are blocked';
   const outage = new Map([['Deploy preview', { line: text, text, prs: [701, 702], runnable: true }]]);
-  const run = (rules, { rollup = [green, red('Deploy preview', 9)], tk = {}, cfg = {}, fields = {} } = {}) => {
+  const run = (rules, { rollup = [green, red('Deploy preview', 9)], tk = {}, cfg = {}, reads = {}, fields = {} } = {}) => {
     const asked = [];
     const snap = undraftSnap([{ t: ticket('A', tk), s: status({ checks: normaliseRollup(rollup) }) }], { outage, ...fields });
     Object.assign(snap.cfg, cfg);
+    Object.assign(snap.reads, reads);
     snap.reads.requiredByGitHub = (base) => { asked.push(base); return rules; };
     const as = drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: rollup }) }).actions;
     return { as, asked, rec: JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}'), fix: as.find((a) => a.type === 'apply-fix')?.fix };
@@ -615,9 +616,13 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
 
   t('DS-2096 and §4 Merge extra checks, which advisory does not free either', run({ names: ['tests'] }, { cfg: { required: ['tests', 'Deploy preview'] }, fields: { mergeExtra: ['Deploy preview'] } }).rec.action?.includes('taking "Deploy preview" out of §4 Required checks and "Deploy preview" out of §4 Merge extra checks, to let #701 through'), true);
 
-  // Cancelled or timed out by the outage, where desk may not re-run it: the same line and record.
-  for (const conclusion of ['CANCELLED', 'TIMED_OUT']) {
-    const cut = { rollup: [green, { ...red('Deploy preview', 9), conclusion }], cfg: { rerun: 'no' } };
+  // Cancelled, timed out or ended by its runner in the outage, where desk may not re-run it or has: the same
+  // line and record.
+  const cutBy = (conclusion) => ({ rollup: [green, { ...red('Deploy preview', 9), conclusion }], cfg: { rerun: 'no' } });
+  const lost = { fault: (f) => (f.name === 'Deploy preview' ? 'the runner lost communication with GitHub mid-job' : null) };
+  const rerunRan = { ...lost, driver: () => ({ reruns: () => 1, rerunsOk: () => 1, cancels: () => 0, cooledDown: true }) };
+  for (const [conclusion, cut] of [['CANCELLED', cutBy('CANCELLED')], ['TIMED_OUT', cutBy('TIMED_OUT')],
+    ['ended by its runner', { cfg: { rerun: 'no' }, reads: lost }], ['ended by its runner again after its re-run', { reads: rerunRan }]]) {
     const r = run({ names: ['tests'] }, cut);
     t(`DS-2096 AC1 AC2 AC3 one ${conclusion} by the outage is put to the person the same way`, j([waits(r.as), r.rec.not_required, acts(r.as)]), j([waits(free.as), ['Deploy preview'], []]));
     const kept = [run({ names: ['tests', 'Deploy preview'] }, cut), run({ unread: 'HTTP 502' }, cut)];

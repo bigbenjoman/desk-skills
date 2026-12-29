@@ -304,7 +304,8 @@ export function* decideUndraft(snap) {
     }
     // A draft the outage step re-ran this pass, its hold cleared, waits for that run, as a ready PR does.
     else if (c.call === 'checks' && snap.outageRerun?.includes(n)) rf = null;
-    // One cancelled or timed out that desk may not re-run is the person's call, read here only for an outage.
+    // One cancelled, timed out or ended by the runner that desk will not re-run is the person's call, read
+    // here only for an outage.
     else if ((c.call === 'checks' || (c.alone && snap.outage?.size)) && !snap.fixRowErrors.length) {
       // A check the outage step holds (pass/fix-tries.mjs decideOutage) is held here too, with no fix try.
       const ctx = { repo: snap.repo, base: snap.base, ...snap.gates, mergeExtra: snap.mergeExtra ?? [], ...snap.clearsRows, stateChecks: cfg.stateChecks, builds: [], behind, ...reads.baseReads(head), ...(snap.outage?.size ? { outage: snap.outage } : {}) };

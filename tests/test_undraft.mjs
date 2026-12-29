@@ -1297,6 +1297,10 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
   t('DS-2096 and one §4 Required checks names', optPr([...green, report], { required: ['tests', 'test-report'] })?.alone, true);
   t('DS-2096 and one cancelled or timed out that desk may not re-run, still the person\'s',
     ['cancelled', 'timed_out'].map((conclusion) => { const c = optPr([...green, { ...report, conclusion }]); return `${c?.call} ${c?.alone} ${c?.failing?.map((f) => f.name)}`; }).join(), 'person true test-report,person true test-report');
+  const lostRunner = (more) => { const c = optPr([...green, report], { fault: (f) => (f.name === 'test-report' ? 'the runner was lost' : null), ...more }); return `${c?.call} ${c?.alone} ${c?.failing?.map((f) => f.name)} ${/was ended by the runner/.test(c?.why)}`; };
+  t('DS-2096 and one the runner ended, with no rerun granted, its one rerun run, or every rerun refused',
+    [lostRunner({ rerun: 'no' }), lostRunner({ rerun: 'yes', reruns: () => 1 }), lostRunner({ rerun: 'yes', reruns: () => 2, rerunsOk: () => 0 })].join(), Array(3).fill('person true test-report true').join());
+  t('DS-2096 but not beside another check that has not reported', optPr([{ name: 'types', status: 'completed', conclusion: 'success' }, report], { fault: () => 'the runner was lost', rerun: 'no' })?.alone, undefined);
   t('DS-2096 where desk may re-run it, it is re-run first', optPr([...green, { ...report, conclusion: 'cancelled' }], { rerun: 'yes' })?.call, 'rerun');
   t('DS-2096 not beside a required check that has not reported, an unread review, or screenshots left to take',
     [missing, optPr([...green, report], { handle: 'someone-else' }), undraftCall(tk, { number: 806, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: 'x _drag a.png_', reviews: [review(marker(ALL_ZERO))], checks: [...green, report] },
