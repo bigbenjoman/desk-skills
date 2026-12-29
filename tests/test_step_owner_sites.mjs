@@ -137,7 +137,7 @@ const REPO = 'the repo\'s default branch or its production, which no ticket\'s a
 const ITEMS = {
   'needs-you-checkpoint.mjs': [['checkpointItem(', 'handed on by needs-you.mjs itemOf, through itemFor, its only caller']],
   'needs-you-draft.mjs': [['heldItem(', 'handed on by needs-you.mjs itemOf, through itemFor, its only caller']],
-  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['loginOwnerItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexRefusedItem(', MACHINE], ['triageRouteItem(', MACHINE], ['routeHoldItem(', MACHINE],['codexStopItem(', MACHINE]],
+  'needs-you-logins.mjs': [['signinItems(', MACHINE], ['trustItem(', MACHINE], ['loginOwnerItem(', MACHINE], ['codexCliItem(', MACHINE], ['codexRefusedItem(', MACHINE], ['triageRouteItem(', MACHINE], ['admissionPairItem(', MACHINE], ['routeHoldItem(', MACHINE],['codexStopItem(', MACHINE]],
   'needs-you-models.mjs': [['newModel(', 'for information: no step'], ['scoresDue(', MACHINE]],
   'needs-you-outage.mjs': [['outageHoldItems(', MACHINE]],
   'needs-you-promotion.mjs': [['promotionItems(', BASE], ['epicReviewItems(', BASE]],
