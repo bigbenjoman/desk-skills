@@ -288,6 +288,26 @@ t('DS-547 a task whose checks could not be matched is not measured', runChecks({
 t('DS-547 AC3 a rejected run whose check suite crashed reads as not finished, not unmatched',
   runChecks(three, 'rejected', { added_checks: { passed: null, of: 3, why: 'the hidden tests did not finish: suite widgets crashed' } }, null).state, 'failed');
 
+// DS-2065: a run on calibrated tasks says which version it ran, whether the bench can judge on it, and
+// leaves the results file the levers gate reads as it was.
+const onSet = (name, scored, set, short = 0) => {
+  const b2 = benchOut(name, Object.fromEntries(Array.from({ length: scored + short }, (_, i) => [`s${i}`, {
+    opus: { status: 'accepted', model: 'opus', tokens: tok(1, 1, 1, 1) }, sonnet: i < scored ? { status: 'rejected', model: 'sonnet', tokens: tok(1, 1, 1, 1) } : { status: 'failed', why: 'timed out' } }])));
+  const file = join(b2.out, 'run.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), set }));
+  const before = readFileSync(join(USAGE, 'bench-results.jsonl'), 'utf8');
+  const ran = run('--tasks', b2.set);
+  return { text: ran.stdout, same: ran.status === 0 && readFileSync(join(USAGE, 'bench-results.jsonl'), 'utf8') === before };
+};
+const enough = onSet('set-20', 20, { version: 3, digest: 'abc', tasks: 20 });
+t('DS-2065 AC4 the report names the one version every arm ran', enough.text.includes('Calibrated set v3 (abc), 20 task(s), the same version for every arm.'), true);
+t('DS-2065 AC3 twenty tasks are enough to judge', enough.text.includes('cannot judge'), false);
+t('DS-2065 AC5 its figures are not added to the results the gate reads', enough.same, true);
+t('DS-2065 AC3 nineteen are not, and the report says so', onSet('set-19', 19, { version: 3, digest: 'abc', tasks: 19 }).text.includes('The bench cannot judge: 19 task(s) remain in this set, and a comparison needs at least 20.'), true);
+t('DS-2065 AC3 nor are twenty where one arm failed one', onSet('set-short', 19, { version: 3, digest: 'abc', tasks: 20 }, 1).text.includes('The bench cannot judge yet: 19 of 20 tasks were scored on every arm'), true);
+const cal = onSet('set-cal', 1, { calibration: true });
+t('DS-2065 AC5 a calibration run\'s report adds nothing either, and says what it is', `${cal.same} ${cal.text.includes('A calibration run: its arms are tries of one model')}`, 'true true');
+
 t('no --tasks refuses', /--tasks is required/.test(run().stderr), true);
 t('no run.json refuses, naming it', /cannot read the bench run/.test(run('--tasks', join(dir, 'nowhere', 'tasks.json')).stderr), true);
 t('nothing is written beside a missing run', existsSync(join(dir, 'nowhere')), false);
