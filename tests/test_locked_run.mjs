@@ -42,8 +42,8 @@ t('#1526 npm passing a second -- on to the script gets nothing', [b(['npm', 'tes
   ['npm test -- -- a.test.ts', 'npm test -- -- --maxWorkers=2']);
 t('#1526 a script holding --, or another runner given --, gets nothing', [bound(['bun', 'run', 'dashed'], L, { scripts: { dashed: 'turbo run test -- --ci' } }).added, b(['pnpm', 'test', '--', 'x'])], [[], 'pnpm test -- x']);
 t('#1526 AC2 a concurrency already set is left alone', b(['turbo', 'run', 'test', '--concurrency=4']), 'turbo run test --concurrency=4');
-t('#1526 a script that is not one simple command, bun test, or another tool gets nothing', [b(['bun', 'run', 'both']), b(['bun', 'test']), b(['bun', 'run', 'lint']), b(['pytest', '-x']), b(['turbo', 'test'])],
-  ['bun run both', 'bun test', 'bun run lint', 'pytest -x', 'turbo test']);
+t('#1526 a script that is not one simple command, bun test, or another tool gets nothing', [b(['bun', 'run', 'both']), b(['bun', 'test']), b(['bun', 'run', 'lint']), b(['pytest', '-x']), b(['turbo', 'prune', 'web'])],
+  ['bun run both', 'bun test', 'bun run lint', 'pytest -x', 'turbo prune web']);
 t('#1526 sh -c with one simple command is bounded inside its string', bound(['sh', '-c', 'bun run test'], L, { scripts }).words, ['sh', '-c', 'bun run test --maxWorkers=4']);
 t('#1526 sh -c with a compound string is left alone', bound(['sh', '-c', 'jest && true'], L, { scripts }).words, ['sh', '-c', 'jest && true']);
 t('DS-1053 a command run-for.mjs times is bounded inside it', bound(['/usr/bin/node', '/x/run-for.mjs', '5000', '--', 'sh', '-c', 'bun run test'], L, { scripts }).words, ['/usr/bin/node', '/x/run-for.mjs', '5000', '--', 'sh', '-c', 'bun run test --maxWorkers=4']);
@@ -55,7 +55,7 @@ t('#1526 AC4 unbounded proposes the default bounds with no limits', unbounded('t
 const mono = { test: 'turbo run test --filter=!@x/*', npmt: 'turbo run test', unit: 'node scripts/test.js', lint: 'eslint .', capped: 'turbo run test --concurrency=2' };
 const pkg = (name, scripts) => ({ name, scripts });
 const jestPkgs = [pkg('@s/web', { test: 'jest --passWithNoTests', build: 'tsc' }), pkg('@s/api', { test: 'jest' }), pkg('@s/lint', { lint: 'eslint .' })];
-const portal = [...jestPkgs, pkg('@x/portal', { test: 'vitest run' })];
+const portal = [...jestPkgs, pkg('@x/portal', { test: 'mocha' })];
 const bj = (ws, workspaces = jestPkgs, sc = mono) => { const r = bound(ws, L, { scripts: sc, workspaces }); return [r.words.join(' '), r.env]; };
 t('#1753 AC1 bun run test over turbo over jest gets turbo\'s concurrency and -- --maxWorkers', bj(['bun', 'run', 'test']), ['bun run test --concurrency=1 -- --maxWorkers=4', null]);
 t('#1753 AC1 so does the command that ran unbounded, its concurrency given already', bj(['bun', 'run', 'test', '--concurrency=1']), ['bun run test --concurrency=1 -- --maxWorkers=4', null]);
@@ -76,6 +76,36 @@ t('#1753 AC2 a script, task or tool that starts no Jest sets nothing', [bj(['bun
   [['bun run lint', null], ['turbo run lint --concurrency=1', null], ['pytest -x', null], ['bun test', null]]);
 t('#1753 tasks that cap Jest themselves, or a cap after turbo\'s --, add nothing', [bj(['turbo', 'run', 'test'], [pkg('a', { test: 'jest -w 2' })]), bj(['turbo', 'run', 'test', '--', '--maxWorkers=2'])],
   [['turbo run test --concurrency=1', null], ['turbo run test --concurrency=1 -- --maxWorkers=2', null]]);
+
+// DS-2099: turbo refuses --maxWorkers, so one among its own words is taken out and its value passed to
+// the tasks; turbo behind a package manager is the same run; Vitest tasks take the cap as Jest's do.
+const vitestPkgs = [pkg('@s/web', { test: 'vitest run' }), pkg('@s/api', { test: 'vitest' })];
+const only = (ws, workspaces, sc) => bj(ws, workspaces, sc)[0];
+t('DS-2099 AC1 a turbo run is given no --maxWorkers of its own, and its tasks get the value', [only(['turbo', 'run', 'test', '--maxWorkers=2']), only(['turbo', 'run', 'test', '--maxWorkers', '2', '-F', 'web']), only(['turbo', 'run', 'test', '--maxWorkers=2', '--', '--ci'])],
+  ['turbo run test --concurrency=1 -- --maxWorkers=2', 'turbo run test -F web --concurrency=1 -- --maxWorkers=2', 'turbo run test --concurrency=1 -- --ci --maxWorkers=2']);
+t('DS-2099 AC1 nor is one a package script starts, npm\'s after its -- included', [only(['bun', 'run', 'test', '--maxWorkers=2']), only(['pnpm', 'test', '--maxWorkers=2', '--', '--ci']), only(['npm', 'run', 'npmt', '--', '--maxWorkers=2'])],
+  ['bun run test --concurrency=1 -- --maxWorkers=2', 'pnpm test -- --ci', 'npm run npmt -- --concurrency=1 -- --maxWorkers=2']);
+t('DS-2099 AC1 a percentage is passed on as given', only(['turbo', 'run', 'test', '--maxWorkers=50%']), 'turbo run test --concurrency=1 -- --maxWorkers=50%');
+t('DS-2099 AC1 nor where its tasks cannot take the cap, which JEST_WORKER_CAP then carries', bj(['turbo', 'run', 'test', '--maxWorkers=2'], portal), ['turbo run test --concurrency=1', { JEST_WORKER_CAP: 2 }]);
+t('DS-2099 AC1 inside sh -c too, the rest of the string as written', [bound(['sh', '-c', 'turbo run test --filter="@s/web"  --maxWorkers=2'], L, { workspaces: portal }).words[2], bound(['sh', '-c', 'mise exec -- pnpm turbo run test --maxWorkers=2'], L, { workspaces: jestPkgs }).words[2]],
+  ['turbo run test --filter="@s/web" --concurrency=1', 'mise exec -- pnpm turbo run test --concurrency=1 -- --maxWorkers=2']);
+t('DS-2099 AC1 a flag added to a script whose turbo run has its own -- reaches the tasks, so it stays', only(['bun', 'run', 'dashed', '--maxWorkers=2'], jestPkgs, { dashed: 'turbo run test -- --ci' }), 'bun run dashed --maxWorkers=2');
+t('DS-2099 AC1 bound names what it took out, and nothing where it took none', [bound(['turbo', 'run', 'test', '--maxWorkers', '2'], L, { workspaces: jestPkgs }).dropped, bound(['jest', '--maxWorkers=2'], L).dropped], ['--maxWorkers 2', null]);
+const behind = [['pnpm'], ['pnpm', '-w'], ['pnpm', 'exec'], ['npm', 'exec', '--'], ['npx'], ['bun'], ['bunx']];
+t('DS-2099 AC2 turbo behind a package manager is capped as a plain turbo run is, with the flag and without',
+  behind.flatMap((p) => [only([...p, 'turbo', 'run', 'test']), only([...p, 'turbo', 'run', 'test', '--maxWorkers=4'])].map((x) => x.slice(p.join(' ').length + 1))),
+  behind.flatMap(() => ['turbo run test --concurrency=1 -- --maxWorkers=4', 'turbo run test --concurrency=1 -- --maxWorkers=4']));
+t('DS-2099 AC2 so is a script that starts it that way, and turbo\'s short form', [only(['pnpm', 'test'], jestPkgs, { test: 'pnpm turbo run test' }), only(['turbo', 'test']), only(['pnpm', 'turbo', 'test', '--maxWorkers=2'])],
+  ['pnpm test --concurrency=1 -- --maxWorkers=4', 'turbo test --concurrency=1 -- --maxWorkers=4', 'pnpm turbo test --concurrency=1 -- --maxWorkers=2']);
+t('DS-2099 AC2 yarn running turbo gets no --, which yarn 1 drops', bj(['yarn', 'turbo', 'run', 'test', '--maxWorkers=2']), ['yarn turbo run test --concurrency=1', { JEST_WORKER_CAP: 2 }]);
+t('DS-2099 a script named turbo is still read as a script', only(['pnpm', 'run', 'turbo'], jestPkgs, { turbo: 'turbo run test' }), 'pnpm run turbo --concurrency=1 -- --maxWorkers=4');
+t('DS-2099 AC4 a direct Jest or Vitest row keeps the flag as given', [['jest', '--maxWorkers=2'], ['pnpm', 'jest', '--maxWorkers=2'], ['vitest', 'run', '--maxWorkers=2'], ['pnpm', 'vitest', 'run', '--maxWorkers=2'], ['pnpm', 'unit', '--maxWorkers=2']].map((ws) => only(ws)),
+  ['jest --maxWorkers=2', 'pnpm jest --maxWorkers=2', 'vitest run --maxWorkers=2', 'pnpm vitest run --maxWorkers=2', 'pnpm unit --maxWorkers=2']);
+t('DS-2099 AC5 Vitest tasks, alone or beside Jest ones, take the cap after turbo\'s --', [bj(['turbo', 'run', 'test'], vitestPkgs), bj(['turbo', 'run', 'test'], [...jestPkgs, ...vitestPkgs])],
+  [['turbo run test --concurrency=1 -- --maxWorkers=4', null], ['turbo run test --concurrency=1 -- --maxWorkers=4', null]]);
+t('DS-2099 AC5 a Vitest task that caps itself, is compound or sits beside another tool gets none, and no JEST_WORKER_CAP', ['vitest run --maxWorkers=2', 'vitest run && tsc', 'mocha'].map((x) => bj(['turbo', 'run', 'test'], [...vitestPkgs, pkg('x', { test: x })])),
+  [0, 1, 2].map(() => ['turbo run test --concurrency=1', null]));
+t('DS-2099 AC5 nor do Vitest tasks yarn\'s turbo run starts', bj(['yarn', 'turbo', 'run', 'test'], vitestPkgs), ['yarn turbo run test --concurrency=1', null]);
 t('#1753 no test cap sets nothing', bound(['bun', 'run', 'unit'], { jest: null, turbo: 1 }, { scripts: mono }).env, null);
 
 // workspacePackages gives each package's scripts, following pnpm-workspace.yaml and skipping a `!` one.
@@ -175,6 +205,23 @@ r = wm(['test', '--', 'bun', 'run', 'unit'], { JEST_WORKER_CAP: '2' });
 t('#1753 AC2 a JEST_WORKER_CAP already set is kept', r.stdout.trim(), 'bun run unit cap=2');
 r = wm(['tsc', '--', 'bun', 'run', 'unit']);
 t('#1753 AC2 only a test run is given JEST_WORKER_CAP', r.stdout.trim(), 'bun run unit cap=unset');
+
+// DS-2099: with-lock.sh over a stub turbo that refuses the flag as the real one does.
+writeFileSync(join(bin2, 'turbo'), '#!/bin/sh\nfor a in "$@"; do case "$a" in --) break ;; --maxWorkers*) echo "unexpected argument $a" >&2; exit 1 ;; esac; done\necho "turbo $*"\n');
+writeFileSync(join(bin2, 'pnpm'), '#!/bin/sh\nexec "$@"\n');
+for (const f of ['turbo', 'pnpm']) chmodSync(join(bin2, f), 0o755);
+t('DS-2099 the stub turbo refuses the flag', spawnSync(join(bin2, 'turbo'), ['run', 'test', '--maxWorkers=2']).status, 1);
+r = wm(['test', '--', 'turbo', 'run', 'test', '--maxWorkers=2']);
+t('DS-2099 AC1 with-lock.sh starts a turbo row given the flag, its tasks capped', [r.status, r.stdout.trim()], [0, 'turbo run test --concurrency=1 -- --maxWorkers=2']);
+t('DS-2099 AC1 and says what it took out', r.stderr.includes('with-lock.sh: took out --maxWorkers=2, which turbo refuses\n'), true);
+r = wm(['test', '--', 'pnpm', 'turbo', 'run', 'test', '--maxWorkers=2']);
+t('DS-2099 AC2 and one behind a package manager the same', [r.status, r.stdout.trim()], [0, 'turbo run test --concurrency=1 -- --maxWorkers=2']);
+for (const d of ['web', 'api']) writeFileSync(join(repo, 'apps', d, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }));
+r = wm(['test', '--', 'turbo', 'run', 'test']);
+t('DS-2099 AC5 its note names Vitest where the tasks start it', [r.stdout.trim(), r.stderr.includes('added -- --maxWorkers=4 to bound Vitest under turbo run, the test cap')], ['turbo run test --concurrency=1 -- --maxWorkers=4', true]);
+writeFileSync(join(repo, 'apps', 'api', 'package.json'), JSON.stringify({ scripts: { test: 'mocha' } }));
+r = wm(['test', '--', 'turbo', 'run', 'test', '--maxWorkers=2']);
+t('DS-2099 AC5 where no cap can be passed it says what limits the tasks', [r.stdout.trim(), r.stderr.includes('no cap could be passed to its tasks, so only its --concurrency and the repo\'s own test config limit them')], ['turbo run test --concurrency=1', true]);
 
 // #1946: JEST_WORKER_CAP reaches Jest only through turbo's strict env mode and a Jest config that reads it.
 const reach = join(S, 'reach');

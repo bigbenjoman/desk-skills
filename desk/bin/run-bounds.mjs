@@ -1,8 +1,9 @@
 // Whether a command starts Jest or `turbo run` without a bound on its workers, and the command with
 // one added. Pure, so desk-env (drift's UNBOUND line) and locked-run.mjs (with-lock.sh) share it.
 //
-// A command starts Jest or `turbo run` when its own words do, after an `env`, VAR=value words, a
-// `mise exec … --` prefix or a one-off runner (npx, bunx, pnpm exec), or when it runs a package.json
+// A command starts Jest or `turbo run` (or `turbo <task>`, its short form) when its own words do, after
+// an `env`, VAR=value words, a `mise exec … --` prefix, a one-off runner (npx, bunx, pnpm exec) or, for
+// turbo, a package manager running its binary (`pnpm turbo run test`), or when it runs a package.json
 // script one level deep (`bun|npm|pnpm|yarn run <script>`, `npm|pnpm|yarn test`) whose own command
 // does. Jest's bound is --maxWorkers, turbo's --concurrency; a command or script that already sets it
 // is left alone. A command's own flags end at its first `--`, so the bound goes in before it and a
@@ -10,9 +11,11 @@
 // `--`, as a script runner appends the flag to its end; npm takes it after a `--`, and keeps the
 // flags before that `--` for itself.
 //
-// A `turbo run` passes the words after its own `--` to every task it runs, so Jest's cap goes there
-// only when every workspace script those tasks name starts Jest. Where Jest may run but its cap
-// cannot be passed, bound asks for JEST_WORKER_CAP in the environment instead.
+// A `turbo run` passes the words after its own `--` to every task it runs, so the test cap goes there
+// only when every workspace script those tasks name starts Jest or Vitest, which both take
+// --maxWorkers. Where Jest may run but its cap cannot be passed, bound asks for JEST_WORKER_CAP in the
+// environment instead; Vitest reads no such variable, so there its own config is the limit. turbo
+// itself refuses --maxWorkers, so bound takes one out of turbo's own words and passes its value on.
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { workspacePackages } from './test-scope.mjs';
@@ -22,7 +25,9 @@ const RUNNERS = new Set(['npx', 'bunx', 'pnpx']);
 // A shell metacharacter: a command holding one is not one simple command, so nothing is added to it.
 export const COMPOUND = /[;&|<>`$()\n]/;
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const FLAG = { jest: /^(?:--maxWorkers(?:=|$)|-w$)/, turbo: /^--concurrency(?:=|$)/ };
+const FLAG = { jest: /^(?:--maxWorkers(?:=|$)|-w$)/, vitest: /^--(?:maxWorkers|max-workers)(?:=|$)/, turbo: /^--concurrency(?:=|$)/ };
+// turbo's own subcommands: any other first word of its is a task, as after `run`.
+const TURBO_COMMANDS = new Set(['bin', 'boundaries', 'clone', 'completion', 'config', 'daemon', 'devtools', 'docs', 'gen', 'generate', 'help', 'info', 'link', 'login', 'logout', 'ls', 'lsp', 'mcp', 'prune', 'query', 'scan', 'telemetry', 'unlink', 'watch']);
 
 export const words = (s) => String(s ?? '').trim().split(/\s+/).filter(Boolean);
 // A turbo glob (`*` any run of characters) as a RegExp matching a whole name.
@@ -40,20 +45,31 @@ export function past(ws) {
   while (w.length && ASSIGN.test(w[0])) w = w.slice(1);
   if (basename(w[0] ?? '') === 'mise' && w[1] === 'exec' && w.includes('--')) w = w.slice(w.indexOf('--') + 1);
   if (RUNNERS.has(basename(w[0] ?? ''))) w = w.slice(1);
-  else if (['pnpm', 'npm'].includes(basename(w[0] ?? '')) && w[1] === 'exec') w = w.slice(2);
+  else if (['pnpm', 'npm'].includes(basename(w[0] ?? '')) && w[1] === 'exec') w = w.slice(w[2] === '--' ? 3 : 2);
+  else if (['bun', 'pnpm', 'yarn'].includes(basename(w[0] ?? ''))) {
+    // A package manager running turbo's binary, past its own valueless flags. npm has no such form.
+    let i = 1;
+    while (/^(?:-w|--workspace-root|-s|--silent|--bun)$/.test(w[i] ?? '')) i++;
+    if (['exec', 'x'].includes(w[i])) i++;
+    if (w[i] === '--') i++;
+    if (basename(w[i] ?? '') === 'turbo') w = w.slice(i);
+  }
   return w;
 }
 
-// The tool a command's own words start: { tool: 'jest' | 'turbo', args, at } or null, `at` the index
-// in `ws` its bound goes in at: its first `--`, else the end.
+// The tool a command's own words start: { tool: 'jest' | 'turbo', args, start, at, yarn } or null,
+// `start` the index in `ws` its args begin at, `at` the one its bound goes in at (its first `--`, else
+// the end), and `yarn` whether yarn runs it.
 function toolOf(ws) {
   const w = past(ws);
   const first = basename(w[0] ?? '');
-  const n = first === 'jest' ? 1 : first === 'turbo' && w[1] === 'run' ? 2 : 0;
+  const task = w[1] && !w[1].startsWith('-') && !TURBO_COMMANDS.has(w[1]);
+  const n = first === 'jest' ? 1 : first === 'turbo' && w[1] === 'run' ? 2 : first === 'turbo' && task ? 1 : 0;
   if (!n) return null;
   const args = w.slice(n);
   const start = ws.length - args.length;
-  return { tool: first, args, at: args.includes('--') ? start + args.indexOf('--') : ws.length };
+  return { tool: first, args, start, at: args.includes('--') ? start + args.indexOf('--') : ws.length,
+    yarn: ws.slice(0, start - n).some((x) => basename(x) === 'yarn') };
 }
 
 // The package.json script a command runs: { pm, script, extra } or null.
@@ -95,10 +111,13 @@ export function filtered(pkgs, filters) {
 }
 
 const LAUNCHERS = /^(?:node|sh|bash|zsh|dash|turbo|nx|lerna|env|cross-env|mise)$/;
-// How a package.json script's command starts Jest: 'jest' (one simple command with no cap and no `--`,
-// so a flag appended to it reaches Jest), 'capped' (Jest that sets its own), 'none' (it starts no Jest)
-// or 'unknown' (it may, through something this does not follow).
+// How a package.json script's command starts Jest or Vitest: 'jest' or 'vitest' (one simple command with
+// no cap and no `--`, so a flag appended to it reaches the runner), 'capped' (one that sets its own),
+// 'none' (it starts no Jest, nor a Vitest a flag can be appended to) or 'unknown' (it may start Jest,
+// through something this does not follow).
 export function classify(body) {
+  const v = COMPOUND.test(body) ? [] : past(words(body));
+  if (basename(v[0] ?? '') === 'vitest' && !v.includes('--')) return v.some((a) => FLAG.vitest.test(a)) ? 'capped' : 'vitest';
   const t = COMPOUND.test(body) ? null : toolOf(words(body));
   if (t?.tool === 'jest') return flagsOf(t.args).some((a) => FLAG.jest.test(a)) ? 'capped' : t.args.includes('--') ? 'unknown' : 'jest';
   if (MENTIONS_JEST.test(body) || t) return 'unknown';
@@ -111,10 +130,11 @@ export function classify(body) {
 }
 
 // What the tasks a `turbo run` names start, across every workspace package its filters leave in that
-// has that script: 'jest' only where each starts Jest as classify's 'jest', 'capped' or 'none' where
-// each sets its own cap or starts none, else 'unknown', as it is for a package list workspacePackages
-// marks partial. `opts.workspaces` (workspacePackages' list) stands in for reading them from `opts.cwd`.
-function turboJest(args, opts) {
+// has that script: 'jest', 'vitest' or 'both' only where each starts one as classify's 'jest' or
+// 'vitest', so all take the flag; 'capped' or 'none' where no Jest is left without a cap; else
+// 'unknown', as it is for a package list workspacePackages marks partial. `opts.workspaces`
+// (workspacePackages' list) stands in for reading them from `opts.cwd`.
+function turboTests(args, opts) {
   const { tasks, filters } = turboArgs(args);
   const all = opts.workspaces ?? workspacePackages(opts.cwd ?? process.cwd());
   if (!tasks.length || all.partial) return 'unknown';
@@ -126,7 +146,8 @@ function turboJest(args, opts) {
     for (const x of bodies) seen.add(classify(x));
   }
   if (seen.size === 1) return [...seen][0];
-  return [...seen].every((s) => s === 'none' || s === 'capped') ? 'capped' : 'unknown';
+  if (seen.size === 2 && seen.has('jest') && seen.has('vitest')) return 'both';
+  return seen.has('jest') || seen.has('unknown') ? 'unknown' : 'capped';
 }
 
 // Whether a command that starts neither tool itself or through its script may still start Jest:
@@ -139,19 +160,20 @@ function scriptState(ws, opts) {
 }
 
 // What `ws` starts, with `scripts` (else `cwd`'s package.json) for a script it runs:
-// -> { tool, via: null | script, pm, simple, has, npm, dashed, at, passed, jest, args } or null where it starts
-// neither tool, `pm` the package manager running the script. `simple` is false for a script that is not one simple command or holds a `--`, `has`
-// whether the bound is set already, `at` where it goes in (a script's: the end), `passed` how many words
-// reach the script, `jest` for a turbo run what its tasks start (turboJest's states), and `dashed`
+// -> { tool, via: null | script, yarn, simple, has, npm, dashed, at, passed, tests, args, span } or null
+// where it starts neither tool, `yarn` whether yarn runs it. `simple` is false for a script that is not
+// one simple command or holds a `--`, `has` whether the bound is set already, `at` where it goes in (a
+// script's: the end), `passed` how many words reach the script, `tests` for a turbo run what its tasks start (turboTests' states), and `dashed`
 // for a turbo run of its own whether it has a `--` already. `args` are the tool's own words after it
-// (for a script, its flags and the flags passed to it).
+// (for a script, its flags and the flags passed to it), and `span` the [from, to) of `ws` that holds
+// the flags the tool itself reads, or null where words added to its script reach something else.
 export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = null } = {}) {
   const after = (xs) => (xs.includes('--') ? xs.slice(xs.indexOf('--') + 1) : []);
-  const jestOf = (args, extra = []) => ([...after(args), ...extra].some((a) => FLAG.jest.test(a)) ? 'capped' : turboJest(args, { cwd, workspaces }));
+  const testsOf = (args, extra = []) => ([...after(args), ...extra].some((a) => FLAG.jest.test(a) || FLAG.vitest.test(a)) ? 'capped' : turboTests(args, { cwd, workspaces }));
   const own = toolOf(ws);
   if (own) {
-    return { tool: own.tool, via: null, pm: null, simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), npm: false,
-      dashed: own.args.includes('--'), at: own.at, passed: 0, jest: own.tool === 'turbo' ? jestOf(own.args) : null, args: own.args };
+    return { tool: own.tool, via: null, yarn: own.yarn, simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), npm: false,
+      dashed: own.args.includes('--'), at: own.at, passed: 0, tests: own.tool === 'turbo' ? testsOf(own.args) : null, args: own.args, span: [own.start, own.at] };
   }
   const s = scriptOf(ws);
   if (!s) return null;
@@ -164,9 +186,35 @@ export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = 
   // What reaches the script: npm keeps the words before its `--`; another runner passes them all on.
   const passed = npm ? (dashed ? s.extra.slice(s.extra.indexOf('--') + 1) : []) : s.extra;
   const simple = !COMPOUND.test(body) && !t.args.includes('--') && !passed.includes('--') && (npm || !dashed);
-  return { tool: t.tool, via: s.script, pm: s.pm, simple, has: [...t.args, ...passed].some((a) => FLAG[t.tool].test(a)), npm, dashed, at: ws.length,
-    passed: passed.length, jest: t.tool === 'turbo' ? jestOf(t.args, after(passed)) : null, args: [...flagsOf(t.args), ...flagsOf(passed)] };
+  const open = !COMPOUND.test(body) && !t.args.includes('--');
+  const end = passed.includes('--') ? ws.length - passed.length + passed.indexOf('--') : ws.length;
+  return { tool: t.tool, via: s.script, yarn: s.pm === 'yarn' || t.yarn, simple, has: [...t.args, ...passed].some((a) => FLAG[t.tool].test(a)), npm, dashed, at: ws.length,
+    passed: passed.length, tests: t.tool === 'turbo' ? testsOf(t.args, after(passed)) : null, args: [...flagsOf(t.args), ...flagsOf(passed)],
+    span: open ? [ws.length - s.extra.length, end] : null };
 }
+
+// Whether the command line `cmd`, run in `cwd`, starts a turbo run, itself or through its package script.
+export const startsTurbo = (cmd, cwd) => { const ws = words(cmd); return analyse(unwrap(ws)?.inner ?? ws, { cwd })?.tool === 'turbo'; };
+
+// The --maxWorkers flags among the words a turbo run reads itself: { cut: the indexes in `ws` of each
+// and its value, cap: the last one's value, a whole number or a percentage, or null }.
+function strayCap(ws, opts) {
+  const cut = new Set();
+  let cap = null;
+  const a = analyse(ws, opts);
+  if (a?.tool !== 'turbo' || !a.span) return { cut, cap };
+  const [from, to] = a.span;
+  for (let i = from; i < to; i++) {
+    if (!FLAG.vitest.test(ws[i])) continue;
+    cut.add(i);
+    let v = ws[i].split('=')[1];
+    if (v == null && i + 1 < to && /^\d+%?$/.test(ws[i + 1])) { v = ws[++i]; cut.add(i); }
+    if (/^[1-9]\d*%?$/.test(v ?? '')) cap = v.endsWith('%') ? v : Number(v);
+  }
+  return { cut, cap };
+}
+// The string `s` less the words at the indexes `cut` and the space before each, the rest as written.
+const withoutWords = (s, cut) => s.trim().split(/(\s+)/).filter((_, i) => !cut.has(Math.ceil(i / 2))).join('');
 
 // The command a wrapper runs: run-for.mjs's timed one (`node run-for.mjs <ms> -- <command...>`) or a
 // `sh -c '<string>'`'s words. -> { via: 'run-for' | 'sh', inner } or null for any other command.
@@ -184,17 +232,25 @@ export const flagFor = (tool, n) => (tool === 'jest' ? `--maxWorkers=${n}` : `--
 // since its words cannot be rejoined as written. A command run-for.mjs times
 // (`node run-for.mjs <ms> -- <command...>`) is bounded inside it.
 //
-// Jest under a turbo run gets its cap after turbo's `--` where every task's script starts Jest; through
-// a package script that `--` must not be the first word the script is given, as some versions of
+// Jest and Vitest under a turbo run get the cap after turbo's `--` where every task's script starts one;
+// through a package script that `--` must not be the first word the script is given, as some versions of
 // bun consume a leading one. Where Jest may run and its cap cannot be passed, `env` asks for
-// JEST_WORKER_CAP, with `why` saying what stopped the flag.
-// -> { words, added: [{ tool, flag, via }], env: null | { JEST_WORKER_CAP }, why }.
+// JEST_WORKER_CAP, with `why` saying what stopped the flag. A --maxWorkers among turbo's own words is
+// taken out first (`dropped`, as given), its value standing in for `limits.jest`.
+// -> { words, added: [{ tool, flag, via }], env: null | { JEST_WORKER_CAP }, why, dropped: null | string },
+// an added `tool` being 'jest', 'turbo', or under a turbo run turboTests' 'jest', 'vitest' or 'both'.
 export function bound(ws, limits, opts = {}) {
-  const none = { words: ws, added: [], env: null, why: null };
+  const none = { words: ws, added: [], env: null, why: null, dropped: null };
   const w = unwrap(ws);
   if (w?.via === 'run-for') {
     const r = bound(w.inner, limits, opts);
     return { ...r, words: [...ws.slice(0, 4), ...r.words] };
+  }
+  const own = w?.inner ?? ws;
+  const { cut, cap: given } = w && COMPOUND.test(ws[2]) ? { cut: new Set() } : strayCap(own, opts);
+  if (cut.size) {
+    const kept = w ? [ws[0], ws[1], withoutWords(ws[2], cut)] : ws.filter((_, i) => !cut.has(i));
+    return { ...bound(kept, { ...limits, jest: given ?? limits.jest }, opts), dropped: own.filter((_, i) => cut.has(i)).join(' ') };
   }
   if (w?.via === 'sh') {
     const { inner } = w;
@@ -216,24 +272,25 @@ export function bound(ws, limits, opts = {}) {
     added.push({ tool: a.tool, flag, via: null });
   }
   let why = null;
-  if (cap && a?.tool === 'turbo' && a.jest === 'jest') {
+  if (cap && a?.tool === 'turbo' && ['jest', 'vitest', 'both'].includes(a.tests)) {
     const flag = flagFor('jest', cap);
     const turboAdded = added.length > 0;
-    if (!a.via) out = [...out, ...(a.dashed ? [] : ['--']), flag];
-    else if (!a.simple) why = `the ${a.via} script's turbo run cannot be given more words`;
+    if (!a.simple) why = `the ${a.via} script's turbo run cannot be given more words`;
+    else if (a.yarn) why = `yarn 1 drops a -- in ${a.via ? `the ${a.via} script's` : 'its'} arguments where later yarns keep it, so turbo's -- cannot be passed the same way to both`;
+    else if (!a.via) out = [...out, ...(a.dashed ? [] : ['--']), flag];
     else if (a.npm) out = [...out, ...(a.dashed || turboAdded ? [] : ['--']), '--', flag];
-    else if (a.pm === 'yarn') why = `yarn 1 drops a -- in the ${a.via} script's arguments where later yarns keep it, so turbo's -- cannot be passed the same way to both`;
     else if (a.passed || turboAdded) out = [...out, '--', flag];
     else why = `turbo's -- would be the first word the ${a.via} script is given, which some package managers drop`;
-    if (!why) added.push({ tool: 'jest', flag, via: 'turbo' });
+    if (!why) added.push({ tool: a.tests, flag, via: 'turbo' });
   }
-  if (!cap || added.some((x) => x.tool === 'jest')) return { words: out, added, env: null, why: null };
+  // Vitest reads no JEST_WORKER_CAP, so tasks that start only Vitest ask for none.
+  if (!cap || a?.tests === 'vitest' || added.some((x) => x.tool !== 'turbo')) return { ...none, words: out, added };
   if (!why) {
     if (!a) why = scriptState(ws, opts) === 'unknown' ? `the ${scriptOf(ws).script} script may start Jest through a command this does not follow` : null;
     else if (a.tool === 'jest') why = a.has ? null : `the ${a.via} script cannot be given --maxWorkers as one simple command`;
-    else if (a.jest === 'unknown') why = 'not every task the turbo run names is a script that starts Jest as one simple command';
+    else if (a.tests === 'unknown') why = 'not every task the turbo run names is a script that starts Jest or Vitest as one simple command';
   }
-  return { words: out, added, env: why ? { JEST_WORKER_CAP: cap } : null, why };
+  return { ...none, words: out, added, env: why ? { JEST_WORKER_CAP: cap } : null, why };
 }
 
 // Why a §4 command item starts an unbounded run, with its bounded form, or null: `cmd` and `dir` as
