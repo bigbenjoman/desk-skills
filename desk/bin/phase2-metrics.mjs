@@ -46,7 +46,7 @@ import { runsState } from './failure-class.mjs';
 import { logFile as hostLogFile } from './host-actions.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { leaseDir } from './leases.mjs';
-import { latest, readLog } from './merge-log.mjs';
+import { armedOn, namesMerger, readLog } from './merge-log.mjs';
 import { exposureLog, keysOf, leakIn, unscanned } from './pass/key-scan.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { havePrHead } from './pass/settle.mjs';
@@ -217,16 +217,13 @@ export function deskMerges(log, repo, tickets, view, promotions = []) {
 }
 
 // `merges` (deskMerges') with `auto` on each GitHub's auto-merge made. Only a merge no desk merger is named for
-// can be one: a pass names github-automerge for any merge it finds no maker of (pr-status.mjs mergerOf), a hand
-// merge in GitHub's UI included, so that name proves nothing. The merge log showing auto-merge armed on the PR
-// and not ended since does, and so does GitHub's PR (`view`) still holding its auto-merge. GitHub is asked only
-// for merges inside window `w`; throws where it does not give one.
-const UNNAMED = /^(github|unknown)\b/;
+// can be one (merge-log.mjs namesMerger). The merge log showing auto-merge armed on the PR and not ended since
+// proves it, and so does GitHub's PR (`view`) still holding its auto-merge. GitHub is asked only for merges
+// inside window `w`; throws where it does not give one.
 export function autoMerged(merges, log, repo, view, w) {
-  const arms = log.filter((e) => e?.event !== 'merged');
   return merges.map((m) => {
-    if (m.driver || !(m.by == null || UNNAMED.test(m.by)) || !inside(m.at, w)) return m;
-    if (latest(arms, { repo, pr: m.pr })?.event === 'armed') return { ...m, auto: true };
+    if (m.driver || namesMerger(m.by) || !inside(m.at, w)) return m;
+    if (armedOn(log, { repo, pr: m.pr })) return { ...m, auto: true };
     const v = view(m.pr);
     if (!v?.state) throw new Error(`PR #${m.pr} could not be read from GitHub, so whether its auto-merge merged it is not known`);
     return v.autoMergeRequest ? { ...m, auto: true } : m;

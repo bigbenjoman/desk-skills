@@ -7584,7 +7584,7 @@ async function startHere(t, verdict) {
   pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, at);
   if (!pick) { launch.end(own?.kind === 'limit' ? 'usage_limit' : 'no_login', { preflight: null, pre: null }); if (!own) { CW.pinRefused(CTX, t); loginRefused.push(t.key); } if (own || PIN_MOVED) giveSlotBack(t); return; }
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds (limitPreflight).
-  const started = await PL.limitPreflight(CTX, t.key, pick, RT.trialPreflight(trial, base, (vars, env) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars, ...env }, rowModel, text?.text), () => workerEnv.AUTOPILOT_MODEL), baseEnv.AUTOPILOT_MODEL);
+  const started = await PL.limitPreflight(CTX, t.key, pick, RT.trialPreflight(trial, base, (vars, env) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars, ...env }, rowModel, text?.text), () => workerEnv), baseEnv.AUTOPILOT_MODEL);
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); return; }
   // Held by its account's owner, its route's hold, or the limit of the provider it started on, it waits alone and gives back the slot it took for the next ticket.

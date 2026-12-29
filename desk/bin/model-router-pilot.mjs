@@ -29,7 +29,8 @@
 //     other; every other adapter must pass the containment probes.
 //   approvers.json {"<name>": "<Ed25519 public key, PEM>"}: whose signatures count. Desk never writes it.
 //   paid/ledger.jsonl  each reservation, attempt, settlement and `stop`, and of a live pilot:
-//     launch       {attempt_id, plan_digest, ticket, session, ready_at, at}: the session an attempt was started as
+//     launch       {attempt_id, plan_digest, ticket, session, ready_at, preflight_usd, at}: the session an attempt was
+//                  started as, and what the preflight before it cost
 //     launch_void  {attempt_id}: that session never started
 //     control      {plan_digest, ticket, pair, session, model, ready_at, at}: a matched control's start
 //     end          {plan_digest, ticket, pr, outcome}: how a ticket or control went once merged or closed, `outcome`
@@ -64,7 +65,6 @@ import { SAFE_ID, queueFile, repoSlug, repoStateOf, stateDir } from './desk-env.
 import { isEndpointKind } from './endpoint-subscriptions.mjs';
 import { runningVersion } from './installed.mjs';
 import { isMain } from './is-main.mjs';
-import { jsonlRows } from './jsonl-rows.mjs';
 import { initModel, launchIdentity, namesRelease } from './launched-model.mjs';
 import { readLogFile, workerMarkers } from './harvest.mjs';
 import { evaluateActivities } from './model-router-activity.mjs';
@@ -75,6 +75,7 @@ import { pilotCohort, pilotUnread, planDigest, readResults, renderPilot } from '
 import { planPath } from './model-router-trial.mjs';
 import { ACTIVITIES, isoTime, leverOf, loadPolicy, parseRoute, takeSnapshot } from './model-router.mjs';
 import { FX } from './models-common.mjs';
+import { readMisses } from './review-misses.mjs';
 import { usageDir } from './usage-pace.mjs';
 import { batchTickets, codexUsage, preflightUsage, runDollars, runStart, taskCost, workerLogs } from './worker-cost.mjs';
 
@@ -224,7 +225,8 @@ function headFor(rows, plan, kase) {
 }
 
 // ---- a start ---------------------------------------------------------------------------------------
-// What a start of `ticket` for `activity` is told. With no launcher it is a simulation: nothing is written.
+// What a start of `ticket` for `activity` is told, refused where `plan_digest` names another plan than the one there
+// now. With no launcher it is a simulation: nothing is written.
 // With one, the attempt's limit is reserved, under the ledger's lock and on a second reading of the approval, before
 // `launcher.start({ attempt_id, ticket, activity, route, head, adapter, attempt_usd })`, which must hold the attempt to
 // `attempt_usd`; a launch that throws keeps its reservation until a replay can say what became of it.
@@ -234,13 +236,14 @@ export function pilotStart(request, opts = {}) {
   try { return startOf(request, context(opts)); } catch (e) { return { admitted: false, refusal: refusal('pilot_unreadable', e.message) }; }
 }
 
-function startOf({ ticket, activity }, c) {
+function startOf({ ticket, activity, plan_digest = null }, c) {
   const no = (r, more = {}) => ({ admitted: false, refusal: r, ...more });
   const seen = replayOf(c, { record: !!c.launcher });
   if (seen.stops.length) return no(seen.stops[0]);
   const g = gate(c);
   if (g.refusal) return no(g.refusal);
   const { plan, approval } = g;
+  if (plan_digest !== null && plan_digest !== plan.digest) return no(refusal('approval_changed', 'another plan was approved while the start was being decided'));
   const kase = plan.cases.find((x) => x.ticket === ticket);
   if (!kase || activity !== plan.activity) return no(refusal('scope_mismatch', `the pilot does not cover ${activity ?? 'no activity'} on ${ticket}`));
   const rows = readLedger(c.out);
@@ -302,7 +305,7 @@ export function controlStart({ ticket, activity }, opts = {}) {
 // Reads every attempt the pilot owns against the plan, the approval and `launcher.observe(attempt_id)`:
 // { live: <bool> | null, launched: <the model its session named> | null, ok, usd } or null where it cannot be seen. One
 // that ended is settled at its cost, and `launcher.stop(attempt_id)` is called on one proven on another model. With
-// `ran` false its session never started, so it cost nothing and says nothing of the model; with `cut` something other
+// `ran` false its session never started, so it cost `usd` or nothing, and says nothing of the model; with `cut` something other
 // than its own work ended it (a usage limit, a restart), which is no failure of the route.
 //   -> { starts: 'open' | 'stopped', stops: [{ type, why }],
 //        attempts: [{ attempt_id, action: 'run' | 'drain' | 'stop' | 'reconcile' | 'settled', identity, usd, work: 'held' }],
@@ -392,7 +395,7 @@ function openAttempt(c, id, r, { stop, write }) {
     write({ kind: 'settle', attempt_id: id, usd });
     return { record, usd };
   };
-  if (o?.live === false && o.ran === false) return settle({ status: 'not_run', identity: 'unproven', launched: null, head: r.head }, 0);
+  if (o?.live === false && o.ran === false) return settle({ status: 'not_run', identity: 'unproven', launched: null, head: r.head }, o.usd ?? 0);
   const route = parseRoute(r.route);
   const identity = launchIdentity(cliOf(route), leverOf(route), o?.launched);
   if (identity === 'mismatch') stop(refusal('identity_mismatch', `${id} was approved for ${r.route} and ran ${o.launched}`));
@@ -453,7 +456,7 @@ function batchCosts(starts) {
 // The defects this repo's outside reviewer found in pull request `pr` after desk had called it clean, or null where that
 // was not read (review-misses.mjs).
 function escapesOf(pr) {
-  const row = pr == null ? null : jsonlRows(join(repoStateOf(stateDir()), 'review-misses.jsonl')).filter((r) => Number(r.pr) === Number(pr)).at(-1);
+  const row = pr == null ? null : readMisses(repoStateOf(stateDir())).find((r) => Number(r.pr) === Number(pr));
   return Array.isArray(row?.misses) ? row.misses.length : null;
 }
 // How each ticket went: a person's lines, then the ledger's for every ticket they leave out.  -> readResults' shape
@@ -473,7 +476,7 @@ const ENDED = ['approval_expired'];
 
 // The pilot beside its matched controls, from its plan, its ledger, its outcomes and each ticket's own logs. It writes
 // nothing, needs no approval in force, and never says more than that a person may decide.
-//   opts: context's, with `costs` ((key) -> taskCost's answer), `escapes` ((pr) -> escapesOf's) and `fx` ({ gbp, as_of })
+//   opts: context's, with `costs` ((key) -> taskCost's answer) and `fx` ({ gbp, as_of })
 //   -> pilotCohort's report
 export function pilotReport(opts = {}) {
   const c = context(opts);
@@ -495,7 +498,7 @@ export function pilotReport(opts = {}) {
   for (const r of [counts(approval?.plan_digest) ? revokedRefusal(approval) : null, abortOf(plan, attempts.filter(([, a]) => a.record).map(([, a]) => ({ record: a.record, usd: a.settle?.usd })))]) {
     if (r && !stops.some((s) => s.type === r.type)) stops.push(r);
   }
-  return pilotCohort(plan, { outcomes: outcomesOf(c, rows, plan.digest, opts.escapes ?? escapesOf), costs, debits: debitsOf(attempts), fx: opts.fx ?? FX.USD,
+  return pilotCohort(plan, { outcomes: outcomesOf(c, rows, plan.digest, escapesOf), costs, debits: debitsOf(attempts), fx: opts.fx ?? FX.USD,
     stops: [...new Map(stops.map((r) => [`${r.type} ${r.why}`, r])).values()] });
 }
 

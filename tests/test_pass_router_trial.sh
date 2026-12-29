@@ -54,7 +54,7 @@ LEDGER="$DESK_USAGE_DIR/model-router-pilot/paid/ledger.jsonl"
 
 # RT-1's session names Sonnet 5.7, not the approved 5.6: still running, as its log is this fresh.
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
-if [ "\$3" = preflight ]; then echo "[preflight] pass"; exit 0; fi
+if [ "\$3" = preflight ]; then echo "[preflight] pass"; echo "[preflight] cost=0.25 turns=1"; exit 0; fi
 echo "\$1 trial=\${AUTOPILOT_ROUTER_TRIAL:-} model=\${AUTOPILOT_MODEL:-} effort=\${AUTOPILOT_EFFORT:-} budget=\${AUTOPILOT_BUDGET_USD:-}" >> "$T/rt-starts"
 printf '{"type":"desk_spawn","session":"%s","stage":"task","model":"m","effort":"e","at":"%s"}\n{"type":"system","subtype":"init","session_id":"%s","model":"claude-sonnet-5-7"}\n' "\$3" "\$(date -u +%Y-%m-%dT%H:%M:%SZ)" "\$3" >> "\$DESK_AUTOPILOT_STATE/logs/\$1.log"
 echo "[spawn] ticket=\$1"
@@ -62,7 +62,7 @@ EOF
 # What the last pass said of ticket $1's start: the report puts every start on one line.
 said(){ echo "$out" | grep '^spawned: ' | tr '|' '\n' | grep -E "(^spawned:)? *$1 port="; }
 : > "$T/rt-starts"; out=$(node "$B/pass.mjs" 2>&1)
-check "DS-2083 AC1 the approved repair starts on its route, at its effort and under its limit" 'grep -qx "RT-1 trial=pilot model=claude-sonnet-5-6 effort=high budget=3.6" "$T/rt-starts" && echo "$out" | grep -qF "(router trial attempt RT-1.pilot.1.build)"'
+check "DS-2083 AC1 the approved repair starts on its route, at its effort and under its limit less its preflight" 'grep -qx "RT-1 trial=pilot model=claude-sonnet-5-6 effort=high budget=3.35" "$T/rt-starts" && echo "$out" | grep -qF "(router trial attempt RT-1.pilot.1.build)"'
 check "DS-2083 AC1 and the ledger has its reservation and its session" '[ "$(jq -r "select(.kind == \"launch\") | .session" "$LEDGER")" = "$(field RT-1 session_id | tr -d \")" ] && [ "$(jq -c "select(.kind == \"reserve\") | .usd" "$LEDGER")" = 4 ]'
 check "DS-2083 AC2 its control starts on the configured model, recorded with its pair" 'grep -qx "RT-2 trial=control model=opus effort= budget=" "$T/rt-starts" && [ "$(jq -r "select(.kind == \"control\") | .ticket + \" \" + .pair" "$LEDGER")" = "RT-2 RT-1" ]'
 check "DS-2083 AC4 a repair in no plan starts as it always did, with nothing said of the trial" 'grep -qE "^RT-3 trial= model=[a-z]+ effort= budget=$" "$T/rt-starts" && said RT-3 | grep -q "model=" && ! said RT-3 | grep -q "router trial"'
