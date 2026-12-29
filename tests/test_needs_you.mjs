@@ -613,6 +613,10 @@ t('DS-324 AC3 a PR whose checks moved but head did not stays left out', N.collec
 moveHead('bbb');
 t('DS-324 AC2 a PR whose head moved is listed again, saying so', /pr-head aaa → bbb/.test(N.collect({ word: 'eta' }).items.find((i) => i.t.key === 'E-2')?.need ?? ''), true);
 
+// The merge command every ask to merge PR `pr` of scratch repo `name` gives, which refuses while its clean review ran with
+// no Codex seat.
+const guardedMerge = (name, pr, { method = '', head = '<sha>' } = {}) => `node ~/.claude/desk/bin/gate.mjs may-arm ${pr} --merge --repo acme/${name} && gh pr merge ${pr} --repo acme/${name}${method} --match-head-commit ${head}`;
+
 // ---- DS-323: a draft whose review left gaps takes the person's call on them; skipped checks on a draft read as CI not running there.
 const draftPr = (pr, checks, undraft) => ({ state: 'done', lane: 'A', result: { pr }, undraft,
   pr_status: { pr, state: 'OPEN', url: null, isDraft: true, mergeable: 'MERGEABLE', head: `h${pr}`, checks, at: minsAgo(1) } });
@@ -627,7 +631,7 @@ const i1 = iota.find((i) => i.t.key === 'I-1');
 t('DS-323 AC1 a draft with review gaps offers answer first, then done and not-now', `${i1?.need} | ${i1?.actions.map((a) => a[0]).join()}`, 'PR #71 is a draft, and its code review left 2 requirement gaps. The review could not be fetched from GitHub to quote the gaps, so desk sends no worker for them: read them on the PR. Say how to settle them; a worker on the PR carries out your call. | answer,done,resume,not-now');
 t('DS-323 AC1 its listed line recommends the answer', here('list', 'iota').out.split('\n').some((l) => l.startsWith('iota I-1 pr') && l.includes('| 1. answer (recommended:')), true);
 const i2 = iota.find((i) => i.t.key === 'I-2');
-t('DS-323 AC3 a draft an older pass recorded as not green, whose only red checks were skipped, says CI does not run on a draft, and to undraft it', i2?.need, 'PR #72 is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; then merge it on GitHub once its checks are green.');
+t('DS-323 AC3 a draft an older pass recorded as not green, whose only red checks were skipped, says CI does not run on a draft, and to undraft it', i2?.need, `PR #72 is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; then merge it once its checks are green, pinned to its head (${guardedMerge('iota', 72)}).`);
 t('DS-323 AC1 a PR with no review gaps takes no answer', `${i2?.actions.map((a) => a[0]).join()} ${N.record({ word: 'iota', ticket: 'I-2', action: 'answer', text: 'x' }).ok}`, 'done,resume,not-now false');
 const call323 = 'Split gap 1 into its own ticket; fix gap 2 in this PR';
 const gr = here('record', 'iota', 'I-1', 'answer', call323);
@@ -861,7 +865,7 @@ const NO_LINE = /does not list with a file:line/;
 t('DS-1233 AC1 with a repair left, the draft is not said to lack a file:line, and the next pass sends a worker', r1233['R-1']?.need,
   'PR #1944 is a draft, and its code review found 2 P0 findings, which it lists with a file:line: P0 desk/bin/park-cause.mjs:94 the product-owner veto counts a user only as a possessive, after for/of, or before without; a user as a clause\'s subject, or before a comma, is missed, so product questions read as human capability; P0 desk/bin/park-cause.mjs:95 client and tenant in the possessive, and "from the … page", still veto the worker\'s own credential, so it reads as a product decision. Desk still has 2 of its 2 repairs left for them, so nothing is needed from you yet; the next pass sends them to a worker on its branch, and the review of its new head says whether they are gone.');
 t('DS-1233 AC2 with no tries left, it says the tries ran out and names both findings, as stuckPlain does', r1233['R-2']?.need,
-  'PR #1945\'s code review still has findings after desk\'s 2 repairs (2 review fixes) and its diagnosis try: P0 desk/bin/park-cause.mjs:94 the product-owner veto counts a user only as a possessive, after for/of, or before without; a user as a clause\'s subject, or before a comma, is missed, so product questions read as human capability; P0 desk/bin/park-cause.mjs:95 client and tenant in the possessive, and "from the … page", still veto the worker\'s own credential, so it reads as a product decision. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; then merge it on GitHub once its checks are green. It holds no tickets behind R-2.');
+  'PR #1945\'s code review still has findings after desk\'s 2 repairs (2 review fixes) and its diagnosis try: P0 desk/bin/park-cause.mjs:94 the product-owner veto counts a user only as a possessive, after for/of, or before without; a user as a clause\'s subject, or before a comma, is missed, so product questions read as human capability; P0 desk/bin/park-cause.mjs:95 client and tenant in the possessive, and "from the … page", still veto the worker\'s own credential, so it reads as a product decision. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; then merge it once its checks are green, pinned to its head (' + guardedMerge('r1233', 1945) + '). It holds no tickets behind R-2.');
 t('DS-1233 AC2 negative: neither says the review lacks a file:line', `${NO_LINE.test(r1233['R-1']?.need ?? '')} ${NO_LINE.test(r1233['R-2']?.need ?? '')}`, 'false false');
 t('DS-1233 AC3 a review read and found to list no finding at a file:line still says so', NO_LINE.test(r1233['R-3']?.need ?? ''), true);
 t('DS-1233 AC3 a review desk could not read is not said to lack one', r1233['R-4']?.need,
@@ -1318,9 +1322,7 @@ t('DS-2019 hold is no action where the body names no PR', N.record({ word: 'hold
   for (const id of Object.values(ids)) removeAsk(dir, id);
 }
 
-// The merge command every ask to merge PR `pr` of scratch repo `name` gives, which refuses while its clean review ran with
-// no Codex seat, and a PR no ticket owns put to the person with it.
-const guardedMerge = (name, pr, { method = '', head = '<sha>' } = {}) => `node ~/.claude/desk/bin/gate.mjs may-arm ${pr} --merge --repo acme/${name} && gh pr merge ${pr} --repo acme/${name}${method} --match-head-commit ${head}`;
+// A PR no ticket owns, put to the person with the command to merge it.
 const settleIt = (name, pr) => `review it, then merge it yourself, pinned to its head (${guardedMerge(name, pr)}), or close it`;
 
 // ---- DS-347 AC3: a green PR the merge driver has held on two loops for an unresolved thread, with no
@@ -2082,7 +2084,11 @@ t('DS-413 AC2 a code-owner hold another person owns names that owner\'s approval
   const { prWhy } = await import('../desk/bin/desk-q-model.mjs');
   const w = N.collect({ word: 'unseated' }).named, m = N.collect({ word: 'unseatedmerges' }).named;
   const verdict = (r) => prVerdictJson(r, 'S-1', r.q.tickets['S-1'].pr_status).text;
-  t('the desk app does not call it ready to merge', `${verdict(w)} | ${verdict(m)}`, '1 check passed, review its head with Codex, then merge it. | 1 check passed, held until Codex has read its head.');
+  t('the desk app does not call it ready to merge', `${verdict(w)} | ${verdict(m)}`, `1 check passed, review its head with Codex, then merge it. Merge it pinned to its head (${guardedMerge('unseated', 171, { head: 'h171' })}). | 1 check passed, held until Codex has read its head.`);
+  // Read from GitHub at a head no pass has read, so with nothing recorded of its Codex seat (desk-ui-ticket.mjs statusOf).
+  const moved = (r, key) => { const { unseated: _, ...ps } = r.q.tickets[key].pr_status; return prVerdictJson(r, key, { ...ps, head: 'new' }).text; };
+  t('at a head no pass has read, green, held or running, it still gives the command', JSON.stringify([['S-1', 171], ['S-2', 172], ['S-3', 173]].map(([k, pr]) => moved(w, k).includes(guardedMerge('unseated', pr, { head: 'new' })))), '[true,true,true]');
+  t('and asks for no merge where desk makes it', /may-arm/.test(moved(m, 'S-1')), false);
   t('nor does the unblock map ask for its merge', JSON.stringify([...['S-1', 'S-3'].map((k) => prAsk('#7', w.q.tickets[k], prWhy(w, w.q.tickets[k]), w.slug).act), prAsk('#7', w.q.tickets['S-2'], prWhy(w, w.q.tickets['S-2']), w.slug).action.includes('no Codex seat'), prWaits(m, m.q.tickets['S-1'], '#171')]),
     JSON.stringify(['review', 'review', true, { by: 'desk', action: 'clear #171 (a review with a Codex seat)' }]));
 }
@@ -2135,7 +2141,7 @@ const h657 = Object.fromEntries(N.collect({ word: 'hold657', reads: { ...STUB, p
 const step657 = (pr, why = why657) => `PR #${pr} is under a merge hold, so desk never merges it itself: "${why}" (prompts/**, 1 file(s), e.g. prompts/call.md).`;
 const ask657 = ' Its checks are green. Do what it asks first, then merge it on GitHub; the ticket is then done.';
 t('DS-657 AC5 a sign-off hold whose file is changed and checks are green says its step is done and only the merge is left', h657['S-1']?.need,
-  `${step657(181)} Its step is done: the PR changes \`docs/signoff/call-script.md\`, and its checks are green. Only the merge is left: merge it on GitHub; the ticket is then done.`);
+  `${step657(181)} Its step is done: the PR changes \`docs/signoff/call-script.md\`, and its checks are green. Only the merge is left: merge it, pinned to its head (${guardedMerge('hold657', 181)}); the ticket is then done.`);
 t('DS-657 AC6 the sign-off file not changed: the line is unchanged', h657['S-2']?.need, `${step657(182)}${ask657}`);
 t('DS-657 AC6 a check still running: the line is unchanged', h657['S-3']?.need, `${step657(183)}${ask657}`);
 t('DS-657 AC6 a script the reason names is a step to run, not a file the step changes: the line is unchanged', h657['S-4']?.need, `${step657(184, 'a person runs `scripts/verify.sh` first')}${ask657}`);

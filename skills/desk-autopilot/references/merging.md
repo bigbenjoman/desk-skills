@@ -85,8 +85,8 @@ update or unreadable title, which desk never merges.
 `yes`, or where the user approved merging this batch at Stage 3 (the queue's `approved.merge` is
 `true`; the §3 table under *Read the config first*).** Where neither holds, do everything below except the merge itself:
 undraft (if `pr-ready` allows), keep the checks green, and put each green PR in front of the user the
-moment it flips (the pass lists it as `READY TO MERGE`): the cost of holding PRs open is the same, so
-say so rather than letting them queue.
+moment it flips (the pass lists it as `READY TO MERGE`), with the merge command on that line, which
+refuses while Codex has still to read its head: the cost of holding PRs open is the same, so say so rather than letting them queue.
 
 **"Green" is the config's one definition** (desk-config "Green"), the same in the driver, in
 `desk-clearance`, in `desk-ticket` and here: on the **exact head commit** being merged, every §4
@@ -120,7 +120,7 @@ none, so a PR is never given a second line.
 `<glob>#<key>` hold, changes that key of the file) is merged by a person, never by
 the driver or by you, whatever §3 grants: the repo needs a manual step first (the hold says which).
 The driver skips it and logs `HELD`; you put it under `WAITING ON YOU` with the hold's reason, the
-PR link and its head SHA, and it stays there until the user says they have merged it. The one hold
+PR link, its head SHA and the merge command `desk-pr`'s `references/opening.md` gives for a held PR, and it stays there until the user says they have merged it. The one hold
 that is met with no person is one whose reason is a code-owner approval (it matches `code owner` in
 any spelling) where the base's CODEOWNERS gives every held file to §1's handle alone: nobody else's
 approval exists to give, so GitHub's own review decision and the gate decide that merge. Any other

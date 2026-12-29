@@ -38,7 +38,9 @@ function commands(text) {
   }
   return out.filter((c) => RUNS.test(c));
 }
-const unnamed = (text) => commands(text).filter((c) => !NAMED.test(c));
+// The check a merge by hand runs first (`gate.mjs may-arm <n> --merge`) reads the PR's reviews, never a batch.
+const BATCHLESS = /\bgate\.mjs may-arm \S+ --merge\b/;
+const unnamed = (text) => commands(text).filter((c) => !NAMED.test(c) && !BATCHLESS.test(c));
 
 // The check itself can fail, and passes what it should.
 t('a command with no --batch is caught', unnamed('Run `node ~/.claude/desk/bin/queue.mjs approve <SPINE>` now.'), ['node ~/.claude/desk/bin/queue.mjs approve <SPINE>']);

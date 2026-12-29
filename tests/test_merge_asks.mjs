@@ -40,15 +40,12 @@ const EXCUSED = [
   // The ask is finished elsewhere, with the command or the missing seat.
   ['bin/ask-groups.mjs', "'merge or close' : 'review'", 'its detail, on the next line, has the command'],
   ['bin/pass/report.mjs', "'waits on you to merge it,'", 'the push it goes in ends with the command'],
-  ['bin/pass.mjs', "'merge it yourself'", 'READY TO MERGE, the one line that says it as an ask, has the command'],
-  ['bin/pass.mjs', 'the pass puts it to you to merge', 'says not to merge it yet; READY TO MERGE then has the command'],
   ['bin/unblock-asks.mjs', "hold: 'approve and merge by hand'", 'does() adds the command'],
   ['bin/unblock-view.mjs', "undraft: 'undraft and merge the PR of'", 'clearing() adds the command'],
   ['bin/promotion-owner.mjs', "next: 'a person merges it'", 'needs-you-promotion.mjs ownerNext adds the command'],
   ['bin/promotion-owner.mjs', 'next: `a person merges it: its children', 'needs-you-promotion.mjs ownerNext adds the command'],
   ['bin/needs-you-ticketless.mjs', 'putOffNeed:', 'the key a put-off is kept under; the item itself has the command'],
   // desk-q-model.mjs prNeed gives a PR with a missing seat a code and words of its own (`seat`), before any of these.
-  ['bin/desk-q-json.mjs', 'It waits for ${who', 'said only of a PR prNeed calls green'],
   ['bin/desk-q-merge-holds.mjs', "PERSON_MERGES = 'only a person merges it'", 'says why desk will not; the row beside it says the missing seat'],
   ['bin/desk-q-merge-holds.mjs', "NOW_NEEDS = 'now needs your merge'", 'nowNeedsText adds the missing seat'],
   ['bin/desk-q-merge-holds.mjs', "', then merge it' : ", 'mergeTail, whose line above is the missing seat'],
@@ -101,6 +98,14 @@ for (const b of bare) console.log(b);
 if (bare.length) console.log('Each line above asks for a merge: give gate.mjs mergeCommand on it, or say the Codex seat is missing (desk-q-merge-holds.mjs seatOwed, promotionSeat). Where it asks nobody to merge a PR, add it to EXCUSED with why.');
 t('DS-2107 AC2: every line that asks for a merge says the Codex seat is missing or gives the guarded command', bare.length, 0);
 t('and no excuse is left for a line that has gone', EXCUSED.filter((r) => !used.has(r)).map(([f, part]) => `${f}: ${part}`), []);
+
+// ---- the bodies a skill opens a PR with ----------------------------------------------------------------
+// A skill's prose tells a session what to do; the body in its command is what a person reads on the PR.
+const bodies = readdirSync(join(ROOT, 'skills'), { recursive: true }).filter((f) => f.endsWith('.md'))
+  .flatMap((f) => [...readFileSync(join(ROOT, 'skills', f), 'utf8').matchAll(/--body "([^"]*)"/g)].map((m) => [f, m[1]]))
+  .filter(([, body]) => ASKS.some((re) => re.test(body)));
+t('a skill\'s PR body asks for a merge somewhere, so this reads one', bodies.length > 0, true);
+t('DS-2107 AC2: and each that does gives the guarded command', bodies.filter(([, b]) => !/gate\.mjs may-arm <n> --merge .*--match-head-commit/.test(b)).map(([f]) => f), []);
 
 // ---- the asks earlier reviews of DS-2107 found, as they were worded ------------------------------------
 t('control: it reads each of these as an ask', [

@@ -968,7 +968,10 @@ export function refresh({ word = null, now = Date.now(), repos = loadRepos(now, 
 // the grant covers it with no merge driver running, else merging is theirs too.
 const thenMerge = (r, t) => (r.ctx?.merges ? 'desk then merges it once its checks are green'
   : r.ctx?.batchMerges ? `it then ${BATCH_MERGES} (its merge driver, or the session relaying its merge lines)${r.ctx.mergeHolds ? HOLD_CAVEAT : ''} once its checks are green`
-    : seatOwed(t) ? `then ${seatedMerge(r, t, false)}` : 'then merge it on GitHub once its checks are green');
+    : seatOwed(t) ? `then ${seatedMerge(r, t, false)}` : `then merge it once its checks are green, ${pinnedMerge(r, t)}`);
+// How the person merges ticket t's PR at a head no pass has read, so with no record of whether Codex has: by the
+// command that reads that when it is run.
+const pinnedMerge = (r, t) => `pinned to its head (${mergeCommand(t.result.pr, ghRepoOf(r))})`;
 // The person's merge of ticket t's PR while its clean review has no Codex seat (seatOwed): by the one command that
 // refuses until Codex has read that head, never GitHub's own button, which checks nothing of it.
 function seatedMerge(r, t, green = true) {
@@ -1156,8 +1159,9 @@ const whileBaseRed = (r, action) => advisoryWhileBaseRed(action, (r.q?.base_red 
 // A PR into the default branch under a §4 Merge hold (desk-q parseHoldNote): the hold's step comes
 // first, so the need names it, or the check desk ran and why it failed. It says the head's check state
 // (desk-q heldChecks, w.checks), and offers the merge only while every required check is green (DS-1503).
-// `seated` (seatedMerge) is the merge where its review still owes a Codex read (w.seat).
-function holdPlain(n, w, done = null, seated = () => '') {
+// `seated` (seatedMerge) is the merge where its review still owes a Codex read (w.seat); `pinned` (pinnedMerge) the
+// one once its step reads done on GitHub, at a head that can be newer than the one the pass read.
+function holdPlain(n, w, done = null, seated = () => '', pinned = '') {
   const files = w.where ? ` (${one(w.where)})` : '';
   const ck = w.checks ?? null, green = !ck || ck.state === 'green';
   const state = ck ? ` ${heldCheckSentence(ck)}` : '';
@@ -1174,7 +1178,7 @@ function holdPlain(n, w, done = null, seated = () => '') {
   // desk ships a hold check to name; until then it is the person's step like any other.
   if (holdConfigGap(w)) return `${n} is under a merge hold whose step an agent can check, but the hold names no check desk runs: "${one(w.why)}"${files}.${state} Give this hold one: /desk-update proposes it (\`; desk checks: <handler id>\` on its §4 Merge holds item, naming a hold check desk ships, with §3 merge-hold-routine yes); desk then runs it and merges.`;
   // Otherwise the hold's reason is the step the person takes before merging, unless it reads done.
-  if (done && green) return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}. Its step is done: the PR changes ${andList(done.map((f) => `\`${f}\``))}, and its checks are green. Only the merge is left: ${w.seat ? seated(true) : 'merge it on GitHub'}; the ticket is then done.`;
+  if (done && green) return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}. Its step is done: the PR changes ${andList(done.map((f) => `\`${f}\``))}, and its checks are green. Only the merge is left: ${w.seat ? seated(true) : `merge it, ${pinned}`}; the ticket is then done.`;
   return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}.${state} Do what it asks first, ${merge}; the ticket is then done.`;
 }
 // A held head's check state as a sentence: green, failing with the checks' names, running, or not green.
@@ -1232,7 +1236,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'skipped': return `${n} is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; ${thenMerge(r, t)}.`;
     // Held on a verdict off its head: read again, as a later review may be at the head (needs-you-draft.mjs).
     case 'draft': return DR.offHeadNeed(n, DR.offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
-    case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads), (green) => seatedMerge(r, t, green));
+    case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads), (green) => seatedMerge(r, t, green), pinnedMerge(r, t));
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
     case 'approval': return `${n} waits on ${own ? SO.approverOf(r.slug, t) : "a person's approval"}: ${SO.approvalReason(plainWords(w.text))}. ${own ? 'Only their approving review on GitHub clears it' : 'Review and approve it on GitHub'}; desk then merges it.`;
     case 'merge-ref': return `${n} looks stuck on GitHub: ${plainWords(w.text).replace(/: push a new commit .*$/, '')}. Push a new commit to its branch (an empty one will do) for a fresh merge ref, or open a new PR from it; desk then merges it once it is green.`;

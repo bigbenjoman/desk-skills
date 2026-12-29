@@ -149,7 +149,7 @@ t('DS-1861 AC2 only a ticket the Inbox lists itself is said to be in it: not ano
   [['M-1', 'needs', true], ['M-2', 'needs', true], ['C-1', 'needs', false], ['C-2', 'needs', false], ['S-1', 'needs', false]]);
 t('DS-1861 AC2 a ticket behind one names who that one waits on', page('H-1').behind.map((b) => [b.key, b.owner]), [['C-1', 'Chris Anthony'], ['M-1', null]]);
 const verdict = (key) => J.prVerdictJson(r, key, r.q.tickets[key].pr_status, { now: NOW });
-t('DS-1861 AC2 a green PR\'s verdict says who is to merge it', ['C-2', 'M-2'].map((k) => verdict(k).text.split('. ').at(-1)), ['It waits for Chris Anthony to merge it.', 'It waits for you to merge it.']);
+t('DS-1861 AC2 a green PR\'s verdict says who is to merge it', ['C-2', 'M-2'].map((k) => verdict(k).text.split('. ').at(-1).split(' (node ~/.claude/desk/bin/gate.mjs may-arm ')[0]), ['It waits for Chris Anthony to merge it, pinned to its head', 'It waits for you to merge it, pinned to its head']);
 t('DS-1861 AC2 a held PR\'s verdict leads with who it waits on, and is not in the person\'s tone', ['C-3', 'M-3'].map((k) => [verdict(k).tone, verdict(k).text.split(':')[0]]), [['info', 'Waiting on Chris Anthony'], ['person', 'Only a person merges it']]);
 
 // The PR read from GitHub at a head no pass has seen keeps the author the pass recorded, whose own PR needs another's approval.
