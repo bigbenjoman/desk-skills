@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexExec } from '../desk/bin/codex-exec.mjs';
 import { spawnLine } from '../desk/bin/phase0-report.mjs';
 import { endProcs, processRows, recordExit, startsSession, stopsFile, supersededBy, workerProcs, writeStopRow } from '../desk/bin/worker-stop.mjs';
-import { CODEX_EFFORT, exitReason, outcome, overCap, parkQuestion, preflightPlan, preflightVerdict, runUsage, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
+import { CODEX_EFFORT, askedIn, exitReason, outcome, overCap, parkQuestion, preflightPlan, preflightVerdict, runUsage, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
 import { runFacts, sessionLine } from '../desk/bin/usage-ledger.mjs';
 import { codexUsageEvent, spawnEvent } from '../desk/bin/worker-cost.mjs';
 import { endedNormally, errorSubtype, workerMarkers } from '../desk/bin/harvest.mjs';
@@ -147,7 +147,7 @@ if (prompt.startsWith('This is a sandbox check')) {
     cp.execSync(cmd, { shell: '/bin/sh' });
   }
 } else fs.appendFileSync('src.txt', 'fixed\\n');
-fs.writeFileSync(last, 'changed src.txt');
+fs.writeFileSync(last, ctl.STUB_FINAL || 'changed src.txt');
 `);
 chmodSync(join(stubDir, 'codex'), 0o755);
 
@@ -198,6 +198,17 @@ const lastCall = () => { const call = JSON.parse(readFileSync(stubLog, 'utf8').t
   t('its command line carries the session id, so queue.mjs stop finds it', startsSession(`node ${BIN}/codex-worker.mjs run --ticket DS-1 --session-id sid-1 --branch b`, 'sid-1'), true);
   t('DS-1304 AC4 its patch names the subscription\'s number and plan, and the PR title', j([park.codex_patch?.n ?? null, 'plan' in (park.codex_patch ?? {}), park.codex_patch?.title, 'fix_pr' in (park.codex_patch ?? {})]), j([1, true, 'feat: DS-1 Codex build', false]));
   t('DS-1304 its patch names the commit the attempt started from, so only its own commit is taken for one', park.codex_patch?.start, head);
+  git(wt, 'checkout', '--', 'src.txt');
+}
+
+// DS-2104 AC6: a build that stops on a question parks with it, and its changes are never published.
+{
+  const ask = 'Two fixes hold: retry the read, or lock the file. Which one?';
+  const r = worker('run', { STUB_FINAL: `Reproduced it 3 times in 10.\n\nAUTOPILOT_PARK: ${ask}\n` });
+  const park = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
+  t('DS-2104 AC6 a build that ends on a question parks with that question, with nothing to publish',
+    j([r.status, park.question.startsWith(ask), 'codex_patch' in park, 'codex_wait' in park, workerMarkers(r.stdout).map(([k, v]) => [k, v.startsWith(ask)])]), j([0, true, false, false, [['AUTOPILOT_PARK', true]]]));
+  t('DS-2104 AC6 only a question on the last line is one', j([askedIn('AUTOPILOT_PARK: x?\nThen I fixed it.'), askedIn('I print AUTOPILOT_PARK: x?'), askedIn('done'), askedIn(null)]), j([null, null, null, null]));
   git(wt, 'checkout', '--', 'src.txt');
 }
 

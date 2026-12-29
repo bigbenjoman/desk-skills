@@ -27,7 +27,8 @@
 // for the supervisor (AUTOPILOT_PARK, with the park file naming it); the subscription is at its limit,
 // held after slow starts or signed out, and the ticket waits for it, never moved to another (AUTOPILOT_PARK); or codex failed,
 // said on a `[codex-worker] FAILED` line, exit 1. One whose start set AUTOPILOT_BUDGET_USD (an approved lane C
-// ticket's) is also ended once it has spent that, its changes left in the worktree (AUTOPILOT_PARK). Codex's final message is kept beside the log, as
+// ticket's) is also ended once it has spent that, its changes left in the worktree (AUTOPILOT_PARK), and
+// one whose final message ends on an `AUTOPILOT_PARK: <question>` line waits on that question the same way. Codex's final message is kept beside the log, as
 // `<KEY>.codex-final.md`. However it ends, the tokens and dollars it used go to the log first, as a
 // desk_codex_usage event (runUsage), for the usage ledger.
 import { execFileSync } from 'node:child_process';
@@ -263,12 +264,16 @@ export function workerPrompt({ key, wt, branch, base, ticket, brief, fixPr = nul
 // The park question each way the run can end in a wait.
 export function parkQuestion(key, end, { wt, final }) {
   if (end.kind === 'patch') return `codex patch: ${key}'s changes are left uncommitted in ${wt}, with codex's final message in ${final}; it waits for the supervisor to check and publish them. Not reached: the check, commit, push, PR, review and Jira steps`;
+  if (end.kind === 'question') return `${end.why} (${key}'s changes so far are uncommitted in ${wt}, with codex's final message in ${final})`;
   if (end.kind === 'budget') return `${key} stopped at its spend cap: ${end.why}. Its changes so far are uncommitted in ${wt}. Requeue it for another session with the same cap, or finish it by hand? Not reached: the rest of the build, its check, commit, push, PR, review and Jira steps`;
   return `${key} waits: ${end.why}; it never moves to another subscription. Not reached: the build, its check, commit, push, PR, review and Jira steps`;
 }
 
+// The question codex's final message ends on, as `AUTOPILOT_PARK: <question>` on its last line, or null.
+export const askedIn = (message) => /(?:^|\n)AUTOPILOT_PARK:[ \t]*(\S[^\n]*)\s*$/.exec(String(message ?? ''))?.[1].trim() ?? null;
+
 // How a run ended, for its exit record: `timeout` when codex ran past its ceiling and codexExec ended its
-// process group, else the outcome's kind (patch, limit, held, signed-out, failed).
+// process group, else the outcome's kind (patch, question, budget, limit, held, signed-out, failed).
 export const exitReason = (r, end) => (r.timedOut ? 'timeout' : end.kind);
 
 // A build that failed, said, and closed with a result event (is_error, subtype codex_failed): the pass
@@ -348,6 +353,9 @@ async function run(o) {
     state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
   // Ended at its cap, not by codex. A build that finished first keeps its patch, and one that moved the git state still fails.
   if (capped && !r.error && r.code !== 0 && before === after) Object.assign(end, { kind: 'budget', why: capped });
+  // One that stopped to ask, as an approved lane C ticket's briefing has it do, waits on its question, with nothing published.
+  const asked = end.kind === 'patch' ? askedIn(r.message) : null;
+  if (asked) Object.assign(end, { kind: 'question', why: asked });
   // The attempt's exit evidence, against the attempt and subscription its start recorded. A run whose
   // start a later one superseded is a stale attempt: the newer one owns the worktree, so it writes
   // neither evidence nor a park, and its patch is never published.
@@ -379,7 +387,7 @@ async function run(o) {
   // commit the supervisor made from this attempt's patch is ever taken for one, never an earlier attempt's.
   const start = before?.split(' ')[0] || null;
   const patch = { worktree: o.wt, final_message: final, subscription: label, n: sub.n ?? null, plan: planOf(sub) ?? null, title: titleFrom(o.ticket, ticket), criteria: criteriaFrom(ticket), ...(start ? { start } : {}), setup, ...(fixPr ? { fix_pr: fixPr } : {}) };
-  const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : end.kind === 'budget' ? {} : { codex_wait: { kind: end.kind, subscription: label } }) };
+  const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : ['budget', 'question'].includes(end.kind) ? {} : { codex_wait: { kind: end.kind, subscription: label } }) };
   mkdirSync(join(o.state, 'parks'), { recursive: true });
   writeFileSync(join(o.state, 'parks', `${o.ticket}.json`), `${JSON.stringify(park, null, 2)}\n`);
   // A hold lifts by itself, so a pass starts the build again then; nobody has to answer.

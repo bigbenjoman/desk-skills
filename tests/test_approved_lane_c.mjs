@@ -77,6 +77,7 @@ const at = ['1. Reproduce the bug', '2. Find the cause', '3. Only then fix it'].
 t('AC2 the brief orders reproduce, cause, then fix', at.every((n, i) => n > (i ? at[i - 1] : 0)), true);
 t('AC2 it quotes the approval and lifts lane C\'s stop for a plan', [brief.includes(`"${LINE}"`), brief.includes('do not stop after Stage 2 for a plan')], [true, true]);
 t('AC6 it parks only on a choice between fixes or evidence it cannot get', /Park only on a real question for the person: a choice between fixes, or evidence you cannot get\./.test(brief), true);
+t('AC6 it tells a Codex worker how to ask', brief.includes('make the last line of your final message `AUTOPILOT_PARK: <the question>`'), true);
 t('AC2 no brief for any other ticket, one with only its tail left, or a fix try under way',
   [approvedLaneCBrief({ key: 'X-2', lane: 'B' }), approvedLaneCBrief({ ...row, cleared: { tail: 'the PR' } }), approvedLaneCBrief({ ...row, fix: { try: 1 } })], ['', '', '']);
 t('AC2 a finished fix try leaves it in place', approvedLaneCBrief({ ...row, fix: { try: 1, finished: 'x' } }), brief);

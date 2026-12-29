@@ -67,7 +67,8 @@ export function approvedLaneCBrief(t) {
     '3. Only then fix it (Stage 3), at the cause, and show that the reproduction which failed now passes. Put the cause and its evidence in the PR.',
     '',
     'Park only on a real question for the person: a choice between fixes, or evidence you cannot get. Ask that one question, with what you found so far and your recommendation. '
-      + 'Leave the words "lane C" out of it, or the answer cannot bring the ticket back to a worker. The one exception is a step no setting unlocks, which the worker contract has you park as `lane C: `.',
+      + 'Leave the words "lane C" out of it, or the answer cannot bring the ticket back to a worker. The one exception is a step no setting unlocks, which the worker contract has you park as `lane C: `. '
+      + 'If you run on Codex, with no park of your own, make the last line of your final message `AUTOPILOT_PARK: <the question>`, on one line.',
     '',
     `This session may spend up to $${APPROVED_LANE_C_USD}.`,
     '',
