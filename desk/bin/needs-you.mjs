@@ -467,6 +467,7 @@ import {
   latestPerCheck,
   mergeCommand,
   normaliseRollup,
+  pinnedMerge,
   promotionStatus,
 } from './gate.mjs';
 import { requeueStage } from './handoff.mjs';
@@ -968,10 +969,10 @@ export function refresh({ word = null, now = Date.now(), repos = loadRepos(now, 
 // the grant covers it with no merge driver running, else merging is theirs too.
 const thenMerge = (r, t) => (r.ctx?.merges ? 'desk then merges it once its checks are green'
   : r.ctx?.batchMerges ? `it then ${BATCH_MERGES} (its merge driver, or the session relaying its merge lines)${r.ctx.mergeHolds ? HOLD_CAVEAT : ''} once its checks are green`
-    : seatOwed(t) ? `then ${seatedMerge(r, t, false)}` : `then merge it once its checks are green, ${pinnedMerge(r, t)}`);
+    : seatOwed(t) ? `then ${seatedMerge(r, t, false)}` : `then merge it once its checks are green, ${unreadMerge(r, t)}`);
 // How the person merges ticket t's PR at a head no pass has read, so with no record of whether Codex has: by the
 // command that reads that when it is run.
-const pinnedMerge = (r, t) => `pinned to its head (${mergeCommand(t.result.pr, ghRepoOf(r))})`;
+const unreadMerge = (r, t) => pinnedMerge(t.result.pr, ghRepoOf(r));
 // The person's merge of ticket t's PR while its clean review has no Codex seat (seatOwed): by the one command that
 // refuses until Codex has read that head, never GitHub's own button, which checks nothing of it.
 function seatedMerge(r, t, green = true) {
@@ -1159,7 +1160,7 @@ const whileBaseRed = (r, action) => advisoryWhileBaseRed(action, (r.q?.base_red 
 // A PR into the default branch under a §4 Merge hold (desk-q parseHoldNote): the hold's step comes
 // first, so the need names it, or the check desk ran and why it failed. It says the head's check state
 // (desk-q heldChecks, w.checks), and offers the merge only while every required check is green (DS-1503).
-// `seated` (seatedMerge) is the merge where its review still owes a Codex read (w.seat); `pinned` (pinnedMerge) the
+// `seated` (seatedMerge) is the merge where its review still owes a Codex read (w.seat); `pinned` (unreadMerge) the
 // one while its checks are not green, as the head that turns green can be a new one, and the one once its step reads
 // done on GitHub, at a head that can be newer than the one the pass read.
 function holdPlain(n, w, done = null, seated = () => '', pinned = '') {
@@ -1237,7 +1238,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'skipped': return `${n} is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; ${thenMerge(r, t)}.`;
     // Held on a verdict off its head: read again, as a later review may be at the head (needs-you-draft.mjs).
     case 'draft': return DR.offHeadNeed(n, DR.offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
-    case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads), (green) => seatedMerge(r, t, green), pinnedMerge(r, t));
+    case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads), (green) => seatedMerge(r, t, green), unreadMerge(r, t));
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
     case 'approval': return `${n} waits on ${own ? SO.approverOf(r.slug, t) : "a person's approval"}: ${SO.approvalReason(plainWords(w.text))}. ${own ? 'Only their approving review on GitHub clears it' : 'Review and approve it on GitHub'}; desk then merges it.`;
     case 'merge-ref': return `${n} looks stuck on GitHub: ${plainWords(w.text).replace(/: push a new commit .*$/, '')}. Push a new commit to its branch (an empty one will do) for a fresh merge ref, or open a new PR from it; desk then merges it once it is green.`;
@@ -1253,7 +1254,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'gate': return `${n} is not green: ${plainWords(w.text ?? 'a required check did not pass')}. Fix that check, or §4 Required checks if it should not be required; ${thenMerge(r, t)}.`;
     case 'green': return `${n} has ${w.checks === 1 ? 'its check' : `all ${w.checks} checks`} green${w.advisory ? ` (${w.advisory} advisory failed, which holds nothing)` : ''}, and desk may not merge in this repo. Merge it on GitHub; the ticket is then done.`;
     case 'seat': return `${n} has its checks green, and desk may not merge in this repo. ${capital(seatedMerge(r, t))}; the ticket is then done.`;
-    case 'running': return `${n}${w.checks ? `'s checks are still running (${w.done} of ${w.checks} done)` : ' has no checks reported yet'}, and desk may not merge in this repo. ${w.seat ? capital(seatedMerge(r, t, false)) : `Merge it once its checks are green, ${pinnedMerge(r, t)}`}; the ticket is then done.`;
+    case 'running': return `${n}${w.checks ? `'s checks are still running (${w.done} of ${w.checks} done)` : ' has no checks reported yet'}, and desk may not merge in this repo. ${w.seat ? capital(seatedMerge(r, t, false)) : `Merge it once its checks are green, ${unreadMerge(r, t)}`}; the ticket is then done.`;
     default: return `${n} is waiting on a person. Settle it on GitHub; the next pass then picks it up.`;
   }
 }
@@ -1502,7 +1503,7 @@ function templatesItem(r, rec) {
   if (!behind.length) return null;
   const paths = behind.map((f) => f.path);
   return { kind: 'templates', repoLevel: true,
-    need: `${r.repo}'s committed ${andList(paths)} ${paths.length === 1 ? 'is' : 'are'} behind desk's template, which changed since ${paths.length === 1 ? 'its copy was' : 'the copies were'} made. Run /desk-update in ${rootOf(r)}: it shows what changed and opens one PR, off ${String(rec.ref ?? 'the default branch').replace(/^origin\//, '')}, that applies the template's changes and keeps this repo's own edits. Merge it, pinned to its head (${mergeCommand('<n>', ghRepoOf(r))}), then say done`,
+    need: `${r.repo}'s committed ${andList(paths)} ${paths.length === 1 ? 'is' : 'are'} behind desk's template, which changed since ${paths.length === 1 ? 'its copy was' : 'the copies were'} made. Run /desk-update in ${rootOf(r)}: it shows what changed and opens one PR, off ${String(rec.ref ?? 'the default branch').replace(/^origin\//, '')}, that applies the template's changes and keeps this repo's own edits. Merge it, ${pinnedMerge('<n>', ghRepoOf(r))}, then say done`,
     actions: [['done', 'once that PR has merged, done checks the copies again and the item leaves the list'], ['not-now']],
     since: finite(Math.min(...behind.map((f) => timeOf(f.since) ?? timeOf(rec.at) ?? Infinity))) };
 }
@@ -1572,7 +1573,7 @@ function stepItem(key, ws) {
   const what = ({ t }) => (t.state === 'done' && t.result?.pr != null ? `PR #${t.result.pr} (${t.key})` : `${t.key} (${t.state === 'running' ? 'being built' : t.state === 'done' ? 'no PR' : 'not built yet'})`);
   const starts = ws.filter((w) => w.start).map(({ t }) => t.key), mw = ws.filter((w) => !w.start);
   const n = mw.length, merges = mw.filter(({ b }) => b.ctx?.merges || b.ctx?.batchMerges).length;
-  const pinned = `, each pinned to its head (${mergeCommand('<n>', ghRepoOf(ws[0].b))})`;
+  const pinned = `, each ${pinnedMerge('<n>', ghRepoOf(ws[0].b))}`;
   const merger = merges === n ? 'desk merges them in order' : `${merges ? 'desk merges those in batches it merges, and you merge the rest' : 'you merge them'}${pinned}`;
   // `m` tickets wait to `verb` on it; after the first clause, one is "one", not "one ticket".
   const waits = (m, verb, first) => `${m === 1 ? (first ? 'one ticket waits' : 'one waits') : `${m} tickets wait`} to ${verb} on it`;
@@ -4382,7 +4383,7 @@ function answerRepoItem(i, { ticket, verb, text, by = null, now, reads }) {
     try { rec = templatesCheck({ slug: i.r.slug, force: true, now }).record; } catch (e) { return say(false, `could not check the copies again (${one(e.message)}), so it stays on your list.`); }
     const still = rec.files.filter((f) => f.status === 'BEHIND').map((f) => f.path);
     return still.length
-      ? say(false, `${andList(still)} ${still.length === 1 ? 'is' : 'are'} still behind on ${rec.ref}, so it stays on your list. First merge the PR /desk-update opened, pinned to its head (${mergeCommand('<n>', ghRepoOf(i.r))}).`)
+      ? say(false, `${andList(still)} ${still.length === 1 ? 'is' : 'are'} still behind on ${rec.ref}, so it stays on your list. First merge the PR /desk-update opened, ${pinnedMerge('<n>', ghRepoOf(i.r))}.`)
       : say(true, `no copy is behind on ${rec.ref} now, so it is off your list.`);
   }
   const key = ticket.slice(UNSET.length);

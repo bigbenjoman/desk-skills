@@ -42,7 +42,7 @@ import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
 import { repairWaitLine } from '../queue-states.mjs';
 import { spellRepairs, stampRepairs, stampHolds, stampPauses, spellLine, spellWords, recordSpell, spellsPath } from '../base-red-spells.mjs';
 export { recordSpell, spellGreenAfter, spellsPath } from '../base-red-spells.mjs';
-import { evaluateGate, latestPerCheck, mergeCommand } from '../gate.mjs';
+import { evaluateGate, latestPerCheck, mergeCommand, pinnedMerge } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
 import { waitOn } from './shared.mjs';
 
@@ -140,7 +140,7 @@ function* gate(s) {
       if (open.length) {
         const list = open.map((t) => `${t.key} (PR #${t.result.pr})`).join(', ');
         lastLines.push(() => s.driverLive ? out(`BASE GATE: waits on ${list} merging into ${BASE}`)
-          : waiting('step', `BASE GATE: waits on ${list} merging into ${BASE}, and no merge driver is running: merge them, each pinned to its head (${mergeCommand('<n>', GH_REPO)})`));
+          : waiting('step', `BASE GATE: waits on ${list} merging into ${BASE}, and no merge driver is running: merge them, each ${pinnedMerge('<n>', GH_REPO)}`));
       }
       complete = !never.length && !open.length;
       waits = open.length > 0 && !never.length;

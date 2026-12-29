@@ -1311,6 +1311,8 @@ function ownRepo(E, asked) {
 // seatHold (may-arm --merge) while its clean review ran with no Codex seat, and in any other repo's checkout.
 export const mergeCommand = (n, repo, { head = '<sha>', method = null } = {}) =>
   `node ~/.claude/desk/bin/gate.mjs may-arm ${n} --merge --repo ${repo} && gh pr merge ${n} --repo ${repo}${method ? ` --${method}` : ''} --match-head-commit ${head}`;
+// The same command as the words that end an ask to merge PR n: `merge it, <these>`.
+export const pinnedMerge = (n, repo, how) => `pinned to its head (${mergeCommand(n, repo, how)})`;
 // PR n's `gh pr view --json <fields>`: the GitHub mirror's copy with mirror reads on (mirror/reads.mjs
 // prRead), its `read` 'mirror'; else a live read, its `read` 'live', compared in shadow (with
 // `shadowExtra`'s fields asked as well while the shadow is active). A copy too old to decide on throws,

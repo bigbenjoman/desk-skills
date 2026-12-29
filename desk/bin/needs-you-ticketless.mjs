@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { deskHome, mergeGrant, repoConfigValue, repoPermissionOrUnset, repoStandingAnswer, repoStateOf, wakeMergeDriver } from './desk-env.mjs';
 import { andList, ghRepoOf, timeOf } from './desk-q-model.mjs';
 import { batchSkip, lightLoopRuns, sweptRecords } from './driver-sweep.mjs';
-import { mergeCommand } from './gate.mjs';
+import { pinnedMerge } from './gate.mjs';
 import { approve, covers, housekeepingKind, readApprovals, refsRelease } from './housekeeping.mjs';
 import { baseOf, defaultOf } from './needs-you-reads.mjs';
 import { finite, one, readable, standingDir } from './needs-you-shared.mjs';
@@ -46,13 +46,11 @@ function unsweptWhy(r, p) {
   if (grantOf(r) === 'config' && p.branch !== defaultOf(r) && lightLoopRuns(r.slug, baseOf(r), defaultOf(r))) return null;
   return `no batch the merge driver sweeps records it (it skips ${r.batch == null ? 'the standing batch' : `batch ${r.batch}`}: ${skip})`;
 }
-// The person's merge of PR `p`, by the command that refuses while its clean review ran with no Codex seat.
-const pinned = (r, p) => `pinned to its head (${mergeCommand(p.pr, ghRepoOf(r))})`;
 // Why the merge is the person's, or null where the merge driver merges it (DS-1460 AC2, AC4): `need` in
 // full, and `why` in words every batch that records the PR shares, which its put-off is keyed on.
 function ticketlessHold(r, p) {
   const opened = p.fence === false ? 'is under your handle with no desk fence' : 'was opened by a desk session';
-  const settle = `review it, then merge it yourself, ${pinned(r, p)}, or close it`;
+  const settle = `review it, then merge it yourself, ${pinnedMerge(p.pr, ghRepoOf(r))}, or close it`;
   // A batch's Stage 3 approval covers its own PRs only: the driver merges this one only under §3's own grant.
   if (grantOf(r) !== 'config') {
     let row = 'config §3 autopilot-merge and pr-merge-green are not both yes';
@@ -151,7 +149,7 @@ const isRed = (e) => e.p.checks?.state === 'red';
 const asked = (e) => !e.approved || isRed(e) || !!e.hand;
 const checksText = ({ p }) => (!p.checks ? 'its checks not read yet' : p.checks.state === 'green' ? 'green'
   : `${p.checks.state === 'red' ? 'red' : 'waiting on its checks'}: ${p.checks.why.map(one).join(', ')}`);
-const prText = (e) => `#${e.p.pr} (${WHAT[e.kind]}) at ${short(e.p.head) || 'a commit not read yet'}, ${checksText(e)}${e.hand ? `; merge this one yourself: ${e.hand}; ${pinned(e.r, e.p)}` : e.approved ? '; approved, and merged once green at that commit' : ''}`;
+const prText = (e) => `#${e.p.pr} (${WHAT[e.kind]}) at ${short(e.p.head) || 'a commit not read yet'}, ${checksText(e)}${e.hand ? `; merge this one yourself: ${e.hand}; ${pinnedMerge(e.p.pr, ghRepoOf(e.r))}` : e.approved ? '; approved, and merged once green at that commit' : ''}`;
 
 // The release sentence for the design-folder PRs, given refsRelease's answer.
 function releaseText({ release, here }) {

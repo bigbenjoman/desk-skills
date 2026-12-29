@@ -11,7 +11,7 @@ import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mj
 export { UPLOAD_STEP, gateListsOf, uploadPr, staleUpload };
 import { FINISHED } from '../queue-states.mjs';
 import { ownedIds } from '../spine-check.mjs';
-import { evaluateGate, mergeCommand, stateFailing, loginIn, FAILED } from '../gate.mjs';
+import { evaluateGate, pinnedMerge, stateFailing, loginIn, FAILED } from '../gate.mjs';
 import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY, gateListsOf } from '../config-schema.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { openFindings, otherTries } from '../fix-tries.mjs';
@@ -168,7 +168,7 @@ export const foreignParkPr = (question) => Number(FOREIGN_LEAD.exec(String(quest
 export const foreignQuestion = (n, why) => `${foreignLead(n)}${why}. desk takes as a ticket's result only a PR on the branch its worker made, opened by desk's account, so nothing is done to #${n}: no fix or review try, undraft, reopen or merge. If #${n} already holds this ticket's work, take the ticket out of the batch; otherwise requeue it so a worker makes it on its own branch`;
 // The one item for ticket `key`, Done in Jira while its PR #n is still open: nothing waiting on it closes.
 // The clears step and the reconcile step both say it in these words, so the pass says it once.
-export const openPrLine = (key, n, repo) => `${key} is Done in Jira, but its PR #${n} is still open, so nothing about it is closed: merge #${n}, pinned to its head (${mergeCommand(n, repo)}), close it, or move ${key} out of Done`;
+export const openPrLine = (key, n, repo) => `${key} is Done in Jira, but its PR #${n} is still open, so nothing about it is closed: merge #${n}, ${pinnedMerge(n, repo)}, close it, or move ${key} out of Done`;
 // A merged PR's merge commit as gh reads it (`mergeCommit`), or null where GitHub names none.
 export const mergeOid = (v) => (/^[0-9a-f]{40}$/.test(String(v?.mergeCommit?.oid ?? '')) ? v.mergeCommit.oid : null);
 

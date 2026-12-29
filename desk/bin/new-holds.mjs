@@ -34,7 +34,7 @@
 import { repoStateOf } from './desk-env.mjs';
 import { addAsk, removeAsk } from './asks.mjs';
 import { NOW_NEEDS, nowNeedsText } from './desk-q-merge-holds.mjs';
-import { mergeCommand } from './gate.mjs';
+import { pinnedMerge } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
 import { holdApproval, samePr } from './step-owner.mjs';
 
@@ -75,7 +75,7 @@ export function newHolds(t, s, { defaultBranch, read, waitOf = () => null, repo 
   const why = over(fresh).map((h) => `\`${h.glob}\`: ${h.why}`).join('; ');
   const it = fresh.length === 1 ? 'it' : 'them';
   const wait = waitOf(hold, { ...t, hold_read: record, merge_blocked_head: null }), who = wait?.who, needs = who ? `now needs ${who}` : NOW_NEEDS;
-  const pinned = repo ? `, pinned to its head (${mergeCommand(s.pr, repo)})` : '';
+  const pinned = repo ? `, ${pinnedMerge(s.pr, repo)}` : '';
   return {
     record, holds, changed, fresh, drop, key: t.key, hold,
     line: `${t.key}: PR #${s.pr} ${needs}: ${fresh.join(', ')}. A change pushed after the PR opened put ${it} under §4 Merge holds (${why}), so the merge driver leaves ${who ? `its step to ${who}` : `the merge to you${pinned}`}${wait?.ask ? `. It waits first on ${wait.ask}` : ''}`,

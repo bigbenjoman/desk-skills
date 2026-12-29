@@ -46,7 +46,7 @@ import { CLASSES, WAITING_CLASSES } from './failure-class.mjs';
 import { isHeld, sleepSync, writeJsonAtomic } from './dir-lock.mjs';
 import { logMemo } from './log-fingerprints.mjs';
 import { gitAnswer } from './git-answers.mjs';
-import { mergeCommand } from './gate.mjs';
+import { pinnedMerge } from './gate.mjs';
 import { openPrFrom } from './gh-confirm.mjs';
 import { tryBorrowLock } from './borrow.mjs';
 import { addAsk } from './asks.mjs';
@@ -411,7 +411,7 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, sample
   }
 
   // Nothing records whether Codex read the revert PR, so its merge is by the command that asks.
-  const pinnedTo = (n) => `, pinned to its head (${mergeCommand(n, originOf(src) ?? '<owner/name>')}),`;
+  const pinnedTo = (n) => `, ${pinnedMerge(n, originOf(src) ?? '<owner/name>')},`;
   const title = `revert: roll back desk release ${short(tripped)}`;
   const body = [`The release watch rolled back desk release ${short(tripped)} to ${short(previous)}.`, '',
     `Metric: ${metric}`, `Evidence: ${evidence}`, '', 'Reverts every merge between the two releases:', ...(merges ?? []).map((m) => `- ${short(m.sha)} ${m.subject}`), '',

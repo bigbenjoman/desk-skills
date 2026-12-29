@@ -115,7 +115,7 @@ import {
   isHuman,
   latestPerCheck,
   loginIn,
-  mergeCommand,
+  pinnedMerge,
   since,
   skippedOnly,
   utcMinute,
@@ -767,7 +767,7 @@ export function mergePark(cond, readPr, cfg) {
   const said = { pr: pr.number, head: pr.head };
   const off = [...(cfg.ready === 'yes' ? [] : [`config §3 pr-ready is "${cfg.ready ?? 'unset'}"`]), ...(cfg.merge?.by ? [] : [cfg.merge?.why ?? 'no merge grant was read'])];
   if (!off.length) return { call: 'done', ...said };
-  return { call: 'ask', act: cfg.ready === 'yes' ? 'merge' : 'undraft', ...said, question: `PR #${pr.number} is green at ${at} with a clean review, and desk does not merge it because ${off.join(', and ')}: undraft it, then merge it pinned to its head (${mergeCommand(pr.number, cfg.repo, { head: pr.head })}), or set that row to yes with /desk-setup, and desk merges it; the ticket is then done` };
+  return { call: 'ask', act: cfg.ready === 'yes' ? 'merge' : 'undraft', ...said, question: `PR #${pr.number} is green at ${at} with a clean review, and desk does not merge it because ${off.join(', and ')}: undraft it, then merge it ${pinnedMerge(pr.number, cfg.repo, { head: pr.head })}, or set that row to yes with /desk-setup, and desk merges it; the ticket is then done` };
 }
 
 // A body with `_drag <file>_` cells left and a fenced ```evidence block, where §4 Evidence workflow

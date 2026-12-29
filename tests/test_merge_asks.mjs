@@ -30,11 +30,12 @@ const COMMENT = { mjs: /^\s*(?:\/\/|\*|\/\*)/, jsx: /^\s*(?:\/\/|\*|\/\*|\{\/\*)
 // A comment after the code asks nobody. In a shell script only the notes a queue keeps are shown to a person.
 const wordsOf = (line, kind) => (COMMENT[kind].test(line) || (kind === 'sh' && !/\bqueue_note\b/.test(line)) ? '' : line.replace(/\/\*.*?\*\//g, '').replace(/\s\/\/ .*$/, ''));
 export const asksMerge = (line, kind = 'mjs') => ASKS.some((re) => re.test(wordsOf(line, kind)));
-// `pinned` is what a file calls the words it built from mergeCommand, so it counts only in one that calls it.
+// pinnedMerge is mergeCommand in words. `pinned` is what a file calls the words it built from either, so it counts
+// only in one that calls one of them.
 // A line that sends a person to GitHub's button is never answered, whatever its other arm says: it needs an excuse.
 const BUTTON = /\bmerge (?:it|them|this|these|those) on GitHub\b/i;
 const answered = (line, text) => !BUTTON.test(line) && answers(line, text);
-const answers = (line, text) => /mergeCommand\(|byCommand\(|\bITS_COMMAND\b|codex|\bseat/i.test(line) || (/\bpinned(?:To)?\b/.test(line) && text.includes('mergeCommand('));
+const answers = (line, text) => /mergeCommand\(|(?:pinned|unread)Merge\(|byCommand\(|\bITS_COMMAND\b|codex|\bseat/i.test(line) || (/\bpinned(?:To)?\b/.test(line) && /(?:mergeCommand|pinnedMerge)\(/.test(text));
 
 // ---- the lines that need neither -----------------------------------------------------------------------
 // [file under desk/, a part of the line, why]. A row that matches no line that asks is to go.
@@ -112,7 +113,7 @@ const bodies = readdirSync(join(ROOT, 'skills'), { recursive: true }).filter((f)
 t('a skill\'s PR body asks for a merge somewhere, so this reads one', bodies.length > 0, true);
 t('DS-2107 AC2: and each that does gives the guarded command', bodies.filter(([, b]) => !/gate\.mjs may-arm <n> --merge .*--match-head-commit/.test(b)).map(([f]) => f), []);
 
-// ---- the asks earlier reviews of DS-2107 found, as they were worded ------------------------------------
+// ---- controls: wordings that ask for a merge, and ones that do not ---------------------------------------
 t('control: it reads each of these as an ask', [
   "merges === 0 ? 'you merge them on GitHub'", "'desk merges those in batches it merges, and you merge the rest on GitHub'", "`${p.act === 'bump' ? 'merge or close' : 'review'} Dependabot PR`",
   "merge: { what: 'merge them on GitHub in one go' },", "'waits on you to merge it,'", "'Merge this to bring main back to the previous release'", "'Merge it to keep the rollback'",

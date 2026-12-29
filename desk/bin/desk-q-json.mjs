@@ -130,7 +130,7 @@ import {
 } from './fallback-chain.mjs';
 import {
   evaluateGate,
-  mergeCommand,
+  pinnedMerge,
   requiredPasses,
 } from './gate.mjs';
 import { failingChecks } from './health.mjs';
@@ -518,7 +518,7 @@ export function prVerdictJson(r, key, ps, { now = Date.now() } = {}) {
   const need = prNeed(r.q, t, ctx, now), who = need.k === 'needs' ? ctx.ownerOf?.(t) ?? null : null;
   // `ps` can be at a head no pass has read, so with no record of whether Codex has: an ask to merge it gives the
   // command that reads that when it is run.
-  const pinned = `pinned to its head (${mergeCommand(pr, prRepoOf(r, ps), { head: ps.head ?? undefined })})`;
+  const pinned = pinnedMerge(pr, prRepoOf(r, ps), { head: ps.head ?? undefined });
   if (!need.green) {
     const tone = need.k === 'needs' && !who ? 'person' : !who && need.segs.some(([, c]) => c === FAIL || c === WARN) ? 'warn' : 'info';
     const text = sentence(segText(need.segs).replaceAll(' · ', ', '));

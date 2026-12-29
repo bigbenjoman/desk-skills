@@ -34,7 +34,7 @@ import {
   seatOwed,
 } from '../desk-q-merge-holds.mjs';
 import { urgentParks } from '../digest.mjs';
-import { mergeCommand } from '../gate.mjs';
+import { mergeCommand, pinnedMerge } from '../gate.mjs';
 import { handCapHold } from '../hand-cap.mjs';
 import {
   inputsHash,
@@ -134,7 +134,7 @@ function promotionHoldLine(s) {
   if (p?.merged_at) return null;
   const held = promotionHolds(Object.values(s.tickets ?? {}), p?.since ?? null);
   if (!held.length) return null;
-  return `${p?.pr != null ? `promotion PR #${p.pr}` : `${s.base} into ${s.source}`}: only a person merges it, after the §4 Merge holds its children carry — ${held.join('; ')}${p?.pr != null && s.repo ? `; merge it pinned to its head (${mergeCommand(p.pr, s.repo)})` : ''}`;
+  return `${p?.pr != null ? `promotion PR #${p.pr}` : `${s.base} into ${s.source}`}: only a person merges it, after the §4 Merge holds its children carry — ${held.join('; ')}${p?.pr != null && s.repo ? `; merge it ${pinnedMerge(p.pr, s.repo)}` : ''}`;
 }
 
 // ---- put-off parks asked again -------------------------------------------------

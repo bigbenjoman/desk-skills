@@ -30,7 +30,7 @@ import { epicAcceptCall, epicFreshCall, epicReviewCall, epicSeatCall, FIX_TRIES_
 import { ledgerHash } from '../ledger.mjs';
 import { epicUnread } from '../desk-q-eta.mjs';
 import { promotionNote, promotionSeat } from '../desk-q-merge-holds.mjs';
-import { mergeCommand } from '../gate.mjs';
+import { pinnedMerge } from '../gate.mjs';
 import { epicKept } from '../promotion-owner.mjs';
 import { mergeOid, waitOn } from './shared.mjs';
 
@@ -235,10 +235,10 @@ function* epicPrStep(s) {
   // While its review owes a Codex read nobody is asked to merge it, but another hold on it is still said.
   const owed = yield* readyReview(s, p, link);
   if (owed && !promotionNote(p)) return owed.kept;
-  if (!merger.driver && !owed) yield waiting('step', `EPIC PR: #${n} is out of draft, but no merge driver merges it (${merger.rows}): merge it yourself once it is green, pinned to its head (${mergeCommand(n, repo)}). ${link}`);
+  if (!merger.driver && !owed) yield waiting('step', `EPIC PR: #${n} is out of draft, but no merge driver merges it (${merger.rows}): merge it yourself once it is green, ${pinnedMerge(n, repo)}. ${link}`);
   else if (promotionNote(p)) yield waiting(s.approval ?? 'step', `EPIC PR: #${n} is out of draft, but the merge driver holds it: ${promotionNote(p)}. ${s.approval ? `${s.approval.said} ` : ''}${link}`);
   else if (promotionHolds(Object.values(s.tickets), p.since ?? null).length) { /* said by promotionHoldLine (pass/report.mjs) */ }
-  else if (!(yield { type: 'driver-running' })) yield waiting('step', `EPIC PR: #${n} is out of draft, and no merge driver is running to merge it: start one, or merge it yourself once it is green, pinned to its head (${mergeCommand(n, repo)}). ${link}`);
+  else if (!(yield { type: 'driver-running' })) yield waiting('step', `EPIC PR: #${n} is out of draft, and no merge driver is running to merge it: start one, or merge it yourself once it is green, ${pinnedMerge(n, repo)}. ${link}`);
   else yield out(`epic PR #${n}: out of draft; the merge driver merges it once it is green`);
   return owed?.kept;
 }
@@ -354,7 +354,7 @@ function* spentReviews(s, p, fb, c, link) {
 // only a PR out of draft, so a note it wrote would never clear on a draft.
 function personStep(s, p, merger) {
   const kept = epicKept(s.tickets, p.since, !!merger?.driver);
-  if (kept?.noDriver) return { why: `no merge driver merges it (${merger?.rows ?? 'unread'}), so the merge is yours, pinned to its head (${mergeCommand(p.pr, s.repo)})` };
+  if (kept?.noDriver) return { why: `no merge driver merges it (${merger?.rows ?? 'unread'}), so the merge is yours, ${pinnedMerge(p.pr, s.repo)}` };
   return kept ? { why: 'its children carried holds into it', quiet: true } : null;
 }
 

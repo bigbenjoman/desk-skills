@@ -502,11 +502,11 @@ import {
   jobAnnotations,
   latestPerCheck,
   loginIn,
-  mergeCommand,
   normaliseRollup,
   notesIn,
   parseFlaky,
   parseStateChecks,
+  pinnedMerge,
   prFilesAt,
   readWorkflows,
   routinePerm,
@@ -9539,7 +9539,7 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
     sayWait('priority', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${w.order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${w.order.length === 1 ? 'it' : 'them'} done lifts the hold`);
     continue;
   }
-  sayWait(whoseStep(t), `${t.key}: SPINE APPROVED — merge PR #${n} once it is green (${merger.rows}, so no merge driver merges it), pinned to its head (${mergeCommand(n, GH_REPO)}); what is held behind it is released once it merges`);
+  sayWait(whoseStep(t), `${t.key}: SPINE APPROVED — merge PR #${n} once it is green (${merger.rows}, so no merge driver merges it), ${pinnedMerge(n, GH_REPO)}; what is held behind it is released once it merges`);
 }
 // Out of draft and green with no merge driver to merge it (config §3, or the batch declined at Stage 3):
 // the person merges it, so it is put to them, and handed to the check-in digest under a supervisor.
@@ -9595,7 +9595,7 @@ if (!merger.driver && undrafted.length) {
     // a review-thread read that failed, or a review try picked but not requeued, sets no sentNow, and must
     // not put an unreviewed head to the person to merge. A clean verdict read at it this pass lifts that; the
     // next pass reads the head again and sends its review try, so the wait is not the person's.
-    const sent = sentNow.get(t.key), merges = whose.who ? `${whose.who} merges it` : 'merge it yourself', pinned = `pinned to its head (${mergeCommand(s.pr, GH_REPO)})`;
+    const sent = sentNow.get(t.key), merges = whose.who ? `${whose.who} merges it` : 'merge it yourself', pinned = pinnedMerge(s.pr, GH_REPO);
     const owed = !sent && reviewOwedHold(t, s, { grant: !!E.mergeGrant(queue()).by, review: localReviewSet(E.configValue('local-review')), cleanNow, stateChecks: stateRow.checks });
     // Changes requested are put to the person first, a try sent or not, and the line keeps whichever hold
     // applies: they are told to merge only where no try was sent and no review is owed. A stuck owed review
@@ -9804,7 +9804,7 @@ async function promotionChecksStep(qx) {
   if (red) {
     setRepair(recordOf(ticketed, failing));
     if (!recorded) setRed(red);
-    sayWait('step', `PROMOTION PR: #${n} is red: ${c.why}. Fix it on ${BASE}; merging it stays yours, pinned to its head (${mergeCommand(n, GH_REPO)}). ${link}`);
+    sayWait('step', `PROMOTION PR: #${n} is red: ${c.why}. Fix it on ${BASE}; merging it stays yours, ${pinnedMerge(n, GH_REPO)}. ${link}`);
     return true;
   }
   setRed(null);

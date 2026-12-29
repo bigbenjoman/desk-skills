@@ -9,7 +9,7 @@ import { prStatusOf } from './batch-state.mjs';
 import { NOBODY, prNeed } from './desk-q-model.mjs';
 import { RED_NOTE, mergeNote, noteOf, promotionNote, promotionSeat } from './desk-q-merge-holds.mjs';
 import { approvalOnly } from './feedback-options.mjs';
-import { mergeCommand } from './gate.mjs';
+import { pinnedMerge } from './gate.mjs';
 import { epicReviewItems, ownerItems, ownerNext, promotionItems } from './needs-you-promotion.mjs';
 import { stallOf } from './pass/merge-stall.mjs';
 import { REVIEW_STEP, UNDRAFT_STEP, draftStep, epicKept, mergeIsNext } from './promotion-owner.mjs';
@@ -37,7 +37,7 @@ const VERBS = {
 };
 // How the person merges PR #`n` of repo `slug`: by the one command that refuses while Codex has not read its head,
 // as GitHub's own button never asks. A batch's own PR takes a merge commit (`method`).
-export const byCommand = (n, { slug, method = null }) => `, pinned to its head (${mergeCommand(n, E.ghRepoOfSlug(slug), { method })})`;
+export const byCommand = (n, { slug, method = null }) => `, ${pinnedMerge(n, E.ghRepoOfSlug(slug), { method })}`;
 // The acts that end in the person's merge. `by` ({ slug, method }) is how they make it, null only for desk's own.
 const MERGES = ['merge', 'hold'];
 const does = (act, label, why = null, by = null) => ({ action: `${VERBS[act]} ${label}${by && MERGES.includes(act) ? byCommand(label.replace(/^.*#/, ''), by) : ''}${why ? `: ${why}` : ''}`, ...stepAct(act) });
