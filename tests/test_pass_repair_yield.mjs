@@ -85,6 +85,18 @@ t('with no red base and nothing waiting, no PR is read', yieldRepair({ queue: ()
   t('and goes back to the queue with nothing to resume', [w.row().state, w.row().resume ?? null], ['triaged', null]);
 }
 {
+  const w = world([row({ session_id: null, location: 'cloud', cloud: { session: 'c-1' } })]);
+  w.step([pr(3215)]);
+  t('a repair in a cloud session is parked with that session recorded abandoned, no process looked for',
+    [w.killed, w.row().state, w.row().cloud.session, Number.isFinite(Date.parse(w.row().cloud.abandoned_at)), w.row().wait_pr.stopped], [[], 'parked', 'c-1', true, false]);
+  w.step([], { state: { state: 'CLOSED' } });
+  t('and starts anew once that PR closes unmerged', [w.row().state, w.row().cloud ?? null, w.row().resume ?? null], ['triaged', null, null]);
+  const p = world([row({ session_id: null, location: 'cloud', draft_pr: 3220, result: { pr: 3220 }, cloud: { session: 'c-1', pr_at: SINCE, fix: { kind: 'ci' } } })]);
+  p.step([pr(3215)]);
+  p.step([], { state: { state: 'CLOSED' } });
+  t('one with a PR of its own keeps its cloud record, its fix try no longer out', [p.row().state, p.row().cloud.session, 'fix' in p.row().cloud], ['triaged', 'c-1', false]);
+}
+{
   const w = world([row()]);
   w.step([pr(3215)], { left: [41] });
   t('a worker that could not be stopped runs on, and the pass says so', [w.row().state, w.said.waits.length, /pid 41 is still alive/.test(w.said.waits[0])], ['running', 1, true]);

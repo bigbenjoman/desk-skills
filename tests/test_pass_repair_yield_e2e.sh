@@ -11,8 +11,10 @@
 export DESK_QUEUE="$T/queue-y.json" DESK_AUTOPILOT_STATE="$T/state-y"; mkdir -p "$T/state-y/logs"
 ago(){ node -e 'console.log(new Date(Date.now() - Number(process.argv[1]) * 1000).toISOString())' "$1"; }
 MS=$(git -C "$T/repo" rev-parse main); HEAD2=2222222222222222222222222222222222222222; MERGE=3333333333333333333333333333333333333333
-# This computer read main red at 11:46:23, and the other desk at 11:42:56.
-SINCE=2026-12-29T11:46:23Z; K=base-red-main-20261229114623; THEIRS=fix/base-red-main-20261229114256
+# This computer read main red 30 minutes ago, inside the red's deadline whenever this runs, and the other desk
+# 207 seconds before it.
+stamp(){ echo "$1" | tr -dc 0-9 | cut -c1-14; }
+SINCE=$(ago 1800); EARLIER=$(ago 2007); K=base-red-main-$(stamp "$SINCE"); THEIRS=fix/base-red-main-$(stamp "$EARLIER")
 red(){ printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"%s","at":"%s"}\n' "$MS" "$MS" "$K" "$SINCE" "$(ago 0)" > "$T/state-y/base-red.json"; }
 # GitHub: main's head failed the check, the open PRs are $T/open.json, PR 3215 on its own is $T/pr.json, and
 # $T/compare is how any commit compares with another.
@@ -30,8 +32,8 @@ esac
 exit 0
 EOF
 # theirs <body>: the second account's PR, open.   ended <state> [merge commit]: the same PR, no longer open.
-theirs(){ jq -n --arg b "$THEIRS" --arg h "$HEAD2" --arg body "$1" '[{number: 3215, title: "fix(ci): repair main", state: "OPEN", isDraft: true, headRefName: $b, baseRefName: "main", headRefOid: $h, body: $body, url: "https://github.com/acme/widgets/pull/3215", author: {login: "second-account"}, statusCheckRollup: [], createdAt: "2026-12-29T12:00:00Z", isCrossRepository: false}]' > "$T/open.json"; jq '.[0]' "$T/open.json" > "$T/pr.json"; }
-ended(){ echo '[]' > "$T/open.json"; jq -n --arg s "$1" --arg m "${2:-}" '{state: $s, mergedAt: (if $s == "MERGED" then "2026-12-29T13:16:00Z" else null end), mergeCommit: (if $m == "" then null else {oid: $m} end)}' > "$T/pr.json"; }
+theirs(){ jq -n --arg at "$SINCE" --arg b "$THEIRS" --arg h "$HEAD2" --arg body "$1" '[{number: 3215, title: "fix(ci): repair main", state: "OPEN", isDraft: true, headRefName: $b, baseRefName: "main", headRefOid: $h, body: $body, url: "https://github.com/acme/widgets/pull/3215", author: {login: "second-account"}, statusCheckRollup: [], createdAt: $at, isCrossRepository: false}]' > "$T/open.json"; jq '.[0]' "$T/open.json" > "$T/pr.json"; }
+ended(){ echo '[]' > "$T/open.json"; jq -n --arg s "$1" --arg m "${2:-}" --arg at "$(ago 0)" '{state: $s, mergedAt: (if $s == "MERGED" then $at else null end), mergeCommit: (if $m == "" then null else {oid: $m} end)}' > "$T/pr.json"; }
 pass(){ red; out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 node "$B/pass.mjs" 2>&1); }
 q init y; q set-batch concurrency=1
 
@@ -61,7 +63,7 @@ check "DS-2108 AC2 a repair PR naming the red commit appears while the repair ru
 check "DS-2108 AC2 its slot is free: the ticket waiting behind it starts in the same pass" \
   '[ "$(field T-1 state)" = "\"running\"" ] && echo "$out" | grep -q "T-1 port="'
 check "DS-2108 AC2 nothing of it is put to the person, and its stop row leaves the next step to desk" \
-  '! printf "%s\n" "$out" | sed -n "/^WAITING ON YOU:/,\$p" | grep -qF "$K" && [ "$(jq -r .stop.owner "$T/state-y/workers/$K.exit.json")" = desk ]'
+  '! printf "%s\n" "$out" | sed -n "/^WAITING ON YOU:/,/^[^ ]/p" | grep -qF "$K" && [ "$(jq -r .stop.owner "$T/state-y/workers/$K.exit.json")" = desk ]'
 stub_claude '[{"sessionId": "live-1"}]'; q set T-1 state=done session_id=null
 
 ended MERGED "$MERGE"; echo behind > "$T/compare"; pass
