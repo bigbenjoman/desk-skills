@@ -405,7 +405,7 @@ usage figure, refusal and attempt goes to the trial's own `paid/ledger.jsonl`, a
 keeps its reservation. The worker and scorer run only inside containment adapters that pass
 denied-operation probes. None of desk's own adapters passes them yet, so on this computer a paid run
 is refused as `containment_unverified`.
-`desk/bin/model-router-pilot.mjs` is the gate of a live pilot, and is off: desk has nothing that starts one.
+`desk/bin/model-router-pilot.mjs` is the gate of a live pilot, and is off until a person signs an approval of one.
 A pilot is one frozen plan (one repo, one activity, one route, its matched tickets and commits, a spend limit
 and its thresholds) and an approval of it signed by a person whose public key is on this computer; the
 formats are at the top of the file. `simulate <TICKET> --activity <activity>` prints the one route that
@@ -413,12 +413,22 @@ fits, with why each other one does not, or a typed refusal, and writes nothing. 
 the pilot owns. An expired or revoked approval, a ticket that left its commit, or an attempt on another
 model or over its limit stops every new start until a person signs a new approval. Too many failures end the
 plan: only a new plan, approved in its turn, starts again. An attempt already running on the approved
-model finishes, an unknown cost keeps its whole reservation, and all of its work stays held. A ticket with
-`pilot` set in the queue is parked by the pass with the gate's answer, never started on another route.
+model finishes, an unknown cost keeps its whole reservation, and all of its work stays held.
+The pass starts a pilot of review repairs alone: a plan with `"activity": "repairs"`, on a Claude route that the
+router policy's `activities.repairs` names, approved with the adapter `desk-worker`. That name contains nothing.
+Signing it accepts that an attempt runs with desk's ordinary worker permissions, since a repair pushes to its pull
+request. A named repair then starts on the plan's model and effort, given nine tenths of the plan's per-attempt
+limit, and its matched control on the configured model. With no approval in force, a stop, or the limit reached,
+both start as usual, and the pass's line says why. An attempt's session is never resumed: one cut short ends there,
+and its repair starts again. Its pull request goes through the same reviews, checks and merge gate as any other.
+An approval names the desk commit it was signed for, so installing another release holds new attempts until a
+person signs again. Routing shows the pairs finished, the pairs needed and what attempts have cost.
 `report [--json]` sets the pilot beside its matched controls and changes nothing: accepted heads per worker
 hour and per pound with every run and retry counted, rework, escaped defects, p95 lead time, utilisation and how
-much of the evidence is there. Costs and times come from each ticket's worker logs. How each ticket went comes
-from `outcomes.jsonl` in the pilot's folder, which nothing in desk writes yet. A safety stop (a revoked
+much of the evidence is there. Costs and times come from each ticket's worker logs, from its trial start on. How
+each ticket went is recorded by the pass as it merges or closes, escaped defects from the outside reviewer's
+findings where the repo has one. A line a person writes in `outcomes.jsonl`, in the pilot's folder, stands in place
+of the pass's, which is how escapes are given where nothing records them. A safety stop (a revoked
 approval included), a pilot ticket that failed its gate, a missed threshold, too small a sample, a reservation
 not settled or anything not known makes the verdict `blocked`, with the way back from each. Its best verdict
 is `ready_for_decision`: widening a pilot is a person's decision.

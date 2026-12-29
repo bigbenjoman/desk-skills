@@ -303,6 +303,7 @@ t('DS-1888 AC3 an answer says which owner it was asked for', [(await read('/api/
 t('DS-1888 AC3 and nothing of it, nor any login or account, is in an answer', ['EMP-', 'employer', 'secret', 'a@x.io', 'login'].filter((s) => JSON.stringify([perf, few]).includes(s)), []);
 const pol = await read('/api/policy');
 t('the policy is the shadow router\'s, with lapsed evidence said', [pol.state, pol.mode, pol.items.map((c) => [c.id, c.evidence.expired]), pol.threshold, pol.prohibited], ['current', 'shadow', [['claude/claude-opus-5-5@claude-code:high', true]], 0.6, ['fable']]);
+t('DS-2083 AC9 with no live trial of it, it says there is none', pol.trial, null);
 t('and says when its file was written, not when it was read', pol.asOf, statSync(join(USAGE, 'model-router.json')).mtime.toISOString());
 
 // ---- DS-1890: the sources, before any feed was read. The refreshes that go wrong are at the end.
