@@ -64,6 +64,7 @@ export const COMMANDS = Object.freeze({
   'decisions.mjs': { log: W, check: W },
   'dependabot.mjs': { untended: R, list: R, admits: R, tap: W, drop: W },
   'desk-app.mjs': { install: W, 'install-ui': W, uninstall: W },
+  'desk-app-check.mjs': { '': R },
   'desk-changes.mjs': { '': R },
   'desk-ci.mjs': {
     classify: R, 'ci-lint': R, lint: R, measure: W, profile: R, 'batch-red': R, 'protection snapshot': W, 'protection restore': W,
