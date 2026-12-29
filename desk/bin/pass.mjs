@@ -827,6 +827,7 @@ import {
 } from './pass/fix-tries-run.mjs';
 import {
   decideBaseRelease,
+  decideConflictNow,
   decideConflictReads,
   decideFixTries,
   decideOutage,
@@ -1611,7 +1612,7 @@ function endOnGitStop(rec, { status = 'show_person', said = '' } = {}) {
   process.exit(verdict(rec.live ? 'nothing_yet' : status, `${said}git stop: ${line}${unraised}`));
 }
 endOnGitStop(readQuarantine(STATE));
-// The merged tree git wrote for each branch conflictFiles read, by branch. Declared here because
+// The merged tree git wrote for each branch conflictFiles read, and its conflicting files, by branch. Declared here because
 // phases before the fix tries (Stage 7 conflicts, undraft) call conflictFiles too.
 const CONFLICT_TREES = new Map();
 // --next <+seconds | ISO time>: when the caller plans the pass after this one. The heartbeat records
@@ -5262,7 +5263,7 @@ PASS_CLOCK.mark('a conflict try saved without where its head stood'); // -------
 // Its base reads are filled before any step judges the PR's conflict tries (pass/fix-tries.mjs
 // decideConflictReads): the merge base by the try's own head, the base's tip from origin as fetched now.
 // A done ticket is read too, as its open PR is the one the fix-try steps judge; one whose PR has
-// merged or closed is not. The conflicting files of a done ticket's PR are filled here too, where no try kept them.
+// merged or closed is not.
 runSteps({
   name: 'conflict try reads',
   snapshot: () => ({ tickets: Object.values(queue().tickets).filter((t) => !(t.state === 'done' && ['MERGED', 'CLOSED'].includes(t.pr_status?.state))), dry: DRY }),
@@ -5276,7 +5277,6 @@ runSteps({
       const r = mainGit(['rev-list', '-1', '--first-parent', `--before=${a.at}`, `origin/${DEFAULT_BRANCH}`]);
       return r.ok ? r.out.trim() : null;
     },
-    'conflict-files': (a) => conflictFiles(CTX, a.branch),
     fill: (a) => q('set', a.key, `fix_tries=${JSON.stringify(a.tries)}`),
   },
 });
@@ -9013,7 +9013,7 @@ PASS_CLOCK.mark('fix tries'); // -----------------------------------------------
 // Of `files`, those whose conflicts on `branch`'s merged tree are on import lines only
 // (conflict-record.mjs importOnly). A file git will not show is not.
 function importOnlyIn(branch, files) {
-  const tree = CONFLICT_TREES.get(branch);
+  const tree = CONFLICT_TREES.get(branch)?.tree;
   if (!tree) return [];
   return files.filter((f) => {
     const r = shOut('git', ['-C', MAIN, 'cat-file', 'blob', `${tree}:${f}`]);
@@ -9108,6 +9108,15 @@ const cleanNow = new Set();
   // The tries held for a full disk or /tmp, by the undraft step and this one, in one line.
   if (frozen.prs.length) out.push(frozenLine(frozen.prs, frozen.why));
 }
+// The files each PR conflicts on now, for desk-q and its audit (decideConflictNow), once the steps above have
+// written any stuck reason: read again only where neither of them read that branch this pass.
+runSteps({
+  name: 'conflicting files',
+  snapshot: () => ({ tickets: Object.values(queue().tickets), dry: DRY }),
+  decide: decideConflictNow,
+  report,
+  handlers: { ...OUT_HANDLERS, 'conflict-files': (a) => CONFLICT_TREES.get(a.branch)?.files ?? conflictFiles(CTX, a.branch) },
+});
 // Whether each outside gate reviewer PRs wait on has stopped reviewing across the repo (gate-reviewer.mjs
 // reviewerStep): one that has is one repo-level ask in place of each PR's wait line.
 // A GraphQL read of this repo ($owner and $name set, `vars` each a string): the payload, or null unread.

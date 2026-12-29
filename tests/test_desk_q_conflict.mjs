@@ -14,17 +14,21 @@ mkdirSync(join(T, 'home'), { recursive: true });
 const { prNeed, prWhy, segText, shownState } = await import('../desk/bin/desk-q-model.mjs');
 const { conflictFix } = await import('../desk/bin/fix-tries.mjs');
 const { fixTryQuote } = await import('../desk/bin/pass/shared.mjs');
+const { decideConflictNow } = await import('../desk/bin/pass/fix-tries.mjs');
 const { sendFixTry } = await import('../desk/bin/pass/fix-tries-run.mjs');
+const { runSteps } = await import('../desk/bin/pass/run-phase.mjs');
 const { conflictLeft } = await import('../desk/bin/desk-q-conflict.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
 const CTX = { base: 'main', required: [], advisory: [], merges: true, rerunsRun: true };
-// A conflict try as the pass records it (fixTryQuote), sent for src/cart.ts; `more` changes the record.
-const tried = (head, { files = ['src/cart.ts'], ...more } = {}) => ({ try: 1, head, kind: 'conflict', what: 'conflicts with main', ...fixTryQuote({ kind: 'conflict', pr: 55, base: 'main', files }), ...more });
+// A conflict try as the pass records it (fixTryQuote); `more` changes the record.
+const tried = (head, more = {}) => ({ try: 1, head, kind: 'conflict', what: 'conflicts with main', ...fixTryQuote({ kind: 'conflict', pr: 55, base: 'main', files: ['src/old.ts'] }), ...more });
+// The files the pass last read the PR in conflict on, src/cart.ts at its head h2.
+const NOW = { pr: 55, head: 'h2', files: ['src/cart.ts'] };
 // Ticket SH-5, done, its open PR #55 in conflict at head h2; `ps` changes the PR's status, `more` the ticket.
-const ticket = (fix_tries, more = {}, ps = {}) => ({ key: 'SH-5', state: 'done', result: { pr: 55 }, fix_tries, ...more,
+const ticket = (fix_tries, more = {}, ps = {}) => ({ key: 'SH-5', state: 'done', result: { pr: 55 }, fix_tries, conflict_now: NOW, ...more,
   pr_status: { pr: 55, state: 'OPEN', isDraft: false, mergeable: 'CONFLICTING', mergeState: 'DIRTY', head: 'h2', checks: [], at: '2026-12-28T10:00:00Z', ...ps } });
 const need = (x, ctx = CTX) => { const q = { tickets: { [x.key]: x } }; return `${shownState(q, x, ctx)}: ${segText(prNeed(q, x, ctx, null).segs)}`; };
 const code = (x) => prWhy({ q: { tickets: { [x.key]: x } }, ctx: CTX }, x)?.code;
@@ -36,16 +40,28 @@ t('both tries made', need(ticket([tried('h0'), tried('h1', { try: 2 })])), 'need
 t('one try made at the PR\'s own head', need(ticket(atHead)), SPENT);
 const worked = ['a', 'b', 'c', 'd', 'e'].map((x, i) => tried(`h${x}`, { try: i + 1, base_sha: `b${x}`, merge_base: `m${x}` }));
 t('five repairs that each worked', need(ticket(worked)), 'needs: still in conflict with main after 5 repairs, the most one PR gets: src/cart.ts');
-t('no try recorded its files', need(ticket([tried('h2', { files: null })])), 'needs: still in conflict with main after 1 fix try');
-// The try the pass itself makes and writes on the ticket, once its worker has finished and `fix` holds a later review try.
-const sent = ticket([]);
-sendFixTry(sent, conflictFix(sent, { pr: 55, head: 'h2', base: 'main', files: ['src/cart.ts'] }).fix, { at: '2026-12-28T09:00:00Z', requeue: () => null,
-  set: (...pairs) => { for (const p of pairs) { const at = p.indexOf('='); sent[p.slice(0, at)] = JSON.parse(p.slice(at + 1)); } return null; } });
-const later = { fix: { try: 1, of: 2, pr: 55, kind: 'rereview', finished: '2026-12-28T09:30:00Z' } };
-t('a try the pass wrote names its file, for the rows and the audit', `${need({ ...sent, ...later })} | ${conflictLeft({ ...sent, ...later })}`, `${SPENT} | src/cart.ts`);
-// One recorded before the pass kept its files: `fix` still holds them while it is that try.
-const unnamed = [tried('h2', { files: null })];
-t('a try recorded with no files is named from the ticket\'s fix', need(ticket(unnamed, { fix: { try: 1, of: 2, pr: 55, kind: 'conflict', files: ['src/cart.ts'], finished: '2026-12-28T09:30:00Z' } })), SPENT);
+const UNNAMED = 'needs: still in conflict with main after 1 fix try';
+t('no pass has read its files yet: none is named, the last try\'s neither', need(ticket(atHead, { conflict_now: null, fix: { try: 1, of: 2, pr: 55, kind: 'conflict', files: ['src/old.ts'], finished: '2026-12-28T09:30:00Z' } })), UNNAMED);
+t('nor files read at an older head, which this one may have repaired', need(ticket(atHead, { conflict_now: { ...NOW, head: 'h1' } })), UNNAMED);
+// Five tries the pass sent for src/a.ts, each of which worked; the base then moves, and the PR conflicts
+// only in src/b.ts. Each step is the pass's own: the try sent, the stuck call, and the files kept.
+{
+  const x = ticket([], { conflict_now: null });
+  const set = (...pairs) => { for (const p of pairs) { const at = p.indexOf('='); x[p.slice(0, at)] = JSON.parse(p.slice(at + 1)); } return null; };
+  const passAt = (n, files) => {
+    x.pr_status = { ...x.pr_status, head: `h${n}` };
+    const c = conflictFix(x, { pr: 55, head: `h${n}`, base: 'main', files, baseAt: { base_sha: `b${n}`, merge_base: `m${n}` } });
+    if (c.call === 'stuck') set(`stuck=${JSON.stringify({ why: c.why, act: c.act, pr: 55, head: `h${n}` })}`);
+    else { sendFixTry(x, c.fix, { at: `2026-12-28T0${n}:00:00Z`, requeue: () => null, set }); x.fix.finished = `2026-12-28T0${n}:30:00Z`; }
+    runSteps({ name: 'conflicting files', snapshot: () => ({ tickets: [x], dry: false }), decide: decideConflictNow, handlers: { 'conflict-files': () => files, set: (a) => set(...a.fields) }, report: { failed: [] } });
+    return c.call;
+  };
+  t('five tries go out for src/a.ts, and none after them', [1, 2, 3, 4, 5].map((n) => passAt(n, ['src/a.ts'])).concat(passAt(6, ['src/b.ts'])).join(), 'requeue,requeue,requeue,requeue,requeue,stuck');
+  const B_ONLY = 'needs: still in conflict with main after 5 repairs, the most one PR gets: src/b.ts';
+  t('its row names src/b.ts only', need(x), B_ONLY);
+  t('so it does with no stuck reason, or another\'s', [need({ ...x, stuck: null }), need({ ...x, stuck: { why: 'review not clean after 2 fix tries', head: 'h6' } })].join(' | '), `${B_ONLY} | needs: review not clean after 2 fix tries · ${B_ONLY.slice(7)}`);
+  t('and the audit is given that same list', conflictLeft(x)?.join(), 'src/b.ts');
+}
 // The last one made, though not marked finished yet: no try comes after it.
 const inFlight = { fix: { try: 2, of: 2, pr: 55, kind: 'conflict' } };
 t('the last conflict try still in flight', need(ticket([tried('h0'), tried('h2', { try: 2 })], inFlight)), 'needs: still in conflict with main after 2 fix tries: src/cart.ts');

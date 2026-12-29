@@ -2,7 +2,7 @@
 // layer: L1
 // covers: desk/bin/counted-gate.mjs
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideConflictReads, decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { decideConflictNow, decideConflictReads,decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
 import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
@@ -777,7 +777,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const read = { try: 1, head: sha('5'), kind: 'conflict', base_sha: sha('1'), merge_base: sha('0'), at: '2026-12-03T10:00:00.000Z' };
   const T = tk({ key: 'DS-1228', fix_tries: [read, unread] });
   const fDrive = (s, answers = {}) => {
-    const R = { 'merge-base': sha('4'), 'base-tip': sha('7'), 'conflict-files': null };
+    const R = { 'merge-base': sha('4'), 'base-tip': sha('7') };
     const handlers = Object.fromEntries([...Object.keys(R), 'fill', 'set', 'report'].map((type) => [type, (a) => {
       const v = Object.hasOwn(answers, type) ? answers[type] : R[type];
       return typeof v === 'function' ? v(a) : v;
@@ -797,20 +797,28 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-1354 AC2 so does a base tip that does not read', j(types(fDrive({ tickets: [T], dry: false }, { 'base-tip': '' }))), j(['merge-base', 'base-tip']));
   t('DS-1354 AC2 a dry run writes nothing and says it would', j([types(fDrive({ tickets: [T], dry: true })).includes('fill'), /would fill them \(dry run\)$/.test(lines(fDrive({ tickets: [T], dry: true }), 'report')[0])]), '[false,true]');
   t('DS-1354 AC2 a ticket whose tries all have reads reads nothing', j(types(fDrive({ tickets: [tk({ fix_tries: [read] }), tk()], dry: false }))), '[]');
-  // DS-2087: a done ticket's PR still in conflict, its tries recorded before they kept the files, gets them on its last conflict try.
-  const rereview = { try: 1, head: sha('8'), kind: 'rereview', at: AT };
-  const inConflict = (o = {}, ps = {}) => tk({ state: 'done', result: { pr: 697 }, fix_tries: [read, { ...read, try: 2, head: sha('6') }, rereview], pr_status: pr([], { mergeable: 'CONFLICTING', mergeState: 'DIRTY', branch: 'task/T-1', ...ps }), ...o });
-  const FILES = { 'conflict-files': ['src/cart.ts'] };
-  const named = fDrive({ tickets: [inConflict()], dry: false }, FILES);
-  t('DS-2087 the files are read by the PR\'s branch and kept on the last conflict try alone', j([named.find((x) => x.type === 'conflict-files')?.branch, named.find((x) => x.type === 'fill')?.tries.map((x) => x.files ?? null)]), j(['task/T-1', [null, ['src/cart.ts'], null]]));
-  t('DS-2087 and the report says so', lines(named, 'report')[0], 'T-1: conflict try 2, saved without its conflicting files: filled');
-  const both = fDrive({ tickets: [inConflict({ fix_tries: [unread] })], dry: false }, FILES).filter((x) => x.type === 'fill').at(-1)?.tries[0];
-  t('DS-2087 a try missing its base reads too ends with both', j([both?.base_sha, both?.files]), j([sha('7'), ['src/cart.ts']]));
-  t('DS-2087 files git cannot give write nothing, so the next pass tries again', j(types(fDrive({ tickets: [inConflict()], dry: false }, { 'conflict-files': null }))), j(['conflict-files']));
-  t('DS-2087 a dry run writes nothing and says it would', j(fDrive({ tickets: [inConflict()], dry: true }, FILES).filter((x) => x.type !== 'conflict-files').map((x) => [x.type, x.line])), j([['report', 'T-1: conflict try 2, saved without its conflicting files: would fill them (dry run)']]));
-  const leftAlone = { 'its files kept': inConflict({ fix_tries: [{ ...read, files: ['a.ts'] }] }), 'its files on fix': inConflict({ fix: { kind: 'conflict', files: ['a.ts'] } }),
-    'no conflict try': inConflict({ fix_tries: [rereview] }), 'no conflict now': inConflict({}, { mergeable: 'MERGEABLE', mergeState: 'CLEAN' }), 'not done': inConflict({ state: 'triaged' }) };
-  t('DS-2087 any other ticket reads nothing', j(Object.entries(leftAlone).filter(([, x]) => types(fDrive({ tickets: [x], dry: false }, FILES)).length).map(([k]) => k)), '[]');
+}
+
+// DS-2087: each pass keeps the files a done ticket's PR conflicts on now, once it has had a conflict try.
+{
+  const tries = [{ try: 1, head: 'b'.repeat(40), kind: 'conflict' }];
+  const inConflict = (o = {}, ps = {}) => tk({ state: 'done', result: { pr: 697 }, fix_tries: tries, pr_status: pr([], { mergeable: 'CONFLICTING', mergeState: 'DIRTY', branch: 'feat/x', ...ps }), ...o });
+  const nDrive = (ticket, files, dry = false) => {
+    const report = { failed: [] };
+    const actions = runSteps({ name: 'conflicting files', snapshot: () => ({ tickets: [ticket], dry }), decide: decideConflictNow, handlers: { 'conflict-files': () => files, set: () => null }, report });
+    return j([...report.failed, ...actions.map((x) => (x.type === 'set' ? x.fields[0] : `${x.type} ${x.branch}`))]);
+  };
+  const at = (head, files) => ({ pr: 697, head, files });
+  const kept = (c) => `conflict_now=${j(c)}`;
+  const A = ['src/a.ts'], B = ['src/b.ts'], OLD = 'b'.repeat(40);
+  t('DS-2087 the files are read by the PR\'s branch and kept with its head', nDrive(inConflict(), A), j(['conflict-files feat/x', kept(at(HEAD, A))]));
+  t('DS-2087 read again each pass: a file no longer in conflict is dropped', nDrive(inConflict({ conflict_now: at(HEAD, A) }), B), j(['conflict-files feat/x', kept(at(HEAD, B))]));
+  t('DS-2087 the same files at the same head write nothing', nDrive(inConflict({ conflict_now: at(HEAD, A) }), A), j(['conflict-files feat/x']));
+  t('DS-2087 a failed read keeps the files read at this head', nDrive(inConflict({ conflict_now: at(HEAD, A) }), null), j(['conflict-files feat/x']));
+  t('DS-2087 a failed read drops an older head\'s files, which it may have repaired', nDrive(inConflict({ conflict_now: at(OLD, A) }), null), j(['conflict-files feat/x', kept(null)]));
+  t('DS-2087 a PR no longer in conflict drops them, nothing read', nDrive(inConflict({ conflict_now: at(HEAD, A) }, { mergeable: 'MERGEABLE', mergeState: 'CLEAN' }), A), j([kept(null)]));
+  const leftAlone = { 'no conflict try': inConflict({ fix_tries: [{ try: 1, head: OLD, kind: 'rereview' }] }), 'no conflict': inConflict({}, { mergeable: 'MERGEABLE', mergeState: 'CLEAN' }), 'not done': inConflict({ state: 'triaged' }) };
+  t('DS-2087 any other ticket, and a dry run, read and write nothing', j([...Object.values(leftAlone).map((x) => nDrive(x, A)), nDrive(inConflict(), A, true)]), j(['[]', '[]', '[]', '[]']));
 }
 
 // A ready PR whose head merges from main alone moved since its last clean verdict gets a

@@ -3,21 +3,22 @@
 import { prStatusOf } from './batch-state.mjs';
 import { FAIL } from './desk-q-model.mjs';
 import {
+  conflictNowAt,
   conflictSpent,
-  conflictTryFiles,
   prInConflict,
   stillInConflict,
   treeConflicting,
 } from './fix-tries.mjs';
 
 const inFlight = (t) => !!t.fix && !t.fix.finished;
-// The files ticket `t`'s last conflict try named, [] where none did, once its PR is in conflict with no
-// conflict try left (the pass's own test, fix-tries.mjs conflictSpent); else null. While a fix try is in
+// The files ticket `t`'s PR conflicts on at its head, as the last pass read them (`conflict_now`), [] where
+// none did, once it is in conflict with no conflict try left (the pass's own test, fix-tries.mjs
+// conflictSpent); else null. Never a try's own files, which it may have repaired. While a fix try is in
 // flight only the caps count, not a try made at the PR's head: that may be the one in flight, with another after it.
 export function conflictShown(t) {
   const ps = prStatusOf(t);
   if (!prInConflict(ps) || !conflictSpent(t.fix_tries, inFlight(t) ? '' : ps.head ?? null)) return null;
-  return conflictTryFiles(t);
+  return conflictNowAt(t.conflict_now, ps)?.files ?? [];
 }
 // The same for the audit (desk-q-audit-input.mjs), which leaves out a PR with a fix try in flight.
 export const conflictLeft = (t) => (inFlight(t) ? null : conflictShown(t));

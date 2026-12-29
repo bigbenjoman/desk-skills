@@ -73,7 +73,7 @@ import { join } from 'node:path';
 
 // The files a PR conflicts on, as git works them out against the base; null when it cannot. The
 // merged tree, its conflicting files written with diff3 markers whatever the host's git config, is
-// kept by branch (CONFLICT_TREES) for importOnlyIn.
+// kept by branch with those files (CONFLICT_TREES) for importOnlyIn and the conflict_now step.
 export function conflictFiles(ctx, branch) {
   if (!branch) return null;
   if (!ctx.shOut('git', ['-C', ctx.main, 'fetch', '-q', 'origin', ctx.DEFAULT_BRANCH, branch]).ok) return null;
@@ -81,7 +81,7 @@ export function conflictFiles(ctx, branch) {
   try { o = execFileSync('git', ['-C', ctx.main, '-c', 'merge.conflictStyle=diff3', 'merge-tree', '--write-tree', '--name-only', '--no-messages', `origin/${ctx.DEFAULT_BRANCH}`, `origin/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch (e) { o = e.status === 1 ? String(e.stdout ?? '') : null; }
   const files = conflictFilesIn(o);
-  if (files) ctx.CONFLICT_TREES.set(branch, o.split('\n')[0].trim());
+  if (files) ctx.CONFLICT_TREES.set(branch, { tree: o.split('\n')[0].trim(), files });
   return files;
 }
 // Whether anyone but the user's own handle, and not a bot, has reviewed or commented on PR n: the line

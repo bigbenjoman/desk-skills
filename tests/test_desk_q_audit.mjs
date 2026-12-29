@@ -221,7 +221,7 @@ const CAP = { config: 3, effective: 3, why: null };
   t('AC1 an unread registry skips workers, exit 0', u.code, 0);
   t('AC1 and says workers were not checked', /clean \(workers not checked: /.test(u.out), true);
   // With another break, the skip is still said, on a line no pass reads as a break.
-  // The break: a PR in conflict with both its tries spent, neither of which recorded a file (the conflict check).
+  // The break: a PR in conflict with both its tries spent, whose files no pass has recorded (the conflict check).
   const spent = { state: 'done', result: { pr: 55 }, pr_status: { pr: 55, state: 'OPEN', url: null, isDraft: false, mergeable: 'CONFLICTING', mergeState: 'DIRTY', checks: [], at: minsAgo(1) },
     fix_tries: [{ try: 1, kind: 'conflict', head: 'h1', files: null }, { try: 2, kind: 'conflict', head: 'h2', files: null }] };
   const B = world({ tickets: { 'SH-1': RUNNING, 'SH-5': spent }, line: { held_by: {}, cap: CAP }, agents: null });
@@ -584,8 +584,10 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
 {
   // Conflict try `n` as the pass records it (pass/shared.mjs fixTryQuote).
   const tried = (n, head, at = {}) => ({ try: n, head, kind: 'conflict', what: 'conflicts with main', ...fixTryQuote({ kind: 'conflict', pr: 55, base: 'main', files: ['src/cart.ts'], ...at }) });
+  // The files the last pass read the PR in conflict on at `head` (pass/fix-tries.mjs decideConflictNow).
+  const now = (head, files = ['src/cart.ts']) => ({ conflict_now: { pr: 55, head, files } });
   const dirty = (more = {}) => ({ state: 'done', result: { pr: 55 }, pr_status: { pr: 55, state: 'OPEN', url: null, isDraft: false, mergeable: 'CONFLICTING', mergeState: 'DIRTY', checks: [], at: minsAgo(1) },
-    fix_tries: [tried(1, 'h1'), tried(2, 'h2')], ...more });
+    fix_tries: [tried(1, 'h1'), tried(2, 'h2')], ...now(null), ...more });
   const W = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty() }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   const audited = (w) => { const a = w.run('audit', 'shop'); return `${a.code} ${a.out.trim()}`; };
   t('DS-2087 a conflict with both tries made, its file named on its screen, audits clean', audited(W), '0 desk-q audit: shop clean');
@@ -602,14 +604,26 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   // Spent by the pass's own test (fix-tries.mjs conflictSpent), not by try count alone: a try already
   // made at the PR's head, or the repair cap reached by tries that each worked.
   const atHead = { fix_tries: [tried(1, 'h1')] };
-  const H = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...atHead, pr_status: { ...dirty().pr_status, head: 'h1' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  const H = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...atHead, ...now('h1'), pr_status: { ...dirty().pr_status, head: 'h1' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   t('DS-2087 one conflict try made at the PR\'s head leaves none: it needs you in every view', shown(H),
     '0 desk-q audit: shop clean | needs you | 1 needs you, 0 merging | Needs you: PR #55, still in conflict with main after 1 fix try: src/cart.ts');
   const N = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...atHead, pr_status: { ...dirty().pr_status, head: 'h2' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   t('AC1 one conflict try made at an older head leaves a try', N.run('audit', 'shop').code, 0);
   const worked = ['a', 'b', 'c', 'd', 'e'].map((x, i) => tried(i + 1, `h${x}`, { base_sha: `b${x}`, merge_base: `m${x}` }));
-  const R = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ fix_tries: worked, pr_status: { ...dirty().pr_status, head: 'hf' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  const R = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ fix_tries: worked, ...now('hf'), pr_status: { ...dirty().pr_status, head: 'hf' } }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
   t('DS-2087 the repair cap reached, shown as needs you, audits clean', audited(R), '0 desk-q audit: shop clean');
+  // Five tries sent for src/a.ts that each worked, then a conflict only in src/b.ts.
+  const forA = { fix_tries: worked.map((x) => ({ ...x, files: ['src/a.ts'] })), fix: { try: 1, of: 2, pr: 55, kind: 'conflict', files: ['src/a.ts'], finished: minsAgo(5) }, pr_status: { ...dirty().pr_status, head: 'hf' } };
+  const capped = { why: 'still in conflict with main after 5 repairs, the most one PR gets: src/b.ts', act: 'conflict', pr: 55, head: 'hf' };
+  for (const [what, stuck] of [['its stuck reason', capped], ['no stuck reason', null]]) {
+    const M = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...forA, ...now('hf', ['src/b.ts']), stuck }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+    const seen = `${M.run('shop', '--plain').out}\n${M.run('shop', 'show', 'SH-5', '--plain').out}`;
+    t(`DS-2087 five repairs of src/a.ts, then a conflict in src/b.ts, with ${what}: src/b.ts only, and the audit is clean`,
+      `${audited(M)} | ${['src/a.ts', 'src/b.ts'].filter((f) => seen.includes(f))}`, '0 desk-q audit: shop clean | src/b.ts');
+  }
+  // Negative control: with no files read by a pass, the audit still breaks.
+  const Z = world({ tickets: { 'SH-1': RUNNING, 'SH-5': dirty({ ...forA, conflict_now: null }) }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  t('DS-2087 the tries\' own files never stand in for the ones in conflict now', audited(Z), "1 conflict: SH-5's PR #55 is in conflict with no conflict tries left, and no pass recorded its conflicting files to name");
 }
 
 // ---- AC1: the cap shown, on the Queue's head and home's row, is the cap the last pass ran under
@@ -747,7 +761,7 @@ for (const [inv, breakIt] of Object.entries(broken)) {
   t('conflict: shown merging breaks', spent('merging', ['src/a.ts'], '  #33 · merge conflict'), "SH-3's PR #33 is in conflict with no conflict tries left, but shows merging");
   t('conflict: needs you without its file breaks', spent('needs', ['src/a.ts'], '  #33 · still in conflict with main after 2 fix tries'),
     "SH-3's PR #33 is in conflict with no conflict tries left, but neither its row nor its screen names its conflicting files (src/a.ts)");
-  t('conflict: no file recorded breaks', spent('needs', [], '  #33 · still in conflict'), "SH-3's PR #33 is in conflict with no conflict tries left, and no conflict try recorded its files to name");
+  t('conflict: no file recorded breaks', spent('needs', [], '  #33 · still in conflict'), "SH-3's PR #33 is in conflict with no conflict tries left, and no pass recorded its conflicting files to name");
   const w = base();
   w.liveSids = null;
   w.workers = { local: 5, cloud: 0 };

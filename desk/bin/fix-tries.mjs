@@ -1129,9 +1129,9 @@ export const conflictTriesMade = (done, now) => {
 // The conflict tries of `done` with a base read still missing, which the pass fills from the try's own
 // head and the time it was made: [{ i (its index in done), head, at }].
 export const conflictReadsMissing = (done) => (done ?? []).flatMap((x, i) => (x?.kind === 'conflict' && !readsBase(x) && x.head && x.at ? [{ i, head: x.head, at: x.at }] : []));
-// The files the last conflict try of ticket `t` that kept any was sent for, [] where none did. `t.fix` holds
-// those of the latest try, whose record may have been made before fixTryQuote kept them.
-export const conflictTryFiles = (t) => [...(t.fix_tries ?? []), t.fix].filter((f) => f?.kind === 'conflict' && f.files?.length).at(-1)?.files ?? [];
+// A ticket's `conflict_now` (pass/fix-tries.mjs decideConflictNow) where it was read at PR status ps's own
+// head, else null: a new head may have repaired a file it names.
+export const conflictNowAt = (c, ps) => (c?.pr === ps?.pr && (c?.head ?? null) === (ps?.head ?? null) ? c ?? null : null);
 const repairsCapped = (done) => conflictTries(done).length >= CONFLICT_REPAIRS_MAX;
 // Exported for desk-q's rows and its audit (desk-q-conflict.mjs conflictShown), which pick spent PRs by the pass's own test.
 export const conflictSpent = (done, head, now) => repairsCapped(done) || conflictTriesMade(done, now) >= FIX_TRIES_MAX || conflictTries(done).some((x) => x.head === head);
