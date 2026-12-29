@@ -94,7 +94,8 @@ passing; at least one success), and is always pinned to that head with
 report it with the hold's reason and the user merges. Never `--admin`, never past a failing check
 (`merge-bypass` is `never`). A draft cannot merge, so a PR left drafted is a merge silently deferred; if a row says
 `no`, say plainly it waits on the user. `desk-ticket`'s Stage 7 "Merging" section owns shepherding,
-including disarming auto-merge when review feedback lands under §3 `merge-feedback-first`, and the
+including disarming auto-merge before any push to an armed PR and when review feedback lands under §3
+`merge-feedback-first`, and the
 close-out once it merges: the move to Done, and `closeout.mjs` telling any batch that still holds
 the ticket. If `gh`
 fails, fall back to handing over the raw markdown to paste.

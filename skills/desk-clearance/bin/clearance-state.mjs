@@ -683,10 +683,13 @@ function render(state) {
   // Every merge is pinned to the head the gate evaluated, so a push after the check cannot land unchecked.
   if (ready.length && state.mergeMethod?.method) {
     console.log('\n  merge commands (pinned to the head that was checked):')
-    for (const p of ready) console.log(`    node ~/.claude/desk/bin/gate.mjs may-arm ${p.number} --merge && gh pr merge ${p.number} --repo ${state.repo} --${state.mergeMethod.method} --match-head-commit ${p.head}`)
+    for (const p of ready) console.log(`    ${G.mergeCommand(p.number, state.repo, { head: p.head, method: state.mergeMethod.method })}`)
   }
   const armed = prs.filter((p) => p.autoMerge && p.mergeState !== 'DIRTY')
-  if (armed.length) console.log('  AUTO-MERGE ARMED, not DIRTY - going green merges these: ' + list(armed.map((p) => p.number)))
+  if (armed.length) {
+    console.log('  AUTO-MERGE ARMED, not DIRTY - going green merges these: ' + list(armed.map((p) => p.number)))
+    console.log('    run node ~/.claude/desk/bin/gate.mjs may-arm <n> on each, and DISARM one it refuses: its review may be newer than the arming')
+  }
   const armedHeld = prs.filter((p) => p.autoMerge && (p.holds || []).length)
   if (armedHeld.length) console.log('  DISARM: auto-merge is armed on a PR a §4 Merge hold says a person must merge: ' + list(armedHeld.map((p) => p.number)))
   const armedExtra = state.autoMergeHold ? prs.filter((p) => p.autoMerge) : []

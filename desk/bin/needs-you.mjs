@@ -464,6 +464,7 @@ import {
   holdConfigGap,
   holdNeedsPerson,
   latestPerCheck,
+  mergeCommand,
   normaliseRollup,
   promotionStatus,
 } from './gate.mjs';
@@ -1873,7 +1874,7 @@ function prodGateItems(r) {
   const cmd = `node ~/.claude/desk/bin/promotion-owner.mjs approve ${g.pr} ${head} ${target}${r.batch != null ? ` --batch ${r.batch}` : ''}`;
   return [{ r, t: { key: `${PROMOTION_APPROVE}${g.pr}@${head}` }, behind: 0,
     item: { kind: 'pr', promotionApprove: g.pr, head, target,
-      need: `${was}promotion PR #${g.pr} (${base} into ${target}) is green at ${head.slice(0, 12)}, but ${why}, so the merge driver merges it only on your approval of that commit and target. Review it, then approve it by running \`${cmd}\` in ${repoDirs(r.slug).root ?? `${r.slug}'s checkout`}, or merge it yourself`,
+      need: `${was}promotion PR #${g.pr} (${base} into ${target}) is green at ${head.slice(0, 12)}, but ${why}, so the merge driver merges it only on your approval of that commit and target. Review it, then approve it by running \`${cmd}\` in ${repoDirs(r.slug).root ?? `${r.slug}'s checkout`}, or merge it yourself there (${mergeCommand(g.pr, ghRepoOf(r), { head, method: 'merge' })})`,
       actions: [['done', 'once it is merged, or approved and the merge driver merges it, this item goes; done records nothing'], ['not-now']],
       since: timeOf(g.since) } }];
 }

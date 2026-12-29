@@ -1298,6 +1298,10 @@ async function seatHold(E, n) {
   const { v } = verdictAtHead(pr.reviews, logins, pr.headRefOid, rowSet(row) ? row : DESK_REVIEW_CLEAN, () => true);
   return v.seat ? v.why : null;
 }
+// The merge of PR n desk prints for a person or a session to run: pinned to its head, and refused first by
+// seatHold (may-arm --merge) while its clean review ran with no Codex seat.
+export const mergeCommand = (n, repo, { head = '<sha>', method = null } = {}) =>
+  `node ~/.claude/desk/bin/gate.mjs may-arm ${n} --merge && gh pr merge ${n} --repo ${repo}${method ? ` --${method}` : ''} --match-head-commit ${head}`;
 // PR n's `gh pr view --json <fields>`: the GitHub mirror's copy with mirror reads on (mirror/reads.mjs
 // prRead), its `read` 'mirror'; else a live read, its `read` 'live', compared in shadow (with
 // `shadowExtra`'s fields asked as well while the shadow is active). A copy too old to decide on throws,

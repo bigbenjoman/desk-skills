@@ -477,7 +477,8 @@ forever) and **no preview build starts without its team's preview-build lease** 
   reviews subscription is a Codex one (`desk/bin/codex-seat.mjs`): its PR neither leaves draft nor merges. The
   pass sends the head for review again, twice at most and only while a Codex model can run there, then puts it
   to the person. A shadow review whose Codex seat read that head counts. A batch's epic PR is held and reviewed
-  again the same way, and `gate.mjs may-arm <n>` (`--merge` before a merge) refuses a session's own.
+  again the same way, and `gate.mjs may-arm <n>` (`--merge` before a merge) refuses a session's own, and the
+  person's, whose merge command desk prints behind it.
 - **Undraft only once the PR is done and reviewed with no findings**, and only where config §3
   `pr-ready` is `yes`, or is `ask` and the user approved undrafting for this batch at Stage 3 (the
   queue's `approved.undraft` is `true`), then do whatever is needed to merge it immediately. Under

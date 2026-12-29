@@ -221,6 +221,10 @@ runs this itself after its own merges.
   to it and a preview check's rerun each take the team's preview-build lease first: `desk-pr` §4
   *Before opening the PR, and before every push to it* (off: open and push as before; shadow: take
   it without waiting; on: wait for a unit, saying you wait on the preview build).
+- **Disarm before any push to an armed PR**: `gh pr merge <n> --disable-auto`, recorded as `disarmed`.
+  GitHub keeps auto-merge on across a push, so it can merge a head with no review yet, or one whose
+  review ran with no Codex seat. Once the new head's review is posted, arm it again with the command
+  under *Merging*, whose `may-arm` reads that review.
 - **`DIRTY` merges nothing.** Merge `origin/<default>`, typecheck, then re-run Stage 4b at the new
   head and post it: a gate that matches the verdict against the exact head SHA reads nothing older.
 - **A PR in conflict is never "nothing to push".** Before you finish Stage 7, resumed or not, read
