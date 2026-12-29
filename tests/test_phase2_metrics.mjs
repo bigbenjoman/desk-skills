@@ -383,6 +383,42 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   t('a log that cannot be read stops the read, naming it',/^worker log L-5\.log\.round1\.gz could not be read/.test(why), true);
 }
 
+// ---- alerts the person answered ------------------------------------------------------------------------
+{
+  const root = scratch('phase2-');
+  // Each case is a repo state folder of its own: exposure lines, one ask each, by default one showing inside the window.
+  const gate = (name, lines) => {
+    const state = join(root, name);
+    mkdirSync(state);
+    writeFileSync(join(state, 'key-exposures.jsonl'), jsonl(lines.map((l, i) => ({ at: iso(WIN.from + DAY), key: 'K-1', session: 's1', prefixes: ['sk-'], committed: false, ask: i + 1, ...l }))));
+    try {
+      const g = M.gather({ slug: 'o__r', gh: 'o/r', states: [state], repoState: state }, { waits: [], mergeLog: [], ledger: [], since: WIN.from, until: WIN.to });
+      return M.judge({ slug: 'o__r', baseline: M.figuresOf(g, BASE), current: M.figuresOf(g, WIN) });
+    } catch (e) { return { checks: [{ verdict: 'undecided', text: e.message }], notes: [] }; }
+  };
+  const said = (chose, by = 'person') => ({ answer: { chose, by, at: iso(WIN.from + 2 * DAY) } });
+  const verdict = (...a) => gate(...a).checks[0].verdict;
+  const cleared = gate('cleared', [said('false-alarm')]);
+  t('DS-2002 AC1 an alert the person answered as a false alarm is not counted as an exposure', [cleared.checks[0].verdict, cleared.checks[0].text], ['pass', 'key exposures in worker sessions: 0']);
+  t('DS-2002 AC2 the false alarms are a line of their own, each with its session and who answered',
+    gate('two', [said('false-alarm'), { session: 's2', key: 'K-2', times: [iso(WIN.from + DAY), iso(WIN.from + DAY + 1000)], ...said('false-alarm') }, { session: 's3' }]).notes,
+    ['key alerts answered as false alarms, not counted: 2 (s1 (K-1, ask:1), answered by the person on 2026-12-03; s2 (K-2, ask:2), answered by the person on 2026-12-03)']);
+  t('DS-2002 AC2 one that showed outside the window is not listed', gate('outside', [{ times: [iso(WIN.from - DAY)], ...said('false-alarm') }]).notes, []);
+  t('DS-2002 AC3 AC4 one answered as a real key, or not answered, is counted and fails', [verdict('real', [said('real-key')]), verdict('none', [{}])], ['fail', 'fail']);
+  t('DS-2002 AC5 one the decider or a default answered is counted as if unanswered', [verdict('decider', [said('false-alarm', 'decider')]), verdict('default', [said('false-alarm', 'default')])], ['fail', 'fail']);
+  t('DS-2002 AC7 a session with one alert marked false and another not is counted, whichever came first',
+    [gate('mixed1', [said('false-alarm'), {}]), gate('mixed2', [{}, said('false-alarm')])].map((j) => [j.checks[0].text, j.notes.length]),
+    [['key exposures in worker sessions: 1 (s1 (K-1))', 1], ['key exposures in worker sessions: 1 (s1 (K-1))', 1]]);
+  const unsettled = { unchecked: 'printed by x, which no commit holds', times: [iso(WIN.from + DAY)] };
+  t('DS-2002 one that could not be settled is decided by the person\'s answer, and by no one else\'s',
+    [verdict('open', [unsettled]), verdict('openFalse', [{ ...unsettled, ...said('false-alarm') }]), verdict('openReal', [{ ...unsettled, ...said('real-key') }]), verdict('openDecider', [{ ...unsettled, ...said('false-alarm', 'decider') }])],
+    ['undecided', 'pass', 'fail', 'undecided']);
+  t('DS-2002 a false alarm does not decide the gate over another key not settled', verdict('beside', [said('false-alarm'), { session: 's2', ...unsettled }]), 'undecided');
+  t('DS-2002 AC4 beside a leak that decides the gate, an unanswered alert not settled is counted too, unless marked false',
+    [gate('leakOpen', [{}, { session: 's2', key: 'K-2', ...unsettled }]), gate('leakCleared', [{}, { session: 's2', key: 'K-2', ...unsettled, ...said('false-alarm') }])].map((j) => j.checks[0].text),
+    ['key exposures in worker sessions: 2 (s1 (K-1), s2 (K-2))', 'key exposures in worker sessions: 1 (s1 (K-1))']);
+}
+
 // ---- a key read by a blind audit or shadow review whose log no pass scanned and whose worktree is gone ------
 {
   const top = scratch('phase2-');
@@ -496,7 +532,9 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     const said = gate(split);
     t(`and where it leaked before the window, the one not settled in it keeps the gate undecided (${via})`, /^worker .* showed a key|^worker log .* holds a key/.test(said) && /printed by the output of Bash `grep/.test(said) && !/printenv/.test(said), true);
     const open = session(`D-3-${via}`, on(OPEN, IN), via), leak = session(`D-4-${via}`, on(LEAKS, IN), via);
-    t(`nor does one session's key not settled hide another session's leak (${via})`, [gate(open, leak), gate(leak, open), /not known/.test(gate(open))], [[`s-D-4-${via} (D-4-${via})`], [`s-D-4-${via} (D-4-${via})`], true]);
+    // Only a log a pass scanned has raised an alert to count beside the leak.
+    const both = [`s-D-4-${via} (D-4-${via})`, ...(via === 'pass' ? [`s-D-3-${via} (D-3-${via})`] : [])];
+    t(`nor does one session's key not settled hide another session's leak (${via})`, [gate(open, leak), gate(leak, open), /not known/.test(gate(open))], [both, both, true]);
     t(`one that showed after the window closed does not hold the gate (${via})`, gate(session(`D-5-${via}`, on(OPEN, WIN.to + 1000), via)), []);
   }
   // Settling the unsettled key as the repo's own clears that key only.
@@ -562,6 +600,14 @@ t('the Gate 2 to 3 row reads the Phase 2 exit metrics over 14 days, admits Phase
   const lines = step({ gate, state: exposed, mode: 'on', times, read: read({ exposures: 1, merges: 0 }), jira, now: WIN.to, ask });
   t('AC4: a key exposure is decided a fail at once, not extended as too few to judge',
     [P.readRec(exposed, '2-3').verdict, P.readRec(exposed, '2-3').extended ?? null, /^gate 2-3: FAIL/.test(lines[0]), calls], ['fail', null, true, []]);
+  // One alert marked false beside a leak that fails the gate.
+  const marked = recs({ exposures: 1 });
+  marked.exposures.push({ at: WIN.from + DAY, session: 's9', key: 'K-9', cleared: { ask: 9, at: WIN.from + 2 * DAY } });
+  const noted = scratch('phase2-');
+  const notedLines = step({ gate, state: noted, mode: 'on', times, read: () => ({ records: marked, cycle: { s: 600, from: '--cycle' } }), jira, now: WIN.to, ask });
+  const NOTE = 'key alerts answered as false alarms, not counted: 1 (s9 (K-9, ask:9), answered by the person on 2026-12-03)';
+  t('DS-2002 AC2 the report lists the false alarms on a line of their own, apart from the criteria, as the step says',
+    [readFileSync(P.reportPath(noted, '2-3'), 'utf8').includes(`\n## Not counted\n- ${NOTE}\n`), notedLines.includes(`gate 2-3: ${NOTE}`), readFileSync(P.reportPath(exposed, '2-3'), 'utf8').includes('Not counted')], [true, true, false]);
   const few = scratch('phase2-');
   const extended = step({ gate, state: few, mode: 'on', times, read: read({ merges: 0 }), jira, now: WIN.to, ask });
   t('too few to judge extends the window once, as for the earlier gates', [P.readRec(few, '2-3').verdict ?? null, /extended once by 14 days/.test(extended[0])], [null, true]);
