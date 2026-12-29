@@ -7,6 +7,9 @@
 // kept, so its slot frees. It goes on once that PR closes unmerged, or once the base has failed again on a
 // commit that holds the PR's merge. A base gone green on that merge closes it (pass/repair-reads.mjs).
 //
+// A repair kept for a flaky check yields only to a PR for that failure (repair-flaky.mjs holdsRed): it goes on
+// beside another failure's, and its own PR is not the earlier one there.
+//
 // Of two desks that each have a PR open, the later one yields to the lower-numbered, so they never wait on
 // each other. A body that names the red commit counts only on a repair branch: other PRs name it to say the
 // failure is not theirs.
@@ -16,11 +19,12 @@
 // was ended for it, to be resumed).
 import { runsInCloud } from './shared.mjs';
 import { redRunHolds } from './repair-admit.mjs';
-import { openRepairPr } from './repair-flaky.mjs';
+import { holdsRed, openRepairPr } from './repair-flaky.mjs';
 import { abandonCloud } from './start-cloud.mjs';
 import { UNTIL_PREFIX } from '../batch-state.mjs';
 import { isBaseRedKey } from '../desk-env.mjs';
 import { describeUntil, repairPrCond } from '../hold-until.mjs';
+import { repairPrName } from '../queue-states.mjs';
 import { everyTicket } from '../queue-store.mjs';
 
 // The repair key PR branch `branch` ends in, for base `base`, or null.
@@ -47,7 +51,6 @@ export const waitsOnPr = (t) => t?.state === 'parked' && t.wait_pr?.pr != null;
 // What a row stops holding once it waits on no PR.
 export const WAIT_CLEAR = ['held_until=null', 'held_reason=null', 'wait_pr=null'];
 const UNDER_WAY = ['queued', 'triaged', 'running'];
-const named = (w) => `PR #${w.pr} (${w.branch}${w.author ? `, by ${w.author}` : ''})`;
 
 // This pass's step, over red record `red` (null where the base is not red now). `deps`:
 //   openPrs()          the open PRs into the base (pass.mjs readOpenPrs), or null unread
@@ -60,32 +63,38 @@ export function yieldRepair(ctx, red, deps) {
   const rows = Object.values(qx.tickets).filter((t) => isBaseRedKey(t.key, base) && !t.merged_at);
   const waiting = rows.filter(waitsOnPr);
   if (!red && !waiting.length) return null;
+  // The rows that repair this red.
+  const ours = red ? rows.filter((t) => holdsRed(t, red)) : [];
   const at = new Date().toISOString();
   const kept = qx.base_red?.branch === red?.branch && qx.base_red?.since === red?.since ? qx.base_red?.waits_on ?? null : null;
-  const known = waiting[0]?.wait_pr ?? kept;
+  const known = (red ? ours : waiting).find(waitsOnPr)?.wait_pr ?? kept;
   const all = Object.values(everyTicket(qx)).filter((t) => isBaseRedKey(t.key, base));
   const prs = deps.openPrs();
   const own = { prs: new Set(all.flatMap((t) => [t.result?.pr, t.draft_pr]).filter((n) => n != null).map(String)), branches: new Set(all.map((t) => t.branch).filter(Boolean)) };
+  const over = (w, r) => waitOver(w, r, { prs, prState: deps.prState, holds: (merge) => redRunHolds({ shOut, repo: GH_REPO, red }, { key: `PR #${w.pr}`, result: { pr: w.pr }, pr_status: { merge_commit: merge } }).holds, base });
 
   let theirs = red && prs ? theirRepair({ prs, red, own, known: known?.pr ?? null, contains: deps.contains }) : null;
   let ended = null;
   if (theirs) {
     theirs = { pr: theirs.number, url: theirs.url || `https://github.com/${GH_REPO}/pull/${theirs.number}`, branch: theirs.branch, author: theirs.author ?? null, since: theirs.number === known?.pr ? known.since : at };
     // A repair here with an earlier PR open goes on, and the later one yields to it.
-    const mine = rows.map((t) => prs.find((p) => p.branch === t.branch)?.number ?? openRepairPr(t)).filter((n) => n != null).map(Number);
+    const mine = ours.map((t) => prs.find((p) => p.branch === t.branch)?.number ?? openRepairPr(t)).filter((n) => n != null).map(Number);
     if (mine.some((n) => n < theirs.pr)) { ended = `this desk's own PR #${Math.min(...mine)} is the earlier one`; theirs = null; }
   } else if (known) {
-    ended = waitOver(known, red, { prs, prState: deps.prState, holds: (merge) => redRunHolds({ shOut, repo: GH_REPO, red }, { key: `PR #${known.pr}`, result: { pr: known.pr }, pr_status: { merge_commit: merge } }).holds, base });
+    ended = over(known, red);
     if (!ended) theirs = known;
   }
 
-  if (!theirs) {
-    for (const t of waiting) release(ctx, t, ended ?? 'it is no longer open');
-    return null;
+  // A repair of this red goes on once the red's wait ends; one of another failure, which this red says nothing
+  // of, only once its own PR closes unmerged.
+  for (const t of waiting) {
+    const why = ours.includes(t) ? ended : over(t.wait_pr, null);
+    if (why) release(ctx, t, why);
   }
-  const reason = `${named(theirs)} already repairs the red ${base}`;
+  if (!theirs) return null;
+  const reason = `${repairPrName(theirs)} already repairs the red ${base}`;
   const cond = repairPrCond(GH_REPO, theirs.pr);
-  for (const t of rows) {
+  for (const t of ours) {
     if (waitsOnPr(t) ? t.wait_pr.pr === theirs.pr : !UNDER_WAY.includes(t.state)) continue;
     if (dry) { report.advanced.push(`${t.key} (dry run): would park it, as ${reason}`); continue; }
     const stop = t.state === 'running' ? stopWorker(ctx, t, deps) : { ok: true };

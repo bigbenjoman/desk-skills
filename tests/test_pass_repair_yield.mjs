@@ -123,6 +123,23 @@ t('with no red base and nothing waiting, no PR is read', yieldRepair({ queue: ()
   t('nor is one parked on a question of its own touched', [asked.step([pr(3215)])?.pr, asked.row().park.question], [3215, 'which login?']);
 }
 
+// ---- a repair kept for a flaky check yields only to a PR for that failure -------------------------------
+{
+  const FLAKE = 'base-red-main-20261228090000';
+  const flaky = (over = {}) => row({ key: FLAKE, branch: `fix/${FLAKE}`, red_sig: ['lint||'], flaky: { base: 'main', check: 'lint' }, ...over });
+  const f = world([flaky({ draft_pr: 3200 })]);
+  t('with "tests" red, one kept for a flaky "lint" runs on, and its earlier PR ends no wait', [f.step([pr(3200, { branch: `fix/${FLAKE}` }), pr(3215)])?.pr, f.row(FLAKE).state, f.killed], [3215, 'running', []]);
+  const same = world([flaky({ red_sig: ['tests||'], flaky: { base: 'main', check: 'tests' } })]);
+  same.step([pr(3215)]);
+  t('with its own check red, it is parked as any repair is', [same.row(FLAKE).state, same.row(FLAKE).wait_pr.pr], ['parked', 3215]);
+  const held = { state: 'parked', session_id: 's-2', wait_pr: { pr: 3190, stopped: true } };
+  const b = world([flaky(held)], { compare: 'ahead' });
+  t('nor does another failure on a run holding its merged PR let it go on', [b.step([pr(3215)], { state: { state: 'MERGED', mergeCommit: MERGE } })?.pr, b.row(FLAKE).state], [3215, 'parked']);
+  t('one waiting on its own failure\'s PR stays on it while another failure\'s is waited on', [b.step([pr(3215)], { state: { state: 'OPEN' } })?.pr, b.row(FLAKE).state, b.row(FLAKE).wait_pr.pr], [3215, 'parked', 3190]);
+  b.step([pr(3215)], { state: { state: 'CLOSED' } });
+  t('and goes on once that one closes, though the other is still open', [b.row(FLAKE).state, b.row(FLAKE).resume], ['triaged', 'repair-pr']);
+}
+
 // ---- the wait with no row here is kept on the red record ------------------------------------------------
 {
   const waits = { pr: 3215, url: 'https://github.com/o/r/pull/3215', branch: THEIRS, author: 'second-account', since: '2026-12-29T12:00:00.000Z' };

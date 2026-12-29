@@ -9,13 +9,11 @@
 # shellcheck source=pass_setup.sh
 . "$(dirname "$0")/pass_setup.sh"
 export DESK_QUEUE="$T/queue-y.json" DESK_AUTOPILOT_STATE="$T/state-y"; mkdir -p "$T/state-y/logs"
-ago(){ node -e 'console.log(new Date(Date.now() - Number(process.argv[1]) * 1000).toISOString())' "$1"; }
 MS=$(git -C "$T/repo" rev-parse main); HEAD2=2222222222222222222222222222222222222222; MERGE=3333333333333333333333333333333333333333
 # This computer read main red 30 minutes ago, inside the red's deadline whenever this runs, and the other desk
 # 207 seconds before it.
 stamp(){ echo "$1" | tr -dc 0-9 | cut -c1-14; }
 SINCE=$(ago 1800); EARLIER=$(ago 2007); K=base-red-main-$(stamp "$SINCE"); THEIRS=fix/base-red-main-$(stamp "$EARLIER")
-red(){ printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"%s","at":"%s"}\n' "$MS" "$MS" "$K" "$SINCE" "$(ago 0)" > "$T/state-y/base-red.json"; }
 # GitHub: main's head failed the check, the open PRs are $T/open.json, PR 3215 on its own is $T/pr.json, and
 # $T/compare is how any commit compares with another.
 cat > "$T/stub/gh" <<EOF
@@ -34,7 +32,7 @@ EOF
 # theirs <body>: the second account's PR, open.   ended <state> [merge commit]: the same PR, no longer open.
 theirs(){ jq -n --arg at "$SINCE" --arg b "$THEIRS" --arg h "$HEAD2" --arg body "$1" '[{number: 3215, title: "fix(ci): repair main", state: "OPEN", isDraft: true, headRefName: $b, baseRefName: "main", headRefOid: $h, body: $body, url: "https://github.com/acme/widgets/pull/3215", author: {login: "second-account"}, statusCheckRollup: [], createdAt: $at, isCrossRepository: false}]' > "$T/open.json"; jq '.[0]' "$T/open.json" > "$T/pr.json"; }
 ended(){ echo '[]' > "$T/open.json"; jq -n --arg s "$1" --arg m "${2:-}" --arg at "$(ago 0)" '{state: $s, mergedAt: (if $s == "MERGED" then $at else null end), mergeCommit: (if $m == "" then null else {oid: $m} end)}' > "$T/pr.json"; }
-pass(){ red; out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 node "$B/pass.mjs" 2>&1); }
+pass(){ red_rec "$K" "$SINCE"; out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 node "$B/pass.mjs" 2>&1); }
 q init y; q set-batch concurrency=1
 
 theirs "Repairs main."; echo ahead > "$T/compare"
@@ -72,7 +70,7 @@ check "DS-2108 AC2 that PR merged, and main's red run is from before the merge: 
 cp "$DESK_QUEUE" "$T/queue-merged.json"
 echo ahead > "$T/compare"; pass
 check "DS-2108 AC2 main failed again on a run that includes the merge: the repair goes on in its own session" \
-  '[ "$(field "$K" state)" = "\"running\"" ] && [ "$(field "$K" session_id)" = "\"$SID\"" ] && [ "$(field "$K" wait_pr)" = null ] && [ "$(field "$K" held_until)" = null ] && [ "$(field "$K" resumes)" = 0 ]'
+  '[ "$(field "$K" state)" = "\"running\"" ] && [ "$(field "$K" session_id)" = "\"$SID\"" ] && [ "$(field "$K" wait_pr)" = null ] && [ "$(field "$K" held_until)" = null ] && [ "$(field "$K" resumes)" = 0 ] && echo "$out" | grep -qF "$K resumed after its wait on another desk'"'"'s repair PR"'
 
 # The other ending of the same wait: the driver reads main green after the merge.
 cp "$T/queue-merged.json" "$DESK_QUEUE"; rm -f "$T/state-y/base-red.json"
