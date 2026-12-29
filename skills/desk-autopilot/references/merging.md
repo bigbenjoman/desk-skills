@@ -245,7 +245,9 @@ re-runs nothing: the line names the §3 row that says so, and needs-you lists th
 `outage-hold` item on that row rather than one each. A draft with a clean review that only the outage
 holds, on checks GitHub's own rules for its base do not require, gets an `OUTAGE` line of its own under
 `WAITING ON YOU` and its own needs-you item: a reviewer that skips drafts never comes, so you list the
-check under §4 Advisory checks or take the PR out of draft anyway. Where those rules cannot be read,
+check under §4 Advisory checks or take the PR out of draft anyway. That holds whatever else names the
+check (§4 Checks workers can't fix, Pre-merge steps or Check builds, or a spent fix try), and the line
+then ends with what clears it. Where those rules cannot be read,
 the pass says so and holds it like the rest. Still held 2 hours after it began, it is
 escalated to you once, with a `PLATFORM OUTAGE` line saying how long it has lasted. Once any open PR
 passes it, the hold and the record clear and the other PRs' runs are re-run. A re-run it cannot make yet (the PR's run still going, or the

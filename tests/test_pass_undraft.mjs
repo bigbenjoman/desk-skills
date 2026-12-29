@@ -631,6 +631,55 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
     t(`DS-2096 AC6 one ${conclusion}: unread rules are said, and with no outage they are not read`, j([kept[1].as.length > before.as.length, lines(kept[1].as).some((l) => /could not be read \(HTTP 502\)/.test(l)), before.asked]), '[true,true,[]]');
   }
 
+  // The routes that answer before a fix try is read: a check a person clears by its §4 row, one an earlier
+  // fix try did not clear that no row names, and each answer §4 Check builds leaves to the person.
+  const CMD = './build.sh';
+  const builds = [{ name: 'Deploy preview', command: CMD }];
+  const built = (rec, more = {}) => ({ cfg: { builds }, reads: { built: () => ({ command: CMD, ...rec }), ...more } });
+  const moves = (behind) => ({ baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false, behind }) });
+  const at = HEAD.slice(0, 9);
+  const spentTries = [1, 2].map((n) => ({ try: n, of: 2, pr: 701, head: String(n).repeat(40), kind: 'sync' }));
+  const twoWays = waits(free.as)[0];
+  const routes = [
+    ['one §4 Checks workers can\'t fix names', { fields: { clearsRows: { operator: [{ name: 'Deploy preview', command: 'run the deploy' }] } } }, '', '"Deploy preview": run the deploy'],
+    ['one §4 Pre-merge steps names', { fields: { clearsRows: { premerge: [{ name: 'Deploy preview', command: 'approve the deploy' }], steps: () => [] } } }, '', '"Deploy preview": approve the deploy'],
+    ['one no row names that an earlier fix try did not clear', { tk: { fix_tries: [{ try: 1, of: 2, pr: 701, head: 'b'.repeat(40), kind: 'checks', checks: ['Deploy preview'] }] } }, '', null],
+    ['one §4 Check builds names, with no re-run granted', { cfg: { builds, rerun: 'no' } }, `"Deploy preview" red at ${at} was not built, though §4 Check builds clears it: config §3 ci-rerun is "no", so the pass neither runs \`${CMD}\` nor re-runs the check`, `run \`${CMD}\` at the head of #701, then re-run "Deploy preview"`],
+    ['one whose check build failed', built({ code: 3, tail: 'no Docker' }), `its check build \`${CMD}\` exited 3 at ${at}: no Docker`, 'fix the build, run it at the head of #701, then re-run "Deploy preview"'],
+    ['one whose re-run after its build was refused', built({ code: 0, reran: { ok: false, out: 'HTTP 403' } }), `its check build \`${CMD}\` ran at ${at}, but the re-run of "Deploy preview" was refused: HTTP 403`, 're-run "Deploy preview" on #701'],
+    ['one still red after its build', built({ code: 0, reran: { ok: true, out: '' } }), `"Deploy preview" is still red at ${at} after its check build \`${CMD}\` ran and the check was re-run`, 'fix "Deploy preview" on #701'],
+    ['one whose build failed behind its base, its sync tries spent', { ...built({ code: 3, tail: 'no Docker' }, moves(() => 'main')), tk: { fix_tries: spentTries } }, 'still behind main with its check build failing', 'merge main into #701\'s branch'],
+  ];
+  for (const [name, o, beside, clear] of routes) {
+    const r = run({ names: ['tests'] }, o), line = waits(r.as)[0] ?? '';
+    const [head, own = null] = line.split('. To clear it instead: ');
+    t(`DS-2096 AC1 AC2 ${name} is put to the person with the outage line and both ways on`, j([waits(r.as).length, head.replace(/\. Beside that, .*(?=\. List )/, ''), acts(r.as)]), j([1, twoWays, []]));
+    t(`DS-2096 ${name} keeps what clears it`, `${beside ? line.includes(`. Beside that, ${beside}`) : !line.includes('Beside that')} ${clear == null ? own === null : own?.startsWith(clear)}`, 'true true');
+    t(`DS-2096 AC3 ${name}: its record says GitHub does not require it, for needs-you`, j([r.rec.not_required, r.rec.call === 'sync', line.includes(r.rec.why)]), j([['Deploy preview'], false, true]));
+    const [req, unread, before] = [run({ names: ['tests', 'Deploy preview'] }, o), run({ unread: 'HTTP 502' }, o), run({ names: ['tests'] }, { ...o, fields: { ...o.fields, outage: null } })];
+    const said = (x) => [waits(x.as), x.rec, x.fix ?? null];
+    t(`DS-2096 AC5 AC6 ${name}, required or with the rules unread, is reported as with no outage`, j([req, unread].map(said)), j([before, before].map(said)));
+    t(`DS-2096 AC6 ${name}: unread rules are said`, j([lines(req.as).length, lines(unread.as).filter((l) => /could not be read \(HTTP 502\)/.test(l)).length]), '[0,1]');
+    // Only an outage that holds it: red on more than that, it goes its own way and the rules are not read.
+    const other = run({ names: ['tests'] }, { ...o, rollup: [green, red('Deploy preview', 9), red('lint', 6)] });
+    t(`DS-2096 ${name}, beside a red check of the PR's own, is not held by the outage alone`, j([other.rec.not_required ?? null, other.asked]), '[null,[]]');
+  }
+  t('DS-2096 a stuck record an earlier pass left on such a check goes', sets(run({ names: ['tests'] }, { ...routes[0][1], tk: { stuck: { pr: 701, why: 'x' } } }).as).includes('stuck=null'), true);
+  const sync = run({ names: ['tests'] }, built({ code: 3, tail: 'no Docker' }, moves(() => 'main')));
+  t('DS-2096 a build that failed behind its base still goes to a sync try first', j([sync.fix?.fix?.kind, sync.rec.not_required ?? null, sync.asked]), '["sync",null,[]]');
+  // The build's own handler says it could not start; the outage line follows, and the record keeps both.
+  const starts = (rules, rec) => {
+    const snap = undraftSnap([{ t: ticket('A'), s: status({ checks: normaliseRollup([green, red('Deploy preview', 9)]) }) }], { outage });
+    snap.cfg.builds = builds;
+    snap.reads.requiredByGitHub = () => rules;
+    const as = drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: [green, red('Deploy preview', 9)] }), build: (a) => ({ ...a.rec, ...rec }) }).actions;
+    return [waits(as).length, JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}')];
+  };
+  const [said, stopped] = starts({ names: ['tests'] }, { call: 'person', act: 'checks', why: 'its check build could not start: no checkout', action: 'run it' });
+  t('DS-2096 AC1 AC2 AC3 one whose check build could not start gets the outage line too', j([said, stopped.not_required, stopped.why.endsWith('or you choose. Beside that, its check build could not start: no checkout'), stopped.action.endsWith('. To clear it instead: run it')]), j([1, ['Deploy preview'], true, true]));
+  const [quiet, going] = starts({ names: ['tests'] }, {});
+  t('DS-2096 one whose build started waits for it, with no outage line', j([quiet, going.call, going.not_required ?? null]), '[0,"build",null]');
+
   const none = (r) => j([r.fix?.call, r.fix?.label, r.rec.not_required ?? null, waits(r.as)]);
   const AS_TODAY = j(['held', 'OUTAGE', null, []]);
   const req = run({ names: ['tests', 'Deploy preview'] });

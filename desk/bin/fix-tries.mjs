@@ -1655,6 +1655,17 @@ function outageHeld(t, head, pr, mine, ctx) {
   const onBase = [...new Set((base?.red ?? []).map((f) => f.name))];
   return { call: 'held', label: 'OUTAGE', why: outageWhy(mine.map((f) => f.name), ctx.outage, pr), ...(onBase.length ? { base_red_checks: onBase } : {}) };
 }
+// Whether an outage holds every one of a draft's `failing` checks, whoever clears each: the split sets one
+// a person clears, or one no row names that a try did not clear, aside before outageHeld is asked. Not
+// where one is red on the base too, or the branch is to be updated from it (staleBase), which moves it.
+// -> { clears: [{ name, command }] }, those a §4 row says what clears, or null.
+export function outageAlone(t, { pr, head, failing }, ctx) {
+  const all = [...new Map((failing ?? []).map((f) => [f.name, f])).values()];
+  const held = head ? outageHeld(t, head, pr, all, ctx) : null;
+  if (held?.label !== 'OUTAGE' || held.base_red_checks) return null;
+  const { mine, notMine } = withUnlisted(splitFailing(all, ctx), t.fix_tries ?? [], ctx);
+  return staleBase(t, head, mine, ctx) ? null : { clears: notMine.filter((f) => !f.ask).map(({ name, command }) => ({ name, command })) };
+}
 // The checks a worker would fix that an outage holds on this PR. Beside any other red check they are
 // left out of its route and of a try it gets, which is told to leave them red (outageNotMine).
 const outageOn = (pr, mine, ctx) => (ctx.outage ? mine.filter((f) => ctx.outage.get(f.name)?.prs.includes(pr)) : []);

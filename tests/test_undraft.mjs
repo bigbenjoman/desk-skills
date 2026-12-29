@@ -530,6 +530,11 @@ t('DS-863 AC3 a required check that never reported is named beside the unbuilt o
   buildPr([FLOWS], null, { rerun: 'no', required: ['tests', 'deploy'] })?.why.endsWith('nor re-runs the check; its checks are not green besides: required check "deploy" has not reported'), true);
 t('DS-863 AC3 negative control: ci-rerun not yes while a check still runs, the draft waits for it first',
   buildPr([FLOWS, { ...LINT_OTHER, runId: 31 }], null, { rerun: 'no' })?.call, 'wait');
+// DS-2096: each says when the check alone holds the draft, for the pass to read it against an outage.
+t('DS-2096 a build\'s answer, or an unbuilt check\'s, says the check alone holds the draft',
+  [failed, refused, still, b0, buildPr([FLOWS], ok), buildPr([FLOWS], null, { rerun: 'no' })].map((c) => `${c?.call} ${c?.alone} ${c?.own} ${c?.failing?.map((f) => f.name)}`).join(),
+  ['person', 'person', 'person', 'build', 'rebuilt', 'person'].map((x) => `${x} true true Flows image`).join());
+t('DS-2096 but not beside a required check that has not reported', [buildPr([FLOWS], { ...ok, code: 3 }, { required: ['tests', 'deploy'] }), buildPr([FLOWS], null, { rerun: 'no', required: ['tests', 'deploy'] })].map((c) => `${c?.call} ${c?.alone}`).join(), 'person undefined,person undefined');
 
 // DS-440: a check build that failed at a head behind its base goes to a worker that merges the base.
 const behindTail = { ...ok, code: 1, tail: "main's backend/ has changed since this branch was cut" };

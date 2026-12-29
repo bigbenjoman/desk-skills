@@ -1146,12 +1146,14 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
     return codeRed.length > 0 && v.clean && !off.size && !stateRed.includes(VERDICT_CHECK)
       && gateOf({ required: required.filter((c) => !names.has(c)), waived: [...names] }).state === 'pass' && (cellCall(t, pr, cfg)?.call ?? 'past') === 'past';
   };
+  // A §4 Check builds answer for a draft they alone hold, `own` as its action is what clears the check.
+  const ownAlone = (c) => (heldAlone() ? { ...c, failing: codeRed, alone: true, own: true } : c);
   if (red) {
     const rr = rerunCall(gate, cfg, n, { off, idle });
     if (rr?.call === 'person' && heldAlone()) return { ...rr, failing: codeRed, alone: true };
     if (rr) return (rr.call === 'wait' && stuck()) || rr;
     const bc = buildCall(gate, cfg, n, pr.head, t);
-    if (bc) return (bc.call === 'wait' && stuck()) || bc;
+    if (bc) return (bc.call === 'wait' && stuck()) || ownAlone(bc);
   }
   // Past the reruns and builds, which start at once, checks still running are a wait, whatever is red so
   // far: a gate that reads the others (a review or CI gate) is red until they finish, so a fix worker or
@@ -1160,7 +1162,7 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
   const watched = checks.some((c) => c.status !== 'completed' && c.runId && gate.pending.includes(c.name));
   if (red && watched) return running();
   const unbuilt = red ? unbuiltCall(gate, cfg, n, pr.head) : null;
-  if (unbuilt) return unbuilt;
+  if (unbuilt) return ownAlone(unbuilt);
   // Red on state checks alone: the gate passes once they are set aside as advisory, with nothing else
   // missing or failing. Kept in the list, a green one still counts as the gate's one success.
   // Red only on checks the merge driver waives (§4 Known flaky checks, cfg.waived): no fix worker, and the

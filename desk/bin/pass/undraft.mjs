@@ -48,7 +48,7 @@
 import { cutText } from '../cut-text.mjs';
 import { draftHoldOn, draftHoldPast, draftReleased, mergeFirstIn, overWords, refOf, unreadWords } from '../draft-hold.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
-import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { acceptedGaps, draftHasGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, outageAlone, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { gapPlacesAt } from '../gap-places.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
@@ -287,8 +287,11 @@ export function* decideUndraft(snap) {
     };
     // A red required check goes to a fix worker, and a head with no verdict to read to a review worker.
     let rf = null;
-    // What holds it where that is only an outage on checks GitHub's rules do not require (optionalOutage).
+    // What holds it where that is only an outage on checks GitHub's rules do not require (optionalHold).
     let optional = null;
+    // What the fix tries read its red checks by. A check the outage step holds (pass/fix-tries.mjs
+    // decideOutage) is held here too, with no fix try.
+    const checksCtx = () => ({ repo: snap.repo, base: snap.base, ...snap.gates, mergeExtra: snap.mergeExtra ?? [], ...snap.clearsRows, stateChecks: cfg.stateChecks, builds: [], behind, ...reads.baseReads(head), ...(snap.outage?.size ? { outage: snap.outage } : {}) });
     if (hold) rf = null;
     // Ahead of the review fix below, so gaps the review that holds at its head left go with it, each with its places.
     else if (asked) rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at, places: cfg.gapPlaces ? gapPlacesAt(t, v, { logins: cfg.handle, carry, gates: { ...snap.gates, stateChecks: cfg.stateChecks, reviewers: cfg.gateReviewers }, status: s }) : null }) };
@@ -304,22 +307,16 @@ export function* decideUndraft(snap) {
     }
     // A draft the outage step re-ran this pass, its hold cleared, waits for that run, as a ready PR does.
     else if (c.call === 'checks' && snap.outageRerun?.includes(n)) rf = null;
-    // One cancelled, timed out or ended by the runner that desk will not re-run is the person's call, read
-    // here only for an outage.
-    else if ((c.call === 'checks' || (c.alone && snap.outage?.size)) && !snap.fixRowErrors.length) {
-      // A check the outage step holds (pass/fix-tries.mjs decideOutage) is held here too, with no fix try.
-      const ctx = { repo: snap.repo, base: snap.base, ...snap.gates, mergeExtra: snap.mergeExtra ?? [], ...snap.clearsRows, stateChecks: cfg.stateChecks, builds: [], behind, ...reads.baseReads(head), ...(snap.outage?.size ? { outage: snap.outage } : {}) };
-      const driver = reads.driver(n, head);
-      const changed = yield { type: 'pr-files', key: t.key, pr: n, head };
-      const fixOf = (failing) => draftChecksFix(t, { pr: n, head, failing, checks: s.checks }, { ...ctx, classRerun: { perm: cfg.rerun, ...driver, classes: typeof snap.failureClass === 'function' ? snap.failureClass(t) : snap.failureClass, changed } });
-      // An outage's checks that are all that holds it, read apart from the review gates red beside them,
-      // which wait on a reviewer that may skip drafts. One also red on the base stays the base's.
-      const only = c.alone && ctx.outage ? fixOf(c.failing) : null;
-      const rules = only?.label === 'OUTAGE' && !only.base_red_checks ? reads.requiredByGitHub(v.baseRefName ?? snap.base) : null;
-      optional = rules?.names && !c.failing.some((f) => rules.names.includes(f.name)) ? optionalOutage({ n, base: v.baseRefName ?? snap.base, repo: snap.repo, names: [...new Set(c.failing.map((f) => f.name))], outage: snap.outage, rows: { required: cfg.required, extra: snap.mergeExtra } }) : null;
-      if (rules?.unread != null) yield out(`outage: GitHub's rules for ${v.baseRefName ?? snap.base} could not be read (${rules.unread}), so whether they require what holds PR #${n} (${t.key}) is not known, and it is held as if they do`);
-      if (optional) rec = { ...rec, ...optional };
-      else if (c.call === 'checks') rf = fixOf([...c.failing, ...(c.state ?? [])]);
+    // One the pass leaves to the person (cancelled, timed out or ended by the runner with no re-run left, or
+    // a §4 Check builds check nothing of desk's clears) is read here only for an outage.
+    else if (c.call === 'person' && c.alone) optional = yield* optionalHold(t, { n, head, v, c, own: c.own ? c : null }, checksCtx, snap);
+    else if (c.call === 'checks' && !snap.fixRowErrors.length) {
+      optional = yield* optionalHold(t, { n, head, v, c }, checksCtx, snap);
+      if (!optional) {
+        const driver = reads.driver(n, head);
+        const changed = yield { type: 'pr-files', key: t.key, pr: n, head };
+        rf = draftChecksFix(t, { pr: n, head, failing: [...c.failing, ...(c.state ?? [])], checks: s.checks }, { ...checksCtx(), classRerun: { perm: cfg.rerun, ...driver, classes: typeof snap.failureClass === 'function' ? snap.failureClass(t) : snap.failureClass, changed } });
+      }
     } else if (c.call === 'review') {
       // A head that merges from the base alone moved since its last clean verdict says its try is free.
       const cleanAt = verdictAtHead(v.reviews ?? [], handle, head, String(cfg.clean ?? '').trim(), carry).cleanAt;
@@ -338,9 +335,15 @@ export function* decideUndraft(snap) {
       rf = conflictFix(t, { pr: n, head, base: snap.base, files, baseAt });
     }
     // A check build that failed behind the base goes to a worker that merges it.
-    else if (c.call === 'sync') rf = syncFix(t, { pr: n, head, base: c.base, why: c.why });
+    else if (c.call === 'sync') {
+      rf = syncFix(t, { pr: n, head, base: c.base, why: c.why });
+      if (rf?.call === 'stuck') optional = yield* optionalHold(t, { n, head, v, c, own: { why: rf.why, action: c.action } }, checksCtx, snap);
+      if (optional) rf = null;
+    }
     // Screenshots nobody took go to a capture worker, once per PR.
     else if (c.call === 'capture') rf = captureTry(t, { pr: n, head, files: c.files });
+    // A sync whose tries are spent is no worker's any more.
+    if (optional) rec = { ...rec, call: c.call === 'sync' ? 'person' : rec.call, ...optional };
     yield* unreadComments;
     // A stuck reason holds only while the call at this head still gives one: with no fix answer here,
     // whatever it was stuck on was fixed by hand, and the undraft call says what holds it now (red
@@ -353,6 +356,7 @@ export function* decideUndraft(snap) {
       : c.range ? `; its review verdict is carried from ${String(c.carried).slice(0, 12)}, as its own diff is unchanged and ${snap.base}'s range ${c.range} changed none of the files the review rests on`
         : `; its review verdict is carried from ${String(c.carried).slice(0, 12)}, as only clean merges of ${snap.base} and empty commits came since`;
     const act = (type) => ({ type, key: t.key, t, pr: n, head, c, rec });
+    const outageLine = (o) => waiting(snap.causeOf?.(t) ?? 'step', `${t.key}: OUTAGE — PR #${n} stays draft: ${o.why}. ${cap(o.action)}`);
     if (hold && until && !until.over) yield out(`${t.key}: HELD — PR #${n} stays draft until ${refOf(until.hold)} merges${unreadWords(until.unread)}`);
     else if (hold && until) yield waiting('step', `${t.key}: HELD — PR #${n} stays draft, and its hold is over: ${overWords(until)}. ${cap(hold.action)} (gh pr ready ${n} --repo ${snap.repo})`);
     else if (hold) yield waiting('step', `${t.key}: HELD — PR #${n} stays draft: ${hold.why}. ${cap(hold.action)} (gh pr ready ${n} --repo ${snap.repo})`);
@@ -363,7 +367,7 @@ export function* decideUndraft(snap) {
       else if (rf.call === 'refresh') rec = { ...rec, call: 'wait', why: rf.why, action: null };
     }
     else if (gated) { /* the gate-hold action reported it */ }
-    else if (optional) yield waiting(snap.causeOf?.(t) ?? 'step', `${t.key}: OUTAGE — PR #${n} stays draft: ${optional.why}. ${cap(optional.action)}`);
+    else if (optional) yield outageLine(optional);
     else if (c.call === 'wait') yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}`);
     else if (c.call === 'upload' && snap.dry) yield out(`undraft (dry run): would upload ${c.dir} to PR #${n} (${t.key}): ${c.why}`);
     else if (c.call === 'upload') {
@@ -387,7 +391,15 @@ export function* decideUndraft(snap) {
     }
     else if (c.call === 'rerun' && snap.dry) yield out(`undraft (dry run): would re-run run(s) ${c.runs.join(', ')} on PR #${n} (${t.key}): ${c.why}`);
     else if (c.call === 'rerun') yield { type: 'rerun-draft', key: t.key, t, pr: n, head, c };
-    else if (['cancel', 'build', 'rebuilt', 'evidence'].includes(c.call)) rec = yield act(c.call);
+    else if (['cancel', 'build', 'rebuilt', 'evidence'].includes(c.call)) {
+      rec = yield act(c.call);
+      // A check build that could not start, or whose re-run was refused, has said so: what the outage adds follows it.
+      optional = c.own && rec.call === 'person' ? yield* optionalHold(t, { n, head, v, c, own: rec }, checksCtx, snap) : null;
+      if (optional) {
+        rec = { ...rec, ...optional };
+        yield outageLine(optional);
+      }
+    }
     else if (c.call === 'evidence-failed') { evidenceFailed.push({ t, n, head, c, rec, cells: dragCells(v.body) }); continue; }
     else if (['person', 'findings', 'checks', 'review', 'conflict', 'sync', 'capture'].includes(c.call)) {
       // Review gaps, as this pass read them (`rec`), are the person's on anyone's ticket (step-owner.mjs onlyMine),
@@ -450,17 +462,38 @@ function* holdUntilMerged(t, n, h, snap) {
   return { hold: h, over, unread };
 }
 
+// optionalOutage's record for ticket t's draft PR #n where undraftCall's `c` says its red code checks alone
+// hold it (`alone`), an outage holds every one of them, whichever row or earlier try each would go by
+// (fix-tries.mjs outageAlone), and GitHub's rules require none; else null, and it is held as it was. Rules
+// that cannot be read are said. The checks are read apart from the review gates red beside them, which
+// wait on a reviewer that may skip drafts. `own`: { why, action } the pass already has for clearing them.
+function* optionalHold(t, { n, head, v, c, own = null }, checksCtx, snap) {
+  if (!c.alone || !snap.outage?.size || snap.fixRowErrors.length) return null;
+  const alone = outageAlone(t, { pr: n, head, failing: c.failing }, checksCtx());
+  if (!alone) return null;
+  const base = v.baseRefName ?? snap.base;
+  const rules = snap.reads.requiredByGitHub(base);
+  if (rules.unread != null) {
+    yield out(`outage: GitHub's rules for ${base} could not be read (${rules.unread}), so whether they require what holds PR #${n} (${t.key}) is not known, and it is held as if they do`);
+    return null;
+  }
+  const names = [...new Set(c.failing.map((f) => f.name))];
+  if (names.some((x) => rules.names.includes(x))) return null;
+  const clears = alone.clears.map((f) => `"${f.name}": ${f.command}`).join('; ');
+  return optionalOutage({ n, base, repo: snap.repo, names, outage: snap.outage, rows: { required: snap.cfg.required, extra: snap.mergeExtra }, own: own ?? (clears ? { action: clears } : null) });
+}
+
 // The record of a draft PR #n held only by an outage on checks (`names`) that GitHub's rules for `base` do
 // not require: { why, action, not_required }. No re-run or fix try is sure to clear it, and a reviewer that
-// skips drafts never comes, so the person is given the two ways on. `outage` is the outage step's held
-// checks; `rows`, the config's own rows that hold a merge on a check, may name one, which advisory alone
-// does not free.
-function optionalOutage({ n, base, repo, names, outage, rows }) {
+// skips drafts never comes, so the person is given the two ways on, and then what clears the checks where
+// the pass knows it (`own`). `outage` is the outage step's held checks; `rows`, the config's own rows that
+// hold a merge on a check, may name one, which advisory alone does not free.
+function optionalOutage({ n, base, repo, names, outage, rows, own }) {
   const one = names.length === 1, it = one ? 'it' : 'them';
   const out = rowsNaming(names, rows).map((r) => `${quoted(r.names)} out of ${r.row}`).join(' and ');
   return {
-    why: `its ${one ? 'check' : 'checks'} ${names.map((x) => `"${x}"${outage.get(x)?.text ? ` ("${outage.get(x).text}")` : ''}`).join(', ')} ${one ? 'is' : 'are'} red in a platform outage, and GitHub's rules for ${base} do not require ${it}. A reviewer that skips drafts will not review it, so nothing will move until ${one ? 'it passes' : 'they pass'} or you choose`,
-    action: `list ${quoted(names)} under §4 Advisory checks (/desk-setup)${out ? `, taking ${out},` : ''} to let #${n} through without ${it}, or take #${n} out of draft anyway (gh pr ready ${n} --repo ${repo}): its review can then start, but it merges only once ${one ? 'it passes' : 'they pass'}`,
+    why: `its ${one ? 'check' : 'checks'} ${names.map((x) => `"${x}"${outage.get(x)?.text ? ` ("${outage.get(x).text}")` : ''}`).join(', ')} ${one ? 'is' : 'are'} red in a platform outage, and GitHub's rules for ${base} do not require ${it}. A reviewer that skips drafts will not review it, so nothing will move until ${one ? 'it passes' : 'they pass'} or you choose${own?.why ? `. Beside that, ${own.why}` : ''}`,
+    action: `list ${quoted(names)} under §4 Advisory checks (/desk-setup)${out ? `, taking ${out},` : ''} to let #${n} through without ${it}, or take #${n} out of draft anyway (gh pr ready ${n} --repo ${repo}): its review can then start, but it merges only once ${one ? 'it passes' : 'they pass'}${own ? `. To clear ${it} instead: ${own.action}` : ''}`,
     not_required: names,
   };
 }
