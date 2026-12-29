@@ -43,6 +43,14 @@ step is due once it holds, and is listed for the person, saying why, where it no
 be read. A pushed branch, a lock slot and a file
 in your worktree are not read there, and `--check-done` refuses them.
 
+A follow-on that needs something started, stopped or run on this computer, but no person (stop a worker
+and watch it come back, run a report on a copy of the records), takes `"session": true` in its entry and
+no `row`: `{"step": "stop a running worker and check the next pass resumes it", "row": null, "session": true}`.
+Once it is due and a worker slot is free, a pass starts one desk session on it, which works only on
+throwaway copies it makes itself, with no network, and says what it found on your PR. Leave `session` out
+of a step that needs a live batch, a live worker, the running supervisor, a page or a person: it is the
+person's. `--check-done` refuses `session` on a step with a `row`, gated on production, or that deploys.
+
 **A ticket already fixed on the default branch**, every acceptance criterion checked there and no
 change made, ends with no PR. Say so in the ticket comment, and name what fixed it on your DONE line, before any `said=`:
 `AUTOPILOT_DONE: pr=none jira=To Do already_fixed=#871` (its pull request) or
