@@ -25,7 +25,7 @@ export const OPENCODE_GO = Object.freeze({ kind: 'opencode-go', label: 'OpenCode
 export const VERCEL_TOKEN_PASS = Object.freeze({ kind: 'vercel-token-pass', label: 'Vercel Token Pass', short: 'Token Pass', keys: 'vercel-token-pass-logins',
   endpoint: 'https://ai-gateway.vercel.sh/claude-code', models: Object.freeze(['zai/glm-5.3', 'zai/glm-5.3-flash', 'moonshotai/kimi-k3', 'moonshotai/kimi-k3.1-pro']),
   contexts: Object.freeze({ 'zai/glm-5.3': 1_000_000, 'zai/glm-5.3-flash': 1_000_000, 'moonshotai/kimi-k3': 1_000_000, 'moonshotai/kimi-k3.1-pro': 1_000_000 }),
-  efforts: Object.freeze({ 'zai/glm-5.3': ['low', 'high', 'max'], 'zai/glm-5.3-flash': ['none', 'low', 'medium', 'high'], 'moonshotai/kimi-k3': ['low', 'high', 'max'], 'moonshotai/kimi-k3.1-pro': ['low', 'high', 'max'] }) });
+  efforts: Object.freeze({ 'zai/glm-5.3': ['low', 'high', 'max'], 'zai/glm-5.3-flash': ['low', 'high', 'max'], 'moonshotai/kimi-k3': ['low', 'high', 'max'], 'moonshotai/kimi-k3.1-pro': ['low', 'high', 'max'] }) });
 export const ENDPOINT_SUBSCRIPTIONS = Object.freeze([OPENCODE_GO, VERCEL_TOKEN_PASS]);
 
 const KIND = /^[a-z0-9][a-z0-9-]*$/;
