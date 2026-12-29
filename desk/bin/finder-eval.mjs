@@ -5,16 +5,19 @@
 //   node skill-eval.mjs --finders --eval <evals/finders/x.json> --repo <checkout> --seat <spec> [--seat <spec>]…
 //                       --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>]
 //                       [--out <dir>] [--timeout <seconds>] [--refuter-model <model>] [--providers <file>]
-//                       [--compare-reading]
+//                       [--compare-reading | --compare-models]
 //
 // A seat is one of:
 //   <agent>=<model>[:<effort>]           a Claude finder seat (worker-agents.mjs REVIEW_AGENTS, Bea and Ada
-//                                        aside) on that model; with no effort named it runs at high
+//                                        aside, or simplicity) on that model; with no effort named it runs
+//                                        at high
 //   <agent>=<provider>/<model>[:<effort>] the same seat on that provider's endpoint, from the bench's
 //                                        providers file (bench-endpoint.mjs); with no effort named none is
 //                                        passed, as a Go reviewer takes none
 //   codex                                `desk-codex finder` with the codex brief, at config §3b Codex
 //                                        review's finder row, which `desk-codex settings` reads per PR
+// `simplicity` has no agent file: its instructions are the installed desk-kiss SKILL.md, whose Phases 2-5 its
+// brief tells it to run (skills/desk-review/references/phase-2-route.md, *The simplicity finder*).
 // A seat may be named more than once on different models: each is scored on its own.
 // A Claude seat and the refuter run on Opus, Sonnet or Haiku, by family or by any version of one, which
 // runs that family's newest model (claude-policy.mjs fixedClaude); any other model, and Fable on an
@@ -26,7 +29,7 @@
 //   {"pass_rule": {"min_recall": 0.8, "max_false_positive_share": 0.2},
 //    "seed": "<optional default seed>",
 //    "prs": [{"id", "pr"?, "title"?, "base": <sha>, "head": <sha>, "slice"?: "misses",
-//             "known": [{"id", "severity": "P0"|"P1", "file", "line", "title"?}]}]}
+//             "known": [{"id", "severity": "P0"|"P1", "file", "line", "title": "<what the bug is>"}]}]}
 // An eval file with no pass_rule is refused before any run. The main set is every PR with a known
 // finding and as many clean PRs (no known finding; all of them when there are fewer), at most --sample
 // of each, drawn by the seed (bench-replay.mjs sampleOf); the report names the rest. The same seed picks the same PRs in the same order. PRs with "slice": "misses" (a finding desk's review
@@ -36,10 +39,10 @@
 // `claude -p` there with its Phase 3 prompt (skills/desk-review/references/phase-3-find.md), the --agents
 // file (worker-agents.mjs, each entry without its own model, so --model decides) passed to the session
 // and the seat named with --agent, read-only tools and
-// git's read commands alone. A finding matches a known one at P0 or P1 in the same file within
-// LINE_SLACK lines. Every other P0 or P1 finding goes to one refuter call (Phase 4: Ada, on
-// --refuter-model), asked once more for any it gave no verdict; those it confirms are the seat's false
-// positives.
+// git's read commands alone. Every P0 or P1 finding goes to one refuter call (Phase 4: Ada, on
+// --refuter-model), asked once more for any it left unanswered. Beside a finding in a known bug's file within
+// LINE_SLACK lines of it, the refuter is shown that bug and says whether the two are the same: a known bug is
+// recalled by a finding it confirms as the same bug. Any other finding it confirms is a false positive.
 //
 // --max-budget-usd is each claude run's cap; a run claude stops at it is reported as not run, and so is
 // one --total-budget-usd (default 20) cannot fit at its cap. Only metered claude runs (Claude seats and
@@ -52,10 +55,15 @@
 // second can read the first's prompt cache. A pair starts only while both its runs fit the budget, and a pair with
 // either run not finished is left out of the comparison and counted. The live prompt never holds READ_LESS.
 //
+// --compare-models runs each seat, named on opus, on Opus and on Sonnet in the same pairs, the same in all else.
+// Each seat passes or not alone: it passes where Opus confirmed a known bug in MIN_PAIRS finished pairs or more
+// and Sonnet missed none of those bugs. The report gives the model version, effort and instructions of each.
+//
 // <out>/report.md and <out>/results.json hold the report, which is also printed.
 import { claudeHold } from './worker-policy.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -63,13 +71,14 @@ import { isMain } from './is-main.mjs';
 import { FILE_SAFE, USD, claudeArgs, needModel, readFamilyRun, readRun } from './skill-eval.mjs';
 import { reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
 import { filesRead, parseFindings } from './seat-answer.mjs';
-import { REVIEW_AGENTS, buildAgents } from './worker-agents.mjs';
+import { REVIEW_AGENTS, buildAgents, parseAgent } from './worker-agents.mjs';
 import { sampleOf } from './bench-replay.mjs';
 import { armEnv, armOrder, fixedCall } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, providersPath } from './bench-endpoint.mjs';
 import { EFFORTS, skillsDir } from './desk-env.mjs';
 import { credentialDenies } from './worker-endpoint.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
+import { plural } from './page-words.mjs';
 import { wilson } from './quantile.mjs';
 import { lastResult, resultTokens } from './worker-cost.mjs';
 
@@ -79,7 +88,8 @@ const DESK_CODEX = join(HERE, 'desk-codex.mjs');
 const reviewDir = () => [join(HERE, '..', '..', 'skills'), skillsDir()].map((d) => join(d, 'desk-review')).find((d) => existsSync(join(d, 'SKILL.md'))) ?? join(skillsDir(), 'desk-review');
 export const REFUTER = 'ada-devils-advocate';
 export const INSTRUCTION_FILES = Object.freeze(['CLAUDE.md', 'AGENTS.md']);
-export const FINDER_SEATS = Object.freeze(REVIEW_AGENTS.filter((n) => n !== REFUTER && n !== 'bea-business-analyst'));
+const SIMPLICITY = 'simplicity';
+export const FINDER_SEATS = Object.freeze([...REVIEW_AGENTS.filter((n) => n !== REFUTER && n !== 'bea-business-analyst'), SIMPLICITY]);
 export const CODEX = 'codex';
 export const DEFAULT_EFFORT = 'high';
 export const LINE_SLACK = 10;
@@ -92,7 +102,7 @@ const DEFAULT_TOTAL_USD = 20;
 const SHA = /^[0-9a-f]{7,40}$/;
 const READ_TOOLS = 'Read,Grep,Glob,Bash';
 const ALLOWED = 'Read,Grep,Glob,Bash(git diff:*),Bash(git grep:*),Bash(git show:*),Bash(git log:*)';
-const USAGE = 'usage: skill-eval.mjs --finders --eval <file.json> --repo <checkout> --seat <spec> [--seat <spec>]… --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout <seconds>] [--refuter-model <model>] [--providers <file>] [--compare-reading]';
+const USAGE = 'usage: skill-eval.mjs --finders --eval <file.json> --repo <checkout> --seat <spec> [--seat <spec>]… --max-budget-usd <usd> [--total-budget-usd <usd>] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout <seconds>] [--refuter-model <model>] [--providers <file>] [--compare-reading | --compare-models]';
 
 // One --seat spec. Throws, naming it, on a seat or effort desk does not know.
 export function parseSeat(spec) {
@@ -109,6 +119,15 @@ export function parseSeat(spec) {
   return { label: `${seat}@${model}:${effort ?? 'none'}`, kind, seat, model, effort };
 }
 
+// Each comparison's second run of a seat, which `pairOf` ties to the first.
+const COMPARE = Object.freeze({
+  '--compare-reading': (s) => ({ ...s, label: `${s.label} (shorter)`, pairOf: s.label, shorter: true }),
+  '--compare-models': (s) => {
+    if (s.model !== 'opus') throw new Error(`--compare-models runs each seat on Opus and on Sonnet: name it ${s.seat}=opus, not ${s.label}`);
+    return { ...s, model: 'sonnet', label: `${s.seat}@sonnet:${s.effort}`, pairOf: s.label };
+  },
+});
+
 // argv -> options. Throws, naming the flag, on anything missing or malformed; the budget first.
 export function parseArgs(argv) {
   const o = { seats: [], total: String(DEFAULT_TOTAL_USD), timeout: '1200', refuterModel: 'opus' };
@@ -116,7 +135,11 @@ export function parseArgs(argv) {
     '--out': 'out', '--timeout': 'timeout', '--refuter-model': 'refuterModel', '--providers': 'providers' };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--finders') continue;
-    if (argv[i] === '--compare-reading') { o.compare = true; continue; }
+    if (Object.hasOwn(COMPARE, argv[i])) {
+      if (o.compare && o.compare !== argv[i]) throw new Error(`${o.compare} and ${argv[i]} cannot run together`);
+      o.compare = argv[i];
+      continue;
+    }
     const key = argv[i] === '--seat' ? 'seat' : names[argv[i]];
     if (!key) throw new Error(`unknown argument ${argv[i]}\n${USAGE}`);
     if (i + 1 >= argv.length) throw new Error(`${argv[i]} needs a value`);
@@ -138,10 +161,10 @@ export function parseArgs(argv) {
   if (dup) throw new Error(`seat ${dup.label} is named twice`);
   if (o.compare) {
     const other = seats.find((s) => s.kind !== 'claude');
-    if (other) throw new Error(`--compare-reading takes Claude seats alone, not ${other.label}`);
-    if (2 * Number(o.budget) > Number(o.total)) throw new Error(`--total-budget-usd ${o.total} cannot fit one pair: --compare-reading runs each seat twice at up to --max-budget-usd ${o.budget}`);
+    if (other) throw new Error(`${o.compare} takes Claude seats alone, not ${other.label}`);
+    if (2 * Number(o.budget) > Number(o.total)) throw new Error(`--total-budget-usd ${o.total} cannot fit one pair: ${o.compare} runs each seat twice at up to --max-budget-usd ${o.budget}`);
   }
-  return { ...o, seats: o.compare ? seats.flatMap((s) => [s, { ...s, label: `${s.label} (shorter)`, shorterOf: s.label }]) : seats, timeout: Number(o.timeout), sample: o.sample == null ? null : Number(o.sample) };
+  return { ...o, seats: o.compare ? seats.flatMap((s) => [s, COMPARE[o.compare](s)]) : seats, timeout: Number(o.timeout), sample: o.sample == null ? null : Number(o.sample) };
 }
 
 // The eval file, checked. Throws before any run, naming what is wrong; first of all a missing pass rule.
@@ -171,6 +194,7 @@ export function loadEvalFile(file) {
       if (p.known.findIndex((x) => x?.id === k.id) !== i) throw new Error(`PR ${p.id}: known finding id ${k.id} appears twice`);
       if (!SEVERE.includes(k.severity)) throw new Error(`PR ${p.id} finding ${k.id}: severity must be P0 or P1`);
       if (typeof k.file !== 'string' || !k.file || !Number.isInteger(k.line) || k.line < 1) throw new Error(`PR ${p.id} finding ${k.id}: needs a file and a line`);
+      if (typeof k.title !== 'string' || !k.title.trim()) throw new Error(`PR ${p.id} finding ${k.id}: needs a title saying what the bug is, which the refuter compares a finding with`);
     }
     if (p.slice === 'misses' && !p.known.length) throw new Error(`PR ${p.id}: a misses PR needs the finding its review missed`);
   }
@@ -195,43 +219,81 @@ export function pickPrs(prs, seed, sample = null) {
 
 // ---- the prompts ---------------------------------------------------------------------------------
 // A seat's Phase 3 prompt for one PR: bench-arm2.mjs seatBrief, with Phase 3's head-line rule and its
-// server-set value paragraph. Only the codex seat is given the cold finder's task. `asks` and `learned`
-// are the eval file's house asks and learned checks. `shorter` adds READ_LESS and changes nothing else.
-function seatPrompt({ pr, files, bar, parts, tracing, codex, asks, learned, instructions, shorter }) {
+// server-set value paragraph. Only the codex seat is given the cold finder's task, and only the simplicity
+// seat its own. `asks` and `learned` are the eval file's house asks and learned checks. `shorter` adds
+// READ_LESS and changes nothing else.
+function seatPrompt({ pr, files, bar, parts, tracing, seat, asks, learned, instructions, shorter }) {
   return seatBrief({ bar, asks: asks?.trim(), learned: learned?.trim(), files, instructions: instructions.join('\n'), parts,
     diff: `git diff ${pr.base}...HEAD`,
     intent: `${pr.title ? `${pr.title}${pr.pr ? ` (PR #${pr.pr})` : ''}` : 'No title.'}\n\n${pr.description?.trim() || 'No author-written description.'}`,
-    task: codex ? parts.argue : null,
+    task: seat === CODEX ? parts.argue : seat === SIMPLICITY ? simplicityTask(pr) : null,
     rules: ['Every `file:` is a line at HEAD. A finding about removed code cites the head line where it was.', tracing, ...(shorter ? [READ_LESS] : [])] });
 }
 
-// The refuter's prompt: every finding a seat raised that matches no known one (Phase 4, one Ada call).
+// What the simplicity finder does with desk-kiss, as Phase 2 tells it.
+const simplicityTask = (pr) => `Run Phases 2-5 of the desk-kiss skill in your instructions, and no other phase. \`RANGE\` is \`${pr.base}...HEAD\` and \`TIP\` is \`HEAD\`, so skip its Phase 1 and its config step. No tracker or PR can be read here: take the intent from *Intent* above and the range's commits. The bar above is its review bar. Report the survivors as \`FINDING\` blocks at the bar's severities, and leave out its \`commentary\` band, near misses and held the line.`;
+
+const digest = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12);
+
+// The simplicity seat's agents-file entry, from the installed desk-kiss.  -> { entry, version }
+function simplicityAgent() {
+  const file = join(skillsDir(), 'desk-kiss', 'SKILL.md');
+  if (!existsSync(file)) throw new Error(`refusing to start: the ${SIMPLICITY} seat needs desk-kiss, which is not installed (${file})`);
+  const text = readFileSync(file, 'utf8');
+  return { entry: { description: 'Asks whether a change should be smaller.', prompt: `You are a code reviewer asking one question: should this change be smaller? The desk-kiss skill follows; your task says which of its phases to run.\n\n${parseAgent(text)?.prompt ?? text}` },
+    version: `desk-kiss ${digest(text)}` };
+}
+
+// The version of a Claude seat's instructions, given the agents file's entries (worker-agents.mjs buildAgents).
+export const seatVersion = (seat, agents) => (seat === SIMPLICITY ? simplicityAgent().version : digest(agents[seat].prompt));
+
+// The refuter's prompt: every P0 and P1 a seat raised (Phase 4, one Ada call), each with the known bugs
+// `beside` it to compare it with.
 export function refutePrompt(findings) {
   return ['Refute each code-review finding below by reading the code in this checkout. Read-only: change nothing.',
-    'When genuinely uncertain, reject. Answer for every id with one line `VERDICT <id>: CONFIRMED | REJECTED`, then a `proof:` or `counter:` line.', '',
+    'When genuinely uncertain, reject. Answer for every id with one line `VERDICT <id>: CONFIRMED | REJECTED`, then a `proof:` or `counter:` line.',
+    ...(findings.some((f) => f.beside.length) ? ['Where known bugs are listed under a finding, also answer one line `SAME <id>: <letter> | NONE`: the known bug the finding describes. It is the same bug only where both name the same fault in the code, not merely a place near it; when uncertain, NONE. Reach the verdict from the code alone: a known bug nearby is no evidence for a finding.'] : []), '',
     ...findings.map((f, i) => [`${i + 1}. ${f.severity} ${f.file}:${f.line}: ${f.title}`,
-      ...(f.detail ? [`   mechanism: ${f.detail}`] : []), ...(f.evidence ? [`   evidence: ${f.evidence}`] : [])].join('\n'))].join('\n');
+      ...(f.detail ? [`   mechanism: ${f.detail}`] : []), ...(f.evidence ? [`   evidence: ${f.evidence}`] : []),
+      ...f.beside.map((k, j) => `   known bug ${letter(j)}: ${k.file}:${k.line}: ${k.title}`)].join('\n'))].join('\n');
 }
+const letter = (i) => String.fromCharCode(65 + i);
 
 // ---- reading answers -----------------------------------------------------------------------------
 // A seat's FINDING blocks are read by seat-answer.mjs parseFindings, the one parser of that format.
 
-// The refuter's verdict per finding id (1-based), bold, backticked, quoted, a list item or a heading read
-// like a bare line; null for one it gave none.
-const VERDICT = /^[ \t>#|*_`+-]*(?:\d+[.)][ \t]+)?[*_`]*VERDICT[ \t*_`]+(\d+)[ \t*_`]*:[ \t*_`]*(CONFIRMED|REJECTED)\b/gim;
-export function parseVerdicts(reply, n) {
-  const got = {};
-  for (const m of String(reply ?? '').matchAll(VERDICT)) got[m[1]] ??= m[2].toUpperCase();
-  return Array.from({ length: n }, (_, i) => got[i + 1] ?? null);
-}
+// The refuter's `<word> <id>: <answer>` lines per finding id (1-based), bold, backticked, quoted, a list item or
+// a heading read like a bare line; null for an id it gave none.
+const answers = (word, answer) => {
+  const line = new RegExp(`^[ \\t>#|*_\`+-]*(?:\\d+[.)][ \\t]+)?[*_\`]*${word}[ \\t*_\`]+(\\d+)[ \\t*_\`]*:[ \\t*_\`]*(${answer})\\b`, 'gim');
+  return (reply, n) => {
+    const got = {};
+    for (const m of String(reply ?? '').matchAll(line)) got[m[1]] ??= m[2].toUpperCase();
+    return Array.from({ length: n }, (_, i) => got[i + 1] ?? null);
+  };
+};
+export const parseVerdicts = answers('VERDICT', 'CONFIRMED|REJECTED');
+const parseSame = answers('SAME', '[A-Z]|NONE');
 
 const near = (f, k) => f.file === k.file && f.line != null && Math.abs(f.line - k.line) <= LINE_SLACK;
-// A run's findings against the PR's known ones.  -> { hits: [known id], extra: [finding] }
-export function matchFindings(findings, known) {
-  const severe = findings.filter((f) => SEVERE.includes(f.severity));
-  const hits = known.filter((k) => severe.some((f) => near(f, k))).map((k) => k.id);
-  const extra = severe.filter((f) => !known.some((k) => near(f, k)));
-  return { hits, extra };
+
+// Whether the refuter has said all a finding needs: a verdict and, for one it confirmed beside a known bug,
+// whether it is that bug (`same`, a known id, or null for none; undefined while unanswered).
+const settled = (f) => f.verdict === 'REJECTED' || (f.verdict === 'CONFIRMED' && (!f.beside.length || f.same !== undefined));
+
+// The refuter's reply, put on the findings it was asked about.
+function readRefuter(reply, findings) {
+  const verdicts = parseVerdicts(reply, findings.length), same = parseSame(reply, findings.length);
+  findings.forEach((f, i) => {
+    f.verdict = verdicts[i];
+    f.same = same[i] === 'NONE' ? null : f.beside.find((_, j) => letter(j) === same[i])?.id;
+  });
+}
+
+// A run's settled P0s and P1s against the PR's known bugs.  -> { hits: [known id], extra: [finding] }
+function matchFindings(severe, known) {
+  const hit = (f) => f.verdict === 'CONFIRMED' && f.same != null;
+  return { hits: known.filter((k) => severe.some((f) => hit(f) && f.same === k.id)).map((k) => k.id), extra: severe.filter((f) => !hit(f)) };
 }
 
 // Whether a finding's file:line exists in the checkout at head (Phase 4's anchor check).
@@ -290,8 +352,20 @@ export function uniqueFinds(prs, results, labels) {
   return out;
 }
 
-// --compare-reading's pairs, [current, shorter] per seat; none without it.
-const pairsOf = (seats) => seats.filter((s) => s.shorterOf).map((s) => [seats.find((c) => c.label === s.shorterOf), s]);
+// A comparison's pairs, a seat's first and second run (COMPARE); none without one.
+const pairsOf = (seats) => seats.filter((s) => s.pairOf).map((s) => [seats.find((c) => c.label === s.pairOf), s]);
+
+// One pair over the PRs both its seats finished: those PRs, how many were left out, and each seat's figures there.
+function pairFigures(pair, prs, results) {
+  const done = prs.filter((p) => pair.every((s) => results[s.label][p.id]?.status === 'ok'));
+  const sides = pair.map((s) => {
+    const runs = done.map((p) => results[s.label][p.id]), score = seatScore(done, results[s.label]);
+    const sum = (f) => runs.reduce((n, r) => n + f(r), 0);
+    return { found: score.hits, refuted: sum((r) => r.extra.length) - score.fps, confirmed: score.fps,
+      cacheWrites: runs.some((r) => r.cacheWrites == null) ? null : sum((r) => r.cacheWrites), cost: sum((r) => r.cost), refuterCost: sum((r) => r.refuterCost) };
+  });
+  return { done, unfinished: prs.length - done.length, known: seatScore(done, results[pair[0].label]).known, sides };
+}
 
 // What a finished run's own FILES READ line (seat-answer.mjs filesRead) says of `file`.
 const readOf = (run, file) => (run.read?.files.includes(file) ? 'read' : run.read?.exact ? 'not read' : 'unknown');
@@ -299,33 +373,56 @@ const readOf = (run, file) => (run.read?.files.includes(file) ? 'read' : run.rea
 // One pair's figures over the PRs both versions finished, and each known finding the shorter one missed.
 function readingFigures([current, shorter], prs, results) {
   const at = (s, p) => results[s.label][p.id];
-  const done = prs.filter((p) => [current, shorter].every((s) => at(s, p)?.status === 'ok'));
-  const side = (s) => {
-    const runs = done.map((p) => at(s, p)), score = seatScore(done, results[s.label]);
-    const sum = (f) => runs.reduce((n, r) => n + f(r), 0);
-    return { found: score.hits, refuted: sum((r) => r.extra.length) - score.fps, confirmed: score.fps,
-      cacheWrites: runs.some((r) => r.cacheWrites == null) ? null : sum((r) => r.cacheWrites), cost: sum((r) => r.cost), refuterCost: sum((r) => r.refuterCost) };
-  };
-  return { seat: current.label, pairs: done.length, flagged: done.filter((p) => p.known.length).length, unfinished: prs.length - done.length,
-    known: seatScore(done, results[current.label]).known, current: side(current), shorter: side(shorter),
+  const { done, unfinished, known, sides } = pairFigures([current, shorter], prs, results);
+  return { seat: current.label, pairs: done.length, flagged: done.filter((p) => p.known.length).length, unfinished,
+    known, current: sides[0], shorter: sides[1],
     missed: done.flatMap((p) => p.known.filter((k) => !at(shorter, p).hits.includes(k.id))
       .map((k) => ({ pr: p.id, ...k, read: readOf(at(shorter, p), k.file), currentFound: at(current, p).hits.includes(k.id) }))) };
 }
 
 function readingSection(figures) {
-  const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const READ = { read: 'it read the file', 'not read': 'it did not read the file', unknown: 'whether it read the file is unknown' };
   return ['## Reading comparison', '',
     'Each seat ran twice on each PR, the same but for one paragraph the shorter version adds:', '', `> ${READ_LESS}`, '',
     'The seed drew which version went first on each PR. This compares the two and claims no saving.', '',
     ...figures.flatMap((f) => [`### ${f.seat}`, '',
-      `${count(f.pairs, 'finished pair')}, ${f.flagged} with a known P0 or P1. ${count(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
-      ...(f.pairs < MIN_PAIRS ? [`**Too few to judge**: ${count(f.pairs, 'finished pair')}, and a seat needs ${MIN_PAIRS}.`, ''] : []),
+      `${plural(f.pairs, 'finished pair')}, ${f.flagged} with a known P0 or P1. ${plural(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
+      ...(f.pairs < MIN_PAIRS ? [`**Too few to judge**: ${plural(f.pairs, 'finished pair')}, and a seat needs ${MIN_PAIRS}.`, ''] : []),
       '| Version | Known P0/P1 found | Refuted findings | New confirmed findings | Cache writes (tokens) | Cost | Refuter cost |', '|---|---|---|---|---|---|---|',
       ...['current', 'shorter'].map((v) => `| ${v} | ${f[v].found}/${f.known} | ${f[v].refuted} | ${f[v].confirmed} | ${f[v].cacheWrites ?? 'not reported'} | $${f[v].cost.toFixed(2)} | $${f[v].refuterCost.toFixed(2)} |`), '',
       'Known P0s and P1s the shorter version missed:', '',
       ...(f.missed.length ? f.missed.map((k) => `- ${k.pr}: ${k.id} (${k.severity} ${k.file}:${k.line}): ${READ[k.read]}; the current version ${k.currentFound ? 'found it' : 'missed it too'}`) : ['None.']), '']),
     'Findings are P0s and P1s. Cache writes and cost are the finder\'s own run. Whether a file was read is the finder\'s own account, its FILES READ line, and is unknown where it gives none or names more than single files.', ''];
+}
+
+// The models a seat's runs reported under `key`: `ran`, its own, or `refuterRan`, its refuter's.
+const ranOn = (runs, key = 'ran') => [...new Set(Object.values(runs).map((r) => r[key]).filter(Boolean))].join(', ') || 'not reported';
+
+// One reviewer's figures on Opus and on Sonnet over the PRs both finished, each known bug Sonnet alone missed,
+// and whether it passed. `judged` is the finished pairs in which Opus confirmed a known bug.
+function modelFigures([opus, sonnet], prs, results) {
+  const { done, unfinished, known, sides } = pairFigures([opus, sonnet], prs, results);
+  const hits = (s, p) => results[s.label][p.id].hits;
+  const judged = done.filter((p) => hits(opus, p).length).length;
+  const missed = done.flatMap((p) => p.known.filter((k) => hits(opus, p).includes(k.id) && !hits(sonnet, p).includes(k.id)).map((k) => ({ pr: p.id, ...k })));
+  const why = [...(judged < MIN_PAIRS ? [`too few to judge: Opus confirmed a known bug in ${plural(judged, 'finished pair')}, and a reviewer needs ${MIN_PAIRS}`] : []),
+    ...(missed.length ? [`Sonnet alone missed ${plural(missed.length, 'known bug')}`] : [])];
+  return { seat: opus.seat, effort: opus.effort, version: opus.version, refuter: ranOn([opus, sonnet].flatMap((s) => Object.values(results[s.label])), 'refuterRan'),
+    pairs: done.length, unfinished, known, judged, missed, passed: !why.length, why,
+    opus: { ran: ranOn(results[opus.label]), ...sides[0] }, sonnet: { ran: ranOn(results[sonnet.label]), ...sides[1] } };
+}
+
+function modelsSection(figures) {
+  return ['## Model comparison', '',
+    `Each reviewer ran on each PR once on Opus and once on Sonnet, with the same brief, instructions, effort and refuter; the seed drew which went first. A reviewer passes where Opus confirmed a known P0 or P1 in at least ${MIN_PAIRS} finished pairs and Sonnet missed none that Opus confirmed. Each is judged alone, and not by the pass rule above.`, '',
+    ...figures.flatMap((f) => [`### ${f.seat}: ${f.passed ? 'passed' : 'not passed'}`, '',
+      ...(f.why.length ? [`Not passed: ${f.why.join('; ')}.`, ''] : []),
+      `${plural(f.pairs, 'finished pair')}, ${f.judged} in which Opus confirmed a known P0 or P1. ${plural(f.unfinished, 'unfinished pair')} left out of the comparison.`, '',
+      `Effort ${f.effort} · instructions ${f.version} · refuter ${f.refuter}.`, '',
+      '| Model | Known P0/P1 confirmed | New confirmed findings | Rejected findings | Cost | Refuter cost |', '|---|---|---|---|---|---|',
+      ...['opus', 'sonnet'].map((m) => `| ${cell(f[m].ran)} | ${f[m].found}/${f.known} | ${f[m].confirmed} | ${f[m].refuted} | $${f[m].cost.toFixed(2)} | $${f[m].refuterCost.toFixed(2)} |`), '',
+      'Known P0s and P1s Opus confirmed and Sonnet missed:', '',
+      ...(f.missed.length ? f.missed.map((k) => `- ${k.pr}: ${k.id} (${k.severity} ${k.file}:${k.line}): ${cell(k.title)}`) : ['None.']), ''])];
 }
 
 const pct = (x) => (x == null ? '—' : `${Math.round(x * 100)}%`);
@@ -340,7 +437,6 @@ export function renderReport(run) {
   const effortOf = (s) => (s.kind === 'codex'
     ? [...new Set(Object.values(results[s.label]).map((r) => r.at).filter(Boolean))].join(', ') || 'not read'
     : s.effort ?? 'none (the endpoint takes none)');
-  const ranOn = (s) => [...new Set(Object.values(results[s.label]).map((r) => r.ran).filter(Boolean))].join(', ') || 'not reported';
   const flagged = (prs) => prs.filter((p) => p.known.length);
   const clean = (prs) => prs.filter((p) => !p.known.length);
   const leftOut = [['with a known finding', flagged(picked.leftOut)], ['clean', clean(picked.leftOut)]].filter(([, l]) => l.length).map(([what, l]) => `${what}: ${l.map((p) => p.id).join(', ')}`);
@@ -348,7 +444,7 @@ export function renderReport(run) {
     `Seed ${seed} · ${picked.main.length} PRs in the main set (${flagged(picked.main).length} with a known P0 or P1, ${clean(picked.main).length} clean), ${picked.misses.length} in the misses slice · $${budget} cap per run · spent $${spent.toFixed(2)} of $${total}.`,
     '', `Pass rule (from the eval file, recorded before the run): ${ruleText(rule)}.`, '',
     '## Seats', '', '| Seat | Runs on | Model | Effort | Model that ran |', '|---|---|---|---|---|',
-    ...seats.map((s) => `| ${s.label} | ${s.kind === 'codex' ? 'desk-codex finder' : s.kind === 'endpoint' ? 'endpoint' : 'claude'} | ${s.model ?? 'config §3b Codex review'} | ${cell(effortOf(s))} | ${cell(ranOn(s))} |`), '',
+    ...seats.map((s) => `| ${s.label} | ${s.kind === 'codex' ? 'desk-codex finder' : s.kind === 'endpoint' ? 'endpoint' : 'claude'} | ${s.model ?? 'config §3b Codex review'} | ${cell(effortOf(s))} | ${cell(ranOn(results[s.label]))} |`), '',
     '## Main set', '', 'PRs, in the order the seed drew them: ' + picked.main.map((p) => p.id).join(', '), '',
     ...(leftOut.length ? [`Left out of the main set: ${leftOut.join('; ')}.`, ''] : []),
     '| Seat | Recall of known P0/P1 (95% CI) | False positives after refutation | PRs with a false positive (95% CI) | Pass rule |', '|---|---|---|---|---|'];
@@ -373,12 +469,14 @@ export function renderReport(run) {
     }
     out.push('');
   }
-  const reading = pairsOf(seats).map((pair) => readingFigures(pair, [...picked.main, ...picked.misses], results));
+  const compared = (flag, figures) => (run.compare === flag ? pairsOf(seats).map((pair) => figures(pair, [...picked.main, ...picked.misses], results)) : []);
+  const reading = compared('--compare-reading', readingFigures), models = compared('--compare-models', modelFigures);
   if (reading.length) out.push(...readingSection(reading));
+  if (models.length) out.push(...modelsSection(models));
   const notFinished = labels.flatMap((l) => Object.entries(results[l]).filter(([, r]) => r.status !== 'ok').map(([id, r]) => `- ${l} on ${id}: ${r.status}${r.why ? `: ${cell(r.why)}` : ''}`));
   out.push('## Runs not finished', '', ...(notFinished.length ? notFinished : ['None.']), '');
-  out.push(`A finding matches a known one at P0 or P1 in the same file within ${LINE_SLACK} lines. Every other P0 or P1 finding citing a line that exists at head went to one refuter call with its mechanism and evidence (a Claude refuter for every seat, so a Claude seat's findings are refuted same-vendor); one citing no such line is rejected unrefuted, as Phase 4's anchor check does. Those the refuter confirmed are false positives; a run whose refuter gave a finding no verdict, asked twice, is not finished. Intervals are 95% Wilson intervals.`);
-  return { text: `${out.join('\n')}\n`, verdicts, unique: uniq, reading };
+  out.push(`Every P0 or P1 finding citing a line that exists at head went to one refuter call with its mechanism and evidence (a Claude refuter for every seat, so a Claude seat's findings are refuted same-vendor); one citing no such line is rejected unrefuted, as Phase 4's anchor check does. A known bug is found by a finding in the same file within ${LINE_SLACK} lines of it that the refuter confirmed and called the same bug. Any other finding it confirmed is a false positive; a run whose refuter left a finding unanswered, asked twice, is not finished. Intervals are 95% Wilson intervals.`);
+  return { text: `${out.join('\n')}\n`, verdicts, unique: uniq, reading, models };
 }
 
 // ---- running -------------------------------------------------------------------------------------
@@ -451,11 +549,15 @@ export function runFinderEval(o, log = () => {}) {
   const { agents, missing } = buildAgents({ home: process.env.HOME || homedir(), wt: repo });
   const gone = missing.filter((m) => need.some((n) => m.startsWith(`${n} `)));
   if (gone.length) throw new Error(`refusing to start: review agent missing: ${gone.join('; ')}`);
+  const simplicity = need.includes(SIMPLICITY) ? simplicityAgent() : null;
+  if (simplicity) agents[SIMPLICITY] = simplicity.entry;
   const agentsFile = join(out, 'agents.json');
   // Each entry without its agent file's own model, so the seat runs on the --model it is given.
-  writeFileSync(agentsFile, `${JSON.stringify(Object.fromEntries(need.map((n) => { const { model, ...a } = agents[n]; return [n, a]; })), null, 2)}\n`);
-  // Every endpoint seat's provider entry and key, before any run.
-  const seats = o.seats.map((s) => {
+  writeFileSync(agentsFile,`${JSON.stringify(Object.fromEntries(need.map((n) => { const { model, ...a } = agents[n]; return [n, a]; })), null, 2)}\n`);
+  // Each seat's instructions by version, and every endpoint seat's provider entry and key, before any run.
+  const seats = o.seats.map((seat) => {
+    if (seat.kind === 'codex') return seat;
+    const s = { ...seat, version: seatVersion(seat.seat, agents) };
     if (s.kind !== 'endpoint') return s;
     const { provider, model } = splitModel(s.model);
     const path = o.providers ? resolve(o.providers) : providersPath();
@@ -494,7 +596,7 @@ export function runFinderEval(o, log = () => {}) {
         if (before && results[before.label][pr.id].status !== 'ok') { results[s.label][pr.id] = { status: 'not run', why: `the other half of its pair, ${before.label}, did not finish` }; continue; }
         const dir = join(out, 'work', pr.id, s.label.replace(/[^A-Za-z0-9._-]/g, '-'));
         mkdirSync(dir, { recursive: true });
-        const prompt = seatPrompt({ pr, files, bar, parts, tracing, codex: s.kind === 'codex', asks: ev.asks, learned: ev.learned, instructions, shorter: Boolean(s.shorterOf) });
+        const prompt = seatPrompt({ pr, files, bar, parts, tracing, seat: s.seat, asks: ev.asks, learned: ev.learned, instructions, shorter: s.shorter });
         let r;
         if (s.kind === 'codex') { log(`run ${pr.id} (${s.label})`); r = codexCall({ prompt, pr, wt, timeout: o.timeout, dir }); }
         // Only a metered (claude) seat is budgeted: an endpoint run spends nothing, so a spent budget never stops it.
@@ -507,28 +609,28 @@ export function runFinderEval(o, log = () => {}) {
         if (r.status !== 'ok') { results[s.label][pr.id] = r; continue; }
         const findings = parseFindings(r.reply ?? '', wt)?.findings.map((f) => ({ ...f, severity: f.severity?.trim().toUpperCase() ?? null })) ?? null;
         if (!findings) { results[s.label][pr.id] = { status: 'failed', why: 'answered with neither FINDING blocks nor NO FINDINGS', at: r.at, ran: r.ran }; continue; }
-        const m = matchFindings(findings, pr.known);
+        const severe = findings.filter((f) => SEVERE.includes(f.severity));
         // Phase 4's anchor check: a finding citing no line at head reaches no refuter.
-        for (const f of m.extra) if (!anchored(wt, f)) f.verdict = 'REJECTED';
-        const toRefute = m.extra.filter((f) => !f.verdict);
-        // A refuter that did not finish, or that twice gave a finding no verdict, leaves the run unfinished.
-        let stop = null, refuterCost = 0;
+        for (const f of severe) { f.beside = pr.known.filter((k) => near(f, k)); if (!anchored(wt, f)) f.verdict = 'REJECTED'; }
+        // A refuter that did not finish, or that twice left a finding unanswered, leaves the run unfinished.
+        let stop = null, refuterCost = 0, refuterRan = null;
         for (const name of ['refute', 'refute-again']) {
-          const open = toRefute.filter((f) => !f.verdict);
+          const open = severe.filter((f) => !settled(f));
           if (!open.length || stop) break;
           if (!fits()) { stop = { status: 'not run', why: `the $${total} whole-run budget cannot fit it ($${spent.toFixed(2)} spent)` }; break; }
           log(`${name} ${pr.id} (${s.label}): ${open.length} finding(s)`);
           const ref = claudeCall({ prompt: refutePrompt(open), agent: REFUTER, model: o.refuterModel, effort: DEFAULT_EFFORT, agentsFile, settingsFile, budget, timeout: o.timeout, cwd: wt, dir, name });
           charge(ref);
           refuterCost += ref.cost;
+          refuterRan = ref.ran;
           if (ref.status !== 'ok') { stop = ref; break; }
-          const v = parseVerdicts(ref.reply, open.length);
-          open.forEach((f, i) => { f.verdict = v[i]; });
+          readRefuter(ref.reply, open);
         }
-        const silent = toRefute.filter((f) => !f.verdict).length;
-        if (!stop && silent) stop = { status: 'failed', why: `it gave ${silent} finding(s) no verdict, asked twice` };
+        const silent = severe.filter((f) => !settled(f)).length;
+        if (!stop && silent) stop = { status: 'failed', why: `it left ${silent} finding(s) unanswered, asked twice` };
         if (stop) { results[s.label][pr.id] = { ...stop, why: `its refutation: ${stop.why}`, at: r.at, ran: r.ran }; continue; }
-        results[s.label][pr.id] = { status: 'ok', at: r.at, ran: r.ran, findings, hits: m.hits, extra: m.extra, read: filesRead(r.reply, wt), cost: r.cost, cacheWrites: r.cacheWrites ?? null, refuterCost };
+        const m = matchFindings(severe, pr.known);
+        results[s.label][pr.id] = { status: 'ok', at: r.at, ran: r.ran, refuterRan, findings, hits: m.hits, extra: m.extra, read: filesRead(r.reply, wt), cost: r.cost, cacheWrites: r.cacheWrites ?? null, refuterCost };
       }
     } finally {
       git(repo, 'worktree', 'remove', '--force', wt);
@@ -536,9 +638,9 @@ export function runFinderEval(o, log = () => {}) {
       git(repo, 'worktree', 'prune');
     }
   }
-  const run = { evalFile: o.eval, seed, rule: ev.rule, seats, picked, results, budget: o.budget, total: o.total, spent };
+  const run = { evalFile: o.eval, seed, rule: ev.rule, compare: o.compare ?? null, seats, picked, results, budget: o.budget, total: o.total, spent };
   const report = renderReport(run);
-  writeFileSync(join(out, 'results.json'), `${JSON.stringify({ ...run, seats: seats.map(({ endpoint, ...s }) => s), verdicts: report.verdicts, unique: report.unique, ...(report.reading.length ? { reading: report.reading } : {}) }, null, 2)}\n`);
+  writeFileSync(join(out, 'results.json'), `${JSON.stringify({ ...run, seats: seats.map(({ endpoint, ...s }) => s), verdicts: report.verdicts, unique: report.unique, ...(report.reading.length ? { reading: report.reading } : {}), ...(report.models.length ? { models: report.models } : {}) }, null, 2)}\n`);
   const path = join(out, 'report.md');
   writeFileSync(path, report.text);
   return { ...report, path, picked, seed };

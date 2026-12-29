@@ -212,6 +212,12 @@ it needs the whole branch. A round or finding whose records do not match exactly
 nothing outside the spans does not show the shorter range is safe. It is read-only, and live reviews
 pick their range as before.
 
+**Which second review repairs went back to the file the one before was sent for** is
+`node ~/.claude/desk/bin/shared-cause-replay.mjs [--days <n>]` (21 by default): the past repairs whose
+brief asks, under §3b "Shared cause in a second repair", for the cause the two share, those with missing
+records, how often the next review found another P0 or P1 in that file, and what the repairs cost. It is
+read-only and applies the brief's own rule.
+
 **What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
 `--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
 caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`. It also counts the
@@ -268,6 +274,24 @@ ticket's finders on the row's `finder=` instead, named by the queue's `finder_fa
 `runs.jsonl` line, and the ticket is left out of the lever's evidence. A ticket pinned while the lever
 had two arms (on, with no model) reads as `sonnet`, which its on arm meant then.
 
+The same lever's `sonnet-light` value moves the simplicity and tests reviewers alone, to Sonnet
+(`light-reviewers.mjs`). It is drawn only where the levers row names it
+(`trial:finder-model=sonnet-light`), never by a bare `trial:finder-model` and never by hand, and it is
+refused, with why on the ticket's assign event and on the Levers page, until each of these holds:
+
+- a reviewer's replay on Opus and Sonnet passed, recorded with `levers.mjs replay <repo> <results.json>`
+  (`evals/finders/README.md`);
+- Ben approved it after that, with `levers.mjs approve <repo> finder-model sonnet-light`;
+- no other trial that changes how a review runs is live in the repo (`codex`, `review-reuse`,
+  `rereview-seats`).
+
+Each review round then checks again (`desk-env light-seats`): a reviewer moves only while its
+instructions, its effort and the round's refuter are the ones it was replayed with. The replay's refuter
+is Claude, so a round whose findings Codex refutes moves neither reviewer. One round in five runs each on
+both models. A P0 or P1 only the Opus run confirms blocks the PR as any finding does, the pass reverts
+the lever, and every later round, of tickets already on it too, runs on the usual models until Ben
+approves again.
+
 The `worker-model` lever trials the worker's own model the same way: a ticket drawn on for it runs
 every start on its model (`sonnet`) in place of the standard and high models, its Stage 7 text model
 and finder model left as the row sets them. A model the CLI cannot start on fails the preflight's
@@ -311,10 +335,14 @@ gives each merged PR once at the head that merged. It reads this repo's records 
 prompt, login or account. An attempt's `held` list says why it may not count as verified work: no init event
 (`model_unverified`), a result that came after a later start (`stale_result`), a cost or result not
 recorded. The ticket's cost is unknown while any part of it is. Terminal only: it holds ledger figures.
-`node ~/.claude/desk/bin/model-router-observe.mjs`, run on its own and never by a pass, reads those
+`node ~/.claude/desk/bin/model-router-observe.mjs` reads those
 lines and records the model router's assessment and both recommendations beside each fresh local build,
 once `model-router.json` has an `observe` block naming its activation and retention. Every other
 start gets a skip, and so does every start while it is off, before its activation or past its window.
+While it is on, the supervisor runs it for the repo once passes have ended (`model-router-observer-run.mjs`):
+detached, one run at a time, each batch's part stopped after 10 minutes, and waited for by nothing.
+`<repo state>/model-router-observer.json` keeps when a run last began and ended and the last error. Routing
+in the desk app says so, with that error, where it has recorded nothing for a day while workers started.
 Each run also reads the passes recorded since the last, those that started nothing included, and records
 a route for every activity from intake to recovery (`desk/bin/model-router-activity.mjs`): software where
 it needs no model, else the first route `model-router.json`'s `router.activities` approves for it that
@@ -377,6 +405,23 @@ usage figure, refusal and attempt goes to the trial's own `paid/ledger.jsonl`, a
 keeps its reservation. The worker and scorer run only inside containment adapters that pass
 denied-operation probes. None of desk's own adapters passes them yet, so on this computer a paid run
 is refused as `containment_unverified`.
+`desk/bin/model-router-pilot.mjs` is the gate of a live pilot, and is off: desk has nothing that starts one.
+A pilot is one frozen plan (one repo, one activity, one route, its matched tickets and commits, a spend limit
+and its thresholds) and an approval of it signed by a person whose public key is on this computer; the
+formats are at the top of the file. `simulate <TICKET> --activity <activity>` prints the one route that
+fits, with why each other one does not, or a typed refusal, and writes nothing. `replay` settles the attempts
+the pilot owns. An expired or revoked approval, a ticket that left its commit, or an attempt on another
+model or over its limit stops every new start until a person signs a new approval. Too many failures end the
+plan: only a new plan, approved in its turn, starts again. An attempt already running on the approved
+model finishes, an unknown cost keeps its whole reservation, and all of its work stays held. A ticket with
+`pilot` set in the queue is parked by the pass with the gate's answer, never started on another route.
+`report [--json]` sets the pilot beside its matched controls and changes nothing: accepted heads per worker
+hour and per pound with every run and retry counted, rework, escaped defects, p95 lead time, utilisation and how
+much of the evidence is there. Costs and times come from each ticket's worker logs. How each ticket went comes
+from `outcomes.jsonl` in the pilot's folder, which nothing in desk writes yet. A safety stop (a revoked
+approval included), a pilot ticket that failed its gate, a missed threshold, too small a sample, a reservation
+not settled or anything not known makes the verdict `blocked`, with the way back from each. Its best verdict
+is `ready_for_decision`: widening a pilot is a person's decision.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is

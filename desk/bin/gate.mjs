@@ -90,6 +90,7 @@
 //   failureMessage(repo, jobId) -> the first of them; undefined when they cannot be read
 //   approvalFiles(line)      an error line asking for an approval for protected files -> { files, more }, or null
 //   staleVerdict(line)       an error line saying the review verdict is missing, stale or in a form it cannot read
+//   uncleanVerdict(line)     an error line saying the review verdict there is not clean, counting nothing countedIn reads
 //   countedIn(line)          the findings and gaps an error line counts as open -> { findings, gaps, p0?, p1?, p2? }, or null
 //   reviewFrom(line)         the account an error line says a review is missing from, or null
 //   skippedOnly(checks)      every check finished, at least one was skipped, and the rest passed
@@ -131,9 +132,10 @@
 //     canvases directory it adds or changes outside the folders §0 Default branch tracks: each printed,
 //     with the fix for each folder on stderr, and exit 3; none (or the row `none`) exit 0, naming on
 //     stderr each legacy folder (one the default branch still tracks) the diff changes
-//   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
+//   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>] [--any-base]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
-//     that leave its merge to a person, read as `pr` reads them; none on a PR into any other base
+//     that leave its merge to a person, read as `pr` reads them; none on a PR into any base but §0 Default
+//     branch without --any-base, for a PR no ticket owns, whose holds apply on every base
 //   node gate.mjs holds <file-with-paths>          print each matching hold as `<glob>\t<why>\t<n files>`
 //     (with no diff to read, a `#<key>` hold on a listed file holds)
 //   node gate.mjs hold-kind [<item>…]             print `<kind>\t<item>` (holdKind) for each item given,
@@ -1154,7 +1156,7 @@ function prChangesAt({ cache, repo, n, pr }) {
   return { changes, files: prFilesAt({ cache: c, repo, n, head, read: () => changedFiles(changes) }) };
 }
 // §4 Known flaky checks, refused whole when any item does not parse: unset or `none` waives nothing.
-function loadFlaky(E) {
+export function loadFlaky(E) {
   const { flaky, errors } = parseFlaky(E.configValues('flaky-checks'));
   if (errors.length) throw new Error(`config §4 Known flaky checks does not parse: ${errors.join(', ')} (want \`<check>: <glob> [<glob>…]\` or \`<check>: <test file> > <test name>\`, one span per item, or \`none\`). Run /desk-setup`);
   return flaky;
@@ -1175,10 +1177,10 @@ export const failureNotes = (notes) => (Array.isArray(notes) ? notes : []).filte
 export function failureLines(notes) {
   return failureNotes(notes).map((x) => x.message);
 }
-// A job's annotations as GitHub gives them, or undefined when they could not be read.
-export function jobAnnotations(repo, jobId) {
+// A job's annotations as GitHub gives them, or undefined when they could not be read. run(args): gh's output.
+export function jobAnnotations(repo, jobId, run = gh) {
   if (!jobId) return [];
-  try { return JSON.parse(gh(['api', `repos/${repo}/check-runs/${jobId}/annotations?per_page=100`])); }
+  try { return JSON.parse(run(['api', `repos/${repo}/check-runs/${jobId}/annotations?per_page=100`])); }
   catch { return undefined; }
 }
 // failureLines for a job, or undefined when its annotations could not be read.
@@ -1236,6 +1238,9 @@ export const staleVerdict = (line) => {
     && /\bno\b[^.]*\bverdict\b|\bnot (?:at )?the head\b|\bstale\b|\bold(?:-|\s+)format\b|\bolder (?:head|commit)\b|\boutdated\b|\blegacy\b|\b(?:cannot|could not|can't|does not|doesn't) (?:be )?(?:parse|read)|\bunparse|\bunrecogni[sz]/i.test(s);
   return verdict || /\bno (?:[\w.-]+ ){0,2}review (?:from \S+ )?(?:at|for|on) |\breview\b[^.]*\bnot (?:at |for )?the head\b/i.test(s);
 };
+// An error line saying the review verdict at the head is there and not clean, in no count countedIn reads
+// (`The desk-review verdict at <sha> is not clean: p2=1.`). Never one asking an approval.
+export const uncleanVerdict = (line) => /\b(?:verdict|review)\b.*\bnot clean\b/i.test(String(line ?? '')) && !/approv/i.test(line);
 // What an error line counts as left open by the review at the head (`1 outstanding finding(s) at <sha>
 // (P0=0 P1=0 P2=1).`, `2 open requirement gap(s)`): { findings, gaps, p0?, p1?, p2? }, the severities where
 // it gives them. null where it counts none, or asks an approval, which is a person's whatever it counts.
@@ -1461,7 +1466,7 @@ export const SUBCOMMANDS = {
     },
     async held(rest) {
       const n = rest[0];
-      if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
+      if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>] [--any-base]');
       const { E, holds } = await loadConfigLists();
       const repo = optOf(rest, '--repo') ?? E.ghRepo();
       // From the reads of the pass that started it (pass/pr-changes.mjs keptByPass), which asks again every pass while
@@ -1471,7 +1476,7 @@ export const SUBCOMMANDS = {
       const pr = await prView(repo, n, 'headRefOid,baseRefName', { kept });
       const defaultBranch = defaultOf(E);
       let held = [];
-      if (pr.baseRefName === defaultBranch && holds.length) {
+      if ((pr.baseRefName === defaultBranch || rest.includes('--any-base')) && holds.length) {
         const owned = await prHolds({ repo, n, pr, holds, defaultBranch, cache: optOf(rest, '--files-cache'), merger: optOf(rest, '--merger') });
         // Unread files are no read: the pass tries this head again rather than record it holding nothing.
         if (owned.files == null) throw new Error(`PR #${n}'s files could not be read`);

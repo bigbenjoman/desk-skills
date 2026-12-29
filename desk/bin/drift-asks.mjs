@@ -32,6 +32,7 @@ import {
 } from './decisions.mjs';
 import { ghCall } from './desk-ci.mjs';
 import * as E from './desk-env.mjs';
+import { READS_AS_NO } from './narrowed-rows.mjs';
 import {
   existsSync,
   readFileSync,
@@ -180,7 +181,7 @@ export function considered(m, { root = null, devDirs = [], upToDate = () => null
   if (r.id.startsWith('standing-')) return null;
   if (r.whenMissing) return r.whenMissing;
   if (r.kind === 'perm') return r.type === 'perm' && r.example === 'yes'
-    ? { value: 'no', why: 'a §3 row the config lacks already reads as no, so this widens nothing workers may do; set it to yes to grant it' } : null;
+    ? { value: 'no', why: `${READS_AS_NO}, so this widens nothing workers may do; set it to yes to grant it` } : null;
   // A row with a machine-profile fallback reads the profile while it is absent, not its default: absent
   // is its right state, so it is neither set nor asked.
   if (r.machine || (r.behaviour && E.machineBehaviour(r.id).value !== r.default)) return { leave: true };

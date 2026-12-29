@@ -121,6 +121,8 @@
 // gets a line in the standing batch's log too.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
+// After every batch, a tick starts the model router's shadow observer for the repo, detached, where it is on and a
+// pass has ended since its last run (model-router-observer-run.mjs).
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs) and each repo's
 // unblock map (unblock-refresh.mjs), and the first of a UTC day records each subscription's quota use (quota-snapshot.mjs).
 // The first of a local day on this computer builds the Models screen's routes (models-routes.mjs),
@@ -189,6 +191,7 @@ import {
 import { checkCond } from './clears-when.mjs';
 import { checkDue, deferCheck, nextCheck, readCheck, writeCheck } from './capacity-check.mjs';
 import { goRetryAt } from './go-usage.mjs';
+import { covers, readApprovals } from './housekeeping.mjs';
 import { decisionsPath } from './next-activity.mjs';
 import { appendMetrics, killedLine, lastJsonLine } from './pass-metrics.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -230,6 +233,7 @@ import { recover } from './run-claims.mjs';
 import { recordCalls, recordDebits } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
+import { startObserver } from './model-router-observer-run.mjs';
 import { archiveDue, routesDue } from './models-owner.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
 import { asker } from './subcommands.mjs';
@@ -583,19 +587,25 @@ function toMerge(q) {
 const lightWaiting = (state) => {
   try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
 };
-const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
-  || !sweptByTickets(standing ? null : 'named', q) ? []
-  : q.ticketless_prs.filter((p) => p?.pr != null && prOpen(p.pr)).map((p) => `#${p.pr}`));
-// Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
-// with a desk PR no ticket owns to merge, or §4 Dependabot merge or the untended rule admitting a bump, since only the
+// Short of §3's own grant, only desk's housekeeping PRs the person approved at the head recorded and into this base (housekeeping.mjs).
+const ticketlessToMerge = (q, standing = !E.batchName()) => {
+  const { by } = E.mergeGrant(q);
+  if (!by || !Array.isArray(q.ticketless_prs) || !sweptByTickets(standing ? null : 'named', q)) return [];
+  let approved = {};
+  if (by !== 'config') try { approved = readApprovals(E.repoStateOf(E.stateDir())); } catch { return []; }
+  return q.ticketless_prs.filter((p) => p?.pr != null && (by === 'config' || covers(approved, p.pr, p.head, q.base ?? E.defaultBranch()).ok) && prOpen(p.pr)).map((p) => `#${p.pr}`);
+};
+// Whether the standing batch wants the driver whatever its tickets: handed over, with a desk PR no ticket
+// owns to merge (ticketlessToMerge), or, under §3's own grant, §4 Dependabot merge or the untended rule admitting a bump, since only the
 // standing batch's loop lists Dependabot PRs (merge-driver.sh dependabot_prs). Read every tick, as an
 // idle batch runs no pass: after a reboot nothing else would start the driver for them.
 function standingWantsDriver(batches) {
   const b = batches.find((x) => !x.name);
   let q;
   try { q = b && readQueue(b.queue); } catch { return false; }
-  if (!q || q.supervised !== true || E.mergeGrant(q).by !== 'config') return false;
+  if (!q || q.supervised !== true) return false;
   if (ticketlessToMerge(q, true).length) return true;
+  if (E.mergeGrant(q).by !== 'config') return false;
   try { return admits(E.configValue('dependabot-merge'), 'patch') || untendedMode((id) => E.configValue(id)) === 'on'; } catch { return false; }
 }
 
@@ -1073,6 +1083,14 @@ function startDriver(batches, { since, asked = false }) {
   }
 }
 
+// The model router's shadow observer, started detached once passes have ended (model-router-observer-run.mjs
+// startObserver): the round waits for none of it. Off, it starts nothing.
+function observeRouter(batches) {
+  try { startObserver(batches, { ended: killedThisRound.size > 0 }); } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} router observer: it could not be started, and a later tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
+}
+
 // <repo state>/supervisor.rounds.jsonl: one line per round, { at, pinned, woken, exits, offers, steps, first_pass_ms,
 // total_ms }, `pinned` the one batch a pinned tick runs, `woken` and `exits` the worker exits that woke it, `offers`
 // the tickets whose lock offer, unblocking or recorded fix try woke it (no worker exited for those), `steps` the wall milliseconds of each step run before the batch passes, in the order run,
@@ -1164,6 +1182,7 @@ function intervalRound(named, asks = null, exited = null, offered = []) {
     try { logTo(batches[0].state)([`== ${stamp()} unblock pass: the step failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
   startDriver(batches, { since: start, asked });
+  observeRouter(batches);
   leversRefresh(batches[0].state);
   mapRefresh(batches[0].state);
   // After the passes and the maps, which leave the evidence it reads: before them, the first round after the
@@ -1409,8 +1428,8 @@ const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.
 const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
 // The roadmap page's per-ticket measures (§4 Roadmap page), after the levers view they are read from.
 const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
-// Which scored models the subscriptions offer, for the desk app's Models screen, and what Artificial Analysis's free feed
-// lists, once a local day per computer.
+// Which scored models the subscriptions offer, for the desk app's Models screen, what Artificial Analysis's free feed
+// lists and Arena's coding scores, once a local day per computer.
 const modelsRoutes = (standing) => { if (routesDue()) dailyRun(standing, 'models routes', 'models-routes.mjs', 5 * 60 * 1000); };
 // The coding scores Common Crawl's archive holds, for the same screen: a look a week after the last one completed, on
 // this computer, whose slow index can take a few minutes.

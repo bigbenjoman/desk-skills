@@ -1,7 +1,7 @@
 // suite: needs-you, part 1 (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
 // budget: 135 DS-1858 (110 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
-// covers: desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs desk/bin/needs-you-moving.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
+// covers-file: tests/needs_you.covers
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake
 // that logs each call and then runs the real one. Nothing touches your real ~/.claude or state.
@@ -1212,6 +1212,43 @@ const u51 = N.record({ word: 'iota', ticket: 'E-1', action: 'done' });
 t('DS-378 done on a held draft once undrafted says it is released, and records it',
   `${u51.ok} ${u51.line} ${queueOf('iota').tickets['E-1'].pr_status.isDraft}`, 'true iota E-1: GitHub shows PR #51 out of draft, so it is released; the next pass takes it on from there. false');
 t('DS-378 it is no longer held', N.collect({ word: 'iota' }).items.find((i) => i.t.key === 'E-1')?.kind ?? 'none', 'pr');
+
+// ---- DS-2019: a PR put back to draft and held until another PR merges (draft-hold.mjs)
+const at2019 = '2026-11-18T10:00:00.000Z';
+const held2019 = (n, seen, more = {}) => ({ ...landed(n), undraft: { call: 'held', why: 'it was put back to draft by ben', action: `undraft #${n} to release it`, sha: 'a', pr: n, ...more },
+  ...(seen === null ? {} : { draft_hold: { pr: n, repo: 'acme/web', n: 9, reason: 'web ships first', at: at2019, ...(seen ? { seen: { for: at2019, unread: null, ...seen } } : {}) } }) });
+put('hold2019', { port: 4304, beat: 1, supervised: true, tickets: {
+  'H-1': held2019(71),
+  'H-2': held2019(72, { state: null, unread: 'HTTP 502' }),
+  'H-3': held2019(73, { state: 'MERGED' }),
+  'H-4': held2019(74, { state: 'CLOSED' }),
+  'H-5': held2019(75, null, { first: 'acme/web#9' }),
+  'H-6': held2019(76, null),
+  'H-7': { ...held2019(77, { state: 'OPEN' }), stuck: { why: 'still in conflict', pr: 77 } },
+  'H-8': (({ draft_hold: h, ...t8 }) => ({ ...t8, draft_hold: { ...h, past: at2019 } }))(held2019(78, { state: 'OPEN' })),
+} });
+const items2019 = N.collect({ word: 'hold2019' }).items, item2019 = (k) => items2019.find((i) => i.t.key === k);
+t('DS-2019 AC1 AC5 one held on an open or unread PR is off the list; one whose hold is over, or with none, is on it', items2019.map((i) => i.t.key).sort().join(), 'H-3,H-4,H-5,H-6,H-8');
+t('DS-2019 AC7 one put back to draft again since its hold reads as the person\'s, with no hold', item2019('H-8')?.need.startsWith('you put PR #78 back to draft, so nothing undrafts or merges it: undraft it'), true);
+const r2019 = loadRepos().find((x) => x.slug === 'acme__hold2019'), page2019 = (k) => ticketScreen(r2019, k).replace(/\n▌ /g, ' ').replace(/\s+/g, ' ');
+t('DS-2019 AC1 desk-q shows it waiting on that PR', r2019.prs.concat(r2019.rows).filter((x) => ['H-1', 'H-2', 'H-7'].includes(x.t.key)).map((x) => `${x.t.key}:${x.k}`).sort().join(), 'H-1:waiting,H-2:waiting,H-7:waiting');
+t('DS-2019 AC1 its ticket page names the PR and the reason', page2019('H-1').includes('you held its PR #71 in draft until acme/web#9 merges. Your reason: web ships first.'), true);
+t('DS-2019 AC5 one whose PR cannot be read says why', page2019('H-2').includes('until acme/web#9 merges, which could not be read (HTTP 502)'), true);
+t('DS-2019 AC3 merged where desk may not undraft it, the item says the hold is over', item2019('H-3')?.need, 'your hold on PR #73 until acme/web#9 merged is over: acme/web#9 merged, and config §3 standing-undraft is not yes, so desk leaves the undraft to you: undraft it to release it (gh pr ready 73 --repo acme/hold2019)');
+t('DS-2019 AC4 closed without merging, the item says so', item2019('H-4')?.need, 'your hold on PR #74 until acme/web#9 merged is over: acme/web#9 closed without merging, so nothing else releases it: undraft it to release it (gh pr ready 74 --repo acme/hold2019)');
+t('DS-2019 AC6 a body naming a PR to merge first recommends that hold, with its command', `${item2019('H-5')?.actions.map(([a]) => a).join()} ${item2019('H-5')?.need.includes('queue.mjs hold H-5 --until "acme/web#9 merged" --reason "its body says not to merge it before then"')}`, 'hold,undraft,done,not-now true');
+t('DS-2019 AC7 one with no such hold reads as before', `${item2019('H-6')?.actions.map(([a]) => a).join()} ${item2019('H-6')?.need}`, 'undraft,done,not-now you put PR #76 back to draft, so nothing undrafts or merges it: undraft it to release it (gh pr ready 76 --repo acme/hold2019)');
+t('DS-2019 hold is no action where the body names no PR', N.record({ word: 'hold2019', ticket: 'H-6', action: 'hold' }).ok, false);
+{
+  // The ask to merge a PR a later push put under a merge hold (new-holds.mjs), and one about no merge.
+  const { addAsk, removeAsk } = await import('../desk/bin/asks.mjs');
+  const dir = r2019.stateDir, hold = 'merge hold: deploys — `infra/**`';
+  const ids = Object.fromEntries([['waits', 'H-1', { hold }], ['over', 'H-3', { hold }], ['none', 'H-6', { hold }], ['other', 'H-1', {}]].map(([k, on, more]) => [k, addAsk(dir, `Step ${k} on ${on}`, Date.now(), { on, ...more }).id]));
+  const asked = (l) => Object.keys(ids).filter((k) => l.some((i) => i.t.key === `ask:${ids[k]}`)).join();
+  t('DS-2019 AC1 an ask to merge a draft held until another PR merges is off the list and its count while that waits',
+    [N.collect({ word: 'hold2019' }).items, N.needsCount(loadRepos().find((x) => x.slug === 'acme__hold2019')).items].map(asked).join(' | '), 'over,none,other | over,none,other');
+  for (const id of Object.values(ids)) removeAsk(dir, id);
+}
 
 // ---- DS-347 AC3: a green PR the merge driver has held on two loops for an unresolved thread, with no
 // fix try left (DS-419), is the person's, naming the thread; a green PR it merges is not, and nor is
@@ -3049,6 +3086,57 @@ if (PART === 1) {
   t('DS-1603 AC2 a batch whose passes have stopped leaves no fault listed', `${running} ${faults('rv').length}`, '1 0');
   rmSync(dirname(bq), { recursive: true, force: true });
   rmSync(bs, { recursive: true, force: true });
+}
+
+// ---- DS-2013: PRs a platform outage holds while §3 lets desk re-run nothing are one item, naming the row
+if (PART === 1) {
+  const NR = await import('../desk/bin/narrowed-rows.mjs');
+  const HEAD = '2013'.repeat(10), slug = 'acme__out2013', state = join(env.HOME, '.desk-autopilot', slug);
+  const fail = (name, runId) => ({ name, status: 'completed', conclusion: 'failure', runId });
+  const pr = (n, checks, more = {}, ps = {}) => ({ state: 'done', lane: 'A', result: { pr: n }, ...more, pr_status: { pr: n, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'BLOCKED', base: 'main', head: HEAD, checks, ...ps } });
+  put('out2013', { port: 3812, beat: 1, supervised: true, rows: { 'ci-rerun': 'yes', 'standing-ci-rerun': 'no' }, triage: { 'O-1': { priority: 'Highest' } }, tickets: {
+    'O-1': pr(277, [fail('Deploy preview', '11')], {}, { red_since: minsAgo(600), red_why: 'red on "Deploy preview"' }),
+    'O-2': pr(279, [fail('Deploy preview', '12')]),
+    'O-3': pr(280, [fail('Deploy preview', '13')], { undraft: { call: 'checks', act: 'checks', why: 'its checks are not green: "Deploy preview" failure', action: 'fix or re-run the checks on #280', failing: [{ name: 'Deploy preview' }] } }, { isDraft: true }),
+    'O-4': pr(281, [fail('Deploy preview', '14'), fail('tests', '15')], { fix_tries: [{ kind: 'checks', try: 1, head: HEAD }, { kind: 'checks', try: 2, head: HEAD }] }),
+    'O-5': pr(282, [{ ...fail('Deploy preview', '16'), conclusion: 'cancelled' }], { undraft: { call: 'person', act: 'checks', held_by: 'ci-rerun', why: '"Deploy preview" was cancelled', action: 're-run the check on #282' } }, { isDraft: true }),
+  } });
+  const cfg = join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md');
+  const row = (was, now) => writeFileSync(cfg, readFileSync(cfg, 'utf8').replace(`\`standing-ci-rerun\` | standing-ci-rerun | \`ask\` | ${was} |`, `\`standing-ci-rerun\` | standing-ci-rerun | \`ask\` | ${now} |`));
+  const hold = (prs) => writeFileSync(join(state, 'outage-hold.json'), JSON.stringify({ 'Deploy preview': { line: 'x', text: 'x', prs, since: '2026-12-15T09:00:00.000Z', reruns: [], seen: prs.map((n) => ({ pr: n, head: HEAD, run: '1' })) } }));
+  hold([277, 279, 280, 281, 282]);
+  const items = () => N.collect({ word: 'out2013' }).items;
+  const held = () => items().filter((i) => i.kind === 'outage-hold');
+  t('DS-2013 AC6 the PRs held on it alone, one of them urgent and two drafts, one red on a cancelled run, are one item; one red on a check of its own too is its own', items().map((i) => i.t.key).sort().join(), 'O-4,outage-hold');
+  t('DS-2013 AC6 it names each PR and the row, and no line says the pass keeps re-running', `${['#277 (O-1)', '#279 (O-2)', '#280 (O-3)', '#282 (O-5)', 'since 2026-12-15', 'config §3 standing-ci-rerun is "no"'].every((x) => held()[0].need.includes(x))} ${items().some((i) => /keeps re-running|re-runs it/.test(i.need))}`, 'true false');
+  const batch = () => loadRepos(Date.now(), 'out2013').find((b) => b.q);
+  t('DS-2013 desk-q counts it once', N.needsCount(batch()).shown, 2);
+  const noted = N.record({ word: 'out2013', ticket: 'outage-hold', action: 'done' });
+  t('DS-2013 done records nothing and says what is read next', `${noted.ok} ${/the next pass reads §3 standing-ci-rerun/.test(noted.line)} ${held().length}`, 'true true 1');
+
+  // The row carries the old release's note: the ask to restore it, which the held PRs' item names.
+  row('`no`', `\`no\` (set by desk: ${NR.READS_AS_NO}, so this widens nothing workers may do)`);
+  const said = NR.askNarrowed({ slug, config: cfg, state });
+  const ask = items().find((i) => i.kind === 'ask');
+  t('DS-2013 the held PRs\' item names the question that settles its row', `${said.length} ${held()[0].need.includes(`${ask?.t.key} asks whether to restore it`)} ${held()[0].actions[0][1].startsWith(`answer ${ask?.t.key} with restore`)}`, '1 true true');
+  t('DS-2013 AC1 the question offers restore first, then keep, each saying what it does', `${ask.actions.map(([a]) => a).join()} ${/never applies by itself.*desk sets each row listed to yes/.test(ask.actions[0][1])} ${/not asked again/.test(ask.actions[1][2])}`, 'restore,keep,not-now true true');
+  const off = N.record({ word: 'out2013', ticket: ask.t.key, action: 'not-now' });
+  hold([277, 279]);
+  NR.askNarrowed({ slug, config: cfg, state });
+  t('DS-2013 put off, it stays off while the PRs it names change', `${off.ok} ${items().some((i) => i.kind === 'ask')}`, 'true false');
+  rmSync(join(state, 'not-now.jsonl'), { force: true });
+  const kept = readFileSync(cfg, 'utf8'), asWorker = process.env.DESK_AUTOPILOT_WORKER;
+  delete process.env.DESK_AUTOPILOT_WORKER; // a suite a worker runs still answers as the person here
+  const decided = N.record({ word: 'out2013', ticket: ask.t.key, action: 'restore', by: 'decider' });
+  t('DS-2013 the decider cannot restore it: nothing is written and it stays listed', `${decided.ok} ${/only the person/.test(decided.line)} ${readFileSync(cfg, 'utf8') === kept} ${items().some((i) => i.kind === 'ask')}`, 'false true true true');
+  const done = N.record({ word: 'out2013', ticket: ask.t.key, action: 'restore' });
+  t('DS-2013 AC2 restore on the list writes the row, and says so', `${done.ok} ${/§3 standing-ci-rerun is now yes, noted as your answer/.test(done.line)} ${/`standing-ci-rerun` [^\n]*`yes` \(set \d{4}-\d\d-\d\d by you on needs-you: restored, as ci-rerun is yes\)/.test(readFileSync(cfg, 'utf8'))}`, 'true true true');
+  t('DS-2013 with re-runs granted again neither item is left', items().some((i) => ['ask', 'outage-hold'].includes(i.kind)), false);
+  writeFileSync(cfg, kept);
+  NR.askNarrowed({ slug, config: cfg, state });
+  const no = N.record({ word: 'out2013', ticket: items().find((i) => i.kind === 'ask').t.key, action: 'keep' });
+  t('DS-2013 AC3 keep notes the row as the person\'s, and the held PRs stay one item with no question', `${no.ok} ${/kept at no, though ci-rerun is yes/.test(readFileSync(cfg, 'utf8'))} ${NR.askNarrowed({ slug, config: cfg, state }).length} ${items().filter((i) => i.kind === 'ask').length} ${held()[0].need.includes('ask:')}`, 'true true 0 0 false');
+  if (asWorker !== undefined) process.env.DESK_AUTOPILOT_WORKER = asWorker;
 }
 
 // ---- DS-396: an idle batch the loaded supervisor runs is not stopped; one with no agent is
@@ -7120,6 +7208,16 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1235 AC3 and the idle unblock push may choose it again', pickUnblock(a.items, 'acme__answered1235', Date.now())?.t.key, 'ticketless:3907');
 }
 
+// ---- desk's own housekeeping PRs are one item (test_needs_you_housekeeping.mjs checks it whole)
+{
+  const rec = { pr: 11, title: 'chore: desk scripts', branch: 'chore/desk-templates-2026-01-01', since: minsAgo(60), head: 'a'.repeat(40), checks: { state: 'green', why: [] } };
+  put('house2018', { port: 7611, beat: 1, supervised: true, deploysProd: 'no', rows: { 'standing-merge': 'tap' }, batch: { ticketless_prs: [rec] }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });
+  t('DS-2018 a housekeeping PR is in the housekeeping item, which offers one approval', N.collect({ word: 'house2018' }).items.filter((i) => /^(housekeeping|ticketless)$/.test(i.kind)).map((i) => `${i.kind} ${i.actions.map(([a]) => a).join()}`).join(' | '), 'housekeeping approve,not-now');
+  put('house2018', { port: 7611, beat: 1, supervised: true, deploysProd: 'yes', rows: { 'standing-merge': 'tap' }, batch: { ticketless_prs: [rec] }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });
+  t('DS-2018 and one a person merges by hand offers done', N.collect({ word: 'house2018' }).items.find((i) => i.kind === 'housekeeping')?.actions.map(([a]) => a).join(), 'done,not-now');
+  put('house2018', { port: 7611, beat: 1, batch: { ticketless_prs: null }, tickets: { 'H-1': { state: 'triaged', lane: 'A' } } });
+}
+
 // ---- #1311: a batch's finished cloud sessions are one item, naming each with its URL, until done
 {
   const cloud = (id, extra = {}) => ({ session: `session_${id}`, url: `https://claude.ai/code/session_${id}?from=cli`, started: minsAgo(300), ...extra });
@@ -7609,6 +7707,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'browser-signin': 'signing the shared browser profile in to GitHub',
     'upload-page': 'installing desk again after GitHub changed the upload page',
     'upload-fault': 'making the upload queue\'s folder writable, where the next pass does not clear it',
+    'outage-hold': 'setting the §3 row that lets desk re-run checks, or re-running one by hand',
     'dead-root': 'deciding what waits on a post-launch or put-off root',
     stalled: 'restarting the passes',
     'repo-stalled': 'clearing what stopped the batch',
@@ -7629,6 +7728,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'repair-wait': 'a repair slot freeing, which desk waits on',
     reviewer: 'fixing the review account',
     ticketless: 'merging or closing a PR desk did not open',
+    housekeeping: 'fixing the red check on a PR already approved, or merging one desk may not merge',
     routed: 'another person answering on the ticket',
     'cloud-archive': 'archiving a session in claude.ai/code',
     step: 'a Jira step another team owns',
@@ -7671,10 +7771,10 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   t('DS-1521 AC5 every item built says what to resolve, offers what settles it, and says what done checks', [...new Set(bad)].join('\n'), '');
   const BOTH = ['proposal', 'remind', 'repair-wait'];
   const BUILT = {
-    1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
+    1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'outage-hold', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
       'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-fault', 'upload-page', 'worktree'],
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
-      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr'],
+      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait', 'new-model', 'scores-due', 'stuck-pr', 'housekeeping'],
   };
   // login-trust, login-owner, codex-stop, triage-route and route-hold are built from their builders above, in either part.
   BUILT[PART].push('login-trust', 'login-owner', 'codex-stop', 'triage-route', 'route-hold');
@@ -7684,7 +7784,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   // Every kind the code returns, written out (`kind: 'x'`) or through a constant (`kind: NAME`, with
   // `const NAME = 'x'`): a constant the scan cannot resolve fails rather than being passed over. The
   // modules that build items of their own are read with it.
-  const code = ['needs-you', 'needs-you-logins', 'needs-you-models', 'needs-you-uploads', 'needs-you-waiting'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
+  const code = ['needs-you', 'needs-you-logins', 'needs-you-models', 'needs-you-outage', 'needs-you-ticketless', 'needs-you-uploads', 'needs-you-waiting'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
   const consts = new Map([...code.matchAll(/\bconst ([A-Z][A-Z\d_]*) = '([a-z-]+)'/g)].map((m) => [m[1], m[2]]));
   const named = [...code.matchAll(/\bkind: ([A-Z][A-Z\d_]*)\b/g)].map((m) => m[1]);
   t('DS-1521 AC5 every kind a constant names is read', named.filter((n) => !consts.has(n)).join(), '');

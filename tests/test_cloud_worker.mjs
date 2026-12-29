@@ -755,6 +755,8 @@ t('issue-1552 AC1 it says to push to the same branch and open no new PR', fm.inc
 const rm = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 2, of: 2, pr: 40, kind: 'review', head: 'cccc', verdict: 'P1=1', findings: [{ sev: 'P1', text: 'x leaks' }], gaps: ['AC2 unmet'] } });
 t('issue-1552 AC1 a review try lists its findings and gaps', rm.includes('- P1: x leaks') && rm.includes('- AC2 unmet') && rm.includes('`P1=1`'), true);
 t('issue-1923 AC1 a cloud review try is told to dispute a finding in a PR comment', rm.includes(CLOUD_DISPUTE_LINE) && CLOUD_DISPUTE_LINE.includes('in a PR comment posted before your last push') && CLOUD_DISPUTE_LINE.includes('AUTOPILOT_DISPUTE: {"finding"'), true);
+const gm = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'review', head: 'cccc', findings: [{ sev: 'P1', text: 'x leaks' }], gate_verdicts: [{ check: 'Review gate', login: 'bot', id: 'R', text: 'P1: x leaks\nDeferred: the retry cap', cut: true }] } });
+t('DS-2073 AC5 a cloud session is sent the whole body of the verdict a red review gate reads', ['> P1: x leaks', '> Deferred: the retry cap', 'gh pr view 40 --json reviews', 'each P0, P1 and P2 finding, each deferral and each gap'].every((x) => gm.includes(x)), true);
 const um = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 2, of: 2, pr: 40, kind: 'review', head: 'cccc', findings: [{ sev: 'P1', text: 'x leaks' }], upheld: [{ finding: 'P1: x leaks', reasoning: 'it does leak at a.ts:3', judge: 'codex' }] } });
 t('issue-1923 AC1 and the findings a judge upheld are quoted with its reasoning, not to be disputed again', um.includes('- P1: x leaks\n  > it does leak at a.ts:3') && um.includes('may not be disputed again'), true);
 t('issue-1923 a try with no findings says nothing of disputes', cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix }).includes('AUTOPILOT_DISPUTE'), false);
@@ -775,6 +777,7 @@ const onPr = (more = {}) => ({ key: 'A', location: 'cloud', result: { pr: 40 }, 
 t('issue-1552 AC1 a fix try on a cloud PR with a live session is sent to it', cloudFixRoute(onPr()), 'send');
 t('issue-1552 AC2 one whose session is recorded abandoned goes to a new session', cloudFixRoute(onPr({ cloud: { session: 'session_x', pr_at: 'x', abandoned_at: 'y' } })), 'new');
 t('issue-1552 AC2 one with no session recorded goes to a new session', cloudFixRoute(onPr({ cloud: { pr_at: 'x' } })), 'new');
+t('DS-2051 AC1 one whose ticket last ran on OpenCode Go is a local worker, as no cloud session runs there', cloudFixRoute(onPr({ cloud: { pr_at: 'x' }, login: { go: { label: '#3 Go Plus' } } })), null);
 t('issue-1552 AC2 with the effort lever on it is a local worker', cloudFixRoute(onPr(), { effort: true }), null);
 // issue-1743: a conflict try goes to its live session first, as a checks try does.
 const conflictFix = { try: 1, of: 2, pr: 40, kind: 'conflict', what: 'conflicts with main', base: 'main', files: ['src/a.mjs', 'src/b.mjs'], head: 'aaaa1111bbbb2222' };

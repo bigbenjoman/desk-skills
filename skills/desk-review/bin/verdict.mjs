@@ -50,6 +50,9 @@
 // left for the PR body or a follow-up ticket instead of blocking. P0 and P1 always block. On round 1
 // a P2 is carried only when it was split to a follow-up ticket already filed for it, which its
 // "follow_up" names: with no round 2 to run when nothing else needs a fix, it would block for good.
+// The one other round 1 that may carry is the first review after a recorded conflict repair on a PR that
+// had reviewed clean, where confirmed P2s are all it found. The command checks that in desk's own records
+// (desk/bin/conflict-carry.mjs), never in this file, and refuses the carry where they do not show it.
 //
 // A requirement gap the person accepted is not open: it leaves "gaps" and is listed in "accepted",
 // each with who accepted it, when, and the PR comment or review that records it:
@@ -127,6 +130,13 @@
 // { "kept": [the smaller panel's seats], "left_out": [the rest] }. It changes no count, no verdict and
 // nothing posted: --findings adds what a smaller panel would have missed (compare, below).
 //
+// "light" is what `desk-env light-seats` printed on a round of the finder-model lever's sonnet-light value:
+// { "seats": [the reviewers it moved, of LIGHT_ROLES], "both": true | false }. Each such seat names the
+// "model" it ran on. With "both", each reviewer is two seats, `<role>-opus` and `<role>-sonnet`, and one that
+// is missing or died is partial coverage. Both runs' findings count, a duplicate once, as any seat's do.
+// --findings adds each P0 and P1 the Opus run confirmed that its Sonnet run did not (lightRuns, below),
+// which ends the trial (desk/bin/levers-trips.mjs).
+//
 // The rules, each a false clean otherwise:
 //   - every count is computed here; a count the caller leaves out is refused, never read as zero;
 //   - a CONFIRMED or UNREFUTED finding is outstanding, and counts in its p field;
@@ -137,7 +147,7 @@
 //   - vendor=codex-cross only when codex read the diff cold on this run and every finding was
 //     refuted by the other vendor: codex's by Claude, Claude's by codex;
 //   - a carried finding is an outstanding P2 on round 2 or later, or on round 1 naming its follow-up
-//     ticket, never deferred, with a file:line;
+//     ticket or after a conflict repair with nothing else outstanding, never deferred, with a file:line;
 //     it counts in `carried`, not in p2, and an unrefuted one still counts in unrefuted;
 //   - an accepted gap names its criterion, who accepted it, when, and the PR comment or review that
 //     records it, once each: one without all four is refused, never counted out of gaps;
@@ -150,21 +160,27 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-// The endpoint providers (desk/bin/endpoint-subscriptions.mjs): this source tree's, else desk's installed
-// copy, else OpenCode Go alone where neither is here.
-const ENDPOINTS = await (async () => {
+// What desk/bin/<name> exports: this source tree's, else desk's installed copy, else nothing.
+async function deskModule(name) {
   const home = process.env.DESK_HOME || `${process.env.HOME}/.claude/desk`
-  const here = fileURLToPath(new URL('../../../desk/bin/endpoint-subscriptions.mjs', import.meta.url))
-  const file = [here, `${home}/bin/endpoint-subscriptions.mjs`].find((p) => existsSync(p))
-  try { if (file) return (await import(pathToFileURL(file).href)).ENDPOINTS } catch { /* the fallback below */ }
-  return [{ kind: 'opencode-go', label: 'OpenCode Go' }]
-})()
+  const here = fileURLToPath(new URL(`../../../desk/bin/${name}`, import.meta.url))
+  const file = [here, `${home}/bin/${name}`].find((p) => existsSync(p))
+  try { return file ? await import(pathToFileURL(file).href) : {} } catch { return {} }
+}
+// The endpoint providers, OpenCode Go alone where desk is not here.
+const ENDPOINTS = (await deskModule('endpoint-subscriptions.mjs')).ENDPOINTS ?? [{ kind: 'opencode-go', label: 'OpenCode Go' }]
 
 export const CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'
 // The round from which the finders read only the fix range and a P2 may be carried.
 const FIX_RANGE_ROUND = 2
-const TOP = ['sha', 'round', 'since', 'range', 'gaps', 'accepted', 'post_merge', 'settled', 'skipped_files', 'seats', 'findings', 'rests_on', 'targeted', 'codex', 'comparison']
+const TOP = ['sha', 'round', 'since', 'range', 'gaps', 'accepted', 'post_merge', 'settled', 'skipped_files', 'seats', 'findings', 'rests_on', 'targeted', 'codex', 'comparison', 'light']
 const COMPARISON = ['kept', 'left_out']
+const LIGHT = ['seats', 'both']
+// The reviewers the sonnet-light value moves, none where desk is not here to move one, and the reviewer a
+// seat is a run of: itself, but for one of a reviewer's two runs.
+const LIGHT_ROLES = Object.keys((await deskModule('light-seats.mjs')).LIGHT_SEATS ?? {})
+const LIGHT_RUN = new RegExp(`^(${LIGHT_ROLES.join('|')})-(opus|sonnet)$`)
+const reviewerOf = (role) => LIGHT_RUN.exec(role)?.[1] ?? role
 // The longest title a miss carries on the findings line, which a worker repeats.
 const MISS_TITLE_MAX = 160
 const TARGETED = ['from', 'range', 'files', 'users']
@@ -219,7 +235,7 @@ export function settlingEntry(entry, gap) {
 // a step only an operator or a person can take, whatever it checks.
 const POST_MERGE_NEEDS = ['production', 'staging', 'deployed', 'device', 'third-party', 'ops', 'person']
 const POST_MERGE_STEP_MAX = 300
-const SEAT = ['role', 'agent', 'vendor', 'status', 'reason', 'note', 'fallback', 'files_read', 'routed']
+const SEAT = ['role', 'agent', 'vendor', 'status', 'reason', 'note', 'fallback', 'files_read', 'routed', 'model']
 const SEAT_STATUSES = ['ran', 'died', 'shadow']
 // A shadow finding and another seat's in the same file this many lines apart or fewer are one finding,
 // as desk/bin/shadow-review.mjs LINE_NEAR matches a local review's against a cloud one's.
@@ -259,6 +275,21 @@ const NAMED_SEATS = ['correctness', 'security', 'api', 'tests', 'infra', 'fronte
 const SAVED_ROUND = Symbol('saved round')
 export const savedRound = (r) => (r && typeof r === 'object' ? { ...r, [SAVED_ROUND]: true } : r)
 
+// conflict-carry.mjs's answer on a round 1 that carries a P2 with no follow-up ticket: { from }, the clean
+// head the conflict repair started from, or { why }, why it is no such round. Marked in memory only, so
+// nothing the results file says can stand for it.
+const AFTER_CONFLICT = Symbol('after a conflict')
+export const afterConflict = (r, answer) => ({ ...r, [AFTER_CONFLICT]: answer })
+const needsConflictRecord = (r) => r?.round === 1 && Array.isArray(r.findings) && r.findings.some((f) => f?.carried === true && f.follow_up == null)
+// That answer for the checkout this runs in, from this source tree's desk/bin, else desk's installed copy.
+function conflictRecord(sha) {
+  const home = process.env.DESK_HOME || `${process.env.HOME}/.claude/desk`
+  const script = [fileURLToPath(new URL('../../../desk/bin/conflict-carry.mjs', import.meta.url)), `${home}/bin/conflict-carry.mjs`].find((p) => existsSync(p))
+  if (!script) return { why: "desk's conflict-carry.mjs is not installed" }
+  const p = spawnSync(process.execPath, [script, String(sha)], { encoding: 'utf8', timeout: 60_000 })
+  try { return JSON.parse(p.stdout) } catch { return { why: "desk's conflict record could not be read" } }
+}
+
 export class VerdictError extends Error {}
 const no = (m) => { throw new VerdictError(m) }
 
@@ -274,6 +305,15 @@ const count = (v, name) => {
 
 // The file and line a finding cites, line null where it names none, or null with no path.
 const cite = (w) => { const m = /^([^\s:]+)(?::(\d+))?/.exec(String(w ?? '')); return m ? { path: m[1], line: m[2] == null ? null : Number(m[2]) } : null }
+
+// The finding one stands as: the one it was merged into, or itself.
+const rootIn = (byId) => (f) => (f.result === 'DUPLICATE' ? byId.get(f.duplicate_of) : f)
+const sameLine = (a, b) => { const x = cite(a.where), y = cite(b.where); return x?.line != null && x.path === y?.path && x.line === y.line }
+// A missed finding as the findings line holds it, `by` saying who raised it and at what severity.
+function missOf(f, by) {
+  const title = String(f.title ?? '').replace(/\s+/g, ' ').trim().slice(0, MISS_TITLE_MAX)
+  return { ...(f.id != null ? { id: String(f.id) } : {}), ...by, ...(f.where ? { where: String(f.where) } : {}), ...(title ? { title } : {}) }
+}
 
 // What the smaller panel of a comparison round would have missed, or null on any other round. A miss is a
 // P0 or P1 the refuter confirmed that only left-out seats raised as one, a merged duplicate counting as
@@ -291,30 +331,63 @@ function compare(r, seats, byId) {
   const panel = [...c.kept, ...c.left_out]
   if (new Set(panel).size !== panel.length) no('comparison names a seat twice')
   for (const s of seats.values()) {
-    if (!panel.includes(s.role)) no(`seat ${s.role} is in neither comparison.kept nor comparison.left_out: run desk-env seats with every routed seat in --panel`)
+    if (!panel.includes(reviewerOf(s.role))) no(`seat ${s.role} is in neither comparison.kept nor comparison.left_out: run desk-env seats with every routed seat in --panel`)
     if (s.status === 'shadow') no(`seat ${s.role} ran in shadow, and a comparison round runs every seat`)
   }
   const findings = r.findings.filter((f) => f.severity !== 'PREMISE')
-  const root = (f) => (f.result === 'DUPLICATE' ? byId.get(f.duplicate_of) : f)
+  const root = rootIn(byId)
   const confirmed = (f) => root(f).result === 'CONFIRMED'
+  const runs = (p) => [...seats.values()].filter((s) => reviewerOf(s.role) === p)
   const incomplete = [
-    ...panel.filter((p) => seats.get(p)?.status !== 'ran' && !(r.targeted && p === 'requirements' && !seats.has(p))).map((p) => `${p} ${seats.has(p) ? 'died' : 'did not run'}`),
+    ...panel.filter((p) => !(runs(p).length && runs(p).every((s) => s.status === 'ran')) && !(r.targeted && p === 'requirements' && !runs(p).length)).map((p) => `${p} ${runs(p).length ? 'died' : 'did not run'}`),
     ...findings.filter((f) => f.result !== 'REJECTED' && !confirmed(f)).map((f) => `${f.id ?? f.where ?? 'a finding'} was not refuted`),
   ]
   const raised = new Map()
   const blocking = findings.filter((f) => confirmed(f) && ['P0', 'P1'].includes(f.severity))
   for (const f of blocking) raised.set(root(f), [...(raised.get(root(f)) ?? []), f])
-  const leftOut = (f) => c.left_out.includes(f.seat)
-  const kept = blocking.filter((f) => !leftOut(f)).map((f) => cite(f.where))
-  const onKeptLine = (f) => { const at = cite(f.where); return at?.line != null && kept.some((k) => k?.path === at.path && k.line === at.line) }
+  const leftOut = (f) => c.left_out.includes(reviewerOf(f.seat))
+  const kept = blocking.filter((f) => !leftOut(f))
+  const onKeptLine = (f) => kept.some((k) => sameLine(f, k))
   const misses = [...raised].flatMap(([merged, by]) => {
     const f = by.includes(merged) ? merged : by[0]
     if (!by.every(leftOut) || by.some(onKeptLine)) return []
     const severity = by.some((x) => x.severity === 'P0') ? 'P0' : 'P1'
-    const title = String(f.title ?? '').replace(/\s+/g, ' ').trim().slice(0, MISS_TITLE_MAX)
-    return [{ ...(f.id != null ? { id: String(f.id) } : {}), seats: [...new Set(by.map((x) => x.seat))], severity, ...(f.where ? { where: String(f.where) } : {}), ...(title ? { title } : {}) }]
+    return [missOf(f, { seats: [...new Set(by.map((x) => reviewerOf(x.seat)))], severity })]
   })
   return { left_out: c.left_out, misses, incomplete }
+}
+
+// The runs a sonnet-light round (`light`) owes, or null on any other round. A miss is a P0 or P1 the refuter
+// confirmed that a reviewer's Opus run raised and its Sonnet run, which finished, did not raise as one: a
+// merged duplicate, or a confirmed one on the same line, counts as raised. Another seat raising it covers
+// nothing: the trial asks what the Sonnet run would have missed. `absent` names each run not in `seats`.
+//   -> { seats: [role], both, misses: [{ role, id?, severity, where?, title? }], absent: [seat] }
+function lightRuns(r, seats, byId) {
+  const c = r.light
+  const pairSeat = [...seats.keys()].find((s) => LIGHT_RUN.test(s))
+  if (c == null) {
+    if (pairSeat) no(`seat ${pairSeat} is one of a reviewer's two runs, so light is required, as desk-env light-seats prints it`)
+    return null
+  }
+  keysOf(c, LIGHT, 'light')
+  if (!Array.isArray(c.seats) || !c.seats.length || new Set(c.seats).size !== c.seats.length || !c.seats.every((s) => LIGHT_ROLES.includes(s))) no(`light.seats lists the reviewers that moved, of ${LIGHT_ROLES.join(', ')}, as desk-env light-seats prints them`)
+  if (typeof c.both !== 'boolean') no('light.both must be true or false')
+  const owed = c.seats.flatMap((role) => (c.both ? ['opus', 'sonnet'].map((model) => ({ seat: `${role}-${model}`, model })) : [{ seat: role, model: 'sonnet' }]))
+  const extra = [...seats.keys()].find((s) => (c.both && c.seats.includes(s)) || (LIGHT_RUN.test(s) && !owed.some((o) => o.seat === s)))
+  if (extra) no(`seat ${extra} is not a run light names: this round runs ${owed.map((o) => o.seat).join(', ')}`)
+  for (const { seat, model } of owed) {
+    const s = seats.get(seat)
+    if (s && s.model !== model) no(`seat ${seat} runs on ${model} this round, so its model is "${model}" (${JSON.stringify(s.model ?? null)})`)
+    if (s?.status === 'shadow') no(`seat ${seat} is never in shadow: its findings count`)
+  }
+  const root = rootIn(byId)
+  const raised = (seat) => r.findings.filter((f) => f.seat === seat && ['P0', 'P1'].includes(f.severity) && root(f).result === 'CONFIRMED')
+  const misses = !c.both ? [] : c.seats.filter((role) => ['opus', 'sonnet'].every((m) => seats.get(`${role}-${m}`)?.status === 'ran')).flatMap((role) => {
+    const found = raised(`${role}-sonnet`)
+    return raised(`${role}-opus`).filter((f) => !found.some((g) => root(g) === root(f) || sameLine(f, g)))
+      .map((f) => missOf(f, { role, severity: f.severity }))
+  })
+  return { seats: c.seats, both: c.both, misses, absent: owed.filter((o) => !seats.has(o.seat)).map((o) => o.seat) }
 }
 
 // The counts, the vendor and the seats that died, from the run's results. Throws VerdictError.
@@ -379,6 +452,7 @@ export function tally(r) {
     if (!SEAT_STATUSES.includes(s.status)) no(`seat ${s.role}: status must be ran, died or shadow`)
     if (s.status === 'shadow' && s.role === 'correctness') no('seat correctness runs on every round, so it is never in shadow')
     if (s.fallback != null && typeof s.fallback !== 'boolean') no(`seat ${s.role}: fallback must be true or false`)
+    if (s.model != null && !/^[a-z][a-z0-9.-]*$/.test(String(s.model))) no(`seat ${s.role}: model is the model it was started on, as "sonnet"`)
     if (s.reason != null && (s.status !== 'died' || typeof s.reason !== 'string' || !s.reason.trim())) no(`seat ${s.role}: reason says why a seat died, as "timed out"`)
     for (const k of ['files_read', 'routed']) if (s[k] != null && !(Array.isArray(s[k]) && s[k].every(REPO_PATH))) no(`seat ${s.role}: ${k} must list repo-relative paths`)
     seats.set(s.role, s)
@@ -426,6 +500,8 @@ export function tally(r) {
   const ids = new Set()
   const n = { p0: 0, p1: 0, p2: 0, deferred: 0, gaps, unrefuted: 0, partial: skipped }
   let cross = [...seats.values()].some((s) => s.vendor === 'codex' && s.status === 'ran')
+  // The clean head before the conflict, where this round 1 carries a P2 on that ground.
+  let cleanBefore = null
   r.findings.forEach((f, i) => {
     keysOf(f, FINDING, `findings[${i}]`)
     const name = f.id ? `finding ${f.id}` : `findings[${i}]`
@@ -466,7 +542,11 @@ export function tally(r) {
     if (f.carried) {
       const at = f.where ? ` at ${f.where}` : ''
       if (f.severity !== 'P2') no(`${name}${at} is ${f.severity}: only a P2 can be carried, and a P0 or P1 blocks`)
-      if (!fixRange && f.follow_up == null) no(`${name}${at}: a P2 is carried only from round ${FIX_RANGE_ROUND}; on round ${r.round} it is fixed, or split to a filed follow-up ticket named in follow_up`)
+      if (!fixRange && f.follow_up == null) {
+        const record = r[AFTER_CONFLICT]
+        if (!record?.from) no(`${name}${at}: a P2 is carried only from round ${FIX_RANGE_ROUND}; on round ${r.round} it is fixed, or split to a filed follow-up ticket named in follow_up${record?.why ? `. The exception for a first review after a conflict does not apply: ${record.why}` : ''}`)
+        cleanBefore = record.from
+      }
       if (f.deferred) no(`${name}${at}: a finding is carried or deferred, not both`)
       if (!/^[^\s:]+:\d+/.test(String(f.where ?? ''))) no(`${name}: a carried finding needs where as file:line, for the PR body`)
       if (f.result === 'REJECTED') no(`${name}${at}: a REJECTED finding is not outstanding, so there is nothing to carry`)
@@ -531,6 +611,7 @@ export function tally(r) {
     shadow = { seats: shadowSeats, confirmed: confirmed.length, missed: missed.length }
   }
   const comparison = compare(r, seats, byId)
+  const light = lightRuns(r, seats, byId)
   let restsOn = null
   if (r.rests_on != null) {
     if (!Array.isArray(r.rests_on)) no('rests_on must list the repo-relative paths the seats read')
@@ -561,10 +642,12 @@ export function tally(r) {
     if (typeof why !== 'string' || !why.trim() || /[\r\n]/.test(why) || why.length > RANGE_WHY_MAX) no(`range.why says on one line, within ${RANGE_WHY_MAX} characters, why this round read that range`)
     range = { kind: r.range.kind, why: why.trim() }
   }
-  const died = [...seats.values()].filter((s) => s.status === 'died').map((s) => (s.reason ? `${s.role} (${s.reason.trim()})` : s.role))
+  const died = [...[...seats.values()].filter((s) => s.status === 'died').map((s) => (s.reason ? `${s.role} (${s.reason.trim()})` : s.role)),
+    ...(light?.absent ?? []).map((s) => `${s} (did not run)`)]
   n.partial += died.length
+  if (cleanBefore && !isClean(n)) no(`a round 1 after a conflict carries its P2s only where confirmed P2s are all that is outstanding, and this one also has ${Object.entries(n).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join(' ')}: the usual round 1 rule applies, so each P2 is fixed, or split to a filed follow-up ticket named in follow_up`)
   const fallback = [...seats.values()]
-    .filter((s) => s.status !== 'shadow' && (s.fallback === true || (NAMED_SEATS.includes(s.role) && s.agent === 'general-purpose')))
+    .filter((s) => s.status !== 'shadow' && (s.fallback === true || (NAMED_SEATS.includes(reviewerOf(s.role)) && s.agent === 'general-purpose')))
     .map((s) => s.role)
   const refuters = [...new Set(r.findings.filter((f) => f.severity !== 'PREMISE' && f.refuted_by != null && !inShadow(f)).map((f) => f.refuted_by))]
   const anchorMissing = r.findings.filter((f) => f.anchor === ANCHOR_MISSING && !inShadow(f)).length
@@ -584,14 +667,14 @@ export function tally(r) {
   const finderSeats = [...seats.values()].filter((s) => s.status === 'ran' && s.role !== 'requirements').map((s) => {
     const read = Array.isArray(s.files_read) && Array.isArray(s.routed) ? [...new Set(s.files_read)] : null
     const routed = new Set(s.routed ?? [])
-    return { role: s.role, surviving: confirmed.filter((f) => f.seat === s.role).length,
+    return { role: s.role, surviving: confirmed.filter((f) => f.seat === s.role).length, ...(s.model ? { model: s.model } : {}),
       ...(read ? { read: read.length, outside: read.filter((p) => !routed.has(p)).length } : {}) }
   })
-  return { sha, round: r.round, codexSeat, finderSeats, since: fixRange ? r.since : null, n, carried, checks, accepted, anchorMissing,
+  return { sha, round: r.round, codexSeat, finderSeats, since: fixRange ? r.since : null, cleanBefore, n, carried, checks, accepted, anchorMissing,
     postMerge: postMerge.map((p) => ({ gap: p.gap.trim(), needs: p.needs, step: p.step.trim() })),
     settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, range, fixed,
     refuterVendor: refuters.length > 1 ? 'mixed' : refuters[0] ?? null,
-    vendor: cross ? 'codex-cross' : 'same-vendor', died, skipped, fallback, shadow, comparison, codex: r.codex ?? null,
+    vendor: cross ? 'codex-cross' : 'same-vendor', died, skipped, fallback, shadow, comparison, light, codex: r.codex ?? null,
     // The cold-read seat read the diff whichever subscription ran it: a Claude or Go reviewer's is
     // same-vendor (DS-1279), but it still read.
     codexRead: [...seats.values()].some((s) => s.role === 'codex' && s.status === 'ran') }
@@ -760,7 +843,7 @@ const REVIEWERS = ['self', 'pr', 'audit']
 // base move (a targeted round), who refuted (claude, codex, mixed, or null with nothing refuted), the
 // codex seat's figures (tally's codexSeat), and on a round with seats in shadow what they confirmed and
 // what of it the round's own seats missed, on a comparison round what its smaller panel would have missed
-// (compare), and each finder seat's own figures (tally's finderSeats), whose tokens the pass adds from the
+// (compare), on a sonnet-light round the reviewers it moved and what a Sonnet run missed (lightRuns), and each finder seat's own figures (tally's finderSeats), whose tokens the pass adds from the
 // worker's log (desk/bin/seat-usage.mjs). `run` is the review's id and
 // `fingerprint` what the round read as it started, each null where it has none.
 export function findingsLine(r, reviewer, { run = null, fingerprint = null } = {}) {
@@ -770,6 +853,7 @@ export function findingsLine(r, reviewer, { run = null, fingerprint = null } = {
     fixed: t.fixed, carried: !!t.targeted, refuter_vendor: t.refuterVendor, codex: t.codexSeat, seats: t.finderSeats,
     ...(t.shadow ? { shadow_confirmed: t.shadow.confirmed, shadow_missed: t.shadow.missed } : {}),
     ...(t.comparison ? { comparison: t.comparison } : {}),
+    ...(t.light ? { light: { seats: t.light.seats, both: t.light.both, misses: t.light.misses } } : {}),
     ...(run ? { review_run: run } : {}), ...(fingerprint ? { fingerprint } : {}) })}`
 }
 // What a round's results file says of it by its name and what lies beside it: the review's id, the <run>
@@ -793,6 +877,8 @@ export function carriedSection(r) {
     t.since
       ? `desk-review round ${t.round} read the ${rangeName(t)}. ` +
         `These P2 findings are left for later: from round ${FIX_RANGE_ROUND} only P0 and P1 block.`
+      : t.cleanBefore ? `desk-review round ${t.round} read the whole branch at ${t.sha.slice(0, 7)}, after a merge conflict was resolved. ` +
+        `The PR had reviewed clean at ${t.cleanBefore.slice(0, 7)} before it, so these P2 findings are left for later.`
       : `desk-review round ${t.round} read the whole branch at ${t.sha.slice(0, 7)}. ` +
         'These P2 findings were split to the follow-up tickets named, rather than fixed here.',
     ...rows,
@@ -915,6 +1001,7 @@ if (isMain && process.argv[2] === '--check') {
     let r
     try { r = JSON.parse(readFileSync(file, 'utf8')) } catch (e) { no(`cannot read ${file}: ${e.message}`) }
     if (reverdict) r = savedRound(r)
+    if (needsConflictRecord(r)) r = afterConflict(r, conflictRecord(r.sha))
     const refused = validateResults(r)
     if (refused) no(refused)
     const out = mode ? modes[mode](r) : render(r)

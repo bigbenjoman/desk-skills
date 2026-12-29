@@ -4,7 +4,7 @@
 import { covering, daysOld, dayText, limitsOf, OLD_DAYS, PLAN, readText } from './models-catalogue.js';
 import { listed, plural } from './words.js';
 
-const FEED = { codex: 'Codex model list', claude: 'Claude model list', gateway: 'Vercel AI Gateway prices' };
+const FEED = { codex: 'Codex model list', claude: 'Claude model list', gateway: 'Vercel AI Gateway prices', 'arena-coding': 'Arena coding scores' };
 const WHAT = { scores: 'scores', speeds: 'speeds', models: 'model list', tariffs: 'prices' };
 const BARE = { scores: 'Coding index', quota: 'Plan quota', outcomes: 'Desk outcomes' };
 export function sourceName(s) {
@@ -42,12 +42,15 @@ export function sourceNotice(s, now) {
   // A set of scores that is old or missing has its own state on the catalogue.
   if (['scores', 'speeds'].includes(s.kind)) return status === 'refused' ? say('the licence to use them has ended. Import a licensed set to rank by them again.') : null;
   if (s.kind === 'outcomes') return null;
-  if (status === 'offline') return say(`the provider is offline. ${lastGood(s)} Check Health before using its routes.`, HEALTH);
+  // Arena's scores are shown and nothing more: no route, sign-in or plan goes by them.
+  const shownOnly = s.kind === 'ratings';
+  if (status === 'offline') return shownOnly ? say(`the provider is offline. ${lastGood(s)}`) : say(`the provider is offline. ${lastGood(s)} Check Health before using its routes.`, HEALTH);
   if (status === 'limited') return say(`the provider is limiting requests (429). ${lastGood(s)} ${!s.retry_at ? 'Refresh it later.' : past(s.retry_at, now) ? 'The wait is over, so refresh it now.' : `Retry after ${readText(s.retry_at)}.`}`);
+  if (status === 'refused' && shownOnly) return say(isRight(s) ? 'Desk has no licence in force to use them, so they are not shown. Check the entry in the owner’s sources.json.' : `the provider refused the request. ${lastGood(s)}`);
   if (status === 'refused') return say(`${isRight(s) ? 'Desk has no licence in force to use it' : 'the provider refused Desk’s sign-in'}. ${lastGood(s)} Confirm the approved harness and terms.`);
   const first = fromTool(s) ? ` Open ${fromTool(s)} and sign in, then refresh it.` : null;
-  if (status === 'failed') return say(`refresh failed, because ${FAILED[s.code] ?? 'what came back can’t be used'}. ${s.good_at ? `The last good copy, read ${readText(s.good_at)}, is still shown.` : 'Desk holds no copy it can use.'}${first ?? (s.code === 'unreadable' ? ' Its routes stay held until it is restored from a backup.' : '')}`);
-  if (status === 'stale') return say(`${HELD[s.code] ?? 'this copy is out of date'}. ${lastGood(s)}${first ?? ' Refresh it before using its routes.'}`);
+  if (status === 'failed') return say(`refresh failed, because ${FAILED[s.code] ?? 'what came back can’t be used'}. ${s.good_at ? `The last good copy, read ${readText(s.good_at)}, is still shown.` : 'Desk holds no copy it can use.'}${first ?? (s.code === 'unreadable' ? ` ${shownOnly ? 'No score is shown' : 'Its routes stay held'} until it is restored from a backup.` : '')}`);
+  if (status === 'stale') return say(`${HELD[s.code] ?? 'this copy is out of date'}. ${lastGood(s)}${first ?? (shownOnly ? ' Refresh it to see the latest scores.' : ' Refresh it before using its routes.')}`);
   return null;
 }
 
@@ -75,7 +78,7 @@ export const keptNotice = (read) => (read?.unanswered ? { id: 'kept', retry: tru
     read.unanswered === 'unreadable' ? 'Don’t route by it until a refresh succeeds.' : 'Reconnect to check availability.'}` } : null);
 
 // What is said once sources `back` can be relied on again, and what that allows.
-const NOW_CAN = { quota: 'You can check what is left in Usage & costs.', tariffs: 'You can go by its prices again.', models: 'You can choose its models again.' };
+const NOW_CAN = { quota: 'You can check what is left in Usage & costs.', tariffs: 'You can go by its prices again.', models: 'You can choose its models again.', ratings: '8 local agents shows its latest scores.' };
 export const recoveredText = (back) => back.map((s) => `${sourceName(s)}: refresh complete${s.good_at ? `, read ${goodText(s)}` : ''}. ${NOW_CAN[s.kind] ?? 'You can rank by them again.'}`).join(' ');
 
 // ---- the registry ---------------------------------------------------------------------------------------
@@ -86,7 +89,7 @@ export function ageText(s, now) {
   const ms = Math.max(0, now - Date.parse(iso));
   return ms < MIN ? 'Just now' : ms < HOUR ? `${Math.floor(ms / MIN)} min old` : ms < 2 * DAY ? `${plural(Math.floor(ms / HOUR), 'hour')} old` : `${Math.floor(ms / DAY)} days old`;
 }
-// When a source is next to be read. Desk reads none by itself, so a sound one says by when.
+// When a source is next to be read, a sound one by when its copy stops standing.
 export function nextCheck(s, now) {
   const status = statusOf(s, now);
   if (status === 'missing') return s.kind === 'scores' ? 'When a set is imported' : s.kind === 'outcomes' ? 'When its ledger is matched' : s.kind === 'quota' ? 'When a plan covers a route' : 'When first refreshed';
@@ -95,7 +98,7 @@ export function nextCheck(s, now) {
   if (isDue(s, now)) return 'Now';
   return s.until ? `By ${readText(s.until)}` : s.kind === 'outcomes' ? 'When its ledger is next matched' : 'On release';
 }
-const FEED_METHOD = { codex: 'Codex’s own list on this Mac', claude: 'Claude Code’s own list', gateway: 'Provider’s public price list' };
+const FEED_METHOD = { codex: 'Codex’s own list on this Mac', claude: 'Claude Code’s own list', gateway: 'Provider’s public price list', 'arena-coding': 'Arena’s public dataset, read once a day' };
 export function methodOf(s) {
   if (s.kind === 'quota') return 'Reading of the plan’s allowance';
   if (s.kind === 'outcomes') return 'Local ledger';

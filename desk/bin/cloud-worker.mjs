@@ -28,7 +28,7 @@ import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAG
 import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
-import { disputeLine, fixItems, formatScope, upheldLines } from './fix-tries.mjs';
+import { disputeLine, fixItems, formatScope, gateVerdictLines, upheldLines } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 import { LFS_PULL } from './lfs.mjs';
@@ -919,8 +919,9 @@ export const CLOUD_DISPUTE_LINE = disputeLine('in a PR comment posted before you
 
 // What the fix try `fix` (a ticket's `fix` record) asks of PR #`pr`, as lines, from the items
 // fix-tries.mjs fixItems reads off it for every fix brief: the findings and gaps of a review, the red
-// checks it is to fix and those it is to leave red, or the review threads and body findings.
-function fixAsks(fix) {
+// checks it is to fix and those it is to leave red, or the review threads and body findings. `cause` is
+// fix-tries.mjs sharedCauseBrief's lines for a review fix, [] with none.
+function fixAsks(fix, cause = []) {
   const f = fix ?? {};
   const it = fixItems(f);
   const lines = [];
@@ -930,6 +931,7 @@ function fixAsks(fix) {
     list('Fix each finding it lists:', it.findings);
     if (it.findings.length) lines.push('', CLOUD_DISPUTE_LINE);
     if (f.upheld?.length) lines.push('', ...upheldLines(f.upheld));
+    if (cause.length) lines.push('', ...cause.slice(0, -1));
     list('Close each requirement gap it lists, or, where the code should stand, say why in a PR comment:', f.gaps ?? []);
     list('Settle each of these as the review recommends:', (f.taken ?? []).map((g) => `${g.gap} Recommended: ${g.answer}`));
     list('These gaps are only the person\'s call, so they are not part of this try: change nothing for them.', f.person_gaps ?? []);
@@ -966,6 +968,7 @@ function fixAsks(fix) {
     lines.push('', `git fetch origin, then merge origin/${base} into the branch (git merge, never a rebase or a force push) and resolve the conflicts, keeping both sides' intent: this try is your authority to resolve them. ` +
       `A conflicting file a generator writes is not resolved by hand: take ${base}'s version of it and run the generator once the other conflicts are resolved, committing what it regenerates with the merge.${mergeFixes(base)}`);
   }
+  lines.push(...gateVerdictLines(f));
   return lines;
 }
 
@@ -1056,14 +1059,14 @@ export function relaySection({ answers = [], notes = [], held = 0, cut = false }
 // head read just before the send), the session replaced one given up on, which may still push: it is
 // told again how to lease and claim its pushes (leaseLines), from that head, naming `claim`, its id
 // (writerId). `desk` is the installed release's commit where the session was last brought to another
-// (deskPluginStep), so it moves to it first.
-export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null, claim = null, desk = null }) {
+// (deskPluginStep), so it moves to it first. `cause` is fixAsks's.
+export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null, claim = null, desk = null, cause = [] }) {
   const [move] = deskPluginStep(desk, { stamp: true });
   return [
     `desk has a fix try for PR #${pr}, which you opened on \`${branch}\` (${fix?.try != null ? `try ${fix.try} of ${fix.of}` : 'one try'}).`,
     ...(move ? ['', move] : []),
     ...relaySection(relay ?? {}),
-    ...fixAsks(fix),
+    ...fixAsks(fix, cause),
     ...(lease && claim ? leaseLines(branch, lease, claim) : []),
     '',
     `Fix these on \`${branch}\` and push to that same branch: open no new PR, and leave the PR's draft state as it is. ` +
@@ -1081,8 +1084,9 @@ export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null
 // `relay` is relayFor's for a session that has heard nothing yet: every answer and note on the ticket.
 // `head` is the PR's head as the try started (pass/start-cloud.mjs cloudFixHead): every push leases against it, or
 // against its own last push, so a late push from the session it replaces is never overwritten, and
-// each is claimed naming `claim`, the id desk gave it (writerId). `lfs` and `desk` as cloudPrompt's.
-export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, desk = null, env = null, needs = null, setup = null, relay = null, head = null, claim = null, lfs = false, usage = null }) {
+// each is claimed naming `claim`, the id desk gave it (writerId). `lfs` and `desk` as cloudPrompt's, and
+// `cause` as cloudFixMsg's.
+export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, desk = null, env = null, needs = null, setup = null, relay = null, head = null, claim = null, lfs = false, usage = null, cause = [] }) {
   return [
     `Work a fix try on PR #${pr} of ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in a PR comment. ` +
       `The PR is open on \`${branch}\`: check that branch out from origin and work on it.`,
@@ -1090,7 +1094,7 @@ export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, desk =
     ...envCheck(env),
     ...lfsStep(lfs),
     ...deskPluginStep(desk, { stamp: true }),
-    cloudFixMsg({ pr, branch, fix, rules, relay }),
+    cloudFixMsg({ pr, branch, fix, rules, relay, cause }),
     ...(head && claim ? leaseLines(branch, head, claim) : []),
     '',
     'Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.',

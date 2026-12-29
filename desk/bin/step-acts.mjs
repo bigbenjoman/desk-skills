@@ -27,6 +27,7 @@ const ACTS = {
   gaps: 'one round of review gaps',
   change: 'one round of PRs to change',
   reviewer: 'one fix of the reviewer check',
+  'outage-hold': 'one config row that lets desk re-run checks',
   trigger: (base) => `one round of PRs on ${base} (add it to the CI trigger of each)`,
   sync: (base) => `one round of PRs on ${base} (sync it for each)`,
   'base-push': (base) => `one push of ${base} to allow`,

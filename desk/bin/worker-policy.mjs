@@ -12,7 +12,7 @@ import { vendorKind, vendorWord } from './machine.mjs';
 import { existsSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 export const FIXED_MODEL = 'gpt-6.1-sol';
 const nativeModelPattern = /^gpt-[0-9]+\.[0-9]+-(sol|astra|terra|luna)$/;
@@ -26,8 +26,8 @@ export const claudeHold = () => HOLD;
 
 // Resolve the configured coding subscription. An alternate route may never be
 // supplied by an environment override, a retry, an exhausted quota or a probe:
-// movedRoute and recordedRoute, for a Token Pass pin alone, and approvedRoute, on the owner's approval, are
-// the exceptions.
+// movedRoute, for a Token Pass pin alone, recordedRoute, for a ticket already under way, and approvedRoute,
+// on the owner's approval, are the exceptions.
 export function configuredRoute() {
   try {
     const subs = L.readSubscriptions(E.subscriptionsPath());
@@ -82,17 +82,80 @@ export function recordedVendor(t, route) {
   return isEndpointKind(kind) && kind !== route?.go?.tool ? vendorWord(kind) : null;
 }
 
-// Where a later session of `ticket` runs once it started on another vendor than its Token Pass pin
-// `route`: the vendor its own queue row (the batch base's worker: the queue's base_fix) records, and nothing
-// else of that row, read again as movedRoute reads its own. It needs no move recorded now, as credit coming back clears that record.
-//   -> { go } | null
+const REMOVED = "is no longer one of this computer's subscriptions";
+const nameOf = (s) => `${L.KIND_LABEL[s.tool] ?? s.tool} ${s.name}`;
+// The folder of the Claude login queue row `t`'s last session ran on, `on` the login it records, or undefined
+// where neither the row nor spawn-worker.sh recorded one.
+function claudeDirOf(t, on) {
+  const dir = on || t.session_id ? E.rowLoginDir(E.stateDir(), { key: t.key, login: on }, false) : false;
+  return dir === false ? undefined : resolve(dir || join(E.HOME, '.claude'));
+}
+// Why Claude login `login` takes no session of a ticket recorded on account `email` there, or null. A folder
+// bound to an account takes one only while it is signed in to it (logins.mjs repoSubscription), and no folder
+// takes one once it is signed in to another than the ticket's, bound to that one since or not.
+function claudeWhy(login, email) {
+  if (login.rule === 'off') return 'is off';
+  const [live, bound, was] = [L.claudeAccount(login).email, login.account, email].map((e) => e?.toLowerCase());
+  const want = bound && live !== bound ? bound : was && live && live !== was ? was : null;
+  return want && (live ? `is signed in to ${live}, not ${want}` : `is not signed in to ${want}`);
+}
+// The Claude or endpoint subscription queue row `t` records its last session on, where that is not `route`, the
+// repo's now: its later sessions stay there. The row names only which one: its folder, key file and model are
+// read from the subscriptions `subs`, and `why` says what keeps it from a start now, or is null. Null for a
+// ticket that started on `route` or on Codex, which no later session runs on, and in a repo pinned to Token
+// Pass, whose later sessions leave the pin only for recordedVendor's.
+//   -> { go, why, label } | { login, why, label } | null
+export function startedOn(t, route, subs = L.readSubscriptions(E.subscriptionsPath())) {
+  if (!t || !route || pinnedToTokenPass(route) || subs.errors?.length || !subs.exists || t.login?.codex) return null;
+  const was = t.login?.go;
+  if (was) {
+    if (!was.key_file || was.key_file === route.go?.dir) return null;
+    const sub = L.numbered(subs).find((s) => isEndpointKind(s.tool) && s.dir === was.key_file);
+    if (!sub) return { go: { ...was, dir: was.key_file }, why: REMOVED, label: was.label ?? was.name ?? was.key_file };
+    const row = servesModel(sub.tool, sub.model) ? E.endpointModelWhy(sub.tool, sub.model) : null;
+    const why = !servesModel(sub.tool, sub.model) ? 'has no model it can code with' : row && `is not allowed for this repo (${row})`;
+    return { go: sub, why, label: nameOf(sub) };
+  }
+  // A cloud session's login is kept apart from a local one's (start-cloud.mjs).
+  const on = t.login ?? t.cloud?.login ?? null;
+  // With no login on the row, a Codex repo's ticket had its one Claude session by approval (approvedRoute).
+  if (!on && route.codex) return null;
+  const dir = claudeDirOf(t, on);
+  if (!dir || dir === route.login?.dir) return null;
+  const removed = subs.removed?.some((r) => r.tool === 'claude' && r.dir === dir);
+  const login = removed ? null : L.toolLogins('claude', subs).find((l) => l.dir === dir);
+  const name = on?.name ?? dir;
+  if (!login) return { login: { tool: 'claude', name, dir }, why: REMOVED, label: `Claude ${name}` };
+  return { login, why: claudeWhy(login, on?.email), label: nameOf(login) };
+}
+
+// `ticket`'s queue row, or for the batch base's worker one made from the queue's base_fix.
+const rowOf = (ticket) => {
+  const q = E.readQueueOrNull();
+  if (!onBase(ticket)) return q?.tickets?.[ticket] ?? null;
+  const b = q?.base_fix;
+  return b ? { key: ticket, session_id: b.running, login: b.go ? { go: b.go } : b.login } : null;
+};
+// Where a later session of `ticket` runs once it started on another subscription than `route`, the repo's now:
+// the one its own queue row records (startedOn), or, on a repo pinned to Token Pass, that row's endpoint
+// vendor, read again as movedRoute reads its own. It needs no move recorded now, as credit coming back clears
+// that record.   -> { go } | { login } | null
 export function recordedRoute(route, ticket) {
   try {
-    if (!ticket || !pinnedToTokenPass(route)) return null;
-    const q = E.readQueueOrNull();
-    const vendor = recordedVendor(onBase(ticket) ? { login: { go: q?.base_fix?.go } } : q?.tickets?.[ticket], route);
-    return vendor ? vendorRoute(vendor) : null;
+    if (!ticket) return null;
+    const row = rowOf(ticket);
+    const vendor = pinnedToTokenPass(route) ? recordedVendor(row, route) : null;
+    if (vendor) return vendorRoute(vendor);
+    const was = startedOn(row, route);
+    return was && !was.why ? was : null;
   } catch { return null; }
+}
+
+// Whether the subscription this repo codes on is no longer `was`, the one a pass read as it began: a start
+// planned on `was` is then refused for that. False where it cannot be read now.
+export function routeMoved(was, now = configuredRoute()) {
+  const of = (r) => { const s = r.go ?? r.codex ?? r.login; return s ? `${s.tool} ${s.dir} ${r.go?.model ?? ''}` : null; };
+  return !!was && !!now && of(was) !== of(now);
 }
 
 // Where a repo that codes on Codex may run one Claude session of `ticket`: the login its owner approved for
@@ -151,8 +214,8 @@ export function readNative(home, cwd = process.cwd(), reviewModel = null) {
 export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null;
 
 // Why the worker `env` describes may not start, or null: it must be on the repo's configured route, or, for
-// a Token Pass pin, on the one its new work moved to (movedRoute), or, for a later session of `ticket`, on
-// the one that ticket started on (recordedRoute); or, for a Codex repo's ticket with an approved checkpoint,
+// a Token Pass pin, on the one its new work moved to (movedRoute), or, for a later session of `ticket` in any
+// repo, on the one that ticket started on (recordedRoute); or, for a Codex repo's ticket with an approved checkpoint,
 // on the login approved (approvedRoute). A preflight does not say which start it is for, so any will do;
 // the start itself is checked again.
 export function workerHold(env, route = configuredRoute(), modelOf = nativeModel, ticket = null) {
@@ -163,16 +226,35 @@ export function workerHold(env, route = configuredRoute(), modelOf = nativeModel
   const others = [...(starts ? [movedRoute] : []), ...(later || env.AUTOPILOT_PREFLIGHT ? [recordedRoute, approvedRoute] : [])];
   return others.some((of) => { const r = of(route, ticket); return r && !routeHold(env, r, modelOf); }) ? null : hold;
 }
-// workerHold's answer for `ticket`'s start with `env`, on the route configured now, naming what it asked for.
+// What the start workerHold refused asked for and what it could have had, as the words after HOLD.
+export function holdDetail(env, route, ticket = null) {
+  let subs = null, was = null;
+  try { subs = L.readSubscriptions(E.subscriptionsPath()); } catch { /* named by folder */ }
+  const listed = (tool, dir) => {
+    const s = subs && [...L.toolLogins(tool, subs), ...(subs.go ?? [])].find((x) => x.dir === dir);
+    return s ? nameOf(s) : null;
+  };
+  const model = env.AUTOPILOT_MODEL || 'no model';
+  const key = env.AUTOPILOT_GO_KEY, codex = env.AUTOPILOT_CODEX_HOME;
+  const asked = key ? `${listed('claude', key) ?? 'an unlisted subscription'} for ${model} with the key file ${key}`
+    : codex ? `${listed('codex', codex) ?? `an unlisted Codex login, ${codex},`} for ${model}`
+      : `${listed('claude', claudeHome(env)) ?? `an unlisted Claude login, ${claudeHome(env)},`} for ${model}`;
+  const withModel = (s) => `${nameOf(s)}${isEndpointKind(s.tool) && s.model ? ` for ${s.model}` : ''}`;
+  const on = route?.go ?? route?.codex ?? route?.login;
+  try { was = ticket ? startedOn(rowOf(ticket), route, subs) : null; } catch { /* the queue unread */ }
+  const started = !was ? '' : was.why ? `; ${ticket} started on ${was.label}, which ${was.why}` : `, or ${withModel(was.go ?? was.login)}, where ${ticket} started`;
+  return `; it asked for ${asked}; expected ${on ? `${withModel(on)}, which this repo codes on` : 'the subscription this repo codes on, and it has none desk can use'}${started}`;
+}
+// workerHold's answer for `ticket`'s start with `env`, on the route configured now, with holdDetail's words.
 export function policyRefusal(env, ticket = null) {
-  const why = workerHold(env, configuredRoute(), nativeModel, ticket);
+  const route = configuredRoute();
+  const why = workerHold(env, route, nativeModel, ticket);
   if (!why) return null;
-  const asked = env.AUTOPILOT_GO_KEY ? `; it asked for ${env.AUTOPILOT_MODEL} with the key file ${env.AUTOPILOT_GO_KEY}` : '';
   const model = !env.AUTOPILOT_CODEX_HOME && !env.AUTOPILOT_GO_KEY && [
     ['worker', env.AUTOPILOT_MODEL], ['finder', env.AUTOPILOT_FINDER_MODEL],
     ['finder', env.AUTOPILOT_FINDER_DRAWN], ['text', env.AUTOPILOT_TEXT_MODEL],
   ].find(([, value]) => value && !claudeModel(value));
-  return why + asked + (model ? `; Worker models names ${model[0]}=${JSON.stringify(model[1])}` : '');
+  return why + holdDetail(env, route, ticket) + (model ? `; Worker models names ${model[0]}=${JSON.stringify(model[1])}` : '');
 }
 // Why a start was refused before any worker ran, from its output, without its FAIL mark: this check's hold, or
 // spawn-worker.sh's endpoint refusal (worker-endpoint.mjs deny), as where config §3 no longer names the model,
@@ -187,6 +269,9 @@ const sideModelHeld = (env) => ['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].so
 // The model a start was drawn on before its subscription's replaced it: only recorded, but never Fable.
 const fableFallback = (env) => /fable/i.test(env.AUTOPILOT_MODEL_FALLBACK ?? '');
 
+// The Claude login folder the worker `env` describes runs under.
+const claudeHome = (env) => (Object.hasOwn(env, 'AUTOPILOT_LOGIN_DIR') ? env.AUTOPILOT_LOGIN_DIR : env.CLAUDE_CONFIG_DIR) || join(E.HOME, '.claude');
+
 function routeHold(env, route, modelOf) {
   // A later session (a handoff, a fix try, a resume) starts as a first one does: the endpoint proxy fixes
   // the model of every request to the one checked here, whatever the session ran on before.
@@ -197,8 +282,7 @@ function routeHold(env, route, modelOf) {
     return inheritedHold(env);
   }
   if (!env.AUTOPILOT_CODEX_HOME && route?.login) {
-    const home = Object.hasOwn(env, 'AUTOPILOT_LOGIN_DIR') ? env.AUTOPILOT_LOGIN_DIR || join(E.HOME, '.claude') : env.CLAUDE_CONFIG_DIR || join(E.HOME, '.claude');
-    if (route.login.dir !== home || !claudeModel(env.AUTOPILOT_MODEL)) return HOLD;
+    if (route.login.dir !== claudeHome(env) || !claudeModel(env.AUTOPILOT_MODEL)) return HOLD;
     if (sideModelHeld(env)) return HOLD;
     return inheritedHold(env);
   }

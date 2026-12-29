@@ -24,7 +24,7 @@ import { request } from 'node:http';
 import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const ORIGIN = 'http://127.0.0.1:4823';
@@ -33,6 +33,25 @@ export const RETRY_MS = 5000;
 export const UI_JOB = 'com.desk-skills.ui';
 export const RESTARTED = '--desk-restarted';
 export const RESTARTING_MS = 30 * 1000;
+// Desk opened to be measured (desk/bin/desk-app-check.mjs), `--desk-measure=<its own data folder>`: one
+// hidden window of MEASURE_SIZE, drawn as if on screen. It has no menu-bar icon, hotkey, notifier or Dock
+// icon, takes no focus, and refuses whatever would change something, so a Desk already open is untouched.
+export const MEASURE = '--desk-measure';
+export const MEASURE_SIZE = { width: 1440, height: 900 };
+const MEASURE_MS = 60 * 60 * 1000;
+// The data folder among a launch's arguments: null without the argument, '' for one that names no absolute path.
+const measureDir = (argv) => {
+  const arg = [].concat(argv ?? []).find((a) => a === MEASURE || String(a).startsWith(`${MEASURE}=`));
+  if (arg == null) return null;
+  const dir = arg.slice(MEASURE.length + 1);
+  return isAbsolute(dir) ? dir : '';
+};
+// Whether a request to the server may change something: any but a read, and the Inbox read that also
+// records what has shipped (desk/bin/desk-ui.mjs GET /api/inbox?settle=1).
+export function changes({ method, url }) {
+  if (!['GET', 'HEAD'].includes(String(method).toUpperCase())) return true;
+  try { const u = new URL(url); return u.pathname === '/api/inbox' && u.searchParams.get('settle') === '1'; } catch { return true; }
+}
 // While it says Desk is restarting, how often the window tries the server.
 const RESTARTING_RETRY_MS = 1000;
 // How long Restart Desk waits for the server it asked to restart to go, and how often it looks. A server
@@ -91,10 +110,11 @@ export function bootIn(headers = {}) {
   return String([].concat(k ? headers[k] : [])[0] ?? '');
 }
 
-// The sign-in exchange -> { status, cookie, loadToken, boot }; status 0 when nothing answers.
-export function exchange(origin, token, timeoutMs = 3000) {
+// The sign-in exchange -> { status, cookie, loadToken, boot }; status 0 when nothing answers. `measure`
+// says the app was opened to be measured, so the server signs no other window out for it.
+export function exchange(origin, token, { measure = false, timeoutMs = 3000 } = {}) {
   return new Promise((resolve) => {
-    const body = JSON.stringify({ token });
+    const body = JSON.stringify({ token, ...(measure ? { measure } : {}) });
     const req = request(`${origin}/api/auth/exchange`, {
       method: 'POST', timeout: timeoutMs,
       headers: { Origin: origin, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
@@ -143,7 +163,7 @@ export async function jiraSites(paths = deskPaths(), envFile = join(paths.deskHo
 }
 // The sites the Models screen credits with a link (desk/ui/src/models-catalogue.js CREDIT_SITES). A source's
 // address is imported data, so a site opens by being named here and never by being in a snapshot.
-export const CREDIT_SITES = ['artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
+export const CREDIT_SITES = ['arena.ai', 'artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
 // The URL the page may open in the Mac's browser: https on github.com, a credited site or a configured Jira
 // site, with no credentials in it. Anything else is null.
 export async function externalUrl(raw, sites = async () => []) {
@@ -247,7 +267,7 @@ const ROUTE_TABLE = {
   conversations: [[], [id]],
   models: [[], [oneOf('efforts', 'local', 'compare', 'routing', 'performance', 'sources')]],
   // Settings' sections (desk/ui/src/settings.jsx sectionOf).
-  settings: [[], [oneOf('app', 'subscriptions', 'install')], [oneOf('repos'), id]],
+  settings: [[], [oneOf('app', 'behaviour', 'subscriptions', 'install')], [oneOf('repos'), id]],
 };
 // desk://<route> -> the route it opens.
 export function deepLinkRoute(url) {
@@ -269,10 +289,17 @@ export function createShell(electron, {
   retryMs = RETRY_MS, setTimer = setTimeout, clearTimer = clearTimeout,
   prefsFile = () => join(electron.app.getPath('userData'), 'preferences.json'),
   notifierDir = null, every = setInterval, now = Date.now, pid = process.pid, isAlive = processAlive,
-  restarted = false, args = process.argv.slice(1), pause = (ms) => new Promise((r) => setTimeout(r, ms)),
+  restarted = false, args = process.argv.slice(1), pause = (ms) => new Promise((r) => setTimeout(r, ms)), measure = false,
 } = {}) {
-  const { BrowserWindow, session, ipcMain, app, Notification } = electron;
+  const { BrowserWindow, session, app, Notification } = electron;
   const ses = session.fromPartition(PARTITION);
+  // What the page may ask of this app. Measured, it keeps only what reads or counts.
+  const MEASURED = new Set(['desk:badge', 'desk:prefs-get', 'desk:first-frame', 'desk:deep-link', 'desk:memory']);
+  const ipcMain = { handle: (name, fn) => electron.ipcMain.handle(name, measure && !MEASURED.has(name) ? () => false : fn) };
+  if (measure) {
+    const urls = [`${origin}/*`, `${origin.replace(/^http/, 'ws')}/*`];
+    ses.webRequest.onBeforeRequest({ urls }, (d, done) => done({ cancel: /^ws/i.test(d.url) || changes(d) }));
+  }
   let win = null, view = null, load = null, timer = null, attempt = 0;
   let pop = null;          // the menu-bar popover's window, once opened
   let popWaiting = false;  // the popover is on a card, not the server's page: it reads again once the server answers
@@ -526,7 +553,7 @@ export function createShell(electron, {
         if (!win) return;
         return boot === null ? unreachable() : signedOut(boot);
       }
-      const r = await signIn(origin, t);
+      const r = await signIn(origin, t, { measure });
       if (!win) return;
       if (r.status === 0) return unreachable();
       if (r.status !== 200 || !r.cookie || !r.loadToken) { refusedToken = t; return signedOut(r.boot ?? ''); }
@@ -553,7 +580,8 @@ export function createShell(electron, {
   });
   watch(() => { if (view === 'signed-out') connect(); });
 
-  const webPreferences = { partition: PARTITION, preload, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false };
+  // A hidden window is throttled and draws no frames unless it is told not to be.
+  const webPreferences = { partition: PARTITION, preload, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false, ...(measure ? { backgroundThrottling: false } : {}) };
   // A page never leaves the server and opens no window; the sites externalUrl allows go through openExternal.
   function harden(w) {
     const stay = (e, url) => { if (!fromServer(e?.url ?? url)) e.preventDefault(); };
@@ -590,6 +618,7 @@ export function createShell(electron, {
       width: 1280, height: 820, minWidth: 900, minHeight: 600, title: 'Desk', backgroundColor: '#09090b', show: false,
       // The page draws the 40 px title bar; the traffic lights sit in its left end.
       titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 14 },
+      ...(measure ? { ...MEASURE_SIZE, useContentSize: true, enableLargerThanScreen: true } : {}),
       webPreferences,
     });
     harden(win);
@@ -680,14 +709,14 @@ export function createShell(electron, {
 
   // The menu-bar icon and ⌃⌥D both open the popover. macOS colours the template for the menu bar.
   let tray = null;
-  if (electron.Tray && electron.nativeImage) {
+  if (!measure && electron.Tray && electron.nativeImage) {
     const image = electron.nativeImage.createFromPath(fileURLToPath(new URL('./brand/DeskTemplate.png', import.meta.url)));
     image.setTemplateImage(true);
     tray = new electron.Tray(image);
     tray.setToolTip?.('Desk');
     tray.on('click', togglePopover);
   }
-  const hotkey = electron.globalShortcut?.register?.(HOTKEY, togglePopover) ?? false;
+  const hotkey = (!measure && electron.globalShortcut?.register?.(HOTKEY, togglePopover)) || false;
   app?.on?.('will-quit', () => electron.globalShortcut?.unregisterAll?.());
 
   return { open, connect, navigate, get view() { return view; }, get hotkey() { return hotkey; }, get popover() { return pop; } };
@@ -698,6 +727,23 @@ export function createShell(electron, {
 // Desk), or as the second launch's arguments elsewhere.
 export function run(electron, opts, argv = process.argv) {
   const { app } = electron;
+  const measure = measureDir(argv);
+  // With no folder of its own it would share the open Desk's, and bring that window to the front.
+  if (measure === '') { app.quit(); return null; }
+  if (measure) {
+    app.setPath('userData', measure);
+    app.setActivationPolicy?.('accessory');
+    if (!app.requestSingleInstanceLock()) { app.quit(); return null; }
+    let shell = null;
+    app.whenReady().then(() => {
+      // Nothing on screen says it is open, so one whose command died quits by itself.
+      setTimeout(() => app.quit(), MEASURE_MS).unref();
+      app.setAccessibilitySupportEnabled(true); // as below, so it draws what the open app draws
+      shell = createShell(electron, { ...opts, notifierDir: null, measure: true });
+      shell.open({ hidden: true });
+    });
+    return { get shell() { return shell; } };
+  }
   if (!app.requestSingleInstanceLock()) { app.quit(); return null; }
   // Opened again by Restart Desk: on Health, where it was asked for.
   const restarted = argv.includes(RESTARTED);

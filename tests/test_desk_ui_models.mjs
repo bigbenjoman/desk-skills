@@ -1,11 +1,11 @@
 // suite: desk-ui Models reads (the paged catalogue, its ranks and local view, detail, compare, routing decisions, performance and policy)
 // layer: L2
-// covers: desk/bin/route-performance.mjs
-// covers: desk/bin/desk-ui-models.mjs desk/bin/local-inference.mjs desk/ui/src/models-catalogue.js desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
+// covers: desk/bin/route-performance.mjs desk/bin/model-router-observe.mjs desk/bin/model-router-observer-run.mjs desk/bin/model-router.mjs
+// covers: desk/bin/desk-ui-models.mjs desk/bin/local-inference.mjs desk/ui/src/models-catalogue.js desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs
 // The server on a throwaway HOME and a free port over made-up snapshots of two owners, a made-up ledger,
 // router policy and router log. The claude, codex and opencode on PATH are fakes that log a call, and the
 // last checks are that no read made one or wrote a file.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
@@ -260,6 +260,30 @@ for (const observe of [undefined, { activated_at: '2026-12-01T00:00:00Z', retent
 }
 writeFileSync(join(USAGE, 'model-router.json'), settings);
 t('DS-1897 AC3 off, on, past its end or misconfigured, what was recorded is still given, with the day it was, and a start skipped since is no part of it', observing, ['off', 'on', 'off', 'invalid'].map((o) => [[o, 3, '2026-12-22T09:11:00Z'], [o, 3, '2026-12-22T10:00:00Z']]));
+// DS-2082 AC5: on, with the last record of acme__web at 11:00 on 22 December, and a worker started at 10:00 the next day.
+{
+  const { runFile, silentRepos } = await import('../desk/bin/model-router-observer-run.mjs');
+  const since = '2026-12-22T11:00:00.000Z', state = batchPaths('acme__web').state, evidence = join(state, 'workers', 'WEB-300.launch.jsonl');
+  const turn = (observe) => writeFileSync(join(USAGE, 'model-router.json'), JSON.stringify({ ...JSON.parse(settings), observe }));
+  const silentAt = (at) => silentRepos(['acme__web'], { dir: USAGE, now: Date.parse(at) }).map((r) => r.since);
+  const on = { activated_at: '2026-12-01T00:00:00Z', retention_days: 30 };
+  turn(on);
+  const quiet = silentAt('2026-12-23T12:00:00Z');
+  launchAttempt(state, { key: 'WEB-300' }, { kind: 'fresh', configured: 'opus', drawn: 'opus', now: () => Date.parse('2026-12-23T10:00:00Z') }).end('spawned', { session: 's300' });
+  const said = [(await read('/api/decisions?of=stages')).silent];
+  writeFileSync(runFile(state), JSON.stringify({ error: 'the observer store cannot be made: EACCES', error_at: '2026-12-23T10:05:00.000Z' }));
+  said.push((await read('/api/decisions?of=stages')).silent, (await read('/api/decisions?of=routing')).silent);
+  const told = { repo: 'acme__web', since, error: 'the observer store cannot be made: EACCES', error_at: '2026-12-23T10:05:00.000Z' };
+  t('DS-2082 AC5 on, a day with nothing recorded while a worker started is said of the owner\'s repo, with the last error', said, [[{ ...told, error: null, error_at: null }], [told], [told]]);
+  t('DS-2082 AC5 and not where no worker started, before the day is up, or while a new start may still be reached', [quiet, silentAt('2026-12-23T10:59:00Z'), silentAt('2026-12-23T11:01:00Z')], [[], [], [since]]);
+  t('DS-2082 AC5 nor for a start from before the records kept, which may have been recorded and pruned since', [silentAt('2027-01-22T09:00:00Z'), silentAt('2027-01-22T11:00:00Z')], [['2026-12-23T09:00:00.000Z'], []]);
+  turn({ ...on, activated_at: '2026-12-23T09:00:00Z' });
+  const justOn = silentAt('2026-12-23T12:00:00Z');
+  turn(undefined);
+  t('DS-2082 AC5 nor in the first day it is on, or while it is off', [justOn, silentAt('2026-12-23T12:00:00Z')], [[], []]);
+  for (const f of [evidence, runFile(state)]) rmSync(f);
+  writeFileSync(join(USAGE, 'model-router.json'), settings);
+}
 const screen = await read('/api/decisions');
 t('the Decisions screen\'s own read is as it was', [Object.keys(screen), screen.items], [['status', 'since', 'checkin', 'items'], []]);
 const perf = await read('/api/performance');
@@ -284,7 +308,7 @@ t('and says when its file was written, not when it was read', pol.asOf, statSync
 // ---- DS-1890: the sources, before any feed was read. The refreshes that go wrong are at the end.
 const sourced = async () => Object.fromEntries((await read('/api/sources')).items.map((i) => [i.id, i]));
 const first = await sourced();
-t('DS-1890 every source is listed, one never read as missing', Object.values(first).map((i) => [i.id, i.kind, i.status]), [['scores:bench.example', 'scores', 'ok'], ['speeds:bench.example', 'speeds', 'ok'], ['claude', 'models', 'missing'], ['codex', 'models', 'missing'],
+t('DS-1890 every source is listed, one never read as missing', Object.values(first).map((i) => [i.id, i.kind, i.status]), [['scores:bench.example', 'scores', 'ok'], ['speeds:bench.example', 'speeds', 'ok'], ['arena-coding', 'ratings', 'missing'], ['claude', 'models', 'missing'], ['codex', 'models', 'missing'],
   ['gateway', 'tariffs', 'missing'], ['quota:claude', 'quota', 'ok'], ['quota:opencode-go', 'quota', 'unread'], ['outcomes', 'outcomes', 'ok']]);
 t('DS-1890 AC1 a source gives when it was last read, how long that stands and under what licence', [first['quota:claude'].good_at, first['quota:claude'].until, first['scores:bench.example'].good_at, first['scores:bench.example'].licence, first['quota:opencode-go'].good_at], [AT, LATER, AT, 'CC-BY-4.0', null]);
 

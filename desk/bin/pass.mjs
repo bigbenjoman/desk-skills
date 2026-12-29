@@ -234,7 +234,6 @@ import {
 import {
   loginKey,
   loginOf,
-  workerLoginDir,
 } from './claude-logins.mjs';
 import {
   RESTATE_MS,
@@ -440,6 +439,7 @@ import {
   recordFindings,
 } from './findings.mjs';
 import {
+  OUTAGE_HOLD_FILE,
   acceptedFix,
   awaitsAcceptance,
   baseSpells,
@@ -504,6 +504,7 @@ import {
   parseStateChecks,
   prFilesAt,
   readWorkflows,
+  routinePerm,
   runnerFault,
   staleTriggers,
   stateFailing,
@@ -566,8 +567,15 @@ import {
   ticketCallFacts,
 } from './host-actions.mjs';
 import {
+  jobStep,
+  readJob,
+  sweepJobs,
+} from './host-jobs.mjs';
+import * as HK from './housekeeping.mjs';
+import {
   DEFAULT_PASS_INTERVAL_S,
   installedInterval,
+  releaseHolds,
 } from './installed.mjs';
 import {
   INTAKE_EVERY_MS,
@@ -594,6 +602,7 @@ import {
   leverOnFor,
   leverValueFor,
 } from './lever-pin.mjs';
+import { LIGHT_VALUE } from './lever-registry.mjs';
 import {
   auditWanted,
   auditsIn,
@@ -666,6 +675,8 @@ import { childRenames } from './migration-renames.mjs';
 import { readsOn } from './mirror/reads.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
+import { pilotStart } from './model-router-pilot.mjs';
+import { askNarrowed } from './narrowed-rows.mjs';
 import {
   followGateHeld,
   itemOwner,
@@ -828,11 +839,13 @@ import {
 import {
   checkWait,
   decideFollowWaits,
+  mergeReleased,
 } from './pass/follow-waits.mjs';
 import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
+import { withHousekeeping } from './pass/housekeeping-checks.mjs';
 import { independentStep } from './pass/independent-run.mjs';
 import { scanWorker } from './pass/key-scan.mjs';
 import * as LC from './pass/limit-chain-run.mjs';
@@ -926,6 +939,10 @@ import {
   holdsRed,
   withFlakyNote,
 } from './pass/repair-flaky.mjs';
+import {
+  repairHold,
+  repairPause,
+} from './pass/repair-holds.mjs';
 import {
   noteFlakyPr,
   noteFlakyTicket,
@@ -1091,6 +1108,7 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import * as PL from './pass/start-login.mjs';
+import { keptPark } from './pass/stuck-prs.mjs';
 import * as SH from './pass/sync-hold-run.mjs';
 import {
   claimCause,
@@ -1298,6 +1316,7 @@ import {
   outOfScope,
   triagedScope,
 } from './scope-report.mjs';
+import { recordReruns } from './second-rerun.mjs';
 import {
   alreadyFiled as shadowFiledAlready,
   enroll as shadowEnroll,
@@ -1699,7 +1718,7 @@ const PR_TICK = new PRR.PrTick(readTick(process.env[TICK_ENV], GH_REPO), TICKED 
 const KEPT_IN = TICKED ? E.cacheDir() : null;
 const KEPT_HERE = keptIn(KEPT_IN, GH_REPO, { branchOf: (n) => PRR.branchIn(PR_TICK, prListsNow, n) });
 const { changes: PR_CHANGES, kept: KEPT } = KEPT_HERE;
-const isHere = (repo) => repo.toLowerCase() === GH_REPO.toLowerCase();
+const isHere = (repo) => E.sameRepo(repo, GH_REPO);
 // Another repo's reads are kept on that repo's own change read.
 const keptOf = (repo) => (isHere(repo) ? KEPT_HERE : cached(`kept:${repo}`, () => keptIn(KEPT_IN, repo)));
 // PR `n`'s `fields` in `repo`, for a step that asks every pass while it waits; this repo's are kept by readOrThrow itself.
@@ -1912,9 +1931,7 @@ const putOff = (t) => t.state === 'parked' && !!t.park?.question && !isHeld(t)
 // The probe runs on the login the hold is on, its reading kept as that login's (usage-probe.mjs): a
 // worker's login is the one its session lives in, and a preflight's the one it ran on.
 const OWN_LOGIN = loginOf(process.env.CLAUDE_CONFIG_DIR);
-// The folder a worker's session lives in: its row's, or what spawn-worker.sh recorded for a worker
-// whose row names none.
-const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, t.key, OWN_LOGIN.configDir));
+const loginDirOf = (t) => E.rowLoginDir(STATE, t, OWN_LOGIN.configDir);
 // A new session starts on the repo's subscription: DESK_SUBSCRIPTION, else config §3b Subscription,
 // else this computer's Claude default (logins.mjs repoSubscription), read once a pass, so a default
 // changed since reaches the next new session. A resumed one stays on the login it started on, because
@@ -3211,7 +3228,9 @@ PASS_CLOCK.mark('host actions'); // --------------------------------------------
 // handleRequest): no shell, a fresh folder under HOST_DIR, only the binaries the handler names. What it
 // printed is saved as the ticket's fixture host-<id>-<head>.json and the ticket requeued; a refusal or a run
 // that did not finish puts the park to the person, and nothing is requeued. A park a session has
-// claimed is the session's.
+// claimed is the session's. A `job` handler's run is longer than a pass, so it is started here and
+// collected by a later pass (host-jobs.mjs jobStep), and its ticket stays parked on it meanwhile.
+if (!DRY) sweepJobs(HOST_DIR, { state: STATE, bootMs, waiting: (r) => { const w = queue().tickets[r.key]?.park?.clears_when; return w?.kind === HOST_ACTION && w.handler === r.handler && w.head === r.head; } });
 for (const t of Object.values(queue().tickets)) {
   if (!waitingOnRead(t) || t.park.clears_when.kind !== HOST_ACTION || t.park?.claim?.session) continue;
   const c = t.park.clears_when;
@@ -3220,8 +3239,10 @@ for (const t of Object.values(queue().tickets)) {
     report.parked.push(`${t.key}: ${why}`);
   };
   if (DRY) { report.clears.push(`${t.key}: host action ${c.handler} would run (dry run): left parked`); continue; }
+  const req = { key: t.key, head: c.head, handler: c.handler, params: c.params };
+  const job = !!HOST_REGISTRY.get(c.handler)?.job;
   const done = actionRecord(HOST_DIR, t.key, c.head, c.handler);
-  if (done) {
+  if (done && !(job && readJob(HOST_DIR, req))) {
     // Desk handles a request once per head: a ran, refused or asked one is the person's from then on.
     const how = !done.outcome || done.outcome === 'ran' || done.outcome === 'failed' ? 'already ran' : `was already ${done.outcome === 'asked' ? 'asked about' : done.outcome}, without running,`;
     toPerson(`host action ${c.handler} ${how} at ${String(c.head).slice(0, 9)}`);
@@ -3237,8 +3258,10 @@ for (const t of Object.values(queue().tickets)) {
     paid = { ticket: ticketCallFacts(text, ticketCriteria), smokeTier: parseSmokeTier(E.configValues('smoke-tier')),
       spend: spendLedger({ repo: GH_REPO, key: t.key, ceiling: E.machineValue(SPEND_CEILING_KEY) }) };
   }
-  const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params },
-    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, slug: GH_REPO, ...paid });
+  const opts = { enabled: hostRow.ids, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, slug: GH_REPO };
+  const step = job ? jobStep(HOST_DIR, req, { opts, state: STATE, bootMs }) : null;
+  if (step?.wait) { report.clears.push(`${t.key}: ${step.wait}: left parked`); continue; }
+  const r = step?.result ?? handleRequest(req, { ...opts, dir: HOST_DIR, ...paid });
   // A paid call the spend ledger refused stops here: one ask naming the budget, and desk never runs it
   // again at this head (actionRecord above) or raises a budget on its own.
   const ask = hostActionAsk(c.handler, r);
@@ -3629,7 +3652,7 @@ PASS_CLOCK.mark('reconcile'); // -----------------------------------------------
 // The decision is pass/reconcile.mjs decideReconcile: the typed waits code settles each pass, under
 // config §3b "Reconcile typed waits" and a row per rule. Its reads and verbs are the handlers below.
 // What it remembers is <state>/reconcile.json, and every line it says is logged in reconcile.jsonl.
-// The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row.
+// The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row. With every row off it runs for a kept park question alone (keptPark).
 const RECONCILE_MODES = { ...ruleModes((id) => E.configValue(id)), ...settleModes((id) => E.configValue(id)) };
 const DEAD_ROOTS = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
 // The wait graph over every batch of every repo, this batch read as `q`: { graph, unread }.
@@ -3662,14 +3685,13 @@ const putOffsHere = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..
   return reg.ok ? [...reg.entries.values()].filter((e) => e.ticket && e.question && !e.claim).map((e) => ({ ticket: e.ticket, question: e.question, cause: e.cause ?? null, subject: e.subject ?? null, at: e.at ?? null, dir })) : [];
 });
 const stepPutOffs = (all) => all.filter((e) => String(e.ticket).startsWith('step:'));
-// The asks a session recorded (asks.mjs), read on the standing batch only, as pruneAsks reads them, with
-// the tickets a ticket in their `until` counts as finished by (holdThrough, its archive too).
-// An archive or asks file that cannot be read gives none this pass, and the report says so, as the ask sweep does.
+// The asks (asks.mjs, one kept from a cleared park as keptPark has it), read on the standing batch only, with the tickets a ticket in
+// their `until` counts as finished by (holdThrough, its archive too). An archive or asks file that cannot be read gives none this pass, and the report says so.
 const askSnapshot = () => {
   if (E.batchName() != null) return { asks: [], finished: new Set() };
   try {
     const tickets = { ...readArchive(QUEUE_FILE).tickets, ...queue().tickets };
-    return { asks: readAsks(STATE).map((a) => ({ ...a, dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
+    return { asks: readAsks(STATE).map((a) => ({ ...keptPark(a, (x, until) => DRY || addAsk(STATE, x.text, Date.now(), { until })), dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
   } catch (e) {
     report.failed.push(`reconcile ${KEYED_WAITS}: the asks were not read this pass (${lastLine(e.message)})`);
     return { asks: [], finished: new Set() };
@@ -3758,7 +3780,7 @@ const worktreeSnapshot = () => {
     .map((e) => ({ name: e.name, path: join(WORKTREES, e.name).replace(/\/+$/, ''), tracker: tracker(e.name) }));
   return { worktreeDirs, root: MAIN, owned: new Set(tickets.map((t) => t.key)), ownersUnread: unread.length > 0 };
 };
-if (anyRule(RECONCILE_MODES)) {
+if (anyRule(RECONCILE_MODES) || (E.batchName() == null && readAsks(STATE).some((a) => keptPark(a)?.always))) {
   const file = join(STATE, 'reconcile.json');
   const via = String(E.configValue('default-branch') ?? '').trim() || 'main';
   const revParse = (cwd, ref) => { const r = shOut('git', ['-C', cwd, 'rev-parse', '--verify', '-q', `${ref}^{commit}`]); return r.ok ? r.out.trim() : null; };
@@ -3774,7 +3796,7 @@ if (anyRule(RECONCILE_MODES)) {
         try { prs = openPrList().prs.filter((p) => p.baseRefName === DEFAULT_BRANCH && !p.isCrossRepository); } catch { prs = []; }
       }
       const putOffs = putOffsHere();
-      const keyed = RECONCILE_MODES[KEYED_WAITS] !== 'off' ? askSnapshot() : { asks: [], finished: new Set() };
+      const keyed = askSnapshot();
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, deadRoots: DEAD_ROOTS, ledger, passAt: PASS_AT,
         base: DEFAULT_BRANCH, ownerOf: (key) => ownedCause(key, null)?.who ?? null, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(putOffs), putOffs, putOffDir: STATE, ...keyed,
         prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT), ...worktreeSnapshot(),
@@ -5141,7 +5163,7 @@ function admitBaseRepair(key, was, closed, qB, note, after = null) {
   if (headWaits(key)) return;
   // Dropped first, so one that refuses leaves its round's files as they were.
   const dropped = closed && !isArchived(qB, key) ? qTry(['drop', key]) : { ok: true };
-  if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true };
+  if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true, held: true };
   else admitRepairAs(key, note, after);
 }
 // Repair ticket `key` for this red written and admitted: the spell's own, one after a merged repair
@@ -5171,11 +5193,11 @@ function replaceStalled(repair, second) {
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
   else if (d.exhausted) {
-    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true };
+    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true, held: true };
   } else if (d.follow) {
     const p = d.follow;
-    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}` };
-  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true };
+    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}`, held: true };
+  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true, held: true };
   return d;
 }
 // Whether repair `t`'s PR closed unmerged for good: not closed by the pass to reopen it for its CI.
@@ -6772,10 +6794,12 @@ async function preflightStart(t, wt, workerEnv, base, text = null) {
   }
   return pre;
 }
-// The Agent tool alias the ticket's pin's finder-model lever drew, other than its baseline, or null.
+// The Agent tool alias the ticket's pin's finder-model lever drew, other than its baseline, or null: for
+// its sonnet-light value, the alias it moves its reviewers to.
 function startFinder(t) {
   let v = null;
   try { v = leverValueFor('finder-model', t); } catch { /* a mangled pin: the row's finder */ }
+  if (v === LIGHT_VALUE) return 'sonnet';
   return v && v !== E.MODEL_BASELINE && ALIAS.test(v) ? v : null;
 }
 // A start's preflight into its worker's log (worker-cost.mjs logPreflight). A base worker or an audit has
@@ -7271,6 +7295,7 @@ const lateTips = new Map();
 // worker is started here.
 const SPAWN_HANDLERS = {
   ...PHASE_HANDLERS,
+  'pilot-gate': (a, s) => pilotStart({ ticket: a.key, activity: s.t.pilot?.activity }),
   'file-budget': (a, s) => holdsOnBudget(s.t),
   'fix-try-stale': (a, s) => fixTryStale(s.t),
   // Shipped outside its worker, but with a PR of its own still open (closeout.mjs openPrOf): the done
@@ -7700,7 +7725,8 @@ const REPAIR_WAIT = (() => {
   if (!BASE_RED) return null;
   const t = Object.values(fresh.tickets).find((x) => isBaseRedRepair(x) && ['queued', 'triaged'].includes(x.state) && !runningKeys.has(x.key));
   if (!t) return null;
-  const why = REPAIR_HELD.get(t.key)
+  // A start the loop gave it that did not run (a limit, the memory share, a refused login) says why itself.
+  const why = REPAIR_HELD.get(t.key) ?? CTX.turnedBack[t.key] ?? DEC.startLost(t)
     ?? (softStop && spawnable.includes(t) ? 'the pass ran out of time before it reached it' : null)
     ?? (t.state === 'queued' ? 'it is queued, not yet admitted' : null)
     ?? ((t.open_questions ?? 0) > 0 ? `it has ${t.open_questions} open question(s)` : null)
@@ -8339,17 +8365,6 @@ function waivedAt(n, head, checks, names) {
   const files = prFiles(n, head);
   return !!files && flakyWaiver(checks, { ...gateLists(), flaky: flakyRow.flaky, files, notes: notesIn(checks) })?.applies === true;
 }
-// What desk-q reads of a PR without a network call, beyond GitHub's own: the reruns the merge driver
-// tried per check at this head and when it last reran one (its reruns-<n>-<sha> and cooldown-<n>), and
-// when the head or a check result last changed, kept from the last read while neither has.
-function withHistory(s, was) {
-  const seen = (x) => JSON.stringify([x?.head ?? null, (x?.checks ?? []).map((c) => [c.name, c.status, c.conclusion]).sort()]);
-  const reruns = {};
-  if (s.head) for (const l of driverLines(`reruns-${s.pr}-${s.head}`)) if (l) reruns[l] = (reruns[l] ?? 0) + 1;
-  const last = Number(driverLines(`cooldown-${s.pr}`)[0]) || 0;
-  const kept = was?.pr === s.pr && was.changed_at && seen(was) === seen(s);
-  return { ...s, reruns, rerun_at: last ? new Date(last * 1000).toISOString() : null, changed_at: kept ? was.changed_at : s.at };
-}
 // An open PR's failed checks each keep the errors their job gave (`errors`, the first as `error`), for
 // needs-you, which makes no network call, and the gate tries: read once per job, and left unset where its
 // annotations could not be read, so the next pass reads them again. `error_notes` keeps each failure's
@@ -8485,6 +8500,8 @@ function landRebuild(t, to = { said: sayWait, done: (line) => out.push(line) }) 
   return false;
 }
 let unknownMergers = 0;
+// What each rerun that has finished came to, whatever has become of its PR since (second-rerun.mjs).
+if (!DRY) recordReruns(DRIVER_DIR, GH_REPO, { run: (args) => readOrThrow('rerun attempts', 'gh', args, { fresh: true, maxBuffer: 64 * 1024 * 1024 }) });
 runSteps({
   name: 'PR status',
   snapshot: () => ({ ...phaseSnapshot({ tickets: qNow.tickets, registry: REGISTRY, now: Date.now() }), dry: DRY, passAt: PASS_AT, archived: archivedOf(qNow), repo: GH_REPO, logins: conflictHandle, previews: !!PREVIEW_TEAM,
@@ -8501,13 +8518,13 @@ runSteps({
     },
     // A ticket whose PR is not its own parks, and the steps after this one in the pass see it parked.
     park: (a) => { q('park', a.key, ...kindArgs(a), a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
-    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
+    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask, Date.now(), { on: a.key, until: [`#${a.pr}`] }); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
       const lost = (why) => UNREADS.note(a, why), s = prStatusReads[a.pr] ??= readPrStatus(a.pr, { unread: lost, gone: lost, failed: lost });
       // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
       if (!s) { lost('GitHub gave no status for it'); const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
-      UNREADS.got(a); return withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
+      UNREADS.got(a); return withErrors(withUntriggered(RERUNS.withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => { const t = qNow.tickets[a.key]; q('set', a.key, `pr_status=${JSON.stringify(a.status)}`, ...(a.seen ? [`fix.seen=${JSON.stringify(a.seen)}`] : [])); if (a.seen && t?.fix) t.fix.seen = a.seen; },
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
@@ -8608,14 +8625,14 @@ PASS_CLOCK.mark('new merge holds'); // -----------------------------------------
 // made its merge the person's: it is kept on the ticket as new_holds for desk-q and the check-in
 // digest, said in the report, and put to the person as one ask recommending keeping the change. Asks
 // are the repo's (asks.mjs), in the standing batch's folder, and one whose files are held no more goes.
+const heldAt = (n, ...more) => {
+  let handle = null; try { handle = E.githubHandle(); } catch { /* none set */ }
+  const r = shOut('node', [join(BIN, 'gate.mjs'), 'held', String(n), '--repo', GH_REPO, ...(handle ? ['--merger', handle] : []), '--files-cache', join(DRIVER_DIR, 'pr-files.json'), ...more]);
+  if (!r.ok) return null;
+  try { return JSON.parse(r.out); } catch { return null; }
+};
 {
   const askFailed = (t, what, e) => report.failed.push(`${t.key}: the ask that PR #${t.result?.pr ?? '?'} now needs ${((o) => (o.who ? `${o.who}'s` : 'your'))(whoseStep(t))} merge could not be ${what} (${String(e?.message ?? e).split('\n')[0]})`);
-  let handle = null; try { handle = E.githubHandle(); } catch { /* none set */ }
-  const heldAt = (n) => {
-    const r = shOut('node', [join(BIN, 'gate.mjs'), 'held', String(n), '--repo', GH_REPO, ...(handle ? ['--merger', handle] : []), '--files-cache', join(DRIVER_DIR, 'pr-files.json')]);
-    if (!r.ok) return null;
-    try { return JSON.parse(r.out); } catch { return null; }
-  };
   for (const { t, s } of [...drafts, ...undrafted]) {
     const r = newHolds(t, s, { defaultBranch: REPO_DEFAULT, read: () => heldAt(s.pr), waitOf: (hold, held) => SO.heldWait(REPO_SLUG, { hold, t: held, rec: triageRec(t.key) }) });
     if (!r || DRY) continue;
@@ -8725,6 +8742,10 @@ runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
   snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
   handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
+    released: (sha) => {
+      const qx = queue(), x = qx.tickets[a.key];
+      return mergeReleased({ sha, landed: promotionPr(qx, x)?.merge_commit, url: x.pr_status?.url }, GH_REPO, releaseHolds);
+    },
     landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
 });
 const followActs = runPhase({
@@ -8815,8 +8836,8 @@ const UNDRAFT_HANDLERS = {
   'pr-view': (a) => (a.fresh ? UNREADS.next(a, (unread) => FACTS.liveReviews(a.pr, unread)) : FACTS.draft(a.pr, PR_TICK, (why) => UNREADS.note(a, why))),
   'gate-hold': (a) => markGateHold(CTX, a.t, a.s, a.on),
   'pr-files': (a) => prFiles(a.pr, a.head),
-  'conflict-files': (a) => conflictFiles(CTX, a.branch),
-  'base-at': (a) => baseAtOf(a.head),
+  'conflict-files': (a) => conflictFiles(CTX, a.branch), 'base-at': (a) => baseAtOf(a.head),
+  'first-pr': (a) => { try { return { state: clearsRead.pr(a.pr, a.repo).state }; } catch (e) { return { error: String(e?.message ?? e).trim() }; } },
   upload: (a) => uploadShots(CTX, a.t, a.pr, a.dir),
   ...rerunHandlers(CTX),
   build: (a) => startCheckBuild(CTX, a.t, a.pr, a.head, a.c, a.rec),
@@ -8857,7 +8878,7 @@ const UNDRAFT_HANDLERS = {
 // and fix tries steps hold each PR it covers. Its reruns are `gh run rerun --failed`, under §3 ci-rerun
 // and behind the preview-build lease, and not rerun.sh, whose two reruns per head the driver has spent
 // by the time a hold reruns anything.
-const OUTAGE_FILE = join(STATE, 'outage-hold.json');
+const OUTAGE_FILE = join(STATE, OUTAGE_HOLD_FILE);
 // A rerun the ci-rerun class took, listed under Taken for you where its standing row is yes (standing.mjs).
 function takenRerun(what, { pr = null, ticket = null } = {}) {
   try { logTaken(STATE, 'ci-rerun', E.standingAnswer('ci-rerun'), { what, pr, ticket }); } catch { /* the log never undoes the rerun */ }
@@ -8919,7 +8940,7 @@ runSteps({
 runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(CTX), now: Date.now(), unread: UNREADS.unread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
-    baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.classPerm('ci-rerun'),
+    baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.classPerm('ci-rerun'), ciRerunKey: E.classKey('ci-rerun'),
     staleOf: (t, p, names) => { const r = baseReads(p?.head); return r.refreshBase ? staleChecks(t, p.head, names, r.baseRead) : []; } }),
   decide: decideOutage,
   handlers: {
@@ -8947,7 +8968,7 @@ runSteps({
     drafts: [...drafts], spine: qNow.spine, dry: DRY, at: PASS_AT, repo: GH_REPO, base: DEFAULT_BRANCH,
     cfg: {
       perm: E.classPerm('undraft'), permKey: E.classKey('undraft'), approved: qNow.approved?.undraft === true, rerun: E.classPerm('ci-rerun'),
-      updateBranch: E.permission('pr-update-branch'),
+      updateBranch: E.permission('pr-update-branch'), holdRelease: E.permissionOrUnset('standing-undraft') === 'yes',
       localReview: E.configValue('local-review'), clean: E.configValue('clean-verdict'), judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
       conflictUnreviewed: E.permission('pr-conflict-unreviewed'), conflictReviewed: E.permission('pr-conflict-reviewed'),
       handle: conflictHandle,
@@ -8973,7 +8994,7 @@ runSteps({
       missingShots: (body, t) => missingShots(body, ticketShots(t, STATE)), shotDir: (t) => ticketShotDir(t, STATE),
       nonUi: (t) => { const rec = triageRec(t.key); return !!rec && rec.renders !== true; },
       uploadBroken: (t, names) => UQ.uploadBroken(QUEUE_FILE, t.key, { names }),
-      baseReads, reviewComments: (id, a) => reviewComments(CTX, id, a),
+      baseReads, reviewComments: (id, a) => reviewComments(CTX, id, a), repos: () => E.configuredRepos(undefined, { tolerant: true }).map((r) => r.ghRepo),
     },
   }),
   decide: decideUndraft,
@@ -9244,6 +9265,10 @@ if (!DRY && E.batchName() == null) {
     // A config-drift ask (drift-asks.mjs) stops asking about a row for each repo whose config now has it.
     out.push(...recheckDrift({ slug: REPO_SLUG, state: STATE, config: E.configPathOrNull() }));
   } catch (e) { out.push(`needs-you: the recorded asks could not be rechecked (${String(e?.message ?? e).split('\n')[0]})`); }
+}
+// The §3 standing rows an earlier release set to no over the person's yes (narrowed-rows.mjs): one ask for the repo.
+if (!DRY && REPO_SLUG != null) {
+  try { out.push(...askNarrowed({ slug: REPO_SLUG, config: E.configPathOrNull(), state: E.repoStateOf(STATE) })); } catch (e) { out.push(`needs-you: the §3 standing rows could not be checked (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 
 PASS_CLOCK.mark('held tickets and releases'); // -------------------------------------------
@@ -9942,15 +9967,17 @@ runPhase({
     // The pass's one open-PR list (openPrList), shared with the tracker Done step: decideTicketless keeps
     // the handle's PRs into the base. Where the review requests could not be read with it (DS-1235), each
     // PR keeps the wait recorded for it.
-    let prs = null;
-    let reviewsUnread = false;
+    let prs = null, reviewsUnread = false;
     if (handle) {
       try { ({ prs, reviewsUnread } = openPrList()); } catch { prs = null; }
     }
-    return { prs, tickets, heads, own: Object.values(qx.tickets), requested: qx.review_requests ?? null, passAt: PASS_AT, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY };
+    return withHousekeeping({ prs, tickets, heads, own: Object.values(qx.tickets), requested: qx.review_requests ?? null, passAt: PASS_AT, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY }, GH_REPO, { ...gateLists(), extra: mergeExtra() },
+      { run: (args) => shOut('gh', args), rows: [E.configValues('merge-holds') ?? [], routinePerm(E)], heldAt: (n) => heldAt(n, '--any-base'), approvals: () => { try { return HK.readApprovals(E.repoStateOf(STATE)); } catch { return {}; /* unread: none is carried */ } } });
   },
   decide: decideTicketless,
-  handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) },
+  handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields), carry: (a) => {
+    try { HK.carry(E.repoStateOf(STATE), a.pr, a.head, a.target, (args) => shOut('git', ['-C', MAIN, ...args])); } catch (e) { report.failed.push(`the approval of housekeeping PR #${a.pr} could not be carried to its new head (${lastLine(e.message)}); the next pass tries again`); }
+  } },
   report,
 });
 
@@ -10056,16 +10083,22 @@ let baseRedNotice = null;
 let capDropFailed = false, spellFailed = false;
 {
   const kept = readBaseRed(STATE);
+  const repairStands = (qx) => {
+    const rows = Object.values(everyTicket(qx)).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH));
+    return { repairRows: rows, hold: BASE_RED ? repairHold({ repair: baseRedRepair, rows, start: REPAIR_WAIT, said: driverSaid(DRIVER_DIR), now: Date.parse(PASS_AT) }) : null,
+      pause: repairPause({ hold: USAGE_HOLD || usageStop ? qx.usage_hold ?? {} : null, moved: !!CHAIN, waiting: !!REPAIR_WAIT, row: rows.find((x) => x.usage_paused && !x.merged_at) }) };
+  };
   runPhase({
     name: 'red base',
     snapshot: () => ({
+      ...repairStands(queue()),
       recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
       liveRepair: !!BASE_RED && baseRedLive(),
       capAsks: capAsksOf(queue().tickets, readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH))),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
-      repairStart: REPAIR_WAIT, repairRows: Object.values(everyTicket(queue())).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH)),
+      repairStart: REPAIR_WAIT,
       at: PASS_AT, dry: DRY, greenRead: BASE_RED ? spellGreenAfter(E.repoStateOf(STATE), BASE_RED.branch, BASE_RED.since, PASS_AT) : null, readNow: BASE_NOW?.state ?? null,
     }),
     decide: decideBaseRed,

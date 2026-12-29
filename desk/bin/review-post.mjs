@@ -12,7 +12,7 @@
 import { spawnSync } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { isMain } from './is-main.mjs';
-import { reviewAccount, ghRepo } from './desk-env.mjs';
+import { reviewAccount, ghRepo, sameRepo } from './desk-env.mjs';
 
 const USAGE = 'usage: review-post.mjs <pr> --repo <owner/name> --body-file <report> [--comment]';
 const VERDICTS = new Set(['--approve', '-a', '--request-changes', '-r']);
@@ -44,7 +44,7 @@ export function parseArgs(args) {
 // The gh call and its environment: { args, env, as } or { refused }. `own` is §0 GitHub repo: a review
 // goes on this repo's PRs only.
 export function postCall({ pr, repo, bodyFile }, account, own, env = process.env) {
-  if (!own || repo.toLowerCase() !== own.toLowerCase()) return { refused: `--repo ${repo} is not this repo (${own ?? '§0 GitHub repo unread'})` };
+  if (!own || !sameRepo(repo, own)) return { refused: `--repo ${repo} is not this repo (${own ?? '§0 GitHub repo unread'})` };
   const args = ['pr', 'review', pr, '--repo', repo, '--comment', '--body-file', bodyFile];
   if (!account) return { args, env, as: 'the §1 GitHub handle' };
   let dir = false;
