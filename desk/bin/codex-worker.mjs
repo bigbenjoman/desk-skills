@@ -26,7 +26,8 @@
 // The run ends in one of three ways, each written to the worker log it is appended to: a patch waits
 // for the supervisor (AUTOPILOT_PARK, with the park file naming it); the subscription is at its limit,
 // held after slow starts or signed out, and the ticket waits for it, never moved to another (AUTOPILOT_PARK); or codex failed,
-// said on a `[codex-worker] FAILED` line, exit 1. Codex's final message is kept beside the log, as
+// said on a `[codex-worker] FAILED` line, exit 1. One whose start set AUTOPILOT_BUDGET_USD (an approved lane C
+// ticket's) is also ended once it has spent that, its changes left in the worktree (AUTOPILOT_PARK). Codex's final message is kept beside the log, as
 // `<KEY>.codex-final.md`. However it ends, the tokens and dollars it used go to the log first, as a
 // desk_codex_usage event (runUsage), for the usage ledger.
 import { execFileSync } from 'node:child_process';
@@ -54,6 +55,8 @@ export const CODEX_EFFORT = 'medium';
 export const RUN_TIMEOUT_S = 3 * 60 * 60;
 export const PREFLIGHT_TIMEOUT_S = 300;
 const PROGRESS_MS = 60_000;
+// How often a run with a spend cap reads what it has spent.
+const SPEND_MS = 10_000;
 // The environment codex runs in: the allow-list (codex-publish.mjs WORKER_ENV_KEEP: none holds a key,
 // and a test run still finds its tools), on the subscription's folder, as a worker.
 export function workerEnv(env, codexHome) {
@@ -260,6 +263,7 @@ export function workerPrompt({ key, wt, branch, base, ticket, brief, fixPr = nul
 // The park question each way the run can end in a wait.
 export function parkQuestion(key, end, { wt, final }) {
   if (end.kind === 'patch') return `codex patch: ${key}'s changes are left uncommitted in ${wt}, with codex's final message in ${final}; it waits for the supervisor to check and publish them. Not reached: the check, commit, push, PR, review and Jira steps`;
+  if (end.kind === 'budget') return `${key} stopped at its spend cap: ${end.why}. Its changes so far are uncommitted in ${wt}. Requeue it for another session with the same cap, or finish it by hand? Not reached: the rest of the build, its check, commit, push, PR, review and Jira steps`;
   return `${key} waits: ${end.why}; it never moves to another subscription. Not reached: the build, its check, commit, push, PR, review and Jira steps`;
 }
 
@@ -295,6 +299,12 @@ export async function runUsage(dir, wt, since, until) {
   } catch (e) { return unknownUse(`the run's Codex session log could not be read: ${String(e.message).split('\n')[0]}`); }
 }
 
+// Why a run that has used `use` (runUsage) stops at its cap of `cap` dollars, or null. One whose use has no
+// price stops too: nothing could hold it to the cap.
+export const overCap = (use, cap) => (!(cap > 0) || !use.tokens ? null
+  : use.usd == null ? `what it has spent cannot be priced against its $${cap} cap (${use.why})`
+    : use.usd >= cap ? `it has spent $${use.usd.toFixed(2)} of $${cap}` : null);
+
 // A build that failed before codex started.
 const neverStarted = (why) => { console.log(codexUsageEvent(unknownUse('the run failed before Codex started'))); return failed(why); };
 
@@ -323,12 +333,21 @@ async function run(o) {
   // quiet-pass watchdog (pass/advance.mjs) from reading a healthy build as wedged; RUN_TIMEOUT_S ends a hung one.
   const started = Date.now();
   const beat = setInterval(() => console.log(JSON.stringify({ type: 'system', subtype: 'codex_progress', elapsed_seconds: Math.round((Date.now() - started) / 1000) })), PROGRESS_MS);
+  const cap = Number(process.env.AUTOPILOT_BUDGET_USD);
+  const stop = new AbortController();
+  let capped = null;
+  const meter = cap > 0 ? setInterval(async () => {
+    const why = overCap(await runUsage(sub.dir, o.wt, started), cap);
+    if (why && !capped) { capped = why; stop.abort(); }
+  }, SPEND_MS) : null;
   const fixPr = /^\d+$/.test(o['fix-pr'] ?? '') ? Number(o['fix-pr']) : null;
   const r = await codexExec({ args: workerArgs({ wt: o.wt, last: final, model, prompt: workerPrompt({ key: o.ticket, wt: o.wt, branch: o.branch, base: process.env.DESK_DEFAULT_BRANCH, ticket, brief, fixPr }) }),
-    last: final, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: RUN_TIMEOUT_S }).finally(() => clearInterval(beat));
+    last: final, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: RUN_TIMEOUT_S, signal: stop.signal }).finally(() => { clearInterval(beat); clearInterval(meter); });
   const after = head();
   const end = outcome(r, { label, signIn: signInCommand(sub), timeout: RUN_TIMEOUT_S, moved: before !== after ? `${before} -> ${after}` : null,
     state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
+  // Ended at its cap, not by codex. A build that finished first keeps its patch, and one that moved the git state still fails.
+  if (capped && !r.error && r.code !== 0 && before === after) Object.assign(end, { kind: 'budget', why: capped });
   // The attempt's exit evidence, against the attempt and subscription its start recorded. A run whose
   // start a later one superseded is a stale attempt: the newer one owns the worktree, so it writes
   // neither evidence nor a park, and its patch is never published.
@@ -360,7 +379,7 @@ async function run(o) {
   // commit the supervisor made from this attempt's patch is ever taken for one, never an earlier attempt's.
   const start = before?.split(' ')[0] || null;
   const patch = { worktree: o.wt, final_message: final, subscription: label, n: sub.n ?? null, plan: planOf(sub) ?? null, title: titleFrom(o.ticket, ticket), criteria: criteriaFrom(ticket), ...(start ? { start } : {}), setup, ...(fixPr ? { fix_pr: fixPr } : {}) };
-  const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : { codex_wait: { kind: end.kind, subscription: label } }) };
+  const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : end.kind === 'budget' ? {} : { codex_wait: { kind: end.kind, subscription: label } }) };
   mkdirSync(join(o.state, 'parks'), { recursive: true });
   writeFileSync(join(o.state, 'parks', `${o.ticket}.json`), `${JSON.stringify(park, null, 2)}\n`);
   // A hold lifts by itself, so a pass starts the build again then; nobody has to answer.

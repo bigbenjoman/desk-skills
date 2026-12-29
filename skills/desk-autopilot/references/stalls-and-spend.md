@@ -37,7 +37,8 @@ batch budget is spent, and the report says so. A second stop in that session par
 budget and whether its worktree holds uncommitted work.
 
 An approved lane C ticket's worker (`intake.mjs admit --approved-lane-c`) has a budget of its own, $40
-a session, in place of the per-worker one.
+a session, in place of the per-worker one. On Codex, which has no cap of its own, `codex-worker.mjs`
+prices the run as it goes and ends it there, parked with its changes left in the worktree.
 
 **Every park, hold and stall is timed by its cause** (`stuck-time.mjs`). Each pass records in the
 repo's `stuck-intervals.jsonl`, and in the ticket ledger where that lever is on, when a ticket was

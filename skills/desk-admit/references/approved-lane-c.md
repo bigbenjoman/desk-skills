@@ -13,7 +13,7 @@ the approval is the user's, and it goes on the ticket before the ticket is admit
    ```
 
    A line that names no one, sets a condition ("approved once …") or approves something else is not
-   read as the approval.
+   read as the approval, nor is one a later entry takes back.
 2. Admit it:
 
    ```bash

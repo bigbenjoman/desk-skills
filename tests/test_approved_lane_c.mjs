@@ -14,8 +14,10 @@ import {
   budgetEnvOf,
   budgetOf,
   laneCApproval,
+  withApproval,
 } from '../desk/bin/approved-lane-c.mjs';
 import { needsSession } from '../desk/bin/batch-state.mjs';
+import { placement } from '../desk/bin/cloud-worker.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -27,7 +29,8 @@ const LINE = '2026-12-29 Ben: Approved to run in the batch as lane C.';
 for (const line of [
   LINE,
   '2026-12-29 Ben: approved',
-  '2026-12-29 Ben Lavender: approved for a debugging worker. It must not touch the billing tests.',
+  '2026-12-29 Ben Lavender: approved for a debugging worker. The billing tests are out of scope.',
+  '2026-12-29 Zoë (answer.mjs): approved to be debugged in the batch, as lane C',
   '2026-12-29 Ben approved working it in the batch',
   '2026-12-29, Avi: Approved, let a worker investigate it',
   APPROVAL_FORM.replace('* <yyyy-mm-dd> <who>', '2026-12-29 Ben'),
@@ -40,7 +43,16 @@ for (const line of [
   '2026-12-29 Nobody approved running it in the batch',
   '2026-12-29 Ben: not approved to run in the batch',
   '2026-12-29 Ben: approved to run in the batch once DS-1 lands',
+  '2026-12-29 Ben: approved to run in the batch provided Avi agrees',
+  '2026-12-29 Ben: Approved to run in the batch. Not until DS-1 lands.',
   '2026-12-29 Ben: approved the new copy for the empty state',
+  '2026-12-29 Ben: approved the batch size of 50',
+  '2026-12-29 Ben: approved the worker retry limit',
+  '2026-12-29 Ben: approved for the batch export copy',
+  '2026-12-29 Ben: approved a $40 cap for lane C workers',
+  '2026-12-29 Question for Ben: approve running it in the batch?',
+  '2026-12-29 Ben: approved to run in the batch?',
+  '2026-12-29 Triage suggests: approve for the batch',
   '2026-12-29 Ben: an approved lane C worker may spend up to 40 USD a session. Every other worker keeps the configured cap.',
 ]) t(`no approval: ${line}`, approvesLaneC(line), false);
 
@@ -48,6 +60,11 @@ const ticket = (...lines) => ['h2. Outcome', `* ${LINE}`, '', 'h2. Decisions', .
 t('AC5 an approval outside the Decisions section is not read', laneCApproval(ticket('2026-12-28 Ben: keep the old name')), null);
 t('AC5 a ticket with no Decisions has none', laneCApproval('h2. Outcome\nIt works.'), null);
 t('AC1 the latest approval is the one read', laneCApproval(ticket('2026-12-29 Ben: approved for the batch', '2026-12-27 Avi: approved for the batch', '2026-12-30 Ben: keep the old name')), '2026-12-29 Ben: approved for the batch');
+t('AC5 one taken back later is no approval, until it is given again', [
+  ticket('2026-12-28 Ben: approved for the batch', '2026-12-30 Ben: Not approved any more, work it in a session'),
+  ticket('2026-12-28 Ben: approved for the batch', '2026-12-28 Ben: withdrew the approval'),
+  ticket('2026-12-28 Ben: approval revoked', '2026-12-30 Ben: approved for the batch'),
+].map(laneCApproval), [null, null, '2026-12-30 Ben: approved for the batch']);
 t('AC1 a Markdown ticket is read the same', laneCApproval(`## Decisions\n\n- ${LINE}\n`), LINE);
 
 // ---- the cap and the brief ------------------------------------------------------------------------
@@ -82,7 +99,8 @@ const a = q('admit', 'C-1', '--by', 'ben', '--approved-lane-c', LINE);
 const c1 = rowOf('C-1');
 t('AC1 an approved lane C ticket joins the batch, ready for a worker', [a.status, c1?.state, c1?.park], [0, 'triaged', null]);
 t('AC1 its row runs as lane B and carries who approved it and the line', [c1?.lane, c1?.approved_lane_c?.by, c1?.approved_lane_c?.line], ['B', 'ben', LINE]);
-t('AC3 it never goes to a cloud session, which takes no cap', c1?.cloud_ok ?? null, null);
+const cloud = (approval) => placement(withApproval({ lane: 'C', needs_local: null, needs_services: [] }, approval), 'cloud', { env: { id: 'env_1', name: 'widgets' }, cli: true }).where;
+t('AC3 it never goes to a cloud session, which takes no cap, where the same ticket unapproved could', [cloud(c1?.approved_lane_c), cloud(null)], ['local', 'cloud']);
 
 rec('C-2', 'C');
 q('admit', 'C-2', '--by', 'ben');

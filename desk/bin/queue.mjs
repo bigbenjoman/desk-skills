@@ -10,6 +10,7 @@ import { gapsRoute } from './accept-gaps.mjs';
 import {
   APPROVAL_FORM,
   approvesLaneC,
+  withApproval,
 } from './approved-lane-c.mjs';
 import { addAsk } from './asks.mjs';
 import {
@@ -1441,7 +1442,7 @@ function stepDone(q, key) {
 // one already.
 // With `release` ({ holder, why }), it is held until queue.mjs release over all of that, its blockers kept
 // for then (queue-writer.mjs holdUntilRelease). The person's own step takes no such hold: nothing starts it.
-// With `approved`, the Decisions line approving a lane C ticket (approved-lane-c.mjs), it takes no lane park
+// With `approved` ({ by, at, line }), the person's approval of a lane C ticket (approved-lane-c.mjs), it takes no lane park
 // and goes on as lane B, as one handed back does (handback), carrying the approval for its worker's starts.
 function admitInto(q, key, r, { state, by = null, holds = [], outside = [], mergeAfter = [], holdSpine = false, pin, release = null, approved = null }) {
   if (holdSpine) holds.unshift(...spineHolds(q, key).filter((k) => !holds.includes(k)));
@@ -1450,8 +1451,8 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   const stepPark = labelPark(r, personStepLabels(), personInputLabels());
   // One triage found mostly covered by code the repo already has waits on the person's call, as intake
   // refuses it (covered.mjs).
-  const approval = approved && r.lane === 'C' && !stepPark ? { by, at: new Date().toISOString(), line: approved } : null;
-  const park = stepPark ?? (approval ? null : lanePark(r)) ?? designPark(r) ?? sizePark(size) ?? coveredPark(r, state);
+  if (!stepPark) r = withApproval(r, approved);
+  const park = stepPark ?? lanePark(r) ??designPark(r) ?? sizePark(size) ?? coveredPark(r, state);
   const unknowns = (r.unknowns ?? []).length + (r.facts_error ? 1 : 0);
   // The collision check plan-batch makes, against every ticket still to finish, recorded both ways for
   // the plan and desk-q. It holds nothing: pass.mjs works out the per-file budget at spawn time from
@@ -1480,13 +1481,12 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   const opts = placeOpts(q, key, location);
   if (pin === undefined) pin = admissionPin(key, r.size, dealtTo(r, location, opts));
   const effort = location === 'cloud' && leverOnFor('effort', { key, levers: pin });
-  // No cloud session takes a spend cap, so an approved lane C ticket runs here, on its own.
-  const placed = approval ? { where: 'local', why: 'an approved lane C worker runs on a spend cap, which no cloud session takes' } : placement(r, location, { ...opts, effort });
+  const placed = placement(r, location, { ...opts, effort });
   // A held park would let a release send a ticket parked for its own reason to a worker. A lane, size,
   // design or person's-step park keeps its holds in held_by beside it instead, unreleased, and requeue
   // holds it behind the open ones once its own park is settled.
   q.tickets[key] = {
-    key, type: r.type ?? 'Bug', lane: approval ? 'B' : r.lane, state: park || holds.length ? 'parked' : 'triaged',
+    key, type: r.type ?? 'Bug', lane: r.lane, state: park || holds.length ? 'parked' : 'triaged',
     worktree: null, branch: r.branch ?? null, database: null, port: null,
     session_id: null, pid: null, base_sha: null, stage: null,
     park: park ? newPark(park) : holds.length ? heldPark(holds) : null, log: null, result: null,
@@ -1494,7 +1494,7 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
     ...(outside.length ? { held_outside: outside.join('|') } : {}),
     ...(mergeAfter.length ? { merge_after: mergeAfter.join('|') } : {}),
     ...(by ? { admitted_by: by } : {}),
-    ...(approval ? { approved_lane_c: approval } : {}),
+    ...(r.approved_lane_c ? { approved_lane_c: r.approved_lane_c } : {}),
     ...(pin ? { levers: pin } : {}),
     // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs placeAtStart).
     // A share ticket can once unpinned, unless the effort lever is on for it.
@@ -1544,7 +1544,7 @@ async function admitRecorded(q, key, { was = null, over = null, by = null, holds
     holds.push(...h.held); outside.push(...h.outside); mergeAfter.push(...h.merge);
     asked = 1;
   }
-  const said = admitInto(q, key, r, { state: stateDir(), by, holds, outside, mergeAfter, holdSpine, release, approved, pin: was ? was.levers ?? null : undefined });
+  const said = admitInto(q, key, r, { state: stateDir(), by, holds, outside, mergeAfter, holdSpine, release, approved: approved ?? was?.approved_lane_c ?? null, pin: was ? was.levers ?? null : undefined });
   if (was) Object.assign(q.tickets[key], Object.fromEntries(KEPT_ON_ADMIT.filter((f) => was[f] != null).map((f) => [f, was[f]])));
   const before = [...new Set(admissionsOf(over))].sort();
   if (before.length) Object.assign(q.tickets[key], { first_added_at: before[0], earlier_added_at: before });
@@ -1983,7 +1983,7 @@ function joinQueue(q, tq, key, r, { dest, moving, landed }) {
     else (local.has(p) ? stays : theirs).push(p);
   }
   if (theirs.length) throw new Error(`${key} is held behind ${theirs.join(', ')}, which ${theirs.length === 1 ? 'is not a blocker' : 'are not blockers'} of it in Jira, so ${batchWord(dest)} could not keep the hold: release it first. Nothing was moved`);
-  const said = admitInto(tq, key, r, { state: dest.state, by: t.admitted_by ?? null, holds, outside, mergeAfter, holdSpine: true, pin: t.levers ?? null,
+  const said = admitInto(tq, key, r, { state: dest.state, by: t.admitted_by ?? null, holds, outside, mergeAfter, holdSpine: true, pin: t.levers ?? null, approved: t.approved_lane_c ?? null,
     release: held ? { holder: held.holder, why: held.held_for } : null });
   return { said, holds, outside, mergeAfter, stays };
 }
@@ -2344,7 +2344,7 @@ switch (cmd) {
     if (!was && args.includes('--queued')) throw new Error(`${key} is no longer queued: nothing admitted`);
     const recPath = join(stateDir(), 'triage', `${key}.json`);
     if (!existsSync(recPath)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first`);
-    console.log(await admitRecorded(q, key, { was, over, by, holds, outside, mergeAfter, holdSpine: args.includes('--hold-spine'), release: args.includes('--until-release') ? { holder: by } : null, approved }));
+    console.log(await admitRecorded(q, key, { was, over, by, holds, outside, mergeAfter, holdSpine: args.includes('--hold-spine'), release: args.includes('--until-release') ? { holder: by } : null, approved: approved && { by, at: new Date().toISOString(), line: approved } }));
     break;
   }
 

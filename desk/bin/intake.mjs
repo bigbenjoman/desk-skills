@@ -814,7 +814,7 @@ function reasonsAgainst(rec, holds, laneC = null) {
   // a feature batch's join as well as by hand), so the refusal is never left with nothing to answer. Only
   // where coverage is one of its reasons: the person's own step (labelPark) is never refused on it.
   const covered = coveredRefusal(rec);
-  if (covered && reasons.includes(coveredWhy(covered))) askCovered(E.stateDir(), rec.ticket, covered);
+  if (covered && reasons.includes(coveredWhy(covered))) askCovered(E.stateDir(), rec.ticket, covered, Date.now(), { approvedLaneC: !!laneC?.asked });
   return reasons;
 }
 
@@ -1660,7 +1660,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, unt
     }
     const covered = coveredRefusal(rec, state);
     if (covered) {
-      const { added } = askCovered(state, key, covered, now.getTime());
+      const { added } = askCovered(state, key, covered, now.getTime(), { approvedLaneC });
       say(`needs-you: ${added ? 'recorded' : 'already records'} whether to build, narrow or drop ${key}`);
     }
     recs[key] = rec;
@@ -1987,12 +1987,13 @@ const pendingAnswers = (state, now, choices) => {
     if (!key || !choices.includes(a.chose)) return [];
     const was = done[a.id];
     if ((was && !was.retry) || !(now - Date.parse(a.answered_at) < READMIT_WINDOW_MS)) return [];
-    return [{ id: a.id, key, chose: a.chose, answered_at: a.answered_at, finding: coveredFinding(a), ...(was ? { tries: was.tries ?? 1, tried_at: was.at } : {}) }];
+    return [{ id: a.id, key, chose: a.chose, answered_at: a.answered_at, finding: coveredFinding(a), ...(a.approved_lane_c ? { approvedLaneC: true } : {}), ...(was ? { tries: was.tries ?? 1, tried_at: was.at } : {}) }];
   });
 };
 // A drop whose Jira calls failed this many times is left to desk's state.
 const DROP_TRIES = 3;
-// The build or narrow answers to covered questions not yet acted on: [{id, key, chose, answered_at, finding}].
+// The build or narrow answers to covered questions not yet acted on: [{id, key, chose, answered_at, finding}],
+// with `approvedLaneC` where the admit it refused carried --approved-lane-c.
 export const coveredAnswers = (state, now = Date.now()) => pendingAnswers(state, now, ['build', 'narrow']);
 // The drop answers not yet acted on, as coveredAnswers gives them.
 export const coveredDrops = (state, now = Date.now()) => pendingAnswers(state, now, ['drop']);
@@ -2032,12 +2033,12 @@ function dropOvertaken(state, a, { updated, queuesOf, prsOf }) {
   const live = open ?? landed;
   return live ? { held: `has ${said(live)}`, ...merged } : null;
 }
-// Acts on each answered ticket: `updatedOf(key)` is its Jira `updated` time (null unread), `admit(key)`
+// Acts on each answered ticket: `updatedOf(key)` is its Jira `updated` time (null unread), `admit(key, {approvedLaneC})`
 // admitByHand's result, `drop(key, finding)` and `close(key, pr)` covered.mjs dropCovered's and
 // closeMerged's, `queuesOf()` and `prsOf(key)` what dropOvertaken reads, and `clock()` the time a drop is
 // recorded at, after its Jira writes. -> {lines}
 export async function readmitCovered(state = E.stateDir(), { now = Date.now(), updatedOf = (k) => jiraIssue(k)?.fields?.updated ?? null,
-  admit = (k) => admitByHand([k], { state, by: 'answer' }), drop = (k, finding) => dropCovered(k, finding),
+  admit = (k, opts) => admitByHand([k], { state, by: 'answer', ...opts }), drop = (k, finding) => dropCovered(k, finding),
   close = (k, pr) => closeMerged(k, pr, { ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { on: k }) }), queuesOf = repoQueues, prsOf = everyPr, clock = () => Date.now() } = {}) {
   const lines = [];
   for (const a of coveredDrops(state, now)) {
@@ -2069,7 +2070,7 @@ export async function readmitCovered(state = E.stateDir(), { now = Date.now(), u
       const up = jiraTime(updatedOf(a.key));
       if (!(up > Date.parse(a.answered_at))) continue;
     }
-    const r = await admit(a.key);
+    const r = await admit(a.key, { approvedLaneC: !!a.approvedLaneC });
     const said = (r?.lines ?? []).filter((l) => l.includes(a.key) && !isProgress(l)).pop();
     lines.push(`intake: ${a.key} answered ${a.chose} on its already-covered question: ${said ?? (r?.admitted?.includes(a.key) ? `admitted ${a.key}` : 'not admitted')}`);
     // Busy or a usage limit: nothing settled it, so a later tick admits it again.
