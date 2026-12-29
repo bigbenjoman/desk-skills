@@ -54,8 +54,8 @@ win on anything they cover. `<TICKET>` is the ticket key: a tracker key, an §4 
   gives the hook and the title nothing to work with. A work id (§4 Other work id patterns) goes in
   exactly as given, case kept; with Tracker `none` (or from before it changed), `issue-<n>` or the slug goes where the key would.
   Once the branch exists, it stays: the PR is found by its exact head branch.
-- The issue type decides the prefix. Sibling branches (`git branch -r`) are advisory: check
-  them, but don't let one odd sibling override the type rule.
+- The issue type decides the prefix. Sibling branches (`git branch -r | grep -v '/desk-usage/'`)
+  are advisory: check them, but don't let one odd sibling override the type rule.
 - Commit and push as the user (config §1 "Git author name / email"). AI attribution follows §5 AI
   attribution: where it is `forbidden`, no `Co-Authored-By` trailer, "Generated with" line or robot
   emoji anywhere.
