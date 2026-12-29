@@ -227,6 +227,7 @@ t('an unknown skill is refused', run(['--skill', 'nope', '--tasks', keepSet, '--
   mkdirSync(repo, { recursive: true });
   const g = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).stdout.trim();
   g('init', '-q', '-b', 'main');
+  g('remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
   for (const f of ['a.js', 'b.js', 'c.js']) writeFileSync(join(repo, f), 'a\n'.repeat(30));
   writeFileSync(join(repo, 'AGENTS.md'), '# rules\n');
   g('add', '-A'); g('commit', '-q', '-m', 'base');
@@ -316,6 +317,8 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
 const fs = require('fs');
 const a = process.argv.slice(2);
 if (a[0] === 'mcp' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+// \`exec --help\` and \`--version\`, desk's check of this CLI's flags: unread, which it takes as no fault.
+if (!a.includes('--output-last-message')) process.exit(1);
 console.error('model: ' + a[a.indexOf('-m') + 1]);
 console.error('provider: openai');
 const out = a[a.indexOf('--output-last-message') + 1];
@@ -356,6 +359,10 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
 | Phase 0 levers | \`none\` | \`codex\` |
 | Codex review | \`none\` | \`finder=gpt-6.1-sol:medium refuter=gpt-6.1-terra:low timeout=20\` |
 `);
+  // The replayed repo's own config, which its Codex calls run on; DESK_CONFIG below is the repo the eval is started in.
+  const repoCfg = join(home, '.config', 'desk', 'repos', 'acme__widgets', 'config.md');
+  mkdirSync(dirname(repoCfg), { recursive: true });
+  cpSync(cfg, repoCfg);
   const keyFile = join(F, 'go.key');
   writeFileSync(keyFile, 'sk-test-finder-eval\n');
   chmodSync(keyFile, 0o600);
@@ -493,9 +500,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   mkdirSync(join(repo, 'docs'));
   writeFileSync(join(repo, 'docs', 'bar.md'), 'ROW-BAR\n');
   g('add', '-A'); g('commit', '-q', '-m', 'bar');
-  g('remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
-  mkdirSync(join(home, '.config', 'desk', 'repos', 'acme__widgets'), { recursive: true });
-  writeFileSync(join(home, '.config', 'desk', 'repos', 'acme__widgets', 'config.md'), `${readFileSync(cfg, 'utf8')}\n## 4. Repo\n| Field | Value |\n|---|---|\n| Review bar | \`docs/bar.md\` |\n`);
+  writeFileSync(repoCfg, `${readFileSync(cfg, 'utf8')}\n## 4. Repo\n| Field | Value |\n|---|---|\n| Review bar | \`docs/bar.md\` |\n`);
   const inst = finders(['--eval', evalFile('installed', { pass_rule: RULE, prs: [prs[0], { id: 'b1', title: 'bar row', base, head: g('rev-parse', 'HEAD'), known: [] }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', join(F, 'out-installed')], join(release, 'skill-eval.mjs'));
   if (inst.status !== 0) console.log(inst.stderr);
   const ip = Object.fromEntries(read(flog).filter((c) => c.args.includes('lena-code-reviewer')).map((c) => [titleOf(c), c.args[c.args.indexOf('-p') + 1]]));
@@ -635,10 +640,12 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   t('DS-2085 AC2 and named with why', cxRun.p.stdout.includes('- simplicity@sonnet:high on pair-unanswered-0: failed: its refutation: it left 1 finding(s) unanswered, asked twice'), true);
   tj('DS-2085 its verdicts are scored as Claude\'s are, and its cost is not metered', cxRun.section('simplicity').filter((l) => l.startsWith('| claude-')), [
     '| claude-opus-9-9 | 3/3 | 1 | 0 | $0.04 | not metered |', '| claude-sonnet-9-9 | 2/3 | 1 | 1 | $0.04 | not metered |']);
-  const noCodex = join(F, 'no-codex.md');
-  writeFileSync(noCodex, readFileSync(cfg, 'utf8').replace('| `codex-review` | Cross-vendor refutation | `yes` | `yes` |', '| `codex-review` | Cross-vendor refutation | `yes` | `no` |'));
-  const cannot = finders(['--eval', EVAL, '--compare-models', '--seat', 'simplicity=opus', '--refuter-model', 'codex', '--out', join(F, 'out-no-codex')], SCRIPT, { DESK_CONFIG: noCodex });
-  tj('DS-2085 a Codex that cannot refute refuses the run before any paid call', [cannot.status, cannot.stderr.trim(), read(flog).length], [2, 'refusing to start: the Codex refuter did not answer its probe: codex-exec exited 3 (config §3 codex-review is no)', 0]);
+  // The replayed repo says no to Codex, and the repo the eval is started in says yes.
+  const allowed = readFileSync(repoCfg, 'utf8');
+  writeFileSync(repoCfg, allowed.replace('| `codex-review` | Cross-vendor refutation | `yes` | `yes` |', '| `codex-review` | Cross-vendor refutation | `yes` | `no` |'));
+  const cannot = finders(['--eval', EVAL, '--compare-models', '--seat', 'simplicity=opus', '--refuter-model', 'codex', '--out', join(F, 'out-no-codex')]);
+  tj('DS-2085 a replayed repo that says no to Codex is never sent to it, and the run is refused before any paid call', [cannot.status, cannot.stderr.trim(), read(flog).length, read(clog).length], [2, 'refusing to start: the Codex refuter did not answer its probe: codex-exec exited 3 (config §3 codex-review is no)', 0, 0]);
+  writeFileSync(repoCfg, allowed);
 
   // Refused before any run.
   const refusedModels = (args) => { const p = finders(['--eval', EVAL, '--compare-models', '--out', join(F, 'out-refused'), ...args]); return [p.status, p.stderr.trim(), read(flog).length]; };

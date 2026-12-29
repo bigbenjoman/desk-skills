@@ -77,7 +77,7 @@ import { REVIEW_AGENTS, buildAgents, parseAgent } from './worker-agents.mjs';
 import { sampleOf } from './bench-replay.mjs';
 import { armEnv, armOrder, fixedCall } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, providersPath } from './bench-endpoint.mjs';
-import { EFFORTS, skillsDir } from './desk-env.mjs';
+import { EFFORTS, childRepoEnv, skillsDir } from './desk-env.mjs';
 import { credentialDenies } from './worker-endpoint.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
 import { plural } from './page-words.mjs';
@@ -525,10 +525,11 @@ function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, settin
   return { status: 'failed', why: r.why, cost, ran };
 }
 
-// One call of a desk Codex CLI, its output kept in `file`.  -> { status, why?, reply?, said, cost }, `said` its own stderr lines
-function codexRun([script, ...args], { timeout, file }) {
+// One call of a desk Codex CLI, its output kept in `file`. It runs on the config of `repo`, whose code it sends
+// to Codex, wherever the eval was started.  -> { status, why?, reply?, said, cost }, `said` its own stderr lines
+function codexRun([script, ...args], { repo, timeout, file }) {
   const tool = basename(script, '.mjs');
-  const p = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: (timeout + 30) * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
+  const p = spawnSync(process.execPath, [script, ...args], { env: childRepoEnv(repo), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: (timeout + 30) * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   writeFileSync(file, `${p.stdout ?? ''}${p.stderr ? `\n--- stderr ---\n${p.stderr}` : ''}`);
   const said = String(p.stderr ?? '').split('\n').filter((l) => l.startsWith(`${tool}: `)).map((l) => l.slice(tool.length + 2));
   if (p.error) return { status: 'failed', why: p.error.code === 'ETIMEDOUT' ? `timed out after ${timeout}s` : p.error.message, said, cost: null };
@@ -538,20 +539,20 @@ function codexRun([script, ...args], { timeout, file }) {
 
 // One Codex refuter call, as a live round makes it with the codex lever off. `ran` names Codex first, which
 // is what a live round's refuter is matched on (light-reviewers.mjs lightRound), then the model it reported.
-function codexRefute({ prompt, wt, timeout, dir, name }) {
-  const { said, ...r } = codexRun([CODEX_EXEC, 'review', '--cd', wt, '--codex-only', prompt], { timeout, file: join(dir, `${name}.txt`) });
+function codexRefute({ prompt, repo, wt, timeout, dir, name }) {
+  const { said, ...r } = codexRun([CODEX_EXEC, 'review', '--cd', wt, '--codex-only', prompt], { repo, timeout, file: join(dir, `${name}.txt`) });
   const model = said.map((l) => /^ran (\S+(?: at \S+)?)$/.exec(l)?.[1]).find(Boolean);
   return { ...r, ran: `${CODEX} (${model ?? 'model not reported'})` };
 }
 
 // One codex seat call through desk-codex finder, and the model and effort it ran at.
-function codexCall({ prompt, pr, wt, timeout, dir }) {
-  const at = spawnSync(process.execPath, [DESK_CODEX, 'settings', '--cd', wt, '--base', pr.base], { encoding: 'utf8' });
+function codexCall({ prompt, pr, repo, wt, timeout, dir }) {
+  const at = spawnSync(process.execPath, [DESK_CODEX, 'settings', '--cd', wt, '--base', pr.base], { env: childRepoEnv(repo), encoding: 'utf8' });
   const finder = /\bfinder=(\S+)/.exec(at.stdout ?? '')?.[1] ?? null;
   const brief = join(dir, 'codex-brief.txt');
   writeFileSync(brief, prompt);
   const { said, ...r } = codexRun([DESK_CODEX, 'finder', '--cd', wt, '--base', pr.base,
-    `Read the review brief in ${brief} and do exactly what it says. Answer only with FINDING blocks or NO FINDINGS, then its FILES READ line.`], { timeout, file: join(dir, 'codex.txt') });
+    `Read the review brief in ${brief} and do exactly what it says. Answer only with FINDING blocks or NO FINDINGS, then its FILES READ line.`], { repo, timeout, file: join(dir, 'codex.txt') });
   return { ...r, at: finder };
 }
 
@@ -591,7 +592,7 @@ export function runFinderEval(o, log = () => {}) {
   });
   // With no Codex to refute, every paid finder run would be left unfinished.
   if (byCodex) {
-    const p = codexRefute({ prompt: CODEX_PROBE_PROMPT, wt: repo, timeout: o.timeout, dir: out, name: 'refuter-probe' });
+    const p = codexRefute({ prompt: CODEX_PROBE_PROMPT, repo, wt: repo, timeout: o.timeout, dir: out, name: 'refuter-probe' });
     if (p.status !== 'ok' || !p.reply.includes('CODEX_OK')) throw new Error(`refusing to start: the Codex refuter did not answer its probe: ${p.why ?? 'it answered without CODEX_OK'}`);
   }
   const settingsFile = join(out, 'settings.json');
@@ -625,7 +626,7 @@ export function runFinderEval(o, log = () => {}) {
         mkdirSync(dir, { recursive: true });
         const prompt = seatPrompt({ pr, files, bar, parts, tracing, seat: s.seat, asks: ev.asks, learned: ev.learned, instructions, shorter: s.shorter });
         let r;
-        if (s.kind === 'codex') { log(`run ${pr.id} (${s.label})`); r = codexCall({ prompt, pr, wt, timeout: o.timeout, dir }); }
+        if (s.kind === 'codex') { log(`run ${pr.id} (${s.label})`); r = codexCall({ prompt, pr, repo, wt, timeout: o.timeout, dir }); }
         // Only a metered (claude) seat is budgeted: an endpoint run spends nothing, so a spent budget never stops it.
         else if (!s.endpoint && !fits(pairs.length && !before ? 2 : 1)) r = { status: 'not run', why: `the $${total} whole-run budget cannot fit ${pairs.length && !before ? 'its pair' : 'it'} at its $${budget} cap ($${spent.toFixed(2)} spent)` };
         else {
@@ -649,7 +650,7 @@ export function runFinderEval(o, log = () => {}) {
           // Codex is asked about one finding a call, as a live round asks it, and spends none of the budget.
           for (const [i, asked] of (byCodex ? open.map((f) => [f]) : [open]).entries()) {
             const prompt = refutePrompt(asked);
-            const ref = byCodex ? codexRefute({ prompt, wt, timeout: o.timeout, dir, name: `${name}-${i + 1}` })
+            const ref = byCodex ? codexRefute({ prompt, repo, wt, timeout: o.timeout, dir, name: `${name}-${i + 1}` })
               : claudeCall({ prompt, agent: REFUTER, model: o.refuterModel, effort: DEFAULT_EFFORT, agentsFile, settingsFile, budget, timeout: o.timeout, cwd: wt, dir, name });
             charge(ref);
             if (!byCodex) refuterCost += ref.cost;
