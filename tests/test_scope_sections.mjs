@@ -477,7 +477,10 @@ t('DS-985 AC3 those include the pass, batch, merge driver and installer suites',
 // pass-phase trap loads it only to refuse every call) and writes no executable stub, which is there only
 // for the module under test to start.
 const startsNothing = (p) => !/child_process|(chmodSync\(.*|mode: )0o7[57][57]\b/.test(textOf(p));
-const inProcess = (f) => f.endsWith('.mjs') && importClosure(`tests/${f}`, textOf).filter((p) => p.startsWith('tests/') && p !== 'tests/pass_phase_trap.mjs').every(startsNothing);
+// Only tests/ files are read for their imports: no desk/bin/ module imports one (checked below).
+const helperText = (p) => (p.startsWith('tests/') ? textOf(p) : '');
+t('no script outside tests/ imports a tests/ file', execFileSync('git', ['-C', R, 'ls-files', '*.mjs', ':!tests/'], { encoding: 'utf8' }).trim().split('\n').filter((p) => /\b(?:from|import)\s*\(?\s*['"`](?:\.\.\/)+tests\//.test(textOf(p))), []);
+const inProcess = (f) => f.endsWith('.mjs') && importClosure(`tests/${f}`, helperText).filter((p) => p.startsWith('tests/') && p !== 'tests/pass_phase_trap.mjs').every(startsNothing);
 t('DS-985 AC4 a suite whose cases import modules and start no process is L1', real.suites.map((s) => s.file).filter((f) => inProcess(f) && layerOf(f) !== 'L1'), []);
 t('DS-985 AC4 and an L1 suite starts no process', real.suites.filter((s) => s.layer === 'L1' && !inProcess(s.file)).map((s) => s.file), []);
 const cw = decide(M('desk/bin/clears-when.mjs'), real);
