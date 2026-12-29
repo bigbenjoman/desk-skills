@@ -190,7 +190,7 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
 // ---- DS-1120 AC5 and AC6: an item a rule raises carries that rule's own recommendation, or is refused ----
 t('DS-1120 AC5 every rule defines its recommendation', RULES.every((r) => typeof RECOMMENDS[r] === 'string' && RECOMMENDS[r].trim() !== ''), true);
 // A sweep rebuild runs from fix tries (pass/fix-tries.mjs), and a base format run from baseFormatSettle
-// (pass.mjs), which words its own lines, never through the settle handler, so neither raises an item.
+// (pass/red-base-run.mjs), which words its own lines, never through the settle handler, so neither raises an item.
 t('DS-1120 AC5 every rule the settle handler can refuse defines its recommendation, the settle verbs included',
   [...RULES, ...SETTLE_ROWS.filter((r) => r !== SWEEP_REDO && r !== BASE_FORMAT)].every((r) => raisedItem(r, { key: 'AB-1', option: 'x' }, 'x').ok), true);
 t('DS-1120 AC5 a refused superseded close names its ticket',

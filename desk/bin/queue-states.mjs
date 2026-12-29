@@ -18,7 +18,7 @@ export const blockersOf = (t) => {
   return t.holds.filter((k) => typeof k === 'string' && k !== '');
 };
 
-// Whether ticket `t` is a red base's repair, admitted by the pass (pass.mjs admitRepairAs). The merge
+// Whether ticket `t` is a red base's repair, admitted by the pass (pass/red-base-run.mjs admitRepairAs). The merge
 // driver merges nothing into the base until it lands, so it starts before every other ticket.
 export const isBaseRedRepair = (t) => t?.admitted_by === 'base-red';
 
