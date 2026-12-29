@@ -335,8 +335,9 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'PR #(?<pr>\\d+) \\(\\S+\\) (stays draft|is out of draft): .*\\(started from the pass\'s clean checkout .*; pid \\d+\\)',
       // A build that failed or stopped, or whose re-run was refused, as a draft's step, a ready PR's stuck line
       // (fix-tries.mjs builtStuck, which words a refused re-run only as its command), the line beside a stuck
-      // reason that does not name it (`failedBuild`), or a sync try, requeued or not, says it.
-      settled: 'PR #(?<pr>\\d+)(( stays draft| \\(\\S+\\) is out of draft)?:| —| (draft|ready PR) behind) [^|]*?(its check build (`[^`]*` (exited -?\\d|stopped before it finished)|failed|(`[^`]*` )?ran at \\S+ but the re-run of )|with its check build failing | · re-run "[^|]*" on #\\d)',
+      // reason that does not name it (`failedBuild`), or a sync try, requeued or not, says it. The text before
+      // it may quote another check's error, whatever that holds, but never another PR.
+      settled: 'PR #(?<pr>\\d+)(( stays draft| \\(\\S+\\) is out of draft)?:| —| (draft|ready PR) behind) ((?! PR #\\d).)*?(its check build (`[^`]*` (exited -?\\d|stopped before it finished)|failed|(`[^`]*` )?ran at \\S+ but the re-run of )|with its check build failing | · re-run "[^|]*" on #\\d)',
       settledWords: 'each build it was called for failed, stopped or had its checks\' re-run refused, or its PR merged or closed' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['check-builds', '!none']] } },
   { id: 'live-read', what: 'a park naming only §4 Live reads gets them run once per head, the output saved as fixtures and the ticket requeued', source: 'skills/desk-autopilot/SKILL.md "a park naming only these gets them run once per head"',
@@ -1015,6 +1016,8 @@ function rowsOf(flows, ctx, now) {
         if (eachPr) {
           unanswered = unanswered.filter((c) => !dueYet(c.at));
           if (!unanswered.length) return { ...base, ...seen, state: 'ok', why: dueYet(called) };
+          // One GitHub did not answer for may have merged, so on its own it is no stopped flow.
+          if (unanswered.every((c) => c.unread)) return { ...base, ...seen, state: 'unread', why: `GitHub did not answer for ${unanswered.map((c) => `PR #${c.pr}`).join(', ')} in ${ctx.ghRepo}` };
           called = unanswered[0].at;
         }
       } else if (f.spawns) {

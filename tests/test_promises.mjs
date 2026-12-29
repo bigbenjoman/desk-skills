@@ -564,9 +564,9 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const unsent = (n, c) => `  DS-${n}: STUCK — PR #${n} ${syncFix({}, { pr: n, head: HEAD, base: c.base, why: c.why, draft: false }).fix.what}, and its fix try could not be requeued (no slot)\n`;
   const beside = (n, c) => `fix tries: PR #${n} (DS-${n}) is out of draft: ${c.lead}\n`;
   const began = '== 2026-12-07T07:00:00Z pass: exit 0\n', later = '== 2026-12-07T09:00:00Z pass: exit 0\n';
-  const on = (text, now = ctx.now) => {
+  const on = (text, now = ctx.now, gh = () => ({ state: 'OPEN', headRefOid: HEAD })) => {
     writeFileSync(join(O, 'supervisor.log'), text);
-    return check(bflows, { ...ctx, now, dirs: { ...dirs, state: O }, gh: () => ({ state: 'OPEN', headRefOid: HEAD }) })[0];
+    return check(bflows, { ...ctx, now, dirs: { ...dirs, state: O }, gh })[0];
   };
   const settledBy = (line) => { const r = on(`${began}${start(12)}${later}${line}`); return [r.state, r.why]; };
   const settled = ['n/a', 'each build it was called for failed, stopped or had its checks\' re-run refused, or its PR merged or closed'];
@@ -574,6 +574,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-2106 a build with no later line is owed', on(`${began}${start(12)}`).state, 'never');
   t('DS-2106 AC1 a build logged as failed or stopped is not owed: a draft\'s, one behind its base, one sent to a sync try, one whose sync try was not requeued, a ready PR\'s, one beside another stuck check',
     [draft(12, call(12, FAILED)), draft(12, call(12, STOPPED)), draft(12, call(12, FAILED, 'main')), sync(12, call(12, FAILED, 'main')), unsent(12, call(12, FAILED, 'main')), stuck(12, call(12, FAILED)), stuck(12, call(12, STOPPED)), beside(12, call(12, FAILED)), beside(12, call(12, STOPPED))].map(settledBy), Array(9).fill(settled));
+  const piped = builtStuck('still red after 2 fix tries', ['build'], call(12, REFUSED).each, [{ name: 'Typecheck', error: 'string | undefined is not a string' }]);
+  t('DS-2106 AC2 nor is one refused beside another stuck check whose quoted error holds a pipe', settledBy(`  DS-12: STUCK — PR #12: ${piped.why}\n`), settled);
   t('DS-2106 AC2 nor is one whose re-run was refused: as buildCall and rerunBuilt word it, and a ready PR\'s',
     [draft(12, call(12, REFUSED)), `  DS-12: DRAFT — PR #12 stays draft: its check build ran at abc123456, but the re-run of "build" was refused: run 991: HTTP 403. Re-run "build" on #12\n`, stuck(12, call(12, REFUSED))].map(settledBy), Array(3).fill(settled));
   t('DS-2106 a build still running, or waiting to re-run its checks, is still owed',
@@ -590,6 +592,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     [recent.state, !!recent.why?.startsWith('called for 27h ago for PR #13 ('), recent.calls], ['never', true, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]]);
   const young = on(`${began}${start(13)}== 2026-12-08T08:00:00Z pass: exit 0\n${start(12)}`, soon);
   t('DS-2106 nor is a build still inside its window named beside one past it', young.calls, [{ pr: 13, at: '2026-12-07T07:00:00.000Z' }]);
+  const silent = on(`${began}${start(13)}== 2026-12-08T08:00:00Z pass: exit 0\n${start(12)}`, soon, (args) => (args[2] === '13' ? null : { state: 'OPEN', headRefOid: HEAD }));
+  t('DS-2106 nor is the flow reported stopped on a PR GitHub did not answer for alone', [silent.state, silent.why], ['unread', `GitHub did not answer for PR #13 in ${ctx.ghRepo}`]);
   t('DS-2106 a build started again after the failure is owed, timed by its own start',
     on(`${began}${start(12)}${draft(12, call(12, FAILED))}${later}${start(12)}`).calls, [{ pr: 12, at: '2026-12-07T09:00:00.000Z' }]);
 }
