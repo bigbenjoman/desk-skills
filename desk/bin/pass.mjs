@@ -1099,7 +1099,6 @@ import {
   decideBaseMoves,
   unblockModes,
 } from './pass/unblock.mjs';
-import { baseMovesOf } from './pass/undraft-run.mjs';
 import {
   OUTAGE_FILE,
   baseMoves,
@@ -2107,7 +2106,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // call, as this pass declares most later, and those of their functions other modules call by the context.
 // `cleanNow` the fix tries step sets, and `archiving` its merge stages step.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  PR_TICK, HOST_FULL_FILE, POSTS_MARKED_SINCE, SOFT, judgeDispute, jobAnnotations, rebuildSweep, execFileSync, declaredValue: E.declaredValue,
+  PR_TICK, HOST_FULL_FILE, POSTS_MARKED_SINCE, SOFT, judgeDispute, jobAnnotations, rebuildSweep, execFileSync,
   cleanNow: null,
   get archiving() { return archiving; },
   set archiving(v) { archiving = v; },
@@ -3502,7 +3501,7 @@ runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, gate: gate
 // The decision is pass/route-steps.mjs decideRouteSteps: a park, or the review gaps of a done ticket's open
 // PR, whose step config §4 People gives another role is routed to that person under §3 jira-route, and their
 // answer on the ticket brings it back. Every Jira read and write is one of the handlers below (route-step.mjs).
-const ROUTED_GAPS = routedGaps({ ticket: (key) => queue().tickets[key], logins: conflictHandle, gapPlaces: E.configValue('gap-places'), gates: gateRows(E.configValues, E.gateReviewers), carryOf: (t, head) => baseMovesOf(CTX, t, head).carry, at: PASS_AT, qTry, qRun,
+const ROUTED_GAPS = routedGaps({ ticket: (key) => queue().tickets[key], logins: conflictHandle, gapPlaces: E.configValue('gap-places'), gates: gateRows(E.configValues, E.gateReviewers), carryOf: (t, head) => baseMoves(CTX, t, head).carry, at: PASS_AT, qTry, qRun,
   view: (pr) => JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'])) });
 if (onJira) {
   const me = personName();

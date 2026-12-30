@@ -7,6 +7,7 @@
 import { onUnlessOff } from '../config-schema.mjs';
 import { importOnly } from '../conflict-record.mjs';
 import { settledCriteria } from '../decisions-change.mjs';
+import { declaredValue } from '../desk-env.mjs';
 import {
   ciReviewOwed,
   confirmMergeable,
@@ -161,7 +162,7 @@ const repoGql = (ctx, query, vars = {}) => {
 export function gateReviewerStep(ctx, { externalSeen, externalWaits }) {
   const { E, GH_REPO } = ctx;
   let owner = null;
-  try { const v = ctx.declaredValue('infra-owner'); owner = v && !/^(you|none|todo)$/i.test(v.trim()) ? v.trim() : null; } catch { /* unread: none named */ }
+  try { const v = declaredValue('infra-owner'); owner = v && !/^(you|none|todo)$/i.test(v.trim()) ? v.trim() : null; } catch { /* unread: none named */ }
   // A reviewer new to the record, or a PR new to its waits, is read from GitHub (gate-reviewer.mjs seeded).
   const seed = (login, prs, cold) => GR.seedRead((query, vars) => repoGql(ctx, query, vars), GH_REPO, login, prs, cold);
   ctx.out.push(...GR.reviewerStep(E.repoStateOf(ctx.state), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: ctx.dry, batch: E.batchName() ?? null, live: liveNamed(), seed, urgent: ctx.BASE_RED ? (k) => E.isBaseRedKey(k, ctx.DEFAULT_BRANCH) : null, hours: ctx.checkinTimesNow() }));

@@ -1,5 +1,7 @@
 // suite: pass fix tries step: the fix tries, gate reviewer and merge stages steps' reads, replies, queue writes and report lines, against a stand-in context
 // layer: L1
+import { readRecord } from '../desk/bin/gate-reviewer.mjs';
+import { readStages } from '../desk/bin/merge-stages.mjs';
 import { reportAction, causedReport } from '../desk/bin/pass/causes.mjs';
 import {
   addWaiverLabel,
@@ -13,6 +15,7 @@ import {
   settledOf,
 } from '../desk/bin/pass/fix-tries-step.mjs';
 import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
+import { readMisses } from '../desk/bin/review-misses.mjs';
 import { scratch } from './scratch.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -43,14 +46,14 @@ const fakeCtx = ({ undrafted = [], sh = () => null, perms = {}, queue = {}, defe
     OUT_HANDLERS: { out: (a) => out.push(a.line), set: (a) => q('set', a.key, ...a.fields), report: reportAction(report), wait: (a) => report.say(a.cause, a.line) },
     E: {
       permission: perm, permissionOrUnset: perm, classPerm: perm, permissionKey: (k) => k, configValue: () => null, configValues: () => [], cacheDir: () => join(state, 'cache'),
-      repoStateOf: () => state, batchName: () => null,verdictLogins: () => 'ben', adoptedTicketless: () => false, repoSlug: () => 'o__r',
+      repoStateOf: () => state, batchName: () => null, verdictLogins: () => 'ben', adoptedTicketless: () => false, repoSlug: () => 'o__r',
       mergeGrant: () => ({ by: null }), mergeDriverHolder: () => null, isBaseRedKey: () => false, ticketlessLabelFor: () => null, ...E,
     },
     health: { reviewer: null }, gateLists: () => ({ required: ['tests'], advisory: [] }), gateHandle: () => [], conflictHandle: 'ben', operatorRow: ROW, preMergeRow: ROW, stateRow: ROW, buildRow: ROW,
     leverFor: () => false, triageRec: () => null, checkinTimesNow: () => null, lastLine: (s) => String(s ?? '').trim().split('\n').pop(),
     shOut: (cmd, args) => { log.sh.push([cmd, ...args]); return sh(cmd, args) ?? { ok: true, out: '' }; },
     execFileSync: () => { throw new Error('git was started'); }, rebuildSweep: () => { throw new Error('a rebuild was started'); },
-    facts: { wrote: (n) => log.wrote.push(n), confirm: () => null }, CONFLICT_TREES: new Map(), PR_FINGERPRINTS: new Map(), declaredValue: () => null,
+    facts: { wrote: (n) => log.wrote.push(n), confirm: () => null }, CONFLICT_TREES: new Map(), PR_FINGERPRINTS: new Map(),
     baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false, behind: () => null }), baseReads: () => ({}), baseReader: { baseAtOf: () => null, callers: {} },
     clearsRows: { operator: [], builds: [], premerge: [], steps: () => [], setup: () => [] }, driverReruns: () => ({ reruns: () => 9, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }),
     waivedAt: () => false, settledOf: () => [], readAccepting: () => ({}), recordVerdict: () => {}, enrollShadow: () => {}, judgeDispute: () => null, prBody: () => ({ body: '' }), addWaiverLabel: () => false,
@@ -90,6 +93,16 @@ const status = (n, conclusion, fields = {}) => ({ pr: n, state: 'OPEN', isDraft:
   const { ctx, log } = fakeCtx();
   gateReviewerStep(ctx, { externalSeen: [], externalWaits: [] });
   t('no PR waiting on an outside reviewer says and reads nothing', j([ctx.out, log.sh]), j([[], []]));
+  // One new to the record is read from GitHub, in one GraphQL read of this repo, and its wait kept.
+  const wait = { login: 'cr', key: 'A', pr: 701, head: HEAD, line: 'A: PR #701 waits on cr' };
+  const seen = fakeCtx({ sh: () => ({ ok: true, out: j({ data: { recent: { nodes: [] }, repository: {} } }) }) });
+  gateReviewerStep(seen.ctx, { externalSeen: [], externalWaits: [wait] });
+  t('a PR waiting on a reviewer that is not down keeps its line', j(seen.ctx.out), j([wait.line]));
+  t('the read names this repo', j([seen.log.sh.length, seen.log.sh[0].slice(0, 7)]), j([1, ['gh', 'api', 'graphql', '-f', 'owner=o', '-f', 'name=r']]));
+  t('its wait is kept in the repo\'s record', readRecord(seen.ctx.state).reviewers.cr.waiting[701].head, HEAD);
+  const lost = fakeCtx({ sh: () => ({ ok: false, out: 'HTTP 502' }) });
+  gateReviewerStep(lost.ctx, { externalSeen: [], externalWaits: [wait] });
+  t('a read GitHub refuses is said, and the wait still is', j([lost.ctx.out.length, lost.ctx.out[0].includes('could not be read from GitHub'), lost.ctx.out[1]]), j([2, true, wait.line]));
 }
 
 // The merged PRs' reads: past the soft deadline none is made and the pass archives nothing.
@@ -103,6 +116,15 @@ const status = (n, conclusion, fields = {}) => ({ pr: n, state: 'OPEN', isDraft:
   const dry = fakeCtx({ dry: true, deferred: true });
   mergeStagesStep(dry.ctx);
   t('a dry run defers nothing', j([dry.log.defer, dry.ctx.archiving()]), j([[], { archive: true }]));
+  // A merged PR is read once for its stages and once for what the outside reviewer found, and both recorded.
+  const pr = { number: 711, createdAt: '2026-12-08T08:00:00Z', mergedAt: '2026-12-08T10:00:00Z', reviews: { nodes: [] } };
+  const merged = { sh: () => ({ ok: true, out: j({ data: { repository: { pullRequest: pr } } }) }), queue: { tickets: { M: ticket('M', 711, { merged_at: pr.mergedAt }) } }, stateRow: { checks: [{ name: 'review', kind: 'external', login: 'cr' }], errors: [] } };
+  const read = fakeCtx(merged);
+  mergeStagesStep(read.ctx);
+  t('a merged PR is read for its stages and its missed findings', j([read.log.sh.length, read.ctx.out]), j([2, []]));
+  t('both are recorded', j([readStages(read.ctx.state).map((e) => [e.key, e.pr, e.merged]), readMisses(read.ctx.state).map((e) => [e.key, e.pr, e.misses])]), j([[['M', 711, pr.mergedAt]], [['M', 711, []]]]));
+  mergeStagesStep(read.ctx);
+  t('and it is not read again', read.log.sh.length, 2);
 }
 
 // The threads a fix try's commit addressed: replied on, resolved where §3 lets it, and kept on the try.

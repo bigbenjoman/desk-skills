@@ -3,12 +3,14 @@
 import { reportAction, causedReport } from '../desk/bin/pass/causes.mjs';
 import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import * as UNDRAFT_STEP_MOD from '../desk/bin/pass/undraft-step.mjs';
+import { readTaken } from '../desk/bin/standing.mjs';
 import { scratch } from './scratch.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const {
   OUTAGE_FILE,
+  baseMoves,
   baseReads,
   clearsRows,
   draftHold,
@@ -136,11 +138,38 @@ const view = (conclusion) => ({
   t('and said so', ctx.out[0], 'released: PR #705 (E) was undrafted by a person; the merge driver merges it once it is green');
 }
 
-// The gaps desk settles itself: none is asked where the pass is not the one that settles them.
+// The gaps desk settles itself: the draft's line is taken back off the person's list, and none is settled
+// where the pass is not the one that settles them.
 {
-  const { ctx, log } = fakeCtx({ acceptAgent: false, queue: { tickets: { F: ticket('F', 706, { undraft: { at: AT } }) } } });
-  settleDraftGaps(ctx);
-  t('no draft\'s gaps are settled where §3 accept-review-gaps is set', j(log.accepted), j([]));
+  const run = (over) => {
+    const gaps = ticket('F', 706, { pr_status: { pr: 706, state: 'OPEN', isDraft: true }, undraft: { at: AT, why: 'its review is not clean (p0=0 p1=0 p2=0 deferred=0 gaps=1)' } });
+    const { ctx, log } = fakeCtx({ queue: { tickets: { F: gaps } }, ...over });
+    ctx.report.say('step', 'F: DRAFT — PR #706 waits on its gaps');
+    ctx.report.say('step', 'H: DRAFT — PR #708 waits on its gaps');
+    settleDraftGaps(ctx);
+    return j([log.accepted, ctx.report.waiting.concat(ctx.report.waits).map((l) => l[0]), ctx.report.causes.map((c) => c.line[0])]);
+  };
+  t('a draft\'s gaps desk settles are settled, and its line alone leaves the list', run({}), j([['F'], ['H'], ['H']]));
+  t('none is settled where §3 accept-review-gaps is set, and both lines stand', run({ acceptAgent: false }), j([[], ['F', 'H'], ['F', 'H']]));
+  t('nor on a dry run', run({ dry: true }), j([[], ['F', 'H'], ['F', 'H']]));
+  t('one the gaps\' record could not settle keeps its line', run({ settleAcceptance: () => false }), j([[], ['F', 'H'], ['F', 'H']]));
+}
+
+// What git says of a head against the base, for a branch fetched once however many ask.
+{
+  const { ctx, log } = fakeCtx({ sh: (cmd, args) => (args.includes('rev-list') ? { ok: true, out: '2' } : null) });
+  const moves = baseMoves(ctx, ticket('I', 709), HEAD);
+  t('a head the base is ahead of names the base', j([moves.behind(), moves.behind()]), j(['main', 'main']));
+  t('and its branch is fetched once', log.sh.filter((a) => a.includes('fetch')).length, 1);
+  t('a branch that cannot be fetched says nothing', baseMoves(fakeCtx({ sh: () => ({ ok: false, out: '' }) }).ctx, ticket('I', 709), HEAD).behind(), null);
+}
+
+// A rerun the ci-rerun class took is logged under Taken for you.
+{
+  const { ctx } = fakeCtx();
+  ctx.E.standingAnswer = () => ({ by: 'row', answer: 'yes' });
+  takenRerun(ctx, 'reran run 5', { pr: 710, ticket: 'K' });
+  t('a rerun desk took is logged with its PR and ticket', j(readTaken(ctx.state).map((x) => [x.class, x.what, x.pr, x.ticket])), j([['ci-rerun', 'reran run 5', 710, 'K']]));
 }
 
 // The reads.

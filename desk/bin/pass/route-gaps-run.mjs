@@ -14,7 +14,7 @@ import { gapPlacesAt } from '../gap-places.mjs';
 // `ticket(key)` is the ticket as it stands, `logins` desk's verdict logins, `view(pr)` the PR's
 // { headRefOid, reviews } read from GitHub (throws unread), `gapPlaces` config §3b "Review: gap place
 // lists" as desk-env gives it, `gates` the repo's review gates (gap-places.mjs gateRows),
-// `carryOf(t, head)` whether a verdict holds at that head (undraft-run.mjs baseMovesOf's `carry`), `at` the
+// `carryOf(t, head)` whether a verdict holds at that head (undraft-step.mjs baseMoves's `carry`), `at` the
 // pass's time, and `qTry` and `qRun` the pass's queue.mjs runners.
 export function routedGaps({ ticket, logins, view, gapPlaces, gates, carryOf, at, qTry, qRun }) {
   return {

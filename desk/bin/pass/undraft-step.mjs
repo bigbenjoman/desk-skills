@@ -36,7 +36,12 @@ import {
 import { logTaken } from '../standing.mjs';
 import {
   REDRAFT_JQ,
+  mergedOnly,
+  movedByBase,
+  ownCommitsOnly,
   personHold,
+  reviewCarries,
+  reviewScope,
   withQueuedNote,
 } from '../undraft.mjs';
 import * as UQ from '../upload-queue.mjs';
@@ -61,7 +66,6 @@ import {
   reviewerGated,
 } from './shared.mjs';
 import {
-  baseMovesOf,
   checkRunnerWait,
   formatOnMerge,
   markGateHold,
@@ -98,8 +102,29 @@ import { join } from 'node:path';
 // (restsOnCarries), after a rebase or any base merge; off, across clean base merges and empty commits alone. On, a clean
 // verdict that does not hold is narrowed to what the base moved under it where it can be (scope:
 // reviewScope), so the head's review try reads only that.
-// The lever is read per ticket (leverFor). Its reads are pass/undraft-run.mjs baseMovesOf.
-export const baseMoves = (ctx, t, head) => baseMovesOf(ctx, t, head);
+// The lever is read per ticket (leverFor). Fetched once for this head however many of these ask.
+export function baseMoves(ctx, t, head) {
+  const reviewReuse = ctx.leverFor('review-reuse', t);
+  const base = `origin/${ctx.DEFAULT_BRANCH}`;
+  let got;
+  const fetched = () => (got ??= !!t.branch && git(ctx, ['fetch', '-q', 'origin', ctx.DEFAULT_BRANCH, t.branch]).ok);
+  const at = { head, base, git: (args) => git(ctx, args) };
+  return {
+    carry: (sha, body) => fetched() && reviewCarries({ reuse: reviewReuse, from: sha, body, ...at }),
+    scope: (sha, body) => reviewReuse && fetched() && reviewScope({ reuse: reviewReuse, from: sha, body, ...at }),
+    baseMerge: (from) => fetched() && movedByBase({ from, ...at }),
+    // Whether merges from the base alone moved the head since `from`, with no commit of its own.
+    mergedOnly: (from) => fetched() && mergedOnly({ from, ...at }),
+    // Whether the PR's own commits alone moved the head since `from`, with no merge.
+    ownOnly: (from) => fetched() && ownCommitsOnly({ from, ...at }),
+    // The base's name when it has commits the head lacks; null when the head has them or git cannot say.
+    behind: () => {
+      if (!fetched()) return null;
+      const r = git(ctx, ['rev-list', '--count', `${head}..${base}`]);
+      return r.ok && Number(r.out) > 0 ? ctx.DEFAULT_BRANCH : null;
+    },
+  };
+}
 // A failing reviewer check (health.mjs: the account desk posts verdicts from is not one §4 Gate
 // reviewers counts, or cannot be read) holds every PR red only on a §4 State check of kind verdict,
 // with nothing pending: a review or fix try there posts a verdict the gate does not count. The PR
