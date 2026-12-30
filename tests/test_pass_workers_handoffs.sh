@@ -397,7 +397,7 @@ check "DS-2123 AC3 a DONE sent back for stopping short restarts Stage 4 once, it
   '[ "$(spawns_of U-2)" = 1 ] && jq -se "map(select(.session == \"old-U-2\")) | length == 1 and .[0].class == \"failed\" and .[0].marker == \"AUTOPILOT_DONE\" and .[0].host_action == \"start-stage-4\" and .[0].retry == \"stopped_short\"" "$T/state-h/workers/U-2.stops.jsonl" >/dev/null'
 q set U-2 state=done
 
-# DS-2114's sequence: a handoff partway through Stage 4, whose session finds the review already posted
+# A handoff partway through Stage 4, whose session finds the review already posted
 # clean on its PR, finishes the stage and prints DONE.
 DC=$DESK_CONFIG; config_r; fr_gh; export DESK_CONFIG="$T/config-r.md"
 handing U-3; midfile U-3 4; hlog U-3 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_HANDOFF: 4')"

@@ -46,7 +46,7 @@ export const handoffPath = (stateDir, key) => join(stateDir, 'handoffs', `${key}
 // (HANDOFF_UNUSED). A used one starts another session only on a retry queue.mjs requeue recorded
 // (handoff_retry: { at, why }), which that start spends.
 export const HANDOFF_UNUSED = Object.freeze(['handoff_used=null', 'handoff_retry=null']);
-export const handoffSpent = (stage, session = null, at = new Date().toISOString()) => [`handoff_used=${JSON.stringify({ stage: String(stage), session, at })}`, 'handoff_retry=null'];
+export const handoffSpent = (stage, session = null) => [`handoff_used=${JSON.stringify({ stage: String(stage), session, at: new Date().toISOString() })}`, 'handoff_retry=null'];
 // Why ticket `t`'s pending handoff may start no session, or null where it may.
 export function usedHandoff(t) {
   const u = t.handoff_used;
