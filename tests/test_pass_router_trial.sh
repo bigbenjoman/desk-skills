@@ -27,6 +27,8 @@ for k in RT-1 RT-2 RT-3 RT-4; do
 done
 ready(){ q set "$1" state=triaged lane=A "branch=fix/$1" "worktree=$T/wt/$1" "fix={\"try\":1,\"of\":2,\"pr\":5${1#RT-},\"kind\":\"review\",\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\",\"what\":\"a P1 review finding\"}"; }
 for k in RT-1 RT-2 RT-3; do ready $k; done
+# RT-1 is also an approved lane C ticket, whose own cap is $40 wherever no trial sets one.
+q set RT-1 'approved_lane_c={"by":"ben","at":"2026-12-29T10:00:00Z","line":"2026-12-29 Ben: Approved to run in the batch as lane C."}'
 
 cat > "$T/plan.mjs" <<EOF
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -62,14 +64,14 @@ EOF
 # What the last pass said of ticket $1's start: the report puts every start on one line.
 said(){ echo "$out" | grep '^spawned: ' | tr '|' '\n' | grep -E "(^spawned:)? *$1 port="; }
 : > "$T/rt-starts"; out=$(node "$B/pass.mjs" 2>&1)
-check "DS-2083 AC1 the approved repair starts on its route, at its effort and under its limit less its preflight" 'grep -qx "RT-1 trial=pilot model=claude-sonnet-5-6 effort=high budget=3.35" "$T/rt-starts" && echo "$out" | grep -qF "(router trial attempt RT-1.pilot.1.build)"'
+check "DS-2083 AC1 the approved repair starts on its route, at its effort and under its limit less its preflight, not under an approved lane C cap" 'grep -qx "RT-1 trial=pilot model=claude-sonnet-5-6 effort=high budget=3.35" "$T/rt-starts" && echo "$out" | grep -qF "(router trial attempt RT-1.pilot.1.build)"'
 check "DS-2083 AC1 and the ledger has its reservation and its session" '[ "$(jq -r "select(.kind == \"launch\") | .session" "$LEDGER")" = "$(field RT-1 session_id | tr -d \")" ] && [ "$(jq -c "select(.kind == \"reserve\") | .usd" "$LEDGER")" = 4 ]'
 check "DS-2083 AC2 its control starts on the configured model, at its route's effort, recorded with its pair" 'grep -qx "RT-2 trial=control model=opus effort=high budget=" "$T/rt-starts" && [ "$(jq -r "select(.kind == \"control\") | .ticket + \" \" + .pair" "$LEDGER")" = "RT-2 RT-1" ]'
 check "DS-2083 AC4 a repair in no plan starts as it always did, with nothing said of the trial" 'grep -qE "^RT-3 trial= model=[a-z]+ effort= budget=$" "$T/rt-starts" && said RT-3 | grep -q "model=" && ! said RT-3 | grep -q "router trial"'
 
 for k in RT-2 RT-3; do q set $k state=done; done; ready RT-4
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-2083 AC5 the attempt whose session named another model is stopped, and its repair starts again on the configured model" 'echo "$out" | grep -q "RT-1: router trial attempt RT-1.pilot.1.build ran on another model" && [ "$(grep -c "^RT-1 " "$T/rt-starts")" = 2 ] && tail -n 2 "$T/rt-starts" | grep -qE "^RT-1 trial= model=opus effort= budget=$"'
+check "DS-2083 AC5 the attempt whose session named another model is stopped, and its repair starts again on the configured model, under its approved lane C cap" 'echo "$out" | grep -q "RT-1: router trial attempt RT-1.pilot.1.build ran on another model" && [ "$(grep -c "^RT-1 " "$T/rt-starts")" = 2 ] && tail -n 2 "$T/rt-starts" | grep -qE "^RT-1 trial= model=opus effort= budget=40$"'
 check "DS-2083 AC5 and no new attempt starts: the next named repair runs as usual, saying why" 'grep -qE "^RT-4 trial= model=opus effort= budget=$" "$T/rt-starts" && said RT-4 | grep -q "named in the router trial, started as usual: .*ran claude-sonnet-5-7" && [ "$(grep -c "\"kind\":\"reserve\"" "$LEDGER")" = 1 ]'
 
 echo "pass: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

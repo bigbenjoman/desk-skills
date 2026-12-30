@@ -7597,8 +7597,8 @@ async function startHere(t, verdict) {
   const spawned = await SL.startCall(CTX, t.key, 'spawn', 'bash', [join(BIN, 'spawn-worker.sh'), t.key, wt, sid, briefPath], {
     cwd: MAIN,
     // AUTOPILOT_ATTEMPT: this launch's attempt (model-router-evidence.mjs), on the start's record and a
-    // Codex build's exit and stop rows.
-    env: { ...process.env, ...workerEnv, ...ALC.budgetEnvOf(t), AUTOPILOT_PORT: String(port), AUTOPILOT_ATTEMPT: launch.attempt, ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
+    // Codex build's exit and stop rows. An approved lane C ticket's cap gives way to a router trial's, in workerEnv.
+    env: { ...process.env, ...ALC.budgetEnvOf(t), ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_ATTEMPT: launch.attempt, ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
       // A fix try's worker is given the fix as its task, in place of working the ticket from Stage 0.
       // AUTOPILOT_ESCALATE: the escalation step it is, recorded on the start for the usage ledger.
       ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()), ...(t.fix.escalate ? { AUTOPILOT_ESCALATE: t.fix.escalate } : {}) } : {}),
