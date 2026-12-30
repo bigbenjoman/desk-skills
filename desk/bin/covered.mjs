@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { jiraHandlers, runDecision } from './adopted-move.mjs';
 import { addAsk, answeredAsks, readAsks, removeAsk } from './asks.mjs';
-import { COVERED_CHOICES, coveredAskPrefix, coveredWhy, mostlyCovered } from './batch-state.mjs';
+import { COVERED_CHOICES, coveredWhy, isCoveredAsk, mostlyCovered } from './batch-state.mjs';
 import { configValue, ghRepo, permission, repoStateOf } from './desk-env.mjs';
 import { doneWhen } from './done-when.mjs';
 import { jiraPerson } from './own-ticket.mjs';
@@ -23,19 +23,30 @@ import { decideTrackerDone } from './pass/tracker-done.mjs';
 export function coveredRefusal(r, state) {
   const over = mostlyCovered(r);
   if (!over) return null;
-  const prefix = coveredAskPrefix(r.ticket);
-  return answeredAsks(repoStateOf(state)).some((a) => String(a.text ?? '').startsWith(prefix) && a.chose === 'build') ? null : over;
+  return answeredAsks(repoStateOf(state)).some((a) => isCoveredAsk(r.ticket, a.text) && a.chose === 'build') ? null : over;
 }
 
-// The one needs-you question for a refused ticket that is already covered, replacing any it asked before
-// with another share: build it anyway, narrow it to the uncovered part, or drop it.
+// What a delivered ticket's question adds before its options, '' for one only covered: the criteria no
+// test covers, and the drop desk recommends, which waits for the person however long they take.
+const GAP = '. Test gap: ';
+const ADVICE = '. Desk recommends drop';
+const deliveredText = (over) => (over.delivered ? [
+  over.delivered.untested?.length ? `${GAP}no test covers ${over.delivered.untested.join('; ')}` : '',
+  `${ADVICE}, and only you choose it`,
+].join('') : '');
+const NEVER_DROPS = 'a drop closes the ticket, so only you choose it';
+// The part `narrow` leaves to build.
+const restOf = (over) => (over.delivered?.untested?.length ? 'the missing tests' : 'the part not covered');
+
+// The one needs-you question for a refused ticket that is already covered or delivered, replacing any it
+// asked before with another finding: build it anyway, narrow it to the uncovered part, or drop it.
 // `approvedLaneC`: the refused admit carried --approved-lane-c, so its answer admits it with the flag. -> { added }
 export function askCovered(at, key, over, now = Date.now(), { approvedLaneC = false } = {}) {
   const state = repoStateOf(at);
-  const prefix = coveredAskPrefix(key);
-  const text = `${prefix} by ${over.path}: ${over.share}. Build it anyway (then /desk-admit ${key} again admits it), narrow it to the part not covered (answer narrow, then edit the ticket: desk admits it again once it is edited), or drop it?`;
-  for (const a of readAsks(state)) if (a.text.startsWith(prefix) && a.text !== text) removeAsk(state, a.id);
-  return addAsk(state, text, now, { until: [key], settles: 'admit', choice: { options: COVERED_CHOICES }, approvedLaneC });
+  const text = `${key} is ${coveredWhy(over)}${deliveredText(over)}. Build it anyway (then /desk-admit ${key} again admits it), narrow it to ${restOf(over)} (answer narrow, then edit the ticket: desk admits it again once it is edited), or drop it?`;
+  for (const a of readAsks(state)) if (isCoveredAsk(key, a.text) && a.text !== text) removeAsk(state, a.id);
+  const choice = { options: COVERED_CHOICES, ...(over.delivered ? { recommended: 'drop', never_default: NEVER_DROPS } : {}) };
+  return addAsk(state, text, now, { until: [key], settles: 'admit', choice, approvedLaneC });
 }
 
 // The park a route that seeds or admits a ticket straight into a queue gives a mostly covered one, or
@@ -45,7 +56,7 @@ export function askCovered(at, key, over, now = Date.now(), { approvedLaneC = fa
 export function coveredPark(r, state) {
   const over = coveredRefusal(r, state);
   if (!over) return null;
-  return `${coveredWhy(over)}. Build it anyway (answer build), narrow it to the part not covered (answer narrowed, then edit the ticket), or drop it (queue.mjs drop ${r.ticket})?`;
+  return `${coveredWhy(over)}${deliveredText(over)}. Build it anyway (answer build), narrow it to ${restOf(over)} (answer narrowed, then edit the ticket), or drop it (queue.mjs drop ${r.ticket})?`;
 }
 
 // ---- an answer to the covered question, and a drop ----------------------------------------------
@@ -59,15 +70,15 @@ export const readmitDone = (state) => { try { return JSON.parse(readFileSync(rea
 // The ticket a covered question asks about, or null for any other ask.
 export const coveredKey = (a) => {
   const key = Array.isArray(a?.until) && a.until.length === 1 ? a.until[0] : null;
-  return key && String(a.text ?? '').startsWith(coveredAskPrefix(key)) ? key : null;
+  return key && isCoveredAsk(key, a.text) ? key : null;
 };
-// What triage found covering it, as its question words it: "already covered by <path>: <share>".
+// What triage found, as its question words it: "already covered by <path>: <share>", or "already
+// delivered by <ticket> #<pr>: <files>".
 export const coveredFinding = (a) => {
   const text = String(a?.text ?? '');
   const key = coveredKey(a);
-  const rest = key ? text.slice(coveredAskPrefix(key).length) : '';
-  const end = rest.indexOf('. Build it anyway');
-  return end > 0 ? `already covered${rest.slice(0, end)}` : 'already covered';
+  const ends = [GAP, ADVICE, '. Build it anyway'].map((s) => text.indexOf(s)).filter((i) => i > 0);
+  return key && ends.length ? text.slice(`${key} is `.length, Math.min(...ends)) : 'already covered';
 };
 
 // The label a drop leaves where desk may not close the ticket, so the drop outlives desk's own state.

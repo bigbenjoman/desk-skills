@@ -925,10 +925,16 @@ export function coverageBrief(r) {
   ] : [];
 }
 // The finding covering the largest share of the ticket, where that share is at least COVERED_SHARE, or null.
-export const mostlyCovered = (r) => coverageOf(r).filter((c) => c.ratio >= COVERED_SHARE).sort((a, b) => b.ratio - a.ratio)[0] ?? null;
-// What admit refuses a mostly covered ticket with, and the start of the one needs-you question it asks.
-export const coveredWhy = (c) => `already covered by ${c.path}: ${c.share}`;
-export const coveredAskPrefix = (key) => `${key} is already covered`;
+// It carries the record's `delivered` (delivered.mjs deliveredOf) where merged PRs already meet every criterion.
+export function mostlyCovered(r) {
+  const over = coverageOf(r).filter((c) => c.ratio >= COVERED_SHARE).sort((a, b) => b.ratio - a.ratio)[0] ?? null;
+  return over && r.delivered?.by?.length ? { ...over, delivered: r.delivered } : over;
+}
+// What admit refuses a mostly covered ticket with, and how the one needs-you question it asks starts.
+export const coveredWhy = (c) => (c.delivered
+  ? `already delivered by ${c.delivered.by.map((b) => `${b.ticket ? `${b.ticket} ` : ''}#${b.pr}: ${b.files.join(', ')}`).join('; ')}`
+  : `already covered by ${c.path}: ${c.share}`);
+export const isCoveredAsk = (key, text) => ['covered', 'delivered'].some((w) => String(text ?? '').startsWith(`${key} is already ${w}`));
 export const COVERED_CHOICES = ['build', 'narrow', 'drop'];
 
 // ---- one-off grants: a step the person approved in an answer to a park, carried to the next worker's
