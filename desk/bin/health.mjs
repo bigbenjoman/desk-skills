@@ -75,6 +75,10 @@
 //                                                 merge driver merges nothing while the repo's runner.json
 //                                                 records it, and the first run finding no such job clears
 //                                                 it. A runner no required check needs pauses nothing.
+//                                                 Where GitHub refuses the runner list (403 or 404), a job
+//                                                 queued 30 minutes while no runner is seen on a job with
+//                                                 its labels reads as that runner offline: the same item,
+//                                                 pausing merges only where a required check needs it
 //                                                 Both are kept there as `offline`, which needs-you lists,
 //                                                 one item per runner. A read that fails
 //                                                 keeps it for up to RUNNER_HOLD_MS from its last good read
@@ -178,8 +182,8 @@ import { automountRoot, isWsl, windowsTool } from './notify.mjs';
 import { launchWindowsProgram } from './wsl-tools.mjs';
 import { parseHealthFixes } from './config-schema.mjs';
 import { RUN_LIST_TTL_MS, readRunnerRecord, runListPath, runnerFile, runPrs, storedRunList, storeRunList, updateRunnerRecord } from './run-lists.mjs';
-import { lowered, missingRunners, requiredNeeds, runnerFits, runnerOnline, selfHosted } from './offline-runners.mjs';
-import { readWorkflows, workflowsCache } from './gate.mjs';
+import { lowered, missingRunners, requiredNeeds, runnerBusy, runnerFits, runnerOnline, selfHosted, UNLISTED_WAIT_MS } from './offline-runners.mjs';
+import { readWorkflows, utcMinute, workflowsCache } from './gate.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
 export const CHECK_TIMEOUT_MS = 20 * 1000;
@@ -230,6 +234,8 @@ const serverTold = (b) => (b?.n ?? 0) > SERVER_BACKOFF_MS.length;
 const GH_LIMIT = /rate limit exceeded/i;
 const GH_SIGNED_OUT = /HTTP 401|bad credentials/i;
 const ghLimited = (out) => GH_LIMIT.test(out) && !GH_SIGNED_OUT.test(out);
+// A read GitHub refuses this account: 403, or 404 for what it may not see. A rate limit's 403 is not one.
+const ghRefused = (out) => /\bHTTP 40[34]\b/.test(out) && !/rate limit/i.test(out);
 // The GitHub login check is not run again for an hour after it last checked the login (health.json
 // `gh_at`), while gh's login (identityOf, `gh_identity`) is unchanged: signing in again shows at once.
 // Only a pass or a used-up limit is kept, neither of which holds a spawn. Any failure is run again on
@@ -407,7 +413,7 @@ function runCommand([cmd, ...args], timeoutMs, cmdEnv = undefined, keepOut = fal
       const last = out.trim().split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
       // A read desk's gh wrapper held for an empty budget (exit BUDGET_EXIT) is the API limit used up, as
       // GitHub's own refusal is: never a sign-in.
-      finish({ ok: false, why: `${last ? `${cutText(last, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) || (cmd === 'gh' && code === BUDGET_EXIT) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
+      finish({ ok: false, why: `${last ? `${cutText(last, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) || (cmd === 'gh' && code === BUDGET_EXIT) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}), ...(keepOut && ghRefused(out) ? { denied: true } : {}) });
     });
   });
 }
@@ -615,15 +621,16 @@ const uniqueSets = (sets) => [...new Map(sets.map((l) => [l.join(), l])).values(
 async function ghRead(path, timeoutMs) {
   const r = await runCommand(['gh', 'api', path], timeoutMs, undefined, true);
   const name = path.split('?')[0];
-  if (!r.ok) return { why: `gh api ${name} failed: ${r.why}` };
+  if (!r.ok) return { why: `gh api ${name} failed: ${r.why}`, ...(r.denied ? { denied: true } : {}) };
   try { return { v: JSON.parse(r.out || '{}') }; } catch { return { why: `gh api ${name} did not answer JSON` }; }
 }
 const unreadCut = (read, eligible) => ({ ok: null, why: `read the jobs of only the oldest ${read} of ${eligible} runs waiting ${RUNNER_WAIT_MS / 60000} minutes or more` });
 const queuedAt = (x) => Date.parse(x?.created_at ?? x?.started_at ?? '');
 const staleRun = (run, now) => now - queuedAt(run) > RUNNER_MAX_WAIT_MS;
 // The label sets a held missing-runner record waits on: its `blocked`, or for an older record with one
-// stuck job its `labels`; null otherwise, which keeps a cut read unread.
+// stuck job its `labels`; null otherwise, which keeps a cut read unread, and for one that pauses no merge.
 const heldSets = (rec) => {
+  if (rec?.pauses === false) return null;
   if (Array.isArray(rec?.blocked) && rec.blocked.length) return rec.blocked;
   return rec?.waiting === 1 && Array.isArray(rec.labels) ? [rec.labels] : null;
 };
@@ -636,10 +643,10 @@ const choose = (runs, now) => runs.filter((r) => !staleRun(r, now) && now - queu
 // What a self-hosted job keeps of its run: its id, workflow file, head commit and the PRs it is for.
 const runOf = (run) => ({ run: run.id, path: run.path ?? null, sha: run.head_sha ?? null, prs: runPrs(run) });
 
-// The self-hosted jobs of `runs` queued and kept by `keep`, JOB_READS_AT_ONCE runs at a time.
-// -> { jobs } or { why } where a read failed.
+// The self-hosted jobs of `runs` queued and kept by `keep`, JOB_READS_AT_ONCE runs at a time, and the
+// labels of each one a runner is on. -> { jobs, running } or { why } where a read failed.
 async function readJobs(repo, runs, keep, timeoutMs) {
-  const jobs = [];
+  const jobs = [], running = [];
   for (let i = 0; i < runs.length; i += JOB_READS_AT_ONCE) {
     const batch = runs.slice(i, i + JOB_READS_AT_ONCE);
     const read = await Promise.all(batch.map((run) => ghRead(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE}`, timeoutMs)));
@@ -648,25 +655,38 @@ async function readJobs(repo, runs, keep, timeoutMs) {
     read.forEach((j, n) => {
       for (const job of [].concat(j.v.jobs ?? [])) {
         const labels = lowered(job.labels);
+        if (job.status === 'in_progress' && job.runner_name && selfHosted(labels)) running.push(labels);
         if (job.status === 'queued' && keep(job) && selfHosted(labels)) {
           jobs.push({ name: job.name, labels, created_at: job.created_at ?? null, started_at: job.started_at ?? null, html_url: job.html_url ?? null, workflow: batch[n].name ?? job.workflow_name ?? null, ...runOf(batch[n]) });
         }
       }
     });
   }
-  return { jobs };
+  return { jobs, running };
 }
-const readRunners = async (repo, timeoutMs) => {
+// The Actions read `read` with the repo's `runners` on it, or { why } where a read failed. Where GitHub
+// refuses that list, `unlisted` says why and runnerCheck judges the runners by the jobs instead, so the
+// oldest QUEUED_RUNS_READ runs in progress of the queued jobs' workflows are read too: a runner on a job
+// of one is up.
+async function withRunners(repo, read, keep, timeoutMs) {
   const rr = await ghRead(`repos/${repo}/actions/runners?per_page=${PAGE}`, timeoutMs);
-  return rr.why ? rr : { runners: [].concat(rr.v.runners ?? []).map((r) => ({ name: r.name, status: r.status, labels: lowered(r.labels) })) };
-};
+  if (!rr.why) return { ...read, runners: [].concat(rr.v.runners ?? []).map((r) => ({ name: r.name, status: r.status, labels: lowered(r.labels) })) };
+  if (!rr.denied) return { why: rr.why };
+  const paths = new Set(read.jobs.map((j) => j.path));
+  const more = read.runs.filter((r) => !r.queued && !read.jobsOf.includes(r.id) && !staleRun(r, Date.parse(read.at)) && paths.has(r.path)).slice(0, QUEUED_RUNS_READ); // cut-ok: a list
+  const { jobs, running, why } = await readJobs(repo, more, keep, timeoutMs);
+  if (why) return { why };
+  return { ...withJobs(read, more, jobs, running), unlisted: rr.why };
+}
+const withJobs = (read, runs, jobs, running) => ({ ...read, jobsOf: [...read.jobsOf, ...runs.map((r) => r.id)], jobs: [...read.jobs, ...jobs], running: [...read.running ?? [], ...running] });
 
 // One read of the repo's Actions, kept for up to ttlMs, so it holds every unfinished run and
 // self-hosted queued job that will have waited RUNNER_WAIT_MS within that time: `runs` ({ id, name,
 // created_at, queued }), `jobsOf` the ids of the runs whose jobs were read (those a read now chooses,
-// then the next to wait, up to QUEUED_RUNS_READ), `jobs` those jobs, and the runners, read whenever a
-// job was kept or a run was left unread. Each pass applies the wait with its own clock (runnerCheck).
-// -> { at, runs, jobsOf, jobs, runners } or { why } where a read failed.
+// then the next to wait, up to QUEUED_RUNS_READ), `jobs` those jobs, `running` the labels of each job there
+// a self-hosted runner is on, and the runners, read whenever a job was kept or a run was left unread
+// (withRunners). Each pass applies the wait with its own clock (runnerCheck).
+// -> { at, runs, jobsOf, jobs, running, runners, unlisted } or { why } where a read failed.
 // The read is dated by its oldest run list, as a list may be one stored by an earlier pass (run-lists.mjs).
 async function readActions(repo, state, now, timeoutMs, ttlMs) {
   const soon = (x) => now + ttlMs - queuedAt(x) >= RUNNER_WAIT_MS;
@@ -684,17 +704,12 @@ async function readActions(repo, state, now, timeoutMs, ttlMs) {
   const eligible = candidates.filter((r) => !staleRun(r, now));
   const old = choose(eligible, now);
   for (const r of eligible.filter((x) => !old.includes(x))) if (old.length < QUEUED_RUNS_READ) old.push(r);
-  const { jobs, why } = await readJobs(repo, old, soon, timeoutMs);
+  const { jobs, running, why } = await readJobs(repo, old, soon, timeoutMs);
   if (why) return { why };
-  let runners = null;
-  if (jobs.length || eligible.length > old.length) {
-    const rr = await readRunners(repo, timeoutMs);
-    if (rr.why) return { why: rr.why };
-    ({ runners } = rr);
-  }
   // Keep skipped runs so each batch can name them when it uses this read.
   const runs = candidates.map((r) => ({ id: r.id, name: r.name ?? null, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued, path: r.path ?? null, head_sha: r.head_sha ?? null, prs: runPrs(r) }));
-  return { at: new Date(at).toISOString(), runs, jobsOf: old.map((r) => r.id), jobs, runners };
+  const read = { at: new Date(at).toISOString(), runs, jobsOf: old.map((r) => r.id), jobs, running, runners: null };
+  return jobs.length || eligible.length > old.length ? withRunners(repo, read, soon, timeoutMs) : read;
 }
 
 // The repo's run list of `status`: the one stored under ttlMs ago, else read and stored at once, so a
@@ -716,15 +731,10 @@ async function runList(repo, status, state, now, timeoutMs, ttlMs) {
 const unreadChosen = (read, now) => choose(read.runs, now).filter((run) => !read.jobsOf.includes(run.id));
 async function topUp(repo, read, runs, timeoutMs, ttlMs) {
   const keep = (x) => Date.parse(read.at) + ttlMs - queuedAt(x) >= RUNNER_WAIT_MS;
-  const { jobs, why } = await readJobs(repo, runs, keep, timeoutMs);
+  const { jobs, running, why } = await readJobs(repo, runs, keep, timeoutMs);
   if (why) return { why };
-  let { runners } = read;
-  if (runners === null && jobs.length) {
-    const rr = await readRunners(repo, timeoutMs);
-    if (rr.why) return { why: rr.why };
-    ({ runners } = rr);
-  }
-  return { ...read, jobsOf: [...read.jobsOf, ...runs.map((r) => r.id)], jobs: [...read.jobs, ...jobs], runners };
+  const next = withJobs(read, runs, jobs, running);
+  return read.runners === null && !read.unlisted && jobs.length ? withRunners(repo, next, keep, timeoutMs) : next;
 }
 
 // A stored read is fresh while under ttlMs old and whole; a missing or unreadable one is read again.
@@ -812,8 +822,14 @@ function missingSets(stuck, was, namesOf) {
 // (sharedRead, given as `read`), so each batch decides on the same read with its own held sets.
 // `checked` is when the Actions read it decided on was made, which a stored read keeps.
 // It reads workflow files with calls that block, so it runs once every other check has answered.
-function runnerCheck(repo, now, timeoutMs, held, { state, read }) {
+// Where GitHub refuses the runner list (`read.unlisted`), a job's runner is offline once the job has been
+// queued `unlistedWait` ms and no runner is on a job with its labels. That fails the check whether or not
+// a required check needs the job, with `pauses: false` where none does. With no such job it is unknown,
+// and `cleared`, which drops the last finding, where every waiting run was read and no job waits on a
+// held set.
+function runnerCheck(repo, now, timeoutMs, held, { state, read, unlistedWait = UNLISTED_WAIT_MS }) {
   if (read.why) return { ok: null, why: read.why };
+  const { unlisted } = read;
   // The wait is this pass's: the runs and jobs that have waited RUNNER_WAIT_MS by now.
   const waited = (x) => now - queuedAt(x) >= RUNNER_WAIT_MS;
   const skipped = read.runs.filter((r) => staleRun(r, now));
@@ -824,13 +840,15 @@ function runnerCheck(repo, now, timeoutMs, held, { state, read }) {
   const checked = read.at;
   const fine = { ok: true, checked, ...(skipped.length ? { why: `skipped runs queued over ${RUNNER_MAX_WAIT_MS / 86400000} days: ${skipped.map((r) => r.id).join(', ')}` } : {}) };
   const was = missingRunners(state, { maxAgeMs: RUNNER_HOLD_MS, now });
-  if (!jobs.length && !(cut && held)) return cut ? { ...unreadCut(readOf, eligible.length), checked } : fine;
+  const quiet = unlisted ? { ok: null, why: unlisted, checked, cleared: true } : fine;
+  if (!jobs.length && !(cut && held)) return cut ? { ...unreadCut(readOf, eligible.length), checked } : quiet;
   const runners = read.runners ?? [];
-  const online = (labels) => runnerOnline(runners, labels);
+  const online = (labels) => (unlisted ? runnerBusy(read.running, labels) : runnerOnline(runners, labels));
   const needed = requiredWaits(repo, timeoutMs);
-  const waitingJobs = jobs.filter((job) => !online(job.labels)).sort((a, b) => queuedAt(a) - queuedAt(b))
+  const waitingJobs = jobs.filter((job) => !online(job.labels) && (!unlisted || now - queuedAt(job) >= unlistedWait)).sort((a, b) => queuedAt(a) - queuedAt(b))
     .map((j) => ({ ...j, needed: needed(j) }));
   const namesOf = (labels) => {
+    if (unlisted) return { runner: "desk cannot list the repo's runners", names: [] };
     const named = runners.filter((r) => runnerFits(r, labels));
     return { runner: named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`, names: named.map((r) => r.name) };
   };
@@ -842,7 +860,12 @@ function runnerCheck(repo, now, timeoutMs, held, { state, read }) {
   const past = eligible.filter((r) => !read.jobsOf.includes(r.id));
   const unread = past.length ? { unread: { runs: past.length, prs: [...new Set(past.flatMap((r) => r.prs ?? []))] } } : {};
   const offline = missing.length ? { offline: [...missing, ...kept].map(({ unread: _, ...x }) => ({ ...x, ...unread })), offline_at: checked } : {};
-  const stuck = waitingJobs.filter((j) => j.needed);
+  const needing = waitingJobs.filter((j) => j.needed);
+  // The held sets this read cannot show to be over: with no runner list, one a job still waits on too.
+  const still = (held ?? []).filter((set) => cut || (unlisted && jobs.some((j) => j.labels.join() === set.join()))).filter((set) => !unlisted || !online(set));
+  const pauses = needing.length > 0;
+  const stuck = unlisted && !pauses && !still.length ? waitingJobs : needing;
+  if (unlisted && !stuck.length) return { ...(cut ? { ...unreadCut(readOf, eligible.length), checked } : still.length ? { ok: null, why: unlisted, checked } : quiet), ...offline };
   // Runs past the cut may hold the stuck job, so a cut read that found none is unread, never ok (an ok
   // would lift a merge pause those jobs still need), unless every held outage's runner is back online.
   if (!stuck.length) return { ...(!cut || (held && held.every(online)) ? fine : { ...unreadCut(readOf, eligible.length), checked }), ...offline };
@@ -851,11 +874,13 @@ function runnerCheck(repo, now, timeoutMs, held, { state, read }) {
   const more = stuck.length > 1 ? `; ${stuck.length - 1} more job(s) wait the same way` : '';
   // Every distinct label set a stuck job waits on, so a later cut read lifts the pause only once each has a runner.
   // A cut read also keeps every held set: its job may sit past the cut, so only a full read drops one.
-  const sets = [...stuck.map((j) => j.labels), ...(cut && held ? held : [])];
-  const blocked = uniqueSets(sets);
+  const blocked = uniqueSets([...stuck.map((j) => j.labels), ...still]);
+  const same = stuck.filter((j) => j.labels.join() === job.labels.join()).length;
+  const byJobs = [`none has taken it: ${same} job(s) queued for that runner, the oldest since ${utcMinute(queuedAt(job))}, so it reads as offline (desk cannot list the repo's runners: ${unlisted})`,
+    ...(stuck.length > same ? [`${stuck.length - same} job(s) wait for other runners`] : []), ...(past.length ? [`${past.length} more waiting run(s) had their jobs left unread`] : [])].join('; ');
   return {
-    ok: false, checked, ...offline, runner, names, labels: job.labels, blocked, job: job.name, workflow: job.workflow, url: job.html_url ?? null, since: new Date(queuedAt(job)).toISOString(), waiting: stuck.length,
-    why: `job "${job.name}"${job.workflow ? ` of ${job.workflow}` : ''} has waited ${Math.floor((now - queuedAt(job)) / 60000)} min for a self-hosted runner labelled ${job.labels.join(', ')}, and none is online: ${runner}${more}`,
+    ok: false, ...(pauses ? {} : { pauses }), ...(unlisted ? { unlisted } : {}), checked, ...offline, runner, names, labels: job.labels, blocked, job: job.name, workflow: job.workflow, url: job.html_url ?? null, since: new Date(queuedAt(job)).toISOString(), waiting: stuck.length,
+    why: `job "${job.name}"${job.workflow ? ` of ${job.workflow}` : ''} has waited ${Math.floor((now - queuedAt(job)) / 60000)} min for a self-hosted runner labelled ${job.labels.join(', ')}, and ${unlisted ? byJobs : `none is online: ${runner}${more}`}`,
   };
 }
 
@@ -1292,10 +1317,11 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
       repo ? sharedRead(repo, state, now, timeoutMs, runnerTtl) : null,
       repo && branch && !deployKept ? deployCheck(repo, branch, timeoutMs, now) : null,
     ]);
-    const ranRunner = actions ? runnerCheck(repo, now, timeoutMs, held, { state, read: actions }) : null;
+    const unlistedWait = env.DESK_RUNNER_UNLISTED_WAIT_MS != null && Number(env.DESK_RUNNER_UNLISTED_WAIT_MS) >= 0 ? Number(env.DESK_RUNNER_UNLISTED_WAIT_MS) : UNLISTED_WAIT_MS;
+    const ranRunner = actions ? runnerCheck(repo, now, timeoutMs, held, { state, read: actions, unlistedWait }) : null;
     // A read that failed says nothing new: the last failure found stands, with the read's error beside it.
     const keepLast = (r, was) => (r?.ok === null && was?.ok === false ? { ...was, unread: r.why } : r);
-    runnerAnswered = !!ranRunner && ranRunner.ok !== null;
+    runnerAnswered = !!ranRunner && (ranRunner.ok !== null || ranRunner.cleared === true);
     runner = runnerAnswered ? ranRunner : keepLast(ranRunner, heldRunner);
     if (ranRunner?.offline) cutOffline = { offline: ranRunner.offline, offline_at: ranRunner.offline_at };
     deploy = deployKept ?? keepLast(ranDeploy, prev?.deploy);
@@ -1458,11 +1484,11 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     if (runnerAnswered) {
       updateRunnerFile(state, (was) => {
         // Never over a finding from a later read. A pause another batch wrote while this read ran
-        // (a write this run did not see) is one it never weighed: an ok read leaves it for that
-        // batch's next read to lift, and a missing runner keeps its label sets beside its own.
+        // (a write this run did not see) is one it never weighed: a read that pauses nothing leaves it
+        // for that batch's next read to lift, and a missing runner keeps its label sets beside its own.
         if (Date.parse(was?.checked ?? '') > Date.parse(runner.checked)) return null;
-        const newer = holdsRunner(was) && (was.at !== shared?.at || was.checked !== shared?.checked);
-        if (newer && runner.ok) return null;
+        const newer = holdsRunner(was) && was.pauses !== false && (was.at !== shared?.at || was.checked !== shared?.checked);
+        if (newer && (runner.ok !== false || runner.pauses === false)) return null;
         const blocked = newer ? { blocked: uniqueSets([...runner.blocked ?? [], ...heldSets(was) ?? []]) } : {};
         // The stored Actions read is kept beside the finding, for every batch's next check.
         return { at, ...runner, ...blocked, ...(was?.read ? { read: was.read } : {}), ...(was?.lists ? { lists: was.lists } : {}) };
@@ -1518,7 +1544,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   // The default is removed only once another login is the default.
   const missingFix = (l) => `${l.stored === 'default' ? 'make another login the default (desk-env logins default claude <name>) and then ' : ''}remove its row (desk-env logins remove claude ${l.name}) or sign it in (${signInCommand(l)})`;
   for (const l of missing) notes.push(`claude login ${l.name} listed at ${l.folder}, which does not exist: ${missingFix(l)}`);
-  if (runner?.ok === false) notes.push('a self-hosted runner is missing: merges in this repo paused, not holding spawns');
+  if (runner?.ok === false && runner.pauses !== false) notes.push('a self-hosted runner is missing: merges in this repo paused, not holding spawns');
   for (const x of (runner?.offline ?? []).filter((o) => !o.required)) notes.push(`no online self-hosted runner labelled ${x.labels} (${x.runner}), which no §4 Required check needs: only the PRs waiting on it hold`);
   for (const [what, r] of [['runner', runner], ['deploy', deploy]]) {
     const why = r?.ok === null ? r.why : r?.unread;
@@ -1573,9 +1599,11 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     push.push({ key: held.key, text: `desk ${slug}: ${held.signin ? `the account desk posts review verdicts from cannot be read (${reviewerOut.why})` : reviewerOut.why}, so ${words}. Fix: ${reviewerOut.fix}` });
   }
   if (runner?.ok === false) {
-    const fix = runner.names?.length ? `bring ${runner.names.join(' or ')} back online` : `register a runner labelled ${runner.labels.join(', ')} on ${repo}`;
-    stalls.push(`health: self-hosted runner: ${runner.why} — fix: ${fix}; merges in this repo pause until a check finds one online, and new workers still start`);
-    push.push({ key: `health:${slug}:runner`, text: `desk ${slug}: ${runner.why}, so merges in this repo are paused. Fix: ${fix}; merges resume on the first health check that finds one online` });
+    const fix = runner.names?.length ? `bring ${runner.names.join(' or ')} back online`
+      : runner.unlisted ? `bring the runner labelled ${runner.labels.join(', ')} back online` : `register a runner labelled ${runner.labels.join(', ')} on ${repo}`;
+    const pauses = runner.pauses !== false;
+    stalls.push(`health: self-hosted runner: ${runner.why} — fix: ${fix}; ${pauses ? 'merges in this repo pause until a check finds one online' : 'only the PRs waiting on it hold'}, and new workers still start`);
+    push.push({ key: `health:${slug}:runner`, text: `desk ${slug}: ${runner.why}, so ${pauses ? `merges in this repo are paused. Fix: ${fix}; merges resume on the first health check that finds one online` : `the PRs waiting on it hold. Fix: ${fix}`}` });
   }
   for (const d of deploy?.ok === false ? deploy.failed : []) {
     const draft = deployDraft(branch, d);

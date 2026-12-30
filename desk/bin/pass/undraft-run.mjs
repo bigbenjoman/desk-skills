@@ -22,7 +22,10 @@ import {
   cachedJob,
   jobsCache,
 } from '../gate.mjs';
-import { MISMATCH_WORDS } from '../health.mjs';
+import {
+  MISMATCH_WORDS,
+  RUNNER_HOLD_MS,
+} from '../health.mjs';
 import { isProgress } from '../intake.mjs';
 import {
   bringCheckout,
@@ -30,6 +33,8 @@ import {
 } from '../live-read.mjs';
 import {
   lowered,
+  missingRunners,
+  recordedWait,
   runnerWait,
   selfHosted,
 } from '../offline-runners.mjs';
@@ -338,7 +343,8 @@ export function cancelStuck(ctx, t, n, head, c, rec) {
 
 // Whether check `c`'s job waits on an offline self-hosted runner (offline-runners.mjs runnerWait): its job
 // from the gate's own cache, read again where that was kept before the check ended (its runner may have
-// taken it since), and the repo's runners read once a pass, only for a self-hosted job.
+// taken it since), and the repo's runners read once a pass, only for a self-hosted job. Where they cannot
+// be read, the runners the health check last found missing answer (recordedWait).
 export function checkRunnerWait(ctx, c) {
   const read = (args) => { const r = ctx.shOut('gh', args); if (!r.ok) throw new Error(r.out); return r.out; };
   const jobs = jobsCache(ctx.E.cacheDir);
@@ -346,9 +352,10 @@ export function checkRunnerWait(ctx, c) {
   if (job && c.status === 'completed' && job.status !== 'completed') job = cachedJob({ get: () => undefined, set: (k, v) => jobs.set(k, v) }, ctx.GH_REPO, c.jobId, read);
   jobs.save();
   if (!job || !selfHosted(lowered(job.labels))) return null;
-  return runnerWait(job, ctx.cached('runners', () => {
+  const runners = ctx.cached('runners', () => {
     try { return JSON.parse(read(['api', `repos/${ctx.GH_REPO}/actions/runners?per_page=100`])).runners.map((r) => ({ status: r.status, labels: lowered(r.labels) })); } catch { return null; }
-  }));
+  });
+  return runners ? runnerWait(job, runners) : recordedWait(job, missingRunners(ctx.state, { maxAgeMs: RUNNER_HOLD_MS }));
 }
 // The reruns and cancels tried for `checks` at PR n's head, taken out of the driver's record.
 export function forgetTries(ctx, n, head, checks) {
