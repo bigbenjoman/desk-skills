@@ -251,7 +251,7 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   holds, needs-you lists it for the person with its row's value. A step that only reads GitHub CI
   results (a run, a check, a shard's time), desk's logs (`passes.jsonl` and the like), desk's state
   files or desk's reports (`FOLLOW_REPORTS` in `follow-steps.mjs`), with no `row`, goes to a desk follow-step checker instead, which says what it
-  found on your PR; the person sees it only if it fails twice or no checker could finish it. So word such a
+  found on your PR; the person sees it once it fails twice or no checker finishes it. So word such a
   step by the run or file it reads, which `--check-done` checks. Name a line that run's log prints: where CI logs
   only each suite's total, name that suite's total line and its 0 failed (`52 checks passed, 0 failed`
   in shard 1/6 of main's tests run), never a per-check line inside it (`ok DS-763 AC4`), which that log
