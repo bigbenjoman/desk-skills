@@ -17,7 +17,7 @@ import {
 import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import { readMisses } from '../desk/bin/review-misses.mjs';
 import { scratch } from './scratch.mjs';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 let fails = 0;
@@ -28,6 +28,9 @@ const AT = '2026-12-08T12:00:00.000Z';
 const HEAD = 'b'.repeat(40), BASE = 'c'.repeat(40);
 const ROW = { checks: [], errors: [] };
 let dirs = 0;
+// The repo and config the config readers find for themselves, so none asks git which repo this is.
+process.env.DESK_REPO_OVERRIDE = 'o/r';
+process.env.DESK_CONFIG_ROOT = scratch('desk-pass-fix-tries-step-config-');
 
 // The context pass.mjs builds, as far as the steps read it. Every queue write and command goes to a list
 // the test reads; a command `sh` does not answer is an empty success, and none starts a process.
@@ -88,6 +91,26 @@ const status = (n, conclusion, fields = {}) => ({ pr: n, state: 'OPEN', isDraft:
   t('the tries a full disk held are one line', ctx.out.filter((l) => l.includes('#9 (Z)')).length, 1);
 }
 
+// What the steps after read of an outside reviewer, and of a head no try is left for that still owes its review.
+{
+  const OLD = 'd'.repeat(40);
+  const stateRow = { checks: [{ name: 'Review gate', kind: 'external', login: 'cr' }], errors: [] };
+  const gate = (n, conclusion) => { const s = status(n, 'success'); return { ...s, checks: [...s.checks, { name: 'Review gate', status: 'completed', conclusion, runId: '8', completed: AT }] }; };
+  const passed = fixTriesStep(fakeCtx({ stateRow, undrafted: [{ t: ticket('P', 712), s: gate(712, 'success') }] }).ctx);
+  t('a gate the outside reviewer passed is its review of the head', j(passed.externalSeen.map((x) => [x.pr, x.login, x.reviewedAtHead, x.last])), j([[712, 'cr', true, AT]]));
+  const payload = { data: { repository: { pullRequest: { headRefOid: HEAD, reviewDecision: 'CHANGES_REQUESTED', reviewThreads: { nodes: [] },
+    reviews: { nodes: [{ id: 'R1', author: { login: 'cr' }, body: 'P0: drops the row', state: 'CHANGES_REQUESTED', commit: { oid: OLD } }] } } } } };
+  const tried = ticket('W', 713, { fix_tries: [{ try: 1, of: 2, head: OLD, kind: 'feedback', what: 'review feedback: changes requested' }] });
+  const waiting = fixTriesStep(fakeCtx({ stateRow, undrafted: [{ t: tried, s: gate(713, 'failure') }], sh: (cmd) => (cmd === 'gh' ? { ok: true, out: j(payload) } : null) }).ctx);
+  t('one red on a review of an older head waits on that reviewer', j(waiting.externalWaits.map((x) => [x.pr, x.login, x.head])), j([[713, 'cr', HEAD]]));
+  const fix = { try: 2, of: 2, kind: 'review', ready: true, head: OLD, finished: AT };
+  const owes = ticket('S', 714, { fix, fix_tries: [{ ...fix, what: 'its review' }] });
+  const clearsRows = { operator: [{ name: 'tests', command: 'a person runs it' }], builds: [], premerge: [], steps: () => [], setup: () => [] };
+  const stuck = fakeCtx({ clearsRows, undrafted: [{ t: owes, s: status(714, 'failure') }] });
+  t('one red on what a person clears, whose head owes its review, is told to the steps after as stuck',j([...fixTriesStep(stuck.ctx).sentNow]), j([['S', 'stuck']]));
+  t('and no worker is sent', j(stuck.log.run), j([]));
+}
+
 // The gate reviewer step: nothing seen or waited on reads and writes nothing.
 {
   const { ctx, log } = fakeCtx();
@@ -125,6 +148,11 @@ const status = (n, conclusion, fields = {}) => ({ pr: n, state: 'OPEN', isDraft:
   t('both are recorded', j([readStages(read.ctx.state).map((e) => [e.key, e.pr, e.merged]), readMisses(read.ctx.state).map((e) => [e.key, e.pr, e.misses])]), j([[['M', 711, pr.mergedAt]], [['M', 711, []]]]));
   mergeStagesStep(read.ctx);
   t('and it is not read again', read.log.sh.length, 2);
+  const kept = fakeCtx({ ...merged, LEDGER_ON: true });
+  kept.ctx.LEDGER_AT = { repoDir: kept.ctx.state, batch: null };
+  mergeStagesStep(kept.ctx);
+  const events = readFileSync(join(kept.ctx.state, 'ledger', 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  t('with the ledger lever on its stages go in the ledger too', j(events.map((e) => [e.type, e.key, e.data.pr])), j([['merge_stages', 'M', 711]]));
 }
 
 // The threads a fix try's commit addressed: replied on, resolved where §3 lets it, and kept on the try.

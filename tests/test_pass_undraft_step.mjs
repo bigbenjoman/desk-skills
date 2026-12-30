@@ -1,15 +1,18 @@
 // suite: pass undraft step: the undraft step's reads and the queue writes and report lines it makes, against a stand-in context
 // layer: L1
+import { findingsPath } from '../desk/bin/findings.mjs';
 import { reportAction, causedReport } from '../desk/bin/pass/causes.mjs';
 import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import * as UNDRAFT_STEP_MOD from '../desk/bin/pass/undraft-step.mjs';
 import { readTaken } from '../desk/bin/standing.mjs';
+import { QUEUED_MARK } from '../desk/bin/undraft.mjs';
 import { scratch } from './scratch.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const {
   OUTAGE_FILE,
+  UNDRAFT_HANDLERS,
   baseMoves,
   baseReads,
   clearsRows,
@@ -21,6 +24,7 @@ const {
   refundTries,
   releaseBaseRed,
   releasePersonHolds,
+  renameMigrations,
   runOf,
   settleDraftGaps,
   takenRerun,
@@ -35,6 +39,9 @@ const HEAD = 'a'.repeat(40);
 const ROW = { checks: [], errors: [] };
 const LINE = 'Error: The project is blocked by the platform, please retry later';
 let dirs = 0;
+// The repo and config the config readers find for themselves, so none asks git which repo this is.
+process.env.DESK_REPO_OVERRIDE = 'o/r';
+process.env.DESK_CONFIG_ROOT = scratch('desk-pass-undraft-step-config-');
 
 // The context pass.mjs builds, as far as the step reads it. Every queue write, command and undraft goes
 // to a list the test reads; a command `sh` does not answer is an empty success, and none starts a process.
@@ -170,6 +177,42 @@ const view = (conclusion) => ({
   ctx.E.standingAnswer = () => ({ by: 'row', answer: 'yes' });
   takenRerun(ctx, 'reran run 5', { pr: 710, ticket: 'K' });
   t('a rerun desk took is logged with its PR and ticket', j(readTaken(ctx.state).map((x) => [x.class, x.what, x.pr, x.ticket])), j([['ci-rerun', 'reran run 5', 710, 'K']]));
+}
+
+// A migration the base renamed sends its ready PR back, and takes it off this pass's list.
+{
+  const tk = ticket('N', 711), sent = [];
+  const { ctx } = fakeCtx({ undrafted: [{ t: tk, s: status(711, [], { isDraft: false }) }] });
+  renameMigrations(ctx, { ...UNDRAFT_HANDLERS(ctx, []), 'child-renames': () => [{ from: 'm/2_a.sql', to: 'm/3_a.sql', old: '2_a', new: '3_a' }], 'apply-fix': (a) => { sent.push([a.key, a.fix.fix.kind]); } });
+  t('a PR naming a renamed migration goes back, and leaves the list', j([sent, ctx.undrafted.length]), j([[['N', 'renames']], 0]));
+}
+
+// What the undraft step's actions record.
+{
+  const FROM = 'c'.repeat(40), errors = [], read = [], shadow = [];
+  const { ctx, log } = fakeCtx({ recordVerdict: (...a) => read.push(a), enrollShadow: (...a) => shadow.push(a[0]), prBody: () => ({ body: 'the body' }) });
+  const on = UNDRAFT_HANDLERS(ctx, errors);
+  on.comment({ pr: 712, body: 'a word' });
+  t('a comment goes to the PR', j(log.sh.at(-1)), j(['gh', 'pr', 'comment', '712', '--repo', 'o/r', '--body', 'a word']));
+  const queued = { why: 'the page changed', files: ['a.png'] };
+  on['body-note']({ key: 'O', pr: 712, queued });
+  t('the queued note is written into the body', j(log.sh.at(-1)), j(['gh', 'pr', 'edit', '712', '--repo', 'o/r', '--body-file', '-']));
+  const noted = fakeCtx({ prBody: () => ({ body: `the body\n${QUEUED_MARK}` }) });
+  t('and not twice', j([UNDRAFT_HANDLERS(noted.ctx, [])['body-note']({ key: 'O', pr: 712, queued }).already, noted.log.sh]), j([true, []]));
+  const asks = fakeCtx({ perms: { 'pr-edit': 'ask' } });
+  t('nor where §3 pr-edit is not yes', j([UNDRAFT_HANDLERS(asks.ctx, [])['body-note']({ key: 'O', pr: 712, queued }).denied, asks.log.sh]), j([true, []]));
+  on['verdict-read']({ key: 'O', pr: 712, head: HEAD, location: 'cloud' });
+  on['verdict-read']({ key: 'Q', pr: 713, head: HEAD, location: 'local', carried: FROM });
+  t('each verdict read is recorded, and a cloud one enrolled for its shadow review', j([read, shadow]), j([[['O', 712, HEAD, 'cloud', false], ['Q', 713, HEAD, 'local', true]], ['O']]));
+  const body = `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${FROM} p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=1 -->`;
+  on['record-carry']({ t: { key: 'O' }, head: HEAD, from: FROM, reviews: [{ author: { login: 'ben' }, body, state: 'COMMENTED', submittedAt: AT, commit: { oid: FROM } }] });
+  t('a verdict carried to a new head is a findings line', j(readFileSync(findingsPath(ctx.state, 'O'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((l) => [l.head, l.from, l.carried])), j([[HEAD, FROM, true]]));
+  on.carried({ pr: 712, head: HEAD });
+  t('and is marked for the driver', existsSync(join(ctx.DRIVER_DIR, `carried-712-${HEAD}`)), true);
+  on.note({ line: '- one' }); on.note({ line: '- two' });
+  t('a note goes under the batch\'s notes', readFileSync(join(ctx.state, 'batch-notes.md'), 'utf8'), '# Batch notes\n\n- one\n- two\n');
+  on['undraft-error']({ line: 'gh pr ready failed' });
+  t('an undraft error is kept for the pass record', j(errors), j(['gh pr ready failed']));
 }
 
 // The reads.
