@@ -1509,7 +1509,7 @@ waivable(){
     unlisted) return 1 ;;   # a red check nobody has written a waiver for: red, as ever
     required)
       log "#$1 $short is in §4 Known flaky checks but is a §4 Required check: branch protection enforces it, so it is never waived (a bypass is never used) — report it"
-      queue_note "$4" "red on required check $short, listed as flaky: never waived; a person merges it once it passes"
+      queue_note "$4" "red on required check $short, listed as flaky: never waived, so nothing merges it until it passes"
       return 1 ;;
     paths) log "#$1 the waiver for $short does not apply: the diff touches $(printf '%s' "$w" | jq -r '[.hits[] | "\(.files[0]) (\(.glob), for \"\(.check)\")"] | join("; ")')"; return 1 ;;
     files) log "#$1 the waiver for $short does not apply: the PR's file list could not be read"; return 1 ;;

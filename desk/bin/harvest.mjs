@@ -313,8 +313,9 @@ export function prBodyIn(texts) {
 
 // The steps a DONE marker names as waiting on its PR's merge: `follow_on=` then a one-line JSON array of
 // {"step": "<one line>", "row": "<the §3 key it needs>", "after": "<gate>", "wait_days": <n>,
-// "clears_when": "<a park's condition>", "gap": "<AC7>", "session": true}
-// (session where the check needs a desk session but no person: follow-session.mjs; row null where none says; wait_days, the days
+// "clears_when": "<a park's condition>", "gap": "<AC7>", "session": true, "live_read": "<entry>"}
+// (session where the check needs a desk session but no person: follow-session.mjs; live_read, the config
+// §4 Live reads entry whose output shows it: follow-reads.mjs; row null where none says; wait_days, the days
 // after the merge it falls due, and clears_when, what must hold first, only where it waits: one no pass can
 // check is kept as unreadable, so the step is listed at once, and `unread` says why each is; gap, the
 // review criterion it covers, only where it covers one: pass/pr-status.mjs joinCriteria),
@@ -376,10 +377,14 @@ export function followOnIn(done) {
   if (badGap !== undefined) return fail(`an entry's "gap" is not a criterion's name on one line: ${JSON.stringify(badGap)}`, raw);
   const badSession = list.find((x) => x.session != null && typeof x.session !== 'boolean');
   if (badSession !== undefined) return fail(`an entry's "session" is not true or false: ${JSON.stringify(badSession)}`, raw);
+  const badRead = list.find((x) => x.live_read != null && !(typeof x.live_read === 'string' && /^[\w.-]+$/.test(x.live_read.trim())));
+  if (badRead !== undefined) return fail(`an entry's "live_read" is not the name of a config §4 Live reads entry: ${JSON.stringify(badRead)}`, raw);
+  const badBoth = list.find((x) => x.live_read != null && x.session);
+  if (badBoth !== undefined) return fail(`an entry has both "live_read" and "session", and a desk session makes no live read: ${JSON.stringify(badBoth)}`, raw);
   const conds = list.map((x) => stepCond(x.clears_when));
   const read = checked(list.map((x, i) => ({ step: cutText(x.step.trim(), FOLLOW_ON_MAX), row: x.row?.trim() || null, ...gateOf(x.after),
     ...(x.wait_days != null ? { wait_days: x.wait_days } : {}), ...(conds[i].cond ? { clears_when: conds[i].cond } : {}),
-    ...(x.gap != null ? { gap: x.gap.trim() } : {}), ...(x.session ? { session: true } : {}) })), raw);
+    ...(x.gap != null ? { gap: x.gap.trim() } : {}), ...(x.session ? { session: true } : {}), ...(x.live_read != null ? { live_read: x.live_read.trim() } : {}) })), raw);
   const unread = conds.flatMap((c, i) => (c.why ? [`step ${JSON.stringify(list[i].step)} has a "clears_when" no pass can check: ${c.why}`] : []));
   return unread.length && !read.error ? { ...read, unread } : read;
 }
@@ -437,7 +442,8 @@ if (asCommand && process.argv[2] === '--check-done') {
   // A worker's check on its DONE line before printing it: its follow_on= must be the exact JSON array,
   // since a field the pass has to repair or cannot read loses each step's row and gate, and a step a
   // follow-step checker runs must name only desk files that exist or that desk writes
-  // (follow-steps.mjs followFilesUnknown), or the checker finds nothing to read. Exit 0 or 1.
+  // (follow-steps.mjs followFilesUnknown), or the checker finds nothing to read. Exit 0 or 1; a step that
+  // reads a log or a bucket and names no live read is said on stderr and passes, as it may be the person's.
   const line = process.argv.slice(3).join(' ');
   const f = followOnIn(line);
   const why = f.error ?? (!f.repaired ? null : f.steps.length ? `follow_on= is ${f.repaired}; write it as the JSON array`
@@ -450,7 +456,13 @@ if (asCommand && process.argv[2] === '--check-done') {
   // here, at the top level, the two would wait on each other. It sets exitCode rather than calling
   // process.exit: exiting just after that import can deadlock Node's shutdown against V8's background
   // compiling the code it loaded, leaving the process alive at no CPU (mostly on macOS pipes).
-  import('./follow-steps.mjs').then(({ followKind, followFilesUnknown }) => {
+  Promise.all([import('./follow-steps.mjs'), import('./follow-reads.mjs'), import('./config-schema.mjs'), import('./desk-env.mjs')]).then(([{ followKind, followFilesUnknown }, { NO_READS, readCheck }, { parseLiveReads }, { configValues }]) => {
+    // A step that names a live read this repo has none of is refused, and one that reads a log or a bucket
+    // and names none is said, each with the entries there are (follow-reads.mjs readCheck).
+    const reads = (() => { try { return parseLiveReads(configValues('live-reads')); } catch { return NO_READS; } })();
+    const checks = f.steps.map((x) => [x, readCheck(x, followKind(x, [], { reads }), reads)]).filter(([, c]) => c);
+    for (const [x, c] of checks) console.error(`follow_on= step ${JSON.stringify(x.step)} ${c.fault ?? c.note}`);
+    if (checks.some(([, c]) => c.fault)) { process.exitCode = 1; return; }
     const missing = f.steps.map((x) => [x, followKind(x) === 'runnable' ? followFilesUnknown(x) : []]).filter(([, m]) => m.length);
     const notSession = f.steps.filter((x) => x.session && followKind(x) !== 'session');
     if (notSession.length) {

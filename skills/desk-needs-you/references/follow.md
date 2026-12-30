@@ -42,6 +42,12 @@ the computer has a sandbox for it, and is listed the same way when it failed or 
 or found no free worker slot within a day. One whose `Check:` says a desk session changed nothing would touch
 live work: it is the user's, never yours to run.
 
+A step naming a config §4 Live reads entry has a pass run that command and a checker judge its output, once a
+day until it shows what the step waits for. It is listed when it failed (a first failure waiting on its fix as
+above, and on production running that fix where the step waits on production), when 14 days have not shown it (its
+note says what was read and when), or when the entry is missing from config or is a paid call. It is always the
+user's, never yours to run: the fix for a missing entry is theirs, in `/desk-setup`.
+
 Before you start running steps, take the item on, so desk-q shows it as `checking (<session>)` and
 leaves it out of the user's count meanwhile: `node ~/.claude/desk/bin/needs-you.mjs claim <repo>
 <item> --by <your session id>`. The claim ends with `done`, or once your session has been idle past

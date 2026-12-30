@@ -10,6 +10,7 @@
 // that answer (for met, when it held).
 import { UNREADABLE, describeCond } from './clears-when.mjs';
 import { sameStep } from './harvest.mjs';
+import { one } from './needs-you-shared.mjs';
 
 // A step waiting on a pass (one due with no checker result, or a condition no pass has checked) is
 // listed for the person after all once it has waited this long: a pass that never ran, or CI that never
@@ -38,14 +39,20 @@ const textCond = (text) => {
 export const APP_CHECK = 'desk-app-check';
 export const RELEASE_KIND = 'release-holds';
 const NAMES_APP = new RegExp(`\\b${APP_CHECK}\\b`, 'i');
+// A live read of production, checked again once ticket `fix` is done, reads production as it is: so it waits
+// until production runs that fix too.
+export const PRODUCTION_KIND = 'fix-in-production';
 // The condition as it is said.
-export const describeWait = (c) => (c?.kind === RELEASE_KIND ? `an installed desk release that holds its merge${c.also ? `, and ${describeCond(c.also)}` : ''}` : describeCond(c));
+export const describeWait = (c) => (c?.kind === PRODUCTION_KIND ? `${c.fix} done and in production` : c?.kind === RELEASE_KIND ? `an installed desk release that holds its merge${c.also ? `, and ${describeCond(c.also)}` : ''}` : describeCond(c));
 
 // What a pass did about step `s` of ticket `t` once a checker found it failing on its current PR
 // (pass/follow-fixes.mjs), or null: { key, first } the ticket that fixes it and what was found, or
 // { refused } why none could be filed. follow_fixes holds one { step, after, pr, at, … } per step.
 export const fixOf = (t, s) => (Array.isArray(t?.follow_fixes)
   ? t.follow_fixes.find((f) => sameStep(f, s) && String(f.pr ?? '') === String(t.result?.pr ?? '')) ?? null : null);
+// What became of a listed step's ticket: why none was filed, or what was found before the one that was to fix it.
+export const fixWords = (fix) => (fix?.key ? ` It failed once before ${fix.key}, the ticket to fix it: ${one(fix.first.found).replace(/\.$/, '')} (evidence: ${one(fix.first.evidence)}).`
+  : fix?.refused ? ` desk filed no ticket for it: ${one(fix.refused).replace(/\.$/, '')}.` : '');
 
 // The condition step `s` of ticket `t` waits on, or null: the ticket that fixes it (fixOf), once it has
 // one, in place of its own, which held before it was checked. One on the ticket itself or its own PR,
@@ -55,6 +62,7 @@ export function waitCond(t, s) {
   const c = fix ? { kind: 'ticket-done', ticket: fix } : s?.clears_when ?? textCond(String(s?.step ?? ''));
   const own = (c?.kind === 'ticket-done' && c.ticket === t?.key) || (c?.kind === 'pr-merged' && !c.repo && c.pr === Number(t?.result?.pr));
   const cond = own ? null : c;
+  if (fix && cond && s.live_read && s.after === 'production') return { kind: PRODUCTION_KIND, also: cond, fix };
   if (!NAMES_APP.test(String(s?.step ?? '')) || cond?.kind === UNREADABLE) return cond;
   return { kind: RELEASE_KIND, sha: t?.pr_status?.merge_commit ?? null, ...(cond ? { also: cond } : {}), ...(fix ? { fix } : {}) };
 }

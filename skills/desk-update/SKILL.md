@@ -244,7 +244,8 @@ An older PR upgrading something neither touched stays open (`kept #<n>: it upgra
 so does one whose pin `main` moved to a different commit, which could be older
 (`kept #<n>: main moved <names> to a different pin…`). PRs on any other
 branch are never touched. Report the PR URL and each `closed #<n>` and `kept #<n>` line it prints.
-Nothing is pushed to `main`: CI and the user merge the PR. If the push or the PR fails (`open` exits
+Nothing is pushed to `main`: once CI is green the user merges the PR, by
+`node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && gh pr merge <n> --<§4 Merge method> --match-head-commit <sha>` run in that checkout. If the push or the PR fails (`open` exits
 1 and closes nothing), report the error and the branch name, and leave it there; never retry by
 pushing to `main`. Exit 4 means the PR opened but an older one could not be read or closed: name it.
 On no, report the branch as local only.

@@ -484,6 +484,29 @@ fs_ended FS-2; ff_pass
 check "DS-2029 AC4 failing again, the step is recorded failed for the person and no second Bug is filed" \
   '[ "$(field FS-2 follow_checks | jq -c "[.[].result]")" = "[\"fail\"]" ] && [ "$(wc -l < "$T/ff-created" | tr -d " ")" = 1 ]'
 cp "$T/jira-before-ff" "$T/stub/desk-jira"
+# DS-2027: a step naming a §4 Live reads entry has its command run in the pass's own checkout, then a checker
+# judge what it printed. FS-14 names an entry the row lacks and FS-15 a paid one, and nothing runs for either.
+git init -q --bare -b main "$T/fs-origin.git"; git -C "$T/repo" remote add origin "$T/fs-origin.git"; git -C "$T/repo" push -q origin main 2>/dev/null
+{ cat "$T/config-fs.md"; printf '\n## 4. Tracker, tools and team\n\n| Field | Value |\n|---|---|\n| Live reads | `nightly-log: sh %s/nightly.sh` `chat [£0.10/call, £2/day]: sh %s/nightly.sh` |\n' "$T" "$T"; } > "$T/config-fs-reads.md"
+printf 'pwd >> "%s/nightly-ran"; echo "row for jo@example.com exported"\n' "$T" > "$T/nightly.sh"
+read_step(){ printf '{"step":"the nightly log shows the export ran","row":null,"live_read":"%s"}' "$1"; }
+reads_pass(){ : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fs-reads.md" node "$B/pass.mjs" 2>&1); }
+fs_merged FS-13 813 "follow_on=[$(read_step nightly-log)]"
+fs_merged FS-14 814 "follow_on=[$(read_step gone)]"
+fs_merged FS-15 815 "follow_on=[$(read_step chat)]"
+reads_pass; fs_ended FS-13
+check "DS-2027 AC1 the pass runs the entry's command from its clean checkout of the default branch" \
+  '[ "$(cat "$T/nightly-ran")" = "$(cd "$DESK_AUTOPILOT_STATE/live-read-checkout" && pwd -P)" ] && [ "$(field FS-13 follow_run.live_read.name)" = "\"nightly-log\"" ] && echo "$out" | grep -qF "FS-13 follow steps: live read nightly-log started"'
+check "DS-2027 AC5 AC6 and nothing for an entry the row lacks or a paid one" '[ "$(field FS-14 follow_run)" = null ] && [ "$(field FS-15 follow_run)" = null ]'
+: > "$T/follow-prompts"; reads_pass; fs_ended FS-13
+check "DS-2027 AC1 then a checker starts on what it printed" \
+  'f=$(sed -n "s/.*All it printed is in \(.*\): judge.*/\1/p" "$T/follow-prompts") && [ "$(cat "$f")" = "row for jo@example.com exported" ] && [ "$(field FS-13 follow_run.report)" = null ]'
+reads_pass
+check "DS-2027 AC2 AC8 its verdict settles the step, and the PR is told the entry and the time, never what was found" \
+  '[ "$(field FS-13 follow_on_done)" != null ] && [ "$(field FS-13 follow_checks | jq -c "[.[] | [.result, .read.name]]")" = "[[\"pass\",\"nightly-log\"]]" ] && grep -q "^pr comment 813 " "$T/gh-calls" && grep -qE "Judged on live read .nightly-log., read [0-9-]+ [0-9:]+ UTC" "$T/gh-calls" && ! grep -qE "run 9 is green|jo@example" "$T/gh-calls"'
+check "DS-2027 AC8 nor is it in the queue or anywhere under the state directory, which other checkers may read" \
+  '! field FS-13 follow_checks | grep -q "run 9 is green" && ! grep -rqF "row for jo@example.com exported" "$DESK_AUTOPILOT_STATE"'
+git -C "$T/repo" remote remove origin
 rm -f "$T/desk/bin/phase0-report.mjs"; link_bin "$B" "$T/desk/bin"
 cp "$T/claude-before-fs" "$T/stub/claude"
 

@@ -32,7 +32,7 @@ export const FIX_RETRY_MS = FOLLOW_BROKEN_RETRY_MS;
 export const unfixedSteps = (t, now) => t.follow_on.flatMap((s) => {
   const c = checkOf(t, s), fix = fixOf(t, s);
   if (c?.result !== 'fail' || noVerdict(c) || fix?.key || (fix && now - Date.parse(fix.at) < FIX_RETRY_MS)) return [];
-  return [{ ...s, found: c.found, evidence: c.evidence, checked_at: c.at }];
+  return [{ ...s, result: c.result, ...(c.read ? { read: c.read } : {}), found: c.found, evidence: c.evidence, checked_at: c.at }];
 });
 
 export function* decideFollowFixes(s) {
@@ -119,7 +119,7 @@ export function namingTicket(issues, x, { own, pr }) {
 const block = (text) => ['```', one(text).replace(/`{3,}/g, "'''"), '```'];
 
 // The one Bug for ticket `t`'s failed steps `steps` (unfixedSteps'), in desk-jira's ticket template. What a
-// checker read in a report whose figures stay on this computer stays off it (follow-steps.mjs forPr).
+// checker read in a report whose figures stay on this computer, or in a live read, stays off it (follow-steps.mjs forPr).
 export function followBug(t, steps, { repo, base, today }) {
   const pr = t.result?.pr;
   const url = t.pr_status?.url ?? `https://github.com/${repo}/pull/${pr}`;

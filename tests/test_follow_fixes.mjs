@@ -9,7 +9,7 @@ import { describeWait, fixOf, followHold, waitCond } from '../desk/bin/follow-wa
 import { decideFollowSteps } from '../desk/bin/pass/follow-steps.mjs';
 import { checkWait, decideFollowWaits } from '../desk/bin/pass/follow-waits.mjs';
 import { FIX_RETRY_MS, checkFiles, decideFollowFixes, followBug, namingJql, namingTicket } from '../desk/bin/pass/follow-fixes.mjs';
-import { fileFix, findFix, heldMerge, mayFileFixes } from '../desk/bin/pass/follow-fixes-run.mjs';
+import { fileFix, findFix, fixInProduction, heldMerge, mayFileFixes } from '../desk/bin/pass/follow-fixes-run.mjs';
 import { lintTicket } from '../desk/bin/ticket-lint.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -170,6 +170,33 @@ t('a ticket whose steps are settled is left alone', pass(merged({ follow_on_done
     [held({ 'A-9': fix }, () => 'c'), held({ 'A-9': { key: 'A-9' } }, () => 'c'), held({}, () => 'c')].join(), 'b,c,c');
   t('one whose merge cannot be read never passes for installed', held({}, () => undefined), 'the merge commit of A-9, which fixes it, could not be read');
   t('its own merge stands where the fix had no PR, or nothing fixes it', [held({}, () => null), held({}, () => 'c', { ...cond, fix: undefined })].join(), 'a,a');
+}
+
+// ---- a step judged on a live read (DS-2027) ------------------------------------------
+{
+  const read = { name: 'nightly-log', at: '2026-11-20T11:00:00.000Z', since: '2026-11-20T11:00:00.000Z' };
+  const step = (after) => ({ step: 'the nightly log shows the export ran', row: null, live_read: 'nightly-log', ...(after ? { after } : {}) });
+  const x = (s) => merged({ follow_on: [s], follow_checks: [failed(s, { found: 'the words are in /home/jo/reads/9.json', evidence: '/home/jo/reads/9.out', read })] });
+  const { acts } = pass(x(step()));
+  const { body } = followBug(merged(), acts.find((a) => a.type === 'file').steps, { repo: 'acme/x', base: 'main', today: '2026-11-20' });
+  t('the Bug for a failed live read names the read and its verdict, never its files on this computer',
+    `${body.includes('/home/jo')} ${body.includes('it does not hold, judged on live read nightly-log')} ${body.includes('which stays on this computer')}`, 'false true true');
+  const woken = (now) => followDueSince({ 'A-1': pass(x(step()), { filed: { why: 'refused' } }).after }, NOW + 1, () => OUT_AT, now);
+  t('AC9 a refused filing for one is tried again on the same interval', [woken(NOW + FIX_RETRY_MS - 1), woken(NOW + FIX_RETRY_MS)].join(), 'false,true');
+
+  const prod = step('production'), after = pass(x(prod)).after, cond = waitCond(after, prod);
+  t('one gated on production waits until production runs its fix', `${describeWait(cond)}|${describeWait(waitCond(pass(x(step())).after, step()))}`, 'A-9 done and in production|A-9 done');
+  t('and is held back as any step waiting on its fix', followHold(after, prod, OUT_AT, NOW).waiting, true);
+  const reads = (done, produced) => ({ ticket: () => (done ? 'done' : 'new'), landed: () => ({ landed: true, open: [] }), produced: () => produced });
+  t('it is due only once the ticket is done and production runs its code',
+    j([checkWait(cond, reads(false, { holds: true })).holds, checkWait(cond, reads(true, { holds: false })).holds, checkWait(cond, reads(true, { holds: true })).holds]), '[false,false,true]');
+  const sha = 'b'.repeat(40), judged = [];
+  const gate = (held) => (qx, tk, s) => { judged.push([tk.pr_status?.merge_commit?.slice(0, 1) ?? tk.key, s.after]); return { held }; };
+  const qx = (more) => ({ tickets: { 'A-1': after, ...more } });
+  t('production is asked for the fix\'s merge, read from GitHub where this queue has not recorded it, or the step\'s own where the fix had none',
+    j([fixInProduction(qx({ 'A-9': { key: 'A-9', pr_status: { merge_commit: sha } } }), 'A-1', cond, gate(true), () => 'c').holds, fixInProduction(qx(), 'A-1', cond, gate(false), () => 'c').holds, fixInProduction(qx(), 'A-1', cond, gate(true), () => null).holds, judged]),
+    j([true, false, true, [['b', 'production'], ['c', 'production'], ['A-1', 'production']]]));
+  t('a merge that cannot be read never passes for production', fixInProduction(qx(), 'A-1', cond, gate(true), () => undefined).error, 'the merge commit of A-9, which fixes it, could not be read');
 }
 t('the PR comment says a failed step waits on a ticket only where desk files one', [true, false].map((files) => /\n(A failed step waits|Each failed step is listed)/.exec(followComment('A-1', [failed(CI)], { files }))?.[1]).join(), 'A failed step waits,Each failed step is listed');
 t('and so does the pass report', foundText([failed(CI)], { files: true }), 'passed 0 and failed 1, each waiting on a ticket that fixes it, or listed in needs-you');

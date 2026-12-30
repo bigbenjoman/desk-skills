@@ -153,7 +153,7 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   // A PR desk may merge by the grant, but not by what holds this one.
   const v = view(batch({ 'D-1': done(7, { hold_read: { pr: 7, files: ['infra/x.tf'] } }), 'H-1': held('D-1'), 'D-2': done(8, { merge_after: 'S-1' }), 'H-2': held('D-2'), 'D-3': done(9, { gap_step: { pr: 9, routed: { to: 'Dana Ops', role: 'designer', at: '2026-12-20T09:00:00.000Z', ask: 'which icon?' } } }) },
     { ctx: { ...NOBODY, afterKinds: () => ({ steps: ['S-1'], admit: [], order: [], gate: [] }) } }));
-  t('AC4 a PR a merge hold covers is the person\'s to merge', who(v, '#7'), ['Sam Person', 'no', 'merge #7']);
+  t('AC4 a PR a merge hold covers is the person\'s to merge', who(v, '#7'), ['Sam Person', 'no', 'merge #7, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 7 --merge --repo acme/app && gh pr merge 7 --repo acme/app --match-head-commit <sha>)']);
   t('AC4 a PR that merges after the person\'s step waits on the step, which is the root', [who(v, 'S-1'), root(v, 'S-1')?.frees, root(v, '#8') ?? null], [['Sam Person', 'no', 'take your step S-1'], { count: 1, startable: ['H-2'], closes: [], later: [] }, null]);
   t('AC4 a PR whose review gaps went to someone else is theirs, and its row is explained', [who(v, '#9'), v.items.find((i) => i.key === 'D-3')?.who_acts, v.unexplained], [['Dana Ops', 'no', 'settle the review gaps of #9'], 'Dana Ops', []]);
 }

@@ -1388,6 +1388,15 @@ describe('items that answer differently', () => {
     expect(detail().querySelector('[data-runs]').textContent).toBe('Runs: node ~/.claude/desk/bin/needs-you.mjs record studia-web SV-3954 done');
   });
 
+  it('a merge hold whose clean review Codex never read offers no merge on GitHub', async () => {
+    const hold = item('SV-3954', 'studia-web', 12.8, { kind: 'pr', pr: 3084, question: '#3084 · only a person merges it: changes CI workflow. Merge it once Codex has read its head (its clean review ran with no Codex seat).',
+      actions: [{ action: 'done', recommended: true, why: 'once it has merged', note: null, needs_text: false }, notNow] });
+    await open({ list: listOf([hold, ...ITEMS.slice(0, 2)]) });
+    fireEvent.click(row('SV-3954'));
+    expect(within(detail()).getAllByRole('radio').length).toBe(2);
+    expect(detail().textContent).not.toContain('Open PR to merge');
+  });
+
   it('AC14 a usage hold is the list\'s usage note, never a row', async () => {
     const usage = [{ batch: 'desk-skills', key: 'usage-limit', text: 'held on the weekly usage limit until Tue 24 Nov 08:00: nothing new starts. It carries on by itself once the limit lifts',
       resets_at: new Date(2026, 10, 24, 8, 0).toISOString() }];

@@ -32,6 +32,15 @@ export function stepReleased(qx, key, cond, repo, holds) {
   const merge = heldMerge(qx, key, cond);
   return merge.error ? merge : mergeReleased(merge, repo, holds);
 }
+// Whether production runs that merge, for checkWait's read.produced, as `gateOf(qx, t, s)` (needs-you.mjs
+// followGate) judges a step's own production gate.
+export function fixInProduction(qx, key, cond, gateOf, lastMerge = lastMergeOf) {
+  const merge = heldMerge(qx, key, cond, lastMerge);
+  if (merge.error) return merge;
+  const fix = qx.tickets[cond.fix];
+  const t = merge.sha ? { ...fix, pr_status: { ...fix?.pr_status, merge_commit: merge.sha } } : qx.tickets[key];
+  return gateOf(qx, t, { after: 'production' }).held ? { holds: true } : { holds: false, note: 'done, its code not in production yet' };
+}
 
 // The step as runSteps takes it. `out(qx)` is the snapshot's `out` for queue `qx`; `handlers` are the pass's
 // shared ones. The record is written at once, so a pass stopped after filing does not file again.

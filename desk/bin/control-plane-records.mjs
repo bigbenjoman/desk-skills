@@ -1,7 +1,8 @@
 // What each control-plane caller recorded of its own calls, for control-plane-report.mjs to check the
 // session transcripts against:
 //   decider        <state>/decider/<id>.json (claude's JSON result) and the session rows of decider.jsonl
-//   follow-steps   <state>/follow/<KEY>-<ms>.json
+//   follow-steps   <state>/follow/<KEY>-<ms>.json, and a live read's checkers <followReadDir>/checkers/<KEY>-<ms>.json
+//                  (live-read.mjs), which stay where they are when their batch is archived
 //   investigator   <state>/investigators/<issue id>.json, which a later look at the same issue overwrites
 //   triage         <state>/triage/runs.jsonl, a row per run (triage-runs.mjs); for a ticket with none, from
 //                  before runs were recorded, <KEY>.log (every pass's stream) and <KEY>.calls (how many it
@@ -16,7 +17,9 @@ import { archivedStates } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { readDeciderLog, runTime } from './decider.mjs';
 import { BATCHES_DIR } from './desk-env.mjs';
-import { DECIDER_STATE, FOLLOW_STATE, SEMANTIC_OPENING } from './prompt-openings.mjs';
+import { READ_CHECKERS } from './follow-reads.mjs';
+import { followReadDir } from './live-read.mjs';
+import { DECIDER_STATE, FOLLOW_READS, FOLLOW_STATE, SEMANTIC_OPENING } from './prompt-openings.mjs';
 import { readTriageRuns, sessionsIn } from './triage-runs.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
 import { lastResult } from './worker-cost.mjs';
@@ -59,6 +62,8 @@ export function recordOf({ caller, prompt, cwd, projects }) {
   if (caller === 'investigator') return cwd.endsWith('.tree') ? named(cwd.replace(/\.tree$/, '')) : null;
   if (caller === 'triage') return named(after(prompt, CLAUDE_TRIAGE_WRITES,/(?:\.challenge)?\.json\b/));
   if (caller === 'decider') return under(after(prompt, `${DECIDER_STATE} (`, /[)\n]/), 'decider');
+  const reads = caller === 'follow-steps' ? after(prompt, FOLLOW_READS, /[,\n]/) : null;
+  if (reads) return [join(canon(reads), READ_CHECKERS)];
   if (caller === 'follow-steps') return under(after(prompt, FOLLOW_STATE, /[,\n]/), 'follow');
   return null;
 }
@@ -141,7 +146,12 @@ export function readRecords({ states, projects, usage, from }) {
     for (const { id, at, kept, row } of deciderRuns(state)) {
       keep('decider', at, () => (kept ? resultIn(read(join(state, 'decider', `${id}.json`))) : { session: null, usd: Number.isFinite(row?.cost) ? row.cost : null }));
     }
-    for (const id of resultIds(state, 'follow', followAt)) keep('follow-steps', followAt(id), () => resultIn(read(join(state, 'follow', `${id}.json`))));
+    // A repo's own state folder brings in its live reads' checkers, those of every batch, archived or not.
+    const own = basename(dirname(state)) === BATCHES_DIR || basename(dirname(state)) === '.done' ? null : followReadDir(state);
+    const reads = own ? [own, ...names(join(own, BATCHES_DIR)).map((b) => join(own, BATCHES_DIR, b))] : [];
+    for (const [dir, kind] of [[state, 'follow'], ...reads.map((d) => [d, READ_CHECKERS])]) {
+      for (const id of resultIds(dir, kind, followAt)) keep('follow-steps', followAt(id), () => resultIn(read(join(dir, kind, `${id}.json`))));
+    }
 
     const looks = join(state, 'investigators');
     for (const n of names(looks)) {

@@ -72,6 +72,8 @@ export const NO_ROW = Object.freeze([
     why: 'a screen that read a file again and one that answered from what was kept show the same thing and log nothing, so there is no flow to watch (tests/test_seen_disk.mjs covers both reads)' },
   { quote: 'an old log folder is checked in full again after 10 minutes',
     why: 'as the entry above: the check shows and logs nothing (tests/test_seen_disk.mjs covers it)' },
+  { quote: 'the pass sends the head for review again once a Codex model can run, at most twice, and then it is yours',
+    why: 'the try it sends is logged as any other review try is, so the log cannot tell one that never went out from a head with no such review (tests/test_codex_seat.mjs covers the send, the wait and the limit)' },
 ]);
 
 export const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
