@@ -104,7 +104,7 @@ import { triageUsage } from './triage-route.mjs';
 import { EXIT, behindRelease, capacityHold, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
   coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, spineHolds, stepLabel, triageUnfinished } from './batch-state.mjs';
 import { expediteLabel } from './queue-writer.mjs';
-import { KEYWORD as CLOSING, JOIN, GAP, REF } from './closing-keywords.mjs';
+import { bodyDelivers } from './closing-keywords.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting, runByValue } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
@@ -356,29 +356,6 @@ const prsIn = (repo, states) => {
 const prsNamingKey = (repo, states, key) => {
   const names = new RegExp(keyPattern(key));
   return prsIn(repo, states)?.filter((p) => names.test(`${p?.title ?? ''} ${p?.headRefName ?? ''}`)) ?? null;
-};
-// A closing keyword (close, fix, resolve, any form) and the run of ticket keys or issue references
-// right after it, joined as closing-keywords.mjs reads a list of them, and by a serial ", and" too
-// ("Closes A-1, A-2, and #3"). A gap branch that fails before a key falls to the next, bounded. The
-// keyword reaches its first key across a line break, as GitHub reads it; the run never crosses one, so
-// a key that opens the next line is not taken into it.
-const ITEM = String.raw`(?:[A-Za-z]\w*-\d+|${REF})`;
-const ITEM_GAP = String.raw`(?:${GAP}|\s*,\s*and\s+)`.replaceAll(String.raw`\s`, String.raw`[^\S\r\n]`);
-const REF_RUN = new RegExp(String.raw`(?<![\w/#-])${CLOSING}${JOIN}(${ITEM}(?:${ITEM_GAP}${ITEM})*)`, 'gi');
-// `text` without the markdown a key can be wrapped in: a link's text kept, bold and code marks dropped.
-const plain = (text) => text.replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1').replace(/\*\*|__|`/g, '');
-// A task-list item ("- [ ] KEY", "* [x] KEY thing"), after any quote markers, whose subject is a ticket
-// key or issue reference (captured): a line an epic roll-up lists a ticket it delivers on. An item that
-// names a key later on ("- [ ] Investigate crash; see O-10") only cites it, as a plain bullet does.
-// Its spaces never cross a line break: an empty item does not take the key that opens the next line.
-const TASK_SUBJECT = new RegExp(String.raw`^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+(${ITEM})(?![\w-])`
-  .replaceAll(String.raw`\s`, String.raw`[^\S\r\n]`), 'gim');
-// Whether PR body `body` lists the ticket `names` matches as one it delivers: as the subject of a
-// task-list line, or right after a closing keyword, which reads across a line break as GitHub's grammar
-// does ("Closes\nO-10"). A key it only cites in prose, in a plain list or later on a task line, is not.
-export const bodyDelivers = (body, names) => {
-  const text = plain(String(body ?? ''));
-  return [...text.matchAll(TASK_SUBJECT), ...text.matchAll(REF_RUN)].some((m) => names.test(m[1]));
 };
 // The PRs in `states` that are ticket `key`'s: one naming it in its title or head branch, or an open one
 // listing it in its body as one it delivers (an epic roll-up: bodyDelivers). Null when GitHub cannot be

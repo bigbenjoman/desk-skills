@@ -83,16 +83,19 @@ export function mergedNaming(key, prs) {
   return (Array.isArray(prs) ? prs : []).find(prNames(key)) ?? null;
 }
 
-// The PRs in `state` on `repo` (owner/name; gh's own repo for `cwd` when null) whose branch names `key`,
-// or with `inTitle` its title too. Every PR in that state is listed and the key matched here, never by a
-// GitHub search (--search), whose limit is far tighter than ordinary reads. An open list `limit` long
-// (OPEN_LIMIT unless given) may be cut short, so it throws; a merged or closed one is the newest
-// MERGED_WINDOW created (gh lists newest first), so a PR older than those is not seen.
+// The PRs in `state` on `repo` (owner/name; gh's own repo for `cwd` when null), with `fields`. An open list
+// `limit` long (OPEN_LIMIT unless given) may be cut short, so it throws; a merged or closed one is the
+// newest MERGED_WINDOW created (gh lists newest first), so a PR older than those is not seen.
 const OPEN_LIMIT = 500;
-export function prsNaming(repo, state, key, { fields, inTitle = false, cwd, limit = state === 'open' ? OPEN_LIMIT : MERGED_WINDOW } = {}) {
+export function prsIn(repo, state, { fields, cwd, limit = state === 'open' ? OPEN_LIMIT : MERGED_WINDOW } = {}) {
   const prs = JSON.parse(execFileSync('gh', ['pr', 'list', ...(repo ? ['--repo', repo] : []), '--state', state, '--limit', String(limit), '--json', `number,headRefName,${fields}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20, ...(cwd ? { cwd } : {}) }) || '[]');
   const list = Array.isArray(prs) ? prs : [];
   if (state === 'open' && list.length >= limit) throw new Error(`GitHub lists ${limit} or more ${state} PRs, so the list may be cut short`);
+  return list.filter((x) => Number.isFinite(Number(x?.number)));
+}
+// Those of prsIn's PRs whose branch names `key`, or with `inTitle` its title too. The key is matched here,
+// never by a GitHub search (--search), whose limit is far tighter than ordinary reads.
+export function prsNaming(repo, state, key, { inTitle = false, ...read } = {}) {
   const names = prNames(key);
-  return list.filter((x) => Number.isFinite(Number(x?.number)) && names(inTitle ? x : { headRefName: x?.headRefName }));
+  return prsIn(repo, state, read).filter((x) => names(inTitle ? x : { headRefName: x?.headRefName }));
 }

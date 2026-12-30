@@ -7,16 +7,17 @@
 // 4 GitHub could not be searched, printing the park and what clears it; 2 usage. Never 0 on a failed read.
 import { execFileSync } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
-import { keyFamily, namedFirst, recordedPrs } from './batch-state.mjs';
+import { keyFamily, keyPattern, namedFirst, recordedPrs } from './batch-state.mjs';
+import { bodyDelivers } from './closing-keywords.mjs';
 import { SAFE_ID, ghRepo, readQueueOrNull, verdictLogins } from './desk-env.mjs';
 import { deskOpened } from './gate.mjs';
 import { CONFIRM_ENV } from './gh-confirm.mjs';
 import { isMain } from './is-main.mjs';
-import { NO_SECOND_PR, prNames, prsNaming } from './recoveries.mjs';
+import { NO_SECOND_PR, prNames, prsIn } from './recoveries.mjs';
 
 export const COMPETING_EXIT = 3;
 export const UNREAD_EXIT = 4;
-const FIELDS = 'title,author,isCrossRepository';
+const FIELDS = 'title,body,author,isCrossRepository';
 // Above any repo's open PRs: gh pages only through those there are, and a list this long is refused as cut short.
 const LIMIT = 10_000;
 const RETRY_WAITS_S = (process.env.DESK_COMPETING_WAITS ?? '10,30').split(',').map(Number);
@@ -28,13 +29,19 @@ export const ticketPrs = (t) => [...recordedPrs(t), ...(t?.took_over ? [Number(t
 // The PRs of `prs` (open ones, each with its author) that are for ticket `key`, forks' included:
 // { theirs, own }, each [{ number, author, head }]. A PR is for the first key of the family it names
 // (namedFirst), so "DS-9: follows DS-3" is neither for DS-3; a key with no family takes any that names it.
+// Another author's is also for each ticket its body delivers (bodyDelivers, as admission reads one in
+// intake.mjs). Desk's own roll-up that lists the ticket only there is neither, as it carries what the
+// ticket's own branch brings it.
 // The ticket's own are those it records and desk's (gate.mjs deskOpened), a fork's branch never being its branch.
 export function competing(prs, { key, branch = null, logins = null, recorded = [] }) {
   const out = { theirs: [], own: [] };
+  const names = prNames(key), inBody = new RegExp(keyPattern(String(key)));
   const mine = (p) => recorded.includes(Number(p.number));
-  const isFor = (p) => mine(p) || p.headRefName === branch || !keyFamily(String(key)) || namedFirst(key, p);
-  for (const p of prs.filter(prNames(key)).filter(isFor)) {
-    out[mine(p) || deskOpened(p, p.isCrossRepository ? null : branch, logins) ? 'own' : 'theirs'].push({ number: Number(p.number), author: p.author?.login || null, head: p.headRefName });
+  const isFor = (p) => names(p) && (mine(p) || p.headRefName === branch || !keyFamily(String(key)) || namedFirst(key, p));
+  for (const p of prs) {
+    const own = mine(p) || deskOpened(p, p.isCrossRepository ? null : branch, logins);
+    if (!isFor(p) && (own || !bodyDelivers(p.body, inBody))) continue;
+    out[own ? 'own' : 'theirs'].push({ number: Number(p.number), author: p.author?.login || null, head: p.headRefName });
   }
   return out;
 }
@@ -42,14 +49,21 @@ export function competing(prs, { key, branch = null, logins = null, recorded = [
 export const prWords = (prs) => prs.map((p) => `PR #${p.number} by ${p.author ?? 'an unknown author'}`).join(' and ');
 // Why a push the pass would make for a ticket is not made, for another author's PRs `prs`.
 export const heldBy = (prs) => `${prWords(prs)} already ${prs.length > 1 ? 'name' : 'names'} it, ${NO_SECOND_PR}`;
+// How a park on PRs already open for the ticket ends: `keep`, what the person does to leave it to them, or
+// the answer that has the next worker push beside `prs`, naming them. Leaving it to them drops the ticket
+// from the batch: a worker sent back with that answer could only park again. queue.mjs drop refuses a
+// worktree holding unpushed commits, and before a first push it always does.
+const eitherWay = (keep, prs) => `${keep} (after discarding my unpushed commits), or answer "carry on beside ${prs}" for me to push my branch and open my own? Not reached: <each step left>`;
 // What a worker does about desk's PRs `prs` for ticket `key` on a branch other than its own. One that holds
 // the change is parked on, never finished on: a DONE there would have the pass park the ticket itself, as
 // its PR is only one on its worker's branch (pass/shared.mjs notOwnPr).
 export const ownElsewhere = (key, prs) => {
-  const many = prs.length > 1, named = prs.map((p) => `PR #${p.number} (${p.head})`).join(' and ');
+  const many = prs.length > 1, words = (p) => `PR #${p.number} (${p.head})`, named = prs.map(words).join(' and ');
+  const holder = many ? { number: '<n>', head: '<its branch>' } : prs[0];
   return `${named} ${many ? 'are' : 'is'} open for ${key} under desk's own login, on a branch other than yours. Read the diff${many ? 's' : ''}. `
-    + `If ${many ? 'one' : 'it'} already holds this ticket's change, do not push or open a PR. Unless an answer in your briefing settles it by number, park with \`AUTOPILOT_PARK: ${key}'s change is already in ${named}, on another branch, ${NO_SECOND_PR}. Should ${many ? 'one of those' : 'that PR'} keep the ticket, or should I carry on with mine? Not reached: <each step left>\`. `
-    + `If ${many ? 'none' : 'it'} does${many ? '' : ' not'}, carry on with your branch and name ${many ? 'those PRs' : 'that PR'} in your PR's body.`;
+    + `If ${many ? 'one' : 'it'} already holds this ticket's change, do not push or open a PR. Unless an answer in your briefing says to carry on beside it, by number, park${many ? ', naming only the one that holds it,' : ''} with \`AUTOPILOT_PARK: ${key}'s change is already in ${words(holder)}, on another branch, ${NO_SECOND_PR}. `
+    + `${eitherWay(`Keep PR #${holder.number} and take ${key} out of the batch`, `PR #${holder.number}`)}\`. `
+    + `If ${many ? 'none' : 'it'} does${many ? '' : ' not'}, or that answer says to, carry on with your branch and name ${many ? 'those PRs' : 'that PR'} in your PR's body.`;
 };
 
 // The one line a failed read is quoted by.
@@ -65,10 +79,10 @@ export function verdict(key, found, { branch = null, now = Date.now() } = {}) {
     ] };
   }
   if (found.theirs.length) {
-    const many = found.theirs.length > 1;
+    const many = found.theirs.length > 1, numbers = found.theirs.map((p) => `PR #${p.number}`).join(' and ');
     return { code: COMPETING_EXIT, lines: [
       `competing: ${prWords(found.theirs)} already ${many ? 'name' : 'names'} ${key}. Do not push or open a PR. Unless an answer in your briefing settles ${many ? 'each of them' : 'it'} by number, park with:`,
-      `AUTOPILOT_PARK: ${key} already has ${prWords(found.theirs)} open, ${NO_SECOND_PR}. Should ${many ? 'one of those' : 'that PR'} keep the ticket, or should I carry on with mine? Not reached: <each step left>`,
+      `AUTOPILOT_PARK: ${key} already has ${prWords(found.theirs)} open, ${NO_SECOND_PR}. ${eitherWay(`Leave ${key} to ${numbers} and drop it`, numbers)}`,
     ] };
   }
   const here = found.own.find((p) => p.head === branch);
@@ -77,7 +91,7 @@ export function verdict(key, found, { branch = null, now = Date.now() } = {}) {
   return { code: 0, lines: [`none: no open PR names ${key}: carry on`] };
 }
 
-// `list()` is the open PRs naming the ticket, or a throw; `sleep(ms)` waits between tries.
+// `list()` is every open PR, or a throw; `sleep(ms)` waits between tries.
 export async function search(list, ticket, sleep = wait) {
   for (let i = 0; ; i++) {
     try { return competing(list(), ticket); } catch (e) {
@@ -96,7 +110,7 @@ if (isMain(import.meta.url, process.argv[1])) {
   // A read before a write, so desk's gh wrapper sends it live.
   Object.assign(process.env, CONFIRM_ENV);
   const branch = execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim();
-  const found = await search(() => prsNaming(ghRepo(), 'open', key, { fields: FIELDS, inTitle: true, limit: LIMIT }),
+  const found = await search(() => prsIn(ghRepo(), 'open', { fields: FIELDS, limit: LIMIT }),
     { key, branch, logins: verdictLogins(), recorded: ticketPrs(readQueueOrNull()?.tickets?.[key]) });
   const { code, lines } = verdict(key, found, { branch });
   console.log(lines.join('\n'));
