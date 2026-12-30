@@ -1,5 +1,5 @@
 // suite: live model routing (the approval and its refusals, the chosen route, the next one, the hold, the limits, turning it off)
-// layer: L2
+// layer: L1
 // covers: desk/bin/model-router-live.mjs desk/bin/pass/router-live-run.mjs desk/bin/pass/router-trial-run.mjs desk/bin/levers.mjs desk/bin/model-router-report.mjs
 // A made-up queue and pilot report. No worker is started: a session is the log it would have left.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
