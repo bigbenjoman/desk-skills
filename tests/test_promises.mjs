@@ -344,6 +344,26 @@ t('DS-1666 AC1 the record check finds a passing main push run behind newer faile
 const noRecord = check([flow('ci-record')], { ...ctx, gh: runsGh(mainRuns.slice(0, 40)) })[0];
 t('DS-1666 AC1 with no passing main push run, the check is never and names the repo it searched',
   [noRecord.state, noRecord.why], ['never', 'no workflow evidence: a success push run of tests.yml on main in o/home']);
+// A GitHub whose --status read answers with `filtered` and whose unfiltered read answers with `recent`.
+const twoReads = (filtered, recent) => {
+  const asked = [];
+  const r = check([flow('ci-record')], { ...ctx, gh: (args) => { asked.push(args); return args.includes('--status') ? filtered : recent; } })[0];
+  return { r, asked, finding: findingsFor([r], FLOWS)[0] };
+};
+const ranOk = (iso) => ({ createdAt: iso, conclusion: 'success' }), ranRed = (iso) => ({ createdAt: iso, conclusion: 'failure' });
+const stale = twoReads([ranOk('2026-12-05T17:11:16Z')], [ranRed('2026-12-09T11:00:00Z'), ranOk('2026-12-09T10:37:00Z')]);
+t('DS-2125 AC1 AC3 an out-of-date --status read is no stopped flow where the newest runs hold a success',
+  [stale.r.state, stale.r.why, stale.r.last, stale.finding], ['ok', null, '2026-12-09T10:37:00.000Z', undefined]);
+t('DS-2125 AC1 the second read is of the same runs, without the filter', stale.asked[1].join(' '), 'run list --repo o/home --workflow tests.yml --branch main --event push --limit 100 --json createdAt,conclusion');
+t('DS-2125 the report says what each read found', reportLines([stale.r])[1].includes('read: 2026-12-05T17:11:16.000Z; by the read of the newest 100 runs without it: 2026-12-09T10:37:00.000Z'), true);
+const stopped = twoReads([ranOk('2026-12-05T17:11:16Z')], [ranRed('2026-12-09T11:00:00Z'), ranOk('2026-12-06T10:00:00Z')]);
+t('DS-2125 AC2 with no success inside the window by either read, the flow is late from the newer one and the finding names both',
+  [stopped.r.state, stopped.r.last, stopped.finding.evidence.at(-1)],
+  ['late', '2026-12-06T10:00:00.000Z', 'newest success run by the --status success read: 2026-12-05T17:11:16.000Z; by the read of the newest 100 runs without it: 2026-12-06T10:00:00.000Z']);
+t('DS-2125 AC2 and with none by either, it is never and the finding says so', [twoReads([], []).r.state, twoReads([], []).finding.evidence.at(-1)],
+  ['never', 'newest success run by the --status success read: none; by the read of the newest 100 runs without it: none']);
+t('DS-2125 a second read GitHub does not answer is unread, not broken', twoReads([], null).r.state, 'unread');
+t('DS-2125 a success inside the window is read once', twoReads([ranOk('2026-12-09T10:37:00Z')], null).asked.length, 1);
 
 // The loop re-arm and the install reload over scratch evidence.
 const L = join(dirs.state, 'loop-tick.json');
