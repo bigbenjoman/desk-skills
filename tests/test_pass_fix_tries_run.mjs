@@ -150,6 +150,14 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
   t('and the report says so', ctx.out[0], `${tryLabel(f)}: K-2 requeued for PR #702 — red on tests`);
 }
 
+// DS-2076 AC6: a try for a review beside a red check only a person clears still goes, and the person is told of that check.
+{
+  const sent = (c) => { const { ctx, log } = fakeCtx(); const r = applyFix(ctx, ticket(), 702, HEAD, { call: 'requeue', fix, ...c }); return [r, log.run, log.waits.map((w) => w[1])]; };
+  const left = { call: 'stuck', act: 'checks', why: 'Flows image missing · build it' };
+  t('DS-2076 AC6 a review try beside a person\'s check goes, and says that check is theirs', j(sent({ left })), j(['requeued', [['requeue', 'K-2']], ['K-2: RED — PR #702: red beside its review, on what no worker clears: Flows image missing · build it']]));
+  t('DS-2076 AC6 and one with no such check says nothing of one', j(sent({})), j(['requeued', [['requeue', 'K-2']], []]));
+}
+
 // An escalation try with no base of its own gets the PR's, else the default branch; no other try does.
 {
   const baseOf = (f, fields) => {
