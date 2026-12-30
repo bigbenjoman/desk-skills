@@ -42,7 +42,7 @@ import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
 import { repairWaitLine } from '../queue-states.mjs';
 import { spellRepairs, stampRepairs, stampHolds, stampPauses, spellLine, spellWords, recordSpell, spellsPath } from '../base-red-spells.mjs';
 export { recordSpell, spellGreenAfter, spellsPath } from '../base-red-spells.mjs';
-import { evaluateGate, latestPerCheck } from '../gate.mjs';
+import { evaluateGate, latestPerCheck, mergeCommand, pinnedMerge } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
 import { waitOn } from './shared.mjs';
 
@@ -140,7 +140,7 @@ function* gate(s) {
       if (open.length) {
         const list = open.map((t) => `${t.key} (PR #${t.result.pr})`).join(', ');
         lastLines.push(() => s.driverLive ? out(`BASE GATE: waits on ${list} merging into ${BASE}`)
-          : waiting('step', `BASE GATE: waits on ${list} merging into ${BASE}, and no merge driver is running: merge them`));
+          : waiting('step', `BASE GATE: waits on ${list} merging into ${BASE}, and no merge driver is running: merge them, each ${pinnedMerge('<n>', GH_REPO)}`));
       }
       complete = !never.length && !open.length;
       waits = open.length > 0 && !never.length;
@@ -210,7 +210,7 @@ function* gate(s) {
     if (g.pr == null) {
       yield waiting('step', `BASE GATE: passed on ${at}, but the batch has no promotion PR to mark ready (${qx.promotion?.why ?? 'none was recorded'}): open one from ${BASE} to ${SOURCE}`);
     } else if (g.ready && !undoFailed) {
-      yield out(`BASE GATE: passed on ${at}: every acceptance spec, Typecheck, Lint and Unit tests. Promotion PR #${g.pr} is ready for review: ${link} (merging it is yours)`);
+      yield out(`BASE GATE: passed on ${at}: every acceptance spec, Typecheck, Lint and Unit tests. Promotion PR #${g.pr} is ready for review: ${link} (merging it is yours, pinned to its head: ${mergeCommand(g.pr, GH_REPO)})`);
     } else if (g.redrafted) {
       yield out(`BASE GATE: passed on ${at}, and ${uncovered.length} child(ren) no gate has covered merged into ${BASE} since, so promotion PR #${g.pr} is in draft until the next slice's gate passes: ${link}`);
     } else if (!undoFailed) {

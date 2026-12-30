@@ -86,9 +86,12 @@ else { console.error('fake gh: unhandled ' + a.join(' ')); process.exit(1); }
   let d = derive(`\`${mac}\``);
   t('DS-1307 derive runs against the fake gh', `${d.status} ${d.err.trim().split('\n').pop() ?? ''}`, '0 ');
   t('DS-1307 AC1 only the PR whose extra check passed is in the merge list', line(d.out, /MERGE NOW/).trim(), 'MERGE NOW (serial lane)  #2');
+  t('DS-2107 AC2 its merge command, which the skill runs as printed, asks for the Codex seat first', line(d.out, /gh pr merge/).trim(),
+    `node ~/.claude/desk/bin/gate.mjs may-arm 2 --merge --repo acme/widget && gh pr merge 2 --repo acme/widget --merge --match-head-commit ${'2'.repeat(40)}`);
   t('DS-1307 AC2 the PR merged with the macOS check queued is held, and its note names the check', line(d.out, /^ {2}#1 /).includes(`not merged: merge extra check "${mac}" is queued`), true);
   t('DS-1307 AC1 a draft\'s skipped run with the ready run to come is held too, named', line(d.out, /^ {2}#3 /).includes(`not merged: merge extra check "${mac}" is skipped on this head, waiting for its run`), true);
   t('DS-1307 AC1 armed auto-merge with an extra check named is to be disarmed', line(d.out, /DISARM: auto-merge is armed, but/).endsWith('#1'), true);
+  t('DS-2107 AC2 an armed PR is to be asked of may-arm again', /going green merges these: #1\n {4}run node ~\/\.claude\/desk\/bin\/gate\.mjs may-arm <n> on each, and DISARM one it refuses/.test(d.out), true);
   t('DS-1307 the query asks each check run for its run id, start and workflow, which the gate keys its latest run by',
     /CheckRun\{name conclusion status detailsUrl startedAt checkSuite\{workflowRun\{workflow\{name\}\}\}\}/.test(readFileSync(join(T, 'graphql.log'), 'utf8')), true);
   t('DS-1307 a failed check is not hidden by a newer same-named run of another workflow', /#4\b/.test(line(d.out, /MERGE NOW/)), false);

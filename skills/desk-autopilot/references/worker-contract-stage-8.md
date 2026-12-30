@@ -51,6 +51,14 @@ throwaway copies it makes itself, with no network, and says what it found on you
 of a step that needs a live batch, a live worker, the running supervisor, a page or a person: it is the
 person's. `--check-done` refuses `session` on a step with a `row`, gated on production, or that deploys.
 
+A follow-on that reads a log or a bucket you cannot takes `"live_read": "<name>"` and no `row`, where a config
+§4 Live reads entry prints what it needs (`desk-env list live-reads`; never one with a `[£…]` cap):
+`{"step": "the nightly job's log shows its first run after the merge exported every row", "row": null, "live_read": "nightly-log"}`.
+Once it is due, `"after": "production"` included, a pass runs that entry and a checker judges the step on its
+output, again each day until it shows, for 14 days. Word the step as what the output must show. `--check-done`
+refuses a name config lacks, and names the entries there are for a step that reads a log or a bucket and names
+none: with none that covers it, leave `live_read` out and the step is the person's.
+
 **A ticket already fixed on the default branch**, every acceptance criterion checked there and no
 change made, ends with no PR. Say so in the ticket comment, and name what fixed it on your DONE line, before any `said=`:
 `AUTOPILOT_DONE: pr=none jira=To Do already_fixed=#871` (its pull request) or

@@ -68,6 +68,19 @@ t('AC2 a recorded call with no cost says so', reconcile('decider', [{ id: 'x', a
 // ---- AC3: follow-steps and investigators against their result files
 t('AC3 follow-steps reconcile', check(3, 'follow-steps'), ['reconciled', null]);
 t('AC3 follow-steps with a dollar gap', check(4, 'follow-steps'), ['not reconciled', '$0.50 in transcripts, $1.00 recorded']);
+// A live read's checkers keep their results outside the state folder, a batch's under its own name for good.
+{
+  const { readRecords, recordOf } = await import('../desk/bin/control-plane-records.mjs');
+  const { followReadDir } = await import('../desk/bin/live-read.mjs');
+  const { followPrompt } = await import('../desk/bin/follow-steps.mjs');
+  const state = join(T, 'reads', 'acme__x'), at = Date.parse('2026-11-03T12:00:00Z');
+  const put = (st, id) => { const d = join(followReadDir(st), 'checkers'); mkdirSync(d, { recursive: true }); writeFileSync(join(d, `L-1-${at}.json`), JSON.stringify({ type: 'result', session_id: id, total_cost_usd: 1 })); };
+  put(state, 'own'); put(join(state, 'batches', 'b1'), 'batch');
+  const recs = readRecords({ states: [state, join(state, 'batches', 'b1'), join(state, 'batches', '.done', 'b2')], projects: [], usage: join(T, 'usage'), from: at });
+  t('DS-2027 a live read\'s checkers are recorded once each, a batch\'s too', [[...recs['follow-steps'].ids].sort(), recs['follow-steps'].calls.length], [['batch', 'own'], 2]);
+  const prompt = followPrompt({ slug: 's', repo: 'a/b', t: { key: 'L-1' }, steps: [{ step: 'x' }], bin: '/b', dirs: [followReadDir(state)], ran: { out: join(followReadDir(state), 'x.out'), live_read: { name: 'n', at: 'a' } } });
+  t('DS-2027 and found from the prompt', recordOf({ caller: 'follow-steps', prompt }).map((p) => p.endsWith('/reads/follow-reads/acme__x/checkers')), [true]);
+}
 t('AC3 investigators reconcile', check(3, 'investigator'), ['reconciled', null]);
 t('AC3 investigators with a dollar gap', check(5, 'investigator'), ['not reconciled', '$0.50 in transcripts, $0.40 recorded']);
 

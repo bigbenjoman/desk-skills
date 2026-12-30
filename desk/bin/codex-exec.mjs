@@ -11,8 +11,9 @@
 // A review's finder or refuter call with the codex lever off runs this file's review form, the one
 // form a worker may run, since its codex arguments are fixed here and never read from the caller:
 //   node codex-exec.mjs review [--cd <dir>] [--base <ref>] [--codex-only] <prompt>
-// `codex exec --sandbox read-only --skip-git-repo-check`, on Desk's fixed model,
-// ended at config §3b Codex review's timeout. Stdout is codex's final message alone.
+// `codex exec --sandbox read-only --skip-git-repo-check`, on the model config §3b Codex review names for the
+// finder, or, where the login does not serve it, its stand-in (`codex-exec: model fallback: …` on stderr),
+// ended at that row's timeout. Stdout is codex's final message alone.
 // On a repo whose reviews subscription is a Claude login or an OpenCode Go one the call runs there and
 // nowhere else, as desk-codex's does (claude-reviewer.mjs), and says `codex-exec: vendor <claude|opencode-go>`.
 // --base makes it the finder's call there, at the finder's effort with the diff from that ref to Read;
@@ -25,10 +26,11 @@
 // file> refused the Codex call: <why>; arguments: …`), 1 no final message, 2 usage. After a call on Codex it says the model
 // codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
-import { fixedExec, FIXED_MODEL, HOLD, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
+import { fixedExec, FIXED_MODEL, HOLD, isFixedNativeModel, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
+import { readCatalog, roleModel, unservedModel } from './codex-catalog.mjs';
 import { SILENT, START_LIMIT_MS, slowWhy, startReported, startSilent, takeStart } from './codex-holds.mjs';
 import { fixedClaude, modelsRan, otherModel, withoutCompeting } from './claude-policy.mjs';
-import { noteReviewCall, refusal } from './codex-refusals.mjs';
+import { noteFallback, noteReviewCall, refusal } from './codex-refusals.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -350,9 +352,39 @@ async function claudeReview(pick, { prompt, cd, base, conf, say }) {
   if (why) return wait({ why });
   // The repo's reviews reach their subscription, so a refusal recorded on an earlier one no longer stands.
   noteReviewCall(null);
+  noteFallback(null);
   sayClaudeModels(r, say);
   if (r.mismatch) { process.exitCode = 77; return; }
   reportCall(r, { say, timeout, label: `${model} at ${effort}`, tool: 'claude' });
+}
+
+// How a review's call names, in the results file, the model it ran in place of the configured one.
+export const recordFallback = (from, to) => `record it in the results file: "codex": {"fallback": ${JSON.stringify({ [from]: to })}}`;
+
+// The review form's call on a Codex login (its environment `env`), at the model config §3b Codex review (`conf`)
+// names for the finder. Where the login's catalog does not list that model, or codex answers that it does not
+// serve it, the call runs at its stand-in (codex-catalog.mjs roleModel), said through `say` and recorded for
+// needs-you. With none to stand in it is made as configured, for the policy or codex to refuse.
+//   -> { r: readOnlyCall's result, since: when that call started }
+async function servedCall({ conf, recommended, env, say }, call) {
+  const named = conf.finder.model;
+  const models = readCatalog(env).models ?? [];
+  const refused = [];
+  const runsAt = () => roleModel({ models }, conf, 'finder', { verified: isFixedNativeModel, recommended, refused }).model;
+  let model = runsAt() ?? named;
+  for (;;) {
+    if (model !== named) say(`model fallback: config §3b Codex review names ${named}, which this Codex login does not serve, so the call runs at ${model}; ${recordFallback(named, model)}`);
+    const since = Date.now();
+    const r = await readOnlyCall({ ...call, model, env, review: true });
+    const unserved = unservedModel(r);
+    if (unserved) refused.push(model);
+    const next = unserved ? runsAt() : null;
+    if (!next) {
+      if (!r.refused && !unserved) noteFallback(model === named ? null : { [named]: model }, models.filter(isFixedNativeModel));
+      return { r, since };
+    }
+    model = next;
+  }
 }
 
 // The review form: a read-only call whose arguments only this file sets.
@@ -365,7 +397,7 @@ async function review(rest) {
   const { codexCallLogin } = await import('./codex-login.mjs');
   const pick = codexCallLogin({ slug: E.repoSlug() });
   if (pick.runner === 'claude' && !codexOnly) return claudeReview(pick, { prompt, cd, base, conf, say });
-  const { timeout, finder: { model } } = conf;
+  const { timeout, finder: { model: named } } = conf;
   const { codexCliFault } = await import('./host-eligibility.mjs');
   const cliFault = !pick.dead && pick.runner === 'codex' && codexCliFault({ env: pick.env });
   if (cliFault) { say(`config fault: ${cliFault.why}`); process.exitCode = 78; return; }
@@ -376,9 +408,8 @@ async function review(rest) {
   }
   if (pick.login) say(`on Codex login ${pick.login.name}`);
   if (pick.label) say(`on subscription ${pick.label}`);
-  const since = Date.now();
-  const r = pick.runner === 'codex' ? await readOnlyCall({ prompt, cd, model, env: pick.env, timeout, review: true })
-    : { refused: refusal(NOT_CODEX, execArgs({ sandbox: 'read-only', cd, model, last: '', prompt })) };
+  const { r, since } = pick.runner === 'codex' ? await servedCall({ conf, recommended: E.codexRecommended(), env: pick.env, say }, { prompt, cd, timeout })
+    : { r: { refused: refusal(NOT_CODEX, execArgs({ sandbox: 'read-only', cd, model: named, last: '', prompt })) } };
   // A --codex-only call refused for the repo's own choice of reviewer is no fault for needs-you to list.
   if (pick.runner === 'codex') noteReviewCall(r.refused);
   if (r.refused) {

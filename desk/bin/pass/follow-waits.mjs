@@ -67,8 +67,10 @@ const toCheck = (t, s) => {
   return !cond || cond.kind === UNREADABLE || waitRecord(t, s, cond)?.result === 'met' || settled(checkOf(t, s)) ? null : cond;
 };
 // Whether an idle batch should run a pass, on the recheck timer, to check a merged ticket's condition
-// again: only a pass does. One that can no longer hold is the person's, so it asks for none.
+// again: only a pass does. One that can no longer hold is the person's, so it asks for none. So should a
+// live read that waits on production and has not been made yet: only a pass sees that gate open.
 export const waitsOnPass = (t) => (t.follow_on ?? []).some((s) => {
+  if (s.live_read && s.after === 'production' && !checkOf(t, s)) return true;
   const cond = toCheck(t, s);
   return !!cond && waitRecord(t, s, cond)?.result !== 'never';
 });
