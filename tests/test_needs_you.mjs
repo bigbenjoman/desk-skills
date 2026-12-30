@@ -3714,6 +3714,35 @@ if (PART === 1) {
   t('DS-2030 AC4 one needing live work is the person\'s, saying what it would touch', `${on['E-2']?.who} ${/A desk session read it and changed nothing: checking it would touch the running supervisor \(only it shows this\)\. Then say done\.$/.test(on['E-2']?.need ?? '')}`, 'person true');
 }
 
+// ---- DS-2029: a step a checker failed waits on the ticket that fixes it, and is the person's only where no
+// ticket was filed or it failed again after its fix.
+if (PART === 1) {
+  const CI = { step: 'the CI run on main is green', row: null };
+  const merged = (pr, more) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(3000), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(3000) }, follow_on: [CI], ...more });
+  const failed = (pr, n) => ({ follow_checks: [{ ...CI, pr, result: 'fail', found: `run ${n} failed lint`, evidence: `https://github.com/acme/x/actions/runs/${n}`, at: minsAgo(5) }] });
+  const fix = (pr, more) => ({ follow_fixes: [{ step: CI.step, pr, at: minsAgo(60), ...more }] });
+  const FIXED = { key: 'K-90', first: { found: 'run 9 failed lint', evidence: 'https://github.com/acme/x/actions/runs/9', at: minsAgo(60) } };
+  const wait = (pr, result) => ({ follow_waits: [{ step: CI.step, pr, cond: { kind: 'ticket-done', ticket: 'K-90' }, result, at: minsAgo(10) }] });
+  put('fix2029', { port: 4229, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'K-1': merged(91, { ...fix(91, FIXED), ...wait(91, 'waiting') }),
+    'K-2': merged(92, { ...fix(92, FIXED), ...wait(92, 'met') }),
+    'K-3': merged(93, { ...fix(93, FIXED), ...wait(93, 'met'), ...failed(93, 12) }),
+    'K-4': merged(94, { ...failed(94, 9) }),
+    'K-5': merged(95, { ...failed(95, 9), ...fix(95, { refused: 'desk-jira create was refused (400 Size is required)' }) }),
+  } });
+  const json = N.listItems({ word: 'fix2029' });
+  const need = (k) => json.items.filter((i) => i.key.startsWith(`follow:${k}`)).map((i) => i.question).join(' ');
+  t('DS-2029 AC2 a step whose fix is filed is not listed, and its ticket is named among what is waiting',
+    `${need('K-1')}|${JSON.stringify(json.waiting_steps.map((w) => [w.key, w.on]))}`, '|[["K-1","K-90 done"]]');
+  t('DS-2029 AC2 the printed list names that ticket too, and only for the step still waiting on it',
+    JSON.stringify(N.listText(N.collect({ word: 'fix2029' })).match(/Waiting on a fix: [^.]*\./g)), '["Waiting on a fix: K-1, whose check after merge failed, on K-90."]');
+  t('DS-2029 AC3 nor is it while its second check is still to come', need('K-2'), '');
+  t('DS-2029 AC4 one that failed again after its fix is listed with both results',
+    /it failed: run 12 failed lint \(evidence: \S+runs\/12\)\. It failed once before K-90, the ticket to fix it: run 9 failed lint \(evidence: \S+runs\/9\)\./.test(need('K-3')), true);
+  t('DS-2029 AC6 one with no ticket is listed as before', /it failed: run 9 failed lint \(evidence: \S+runs\/9\)\. Then say done\.$/.test(need('K-4')), true);
+  t('DS-2029 AC9 one whose filing was refused is listed with the reason', /runs\/9\)\. desk filed no ticket for it: desk-jira create was refused \(400 Size is required\)\. Then say done\.$/.test(need('K-5')), true);
+}
+
 // ---- DS-2027: a follow step naming a §4 Live reads entry is desk's for 14 days, and the person's where the row
 // does not let desk make the read.
 if (PART === 1) {

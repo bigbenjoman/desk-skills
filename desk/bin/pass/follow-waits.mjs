@@ -14,7 +14,7 @@
 //   out {line}          a line of the report
 import { UNREADABLE, checkCond, describeCond } from '../clears-when.mjs';
 import { checkOf, settled } from '../follow-steps.mjs';
-import { RELEASE_KIND, WAIT_STALE_MS, describeWait, waitCond, waitRecord } from '../follow-waits.mjs';
+import { PRODUCTION_KIND, RELEASE_KIND,WAIT_STALE_MS, describeWait, waitCond, waitRecord } from '../follow-waits.mjs';
 import { followOnPending, postMergeOwed } from '../harvest.mjs';
 import { repoOfPr } from './pr-status.mjs';
 
@@ -26,11 +26,12 @@ const ON_PR = new Set(['pr-merged', 'pr-ready', 'pr-reviewed', 'checks-pass']);
 // Whether `cond` holds, read as a park's is (clears-when.mjs checkCond), and never where it waits on a PR
 // that closed without merging. A ticket Done in Jira holds only once its code is on the default branch, no PR of it open:
 // read.landed(key) → intake.mjs blockerTruth's {landed, open}, landed null where it could not be read.
-// read.released(sha) → mergeReleased's answer for the ticket's merge.
+// read.released(sha) → mergeReleased's answer for the ticket's merge, and read.produced() whether production
+// runs the merge of the ticket that fixes it (follow-fixes-run.mjs fixInProduction).
 export function checkWait(cond, read) {
-  if (cond.kind === RELEASE_KIND) {
+  if (cond.kind === RELEASE_KIND || cond.kind === PRODUCTION_KIND) {
     const own = cond.also ? checkWait(cond.also, read) : null;
-    return own && !own.holds ? own : read.released(cond.sha);
+    return own && !own.holds ? own : cond.kind === PRODUCTION_KIND ? read.produced() : read.released(cond.sha);
   }
   const r = checkCond(cond, read);
   if (r.holds && cond.kind === 'ticket-done') {

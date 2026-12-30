@@ -453,6 +453,22 @@ export function blockerTruth(key, base, via = base, where = null) {
   return { landed, onBase, open };
 }
 
+// The commit that put the last merged PR naming ticket `key` on the default branch: its own merge commit, or,
+// where it merged into another branch and that commit never got there, the merge commit of the first
+// promotion of that branch after it (a squash or a rebase). null where no merged PR names it, undefined
+// where GitHub cannot be read or gives no such commit.
+export function lastMergeOf(key) {
+  let repo, root;
+  try { repo = E.ghRepo(); root = E.repoRoot(); } catch { return undefined; }
+  const merged = prsNamingKey(repo, ['merged'], key);
+  if (!merged) return undefined;
+  const byMerge = (a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt);
+  const last = [...merged].sort(byMerge).pop(), main = ownDefault();
+  if (!last) return null;
+  if (last.baseRefName === main || reaches(root, main, last.mergeCommit?.oid)) return last.mergeCommit?.oid;
+  return promotionsAfter(repo, last.baseRefName, main, last.mergedAt, 'number,mergedAt,mergeCommit')?.sort(byMerge)[0]?.mergeCommit?.oid;
+}
+
 // Whether commit `sha` is on origin/<base> in the checkout at `root`, by ancestry.
 const reaches = (root, base, sha) => !!sha && spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', sha, `origin/${base}`], { stdio: 'ignore' }).status === 0;
 

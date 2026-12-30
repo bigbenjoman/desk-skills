@@ -1785,7 +1785,7 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     if (runnable && (running || !waited)) continue;
     const open = kind === 'read' && c?.result === 'pending' ? readNote(c) : `no ${kind === 'session' ? 'desk session' : 'follow-step checker'} has passed or failed it yet`;
     const note = [g.note, hold?.note, !found && readFault(s, row), runnable && open].filter(Boolean).join('; ') || null;
-    ready.push({ s, note, on: g.on, at: g.at, checked, ...(found ? { failed: c } : {}) });
+    ready.push({ s, note, on: g.on, at: g.at, checked, fix: FW.fixOf(t, s), ...(found ? { failed: c } : {}) });
   }
   return { ready, waiting, later };
 }
@@ -1865,14 +1865,14 @@ function followItem(r, t, { gate, ready, waiting }) {
     const pr = s.pr ?? t.result?.pr;
     return s.gap ? `${one(s.gap)}${pr != null ? ` of PR #${pr}` : ''}: ` : '';
   };
-  const checks = ready.map(({ s, failed }) => {
+  const checks = ready.map(({ s, failed, fix }) => {
     const said = `${criterion(s)}${reviewStep(one(s.step)).trim().replace(/([^\s.])\.$/, '$1')}${rowSaid(s.row)}`;
     const by = failed?.session ? 'A desk session' : 'A follow-step checker';
     const ran = !failed ? '' : broken(failed) ? brokenWords(r, failed)
       : needsLive(failed) ? ` ${by} read it and changed nothing: checking it would touch ${one(failed.touches).replace(/\.$/, '')} (${one(failed.found).replace(/\.$/, '')}).`
       : failed.result === 'unchecked' ? ` ${by} could not check it, twice: ${one(failed.found).replace(/\.$/, '')} (tried: ${one(failed.tried ?? '').replace(/\.$/, '')}; evidence: ${one(failed.evidence)}).`
       : ` ${by} ran it and it failed: ${one(failed.found).replace(/\.$/, '')} (evidence: ${one(failed.evidence)}).`;
-    return ` Check: ${stop(said)}${ran}`;
+    return ` Check: ${stop(said)}${ran}${FW.fixWords(fix)}`;
   }).join('');
   const notes = [...new Set(ready.map((x) => x.note).filter(Boolean))].map((x) => ` ${capital(x)}.`).join('');
   const n = ready.length;
@@ -3528,6 +3528,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const flaky = RF.flakyKept(inScope, [...moving, ...flakyItems]);
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
+  // Tickets with a check after merge that failed, waiting on the ticket that fixes it: shown, never the person's items.
+  const fixing = only ? [] : inScope.flatMap((r) => followsOf(r).map((t) => ({ r, key: t.key, on: FW.fixesAwaited(t, timeOf(outAt(r.q, t)) ?? now, now) })).filter((f) => f.on.length));
   // Parked tickets a session has claimed: never the person's items, but listed with the resume their
   // item would offer, so the session that finishes one hands it back rather than leaving it parked.
   const claimed = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'waiting').flatMap((x) => {
@@ -3537,7 +3539,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     try { resume = itemOf(r, x).actions.find(([a]) => a === 'resume') ?? null; } catch { /* no item: no resume offered */ }
     return [{ r, t: x.t, session: h.session, need: one(String(x.t.park?.question ?? '')), resume }];
   }));
-  return { repos, scope, items, named, putOff, off, offList, moving, flaky, checking, waiting, held, usage, claimed, only };
+  return { repos, scope, items, named, putOff, off, offList, moving, flaky, checking, waiting, held, fixing, usage, claimed, only };
 }
 
 // An item's actions with not-now last and never recommended: a reason an item gives it is kept as its

@@ -27,7 +27,9 @@ read beyond the script:
 A step that only reads CI, desk's logs or desk's state is run after the merge by desk's follow-step
 checker, and reaches this list only when it failed: its `Check:` then says what the checker found and
 its evidence (a run URL or a file). Read that evidence before running it again; a failure the evidence
-confirms is the user's. A checker that could not read a step's evidence says "could not check", with
+confirms is the user's. Where §3 `jira-create` is `yes`, a first failure waits off this list on the open
+ticket that already names the check, or on a Bug the pass files, and is checked again once that ticket is
+Done. So one listed then failed again after its fix, and gives both results, or got no ticket, and says why. A checker that could not read a step's evidence says "could not check", with
 what it tried, never failed; the next pass runs it once more, and only a second "could not check" lists
 it here, naming what was tried. One no checker passed or failed within two hours of its code going out (the run
 it reads was still going, or no pass started a checker) is listed too, its note saying so: run it as any
@@ -41,7 +43,8 @@ or found no free worker slot within a day. One whose `Check:` says a desk sessio
 live work: it is the user's, never yours to run.
 
 A step naming a config §4 Live reads entry has a pass run that command and a checker judge its output, once a
-day until it shows what the step waits for. It is listed when it failed, when 14 days have not shown it (its
+day until it shows what the step waits for. It is listed when it failed (a first failure waiting on its fix as
+above, and on production running that fix where the step waits on production), when 14 days have not shown it (its
 note says what was read and when), or when the entry is missing from config or is a paid call. It is always the
 user's, never yours to run: the fix for a missing entry is theirs, in `/desk-setup`.
 
