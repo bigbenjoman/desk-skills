@@ -10,10 +10,7 @@ import {
   gapParts,
 } from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
-import {
-  budgetEnvOf,
-  budgetOf,
-} from './approved-lane-c.mjs';
+import * as ALC from './approved-lane-c.mjs';
 import {
   LOG as ASK_GATE_LOG,
   NO_CAPABILITY,
@@ -2978,7 +2975,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
     name: 'advance',
     snapshot: () => {
       log = advanceLog(t);
-      return { t, log, registry: REGISTRY, now: Date.now(), passAt: Date.parse(PASS_AT), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: budgetOf(t, WORKER_BUDGET),
+      return { t, log, registry: REGISTRY, now: Date.now(), passAt: Date.parse(PASS_AT), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: ALC.budgetOf(t, WORKER_BUDGET),
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
         read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t), task: !!process.env.AUTOPILOT_TASK,
         // claim() above refused this pass unless it took the pass lock, so no other pass is mid-spawn.
@@ -7151,9 +7148,7 @@ function handAway(t, p) {
     report.parked.push(`${t.key}: ${line}`);
   };
   // This copy would refuse that admit until it is dropped, unless the admit names this repo as handing it over.
-  // An approved lane C ticket is admitted there on the same approval, or that repo refuses its lane.
-  const approval = t.approved_lane_c;
-  const admit = `DESK_ADMIT_FROM=${E.currentRepo().slug ?? ''} node intake.mjs admit ${t.key}${approval ? ` --by ${approval.by ?? '<who>'} --approved-lane-c` : ''}`;
+  const admit = `DESK_ADMIT_FROM=${E.currentRepo().slug ?? ''} node intake.mjs admit ${t.key}${ALC.admitFlagsOf(t)}`;
   if (p.unknown) return park(`${p.why}, so no worker was spawned: which repo does it run in? Admit it in that repo's checkout with ${admit}, then queue.mjs drop ${t.key} here`);
   const behind = Object.values(queue().tickets).filter((o) => o.key !== t.key && [...blockersOf(o), ...behindRelease(o)].includes(t.key)).map((o) => o.key);
   if (behind.length) return park(`${p.why}, so no worker was spawned, but ${behind.join(', ')} ${behind.length === 1 ? 'is' : 'are'} held behind it here: release or drop ${behind.length === 1 ? 'it' : 'them'}, then admit ${t.key} in ${p.ghRepo}'s checkout with ${admit} and queue.mjs drop ${t.key} here`);
@@ -7161,7 +7156,7 @@ function handAway(t, p) {
     sayWait('rerun', `${t.key}: ${p.why}: would be admitted into ${p.ghRepo} and taken out of this queue (dry run)`);
     return;
   }
-  const h = E.admitInRepo(p, t.key, { by: 'pass', approvedLaneC: !!approval });
+  const h = E.admitInRepo(p, t.key, { by: 'pass', approvedLaneC: !!t.approved_lane_c });
   if (!h.ok) return park(`${p.why}, so no worker was spawned, but admitting it into ${p.ghRepo} failed (${h.why}). Admit it there: ${h.cmd}, then queue.mjs drop ${t.key}`);
   if (q('drop', t.key)) report.done.push(`${t.key}: ${p.why}, so it was admitted into ${p.ghRepo} (${h.line}) and taken out of this queue, no worker spawned`);
   else report.failed.push(`${t.key}: admitted into ${p.ghRepo} (${h.line}), but not taken out of this queue: queue.mjs drop ${t.key}`);
@@ -7603,7 +7598,7 @@ async function startHere(t, verdict) {
     cwd: MAIN,
     // AUTOPILOT_ATTEMPT: this launch's attempt (model-router-evidence.mjs), on the start's record and a
     // Codex build's exit and stop rows.
-    env: { ...process.env, ...workerEnv, ...budgetEnvOf(t), AUTOPILOT_PORT: String(port), AUTOPILOT_ATTEMPT: launch.attempt, ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
+    env: { ...process.env, ...workerEnv, ...ALC.budgetEnvOf(t), AUTOPILOT_PORT: String(port), AUTOPILOT_ATTEMPT: launch.attempt, ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
       // A fix try's worker is given the fix as its task, in place of working the ticket from Stage 0.
       // AUTOPILOT_ESCALATE: the escalation step it is, recorded on the start for the usage ledger.
       ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()), ...(t.fix.escalate ? { AUTOPILOT_ESCALATE: t.fix.escalate } : {}) } : {}),

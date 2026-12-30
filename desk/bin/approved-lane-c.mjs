@@ -52,6 +52,10 @@ export const budgetOf = (t, budget) => (t?.approved_lane_c ? { usd: APPROVED_LAN
 // The same as spawn-worker.sh and codex-worker.mjs read it, for a start's environment: nothing for any other ticket.
 export const budgetEnvOf = (t) => (t?.approved_lane_c ? { AUTOPILOT_BUDGET_USD: String(APPROVED_LANE_C_USD) } : {});
 
+// The flags that admit ticket `t` in another repo on the same approval, which refuses its lane without
+// them: '' for any other ticket.
+export const admitFlagsOf = (t) => (t?.approved_lane_c ? ` --by ${t.approved_lane_c.by ?? '<who>'} --approved-lane-c` : '');
+
 // The briefing section that makes an approved lane C ticket's worker a debugging one, or '' for any other,
 // for one with only its tail left, and for a fix try, whose task is the fix it names.
 export function approvedLaneCBrief(t) {
