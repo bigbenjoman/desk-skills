@@ -263,8 +263,8 @@ To hand off:
 
 **Another author's PR may name your ticket by now.** The pass searches every author's open PRs for the
 key at this handoff and briefs the next session. Never rely on that for the first push: run
-`node ~/.claude/desk/bin/competing-pr.mjs <TICKET>` immediately before it. Exit 0 (no PR, or only
-yours): carry on. Exit 3 (another author's): do not push or open a second; park on the line it prints,
+`node ~/.claude/desk/bin/competing-pr.mjs <TICKET>` immediately before it. Exit 0 (none, or only
+yours): carry on as it says. Exit 3 (another author's): do not push or open a second; park on the line it prints,
 naming that PR, unless an answer settles it by number. Exit 4 (the search failed): report it and park
 on its lines; it is never proof there is none.
 

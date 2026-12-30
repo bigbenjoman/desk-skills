@@ -42,10 +42,15 @@ export function competing(prs, { key, branch = null, logins = null, recorded = [
 export const prWords = (prs) => prs.map((p) => `PR #${p.number} by ${p.author ?? 'an unknown author'}`).join(' and ');
 // Why a push the pass would make for a ticket is not made, for another author's PRs `prs`.
 export const heldBy = (prs) => `${prWords(prs)} already ${prs.length > 1 ? 'name' : 'names'} it, ${NO_SECOND_PR}`;
-// What a worker does about the ticket's own PRs `prs` on a branch other than its own. The pass records a
-// DONE that gives no number on the one open PR naming the ticket first (pass/advance.mjs).
-export const ownElsewhere = (prs) => `${prs.map((p) => `PR #${p.number} (${p.head})`).join(' and ')} ${prs.length > 1 ? 'are' : 'is'} open for this ticket under desk's own login, on a branch other than yours. Read the diff. `
-  + 'If it already holds this ticket\'s change, carry on with that PR: push nothing, open no other, and end with an `AUTOPILOT_DONE` giving `pr=none`, which the pass records on it. If it does not, carry on with your branch and name that PR in your PR\'s body.';
+// What a worker does about desk's PRs `prs` for ticket `key` on a branch other than its own. One that holds
+// the change is parked on, never finished on: a DONE there would have the pass park the ticket itself, as
+// its PR is only one on its worker's branch (pass/shared.mjs notOwnPr).
+export const ownElsewhere = (key, prs) => {
+  const many = prs.length > 1, named = prs.map((p) => `PR #${p.number} (${p.head})`).join(' and ');
+  return `${named} ${many ? 'are' : 'is'} open for ${key} under desk's own login, on a branch other than yours. Read the diff${many ? 's' : ''}. `
+    + `If ${many ? 'one' : 'it'} already holds this ticket's change, do not push or open a PR. Unless an answer in your briefing settles it by number, park with \`AUTOPILOT_PARK: ${key}'s change is already in ${named}, on another branch, ${NO_SECOND_PR}. Should ${many ? 'one of those' : 'that PR'} keep the ticket, or should I carry on with mine? Not reached: <each step left>\`. `
+    + `If ${many ? 'none' : 'it'} does${many ? '' : ' not'}, carry on with your branch and name ${many ? 'those PRs' : 'that PR'} in your PR's body.`;
+};
 
 // The one line a failed read is quoted by.
 export const readError = (e) => String(e?.stderr || e?.message || e).trim().split('\n').pop().slice(0, 200); // cut-ok: gh's error, not a title
@@ -68,7 +73,7 @@ export function verdict(key, found, { branch = null, now = Date.now() } = {}) {
   }
   const here = found.own.find((p) => p.head === branch);
   if (here) return { code: 0, lines: [`own: PR #${here.number} is this ticket's own, on your branch: carry on with it`] };
-  if (found.own.length) return { code: 0, lines: [`own: ${ownElsewhere(found.own)}`] };
+  if (found.own.length) return { code: 0, lines: [`own: ${ownElsewhere(key, found.own)}`] };
   return { code: 0, lines: [`none: no open PR names ${key}: carry on`] };
 }
 

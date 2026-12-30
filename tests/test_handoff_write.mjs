@@ -125,8 +125,8 @@ t('DS-2124 AC4 with only its own open, the briefing is the one it had', ownOnly,
 const lastOwn = last('7', { theirs: [], own: [{ number: 56, head: 'b' }] });
 t('DS-2124 AC4 a resumed round is told of its own PR on its branch, and not that it has none', `${lastOwn.includes('Your PR #56 is open on this branch.')} ${lastOwn.includes('no PR yet')} ${lastOwn.includes(CHECK)}`, 'true false false');
 const elsewhere = sevenOf({ competing: { theirs: [], own: [{ number: 57, head: 'fix/W-1-old' }] } });
-t('DS-2124 AC4 its own on another branch is carried on with where it holds the change, and a push is for where it does not',
-  elsewhere.includes('PR #57 (fix/W-1-old) is open for this ticket') && elsewhere.includes('push nothing, open no other') && elsewhere.indexOf('The rest of this section is for that second case.') < elsewhere.indexOf('and no PR yet, push it'), true);
+t('DS-2124 desk\'s PR on another branch is parked on where it holds the change, and a push is for where it does not',
+  elsewhere.includes('PR #57 (fix/W-1-old) is open for W-1') && elsewhere.includes('park with `AUTOPILOT_PARK: W-1\'s change is already in PR #57 (fix/W-1-old)') && !elsewhere.includes('pr=none') && elsewhere.indexOf('The rest of this section is for that second case.') < elsewhere.indexOf('and no PR yet, push it'), true);
 
 // #1762 AC2: a handoff partway through a Stage 4b review round carries its seats and verdict draft, and
 // the next Stage 4b session re-runs only the seats that did not finish.

@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { competing, prWords, search, ticketPrs, verdict } from '../desk/bin/competing-pr.mjs';
 import { checkLine } from '../desk/bin/clears-when.mjs';
+import { notOwnPr } from '../desk/bin/pass/shared.mjs';
 import { pushPark } from '../desk/bin/recoveries.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -55,13 +56,21 @@ t('AC4 only its own exits 0, with no park', [verdict(KEY, competing([mine()], { 
 t('AC5 none exits 0, with no park', [verdict(KEY, { theirs: [], own: [] }).code, parkOf(verdict(KEY, { theirs: [], own: [] })) ?? null], [0, null]);
 const ownAt = (head) => verdict(KEY, { theirs: [], own: [{ number: 60, head }] }, { branch: BRANCH }).lines[0];
 t('AC4 its own on its branch is carried on with', ownAt(BRANCH), `own: PR #60 is this ticket's own, on your branch: carry on with it`);
-t('AC4 its own on another branch is named, with when to carry on with it', [ownAt('fix/DS-50-old').includes('PR #60 (fix/DS-50-old) is open for this ticket'), ownAt('fix/DS-50-old').includes('open no other')], [true, true]);
+const inlinePark = (line) => /`AUTOPILOT_PARK: ([^`]+)`/.exec(line)?.[1];
+const old = ownAt('fix/DS-50-old');
+t('desk\'s PR on another branch is named, and parked on by number where it holds the change', [old.includes('PR #60 (fix/DS-50-old) is open for DS-50'), inlinePark(old)?.startsWith('DS-50\'s change is already in PR #60 (fix/DS-50-old), on another branch')], [true, true]);
+t('and carried on past where it does not', old.includes('If it does not, carry on with your branch'), true);
+// The pass parks a ticket whose DONE is recorded on a PR from another branch, so no worker is sent there.
+t('its worker is never told to finish on it', /AUTOPILOT_DONE|pr=/.test(old), false);
+t('the pass would park a DONE on that PR', !!notOwnPr({ key: KEY, branch: BRANCH }, { pr: 60, branch: 'fix/DS-50-old', author: 'ada' }, 'ada'), true);
+const olds = verdict(KEY, { theirs: [], own: [{ number: 60, head: 'x/DS-50-a' }, { number: 61, head: 'x/DS-50-b' }] }, { branch: BRANCH });
+t('two of them are both named in the park', [olds.code, inlinePark(olds.lines[0])?.includes('PR #60 (x/DS-50-a) and PR #61 (x/DS-50-b)')], [0, true]);
 const unread = verdict(KEY, { failed: 'HTTP 502' }, { now: at });
 t('AC6 a failed search exits 4, saying it is no proof', [unread.code, unread.lines[0].includes('HTTP 502'), unread.lines[0].includes('not proof there is none')], [4, true, true]);
 const clears = unread.lines.find((l) => l.startsWith('AUTOPILOT_PARK_CLEARS_WHEN: '))?.slice('AUTOPILOT_PARK_CLEARS_WHEN: '.length);
 t('AC6 its park clears half an hour on', clears, 'after 2026-12-30T12:30:00.000Z');
 t('AC6 on a condition a pass reads', checkLine(clears).ok, true);
-t('neither park is a push the pass makes for the worker', [parkOf(theirs), parkOf(two), parkOf(unread), 'the push was refused, So No Second PR was started'].map((q) => pushPark(q)), [false, false, false, false]);
+t('no such park is a push the pass makes for the worker', [parkOf(theirs), parkOf(two), parkOf(unread), inlinePark(old), 'the push was refused, So No Second PR was started'].map((q) => pushPark(q)), [false, false, false, false, false]);
 t('negative control: a refused push still is', pushPark('git push origin fix/DS-50 was refused'), true);
 t('a PR with no author is worded so', prWords([{ number: 5, author: null }]), 'PR #5 by an unknown author');
 

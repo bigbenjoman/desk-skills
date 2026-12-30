@@ -486,7 +486,7 @@ export function pushFirst(pr, stage = '7', { key, branch, competing = null } = {
   const mine = pr ?? competing?.own?.find((p) => p.head === branch)?.number ?? null;
   const found = competing?.failed != null
     ? [`The pass could not search the open PRs for ${key} (${competing.failed}). That is not proof there is none.`, '']
-    : mine == null && competing?.own?.length ? [`${ownElsewhere(competing.own)} The rest of this section is for that second case.`, ''] : [];
+    : mine == null && competing?.own?.length ? [`${ownElsewhere(key, competing.own)} The rest of this section is for that second case.`, ''] : [];
   return [
     '### Before any review round',
     '',
