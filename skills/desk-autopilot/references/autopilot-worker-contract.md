@@ -150,8 +150,8 @@ call (section 1) or a shared-state write rather than a difficulty: missing produ
 data, any write to staging or a shared index. Plus, specific to running unattended:
 
 - **A merge conflict only a product or design call settles** (Stage 5 file, §4).
-- **A lane demotion to C, or to D with no saved canvas.** C needs an agreed plan or a product
-  answer, and D a canvas to build from (Stage 3 file).
+- **A lane demotion to C, or to D with no saved canvas.** C needs a plan, a product answer
+  or your briefing's approval; D a canvas (Stage 3 file).
 - **A priority in config §4 Priorities only you set** (`desk-env list jira-priority-user-only`). `desk-jira` refuses it to you, with or
   without `--approved`. Set the next value down, finish the ticket's other steps, then park last
   with the case for the higher one; the user decides, and their decision goes on the ticket.

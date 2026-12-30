@@ -110,6 +110,9 @@ rec SV-3008 '["studia-web: apps/portal/e.ts"]'
 rec SV-3009 '["src/z.js"]'; q set SV-3009 state=parked held_by=SV-3008
 rec SV-3011 '["studia-web: apps/portal/g.ts"]'
 rec SV-3012 '["src/w.js"]'; q set SV-3012 state=parked 'park={"question":"held for capacity: later","kind":"capacity","held_for":"later","from":"triaged","until_release":true,"held_by":"SV-3011"}'
+APPROVED='approved_lane_c={"by":"ben","at":"2026-12-29T10:00:00Z","line":"2026-12-29 Ben: Approved to run in the batch as lane C."}'
+rec SV-3013 '["studia-web: apps/portal/h.ts"]'; q set SV-3013 "$APPROVED"
+rec SV-3014 '["studia-mobile: app/other.ts"]'; q set SV-3014 "$APPROVED"
 
 out=$(node "$B/pass.mjs" 2>&1)
 check "AC1: files all in another configured repo: no worker, admitted there, out of this queue" \
@@ -140,6 +143,10 @@ check "DS-1865 nor is one that a ticket on hold until its release waits behind: 
   '! spawned SV-3011 && ! admitted SV-3011 && qg SV-3011 .park.question | grep -qF "but SV-3012 is held behind it here"'
 check "a ticket another is held behind here: no worker, nothing admitted, parked naming the one held" \
   '! spawned SV-3008 && ! admitted SV-3008 && [ "$(qg SV-3008 .state)" = parked ] && qg SV-3008 .park.question | grep -qF "but SV-3009 is held behind it here: release or drop it, then admit SV-3008 in acme/studia-web'"'"'s checkout with DESK_ADMIT_FROM=acme__zendesk node intake.mjs admit SV-3008 and queue.mjs drop SV-3008 here"'
+check "DS-2104 AC1: an approved lane C ticket is handed over on its approval, so that repo does not refuse its lane" \
+  '! spawned SV-3013 && [ "$(qg SV-3013 "")" = null ] && [ "$(jq -r "select(.key == \"SV-3013\") | .args | join(\" \")" "$T/intake.log")" = "admit SV-3013 --by pass --json --assign no --approved-lane-c" ]'
+check "DS-2104 AC1: and one it cannot hand over parks with the admit that carries the approval" \
+  '! spawned SV-3014 && [ "$(qg SV-3014 .state)" = parked ] && qg SV-3014 .park.question | grep -qF "node intake.mjs admit SV-3014 --by ben --approved-lane-c, then queue.mjs drop SV-3014 here"'
 
 # The same ticket reached by a pass in the repo that answers to that name is built there.
 cd "$T/studia-web" || exit 1
