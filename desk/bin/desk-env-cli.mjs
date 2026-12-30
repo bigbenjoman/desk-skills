@@ -149,7 +149,10 @@
 //                                             lint item to set (FULLLINT), a §4 Pre-merge steps item
 //                                             keyed to a job of several steps (JOBKEY), a command a required
 //                                             check runs that needs no secret or service and that no §4 Lint,
-//                                             Typecheck, Unit tests or Pre-push checks item runs (CICHECK), a
+//                                             Typecheck, Unit tests or Pre-push checks item runs (CICHECK),
+//                                             the checks the latest PRs ran that neither GitHub's rules
+//                                             require nor §4 Advisory checks names, read with gh
+//                                             (NOTREQUIRED; unread, nothing is said), a
 //                                             label a workflow or the repo instructions name in place of a
 //                                             ticket key while §4 Ticketless PR label is none (WAIVER), a
 //                                             §2 handoff row a fresh
@@ -1137,7 +1140,9 @@ try {
         const ciChecks = root ? uncoveredCommands(parsed, root).map(ciCheckLine) : [];
         const { unsetWaiver, waiverLine } = await import('./waiver-label.mjs');
         const waivers = root ? unsetWaiver(parsed, root) : [];
-        const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed, ciChecks, waiver: waivers.length ? waiverLine(waivers) : null });
+        const { notRequired, notRequiredLine } = await import('./required-rules.mjs');
+        const optional = notRequired(parsed);
+        const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed, ciChecks, optional: optional ? notRequiredLine(optional) : null, waiver: waivers.length ? waiverLine(waivers) : null });
         if (lines[0] !== 'no drift') drift = true;
         // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
         if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));

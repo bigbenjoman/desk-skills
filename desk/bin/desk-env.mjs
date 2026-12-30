@@ -3307,7 +3307,7 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], wholeLint = [], weight = null, jobKeyed = [], ciChecks = [], waiver = null, startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], wholeLint = [], weight = null, jobKeyed = [], ciChecks = [], optional = null, waiver = null, startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not${m.keep ? keepText(m.keep) : ''}`),
     ...invalid.map(invalidLine),
@@ -3323,6 +3323,7 @@ export function driftLines({ missing, stalls, grants = [], budgets = [], unliste
     ...(weight ? [`WEIGHT   §4 Suite weight is ${weight.row} in the config but ${weight.committed} in the repo's committed settings (env.DESK_SUITE_WEIGHT in ${weight.file}), which win: set the row to ${weight.committed} or remove it`] : []),
     ...jobKeyed.map(jobKeyedLine),
     ...ciChecks,
+    ...(optional ? [optional] : []),
     ...(waiver ? [waiver] : []),
     ...startup.map(startupLine),
     ...(dontAsk ? [`DONTASK  ${dontAsk}: ${DONTASK_WARNING}`] : []),

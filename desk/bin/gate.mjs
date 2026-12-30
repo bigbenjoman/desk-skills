@@ -195,6 +195,16 @@ export { since } from './since.mjs';
 const REQUIRED_PASS = new Set(['success', 'skipped']);
 // Whether a normalised check (normaliseCheck) passes a required check: completed, success or skipped.
 export const requiredPasses = (c) => c?.status === 'completed' && REQUIRED_PASS.has(c.conclusion);
+// The checks GitHub requires on a branch: `ruleset`, from its rules/branches/<b> list, and `classic`, from
+// the protection summary its branches/<b> answer carries, which needs no admin rights as the endpoint does.
+export function requiredContexts(rules, branch) {
+  const bp = branch?.protection?.required_status_checks;
+  const names = (cs) => (cs ?? []).map((c) => c.context).filter(Boolean);
+  return {
+    ruleset: rules.filter((r) => r.type === 'required_status_checks').flatMap((r) => names(r.parameters?.required_status_checks)),
+    classic: [...(bp?.contexts ?? []), ...names(bp?.checks)],
+  };
+}
 const lc = (s) => String(s ?? '').toLowerCase();
 
 // The services that comment on PRs under a login of their own. A personal-token bot goes here too,

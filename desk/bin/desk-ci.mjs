@@ -1674,18 +1674,19 @@ export function stable(v) {
 }
 
 // One `gh api` call, as GH_TOKEN `token` when one is given. -> the parsed JSON, or null for no body.
-// A failure throws with `status`, the HTTP code gh reported, and `body`, the JSON it answered.
-export function ghCall(path, { method = 'GET', body, token } = {}) {
+// A failure throws with `status`, the HTTP code gh reported, and `body`, the JSON it answered. `timeout`
+// (ms) ends a call that has not answered by then, a failure too; unset, it waits.
+export function ghCall(path, { method = 'GET', body, token, timeout } = {}) {
   const args = ['api', '-H', 'Accept: application/vnd.github+json', '-X', method, path];
   if (body !== undefined) args.push('--input', '-');
   try {
     const out = execFileSync('gh', args, {
       encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, input: body === undefined ? undefined : JSON.stringify(body),
-      stdio: [body === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: token ? { ...process.env, GH_TOKEN: token } : process.env,
+      stdio: [body === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: token ? { ...process.env, GH_TOKEN: token } : process.env, timeout,
     });
     return out.trim() ? JSON.parse(out) : null;
   } catch (e) {
-    const stderr = String(e.stderr ?? e.message).trim();
+    const stderr = String(e.stderr || e.message).trim();
     const err = new Error(`gh api -X ${method} ${path}: ${stderr}`);
     err.status = Number(/HTTP (\d{3})/.exec(stderr)?.[1]) || null;
     try { err.body = JSON.parse(e.stdout); } catch { /* no JSON body */ }

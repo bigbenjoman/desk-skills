@@ -3179,6 +3179,22 @@ if (PART === 1) {
   t('DS-2013 AC6 it names each PR and the row, and no line says the pass keeps re-running', `${['#277 (O-1)', '#279 (O-2)', '#280 (O-3)', '#282 (O-5)', 'since 2026-12-15', 'config §3 standing-ci-rerun is "no"'].every((x) => held()[0].need.includes(x))} ${items().some((i) => /keeps re-running|re-runs it/.test(i.need))}`, 'true false');
   const batch = () => loadRepos(Date.now(), 'out2013').find((b) => b.q);
   t('DS-2013 desk-q counts it once', N.needsCount(batch()).shown, 2);
+  // DS-2096: a draft held by that check, where GitHub does not require it, is its own item with its two ways on.
+  put('out2096', { port: 3813, beat: 1, supervised: true, rows: { 'ci-rerun': 'yes', 'standing-ci-rerun': 'no' }, tickets: {
+    'N-1': pr(290, [fail('Deploy preview', '21'), fail('Review gate', '22')], { undraft: { call: 'checks', act: 'checks', not_required: ['Deploy preview'], failing: [{ name: 'Deploy preview' }],
+      why: 'its check "Deploy preview" is red in a platform outage, and GitHub\'s rules for main do not require it. A reviewer that skips drafts will not review it, so nothing will move until it passes or you choose',
+      action: 'list "Deploy preview" under §4 Advisory checks (/desk-setup) to let #290 through without it, or take #290 out of draft anyway (gh pr ready 290 --repo acme/out2096): its review can then start, but it merges only once it passes' } }, { isDraft: true }),
+  } });
+  writeFileSync(join(env.HOME, '.desk-autopilot', 'acme__out2096', 'outage-hold.json'), JSON.stringify({ 'Deploy preview': { line: 'x', text: 'x', prs: [290], since: '2026-12-15T09:00:00.000Z', reruns: [], seen: [{ pr: 290, head: HEAD, run: '1' }] } }));
+  const own = N.collect({ word: 'out2096' }).items;
+  t('DS-2096 AC3 it shows as held by that check, with both ways on, not as waiting on the reviewer',
+    `${own.map((i) => i.t.key).join()} ${['"Deploy preview" is red in a platform outage', 'do not require it', 'Advisory checks', 'gh pr ready 290'].every((x) => own[0]?.need.includes(x))} ${/waiting on (?:the|its) reviewer/i.test(own[0]?.need ?? '')}`, 'N-1 true false');
+  put('cut2096', { port: 3814, beat: 1, supervised: true, rows: { 'ci-rerun': 'yes', 'standing-ci-rerun': 'no' }, tickets: {
+    'N-2': pr(291, [{ ...fail('Deploy preview', '23'), conclusion: 'cancelled' }], { undraft: { call: 'person', act: 'checks', held_by: 'ci-rerun', not_required: ['Deploy preview'], why: 'its check "Deploy preview" is red in a platform outage', action: 'list "Deploy preview" under §4 Advisory checks' } }, { isDraft: true }),
+  } });
+  writeFileSync(join(env.HOME, '.desk-autopilot', 'acme__cut2096', 'outage-hold.json'), JSON.stringify({ 'Deploy preview': { line: 'x', text: 'x', prs: [291], since: '2026-12-15T09:00:00.000Z', reruns: [], seen: [{ pr: 291, head: HEAD, run: '1' }] } }));
+  const cut = N.collect({ word: 'cut2096' }).items;
+  t('DS-2096 AC3 so is one on a cancelled run, not folded into the repo\'s one item', `${cut.map((i) => i.t.key).join()} ${cut[0]?.need.includes('"Deploy preview" is red in a platform outage')}`, 'N-2 true');
   const noted = N.record({ word: 'out2013', ticket: 'outage-hold', action: 'done' });
   t('DS-2013 done records nothing and says what is read next', `${noted.ok} ${/the next pass reads §3 standing-ci-rerun/.test(noted.line)} ${held().length}`, 'true true 1');
 
