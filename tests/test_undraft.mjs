@@ -1315,6 +1315,25 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
   t('DS-2096 not beside a required check that has not reported, an unread review, or screenshots left to take',
     [missing, optPr([...green, report], { handle: 'someone-else' }), undraftCall(tk, { number: 806, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: 'x _drag a.png_', reviews: [review(marker(ALL_ZERO))], checks: [...green, report] },
       { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], missingShots: () => ['a.png'] })].map((c) => `${c?.call} ${c?.alone}`).join(), 'checks undefined,checks undefined,checks undefined');
+  // CI that skips a draft leaves its head with no success, which the red check going green would be.
+  const skip = { name: 'tests', status: 'completed', conclusion: 'skipped', runId: 30 };
+  const says = (c) => `${c?.call} ${c?.alone} ${c?.bare}`;
+  t('DS-2096 one red where CI skipped the rest on the draft, or nothing else ran, is held by it alone',
+    [optPr([skip, report]), optPr([skip, report, gate], { stateChecks }), optPr([report], { required: [] })].map(says).join(), 'checks true undefined,checks true undefined,checks true true');
+  t('DS-2096 AC2 named under §4 Advisory checks, it undrafts there too, but not where nothing else ran',
+    [optPr([skip, report], { advisory: ['test-report'] }), optPr([skip, report, gate], { stateChecks, advisory: ['test-report'] }), optPr([report], { required: [], advisory: ['test-report'] })].map((c) => c?.call).join(), 'ready,ready,checks');
+  t('DS-2096 negative control: skipped checks beside another red one do not undraft', optPr([skip, report, lint], { advisory: ['test-report'] })?.call, 'checks');
+  // A review gate pending as a status has no run to time out, so it holds a clean draft no more than a red one.
+  const pend = { name: 'Review gate', status: 'in_progress', conclusion: null, runId: null };
+  const cut = { ...report, conclusion: 'cancelled' };
+  const beside = (checks, more = {}) => optPr(checks, { stateChecks, ...more });
+  t('DS-2096 a cancelled check is re-run beside a review gate pending with no run, and is held alone once its re-runs are spent',
+    [beside([...green, cut, pend], { rerun: 'yes' }), beside([...green, cut, pend], { rerun: 'yes', reruns: () => 2 })].map(says).join(), 'rerun undefined undefined,checks true undefined');
+  t('DS-2096 named under §4 Required checks, the gate is no different', says(beside([...green, cut, pend], { required: ['tests', 'Review gate'], rerun: 'yes', reruns: () => 2 })), 'checks true undefined');
+  t('DS-2096 AC2 a clean draft whose red check is advisory undrafts beside it, or is the person\'s, naming it',
+    [beside([...green, report, pend], { advisory: ['test-report'] }), beside([...green, pend], { perm: 'no', permKey: 'pr-ready' })].map((c) => `${c?.call} ${/waiting only on §4 State checks \(Review gate\)/.test(c?.why ?? '')}`).join(), 'ready false,person true');
+  t('DS-2096 negative control: one with a run, any other pending check, a head with no verdict, or a head where nothing else reported waits as before',
+    [beside([...green, cut, { ...pend, runId: 33 }], { rerun: 'yes' }), beside([...green, cut, { ...pend, name: 'Vercel' }], { rerun: 'yes' }), beside([...green, pend], { handle: 'someone-else' }), beside([pend])].map((c) => c?.call).join(), 'wait,wait,wait,wait');
 }
 
 // A red check beside checks still running is a wait on CI, not the person's or a fix worker's, as long

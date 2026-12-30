@@ -664,6 +664,34 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
     const other = run({ names: ['tests'] }, { ...o, rollup: [green, red('Deploy preview', 9), red('lint', 6)] });
     t(`DS-2096 ${name}, beside a red check of the PR's own, is not held by the outage alone`, j([other.rec.not_required ?? null, other.asked]), '[null,[]]');
   }
+  // Each way it is red, beside each state the rest of the head can be in while the check alone holds the draft:
+  // the line, both ways on and the record do not change with either.
+  const skippedRest = { ...green, conclusion: 'SKIPPED' };
+  const pendingGate = { __typename: 'StatusContext', context: 'Review gate', state: 'PENDING', targetUrl: 'https://reviewer.example/1' };
+  const reds = [['red', {}], ['cancelled, its re-runs spent', { conclusion: 'CANCELLED', reads: { driver: () => ({ reruns: () => 2, rerunsOk: () => 2, cancels: () => 0, cooledDown: true }) } }],
+    ['cancelled, with no re-run granted', { conclusion: 'CANCELLED', cfg: { rerun: 'no' } }], ['timed out, with no re-run granted', { conclusion: 'TIMED_OUT', cfg: { rerun: 'no' } }],
+    ['ended by its runner, with no re-run granted', { cfg: { rerun: 'no' }, reads: lost }], ['ended by its runner again after its re-run', { reads: rerunRan }], ...routes];
+  const rests = [['the rest skipped on the draft', [skippedRest]], ['the rest skipped beside a red review gate', [skippedRest, red('Review gate', 7)]],
+    ['a review gate pending with no run', [green, pendingGate]], ['the rest skipped beside a pending review gate', [skippedRest, pendingGate]]];
+  const alike = (o, rest, rules, more = {}) => {
+    const { conclusion = 'FAILURE', ...opts } = o;
+    return run(rules, { ...opts, rollup: [...rest, { ...red('Deploy preview', 9), conclusion }], cfg: { ...opts.cfg, ...STATE, ...more } });
+  };
+  for (const [rest, others] of rests) {
+    const got = reds.map(([name, o]) => {
+      const r = alike(o, others, { names: ['tests'] }), line = waits(r.as)[0] ?? '';
+      const ok = waits(r.as).length === 1 && line.split('. To clear it instead: ')[0].replace(/\. Beside that, .*(?=\. List )/, '') === twoWays
+        && j(r.rec.not_required) === '["Deploy preview"]' && line.includes(r.rec.why) && r.rec.call !== 'wait' && !acts(r.as).length;
+      return ok ? null : `${name}: ${line || r.rec.why}`;
+    });
+    t(`DS-2096 AC1 AC2 AC3 with ${rest}, each way the check is red is put to the person the same way`, j(got.filter(Boolean)), '[]');
+    t(`DS-2096 AC6 with ${rest}, unread rules are said each way`, reds.filter(([, o]) => !lines(alike(o, others, { unread: 'HTTP 502' }).as).some((l) => /could not be read \(HTTP 502\)/.test(l))).map(([name]) => name).join(), '');
+    t(`DS-2096 AC5 with ${rest}, a required check is not put to the person as optional`, reds.filter(([, o]) => alike(o, others, { names: ['Deploy preview'] }).rec.not_required).map(([name]) => name).join(), '');
+    t(`DS-2096 AC2 with ${rest}, listing the check as advisory does let the draft through`, alike({}, others, { names: ['tests'] }, { advisory: ['Deploy preview'] }).as.some((a) => a.type === 'ready'), true);
+  }
+  t('DS-2096 AC2 with no other check on the head, advisory is offered for once another check passes',
+    alike({}, [], { names: [] }, { required: [] }).rec.action?.startsWith('list "Deploy preview" under §4 Advisory checks (/desk-setup) to let #701 through without it once another check passes on it, as none has run there yet, or take #701 out of draft anyway'), true);
+
   t('DS-2096 a stuck record an earlier pass left on such a check goes', sets(run({ names: ['tests'] }, { ...routes[0][1], tk: { stuck: { pr: 701, why: 'x' } } }).as).includes('stuck=null'), true);
   const sync = run({ names: ['tests'] }, built({ code: 3, tail: 'no Docker' }, moves(() => 'main')));
   t('DS-2096 a build that failed behind its base still goes to a sync try first', j([sync.fix?.fix?.kind, sync.rec.not_required ?? null, sync.asked]), '["sync",null,[]]');
