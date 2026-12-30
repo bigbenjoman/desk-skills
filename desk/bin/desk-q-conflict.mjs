@@ -25,14 +25,14 @@ export const conflictLeft = (t) => (inFlight(t) ? null : conflictShown(t));
 
 // `need` (desk-q-model.mjs prNeed) of a PR with a conflict no try is left for: the person's, whatever else
 // it waits on, since nothing merges it until they resolve it. A step of theirs already said keeps its reason and gains
-// the conflict and its files where it names neither. Any other PR's need is given back as it is.
+// the conflict where it names none, or its files where it leaves any out. Any other PR's need is given back as it is.
 export function withConflict(t, need, base = 'its base') {
   const files = conflictShown(t);
   if (!files) return need;
   const text = stillInConflict(t, t.fix_tries, base, files);
   if (need.k !== 'needs' || need.why.code === 'conflict') return { k: 'needs', why: { code: 'conflict', base, text }, segs: [[text, FAIL]] };
   const said = need.segs.map((s) => s[0]).join('');
-  const add = !/\bconflict/i.test(said) ? text : files.length && !files.some((f) => said.includes(f)) ? `conflicts in ${files.join(', ')}` : null;
+  const add = !/\bconflict/i.test(said) ? text : !files.every((f) => said.includes(f)) ? `conflicts in ${files.join(', ')}` : null;
   return add ? { ...need, segs: [...need.segs, [` · ${add}`, FAIL]] } : need;
 }
 

@@ -97,7 +97,7 @@ t('DS-1799 fixReads gives fixCall the stale-base read', readsOf(readsCtx()).ctx.
   t('DS-1961 AC5 accepted gaps that cannot be read count as none, and are noted with their reason', j(accepted), j([[], noted('HTTP 502')]));
 }
 
-// DS-2087: the conflicting files step uses what an earlier step of the pass read a branch in conflict on, and
+// The conflicting files step uses what an earlier step of the pass read a branch in conflict on, and
 // reads git only for a branch none of them read.
 {
   const step = (trees, dry = false) => {

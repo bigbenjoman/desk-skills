@@ -7743,7 +7743,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   onGitHub(196, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h196', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
   const d196 = N.record({ word: 'c1933', ticket: 'C-6', action: 'done' });
   t('issue-1933 negative control: done where merge-tree found a conflict at that head is refused', `${d196.ok} ${'C-6' in c1933()}`, 'false true');
-  // DS-2087: a draft §3 lets a conflict try go for, its one try made at this head, and one the person holds in draft until another PR merges.
+  // A draft §3 lets a conflict try go for, its one try made at this head, and one the person holds in draft until another PR merges.
   const atHead = [{ try: 1, head: 'h199', kind: 'conflict', files: ['src/cart.ts'] }];
   put('c2087', { port: 5987, beat: 1, supervised: true, merge: 'yes', tickets: {
     'C-9': draftAt(199, 'h199', { call: 'conflict', why: conflicted, sha: 'h199' }, { pr_status: dirty, fix_tries: atHead }),

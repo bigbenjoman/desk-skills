@@ -794,7 +794,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-1354 AC2 a ticket whose tries all have reads reads nothing', j(types(fDrive({ tickets: [tk({ fix_tries: [read] }), tk()], dry: false }))), '[]');
 }
 
-// DS-2087: each pass keeps the files a done ticket's PR conflicts on now, once it has had a conflict try.
+// Each pass keeps the files a done ticket's PR conflicts on now, once it has had a conflict try.
 {
   const tries = [{ try: 1, head: 'b'.repeat(40), kind: 'conflict' }];
   const inConflict = (o = {}, ps = {}) => tk({ state: 'done', result: { pr: 697 }, fix_tries: tries, pr_status: pr([], { mergeable: 'CONFLICTING', mergeState: 'DIRTY', branch: 'feat/x', ...ps }), ...o });

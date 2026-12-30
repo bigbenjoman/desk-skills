@@ -1,4 +1,4 @@
-// suite: a PR in conflict with no conflict try left needs you whatever else holds it, and one with a try left does not (DS-2087)
+// suite: a PR in conflict with no conflict try left needs you whatever else holds it, and one with a try left does not
 // layer: L1
 // covers: desk/bin/desk-q-conflict.mjs
 import { scratch } from './scratch.mjs';
@@ -96,6 +96,8 @@ t('stuck on its review: the conflict is said after it', need(stuck('review not c
 t('and its reason stays the review\'s', code(stuck('review not clean after 2 fix tries')), 'stuck');
 t('stuck on the conflict with no file named: the files are said after it', need(stuck('still in conflict with main after 1 fix try')), 'needs: still in conflict with main after 1 fix try · conflicts in src/cart.ts');
 t('stuck on the conflict naming its file: said once', need(stuck('still in conflict with main after 1 fix try: src/cart.ts')), SPENT);
+t('stuck on the conflict, its last worker naming one file of two: both are said', need({ ...stuck('still in conflict with main after 1 fix try; the last try said: src/cart.ts left unresolved'), conflict_now: { ...NOW, files: ['src/cart.ts', 'src/tax.ts'] } }),
+  'needs: still in conflict with main after 1 fix try; the last try said: src/cart.ts left unresolved · conflicts in src/cart.ts, src/tax.ts');
 
 // Negative controls: a try left, a try in flight, and no conflict at all each read as they did.
 const next = (n) => `merging: merge conflict with main · the next pass sends it to a worker, try ${n} of 2`;
