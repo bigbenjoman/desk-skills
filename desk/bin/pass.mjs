@@ -2042,6 +2042,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get sayWait() { return sayWait; },
   get loginDirOf() { return loginDirOf; },
   get rebootReady() { return rebootReady; },
+  recordWorkerHead,
   get resumeRefusal() { return resumeRefusal; },
   get tierFor() { return tierFor; },
   get resumedStage() { return resumedStage; },
@@ -6685,11 +6686,9 @@ async function preflightStart(t, wt, workerEnv, base, text = null) {
   const checkedEnv = drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv;
   let pre = { ...await PL.preflight(CTX, t.key, wt, checkedEnv, finder), ...fell };
   workerEnv.AUTOPILOT_MODEL = checkedEnv.AUTOPILOT_MODEL;
-  const sum = (a, b) => (a == null || b == null ? null : a + b);
   const retry = async (out) => {
     const again = await PL.preflight(CTX,t.key, wt, workerEnv, finder);
-    const cost = again.cost.skipped ? out.cost : { usd: sum(out.cost.usd, again.cost.usd), turns: sum(out.cost.turns, again.cost.turns), skipped: false };
-    return { ...again, cost, fellBack: out.fellBack, fellBackWhy: out.fellBackWhy, finderFellBack: out.finderFellBack };
+    return { ...again, cost: PL.sumCosts(out.cost, again.cost), fellBack: out.fellBack, fellBackWhy: out.fellBackWhy, finderFellBack: out.finderFellBack };
   };
   if (pre.failure && !pre.limit && drawn && /^\s*MODEL\s+FAIL/m.test(pre.failure)) {
     workerEnv.AUTOPILOT_MODEL = base;

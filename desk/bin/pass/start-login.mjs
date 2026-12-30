@@ -345,10 +345,13 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
     const next = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
     if (!next || next === workerEnv.AUTOPILOT_MODEL) return pre;
     workerEnv.AUTOPILOT_MODEL = next;
-    const sum = (a, b) => a == null || b == null ? null : a + b;
-    return after(preflight(ctx, key, wt, workerEnv, drawnFinder), (retried) => ({ ...retried,
-      cost: retried.cost.skipped ? pre.cost : { ...retried.cost, usd: sum(pre.cost.usd, retried.cost.usd), turns: sum(pre.cost.turns, retried.cost.turns) } }));
+    return after(preflight(ctx, key, wt, workerEnv, drawnFinder), (retried) => ({ ...retried, cost: sumCosts(pre.cost, retried.cost) }));
   });
+}
+// What two preflights of one start cost together, as preflightCost gives each: a sum is null where either part is not known.
+export function sumCosts(a, b) {
+  const sum = (x, y) => (x == null || y == null ? null : x + y);
+  return a.skipped ? b : b.skipped ? a : { usd: sum(a.usd, b.usd), turns: sum(a.turns, b.turns), skipped: false };
 }
 
 function preflightOnce(ctx, key, wt, workerEnv, drawnFinder) {

@@ -70,7 +70,7 @@ function live({ on = true, cap = 10, report = passing() } = {}) {
     return o;
   };
   const end = (key, how = {}) => { log(key, tk(key).session_id, how); tk(key).state = 'done'; };
-  return { out, state, at, Q, ctx, tk, stands, sensitive, ended, report: report_, approve, log, offer, preflight, start, end, fix, settle: () => RL.settleRouter(ctx), ledger: () => readLedger(out), kinds: () => readLedger(out).map((r) => r.kind), off: () => endLive({ repo: REPO, out, now: new Date(at.now) }) };
+  return { out, state, at, Q, ctx, tk, stands, sensitive, ended, report: report_, approve, log, offer, preflight, start, end, fix, settle: () => RL.settleRouter(ctx), ledger: () => readLedger(out), kinds: () => readLedger(out).map((r) => r.kind).filter((k) => k !== 'preflight'), off: () => endLive({ repo: REPO, out, now: new Date(at.now) }) };
 }
 const ENV = (model) => ({ AUTOPILOT_ROUTER_TRIAL: 'live', AUTOPILOT_MODEL: model, AUTOPILOT_EFFORT: 'high' });
 
@@ -93,7 +93,7 @@ const ENV = (model) => ({ AUTOPILOT_ROUTER_TRIAL: 'live', AUTOPILOT_MODEL: model
   const p = live();
   const o = await p.start('A-1');
   t('AC2 an approved repair starts on the route that passed its pilot, at its effort', [o.arm, o.route, o.env], ['live', ROUTE, ENV(SONNET)]);
-  t('AC6 its start is one line, naming the route', p.ledger().map((r) => [r.kind, r.ticket, r.session, r.route, r.passed_over]), [['start', 'A-1', 's-A-1', ROUTE, []]]);
+  t('AC6 its start is one line, naming the route', p.ledger().filter((r) => r.kind !== 'preflight').map((r) => [r.kind, r.ticket, r.session, r.route, r.passed_over]), [['start', 'A-1', 's-A-1', ROUTE, []]]);
   t('AC6 the pass\'s line says what chose it, and it is no evidence for the worker-model lever', [RL.routerLine(o), modelStep({ router_trial: 'live' })], [` (live routing chose ${ROUTE})`, 'router-trial']);
   for (const [name, fix] of [['a build', null], ['a red check\'s fix', p.fix({ kind: 'checks' })], ['a review of a head', p.fix({ kind: 'rereview' })], ['a repair already finished', p.fix({ finished: iso(START) })]]) {
     t(`AC2 ${name} is other work, and is left alone`, RL.routerNamed(p.ctx, { key: 'A-2', fix }), null);
@@ -107,7 +107,7 @@ const ENV = (model) => ({ AUTOPILOT_ROUTER_TRIAL: 'live', AUTOPILOT_MODEL: model
   p.sensitive['A-2'] = 'sensitive';
   t('AC2 sensitive files no approved route may take start as before, saying why', [p.offer('A-2').arm, /are sensitive/.test(RL.routerLine(p.offer('A-2')))], [null, true]);
   p.ctx.pilotOpts.policy = { invalid: 'policy_absent' };
-  t('router settings that cannot be used leave the rules as they were, saying why', [p.offer('A-3').arm, /policy_absent/.test(p.offer('A-3').why)], [null, true]);
+  t('AC2 router settings that cannot be used approve no route, so the repair is held, saying why', [p.offer('A-3').arm, /policy_absent/.test(p.offer('A-3').hold)], ['live', true]);
 }
 
 // ---- AC3: asking for it ---------------------------------------------------------------------------------------
@@ -165,7 +165,10 @@ const ENV = (model) => ({ AUTOPILOT_ROUTER_TRIAL: 'live', AUTOPILOT_MODEL: model
   await p.start('A-1'); await p.start('A-2');
   p.log('A-1', 's-A-1', { model: 'claude-fable-5-2', said: null, usd: null });
   p.log('A-2', 's-A-2', { said: null, usd: null });
+  const heads = [];
+  p.ctx.recordWorkerHead = (x) => heads.push([x.key, x.session_id, p.ended.length]);
   p.settle();
+  t('AC4 the commit it left is recorded as its own, once it has ended, so the next start may take its worktree', heads, [['A-1', 's-A-1', 1]]);
   t('AC4 a session that named another model is stopped and its repair goes back; one on its own runs on', [p.ended.length, p.tk('A-1').state, p.tk('A-1').session_id, p.tk('A-2').state, /ran claude-fable-5-2/.test(p.report.recovered[0])], [1, 'triaged', null, 'running', true]);
   t('AC4 that route is not chosen again, for any repair', ['A-1', 'A-3'].map((k) => p.offer(k).route), [OTHER, OTHER]);
   const three = live();
@@ -190,6 +193,15 @@ const ENV = (model) => ({ AUTOPILOT_ROUTER_TRIAL: 'live', AUTOPILOT_MODEL: model
   t('AC5 at the plan\'s count of failed starts it is off, said once, and new repairs start as before', await crossed({ said: null }), [['quality'], null, 1]);
   t('AC5 so it is at its count of unknown costs', await crossed({ usd: null }), [['cost'], null, 1]);
   t('AC5 and once its dollars are spent', await crossed({ usd: 3 }, { cap: 6 }), [['cost'], null, 1]);
+  // Both routes refused, on each of two passes, at 0.5 USD a preflight.
+  const refused = async (cost, opts) => {
+    const p = live(opts), no = { failure: '  MODEL  FAIL     (no check answered)', ...cost };
+    for (const sid of ['s-1', 's-2']) await p.preflight('A-1', p.offer('A-1'), { answers: [{ ...no }, { ...no }], sid });
+    p.settle();
+    return [p.ledger().filter((r) => r.kind === 'stop').map((r) => r.type), p.kinds().includes('start')];
+  };
+  t('AC5 what a held repair\'s preflights cost counts to its dollars, and one of unknown cost to that limit', [await refused({}, { cap: 2 }), await refused({}, { cap: 2.5 }), await refused({ cost: { usd: null, turns: null, skipped: false } })], [[['cost'], false], [[], false], [['cost'], false]]);
+  t('AC5 and a session that ended counts its preflights once, in its own cost', (await crossed({ usd: 1 }, { cap: 2.5 }))[0], []);
   t('repairs that finished or parked within the limits cross none', [(await crossed({}))[0], (await crossed({ said: 'AUTOPILOT_PARK: which way?' }))[0]], [[], []]);
 
   const p = live();
@@ -234,6 +246,22 @@ const ENV = (model) => ({ AUTOPILOT_ROUTER_TRIAL: 'live', AUTOPILOT_MODEL: model
   RL.routerVoid(p.ctx, o); RL.routerVoid(p.ctx, o);
   p.settle();
   t('one whose worker was refused is given up once, and settled as nothing', p.kinds(), ['start', 'end', 'start', 'void']);
+  const died = live();
+  await died.start('A-1');
+  Object.assign(died.tk('A-1'), { state: 'triaged', session_id: null });
+  died.settle();
+  t('one the pass died before starting, which no log names, is no failure, and its route stays open', [died.kinds(), died.offer('A-1').route], [['start', 'void'], ROUTE]);
+  const boot = live();
+  let wait = 'it waits for the restart';
+  boot.ctx.rebootReady = () => ({ wait });
+  await boot.start('A-1');
+  boot.log('A-1', 's-A-1', { said: null });
+  Object.assign(boot.tk('A-1'), { state: 'triaged', resume: 'reboot' });
+  boot.settle();
+  const waiting = boot.tk('A-1').resume;
+  wait = null;
+  boot.settle();
+  t('one stopped for a planned reboot waits for it, then starts again', [waiting, boot.tk('A-1').resume, boot.ledger().at(-1).status], ['reboot', null, 'cut_short']);
   const other = live();
   await other.start('A-1');
   other.ctx.state = `${other.state}-2`;

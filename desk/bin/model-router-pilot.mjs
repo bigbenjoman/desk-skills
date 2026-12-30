@@ -61,7 +61,7 @@ import { UNAPPROVED_MODEL } from './claude-policy.mjs';
 import { providersPath } from './bench-endpoint.mjs';
 import { resultsPath } from './bench-report.mjs';
 import { stable } from './desk-ci.mjs';
-import { SAFE_ID, queueFile, repoSlug, repoStateOf, stateDir } from './desk-env.mjs';
+import { EFFORTS, SAFE_ID, queueFile, repoSlug, repoStateOf, stateDir } from './desk-env.mjs';
 import { isEndpointKind } from './endpoint-subscriptions.mjs';
 import { runningVersion } from './installed.mjs';
 import { isMain } from './is-main.mjs';
@@ -90,9 +90,14 @@ const count = (n, least) => Number.isInteger(n) && n >= least;
 
 const cliOf = (route) => (route.provider === 'codex' ? 'codex' : 'claude');
 // Whether a route names one release of a model the worker policy fixes, which no Fable is.
-function pinned(id) {
+export function pinned(id) {
   const r = parseRoute(id);
   return !!r && namesRelease(cliOf(r), leverOf(r));
+}
+// Why the pass cannot launch parsed route `r` itself, or null.
+export function launchFault(r) {
+  if (r.provider !== 'claude' || r.harness !== 'claude-code') return 'desk starts a live attempt on Claude alone';
+  return r.effort === 'default' || EFFORTS.includes(r.effort) ? null : `${r.effort} is no effort a worker can be started at`;
 }
 
 // ---- the plan and its approval --------------------------------------------------------------------

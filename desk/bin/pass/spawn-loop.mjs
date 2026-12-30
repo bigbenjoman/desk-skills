@@ -127,6 +127,7 @@ export function* decideSpawn(s) {
   if (s.cloudFix === 'send') {
     if (yield { type: 'file-budget', key }) return yield { ...skip, why: BUDGET_WHY };
     if (yield { type: 'fix-try-stale', key }) return yield { ...skip, why: STALE_WHY };
+    if (s.trial === 'live') yield say(key, 'advanced', `${key}: live routing chose no model for this repair: it goes to its pull request's cloud session, which is already running on its own`);
     return yield { type: 'start', key, how: 'send' };
   }
   // Any other try that writes to a cloud PR's branch, a local worker's or a new cloud session's, waits,

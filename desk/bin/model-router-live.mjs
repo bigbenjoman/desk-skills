@@ -11,21 +11,20 @@
 //     the report names (model-router-report.mjs armOf). `limits` are the plan's own abort counts.
 //   paid/ledger.jsonl  one line for each thing the pass did, `approval` the one it was under (approvalId):
 //     start     {approval, repo, state, ticket, session, route, passed_over: [{route, why}], ready_at, at}: the one decision
+//     preflight {approval, ticket, session, usd, at}: one it paid for, whether or not that session started
 //     void      {approval, session}: that session never started
-//     end       {approval, session, status: "completed" | "cut_short" | "failed", identity, launched, usd, at}
+//     end       {approval, session, status: "completed" | "cut_short" | "failed", identity, launched, usd, at}, `usd` with its preflights'
 //     rule_out  {approval, ticket, ready_at, route, why, at}: not to be chosen again, for that repair, or for any with a null ticket
 //     stop      {approval, type: "quality" | "cost" | "safety", why, at}: live routing is over for that approval
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { EFFORTS } from './config-schema.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { namesRelease } from './launched-model.mjs';
 import { evaluateActivities } from './model-router-activity.mjs';
 import { has } from './model-router-classify.mjs';
 import { approvalPath, readApproval, readLedger } from './model-router-paid.mjs';
-import { LIVE_ACTIVITY, pilotDir } from './model-router-pilot.mjs';
+import { LIVE_ACTIVITY, launchFault, pilotDir, pinned } from './model-router-pilot.mjs';
 import { planDigest } from './model-router-report.mjs';
-import { isoTime, leverOf, parseRoute, takeSnapshot } from './model-router.mjs';
+import { isoTime, parseRoute, takeSnapshot } from './model-router.mjs';
 import { usageDir } from './usage-pace.mjs';
 
 const VERSION = 1;
@@ -35,8 +34,8 @@ export const liveDir = () => join(usageDir(), 'model-router-live');
 // The same whether or not it has been turned off since.
 export const approvalId = (a) => planDigest({ ...a, revoked_at: null });
 const least1 = (n) => Number.isInteger(n) && n >= 1;
-// A Claude route the pass can start that names one release, which no Fable is.
-const startable = (id) => { const r = parseRoute(id); return r?.provider === 'claude' && r.harness === 'claude-code' && (r.effort === 'default' || EFFORTS.includes(r.effort)) && namesRelease('claude', leverOf(r)); };
+// A route the pass can start that names one release, which no Fable is.
+const startable = (id) => pinned(id) && !launchFault(parseRoute(id));
 const approvalOk = (a) => has(a, ['v', 'repo', 'activity', 'arm', 'routes', 'plan_digest', 'cap_usd', 'limits', 'approved_at', 'revoked_at']) && a.v === VERSION
   && typeof a.repo === 'string' && a.activity === LIVE_ACTIVITY && Array.isArray(a.routes) && a.routes.length > 0 && a.routes.every(startable)
   && Number.isFinite(a.cap_usd) && a.cap_usd > 0 && has(a.limits, ['failed_attempts', 'unknown_costs']) && Object.values(a.limits).every(least1)
@@ -83,18 +82,21 @@ export function endLive({ repo, out = liveDir(), now = new Date() }) {
 }
 
 // ---- the limits ----------------------------------------------------------------------------------------
-// What approval `id`'s starts in the ledger's `rows` came to.  -> { starts, failed, unknown_costs, spent_usd }
+// What approval `id`'s starts in the ledger's `rows` came to, with the preflights of each session that has no end, which
+// an end's own cost holds.  -> { starts, failed, unknown_costs, spent_usd }
 export function liveTally(rows, id) {
-  const mine = rows.filter((r) => r.approval === id), ends = mine.filter((r) => r.kind === 'end'), none = new Set(mine.filter((r) => r.kind === 'void').map((r) => r.session));
-  return { starts: mine.filter((r) => r.kind === 'start' && !none.has(r.session)).length, failed: ends.filter((r) => r.status === 'failed').length,
-    unknown_costs: ends.filter((r) => r.usd === null).length, spent_usd: ends.reduce((n, r) => n + (r.usd ?? 0), 0) };
+  const mine = rows.filter((r) => r.approval === id), of = (kind) => mine.filter((r) => r.kind === kind), ends = of('end');
+  const none = new Set(of('void').map((r) => r.session)), ended = new Set(ends.map((r) => r.session));
+  const paid = [...ends, ...of('preflight').filter((r) => !ended.has(r.session))];
+  return { starts: of('start').filter((r) => !none.has(r.session)).length, failed: ends.filter((r) => r.status === 'failed').length,
+    unknown_costs: new Set(paid.filter((r) => r.usd === null).map((r) => r.session)).size, spent_usd: paid.reduce((n, r) => n + (r.usd ?? 0), 0) };
 }
 // The limit of `standing` that `rows` have crossed, or a safety stop the pilot it rests on has recorded since it was
 // approved.  -> { type, why } | null
 export function limitCrossed({ approval: a, id }, rows, pilotRows = readLedger(pilotDir())) {
   const n = liveTally(rows, id);
   if (n.failed >= a.limits.failed_attempts) return { type: 'quality', why: `${n.failed} repair(s) did not finish or ran on another model, and the limit is ${a.limits.failed_attempts}` };
-  if (n.unknown_costs >= a.limits.unknown_costs) return { type: 'cost', why: `${n.unknown_costs} repair(s) have no known cost, and the limit is ${a.limits.unknown_costs}` };
+  if (n.unknown_costs >= a.limits.unknown_costs) return { type: 'cost', why: `${n.unknown_costs} start(s) have no known cost, and the limit is ${a.limits.unknown_costs}` };
   if (n.spent_usd >= a.cap_usd) return { type: 'cost', why: `${n.spent_usd.toFixed(2)} USD was spent, and the limit is ${a.cap_usd}` };
   const unsafe = pilotRows.find((r) => r.kind === 'stop' && r.plan_digest === a.plan_digest && r.reason !== 'approval_expired' && Date.parse(r.at) > Date.parse(a.approved_at));
   return unsafe ? { type: 'safety', why: `the pilot it rests on was stopped: ${unsafe.why}` } : null;

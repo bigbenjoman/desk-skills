@@ -171,7 +171,7 @@ const baseLine = (start, now) => ({ v: AUDIT_VERSION, at: new Date(now()).toISOS
   session: start.session, start_at: start.at, case_revision: start.case_revision, projection: completeness(start.pilot) });
 
 // How sensitive `key`'s triage record makes it now, unknown with none readable.
-const sensitivityNow = (state, key) => { try { return sensitivityOf(readTriage(state, key)); } catch { return 'unknown'; } };
+export const sensitivityNow =(state, key) => { try { return sensitivityOf(readTriage(state, key)); } catch { return 'unknown'; } };
 
 // One start observed.  -> its audit line
 async function observeOne(start, { state, cfg, slug, dir, fetch, now, snapshotOpts, economics }) {
