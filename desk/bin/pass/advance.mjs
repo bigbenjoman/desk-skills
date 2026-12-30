@@ -117,12 +117,11 @@ import {
 } from '../review-wait.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { crashOf } from '../undraft.mjs';
-import { workerModel } from '../worker-model.mjs';
 import {
   creditKind,
   fableOnly,
-  limitName,
   limitModel,
+  limitName,
   resetText,
   usageLimit,
 } from '../usage-limit.mjs';
@@ -133,6 +132,7 @@ import {
   wroteSince,
 } from '../worker-cost.mjs';
 import { waitsForGo } from '../worker-endpoint.mjs';
+import { workerModel } from '../worker-model.mjs';
 import {
   progressMs,
   suiteHoldMs,

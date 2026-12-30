@@ -2,11 +2,17 @@
 // and clears steps. `read` is { logins, view }: the logins whose verdicts count (null where there are
 // none), and view(pr), the PR's { headRefOid, reviews }, which throws where GitHub cannot be read. `t`,
 // the ticket, reads its verdict by the logins the pass's own reads count on that PR (verdictHandle).
-import { spawnSync } from 'node:child_process';
 import { worktreeHead } from '../live-read.mjs';
-import { cleanAtHead, doneVerdictLine } from '../undraft.mjs';
-import { deskUntracked, treeStatus } from '../untracked.mjs';
+import {
+  cleanAtHead,
+  doneVerdictLine,
+} from '../undraft.mjs';
+import {
+  deskUntracked,
+  treeStatus,
+} from '../untracked.mjs';
 import { verdictHandle } from './shared.mjs';
+import { spawnSync } from 'node:child_process';
 
 // What a finished ticket's done line says of its review (doneVerdictLine).
 export function verdictLine({ logins, view }, pr, t = null) {
