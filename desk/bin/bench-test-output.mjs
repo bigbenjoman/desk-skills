@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { baselineArgs, cmdItems, loadBenchTasks, parseArgs as benchArgs, printBench, readRepo, runBench, runClaude, runKey, shq } from './bench.mjs';
+import { baselineArgs, cmdItems, loadBenchTasks, parseArgs as benchArgs, printBench, readRepo, runBench, runClaude, runKey, shq, toldTasks } from './bench.mjs';
 import { SCORED, allInput, loadRun } from './bench-report.mjs';
 import { outcomes, WRITE_TOOLS } from './log-tool-calls.mjs';
 import { quantile } from './quantile.mjs';
@@ -137,7 +137,7 @@ export function keepFailed(out, tasks, arms) {
 }
 
 export function runTestOutputArms(opts, log = () => {}, { rtk = findRtk() } = {}) {
-  const tasks = loadBenchTasks(opts.tasks).slice(0, opts.limit); // cut-ok: a list
+  const tasks = toldTasks(opts.tasks, loadBenchTasks(opts.tasks).slice(0, opts.limit)); // cut-ok: a list
   const arms = testOutputArms(opts.arms, rtk, repoCommands(tasks));
   log(`rtk: ${rtk.version ?? rtk.why}`);
   keepFailed(opts.out, tasks, arms);

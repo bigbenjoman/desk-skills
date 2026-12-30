@@ -50,6 +50,8 @@
 //   pr-conflict {key, pr}         -> { base } where PR #pr is open and in conflict with that base, { unread: true }
 //                                    where the GitHub mirror's copy is unread, else null (a failed read too)
 //   done {key, pr, summary, line, sets}   record the ticket done
+//   clean-at-head {key, pr}        -> whether PR #pr has a review verdict clean at its head that covers all
+//                                    the ticket's work (done-verdict.mjs verdictClean; false unread)
 //   pr-owner {key, pr}             -> { pr, branch, author, state } of PR #pr, or null unread
 //   send-back {key, stage, line}   -> whether the parked ticket was requeued to resume its round at `stage`
 //   then-stage {key, pr, stage, line}     finish its fix try on PR #pr and queue `stage` for a fresh session
@@ -115,12 +117,11 @@ import {
 } from '../review-wait.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { crashOf } from '../undraft.mjs';
-import { workerModel } from '../worker-model.mjs';
 import {
   creditKind,
   fableOnly,
-  limitName,
   limitModel,
+  limitName,
   resetText,
   usageLimit,
 } from '../usage-limit.mjs';
@@ -131,6 +132,7 @@ import {
   wroteSince,
 } from '../worker-cost.mjs';
 import { waitsForGo } from '../worker-endpoint.mjs';
+import { workerModel } from '../worker-model.mjs';
 import {
   progressMs,
   suiteHoldMs,
@@ -221,6 +223,7 @@ function* hostPark(t, fault, verb) {
 // earlier stage, its PR open, skipped what lies between: self-review, evidence, the PR body, the
 // tracker step. Recorded done, its draft read as finished work and nothing sent it back. A fix try ends
 // before Stage 7 by design, and a task of the pass's own runs no desk-ticket stages, so neither counts.
+// Nor does a DONE whose PR has a verdict clean at its head (clean-at-head), which only its review gives.
 // `stage` is the last stage this round's log names: none names no stage, and the DONE stands.
 export const stopsShort = (t, stage, s) => !s.task && !(t.fix && !t.fix.finished) && parseInt(String(stage ?? ''), 10) < PR_STAGE;
 // Either done clears the stage a stop short was sent back from, so a later round stopping there is sent back too.
@@ -671,14 +674,22 @@ export function* decideAdvance(s) {
     // A DONE short of Stage 7 on its open PR is not done (stoppedShort). Whether the PR is open is read
     // with whose it is. Unread, it stops short too: only a PR read merged or closed lets the DONE stand,
     // and waiting on a read that never succeeds (a PR number not in the repo) would hold the ticket running.
+    // A clean verdict at the PR's head, covering all the ticket's work, is what the stages between lead to,
+    // posted by an earlier session: the ticket is at the PR stages, whatever stage this session named last,
+    // and no handoff is left to start.
+    let reached = stage ?? t.stage, moved = [];
     if (pr && stopsShort(t, stage, s) && (!owner || owner.state === 'OPEN')) {
-      yield* stoppedShort(t, { stage, pr, said: done.trim(), at: new Date(log.mtimeMs).toISOString(), unread: !owner });
-      return;
+      if (!(yield { type: 'clean-at-head', key: t.key, pr })) {
+        yield* stoppedShort(t, { stage, pr, said: done.trim(), at: new Date(log.mtimeMs).toISOString(), unread: !owner });
+        return;
+      }
+      reached = `${PR_STAGE}/9`;
+      moved = [`stage=${reached}`, 'handoff=null'];
     }
     // A Stage 7 session that finishes with its PR in conflict with the base has not brought the base in
     // (issue-1669): parked naming the conflict, not recorded done, and the pass sends it to a conflict
     // fix try (pass.mjs). A fix try's own DONE is the fix tries' to judge.
-    if (pr && parseInt(stage ?? t.stage, 10) === PR_STAGE && !(t.fix && !t.fix.finished)) {
+    if (pr && parseInt(reached, 10) === PR_STAGE && !(t.fix && !t.fix.finished)) {
       const conflict = yield { type: 'pr-conflict', key: t.key, pr };
       // The GitHub mirror's copy predates the session's finish, and a fresh one is asked for: neither
       // recorded done nor parked until a pass can read it.
@@ -699,7 +710,9 @@ export function* decideAdvance(s) {
         const question = `${STAGE7_CONFLICT} PR #${pr} conflicts with ${conflict.base}, and its Stage 7 session finished without bringing ${conflict.base} in (it said: ${done.trim()}): not recorded done. It goes to a conflict fix try, which merges ${conflict.base} in, resolves the conflict, runs the targeted suites and pushes`;
         yield { type: 'decisions', key: t.key, pr: null };
         yield { type: 'park', key: t.key, act: 'conflict', question };
-        yield set(t.key, `last_round=${JSON.stringify({ stage: stage ?? t.stage ?? null, question, at: new Date(log.mtimeMs).toISOString() })}`);
+        yield set(t.key, `last_round=${JSON.stringify({ stage: reached ?? null, question, at: new Date(log.mtimeMs).toISOString() })}`,
+          // The conflict step reads the PR from the ticket, where no Stage 7 round has recorded it.
+          ...(moved.length ? [...moved, `draft_pr=${pr}`] : []));
         yield say(t.key, 'parked', `${t.key}: ${question}`);
         return;
       }
@@ -728,7 +741,9 @@ export function* decideAdvance(s) {
     }
     // Finished with no PR because the default branch already has the fix: its tracker close is owed (pass/tracker-done.mjs).
     const fixed = pr ? null : alreadyFixedIn(done);
-    yield { type: 'done', key: t.key, pr, summary: done.trim(), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}`, sets: [
+    const early = moved.length ? `; its log's last stage is ${stage}, but PR #${pr}'s review is clean at its head, so it is recorded at Stage ${PR_STAGE}` : '';
+    yield { type: 'done', key: t.key, pr, summary: done.trim(), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${early}${stopped}`, sets: [
+      ...moved,
       ...(fixed ? [`already_fixed=${JSON.stringify(fixed)}`, 'tracker_done=due'] : []),
       ...(said ? [`result.done=${JSON.stringify({ said: cutText(said, 2000) })}`] : []),
       ...earlyDoneOff(t),

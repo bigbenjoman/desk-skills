@@ -776,6 +776,10 @@ import {
   decideDeadlines,
   mergeRecheck,
 } from './pass/deadlines.mjs';
+import {
+  verdictClean,
+  verdictLine,
+} from './pass/done-verdict.mjs';
 import { decideDoneWhen } from './pass/done-when.mjs';
 import {
   driverSaid,
@@ -1440,7 +1444,6 @@ import {
 import {
   REDRAFT_JQ,
   buildPark,
-  doneVerdictLine,
   latestReview,
   mergePark,
   personHold,
@@ -2750,15 +2753,9 @@ function onBranchPr(t, fields, decide) { return PRR.onBranchPr({ ...LIVE, run: (
 // §1 GitHub handle, with the §4 Review account desk posts verdicts from, whose desk-review verdicts
 // and reviews count as the user's own (E.verdictLogins), or null unread.
 const conflictHandle = E.verdictLogins();
-// What a finished ticket's done line says of its review, read from its PR at its head (doneVerdictLine).
-// `t`, the ticket, reads its verdict by the logins the pass's own reads count on that PR (verdictHandle).
-function prVerdict(pr, t = null) {
-  if (!conflictHandle) return 'review read from the PR: unread, no GitHub handle to read verdicts by (§1)';
-  try {
-    const view = JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'], { fresh: true }));
-    return doneVerdictLine(view, verdictHandle(t, pr, conflictHandle, view?.reviews));
-  } catch (e) { return `review read from the PR: unread (${String(e?.message ?? e)})`; }
-}
+// The verdict on a finished ticket's PR at its head (pass/done-verdict.mjs), and what its done line says of it.
+const VERDICT_READ = { logins: conflictHandle, view: (pr) => JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'], { fresh: true })) };
+function prVerdict(pr, t = null) { return verdictLine(VERDICT_READ, pr, t); }
 // The ticket a phase's `pr-verdict` step names, from the phase's own snapshot.
 const verdictTicket = (a, s) => (s?.t?.key === a.key ? s.t : s?.tickets?.[a.key]) ?? null;
 // PR #pr as a Stage 7 handoff reads it: { pr, state, head, verdict }, `verdict` the latest one the
@@ -2903,6 +2900,7 @@ const ADVANCE_HANDLERS = {
   // The branch, author and state of the PR a worker's DONE marker names, or null when GitHub cannot be read.
   'pr-owner': (a) => { try { return prOwner(a.pr); } catch { return null; } },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
+  'clean-at-head': (a, s) => verdictClean(VERDICT_READ, a.pr, s.t, E.configValue('clean-verdict')),
   'pr-conflict': (a, s) => {
     let unread = false, gone = null;
     const v = confirmedStatus(readPrStatus(a.pr, { finished: PRR.finishedAt(STATE, a.key), unread: (why) => { unread = true; UNREADS.note(a, why); }, gone: (why) => { gone = why; } }), s.t?.pr_status);

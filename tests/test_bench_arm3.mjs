@@ -225,7 +225,8 @@ t('AC2 its stdin is closed', cx.map((c) => c.stdin).join(), 'closed,closed,close
 const fixHigh = res['fix.codex-high'];
 t('AC2 the final message is captured to a file', readFileSync(join(fixHigh.dir, 'last-message.txt'), 'utf8'), `DONE: ${CODEX_MODEL} at high\n`);
 t('AC2 written where codex was told', cx.filter((c) => flag(c, '--output-last-message').startsWith(join(out, 'runs'))).length, 4);
-t('the ticket text is the prompt', cx.some((c) => c.args[c.args.length - 1] === 'fix: make the counter start at one hundred. FIX'), true);
+t('the ticket text starts the prompt', cx.some((c) => c.args[c.args.length - 1].startsWith('fix: make the counter start at one hundred. FIX\n')), true);
+t('DS-2084 AC5 a hand-written task\'s prompt gives its repo\'s test command on every side', [...cx.map((c) => c.args[c.args.length - 1]), ...cl.map((c) => flag(c, '-p'))].every((p) => /- `sh run-tests\.sh`\n\nAny other form is refused/.test(p)), true);
 t('a Codex fix is scored on the hidden tests', `${res['fix.codex-medium'].status} ${res['nofix.codex-medium'].status}`, 'accepted rejected');
 t('AC3 its tokens come from its own session log', JSON.stringify(fixHigh.tokens), '{"uncached":400,"cacheWrite":0,"cacheRead":600,"output":50,"reasoning":20}');
 t('AC3 and the log is kept beside the result', existsSync(join(fixHigh.dir, 'codex-session.jsonl')), true);

@@ -3,7 +3,7 @@
   "desk/bin/base-red.mjs": 2,
   "desk/bin/batch-state.mjs": 1,
   "desk/bin/batches.mjs": 1,
-  "desk/bin/bench-build.mjs": 2,
+  "desk/bin/bench-build.mjs": 3,
   "desk/bin/budget-replay.mjs": 1,
   "desk/bin/candidates.mjs": 1,
   "desk/bin/clears-when.mjs": 6,

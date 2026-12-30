@@ -167,8 +167,9 @@ const c = calls().filter((x) => x.args[x.args.indexOf('-p') + 1].startsWith('goo
 t('AC1 one run per side for a task', c.length, 2);
 const prompts = c.map((x) => x.args[x.args.indexOf('-p') + 1]);
 const filed = prompts.find((p) => !p.includes(PACKET_HEADING)), withPacket = prompts.find((p) => p.includes(PACKET_HEADING));
-t('AC1 the filed side gets the ticket text alone', filed, 'good: make the counter start at one hundred');
-t('AC1 the packet side gets the ticket text plus its packet', withPacket, `${filed}\n\n${PACKET_HEADING}\n\n${GOOD}`);
+const [ticketText, tested] = filed.split('\n\n## How this is tested\n');
+t('AC1 the filed side gets the ticket text, then its repo\'s test command alone', `${ticketText} | ${tested?.includes('- `sh run-tests.sh`')}`, 'good: make the counter start at one hundred | true');
+t('AC1 the packet side gets the ticket text plus its packet, then the same', withPacket, `${ticketText}\n\n${PACKET_HEADING}\n\n${GOOD}\n\n## How this is tested\n${tested}`);
 const rest = (x) => { const a = [...x.args]; a.splice(a.indexOf('-p'), 2); const i = a.indexOf('--settings'); a.splice(i, 2); return JSON.stringify(a); };
 t('AC1 both sides get identical arguments but the prompt', rest(c[0]), rest(c[1]));
 t('AC1 both on opus at medium', c.every((x) => x.args[x.args.indexOf('--model') + 1] === 'opus' && x.args[x.args.indexOf('--effort') + 1] === 'medium'), true);
