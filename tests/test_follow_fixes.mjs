@@ -8,7 +8,7 @@ import { describeWait, fixOf, followHold, waitCond } from '../desk/bin/follow-wa
 import { decideFollowSteps } from '../desk/bin/pass/follow-steps.mjs';
 import { checkWait, decideFollowWaits } from '../desk/bin/pass/follow-waits.mjs';
 import { FIX_RETRY_MS, checkFiles, decideFollowFixes, followBug, namingJql, namingTicket } from '../desk/bin/pass/follow-fixes.mjs';
-import { fileFix, findFix, mayFileFixes } from '../desk/bin/pass/follow-fixes-run.mjs';
+import { fileFix, findFix, heldMerge, mayFileFixes } from '../desk/bin/pass/follow-fixes-run.mjs';
 import { lintTicket } from '../desk/bin/ticket-lint.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -156,6 +156,9 @@ t('a ticket whose steps are settled is left alone', pass(merged({ follow_on_done
   const app = { step: 'run desk-app-check: it reports no fault', row: null };
   const x = { ...merged({ follow_on: [app], follow_checks: [failed(app)], pr_status: { merge_commit: 'a'.repeat(40) } }) };
   t('an app step waits on its fix and on the release that holds it', j(waitCond(pass(x).after, app)), j({ kind: 'release-holds', sha: 'a'.repeat(40), also: { kind: 'ticket-done', ticket: 'A-9' }, fix: 'A-9' }));
+  const cond = waitCond(pass(x).after, app), fix = { key: 'A-9', pr_status: { merge_commit: 'b'.repeat(40), url: 'u9' } };
+  t('that release is the one holding the fix\'s merge, or its own where this queue has no fix merged',
+    [{ 'A-1': x, 'A-9': fix }, { 'A-1': x, 'A-9': { key: 'A-9' } }, { 'A-1': x }].map((tickets) => heldMerge({ tickets }, 'A-1', cond).sha.slice(0, 1)).join(), 'b,a,a');
 }
 t('the PR comment says a failed step waits on a ticket only where desk files one', [true, false].map((files) => /\n(A failed step waits|Each failed step is listed)/.exec(followComment('A-1', [failed(CI)], { files }))?.[1]).join(), 'A failed step waits,Each failed step is listed');
 t('and so does the pass report', foundText([failed(CI)], { files: true }), 'passed 0 and failed 1, each waiting on a ticket that fixes it, or listed in needs-you');

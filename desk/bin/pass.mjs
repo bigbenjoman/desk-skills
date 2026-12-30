@@ -819,10 +819,7 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
-import {
-  followFixesStep,
-  mayFileFixes,
-} from './pass/follow-fixes-run.mjs';
+import * as FF from './pass/follow-fixes-run.mjs';
 import {
   harvestRun,
   recordFollow as recordRun,
@@ -8631,7 +8628,7 @@ const recordFollow = (a, results, cost = null) => recordRun(a, results, {
   t: queue().tickets[a.key], cost, apply: (args, when) => QW.apply(args, { when }), flush: flushQueue, report, out,
   mayComment: E.permission('pr-self-review-comment') === 'yes', row: E.permissionKey('pr-self-review-comment'),
   comment: (n, body) => shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', body]),
-  files: mayFileFixes(CTX),
+  files: FF.mayFileFixes(CTX),
 });
 // The keys of queue `qx`'s tickets whose code is out, to when it went out, in ms.
 function followOut(qx) { return new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at))); }
@@ -8650,12 +8647,7 @@ runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
   snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
   handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
-    // A step a ticket fixes waits for the release holding that ticket's merge, where this queue has it.
-    released: (own) => {
-      const qx = queue(), fix = qx.tickets[a.cond.fix], fixed = fix?.pr_status?.merge_commit;
-      const [x, sha] = fixed ? [fix, fixed] : [qx.tickets[a.key], own];
-      return mergeReleased({ sha, landed: promotionPr(qx, x)?.merge_commit, url: x.pr_status?.url }, GH_REPO, releaseHolds);
-    },
+    released: () => mergeReleased(FF.heldMerge(queue(), a.key, a.cond), GH_REPO, releaseHolds),
     landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
 });
 const followActs = runPhase({
@@ -8663,7 +8655,7 @@ const followActs = runPhase({
   snapshot: () => ({ ...followSnapshot(), alive: new Set(Object.values(queue().tickets).filter((t) => followAlive(t.follow_run)).map((t) => t.key)) }),
   decide: decideFollowSteps, handlers: FOLLOW_HANDLERS, report,
 });
-runSteps(followFixesStep(CTX, { out: followOut, handlers: OUT_HANDLERS })); // each step found failing waits on a ticket that fixes it
+runSteps(FF.followFixesStep(CTX, { out: followOut, handlers: OUT_HANDLERS })); // each step found failing waits on a ticket that fixes it
 // A checker running, owed and not yet started, or due again for a step it found pending, keeps the
 // batch from idling, so a pass reads it.
 const followPending = followActs.some((a) => a.type === 'start') || followAwaits(followSnapshot());

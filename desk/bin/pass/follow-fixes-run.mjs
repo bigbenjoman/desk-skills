@@ -1,5 +1,6 @@
 // What the "follow fixes" step does once pass/follow-fixes.mjs has decided: the search for a ticket that
 // already names a failing check, and the Bug. Each takes the pass context (pass/ctx.mjs) first.
+import { promotionPr } from '../batch-state.mjs';
 import { jiraProjects } from '../design-refs.mjs';
 import { scrub } from '../investigator.mjs';
 import { jiraSearch } from '../jira-search.mjs';
@@ -11,6 +12,15 @@ const SEARCH_MAX = 50;
 
 // Whether this pass may file a Bug for a failed step.
 export const mayFileFixes = (ctx) => ctx.onJira && ctx.E.permission('jira-create') === 'yes';
+
+// The merge a step waiting for a release (`cond`, follow-waits.mjs waitCond) waits to see in one, as
+// pass/follow-waits.mjs mergeReleased takes it: that of the ticket that fixes it, where queue `qx` has it,
+// else its own ticket `key`'s.
+export function heldMerge(qx, key, cond) {
+  const fix = qx.tickets[cond.fix], fixed = fix?.pr_status?.merge_commit;
+  const [t, sha] = fixed ? [fix, fixed] : [qx.tickets[key], cond.sha];
+  return { sha, landed: promotionPr(qx, t)?.merge_commit, url: t.pr_status?.url };
+}
 
 // The step as runSteps takes it. `out(qx)` is the snapshot's `out` for queue `qx`; `handlers` are the pass's
 // shared ones. The record is written at once, so a pass stopped after filing does not file again.
