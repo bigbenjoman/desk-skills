@@ -4,7 +4,7 @@
 // buildView over in-memory batches, and unblockView and desk-q over fixture queues under a throwaway HOME,
 // DESK_HOME and config root. Nothing touches your real ~/.claude or state.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -14,7 +14,7 @@ const T = scratch('unblock-view-');
 process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
-const { REBUILD_MS, actionOf, buildView, mergeSay, unblockView } = await import('../desk/bin/unblock-view.mjs');
+const { REBUILD_MS, actionOf, backlogStep, buildView, mergeSay, unblockView } = await import('../desk/bin/unblock-view.mjs');
 const { NOBODY } = await import('../desk/bin/desk-q-model.mjs');
 const { isAct } = await import('../desk/bin/step-acts.mjs');
 const { loadBatches } = await import('../desk/bin/wait-graph.mjs');
@@ -153,7 +153,7 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   // A PR desk may merge by the grant, but not by what holds this one.
   const v = view(batch({ 'D-1': done(7, { hold_read: { pr: 7, files: ['infra/x.tf'] } }), 'H-1': held('D-1'), 'D-2': done(8, { merge_after: 'S-1' }), 'H-2': held('D-2'), 'D-3': done(9, { gap_step: { pr: 9, routed: { to: 'Dana Ops', role: 'designer', at: '2026-12-20T09:00:00.000Z', ask: 'which icon?' } } }) },
     { ctx: { ...NOBODY, afterKinds: () => ({ steps: ['S-1'], admit: [], order: [], gate: [] }) } }));
-  t('AC4 a PR a merge hold covers is the person\'s to merge', who(v, '#7'), ['Sam Person', 'no', 'merge #7']);
+  t('AC4 a PR a merge hold covers is the person\'s to merge', who(v, '#7'), ['Sam Person', 'no', 'merge #7, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 7 --merge --repo acme/app && gh pr merge 7 --repo acme/app --match-head-commit <sha>)']);
   t('AC4 a PR that merges after the person\'s step waits on the step, which is the root', [who(v, 'S-1'), root(v, 'S-1')?.frees, root(v, '#8') ?? null], [['Sam Person', 'no', 'take your step S-1'], { count: 1, startable: ['H-2'], closes: [], later: [] }, null]);
   t('AC4 a PR whose review gaps went to someone else is theirs, and its row is explained', [who(v, '#9'), v.items.find((i) => i.key === 'D-3')?.who_acts, v.unexplained], [['Dana Ops', 'no', 'settle the review gaps of #9'], 'Dana Ops', []]);
 }
@@ -238,6 +238,8 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   const label = asks('the person\'s step: labelled needs-sign-off (config §4 Person-step labels), so no worker can do it. Take the step, mark it Done in Jira, then drop it from the batch');
   const steps = (one, two) => view(batch({ 'S-1': label, 'D-1': pr(7), 'D-2': pr(8), 'H-1': held('D-1'), 'H-2': held('D-2') }, { ...after({ 'D-1': { steps: ['S-1'] }, 'D-2': { steps: ['S-2'] } }), ...record({ 'S-1': { summary: one }, 'D-2': { blockers: [{ key: 'S-2', category: 'new', summary: two }] } }) }));
   t('AC3 the person\'s steps that PRs merge after are one step by their summaries, one parked by its label among them', lines(steps('Phone check of the greeting', 'Confirm the menu on a real phone')), [['one phone session: S-1, S-2', ['S-1', '#7', 'S-2', '#8']]]);
+  const reasons = (n) => Array.from({ length: n }, (_, i) => ({ key: `B-${i + 1}`, outcome: 'refused', why: 'no Acceptance criteria' }));
+  t('a backlog step says in plain words what to settle, and on which tickets', [backlogStep(reasons(2)).split(': ')[1], backlogStep(reasons(5)).split(': ')[1]], ['B-1, B-2', 'B-1, B-2, B-3 and 2 more']);
   t('negative control: unlike steps stay two, and a label\'s words are no action', lines(steps('Set up the account', 'Send the letter')).map(([a]) => a), ['take your step S-1', 'take your step S-2']);
   const mine = view(batch({ 'H-1': held('X-1', { held_outside: 'X-1' }), 'H-2': held('X-2', { held_outside: 'X-2' }) }, record({ 'H-1': { blockers: [{ key: 'X-1', category: 'new', assignee: 'Sam Person', summary: 'Phone session with the clinic' }] }, 'H-2': { blockers: [{ key: 'X-2', category: 'new', assignee: 'Sam Person', summary: 'Test on a real phone' }] } })), { person: 'Sam Person' });
   t('AC3 tickets in no batch that are the person\'s are one step by their summaries', lines(mine), [['one phone session: X-1, X-2', ['X-1', 'X-2']]]);
@@ -314,6 +316,15 @@ t('AC3 every step of a person\'s in the views above has an action code', [uncode
   at(last);
   t('AC5 one just under the limit stands', at(last + REBUILD_MS - 1000), new Date(last).toISOString());
   t(`AC5 one ${REBUILD_MS / 60_000} minutes old is built again, as a wait can turn a row with no file changed`, at(last + REBUILD_MS), new Date(last + REBUILD_MS).toISOString());
+  const pressed = last + REBUILD_MS + 1000, forced = (now, more) => unblockView({ now, dir, force: true, ...more }).at;
+  t('DS-2091 AC3 a forced one is built though the last stands, and is kept', [at(pressed) === new Date(pressed).toISOString(), forced(pressed), at(pressed + 1000)], [false, new Date(pressed).toISOString(), new Date(pressed).toISOString()]);
+  const lock = join(dir, 'build.lock');
+  mkdirSync(lock);
+  writeFileSync(join(lock, 'pid'), `${process.ppid}\n`);
+  let threw = null;
+  try { forced(pressed + 2000, { waitMs: 0 }); } catch (e) { threw = e.message; }
+  rmSync(lock, { recursive: true });
+  t('DS-2091 AC5 a forced one never runs beside another process\'s build', [/is locked by pid/.test(threw), at(pressed + 3000)], [true, new Date(pressed).toISOString()]);
 }
 
 // ---- AC6: desk-q --json unblock <repo>

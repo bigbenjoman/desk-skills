@@ -43,6 +43,20 @@ export class DeskConfigError extends Error {}
 export const isNone = (v) => (Array.isArray(v) ? v.length === 1 && isNone(v[0]) : /^none$/i.test(String(v ?? '').trim()));
 // `none` beside other items is a note written in backticks, which configValues refuses.
 export const mixesNone = (items) => items.length > 1 && items.some((x) => isNone(x));
+// Whether a row that is on unless it says `off` is on, from its value as set (null where unset).
+export const onUnlessOff = (row) => String(row ?? '').trim().toLowerCase() !== 'off';
+// What green means here, from config §4 Required and Advisory checks' values: unset or `none` is none.
+export function gateListsOf({ required, advisory }) {
+  const list = (v) => (v && !isNone(v) ? v : []);
+  return { required: list(required), advisory: list(advisory) };
+}
+// A row as `read` gives it, or null where it is unset or cannot be read.
+export const rowOrUnset = (read) => { try { return read() ?? null; } catch { return null; } };
+// gateListsOf from `values(id)`, a config's row items, where a row that cannot be read is as unset.
+export const gateListsIn = (values) => gateListsOf({ required: rowOrUnset(() => values('required-checks')), advisory: rowOrUnset(() => values('advisory-checks')) });
+// §4 Gate reviewers' logins as gate.mjs loginIn reads a list, from `read()` (desk-env.mjs gateReviewers);
+// null where the row names none or cannot be read.
+export const gateReviewersHandle = (read) => rowOrUnset(read)?.join(',') || null;
 
 // §2 Design canvases directory as every reader takes it: repo-relative, `/`-separated, no trailing
 // slash; `docs/design` where unset or TODO, null where `none`. `override` (DESK_DESIGN_DIR, where the
@@ -1096,6 +1110,7 @@ export const ROWS = Object.freeze([
   v('settle-sweep-redo', '3b', 'Settle: rebuild conflicting sweeps', 'off-shadow-on', 'shadow', dflt('off')),
   v('review-round-change', '3b', 'Review tries: only on a change', 'off-report-on', 'report', dflt('report')),
   v('fix-repeat-stop', '3b', 'Stop a repeated fix try', 'off-report-on', 'report', dflt('report')),
+  v('gap-places', '3b', 'Review: gap place lists', 'on-off', 'on', behaviour('gap-places')),
   v('fix-shared-cause', '3b', 'Shared cause in a second repair', 'on-off', 'on', behaviour('fix-shared-cause')),
   v('second-rerun-skip', '3b', 'Skip a second rerun that would repeat', 'off-report-on', 'report', dflt('report')),
   v('fix-try-wake', '3b', 'Fix try: wake its batch', 'on-off', 'on', behaviour('fix-try-wake')),

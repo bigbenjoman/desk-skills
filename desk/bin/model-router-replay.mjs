@@ -86,6 +86,8 @@ const comparatorOk = (c) => has(c, ['policy', 'name', 'version', 'licence', 'sou
 const closureOk = (c) => has(c, ['provider', 'from', 'until', 'kind']) && text(c.provider) && time(c.from) && (c.until === null || (time(c.until) && c.until > c.from))
   && ['limit', 'outage'].includes(c.kind);
 
+export const fxOk = (fx) => has(fx, ['gbp', 'as_of']) && num(fx.gbp) && fx.gbp > 0 && text(fx.as_of);
+
 // Evidence checked. A field it does not know is refused, so nothing unredacted is read past.  -> null | why it is invalid
 export function checkReplay(e) {
   if (!plain(e) || e.v !== REPLAY_VERSION) return 'version';
@@ -93,7 +95,7 @@ export function checkReplay(e) {
   if (!Number.isInteger(e.unread) || e.unread < 0) return 'unread';
   if (!Number.isInteger(e.seed)) return 'seed';
   if (!Number.isInteger(e.slots) || e.slots < 1) return 'slots';
-  if (!has(e.fx, ['gbp', 'as_of']) || !(num(e.fx.gbp) && e.fx.gbp > 0) || !text(e.fx.as_of)) return 'fx';
+  if (!fxOk(e.fx)) return 'fx';
   if (!Array.isArray(e.notes) || !e.notes.every((n) => Object.hasOwn(NOTES, n))) return 'notes';
   const w = e.window;
   if (!has(w, ['from', 'until', 'days', 'covered_days']) || !isoTime(w.from) || !isoTime(w.until) || !(num(w.days) && w.days > 0) || !amount(w.covered_days) || w.covered_days === null
@@ -191,7 +193,7 @@ const meanOf = (rows, k) => (rows.every((c) => num(Number(c[k])) && c[k] !== nul
 
 // What is known of each of `cases` under `pick`: its own result, or the mean of those that ran on the pick, `least` of
 // them at the fewest.  -> [{ basis: 'observed' | 'estimated' | <why it is missing>, accepted, first_time, elapsed_ms, usd }]
-function outcomes(cases, pick, least) {
+export function outcomes(cases, pick, least) {
   const cells = new Map();
   const cell = (route) => {
     if (!cells.has(route)) {
@@ -206,19 +208,20 @@ function outcomes(cases, pick, least) {
     return p.route === null ? { basis: p.reason } : cell(p.route);
   });
 }
-const found = (o) => ['observed', 'estimated'].includes(o.basis);
+export const found = (o) => ['observed', 'estimated'].includes(o.basis);
 
 // Each measure of a list of outcomes, null where any part of it is unknown.
 const total = (os, k) => (os.length && os.every((o) => num(o[k])) ? sum(os.map((o) => o[k])) : null);
-const ratio = (a, b) => (a === null || !b ? null : a / b);
+export const ratio = (a, b) => (a === null || !b ? null : a / b);
+export const heads_per_hour = (os) => ratio(total(os, 'accepted'), (total(os, 'elapsed_ms') ?? 0) / HOUR_MS);
 const METRICS = Object.freeze({
-  heads_per_hour: (os) => ratio(total(os, 'accepted'), (total(os, 'elapsed_ms') ?? 0) / HOUR_MS),
+  heads_per_hour,
   heads_per_gbp: (os, fx) => ratio(total(os, 'accepted'), (total(os, 'usd') ?? 0) * fx),
   quality: (os) => ratio(total(os, 'first_time'), os.length),
 });
 
 // The middle 95% of `values`, or null with none, or where too many draws left a pick with nothing to go by.
-function middle(values) {
+export function middle(values) {
   const v = values.filter((x) => x !== null);
   return v.length < 0.95 * values.length ? null : middle95(v);
 }

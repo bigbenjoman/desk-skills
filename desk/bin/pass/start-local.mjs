@@ -4,6 +4,10 @@
 // helpers by their pass.mjs names (STATE, DRY, BIN, MAIN and INHERITS as its state, dry, bin, main and
 // inherits).
 import {
+  approvedLaneCBrief,
+  budgetEnvOf,
+} from '../approved-lane-c.mjs';
+import {
   leaseRefusedBrief,
   ownPr,
   ticketDbs,
@@ -32,6 +36,7 @@ import {
   refusedQuestion,
   takenOver,
 } from '../codex-attempt.mjs';
+import { onUnlessOff } from '../config-schema.mjs';
 import {
   decisionsBrief,
   decisionsSince,
@@ -49,7 +54,6 @@ import {
   EMPTY_STAGES,
   SHARED_CAUSE,
   fixBrief,
-  sharedCauseOn,
 } from '../fix-tries.mjs';
 import { loginIn } from '../gate.mjs';
 import {
@@ -86,6 +90,7 @@ import { writerHeld, writerRecord } from '../worker-stop.mjs';
 import { resumeGate, sayResumeWait } from './credit-waits.mjs';
 import { independentWait, withAnswers } from './independent-run.mjs';
 import { heldStart } from './route-holds-run.mjs';
+import { trialResumed } from './router-trial-run.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
@@ -181,7 +186,8 @@ export async function spawnFailed(ctx, t, refused, { later, stage, tried, env = 
 // so inside the worker sandbox, with AUTOPILOT_RESUME as its next prompt. Its briefing is the one it
 // was spawned with. A worker that exited at the usage limit (resume=usage) resumes the same way, but
 // was not killed: it is not counted against config §3b "Resume a killed worker (times)". Nor is one the
-// maintenance window stopped at its drain limit (resume=maintenance), or one asked to stop for a
+// maintenance window stopped at its drain limit (resume=maintenance), a red base's repair stopped while
+// another desk's PR repaired the same red (resume=repair-pr, repair-yield.mjs), or one asked to stop for a
 // planned reboot (resume=reboot), which names the restart, or that none came, as its reason. One
 // stopped at the per-worker budget (resume=budget) resumes once, with BUDGET_RESUME_USD more and the
 // instruction to commit, push and finish its stage, not counted either; the advance step parks a
@@ -189,12 +195,13 @@ export async function spawnFailed(ctx, t, refused, { later, stage, tried, env = 
 export async function resumeKilled(ctx, t) {
   const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, spawnRefusal, textModel, fixStarted } = ctx;
   const usage = t.resume === 'usage';
-  const maint = t.resume === 'maintenance';
+  const yielded = t.resume === 'repair-pr';
+  const maint = t.resume === 'maintenance' || yielded;
   const budget = t.resume === 'budget';
   const boot = t.resume === 'reboot' ? rebootReady(t).why : null;
   if (boot) t = { ...t, resume_why: boot };
   const n = (t.resumes ?? 0) + (usage || maint || boot || budget ? 0 : 1);
-  const ended = usage ? `exited at ${limitName(t.usage_paused?.type)}` : maint ? 'stopped for the maintenance window' : boot ? 'stopped for a planned reboot'
+  const ended = usage ? `exited at ${limitName(t.usage_paused?.type)}` : yielded ? 'stopped to wait on another desk\'s repair PR' : maint ? 'stopped for the maintenance window' : boot ? 'stopped for a planned reboot'
     : budget ? 'stopped at the per-worker budget' : 'killed before it finished';
   // spawn_failed: no worker ran, so a requeue does not read this as the model falling short. Each way out
   // returns how it ended (pass-decisions.mjs launchOutcome): `outcome` is this one's.
@@ -242,7 +249,7 @@ export async function resumeKilled(ctx, t) {
   // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
   const drawn = !go && !t.model_fallback && !(t.fix && !t.fix.finished) && parseInt(t.stage, 10) >= 7 ? textModel(t, model)?.env : null;
   const textEffort = drawn?.AUTOPILOT_EFFORT && drawn.AUTOPILOT_MODEL === model ? { AUTOPILOT_EFFORT: drawn.AUTOPILOT_EFFORT } : {};
-  const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model, ...textEffort, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}),
+  const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model, ...textEffort, ...trialResumed(ctx, t), ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}),
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = await preflight(ctx,t.key, t.worktree, workerEnv);
@@ -271,7 +278,7 @@ export async function resumeKilled(ctx, t) {
   // A budget stop's resume runs on BUDGET_RESUME_USD alone (spawn-worker.sh reads AUTOPILOT_BUDGET_USD):
   // --max-budget-usd counts only the resumed run's spend, not the totals restored from earlier runs, so
   // that cap is the $5 more, and the per-worker budget plus $5 would allow the whole budget again.
-  const budgetEnv = budget ? { AUTOPILOT_BUDGET_USD: String(BUDGET_RESUME_USD) } : {};
+  const budgetEnv = budget ? { AUTOPILOT_BUDGET_USD: String(BUDGET_RESUME_USD) } : budgetEnvOf(t);
   const prompt = `Your previous run of this session ${usage || budget ? 'ended' : maint || boot ? 'was stopped before it finished' : 'was killed before it finished'} (${t.resume_why ?? 'reboot or crash'}). ` +
     `Carry on with ticket ${t.key} from where you stopped, in your worktree ${t.worktree} on branch ${t.branch}. ` +
     (budget
@@ -302,7 +309,7 @@ export async function resumeKilled(ctx, t) {
   // Its prompt told it of the refresh's Decisions entry, so a handoff before the next review does not
   // restart it at Stage 3 for that entry again.
   if (refreshed.seen && !DRY) q('set', t.key, `decisions_seen=${refreshed.seen}`);
-  report.spawned.push(`${t.key} resumed ${usage ? (t.resume_why?.startsWith('switching model after ') ? `on ${model} after ${limitName(t.usage_paused?.type)}` : `after ${limitName(t.usage_paused?.type)} lifted`) : maint ? 'after the maintenance window' : boot ? 'after its stop for a planned reboot'
+  report.spawned.push(`${t.key} resumed ${usage ? (t.resume_why?.startsWith('switching model after ') ? `on ${model} after ${limitName(t.usage_paused?.type)}` : `after ${limitName(t.usage_paused?.type)} lifted`) : yielded ? 'after its wait on another desk\'s repair PR' : maint ? 'after the maintenance window' : boot ? 'after its stop for a planned reboot'
     : budget ? `once after it stopped at the per-worker budget, with $${BUDGET_RESUME_USD} more to commit, push and finish its stage` : `after it was killed (${n} of ${RESUME.limit})`} — ${t.resume_why ?? 'reboot or crash'}; session ${t.session_id} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}${onSubscription(ctx, login)}`}${refreshed.line}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
@@ -399,9 +406,10 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, setup =
     // notes, or to the end of the file, so nothing but answers may follow one.
     h,
     ownedBrief(t, wt),
-    fixBrief(t, reviewRun(), { sharedCause: t.fix?.kind === 'review' && sharedCauseOn(E.configValue(SHARED_CAUSE)) }),
+    fixBrief(t, reviewRun(), { sharedCause: t.fix?.kind === 'review' && onUnlessOff(E.configValue(SHARED_CAUSE)) }),
     baselineBrief(),
     triageBrief(t),
+    approvedLaneCBrief(t),
     mergeGateBrief(t),
     migrateFailed && `## Your database did not migrate\n\nSetup could not apply migrations to ${migrateFailed} (with an app per database, a failed seed counts too), so it is empty or partial. The output is in ${join(wt, '.desk-migrate.log')}. ` +
       'Read it and run §4 Database migrate (and §4 Seed, where a seed failed) yourself, for the database that failed only, before trusting anything that needs data; if it still fails, say so rather than reporting a data-dependent check as passed.\n',
@@ -618,7 +626,7 @@ export async function startFromCheckpoint(ctx, t, pick) {
   if (why) return parkIt(why);
   const stage = roundStage(t.checkpoint.stage);
   // Only the fields the briefing's desk sections need: a last park or what cleared it is that session's.
-  const briefPath = writeBrief(ctx, { key: t.key, merge_after: t.merge_after ?? null, database: t.database ?? null }, t.worktree, renderCheckpoint(t));
+  const briefPath = writeBrief(ctx, { key: t.key, merge_after: t.merge_after ?? null, database: t.database ?? null, approved_lane_c: t.approved_lane_c ?? null }, t.worktree, renderCheckpoint(t));
   const started = await startSession(ctx, t, pick, { path: 'checkpoint', stage, briefPath, outageStage: stage, what: 'the checkpoint',
     fail: (cause) => parkIt(`the new session could not be spawned: ${cause}`, heldAgain(takenOver(t))),
     sets: (sid) => ['checkpoint=null', `checkpoint_from=${JSON.stringify(takenOver(t, sid, writerRecord(pidFileOf(ctx, t), t.session_id, t.checkpoint_from?.writer)))}`],
@@ -694,7 +702,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   onRecorded();
   const spawned = await startCall(ctx, t.key, 'spawn', 'bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, sid, briefPath], {
     cwd: MAIN,
-    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_START_STAGE: stage, AUTOPILOT_ATTEMPT: launch.attempt, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
+    env: { ...process.env, ...workerEnv, ...budgetEnvOf(t), AUTOPILOT_PORT: String(port), AUTOPILOT_START_STAGE: stage, AUTOPILOT_ATTEMPT: launch.attempt, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });
   const spawnRefused = spawnRefusal(spawned.out);
   ended(spawnRefused ? 'spawn_refused' : 'spawned', sid);

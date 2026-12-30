@@ -55,7 +55,10 @@ const epicView = (promotion, { repo = 'acme__yes', q = {}, child = {}, ...more }
   batch({ 'C-1': { ...pr(3, { merged_at: '2026-12-18T08:00:00.000Z', ...child }),pr_status: { pr: 3, state: 'MERGED' } } }, { repo, name: 'E-1', q: { epic: 'E-1', base: 'epic/E-1', promotion: { pr: 9, at: '2026-12-18T09:00:00.000Z', ...promotion }, ...q }, ...more }),
   batch({ 'H-1': held('E-1') }, { repo })]);
 const epic = (...a) => said(epicView(...a));
-const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (action) => [[action, 'desk', 'yes', ['H-1']]];
+// How an ask to merge PR `n` ends: with the command that refuses while Codex has not read its head.
+const pinned = (n, { repo = 'acme/yes', method = '' } = {}) => `, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm ${n} --merge --repo ${repo} && gh pr merge ${n} --repo ${repo}${method} --match-head-commit <sha>)`;
+const EPIC = { method: ' --merge' };
+const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]],desks = (action) => [[action, 'desk', 'yes', ['H-1']]];
 
 // ---- AC4: a ticket's PR the driver recorded a note against, all under a standing merge grant
 {
@@ -68,14 +71,14 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   const behind = 'behind main; §3 pr-update-branch is no';
   t('AC4 one behind its base that only a person updates is theirs, until GitHub no longer reads it behind', ['BEHIND', 'UNKNOWN', null, 'CLEAN'].map((mergeState) => one({ merge_blocked: behind }, { mergeState })), [...Array(3).fill(mine(`update the branch of #7: ${behind}`)), desks('merge #7')]);
   const stalled = { pr: 7, head: HEAD, why: 'read live it is clean and green, and the driver still does not merge it', since: '2026-12-20T09:00:00.000Z' };
-  t('AC4 a merge stall is the person\'s over a wait of desk\'s', one({ merge_stall: stalled, merge_blocked: 'merge unconfirmed: gh pr merge did not return' }), mine(`merge #7: ${stalled.why}`));
-  t('AC4 a PR recorded as a merge stall is the person\'s to merge, until its head moves', [one({ merge_stall: stalled }), one({ merge_stall: { ...stalled, head: 'b'.repeat(40) } })], [mine(`merge #7: ${stalled.why}`), desks('merge #7')]);
+  t('AC4 a merge stall is the person\'s over a wait of desk\'s', one({ merge_stall: stalled, merge_blocked: 'merge unconfirmed: gh pr merge did not return' }), mine(`merge #7${pinned(7)}: ${stalled.why}`));
+  t('AC4 a PR recorded as a merge stall is the person\'s to merge, until its head moves', [one({ merge_stall: stalled }), one({ merge_stall: { ...stalled, head: 'b'.repeat(40) } })], [mine(`merge #7${pinned(7)}: ${stalled.why}`), desks('merge #7')]);
   t('a stale checks note left while its new checks run asks nothing', one({ merge_blocked: stale }, { checks: [{ name: 'tests', status: 'in_progress' }] }), desks('merge #7'));
   t('a red PR a worker still repairs is desk\'s first, whatever the note', one({ merge_blocked: design }, { checks: [check('tests', 'failure')] }), desks('clear #7 (failing checks)'));
   const row = prNeed({ tickets: {} }, { key: 'D-1', ...pr(7, { merge_blocked: stale }) }, DRIVEN, null);
   t('desk-q says the same: the row needs the person, and promises no merge', [row.k, row.why.code, segText(row.segs)], ['needs', 'blocked', `${stale} · update its branch from its base`]);
   // A flaky required check's note, left once the check runs again or passes.
-  const red = 'red on required check "tests", listed as flaky: never waived; a person merges it once it passes';
+  const red = 'red on required check "tests", listed as flaky: never waived, so nothing merges it until it passes';
   t('AC4 a red check\'s note left on a PR no longer red asks nothing, its checks running or green', [one({ merge_blocked: red }, { checks: [{ name: 'tests', status: 'in_progress' }] }), one({ merge_blocked: red })], Array(2).fill(desks('merge #7')));
   const after = prNeed({ tickets: {} }, { key: 'D-1', ...pr(7, { merge_blocked: red, merge_after: 'S-1' }) }, { ...DRIVEN, afterKinds: () => ({ steps: ['S-1'], admit: [], order: [], gate: [] }) }, null);
   t('and desk-q says what the PR does wait on', [after.k, segText(after.segs)], ['merging', 'waits on your step S-1 · merges once it is Done in Jira']);
@@ -100,7 +103,7 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('control: an epic PR with nothing recorded is desk\'s to merge', epic({}), desks('merge epic #9'));
   const approval = 'approval: an approving review is required at aaaaaaaaa: a person approves it before desk merges it';
   t('AC4 one that needs an approving review is the person\'s to approve', epic({ merge_blocked: approval }), mine(`approve epic #9: ${approval}`));
-  t('AC4 one under a merge hold is theirs', epic({ merge_blocked: 'merge hold: infra — terraform/**' }), mine('settle the merge hold of epic #9: merge hold: infra — terraform/**'));
+  t('AC4 one under a merge hold is theirs', epic({ merge_blocked: 'merge hold: infra — terraform/**' }), mine(`approve and merge by hand epic #9${pinned(9, EPIC)}: merge hold: infra — terraform/**`));
   t('AC4 one that fails the merged-tree check is theirs', epic({ merge_blocked: 'merged-tree check: two heads' }), mine('fix the merged-tree check of epic #9: merged-tree check: two heads'));
   const stuck = { pr: 9, head: HEAD, why: 'no clean review after 2 review tries', tried: 2, since: '2026-12-20T09:00:00.000Z' };
   t('AC4 a draft out of review tries is theirs to settle', epic({ review_stuck: stuck }), mine('settle the review of epic #9: no clean review after 2 review tries'));
@@ -111,22 +114,30 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC4 where §3 leaves the undraft to the person, that is their step, but for a review try at it', [epic(draft, { repo: 'acme__asks' }), epic(draft, { repo: 'acme__asks', q: { base_fix: { running: 's-1' } } })], [mine('undraft epic #9: once a clean review stands at its head'), desks('clear epic #9 (a clean review stands at its head)')]);
   // What the pass keeps in draft for the person, its review clean or not (pass/promotion-pr.mjs personStep).
   const infra = { child: { promotion_hold: 'infra — terraform/**' } }, trying = { q: { base_fix: { running: 's-1' } } };
-  t('AC4 a draft whose children carried merge holds is the person\'s, naming them, though desk may undraft', epic(draft, infra), mine('settle the merge hold of epic #9: C-1 (#3): infra — terraform/**'));
-  t('AC4 so is one no merge driver merges', epic(draft, { repo: 'acme__nomerge' }), mine('merge epic #9: no merge driver merges it'));
+  t('AC4 a draft whose children carried merge holds is the person\'s, naming them, though desk may undraft', epic(draft, infra), mine(`approve and merge by hand epic #9${pinned(9, EPIC)}: C-1 (#3): infra — terraform/**`));
+  t('AC4 so is one no merge driver merges', epic(draft, { repo: 'acme__nomerge' }), mine(`merge epic #9${pinned(9, { ...EPIC, repo: 'acme/nomerge' })}: no merge driver merges it`));
+  const seat = { seat_try: { pr: 9, head: HEAD, why: 'its clean review at aaaaaaaaa ran with no Codex seat' } }, hold = 'merge hold: infra';
+  t('DS-2107 AC2 one held, or kept in draft for them, says a missing Codex seat too', [epic({ merge_blocked: hold, ...seat }), epic({ ...draft, ...seat }, infra), epic({ ...draft, ...seat }, { repo: 'acme__nomerge' })],
+    [mine(`approve and merge by hand epic #9${pinned(9, EPIC)}: ${hold}; ${seat.seat_try.why}`), mine(`approve and merge by hand epic #9${pinned(9, EPIC)}: C-1 (#3): infra — terraform/**; ${seat.seat_try.why}`),
+      mine(`merge epic #9${pinned(9, { ...EPIC, repo: 'acme/nomerge' })}: no merge driver merges it; ${seat.seat_try.why}`)]);
   t('AC4 with no owner recorded it is still a draft: the person\'s where they undraft it, or it is kept for them, and not once the pass took it out',
-    [epic({}, { repo: 'acme__asks' }), epic({}, infra), epic({ ready_by_pass: true }, { repo: 'acme__asks' })], [mine('undraft epic #9: once a clean review stands at its head'), mine('settle the merge hold of epic #9: C-1 (#3): infra — terraform/**'), desks('merge epic #9')]);
+    [epic({}, { repo: 'acme__asks' }), epic({}, infra), epic({ ready_by_pass: true }, { repo: 'acme__asks' })], [mine('undraft epic #9: once a clean review stands at its head'), mine(`approve and merge by hand epic #9${pinned(9, EPIC)}: C-1 (#3): infra — terraform/**`), desks('merge epic #9')]);
   t('AC4 a push of its base the person is asked for is that approval, as on a ticket\'s PR, with an owner recorded or none', [owner('its checks go green at its head'), {}].map((p) => epicView(p, { q: { base_push_ask: { since: '2026-12-20T09:00:00.000Z' } } }).roots.map((r) => [r.act, r.action])), Array(2).fill([['base-push:epic/E-1', 'allow the push of epic/E-1 that epic #9 waits on']]));
   t('a review try running on either is still desk\'s', [epic(draft, { ...infra, ...trying }), epic(draft, { repo: 'acme__nomerge', ...trying })], Array(2).fill(desks('clear epic #9 (a clean review stands at its head)')));
-  const noted = 'red on required check "tests", listed as flaky: never waived; a person merges it once it passes';
+  const noted = 'red on required check "tests", listed as flaky: never waived, so nothing merges it until it passes';
   t('AC4 a red required check the driver noted is failing checks, and nothing once the driver reads the PR green', [epic({ merge_blocked: noted }), epic({ merge_blocked: noted, ...owner('the merge driver merges it') })], [mine(`fix or re-run the checks on epic #9: ${noted}`), desks('merge epic #9')]);
   t('AC4 one its owner has not moved for a day is the person\'s to look into', epic(owner('its checks go green at its head', { since: '2026-12-01T00:00:00.000Z' })), mine('find what holds epic #9: its checks go green at its head'));
   const dead = epicView({ merge_blocked: approval }, { driver: { state: 'dead', since: '2026-12-20T09:00:00.000Z' } });
   t('AC4 behind a stopped merge driver the approval is still a root, and neither alone frees what waits', dead.roots.map((r) => [r.key, r.who, r.frees.startable, r.frees.later]).sort(), [['#9', 'Sam Person', [], ['H-1']], ['driver E-1', 'desk', [], ['H-1']]]);
   // #7 merges after C-1, which is on the feature base alone, so it waits on that batch's promotion PR.
   const triage = (k) => (k === 'D-1' ? { blockers: [{ key: 'C-1', category: 'done', resolution: 'Done' }], blocker_needs: { 'C-1': { needs: 'merge', why: 'its API' } } } : null);
-  const red = view([batch({ 'C-1': { ...pr(3, { merged_at: '2026-12-18T08:00:00.000Z' }), pr_status: { pr: 3, state: 'MERGED' } } }, { name: 'F', q: { feature: true, base: 'feat/F', promotion: { pr: 9, red: { pr: 9, checks: ['tests'], why: 'still red after 2 check tries', tried: 2 } } } }),
-    batch({ 'D-1': pr(7, { merge_after: 'C-1' }), 'H-1': held('D-1') }, { q: { base: 'main' }, triage, ctx: { ...DRIVEN, afterKinds: () => ({ steps: [], admit: [], order: ['C-1'], gate: [] }) } })]);
-  t('AC4 a promotion PR out of check tries is the person\'s', said(red), mine('fix or re-run the checks on #9: still red after 2 check tries'));
+  const feature = (promotion) => said(view([batch({ 'C-1': { ...pr(3, { merged_at: '2026-12-18T08:00:00.000Z' }), pr_status: { pr: 3, state: 'MERGED' } } }, { name: 'F', q: { feature: true, base: 'feat/F', promotion: { pr: 9, ...promotion } } }),
+    batch({ 'D-1': pr(7, { merge_after: 'C-1' }), 'H-1': held('D-1') }, { q: { base: 'main' }, triage, ctx: { ...DRIVEN, afterKinds: () => ({ steps: [], admit: [], order: ['C-1'], gate: [] }) } })]));
+  t('AC4 a promotion PR out of check tries is the person\'s', feature({ red: { pr: 9, checks: ['tests'], why: 'still red after 2 check tries', tried: 2 } }), mine('fix or re-run the checks on #9: still red after 2 check tries'));
+  t('DS-2107 AC2 a green one is theirs to merge, by the command that checks for a Codex seat', feature({ ready_by_pass: true }), mine(`merge #9${pinned(9, EPIC)}`));
+  t('DS-2107 AC2 a ticket\'s PR desk may not merge is too, and several in one step say what each waits on',
+    [1, 2].map((n) => view(batch(Object.fromEntries(Array.from({ length: n }, (_, i) => [[`D-${i + 1}`, pr(i + 1)], [`H-${i + 1}`, held(`D-${i + 1}`)]]).flat()), { repo: 'acme__nomerge', ctx: { ...DRIVEN, merges: false } })).path.map((s) => s.action)),
+    [[`merge #1${pinned(1, { repo: 'acme/nomerge' })}`], ['one round of merges, each only once Codex has read its head where Codex reviews the repo: #1, #2']]);
 }
 // ---- a stopped merge driver, whose batch's every open PR has a node, whatever its ticket's state
 {
@@ -195,7 +206,7 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC3 (PR 6) a red state check is one step on a ready PR and a draft', [ready.call, draft.call, steps([spent(ready, { checks: [title] }), [spent(draft)[0], { isDraft: true, checks: [title] }]])], ['stuck', 'stuck', all('one round of failing checks', 2)]);
   const adopted = (kind, more = {}) => spent(adoptedCall(9, { call: 'requeue', fix: { kind, what: `a ${kind} try`, ...more } }, true));
   t('AC3 (PR 7) an adopted PR with no ticket joins the others with its need', [['conflict', stuck('conflict', 'still in conflict with main')], ['checks', drafted(failed)], ['rereview', undraft('review', 'no desk-review verdict is posted on it', 'review #2 at its head')], ['review', stuck('settle', 'review not clean')], ['feedback', stuck('feedback', 'review feedback still open')], ['sync', spent(moved)]].map(([kind, other]) => steps([adopted(kind), other]).length), [1, 1, 1, 1, 1, 1]);
-  const noted = 'red on required check "tests", listed as flaky: never waived; a person merges it once it passes';
+  const noted = 'red on required check "tests", listed as flaky: never waived, so nothing merges it until it passes';
   const mixed = view([batch({ 'D-1': pr(1, ...drafted(failed)), 'H-1': held('D-1') }), batch({ 'C-1': { ...pr(3, { merged_at: '2026-12-18T08:00:00.000Z' }), pr_status: { pr: 3, state: 'MERGED' } } }, { name: 'E-1', q: { epic: 'E-1', base: 'epic/E-1', promotion: { pr: 9, at: '2026-12-18T09:00:00.000Z', merge_blocked: noted } } }), batch({ 'H-2': held('E-1') }, { name: 'B' })]);
   t('AC3 (PR 8) a red required check on an epic PR is failing checks, as on a ticket\'s', mixed.path.map((s) => s.action), ['one round of failing checks: #9, #1']);
   const spines = ['A', 'B'].map((name, i) => batch({ [`S-${i + 1}`]: pr(i + 1, {}, { isDraft: true }), [`H-${i + 1}`]: held(`S-${i + 1}`) }, { name, q: { spine: `S-${i + 1}` } }));
@@ -209,7 +220,7 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC3 spines parked for approval are one step, and so are tickets parked on links to make', view(batch(others)).path.map((s) => s.action).sort(), ['one round of links to make: L-1, L-2', 'one round of specs to approve: S-1, S-2']);
   const untriaged = (key, lane) => ({ lane, state: 'parked', park: { question: unfinishedParkText(key), since: '2026-12-20T10:00:00.000Z' } });
   t('tickets whose last triage did not finish are one step, to drop and triage afresh, whatever their lane', view(batch({ 'T-1': untriaged('T-1', 'A'), 'T-2': untriaged('T-2', 'C') })).path.map((s) => [s.action, s.who]), [['one round of tickets to drop and triage afresh: T-1, T-2', 'Sam Person']]);
-  t('and alone it says so',view(batch({ 'M-1': parked(ask.act, ask.question) })).path.map((s) => s.action), ['undraft and merge the PR of M-1']);
+  t('and alone it says so',view(batch({ 'M-1': parked(ask.act, ask.question) })).path.map((s) => s.action), [`undraft and merge the PR of M-1${pinned('<n>')}`]);
   const closed = pr(1, {}, { state: 'CLOSED' });
   t('AC3 a failed ticket and one whose PR was closed unmerged are one step', view(batch({ 'F-1': { state: 'failed' }, 'D-1': closed })).path.map((s) => [s.action.split(':')[0], [...s.items].sort()]), [['one round of requeue or drop', ['D-1', 'F-1']]]);
   const capacity = { state: 'parked', park: { kind: 'capacity', question: 'held for capacity', since: '2026-12-20T10:00:00.000Z' } };
@@ -221,7 +232,7 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   // All but those whose record says the code, and a closed one, which the map words itself.
   // With those no view above gives.
   const own = [...new Set([...whys, 'behind', 'gate', 'hold', 'skipped'])].filter((c) => !['blocked', 'draft', 'stuck', 'closed'].includes(c));
-  t('AC3 every reason desk-q gives for a PR has a code of its own', [whys.size > 5, own.filter((code) => prAsk('#7', null, { code }).act.startsWith('look'))], [true, []]);
+  t('AC3 every reason desk-q gives for a PR has a code of its own', [whys.size > 5, own.filter((code) => prAsk('#7', null, { code }, 'acme__yes').act.startsWith('look'))], [true, []]);
   t('AC3 and every step of a person\'s in the views above has one', [uncoded, coded > 60, mergeAsk('#7').act], [[], true, 'merge']);
 }
 

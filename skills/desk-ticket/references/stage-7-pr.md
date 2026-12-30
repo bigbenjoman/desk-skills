@@ -87,8 +87,8 @@ gh pr ready <n> && node ~/.claude/desk/bin/gate.mjs may-arm <n> && gh pr merge <
 check.** GitHub's auto-merge waits only for the checks branch protection requires, so it merges past
 an extra check still queued. `gate.mjs may-arm` in the command above refuses then (exit 3, naming the
 check), after the undraft: never arm by another command. Say which extra check the merge waits
-for, and leave the merge to the merge driver; with no driver running, merge it yourself only once
-`node ~/.claude/desk/bin/gate.mjs pr <n> --repo <repo>` prints `.gate.state` `pass`, and quote its
+for, and leave the merge to the merge driver; with no driver running, merge it yourself (the pinned
+command below) only once `node ~/.claude/desk/bin/gate.mjs pr <n> --repo <repo>` prints `.gate.state` `pass`, and quote its
 `.gate.reasons` while it does not. Its `autoMergeHold` field says the same: when it is not null, never
 arm.
 
@@ -141,12 +141,16 @@ another desk path already merged or armed. `desk-env lease mode merge` says how:
   - **Exit 75**: it gave up waiting. Do not merge; report who held the lease, and try again later.
 
 Where the repo does not allow auto-merge, undrafting is the same and the merge is yours to make on
-green under `pr-merge-green`, always pinned: `gh pr merge <n> --<§4 Merge method>
---match-head-commit <the head SHA whose checks you read>`. Green is what `gate.mjs pr <n>` says, not
+green under `pr-merge-green`, always pinned: `node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge &&
+gh pr merge <n> --<§4 Merge method> --match-head-commit <the head SHA whose checks you read>`. The first
+half refuses (exit 3) while the PR's clean review ran with no Codex seat in a repo Codex reviews, as
+`may-arm <n>` does before arming: run `desk-review` on that head again and post it, and merge once Codex
+has read it. Green is what `gate.mjs pr <n>` says, not
 the required checks alone: it holds the merge while a §4 Merge extra check is unreported, queued,
 running or skipped on that head, and names the check in `gate.reasons`. **A PR that touches a glob in §4 Merge
 holds (`desk-env list merge-holds`) is never merged or armed by you**, whatever §3 grants: report it ready with the hold's reason
-(the manual step the repo needs first) and let the user merge it. Then **shepherd it until it merges** rather than handing back at
+(the manual step the repo needs first) and let the user merge it with the pinned command above, not GitHub's button, which
+merges a clean review that ran with no Codex seat: `may-arm` refuses it, and where it does, say so in the report. Then **shepherd it until it merges** rather than handing back at
 "armed": the same rules the autopilot's merge driver follows, for one PR. If either row is `ask`,
 ask; otherwise stop at the draft and report the link. Once it merges, and it was the last open PR on
 the key, move the ticket to §4 Done state (`desk-env get done-state`) via `desk-jira` under §3 `jira-close-own-merged` (a
@@ -218,6 +222,10 @@ runs this itself after its own merges.
   to it and a preview check's rerun each take the team's preview-build lease first: `desk-pr` §4
   *Before opening the PR, and before every push to it* (off: open and push as before; shadow: take
   it without waiting; on: wait for a unit, saying you wait on the preview build).
+- **Disarm before any push to an armed PR**: `gh pr merge <n> --disable-auto`, recorded as `disarmed`.
+  GitHub keeps auto-merge on across a push, so it can merge a head with no review yet, or one whose
+  review ran with no Codex seat. Once the new head's review is posted, arm it again with the command
+  under *Merging*, whose `may-arm` reads that review.
 - **`DIRTY` merges nothing.** Merge `origin/<default>`, typecheck, then re-run Stage 4b at the new
   head and post it: a gate that matches the verdict against the exact head SHA reads nothing older.
 - **A PR in conflict is never "nothing to push".** Before you finish Stage 7, resumed or not, read

@@ -148,7 +148,7 @@ export async function openFlip(name, { root, repo, base = 'main', dryRun = false
   const body = prBody(c, { host: record.host, repo, day });
   if (git(root, ['ls-remote', '--heads', 'origin', branch]).trim() !== '') {
     const prs = JSON.parse(execFileSync(gh, ['pr', 'list', '--repo', repo, '--head', branch, '--state', 'all', '--json', 'url'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '[]');
-    if (prs.length) return { code: 1, lines: [`${branch} already has a PR, ${prs[0].url}: that is the one to merge. Nothing made.`] };
+    if (prs.length) return { code: 1, lines: [`${branch} already has a PR, ${prs[0].url}, so no other is opened. Nothing made.`] };
     if (dryRun) return { code: 0, lines: [`${branch} is on origin with no PR; not opened (--dry-run). The PR body would be:`, '', body] };
     return { code: 0, lines: [`${branch} is on origin with no PR, so its PR is opened from it`, `opened ${createPr(gh, { repo, base, branch, name, body })}`] };
   }

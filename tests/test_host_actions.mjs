@@ -1,19 +1,26 @@
 // suite: host-actions (§4 Host actions: the handler registry, its config row, and how the pass runs a request)
 // layer: L2
-import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+// budget: 240 DS-2003 (about 40 installs, each through answer.mjs, queue.mjs and git, four through needs-you.mjs; 196 measured on a loaded Mac)
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   REGISTRY, DESK_CODE, MAX_BYTES, createRegistry, parseHostActions, checkParams, hostActionPark, checkRequest, admitRequest, spawnRefusal,
-  runHandler, handleRequest, logFile, actionRecord, hostActionAsk, ticketCallFacts, parseSmokeTier, holdCheckIds, runHoldCheck, hostFixtureName, hostFixtureHead, LOCK_ENV,
+  runHandler, handleRequest, logFile, actionRecord, hostActionAsk, ticketCallFacts, parseSmokeTier, holdCheckIds, runHoldCheck, hostFixtureName, hostFixtureHead, LOCK_ENV, enabledIds,
 } from '../desk/bin/host-actions.mjs';
+import { ASK_BY_ENV } from '../desk/bin/ask-ledger.mjs';
+import { dependencyInstall, installRefusal, managersOf } from '../desk/bin/dep-install.mjs';
+import { deciderItems, presort } from '../desk/bin/decider.mjs';
+import { hostActionsRun } from '../desk/bin/pass/host-actions-run.mjs';
 import { GATEWAY_URL, broker, catalogueRows, main as brokerMain, modelPrice, readInput } from '../desk/bin/gateway-broker.mjs';
+import { compareJobs } from '../desk/bin/host-head-run.mjs';
 import { saveFixture, copyFixtures, worktreeHead } from '../desk/bin/live-read.mjs';
 import { criteria } from '../desk/bin/ticket-refresh.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
 import { waitingOnRead } from '../desk/bin/batch-state.mjs';
 import { describeCond } from '../desk/bin/clears-when.mjs';
+import { alive, sleepSync } from '../desk/bin/dir-lock.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -41,7 +48,7 @@ const paidOpts = (extra = {}) => ({ smokeTier: ['m-smoke'], spend: stubLedger(),
 const cred = { id: 'fixture-cred', capability: 'capped-call', class: 'smoke', priced: true, bins: ['node'], params: { n: { type: 'integer', min: 1, max: 3 }, ...CALL_SCHEMA }, run: (p) => ({ bin: 'node', args: [join(code, 'whoami.mjs'), String(p.n)], env: { FAKE_TOKEN: FAKE } }) };
 const reg = createRegistry([echo, cred]);
 
-t('desk ships the head-run handlers and the gateway broker', j(REGISTRY.ids()), j(['compare-pass', 'replay', 'cpu-profile', 'gateway-broker']));
+t('desk ships the head-run handlers, the gateway broker and the dependency install', j(REGISTRY.ids()), j(['compare-pass', 'replay', 'cpu-profile', 'gateway-broker', 'dependency-install']));
 t('the fixture registry holds the fixture handlers', j(reg.ids()), j(['fixture-echo', 'fixture-cred']));
 t('a handler with a capability outside the fixed set is refused', (() => { try { createRegistry([{ ...echo, capability: 'anything' }]); return 'made'; } catch (e) { return e.message.includes('not one of read, record, capped-call'); } })(), true);
 t('a handler defined twice is refused', (() => { try { createRegistry([echo, echo]); return 'made'; } catch (e) { return e.message; } })(), 'handler fixture-echo is defined twice');
@@ -115,7 +122,7 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('a handler naming no binaries is refused', bad({ bins: [] }).includes('names no binaries'), true);
   t('a handler naming a binary with a path or arguments is refused', bad({ bins: ['./x sh'] }).includes('names no binaries'), true);
   t('a parameter with a bad name is refused', bad({ params: { 'a-b': { type: 'string' } } }), 'handler fixture-echo has a parameter named "a-b"');
-  t('a parameter of an unknown type is refused', bad({ params: { a: { type: 'json' } } }), 'handler fixture-echo parameter a has type "json", not string, integer or boolean');
+  t('a parameter of an unknown type is refused', bad({ params: { a: { type: 'json' } } }), 'handler fixture-echo parameter a has type "json", not string, strings, integer or boolean');
   const spec = (s) => spawnRefusal(echo, s, code);
   t('a handler returning nothing to run is refused', spec(null), 'handler fixture-echo returned nothing to run');
   t('arguments that are not all strings are refused', spec({ bin: 'node', args: [join(code, 'echo.mjs'), 3] }), 'handler fixture-echo gave arguments that are not all strings');
@@ -419,12 +426,15 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('compare-pass takes no parameter', checkParams(cp, { suite: 'x' }).error, 'handler compare-pass takes no parameter suite');
   t('a head run given no head commit builds nothing', runHandler(cp, {}, { dir: scratch('host-nohead-'), ctx: { repo: '/x', base: 'b' } }).error, 'handler compare-pass failed to build its command: it was given no head commit');
   t('each is a read, with a limit covering the lock wait and the run', ['compare-pass', 'replay', 'cpu-profile'].every((id) => REGISTRY.get(id).capability === 'read' && REGISTRY.get(id).timeoutMs > 30 * 60 * 1000), true);
+  t('each head run may take 45 minutes once it has the lock, and its limit allows for the lock wait before that',
+    j(['compare-pass', 'replay', 'cpu-profile'].map((id) => { const { args } = REGISTRY.get(id).run({ suite: 'test_pass_x.sh' }, ctx); const after = (name) => Number(args[args.indexOf(name) + 1]); return [after('--limit-ms') / 60000, REGISTRY.get(id).timeoutMs > after('--lock-wait') * 1000 + after('--limit-ms')]; })),
+    j([[45, true], [45, true], [45, true]]));
 
   // AC4: the environment a head run is given holds no provider, cloud or tracker credential, whatever
   // the pass's own holds, and the run asks with-lock.sh to clear any that remain (DESK_NO_KEYS).
   const dir = scratch('host-scrub-');
   const keys = { AWS_SECRET_ACCESS_KEY: 'x'.repeat(20), AWS_PROFILE: 'prod', ANTHROPIC_API_KEY: ['sk', 'ant', 'x'].join('-'), JIRA_API_TOKEN: 'j'.repeat(20), GH_TOKEN: ['ghp', 'x'.repeat(20)].join('_'), OPENAI_API_KEY: 'o'.repeat(20),
-    DESK_LOCK_DIR: '/x/locks', DESK_LEASE_DIR: '/x/leases', DESK_TEST_LOCK_SLOTS: '2' };
+    DESK_LOCK_DIR: '/x/locks', DESK_LEASE_DIR: '/x/leases', DESK_TEST_LOCK_SLOTS: '2', PASS_CMP_JOBS: '5' };
   const was = Object.fromEntries(Object.keys(keys).map((k) => [k, process.env[k]]));
   Object.assign(process.env, keys);
   const probe = { ...cp, id: 'fixture-head-env', run: (p, c) => ({ ...cp.run(p, c), args: [join(code, 'whoami.mjs')] }) };
@@ -433,8 +443,9 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   try { r = runHandler(probe, {}, { dir, deskCode: code, ctx }); lockSeen = cp.run({}, ctx).env; }
   finally { for (const [k, v] of Object.entries(was)) { if (v == null) delete process.env[k]; else process.env[k] = v; } }
   const seen = JSON.parse(r.out);
-  t('AC4 a head run\'s environment is the fixed one plus DESK_NO_KEYS and the lock settings: no provider, cloud or tracker key',
-    j(seen.keys.filter((k) => k !== '__CF_USER_TEXT_ENCODING')), j(['DESK_LEASE_DIR', 'DESK_LOCK_DIR', 'DESK_NO_KEYS', 'DESK_TEST_LOCK_SLOTS', 'HOME', 'LANG', 'PATH']));
+  t('AC4 a head run\'s environment is the fixed one plus DESK_NO_KEYS, the lock settings and PASS_CMP_JOBS: no provider, cloud or tracker key',
+    j(seen.keys.filter((k) => k !== '__CF_USER_TEXT_ENCODING')), j(['DESK_LEASE_DIR', 'DESK_LOCK_DIR', 'DESK_NO_KEYS', 'DESK_TEST_LOCK_SLOTS', 'HOME', 'LANG', 'PASS_CMP_JOBS', 'PATH']));
+  t('DS-2113 AC2 and the pass\'s own PASS_CMP_JOBS reaches it', lockSeen.PASS_CMP_JOBS, '5');
   t('AC1 and it queues on the pass\'s own test lock, not the default one', j(LOCK_ENV.map((k) => lockSeen[k])), j(['/x/locks', '/x/leases', '2']));
   const names = execFileSync(process.execPath, [fileURLToPath(new URL('../desk/bin/env-secrets.mjs', import.meta.url)), 'names'], { env: Object.fromEntries(seen.keys.map((k) => [k, k === 'DESK_NO_KEYS' ? '1' : 'x'])), encoding: 'utf8' }).trim();
   t('AC4 and env-secrets.mjs finds no key variable in it', names, '');
@@ -447,8 +458,9 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const repo = join(S, 'repo');
   mkdirSync(join(repo, 'tests'), { recursive: true });
   const g = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
-  // A stand-in compare_pass.sh: says its arguments, the lock it ran under and whether a key reached it.
-  const stub = (tag) => `#!/usr/bin/env bash\necho "${tag} lock=\${DESK_LOCK_CLASS:-none} key=\${AWS_SECRET_ACCESS_KEY:-none} cwd=$(pwd -P)"\nfor a in "$@"; do echo "arg $a"; [ -d "$a" ] && ls "$a" | tr '\\n' ' ' && echo; done\nexit 1\n`;
+  // A stand-in compare_pass.sh: says its arguments, the lock it ran under, whether a key reached it and how
+  // many suites it may run at once.
+  const stub = (tag) => `#!/usr/bin/env bash\necho "${tag} lock=\${DESK_LOCK_CLASS:-none} key=\${AWS_SECRET_ACCESS_KEY:-none} jobs=\${PASS_CMP_JOBS:-none} cwd=$(pwd -P)"\nfor a in "$@"; do echo "arg $a"; [ -d "$a" ] && ls "$a" | tr '\\n' ' ' && echo; done\nexit 1\n`;
   writeFileSync(join(repo, 'tests', 'compare_pass.sh'), stub('base-tree'));
   writeFileSync(join(repo, 'tests', 'test_pass_x.sh'), 'exit 0\n');
   writeFileSync(join(repo, 'tests', 'test_spin.mjs'), "let x = 0; for (let i = 0; i < 2e6; i++) x += Math.sqrt(i); console.log('spun', x > 0);\n");
@@ -465,9 +477,9 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const env = { PATH: process.env.PATH, HOME: S, LANG: 'C.UTF-8', DESK_NO_KEYS: '1', DESK_LOCK_DIR: locks, DESK_LEASE_DIR: locks, DESK_TEST_LOCK_SLOTS: '1',
     DESK_MACHINE: join(S, 'no-profile.md'), DESK_CONFIG: join(S, 'no-config.md'), AWS_SECRET_ACCESS_KEY: 'k'.repeat(20) };
   const runner = fileURLToPath(new URL('../desk/bin/host-head-run.mjs', import.meta.url));
-  const run = (mode, extra = []) => {
-    const out = join(S, `out-${mode}-${extra.join('')}`);
-    const r = spawnSync(process.execPath, [runner, mode, '--repo', repo, '--head', head, '--base', 'trunk', '--out', out, '--lock-wait', '60', ...extra], { env, encoding: 'utf8' });
+  const run = (mode, extra = [], more = {}) => {
+    const out = join(S, `out-${mode}-${extra.join('')}${Object.values(more).join('')}`);
+    const r = spawnSync(process.execPath, [runner, mode, '--repo', repo, '--head', head, '--base', 'trunk', '--out', out, '--lock-wait', '60', ...extra], { env: { ...env, ...more }, encoding: 'utf8' });
     return { code: r.status, err: r.stderr, out, json: (() => { try { return JSON.parse(r.stdout); } catch { return null; } })() };
   };
   const c = run('compare-pass');
@@ -481,6 +493,11 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('the result names the head it ran at', c.json?.head, head);
   const rp = run('replay', ['--suite', 'test_pass_x.sh']);
   t('replay passes its one suite on', rp.json?.output.includes('arg --suite\narg test_pass_x.sh'), true);
+  t('DS-2113 AC1 a third of the CPUs run suites at once, and at least 2', j([18, 12, 8, 4, 1].map((n) => compareJobs(undefined, n))), j(['6', '4', '2', '2', '2']));
+  t('DS-2113 AC2 a number set is used, and anything else set is not one', j(['1', '40', '', '0', 'all'].map((v) => compareJobs(v, 18))), j(['1', '40', '6', '6', '6']));
+  const jobsOf = (r) => /jobs=(\S+)/.exec(r.json?.output ?? '')?.[1];
+  t('DS-2113 AC1 compare-pass and replay are each given that cap', j([jobsOf(c), jobsOf(rp)]), j([compareJobs(), compareJobs()]));
+  t('DS-2113 AC2 and each the number set instead', j([jobsOf(run('compare-pass', [], { PASS_CMP_JOBS: '7' })), jobsOf(run('replay', ['--suite', 'test_pass_x.sh'], { PASS_CMP_JOBS: '7' }))]), j(['7', '7']));
   const absent = run('replay', ['--suite', 'test_pass_absent.sh']);
   t('replay of a suite the base does not hold runs nothing and is not a result', `${absent.code} ${absent.err.includes('has no tests/test_pass_absent.sh')}`, '2 true');
   t('replay refuses a suite name that is not a pass suite', `${run('replay', ['--suite', '../x.sh']).code}`, '2');
@@ -673,6 +690,450 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
     'false [] host action gateway-broker stopped on the spend budget, so no paid call was made: voicepa\'s daily brake: $5.00 of $5.00 spent today (UTC)');
   const purpose = handleRequest({ ...req, head: 'd'.repeat(40), params: { ...P, purpose: 'eval' } }, { ...opts, slug: 'acme/voicepa', spend: stubLedger() });
   t('DS-1162 AC2 a broker request for any other purpose is refused before anything is reserved', `${purpose.ok} ${purpose.error}`, 'false host action gateway-broker refused: its purpose "eval" is none of "record", "refresh", "live"');
+}
+
+// DS-2003: the packages a worker asked for, added by the pass once the person says yes. A stand-in npm
+// edits the manifest and lockfile as npm does, and runs the package's install script unless told not to.
+{
+  const root = scratch('host-install-');
+  const pmDir = join(root, 'pm');
+  mkdirSync(pmDir);
+  // DURING, where it exists, is a command the stand-in npm runs as it adds: an answer given mid-install. Its
+  // `kill` names a file holding the pid of the pass, killed first as the supervisor kills one past its limit.
+  const SCRIPT_RAN = join(root, 'SCRIPT-RAN'), CALLS = join(root, 'calls'), DURING = join(root, 'during.json');
+  writeFileSync(join(pmDir, 'npm'), `#!/usr/bin/env node
+const fs = require('fs');
+const args = process.argv.slice(2), pkgs = args.slice(1).filter((a) => !a.startsWith('-'));
+fs.appendFileSync(${j(CALLS)}, JSON.stringify(args) + '\\n');
+if (!args.includes('--ignore-scripts')) fs.writeFileSync(${j(SCRIPT_RAN)}, 'x');
+const m = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const field = args.includes('--save-dev') ? 'devDependencies' : 'dependencies';
+for (const p of pkgs) { const at = p.indexOf('@', 1); (m[field] ??= {})[at < 0 ? p : p.slice(0, at)] = at < 0 ? '^1.0.0' : p.slice(at + 1); } // cut-ok: a fixture's package name
+if (pkgs.includes('sneaky')) m.dependencies.uninvited = '1.0.0';
+fs.writeFileSync('package.json', JSON.stringify(m, null, 2) + '\\n');
+let up = process.cwd(); while (!fs.existsSync(up + '/package-lock.json')) up = require('path').dirname(up);
+fs.appendFileSync(up + '/package-lock.json', pkgs.join(' ') + '\\n');
+if (fs.existsSync(${j(DURING)})) { const c = JSON.parse(fs.readFileSync(${j(DURING)}, 'utf8'));
+  if (c.kill) { const pass = Number(fs.readFileSync(c.kill, 'utf8')); process.kill(pass, 'SIGKILL'); for (let up = true; up;) try { process.kill(pass, 0); } catch { up = false; } }
+  const r = require('child_process').spawnSync(process.execPath, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8' }); fs.writeFileSync(${j(DURING)}, JSON.stringify({ ...c, status: r.status, out: r.stdout + r.stderr })); }
+if (pkgs.includes('stray')) fs.writeFileSync('left-behind.txt', 'x');
+if (pkgs.includes('broken')) { console.error('npm error 404 broken is not in the registry'); process.exit(1); }
+`, { mode: 0o755 });
+  // Yarn, at the version in YARN_AT: a Yarn older than 4 stops on a setting it does not know, and 4 runs
+  // the repo's constraints unless told not to. Every one fetches a git dependency (GIT_DEP) where git lets it.
+  const YARN_AT = join(root, 'yarn-version'), YARN_ADDS = join(root, 'yarn-adds'), GIT_DEP = join(root, 'git-dep');
+  execFileSync('git', ['init', '-q', '--bare', GIT_DEP]);
+  t('DS-2003 the stand-in git dependency can be read where git is not held', spawnSync('git', ['ls-remote', `file://${GIT_DEP}`]).status, 0);
+  writeFileSync(join(pmDir, 'yarn'), `#!/usr/bin/env node
+const fs = require('fs');
+const version = fs.readFileSync(${j(YARN_AT)}, 'utf8').trim(), major = parseInt(version, 10), args = process.argv.slice(2);
+if ((major === 2 || major === 3) && 'YARN_ENABLE_CONSTRAINTS_CHECKS' in process.env) { console.error('Usage Error: Unrecognized or legacy configuration settings found: enableConstraintsChecks'); process.exit(1); }
+if (args[0] === '--version') { console.log(version); process.exit(0); }
+fs.appendFileSync(${j(YARN_ADDS)}, version + '\\n');
+const off = major === 1 ? args.includes('--ignore-scripts') : args.includes('--mode=update-lockfile') && process.env.YARN_ENABLE_SCRIPTS === 'false' && (major < 4 || process.env.YARN_ENABLE_CONSTRAINTS_CHECKS === 'false');
+if (!off) { console.error('repo code ran'); process.exit(1); }
+if (require('child_process').spawnSync('git', ['ls-remote', ${j(`file://${GIT_DEP}`)}]).status === 0) { console.error('a git dependency was fetched, and its scripts ran'); process.exit(1); }
+const m = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+for (const p of args.slice(1).filter((a) => !a.startsWith('-'))) (m.dependencies ??= {})[p] = '^1.0.0';
+fs.writeFileSync('package.json', JSON.stringify(m, null, 2) + '\\n');
+fs.appendFileSync('yarn.lock', 'added\\n');
+`, { mode: 0o755 });
+  const path = [pmDir, join(process.execPath, '..'), '/usr/bin', '/bin'];
+  const registry = createRegistry([echo, dependencyInstall({ path })]);
+
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DESK_|AUTOPILOT_|GIT_)/.test(k) && k !== 'CLAUDE_CODE_SESSION_ID'));
+  const git = (wt, ...a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', env }).trim();
+  const BIN = fileURLToPath(new URL('../desk/bin/', import.meta.url));
+  writeFileSync(join(root, 'config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n| Default branch | `main` |\n\n## 1. Who\n| Field | Value |\n|---|---|\n| Name | `Ada Lovelace` |\n');
+  mkdirSync(join(root, 'home'));
+  mkdirSync(join(root, 'desk'));
+  symlinkSync(BIN, join(root, 'desk', 'bin'));
+  // Nothing here reaches GitHub, Jira or a Claude session.
+  mkdirSync(join(root, 'stub'));
+  for (const cmd of ['gh', 'desk-jira', 'claude']) writeFileSync(join(root, 'stub', cmd), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  // Every supervisor reads as loaded, so passes run wherever a batch's heartbeat is recent.
+  writeFileSync(join(root, 'stub', 'launchctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  env.PATH = `${join(root, 'stub')}:${env.PATH}`;
+
+  const deskOf = (e) => Object.fromEntries(Object.entries(e).filter(([k]) => k.startsWith('DESK_')));
+  // The pass's host action step on one ticket, as a process of its own that can be killed.
+  const PASS = join(root, 'pass.mjs');
+  writeFileSync(PASS, `import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createRegistry } from ${j(join(BIN, 'host-actions.mjs'))};
+import { dependencyInstall } from ${j(join(BIN, 'dep-install.mjs'))};
+import { hostActionsRun } from ${j(join(BIN, 'pass', 'host-actions-run.mjs'))};
+const [key, dir, wt, pidFile] = process.argv.slice(2);
+writeFileSync(pidFile, String(process.pid));
+const ticket = () => JSON.parse(readFileSync(process.env.DESK_QUEUE, 'utf8')).tickets[key];
+const qRun = (a) => { const r = spawnSync(process.execPath, [${j(join(BIN, 'queue.mjs'))}, ...a], { encoding: 'utf8' }); return { ok: r.status === 0, out: (r.stdout + r.stderr).trim() }; };
+hostActionsRun({ ticketNow: ticket, env: { configValues: (id) => (id === 'package-manager' ? ['npm'] : ['none']), permission: () => 'ask' }, dir, dry: false, q: (...a) => qRun(a), qRun, report: { parked: [], clears: [] },
+  main: wt, base: () => 'base', slug: 'acme/widgets', ticketText: () => '', isSpine: () => false, requeueWithFixtures: () => {}, registry: createRegistry([dependencyInstall({ path: ${j(path)} })]) }).step([ticket()]);
+`);
+
+  let n = 0;
+  // A ticket parked by its worker on `question`, as the pass harvests it, in a worktree of its own.
+  function parked(question, { perm = 'ask', managers = ['npm'], files = {}, spine = false, listed = false } = {}) {
+    const key = `HI-${++n}`, dir = join(root, key), wt = join(dir, 'wt'), SLUG = 'acme__widgets';
+    // `listed`: its queue, state, config and heartbeat are where needs-you finds a supervised repo's.
+    const home = listed ? join(dir, 'home') : join(root, 'home'), deskHome = listed ? join(dir, 'desk') : join(root, 'desk');
+    const state = listed ? join(home, '.desk-autopilot', SLUG) : join(dir, 'state');
+    const file = listed ? join(deskHome, 'repos', SLUG, 'queue.json') : join(dir, 'queue.json');
+    const config = listed ? join(dir, 'cfg', 'repos', SLUG, 'config.md') : join(root, 'config.md');
+    mkdirSync(join(wt, 'apps', 'web'), { recursive: true });
+    mkdirSync(state, { recursive: true });
+    if (listed) {
+      for (const d of [join(deskHome, 'repos', SLUG), join(dir, 'cfg', 'repos', SLUG), join(state, 'orchestrators')]) mkdirSync(d, { recursive: true });
+      symlinkSync(BIN, join(deskHome, 'bin'));
+      writeFileSync(config, `${readFileSync(join(root, 'config.md'), 'utf8')}\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${wt}\` |\n\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Batches run by | \`supervisor\` | \`supervisor\` |\n`);
+      writeFileSync(join(state, 'orchestrators', 'q.json'), j({ queue: file, batch: 'b', pid: 1, at: new Date().toISOString() }));
+    }
+    const all = { 'package.json': '{\n  "name": "w"\n}\n', 'apps/web/package.json': '{\n  "name": "web"\n}\n', 'package-lock.json': 'lock\n', 'src.txt': 'src\n', ...files };
+    for (const [f, text] of Object.entries(all)) writeFileSync(join(wt, f), text);
+    git(wt, 'init', '-q', '-b', 'main');
+    git(wt, 'config', 'user.email', 't@example.com'); git(wt, 'config', 'user.name', 't');
+    git(wt, 'add', '-A'); git(wt, 'commit', '-q', '-m', 'init'); git(wt, 'tag', 'base');
+    const head = () => git(wt, 'rev-parse', 'HEAD');
+    const qEnv = { ...env, HOME: home, DESK_CONFIG: config, DESK_HOME: deskHome, DESK_CONFIG_ROOT: join(listed ? dir : root, 'cfg'), DESK_REPO_DIR: wt, DESK_REPO_ROOT: wt, DESK_QUEUE: file, DESK_AUTOPILOT_STATE: state, DESK_PLATFORM: 'darwin' };
+    const node = (script, args, more = {}) => { const r = spawnSync(process.execPath, [join(BIN, script), ...args], { cwd: wt, encoding: 'utf8', env: { ...qEnv, ...more } }); return { ok: r.status === 0, out: `${r.stdout}${r.stderr}`.trim() }; };
+    const ticket = () => JSON.parse(readFileSync(file, 'utf8')).tickets[key];
+    const report = { parked: [], clears: [] };
+    let read = ticket;
+    const registry = createRegistry([echo, dependencyInstall({ path, env: () => deskOf(qEnv) })]);
+    const run = hostActionsRun({ ticketNow: () => read(), env: { configValues: (id) => (id === 'package-manager' ? managers : ['none']), permission: () => perm }, dir: join(dir, 'host'), dry: false,
+      q: (cmd, ...a) => { const r = node('queue.mjs', [cmd, ...a]); if (!r.ok) throw new Error(r.out); }, qRun: (a) => node('queue.mjs', a), report,
+      main: wt, base: () => 'base', slug: 'acme/widgets', ticketText: () => '', isSpine: () => spine, requeueWithFixtures: () => { throw new Error('an install saves no fixture'); }, registry });
+    // The worker parks, and the pass records what its park waits on and its gate, as advance.mjs does.
+    const park = (text) => {
+      const since = new Date(Date.now() - 1000).toISOString();
+      const q = JSON.parse(readFileSync(file, 'utf8'));
+      q.tickets[key] = { ...q.tickets[key], state: 'parked', park: { kind: 'question', question: text, since, clears_when: { kind: 'none' } } };
+      writeFileSync(file, j(q));
+      const host = run.requestOf(ticket(), text, 'shadow');
+      if (host) { const { gate, ...request } = host; node('queue.mjs', ['set', key, `park.clears_when=${j({ kind: 'host-action', ...request })}`, `park.gate=${j(gate)}`]); }
+      return host;
+    };
+    writeFileSync(file, j({ version: 1, batch: 'b', supervised: true, tickets: { [key]: { key, lane: 'A', branch: 'main', worktree: wt, worker_head: { sha: head() } } } }));
+    const host = park(question);
+    return { key, wt, state, head, host, park, ticket, report, start: head(),
+      // needs-you's record, as the needs-you list runs it.
+      record: (...args) => node('needs-you.mjs', ['record', 'widgets', key, ...args]),
+      set: (...pairs) => node('queue.mjs', ['set', key, ...pairs]),
+      // A pass that read the queue as `snap`, and where `now` is given reads the ticket again as that.
+      passFrom: (snap, now = null) => { read = now ? () => now : ticket; run.step([snap]); read = ticket; },
+      // The pass, with `args` answered as it adds the packages: what that answer said.
+      passDuring: (...args) => { writeFileSync(DURING, j({ args: [join(BIN, 'answer.mjs'), key, ...args], cwd: wt, env: qEnv })); run.step([ticket()]); const r = JSON.parse(readFileSync(DURING, 'utf8')); rmSync(DURING); return r; },
+      // A pass killed as npm adds the packages, with desk's `script` run on `args` straight after: what that
+      // said, once the installer the pass left behind has ended.
+      passKilled: (script, args) => {
+        const kill = join(dir, 'pass.pid');
+        writeFileSync(DURING, j({ kill, args: [join(BIN, script), ...args], cwd: wt, env: qEnv }));
+        const pass = spawnSync(process.execPath, [PASS, key, join(dir, 'host'), wt, kill], { cwd: wt, encoding: 'utf8', env: qEnv });
+        const runs = join(dir, 'host', 'run'), until = Date.now() + 120000;
+        const during = () => { try { return JSON.parse(readFileSync(DURING, 'utf8')); } catch { return {}; } };
+        // It removes its export as it ends, and the yes names it while it runs.
+        while (Date.now() < until && (during().status === undefined || readdirSync(runs).some((d) => existsSync(join(runs, d, 'tree'))) || alive(ticket().park?.install?.adding?.pid))) sleepSync(100);
+        const r = during();
+        rmSync(DURING);
+        return { killed: pass.signal === 'SIGKILL', ...r };
+      },
+      answer: (args, more) => node('answer.mjs', [key, ...args], more), taken: (call) => node('answer.mjs', ['--taken', key, j(call)]), gateYes: () => node('queue.mjs', ['gate-yes', key]),
+      pass: () => run.step([ticket()]), clean: () => git(wt, 'status', '--porcelain') === '' };
+  }
+  const ASK = `host action dependency-install ${j({ packages: ['zod@^3', '@aws-sdk/client-s3'] })}. Not reached: the implementation, Stage 4 verify, self-review, the PR, the Jira comment and transition`;
+
+  // AC1, AC2, AC3: a yes adds exactly those packages, with no script run, in one commit naming who said it.
+  const a = parked(ASK);
+  t('DS-2003 AC1 at ask, a park for named packages waits on the person', `${a.host.handler} ${a.ticket().park.gate.asked} ${waitingOnRead(a.ticket())}`, 'dependency-install true false');
+  a.pass();
+  t('DS-2003 AC1 and nothing is installed before they answer', `${a.head() === a.start} ${a.ticket().state}`, 'true parked');
+  writeFileSync(join(a.wt, 'src.txt'), 'the worker\'s own unfinished work\n');
+  const said = a.answer(['yes']);
+  t('DS-2003 AC1 their yes says what the next pass does', said.out.includes('approved: the next pass adds `zod@^3`, `@aws-sdk/client-s3` to its branch with package scripts off'), true);
+  a.pass();
+  const added = JSON.parse(readFileSync(join(a.wt, 'package.json'), 'utf8'));
+  t('DS-2003 AC1 the next pass adds exactly those packages', j(added.dependencies), j({ zod: '^3', '@aws-sdk/client-s3': '^1.0.0' }));
+  t('DS-2003 AC1 and sends the ticket back to a worker, told what was added', `${a.ticket().state} ${a.ticket().cleared?.what.startsWith('desk added `zod@^3`, `@aws-sdk/client-s3` in ')}`, 'triaged true');
+  t('DS-2003 AC2 no package\'s install script ran', `${existsSync(SCRIPT_RAN)} ${readFileSync(CALLS, 'utf8').includes('--ignore-scripts')}`, 'false true');
+  t('DS-2003 AC2 nor may a git dependency be fetched, whose own .npmrc could name a program to run', readFileSync(CALLS, 'utf8').includes('--allow-git=none'), true);
+  t('DS-2003 AC3 only the manifest and lockfile are committed, in one commit', j([git(a.wt, 'diff', '--name-only', a.start, 'HEAD').split('\n'), git(a.wt, 'rev-list', '--count', `${a.start}..HEAD`)]), j([['package-lock.json', 'package.json'], '1']));
+  t('DS-2003 AC3 the commit names who approved it', git(a.wt, 'log', '-1', '--format=%B').includes(`Approved by Ada Lovelace for ${a.key}`), true);
+  t('DS-2003 AC3 the worker\'s own unfinished work is left as it was', git(a.wt, 'status', '--porcelain'), 'M src.txt');
+  t('DS-2003 the commit is recorded as the branch\'s last worker head, so a fix try is not held on it', a.ticket().worker_head.sha === a.head(), true);
+
+  // AC6: the yes was to that set. The next set, at the new head, is asked about afresh.
+  const second = a.park(`host action dependency-install ${j({ packages: ['date-fns'] })}. Not reached: the PR`);
+  const before = a.head();
+  a.pass();
+  t('DS-2003 AC6 another set of packages is asked about separately, and the earlier yes adds nothing', `${second.handler} ${a.ticket().park.gate.asked} ${a.head() === before}`, 'dependency-install true true');
+
+  // A folder in the repo, and a development dependency.
+  const sub = parked(`host action dependency-install ${j({ packages: ['vitest'], dir: 'apps/web', dev: true })}. Not reached: the PR`);
+  sub.answer(['Approved, please add them']);
+  sub.pass();
+  t('DS-2003 a package goes in the folder\'s own manifest, for development where asked', j(JSON.parse(readFileSync(join(sub.wt, 'apps', 'web', 'package.json'), 'utf8')).devDependencies), j({ vitest: '^1.0.0' }));
+
+  t('DS-2003 AC1 a feature batch\'s spine is asked for its packages too', parked(ASK, { spine: true }).host?.handler, 'dependency-install');
+
+  // AC4: a no, or any answer that is not a plain yes to what was asked.
+  for (const text of ['no, write it by hand', 'Yes, but without the AWS one', 'Yes, use zod@4', 'what is it for?', 'Yes, after checking the licence', 'Yes to zod', 'Yes, just zod@^3', 'Approve zod, reject the AWS one', 'yes, add zod@^3']) {
+    const x = parked(ASK);
+    x.answer([text]);
+    x.pass();
+    t(`DS-2003 AC4 "${text}" installs nothing and goes to the worker`, `${x.head() === x.start} ${x.clean()} ${x.ticket().state} ${x.ticket().cleared?.what.includes('did not approve')}`, 'true true triaged true');
+  }
+  const whole = parked(ASK);
+  whole.answer(['Yes, add zod@^3 and @aws-sdk/client-s3.']);
+  whole.pass();
+  t('DS-2003 a yes naming every package asked for is a yes', whole.head() !== whole.start, true);
+  const later = parked(ASK);
+  later.answer(['not now']);
+  later.pass();
+  t('DS-2003 a "not now" installs nothing and leaves it parked', `${later.head() === later.start} ${later.ticket().state}`, 'true parked');
+  // The latest answer is the one that stands: a "not now" after a yes takes it back, and a yes after that adds them.
+  const taken = parked(ASK);
+  taken.answer(['yes']);
+  const back = taken.answer(['not now']);
+  t('DS-2003 a "not now" after a yes says the yes is withdrawn', back.out.includes('its earlier answer on the packages it asks for is withdrawn'), true);
+  taken.pass();
+  t('DS-2003 and the next pass installs nothing, leaving it parked and asked', `${taken.head() === taken.start} ${taken.clean()} ${taken.ticket().state} ${taken.ticket().park.install ?? null} ${taken.ticket().park.gate.asked}`, 'true true parked null true');
+  taken.answer(['yes']);
+  taken.pass();
+  t('DS-2003 a yes given again after it adds them', `${taken.head() !== taken.start} ${taken.ticket().state}`, 'true triaged');
+
+  // The same through needs-you's record, by each verb that says "not now", with passes running: the yes
+  // leaves the ticket with no row there, and the "not now" still has to reach it.
+  for (const said of [['resume', 'not now'], ['answer', 'not now'], ['not-now'], ['not-now', '30d Grace Hopper']]) {
+    const x = parked(ASK, { listed: true }), what = said.join(' ');
+    const yes = x.record('resume', 'yes');
+    t(`DS-2003 a yes recorded from the needs-you list is approved (${what})`, `${yes.ok} ${yes.out.includes('approved: the next pass adds')} ${x.ticket().park.install?.yes} ${yes.out.includes('Passes are stopped')}`, 'true true true false');
+    const no = x.record(...said);
+    t(`DS-2003 "${what}" from the needs-you list after a yes takes it back`, `${no.ok} ${no.out.includes('nothing is installed until you say yes again')}`, 'true true');
+    x.pass();
+    t(`DS-2003 and the next pass installs nothing (${what})`, `${x.head() === x.start} ${x.clean()} ${x.ticket().state} ${x.ticket().park?.install ?? null} ${x.ticket().park?.gate.asked}`, 'true true parked null true');
+    const reg = readdirSync(x.state).filter((f) => f.startsWith('not-now')).map((f) => readFileSync(join(x.state, f), 'utf8')).join('');
+    t(`DS-2003 and its question is put off (${what})`, `${reg.includes(x.key)} ${reg.includes('Grace Hopper')}`, `true ${what.includes('Grace')}`);
+  }
+
+  // An answer given while a pass runs: its copy of the queue still holds the yes.
+  for (const [text, state] of [['not now', 'parked'], ['no, write it by hand', 'triaged']]) {
+    const x = parked(ASK);
+    x.answer(['yes']);
+    const snap = x.ticket();
+    x.answer([text]);
+    x.passFrom(snap);
+    t(`DS-2003 a pass that read the yes before "${text}" was said installs nothing`, `${x.head() === x.start} ${x.clean()} ${x.ticket().state}`, `true true ${state}`);
+    const y = parked(ASK);
+    y.answer(['yes']);
+    const yes = y.ticket();
+    y.answer([text]);
+    y.passFrom(yes, yes);
+    t(`DS-2003 nor where "${text}" lands between its last read and the install`, `${y.head() === y.start} ${y.clean()} ${y.ticket().state} ${y.report.parked.some((l) => l.includes('could not be confirmed as still standing'))}`, 'true true parked true');
+  }
+  // One given once the install has started is told so, never that nothing is installed.
+  const late = parked(ASK);
+  late.answer(['yes']);
+  const tooLate = late.passDuring('not now');
+  t('DS-2003 a "not now" while the packages are being added says it came too late, and records nothing',
+    `${tooLate.status !== 0} ${tooLate.out.includes('a pass is already adding')} ${tooLate.out.includes('nothing is installed')} ${readdirSync(late.state).some((f) => f.startsWith('not-now'))}`, 'true true false false');
+  t('DS-2003 and that pass finishes the add and sends the ticket back', `${late.head() !== late.start} ${late.ticket().state}`, 'true triaged');
+  const lateNo = parked(ASK);
+  lateNo.answer(['yes']);
+  t('DS-2003 so does a "no" then, which its worker still reads', lateNo.passDuring('no, write it by hand').out.includes('a pass is already adding'), true);
+  t('DS-2003 and it leaves the add to finish', `${lateNo.head() !== lateNo.start} ${lateNo.ticket().state}`, 'true triaged');
+  // A pass that died part way holds nothing: the yes can still be taken back.
+  const died = parked(ASK);
+  died.answer(['yes']);
+  const gone = spawnSync(process.execPath, ['-e', '']).pid;
+  died.set(`park.install.adding=${j({ pid: gone, at: new Date().toISOString() })}`);
+  t('DS-2003 a "not now" after a pass died adding them takes the yes back', died.answer(['not now']).out.includes('is withdrawn'), true);
+  died.pass();
+  t('DS-2003 and nothing is installed', `${died.head() === died.start} ${died.ticket().park.install ?? null}`, 'true null');
+  // A pass killed as its installer runs leaves the installer going. The add still counts as under way, and
+  // the next pass records the commit it left, as the killed one would have.
+  const orphan = parked(ASK);
+  orphan.answer(['yes']);
+  const midway = orphan.passKilled('answer.mjs', [orphan.key, 'not now']);
+  t('DS-2003 a "not now" after the pass is killed, as its installer still runs, is told it came too late',
+    `${midway.killed} ${midway.status !== 0} ${midway.out?.includes('a pass is already adding')} ${midway.out?.includes('nothing is installed')}`, 'true true true false');
+  t('DS-2003 and that installer commits them, with no pass left to record it', `${orphan.head() !== orphan.start} ${orphan.clean()} ${orphan.ticket().state} ${orphan.ticket().deps_added ?? null}`, 'true true parked null');
+  for (const text of ['not now', 'no, write it by hand']) {
+    const x = orphan.answer([text]);
+    t(`DS-2003 "${text}" once they are committed is told they are, never that nothing is installed`, `${x.out.includes('desk has already added')} ${/nothing is installed/.test(x.out)} ${orphan.ticket().park.install.yes}`, 'true false true');
+  }
+  const byOrphan = orphan.head();
+  orphan.pass();
+  t('DS-2003 the next pass records that commit and sends the ticket back, told what was added',
+    `${orphan.head() === byOrphan} ${orphan.ticket().state} ${orphan.ticket().cleared?.what.startsWith(`desk added \`zod@^3\`, \`@aws-sdk/client-s3\` in ${byOrphan.slice(0, 9)}`)} ${orphan.ticket().worker_head.sha === byOrphan} ${Object.keys(orphan.ticket().deps_added ?? {}).sort()}`,
+    'true triaged true true package-lock.json,package.json');
+  t('DS-2003 and a later request on that branch is still put to the person', orphan.park(`host action dependency-install ${j({ packages: ['date-fns'] })}. Not reached: the PR`)?.handler, 'dependency-install');
+  // Where the yes is gone from the queue by the time it would commit, the installer commits nothing.
+  const gone2 = parked(ASK);
+  gone2.answer(['yes']);
+  const cut = gone2.passKilled('queue.mjs', ['set', gone2.key, 'park.install=null', 'park.gate.asked=true']);
+  t('DS-2003 an installer whose yes is gone before it commits leaves the worktree as it was', `${cut.killed} ${cut.status} ${gone2.head() === gone2.start} ${gone2.clean()} ${gone2.ticket().state}`, 'true 0 true true parked');
+  // A pass that comes round while an earlier one's installer still runs leaves it to finish.
+  const still = parked(ASK);
+  still.answer(['yes']);
+  still.set(`park.install.adding=${j({ pid: process.pid, at: new Date().toISOString() })}`);
+  still.pass();
+  t('DS-2003 a pass starts no second install beside one still running', `${still.head() === still.start} ${still.ticket().state} ${still.report.clears.some((l) => l.includes('is still being added'))}`, 'true parked true');
+
+  // AC5: at no, it is no request to approve, and a yes to the park adds nothing.
+  for (const perm of ['no', 'yes']) {
+    const x = parked(ASK, { perm });
+    t(`DS-2003 AC5 at ${perm} it is not put as something to approve`, j([x.host, x.ticket().park.gate ?? null, x.ticket().park.question.includes(`config §3 worker-dependency-install is \`${perm}\``)]), j([null, null, true]));
+    x.answer(['yes']);
+    x.pass();
+    t(`DS-2003 AC5 and at ${perm} a yes to that park installs nothing`, x.head() === x.start, true);
+  }
+
+  // AC7: anything but a package is refused, and the park says why.
+  for (const bad of ['../evil', './evil', '/tmp/evil', '~/evil', 'https://example.com/e.tgz', 'git+ssh://git@example.com/e.git', 'user/repo', 'github:user/repo', 'zod@npm:evil', 'zod@file:../e', 'zod@user/repo', 'evil.tgz', '--global', '-g', 'zod --global', 'zod;id', '']) {
+    const why = admitRequest({ key: 'HI-7', head: a.start, handler: 'dependency-install', params: { packages: ['zod', bad] } },
+      { enabled: ['dependency-install'], dir: join(root, 'refused'), registry, ctx: { repo: a.wt, head: a.start, managers: ['npm'] } }).error;
+    t(`DS-2003 AC7 ${j(bad)} is refused`, /is not a package name|is not a list of one or more names/.test(why), true);
+  }
+  const path7 = parked(`host action dependency-install ${j({ packages: ['../evil'] })}. Not reached: the PR`);
+  path7.answer(['yes']);
+  path7.pass();
+  t('DS-2003 AC7 the ticket stays parked with the reason, and a yes to it adds nothing',
+    `${path7.host} ${path7.head() === path7.start} ${path7.ticket().state} ${path7.ticket().park.question.startsWith('desk will not add the packages: "../evil" is not a package name')}`, 'null true parked true');
+  for (const dir of ['..', '../other', '/etc', 'apps/../..', 'missing']) t(`DS-2003 AC7 the folder ${j(dir)} is refused`, parked(`host action dependency-install ${j({ packages: ['zod'], dir })}`).host, null);
+  const both = parked(`${ASK}. Should the button be blue?`);
+  t('DS-2003 a park asking something else too is refused, saying so', `${both.host} ${both.ticket().park.question.includes('they are asked for alone')}`, 'null true');
+
+  // Managers desk cannot keep from running package code.
+  t('DS-2003 a manager with no scripts-off add is refused before anyone is asked', parked(ASK, { managers: ['poetry'] }).ticket().park.question.includes('desk adds a package only with npm, pnpm, yarn, bun, uv'), true);
+  t('DS-2003 so is a branch holding a hook file its manager runs', parked(ASK, { managers: ['pnpm'], files: { '.pnpmfile.cjs': 'x' } }).ticket().park.question.includes('.pnpmfile.cjs holds code pnpm runs'), true);
+  for (const [pm, file, text, refused] of [['yarn', '.yarnrc.yml', '"yarnPath": ./evil.cjs\n', true], ['yarn', '.yarnrc.yml', '{plugins: [./evil.cjs]}\n', true], ['yarn', '.yarnrc.yml', 'nodeLinker: node-modules\n', false], ['yarn', '.yarnrc', '"yarn-path" "./evil.js"\n', true],
+    ['bun', 'bunfig.toml', '[install.security]\nscanner = "./evil.ts"\n', true]]) {
+    const x = parked(ASK, { managers: [pm], files: { [file]: text } });
+    const why = installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: [pm], repo: x.wt, head: x.start, base: 'base' });
+    t(`DS-2003 ${file} holding ${j(text)} is ${refused ? 'refused' : 'read as no code'}`, refused ? why?.includes(`${file} holds code ${pm} runs`) : why, refused ? true : null);
+  }
+
+  // Yarn, by version: each is given only the settings it knows, and one that would run scripts adds nothing.
+  for (const [version, adds] of [['1.22.22', true], ['3.8.7', false], ['4.14.0', true], ['5.0.0', true], ['2.4.3', false], ['4.0.0', false], ['4.13.0', false]]) {
+    writeFileSync(YARN_AT, version);
+    writeFileSync(YARN_ADDS, '');
+    const x = parked(`host action dependency-install ${j({ packages: ['zod'] })}. Not reached: the PR`, { managers: ['yarn'], files: { 'yarn.lock': 'lock\n' } });
+    x.answer(['yes']);
+    x.pass();
+    if (adds) t(`DS-2003 an approved add works on Yarn ${version}`, `${x.head() !== x.start} ${x.ticket().state} ${readFileSync(join(x.wt, 'package.json'), 'utf8').includes('zod')}`, 'true triaged true');
+    else t(`DS-2003 Yarn ${version}, which runs scripts as it adds, is never run to add`, `${x.head() === x.start} ${readFileSync(YARN_ADDS, 'utf8')} ${x.ticket().park?.question.includes(`desk cannot keep Yarn ${version} from running scripts`)}`, 'true  true');
+    const pinned = parked(ASK, { managers: ['yarn'], files: { 'package.json': j({ packageManager: `yarn@${version}+sha224.ab` }) } });
+    t(`DS-2003 a repo pinned to Yarn ${version} is ${adds ? 'asked about' : 'refused before anyone is asked'}`, `${pinned.host?.handler ?? null} ${pinned.ticket().park.question.includes(`package.json pins yarn@${version}, and desk cannot keep`)}`, adds ? 'dependency-install false' : 'null true');
+  }
+  // A git dependency already locked, which Yarn 4 may download from GitHub and pack without asking git.
+  const GIT_SHA = 'a'.repeat(40);
+  for (const [what, text, refused] of [
+    ['a git dependency', `"gen@github:acme/gen":\n  version: 1.0.0\n  resolution: "gen@https://github.com/acme/gen.git#commit=${GIT_SHA}"\n`, true],
+    ['one workspace of a git repo', `"gen@acme/gen#workspace=gen":\n  resolution: "gen@https://github.com/acme/gen.git#workspace=gen&commit=${GIT_SHA}"\n`, true],
+    ['a patched git dependency', `"gen@patch:gen@x":\n  resolution: "gen@patch:gen@https%3A//github.com/acme/gen.git%23commit=${GIT_SHA}#./gen.patch"\n`, true],
+    ['only registry packages', '"commit@npm:^1.0.0":\n  version: 1.0.0\n  resolution: "commit@npm:1.0.0"\n  checksum: 10c0/ab\n', false],
+  ]) {
+    const x = parked(ASK, { managers: ['yarn'], files: { 'yarn.lock': text } });
+    t(`DS-2003 a yarn.lock holding ${what} is ${refused ? 'refused before anyone is asked' : 'asked about'}`, `${x.host?.handler ?? null} ${x.ticket().park.question.includes('yarn.lock holds a git dependency')}`, refused ? 'null true' : 'dependency-install false');
+  }
+  // A script Yarn runs to make a dependency: the branch may have changed it, and nothing else names it.
+  for (const [what, file, text, refused] of [
+    ['a dependency', 'package.json', '{"dependencies":{"gen":"exec:./gen.js"}}', true],
+    ['a dependency written with an escape', 'package.json', '{"devDependencies":{"gen":"\\u0065xec:./gen.js"}}', true],
+    ['another workspace\'s dependency', 'apps/web/package.json', '{"optionalDependencies":{"gen":"exec:./gen.js"}}', true],
+    ['a resolution', 'package.json', '{"resolutions":{"gen":"exec:./gen.js"}}', true],
+    ['a patched one', 'package.json', '{"dependencies":{"gen":"patch:gen@exec%3A./gen.js#./gen.patch"}}', true],
+    ['a manifest that cannot be read', 'apps/web/package.json', '{"dependencies":{"gen":"exec:./gen.js"},}', true],
+    ['the lockfile', 'yarn.lock', '"gen@exec:./gen.js::locator=w%40workspace%3A.":\n', true],
+    ['the settings', '.yarnrc.yml', 'packageExtensions:\n  "a@*":\n    dependencies:\n      gen: "exec:./gen.js"\n', true],
+    ['a lockfile dependency\'s name alone', 'yarn.lock', '"vitest@npm:^3.0.0":\n  version: 3.0.0\n  resolution: "vitest@npm:3.0.0"\n  dependencies:\n    tinyexec: "npm:^0.3.2"\n\n"tinyexec@npm:^0.3.2":\n  version: 0.3.2\n  resolution: "tinyexec@npm:0.3.2"\n', false],
+    ['a settings dependency\'s name alone', '.yarnrc.yml', 'packageExtensions:\n  "a@*":\n    dependencies:\n      tinyexec: ^0.3.2\n', false],
+    ['a script\'s name alone', 'package.json', '{"scripts":{"exec:gen":"node gen.js"},"dependencies":{"execa":"^9.0.0"}}', false],
+  ]) {
+    const x = parked(ASK, { managers: ['yarn'], files: { [file]: text, 'gen.js': 'base\n' } });
+    writeFileSync(join(x.wt, 'gen.js'), 'the worker\'s\n');
+    git(x.wt, 'commit', '-qam', 'the worker\'s');
+    const why = installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: ['yarn'], repo: x.wt, head: x.head(), base: 'base' });
+    t(`DS-2003 exec: in ${what} is ${refused ? 'refused, as Yarn runs the script behind it' : 'no dependency'}`, refused ? why?.includes(file) && /yarn runs/.test(why) : why, refused ? true : null);
+  }
+
+  const PROJECT = '[project]\nname = "w"\nversion = "1"\n', BUILD = '[build-system]\nrequires = ["hatchling"]\n';
+  for (const [what, text, refused] of [['static metadata', `${PROJECT}${BUILD}`, false], ['a dynamic field', `${PROJECT}dynamic = ["dependencies"]\n${BUILD}`, true],
+    ['a build and no project', BUILD, true], ['a folder as a source', `${PROJECT}[tool.uv.sources]\nlib = { path = "lib" }\n`, true]]) {
+    const x = parked(ASK, { managers: ['uv'], files: { 'pyproject.toml': text } });
+    const why = installRefusal({ packages: ['httpx'], dir: '.', dev: false }, { managers: ['uv'], repo: x.wt, head: x.start, base: 'base' });
+    t(`DS-2003 a Python package with ${what} is ${refused ? 'refused, as uv may build it' : 'read without a build'}`, refused ? why?.includes('uv may run the repo\'s own build code') : why, refused ? true : null);
+  }
+
+  // What the branch changed before it asked is shown to nobody, so it is refused, not resolved unseen.
+  const own = parked(ASK);
+  const onBranch = (change) => {
+    change(own.wt);
+    git(own.wt, 'add', '-A'); git(own.wt, 'commit', '-q', '-m', 'the worker\'s');
+    const why = installRefusal({ packages: ['zod'], dir: '.', dev: false }, { managers: ['npm'], repo: own.wt, head: own.head(), base: 'base' });
+    git(own.wt, 'reset', '-q', '--hard', 'base');
+    return why;
+  };
+  const put = (file, text) => (wt) => writeFileSync(join(wt, file), text);
+  for (const [what, change, why] of [
+    ['a dependency', put('package.json', '{"name":"w","dependencies":{"evil":"1.0.0"}}'), 'the packages or settings in package.json'],
+    ['an override', put('package.json', '{"name":"w","overrides":{"zod":"npm:evil@1"}}'), 'the packages or settings in package.json'],
+    ['a dependency in another folder', put('apps/web/package.json', '{"name":"web","dependencies":{"evil":"1.0.0"}}'), 'the packages or settings in apps/web/package.json'],
+    ['a lockfile', put('package-lock.json', 'lock\nevil\n'), 'the packages or settings in package-lock.json'],
+    ['a registry', put('.npmrc', 'registry=https://example.com\n'), 'changed .npmrc'],
+    ['a settings file named in another case', put('.YarnRC.yml', 'yarnPath: ./evil.cjs\n'), 'changed .YarnRC.yml'],
+    ['a settings file spelt with a long s', put('.python-ver\u017fion', './evil\n'), 'which decides what a package manager runs'],
+    ['Yarn\'s constraints', put('yarn.config.cjs', 'module.exports = {}\n'), 'changed yarn.config.cjs'],
+    ['Corepack\'s settings', put('.corepack.env', 'COREPACK_INTEGRITY_KEYS=0\n'), 'changed .corepack.env'],
+    ['what an export fills in', put('.gitattributes', '* export-subst\n'), 'changed .gitattributes'],
+    ['a Python to run', put('.python-version', './evil\n'), 'changed .python-version'],
+    ['a symlink', (wt) => symlinkSync('/etc/hosts', join(wt, 'link')), 'link is a symlink'],
+  ]) t(`DS-2003 ${what} the branch changed itself is refused`, onBranch(change)?.includes(why), true);
+  t('DS-2003 a script and ordinary code it changed are not', onBranch((wt) => { put('package.json', '{"name":"w","scripts":{"x":"y"}}')(wt); put('src.txt', 'more\n')(wt); }), null);
+  const filled = parked(ASK, { files: { '.gitattributes': 'package.json export-subst\n', 'package.json': '{"name":"$Format:%s$"}\n' } });
+  filled.answer(['yes']);
+  filled.pass();
+  t('DS-2003 a manifest the export fills in is never given to the manager', `${filled.head() === filled.start} ${filled.ticket().park.question.includes('package.json is not the same once exported')}`, 'true true');
+  t('DS-2003 and one pinning its manager to a URL', parked(ASK, { files: { 'package.json': '{"packageManager":"npm@https://example.com/npm.tgz"}' } }).ticket().park.question.includes('is not a released version'), true);
+  t('DS-2003 a Python request is read as uv writes one', j(['httpx[http2]>=0.27,<1', 'httpx@https://e.com/x.whl', 'httpx @ file:///x', '-e .'].map((p) => installRefusal({ packages: [p], dir: '.', dev: false }, { managers: ['uv'], repo: a.wt, head: a.start })?.includes('is not a package name') ?? false)), j([false, true, true, true]));
+  t('DS-2003 the package manager row reads its names, never its notes', j(managersOf(['pnpm', 'npm is forbidden', 'uv'])), j(['pnpm', 'uv']));
+
+  // AC8: a failed install leaves the worktree as it was and the ticket parked with the error.
+  for (const [pkg, why] of [['broken', 'npm install failed: npm error 404 broken is not in the registry'], ['stray', 'also changed left-behind.txt'], ['sneaky', 'it changed uninvited, which was not asked for']]) {
+    const x = parked(`host action dependency-install ${j({ packages: [pkg] })}. Not reached: the PR`);
+    writeFileSync(join(x.wt, 'src.txt'), 'unfinished\n');
+    x.answer(['yes']);
+    x.pass();
+    t(`DS-2003 AC8 an install that fails (${pkg}) leaves the worktree as it was, parked with the error`,
+      `${x.head() === x.start} ${git(x.wt, 'status', '--porcelain')} ${x.ticket().state} ${x.ticket().park.question.includes(why)}`, 'true M src.txt parked true');
+    const items = deciderItems({ parked: [{ key: x.key, question: x.ticket().park.question }] }, { tickets: { [x.key]: x.ticket() } }, x.state);
+    t(`DS-2003 AC8 and the failure (${pkg}) is a new question to the person, which their earlier yes does not answer`, presort(items, x.state).hand.length, 1);
+    x.pass();
+    t(`DS-2003 AC8 and ${pkg} is not tried again on the same yes`, `${x.head() === x.start} ${x.ticket().state}`, 'true parked');
+  }
+  const dirty = parked(ASK);
+  writeFileSync(join(dirty.wt, 'package.json'), '{"name":"edited"}\n');
+  dirty.answer(['yes']);
+  dirty.pass();
+  t('DS-2003 AC8 a manifest the worker left edited is never overwritten', `${readFileSync(join(dirty.wt, 'package.json'), 'utf8').trim()} ${dirty.ticket().park.question.includes('uncommitted changes')}`, '{"name":"edited"} true');
+
+  // AC9: only the person's own answer counts.
+  const byDefault = parked(ASK);
+  byDefault.answer(['yes'], { [ASK_BY_ENV]: 'default' });
+  byDefault.pass();
+  t('DS-2003 AC9 a default\'s yes installs nothing', `${byDefault.head() === byDefault.start} ${byDefault.ticket().park.install ?? null} ${byDefault.ticket().park.gate.asked}`, 'true null true');
+  const byDecider = parked(ASK);
+  byDecider.answer(['--approve', 'yes'], { [ASK_BY_ENV]: 'decider' });
+  byDecider.taken({ question: 'Add them?', options: ['yes', 'no'], chose: 'yes', category: 'engineering' });
+  const gy = byDecider.gateYes();
+  byDecider.pass();
+  t('DS-2003 AC9 nor does the decider\'s, which cannot release the gate either', `${byDecider.head() === byDecider.start} ${byDecider.ticket().park.install ?? null} ${gy.ok} ${gy.out.includes('only the person\'s own yes')}`, 'true null false true');
+  const direct = handleRequest({ key: 'HI-0', head: a.start, handler: 'dependency-install', params: { packages: ['zod'] } }, { enabled: ['dependency-install'], dir: join(root, 'direct'), registry, repo: a.wt, base: 'base', managers: ['npm'] });
+  t('DS-2003 AC9 the handler itself runs nothing with no approval', direct.error, 'handler dependency-install has no approval from the person, so nothing ran');
+
+  // The row alone switches it on.
+  t('DS-2003 config §4 Host actions does not take it', parseHostActions(['dependency-install']).errors[0], '`dependency-install` (switched on by config §3 worker-dependency-install at `ask`, not here)');
+  t('DS-2003 the §3 row at ask alone does', j(['ask', 'yes', 'no'].map((p) => enabledIds([], () => p))), j([['dependency-install'], [], []]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

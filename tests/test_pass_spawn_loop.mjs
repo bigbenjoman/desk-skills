@@ -20,7 +20,7 @@ const SET_UP = { wt: '/wt/A', kept: false, renamed: '', ok: true, exitOk: true, 
 // What each read answers when a case gives nothing: the ticket spawns as nothing holds it.
 const READS = {
   'file-budget': false, 'fix-try-stale': false, shipped: null, fresh: true, placement: null, 'rows-needed': null, busy: null, 'lock-queue': false,
-  'pilot-gate': { admitted: false, refusal: { type: 'approval_missing', why: 'there is no approval' } }, 'claim-upload': { ok: true, up: null }, 'read-repos': [], login: PICK, setup: SET_UP, 'cloud-archive-wait': 'its session is recorded abandoned', 'archive-watch': { ok: true },
+  'router-trial': null, 'claim-upload': { ok: true, up: null }, 'read-repos': [], login: PICK, setup: SET_UP, 'cloud-archive-wait': 'its session is recorded abandoned', 'archive-watch': { ok: true },
 };
 const WRITES = ['set', 'report', 'busy-held', 'lock-queue-held', 'place', 'take-slot', 'take-cloud-slot', 'remote-hung', 'db-down', 'skip', 'record-done', 'park', 'park-ask', 'hand-away', 'start'];
 const handlersFor = (answers = {}, extra = {}) => Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -199,17 +199,30 @@ const { threw, calls } = withNoIo(() => {
     t('a Claude worker\'s resume still starts', claude.verdict.how, 'resume');
   }
 
-  // A ticket on the model pilot is parked with the gate's answer, whatever that is and however it would start.
+  // A repair the router trial's plan names is asked about as its turn comes, and its start carries the answer.
   {
-    const asked = { pilot: { activity: 'build' } };
-    const ways = [{}, { resume: true }, { handoff: true }, { cloudFix: 'send' }, { cloudFix: 'new' }].map((more) => step(snap(ticket('A', asked), more)));
-    t('DS-1898 AC1 with no approval nothing starts, on the pilot or the ordinary route', j(ways.map((r) => types(r.actions))), j(ways.map(() => ['pilot-gate', 'park-ask'])));
-    t('DS-1898 AC1 and the park says why and how to work it as usual', ways[0].verdict.line,
-      'the model pilot started nothing and spent nothing: there is no approval (approval_missing). To work it as usual: queue.mjs set A pilot=null, then queue.mjs requeue A');
-    const yes = step(snap(ticket('A', asked)), { 'pilot-gate': { admitted: true, route: 'claude/claude-sonnet-5-6@claude-code:high' } });
-    t('DS-1898 AC2 one the gate would admit is not started either', j([types(yes.actions), /would admit claude\/claude-sonnet-5-6@claude-code:high/.test(yes.verdict.line)]), j([['pilot-gate', 'park-ask'], true]));
-    t('DS-1898 a gate that gives no answer holds it too', j(types(step(snap(ticket('A', asked)), { 'pilot-gate': undefined }).actions)), j(['pilot-gate', 'park-ask']));
-    t('DS-1898 with pilot cleared it starts as any ticket does, the gate not asked', j([step(snap(ticket('A', { pilot: null }))).verdict.how, types(step(snap(ticket('A', { pilot: null }))).actions).includes('pilot-gate')]), j(['local', false]));
+    const asked = (more, answer) => step(snap(ticket('A', { cloud_ok: true, location: 'cloud' }), { trial: true, ...more }), { 'router-trial': answer });
+    const on = asked({}, { arm: 'pilot' });
+    t('DS-2083 AC1 one the gate admits starts on this computer, with a cloud session free', j([on.verdict.how, on.verdict.trial, types(on.actions).includes('take-cloud-slot')]), j(['local', { arm: 'pilot' }, false]));
+    const off = asked({}, { arm: null, why: 'there is no approval' });
+    t('DS-2083 AC3 one it refuses starts where it would have', off.verdict.how, 'cloud');
+    const local = step(snap(ticket('A'), { trial: true }), { 'router-trial': { arm: null, why: 'there is no approval' } });
+    t('DS-2083 AC3 and a local one carries why, never parked', j([local.verdict.how, local.verdict.trial.why]), j(['local', 'there is no approval']));
+    t('DS-2083 AC4 one the plan does not name is not asked about', j([types(step(snap(ticket('A'))).actions).includes('router-trial'), 'trial' in step(snap(ticket('A'))).verdict]), j([false, false]));
+    const never = [{ resume: true }, { handoff: true }, { cloudFix: 'new' }].map((more) => types(asked(more, { arm: 'pilot' }).actions).includes('router-trial'));
+    t('DS-2083 nor is a resume, a handoff or a try on a cloud PR', j(never), j([false, false, false]));
+
+    // One live routing covers, a try on a cloud PR included: one route is chosen before its login is.
+    const OFFER = { arm: 'live', model: 'm', route: 'r' };
+    const of = (r, type) => r.actions.find((a) => a.type === type);
+    const live = asked({ trial: 'live', cloudFix: 'new', routesHeld: true }, OFFER);
+    t('DS-1909 AC2 a repair live routing chose a route for starts here, on the repo\'s own login', j([live.verdict.how, live.verdict.trial, of(live, 'login').live]), j(['local', OFFER, true]));
+    t('DS-1909 AC6 a hold of its route is asked about the model it chose', of(live, 'route-held').model, 'm');
+    const held = asked({ trial: 'live' }, { arm: 'live', hold: 'its route is held: none left' });
+    t('DS-1909 AC4 one with no approved route waits, taking no slot, login or worktree', j([held.verdict.type, held.why, lines(held.actions), ['login', 'take-slot', 'setup', 'claim-upload'].filter((x) => types(held.actions).includes(x))]), j(['skip', 'its route is held: none left', ['A: its route is held: none left'], []]));
+    const sent = asked({ trial: 'live', cloudFix: 'send' }, OFFER);
+    t('DS-1909 AC2 one sent to its pull request\'s running cloud session starts no session, so no route is chosen, and the pass says so', j([sent.verdict.how, types(sent.actions).includes('router-trial'), lines(sent.actions).some((l) => /live routing chose no model/.test(l))]), j(['send', false, true]));
+    t('DS-1909 a resume or a handoff is not asked about', j([{ resume: true }, { handoff: true }].map((more) => types(asked({ trial: 'live', ...more }, OFFER).actions).includes('router-trial'))), j([false, false]));
   }
 
   // AC8: a fresh candidate, and a read-only repo that could not be refreshed.

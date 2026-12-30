@@ -27,7 +27,7 @@
 //                                    branch that is then deleted; exit 0 only when every check passed.
 //                                    It also reports whether the session took --model and --effort, and
 //                                    its probe: variable names, ~/.claude, usage windows, and whether a
-//                                    refs/desk-usage/ push started any automation. The result is kept as
+//                                    desk-usage/ branch push started any automation. The result is kept as
 //                                    JSON in the repo's state folder
 //
 // Each desk repo has a claude.ai/code environment of its own, holding only its variables, and every
@@ -42,12 +42,13 @@
 // and the smoke session names what is missing.
 import { NO_FILE_MENTIONS } from './claude-policy.mjs';
 import { claudeHold } from './worker-policy.mjs';
+import { rowOrUnset } from './config-schema.mjs';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { HOOK_PATH, KEYS_DIR } from './cloud-usage-hook.mjs';
+import { HOOK_PATH, KEYS_DIR, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
 import { lockfileManager } from './test-scope.mjs';
 import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, DESK_SOURCE_REPO, DOCKER_START, CLOUD_REVIEW_PLUGIN, defaultEnvironmentOf, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
 
@@ -293,7 +294,7 @@ export function usageBlock({ installer, pub }, source = readFileSync(HOOK_SOURCE
     + 'fs.mkdirSync(require("path").dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify(s,null,2)+"\\n")';
   return [
     guardOpen(usageGuard(installer)),
-    `# Installs desk's cloud usage hook: each desk session's usage, encrypted to installer ${installer}'s key, is pushed to refs/desk-usage/${installer}/ when it stops.`,
+    `# Installs desk's cloud usage hook: each desk session's usage, encrypted to installer ${installer}'s key, is pushed to a branch under desk-usage/${installer}/ when it stops.`,
     'desk_usage_hook() {',
     `  mkdir -p ${q(KEYS_DIR)} || { echo "desk setup: FAILED: could not make ${KEYS_DIR}, so no usage capture" >&2; return 0; }`,
     `  cat > ${q(HOOK_PATH)} <<'DESK_USAGE_HOOK_EOF'`,
@@ -463,15 +464,21 @@ export function smokeChecks(rows, toolchain = []) {
   return out;
 }
 
-// The ref the smoke's probe pushes, to see whether a push there starts any of the repo's automation.
-export const USAGE_REF_PREFIX = 'refs/desk-usage/';
+// The prefix of the branch the smoke's probe pushes, the usage hook's own, to see whether a push there
+// starts any of the repo's automation.
+export const USAGE_REF_PREFIX = USAGE_REF_ROOT;
+
+// The probe commit, made as the usage hook makes its own (cloud-usage-hook.mjs runHook): no parent, and one
+// file. GitHub reads a push's workflows from the pushed commit, so one cut from the base would start runs
+// the hook's push does not.
+export const PROBE_COMMIT = `git commit-tree "$(printf '100644 blob %s\\t${PAYLOAD_FILE}\\n' "$(echo probe | git hash-object -w --stdin)" | git mktree)" -m "desk usage"`;
 
 // The probe the session runs before its checks, as the prompt asks for it: `ref` is the one ref it may
 // push besides the results branch.
-export function probeSteps({ base, ref }) {
+export function probeSteps({ ref }) {
   return [
     'Before the checks, run this probe, and record what it finds under "probe" in the results. Never write a variable\'s value anywhere.',
-    `- \`ref\`: make a commit that is on no branch, with \`git commit-tree "origin/${base}^{tree}" -p "origin/${base}" -m "desk usage ref probe"\`, and push it with \`git push origin <that commit>:${ref}\`. Record {"sha": "<the commit>", "pushed": true | false, "detail": "<the push's error in a line, if it failed>"}. Do not delete the ref.`,
+    `- \`ref\`: make a commit that is on no branch, with \`${PROBE_COMMIT}\`, and push it with \`git push origin <that commit>:${ref}\`. Record {"sha": "<the commit>", "pushed": true | false, "detail": "<the push's error in a line, if it failed>"}. Do not delete the ref.`,
     '- `env`: the names of every environment variable set in this session, as a sorted list of names only.',
     '- `claude_home`: {"exists": true | false, "settings": [<the name of each file directly in $HOME/.claude whose name starts with `settings`>]}.',
     '- `usage_windows`: run `claude -p "Reply with: ok" --model haiku --output-format stream-json --verbose` and list every key of `rate_limit_info.unifiedWindows`, and every `rate_limit_info.rateLimitType`, in its `rate_limit_event` lines. With none, record an empty list and "usage_detail": "<why, in a line>".',
@@ -483,7 +490,7 @@ export function smokePrompt({ repo, base, branch, checks, ref = null }) {
   return [
     `Smoke-test this cloud environment for ${repo}. Change no code and open no pull request. Nobody reads this session.`,
     '',
-    ...(ref ? [...probeSteps({ base, ref }), ''] : []),
+    ...(ref ? [...probeSteps({ ref }), ''] : []),
     'Run each check below in order, going on after one fails. For each, record a status: `pass` if it worked, otherwise `fail` with the error in a line.',
     '',
     ...checks.map((c, i) => `${i + 1}. \`${c.name}\`: ${c.how}`),
@@ -527,7 +534,7 @@ export function flagResults(asked, got) {
 }
 
 // The probe ref on origin after the session pushed it: the workflow runs and deployments its commit
-// has (the commit is on no branch, so any it has came from that push), then the ref deleted from
+// has (the commit is on no other branch, so any it has came from that push), then the ref deleted from
 // origin. Only `ref`, the name the smoke chose, is ever deleted. `sha` is the session's word for the
 // commit, used where origin no longer has the ref.
 //   -> { name, sha, on_origin, runs: [{ workflow, event, url }], deployments: [{ environment, url }],
@@ -715,7 +722,7 @@ export const SUBCOMMANDS = {
     const modelArgs = ['--model', 'opus'];
     console.log(`starting claude --cloud as ${who}${ids.length ? ` in environment ${ids.join(' or ')}` : ''}`);
     // In Auto unless config §3b "Cloud sessions start in Auto" is off, as a ticket's session starts.
-    const mode = W.cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
+    const mode = W.cloudStartMode(rowOrUnset(() => E.configValue('cloud-auto-mode')));
     const modeArgs = mode ? ['--permission-mode', mode] : [];
     const refusedHint = `this Claude Code will not start a cloud session with --permission-mode ${mode}: update it (claude update), then run this again`;
     if (process.stdin.isTTY) {
@@ -808,7 +815,7 @@ export async function cloudRoundTrip({ ctx, label, branch, file, minutes, prompt
   const { E, ghRepo, root } = ctx ?? await repoContext();
   const { env, who } = await loginEnv(E);
   const W = await import('./cloud-worker.mjs');
-  const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
+  const base = rowOrUnset(() => E.configValue('default-branch')) ?? 'main';
   const row = E.cloudEnvironment();
   const got = W.startCloud([...W.envCheck(row), prompt(base, ghRepo)].join('\n'), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-${label}`, mode: W.CLOUD_AUTO_MODE, flags, environment: ownEnvIds(E) });
   if (got.error) return { error: `the ${label} session did not start${got.environmentRefused ? `: claude --cloud refused --environment ${ownEnvIds(E)[0]}, so the pass will keep every ticket on this computer` : ''}: ${got.error}`, url: null, started: null };
@@ -837,7 +844,7 @@ export const REVIEW_BRANCH = 'desk/enable-cloud-self-review';
 // 0 where it is on or the PR opened, 1 where it is off, 2 where it could not be read or opened.
 async function runReview(args) {
   const { E, ghRepo, root } = await repoContext();
-  const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
+  const base = rowOrUnset(() => E.configValue('default-branch')) ?? 'main';
   const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
   if (git('fetch', '--quiet', 'origin', base).status !== 0) { console.log(`FAIL could not fetch origin/${base}`); return 2; }
   const shown = git('show', `origin/${base}:.claude/settings.json`);

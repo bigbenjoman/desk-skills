@@ -1043,6 +1043,8 @@ echo "\$2" >> "$T/calls.actions"
 [ -f "$T/actions.delay" ] && sleep "\$(cat "$T/actions.delay")"
 # Every jobs read failing while $T/jobs.out exists (DS-1383).
 [ "\$f" = jobs ] && [ -f "$T/jobs.out" ] && { echo "gh: HTTP 502" >&2; exit 1; }
+# The runner list refused with $T/runners.refused's text while it exists (DS-2117).
+[ "\$f" = runners ] && [ -f "$T/runners.refused" ] && { cat "$T/runners.refused" >&2; exit 1; }
 # Another batch's health check writing the repo-wide record while this one's read runs.
 [ "\$f" = runners ] && [ -f "$T/runner.during" ] && mv "$T/runner.during" "$T/state/runner.json"
 [ "\$(cat "$T/mode.actions" 2>/dev/null || echo ok)" = out ] && { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
@@ -1178,10 +1180,10 @@ exec "$T/stub/gh.actions" "\$@"
 EOF
 wf_blob(){ echo "$1" > "$T/wf.blob"; }
 wf_blob "$WF_BLOB"
-# waits_for <job> <sha>: PR 4933's run of ci.yml at that commit, queued 40 minutes, whose <job> waits on vera.
+# waits_for <job> <sha> [minutes]: PR 4933's run of ci.yml at that commit, queued that long (40), whose <job> waits on vera.
 waits_for(){
-  printf '{"workflow_runs":[{"id":77,"name":"CI","path":".github/workflows/ci.yml","head_sha":"%s","pull_requests":[{"number":4933}],"created_at":"%s"}]}\n' "$2" "$(ago 40)" > "$T/actions.queued.json"
-  printf '{"jobs":[{"name":"%s","status":"queued","labels":["self-hosted","vera"],"created_at":"%s"}]}\n' "$1" "$(ago 40)" > "$T/actions.jobs.json"
+  printf '{"workflow_runs":[{"id":77,"name":"CI","path":".github/workflows/ci.yml","head_sha":"%s","pull_requests":[{"number":4933}],"created_at":"%s"}]}\n' "$2" "$(ago "${3:-40}")" > "$T/actions.queued.json"
+  printf '{"jobs":[{"name":"%s","status":"queued","labels":["self-hosted","vera"],"created_at":"%s"}]}\n' "$1" "$(ago "${3:-40}")" > "$T/actions.jobs.json"
 }
 EXTRA='| Required checks | `tests` |' config yes yes
 cat > "$T/wf.yml" <<'EOF'
@@ -1218,6 +1220,61 @@ check "DS-2012 AC4 a read cut short still lists the runner, and pauses nothing" 
 check "DS-2012 AC4 it says how many waiting runs it left unread, and the PRs they are for" '[ "$(jq -c ".offline[0].unread" "$T/state/runner.json")" = "{\"runs\":3,\"prs\":[4933]}" ]'
 rm -f "$T/actions.jobs.other.json" "$T/actions.queued.json" "$T/state/health.json"; ha
 check "DS-2012 AC4 a whole read with no job waiting drops it" '[ "$(runner_rec)" = true ] && [ "$(jq -r ".offline // \"gone\"" "$T/state/runner.json")" = gone ]'
+# ---- DS-2117: GitHub refuses the runner list, so the queued jobs say whether a runner is offline ----
+fresh(){ rm -f "$T/state/health.json" "$T/state/runner.json"; ha; }
+why(){ jq -r '.runner.why' "$T/state/health.json"; }
+echo 'gh: Not Found (HTTP 404)' > "$T/runners.refused"
+waits_for 'VERA walks the preview' "$WF_SHA" 180; fresh
+oldest=$(jq -r '.jobs[0].created_at[0:16] | sub("T"; " ")' "$T/actions.jobs.json")Z
+check "DS-2117 AC1 AC4 a 404 runner list and a job queued 3 hours fail the check, naming the label, the count and the oldest time" '[ "$(runner_ok)" = false ] && grep -qF "has waited 180 min for a self-hosted runner labelled self-hosted, vera, and none has taken it: 1 job(s) queued for that runner, the oldest since $oldest" <<< "$(why)" && grep -qF "HTTP 404" <<< "$(why)"'
+check "DS-2117 AC1 it is the repo'\''s runner item, and pauses no merge where no required check needs that runner" '[[ "$keys" =~ :runner-waiting ]] && ! grep -q "paused" <<< "$out" && grep -qF "bring the runner labelled self-hosted, vera back online" <<< "$out" && [ "$(jq -c "[.ok, .pauses, .offline[0].labels, .offline[0].required]" "$T/state/runner.json")" = "[false,false,\"self-hosted, vera\",false]" ]'
+waits_for 'VERA walks the preview' "$WF_SHA" 20; ha
+check "DS-2117 AC3 with no job queued past the threshold the check is unknown again and raises nothing" '[ "$(runner_ok)" = null ] && [ "$(runner_rec)" = null ] && ! [[ "$keys" =~ :runner ]] && [ "$(jq -r ".offline // \"gone\"" "$T/state/runner.json")" = gone ]'
+export DESK_RUNNER_UNLISTED_WAIT_MS=$((10 * 60000)); fresh; unset DESK_RUNNER_UNLISTED_WAIT_MS
+check "DS-2117 AC1 the threshold can be set" '[ "$(runner_ok)" = false ]'
+# A job a required check needs joins an older one on the same runner that none does.
+waits_for 'VERA walks the preview' "$WF_SHA" 180; fresh
+oldest=$(jq -r '.jobs[0].created_at[0:16] | sub("T"; " ")' "$T/actions.jobs.json")Z
+jq -c --arg t "$(ago 40)" '.jobs += [.jobs[0] + {name: "build", created_at: $t}]' "$T/actions.jobs.json" > "$T/jobs.both" && mv "$T/jobs.both" "$T/actions.jobs.json"; ha
+check "DS-2117 AC1 the count and the oldest time take in the jobs no required check needs" '[ "$(runner_ok)" = false ] && grep -qF "2 job(s) queued for that runner, the oldest since $oldest" <<< "$(why)"'
+check "DS-2117 a pause that starts after the runner was told offline is a push of its own" '[[ "$keys" =~ :runner ]] && ! [[ "$keys" =~ :runner-waiting ]] && grep -qF "merges in this repo are paused" <<< "$out"'
+waits_for build "$WF_SHA" 180; fresh
+check "DS-2117 a runner a required check needs pauses the repo'\''s merges" '[ "$(runner_ok)" = false ] && [ "$(jq -c "[.ok, .pauses]" "$T/state/runner.json")" = "[false,null]" ] && grep -qF "merges in this repo are paused" <<< "$out"'
+waits_for build "$WF_SHA" 20; ha
+check "DS-2117 AC3 that pause lifts too once no job is queued past the threshold" '[ "$(runner_rec)" = null ] && [ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
+# A runner on another run's job of that workflow is up: the job queued behind it waits its turn.
+waits_for 'VERA walks the preview' "$WF_SHA" 180
+jq -c '.workflow_runs[0].id = 78' "$T/actions.queued.json" > "$T/actions.inprogress.json"
+printf '{"jobs":[{"name":"VERA walks the preview","status":"in_progress","runner_name":"vera-1","labels":["self-hosted","vera"],"created_at":"%s"}]}\n' "$(ago 190)" > "$T/actions.jobs.other.json"
+fresh
+check "DS-2117 a job queued behind one its runner is on is not an offline runner" '[ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
+# The same with eight queued runs, which are read first and take every job read, and the run in progress
+# another workflow's: it is read as well.
+jq -c '.workflow_runs[0].path = ".github/workflows/nightly.yml"' "$T/actions.inprogress.json" > "$T/nightly" && mv "$T/nightly" "$T/actions.inprogress.json"
+jq -c '.workflow_runs = [range(70; 78) as $i | .workflow_runs[0] + {id: $i}]' "$T/actions.queued.json" > "$T/queued.many" && mv "$T/queued.many" "$T/actions.queued.json"
+cp "$T/actions.jobs.json" "$T/jobs.waiting"; mv "$T/actions.jobs.other.json" "$T/jobs.on"
+cat > "$T/stub/gh.per-run" <<EOF
+#!/bin/sh
+case "\$*" in *actions/runs/78/jobs*) cat "$T/jobs.on"; exit ;; esac
+exec "$T/stub/gh.contents" "\$@"
+EOF
+chmod +x "$T/stub/gh.per-run"; mv "$T/stub/gh" "$T/stub/gh.contents"; mv "$T/stub/gh.per-run" "$T/stub/gh"
+fresh
+check "DS-2117 another workflow'\''s run in progress past the cut still shows its runner is up" '[ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
+mv "$T/actions.inprogress.json" "$T/nightly"; jq -c '.jobs[0].name = "build"' "$T/jobs.waiting" > "$T/actions.jobs.json"; fresh
+paused=$(runner_rec); mv "$T/nightly" "$T/actions.inprogress.json"; ha
+check "DS-2117 a read cut short lifts the pause once the held runner is seen at work" '[ "$paused" = false ] && [ "$(runner_rec)" = null ] && [ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
+cp "$T/jobs.waiting" "$T/actions.jobs.json"; rm -f "$T/actions.inprogress.json"; fresh
+check "DS-2117 AC1 a read cut short still fails, saying how many runs it left unread" '[ "$(runner_ok)" = false ] && grep -qF "5 job(s) queued for that runner" <<< "$(why)" && grep -qF "3 more waiting run(s) had their jobs left unread" <<< "$(why)"'
+mv "$T/stub/gh.contents" "$T/stub/gh"
+waits_for 'VERA walks the preview' "$WF_SHA" 180
+echo 'gh: Resource not accessible by integration (HTTP 403)' > "$T/runners.refused"; fresh
+check "DS-2117 AC1 a 403 is judged by the jobs too" '[ "$(runner_ok)" = false ]'
+for e in 'gh: API rate limit exceeded for user ID 1 (HTTP 403)' 'gh: You have exceeded a secondary rate limit (HTTP 403)' 'gh: HTTP 502'; do
+  echo "$e" > "$T/runners.refused"; fresh
+  check "DS-2117 a runner list that failed another way is unread, as before: $e" '[ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
+done
+rm -f "$T/runners.refused" "$T/actions.queued.json" "$T/jobs.waiting" "$T/jobs.on"
 mv "$T/stub/gh.actions" "$T/stub/gh"
 EXTRA='| Priority | `customfield_10207` `P0=10089` `P1=10090` `P2=10091` `P3=10092` |
 | Priorities only you set | `P0` `P1` |' config yes yes

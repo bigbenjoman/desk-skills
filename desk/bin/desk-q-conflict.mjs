@@ -1,0 +1,71 @@
+// A PR in conflict with its base as desk-q's rows read it: one with no conflict try left, and a draft
+// whose recorded conflict is gone.
+import { prStatusOf } from './batch-state.mjs';
+import { FAIL } from './desk-q-model.mjs';
+import {
+  conflictNowAt,
+  conflictSpent,
+  prInConflict,
+  stillInConflict,
+  treeConflicting,
+} from './fix-tries.mjs';
+
+const inFlight = (t) => !!t.fix && !t.fix.finished;
+// The files ticket `t`'s PR conflicts on at its head, as the last pass read them (`conflict_now`), [] where
+// none did, once it is in conflict with no conflict try left (the pass's own test, fix-tries.mjs
+// conflictSpent); else null. Never a try's own files, which it may have repaired. While a fix try is in
+// flight only the caps count, not a try made at the PR's head: that may be the one in flight, with another after it.
+export function conflictShown(t) {
+  const ps = prStatusOf(t);
+  if (!prInConflict(ps) || !conflictSpent(t.fix_tries, inFlight(t) ? '' : ps.head ?? null)) return null;
+  return conflictNowAt(t.conflict_now, ps)?.files ?? [];
+}
+// The same for the audit (desk-q-audit-input.mjs), which leaves out a PR with a fix try in flight.
+export const conflictLeft = (t) => (inFlight(t) ? null : conflictShown(t));
+
+// Whether `text` names file `f` as a whole path: web/package.json does not name package.json.
+const namesFile = (text, f) => text.split(f).some((before, i, parts) => i < parts.length - 1
+  && /(?:^|[\s,;:"'`(])$/.test(before) && /^[.?!]*(?:[\s,;:"'`)]|$)/.test(parts[i + 1]));
+// Whether a row's reason states its PR's conflict with its base, in stillInConflict's own words. The word
+// "conflict" alone does not: a review's reason lists its tries by kind ("1 conflict, 1 review").
+const rowSaysConflict = (text) => /\bstill in conflict with (?:its base|\S+) after \d/.test(text);
+
+// `need` (desk-q-model.mjs prNeed) of a PR with a conflict no try is left for: the person's, whatever else
+// it waits on, since nothing merges it until they resolve it. A step of theirs already said keeps its reason and gains
+// the conflict where it names none, or its files where it leaves any out. Any other PR's need is given back as it is.
+export function withConflict(t, need, base = 'its base') {
+  const files = conflictShown(t);
+  if (!files) return need;
+  const text = stillInConflict(t, t.fix_tries, base, files);
+  if (need.k !== 'needs' || need.why.code === 'conflict') return { k: 'needs', why: { code: 'conflict', base, text }, segs: [[text, FAIL]] };
+  const said = need.segs.map((s) => s[0]).join('');
+  const add = !rowSaysConflict(said) ? text : !files.every((f) => namesFile(said, f)) ? `conflicts in ${files.join(', ')}` : null;
+  return add ? { ...need, segs: [...need.segs, [` · ${add}`, FAIL]] } : need;
+}
+// The same for needs-you's PR item `item` of ticket t (needs-you.mjs itemOf): its need gains the conflict and
+// its files where another reason leads and leaves them out. It is put off by its words without them, so a
+// conflict that comes, goes or moves to other files brings nothing back.
+export function withConflictFiles(t, item, base) {
+  const files = conflictShown(t) ?? [];
+  if (!files.length || (item.need.includes(`PR #${t.result?.pr} is in conflict with `) && files.every((f) => namesFile(item.need, f)))) return item;
+  return { ...item, putOffNeed: item.putOffNeed ?? item.rawNeed ?? item.need, need: `${item.need}${/[.?!]$/.test(item.need) ? '' : '.'} It is also in conflict with ${base ?? 'its base'} in ${files.join(', ')}: resolve that on its branch too.` };
+}
+
+// A draft's undraft record that says it has a merge conflict with its base (undraft.mjs undraftCall).
+export const conflictRecord = (u) => /merge conflict with its base/.test(String(u?.why ?? ''));
+// Whether PR status ps shows its head free of conflict with its base: GitHub reads it MERGEABLE, or
+// merge-tree (fix-tries.mjs confirmMergeable) found no conflict at that head; never where merge-tree
+// found one there.
+function conflictGoneAt(ps) {
+  if (!ps?.head || prInConflict(ps) || treeConflicting(ps, ps.head)) return false;
+  return ps.mergeable === 'MERGEABLE' || (ps.tree_merge?.head === ps.head && ps.tree_merge.base_head === ps.base_head && Array.isArray(ps.tree_merge.files));
+}
+// A draft recorded in conflict whose conflict is gone: the person said done once GitHub read it
+// mergeable (needs-you.mjs prDone, call `resolved`), or its head has moved off the one the conflict was
+// recorded at and reads free of conflict.
+export function draftConflictGone(t) {
+  const u = t?.undraft, ps = prStatusOf(t);
+  if (!conflictRecord(u)) return false;
+  if (u.call === 'resolved') return u.sha && u.sha === ps?.head ? !prInConflict(ps) : conflictGoneAt(ps);
+  return !!u.sha && !!ps?.head && u.sha !== ps.head && conflictGoneAt(ps);
+}

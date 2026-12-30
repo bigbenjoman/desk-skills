@@ -39,6 +39,9 @@ not list it, the pass's why-idle line names the cap and its override note, and a
 that needs a spawn reads `n/a` where the pass it held refused each ticket the flow was called for a
 local slot. A call for any other ticket is still listed: one sent to its live cloud session, one
 waiting for a cloud session, or one another batch owes. A cap worker-cap-adjust lowered, or the memory ceiling, is still listed.
+Whatever set the cap, by hand included, a repo whose ready tickets wait only on slots is not listed while running workers
+hold every one, in this repo or another, unless one of them is flagged NOT PROGRESSING: the item then
+names it.
 The same flow reads `n/a` while its ticket is held in its batch, or while a usage limit or the
 maintenance window holds every spawn; a timed spawn hold, which holds no cloud session, does not
 excuse it.

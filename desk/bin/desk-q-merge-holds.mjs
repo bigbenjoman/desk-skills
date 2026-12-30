@@ -81,10 +81,19 @@ export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state ==
 // What a PR under a merge hold says: desk never merges it.
 export const PERSON_MERGES = 'only a person merges it';
 export const NOW_NEEDS = 'now needs your merge';
-// "now needs your merge: <files>" while the ticket has new holds (new-holds.mjs), else null; `who` takes that step in place of the user.
-export const nowNeedsText = (t, who = null) => (t?.new_holds?.length ? `${who ? `now needs ${who}` : NOW_NEEDS}: ${t.new_holds.join(', ')}` : null);
 // Whether two PR numbers are one PR's: an adopted PR's is kept as text until a fix try writes it as a number.
 export const samePr = (a, b) => a != null && b != null && Number(a) === Number(b);
+// Why ticket `t`'s open PR may not merge yet for want of a Codex seat (pass/pr-status.mjs `unseated`), or null.
+export const seatOwed = (t) => (samePr(t?.pr_status?.pr, t?.result?.pr) ? t.pr_status.unseated ?? null : null);
+export const CODEX_FIRST = 'once Codex has read its head';
+// The same of the batch's own PR: queue `promotion` record `p`, at `head` where the reader has one.
+export const promotionSeat = (p, head = null) => (samePr(p?.seat_try?.pr, p?.pr) && (!head || p.seat_try.head === head) ? p.seat_try.why ?? null : null);
+// What a row's own step is followed by: the merge, at once where its checks are green, else once they are; where
+// `seat` (seatOwed), only once Codex has read its head as well.
+export const mergeTail = (green, seat) => (seat ? `; merge it ${green ? CODEX_FIRST : 'once its checks are green and Codex has read its head'}`
+  : green ? ', then merge it' : '; merge it once its checks are green');
+// "now needs your merge: <files>" while the ticket has new holds (new-holds.mjs), else null; `who` takes that step in place of the user.
+export const nowNeedsText = (t, who = null) => (t?.new_holds?.length ? `${who ? `now needs ${who}` : `${NOW_NEEDS}${seatOwed(t) ? ` ${CODEX_FIRST}` : ''}`}: ${t.new_holds.join(', ')}` : null);
 // The files of its PR the pass's first read found under §4 Merge holds (new-holds.mjs hold_read.files),
 // read on drafts too: the merge driver never merges that PR, so a person must, though no merge_blocked
 // note says so until the driver tries. [] for none, or a read of another PR.

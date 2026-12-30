@@ -82,9 +82,9 @@ check "approve --relayed-from with no session is refused"       '! node "$B/queu
 out=$(node "$B/queue.mjs" approve T-20 --relayed-from session-abc 2>&1); rc=$?
 check "AC4: approve marks the spine done and undrafts its PR"    '[ "$(state T-20)" = done ] && [ "$(field T-20 approved)" = true ] && grep -q "^pr ready 120 --repo acme/widgets" "$T/gh.log"'
 check "an approval relayed from another session records that session" '[ "$(field T-20 approved_relayed_from)" = "\"session-abc\"" ]'
-check "AC5: with no merge grant, approve asks the person to merge the spine PR" '[ $rc -eq 11 ] && echo "$out" | grep -q "merge PR #120 yourself" && echo "$out" | grep -q "T-21, T-22 are released once it merges"'
+check "AC5: with no merge grant, approve asks the person to merge the spine PR" '[ $rc -eq 11 ] && echo "$out" | grep -q "merge PR #120 yourself .*gate.mjs may-arm 120 --merge --repo acme/widgets && gh pr merge 120 --repo acme/widgets --match-head-commit" &&echo "$out" | grep -q "T-21, T-22 are released once it merges"'
 pass
-check "AC5: the pass report asks for the merge too, and the children are not released" '[ $rc -eq 11 ] && echo "$out" | grep -q "T-20: SPINE APPROVED — merge PR #120" && [ "$(state T-21)" = parked ] && echo "$out" | grep -q "WAITING ON MERGE: T-21 (T-20)"'
+check "AC5: the pass report asks for the merge too, and the children are not released" '[ $rc -eq 11 ] && echo "$out" | grep -q "T-20: SPINE APPROVED — merge PR #120 .*gate.mjs may-arm 120 --merge --repo acme/widgets && gh pr merge 120 " &&[ "$(state T-21)" = parked ] && echo "$out" | grep -q "WAITING ON MERGE: T-21 (T-20)"'
 
 # AC6: once the spine PR merges, the children are released and spawn on a later pass.
 echo MERGED > "$T/pr/120"

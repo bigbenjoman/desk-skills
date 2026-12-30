@@ -19,7 +19,9 @@
 // neither way. Under <out>/runs/<task>.<arm>.<key>/ each run keeps result.json (order, tokens,
 // attempts, ran_at: the model and effort the session's own log says it ran at, and added_checks: how
 // many of the checks the task's PR added or changed passed), diff.patch, transcript.jsonl and test-output.log; <key> hashes the base and the arm's
-// settings, so a run with an accepted or rejected result there is reused and a failed one runs again.
+// settings, so a run with an accepted or rejected result there is reused. A failed one runs again, after
+// every run with no result yet, so failures that repeat cannot use up the budget first; where a budget,
+// the quota or a stopped arm keeps it from running again, its failed result stands.
 // <out>/run.json lists this invocation's seed, per-task arm order and outcomes. <out> defaults to
 // bench-out beside the task set, so results outlive a run.
 //
@@ -73,7 +75,7 @@ import { runItem } from './baseline.mjs';
 import { nearestDir, takesFiles } from './test-scope.mjs';
 import { HOME, endpointModelWhy, lockDir, otherRepoEnv, parseConfigFile, repoConfigDir, slugOf } from './desk-env.mjs';
 import * as Q from './bench-quota.mjs';
-import { loadPlans, notComparable, SCORED } from './bench-report.mjs';
+import { calibrationOf, loadPlans, notComparable, SCORED } from './bench-report.mjs';
 import { endpointArms, providersPath } from './bench-endpoint.mjs';
 import { endpointRow, isEndpointKind } from './endpoint-subscriptions.mjs';
 import { seededRandom } from './seeded-random.mjs';
@@ -454,9 +456,10 @@ export function runInWorkspace({ dir, result, setup, run, score: scoreRun, charg
   return result;
 }
 
-function stored(file) {
-  try { const r = JSON.parse(readFileSync(file, 'utf8')); return SCORED.has(r.status) && !notComparable(r) ? r : null; } catch { return null; }
+function readResult(file) {
+  try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
 }
+const stored = (r) => (r && SCORED.has(r.status) && !notComparable(r) ? r : null);
 
 export const VOID = 'void';
 // A stored result for an arm with `system` text whose run folder holds no system.md: its runner never
@@ -506,12 +509,14 @@ export function spendGuard({ settings, ledger, budget, total, log, plans }) {
 
 // Runs every task on every arm and writes run.json under the output folder. A caller that chose the
 // tasks itself passes them as `taskList`, the ones it left out (with why) as `leftOut`, and any more
-// paths no arm may read as `secrets`.
+// paths no arm may read as `secrets`. run.json's `set` says which calibrated tasks these are (`set`, or
+// the task file's own version), for bench-report.mjs.
 export function runBench(opts, log = () => {}) {
   const settings = Q.quotaSettings();
   const ledger = Q.ledgerPath();
   log(Q.settingsLine(settings));
   const tasks = opts.taskList ?? loadBenchTasks(opts.tasks);
+  const set = opts.set ?? calibrationOf(opts.tasks);
   const repos = new Map();
   for (const t of tasks) {
     if (!repos.has(t.repo)) repos.set(t.repo, readRepo(t.repo));
@@ -528,14 +533,14 @@ export function runBench(opts, log = () => {}) {
   mkdirSync(join(out, 'runs'), { recursive: true });
   const guard = spendGuard({ settings, ledger, budget: Number(opts.budget), total: Number(opts.total), log, plans: loadPlans(resolve(opts.plans ?? join(out, 'plans.json'))) });
   const armStops = new Map();
+  const retries = [];
   const report = tasks.map((task) => {
     const repo = repos.get(task.repo);
     const order = armOrder(arms, opts.seed, task.id);
     const keys = arms.flatMap((a) => (a.endpoint ? keyPaths(a.endpoint.keyFile) : []));
     const secrets = [repo.root, resolve(opts.tasks), task.hidden_tests.dir, out, ...[...(opts.secrets ?? []), ...keys].filter(existsSync)].flatMap(both);
-    const runs = order.map((arm) => {
-      const dir = join(out, 'runs', `${task.id}.${arm.name}.${runKey(task, arm)}`);
-      let prior = stored(join(dir, 'result.json'));
+    const start = (arm, dir, last) => {
+      let prior = stored(last);
       if (voidStored(arm, dir, prior)) { log(`void ${task.id} (${arm.name}): stored ${prior.status} ran without the arm's ${SYSTEM_FILE}, so it runs again`); prior = null; }
       if (prior) { log(`reuse ${task.id} (${arm.name}): ${prior.status}`); return { arm: arm.name, status: prior.status, reused: true, dir }; }
       if (!guard.stopped && armStops.has(arm.name)) return { arm: arm.name, status: 'not run', why: `stopped: ${armStops.get(arm.name)}`, dir: null };
@@ -553,14 +558,25 @@ export function runBench(opts, log = () => {}) {
       guard.logStop(paid);
       if (r.stop_arm) { armStops.set(arm.name, r.stop_arm); log(`stopped ${arm.name}: ${r.stop_arm}`); }
       return { arm: arm.name, status: r.status, why: r.why, quota_points: r.quota.points, dir };
+    };
+    const runs = [];
+    order.forEach((arm, i) => {
+      const dir = join(out, 'runs', `${task.id}.${arm.name}.${runKey(task, arm)}`);
+      const last = readResult(join(dir, 'result.json'));
+      if (last?.status !== 'failed') { runs[i] = start(arm, dir, last); return; }
+      retries.push(() => {
+        const r = start(arm, dir, last);
+        runs[i] = r.status === 'not run' ? { arm: arm.name, status: last.status, why: last.why, reused: true, dir } : r;
+      });
     });
     return { task: task.id, order: order.map((a) => a.name), runs };
   });
+  for (const retry of retries) retry();
   const quotaReport = guard.quota();
   const path = join(out, 'run.json');
   const leftOut = opts.leftOut ?? [];
   const stops = [...armStops].map(([arm, why]) => ({ arm, why }));
-  writeFileSync(path, `${JSON.stringify({ seed: opts.seed, spent: guard.spent, quota: quotaReport, tasks: report, ...(leftOut.length ? { left_out: leftOut } : {}), ...(stops.length ? { arm_stops: stops } : {}) }, null, 2)}\n`);
+  writeFileSync(path, `${JSON.stringify({ seed: opts.seed, spent: guard.spent, quota: quotaReport, tasks: report, ...(leftOut.length ? { left_out: leftOut } : {}), ...(stops.length ? { arm_stops: stops } : {}), ...(set ? { set } : {}) }, null, 2)}\n`);
   return { path, report, quota: quotaReport, leftOut, armStops: stops };
 }
 

@@ -66,7 +66,7 @@ import { MERGE_ROW, MODE_ROW, PROD_ROW, mergeCovered, mergeOn, ownerMode, prodOf
 import { archivePath } from './queue-store.mjs';
 import { approvalCovers } from './standing.mjs';
 import { stepAct } from './step-acts.mjs';
-import { mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
+import { byCommand, mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
 import { CLEARED_DAYS, cappedToday, clearedRoots, didDetail, ledgerFile, ledgerLines } from './unblock-ledger.mjs';
 import { utc } from './utc.mjs';
 import { blockerEntries, buildGraph, graphOptions, listingOf, loadBatches } from './wait-graph.mjs';
@@ -176,7 +176,7 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf, takerOf, now }) {
     if (unfinishedPark(n.t)) return person(to.kind === 'person' ? to.key : me, `drop ${n.key}, then /desk-admit it to triage it afresh`, 'retriage');
     if (to.kind === 'session') return { who: to.key, authority: `session:${to.key}`, action: `take ${n.key} in ${to.key}` };
     if (n.kind === 'pr') {
-      const { t, why, taker } = prOf(n), { action, ...act } = prAsk(n.key, t, why);
+      const { t, why, taker } = prOf(n), { action, ...act } = prAsk(n.key, t, why, n.repo);
       return person((e.kind === 'person' && taker(act.act)) || to.key, action, act); // one put off stays with whoever put it off
     }
     if (e.why === 'unadmitted') return person(to.key, `admit ${n.key}`, 'admit');
@@ -191,7 +191,7 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf, takerOf, now }) {
         : person(to.key, `requeue ${n.key}`, 'requeue');
     }
     const parked = e.why === 'parked' ? n.t?.park?.act : null, who = (e.kind === 'person' && takerOf(n)) || to.key;
-    if (Object.hasOwn(PARK_VERBS, parked ?? '')) return person(who, `${PARK_VERBS[parked]} ${n.key}`, parked);
+    if (Object.hasOwn(PARK_VERBS, parked ?? '')) return person(who, `${PARK_VERBS[parked]} ${n.key}${['merge', 'undraft'].includes(parked) ? byCommand(n.t.result?.pr ?? '<n>', { slug: n.repo }) : ''}`, parked);
     return person(who, `${asked === 'step' ? 'take your step' : 'answer'} ${n.key}`, sharedAction(n, { step: asked === 'step', why: e.why }), asked === 'step' ? 'step' : 'answer');
   }
   if (asked === 'step') return person(me, `take your step ${n.key}`, sharedAction(n, { step: true }), 'step');
@@ -200,7 +200,7 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf, takerOf, now }) {
   const lands = incoming.some((e) => e.done), onlyAfter = incoming.length > 0 && incoming.every((e) => e.kind === 'merge-after');
   switch (n.kind) {
     case 'pr': {
-      const { routed, held, say, waits, taker } = prOf(n);
+      const { t, routed, held, say, waits, taker } = prOf(n);
       if (routed) return person(routed.to, `settle the review gaps of ${n.key}`, 'gaps');
       const label = `${incoming.some((e) => e.kind === 'epic-merge') ? 'epic ' : ''}${n.key}`, w = waits(label);
       if (w?.by === 'person') return person(taker(w.act) ?? me, w.action, { act: w.act, together: w.together });
@@ -208,15 +208,15 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf, takerOf, now }) {
       if (states.length) return desk(`clear ${n.key} (${states.map((s) => PR_STATES[s] ?? s).join(', ')})`);
       if (w) return desk(w.action);
       // Nothing recorded stands between it and the merge, so whose it is is the merge grant's to say.
-      const { action, ...act } = mergeAsk(label);
-      return held || say === 'no' ? person(me, action, act) : desk(action, say === 'yes' ? 'desk-auto' : 'desk-ask');
+      const mine = held || say === 'no', { action, ...act } = mergeAsk(label, mine ? { slug: n.repo, method: t ? null : 'merge' } : null);
+      return mine ? person(me, action, act) : desk(action, say === 'yes' ? 'desk-auto' : 'desk-ask');
     }
     case 'epic': return desk(`open the epic PR of ${n.key}`);
     case 'driver': return desk(`restart the merge ${n.key}`);
     case 'design': return { who: 'an interactive session', authority: 'session:an interactive session', action: `render ${n.urls?.length || 'the'} design(s)` };
     case 'health': return /^none needed/i.test(n.fix ?? '') ? desk(`wait out ${n.key}`) : person(me, `fix ${n.key}${n.fix ? `: ${n.fix}` : ''}`, fixAction(n.fix), 'fix');
     case 'review': return now - Date.parse(earliest(incoming.map((e) => e.since)) ?? '') > REVIEW_WAIT_MS ? person(me, `chase ${n.key}`, 'chase') : desk(`wait for ${n.key}`);
-    case 'backlog': return n.reasons?.length ? desk(`make one of ${n.reasons.length} refused candidate(s) ready to start`, 'desk-ask') : person(me, 'add work: no candidate was found', 'backlog');
+    case 'backlog': return n.reasons?.length ? desk(backlogStep(n.reasons), 'desk-ask') : person(me, 'add work: no candidate was found', 'backlog');
     case 'outside': {
       const from = n.seenFrom?.[0], owner = from ? graph.ownerFrom(from.stateDir, n.key).owner : 'unknown';
       const does = lands ? `land the code of ${n.key}` : `finish ${n.key}`;
@@ -234,6 +234,14 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf, takerOf, now }) {
       // One held back, for capacity or until a day, is let start as any other hold the person lifts is.
       return isHeld(n.t) ? person(me, `let ${n.key} start`, 'release') : person(me, `clear ${n.key}`, sharedAction(n), 'clear');
   }
+}
+
+// A backlog root's step in plain words, naming the first tickets desk checked and could not start.
+const NAMED_MAX = 3;
+export function backlogStep(reasons) {
+  const keys = reasons.map((r) => r.key), more = keys.length - NAMED_MAX;
+  const named = `${keys.slice(0, NAMED_MAX).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+  return `settle what stops desk starting a backlog ticket, such as missing details or a step only a person can take: ${named}`;
 }
 
 const RANK = ['desk-auto', 'desk-ask', 'person', 'session', 'outside'];
@@ -593,10 +601,12 @@ export function withHistory(view, last, ledgerOf = () => [], cappedOf = () => nu
 
 // The view of every configured repo: the kept one while no input has changed and it is under REBUILD_MS old,
 // else one built now and kept. A build another process is making is waited for up to `waitMs`, then made
-// here without being kept. With `keep` false nothing is written, and one built now is only answered with.
-export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOCK_WAIT_MS, keep = true } = {}) {
+// here without being kept. With `keep` false nothing is written, and one built now is only answered with. With
+// `force` the kept one never stands, and a build still running after `waitMs` throws rather than run beside it.
+export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOCK_WAIT_MS, keep = true, force = false } = {}) {
   const repos = E.configuredRepos(), options = graphOptions(), file = join(dir, 'view.json'), held = join(dir, 'build.lock');
   const kept = (fp) => {
+    if (force) return null;
     const v = readJson(file), age = now - Date.parse(v?.at ?? '');
     return v?.v === VERSION && v.fingerprint === fp && age >= 0 && age < REBUILD_MS ? v : null;
   };
@@ -609,7 +619,7 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
   if (last) return last;
   if (!keep) return build(fp);
   mkdirSync(dir, { recursive: true });
-  try { lock(held, { waitMs }); } catch { return build(fp); }
+  try { lock(held, { waitMs }); } catch (e) { if (force) throw e; return build(fp); }
   try {
     // Another process may have built it while this one waited. Read before the build, so a file that
     // changes during it makes the next view a new one.

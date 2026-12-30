@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, jobsCache, cachedJob, JOB_TTL_MS, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady, unreported, countedIn, reviewFrom } from '../desk/bin/gate.mjs';
+import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, jobsCache, cachedJob, JOB_TTL_MS, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, draftSkips, readyAtOf, runsOnReady, unreported, countedIn, reviewFrom } from '../desk/bin/gate.mjs';
 import { promotionHolds, promotionReadiness, unreadyWhy } from '../desk/bin/batch-state.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -62,6 +62,18 @@ for (const c of ['FAILURE', 'CANCELLED', 'TIMED_OUT']) {
   t('DS-1368 runsOnReady: an app\'s check (no run) no workflow reports does not', onReadyOf('  pull_request:\n    types: [ready_for_review]', normaliseRollup([cr('Vercel', 'COMPLETED', 'SKIPPED')])[0]), false);
   t('DS-1368 runsOnReady: an Actions check whose workflow file did not read counts as running', onReadyOf('  pull_request:\n    branches: [main]', actions('e2e')), true);
   t('DS-1368 runsOnReady: no workflows read counts as running', runsOnReady(actions(req[1]), []), true);
+}
+{
+  // Which checks the workflows skip on a draft PR.
+  const jobs = (...js) => [{ file: '.github/workflows/ci.yml', text: `name: ci\non:\n  pull_request:\njobs:\n${js.map(([id, cond, needs]) => `  ${id}:\n${cond ? `    if: ${cond}\n` : ''}${needs ? `    needs: ${needs}\n` : ''}    runs-on: ubuntu-latest\n    steps:\n      - run: true\n`).join('')}` }];
+  const skipsB = (...js) => draftSkips(['b'], jobs(...js)).join() === 'b';
+  const DRAFT = 'github.event.pull_request.draft';
+  t('DS-2114 draftSkips: desk\'s own tests check', draftSkips(['tests', 'nope'], [{ file: 'tests.yml', text: readFileSync(new URL('../.github/workflows/tests.yml', import.meta.url), 'utf8') }]).join(), 'tests');
+  for (const cond of [`${DRAFT} != true`, `${DRAFT} == false`, `\${{ !${DRAFT} }}`, `always() && ${DRAFT} != true`]) t(`DS-2114 draftSkips: if: ${cond}`, skipsB(['b', cond]), true);
+  for (const cond of [null, `${DRAFT} == true`, "github.event_name == 'push'"]) t(`DS-2114 draftSkips: not if: ${cond}`, skipsB(['b', cond]), false);
+  t('DS-2114 draftSkips: a job needing a skipped one is skipped with it', skipsB(['a', `${DRAFT} != true`], ['b', null, '[a]']), true);
+  t('DS-2114 draftSkips: but not one that runs whatever its needs did', skipsB(['a', `${DRAFT} != true`], ['b', 'always()', '[a]']), false);
+  t('DS-2114 draftSkips: none with no workflow read', draftSkips(['b'], []).length, 0);
 }
 t('every required check skipped, nothing succeeded', G([cr(req[0], 'COMPLETED', 'SKIPPED'), cr(req[1], 'COMPLETED', 'SKIPPED')]).state, 'fail');
 t('every check skipped, none required', evaluateGate(normaliseRollup([cr('a', 'COMPLETED', 'SKIPPED'), cr('b', 'COMPLETED', 'SKIPPED')])).state, 'fail');

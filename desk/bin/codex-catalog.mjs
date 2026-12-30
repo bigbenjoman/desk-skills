@@ -1,26 +1,30 @@
 #!/usr/bin/env node
 // The models a Codex login offers, read from the catalog codex keeps in that login's folder
-// (models_cache.json under CODEX_HOME, else ~/.codex), so a configured model the login does not list is
-// refused before any call, naming where it was configured and the models the login offers.
+// (models_cache.json under CODEX_HOME, else ~/.codex), so a configured model the login does not list runs at a
+// stand-in it does (roleModel), or with none is refused before any call, naming where it was configured and
+// the models the login offers.
 //
 //   node codex-catalog.mjs check     config §3b Codex review's models against its review login's catalog
 //   node codex-catalog.mjs default   the first qualified native model in the reviews catalog, for /desk-setup
 //
 // `check` prints one preflight line (spawn-worker.sh): `CODEXCAT ok`, `skipped` where there is nothing to
 // check (the reviews run on claude, no Codex login can take them, or the row cannot be read) or the
-// `FAIL` when the catalog is unreadable or a role's model is not qualified or not listed, exit 78.
+// `FAIL` when the catalog is unreadable, or a role's model is listed but not qualified, or is not listed and
+// no listed model can stand in for it, exit 78. `ok` names the model each role runs at.
 // `default` prints nothing where the catalog has no qualified native model.
-// Exit: 0 · 78 a configured model the catalog does not list · 2 usage or an unreadable config row.
+// Exit: 0 · 78 a `FAIL` · 2 usage or an unreadable config row.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { codexHome } from './codex-usage.mjs';
+import { tokenCount } from './model-windows.mjs';
 
 // In the same folder desk-codex reads each call's session log from, so both name one login.
 export const catalogPath = (env = process.env) => join(codexHome(env), 'models_cache.json');
 
 // -> { path, models: [slug, …] in the catalog's priority order, efforts: { <slug>: the efforts it takes, none where it gives
-//      none }, fetched_at: when codex fetched it, as it wrote it } | { path, unreadable: why }
+//      none }, contexts: { <slug>: its window in tokens, null where it gives none }, fetched_at: when codex fetched it,
+//      as it wrote it } | { path, unreadable: why }
 export function readCatalog(env = process.env) {
   const path = catalogPath(env);
   let j;
@@ -29,7 +33,8 @@ export function readCatalog(env = process.env) {
   if (!rows.length) return { path, unreadable: 'it lists no models' };
   const rank = (m) => (Number.isFinite(m.priority) ? m.priority : Infinity);
   const effortsOf = (m) => (Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : []).map((l) => l?.effort).filter((e) => typeof e === 'string' && e);
-  return { path, models: [...rows].sort((a, b) => rank(a) - rank(b)).map((m) => m.slug), efforts: Object.fromEntries(rows.map((m) => [m.slug, effortsOf(m)])), fetched_at: j.fetched_at };
+  return { path, models: [...rows].sort((a, b) => rank(a) - rank(b)).map((m) => m.slug), efforts: Object.fromEntries(rows.map((m) => [m.slug, effortsOf(m)])),
+    contexts: Object.fromEntries(rows.map((m) => [m.slug, tokenCount(m.context_window)])), fetched_at: j.fetched_at };
 }
 
 export const unreadableLine = (cat) => `this Codex login's model catalog ${cat.path} is unreadable (${cat.unreadable})`;
@@ -41,24 +46,41 @@ export const notListed = (cat, model, what) => (!model || cat.models.includes(mo
 
 export const REVIEW_ROW = 'config §3b Codex review (codex-models)';
 
-// The model `role` runs at in place of its configured one, which the login cannot serve: the other
-// role's configured model (in `cfg`, the parsed Codex review row) where it is not `gone`, else the
-// catalog's first by priority that is not; null where every one is gone.
-export function fallbackModel(cat, cfg, role, gone = (m) => !cat.models.includes(m)) {
-  const other = cfg[role === 'finder' ? 'refuter' : 'finder'].model;
-  if (other && !gone(other)) return other;
-  return cat.models.find((m) => !gone(m)) ?? null;
+// A model's family, its name less the version: `sol` for gpt-6.1-sol. Null for a name of another shape.
+export const codexFamily = (model) => /^gpt-[\d.]+-([a-z]+)/.exec(model ?? '')?.[1] ?? null;
+// The model `role` runs at in place of its configured one (in `cfg`, the parsed Codex review row), which the
+// login cannot serve: the first that is not `gone` of the row's Recommended model for the role (`recommended`,
+// desk-env.mjs codexRecommended), the catalog's models of the same family, the other role's configured model
+// and the catalog's own, each in its priority order; null where every one is gone.
+export function fallbackModel(cat, cfg, role, gone = (m) => !cat.models.includes(m), recommended = null) {
+  const family = codexFamily(cfg[role].model);
+  const kin = family ? cat.models.filter((m) => codexFamily(m) === family) : [];
+  return [recommended?.[role], ...kin, cfg[role === 'finder' ? 'refuter' : 'finder'].model, ...cat.models].find((m) => m && !gone(m)) ?? null;
 }
 
-// The refusal line for each of `roles` whose model in `cfg` (the parsed Codex review row) the catalog does not list.
-export const reviewFaults = (cat, cfg, roles) => roles.map((r) => notListed(cat, cfg[r].model, `${REVIEW_ROW} ${r} model`)).filter(Boolean);
+// The model `role` (in `cfg`, the parsed Codex review row) runs at on a login whose catalog is `cat`: its configured
+// one where the catalog lists it (null: the login's default), else fallbackModel's stand-in, whatever the
+// configured one is called. `verified(m)`: whether desk can verify a model of that name; `refused`: the models
+// codex would not serve there.
+//   -> { model, from: the configured one, where a stand-in runs } | { fault: 'unverified' | 'unlisted', none to stand in }
+export function roleModel(cat, cfg, role, { verified, recommended = null, refused = [] }) {
+  const { model } = cfg[role];
+  const served = (m) => cat.models.includes(m) && !refused.includes(m);
+  if (!model || (served(model) && verified(model))) return { model };
+  if (served(model)) return { fault: 'unverified' };
+  const to = fallbackModel(cat, cfg, role, (m) => !served(m) || !verified(m), recommended);
+  return to ? { model: to, from: model } : { fault: 'unlisted' };
+}
 
 // Codex's answer to a model the subscription will not serve, read from a call's error output and any final
-// message: `model not found`, `model_not_found`, a model `not in catalog`, or a model `not accessible`
-// (`model-not-accessible`, `model_not_accessible`). A bare `not accessible` names no model (GitHub's
+// message: `model not found`, `model_not_found`, a model `not in catalog`, a model `not accessible`
+// (`model-not-accessible`, `model_not_accessible`), or a model `not supported when using Codex` with the
+// login's kind of account. A bare `not accessible` names no model (GitHub's
 // `Resource not accessible by integration`), so it is no refusal.
-const MODEL_REFUSED = /\bmodel\b[^\n]*\bnot (?:found|accessible)\b|\bmodel[-_]not[-_](?:found|accessible)\b|\bnot in (?:the )?(?:model )?catalog\b/i;
+const MODEL_REFUSED = /\bmodel\b[^\n]*\bnot (?:found|accessible|supported when using codex)\b|\bmodel[-_]not[-_](?:found|accessible)\b|\bnot in (?:the )?(?:model )?catalog\b/i;
 export const modelRefusal = (text) => MODEL_REFUSED.test(text ?? '');
+// Whether call result `r` (codex-exec.mjs readOnlyCall) failed on such an answer.
+export const unservedModel = (r) => !r.refused && !r.error && !r.timedOut && r.code !== 0 && modelRefusal(`${r.tail ?? ''}\n${r.message ?? ''}`);
 
 // The repo's reviews login as desk-codex picks it, so `check` and `default` read the catalog its calls run on.
 async function reviewPick(E) {
@@ -78,13 +100,15 @@ async function check() {
   const cat = readCatalog(pick.env);
   if (cat.unreadable) { console.log(`  CODEXCAT FAIL     (${unreadableLine(cat)}; review held)`); process.exit(78); }
   const { isFixedNativeModel, nativeModel } = await import('./worker-policy.mjs');
-  const roles = ['finder', 'refuter'];
-  const faults = reviewFaults(cat, cfg, roles);
-  for (const role of roles) {
-    const model = cfg[role].model;
-    if (model ? !isFixedNativeModel(model) : !nativeModel(codexHome(pick.env))) faults.push(`${REVIEW_ROW} ${role} model ${model ?? 'default'} cannot be verified`);
+  const faults = [], runs = [];
+  for (const role of ['finder', 'refuter']) {
+    const named = cfg[role].model, what = `${REVIEW_ROW} ${role} model`;
+    const { model, from, fault } = roleModel(cat, cfg, role, { verified: isFixedNativeModel, recommended: E.codexRecommended() });
+    if (fault === 'unlisted') faults.push(notListed(cat, named, what));
+    else if (fault || (!model && !nativeModel(codexHome(pick.env)))) faults.push(`${what} ${named ?? 'default'} cannot be verified`);
+    runs.push(`${role} ${model ?? 'default'}${from ? ` in place of ${from}, which this login does not list` : ''}`);
   }
-  if (!faults.length) { console.log(`  CODEXCAT ok       (finder ${cfg.finder.model ?? 'default'}, refuter ${cfg.refuter.model ?? 'default'})`); return; }
+  if (!faults.length) { console.log(`  CODEXCAT ok       (${runs.join(', ')})`); return; }
   for (const f of faults) console.log(`  CODEXCAT FAIL     (${f})`);
   process.exit(78);
 }

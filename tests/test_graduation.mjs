@@ -158,7 +158,7 @@ const fakeGh = (prs) => { const p = join(T, `gh-${Math.random().toString(36).sli
 o = await G.openFlip('job-tokens', { root, repo: 'acme/desk-skills', day: DAY, record: due, issues: [], gh: fakeGh([]) });
 t('a branch on origin with no PR gets its PR opened from it', [o.code, o.lines], [0, ['feat/graduate-job-tokens is on origin with no PR, so its PR is opened from it', 'opened https://github.com/acme/desk-skills/pull/9']]);
 o = await G.openFlip('job-tokens', { root, repo: 'acme/desk-skills', day: DAY, record: due, issues: [], gh: fakeGh([{ url: 'https://github.com/acme/desk-skills/pull/9' }]) });
-t('a branch whose PR exists makes nothing, naming the PR', [o.code, o.lines[0]], [1, 'feat/graduate-job-tokens already has a PR, https://github.com/acme/desk-skills/pull/9: that is the one to merge. Nothing made.']);
+t('a branch whose PR exists makes nothing, naming the PR', [o.code, o.lines[0]], [1, 'feat/graduate-job-tokens already has a PR, https://github.com/acme/desk-skills/pull/9, so no other is opened. Nothing made.']);
 o = await G.openFlip('borrow-idle', { root, repo: 'acme/desk-skills', dryRun: true, day: DAY, record: due, issues: [] });
 t('a setting that is not due makes nothing', [o.code, o.lines[0]], [1, 'borrow-idle is not due on origin/main: graduation.mjs check lists what is. Nothing made.']);
 writeFileSync(join(root, 'stray.txt'), 'x');

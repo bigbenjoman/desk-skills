@@ -15,7 +15,8 @@
 //             starts with (`== <time>`, `[<time>]`), else that of the nearest such line above it (a
 //             supervisor report's header), else the file's mtime
 //   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion`, on `branch`
-//             and from `event` where each is given, however many newer runs ended otherwise
+//             and from `event` where each is given, however many newer runs ended otherwise. With a
+//             `conclusion`, none inside the window is read again without GitHub's filter before it counts
 //   live      what holds right now, read by the context's `live[check]()`: { gaps: [{ name, why, since }] },
 //             each a place the promise is not kept, `since` when it stopped being kept (ms, or null when
 //             unknown). No gap is ok; a gap older than the window, or of unknown age, is broken, its row
@@ -43,7 +44,8 @@
 // time, and only once the trigger is older than the window is its absence broken. A `log` trigger whose
 // named group `pr` captures a PR number is a call for a try on that PR: one whose PR has merged or
 // closed since is settled, not owed, and so is one its `settled` pattern (naming the same PR) logs after
-// it, a try the pass ended with no worker. A `log` trigger with `repeats` is logged on every pass the flow is
+// it, a try the pass ended with no worker or a check build that failed, and, where a group `head` captures
+// the head the call was made at, one whose PR has moved to another. A `log` trigger with `repeats` is logged on every pass the flow is
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
 // last, and never from a call older than the evidence log's first line read. With a `settled` pattern
 // too (`settledWords` saying it), a line matching it ends the calls before it in that log, and calls no
@@ -120,6 +122,7 @@ import {
 } from './gate.mjs';
 import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
+import { sameHead } from './merge-log.mjs';
 import { settleMoved } from './moved-out.mjs';
 import { driverPause, driverSaid } from './pass/driver-said.mjs';
 import { STALL_MS } from './pass/merge-stall.mjs';
@@ -328,10 +331,17 @@ export const FLOWS = Object.freeze([
   { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md "A trip pins the previous release"',
     window: '1h', evidence: { kind: 'log', path: RELEASE_CHECK_LOG, pattern: '^release watch: raised a needs-you item: ' },
     trigger: { kind: 'log', path: RELEASE_CHECK_LOG, pattern: '^release watch: desk \\S+ -> \\S+ tripped' } },
-  // Started: the build's line names its pid. Then the checks' re-run, or the build's failure put to the person.
+  // Started: the build's line names its pid. Then the checks' re-run. A failed build settles only its own PR's
+  // call (`settled`), never evidence, so it cannot hide another PR's build that stopped.
   { id: 'check-build', what: 'a PR red only on §4 Check builds checks gets the command run once at its head, then the checks re-run', source: 'skills/desk-autopilot/SKILL.md "red only on these gets the command run once at its head, then the checks re-run"',
-    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(run\\(s\\) \\d|its check build (`[^`]*` could not start|failed)' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(started from the pass\'s clean checkout .*; pid \\d+\\)' },
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(run\\(s\\) \\d|its check build `[^`]*` could not start' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'PR #(?<pr>\\d+) \\(\\S+\\) (stays draft|is out of draft): (.* red at (?<head>[0-9a-f]{7,40}),)?.*\\(started from the pass\'s clean checkout .*; pid \\d+\\)',
+      // A build that failed or stopped, or whose re-run was refused, as a draft's step, a ready PR's stuck line
+      // (fix-tries.mjs builtStuck, which words a refused re-run only as its command), the line beside a stuck
+      // reason that does not name it (`failedBuild`), or a sync try, requeued or not, says it. The text before
+      // it may quote another check's error, whatever that holds, but never another PR.
+      settled: 'PR #(?<pr>\\d+)(( stays draft| \\(\\S+\\) is out of draft)?:| —| (draft|ready PR) behind) ((?! PR #\\d).)*?(its check build (`[^`]*` (exited -?\\d|stopped before it finished)|failed|(`[^`]*` )?ran at \\S+ but the re-run of )|with its check build failing | · re-run "[^|]*" on #\\d)',
+      settledWords: 'each build it was called for failed, stopped or had its checks\' re-run refused, or its PR merged, closed or moved to another head' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['check-builds', '!none']] } },
   { id: 'live-read', what: 'a park naming only §4 Live reads gets them run once per head, the output saved as fixtures and the ticket requeued', source: 'skills/desk-autopilot/SKILL.md "a park naming only these gets them run once per head"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'live read .*( ran from the pass\'s clean checkout .*: requeued|did not run|exited -?\\d|stopped before it finished|printed \\d+ bytes|has no record|is no longer in config)' },
@@ -710,8 +720,8 @@ function settledShots(queueDir) {
 }
 
 // The newest call per PR (`by` 'pr') or per ticket (`by` 'key') that trigger `t` logged after `since`
-// (ms, null for any), newest first, as { calls: [{ pr, at, p, key }], ended }: `p` the log holding the
-// call and `key` the ticket it names. A call its `settled` line follows for the same PR or ticket (in
+// (ms, null for any), newest first, as { calls: [{ pr, at, p, key, head }], ended }: `p` the log holding the
+// call, `key` the ticket it names and `head` the newest call's PR head. A call its `settled` line follows for the same PR or ticket (in
 // the same log, else at a later time) is left out, and `ended` counts those.
 function callsBy(t, ctx, since, by) {
   const calls = new Map();
@@ -720,15 +730,17 @@ function callsBy(t, ctx, since, by) {
     const id = m.groups?.[by], c = calls.get(id);
     if (k === 1) {
       if (c && (c.p === p || at > c.at)) { calls.delete(id); ended += 1; }
-    } else if (at != null && (since == null || at > since)) calls.set(id, { p, key: m.groups?.key, at: Math.max(at, c?.at ?? at) });
+    } else if (at != null && (since == null || at > since)) calls.set(id, { p, key: m.groups?.key, head: c?.at > at ? c.head : m.groups?.head, at: Math.max(at, c?.at ?? at) });
   }
   return { calls: [...calls].map(([id, c]) => ({ [by]: id, ...c })).sort((a, b) => b.at - a.at), ended };
 }
 
 // Whether a trigger's calls name the PR each is for, so a merge or close can settle one.
 const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
+// Whether they name the head each was made at too, so a PR that moved on settles one.
+const perHead = (t) => perPr(t) && t.pattern.includes('(?<head>');
 
-// The newest call after `since` whose PR is still open, whose try the pass did not end unrun, and which
+// The newest call after `since` whose PR is still open, at the head the call names where it names one, whose try the pass did not end unrun, and which
 // `held` does not excuse (spawnRefused: a hold's words for a call it kept from starting; mergeWaits: a
 // PR not green yet, or merges held; undraftWaits: a red draft), as { at, open }: `open` each such call, newest first, as { pr, at }, and an older
 // call GitHub did not answer for as { pr, at, unread: true }. Where `held` excuses every open one, the
@@ -741,11 +753,12 @@ function openCall(t, ctx, since, held = () => null) {
   let excused = null;
   const open = [];
   for (const c of calls) {
-    const pr = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', t.green ? 'state,isDraft,mergeStateStatus,headRefOid,statusCheckRollup' : t.draft ? 'state,isDraft,headRefOid,statusCheckRollup' : 'state']);
+    const pr = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', t.green ? 'state,isDraft,mergeStateStatus,headRefOid,statusCheckRollup' : t.draft ? 'state,isDraft,headRefOid,statusCheckRollup' : perHead(t) ? 'state,headRefOid' : 'state']);
     const state = pr?.state;
     if (!state && open.length) { open.push({ pr: c.pr, at: c.at, unread: true }); continue; }
     if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
     if (state !== 'OPEN' || (t.draft && pr.isDraft === false)) continue;
+    if (c.head && pr.headRefOid && !sameHead(pr.headRefOid, c.head)) continue;
     const why = held(c, pr);
     if (!why) open.push({ pr: c.pr, at: c.at });
     else excused ??= { at: c.at, held: why };
@@ -859,7 +872,9 @@ export function ghJson(args, spawn = spawnSync) {
 
 // When the flow's evidence last appeared, as { at } (ms, or null for never), or { error } when it
 // could not be read at all (GitHub unreachable): a read that failed is not a flow that stopped.
-function evidenceTime(f, ctx) {
+// `reads` says what each of a workflow's two reads found, where the first found no run inside the window.
+const RECENT_RUNS = 100;
+function evidenceTime(f, ctx, now) {
   const ev = f.evidence, gh = ctx.gh ?? ghJson;
   const repo = (r) => (r == null || r === '<gh-repo>' ? ctx.ghRepo : r === '<home-repo>' ? ctx.homeRepo : r);
   if (ev.kind === 'workflow' && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
@@ -877,11 +892,20 @@ function evidenceTime(f, ctx) {
     }
     case 'workflow': {
       // GitHub filters by conclusion, so a stretch of failed, cancelled or queued runs cannot hide an older one that passed.
-      const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : []), ...(ev.conclusion ? ['--status', ev.conclusion] : [])];
-      const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', '1', '--json', 'createdAt,conclusion']);
+      const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : [])];
+      const list = (status, limit) => gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, ...status, '--limit', String(limit), '--json', 'createdAt,conclusion']);
+      const newestOf = (runs) => newest(runs.filter((r) => !ev.conclusion || r.conclusion === ev.conclusion).map((r) => Date.parse(r.createdAt)));
+      const found = (at, reads) => ({ at, ...(reads ? { reads } : {}), ...(at == null ? { searched: evidenceWords({ evidence: { ...ev, repo: repo(ev.repo) } }) } : {}) });
+      const runs = list(ev.conclusion ? ['--status', ev.conclusion] : [], 1);
       if (!Array.isArray(runs)) return { error: `GitHub did not answer for ${ev.workflow} in ${repo(ev.repo)}` };
-      const run = runs.find((r) => !ev.conclusion || r.conclusion === ev.conclusion);
-      return run ? { at: Date.parse(run.createdAt) } : { at: null, searched: evidenceWords({ evidence: { ...ev, repo: repo(ev.repo) } }) };
+      const at = newestOf(runs);
+      if (!ev.conclusion || (at != null && now - at <= parseSpan(f.window))) return found(at);
+      // The filtered read can be out of date, so a flow is stopped only where the newest runs, read unfiltered, agree.
+      const recent = list([], RECENT_RUNS);
+      if (!Array.isArray(recent)) return { error: `GitHub did not answer the unfiltered read of ${ev.workflow} in ${repo(ev.repo)} that checks its --status ${ev.conclusion} read` };
+      const again = newestOf(recent);
+      const said = (ms) => (ms == null ? 'none' : new Date(ms).toISOString());
+      return found(newest([at, again]), `newest ${ev.conclusion} run by the --status ${ev.conclusion} read: ${said(at)}; by the read of the newest ${RECENT_RUNS} runs without it: ${said(again)}`);
     }
     default: return { error: `unknown evidence kind ${ev.kind}` };
   }
@@ -954,14 +978,14 @@ function rowsOf(flows, ctx, now) {
     if (bad.length) return { ...base, state: 'unread', why: `malformed row: ${bad.join('; ')}` };
     const not = notOwed(f, ctx);
     if (not && !not.passing) return { ...base, state: 'n/a', why: not.why };
-    const e = evidenceTime(f, ctx);
-    const seen = e.at == null ? {} : { last: new Date(e.at).toISOString(), age: Math.max(0, now - e.at) };
+    const e = evidenceTime(f, ctx, now);
+    const seen = { ...(e.at == null ? {} : { last: new Date(e.at).toISOString(), age: Math.max(0, now - e.at) }), ...(e.reads ? { reads: e.reads } : {}) };
     if (not) return { ...base, ...seen, state: 'n/a', why: not.why, passing: true };
     if (e.error) return { ...base, state: 'unread', why: e.error };
     if (f.evidence.kind === 'live') return liveRow(f, base, e.gaps, now);
     if (f.trigger) {
       // Owed only once called for, and then only evidence from that call on counts.
-      let called = evidenceTime({ evidence: f.trigger }, ctx).at;
+      let called = evidenceTime({ evidence: f.trigger }, ctx, now).at;
       if (called == null) return { ...base, state: 'n/a', why: `nothing has called for it here: no ${evidenceWords({ evidence: f.trigger })}` };
       if (e.at != null && e.at >= called) return { ...base, ...seen, state: 'ok', why: null };
       if (f.trigger.repeats) {
@@ -979,7 +1003,11 @@ function rowsOf(flows, ctx, now) {
         called = unwritten[0].at;
       }
       const dueYet = (at) => { const within = Math.max(0, now - at); return within <= parseSpan(f.window) ? `called for ${spanWords(within)} ago, due within ${f.window}` : null; };
-      const notYet = dueYet(called);
+      // With a `settled` pattern naming PRs and no spawn to wait on, each PR's call has its own window: a newer
+      // call inside it, settled or not, never hides another PR's past it.
+      const eachPr = perPr(f.trigger) && !!f.trigger.settled && !f.spawns;
+      const overdue = eachPr && callsBy(f.trigger, ctx, e.at, 'pr').calls.some((c) => !dueYet(c.at));
+      const notYet = overdue ? null : dueYet(called);
       if (notYet) return { ...base, ...seen, state: 'ok', why: notYet };
       // A flow that needs a spawn, while a hold set on purpose kept every call still owed from starting,
       // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow. So is a merge or an
@@ -995,13 +1023,21 @@ function rowsOf(flows, ctx, now) {
         const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : prWait ? (c, pr) => prWait(c, pr, ctx, now) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) {
-          const why = open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
-            : f.trigger.green ? 'each PR it was called for merged or closed since' : f.trigger.draft ? 'each PR it was called for merged, closed or left draft since' : 'the PR of each try it was called for merged or closed before the try started';
+          const why = open.ended ? f.trigger.settledWords ?? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
+            : f.trigger.green ? 'each PR it was called for merged or closed since' : f.trigger.draft ? 'each PR it was called for merged, closed or left draft since'
+            : perHead(f.trigger) ? 'each PR it was called for merged, closed or moved to another head since' : 'the PR of each try it was called for merged or closed before the try started';
           return { ...base, ...seen, state: 'n/a', why };
         }
         called = open.at;
         hold = open.held ?? null;
         unanswered = open.open ?? null;
+        if (eachPr) {
+          unanswered = unanswered.filter((c) => !dueYet(c.at));
+          if (!unanswered.length) return { ...base, ...seen, state: 'ok', why: dueYet(called) };
+          // One GitHub did not answer for may have merged, so on its own it is no stopped flow.
+          if (unanswered.every((c) => c.unread)) return { ...base, ...seen, state: 'unread', why: `GitHub did not answer for ${unanswered.map((c) => `PR #${c.pr}`).join(', ')} in ${ctx.ghRepo}` };
+          called = unanswered[0].at;
+        }
       } else if (f.spawns) {
         const open = callsBy(f.trigger, ctx, e.at, 'key').calls;
         if (!open.length) return { ...base, ...seen, state: 'n/a', why: `each ticket it was called for since owes no worker: ${f.trigger.settledWords ?? 'its settled line followed the call'}` };
@@ -1022,7 +1058,8 @@ function rowsOf(flows, ctx, now) {
         // Each ticket still owed past the window, named with its PR and what keeps its upload back.
         shotCalls = owedCalls(live.owed.filter((o) => !dueYet(o.at) && (e.at == null || o.at > e.at)), ctx);
       }
-      const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
+      const forPrs = unanswered ? ` for ${unanswered.map((c) => `PR #${c.pr}`).join(', ')}` : '';
+      const why = `called for ${spanWords(Math.max(0, now - called))} ago${forPrs} (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
       // A spawn held on purpose names its hold as `held` too, so the report says each hold once (heldNotices).
       if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : f.trigger.draft ? 'no undraft is owed yet' : 'nothing has started for it'}: ${why}`, ...(f.spawns && onPurpose.has(hold) ? { held: hold } : {}) };
       const unwrittenCalls = unwritten?.filter((c) => !dueYet(c.at)).map((c) => ({ at: c.at, why: `${c.file} was not written` }));
@@ -1030,7 +1067,7 @@ function rowsOf(flows, ctx, now) {
       const owedBy = shotCalls?.length ? `: ${shotCalls.map((c) => `${c.key}'s ${c.pr != null ? `for PR #${c.pr}` : 'with no PR'} (${c.why})`).join('; ')}` : '';
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}${owedBy}`, calls };
     }
-    if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
+    if (e.at == null) return { ...base, ...seen, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
     const late = seen.age > parseSpan(f.window);
     return { ...base, ...seen, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(seen.age)} ago, window ${f.window}` : null, ...(late ? { due: owedWords(f) } : {}) };
   });
@@ -1093,7 +1130,7 @@ export function reportLines(rows) {
     const last = r.last ? `${r.last.slice(0, 16).replace('T', ' ')}Z (${spanWords(r.age)} ago)` : r.state === 'n/a' || r.state === 'unread' ? '-' : 'never'; // cut-ok: a date
     const cover = broken(r) && r.ticket ? ` (open: ${r.ticket})` : broken(r) && r.ticket_done ? ` (${r.ticket_done} is done)` : '';
     const why = r.state === 'n/a' && r.held && r.why?.startsWith(r.held) ? `held on purpose (named once below)${r.why.slice(r.held.length)}` : r.why;
-    out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${why ? `: ${why}` : ''}`);
+    out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${why ? `: ${why}` : ''}${r.reads ? ` (${r.reads})` : ''}`);
   }
   const n = (s) => rows.filter((r) => (s === 'broken' ? broken(r) : r.state === s)).length;
   out.push(`${n('ok')} working, ${n('broken')} broken (${rows.filter((r) => broken(r) && r.ticket).length} with an open ticket), ${n('n/a')} not owed here, ${n('unread')} unread`);
@@ -1108,6 +1145,7 @@ function raisedWords(r) {
   const x = r.raised_in;
   const where = x?.home === true ? 'desk\'s home repo' : x?.home === false ? 'another repo than desk\'s home repo' : 'a repo not known to be desk\'s home repo or another';
   if (x) out.push(`raised in ${where}${x.repo ? `, ${x.repo}` : ''}${x.state ? `, whose <state> is ${x.state}` : ''}`);
+  if (r.reads) out.push(r.reads);
   if (r.calls?.length) out.push(`calls left unanswered: ${r.calls.map((c) => `${c.key ? `${c.key} ` : ''}${c.pr != null ? `PR #${c.pr} at ${c.at}${c.unread ? ' (GitHub did not answer for it)' : ''}` : c.at}${c.why ? ` (${c.why})` : ''}`).join(', ')}`);
   return out;
 }

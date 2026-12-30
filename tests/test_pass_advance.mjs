@@ -680,6 +680,13 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
     j([/^stopped at the per-worker budget \(\$25, config §3b "Autopilot per-worker budget \(USD\)"\) again after its one resume/.test(parked),
       parked.includes('its worktree /wt/B-2 holds uncommitted work (3 changed file(s))'), sets(again).some((f) => f.startsWith('resume=')), types(again).includes('fail')]),
     '[true,true,false,false]');
+  // DS-2104: an approved lane C ticket's stop names its own cap, never the config row that does not set it.
+  const lineC = { approved_lane_c: { by: 'ben', at: 'x', line: 'y' } };
+  t('DS-2104 AC3 an approved lane C worker stopped at its cap is queued to resume once, naming that cap',
+    sets(advance(ended('C-1', 'error_max_budget_usd', lineC, { usd: 40 }))).includes('resume_why=stopped at its approved debugging budget ($40)'), true);
+  const spent = advance(ended('C-2', 'error_max_budget_usd', { ...lineC, budget_resumed: 'sid-C-2' }, { usd: 40 }), { uncommitted: 0 }).find((a) => a.type === 'park');
+  t('DS-2104 AC3 a second stop parks to be requeued, and suggests no row to raise',
+    j([spent?.act, spent?.question.startsWith('stopped at its approved debugging budget ($40) again after its one resume'), spent?.question.includes('raise the budget')]), j(['requeue', true, false]));
   const other = advance(ended('B-3', 'error_during_execution'), { 'exit-code': 1 });
   t('DS-849 AC3 another error is failed as before',
     j([other.find((a) => a.type === 'fail')?.why.startsWith('exited with no marker and no open PR on fix/B-3'), sets(other).some((f) => f.startsWith('resume='))]), '[true,false]');
@@ -1062,6 +1069,13 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1143 and says the pass runs it', lines(as).some((l) => l.includes('parked only on §4 Host actions fixture-echo')), true);
   const live = advance(snap(ticket('HA-2'), logOf('HA-2', 'AUTOPILOT_PARK: need gateway-models', [said('AUTOPILOT_PARK: need gateway-models'), RESULT])), { 'live-read': { reads: ['gateway-models'], head: HEAD }, 'host-action': () => { throw new Error('host action read for a live read park'); } });
   t('DS-1143 a live read park is not also read as a host action', JSON.parse(sets(live).find((f) => f.startsWith('park.clears_when=')).slice('park.clears_when='.length)).kind, 'live-read');
+  // One only the person's yes runs comes with its gate, which the ask gate then never reads.
+  const IQ = 'host action dependency-install {"packages": ["zod"]}. Not reached: the PR';
+  const gate = { mode: 'shadow', asked: true, why: 'adding a package is always asked' };
+  const ask = advance(snap(ticket('HA-3'), logOf('HA-3', `AUTOPILOT_PARK: ${IQ}`, [said(`AUTOPILOT_PARK: ${IQ}`), RESULT])), { 'host-action': { handler: 'dependency-install', params: { packages: ['zod'] }, head: HEAD, gate }, 'ask-gate': () => { throw new Error('ask gate read for a park already asked'); } });
+  t('DS-2003 AC1 a package request is parked on the person, its gate recorded apart from the request',
+    j(['park.gate=', 'park.clears_when='].map((p) => JSON.parse(sets(ask).find((f) => f.startsWith(p)).slice(p.length)))), j([gate, { kind: 'host-action', handler: 'dependency-install', params: { packages: ['zod'] }, head: HEAD }]));
+  t('DS-2003 AC1 and is reported as a park, not as one a pass settles', `${lines(ask, 'parked').length > 0} ${lines(ask).some((l) => l.includes('parked only on §4 Host actions'))}`, 'true false');
 }
 
 // DS-1427 AC1: a session whose claude refused to start (a preflight skipped on a fingerprint match, then

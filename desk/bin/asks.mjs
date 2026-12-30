@@ -71,10 +71,11 @@ function update(stateDir, change) {
 // the kept id rather than adding a second ask for the same finding.
 // `on` is the ticket whose step it asks for, and `hold` the merge hold (a merge_blocked note) where that step
 // is its PR's merge: needs-you lists the ask as that ticket's assignee's, or its reviewers', where the step is
-// theirs (step-owner.mjs handAsk).
-export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, rowText = null, repos = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null, on = null, hold = null } = {}) {
+// theirs (step-owner.mjs handAsk). `approvedLaneC` is kept on an ask that a refused --approved-lane-c admit
+// put (covered.mjs askCovered), so its answer admits the ticket with the flag again.
+export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, rowText = null, repos = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null, on = null, hold = null, approvedLaneC = false } = {}) {
   const keys = [...new Set(until)];
-  const step = { ...(on ? { on } : {}), ...(on && hold ? { hold } : {}) };
+  const step = { ...(on ? { on } : {}), ...(on && hold ? { hold } : {}), ...(approvedLaneC ? { approved_lane_c: true } : {}) };
   const told = contract ? Object.fromEntries(Object.entries(contract).filter(([, v]) => v)) : null;
   const drift = settles === 'drift' && rows?.length ? driftFields({ rows, rowText, repos }) : null;
   const pick = choice?.options?.length >= 2 ? Object.fromEntries(Object.entries({ options: [...choice.options], recommended: choice.recommended ?? null,

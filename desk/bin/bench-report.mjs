@@ -5,7 +5,8 @@
 // <out> is bench.mjs's output folder (bench-out beside the task set by default). Its run.json says
 // which runs each arm made, and each run's result.json holds its status, tokens and quota points. The
 // report goes to <out>/report.md, and each arm's figures to one line of the machine's
-// bench-results.jsonl in the desk usage dir (resultsLine), which the levers gate reads. <blind> (default <out>/blind) is bench-blind.mjs's folder: its
+// bench-results.jsonl in the desk usage dir (resultsLine), which the levers gate reads; a run on
+// calibrated tasks (bench-calibrate.mjs, run.json's `set`) adds none. <blind> (default <out>/blind) is bench-blind.mjs's folder: its
 // joined.json holds the blind scores, and until it exists every score reads "not scored". Its
 // judge.json, which `bench-blind.mjs judge` writes, names the judge in the row under the scores; where
 // a second judge scored (judge-claude.json), each arm's cell names the judge its scores came from.
@@ -123,6 +124,26 @@ export function loadAddedChecks(file) {
   try { return new Map((JSON.parse(readFileSync(file, 'utf8')).tasks ?? []).map((t) => [t.id, t.added_checks])); } catch { return new Map(); }
 }
 
+// The fewest calibrated tasks a model may be judged by.
+export const MIN_TASKS = 20;
+// Which version of a calibrated set (bench-calibrate.mjs) a task set file is. -> { version, digest, tasks } | null
+export function calibrationOf(file) {
+  const { calibration: c, tasks = [] } = readJson(file, 'the task set');
+  return c?.version ? { version: c.version, digest: c.digest, tasks: tasks.length } : null;
+}
+
+// What a report on calibrated tasks says of them, from run.json's `set`.
+function setLines(set, run) {
+  if (!set) return [];
+  const apart = 'Its figures are not added to the results the live gate reads.';
+  if (set.calibration) return [`A calibration run: its arms are tries of one model, not models to compare. ${apart}`, ''];
+  const scored = run.tasks.filter((t) => t.runs.every((r) => SCORED.has(r.status))).length;
+  const needs = `a comparison needs at least ${MIN_TASKS}`;
+  const cannot = set.tasks < MIN_TASKS ? `The bench cannot judge: ${set.tasks} task(s) remain in this set, and ${needs}.`
+    : scored < MIN_TASKS ? `The bench cannot judge yet: ${scored} of ${set.tasks} tasks were scored on every arm, and ${needs}.` : null;
+  return [...(cannot ? [cannot, ''] : []), `Calibrated set v${set.version} (${set.digest}), ${set.tasks} task(s), the same version for every arm. ${apart}`, ''];
+}
+
 // One run's added-or-changed checks. -> { passed, of } | { state: 'old' | 'unmatched' | 'failed' }
 //   old: the task records no added checks; unmatched: it names none, or the run's output names none;
 //   failed: the hidden tests did not finish (the run failed, or a check's suite crashed).
@@ -152,7 +173,7 @@ export function loadRun(out, added = new Map()) {
       return { arm: r.arm, status, why: unlike ?? r.why ?? result?.why ?? null, result, checks: runChecks(added.get(t.task), status, result, r.dir) };
     }),
   }));
-  return { seed: run.seed ?? null, arms: arms.sort(), tasks, leftOut: run.left_out ?? [], armStops: run.arm_stops ?? [] };
+  return { seed: run.seed ?? null, arms: arms.sort(), tasks, leftOut: run.left_out ?? [], armStops: run.arm_stops ?? [], set: run.set ?? null };
 }
 
 const median = (values) => quantile(values, 0.5);
@@ -440,7 +461,7 @@ export function renderReport({ out, run, joined, judge = null, secondJudge = nul
   for (const f of figures) f.value = armValue(f, plans, now);
   const same = figures.every((f) => f.ran.join('\n') === figures[0].ran.join('\n'));
   const text = [`# Bench report: ${out}`, '',
-    `${run.tasks.length} task(s) · arms ${run.arms.join(', ')}${run.seed ? ` · seed ${run.seed}` : ''}`, ''];
+    `${run.tasks.length} task(s) · arms ${run.arms.join(', ')}${run.seed ? ` · seed ${run.seed}` : ''}`, '', ...setLines(run.set, run)];
   text.push(baseline.ok
     ? `Phase 0 baseline: the ${baseline.b.days} day(s) to ${baseline.b.date}, from ${baseline.path}. Its token figures are means per accepted ticket over real tickets; an arm's are medians per accepted task.`
     : `Phase 0 baseline: ${NO_BASELINE}: ${baseline.why}. Produce one in the repo the tasks came from with \`${PRODUCE(baseline.path)}\`, then write this report again.`, '');
@@ -514,13 +535,18 @@ export function resultsLine({ report, plans, figures, baselineArm = null, at = n
 }
 
 // Reads the run, the scores and the baseline, writes <out>/report.md and appends its results line
-// (`results`, default resultsPath()). -> { path, text, compared }
+// (`results`, default resultsPath()), except for a run on calibrated tasks: no model goes live on its
+// evidence. -> { path, text, compared }
 export function writeReport(o, { results = resultsPath() } = {}) {
   const run = loadRun(o.out, loadAddedChecks(o.tasks));
   const joined = readJoined(o.blind);
   const plans = loadPlans(o.plans);
   const r = renderReport({ out: o.out, run, joined, judge: readJudge(o.blind), secondJudge: readJudge(o.blind, 'judge-claude.json'), baseline: loadBaseline(o.baseline), plans });
   const path = join(o.out, 'report.md');
+  if (run.set) {
+    writeFileSync(path, r.text);
+    return { path, ...r };
+  }
   const line = resultsLine({ report: path, plans: plans.path, figures: r.figures, baselineArm: o.baselineArm ?? null });
   writeFileSync(path, r.text);
   mkdirSync(dirname(results), { recursive: true });

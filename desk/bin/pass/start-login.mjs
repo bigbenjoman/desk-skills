@@ -12,10 +12,10 @@
 // and, for the preflight, `shOut`, `bin`, `main` and `models` (§3b Worker models), and for a limit it
 // meets, `logPreflight`, `onRepoLogin`, `probeOnce`, `loginReading` (a login's newest usage reading),
 // `usageHold` and `usageStop`.
-import { nativeModel, routeMoved, startRefusal, HOLD } from '../worker-policy.mjs';
+import { nativeModel, routeMoved, startRefusal, vendorRoute, HOLD } from '../worker-policy.mjs';
 import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
-import { slowHold, slowWhy } from '../codex-holds.mjs';
+import { loginStop, slowHold, slowWhy } from '../codex-holds.mjs';
 import { codexReading } from '../codex-usage.mjs';
 import { GO, KIND_LABEL, aKind, accountOf, goModelCommand, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
 import { VERCEL_TOKEN_PASS, isEndpointKind, servesModel } from '../endpoint-subscriptions.mjs';
@@ -110,27 +110,47 @@ function codexPick(ctx, raw = ctx.repoSub.codex, moved = null) {
     noLogin(ctx, `${slug} codes on ${label}, which is off, so nothing new starts for ${slug}; ${never}. Set it unused (desk-env logins set codex ${sub.name} unused), or move ${slug} to another subscription`, { onPurpose: true });
     return null;
   }
-  if (ctx.checkLogin(sub)?.state === 'signed out') {
-    noLogin(ctx, `${slug} codes on ${label}, which is signed out, so nothing new starts for ${slug}; ${never}. Sign it in, in another terminal: ${signInCommand(sub)}`);
+  const stop = codexStop(ctx, sub);
+  if (stop) {
+    if (stop.kind === 'signed-out') noLogin(ctx, `${slug} codes on ${label}, which ${stop.is}, so nothing new starts for ${slug}; ${never}. Sign it in, in another terminal: ${signInCommand(sub)}`);
+    else if (stop.kind === 'limit') subscriptionWait(ctx, `new work waits for ${label}, which ${stop.is}; ${waitsOn(ctx, { moved })}`, codexHold(sub, stop.reading));
+    else subscriptionWait(ctx, `new work waits: ${label} ${stop.is}; ${waitsOn(ctx, { moved })}`);
     return null;
   }
-  const { until, claude } = (ctx.codexReading ?? codexReading)(sub);
-  if (until && until * 1000 > Date.now()) {
-    subscriptionWait(ctx, `new work waits for ${label}, which is at its usage limit until ${new Date(until * 1000).toISOString()}; ${waitsOn(ctx, { moved })}`, codexHold(sub, { until, claude }));
-    return null;
-  }
-  const held = slowHold(sub.dir);
-  if (held) {
-    subscriptionWait(ctx, `new work waits: ${label} ${slowWhy(held)}; ${waitsOn(ctx, { moved })}`);
-    return null;
-  }
-  const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
-  // No Claude model: codex-worker.mjs sets Codex's own, so a drawn endpoint model never reaches it. Its
-  // subscription's stable name goes on the attempt's start record (AUTOPILOT_CODEX_SUB).
   const model = (ctx.nativeModel ?? nativeModel)(sub.dir);
   if (!model) { noLogin(ctx, `${slug}: ${HOLD}`); return null; }
+  return codexStart(ctx, sub, label, model);
+}
+// What keeps Codex subscription `sub` from a start now, `is` in words that follow its label.
+//   -> { kind: 'signed-out' | 'limit' | 'slow', is, reading (a limit's) } | null
+function codexStop(ctx, sub) {
+  if (ctx.checkLogin(sub)?.state === 'signed out') return { kind: 'signed-out', is: 'is signed out' };
+  const reading = (ctx.codexReading ?? codexReading)(sub);
+  if (reading.until && reading.until * 1000 > Date.now()) return { kind: 'limit', is: `is at its usage limit until ${new Date(reading.until * 1000).toISOString()}`, reading };
+  const held = slowHold(sub.dir);
+  return held ? { kind: 'slow', is: slowWhy(held) } : null;
+}
+// The pick that starts a session on Codex subscription `sub`, whose login codes with `model`. No Claude model:
+// codex-worker.mjs sets Codex's own, so a drawn endpoint model never reaches it. Its subscription's stable name goes on the
+// attempt's start record (AUTOPILOT_CODEX_SUB).
+function codexStart(ctx, sub, label, model) {
+  const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
   return { login: ctx.ownLogin, email: accountOf(sub), codex, vars: { AUTOPILOT_MODEL: model, AUTOPILOT_CODEX_HOME: sub.dir, AUTOPILOT_CODEX_SUB: sub.name },
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email: accountOf(sub), codex })}`, line: ` on ${label} (codex exec)` };
+}
+// The pick that starts a review repair on Codex for the model router (pass/router-trial-run.mjs), in a repo that codes on
+// Claude: this computer's Codex subscription, where config §3 allows it and its login codes with `model`. What keeps it from
+// a start is only said, as the repair then starts another way: it holds up no other work.   -> { pick } | { why }
+export function routerCodexPick(ctx, model) {
+  const sub = (ctx.vendorRoute ?? vendorRoute)('codex')?.codex;
+  if (!sub) return { why: 'no Codex subscription here may code for this repo (config §3 codex-review)' };
+  const label = subTitle(sub), own = (ctx.nativeModel ?? nativeModel)(sub.dir), pick = codexStart(ctx, sub, label, model);
+  if (own !== model) return { why: `${label} codes with ${own ?? 'no model desk can verify'}, not ${model}` };
+  if (loginStop(sub.dir)?.kind === 'mismatch') return { why: `${label} is blocked until a person clears it, as a call on it reported another model or provider` };
+  const stop = codexStop(ctx, sub);
+  if (stop) return { why: `${label} ${stop.is}` };
+  const pool = poolWhy(ctx, pick);
+  return pool ? { why: pool } : { pick };
 }
 // New coding work while the repo's Claude subscription is at its usage limit and the fallback order
 // (pass/limit-chain.mjs) names a vendor usable now: always null, as an exhausted quota never supplies an
@@ -345,10 +365,13 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
     const next = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
     if (!next || next === workerEnv.AUTOPILOT_MODEL) return pre;
     workerEnv.AUTOPILOT_MODEL = next;
-    const sum = (a, b) => a == null || b == null ? null : a + b;
-    return after(preflight(ctx, key, wt, workerEnv, drawnFinder), (retried) => ({ ...retried,
-      cost: retried.cost.skipped ? pre.cost : { ...retried.cost, usd: sum(pre.cost.usd, retried.cost.usd), turns: sum(pre.cost.turns, retried.cost.turns) } }));
+    return after(preflight(ctx, key, wt, workerEnv, drawnFinder), (retried) => ({ ...retried, cost: sumCosts(pre.cost, retried.cost) }));
   });
+}
+// What two preflights of one start cost together, as preflightCost gives each: a sum is null where either part is not known.
+export function sumCosts(a, b) {
+  const sum = (x, y) => (x == null || y == null ? null : x + y);
+  return a.skipped ? b : b.skipped ? a : { usd: sum(a.usd, b.usd), turns: sum(a.turns, b.turns), skipped: false };
 }
 
 function preflightOnce(ctx, key, wt, workerEnv, drawnFinder) {
