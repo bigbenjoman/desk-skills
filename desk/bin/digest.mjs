@@ -47,7 +47,7 @@ import {
   archivedBatches,
   namedBatches,
 } from './batches.mjs';
-import { takeBorrowLock } from './borrow.mjs';
+import { lastBeat, liveBeat, takeBorrowLock } from './borrow.mjs';
 import {
   DEFAULT_TIMES,
   checkinTimes,
@@ -741,7 +741,7 @@ const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(queueOf(
 // (forInfo) is left out, as is a batch that cannot be read.
 export function followsOf(r, register = readRegister(r.state), checks = followChecks) {
   let fs;
-  try { fs = checks({ slug: r.slug, stateDir: r.state, q: queueOf(r) }, register); } catch { return []; }
+  try { fs = checks({ slug: r.slug, stateDir: r.state, q: queueOf(r), live: liveBeat(lastBeat(r.state, r.queue)) }, register); } catch { return []; }
   return fs.filter(({ item }) => !forInfo(item)).map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? item.claim?.person ?? null }));
 }
 

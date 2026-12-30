@@ -683,7 +683,8 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
     const LOG = "the pipeline's log shows the first run after the merge";
     const says = (x) => /names no live read, so desk makes no read for it\. Config §4 Live reads: it has `nightly-log`, `buckets`, `chat` \(a paid call/.test(x) && x.startsWith('0 ');
     t('DS-2027 AC9 a step reading a log or a bucket and naming no entry is reported with the entries there are, and passes',
-      [LOG, 'list the exports bucket and check last night\'s file is there', 'check s3://acme-exports has a file for each day'].map((s) => says(done(s))).join(), 'true,true,true');
+      [LOG, 'list the exports bucket and check last night\'s file is there', 'check s3://acme-exports has a file for each day',
+        'the nightly backup workflow left last night\'s file in the exports bucket', 'the S3 listing shows last night\'s file'].map((s) => says(done(s))).join(), 'true,true,true,true,true');
     t('DS-2027 AC9 so is one with a §3 row or marked for a desk session, told to leave that out',
       [[{ row: 'read-vercel' }, /and leave out its "row"$/m], [{ session: true }, /and leave out its "session"$/m]].map(([more, re]) => ((x) => says(x) && re.test(x))(done(LOG, more))).join(), 'true,true');
     t('DS-2027 AC9 one naming an entry, one that reads no log, and a CI step are not',

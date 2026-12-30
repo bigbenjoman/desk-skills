@@ -34,6 +34,7 @@ import {
   FOLLOW_READ_RETRY_MS,
   FOLLOW_READ_WAIT_MS,
   NO_READS,
+  READ_CHECKERS,
   readFault,
   readKept,
   readLine,
@@ -58,7 +59,7 @@ import {
   sameStep,
   settleSteps,
 } from './harvest.mjs';
-import { FOLLOW_OPENING, FOLLOW_STATE } from './prompt-openings.mjs';
+import { FOLLOW_OPENING, FOLLOW_READS, FOLLOW_STATE } from './prompt-openings.mjs';
 import { recordCalls } from './usage-ledger.mjs';
 import { apiRefusal } from './usage-limit.mjs';
 import { lastResult } from './worker-cost.mjs';
@@ -522,7 +523,7 @@ export function followPrompt({ slug, repo, t, steps, bin, dirs, cwd = null, gran
     `- \`node ${join(bin, 'desk-gh.mjs')} read <endpoint>\` for a GitHub read those do not cover (GET only)`,
     `- desk's reports, each as \`node <path> [--flags]\` with the flags a step names: ${FOLLOW_REPORTS.map((r) => `\`${join(bin, `${r}.mjs`)}\``).join(', ')}`,
     `- \`node ${join(bin, 'desk-q.mjs')} --json …\` for the queue as desk reads it`]),
-    ...(grant.includes('Read') ? [`- Read, for ${ran?.live_read ? 'files under ' : FOLLOW_STATE}${dirs.join(', ')}`] : []),
+    ...(grant.includes('Read') ? [`- Read, for ${ran?.live_read ? FOLLOW_READS : FOLLOW_STATE}${dirs.join(', ')}`] : []),
     `- To search or read files, \`${followRead(bin)} <cmd> <args>\` in Bash, one command a call, where <cmd> is ${READ_COMMANDS.map((c) => `\`${c}\``).join(', ')}, on paths under ${searchDirs(dirs, cwd).join(', ')}, e.g. \`${followRead(bin)} grep -n '"result"' ${dirs[0] ?? '<dir>'}/passes.jsonl\`. It runs the command without a shell and refuses a flag it does not list (write each long flag whole), a path outside those directories (after symlinks and \`..\`) and anything that writes or reaches the network: when it says \`follow-read: refused\`, put that in \`tried\`. No other command reads a file, and Glob and Grep are not granted.`,
     '',
     ...(ran ? [`desk has already run ${ran.report} for these steps, started ${ran.started}. All it printed is in ${ran.out}: judge the steps on that, and do not run that report again, as it can take longer than a command may run here.`, '', ...(ran.live_read ? [readPrompt(ran.live_read), ''] : [])] : []),
@@ -582,7 +583,7 @@ export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = nu
   if (own) cwd = own;
   const runEnv = { ...env, [ROOTS_ENV]: JSON.stringify({ roots: searchDirs(read, cwd), creds }) };
   delete runEnv.RIPGREP_CONFIG_PATH;
-  const run = startHeadless({ state, kind: 'follow', id: `${t.key}-${now.getTime()}`, effort: FOLLOW_EFFORT, addDirs: read, cwd, env: runEnv, claude, now, ...(own ? { dir: join(own, 'checkers') } : {}),
+  const run = startHeadless({ state, kind: 'follow', id: `${t.key}-${now.getTime()}`, effort: FOLLOW_EFFORT, addDirs: read, cwd, env: runEnv, claude, now, ...(own ? { dir: join(own, READ_CHECKERS) } : {}),
     settings: followSettings({ bin, dirs: read, creds, repo: cwd, grant, live: !!own }), prompt: followPrompt({ slug, repo, t, steps, bin, dirs: read, cwd, grant, ran }) });
   if (run.wait) return run;
   return { ...run, login_dir: (login.login ?? loginOf(env.CLAUDE_CONFIG_DIR)).dir, steps: runSteps(steps), ...(ran?.live_read ? { live_read: ran.live_read } : {}), ...(findings.length ? { findings } : {}) };

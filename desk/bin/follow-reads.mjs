@@ -11,6 +11,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const FOLLOW_READ_RETRY_MS = DAY_MS;
 export const FOLLOW_READ_WAIT_MS = 14 * DAY_MS;
 
+// The folder, in live-read.mjs followReadDir, each read's checker keeps its settings, prompt and result in.
+export const READ_CHECKERS = 'checkers';
+
 export const NO_READS = Object.freeze({ reads: [], errors: [] });
 // The entry step `s` names, whatever its case, or null.
 export const readEntry = (s, row) => (row?.reads ?? []).find((r) => r.name.toLowerCase() === String(s?.live_read ?? '').toLowerCase()) ?? null;
@@ -26,7 +29,8 @@ export function readFault(s, row) {
 }
 
 // A log or a bucket a step reads, by its words; "log in to" and "log out" are neither.
-const LOG_OR_BUCKET = /\blogs?\b(?!\s+(?:in|out|on|off)(?:\s+(?:to|and|as|with|of)\b|\s*(?:[.,;)]|$)))|\bbuckets?\b|\bs3:\/\/|\bcloudwatch\b/i;
+const LOG_OR_BUCKET = /\blogs?\b(?!\s+(?:in|out|on|off)(?:\s+(?:to|and|as|with|of)\b|\s*(?:[.,;)]|$)))|\bbuckets?\b|\bs3\b|\bcloudwatch\b/i;
+const BUCKET = /\bbuckets?\b|\bs3\b|\bcloudwatch\b/i;
 // What a worker's check on its DONE line says of step `s`, in a repo whose row has entries:
 // { fault } refuses the line, { note } is only said, or null. `kind` is the step's followKind there.
 export function readCheck(s, kind, row) {
@@ -36,7 +40,8 @@ export function readCheck(s, kind, row) {
     if (why) return { fault: `${why.replace(/, so nothing was run$/, '')}; ${listed(row)}. Name one that covers it, or leave "live_read" out and the step is listed for the person` };
     return kind === 'read' ? null : { fault: 'has a "live_read", but desk reads for no step with a "row" or that deploys: leave "live_read" out and it is listed for the person' };
   }
-  if (kind === 'runnable' || !LOG_OR_BUCKET.test(s.step)) return null;
+  // A checker's own step may read a CI run's log or desk's, but no bucket, whatever else it names.
+  if (kind === 'runnable' ? !BUCKET.test(s.step) : !LOG_OR_BUCKET.test(s.step)) return null;
   const drop = [s.row && '"row"', s.session && '"session"'].filter(Boolean).join(' and ');
   return { note: `reads a log or a bucket and names no live read, so desk makes no read for it. Config §4 Live reads: ${listed(row)}. Where one covers it, add "live_read": "<name>" to the step${drop ? ` and leave out its ${drop}` : ''}` };
 }
