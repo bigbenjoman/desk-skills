@@ -35,9 +35,9 @@ approved once, your branch was rebased before that park: bring a moved base in w
 `git merge origin/<default>`, then push with exactly that lease, through `push-retry.mjs` as below.
 A park asking for a force-push names the SHA it would overwrite: its question gives the exact
 `git push --force-with-lease=<branch>:<sha> origin <branch>`, and `AUTOPILOT_PARK_INPUTS` holds
-`"lease": "<sha>"`, origin's branch as `git rev-parse origin/<branch>` reads it. A yes to that park is
-then a yes to that one overwrite, which a pass may make for you if GitHub refuses it with a 5xx. A
-park that asks for one and names no SHA is refused back to a worker, and no yes can grant it.
+`"lease": "<sha>"`, origin's branch as `git rev-parse origin/<branch>` reads it. A yes covers
+that one overwrite, which a pass may make for you on a 5xx. A park that names no SHA is refused back
+to a worker, and no yes can grant it.
 
 **A conflict is yours to resolve, not a park.** Resolve each conflicted file keeping both sides'
 intent: their change lands, and so does yours. Where their side renamed, moved or reshaped
@@ -68,6 +68,13 @@ whitespace edit answering a review finding, keep the fix and name the hold path 
 the finding, saying the merge is left to the person. Record no ask yourself: the pass's recommends
 keeping the fix.
 
+**Immediately before your first push, and before `gh pr create` on a pushed branch with no PR**, run
+`node ~/.claude/desk/bin/competing-pr.mjs <TICKET>`, whatever your briefing or an earlier run found:
+it searches every author's open PRs for the key. Exit 0 (no PR, or only yours): carry on. Exit 3
+(another author's): do not push or open a second; park on the line it prints, naming that PR, unless
+an answer settles it by number. Exit 4 (the search failed): report it and park on its lines; it is
+never proof there is none.
+
 **Every push goes through `push-retry.mjs`**, whatever command a skill or prompt names, in the same
 shape the Stage 3 commands file's §6 allows, with your Bash timeout at its 600000 maximum:
 
@@ -92,11 +99,11 @@ Copy the condition `push-retry.mjs` printed: for a lease push,
 `git push --force-with-lease=<branch>:<sha> origin <branch> succeeds`, the SHA it may overwrite.
 Keep "answered": "refused" beside a branch named with `aws` or `curl` reads as a step no
 worker may run, and no pass tries it. Each pass retries it and requeues you once it succeeds.
-**Exit 77** is the repo's own rules or hooks turning the push down (size, file type, path, branch
+**Exit 77** is the repo's own rules or hooks turning the push down (size, path, branch
 protection): never push again. Park once on the `AUTOPILOT_PARK:` line it printed, unreworded (the
 pass reads it as a push not to retry), with the tail and no clears-when: only a person clears it.
 **Any other exit is a refusal, not an outage** (a failed pre-push check, a non-fast-forward):
-unretried, so fix it or park on it as for any failed step.
+fix it or park on it.
 
 **Opening your PR takes the preview-build lease first too**, where §4 Vercel (`desk-env list
 vercel`) is set: `push-retry.mjs` takes it for each push, and before `gh pr create` you take it
@@ -165,9 +172,8 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   <email of an existing development user who holds the app's grant>">: add them (/desk-setup;
   desk-env drift --app <dir> checks it) and requeue me, or capture them yourself`, then
   `AUTOPILOT_PARK_INPUTS` with one `"config:<row id>": "<what desk-env get <row id> prints>"` for
-  each row it names (`dev-cmd`, `env-files`, `test-signin`), and no other row (`get`, never `list`:
-  the pass re-reads each input with `get`, so a `list` value reads as changed on every pass; an
-  input is only what clears the park, never how you judge which rows the app lacks). An app whose
+  each row it names (`dev-cmd`, `env-files`, `test-signin`), and no other row (`get`, never `list`,
+  whose value reads as changed on every pass). An app whose
   dev server runs but fails for want of its env files parks the same way, naming the Env files row
   alone.
 
@@ -175,9 +181,8 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   its evidence against a database of its own, never the shared staging one its preview reads, which
   does not have the migration yet. With the draft PR open, run
   `node ~/.claude/desk/bin/preview-db.mjs up <your branch> <your PR>` before capturing or dispatching
-  anything. It makes the database branch named after your branch, applies your migrations and the
-  seed, sets the override for your preview branch only and rebuilds the preview; the pass deletes
-  both once the PR merges or closes, so never delete them yourself. Then capture as above, never
+  anything. It makes the database branch, applies your migrations and the seed, and rebuilds your
+  preview on it; the pass deletes it once the PR merges or closes, so never delete it yourself. Then capture as above, never
   through §4 Evidence workflow (`desk-env list evidence-workflow`): it posts its shots straight into
   the body, where no error-page check reads them, so for a PR with a preview database
   `evidence.mjs dispatch` refuses it and the pass starts no run of it. Your own checked shots are its
@@ -195,9 +200,8 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   text is an error page (a crash page, a server error, a not-found page, a database error naming a
   missing table or column) into `error-pages/` beside it, where no upload reads it, and exits 1 on
   one, on a shot with no text, or when it could not record the pass. Only the files a passing check read, unchanged since, are uploaded;
-  a failed check uploads none. An error page is never evidence: find why (the preview not yet
-  rebuilt, a migration that did not apply), fix it and capture again, or park quoting the line it
-  printed. Look at every shot as well; the check reads text, not pixels.
+  a failed check uploads none. An error page is never evidence: find why, fix it and capture
+  again, or park quoting the line it printed. Look at every shot as well; the check reads text, not pixels.
 - **Opening the PR as a DRAFT.** `gh pr create --repo <repo> --draft --base <default> --head
   <your branch> --body-file <file> --title "<title>"`, in that order: the allow rule matches only a
   command beginning `gh pr create --draft` or `gh pr create --repo <repo> --draft`, and `--repo`
@@ -227,9 +231,9 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
 - **Who merges your PR is never a park.** You cannot merge, and you need not ask who will: the
   orchestrator undrafts it once it is green with a clean review, and the merge driver merges it where
   config §3 lets desk merge, so a park waiting on your own PR merging is one nothing but the person
-  can clear. With your PR open and its review posted, print `AUTOPILOT_DONE`. The pass refuses a
-  park whose only clears-when is your own PR merging once that PR is green and clean, records it done,
-  and where §3 keeps desk from merging, asks the person the merge question naming the row.
+  can clear. With your PR open and its review posted, print `AUTOPILOT_DONE`. The pass refuses such
+  a park once that PR is green and clean, records it done, and asks the person to merge where §3 keeps
+  desk from it.
 - **Steps that can only run once your PR merges are follow-ons, not a park** (a staging script, a
   deploy, a job to start against the merged code). They depend on the merge; they never block it. Name
   each on your DONE line as `follow_on=` and a one-line JSON array, before any `said=`:
@@ -253,9 +257,8 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   files or desk's reports (`FOLLOW_REPORTS` in `follow-steps.mjs`), with no `row`, goes to a desk follow-step checker instead, which says what it
   found on your PR; the person sees it once it fails twice or no checker finishes it. So word such a
   step by the run or file it reads, which `--check-done` checks. Name a line that run's log prints: where CI logs
-  only each suite's total, name that suite's total line and its 0 failed (`52 checks passed, 0 failed`
-  in shard 1/6 of main's tests run), never a per-check line inside it (`ok DS-763 AC4`), which that log
-  never carries. Run a step you can run before the merge.
+  only each suite's total, name that suite's total line and its 0 failed (`52 checks passed, 0 failed`),
+  never a per-check line inside it. Run a step you can run before the merge.
 - **A check your PR's own tests or CI already make is not a follow-on either.** Name that test in
   your PR's Testing instead. A follow-on needs the merged code running where your checks cannot reach
   it: staging, production, or a live third party.

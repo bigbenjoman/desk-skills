@@ -333,6 +333,11 @@ import {
 } from './codex-publish.mjs';
 import { readWorkers } from './codex-worker.mjs';
 import {
+  competing,
+  readError,
+  ticketPrs,
+} from './competing-pr.mjs';
+import {
   ALIAS,
   gateReviewersHandle,
   onUnlessOff,
@@ -2035,7 +2040,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // declares some later.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   E, DEFAULT_BRANCH, GH_REPO, UNREADS,
-  ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
+  ownedBrief, reviewRun, handoffStart, handoffPr, competingFor, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
   recordUnlessTalk: (key, wt, record) => recordUnlessTalk(key, wt, record, holdForTalk), conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
   get bootMs() { return bootMs; },
@@ -2625,6 +2630,10 @@ function handoffPr(t) {
   const own = ownPr(t);
   if (own != null) return own;
   try { return prListsNow().openConfirmed((l) => ownOpenNaming(l.prs, t.key, t.branch)); } catch { return null; }
+}
+// Every author's open PRs naming ticket `t`, listed live, as competing-pr.mjs sorts them: { theirs, own }, or { failed }.
+function competingFor(t) {
+  try { return competing(prListsNow().openNow().prs, { key: t.key, branch: t.branch, logins: conflictHandle, recorded: ticketPrs(t) }); } catch (e) { return { failed: readError(e) }; }
 }
 
 // PR #prNo's body, null where it could not be read, and `why`, the read's last line of output; `fresh` for one written back, `proven` for one asked every pass.

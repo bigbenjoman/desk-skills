@@ -118,6 +118,7 @@ const cloudCtx = (state, extra = {}) => {
     sh: () => '',
     UNREADS: prUnreads(() => null),
     leverFor: () => null,
+    competingFor: () => ({ theirs: [], own: [] }),
     handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: null }),
     sayWait: (cause, line) => rec.waits.push([cause, line]),
     keepMergedPr: () => [],
@@ -199,16 +200,16 @@ const localPlace = (key, why) => j([['set', key, 'state=triaged', 'stage=null', 
   t('DS-1965 AC2 in a dry run too', j(dry.turnedBack ?? null), handedBack('K-6', NO_OWN_ENV));
 }
 // A design no cloud session could read hands its ticket back past the policy hold, so this one start runs in
-// a module instance of its own with that hold lifted. It starts nothing.
+// a module instance of its own with that hold lifted, as do the DS-2124 handoffs below. It starts nothing.
+const qualifiedUrl = new globalThis.URL('../desk/bin/pass/start-cloud.mjs?qualified', import.meta.url).href;
+const policyUrl = new globalThis.URL('../desk/bin/worker-policy.mjs', import.meta.url).href;
+const hook = registerHooks({ resolve(specifier, context, next) {
+  const found = next(specifier, context);
+  return context.parentURL === qualifiedUrl && found.url === policyUrl ? { url: 'data:text/javascript,export const claudeHold=()=>null', shortCircuit: true } : found;
+} });
+const qualified = await import(qualifiedUrl);
+hook.deregister();
 {
-  const url = new globalThis.URL('../desk/bin/pass/start-cloud.mjs?qualified', import.meta.url).href;
-  const policy = new globalThis.URL('../desk/bin/worker-policy.mjs', import.meta.url).href;
-  const hook = registerHooks({ resolve(specifier, context, next) {
-    const found = next(specifier, context);
-    return context.parentURL === url && found.url === policy ? { url: 'data:text/javascript,export const claudeHold=()=>null', shortCircuit: true } : found;
-  } });
-  const qualified = await import(url);
-  hook.deregister();
   const { ctx, rec } = cloudCtx(stateDir());
   writeFileSync(join(ctx.state, 'tickets', 'K-17.md'), '# K-17\n\n## Design\nhttps://claude.ai/design/p/nowhere\n');
   process.env.DESK_DESIGN_DIR = 'docs/design';
@@ -271,6 +272,22 @@ const pinnedHere = (key, why) => ['set', key, 'location=local', `start_place=${j
   t('DS-1480 AC5 a fix try on its cloud PR with a CLI that cannot name an environment is pinned here, not parked',
     `${at(rec.q) === j([pinnedHere('K-13', CLOUD_NO_ENV_FLAG)])} ${calls().length} ${ctx.report.parked.length}`, 'true 0 0');
   t('DS-1480 AC5 the report names the try and its PR', ctx.report.advanced[0].startsWith('K-13: its ') && ctx.report.advanced[0].includes(` on PR #5 not started in the cloud: ${CLOUD_NO_ENV_FLAG}. Pinned to this computer`), true);
+}
+// DS-2124: no cloud session, which cannot park, takes on a handoff another author's open PR names: a
+// worker here does. One whose PRs could not be searched waits.
+{
+  const handed = (found) => {
+    const { ctx, rec } = cloudCtx(stateDir(), { competingFor: () => found });
+    mkdirSync(join(ctx.state, 'handoffs'), { recursive: true });
+    writeFileSync(join(ctx.state, 'handoffs', 'K-14.json'), j({ ticket: 'K-14', criteria: ['AC1: it works'] }));
+    qualified.spawnCloud(ctx, { key: 'K-14', branch: 'task/K-14-x', state: 'triaged', handoff: 'pending', handoff_stage: 7 }, pick, { handoff: true });
+    return { ctx, rec };
+  };
+  const theirs = handed({ theirs: [{ number: 51, author: 'grace', head: 'x' }], own: [] });
+  t('DS-2124 AC3 a handoff another author\'s PR names is pinned here, naming that PR', at(theirs.rec.q), j([pinnedHere('K-14', 'PR #51 by grace already names it')]));
+  const failed = handed({ failed: 'HTTP 502' });
+  t('DS-2124 AC6 one whose search failed waits, its row untouched', j([failed.rec.q, failed.rec.waits.map(([, l]) => l.includes('(HTTP 502), which is not proof there is none'))]), j([[], [true]]));
+  t('DS-2124 and neither starts or parks', `${calls().length} ${theirs.rec.running.length + failed.rec.running.length} ${theirs.ctx.report.parked.length + failed.ctx.report.parked.length}`, '0 0 0');
 }
 // A blocked handoff is not launched, requeued as fresh, or counted as an environment outage.
 {
