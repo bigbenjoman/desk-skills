@@ -672,6 +672,30 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
     '0 reads as 1 follow-on step(s) [{"step":"x","row":null,"session":true},{"step":"y","row":null}]');
   t('DS-2030 it refuses one no session can take, and a "session" that is not true or false',
     [session({ row: 'staging-write' }), session({ after: 'production' }), session({ step: 'deploy the worker stack' })].map((x) => /^1 follow_on= step .* is marked "session", but/.test(x)).concat(/^1 an entry's "session" is not true or false/.test(session({ session: 'yes' }))).join(), 'true,true,true,true');
+  // DS-2027: the check reads this repo's §4 Live reads row.
+  {
+    const cfg = join(scratch('desk-check-reads-'), 'config.md');
+    writeFileSync(cfg, '# x\n\n## 4. Tracker, tools and team\n\n| Field | Value |\n|---|---|\n| Live reads | `nightly-log: ./read-log.sh` `buckets: ./list.sh` `chat [£0.10/call, £2/day]: ./chat.sh` |\n');
+    const done = (step, more = {}) => {
+      const r = spawnSync(process.execPath, [HARVEST, '--check-done', `AUTOPILOT_DONE: pr=1 follow_on=${JSON.stringify([{ step, row: null, ...more }])}`], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, DESK_CONFIG: cfg } });
+      return `${r.status} ${(r.stdout + r.stderr).trim()}`;
+    };
+    const LOG = "the pipeline's log shows the first run after the merge";
+    const says = (x) => /names no live read, so desk makes no read for it\. Config §4 Live reads: it has `nightly-log`, `buckets`, `chat` \(a paid call/.test(x) && x.startsWith('0 ');
+    t('DS-2027 AC9 a step reading a log or a bucket and naming no entry is reported with the entries there are, and passes',
+      [LOG, 'list the exports bucket and check last night\'s file is there', 'check s3://acme-exports has a file for each day',
+        'the nightly backup workflow left last night\'s file in the exports bucket', 'the S3 listing shows last night\'s file'].map((s) => says(done(s))).join(), 'true,true,true,true,true');
+    t('DS-2027 AC9 so is one with a §3 row or marked for a desk session, told to leave that out',
+      [[{ row: 'read-vercel' }, /and leave out its "row"$/m], [{ session: true }, /and leave out its "session"$/m]].map(([more, re]) => ((x) => says(x) && re.test(x))(done(LOG, more))).join(), 'true,true');
+    t('DS-2027 AC9 one naming an entry, one that reads no log, and a CI step are not',
+      [done(LOG, { live_read: 'nightly-log' }), done('log in to the portal and open the menu'), done('the CI run on main is green and its log reads 0 failed')].join(' | '), Array(3).fill('0 reads as 1 follow-on step(s)').join(' | '));
+    t('DS-2027 AC9 one naming an entry the row lacks, a paid one, or with a §3 row is refused',
+      [/^1 .*names live read `nightly`, which config §4 Live reads does not have; it has `nightly-log`, `buckets`/, /^1 .*names live read `chat`, a paid call/, /^1 .*desk reads for no step with a "row"/]
+        .map((re, i) => re.test(done(LOG, [{ live_read: 'nightly' }, { live_read: 'chat' }, { live_read: 'nightly-log', row: 'staging-write' }][i]))).join(), 'true,true,true');
+    t('DS-2027 a "live_read" is kept, and one that is no name, or beside "session", keeps nothing',
+      JSON.stringify(['"nightly-log"', '"a b"', '"nightly-log", "session": true'].map((x) => ((f) => f.steps[0]?.live_read ?? f.error?.slice(0, 40))(followOnIn(`pr=1 follow_on=[{"step": "x", "row": null, "live_read": ${x}}]`)))),
+      '["nightly-log","an entry\'s \\"live_read\\" is not the name o","an entry has both \\"live_read\\" and \\"sessi"]');
+  }
   t('issue-1549 AC4 follow_on=none is rejected, saying to leave it out',
     check('AUTOPILOT_DONE: pr=1 jira=none follow_on=none').startsWith('1 follow_on= "none" names no step, read as none; with no steps leave follow_on= out'), true);
   t('DS-785 AC1 a step whose "after" is production keeps that gate',

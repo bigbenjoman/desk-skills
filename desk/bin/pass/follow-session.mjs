@@ -2,15 +2,14 @@
 // desk session, gets one now (follow-session.mjs). It comes after the spawn loop and the reviews, so a
 // buildable ticket, an audit and a shadow review have had their slots first, and at most one runs at a time
 // in a repo. How a session is stopped, read and recorded is the follow steps step's (pass/follow-steps.mjs).
-import { owedOf } from './follow-steps.mjs';
+import { kindIn, owedOf } from './follow-steps.mjs';
 import { clearScratch, sweepScratch } from '../follow-scratch.mjs';
 import { sessionRunning, startSession } from '../follow-session.mjs';
-import { followKind } from '../follow-steps.mjs';
 
 // The steps a session is owed, the one whose code went out first at the head: [{ key, step }]. None of a
 // ticket whose checker or session is still to be read.
 const sessionsOwed = (s) => Object.values(s.tickets).filter((t) => !t.follow_run)
-  .flatMap((t) => owedOf(s, t).filter((x) => followKind(x, s.labels, { sessions: s.sessions }) === 'session').map((step) => ({ key: t.key, step })))
+  .flatMap((t) => owedOf(s, t).filter((x) => kindIn(s, x) === 'session').map((step) => ({ key: t.key, step })))
   .sort((a, b) => s.out.get(a.key) - s.out.get(b.key));
 
 // Whether a session is owed and none runs in the repo, so the pass's slot count asks for its one slot, as it

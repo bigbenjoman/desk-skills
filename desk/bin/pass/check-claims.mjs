@@ -29,7 +29,7 @@ export function endCheckClaims({ register, q, slug, state, hours, dry, now = Dat
   let listed = null;
   // Whether needs-you lists the check once its claim ends: not one put off, dropped, done or not yet due.
   const back = (key) => {
-    try { listed ??= new Set(followChecks({ slug, stateDir: state, q }, register, now).map((f) => f.t.key)); } catch { return true; }
+    try { listed ??= new Set(followChecks({ slug, stateDir: state, q, live: true }, register, now).map((f) => f.t.key)); } catch { return true; }
     return listed.has(key);
   };
   // Ends claim `c` with `write`, said in the report; one already ended since `register` was read says nothing.

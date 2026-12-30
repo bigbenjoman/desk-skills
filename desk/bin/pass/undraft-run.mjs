@@ -25,8 +25,8 @@ import {
 import { MISMATCH_WORDS } from '../health.mjs';
 import { isProgress } from '../intake.mjs';
 import {
-  prepareCheckout,
-  readsRunning,
+  bringCheckout,
+  checkoutBusy,
 } from '../live-read.mjs';
 import {
   lowered,
@@ -267,18 +267,18 @@ export function admitFix(ctx, key) {
 // earlier build of the PR runs in that.
 export function buildBusy(ctx, n) {
   if (anyRunning(ctx.BUILD_DIR, `${n}-`)) return `its build at an earlier head has finished`;
-  if (!ctx.readCheckout && (readsRunning(ctx.READ_DIR) || anyRunning(ctx.BUILD_DIR))) return `the live read or check build still running in the pass's checkout ${ctx.READ_CHECKOUT} has finished`;
+  if (checkoutBusy(ctx)) return `the live read or check build still running in the pass's checkout ${ctx.READ_CHECKOUT} has finished`;
   return null;
 }
 // The two checkouts PR n's build at head needs: the pass's checkout of origin's default branch,
 // brought there (once a pass), and the PR's own, TREE_DIR/<n>, reset to the head. { base (the
 // default branch's commit), tree } or { why }.
 export function buildDir(ctx, t, n, head) {
-  ctx.readCheckout ??= prepareCheckout(ctx.READ_CHECKOUT, { origin: ctx.originUrl(), branch: ctx.READ_BRANCH });
-  if (!ctx.readCheckout.ok) return { why: `the pass's checkout could not be brought to origin's ${ctx.READ_BRANCH}: ${ctx.readCheckout.why}` };
+  const from = bringCheckout(ctx);
+  if (!from.sha) return { why: from.why };
   const tree = join(ctx.TREE_DIR, String(n));
   const made = prepareTree(tree, { origin: ctx.originUrl(), seed: ctx.READ_CHECKOUT, head, branch: t.branch, base: ctx.READ_BRANCH });
-  return made.ok ? { base: ctx.readCheckout.sha, tree } : { why: `a clean checkout of its head could not be made: ${made.why}` };
+  return made.ok ? { base: from.sha, tree } : { why: `a clean checkout of its head could not be made: ${made.why}` };
 }
 // A check build that succeeded: its checks' runs re-run with --failed, once per head. Not rerun.sh,
 // whose cap and cooldown are for flaky runs: these were red for want of the build.
