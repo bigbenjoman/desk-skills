@@ -4396,7 +4396,9 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     const { root, merge } = commits(name);
     git(root, 'update-ref', 'refs/remotes/origin/production', merge);
     put(name, { ...ff, port, beat, tickets: { 'F-1': { ...merged(95, merge, [{ step: "the nightly job's log shows the first run", row: null, after: 'production', live_read: 'nightly-log' }]), merged_at: minsAgo(3 * 24 * 60) } } });
-    return Object.keys(byKey(name)).join();
+    const listed = N.collect({ word: name, now: NOW, reads: { ...STUB, git: N.READS.git } }).items.filter((i) => i.kind === 'follow').map((i) => i.t.key.split(':').slice(0, 3).join(':'));
+    put(name, { ...ff, port, beat, tickets: {} }); // later collects read every repo, and no git
+    return listed.join();
   };
   t('DS-2027 a live read of a release just out is the next pass\'s to make, not the person\'s, unless no batch is live to make it',
     `${listedFf('ff2027', 4787, 1)}|${listedFf('ffdead2027', 4788, 600)}`, '|follow:F-1:production');
