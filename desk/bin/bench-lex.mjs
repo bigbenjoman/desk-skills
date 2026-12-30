@@ -105,3 +105,51 @@ export function lexSource(src, python = false) {
   for (const tok of toks) if (tok.k === 'p' && /^[([{]$/.test(tok.v)) tok.close ??= toks.length;
   return toks;
 }
+
+const INSERTED = /\$\{[^}]*\}|\$\w+|\$[@*#?]/y;
+const HEREDOC = /<<-?\s*(["']?)(\w+)\1/y;
+
+// Every quoted string in shell code, those inside `$(…)` too -> [{ v, at, before }]: its text with the
+// shell's quoting off and `…` for each part put in, where it starts, and its command up to there. A
+// heredoc's body is one.
+export function shellStrings(src) {
+  const out = [];
+  const heredocs = [];
+  let i = 0;
+  // Reads commands up to the bracket `closer`, or to the end.
+  function commands(closer) {
+    let start = i;
+    const put = (v, at) => out.push({ v, at, before: src.slice(start, at) });
+    while (i < src.length) {
+      const ch = src[i], here = ch === '<' && src[i - 1] !== '<' && src[i + 2] !== '<' && at(HEREDOC, src, i);
+      if (ch === closer) return;
+      if (ch === '\\') i += 2;
+      else if (ch === "'") { const from = i, e = src.indexOf("'", i + 1); i = e < 0 ? src.length : e + 1; put(src.slice(from + 1, e < 0 ? src.length : e), from); }
+      else if (ch === '"') { const from = i; put(doubled(), from); }
+      else if (ch === '(') { i++; commands(')'); i++; }
+      else if (ch === '#' && /\s/.test(src[i - 1] ?? ' ')) { while (i < src.length && src[i] !== '\n') i++; }
+      else if (here) { heredocs.push({ end: here[2], before: src.slice(start, i) }); i += here[0].length; }
+      else if (ch === '\n' && heredocs.length) {
+        const { end, before } = heredocs.shift(), rest = src.slice(i + 1), stop = new RegExp(`^\\t*${end}$`, 'm').exec(rest);
+        out.push({ v: rest.slice(0, stop?.index), at: i + 1, before });
+        i += stop ? stop.index + stop[0].length + 1 : rest.length + 1;
+        start = i;
+      } else { i++; if (/[;|&\n]/.test(ch)) start = i; }
+    }
+  }
+  // Reads a double-quoted string from its opening quote. -> its text
+  function doubled() {
+    let v = '';
+    for (i++; i < src.length && src[i] !== '"';) {
+      const put = src[i] === '$' && at(INSERTED, src, i);
+      if (src[i] === '\\') { const next = src[i + 1] ?? ''; v += /["\\$`]/.test(next) ? next : next === '\n' ? '' : `\\${next}`; i += 2; }
+      else if (src.startsWith('$(', i)) { i += 2; commands(')'); i++; v += '…'; }
+      else if (put) { i += put[0].length; v += '…'; }
+      else v += src[i++];
+    }
+    i++;
+    return v;
+  }
+  commands(null);
+  return out;
+}
