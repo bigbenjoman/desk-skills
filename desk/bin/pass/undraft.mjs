@@ -24,6 +24,7 @@
 //   take {key, list, entry}            take the entry out of the pass's drafts or undrafted list
 //   pr-view {key, pr}                  -> the draft's gh pr view (from the supervisor tick's read where it holds
 //                                         the draft: pass/pr-read.mjs tickView), or null unread
+//   pr-view {key, pr, live: true}      -> the same view read live from GitHub, never a copy
 //   pr-view {key, pr, fresh: true}     -> { headRefOid, reviews } read live from GitHub, or null unread
 //   gate-hold {key, t, s, on}          record, or clear, the reviewer check's hold (pass.mjs markGateHold)
 //   pr-files {key, pr, head}           -> the files the PR changes at head, or null unread
@@ -70,7 +71,7 @@ export function undraftWrite(t, rec, { dry, at: now }) {
   const was = t.undraft ?? {};
   // unknown_since too, so a record from before it was kept gains one on its first pass with no answer;
   // failing, act and held_by too, so a draft's red set is kept current and a record from before one was kept gains it.
-  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'failing', 'act', 'held_by', 'repo_step', 'offline', 'first'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
+  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'unlisted_since', 'failing', 'act', 'held_by', 'repo_step', 'offline', 'first'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
   // at: when this call began on this PR, kept while both stay the same, so a person's step is aged from
   // when it became theirs, not from each pass that rewords it.
   const at = was.call === rec.call && (was.pr ?? null) === (rec.pr ?? null) ? was.at ?? now : now;
@@ -163,7 +164,7 @@ export function* decideRenames(snap) {
 //   outage        the outage step's held checks (pass/fix-tries.mjs decideOutage), or null
 //   outageRerun   the PRs that step re-ran as a hold cleared: each waits for that run, with no fix try
 //   reads         the readers undraftCall and the fix tries call as they need them (pass.mjs's):
-//                 untriggered, runOf, fault, stale, runnerWait, runsAfter (undraftCall's), baseMoves(t, head) -> { carry,
+//                 untriggered, runOf, fault, stale, draftSkips, onReady, runnerWait, runsAfter (undraftCall's), baseMoves(t, head) -> { carry,
 //                 scope, baseMerge, mergedOnly, behind }, driver(n, head) (the merge driver's rerun record),
 //                 seatWait(head) (codex-login.mjs), built(n, head), evidenceRun(n, head), missingShots(body, t) (the files body's cells
 //                 name that t's screenshot directory does not hold), shotDir(t), baseReads(head),
@@ -181,12 +182,13 @@ export function* decideUndraft(snap) {
   if (!snap.drafts.length) return;
   if (snap.evidenceErrors) yield out(`undraft: no evidence runs this pass, since config §4 Evidence workflow does not parse: ${snap.evidenceErrors.join(', ')} (want \`<workflow>.yml\` or \`none\`). Run /desk-setup`);
   if (snap.buildErrors?.length) yield out(`undraft: no check builds this pass, since config §4 Check builds does not parse: ${snap.buildErrors.join(', ')} (want \`<check>: <command>\`). Run /desk-setup`);
-  const passCfg = { ...cfg, untriggered: reads.untriggered, runOf: reads.runOf, fault: reads.fault, stale: reads.stale, runnerWait: reads.runnerWait, runsAfter: reads.runsAfter };
+  const passCfg = { ...cfg, untriggered: reads.untriggered, runOf: reads.runOf, fault: reads.fault, stale: reads.stale, draftSkips: reads.draftSkips, onReady: reads.onReady, runnerWait: reads.runnerWait, runsAfter: reads.runsAfter };
   // Evidence runs that failed, settled together once every draft is read, so one failure is one fix.
   const evidenceFailed = [];
   for (const { t, s } of snap.drafts) {
     const n = s.pr;
-    const v = yield { type: 'pr-view', key: t.key, pr: n };
+    // One waiting for its head's checks to be listed is read live: a copy may be from before they were.
+    const v = yield { type: 'pr-view', key: t.key, pr: n, ...(t.undraft?.call === 'wait' && t.undraft.pr === n && t.undraft.unlisted_since ? { live: true } : {}) };
     if (!v || typeof v !== 'object') continue; // pass/pr-unread.mjs says it, with the read's reason
     const head = v.headRefOid;
     const spine = t.key === snap.spine || t.spine_check != null || t.approved === true;
@@ -257,7 +259,7 @@ export function* decideUndraft(snap) {
     // `held_by`: a hold whose PR has merged is kept only by the undraft class's §3 row (cfg.holdRelease).
     let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n, ...(first ? { first: refOf(first) } : {}), ...(until?.over === 'MERGED' ? { held_by: 'undraft' } : {}) }
       : asked ? { call: 'wait', why: `it was put back to draft${asked.by ? ` by ${asked.by}` : ''} with a reason, which a fix try carries out`, action: null, sha: head ?? null, carried_from: null, pr: n }
-      : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, ...(c.act ? { act: c.act } : {}), ...(c.held_by ? { held_by: c.held_by } : {}), sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}), ...(c.offline ? { offline: c.offline } : {}),
+      : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, ...(c.act ? { act: c.act } : {}), ...(c.held_by ? { held_by: c.held_by } : {}), sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}), ...(c.unlisted_since ? { unlisted_since: c.unlisted_since } : {}), ...(c.offline ? { offline: c.offline } : {}),
         // The gate's code-red checks at a `checks` call, and the §4 State checks red beside them that a person
         // clears (personState), by name: desk-q-model.mjs draftNeed reads a draft held as BASE RED as waiting
         // on the base only while every one of them is a check the hold names.
@@ -399,7 +401,7 @@ export function* decideUndraft(snap) {
         yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${r.out}; the next pass reads it again`);
         rec = { ...rec, call: 'wait', why: r.out, action: null };
       } else if (r.ok) {
-        yield out(`undrafted: PR #${n} (${t.key}) at ${String(head).slice(0, 12)}${carried}${read?.location === 'cloud' ? ', on the verdict its cloud session posted' : ''}; the merge driver merges it once it is green`);
+        yield out(`undrafted: PR #${n} (${t.key}) at ${String(head).slice(0, 12)}${carried}${read?.location === 'cloud' ? ', on the verdict its cloud session posted' : ''}; ${c.why ?? 'the merge driver merges it once it is green'}`);
         const said = yield { type: 'comment', key: t.key, pr: n, body: undraftComment(c.verdict, head, cfg.clean, c.carried, c.range) };
         if (!said.ok) yield out(`undraft: PR #${n} (${t.key}) left draft, but its comment was not posted (${lastLine(said.out)})`);
         // Said here, the merge driver need not say the carry again at this head.

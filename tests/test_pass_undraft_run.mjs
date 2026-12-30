@@ -2,8 +2,9 @@
 // layer: L1
 import { prUnreads } from '../desk/bin/pass/pr-unread.mjs';
 import * as UNDRAFT_RUN_MOD from '../desk/bin/pass/undraft-run.mjs';
+import { runnerFile } from '../desk/bin/run-lists.mjs';
 import { scratch } from './scratch.mjs';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { actCodes, coded } from './act_codes.mjs';
 
@@ -173,6 +174,18 @@ const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1'
     t('DS-2012 a job kept from before its check ended is read again', j([checkRunnerWait(ctx, { jobId: '78', status: 'completed' })?.ran, n]), j([true, 2]));
   }
   t('DS-2012 runners that cannot be read say nothing', read(['self-hosted', 'vera'], 'completed', { ok: false, out: 'HTTP 403' }).wait, null);
+  {
+    // The runner list refused, the health check's record of the runners it found missing answers.
+    const file = runnerFile(T), refused = { ok: false, out: 'gh: Not Found (HTTP 404)' };
+    const rec = (minutes) => writeFileSync(file, JSON.stringify({ ok: false, pauses: false, offline_at: new Date(Date.now() - minutes * 60000).toISOString(), offline: [{ labels: 'self-hosted, vera', required: false, names: [], since: AT, jobs: [] }] }));
+    rec(1);
+    t('DS-2117 AC2 with the runner list refused, a job on a runner health found offline waits on it', j(read(['self-hosted', 'VERA'], 'queued', refused).wait), j({ ...vera, offline: true, registered: true, ran: false }));
+    t('DS-2117 AC2 one on another runner does not', read(['self-hosted', 'mac'], 'queued', refused).wait, null);
+    t('DS-2117 a runner list that reads outranks that record', read(['self-hosted', 'vera'], 'queued', runners('online')).wait.offline, false);
+    rec(31);
+    t('DS-2117 a record over 30 minutes old says nothing', read(['self-hosted', 'vera'], 'queued', refused).wait, null);
+    rmSync(file);
+  }
   t('DS-2012 a GitHub-hosted job reads no runners', j(read(['ubuntu-latest'], 'completed', runners('offline'))), j({ wait: null, calls: 1 }));
   const { ctx } = fakeCtx();
   const file = (kind) => join(ctx.DRIVER_DIR, `${kind}-702-${HEAD}`);
