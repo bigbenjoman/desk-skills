@@ -56,7 +56,8 @@
 //   settle-links {key}             -> the issue links the worker asked for that were not made
 //   park-links {key, needs, pr}    park a done ticket on the links not made
 //   live-read {key, question}      -> {reads, head} where the park asks only for §4 Live reads, or null
-//   host-action {key, question}    -> {handler, params, head} where the park asks only for a §4 Host actions request that checks out, or null
+//   host-action {key, question}    -> {handler, params, head} where the park asks only for a host action that checks out, with the
+//                                     park.gate as `gate` of one only the person's yes runs, or null
 //   clears-when {key}              -> the park's clears-when
 //   register {key, question, cond} -> the park against the "not now" register: {inputs, status, entry, line}
 //   recommends {key, question}     -> the call the park recommends, or null
@@ -595,14 +596,16 @@ export function* decideAdvance(s) {
     // So does one asking only for a §4 Host actions handler, with parameters its schema accepts.
     const read = wedged ? null : yield { type: 'live-read', key: t.key, question };
     const host = wedged || read ? null : yield { type: 'host-action', key: t.key, question };
-    const cleared = read ? { kind: LIVE_READ, ...read } : host ? { kind: HOST_ACTION, ...host }
+    // One only the person's yes runs (dep-install.mjs) comes with its gate, and is asked as any park is.
+    const { gate: hostGate = null, ...request } = host ?? {};
+    const cleared = read ? { kind: LIVE_READ, ...read } : host ? { kind: HOST_ACTION, ...request }
       : yield { type: 'clears-when', key: t.key, question };
     const reg = yield { type: 'register', key: t.key, question, cond: cleared };
     const recommends = yield { type: 'recommends', key: t.key, question };
     // The ask gate reads the park beside its text classification, and logs both (ask-gate.mjs). Its
     // route, where it has one, is kept on the park as it was read now: the pass and the decider ask
     // the person on it.
-    const gate = wedged ? null : yield { type: 'ask-gate', key: t.key, question, recommends };
+    const gate = wedged ? null : hostGate ?? (yield { type: 'ask-gate', key: t.key, question, recommends });
     // The write it waits for the person to approve, verbatim from its park file, or what that file lacks.
     // The report carries the whole text, so Stage 6c relays it from there rather than the log.
     const approval = yield { type: 'approval', key: t.key, question };
@@ -629,7 +632,7 @@ export function* decideAdvance(s) {
     if (!wedged && !read && !host && !needsSession({ ...t, park: { question } }) && unnamedForcePush({ question, inputs: reg.inputs }, t.branch)
       && (yield { type: 'refuse-lease', key: t.key, question })) return;
     if (read) yield say(t.key, 'clears', `${t.key}: parked only on §4 Live reads ${read.reads.join(', ')} at ${read.head.slice(0, 9)}: each runs from the pass's clean checkout of origin/${s.read.branch} (${s.read.checkout}), never the ticket's worktree; requeued once they finish. The park: ${question}`);
-    else if (host) yield say(t.key, 'clears', `${t.key}: parked only on §4 Host actions ${host.handler} at ${host.head.slice(0, 9)}: desk's installed handler runs on this computer, never in the ticket's worktree; requeued once it finishes. The park: ${question}`);
+    else if (host && !hostGate) yield say(t.key, 'clears', `${t.key}: parked only on §4 Host actions ${host.handler} at ${host.head.slice(0, 9)}: desk's installed handler runs on this computer, never in the ticket's worktree; requeued once it finishes. The park: ${question}`);
     else if (reg.status === 'put_off') yield say(t.key, 'putOff', `${t.key}: ${question} (put off on ${reg.entry.at.slice(0, 10)})${awaiting}`);
     else if (reviewWait && merging?.call !== 'ask') yield say(t.key, 'parked', `${t.key}: ${reviewWaitText(reviewWait, { pr: t.fix?.pr ?? t.result?.pr ?? null })}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
     else yield say(t.key, 'parked', `${t.key}: ${asked}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);

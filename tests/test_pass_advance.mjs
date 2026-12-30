@@ -1069,6 +1069,13 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1143 and says the pass runs it', lines(as).some((l) => l.includes('parked only on §4 Host actions fixture-echo')), true);
   const live = advance(snap(ticket('HA-2'), logOf('HA-2', 'AUTOPILOT_PARK: need gateway-models', [said('AUTOPILOT_PARK: need gateway-models'), RESULT])), { 'live-read': { reads: ['gateway-models'], head: HEAD }, 'host-action': () => { throw new Error('host action read for a live read park'); } });
   t('DS-1143 a live read park is not also read as a host action', JSON.parse(sets(live).find((f) => f.startsWith('park.clears_when=')).slice('park.clears_when='.length)).kind, 'live-read');
+  // One only the person's yes runs comes with its gate, which the ask gate then never reads.
+  const IQ = 'host action dependency-install {"packages": ["zod"]}. Not reached: the PR';
+  const gate = { mode: 'shadow', asked: true, why: 'adding a package is always asked' };
+  const ask = advance(snap(ticket('HA-3'), logOf('HA-3', `AUTOPILOT_PARK: ${IQ}`, [said(`AUTOPILOT_PARK: ${IQ}`), RESULT])), { 'host-action': { handler: 'dependency-install', params: { packages: ['zod'] }, head: HEAD, gate }, 'ask-gate': () => { throw new Error('ask gate read for a park already asked'); } });
+  t('DS-2003 AC1 a package request is parked on the person, its gate recorded apart from the request',
+    j(['park.gate=', 'park.clears_when='].map((p) => JSON.parse(sets(ask).find((f) => f.startsWith(p)).slice(p.length)))), j([gate, { kind: 'host-action', handler: 'dependency-install', params: { packages: ['zod'] }, head: HEAD }]));
+  t('DS-2003 AC1 and is reported as a park, not as one a pass settles', `${lines(ask, 'parked').length > 0} ${lines(ask).some((l) => l.includes('parked only on §4 Host actions'))}`, 'true false');
 }
 
 // DS-1427 AC1: a session whose claude refused to start (a preflight skipped on a fingerprint match, then

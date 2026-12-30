@@ -77,6 +77,9 @@ export function archivedStates(dir, name = null) {
   const done = join(dir, E.BATCHES_DIR, '.done');
   try { return readdirSync(done).sort().filter((n) => name == null || n.replace(DONE_SUFFIX, '') === name).map((n) => join(done, n)); } catch { return []; }
 }
+// The state folders of the repo whose own is `dir`: that one, its named batches', then, unless `archived` is
+// false, its archived ones'.
+export const stateFolders = (dir, { archived = true } = {}) => [dir, ...namedBatches(dir).map((b) => join(dir, E.BATCHES_DIR, b)), ...(archived ? archivedStates(dir) : [])];
 // Every batch of the repo, archived named ones last.
 export const allBatches = (slug) => {
   const standing = E.batchPaths(slug);

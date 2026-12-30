@@ -244,7 +244,7 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   the merge commit). Leave it out
   for the merge; any other value keeps no steps. Add `"wait_days": <n>` to a step that
   can only be checked a set time after the merge (two weeks: `14`): it waits until
-  then. On a ticket or PR: `clears_when`, Stage 8. Add `"gap": "AC7"` to a step covering a criterion your
+  then. On a ticket or PR: `clears_when`, Stage 8. Needs a desk session: `session`, Stage 8. Add `"gap": "AC7"` to a step covering a criterion your
   review left for after the merge, by the review's name for it, so it is listed once. No two
   steps with the same gate may share their text: desk refuses the list. Put the same steps in your Stage 8
   ticket comment, one line each, under "Once this merges:". Once a step's gate
