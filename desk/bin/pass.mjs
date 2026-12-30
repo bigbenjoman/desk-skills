@@ -474,15 +474,18 @@ import {
   withVerdictHead,
 } from './fix-tries.mjs';
 import {
-  FOLLOW_TIMEOUT_MS,
-  harvestFollow,
+  sessionSlots,
+  sessionsOn,
+} from './follow-session.mjs';
+import {
+  followLimit,
   reportFault,
   reportLate,
+  runName,
   startFollow,
   startReport,
   stopReport,
   uncheckedReport,
-  uncheckedRun,
 } from './follow-steps.mjs';
 import * as Full from './full-use.mjs';
 import {
@@ -554,7 +557,6 @@ import {
   ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
-  noteRefused,
   serverDelay,
 } from './health.mjs';
 import { hostActionPark } from './host-actions.mjs';
@@ -817,7 +819,14 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
-import { recordFollow as recordRun } from './pass/follow-record.mjs';
+import {
+  harvestRun,
+  recordFollow as recordRun,
+} from './pass/follow-record.mjs';
+import {
+  followSessions,
+  sessionWanted,
+} from './pass/follow-session.mjs';
 import {
   decideFollowSteps,
   followAwaits,
@@ -5888,9 +5897,10 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
 // number, where this pass could start it; runAudits defers it under pacing rather than starting it.
 // Audits and shadow reviews start on the login reviewPick gives, whose account another computer may own.
 const REVIEW_POOL = poolNow(CTX, REPO_SUB.go || REPO_SUB.codex ? OWN_LOGIN : REPO_LOGIN);
+// So does a follow step owed a desk session (pass/follow-session.mjs), which starts where an audit leaves room.
 const auditDue = !DRY && REPO_SLUG != null && !REVIEW_POOL && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !CHAIN && !ENV_HOLD && !HEALTH.budgetHold && !TIMED.hold
   && running.length + (baseFixHolds(fresh.base_fix) ? 1 : 0) < concurrency
-  && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
+  && ((() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })() || sessionWanted(fresh.tickets, followSnapshot, E.repoStateOf(STATE)));
 // Whether the person is using this computer, which lowers the local cap to person-use-floor and sends
 // cloud-able tickets only to the cloud, and its load against the machine profile's load-limit-per-core,
 // which holds every new local worker while one runs here (pass/computer-run.mjs).
@@ -5995,10 +6005,10 @@ if (((BORROW.on || COUNT_MACHINE || SIBLINGS) && concurrency > 0 && lockWanted &
 }
 // Read under the lock when it was taken; without it the count may race another pass, and says so. Once counted, the slots it may take are claimed on the queue and the machine-wide lock let go, the repo's kept (borrow.mjs takeSlotLocks; claimSlots below SLOTS).
 const otherRepos = COUNT_MACHINE || borrowLock || SIBLINGS ? withUnstarted(otherQueues({ self: QUEUE_FILE })) : [];
-// A repo's blind audits, shadow reviews and claimed runs: workers that belong to no batch's queue, which its
-// passes count against its §3b cap (borrow.mjs otherBatches' `sideOf`).
+// A repo's blind audits, shadow reviews, claimed runs and follow-step desk session: workers that belong to no
+// batch's queue, which its passes count against its §3b cap (borrow.mjs otherBatches' `sideOf`).
 function repoSideOf(slug) {
-  return [auditsRunning, shadowsRunning, claimSlots].reduce((n, f) => { try { return n + f(slug); } catch { return n; } }, 0);
+  return [auditsRunning, shadowsRunning, claimSlots, sessionSlots].reduce((n, f) => { try { return n + f(slug); } catch { return n; } }, 0);
 }
 // Each other repo's, by slug, for the machine budget (borrow.mjs machineBudget's `sideOf`); this repo's
 // are the snapshot's `auditWorkers`.
@@ -8555,7 +8565,8 @@ PASS_CLOCK.mark('follow steps'); // --------------------------------------------
 // unchecked (retried) reaches needs-you, as does one whose checker gave no verdict. A step naming a desk
 // report has it run first, on its own, and its checker started on what it printed. A run is still the
 // same run only while its process carries the run's id. The checker reads this repo's state and queue directories, never another repo's, and
-// the machine's maintenance log, where the release watch records main's tests check. Its lines go in this section's `out`, as the report's
+// the machine's maintenance log, where the release watch records main's tests check. A desk session's run (follow-session.mjs)
+// is stopped and read here too, and its scratch folder cleared. Its lines go in this section's `out`, as the report's
 // lists were printed before it.
 const followAlive = (run) => {
   if (!run?.pid || !run.id) return false;
@@ -8577,9 +8588,10 @@ const FOLLOW_HANDLERS = {
     for (const f of run.findings ?? []) out.push(`${a.key} follow steps: desk finding: ${f}`);
   },
   stop: (a) => {
-    if (DRY) { out.push(`${a.key} follow steps (dry run): would stop its follow-step checker, past ${FOLLOW_MINUTES} minutes`); return; }
+    const past = followLimit(a.run) / 60000;
+    if (DRY) { out.push(`${a.key} follow steps (dry run): would stop its ${runName(a.run)}, past ${past} minutes`); return; }
     try { process.kill(a.run.pid); } catch { /* it ended meanwhile: the next pass reads it */ }
-    out.push(`${a.key} follow steps: its follow-step checker ran past ${FOLLOW_MINUTES} minutes and was stopped; the next pass records its steps as not checked`);
+    out.push(`${a.key} follow steps: its ${runName(a.run)} ran past ${past} minutes and was stopped; the next pass records its steps as not checked`);
   },
   report: (a) => {
     if (DRY) { out.push(`${a.key} follow steps (dry run): would run ${a.report}, which ${a.steps.length} step(s) name`); return; }
@@ -8603,23 +8615,7 @@ const FOLLOW_HANDLERS = {
     if (followAlive(a.run)) stopReport(a.run);
     q('set', a.key, 'follow_run=null');
   },
-  harvest: (a) => {
-    if (DRY) { out.push(`${a.key} follow steps (dry run): would record what its follow-step checker found`); return; }
-    const t = queue().tickets[a.key];
-    const { unwritten, ...r } = harvestFollow(a.run, { t, queue: QUEUE_FILE }); out.push(...unwritten);
-    if (r.limit) {
-      q('set', a.key, 'follow_run=null');
-      out.push(`${a.key} follow steps: its follow-step checker stopped at the usage limit, so nothing was recorded; a later pass starts another`);
-      return;
-    }
-    if (r.refused) {
-      if (a.run.login_dir) noteRefused(STATE, a.run.login_dir, { at: r.at, why: r.refused });
-      q('set', a.key, 'follow_run=null');
-      out.push(`${a.key} follow steps: its follow-step checker's login${a.run.login ? ` ${a.run.login}` : ''} was refused (${r.refused}), so nothing was recorded; a later pass starts another once that login passes its health check`);
-      return;
-    }
-    recordFollow(a, r.error ? uncheckedRun(a.run, r.error, r.said) : r.results, r.cost);
-  },
+  harvest: (a) => harvestRun(a, { dry: DRY, t: queue().tickets[a.key], state: STATE, queue: QUEUE_FILE, out, clear: () => q('set', a.key, 'follow_run=null'), record: recordFollow }),
 };
 // Records what run `a.run` found (pass/follow-record.mjs), `results` being one per step.
 const recordFollow = (a, results, cost = null) => recordRun(a, results, {
@@ -8627,18 +8623,18 @@ const recordFollow = (a, results, cost = null) => recordRun(a, results, {
   mayComment: E.permission('pr-self-review-comment') === 'yes', row: E.permissionKey('pr-self-review-comment'),
   comment: (n, body) => shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', body]),
 });
-const FOLLOW_MINUTES = FOLLOW_TIMEOUT_MS / 60000;
 // The keys of queue `qx`'s tickets whose code is out, to when it went out, in ms.
-const followOut = (qx) => new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at)));
-const followSnapshot = () => {
+function followOut(qx) { return new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at))); }
+// Declared as a function, as the slots section reads it before this point.
+function followSnapshot() {
   const qx = queue();
   return {
-    tickets: qx.tickets, now: Date.now(), labels: E.personStepLabels(), out: followOut(qx),
+    tickets: qx.tickets, now: Date.now(), labels: E.personStepLabels(), out: followOut(qx), sessions: sessionsOn(headlessPerm),
     // Each gate a ticket's runnable steps wait on (production's never runs), as needs-you judges it.
     held: new Set(Object.values(qx.tickets).filter((t) => followOnPending(t) && outAt(qx, t)).flatMap((t) => ['merge', 'main']
       .filter((g) => t.follow_on.some((s) => (s.after ?? 'merge') === g && followGateHeld(E.repoSlug(), qx, t, s))).map((g) => `${t.key}:${g}`))),
   };
-};
+}
 // First the conditions steps wait on (pass/follow-waits.mjs), so one that holds makes its step due below.
 runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
@@ -9345,8 +9341,17 @@ if (!DRY) {
       out.push(...[SHADOW_LIMIT.bad, sr.line, ahead && shadowFirstLine(ahead, slotFull[0]), ...(sr.summary ?? [])].filter(Boolean));
     } catch (e) { out.push(`shadow reviews: not run (${String(e?.message ?? e).split('\n')[0]})`); }
   }
+}
+// A merged ticket's follow step marked as needing a desk session, last of what takes a slot but independent
+// work: the tickets, audits and reviews above have had theirs (pass/follow-session.mjs).
+const SESSION_STARTED = followSessions({ ...followSnapshot(), room: () => (PACE.hold ? 'usage pacing is holding spawns' : auditRoom()) }, {
+  dry: DRY, out, keep: (key, run) => q('set', key, `follow_run=${JSON.stringify(run)}`),
+  call: { state: STATE, repoState: E.repoStateOf(STATE), slug: REPO_SLUG, repo: GH_REPO, bin: BIN, dirs: followDirs, creds: E.credsDir(), config: E.configPathOrNull(), main: MAIN },
+});
+if (SESSION_STARTED) attempts += 1;
+if (!DRY) {
   out.push(...independentStep(CTX, { tickets: eligible.filter((t) => !startedNow.has(t.key)), hold: USAGE_HOLD || usageStop, repo: GH_REPO ?? REPO_SLUG, repoDir: LEDGER_AT.repoDir,
-    full: () => SOFT.defer('independent activity: none is started') || HEALTH.budgetHold || TIMED.hold || lowMemory || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 }));
+    full: () => SESSION_STARTED || SOFT.defer('independent activity: none is started') || HEALTH.budgetHold || TIMED.hold || lowMemory || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 }));
   // An audit's or shadow review's preflight the usage limit refused held the batch after the save.
   saveUsage();
 }
