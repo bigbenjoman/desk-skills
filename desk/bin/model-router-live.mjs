@@ -8,7 +8,8 @@
 //                   "plan_digest": "<the pilot plan its report is of>", "cap_usd": <n>,
 //                   "limits": {"failed_attempts": <int>, "unknown_costs": <int>}, "approved_at": "<ISO time>", "revoked_at": null | "<ISO time>"}
 //     `routes` are the two the pilot measured, the one that passed first: no other is approved. `arm` is the router's pick
-//     the report names (model-router-report.mjs armOf). `limits` are the plan's own abort counts.
+//     the report names (model-router-report.mjs armOf). `limits` are the plan's own abort counts. A Codex route is passed over
+//     unless the report the pilot's folder keeps of that plan is of a trial of it, and passes (router-codex.mjs codexPassed).
 //   paid/ledger.jsonl  one line for each thing the pass did, `approval` the one it was under (approvalId):
 //     start     {approval, repo, state, ticket, session, route, passed_over: [{route, why}], ready_at, at}: the one decision
 //     preflight {approval, ticket, session, usd, at}: one it paid for, whether or not that session started
@@ -17,18 +18,17 @@
 //     rule_out  {approval, ticket, ready_at, route, why, at}: not to be chosen again, for that repair, or for any with a null ticket
 //     stop      {approval, type: "quality" | "cost" | "safety", why, at}: live routing is over for that approval
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { evaluateActivities } from './model-router-activity.mjs';
 import { has } from './model-router-classify.mjs';
 import { approvalPath, readApproval, readLedger } from './model-router-paid.mjs';
-import { LIVE_ACTIVITY, launchFault, pilotDir, pinned } from './model-router-pilot.mjs';
+import { LIVE_ACTIVITY, launchFault, pinned } from './model-router-pilot.mjs';
 import { planDigest } from './model-router-report.mjs';
 import { isoTime, parseRoute, takeSnapshot } from './model-router.mjs';
-import { usageDir } from './usage-pace.mjs';
+import { codexPassed, liveDir, onCodex, pilotDir } from './router-codex.mjs';
 
 const VERSION = 1;
-export const liveDir = () => join(usageDir(), 'model-router-live');
+export { liveDir };
 
 // ---- the approval -----------------------------------------------------------------------------------
 // The same whether or not it has been turned off since.
@@ -105,14 +105,16 @@ export function limitCrossed({ approval: a, id }, rows, pilotRows = readLedger(p
 // ---- the choice ----------------------------------------------------------------------------------------
 // The approved routes repair `ticket` (ready at `ready_at`) may start on now, the router's choice first: its static order
 // over the approved routes, less those that fail its own checks or were ruled out.
-//   opts: rows (the ledger's), policy (model-router.mjs loadPolicy's), sensitivity (the ticket's), now, standing (takeSnapshot's)
+//   opts: rows (the ledger's), policy (model-router.mjs loadPolicy's), sensitivity (the ticket's), now, standing (takeSnapshot's),
+//     pilot (the pilot's folder)
 //   -> { routes: [route id], passed_over: [{ route, why }], outside: <bool> (every route was refused for how sensitive the ticket
 //        is, so the approval does not reach it) }
-export function chooseRoutes({ approval, id }, { ticket, ready_at }, { rows, policy: { policy }, sensitivity, now = Date.now(), standing }) {
+export function chooseRoutes({ approval, id }, { ticket, ready_at }, { rows, policy: { policy }, sensitivity, now = Date.now(), standing, pilot = pilotDir() }) {
   const passed_over = [], over = (route, why) => { passed_over.push({ route, why }); return false; };
   const open = approval.routes.filter((route) => {
     const out = rows.find((r) => r.kind === 'rule_out' && r.approval === id && r.route === route && (r.ticket === null || (r.ticket === ticket && r.ready_at === ready_at)));
     if (out) return over(route, out.why);
+    if (onCodex(route) && !codexPassed(pilot, { digest: approval.plan_digest, route })) return over(route, 'no report of a Codex trial that passes is kept');
     return policy.activities?.[approval.activity]?.routes.includes(route) || over(route, `the router's settings do not approve it for ${approval.activity}`);
   });
   const own = { ...policy, candidates: policy.candidates.filter((c) => open.includes(c.route)), activities: { ...policy.activities, [approval.activity]: { ...policy.activities?.[approval.activity], routes: open } } };

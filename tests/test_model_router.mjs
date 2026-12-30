@@ -146,6 +146,15 @@ t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy,
   t('readStanding: a Codex route with no local reading is unread', readStanding(CODEX, NOW, codex(null)).allowance, 'unread');
   t('readStanding: a Codex route whose login is limited is exhausted', readStanding(CODEX, NOW, codex({ reading: { ...empty, five_hour: { used: 80, resetsAt: SOON, limited: true } }, until: SOON })).allowance, 'exhausted');
   t('readStanding: a Codex route with room is ok', readStanding(CODEX, NOW, codex({ reading: { ...empty, seven_day: { used: 20, resetsAt: SOON, limited: false } }, until: null })).allowance, 'ok');
+  // Its window from its own login's catalog, which is all that names one.
+  const cx = scratch('model-router-codex-'), kept = process.env.DESK_SUBSCRIPTIONS;
+  writeFileSync(join(cx, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol', context_window: 400000 }] }));
+  writeFileSync(join(cx, 'subscriptions.md'), `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | cx | ${cx} | default |\n`);
+  process.env.DESK_SUBSCRIPTIONS = join(cx, 'subscriptions.md');
+  const room = (c, at) => readStanding(c, at, codex({ reading: { ...empty, seven_day: { used: 20, resetsAt: SOON, limited: false } }, until: null }));
+  t('DS-2092 AC2 a Codex route qualifies on the window its login\'s catalog gives, one the catalog does not list never, nor one too small',
+    [reasons({ provider: 'codex', model: 'gpt-6.1-sol' }, room), reasons({ provider: 'codex', model: 'gpt-6.2-sol' }, room), reasons({ provider: 'codex', model: 'gpt-6.1-sol' }, room, { context_tokens: 500000 })].map((r) => r.excluded.join() || 'none').join(' '), 'none context_unknown context_insufficient');
+  if (kept === undefined) delete process.env.DESK_SUBSCRIPTIONS; else process.env.DESK_SUBSCRIPTIONS = kept;
   // Through the snapshot to either arm: one spent login excludes both Claude routes, so neither arm has one.
   const spent = load(block({ rules: [] }));
   const spentSnap = takeSnapshot(spent, { now: NOW, readings: { claude: () => ({ ...empty, seven_day: { utilization: 1, resetsAt: SOON } }) } });

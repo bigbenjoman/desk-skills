@@ -38,7 +38,7 @@ import { join } from 'node:path';
 const { planDigest } = await import('$B/model-router-report.mjs'), { stable } = await import('$B/desk-ci.mjs'), { repoSlug } = await import('$B/desk-env.mjs');
 const usage = process.env.DESK_USAGE_DIR, out = join(usage, 'model-router-pilot'), at = (h) => new Date(Date.now() + h * 3600e3).toISOString();
 const head = (k) => execFileSync('git', ['-C', '$T/wt/' + k, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-const put = (f, v) => writeFileSync(f, JSON.stringify(v)), route = 'claude/claude-sonnet-5-6@claude-code:high';
+const put = (f, v) => writeFileSync(f, JSON.stringify(v)), CODEX = 'codex/gpt-6.1-sol@codex:medium', route = process.argv[2] === 'codex' ? CODEX : 'claude/claude-sonnet-5-6@claude-code:high';
 const body = { v: 1, repo: repoSlug(), activity: 'repairs', frozen_at: at(-2), route, control_route: 'claude/claude-opus-5-6@claude-code:high',
   cases: [{ ticket: 'RT-1', head: head('RT-1'), control: 'RT-2' }, { ticket: 'RT-4', head: head('RT-4'), control: 'RT-5' }], limits: { attempt_usd: 4, total_usd: 20, retries: 0 },
   thresholds: { min_pairs: 2, quality_min_diff: 0, throughput_min_ratio: 1, cost_max_ratio: 1, abort: { failed_attempts: 2, unknown_costs: 2 } } };
@@ -48,8 +48,8 @@ put(join(out, 'plan.json'), plan);
 put(join(out, 'approvers.json'), { Owner: k.publicKey.export({ type: 'spki', format: 'pem' }) });
 put(join(out, 'approval.json'), { ...a, signature: sign(null, Buffer.from(stable(a)), k.privateKey).toString('base64') });
 const evidence = { verified_at: at(-24), expires_at: at(240) }, c = { provider: 'claude', harness: 'claude-code', effort: 'high', tools: ['bash', 'edit'], data_handling: 'no-training', evidence };
-put(join(usage, 'model-router.json'), { router: { requirements: { harnesses: ['claude-code'], tools: ['bash', 'edit'], context_tokens: 200000, data_handling: ['no-training'] },
-  candidates: [{ ...c, model: 'claude-opus-5-6' }, { ...c, model: 'claude-sonnet-5-6' }], activities: { repairs: { routes: [route] } } } });
+put(join(usage, 'model-router.json'), { router: { requirements: { harnesses: ['claude-code', 'codex'], tools: ['bash', 'edit'], context_tokens: 200000, data_handling: ['no-training'] },
+  candidates: [{ ...c, model: 'claude-opus-5-6' }, { ...c, model: 'claude-sonnet-5-6' }, { ...c, provider: 'codex', model: 'gpt-6.1-sol', harness: 'codex', effort: 'medium' }], activities: { repairs: { routes: [route] } } } });
 EOF
 node "$T/plan.mjs" || { echo "FAIL the plan could not be made"; exit 1; }
 LEDGER="$DESK_USAGE_DIR/model-router-pilot/paid/ledger.jsonl"
@@ -97,5 +97,28 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1909 AC5 at the limit of failed starts it is off, and the repair starts on the configured model" 'echo "$out" | grep -q "live routing: off for repairs in .*quality limit" && tail -n 1 "$T/rt-starts" | grep -qE "^RT-3 trial= model=opus effort= budget=$"'
 node "$T/live.mjs" on; node "$T/live.mjs" off; only RT-2; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1909 AC5 turned off by hand, new repairs start on the configured model" 'grep -qE "^RT-2 trial= model=opus effort= budget=$" "$T/rt-starts"'
+
+# A trial of Codex in the same folder, on this computer's Codex login: its settings, model catalog, a reading of its
+# allowance from a session a moment ago, and a codex that says it is signed in. The repo still codes on Claude.
+CX="$HOME/.codex"; mkdir -p "$CX/sessions/2026/12/30" "$DESK_USAGE_DIR/model-router-pilot"
+printf 'model = "gpt-6.1-sol"\n' > "$CX/config.toml"; echo '{"auth_mode":"chatgpt"}' > "$CX/auth.json"
+echo '{"models":[{"slug":"gpt-6.1-sol","context_window":400000}]}' > "$CX/models_cache.json"
+printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":10,"window_minutes":10080,"resets_at":%s}}}}\n' \
+  "$(ago 60)" "$(( $(date +%s) + 86400 ))" > "$CX/sessions/2026/12/30/rollout-1.jsonl"
+printf '#!/bin/sh\ncase "$1" in mcp) echo "[]" ;; --version) echo "codex-cli 0.177.4" ;; *) echo "Logged in" ;; esac\n' > "$T/stub/codex"; chmod +x "$T/stub/codex"
+sed "s/^| \`pr-images\`.*/&\n| \`codex-review\` | Send diffs to Codex | \`yes\` | \`yes\` |/" "$T/config.md" > "$T/config-cx.md"
+export DESK_CONFIG="$T/config-cx.md"
+sed "s#^echo \"\\\$1 trial=.*#&\necho \"\$1 codex=\${AUTOPILOT_CODEX_HOME:-} fix=\${AUTOPILOT_CODEX_FIX:-}\" >> \"$T/rt-codex\"#" "$T/desk/bin/spawn-worker.sh" > "$T/spawn-cx.sh" && mv "$T/spawn-cx.sh" "$T/desk/bin/spawn-worker.sh"
+node "$T/plan.mjs" codex || { echo "FAIL the Codex plan could not be made"; exit 1; }
+: > "$T/rt-codex"; only RT-1; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2092 AC1 with no Claude-only report a Codex plan starts nothing: the repair starts as usual, saying which report is missing" 'grep -q "^RT-1 trial= model=opus" "$T/rt-starts" && said RT-1 | grep -q "started as usual: .*no finished report of a trial with Claude on both sides is kept in .*/model-router-pilot/reports" && [ ! -s "$LEDGER" ]'
+node --input-type=module -e "const { pilotDir, writeReport } = await import('$B/router-codex.mjs'); const c = 'claude/claude-opus-5-6@claude-code:high';
+writeReport(pilotDir(), { verdict: 'blocked', plan: { digest: 'c'.repeat(16), route: c, control_route: c } }, { stamp: '', now: Date.now() });"
+: > "$T/rt-codex"; only RT-1; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2092 AC2 with one, the approved repair starts on Codex as a fix-up of its PR, under its limit less its preflight" 'grep -qx "RT-1 trial=pilot model=gpt-6.1-sol effort=medium budget=3.35" "$T/rt-starts" && grep -qx "RT-1 codex=$CX fix=51" "$T/rt-codex" && said RT-1 | grep -q "Codex.*(codex exec).*(router trial attempt RT-1.pilot.1.build)"'
+check "DS-2092 AC2 recorded as a trial attempt on that route, its session on the Codex login" '[ "$(jq -r "select(.kind == \"reserve\") | .route" "$LEDGER")" = "codex/gpt-6.1-sol@codex:medium" ] && [ "$(field RT-1 login.codex.folder)" = "\"$CX\"" ]'
+# Its log says its session ran Sonnet, as the stub's all do.
+ready RT-4; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2092 AC3 its log names another model, so it is stopped and no new attempt starts" 'echo "$out" | grep -q "RT-1: router trial attempt RT-1.pilot.1.build ran on another model" && grep -qE "^RT-4 trial= model=opus" "$T/rt-starts" && grep -qx "RT-4 codex= fix=" "$T/rt-codex" && [ "$(grep -c "\"kind\":\"reserve\"" "$LEDGER")" = 1 ]'
 
 echo "pass: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

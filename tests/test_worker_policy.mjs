@@ -1,6 +1,6 @@
 // suite: DS-1856 permanent worker model exclusion
 // layer: L2
-// covers: desk/bin/worker-policy.mjs desk/bin/spawn-worker.sh desk/bin/codex-exec.mjs desk/bin/pass/start-login.mjs desk/bin/pass/spawn-loop.mjs desk/bin/usage-limit.mjs
+// covers: desk/bin/worker-policy.mjs desk/bin/router-codex.mjs desk/bin/spawn-worker.sh desk/bin/codex-exec.mjs desk/bin/pass/start-login.mjs desk/bin/pass/spawn-loop.mjs desk/bin/usage-limit.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sendCloud, startCloud } from '../desk/bin/cloud-worker.mjs';
 import { claudeReviewCall, codexExec, execArgs } from '../desk/bin/codex-exec.mjs';
-import { forgetMachineProfile } from '../desk/bin/desk-env.mjs';
+import { forgetMachineProfile, repoSlug } from '../desk/bin/desk-env.mjs';
 import { writeFallbackState } from '../desk/bin/fallback-state.mjs';
 import { decideUsageLimit } from '../desk/bin/pass/advance.mjs';
 import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
@@ -364,6 +364,48 @@ echo ok > "$HOME/last"
       ['a build from Stage 0', point(), {}],
     ]) assert.equal(at1(...args), HOLD, `DS-1970 ${what} stays held on a Codex repo`);
     assert.equal(held({ ...own, ...PRE }, 'DS-1', tpRoute), HOLD, 'DS-1970 and so does one on a repo that does not code on Codex');
+
+    // DS-2092: a repo that codes on Claude starts a review fix-up on Codex only for the model router: while its trial holds a
+    // reservation for that ticket, or live routing is approved on a report of that route that passes.
+    {
+      process.env.DESK_USAGE_DIR = join(dir, 'usage');
+      const pilot = join(dir, 'usage', 'model-router-pilot'), live = join(dir, 'usage', 'model-router-live'), put = (f, v) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, v); };
+      const route = `codex/${FIXED_MODEL}@codex:medium`, claudeRoute = { source: 'default', login: { tool: 'claude', name: 'own', dir: join(dir, 'own') } }, digest = 'd'.repeat(16);
+      const plan = (over = {}) => put(join(pilot, 'plan.json'), JSON.stringify({ digest, repo: repoSlug(), route, ...over }));
+      const reserve = { kind: 'reserve', attempt_id: 'a', plan_digest: digest, route, case: 'DS-1' };
+      const ledger = (...rows) => put(join(pilot, 'paid', 'ledger.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+      const allow = (codex = 'yes') => writeFileSync(process.env.DESK_CONFIG, `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/widgets\` |\n\n## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`codex-review\` | x | \`yes\` | \`${codex}\` |\n`);
+      const fixUp = { ...good, AUTOPILOT_TASK: 'fix it', AUTOPILOT_CODEX_FIX: '7' }, asks = (env = fixUp, ticket = 'DS-1', on = claudeRoute) => workerHold(env, on, at, ticket);
+      allow(); plan(); ledger(reserve);
+      assert.equal(asks(), null, 'AC2 the reserved ticket\'s fix-up');
+      assert.equal(asks({ ...good, AUTOPILOT_PREFLIGHT: '1' }), null, 'AC2 and its preflight');
+      for (const [what, ...args] of [['another ticket', fixUp, 'DS-2'], ['no ticket named', fixUp, null], ['a task that is no fix-up', { ...good, AUTOPILOT_TASK: 'fix it' }], ['a resume', { ...fixUp, AUTOPILOT_RESUME: 'x' }],
+        ['another Codex login', { ...fixUp, AUTOPILOT_CODEX_HOME: join(dir, 'cx2') }], ['another model', { ...fixUp, AUTOPILOT_MODEL: 'gpt-6.1-sol' }], ['a repo that codes on OpenCode Go', fixUp, 'DS-1', goRoute]]) {
+        assert.equal(asks(...args), HOLD, `AC2 ${what} stays held`);
+      }
+      const codexCall = () => fixedExec(execArgs({ sandbox: 'workspace-write', cd: dir, model: FIXED_MODEL, effort: 'medium', last, prompt: 'x' }), { ...env, DESK_AUTOPILOT_WORKER: '1' }, dir).refused?.why ?? null;
+      assert.equal(codexCall(), null, 'AC2 and so does its own codex call');
+      for (const [what, change] of [['a settled attempt', () => ledger(reserve, { kind: 'settle', attempt_id: 'a', usd: 1 })], ['one given up', () => ledger(reserve, { kind: 'launch_void', attempt_id: 'a' })],
+        ['no reservation', () => ledger()], ['another plan since', () => plan({ digest: 'e'.repeat(16) })], ['another repo\'s plan', () => plan({ repo: 'acme__other' })], ['a plan on another model', () => plan({ route: 'codex/gpt-6.1-sol@codex:medium' })],
+        ['config §3 codex-review at no', () => allow('no')]]) {
+        allow(); plan(); ledger(reserve);
+        change();
+        assert.equal(asks(), HOLD, `AC2 ${what} starts none`);
+        assert.match(codexCall() ?? '', /not on the repo's coding subscription/, `AC2 ${what}: nor its codex call`);
+      }
+      allow(); rmSync(pilot, { recursive: true });
+      const approval = (over = {}) => put(join(live, 'approval.json'), JSON.stringify({ repo: repoSlug(), revoked_at: null, plan_digest: digest, routes: [route, 'claude/claude-opus-5-5@claude-code:high'], ...over }));
+      const report = (over = {}) => put(join(pilot, 'reports', `${digest}.json`), JSON.stringify({ v: 1, report: { verdict: 'ready_for_decision', plan: { digest, route }, ...over } }));
+      approval();
+      assert.equal(asks(), HOLD, 'AC5 live routing with no Codex report');
+      report({ verdict: 'blocked' });
+      assert.equal(asks(), HOLD, 'AC5 nor with one that does not pass');
+      report();
+      assert.equal(asks(), null, 'AC5 with one that passes it may');
+      approval({ revoked_at: iso(-HOUR) });
+      assert.equal(asks(), HOLD, 'AC5 until it is turned off');
+      delete process.env.DESK_USAGE_DIR;
+    }
   } finally {
     for (const k of ['DESK_AUTOPILOT_STATE', 'DESK_MACHINE', 'DESK_SUBSCRIPTIONS', 'DESK_CONFIG', 'DESK_QUEUE']) { if (none[k] === undefined) delete process.env[k]; else process.env[k] = none[k]; }
     forgetMachineProfile();

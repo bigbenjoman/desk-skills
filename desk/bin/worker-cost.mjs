@@ -116,7 +116,8 @@ export const spawnEvent = ({ session, ...start }, at = new Date()) =>
 // codex-worker.mjs writes one of these into the log as its run ends: what the run used, read from Codex's
 // own session log. It is no result event, which the pass reads as how a worker ended. `use` is
 // { model, tokens: { input, output, cache_read, cache_write } | null, usd | null, why }, `why` saying why
-// the tokens, or the dollars alone, are unknown.
+// the tokens, or the dollars alone, are unknown. With them it says `started`, whether codex ran at all, and
+// `end`, how the run ended (codex-worker.mjs exitReason).
 const CODEX_USAGE_EVENT = 'desk_codex_usage';
 export const codexUsageEvent = (use, at = new Date()) => JSON.stringify({ type: CODEX_USAGE_EVENT, ...use, at: at.toISOString() });
 // The one its last start left, or null where that start left none (every Claude worker's).
@@ -130,6 +131,18 @@ export function codexUsage(logText) {
     else if (d?.type === CODEX_USAGE_EVENT) use = d;
   }
   return use;
+}
+
+// It writes one of these too for each model that session log names, as it first names it, or one with a null
+// model where it named none by the end of the start check's wait (codex-holds.mjs START_LIMIT_MS).
+const CODEX_MODEL_EVENT = 'desk_codex_model';
+export const codexModelEvent = (model, at = new Date()) => JSON.stringify({ type: CODEX_MODEL_EVENT, model, at: at.toISOString() });
+// What a Codex run's log events (runStart's) say of its session: every model it named, whether it had named none
+// once that wait was over, and its usage event's `started` and `end`, null while it runs.
+export function codexSession(events) {
+  const named = events.filter((d) => d.type === CODEX_MODEL_EVENT), models = [...new Set(named.map((d) => d.model).filter((m) => m != null))];
+  const use = events.findLast((d) => d.type === CODEX_USAGE_EVENT);
+  return { models, silent: named.length > 0 && !models.length, started: use?.started ?? null, end: use?.end ?? null };
 }
 
 // What a worker log (one run) says of its own start: its session, when it started and its first start's
