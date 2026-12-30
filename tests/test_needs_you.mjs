@@ -7761,12 +7761,14 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     'N-4': inConflict(stuckPr(304, passed, { why: 'review feedback still open after 2 fix tries: 1 unresolved thread — src/a.ts:9 "P1 rename this"' })),
     'N-5': inConflict(draftAt(305, 'h305', { call: 'held', why: 'it was put back to draft', sha: 'h305' })),
     'N-6': { ...inConflict(stuckPr(306, passed, { why: 'review not clean after 2 fix tries' })), fix_tries: [] },
+    'N-7': { ...inConflict(stuckPr(307, passed, { why: 'review not clean after 2 fix tries: 1 P1 — P1: web/package.json:4 conflicts with its lockfile' })), conflict_now: { pr: 307, head: 'h307', files: ['package.json', 'web/package.json'] } },
   } });
   const n2087 = Object.fromEntries(N.collect({ word: 'c2087n' }).items.map((i) => [i.t.key, i.need]));
   t('DS-2087 AC5 a conflict spent below the repair cap names its files, its reason the conflict\'s or none recorded',
     ['N-1', 'N-2'].map((k) => /^PR #\d+ is in conflict with main in src\/a\.ts, src\/b\.ts, and /.test(n2087[k]) && n2087[k].match(/src\/a\.ts/g).length === 1).join(), 'true,true');
   t('DS-2087 AC5 so does an item another reason leads: its review, its feedback, a draft the person holds',
     ['N-3', 'N-4', 'N-5'].map((k) => /[.] It is also in conflict with main in src\/a\.ts, src\/b\.ts: resolve that on its branch too\.$/.test(n2087[k])).join(), 'true,true,true');
+  t('DS-2087 a file whose path is part of a longer one the item names is still named', /web\/package\.json:4 conflicts.* It is also in conflict with main in package\.json, web\/package\.json: resolve that/.test(n2087['N-7']) || n2087['N-7'], true);
   t('DS-2087 negative control: with a conflict try left, the item does not name it', /conflict/.test(n2087['N-6'] ?? 'conflict'), false);
   // A held draft is put off by its words, so its conflict moving to another file, or going, brings nothing back.
   const heldWith = (conflict_now) => { const q = queueOf('c2087n'); q.tickets['N-5'].conflict_now = conflict_now; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__c2087n', 'queue.json'), JSON.stringify(q)); return N.collect({ word: 'c2087n' }).items.some((i) => i.t.key === 'N-5'); };

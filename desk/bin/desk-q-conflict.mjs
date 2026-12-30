@@ -23,6 +23,10 @@ export function conflictShown(t) {
 // The same for the audit (desk-q-audit-input.mjs), which leaves out a PR with a fix try in flight.
 export const conflictLeft = (t) => (inFlight(t) ? null : conflictShown(t));
 
+// Whether `text` names file `f` as a whole path: web/package.json does not name package.json.
+export const namesFile = (text, f) => text.split(f).some((before, i, parts) => i < parts.length - 1
+  && /(?:^|[\s,;:"'`(])$/.test(before) && /^[.?!]*(?:[\s,;:"'`)]|$)/.test(parts[i + 1]));
+
 // `need` (desk-q-model.mjs prNeed) of a PR with a conflict no try is left for: the person's, whatever else
 // it waits on, since nothing merges it until they resolve it. A step of theirs already said keeps its reason and gains
 // the conflict where it names none, or its files where it leaves any out. Any other PR's need is given back as it is.
@@ -32,7 +36,7 @@ export function withConflict(t, need, base = 'its base') {
   const text = stillInConflict(t, t.fix_tries, base, files);
   if (need.k !== 'needs' || need.why.code === 'conflict') return { k: 'needs', why: { code: 'conflict', base, text }, segs: [[text, FAIL]] };
   const said = need.segs.map((s) => s[0]).join('');
-  const add = !/\bconflict/i.test(said) ? text : !files.every((f) => said.includes(f)) ? `conflicts in ${files.join(', ')}` : null;
+  const add = !/\bconflict/i.test(said) ? text : !files.every((f) => namesFile(said, f)) ? `conflicts in ${files.join(', ')}` : null;
   return add ? { ...need, segs: [...need.segs, [` · ${add}`, FAIL]] } : need;
 }
 

@@ -98,6 +98,10 @@ t('stuck on the conflict with no file named: the files are said after it', need(
 t('stuck on the conflict naming its file: said once', need(stuck('still in conflict with main after 1 fix try: src/cart.ts')), SPENT);
 t('stuck on the conflict, its last worker naming one file of two: both are said', need({ ...stuck('still in conflict with main after 1 fix try; the last try said: src/cart.ts left unresolved'), conflict_now: { ...NOW, files: ['src/cart.ts', 'src/tax.ts'] } }),
   'needs: still in conflict with main after 1 fix try; the last try said: src/cart.ts left unresolved · conflicts in src/cart.ts, src/tax.ts');
+const lastSaid = (said, files) => need({ ...stuck(`still in conflict with main after 1 fix try; the last try said: ${said}`), conflict_now: { ...NOW, files } }).split(' · ')[1] ?? 'nothing added';
+t('a file whose path is part of a longer one named is not itself named', [lastSaid('web/package.json is left', ['package.json', 'web/package.json']), lastSaid('src/a.tsx is left', ['src/a.ts', 'src/a.tsx'])].join(' | '),
+  'conflicts in package.json, web/package.json | conflicts in src/a.ts, src/a.tsx');
+t('each named whole, in quotes or before a full stop, is said once', lastSaid('left `package.json`, then web/package.json.', ['package.json', 'web/package.json']), 'nothing added');
 
 // Negative controls: a try left, a try in flight, and no conflict at all each read as they did.
 const next = (n) => `merging: merge conflict with main · the next pass sends it to a worker, try ${n} of 2`;

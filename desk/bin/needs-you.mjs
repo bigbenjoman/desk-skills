@@ -350,6 +350,7 @@ import {
 import {
   conflictRecord,
   conflictShown,
+  namesFile,
 } from './desk-q-conflict.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
 import { seatOwed } from './desk-q-merge-holds.mjs';
@@ -1049,7 +1050,7 @@ function conflictPlain(r, t, n, base, why = '') {
 // its words without them, so a conflict that comes, goes or moves to other files brings nothing back.
 function withConflictFiles(r, t, item) {
   const files = conflictShown(t) ?? [];
-  if (!files.length || (/\bconflict/i.test(item.need) && files.every((f) => item.need.includes(f)))) return item;
+  if (!files.length || (/\bconflict/i.test(item.need) && files.every((f) => namesFile(item.need, f)))) return item;
   return { ...item, putOffNeed: item.putOffNeed ?? item.rawNeed ?? item.need, need: `${item.need}${/[.?!]$/.test(item.need) ? '' : '.'} It is also in conflict with ${r.ctx?.base ?? 'its base'} in ${files.join(', ')}: resolve that on its branch too.` };
 }
 
