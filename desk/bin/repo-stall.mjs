@@ -312,7 +312,7 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
       : `see what holds them: desk-q ${slug}`;
     return {
       key: `stalled:${tag}:no-start`, cause: 'no-start', since, fix,
-      need: `${where}: passes have started nothing since ${utc(since)} (${mins(now - since)}) with work ready on every one: ${holds}.${by ?` Worker slots are held by ${by}, flagged NOT PROGRESSING.` : ''} Fix: ${fix}`,
+      need: `${where}: passes have started nothing since ${utc(since)} (${mins(now - since)}) with work ready on every one: ${holds}.${by ? ` Worker slots are held by ${by}, flagged NOT PROGRESSING.` : ''} Fix: ${fix}`,
     };
   }
   return null;
