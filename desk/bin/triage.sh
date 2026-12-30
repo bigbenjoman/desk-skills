@@ -595,16 +595,14 @@ node "$DESK_RUN_BIN/triage-lane.mjs" check "$OUT" "$TICKET" \
 # `delivered` is what of `delivery` git bears out (delivered.mjs), or null.
 DESK_TRIAGE_TEXT="$TICKET_TEXT" node --input-type=module - "$OUT" "$DESK_RUN_BIN" "$BASE" "$(cfg_opt ticket-pattern '')" <<'CALLS_END' || { echo "FAIL: $TICKET triage record's questions could not be split" >&2; exit 1; }
 import { readFileSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [out, bin, base, pattern] = process.argv.slice(2);
 const { triageCalls, unreservedQuestions } = await import(pathToFileURL(join(bin, 'decisions.mjs')).href);
-const { deliveredOf } = await import(pathToFileURL(join(bin, 'delivered.mjs')).href);
+const { deliveredOf, onBase } = await import(pathToFileURL(join(bin, 'delivered.mjs')).href);
 const { coverageOf, coverageLine, coveredWhy } = await import(pathToFileURL(join(bin, 'batch-state.mjs')).href);
 const d = JSON.parse(readFileSync(out, 'utf8'));
-const onBase = (p) => spawnSync('git', ['cat-file', '-e', `${base}:${p.replace(/^\.\/+|\/+$/g, '')}`], { stdio: 'ignore' }).status === 0;
-const coverage = coverageOf(d).filter((c) => onBase(c.path));
+const coverage = coverageOf(d).filter((c) => onBase(base, c.path));
 d.existing_coverage = coverage.map(({ path, target, covered, total, share }) => ({ path, target, covered, total, share }));
 for (const c of coverage) console.log(`[triage] ${d.ticket}  existing coverage: ${coverageLine(c)}`);
 d.delivered = deliveredOf(d, { base, pattern: pattern === 'none' ? null : pattern, text: process.env.DESK_TRIAGE_TEXT });

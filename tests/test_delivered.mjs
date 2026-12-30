@@ -2,7 +2,7 @@
 // layer: L2
 // covers: desk/bin/delivered.mjs desk/bin/covered.mjs desk/bin/batch-state.mjs desk/bin/desk-findings.mjs
 // Triage's `delivery` claims checked against a scratch repo's history (a squash merge, a merge commit and a
-// direct push), then the needs-you question, the park and the drop's comment they lead to (DS-2116).
+// direct push), then the needs-you question, the park and the drop's comment they lead to.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -42,7 +42,7 @@ const of = (delivery, more = {}) => deliveredOf(rec(delivery), { ...opts, text: 
 
 t('the ticket\'s own criteria are counted, its comments left out', [criteriaCount(TICKET), criteriaCount('no section')], [7, 0]);
 
-// SV-3691's case: every criterion met by #2797's code, 4 of 7 tested.
+// Every criterion met by one PR's code, 4 of 7 tested.
 const delivered = of(seven());
 t('AC1 AC2 the PR, its ticket and its files, and the untested criteria apart', delivered,
   { by: [{ ticket: 'SV-3846', pr: 2797, files: [AUTH] }], untested: ['AC5', 'AC6', 'AC7'] });
@@ -78,7 +78,7 @@ const asks = readAsks(S);
 const ask = asks[0];
 t('AC1 the delivered question replaces the covered one', [asks.length, ask.id === id, coveredKey(ask)], [1, true, 'SV-3691']);
 t('AC1 AC4 it names the PR and the files, then the test gap, then recommends drop', ask.text.split('. Build it anyway')[0],
-  `SV-3691 is already delivered by SV-3846 #2797: ${AUTH}. Test gap: no test covers AC5; AC6; AC7. Desk recommends drop, and only you choose it`);
+  `SV-3691 is already delivered by SV-3846 #2797: ${AUTH}. Test gap: no test covers \`AC5\`; \`AC6\`; \`AC7\`. Desk recommends drop, and only you choose it`);
 t('AC1 drop is its recommended option, and never applies by itself', [ask.options, ask.recommended, isDue(ask, NOW + 1e12)], [['build', 'narrow', 'drop'], 'drop', false]);
 t('AC2 with every criterion tested it lists no gap', [askCovered(scratch('delivered-state-'), 'SV-3691', mostlyCovered({ ...full, delivered: { ...delivered, untested: [] } }), NOW).ask.text.includes('Test gap'),
   /narrow it to the missing tests/.test(ask.text)], [false, true]);

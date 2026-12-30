@@ -27,11 +27,12 @@ export function coveredRefusal(r, state) {
 }
 
 // What a delivered ticket's question adds before its options, '' for one only covered: the criteria no
-// test covers, and the drop desk recommends, which waits for the person however long they take.
+// test covers, and the drop desk recommends, which waits for the person however long they take. Each
+// criterion is a code span, which needs-you shows as written (park-words.mjs rewords a bare "AC5").
 const GAP = '. Test gap: ';
 const ADVICE = '. Desk recommends drop';
 const deliveredText = (over) => (over.delivered ? [
-  over.delivered.untested?.length ? `${GAP}no test covers ${over.delivered.untested.join('; ')}` : '',
+  over.delivered.untested?.length ? `${GAP}no test covers ${over.delivered.untested.map((c) => `\`${c.replaceAll('`', '')}\``).join('; ')}` : '',
   `${ADVICE}, and only you choose it`,
 ].join('') : '');
 const NEVER_DROPS = 'a drop closes the ticket, so only you choose it';
