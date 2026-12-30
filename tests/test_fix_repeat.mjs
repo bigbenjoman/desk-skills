@@ -3,11 +3,10 @@
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { fixBrief, fixCall, instructionFix, repeatOf, repeatStopMode, REPEAT_STOP } from '../desk/bin/fix-tries.mjs';
 import { stuckOf } from '../desk/bin/desk-q-model.mjs';
-import { decideFixTries } from '../desk/bin/pass/fix-tries.mjs';
 import { matchedUsd } from '../desk/bin/pass/fix-tries-run.mjs';
-import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { ownCommitsOnly } from '../desk/bin/undraft.mjs';
+import { driveFixTries, fixReads, fixSnap } from './pass_steps_setup.mjs';
 import { readFileSync } from 'node:fs';
 
 let fails = 0;
@@ -128,16 +127,10 @@ const same = pr([ok('tests'), red('Backend tests', [LINE])]);
 }
 
 // AC1 through the pass's decision: one would_stop_repeat line, with the dollars, logged once the try is written.
-const READS = { 'conflict-files': null, 'note-conflict': null, 'human-seen': false, feedback: null, 'settle-worked': [], 'fix-commits': [], 'answer-addressed': [], 'check-build': null, 'pr-body': null, 'sweep-redo': null, 'tries-usd': 4.5 };
-const WRITES = ['set', 'report', 'out', 'gate-hold', 'external-seen', 'external-wait', 'judge', 'repeat-log'];
 function drive(ticket, s, ctxOf, answers = {}, dry = false) {
-  const reads = () => ({ ctx: ctxOf, baseMerge: () => false, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false }), comments: () => [], atHead: () => null, posted: () => true });
-  const all = { ...READS, reads, apply: 'requeued', ...answers };
-  const handlers = Object.fromEntries([...Object.keys(all), ...WRITES].map((type) => [type, (a) => (typeof all[type] === 'function' ? all[type](a) : all[type])]));
-  const report = { failed: [] };
-  const as = runSteps({ name: 'fix tries', snapshot: () => ({ undrafted: [{ t: ticket, s }], rowErrors: [], dry, base: 'main', reviewer: null, gate: GATE, stateChecks: [], conflictRows: {}, feedbackFirst: true, judgement: 'yes', at: '2026-12-21T09:00:00Z' }), decide: decideFixTries, handlers, report });
-  if (report.failed.length) { fails++; console.log(`FAIL a handler was missing: ${j(report.failed)}`); }
-  return as;
+  const { actions, failed } = driveFixTries(fixSnap([[ticket, s]], { dry, gate: GATE, at: '2026-12-21T09:00:00Z' }), { reads: () => fixReads(ctxOf), 'tries-usd': 4.5, apply: 'requeued', ...answers });
+  if (failed.length) { fails++; console.log(`FAIL a handler was missing: ${j(failed)}`); }
+  return actions;
 }
 const outs = (as) => as.filter((a) => a.type === 'out').map((a) => a.line);
 const logged = (as) => as.filter((a) => a.type === 'repeat-log').map((a) => a.entry);

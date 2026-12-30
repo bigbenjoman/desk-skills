@@ -1520,9 +1520,17 @@ export function workerEffort(start, env = process.env) {
 // lever-part: effort end
 
 // §3b Codex review, read by parseCodexReview (config-schema.mjs): every role with the codex lever on,
-// and only its timeout with it off (codex-exec.mjs review).
+// and only the finder's model and the timeout with it off (codex-exec.mjs review).
 export function codexReview() {
   try { return parseCodexReview(configValues('codex-models')); } catch (e) { if (e instanceof NoRepoConfigError) return parseCodexReview(null); throw e; }
+}
+// The models that row's Recommended cell names, by role: null for `default`, and where it cannot be read.
+export function codexRecommended() {
+  try {
+    const row = tableRows(readFileSync(configPathOrNull(), 'utf8')).find((r) => r.section === '3b' && r.id === norm(CONFIG_ROWS['codex-models'].row));
+    const { finder, refuter } = parseCodexReview(cellItems(row.cells[row.header.indexOf('recommended')] ?? ''));
+    return { finder: finder.model, refuter: refuter.model };
+  } catch { return { finder: null, refuter: null }; }
 }
 // §3b Codex risky paths, read by parseCodexRiskyPaths (config-schema.mjs) with the codex lever on.
 export function codexRiskyPaths() {

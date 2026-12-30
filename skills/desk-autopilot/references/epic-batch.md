@@ -92,10 +92,13 @@ When the batch is idle with no held ticket left:
    mode it is already open, titled that way, and the last slice's gate marked it ready; earlier
    slices' promotion PRs may already have merged. Otherwise open it now, under §3 `pr-open` (at
    anything but `yes`, ask, or give the person the command):
-   `gh pr create --repo <repo> --base <default> --head <base> --title "ABC-900: <the epic's summary>" --body "Promotion PR for ABC-900: everything its batch merged into <base>. Merging it is the person's call."`
+   `gh pr create --repo <repo> --base <default> --head <base> --title "ABC-900: <the epic's summary>" --body "Promotion PR for ABC-900: everything its batch merged into <base>. Merging it is the person's call, by the command that refuses while Codex has still to read its head: node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge --repo <repo> && gh pr merge <n> --repo <repo> --merge --match-head-commit <sha>"`
    (with no terminal, `gh` refuses a PR with no body).
    Then record it on the batch, `node ~/.claude/desk/bin/queue.mjs set-batch promotion.pr=<n> --batch ABC-900`,
    so the supervisor archives the batch once it merges.
+
+   To merge it, give the user the command in that body with the PR's number and head filled in: it
+   refuses while Codex has still to read its head, as GitHub's button does not.
 
    **Not in feature mode, the pass opens it for you** once every child has merged into the base (a
    child done with no PR, a ticket held behind the epic key itself, one parked until a commit already

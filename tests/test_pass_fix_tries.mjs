@@ -2,11 +2,12 @@
 // layer: L1
 // covers: desk/bin/counted-gate.mjs
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideConflictNow, decideConflictReads,decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { decideConflictNow, decideConflictReads, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
 import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { driveFixTries, fixReads, fixSnap } from './pass_steps_setup.mjs';
 import { actCodes, coded } from './act_codes.mjs';
 
 const {
@@ -47,28 +48,14 @@ const tk = (o = {}) => ({ key: 'T-1', branch: 'task/T-1', ...o });
 const { checks: operator } = parseOperatorChecks(['Flows image missing: build it: ensure-flows-image.sh']);
 const GATE = { required: ['tests'], advisory: [] };
 const yes = { perm: 'yes', key: 'Resolve a ready PR\'s conflict' };
-const snap = (undrafted, fields = {}) => ({
-  undrafted: undrafted.map(([tt, s]) => ({ t: tt, s })), rowErrors: [], dry: false, base: 'main', reviewer: null, gate: GATE, stateChecks: [],
-  conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': yes }, feedbackFirst: true, judgement: 'yes', ...fields,
-});
+const snap = (undrafted, fields = {}) => fixSnap(undrafted, { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': yes }, ...fields });
 // The ctx fixCall reads, as the pass's `reads` handler builds it: every check rerun twice, the last
 // rerun's gap over.
 const ctx = (o = {}) => ({ repo: 'acme/widgets', base: 'main', ...GATE, operator, builds: [], premerge: [], stateChecks: [], reruns: () => 2, cooledDown: true, waived: () => false, conflictFiles: () => ['src/a.ts'], ...o });
-const reads = (o = {}) => ({ ctx: ctx(o.ctx), baseMerge: () => false, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false }), comments: () => [], atHead: () => null, posted: () => true, ...o.reads });
-
-// The runner with stub handlers: each read answers from `answers` (a value, or a function of the
-// action), else from what a quiet pass reads.
-const READS = { 'conflict-files': ['src/a.ts'], 'note-conflict': null, 'human-seen': false, reads: () => reads(), feedback: null, 'settle-worked': [], 'fix-commits': [], 'answer-addressed': [], 'check-build': null,
-  'pr-body': null, 'sweep-redo': null };
-const WRITES = ['set', 'report', 'out', 'gate-hold', 'apply', 'external-seen', 'external-wait', 'judge'];
+const reads = (o = {}) => fixReads(ctx(o.ctx), o.reads);
 function drive(s, answers = {}) {
-  const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
-    const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
-    return typeof v === 'function' ? v(a) : v;
-  }]));
-  const report = { failed: [] };
-  const actions = runSteps({ name: 'fix tries', snapshot: () => s, decide: decideFixTries, handlers, report });
-  if (report.failed.length) { fails++; console.log(`FAIL a handler was missing: ${j(report.failed)}`); }
+  const { actions, failed } = driveFixTries(s, { 'conflict-files': ['src/a.ts'], reads: () => reads(), ...answers });
+  if (failed.length) { fails++; console.log(`FAIL a handler was missing: ${j(failed)}`); }
   return actions;
 }
 const types = (as) => as.map((a) => a.type);

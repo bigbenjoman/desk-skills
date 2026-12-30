@@ -109,6 +109,8 @@ t('approving one leaves the approval of another that waits on its reviewer', `${
 world('alpha', [design(11, D, green)], { prod: 'yes' });
 t('where merging deploys production the item says that PR is merged by hand, and approving does not cover it',
   `${/#11 .*; merge this one yourself: merging it into main deploys production \(§4 Main deploys production is yes\)/.test(list('alpha')[0]?.need ?? '')} ${list('alpha')[0]?.approves.length}`, 'true 0');
+const guardedMerge = (pr) => `node ~/.claude/desk/bin/gate.mjs may-arm ${pr} --merge --repo acme/alpha && gh pr merge ${pr} --repo acme/alpha --match-head-commit <sha>`;
+t('and gives the merge that refuses until Codex has read its head', list('alpha')[0]?.need.includes(`(§4 Main deploys production is yes); pinned to its head (${guardedMerge(11)})`), true);
 t('AC3 and still names the release and asks the person to confirm the other computers', /needs desk release \w+ or later .*This computer has it\. Confirm the other computers have it before you approve or merge one/.test(list('alpha')[0]?.need ?? ''), true);
 world('alpha', [{ ...design(11, D, green), hold: { at: 'x', why: 'a person checks it (scripts/**)' } }]);
 t('one under a merge hold is listed as the person\'s to merge before any approval, and approving does not cover it',
@@ -132,7 +134,7 @@ t('one waiting on its requested reviewer is theirs, as any other is', `${list('a
 }
 world('alpha', [{ pr: 14, title: 'fix: x', branch: 'fix/desk-templates', since: minsAgo(9), fence: false }]);
 t('any other PR no ticket owns stays its own item, naming standing-merge as why at tap', all('alpha').items.find((i) => i.t.key === 'ticketless:14')?.need,
-  'PR #14 ("fix: x") from fix/desk-templates into main is under your handle with no desk fence, and no ticket owns it, but config §3 standing-merge is "tap", so desk does not merge it: review it, then merge or close it yourself');
+  `PR #14 ("fix: x") from fix/desk-templates into main is under your handle with no desk fence, and no ticket owns it, but config §3 standing-merge is "tap", so desk does not merge it: review it, then merge it yourself, pinned to its head (${guardedMerge(14)}), or close it`);
 t('AC7 with no such PR open the desk scripts\' item is listed again', all('alpha').items.filter((i) => i.kind === 'templates').length, 1);
 {
   world('beta', [design(21, D, green)], { quiet: true });

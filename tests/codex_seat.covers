@@ -1,0 +1,12 @@
+desk/bin/codex-login.mjs
+desk/bin/codex-seat.mjs
+desk/bin/fix-tries.mjs
+desk/bin/gate.mjs
+desk/bin/pass/fix-tries.mjs
+desk/bin/pass/pr-status.mjs
+desk/bin/pass/undraft.mjs
+desk/bin/review-threads.mjs
+desk/bin/shadow-items.mjs
+desk/bin/shadow-review.mjs
+desk/bin/undraft.mjs
+skills/desk-review/bin/verdict.mjs

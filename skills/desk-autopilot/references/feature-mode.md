@@ -193,7 +193,8 @@ the end of the batch:
   marked expected-fail or skipped, and none of the promotion PR's own §4 Required checks is red, its
   review gates, the §4 State checks and desk-review verdict, set aside while it is a draft, since
   they pass only once it leaves draft): the promotion PR is marked ready (§3 `pr-ready`; otherwise
-  `WAITING ON YOU` says to undraft it) and the report gives its link. Merging it is the person's.
+  `WAITING ON YOU` says to undraft it) and the report gives its link. Merging it is the person's,
+  by the command the report gives with it, which refuses while Codex has still to read its head.
   Only the last slice's pass offers the `close-out:` line. Once a child no gate has covered merges
   into the base, the pass puts the PR back in draft (`gh pr ready --undo`), whoever undrafted it,
   until the next slice's gate passes, so a ready PR never holds an untested child. A refused undo is
