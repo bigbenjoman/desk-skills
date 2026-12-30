@@ -7780,6 +7780,44 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   onGitHub(196, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h196', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
   const d196 = N.record({ word: 'c1933', ticket: 'C-6', action: 'done' });
   t('issue-1933 negative control: done where merge-tree found a conflict at that head is refused', `${d196.ok} ${'C-6' in c1933()}`, 'false true');
+  // A draft §3 lets a conflict try go for, its one try made at this head, and one the person holds in draft until another PR merges.
+  const atHead = [{ try: 1, head: 'h199', kind: 'conflict', files: ['src/cart.ts'] }];
+  put('c2087', { port: 5987, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'C-9': draftAt(199, 'h199', { call: 'conflict', why: conflicted, sha: 'h199' }, { pr_status: dirty, fix_tries: atHead }),
+    'C-10': draftAt(200, 'h199', { call: 'held', why: 'it was put back to draft', sha: 'h199' }, { pr_status: dirty, fix_tries: atHead, draft_hold: { pr: 200, repo: 'acme/web', n: 9, reason: 'web ships first', at: at2019 } }),
+  } });
+  const c2087 = () => Object.fromEntries(N.collect({ word: 'c2087' }).items.map((i) => [i.t.key, i.need]));
+  t('DS-2087 a draft with no conflict try left is the person\'s, held until another PR or not', ['C-9', 'C-10'].map((k) => /^PR #\d+ is in conflict with main/.test(c2087()[k])).join(), 'true,true');
+  // The files it conflicts on now are named at any try count, and after whatever other reason leads.
+  const now2087 = (pr) => ({ fix_tries: [{ try: 1, head: `h${pr}`, kind: 'conflict' }], conflict_now: { pr, head: `h${pr}`, files: ['src/a.ts', 'src/b.ts'] } });
+  const inConflict = (x, more = {}) => ({ ...x, ...now2087(x.result.pr), pr_status: { ...x.pr_status, head: `h${x.result.pr}`, ...dirty, ...more } });
+  put('c2087n', { port: 5988, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'N-1': inConflict(greenPr(301)),
+    'N-2': inConflict(stuckPr(302, passed, { why: 'still in conflict with main after 1 fix try: src/a.ts, src/b.ts' })),
+    'N-3': inConflict(stuckPr(303, passed, { why: 'review not clean after 2 fix tries: 1 P1 — P1: src/a.ts:4 the total is wrong' })),
+    'N-4': inConflict(stuckPr(304, passed, { why: 'review feedback still open after 2 fix tries: 1 unresolved thread — src/a.ts:9 "P1 rename this"' })),
+    'N-5': inConflict(draftAt(305, 'h305', { call: 'held', why: 'it was put back to draft', sha: 'h305' })),
+    'N-6': { ...inConflict(stuckPr(306, passed, { why: 'review not clean after 2 fix tries' })), fix_tries: [] },
+    'N-7': { ...inConflict(stuckPr(307, passed, { why: 'review not clean after 2 fix tries: 1 P1 — P1: web/package.json:4 conflicts with its lockfile' })), conflict_now: { pr: 307, head: 'h307', files: ['package.json', 'web/package.json'] } },
+    'N-8': { ...inConflict(stuckPr(308, passed, { why: 'review not clean after 2 fix tries (1 conflict, 1 review): 1 P1 — P1: src/a.ts:9 the total is wrong' })), conflict_now: { pr: 308, head: 'h308', files: ['src/a.ts'] } },
+  } });
+  const n2087 = Object.fromEntries(N.collect({ word: 'c2087n' }).items.map((i) => [i.t.key, i.need]));
+  t('DS-2087 AC5 a conflict spent below the repair cap names its files, its reason the conflict\'s or none recorded',
+    ['N-1', 'N-2'].map((k) => /^PR #\d+ is in conflict with main in src\/a\.ts, src\/b\.ts, and /.test(n2087[k]) && n2087[k].match(/src\/a\.ts/g).length === 1).join(), 'true,true');
+  t('DS-2087 AC5 so does an item another reason leads: its review, its feedback, a draft the person holds',
+    ['N-3', 'N-4', 'N-5'].map((k) => /[.] It is also in conflict with main in src\/a\.ts, src\/b\.ts: resolve that on its branch too\.$/.test(n2087[k])).join(), 'true,true,true');
+  t('DS-2087 a file whose path is part of a longer one the item names is still named', /web\/package\.json:4 conflicts.* It is also in conflict with main in package\.json, web\/package\.json: resolve that/.test(n2087['N-7']) || n2087['N-7'], true);
+  t('DS-2087 a review whose tries count a conflict fix, its finding in the only conflicting file, still says the conflict',
+    /\(1 conflict fix, 1 review fix\).*src\/a\.ts:9 the total is wrong.* It is also in conflict with main in src\/a\.ts: resolve that on its branch too\.$/.test(n2087['N-8']) || n2087['N-8'], true);
+  t('DS-2087 negative control: with a conflict try left, the item does not name it', /conflict/.test(n2087['N-6'] ?? 'conflict'), false);
+  // A held draft is put off by its words, so its conflict moving to another file, or going, brings nothing back.
+  const heldWith = (conflict_now) => { const q = queueOf('c2087n'); q.tickets['N-5'].conflict_now = conflict_now; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__c2087n', 'queue.json'), JSON.stringify(q)); return N.collect({ word: 'c2087n' }).items.some((i) => i.t.key === 'N-5'); };
+  const files2087 = (...files) => ({ pr: 305, head: 'h305', files });
+  const off2087 = N.record({ word: 'c2087n', ticket: 'N-5', action: 'not-now' });
+  t('DS-2087 a held draft put off stays off while its conflicting files change', `${off2087.ok} ${[files2087('src/a.ts', 'src/b.ts'), files2087('src/c.ts'), null].map(heldWith).join()}`, 'true false,false,false');
+  onGitHub(199, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h199new', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
+  const d199 = N.record({ word: 'c2087', ticket: 'C-9', action: 'done' });
+  t('DS-2087 done once it is resolved clears it, for a review try at its new head', `${d199.ok} ${queueOf('c2087').tickets['C-9'].undraft.call} ${'C-9' in c2087()}`, 'true resolved false');
 }
 
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started
