@@ -38,11 +38,13 @@
 //              and `personUse`)
 //   pushed     pass/shared.mjs pushedCloud's read of a handoff or fix try that may run in a new cloud
 //              session from its pushed branch, or null (the §3b row off, or neither)
-//   trial      whether the router trial's plan names it (pass/router-trial-run.mjs trialNamed)
+//   trial      'live' where live routing covers it, 'trial' where the router trial's plan names it, or null
+//              (pass/router-live-run.mjs routerNamed)
 //
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
-//   router-trial {key}   -> how the router trial would start it (pass/router-trial-run.mjs trialOffer): `arm` pilot or
-//                           control, or null to start it as usual, `why` saying why; null with nothing to say
+//   router-trial {key}   -> how the router would start it (pass/router-live-run.mjs routerOffer): `arm` live, pilot or
+//                           control, or null to start it as usual, `why` saying why; `hold` why it waits instead;
+//                           null with nothing to say
 //   file-budget {key}    -> true where a file it names is at its per-file budget, counting the tickets
 //                           running now, those started earlier this pass included (pass.mjs collidesWithRunning)
 //   fix-try-stale {key}  -> true where its fix try ended with no worker (pass.mjs fixTryStale)
@@ -57,9 +59,10 @@
 //   claim-upload {key}   -> { ok: true, up }: up its last round's upload still running, else null and the
 //                           job dropped; { ok: false, why } where the upload queue could not be read
 //   read-repos {}        -> the read-only repos that could not be refreshed, once a pass: [{ repo, why }]
-//   login {key}          -> the login a new session starts on (pass.mjs repoLogin; `checkpoint`: start-login.mjs checkpointPick), or null; a cloud one too
+//   login {key}          -> the login a new session starts on (pass.mjs repoLogin; `checkpoint`: start-login.mjs checkpointPick;
+//                           `live`: the repo's own, whatever its ticket started on), or null; a cloud one too
 //   route-held {key, pick} -> why the route a local start would take is held (route-holds-run.mjs candidateHeld;
-//                           no `pick`: a resume, on its session's own), or null
+//                           no `pick`: a resume, on its session's own; `model`: the one live routing chose), or null
 //   take-slot {key}      one of the pass's local slots is taken
 //   take-cloud-slot {key} one of the pass's cloud sessions is taken
 //   setup {key}          -> the worktree setup: { wt, kept, renamed, hung } where origin was found hung
@@ -172,9 +175,10 @@ export function* decideSpawn(s) {
   // conflict try does, the person's use of the computer included (pass.mjs gives it its own slot).
   const conflictNew = s.cloudFix === 'new' && t.fix?.kind === 'conflict';
   const repair = isBaseRedRepair(t);
-  // A start on the router trial runs here, where its model is proved and its spending held; a try on a cloud PR is
-  // never one, as its session is not this computer's.
-  const trial = s.trial && !s.cloudFix && !s.resume && !s.handoff ? yield { type: 'router-trial', key } : null;
+  // A start the router chose runs here, where its model is proved and its spending counted. A try on a cloud PR is
+  // never the trial's, whose head it could not follow, but live routing covers every new session.
+  const trial = s.trial && (!s.cloudFix || s.trial === 'live') && !s.resume && !s.handoff ? yield { type: 'router-trial', key } : null;
+  const live = trial?.arm === 'live';
   const able = !trial?.arm && (startsInCloud(t) || s.cloudFix === 'new');
   const cloudRoom = (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0);
   const localRoom = s.attempts < s.slots;
@@ -208,6 +212,11 @@ export function* decideSpawn(s) {
   // Shipped outside its worker: recorded done without taking a slot, and nothing spawns.
   const shipped = s.rerun ? null : yield { type: 'shipped', key };
   if (shipped) return yield shippedDone(key, shipped);
+  // Held without taking a slot: no approved route may start it now, so it starts on no other.
+  if (trial?.hold) {
+    yield wait('rerun', trial.hold);
+    return yield { ...skip, why: trial.hold };
+  }
   // Its code wholly in another repo by its triage record: handed over without taking a slot. Whether it
   // starts fresh is read here, not in the snapshot: the fix-try check above can finish its fix try.
   const fresh = yield { type: 'fresh', key };
@@ -271,10 +280,10 @@ export function* decideSpawn(s) {
   // A handoff or a fix try commits and pushes, so on a repo that codes on Codex it starts on Claude. A
   // A review fix-up on a Codex-built PR (codexFixUp) is a Codex worker's, published by the supervisor.
   const fixing = !!(t.fix && !t.fix.finished);
-  const pick = s.resume && !checkpoint ? null : yield { type: 'login', key, task: !!s.handoff || fixing, codexFix: !s.handoff && codexFixUp(t), ...(checkpoint ? { checkpoint } : {}) };
+  const pick = s.resume && !checkpoint ? null : yield { type: 'login', key, task: !!s.handoff || fixing, codexFix: !s.handoff && codexFixUp(t), ...(checkpoint ? { checkpoint } : {}), ...(live ? { live } : {}) };
   if ((!s.resume || checkpoint) && !pick) return yield { ...skip, why: 'no login could start a new session' };
   // Held without taking a slot, or setting up a worktree: a ticket on another route may start in its place.
-  const routeHeld = s.routesHeld && !cloud ? yield { type: 'route-held', key, pick } : null;
+  const routeHeld = s.routesHeld && !cloud ? yield { type: 'route-held', key, pick, ...(live ? { model: trial.model } : {}) } : null;
   if (routeHeld) return yield { ...skip, why: routeHeld };
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it

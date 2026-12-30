@@ -422,6 +422,10 @@ function compared(name, pairs, seed) {
   return { value: of(pairs), interval: low === undefined ? null : { low, high, level: 0.95 } };
 }
 
+// Which of the router's two picks a pilot of `activity` tested, or null where its plan's route could be either's: the Jev
+// arm judges builds alone (model-router.mjs), so every other activity's route is the control arm's, its static order.
+const armOf = (activity) => (activity === 'build' ? null : 'control');
+
 // Whether a pilot's evidence allows it to be widened, which only a person may do.
 //   outcomes: readResults of outcomes.jsonl, costs: Map ticket -> pilotTicket's `cost`, stops: [{ type, why }], the safety
 //   stops its gate recorded, debits: model-router-pilot.mjs debitsOf's, fx: { gbp, as_of } for a dollar
@@ -455,7 +459,7 @@ export function pilotCohort(plan, { outcomes, costs, stops, debits, fx }) {
   const gaps = [...Object.entries(missing).map(([k, why]) => `${k}: ${why.join(', ')}`), ...odd.map(([n, what]) => `${n} ${what}`)];
   if (gaps.length) block('evidence_incomplete', gaps.join('; '));
 
-  return { plan: { digest: plan.digest, repo: plan.repo, activity: plan.activity, route: plan.route, control_route: plan.control_route, thresholds: plan.thresholds }, fx, pairs: { planned: pairs.length, complete: full.length },
+  return { plan: { digest: plan.digest, repo: plan.repo, activity: plan.activity, arm: armOf(plan.activity), route: plan.route, control_route: plan.control_route, thresholds: plan.thresholds }, fx, pairs: { planned: pairs.length, complete: full.length },
     evidence: { known: tickets.length - Object.keys(missing).length, of: tickets.length, missing }, arms: { pilot: armFigures(pilot, fx.gbp), control: armFigures(control, fx.gbp) }, against, debits,
     held: pilot.filter((p) => !p.verified).map((p) => p.ticket), blocks, verdict: blocks.length ? 'blocked' : 'ready_for_decision' };
 }

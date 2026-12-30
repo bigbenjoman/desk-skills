@@ -35,9 +35,9 @@ import { existsSync } from 'node:fs';
 const HEADROOM = 0.9;
 const COMMIT = /^[0-9a-f]{40}$/;
 
-const outOf = (ctx) => ctx.pilotOut ?? pilotDir();
-const slugOf = (ctx) => ctx.pilotOpts?.repo ?? repoSlug();
-const ticketsOf = (ctx) => everyTicket(ctx.queue());
+export const outOf = (ctx) => ctx.pilotOut ?? pilotDir();
+export const slugOf = (ctx) => ctx.pilotOpts?.repo ?? repoSlug();
+export const ticketsOf = (ctx) => everyTicket(ctx.queue());
 // Ticket `t` with no pull request status where its worktree already holds the commit that status names: an attempt cut
 // short after it committed leaves one read before it, and its work is at the worktree's own commit. A status naming a
 // commit the worktree lacks, someone else's push, is kept.
@@ -48,7 +48,7 @@ function atItsWork(t) {
 }
 // What every question to the gate is asked with; ctx.pilotOpts stands in for this computer's in a test.
 const asking = (ctx) => ({ out: outOf(ctx), adapter: LIVE_ADAPTER, facts: (key) => { const t = ticketsOf(ctx)[key]; return t ? factsNow(ctx.state, atItsWork(t)) : { head: null }; }, ...ctx.pilotOpts });
-const inRepair = (t) => t.fix?.kind === 'review' && !t.fix.finished;
+export const inRepair =(t) => t.fix?.kind === 'review' && !t.fix.finished;
 
 // -> { arm: 'pilot' | 'control', plan, kase } | null
 export function trialNamed(ctx, t) {
@@ -161,15 +161,21 @@ export function liveLauncher(ctx, { session = null, ready_at = null, now = Date.
       return run && { live: false, ...run, ...(run.ran ? {} : { usd }), cut: own && toResume(t) && t.resume !== 'budget' };
     },
     stop(id) {
-      const { row } = launchOf(id), rows = ctx.processRows ?? processRows, target = workerProcs(row.session, rows());
-      recordStop(ctx.state, { key: row.ticket, at: now(), pids: targetPids(target, rows()) });
-      const { left } = (ctx.endProcs ?? endProcs)(target, { graceMs: 5000 });
-      if (left.length) throw new Error(`pid ${left.join(', ')} outlived its stop`);
-      if (ticketsOf(ctx)[row.ticket]?.session_id !== row.session) return;
-      ctx.q('set', row.ticket, 'state=triaged', 'session_id=null', 'resume=null', 'usage_paused=null');
-      ctx.report.recovered.push(`${row.ticket}: router trial attempt ${id} ran on another model than the approved one, so it was stopped; its repair starts again on the configured model`);
+      const { row } = launchOf(id);
+      if (stopSession(ctx, row, now())) ctx.report.recovered.push(`${row.ticket}: router trial attempt ${id} ran on another model than the approved one, so it was stopped; its repair starts again on the configured model`);
     },
   };
+}
+// Ends session `session` of ticket `ticket`, which ran on a model it was not started for, and puts the ticket back to start
+// again. Throws where the session outlives it.  -> whether the ticket was still that session's
+export function stopSession(ctx, { ticket, session }, at) {
+  const rows = ctx.processRows ?? processRows, target = workerProcs(session, rows());
+  recordStop(ctx.state, { key: ticket, at, pids: targetPids(target, rows()) });
+  const { left } = (ctx.endProcs ?? endProcs)(target, { graceMs: 5000 });
+  if (left.length) throw new Error(`pid ${left.join(', ')} outlived its stop`);
+  if (ticketsOf(ctx)[ticket]?.session_id !== session) return false;
+  ctx.q('set', ticket, 'state=triaged', 'session_id=null', 'resume=null', 'usage_paused=null');
+  return true;
 }
 
 // A last reading, as an attempt is recorded running, of the approval it was reserved under and the stops, either of

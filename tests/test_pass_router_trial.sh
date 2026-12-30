@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: the router trial (an approved review repair on its route, its control, one on another model stopped)
 # layer: L3
-# covers: desk/bin/pass/router-trial-run.mjs desk/bin/pass.mjs desk/bin/model-router-pilot.mjs
+# covers: desk/bin/pass/router-trial-run.mjs desk/bin/pass/router-live-run.mjs desk/bin/pass.mjs desk/bin/model-router-pilot.mjs
 # The real pass.mjs over a trial signed by a key made here, with stub claude, gh, setup-worktree and spawn-worker
 # (tests/pass_setup.sh). The stub worker writes what it was started with, and the log a session would. Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
@@ -73,5 +73,29 @@ for k in RT-2 RT-3; do q set $k state=done; done; ready RT-4
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-2083 AC5 the attempt whose session named another model is stopped, and its repair starts again on the configured model, under its approved lane C cap" 'echo "$out" | grep -q "RT-1: router trial attempt RT-1.pilot.1.build ran on another model" && [ "$(grep -c "^RT-1 " "$T/rt-starts")" = 2 ] && tail -n 2 "$T/rt-starts" | grep -qE "^RT-1 trial= model=opus effort= budget=40$"'
 check "DS-2083 AC5 and no new attempt starts: the next named repair runs as usual, saying why" 'grep -qE "^RT-4 trial= model=opus effort= budget=$" "$T/rt-starts" && said RT-4 | grep -q "named in the router trial, started as usual: .*ran claude-sonnet-5-7" && [ "$(grep -c "\"kind\":\"reserve\"" "$LEDGER")" = 1 ]'
+
+# Live routing over the same pass: the approval levers.mjs route writes, made here on a made-up report.
+LIVE="$DESK_USAGE_DIR/model-router-live"
+rm -r "$DESK_USAGE_DIR/model-router-pilot"
+cat > "$T/live.mjs" <<EOF
+const { approveLive, endLive } = await import('$B/model-router-live.mjs'), { repoSlug } = await import('$B/desk-env.mjs');
+const plan = { digest: 'd', repo: repoSlug(), activity: 'repairs', arm: 'control', route: 'claude/claude-sonnet-5-6@claude-code:high', control_route: 'claude/claude-opus-5-6@claude-code:high', thresholds: { abort: { failed_attempts: 2, unknown_costs: 9 } } };
+if (process.argv[2] === 'off') endLive({ repo: plan.repo });
+else approveLive({ repo: plan.repo, activity: 'repairs', cap_usd: 50, report: { verdict: 'ready_for_decision', blocks: [], plan } });
+EOF
+sed 's|"activities":{"repairs":{"routes":\[[^]]*\]}}|"activities":{"repairs":{"routes":["claude/claude-opus-5-6@claude-code:high","claude/claude-sonnet-5-6@claude-code:high"]}}|' "$DESK_USAGE_DIR/model-router.json" > "$T/policy.json" && mv "$T/policy.json" "$DESK_USAGE_DIR/model-router.json"
+only(){ for k in RT-1 RT-2 RT-3 RT-4; do q set $k state=done; done; : > "$T/rt-starts"; ready "$1"; }
+only RT-3; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1909 AC1 with no approval a repair starts on the configured model" 'grep -qE "^RT-3 trial= model=opus effort= budget=$" "$T/rt-starts" && [ ! -e "$LIVE" ]'
+node "$T/live.mjs" on; only RT-3; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1909 AC2 approved, a repair starts on the route the router chose" 'grep -qx "RT-3 trial=live model=claude-sonnet-5-6 effort=high budget=" "$T/rt-starts" && said RT-3 | grep -q "(live routing chose claude/claude-sonnet-5-6@claude-code:high)"'
+check "DS-1909 AC6 its start is one decision: one line, and the launch record drew that model with no fallback" '[ "$(jq -r "select(.kind == \"start\") | .session" "$LIVE/paid/ledger.jsonl")" = "$(field RT-3 session_id | tr -d \")" ] && [ "$(tail -n 1 "$T/state-rt/workers/RT-3.launch.jsonl" | jq -c "[.routes.drawn, .routes.preflight, .fallback]")" = "[\"claude-sonnet-5-6\",\"claude-sonnet-5-6\",\"none\"]" ]'
+# Its session named Sonnet 5.7, as the stub's all do.
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1909 AC4 its session named another model, so it is stopped and the repair starts on the next approved route" 'echo "$out" | grep -q "RT-3: live routing started it on claude/claude-sonnet-5-6@claude-code:high and its session ran claude-sonnet-5-7" && tail -n 1 "$T/rt-starts" | grep -qx "RT-3 trial=live model=claude-opus-5-6 effort=high budget="'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1909 AC5 at the limit of failed starts it is off, and the repair starts on the configured model" 'echo "$out" | grep -q "live routing: off for repairs in .*quality limit" && tail -n 1 "$T/rt-starts" | grep -qE "^RT-3 trial= model=opus effort= budget=$"'
+node "$T/live.mjs" on; node "$T/live.mjs" off; only RT-2; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1909 AC5 turned off by hand, new repairs start on the configured model" 'grep -qE "^RT-2 trial= model=opus effort= budget=$" "$T/rt-starts"'
 
 echo "pass: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

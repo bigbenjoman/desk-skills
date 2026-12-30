@@ -427,8 +427,8 @@ function openAttempt(c, id, r, { stop, write }) {
 const eachOf = (values) => [...new Set(values.filter((v) => v != null))].join(' then ') || null;
 // What session `session` of ticket `key` left in its worker log: whether it ran at all (one ended for naming a model of
 // another family did, though its log holds no more than that line), the model it named and the effort it was started at
-// (`default` where none was passed), over every resume of it, whether it said it was done, and its cost with its
-// preflight's, null where either is not known.  -> { ran, launched, effort, ok, usd } | null
+// (`default` where none was passed), over every resume of it, whether it said it was done or parked, and its cost with its
+// preflight's, null where either is not known.  -> { ran, launched, effort, ok, parked, usd } | null
 export function sessionRun(state, key, session) {
   for (const f of workerLogs(state, key)) {
     let text;
@@ -437,7 +437,7 @@ export function sessionRun(state, key, session) {
     if (run.session !== session) continue;
     const p = preflightUsage(text), spent = runDollars(run, codexUsage(text));
     return { ran: !!run.init || run.events.some((d) => d.type === 'assistant' || d.type === 'result') || text.includes(UNAPPROVED_MODEL),
-      launched: eachOf(run.events.filter((d) => d.type === 'system' && d.subtype === 'init').map(initModel)), effort: eachOf(spawnStarts(text).map((s) => s.effort)), ok: lastEnding(text)?.[0] === 'AUTOPILOT_DONE', usd: Number.isFinite(spent) && !p.unknown ? spent + p.cost : null };
+      launched: eachOf(run.events.filter((d) => d.type === 'system' && d.subtype === 'init').map(initModel)), effort: eachOf(spawnStarts(text).map((s) => s.effort)), ok: lastEnding(text)?.[0] === 'AUTOPILOT_DONE', parked: lastEnding(text)?.[0] === 'AUTOPILOT_PARK', usd: Number.isFinite(spent) && !p.unknown ? spent + p.cost : null };
   }
   return null;
 }
