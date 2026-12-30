@@ -115,7 +115,7 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1553 AC1 and the report says why',lines(as, 'recovered').join(), `NS: its start never came up (running since ${OLD}, with no pid, no worker output in its log, and no process or registry entry for session sid-NS): recorded as an environment start failure, its worker slot freed, and queued to start again`);
   t('DS-1553 its processes are read only once every other sign is missing', j(types(as)), j(['session-procs', 'set', 'report']));
   const handedOff = advance(locked(snap(ticket('NS', { running_at: OLD, handoff_stage: '4b' }), null)), { 'session-procs': 0 });
-  t('DS-1553 a handoff that never came up waits for its stage again', j(sets(handedOff)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', 'handoff=pending']));
+  t('DS-1553 a handoff that never came up waits for its stage again', j(sets(handedOff)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', 'handoff=pending', 'handoff_used=null', 'handoff_retry=null']));
   // A session started from a checkpoint goes back to the build it took over, held, never to triaged.
   const codex = { name: 'own', codex: { n: 4, name: 'pro' } };
   const taken = (by) => ({ checkpoint_from: { by, session: 'sid-build', login: codex } });
@@ -1102,6 +1102,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const handed = advance(snap(ticket('DS-8', { log_bytes: pre.length, handoff_stage: 7, stage: '7' }), refusedLog('DS-8')), { 'exit-code': 1, outage });
   t('DS-1427 AC3 a handoff session held names its stage', j(asked), j(['DS-8', EIO, '7']));
   t('DS-1427 AC3 and goes back to its pending handoff', j(sets(handed).filter((f) => /^(state|handoff|session_id)=/.test(f))), j(['state=triaged', 'session_id=null', 'handoff=pending']));
+  t('DS-2123 AC4 no session ran from it, so it is unused again', ['handoff_used=null', 'handoff_retry=null'].every((f) => sets(handed).includes(f)), true);
   const point = advance(snap(ticket('DS-15', { log_bytes: pre.length, checkpoint_from: { by: 'sid-DS-15', session: 'sid-build', login: { name: 'own' } } }), refusedLog('DS-15')), { 'exit-code': 1, outage });
   t('DS-1870 AC3 a checkpoint\'s session claude refused parks, its interrupted build held again with its record kept', j([sets(point).filter((f) => /^(state|session_id|handoff|checkpoint_from)=/.test(f)), types(point).includes('park')]), j([['session_id=sid-build', 'handoff=null'], true]));
   const notOutage = advance(snap(ticket('DS-9', { log_bytes: pre.length }), refusedLog('DS-9')), { 'exit-code': 1, outage: false });

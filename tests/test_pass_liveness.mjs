@@ -71,7 +71,7 @@ const H = 'tokens in=10 out=20 notional=$1.25';
   const tk = { key: 'K-1', worktree: '/wt/K-1', branch: 'task/K-1-x', handoff_cost: '0.50', handoffs: 1 };
   handedOff(ctx, tk, '4b', { log: LOG, h: H, imgs: '/imgs/K-1', stopped: '' });
   t('AC3 its decisions are logged', j(rec.logged), j([['K-1', LOG, null]]));
-  t('AC3 the handoff\'s queue writes are the merge-base\'s', j(rec.q), j([['set', 'K-1', 'state=triaged', 'handoff=pending', 'handoff_stage=4b', 'handoff_mid=null', 'handoff_repeats=null',
+  t('AC3 the handoff\'s queue writes are the merge-base\'s', j(rec.q), j([['set', 'K-1', 'state=triaged', 'handoff=pending', 'handoff_stage=4b', 'handoff_used=null', 'handoff_retry=null', 'handoff_mid=null', 'handoff_repeats=null',
     'handoff_mid_runs=null', 'handoffs=2', 'handoff_head=abc123', 'handoff_stuck=0', 'handoff_cost=1.75', 'images_dir=/imgs/K-1']]));
   t('AC3 the report line is the merge-base\'s', j(ctx.report.advanced), j([`K-1 handed off at the end of Stage ${HANDOFF_STAGES['4b']}: queued for a fresh session from Stage 4b`]));
   t('AC3 only its head was read', j(rec.git), j([['rev-parse', 'HEAD']]));
@@ -122,7 +122,7 @@ const H = 'tokens in=10 out=20 notional=$1.25';
   const { ctx, rec } = liveCtx(state);
   recordDone(ctx, { key: 'K-1', handoff_cost: '0.50' }, { log: LOG, h: H, pr: 7, summary: 'opened PR #7', line: 'PR #7 opened', sets: ['tracker_steps=due'] });
   t('done: its writes are the merge-base\'s', j(rec.q), j([['set', 'K-1', 'cost=1.75'],
-    ['set', 'K-1', 'state=done', 'handoff_stage=null', 'result.summary=opened PR #7', 'result.pr=7', 'tracker_steps=due']]));
+    ['set', 'K-1', 'state=done', 'handoff=null', 'handoff_stage=null', 'handoff_used=null', 'handoff_retry=null', 'result.summary=opened PR #7', 'result.pr=7', 'tracker_steps=due']]));
   t('done: reported, its PR checked for a closing line and its scope recorded', `${j(ctx.report.done)} ${j(rec.closes)} ${j(rec.scoped)}`, `${j(['K-1: PR #7 opened'])} ${j([['K-1', 7]])} ${j(['K-1'])}`);
 }
 

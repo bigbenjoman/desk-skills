@@ -533,6 +533,7 @@ import { gitText } from './git-answers.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
+  HANDOFF_UNUSED,
   answersSince,
   handoffPath,
   handoffTarget,
@@ -542,6 +543,7 @@ import {
   resumedStage,
   roundStage,
   setAsideRound,
+  usedHandoff,
   workerHeadRecord,
 } from './handoff.mjs';
 import {
@@ -2578,7 +2580,7 @@ function handoffStart(t) {
   const stage = t.handoff_stage == null ? '' : String(t.handoff_stage);
   if (!HANDOFF_STAGES[stage]) return { stage, refused: `handed off to "${stage}", which no session starts at, so no session was spawned. ${FROM_ZERO(t)}` };
   // The worktree may have gone while it waited for a slot.
-  return { stage, refused: handoffRefusal(t, stage) };
+  return { stage, refused: usedHandoff(t) ?? handoffRefusal(t, stage) };
 }
 function handoffRefusal(t, stage) {
   const missing = handoffTarget({ worktree: t.worktree, branch: t.branch, land: (on) => landAtHandoff(t, on, { land: (to) => landRebuild(t, to), set: (f) => q('set', t.key, ...f), say: (l) => report.advanced.push(l), at: PASS_AT }) });
@@ -2608,7 +2610,7 @@ function thenStage(t, { log, h, pr, stage, line, ended = 'its worker finished' }
   writeFileSync(path, `${JSON.stringify({ ticket: t.key, stage, criteria, lane, verification, review: [...review, verdict], evidence }, null, 2)}\n`);
   logDecisions(t, log, pr);
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];
-  q('set', t.key, `fix.finished=${PASS_AT}`, `fix.ended=${ended}; Stage ${stage} follows`, `result.pr=${pr}`, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`,
+  q('set', t.key, `fix.finished=${PASS_AT}`, `fix.ended=${ended}; Stage ${stage} follows`, `result.pr=${pr}`, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`, ...HANDOFF_UNUSED,
     ...(cost ? [`handoff_cost=${(Number(cost) + (Number(t.handoff_cost) || 0)).toFixed(2)}`] : []));
   // The try's AUTOPILOT_DONE would keep the Stage `stage` session from spawning: its round moves aside,
   // as a requeue does.
@@ -7574,7 +7576,7 @@ async function startHere(t, verdict) {
       // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff). A resume whose
       // lock park cleared (lock_resume) is the same run carried on, so it keeps every handoff counter: its
       // exit for the lock counts as no handoff.
-      ...(t.lock_resume ? ['lock_resume=null'] : ['handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null']),
+      ...(t.lock_resume ? ['lock_resume=null'] : ['handoff=null', 'handoff_stage=null', ...HANDOFF_UNUSED, ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null']),
       // The round the upload queue's jobs belong to: the last round's job was dropped before setup
       // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
       // handoff's session is the same round.

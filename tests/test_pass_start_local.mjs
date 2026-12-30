@@ -435,9 +435,10 @@ for (const [what, out, extra] of [
   const pick = { vars: { AUTOPILOT_LOGIN_DIR: '/spare' }, row: 'login=null', line: ' login=spare', login: { name: 'spare' } };
   await spawnHandoff(ctx, tk, pick);
   t('AC4 nothing failed or parked', `${rec.failed.length} ${ctx.report.parked.length}`, '0 0');
-  t('AC4 its running row is recorded as at the merge-base', j(rec.running), j([['DS-7', ['session_id=sid-new', 'stage=4b', 'port=3238', 'log_bytes=0', 'idle_passes=0',
+  t('AC4 its running row is recorded as at the merge-base, with its handoff used by that session', j(rec.running).replace(/(\\"at\\":\\")[^\\]+/, '$1<at>'), j([['DS-7', ['session_id=sid-new', 'stage=4b', 'port=3238', 'log_bytes=0', 'idle_passes=0',
     'handoff=null', 'last_round=null', 'cleared=null', 'spawn_failed=null', 'model_tier=deep', 'model=opus', 'model_fallback=null', 'finder_fallback=null', 'preflight_fallback=null', 'login=null', 'resume=null', 'resume_why=null',
-    'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null']]]));
+    'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
+    `handoff_used=${j({ stage: '4b', session: 'sid-new', at: '<at>' })}`, 'handoff_retry=null']]]));
   t('AC4 no other queue write', j(rec.q), '[]');
   t('AC4 one spawn, of the new session, with its briefing', j(rec.spawns.map((s) => s.args.slice(1))), j([['DS-7', wt, 'sid-new', join(state, 'briefings', 'DS-7.md')]]));
   t('AC4 it starts at the stage handed to', rec.spawns[0].env.AUTOPILOT_START_STAGE, '4b');

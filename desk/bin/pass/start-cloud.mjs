@@ -49,6 +49,7 @@ import {
 } from '../fix-tries.mjs';
 import {
   branchCommits,
+  handoffSpent,
   readHandoff,
   renderHandoff,
 } from '../handoff.mjs';
@@ -333,7 +334,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   if (links.error) { designLocal(ctx, t, `the designs it links could not be read for a cloud session (${links.error})`); return; }
   if (links.missing.length) { designLocal(ctx, t, `no design ref or copy on ${DEFAULT_BRANCH} holds ${links.missing.join(', ')}, which it links, so a cloud session could not read it`); return; }
   const running = ['stage=cloud', 'location=cloud', `cloud=${JSON.stringify({ started, desk: desk.commit, ...onPr })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'draft_pr=null', 'spawn_failed=null',
-    ...(handoff ? ['handoff=null'] : []),
+    ...(handoff ? ['handoff=null', ...handoffSpent(t.handoff_stage)] : []),
     ...(f ? [] : ['images_uploaded=null', 'images_reported=null', 'images_dir=null'])];
   if (!recordRunning(t.key, running, 'no cloud session was started')) return;
   const name = cloudName(GH_REPO, t.key);

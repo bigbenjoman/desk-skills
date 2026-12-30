@@ -371,6 +371,47 @@ check "issue-1955 a round past its handoff that cannot be resumed starts at the 
   'spawned_for R-8 | grep -q "^R-8 [0-9a-f-]* stage=4b " && echo "$out" | grep -qF "R-8 fresh session from Stage 4b (handed off at Stage 4b; not resumed at Stage 5, where its last round parked: its resume file is for branch fix/R-8-old" && brief R-8 | grep -qF "## Handoff: this session starts at Stage 4b" && ! brief R-8 | grep -q "## Last round"'
 q set R-8 state=done
 
+# ---- a handoff starts one session, and another only on a recorded retry ---------------------------------
+spawns_of(){ spawned_for "$1" | wc -l | tr -d " "; }
+handing U-1; hfile U-1 4b "typecheck: pass"; hlog U-1 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_HANDOFF: 4b')"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2123 AC5 a new handoff with no DONE starts the next stage, and is recorded used by that session" \
+  '[ "$(spawns_of U-1)" = 1 ] && [ "$(field U-1 state)" = "\"running\"" ] && [ "$(field U-1 handoff_used.stage)" = "\"4b\"" ] && [ "$(field U-1 handoff_used.session)" = "$(field U-1 session_id)" ]'
+u1=$(field U-1 session_id | tr -d '"'); q set U-1 state=triaged handoff=pending session_id=null
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2123 AC4 the same handoff pending again with no retry recorded starts nothing, and parks naming the session it started" \
+  '[ -n "$u1" ] && [ "$(spawns_of U-1)" = 1 ] && [ "$(field U-1 state)" = "\"parked\"" ] && [ "$(field U-1 handoff)" = null ] && field U-1 park.question | grep -qF "handoff to Stage 4b: it already started session $u1 at "'
+node "$B/queue.mjs" requeue U-1 >/dev/null 2>&1
+check "DS-2123 AC4 a requeue records the retry and why" '[ "$(field U-1 handoff)" = "\"pending\"" ] && field U-1 handoff_retry.why | grep -qF "it already started session $u1"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2123 AC4 which starts one more session, and is spent by it" \
+  '[ "$(spawns_of U-1)" = 2 ] && [ "$(field U-1 handoff_retry)" = null ] && [ "$(field U-1 handoff_used.session)" = "$(field U-1 session_id)" ] && [ "$(field U-1 session_id)" != "\"$u1\"" ]'
+q set U-1 state=done
+
+# U-2 started from its Stage 4 handoff and stopped short there, its PR open with no review.
+handing U-2; hfile U-2 4 "typecheck: pass"; q set U-2 handoff_stage=4 'handoff_used={"stage":"4","session":"old-U-2","at":"2026-12-30T02:12:47Z"}'
+printf '#!/bin/sh\ncase "$*" in *"pr view 4490 "*) echo "{\\"headRefName\\":\\"fix/U-2\\",\\"state\\":\\"OPEN\\",\\"isDraft\\":true}" ;; esac\nexit 0\n' > "$T/stub/gh"
+hlog U-2 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_DONE: pr=4490 jira=In Progress')"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2123 AC3 a DONE sent back for stopping short restarts Stage 4 once, its stop row a recorded retry and not done" \
+  '[ "$(spawns_of U-2)" = 1 ] && jq -se "map(select(.session == \"old-U-2\")) | length == 1 and .[0].class == \"failed\" and .[0].marker == \"AUTOPILOT_DONE\" and .[0].host_action == \"start-stage-4\" and .[0].retry == \"stopped_short\"" "$T/state-h/workers/U-2.stops.jsonl" >/dev/null'
+q set U-2 state=done
+
+# DS-2114's sequence: a handoff partway through Stage 4, whose session finds the review already posted
+# clean on its PR, finishes the stage and prints DONE.
+DC=$DESK_CONFIG; config_r; fr_gh; export DESK_CONFIG="$T/config-r.md"
+handing U-3; midfile U-3 4; hlog U-3 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_HANDOFF: 4')"
+out=$(node "$B/pass.mjs" 2>&1); u3=$(field U-3 session_id | tr -d '"'); before=$(spawns_of U-3)
+uh=$(git -C "$T/wt/U-3" rev-parse HEAD); frx 3240 "$uh" "$uh" "p0=0 p1=0 p2=0"
+hlog U-3 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_DONE: pr=3240 jira=In Progress')"
+out=$(node "$B/pass.mjs" 2>&1; node "$B/pass.mjs" 2>&1)
+check "DS-2123 AC2 AC6 DS-2114's sequence: the DONE clears the used handoff, the ticket is done, and no new session starts" \
+  '[ "$before" = 1 ] && [ "$(spawns_of U-3)" = 1 ] && [ "$(field U-3 state)" = "\"done\"" ] && [ "$(for f in handoff handoff_stage handoff_used handoff_retry; do field U-3 $f; done | sort -u)" = null ]'
+check "DS-2123 AC3 its stop row is done, and starts no stage" \
+  'jq -se --arg s "$u3" "map(select(.session == \$s)) | length == 1 and .[0].class == \"done\" and .[0].host_action == \"record-done\"" "$T/state-h/workers/U-3.stops.jsonl" >/dev/null'
+q set U-3 state=done
+export DESK_CONFIG="$DC"; printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
+
 # ---- DS-1641: a worker that says DONE short of Stage 7, its PR open, goes back the same pass ---------
 # D-1 is SV-5570's shape: its worker printed DONE at Stage 4 naming its draft PR #4489, open on GitHub.
 printf '#!/bin/sh\ncase "$*" in *"pr view 4489 "*) echo "{\\"headRefName\\":\\"fix/D-1\\",\\"state\\":\\"OPEN\\",\\"isDraft\\":true}" ;; esac\nexit 0\n' > "$T/stub/gh"

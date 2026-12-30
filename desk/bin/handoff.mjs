@@ -42,6 +42,18 @@ export const handoffStage = (v) => roundStage(String(v ?? '').replace(/^\s*stage
 
 export const handoffPath = (stateDir, key) => join(stateDir, 'handoffs', `${key}.json`);
 
+// A handoff starts one session. Its start records it used (handoff_used), and a new handoff clears that
+// (HANDOFF_UNUSED). A used one starts another session only on a retry queue.mjs requeue recorded
+// (handoff_retry: { at, why }), which that start spends.
+export const HANDOFF_UNUSED = Object.freeze(['handoff_used=null', 'handoff_retry=null']);
+export const handoffSpent = (stage, session = null, at = new Date().toISOString()) => [`handoff_used=${JSON.stringify({ stage: String(stage), session, at })}`, 'handoff_retry=null'];
+// Why ticket `t`'s pending handoff may start no session, or null where it may.
+export function usedHandoff(t) {
+  const u = t.handoff_used;
+  if (!u || t.handoff_retry) return null;
+  return `handoff to Stage ${t.handoff_stage}: it already started ${u.session ? `session ${u.session}` : 'a session'} at ${u.at}, and no retry of it is recorded, so no second session was spawned. queue.mjs requeue ${t.key} records one and starts it again`;
+}
+
 const list = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
 
 // The text with every raw control character inside a string literal escaped, so a file written by

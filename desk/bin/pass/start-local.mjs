@@ -60,6 +60,7 @@ import {
   answersSince,
   branchCommits,
   handoffPctEnv,
+  handoffSpent,
   readHandoff,
   renderHandoff,
   renderLastRound,
@@ -583,7 +584,7 @@ export async function spawnHandoff(ctx, t, pick) {
   const shown = past?.stage ? { stage: past.stage, data: { ...data, midStage: null } } : { stage: handedTo, data };
   const commits = branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`);
   const briefPath = writeBrief(ctx, t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: shown.stage, data: withAnswers(STATE, t, shown.stage, shown.data), branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[shown.stage] ? handoffPr(t) : ownPr(t) })}${past?.stage ? past.brief : ''}`);
-  const started = await startSession(ctx, t, pick, { path: 'handoff', stage, briefPath, outageStage: handedTo, what: 'the handoff',
+  const started = await startSession(ctx, t, pick, { path: 'handoff', stage, briefPath, outageStage: handedTo, what: 'the handoff', sets: (sid) => handoffSpent(handedTo, sid),
     fail: (why) => {
       const sets = ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'];
       if (!parkRefused(ctx, t.key, `handed off to Stage ${stage}, and the new session`, why, { sets, stage })) markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets });

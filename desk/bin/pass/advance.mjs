@@ -96,7 +96,7 @@ import {
 } from '../desk-env.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
-import { roundStage } from '../handoff.mjs';
+import { HANDOFF_UNUSED, roundStage } from '../handoff.mjs';
 import {
   alreadyFixedIn,
   budgetStop,
@@ -304,7 +304,7 @@ export function* decideAdvance(s) {
     if (neverStarted(t, { ...seen, procs: 0 }) && neverStarted(t, { ...seen, procs: yield { type: 'session-procs', key: t.key, sid: t.session_id } })) {
       if (takeoverOf(t)) { yield* parkTakeover(t, takeoverOf(t), 'the session started from it never came up'); return; }
       const handoff = t.handoff_stage != null ? String(t.handoff_stage) : null;
-      yield { ...set(t.key, 'state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', ...(handoff ? ['handoff=pending'] : [])), cause: 'outage' };
+      yield { ...set(t.key, 'state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', ...(handoff ? ['handoff=pending', ...HANDOFF_UNUSED] : [])), cause: 'outage' };
       yield say(t.key, 'recovered', `${t.key}: its start never came up (running since ${t.running_at ?? 'a time not recorded'}, with no pid, no worker output in its log, and no process or registry entry for session ${t.session_id}): `
         + `recorded as an environment start failure, its worker slot freed, and queued to start again${handoff ? ` at Stage ${handoff}` : ''}`);
       return;
@@ -799,7 +799,7 @@ export function* decideAdvance(s) {
         if (!resumedAs && takeoverOf(t)) { yield* parkTakeover(t, takeoverOf(t), `the session started from it was refused (${refused})`); return; }
         if (goWait) yield say(t.key, 'advanced', `${t.key}: its start was refused, so it waits: ${refused}`);
         const back = resumedAs ? [`resume=${resumedAs.resume ?? 'pending'}`, `resumes=${resumedAs.resumes ?? 'null'}`, 'resumed_as=null']
-          : ['session_id=null', ...(handoffAt ? ['handoff=pending'] : [])];
+          : ['session_id=null', ...(handoffAt ? ['handoff=pending', ...HANDOFF_UNUSED] : [])];
         yield { ...set(t.key, 'state=triaged', 'port=null', ...back), cause: 'outage' };
         return;
       }
