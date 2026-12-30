@@ -10322,7 +10322,7 @@ if (!DRY) {
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
     // `started`: the starts this pass counted against its slots; `repair`, a red base's repair among them above a full cap, in its own slot (eligibility.mjs repairSlotDue) or one a base worker gave back (ticketsFor).
     cap: PM.effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts, repair: (EXPEDITE_SLOT?.repair && EXPEDITE_TOOK) || REPAIR_GIVEN ? 1 : 0 }),
-    spawned: report.spawned.length, ...PM.slotsFull({ queues: [{ slug: REPO_SLUG, q: qEnd }, ...otherRepos], slug: REPO_SLUG, cap: LIMITS.cap, side: repoSideOf(REPO_SLUG), machineAll: machineAll == null ? null : machineAll + localSpawned(), machineCap: MACHINE_CAP, countOf: (o) => runningIn(o.q, o.unstarted, { claim: false }), here: runningHere }),
+    spawned: report.spawned.length, ...PM.slotsFull({ queues: [{ slug: REPO_SLUG, q: qEnd }, ...otherRepos], slug: REPO_SLUG, cap: LIMITS.cap, side: repoSideOf(REPO_SLUG), machineAll: machineAll == null ? null : machineAll + localSpawned(), machineCap: MACHINE_CAP, countOf: (o) => runningIn(o.q, o.unstarted, { claim: false }), here: runningHere, waits: slotFull }),
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
     ...PASS_CLOCK.fields(), starts: LANE.times, // duration_ms, the phases it went on, the slow subprocesses (pass-metrics.mjs passClock) and how long each local start took

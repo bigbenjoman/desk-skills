@@ -699,13 +699,13 @@ const pass2115 = passRepo(W, 'acme__a', { conc: '2 / 2', running: 1, ready: 2, b
 const lastLine = () => JSON.parse(readFileSync(join(env.HOME, '.desk-autopilot', 'acme__a', 'passes.jsonl'), 'utf8').trim().split('\n').at(-1));
 await pass2115();
 t('DS-2115 pass AC3: its tickets wait on slots, the machine full with progressing workers', JSON.stringify([lastLine().running, lastLine().held_by, lastLine().slots_full]),
-  '[1,{"Y-1":"slots","Y-2":"slots"},{"scope":"machine","stuck":[]}]');
+  '[1,{"Y-1":"slots","Y-2":"slots"},{"scope":"machine","stuck":[],"waits":["Y-1","Y-2"]}]');
 const bq = JSON.parse(readFileSync(queuePath('acme__b'), 'utf8'));
 const bKey = Object.values(bq.tickets).find((x) => x.state === 'running').key;
 bq.tickets[bKey].waits = { progress: { since: new Date(Date.now() - 50 * 60000).toISOString(), escalated: new Date().toISOString() } };
 writeFileSync(queuePath('acme__b'), JSON.stringify(bq));
 await pass2115();
-t('DS-2115 pass AC2: a holder flagged as not progressing is recorded, with its repo', JSON.stringify(lastLine().slots_full), JSON.stringify({ scope: 'machine', stuck: [{ key: bKey, repo: 'acme__b' }] }));
+t('DS-2115 pass AC2: a holder flagged as not progressing is recorded, with its repo', JSON.stringify(lastLine().slots_full), JSON.stringify({ scope: 'machine', stuck: [{ key: bKey, repo: 'acme__b' }], waits: ['Y-1', 'Y-2'] }));
 
 // issue-1938 AC1 and AC4: a handoff's next session above the batch's own number is a borrowed worker,
 // so it waits while another batch's claim is open. A at 1 / 3 runs 1 and has a ticket handed off at

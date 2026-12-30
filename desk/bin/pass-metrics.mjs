@@ -21,10 +21,10 @@
 //   cap      { config, effective, why }: the repo's worker cap from config §3b, and the cap this pass ran
 //            under, lowered only by the machine's worker cap or its memory reservations (`why`, null
 //            when effective equals config); other repos' workers filling the machine lower no cap
-//   slots_full  { scope, stuck } on a pass that ended with every worker slot of the repo's cap (`repo`), or
-//            else of the machine's (`machine`), held by a running worker (slotsFull): `stuck` names the
-//            tickets among those holders flagged NOT PROGRESSING, [{ key, repo }], which the repo-stalled
-//            check reads (repo-stall.mjs)
+//   slots_full  { scope, stuck, waits } on a pass that ended with every worker slot of the repo's cap
+//            (`repo`), or else of the machine's (`machine`), held by a running worker (slotsFull): `stuck`
+//            names the tickets among those holders flagged NOT PROGRESSING, [{ key, repo }], and `waits`
+//            the keys the pass refused a local slot, both read by the repo-stalled check (repo-stall.mjs)
 //
 // A line also carries `merged`, the merges the pass first found, which the stall sentinel reads beside
 // `spawned`, `test_lock` the tickets the test-lock queue held (which held_by counts under slots), and
@@ -130,17 +130,18 @@ export function effectiveCap({ config, machineCap = null, memRoom = Infinity, ru
   return { config, effective, why, running: Number(running) || 0, started: Number(started) || 0, ...(repair > 0 ? { repair: 1 } : {}) };
 }
 
-// The line's `slots_full` as the pass ends: -> { slots_full: { scope, stuck } }, or {} with a slot free.
+// The line's `slots_full` as the pass ends: -> { slots_full: { scope, stuck, waits } }, or {} with a slot free.
 //   queues      this batch's queue and every other (borrow.mjs otherQueues), each { slug, q, unstarted }.
 //               With one that cannot be read, who holds the slots is not known, so none reads as full
 //   slug, cap   this repo, and its §3b worker cap
 //   side        the repo's workers in no batch's queue (blind audits, shadow reviews, claimed runs)
 //   machineAll, machineCap   the workers running in every repo and the machine's cap, null with none
 //   countOf     a queue's running workers (borrow.mjs runningIn), and `here` whether a ticket has one
+//   waits       the keys the spawn loop refused a local slot
 // A holder is stuck once its progress wait is escalated (pass/deadlines.mjs), as its NOT PROGRESSING line
 // is said; any other running holder is progressing. A full repo cap is judged on the repo's own holders,
 // as a machine slot freed elsewhere starts nothing there.
-export function slotsFull({ queues, slug, cap, side = 0, machineAll = null, machineCap = null, countOf, here }) {
+export function slotsFull({ queues, slug, cap, side = 0, machineAll = null, machineCap = null, countOf, here, waits = [] }) {
   if (queues.some((o) => o.error)) return {};
   const own = queues.filter((o) => o.slug === slug);
   // A cap of 0 is a pause: with no worker running, nobody holds a slot.
@@ -149,7 +150,7 @@ export function slotsFull({ queues, slug, cap, side = 0, machineAll = null, mach
   if (!scope) return {};
   const stuck = (scope === 'repo' ? own : queues).flatMap((o) => Object.values(o.q?.tickets ?? {})
     .filter((t) => here(t) && !o.unstarted?.has(t.key) && t.waits?.progress?.escalated).map((t) => ({ key: t.key, repo: o.slug })));
-  return { slots_full: { scope, stuck } };
+  return { slots_full: { scope, stuck, waits } };
 }
 
 // Did the pass whose recorded cap is `cap` (effectiveCap) start workers past it? Only a pass that

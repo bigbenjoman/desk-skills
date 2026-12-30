@@ -138,7 +138,7 @@ t('AC5 a line with no cap recorded counts as a slot free', stallOf({ ...base, li
   const worker = (key, since = null) => ({ [key]: { key, state: 'running', waits: { progress: { since: ago(50), ...(since ? { escalated: since } : {}) } } } });
   const full = (other) => slotsFull({
     queues: [{ slug: 'acme__web', q: { tickets: worker('W-9') } }, { slug: 'acme__api', q: { tickets: other } }],
-    slug: 'acme__web', cap: 2, machineAll: 2, machineCap: 2, countOf: (o) => Object.keys(o.q.tickets).length, here: (x) => x.state === 'running',
+    slug: 'acme__web', cap: 2, machineAll: 2, machineCap: 2, countOf: (o) => Object.keys(o.q.tickets).length, here: (x) => x.state === 'running', waits: ['W-1', 'W-2'],
   });
   const waiting = { running: 1, held_by: { 'W-1': 'slots', 'W-2': 'slots' } };
   const series = (extra) => [line(65, extra), line(30, extra), line(1, extra)];
@@ -151,7 +151,13 @@ t('AC5 a line with no cap recorded counts as a slot free', stallOf({ ...base, li
     'acme__web: passes have started nothing since 2026-12-09T00:55:00Z (65 min) with work ready on every one: W-1 slots; W-2 slots. Worker slots are held by A-1 (acme__api), flagged NOT PROGRESSING. Fix: see why A-1 (acme__api) is not progressing: desk-q acme__api');
   t('DS-2115 AC2 not before its window', stallOf({ ...base, lines: [line(65, turn), line(59, stuckLine), line(1, stuckLine)] }), null);
   t('DS-2115 AC2 the repo\'s own cap full with a flagged worker is one item too',
-    stallOf({ ...base, lines: series({ ...waiting, running: 2, slots_full: { scope: 'repo', stuck: [{ key: 'W-9', repo: 'acme__web' }] } }) })?.cause, 'no-start');
+    stallOf({ ...base, lines: series({ ...waiting, running: 2, slots_full: { scope: 'repo', stuck: [{ key: 'W-9', repo: 'acme__web' }], waits: ['W-1', 'W-2'] } }) })?.cause, 'no-start');
+  t('DS-2115 a ticket the pass refused no local slot, as no login could start it, is still one item',
+    stallOf({ ...base, lines: series({ ...turn, slots_full: { ...turn.slots_full, waits: ['W-1'] } }) })?.cause, 'no-start');
+  const { machineBudget } = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'borrow.mjs'));
+  const byHandCap = { q: { pass: { hold: { cause: 'machine', scope: 'machine', detail: machineBudget({ running: 2, wanted: 1, machine: 2, queues: [] }).line } } }, cap: { value: '2 / 2', why: 'override: set by hand with desk-env machine set' } };
+  t('DS-2115 AC2 under a cap set by hand a flagged holder is still named', stallOf({ ...base, ...byHandCap, lines: series(stuckLine) })?.need, s?.need);
+  t('DS-2115 AC1 under a cap set by hand progressing workers are none', stallOf({ ...base, ...byHandCap, lines: series(turn) }), null);
   t('DS-2115 a ticket held for another reason beside full slots is still one item', stallOf({ ...base, lines: series({ ...turn, held_by: { 'W-1': 'slots', 'W-2': 'memory' } }) })?.cause, 'no-start');
   t('DS-2115 so is one the test-lock queue held', stallOf({ ...base, lines: series({ ...turn, test_lock: ['W-1'] }) })?.cause, 'no-start');
 }

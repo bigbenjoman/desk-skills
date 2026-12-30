@@ -210,12 +210,13 @@ const slotsFull = (l) => {
   return n > 0 && Number.isFinite(cap) && n >= cap;
 };
 
+// Whether a held ticket's [key, reason] on line `l` is a wait for a local slot: held_by says slots of any
+// ticket with no other hold, one no login could start included, so the pass's own list decides.
+const onSlot = (l) => ([key, r]) => r === 'slots' && !!l.slots_full?.waits?.includes(key);
+
 // The slot holders a pass recorded as NOT PROGRESSING (pass-metrics.mjs slotsFull) while it held a ticket
 // on slots: [{ key, repo }].
-const stuckHolders = (l) => {
-  const stuck = l?.slots_full?.stuck;
-  return Array.isArray(stuck) && reasonsOf(l).some(([, r]) => r === 'slots') ? stuck : [];
-};
+const stuckHolders = (l) => (l?.slots_full && reasonsOf(l).some(onSlot(l)) ? l.slots_full.stuck ?? [] : []);
 
 // A pass whose ready tickets only waited their turn, no slot holder flagged as not progressing: every slot
 // it ran under was taken by the batch's own workers, or the repo's cap or the machine's was full and every
@@ -224,7 +225,7 @@ const waitsItsTurn = (l) => {
   if (stuckHolders(l).length) return false;
   if (slotsFull(l)) return true;
   const held = reasonsOf(l);
-  return !!l?.slots_full && held.length > 0 && held.every(([, r]) => r === 'slots');
+  return held.length > 0 && held.every(onSlot(l));
 };
 
 // A pass with work ready that did not only wait its turn, and nothing started.
@@ -292,11 +293,13 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
   // starts on purpose, so this cause is left out while its record stands: until the first pass after
   // its end removes it, and that pass starts workers again.
   if (hold) return null;
-  // Nor while the last pass was held only by a machine worker cap someone set by hand: that stop is on
-  // purpose too (hand-cap.mjs). One worker-cap-adjust lowered, or the memory ceiling, still reports.
-  if (handCapHold(q?.pass?.hold, cap)) return null;
   // The passes ending at the last one that each started nothing, oldest first.
   const lines = heldFile(['no-start run', state], () => lastRun(state, 'no-start', startsNothing));
+  const stuckLast = stuckHolders(lines.at(-1));
+  // Nor while the last pass was held only by a machine worker cap someone set by hand: that stop is on
+  // purpose too (hand-cap.mjs), unless a worker flagged as not progressing holds one of its slots. One
+  // worker-cap-adjust lowered, or the memory ceiling, still reports.
+  if (!stuckLast.length && handCapHold(q?.pass?.hold, cap)) return null;
   const run = lines.length ? { since: lines[0].at, lines } : null;
   const since = run ? Date.parse(run.since) : NaN;
   const lastAt = run ? Date.parse(lines.at(-1).at) : NaN;
@@ -304,13 +307,12 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
   if (run && running && Number.isFinite(since) && now - since >= NO_START_MS) {
     const d = diagnose(run, { now: new Date(now).toISOString() });
     const holds = d.holds.map((x) => `${x.key} ${x.reason}`).join('; ') || `${lines.at(-1).eligible ?? 0} eligible, no hold recorded`;
-    const stuck = stuckHolders(lines.at(-1));
-    const by = stuck.map((h) => `${h.key} (${h.repo})`).join(', ');
-    const fix = stuck.length ? `see why ${by} ${stuck.length === 1 ? 'is' : 'are'} not progressing: ${[...new Set(stuck.map((h) => h.repo))].map((r) => `desk-q ${r}`).join(', ')}`
+    const by = stuckLast.map((h) => `${h.key} (${h.repo})`).join(', ');
+    const fix = by ? `see why ${by} ${stuckLast.length === 1 ? 'is' : 'are'} not progressing: ${[...new Set(stuckLast.map((h) => h.repo))].map((r) => `desk-q ${r}`).join(', ')}`
       : `see what holds them: desk-q ${slug}`;
     return {
       key: `stalled:${tag}:no-start`, cause: 'no-start', since, fix,
-      need: `${where}: passes have started nothing since ${utc(since)} (${mins(now - since)}) with work ready on every one: ${holds}.${stuck.length ? ` Worker slots are held by ${by}, flagged NOT PROGRESSING.` : ''} Fix: ${fix}`,
+      need: `${where}: passes have started nothing since ${utc(since)} (${mins(now - since)}) with work ready on every one: ${holds}.${by ?` Worker slots are held by ${by}, flagged NOT PROGRESSING.` : ''} Fix: ${fix}`,
     };
   }
   return null;
