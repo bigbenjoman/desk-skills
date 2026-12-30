@@ -10,9 +10,9 @@
 import { readFileSync } from 'node:fs';
 import { isMain } from './is-main.mjs';
 
-export const KEYWORD = String.raw`(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)`;
-export const REF = String.raw`(?:https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?:[\w.-]+/[\w.-]+)?#\d+|gh-\d+)`;
-export const JOIN = String.raw`(?::\s*|\s+)`;
+const KEYWORD = String.raw`(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)`;
+const REF = String.raw`(?:https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?:[\w.-]+/[\w.-]+)?#\d+|gh-\d+)`;
+const JOIN = String.raw`(?::\s*|\s+)`;
 // A keyword directly before a reference, as GitHub reads it.
 const USE = new RegExp(String.raw`(?<![\w/#-])${KEYWORD}${JOIN}${REF}(?![\w-])`, 'gi');
 // A line that says only which issues the PR closes, after any list or quote marker and bold. A task
@@ -22,7 +22,7 @@ const MARKER = /^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?/;
 // it, "and" with spaces on both sides, or spaces alone. Never two optional runs of spaces side by
 // side, and never an "and" a reference could also start with ("and-co/web#2"): either lets V8 try
 // every reading of a long line of references that ends in prose, which doubles with each one.
-export const GAP = String.raw`(?:\s*[,&]\s*|\s+and\s+|\s+)`;
+const GAP = String.raw`(?:\s*[,&]\s*|\s+and\s+|\s+)`;
 const ONLY = new RegExp(String.raw`^${KEYWORD}${JOIN}${REF}(?:${GAP}(?:${KEYWORD}${JOIN})?${REF})*\s*\.?$`, 'i');
 
 // Whether `line` says only that the PR closes the issues it names.
@@ -35,6 +35,30 @@ export const closedBy = (body) => [...String(body ?? '').matchAll(USE)].map((m) 
   const r = /(?:github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|([\w.-]+\/[\w.-]+)#)\d+$/i.exec(m[0]);
   return { repo: r ? r[1] ?? r[2] : null, number: Number(/(\d+)$/.exec(m[0])[1]) };
 });
+
+// A closing keyword (close, fix, resolve, any form) and the run of ticket keys or issue references
+// right after it, joined as ONLY reads a list of them, and by a serial ", and" too
+// ("Closes A-1, A-2, and #3"). A gap branch that fails before a key falls to the next, bounded. The
+// keyword reaches its first key across a line break, as GitHub reads it; the run never crosses one, so
+// a key that opens the next line is not taken into it.
+const ITEM = String.raw`(?:[A-Za-z]\w*-\d+|${REF})`;
+const ITEM_GAP = String.raw`(?:${GAP}|\s*,\s*and\s+)`.replaceAll(String.raw`\s`, String.raw`[^\S\r\n]`);
+const REF_RUN = new RegExp(String.raw`(?<![\w/#-])${KEYWORD}${JOIN}(${ITEM}(?:${ITEM_GAP}${ITEM})*)`, 'gi');
+// `text` without the markdown a key can be wrapped in: a link's text kept, bold and code marks dropped.
+const plain = (text) => text.replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1').replace(/\*\*|__|`/g, '');
+// A task-list item ("- [ ] KEY", "* [x] KEY thing"), after any quote markers, whose subject is a ticket
+// key or issue reference (captured): a line an epic roll-up lists a ticket it delivers on. An item that
+// names a key later on ("- [ ] Investigate crash; see O-10") only cites it, as a plain bullet does.
+// Its spaces never cross a line break: an empty item does not take the key that opens the next line.
+const TASK_SUBJECT = new RegExp(String.raw`^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+(${ITEM})(?![\w-])`
+  .replaceAll(String.raw`\s`, String.raw`[^\S\r\n]`), 'gim');
+// Whether PR body `body` lists the ticket `names` matches as one it delivers: as the subject of a
+// task-list line, or right after a closing keyword, which reads across a line break as GitHub's grammar
+// does ("Closes\nO-10"). A key it only cites in prose, in a plain list or later on a task line, is not.
+export const bodyDelivers = (body, names) => {
+  const text = plain(String(body ?? ''));
+  return [...text.matchAll(TASK_SUBJECT), ...text.matchAll(REF_RUN)].some((m) => names.test(m[1]));
+};
 
 // The issue a GitHub-issue ticket key (`issue-<n>`) names, or null for any other key. The one place
 // that key's shape is written: desk-env ticketKind and batch-state keyPattern read it from here, as

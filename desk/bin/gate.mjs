@@ -208,6 +208,11 @@ export const isBot = (a) => !a?.login || a.__typename === 'Bot' || /\[bot\]$/.te
 // Whether `login` is one of `logins`: one login, a comma-separated list of them, or an array, in any case.
 export const loginIn = (login, logins) => !!lc(login)
   && (Array.isArray(logins) ? logins : String(logins ?? '').split(',')).some((l) => lc(l).trim() === lc(login));
+// Whether PR `p` ({ author, headRefName }, as gh prints them) is desk's work on `branch`: opened by one of
+// desk's `logins`, wherever its branch, since a cloud session names its own; or on `branch`, unless a
+// person other than them opened it. gh gives an app's PR `author.is_bot`, where GraphQL gives `__typename`.
+export const deskOpened = (p, branch, logins) => loginIn(p.author?.login, logins)
+  || (!!branch && p.headRefName === branch && (!logins || isBot({ login: p.author?.login, __typename: p.author?.is_bot === true ? 'Bot' : undefined })));
 // A person other than `self` (a login or a list of them, as loginIn takes; with none, every person counts).
 export const isHuman = (a, self) => !isBot(a) && !loginIn(a.login, self);
 

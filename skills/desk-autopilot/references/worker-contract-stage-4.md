@@ -125,18 +125,16 @@ are yours to run too, capped and locked:
 
 **A CI or end-to-end run you ask for is the narrowest one that covers your change.** Whether you park
 asking for a run or run one of the §4 Worker workflows commands your settings allow, the request
-names the tag, spec or project to run (a workflow input such as `suite=billing`, a `--grep @billing`,
-a spec file, a test project) and gives one line on why that covers the change: which tests exercise
+names the tag, spec or project to run (`suite=billing`, a spec file) and gives one line on why that covers the change: which tests exercise
 the code you touched. Find them before you ask: `rg -l` the changed component, route or symbol across
 the end-to-end directory, then read the tags on the specs it names. For a run you start, you cannot
 add or change an input (a `~<regex>` one: its narrowest match), so narrowest means choosing among the §4 Worker workflows entries as
 listed, and the line on why goes in the park on its run id (`desk-env list worker-workflows`).
 
 - **Every test is the exception.** A request for everything (`all`, or no filter) states why nothing
-  narrower covers the change, such as a shared layout or config every journey loads. "To be safe" is
-  not a reason: a full hosted run can take over an hour and cost money.
+  narrower covers the change. "To be safe" is not a reason.
 - **A tag the workflow does not offer is said, not widened.** Where the covering tests sit under a
-  tag the workflow has no input for (yours are `@billing`, it offers `all` and `smoke`), never fall
+  tag the workflow has no input for, never fall
   back to everything: say in the park that the workflow does not offer it, name the tag
   that would cover the change (`suite=billing`, or the specs by file), and leave the person to add the
   input or run those specs.
@@ -175,9 +173,8 @@ finders read-only, and when and how to call `codex`. Read that section before th
   **Where config §3 `autopilot-judgement` is `yes`, do not park: it goes to a fix try.** Carry on
   through Stage 7 as for a clean round, open the draft PR, and post the round-3 review on it as below,
   its verdict counting the P0s and P1s at your head and its body listing each with its `file:line`.
-  That posted review is the hand-off: the pass sends the draft back to a fix worker (`fix-tries.mjs`
-  `reviewFix`, as for any draft whose review finds a P0 or P1), and to the person, naming each
-  finding, only once those tries are spent. End with
+  The pass sends the draft it is on to a fix worker, and to the person, naming each finding, only once
+  those tries are spent. End with
   `AUTOPILOT_DONE: pr=<n> jira=<status> review=round 3 left <counts> for a fix try`. Leave the PR in
   draft. Findings handed on are not a P0 left in place; one you cannot fix still parks. Where §3
   `pr-self-review-comment` is not `yes` there is no posted review for the pass to read, so it parks
@@ -243,8 +240,7 @@ as reviewed.
 
 ### Handing off: Stages 4b and 7 start in a fresh session
 
-Self-review and the PR stage each start in a new session. Hand off at two points, and only at the end of a stage that passed (a stage that
-parks just parks):
+Hand off at two points, only at the end of a stage that passed:
 
 - **At the end of Stage 4**, before Stage 4b, unless your session started at Stage 4b or later.
 - **At the end of Stage 6**, before Stage 7, unless your session started at Stage 7.
@@ -252,7 +248,7 @@ parks just parks):
 To hand off:
 
 1. **Commit everything** and leave `git status --porcelain` clean: the next session starts from your
-   branch in this worktree, not from anything you hold. Do not push.
+   branch here. Do not push.
 2. **Write `$DESK_STATE/handoffs/<TICKET>.json` with this command**, never by hand. The
    orchestrator adds the branch and its commits:
 
@@ -263,12 +259,18 @@ To hand off:
    One line, one flag per item, no `node` (it is refused with a `..`); no `--review` or `--evidence`
    when there is nothing yet.
 3. **Update your resume file** (`$DESK_STATE/resume/<TICKET>.json`), then print `AUTOPILOT_HANDOFF: 4b` (or `7`) at the start of a line in
-   your reply text, never in a code fence, and end your turn. Print no `AUTOPILOT_DONE`: the ticket
-   is not done.
+   your reply text, never in a code fence, and end your turn. Print no `AUTOPILOT_DONE`.
 
-The orchestrator then spawns a new session for the same ticket, worktree and branch, with the
-handoff in its briefing. **When your prompt says your session starts at a stage**, read that stage's
+**Another author's PR may name your ticket by now.** The pass searches every author's open PRs for the
+key at this handoff and briefs the next session. Never rely on that for the first push: run
+`node ~/.claude/desk/bin/competing-pr.mjs <TICKET>` immediately before it. Exit 0 (none, or only
+yours): carry on as it says. Exit 3 (another author's): do not push or open a second; park on the line it prints,
+naming that PR, unless an answer settles it by number. Exit 4 (the search failed): report it and park
+on its lines; it is never proof there is none.
+
+The orchestrator then spawns a new session on the same worktree and branch, the handoff in its
+briefing. **When your prompt says your session starts at a stage**, read that stage's
 file and the Stage 3 commands file (every command form you may run, a dev server's included),
-check `git status` and `git log` in your worktree, and carry on from there; an
-`AUTOPILOT_IMAGES` an earlier session printed is kept. A task worker (`AUTOPILOT_TASK`) never hands
+check `git status` and `git log`, and carry on from there; an earlier session's `AUTOPILOT_IMAGES`
+is kept. A task worker (`AUTOPILOT_TASK`) never hands
 off.

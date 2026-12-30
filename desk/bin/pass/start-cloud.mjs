@@ -30,6 +30,7 @@ import {
   startCloud,
   writerId,
 } from '../cloud-worker.mjs';
+import { prWords } from '../competing-pr.mjs';
 import { onUnlessOff, rowOrUnset } from '../config-schema.mjs';
 import {
   canonicalUrl,
@@ -291,8 +292,18 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     const { stage, refused } = handoffStart(t);
     if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return; }
     if (refused) { q('set', t.key, 'handoff=null'); q('park', t.key, '--act', 'requeue', refused); report.parked.push(`${t.key}: ${refused}`); return; }
+    // A cloud session pushes and opens its PR with no way to park, so one whose ticket another author's open
+    // PR names goes to a worker here, whose briefing parks it, and one that could not be searched waits.
+    const competing = ctx.competingFor(t);
+    if (competing.failed != null) { sayWait('rerun', `${t.key}: the open PRs naming it could not be searched (${competing.failed}), which is not proof there is none; the handoff waits for the next pass`); return; }
+    if (competing.theirs.length) {
+      const why = `${prWords(competing.theirs)} already ${competing.theirs.length > 1 ? 'name' : 'names'} it`;
+      if (DRY) { handedBack(ctx, t.key, why); report.advanced.push(`${t.key} (dry run: not started in the cloud: ${why})`); return; }
+      notInCloud(why);
+      return;
+    }
     handedOn = renderHandoff({ key: t.key, stage, data: readHandoff(STATE, t.key).data, branch: t.branch, worktree: 'origin', base: `origin/${DEFAULT_BRANCH}`,
-      commits: branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`), pr: null });
+      commits: branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`), pr: null, competing });
   }
   const refreshed = refreshTicketFile(ctx, t);
   let text;

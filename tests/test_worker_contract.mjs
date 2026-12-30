@@ -215,6 +215,17 @@ t('DS-2099 AC5 batch-notes-header says the same', notes.includes('nor to a turbo
   t('DS-1651 the old park-before-PR rule is gone', s4.includes('a suite that needs one is a park naming the suite, not a skip'), false);
 }
 
+// DS-2124 AC7: the Stage 4 and Stage 5 files each state the search for another author's PR and what to do
+// with each result.
+for (const [name, text] of [['4', stage4], ['5', n5]]) {
+  const at = text.indexOf('`node ~/.claude/desk/bin/competing-pr.mjs <TICKET>`');
+  const rule = at < 0 ? '' : text.slice(at - 300, at + 600);
+  t(`DS-2124 AC7 the Stage ${name} file runs the search, over every author's open PRs, before the first push`, rule.includes('every author\'s open PRs for the key') && /immediately before (it|your first push)/i.test(rule), true);
+  t(`DS-2124 AC7 the Stage ${name} file carries on where there is no PR, or only its own`, rule.includes('Exit 0 (none, or only yours): carry on as it says.'), true);
+  t(`DS-2124 AC7 the Stage ${name} file parks naming another author's PR, and pushes nothing`, rule.includes('Exit 3 (another author\'s): do not push or open a second; park on the line it prints, naming that PR, unless an answer settles it by number.'), true);
+  t(`DS-2124 AC7 the Stage ${name} file reports a failed search, never as proof of none`, rule.includes('Exit 4 (the search failed): report it and park on its lines; it is never proof there is none.'), true);
+}
+
 // Other desk comments (a priority note) carry the bare marker, so Stage 8 skips its comment only
 // where one carries the marker and the PR link, as desk-jira's Idempotency does.
 {
