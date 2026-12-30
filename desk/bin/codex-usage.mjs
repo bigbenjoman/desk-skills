@@ -165,10 +165,11 @@ export function codexRanAt(text) {
   return { model, effort, why: !tc ? 'the session\'s log has no turn_context event' : missing.length ? `the session's log names no ${missing.join(' or ')}` : null };
 }
 
+// What a session's log event says its thread was set to, where it is one that does, and the model it names, by that or as a turn's.
+const settingsOf = (e) => (e?.payload?.type === 'thread_settings_applied' ? e.payload.thread_settings : null);
+const modelIn = (e) => (e?.type === 'turn_context' ? e.payload?.model : settingsOf(e)?.model);
 // Every model a session's own log says a turn of it ran on or was set to, each once.
-export const codexModels = (text) => [...new Set(eventsOf(text)
-  .map((e) => (e?.type === 'turn_context' ? e.payload?.model : e?.payload?.type === 'thread_settings_applied' ? e.payload.thread_settings?.model : null))
-  .filter((m) => typeof m === 'string' && m))];
+export const codexModels = (text) => [...new Set(eventsOf(text).map(modelIn).filter((m) => typeof m === 'string' && m))];
 
 // One Codex login's newest reading, by the reading's own time, from the session logs under its own
 // folder. Logs are read newest-written first, stopping at one last written before the newest reading so
@@ -237,10 +238,8 @@ export function reviewCallEvidence({ dir, wt, since, prompt, wantModel = null, n
       const selected = own.length === 1 ? own[0] : logs.length === 1 ? logs[0] : null;
       if (wantModel && selected) {
         for (const e of eventsOf(selected.text)) {
-          const p = e?.payload;
-          const settings = p?.type === 'thread_settings_applied' ? p.thread_settings : null;
-          const model = e?.type === 'turn_context' ? p?.model : settings?.model;
-          const provider = e?.type === 'session_meta' ? p?.model_provider : settings?.model_provider_id;
+          const model = modelIn(e);
+          const provider = e?.type === 'session_meta' ? e.payload?.model_provider : settingsOf(e)?.model_provider_id;
           if (model && model !== wantModel) { drift = { field: 'model', actual: model }; break; }
           if (provider && provider !== 'openai') { drift = { field: 'provider', actual: provider }; break; }
         }

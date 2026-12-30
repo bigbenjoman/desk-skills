@@ -270,6 +270,17 @@ const ENV = (model) => ({ AUTOPILOT_ROUTER_TRIAL: 'live', AUTOPILOT_MODEL: model
   log(s, 'A-1', [GPT]); log(s, 'A-2', [null]); log(s, 'A-3', []);
   s.settle();
   t('DS-2092 AC3 a live Codex session that names no model by the end of its wait is stopped, its repair going to the next route; the others run on', [s.ended.length, ['A-1', 'A-2', 'A-3'].map((k) => s.tk(k).state), s.offer('A-2').route, s.offer('A-4').route], [1, ['running', 'triaged', 'running'], OTHER, CODEX]);
+
+  // One that met its budget parks and is started again, so it counts as failed, or nothing would end the starting again.
+  const b = codex({}, { qRun: ([, key]) => { Object.assign(b.tk(key), { state: 'triaged', session_id: null, park: null }); return { ok: true, out: '' }; } });
+  for (const k of ['A-1', 'A-2']) {
+    await b.start(k);
+    writeFileSync(join(b.state, 'logs', `${k}.log`), [{ type: 'desk_spawn', session: `s-${k}`, stage: 'task', effort: 'medium', at: iso(b.at.now) }, { type: 'desk_codex_model', model: GPT },
+      { type: 'desk_codex_usage', model: GPT, tokens: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, usd: 1, started: true, end: 'budget' }, { type: 'assistant', message: { content: [{ type: 'text', text: 'AUTOPILOT_PARK: stopped at its spend cap' }] } }].map((d) => JSON.stringify(d)).join('\n'));
+    Object.assign(b.tk(k), { state: 'parked', park: { question: 'stopped at its spend cap' } });
+  }
+  b.settle();
+  t('DS-2092 Codex repairs stopped at their budget start again, and count to the limit of failed starts', [b.ledger().filter((r) => r.kind === 'end').map((r) => r.status), ['A-1', 'A-2'].map((k) => b.tk(k).state), b.ledger().at(-1).type], [['failed', 'failed'], ['triaged', 'triaged'], 'quality']);
 }
 
 // ---- a session cut short, or that never was ---------------------------------------------------------------------------

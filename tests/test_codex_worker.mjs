@@ -371,10 +371,12 @@ const waitFor = async (pred, ms = 10_000) => { for (const until = Date.now() + m
   const session = (out) => { const { models, started, end } = codexSession(jsonEvents(out)); return [models, started, end]; };
   t('DS-2092 AC3 the log names the model Codex\'s own session log names, and how the run ended', j([session(a.r.stdout), session(f.r.stdout)]), j([[[CODEX_MODEL], true, 'patch'], [[CODEX_MODEL], true, 'failed']]));
   t('DS-2092 AC3 another model it names is said too', j(session(build('u-9', { STUB_ROLLOUT: { model: 'gpt-9-nova' } }).r.stdout).slice(0, 2)), j([['gpt-9-nova'], true]));
+  const costOf = (r) => /^\[preflight\] cost=(\S+)/m.exec(r.stdout)?.[1];
+  writeFileSync(join(codexHome, '.desk-model-mismatch'), 'blocked');
+  t('DS-2092 on a blocked login codex never ran either, and its preflight cost nothing', j([session(worker('run').stdout), costOf(worker('preflight', {}, ['--probe', 'true']))]), j([[[], false, 'failed'], '0']));
   rmSync(join(codexHome, '.desk-model-mismatch'), { force: true });
   writeFileSync(join(codexHome, '.desk-slow-starts'), j({ count: 3, at: Date.now(), until: Date.now() + 600_000, slug: null }));
   t('DS-2092 a run its login\'s hold kept from starting says codex never ran', j(session(worker('run').stdout)), j([[], false, 'held']));
-  const costOf = (r) => /^\[preflight\] cost=(\S+)/m.exec(r.stdout)?.[1];
   t('DS-2092 a preflight that made no call cost nothing', costOf(worker('preflight', {}, ['--probe', 'true'])), '0');
   rmSync(join(codexHome, '.desk-slow-starts'));
   t('DS-2092 AC2 one that did says what its call cost, passed or not, and unknown where no log says', j([worker('preflight', some, ['--probe', 'true']), worker('preflight', { ...some, STUB_BREAK: 'EDIT' }, ['--probe', 'true']), worker('preflight', {}, ['--probe', 'true'])].map(costOf)), j(['0.006', '0.006', 'unknown']));

@@ -27,7 +27,6 @@ import { limitModel } from '../usage-limit.mjs';
 import { startRefusal } from '../worker-policy.mjs';
 import { turnBack } from './ctx.mjs';
 import * as TR from './router-trial-run.mjs';
-import { toResume } from './shared.mjs';
 import { sumCosts } from './start-login.mjs';
 import { existsSync } from 'node:fs';
 
@@ -133,13 +132,14 @@ function settleStart(ctx, s) {
   const out = outOf(ctx), at = new Date(clock(ctx)).toISOString();
   const t = TR.ticketsOf(ctx)[s.ticket], own = t?.session_id === s.session, running = own && t.state === 'running';
   const run = sessionRun(ctx.state, s.ticket, s.session), launched = run?.launched ?? null, identity = launchIdentity(cliOf(parseRoute(s.route)), modelOf(s.route), launched);
-  const cut = !!run?.cut || (own && TR.interrupted(t, run)) || (own && !running && toResume(t) && t.resume !== 'budget'), silent = identity === 'unproven' && !!run?.silent;
+  const cut = TR.cutShort(t, run, own && !running), silent = identity === 'unproven' && !!run?.silent;
   if (running && identity !== 'mismatch' && !silent) return;
   if (running && TR.stopSession(ctx, s, clock(ctx))) ctx.report.recovered.push(`${s.ticket}: live routing started it on ${s.route} and its session ${silent ? 'named no model by the end of its start check\'s wait' : `ran ${launched}`}, so it was stopped; its repair starts again on the next approved route, or waits`);
   // A session that never came to run says nothing of its route: nor does one no log names that its ticket has given up,
   // as where the pass died before its worker started (advance.mjs).
   if (run ? !run.ran : !own) return append(out, { kind: 'void', approval: s.approval, session: s.session });
-  const status = identity === 'mismatch' ? 'failed' : cut ? 'cut_short' : identity === 'matched' && (run.ok || run.parked) ? 'completed' : 'failed';
+  // A Codex one that met its budget parks, but its repair starts again (startAfresh): it finished nothing.
+  const status = identity === 'mismatch' ? 'failed' : cut ? 'cut_short' : identity === 'matched' && run.end !== 'budget' && (run.ok || run.parked) ? 'completed' : 'failed';
   if (identity !== 'matched' && !(cut && identity === 'unproven')) {
     const every = identity === 'mismatch';
     append(out, { kind: 'rule_out', approval: s.approval, ticket: every ? null : s.ticket, ready_at: every ? null : s.ready_at, route: s.route, why: every ? `a session started on it ran ${launched}` : 'its last session ended without naming its model', at });

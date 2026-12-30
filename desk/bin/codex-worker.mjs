@@ -287,8 +287,8 @@ export function askedIn(message) {
 // How a run ended, for its exit record: `timeout` when codex ran past its ceiling and codexExec ended its
 // process group, else the outcome's kind (patch, question, budget, limit, held, signed-out, failed).
 export const exitReason = (r, end) => (r.timedOut ? 'timeout' : end.kind);
-// Whether codex was started at all: not where a hold, desk's policy or a missing program kept it from it.
-const ranAtAll = (r) => !r.heldUntil && r.code !== 127 && !(r.refused && !r.refused.blocked);
+// Whether codex was started at all: not where a hold, a blocked login, desk's policy or a missing program kept it from it.
+const ranAtAll = (r) => r.started !== false && r.code !== 127;
 
 // A build that failed, said, and closed with a result event (is_error, subtype codex_failed): the pass
 // reads a log with no result event as a worker killed mid-run (harvest.mjs endedNormally,

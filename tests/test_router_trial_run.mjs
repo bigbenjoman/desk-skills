@@ -487,6 +487,7 @@ function codexTrial({ kept = {}, ...how } = {}) {
     ['out of allowance', (q) => { q.ctx.pilotOpts.standing = (c) => ({ allowance: c.provider === 'codex' ? 'exhausted' : 'ok', context_tokens: 400_000 }); }, /allowance_exhausted/],
     ['at its limit since', (q) => { q.ctx.codexReading = () => ({ until: Date.now() / 1000 + 3600 }); }, /usage limit until/],
     ['signed out', (q) => { q.ctx.checkLogin = () => ({ state: 'signed out' }); }, /signed out/],
+    ['on a blocked login', (q) => { const home = `${q.out}-cx`; mkdirSync(home); writeFileSync(join(home, '.desk-model-mismatch'), 'x'); q.ctx.vendorRoute = () => ({ codex: { ...CX, dir: home } }); }, /blocked until a person clears it/],
     ['whose login codes with another model', (q) => { q.ctx.nativeModel = () => 'gpt-6.2-sol'; }, /codes with gpt-6\.2-sol, not gpt-6\.1-sol/],
     ['not allowed for this repo', (q) => { q.ctx.vendorRoute = () => null; }, /codex-review/],
     ['asked for a clean rebuild', (q) => { q.tk('AC-1').fix.escalate = 'clean'; }, /own branch/],
@@ -570,14 +571,16 @@ function codexTrial({ kept = {}, ...how } = {}) {
   first.settle();
   const kept = readReport(first.out, first.plan.digest);
   t('DS-2092 AC1 the pass keeps the report of one that has finished, though it did not pass, and says so', [kept.report.verdict, kept.report.plan.route, first.report.advanced.filter((l) => /its report is kept \(blocked\)/.test(l)).length], ['blocked', ROUTE, 1]);
-  first.settle();
-  t('DS-2092 it is worked out again only where what it is made from has changed', [readReport(first.out, first.plan.digest).saved_at === kept.saved_at, first.report.advanced.filter((l) => /its report is kept/.test(l)).length], [true, 1]);
+  const savedAt = () => { first.at.now += MIN; first.settle(); return readReport(first.out, first.plan.digest).saved_at; };
+  const same = savedAt();
+  writeFileSync(join(first.state, 'review-misses.jsonl'), '{"pr":1,"misses":[]}\n');
+  t('DS-2092 it is worked out again only where what it is made from has changed, and said once', [same === kept.saved_at, savedAt() === iso(first.at.now), first.report.advanced.filter((l) => /its report is kept/.test(l)).length], [true, true, 1]);
   const lost = trial({ plan: pair });
-  writeFileSync(join(lost.out, 'outcomes.jsonl'), '');
-  await lost.start('AC-1');
-  lost.end('AC-1', { said: 'AUTOPILOT_PARK: which way?' });
-  lost.settle();
-  t('DS-2092 AC1 nor does one with a control that never ended', readReport(lost.out, lost.plan.digest), null);
+  await lost.start('AC-1'); await lost.start('AC-11');
+  lost.end('AC-1');
+  lost.at.now += 60 * MIN;
+  lost.settle(); merge(lost, 'AC-1', 1); lost.settle();
+  t('DS-2092 AC1 nor does one with a control that never ended, though its repair has', [lost.ledger().filter((r) => r.kind === 'end').map((r) => r.ticket), readReport(lost.out, lost.plan.digest)], [['AC-1'], null]);
 
   const p = codexTrial({ kept: null, plan: pair });
   writeReport(p.out, kept.report, { stamp: kept.stamp, now: START });

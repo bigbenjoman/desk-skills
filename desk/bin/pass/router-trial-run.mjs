@@ -151,7 +151,9 @@ export const trialPreflight = (ctx, t, trial, { sid, base }, run, settled) => as
 
 // Whether parked ticket `t`'s Codex session, with log `run` (sessionRun's), was ended from outside, as by a restart: it says how
 // it ended where it ends by itself.
-export const interrupted = (t, run) => t.state === 'parked' && !!codexAttemptOf(t) && !!run && !run.end;
+const interrupted = (t, run) => t.state === 'parked' && !!codexAttemptOf(t) && !!run && !run.end;
+// Whether something other than its own work ended a session, with log `run`; `own` where it is still ticket `t`'s, which is not running.
+export const cutShort = (t, run, own) => !!run?.cut || (own && (interrupted(t, run) || (toResume(t) && t.resume !== 'budget')));
 
 // The launcher the gate starts, watches and stops an attempt through. Its start only records the session: the worker
 // itself is the spawn loop's to start, once the reservation is held.
@@ -177,7 +179,7 @@ export function liveLauncher(ctx, { session = null, ready_at = null, now = Date.
       if (own && t.state === 'running') return { live: true, launched: run?.launched ?? null, silent: !!run?.silent };
       const patched = run?.end === 'patch';
       if (patched && own && t.state === 'parked' && codexPatchOf(ctx.state, t.key, t.park?.question)) return null;
-      return run && { live: false, ...run, ...(run.ran ? {} : { usd }), ...(patched ? { ok: own && t.state === 'done' } : {}), cut: run.cut || (own && interrupted(t, run)) || (own && toResume(t) && t.resume !== 'budget') };
+      return run && { live: false, ...run, ...(run.ran ? {} : { usd }), ...(patched ? { ok: own && t.state === 'done' } : {}), cut: cutShort(t, run, own) };
     },
     stop(id) {
       const { row } = launchOf(id), silent = sessionRun(ctx.state, row.ticket, row.session)?.silent;

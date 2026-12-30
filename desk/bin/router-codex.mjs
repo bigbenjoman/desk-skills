@@ -46,8 +46,8 @@ export function codexPassed(out, { digest, route }) {
 const modelOf = (route) => /^codex\/([^@]+)@/.exec(route)[1];
 // The Codex models a worker of repo `slug` may start on for the router now: the trial's while an attempt of its plan is
 // reserved and not settled, for `ticket` alone where one is given, and live routing's while its approval stands.  -> [model]
-export function codexGranted(slug, ticket = null, { pilot = pilotDir(), live = liveDir() } = {}) {
-  const out = [], plan = read(join(pilot, 'plan.json')), approval = read(join(live, 'approval.json'));
+export function codexGranted(slug, ticket = null) {
+  const pilot = pilotDir(), out = [], plan = read(join(pilot, 'plan.json')), approval = read(join(liveDir(), 'approval.json'));
   if (plan?.repo === slug && onCodex(plan.route)) {
     const rows = jsonlRows(join(pilot, 'paid', 'ledger.jsonl')), closed = new Set(rows.filter((r) => ['settle', 'launch_void'].includes(r.kind)).map((r) => r.attempt_id));
     if (rows.some((r) => r.kind === 'reserve' && r.plan_digest === plan.digest && r.route === plan.route && (ticket === null || r.case === ticket) && !closed.has(r.attempt_id))) out.push(modelOf(plan.route));
