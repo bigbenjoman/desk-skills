@@ -2646,8 +2646,8 @@ const WORKER_BUDGET = readWorkerBudget();
 // seconds) stands in for it in tests.
 const bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime());
 // A worker stopped for a planned reboot waits for a restart, or for config §3b "Maintenance drain
-// limit (minutes)" from its stop (pass/shared.mjs rebootReady).
-const rebootReady = (t) => rebootReadyOf(t, { bootMs, drainMins: drainLimit(E.configValue('maintenance-drain')).minutes, drainRow: DRAIN_ROW });
+// limit (minutes)" from its stop (pass/shared.mjs rebootReady), one answer all pass: a wait over halfway would resume a routed session.
+const rebootReady = (t) => rebootReadyOf(t, { bootMs, drainMins: drainLimit(E.configValue('maintenance-drain')).minutes, drainRow: DRAIN_ROW, now: Date.parse(PASS_AT) });
 const resumeRefusal = (t, why) => resumeRefusalOf(RESUME, t, why);
 
 // The environment a follow-up to cloud session `c` is sent from: the login it started on (spawnCloud),

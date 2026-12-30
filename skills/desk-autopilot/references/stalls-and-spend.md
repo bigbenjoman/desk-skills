@@ -451,9 +451,9 @@ is refused, saying why, unless the pilot report's verdict is `ready_for_decision
 session. The approval is `model-router-live/approval.json`, beside the pilot's folder: one repo and one kind of
 work at a time. It approves only the two routes the pilot measured, the one that passed first. No lever turns it on.
 While it is on, a review repair starts on the first approved route that passes the router's checks and its own
-preflight, and waits where none does (`its route is held: live routing …`). Two repairs are outside it, and the
-pass says so of each: one whose files may be sensitive starts as before, unless the router's settings let an
-approved route take it, and one sent to its pull request's running cloud session starts no session at all.
+preflight, and waits where none does (`its route is held: live routing …`). Two repairs are outside it: one
+whose files may be sensitive starts as before, unless the router's settings let an approved route take it, and
+one sent to its pull request's running cloud session starts no session at all, which the pass says.
 A session that names another model is stopped, and that route is not chosen again under the approval. Every start
 is one `start` line in `model-router-live/paid/ledger.jsonl`; a start it chose is no evidence for a lever. A session
 cut short is not resumed: its repair starts again.
