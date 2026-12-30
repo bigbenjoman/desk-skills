@@ -347,6 +347,7 @@ import {
   ticketlessWaiver,
   userOnlyPriorities,
 } from './desk-env.mjs';
+import * as QC from './desk-q-conflict.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
 import { seatOwed } from './desk-q-merge-holds.mjs';
 import {
@@ -360,7 +361,6 @@ import {
   busyPark,
   capital,
   checkoutOf,
-  conflictRecord,
   gateHeldAt,
   ghRepoOf,
   heldAsks,
@@ -804,7 +804,7 @@ const prShut = (pr, state) => (state === 'MERGED' ? `PR #${pr} is merged, so no 
 // one: the queue writes that record it (`sets`), the head it was read at, and what comes next; else null.
 function conflictFree(r, t, v) {
   const ps = t.pr_status ?? {}, w = prWhy(r, t) ?? {};
-  const draft = w.code === 'draft' && conflictRecord(t.undraft);
+  const draft = (w.code === 'draft' || (w.code === 'conflict' && ps.isDraft === true)) && QC.conflictRecord(t.undraft);
   const stuck = w.code === 'stuck' && !w.stuck.checks.length && /conflict/.test(String(w.stuck.why ?? ''));
   if (!draft && !stuck && w.code !== 'conflict') return null;
   if (v.state !== 'OPEN' || v.mergeable !== 'MERGEABLE' || v.mergeStateStatus === 'DIRTY') return null;
@@ -1043,7 +1043,8 @@ function conflictPlain(r, t, n, base, why = '') {
   const done = /; the last try said: (.+)$/.exec(why)?.[1] ?? lastTrySaid(t);
   const said = done ? one(/\bsaid=(.+)$/.exec(done)?.[1] ?? done) : '';
   const how = made ? `${REPAIRED} it${said ? `: its last repair said "${said}"` : ''}` : 'no repair by desk has tried it yet';
-  const files = /^still in conflict with .+? repairs, the most one PR gets: ([^;]+)/.exec(why)?.[1];
+  // The files it conflicts on now, else those a reason at the repair cap names.
+  const files = QC.conflictShown(t)?.join(', ') || /^still in conflict with .+? repairs, the most one PR gets: ([^;]+)/.exec(why)?.[1];
   return `${n} is in conflict with ${base ?? 'its base'}${files ? ` in ${files}` : ''}, and ${how}. Resolve the conflict on its branch; ${thenMerge(r, t)}.`;
 }
 
@@ -1253,7 +1254,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'merge-ref': return `${n} looks stuck on GitHub: ${plainWords(w.text).replace(/: push a new commit .*$/, '')}. Push a new commit to its branch (an empty one will do) for a fresh merge ref, or open a new PR from it; desk then merges it once it is green.`;
     // A note the merge driver holds it under (desk-q-merge-holds.mjs blockedNote), whose own words may ask it already.
     case 'blocked': return `The merge driver holds ${n}: ${plainWords(w.text)}. ${capital(w.step)}; ${thenMerge(r, t)}.`;
-    case 'conflict': return conflictPlain(r, t, n, w.base);
+    case 'conflict': return conflictPlain(r, t, n, w.base, w.text);
     case 'red': {
       const red = ask ? ask.left : w.names;
       return `${n} has ${red.length === 1 ? 'a failing check' : `${red.length} failing checks`}, ${andList(red.map((c) => `"${c}"`))}, and nothing here re-runs or repairs ${red.length === 1 ? 'it' : 'them'}. Fix or re-run ${red.length === 1 ? 'it' : 'them'}; ${thenMerge(r, t)}.${also}`;
@@ -2858,7 +2859,7 @@ function deadRootItems(batches, inScope = batches) {
 // GitHub; without it only those repos' queues are read. A step that is another person's is theirs, for
 // information (step-owner.mjs handed), but for a park collect groups under one of the person's config rows.
 export function itemOf(r, x, reads = null, finds = reads) {
-  const item = itemFor(r, x, reads, finds), t = x.t;
+  const t = x.t, own = itemFor(r, x, reads, finds), item = x.pr ? QC.withConflictFiles(t, own, r.ctx?.base) : own;
   if (!SO.HANDED_KINDS.includes(item.kind) || OW.personsOwn(r, t)) return item;
   return SO.handed(r, t, item, { w: x.pr ? prWhy(r, t) : null, assignee: triageOf(r, t.key)?.assignee, text: x.pr ? '' : parkText(r, t), mine: () => item.kind === 'parked' && ownRowPark(r, t) });
 }
@@ -2939,7 +2940,7 @@ function itemFor(r, x, reads, finds) {
     return { kind: 'base-push', need: `${base} is behind ${source}, and config §3 batch-base-push is "ask", so no pass merges ${source} into it: approve it once for this batch${starts ? `.${starts}` : ''}`,
       actions: [['approve', `it is only code: the next pass merges ${source} into ${base} and pushes it, and every later sync in this batch runs without asking`], ['not-now']] };
   }
-  if (heldDraft(t)) return { ...DR.heldItem(t,r.slug.replace('__', '/')), note: doneNote(t) };
+  if (heldDraft(t) && prWhy(r, t)?.code !== 'conflict') return { ...DR.heldItem(t,r.slug.replace('__', '/')), note: doneNote(t) };
   // An unmerged PR: only the person's step on GitHub moves it. A draft whose review left gaps also
   // takes their call on them, which a worker on the PR carries out.
   if (x.pr) {
