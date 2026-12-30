@@ -540,7 +540,7 @@ const SNAKE = /(?<![\w$./{-])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![\w/(.-])/g;
 // The keywords of an `if` or a `case` where a command starts, and the pattern of one of a case's arms.
 const SHELL_WORD = /(?<=(?:^|[;&|({)]|\b(?:then|else|do|!))\s*)\b(?:if|then|elif|fi|case|esac)(?=[\s;)&|]|$)/g;
 const CASE_ARM = /(?:\bin|;;)\s*\(?((?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s()"';&])+)\)/g;
-const SHELL_FN =/^[ \t]*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)\s*\{/gm;
+const SHELL_FN = /^[ \t]*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)\s*\{/gm;
 
 // Reads one shell file's checks: { from, to } each one's lines and `items()` what it compares.
 function shellChecks(source, defs) {
