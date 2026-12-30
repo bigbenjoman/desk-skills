@@ -93,7 +93,7 @@ t('AC1 and an entry that is not there', scriptClosure(fx, ['desk/bin/nope.mjs'])
 put('desk/bin/c.mjs', "// import { gone } from './gone.mjs';\nconst s = \"import './gone.mjs'\";\n");
 t('AC1 an import in a comment or a string is not followed', scriptClosure(fx, ['desk/bin/review-post.mjs']).missing, []);
 
-// DS-2121: the JSON files beside a bundled script ship when it names them in its code.
+// The JSON files beside a bundled script ship when it names them in its code.
 put('desk/bin/c.mjs', "// 'comment.json'\nconst a = new URL('./url.json', import.meta.url), b = join(HERE, 'joined.json'), c = join(STATE, 'state.json');\n");
 for (const f of ['url', 'joined', 'comment', 'unnamed']) put(`desk/bin/${f}.json`, '{}\n');
 put('desk/bin/pass/b.mjs', "const d = './deep.json';\n"); put('desk/bin/pass/deep.json', '{}\n'); put('desk/bin/deep.json', '{}\n');
