@@ -13,8 +13,10 @@ Where `batch-notes.md` (which resets) disagrees, the stricter wins.
 `desk-env cmds test-cmd` (and `typecheck-cmd`, `integration-cmd`) is a `DIR<TAB>CMD` pair; run it
 under the lock **in its directory with `--cwd`**, never as `cd <dir> && …`. The cap is config §3b "Test worker cap under the test lock"
 (`desk-env get test-cap`), appended as `--maxWorkers=<cap>` **only when the command is Jest or Vitest**, in the form §4 Unit
-tests gives for passing arguments. Never append it to pytest or any other runner: pytest rejects it
-and the run fails at once.
+tests gives for passing arguments. Never append it to pytest or any other runner, which rejects it.
+**A turbo run takes no cap flag** (`desk-env test-scope` names each): `with-lock.sh` passes the cap on
+where every task starts Jest or Vitest as one simple command. Elsewhere turbo's `--concurrency` and
+the repo's own config are the limits; a Jest config can read `JEST_WORKER_CAP`.
 
 ```bash
 ~/.claude/desk/bin/with-lock.sh test --cwd <DIR> -- <CMD> --maxWorkers=<cap> [<spec files>]   # Jest / Vitest only
@@ -75,14 +77,10 @@ per line `desk-env lint-scope --push` prints. `desk-env test-scope` picks the te
 desk-env test-scope   # scope=related|full|full-ci|none, reason=, changed=, then DIR<TAB>CMD<TAB>FILES per suite
 ```
 
-Run each suite line it prints under the lock as above, with its FILES after the cap:
-`with-lock.sh test --cwd <DIR> -- <CMD> --maxWorkers=<cap> <FILES>` for Vitest or Jest, `<CMD> <FILES>`
-for anything else. `scope=related` runs §4 Related tests (`desk-env cmds related-test-cmd`), plus in full the
+Run each suite line it prints under the lock in the form above, its FILES last. `scope=related` runs §4 Related tests (`desk-env cmds related-test-cmd`), plus in full the
 §4 Unit tests of any directory holding a changed file with fewer Related tests items than Unit
 tests items; `scope=full` runs
-§4 Unit tests: the change touches a lockfile, root or test config, a shared workspace
-package, or deletes or renames a file (`reason=` says which), or §4 Related tests is `none`;
-`full-ci` reaches most suites: run only the FILES it prints, CI the rest.
+§4 Unit tests (`reason=` says why); `full-ci` reaches most suites: run only the FILES it prints, CI the rest.
 Never narrow a `full`, and say the scope and reason in the PR's Testing.
 
 **Where your briefing has a `Baseline checks` section**, the batch base already has typecheck or

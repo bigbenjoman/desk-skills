@@ -19,6 +19,10 @@
 // The registry is this module's own, so it is the one in the installed desk release the pass runs
 // from, never a copy on a worker branch. Tests build their own with createRegistry.
 //
+// A handler with a `row` is switched on by that config §3 row at `ask`, never by config §4 Host actions.
+// The one there is, dependency-install (dep-install.mjs), has capability `install`: it commits to the
+// ticket's branch, so it runs only with `approval`, the person's own yes to that request.
+//
 // A handler marked `hold: true` is a merge hold check: a §4 Merge holds item names it
 // (`<glob>: <why>; desk checks: <id>`), and the merge driver runs it on a held PR that is otherwise
 // ready, with no request behind it. It takes only HOLD_PARAMS, which the driver fills from the PR.
@@ -27,6 +31,7 @@
 //        <run dir>/output.
 import { spawnSync } from 'node:child_process';
 import { cutText } from './cut-text.mjs';
+import { dependencyInstall } from './dep-install.mjs';
 import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -37,7 +42,7 @@ import { REFUSED_EXIT, REFUSED_PREFIX, repoName, reserve, settle } from './desk-
 export const DESK_CODE = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // What a handler may do, as the ask gate reads it: one per handler, from its definition.
-export const HANDLER_CAPABILITIES = Object.freeze(['read', 'record', 'capped-call']);
+export const HANDLER_CAPABILITIES = Object.freeze(['read', 'record', 'capped-call', 'install']);
 
 // Where a handler's named binaries are looked up, whatever PATH the pass was started with.
 export const SYSTEM_PATH = Object.freeze(['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/opt/homebrew/bin', '/usr/local/bin']);
@@ -48,7 +53,7 @@ const DEFAULT_TIMEOUT_MS = 120000;
 
 const ID = /^[a-z][a-z0-9-]*$/;
 const PARAM = /^[A-Za-z][A-Za-z0-9_]*$/;
-const TYPES = new Set(['string', 'integer', 'boolean']);
+const TYPES = new Set(['string', 'strings', 'integer', 'boolean']);
 
 // What a merge hold check handler may take, each as typed here: the PR the driver is merging.
 export const HOLD_PARAMS = Object.freeze({
@@ -68,9 +73,10 @@ export function definitionError(d) {
   }
   for (const [name, p] of Object.entries(d.params ?? {})) {
     if (!PARAM.test(name)) return `handler ${d.id} has a parameter named ${JSON.stringify(name)}`;
-    if (!TYPES.has(p?.type)) return `handler ${d.id} parameter ${name} has type ${JSON.stringify(p?.type)}, not string, integer or boolean`;
+    if (!TYPES.has(p?.type)) return `handler ${d.id} parameter ${name} has type ${JSON.stringify(p?.type)}, not string, strings, integer or boolean`;
     if (d.hold && HOLD_PARAMS[name]?.type !== p.type) return `merge hold check ${d.id} takes ${name}, which is not one of ${Object.entries(HOLD_PARAMS).map(([k, v]) => `${k} (${v.type})`).join(', ')}`;
   }
+  if ((d.capability === 'install') !== (d.row != null)) return `handler ${d.id} has capability install or a config §3 row, one without the other`;
   if (d.secrets != null && (typeof d.secrets !== 'object' || Array.isArray(d.secrets))) return `handler ${d.id} secrets is not an object of NAME: reference`;
   for (const [name, ref] of Object.entries(d.secrets ?? {})) {
     if (!ENV_NAME.test(name) || !SECRET_REF.test(String(ref))) return `handler ${d.id} secret ${JSON.stringify(name)} is not NAME: resolve:secretsmanager:<id>`;
@@ -256,7 +262,8 @@ const headRun = (mode) => (p, { dir, head, repo, base, lockWait = HEAD_LOCK_WAIT
   return {
     bin: 'node',
     args: [HEAD_RUN, mode, '--repo', repo, '--head', head, '--base', base, '--out', dir, '--lock-wait', String(lockWait), '--limit-ms', String(HEAD_RUN_LIMIT_MS), ...(p.suite ? ['--suite', p.suite] : [])],
-    env: { DESK_NO_KEYS: '1', ...lockEnv() },
+    // How many suites a comparison runs at once, where the pass has it set (host-head-run.mjs compareJobs).
+    env: { DESK_NO_KEYS: '1', ...lockEnv(), ...(process.env.PASS_CMP_JOBS ? { PASS_CMP_JOBS: process.env.PASS_CMP_JOBS } : {}) },
   };
 };
 const headTimeout = HEAD_LOCK_WAIT_S * 1000 + HEAD_RUN_LIMIT_MS + 5 * 60 * 1000;
@@ -301,6 +308,7 @@ const SHIPPED = [
   { id: 'replay', capability: 'read', job: true, bins: ['node'], params: { suite: { type: 'string', max: 100 } }, timeoutMs: headTimeout, run: headRun('replay') },
   { id: 'cpu-profile', capability: 'read', job: true, bins: ['node'], params: { suite: { type: 'string', max: 100 } }, timeoutMs: headTimeout, run: headRun('cpu-profile') },
   GATEWAY_BROKER,
+  dependencyInstall(),
 ];
 // DESK_HOST_ACTIONS_REGISTRY, set only by desk's tests, names a module whose `handlers` stand in for
 // SHIPPED. It is read from the environment desk was started with, which no worker, request or config
@@ -332,14 +340,19 @@ export function parseHostActions(items, registry = REGISTRY) {
     if (!ID.test(x)) { errors.push(`\`${x}\` (a host action is a handler id desk ships, never command text)`); continue; }
     if (!registry.get(x)) { errors.push(`\`${x}\` (desk has no host action handler of that id${registry.ids().length ? `: it has ${registry.ids().join(', ')}` : ''})`); continue; }
     if (registry.get(x).hold) { errors.push(`\`${x}\` (a merge hold check, which the merge driver runs for the §4 Merge holds item naming it, never a worker)`); continue; }
+    if (registry.get(x).row) { errors.push(`\`${x}\` (switched on by config §3 ${registry.get(x).row} at \`ask\`, not here)`); continue; }
     if (ids.includes(x)) { errors.push(`\`${x}\` (listed twice)`); continue; }
     ids.push(x);
   }
   return { ids, errors };
 }
 
+// The handlers a repo runs: `ids`, config §4 Host actions' own, and each whose config §3 row `perm`
+// (desk-env.mjs permission) reads as `ask`.
+export const enabledIds = (ids, perm, registry = REGISTRY) => [...ids, ...registry.ids().filter((id) => registry.get(id).row && perm(registry.get(id).row) === 'ask')];
+
 // Params `given` checked against handler `def`'s schema: -> { params } or { error }. Every parameter the
-// schema names is required, and one it does not name is refused.
+// schema names is required but one with a `default`, and one it does not name is refused.
 export function checkParams(def, given) {
   if (!given || typeof given !== 'object' || Array.isArray(given)) return { error: `handler ${def.id} takes its parameters as one JSON object` };
   const schema = def.params ?? {};
@@ -347,6 +360,7 @@ export function checkParams(def, given) {
   if (extra.length) return { error: `handler ${def.id} takes no parameter ${extra.join(', ')}` };
   const params = {};
   for (const [name, p] of Object.entries(schema)) {
+    if (!Object.hasOwn(given, name) && p.default !== undefined) { params[name] = p.default; continue; }
     if (!Object.hasOwn(given, name)) return { error: `handler ${def.id} needs parameter ${name}` };
     const v = given[name];
     const bad = (why) => ({ error: `handler ${def.id} parameter ${name} ${why}` });
@@ -355,6 +369,9 @@ export function checkParams(def, given) {
       if (!Number.isSafeInteger(v)) return bad('is not a whole number');
       if (p.min != null && v < p.min) return bad(`is under ${p.min}`);
       if (p.max != null && v > p.max) return bad(`is over ${p.max}`);
+    } else if (p.type === 'strings') {
+      if (!Array.isArray(v) || !v.length || v.some((x) => typeof x !== 'string' || !x || x.length > 200 || x.includes('\0'))) return bad('is not a list of one or more names');
+      if (p.max != null && v.length > p.max) return bad(`lists over ${p.max}`);
     } else {
       if (typeof v !== 'string') return bad('is not a string');
       if (v.length > (p.max ?? 200)) return bad(`is over ${p.max ?? 200} characters`);
@@ -398,22 +415,25 @@ export function hostActionPark(question) {
   return { handler, params, rest };
 }
 
-// Request { handler, params } checked against the registry and the repo's enabled ids:
+// Request { handler, params } checked against the registry and the repo's enabled ids, then by the
+// handler's own `admit(params, ctx)`, which gives why it is refused or null:
 // -> { def, params } or { def (null for an unknown id), error }.
-export function checkRequest(req, enabled, registry = REGISTRY) {
+export function checkRequest(req, enabled, registry = REGISTRY, ctx = {}) {
   const def = registry.get(req?.handler);
   if (!def) return { def: null, error: `desk has no host action handler ${req?.handler}` };
+  if (def.row && !enabled.includes(def.id)) return { def, error: `config §3 ${def.row} is not \`ask\`, so desk does not run host action ${def.id} for a worker` };
   if (!enabled.includes(def.id)) return { def, error: `host action ${def.id} is not switched on in config §4 Host actions` };
   if (req.error) return { def, error: req.error };
   const p = checkParams(def, req.params);
-  return p.error ? { def, error: p.error } : { def, params: p.params };
+  const error = p.error ?? def.admit?.(p.params, ctx);
+  return error ? { def, error } : { def, params: p.params };
 }
 
 // checkRequest for request { key, head, handler, params, error? }, with a refusal logged under `dir`
 // with the capability the handler's definition gives. The pass calls it when it harvests the park and
 // again before the run (handleRequest). -> checkRequest's result.
-export function admitRequest(req, { enabled, dir, registry = REGISTRY }) {
-  const c = checkRequest(req, enabled, registry);
+export function admitRequest(req, { enabled, dir, registry = REGISTRY, ctx = {} }) {
+  const c = checkRequest(req, enabled, registry, ctx);
   if (c.error) logAction(logFile(dir), { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null, outcome: 'refused', why: c.error });
   return c;
 }
@@ -468,10 +488,13 @@ export function spawnRefusal(def, spec, deskCode = DESK_CODE) {
 // nothing; so does a paid run whose own environment holds a key, which only its secrets may carry.
 // `started` is true once the process was spawned.
 // `ctx` is what the pass knows of the request and passes on to the handler's run: { head, repo, base,
-// slug (the repo as owner/name), lockWait (a job's longest wait for the test lock, in seconds) }.
+// slug (the repo as owner/name), lockWait (a job's longest wait for the test lock, in seconds) }, and for an
+// `install` handler { managers, added, key, approval } too, which without a yes in `approval` is refused
+// before anything runs.
 export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecret = awsSecret, reservation = null, ctx = {} } = {}) {
   const paid = def.capability === 'capped-call';
   if (paid && !reservation?.id) return { code: null, out: '', err: '', error: `handler ${def.id} makes a paid call and has no spend reservation, so it was given no key and nothing ran` };
+  if (def.capability === 'install' && !ctx.approval?.yes) return { code: null, out: '', err: '', error: `handler ${def.id} has no approval from the person, so nothing ran` };
   let spec;
   try { spec = def.run(params, { ...ctx, dir }); } catch (e) { return { code: null, out: '', err: '', error: `handler ${def.id} failed to build its command: ${e.message}` }; }
   const refused = spawnRefusal(def, spec, deskCode);
@@ -559,12 +582,14 @@ export function actionRecord(dir, key, head, id) {
 // error, and neither reserves anything. Then its cents are reserved through `spend` (spendLedger); a
 // refusal comes back as `spend` and no key is resolved. A run that never started settles its
 // reservation at nothing; one that started settles it itself, or it counts at its reserved size.
+// `managers`, `added` and `approval` are for an `install` handler (runHandler), whose `repo` is the ticket's worktree.
 //
 // A `job` handler whose run exits BUSY_EXIT never got the test lock: it comes back as `busy`, logged but
 // not recorded, so the request is still to be handled.
 // -> { ok, handler, capability, out, outFile, error, spend?, ask?, capped?, busy? }.
-export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE, resolveSecret = awsSecret, repo, base: baseRef, slug, ticket = {}, smokeTier = [], spend: ledger = null, lockWait }) {
-  const c = admitRequest(req, { enabled, dir, registry });
+export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE, resolveSecret = awsSecret, repo, base: baseRef, slug, ticket = {}, smokeTier = [], spend: ledger = null, managers, added, approval = null, lockWait }) {
+  const ctx = { head: req.head, repo, base: baseRef, slug, lockWait, managers, added, key: req.key, approval };
+  const c = admitRequest(req, { enabled, dir, registry, ctx });
   const base = { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null };
   if (c.error) return { ok: false, handler: req.handler, capability: base.capability, out: '', outFile: null, error: c.error };
   const record = (outcome, code, error) => writeFileSync(recordPath(dir, req.key, req.head, c.def.id), `${JSON.stringify({ handler: c.def.id, params: c.params, outcome, code, error, at: new Date().toISOString() })}\n`);
@@ -589,7 +614,7 @@ export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode
   }
   const runDir = runFolder(dir, req.key, req.head, c.def.id);
   let r = { code: null, out: '', err: '', error: `handler ${c.def.id} stopped before it started` };
-  try { r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation, ctx: { head: req.head, repo, base: baseRef, slug, lockWait } }); } finally {
+  try { r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation, ctx }); } finally {
     // A ledger that cannot be written now leaves the reservation to count at its size until it expires.
     if (reservation && !r.started) try { ledger.settle(reservation.id, 0); } catch { /* counted until UNSETTLED_MS */ }
   }

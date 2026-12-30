@@ -14,17 +14,17 @@
 //   desk/.claude-plugin/bundle.json        every file shipped: the skill, the agents, the desk scripts
 //   desk/skills/desk-review/**             the skill as it is in the repo
 //   desk/agents/<name>.md                  each agent the skill names in backticks
-//   desk/desk/bin/<script>                 the scripts it calls and everything they import
+//   desk/desk/bin/<script>                 the scripts it calls, everything they import and the JSON beside them they read
 //   desk/bin/desk-env, desk-codex, desk-gh the commands it runs bare, on PATH while the plugin is on
 //
 // Files are copied, never linked: Claude Code refuses a symlink that leads out of a plugin. The
 // scripts are the import closure of what the skill calls, so no batch, pass or setup machinery ships.
 import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, copyFileSync, writeFileSync, chmodSync, rmSync, realpathSync } from 'node:fs';
-import { join, dirname, relative, resolve } from 'node:path';
+import { join, dirname, relative, resolve, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { execFileSync } from 'node:child_process';
-import { importClosure, relativeImports } from './import-closure.mjs';
+import { importClosure, relativeImports, uncommented } from './import-closure.mjs';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const MARKETPLACE = 'desk-skills';
@@ -56,15 +56,21 @@ export function entryScripts(root = ROOT) {
 // The relative imports of one script, as repo paths: static, re-exported, side-effect and dynamic.
 export const importsOf = (root, file) => [...new Set(relativeImports(file, read(root, file)))].sort();
 
-// Every script the entries reach through their imports. `missing` names an entry with no file, or an
-// import with no file behind it as `<importer> -> <import>`: the bundle would fail at run time, so
-// build refuses it.
+// The JSON files beside one script that it names in quotes outside its comments, as repo paths. A name
+// with no file beside the script is state it reads elsewhere, not a file to ship.
+export const jsonBeside = (root, file) => [...new Set([...uncommented(file, read(root, file)).matchAll(/(['"`])(?:\.\/)?([\w.-]+\.json)\1/g)]
+  .map((m) => posix.join(posix.dirname(file), m[2])))].filter((f) => existsSync(join(root, f))).sort();
+
+// Every script the entries reach through their imports, with the JSON files jsonBeside finds for each.
+// `missing` names an entry with no file, or an import with no file behind it as `<importer> -> <import>`:
+// the bundle would fail at run time, so build refuses it.
 export function scriptClosure(root, entries) {
   const has = (f) => existsSync(join(root, f));
   const files = [...new Set(entries.flatMap((e) => importClosure(e, (f) => (has(f) ? read(root, f) : ''))))].filter(has).sort();
   const missing = [...entries.filter((e) => !has(e)),
     ...files.flatMap((f) => importsOf(root, f).filter((i) => !has(i)).map((i) => `${f} -> ${i}`))];
-  return { files, missing: [...new Set(missing)].sort() };
+  const data = files.flatMap((f) => jsonBeside(root, f));
+  return { files: [...new Set([...files, ...data])].sort(), missing: [...new Set(missing)].sort() };
 }
 
 const shim = (script) => `#!/usr/bin/env bash\n# desk plugin: runs ${script.split('/').pop()} from this plugin's desk/bin.\n`

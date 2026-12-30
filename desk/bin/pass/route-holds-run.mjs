@@ -210,10 +210,11 @@ const startsAt7 = (t) => !(t.fix && !t.fix.finished) && String(t.handoff_stage ?
 export const anyHeld = (ctx) => holdMode(ctx) === 'on' && Object.keys(readRouteHolds(repoState(ctx))).length > 0;
 // The spawn loop's candidate `t` before it takes a slot, on `pick`, or, with none, resuming on its session's
 // own login. A Stage 7 start may run on another model than its tier's, so only a hold of the whole login stops
-// it here, and limitPreflight asks again on the model it takes.   -> why it waits, or null
-export function candidateHeld(ctx, t, pick) {
+// it here, and limitPreflight asks again on the model it takes. `routed` is the model live routing chose.
+//   -> why it waits, or null
+export function candidateHeld(ctx, t, pick, routed = null) {
   const go = t.login?.go;
-  const model = pick && startsAt7(t) ? null : safeWorkerModel(pick ? ctx.startModel(t, ctx.models[ctx.tierFor(t)]) : t.model);
+  const model = routed ?? (pick && startsAt7(t) ? null : safeWorkerModel(pick ? ctx.startModel(t, ctx.models[ctx.tierFor(t)]) : t.model));
   const vars = pick?.vars ?? (go ? { AUTOPILOT_GO_KEY: go.key_file } : loginVars(ctx, ctx.loginDirOf(t)));
   const why = routeWhy(ctx, t.key, { AUTOPILOT_MODEL: model, ...vars });
   if (why) ctx.sayWait('timer', `${t.key}: ${why}`);

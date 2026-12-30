@@ -145,6 +145,20 @@ check "issue-1771 AC4 chain: one it covers a few of is admitted, with the list i
   '[ "$(cvq cv-few .state)" = triaged ] && cvbrief cv-few | grep -qxF "## Existing coverage" && cvbrief cv-few | grep -qxF -- "- e2e/journeys: 3 of 20 routes already scanned by its journeys"'
 check "issue-1771 AC4 chain: one it covers none of is admitted, with no list" \
   '[ "$(cvq cv-none .state)" = triaged ] && [ -z "$(cvbrief cv-none)" ]'
+# A delivered ticket through triage.sh and admit: a merged PR put sessionFromBearer on the base, its suite
+# tests 4 of the ticket's 7 criteria, and the model claims each criterion's file, PR and test.
+mkdir -p "$T/repo/src"; echo 'export const sessionFromBearer = 1;' > "$T/repo/src/session.ts"; echo 'sessionFromBearer;' > "$T/repo/src/session.spec.ts"
+git -C "$T/repo" add -A; git -C "$T/repo" commit -q -m 'feat(auth): bearer sessions (#2797)'; git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
+dlj(){ jq -cn --arg file "$1" '{existing_coverage: [{path: "src/session.spec.ts", target: "acceptance criteria", covered: 4, total: 7}],
+  delivery: [range(1; 8) | {criterion: "AC\(.)", file: $file, pr: 2797, test: (if . <= 4 then "src/session.spec.ts" else null end)}]}' | sed 's/^{/,/; s/}$//'; }
+cvtriage cv-done "$(dlj src/session.ts)"; done0="$(P0)"; cvtriage cv-tests "$(dlj src/session.spec.ts)"
+out=$(for k in cv-done cv-tests; do node "$B/queue.mjs" admit "$k" --by ben 2>&1; done)
+check "DS-2116: the prompt asks for the implementing code and the merged PR behind a covered ticket's tests" \
+  'grep -qF "\"delivery\": [{\"criterion\"" <<< "$done0" && grep -qF "follow what the tests call to the code that" <<< "$done0"'
+check "DS-2116 AC4: a ticket whose code is on the base is parked as delivered, naming the PR, the file and the untested criteria, and recommending drop" \
+  '[[ "$(cvq cv-done .park.question)" == "already delivered by #2797: src/session.ts. Test gap: no test covers \`AC5\`; \`AC6\`; \`AC7\`. Desk recommends drop"* ]]'
+check "DS-2116 AC3: one whose tests alone are there is parked as covered, and not called delivered" \
+  '[[ "$(cvq cv-tests .park.question)" == "already covered by src/session.spec.ts: 4 of 7 acceptance criteria. Build it anyway"* ]] && [ "$(jq -c "[.delivered, has(\"delivery\")]" "$T/state/triage/cv-tests.json")" = "[null,false]" ]'
 # Answered build in the repo's asks, the ticket joins a named batch, whose own state folder holds no asks:
 # admit there reads the repo's answer and does not park it again.
 mkdir -p "$T/state/batches/fb/triage"; cp "$T/state/triage/cv-most.json" "$T/state/batches/fb/triage/"
@@ -513,6 +527,8 @@ check "DS-1864: and opens the checkout, the triage records and the skills" \
   '[[ "$LIM" == *"\":workspace_roots\"={\".\"=\"read\""* ]] && [[ "$LIM" == *"\"$(real "$T/state/triage")\"=\"read\""* ]] && [[ "$LIM" == *"\"$(real "$T/skills")\"=\"read\""* ]]'
 check "DS-1864: the probe before a call tries the sign-in and the env file under the same profile" \
   '[ "$(limits_of "$T/probe-argv")" = "$LIM" ] && tr "\0" "\n" < "$T/probe-argv" | grep -qxF "$(real "$T/repo")/.env" && tr "\0" "\n" < "$T/probe-argv" | grep -qF "/.codex/auth.json"'
+[ "$(uname)" != Darwin ] || check "DS-2105 AC1: on macOS the probe starts codex, and the call does, from its real file" \
+  '[ "$(cat "$T/started-as")" = "$(real "$T/stub")/codex" ] && tr "\0" "\n" < "$T/probe-argv" | grep -qxF "$(real "$T/stub")/codex"'
 cp "$FT" "$T/old-triage.json"
 for box in leak none; do
   rm -f "$STUB_LOG".*

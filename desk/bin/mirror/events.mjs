@@ -21,13 +21,15 @@
 //
 // The mode: `events` while a heartbeat came in the last HEARTBEAT_QUIET_MS and the last queue read
 // answered, else `polling`, the mirror's minute cycle as with no relay. In events mode a cycle reads
-// only what no hint tells (mirror.mjs recheck): a check started again, a merge state GitHub worked out
-// late, and one a move of the base changed. Every repo is reconciled (a snapshot) each RECONCILE_MS,
-// counting the stored PRs it found changed, which are the changes the events missed. A queue read that answers after one that
-// failed has every repo reconciled before its hints are handled. A PR whose hinted read did not happen
-// (below the reserve, a closed bucket, a failed read or write) is not counted current, nor kept as stored
-// by a snapshot, until a snapshot, a request or a hint reads it whole, and an events cycle counts the rest current only as of HINT_LAG_MS before the last queue
-// read began, so a change whose hint is still on its way is never read as already seen.
+// only what no hint tells (mirror.mjs recheck): a check started again, which moves a PR's count of checks
+// in each state, a merge state GitHub worked out late, and one a move of the base changed. Every repo is
+// reconciled (a snapshot) each RECONCILE_MS, counting the stored PRs it found changed, which are the
+// changes the events missed. A queue read that answers after one that failed has every repo reconciled
+// before its hints are handled. A PR whose hinted read did not happen (below the reserve, a closed bucket, a
+// failed read or write) is not counted current, nor kept as stored by a snapshot, until a snapshot, a
+// request or a hint reads it whole. The rest are counted current at each events cycle, and again as each
+// queue read between cycles answers, as of the last recheck or HINT_LAG_MS before the last queue read
+// began, whichever is earlier, so a change whose hint is still on its way is never read as already seen.
 import { execFile } from 'node:child_process';
 import * as E from '../desk-env.mjs';
 import { RELAY_PROFILE_KEY, RELAY_QUEUE_KEY } from '../machine.mjs';
@@ -108,8 +110,10 @@ export function kindOf(h) {
 // The relay state the daemon keeps between turns.
 // `unread` holds, by repo, when each PR's hinted read did not happen: { all: <ms> | null, prs: Map(<n> -> <ms>) },
 // `all` for every PR of a repo whose hint work failed. `reconcile_due` holds the slugs a reconnect left to
-// reconcile: their pending work waits (dueWork, nextDue) until each is.
-export const newState = () => ({ heartbeat_at: null, mode: 'polling', since: null, why: 'no relay heartbeat yet',
+// reconcile: their pending work waits (dueWork, nextDue) until each is. `rechecked` is the last events cycle's
+// recheck, { at: <ms>, left: recheckRepos' answer, marked: <ms> }, `marked` the time it last marked the stored
+// PRs current as of (mirror.mjs relayTurn), or null with none that still holds.
+export const newState = () => ({ rechecked: null, heartbeat_at: null, mode: 'polling', since: null, why: 'no relay heartbeat yet',
   queue: { ok: null, down_since: null, error: null, retry_at: 0, read_at: null }, reconcile_at: null, reconcile_due: new Set(),
   pending: new Map(), unread: new Map(), reconciles: [], hints: 0 });
 

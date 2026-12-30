@@ -661,6 +661,15 @@ const vsnap = (tickets, fields = {}) => {
   const red = heldGreenPushes({ tickets: { 'H-1': { ...tickets['H-1'], hold_green: { ...tickets['H-1'].hold_green, green: false } } } }, 'acme__w');
   t('DS-1157 AC4 a record the driver marked not green keeps its head\'s key, as one never sent', j(red.map((p) => [p.key, p.keep])),
     j([['hold:acme__w:H-1:a1b2c3d4e5f60718', true]]));
+  // A clean review Codex has not read merges nothing, so its PR is not pushed as one to merge until Codex has.
+  const unread = { 'H-1': { ...tickets['H-1'], result: { pr: 41 }, pr_status: { pr: 41, state: 'OPEN', unseated: 'its clean review ran with no Codex seat' } } };
+  t('a held PR whose clean review Codex has not read is kept, not pushed', heldGreenPushes({ tickets: unread }, 'acme__w')[0].keep, true);
+  const seatEpic = (head) => heldGreenPushes({ tickets: {}, promotion: { ...epic, seat_try: { pr: 70, head, why: 'no Codex seat' } } }, 'acme__w')[0].keep ?? false;
+  t('nor is the epic PR, at the head it was read at', j([seatEpic('e1e1e1e1e1e1'), seatEpic('f2')]), '[true,false]');
+  t('a PR no ticket owns gives the merge command that refuses then', heldGreenPushes({ tickets: {}, ...tl }, 'acme__w', undefined, undefined, 'acme/w')[0].text.endsWith('. Merge it with node ~/.claude/desk/bin/gate.mjs may-arm 80 --merge --repo acme/w && gh pr merge 80 --repo acme/w --match-head-commit abababababab'), true);
+  t('and so does the push of a batch\'s own PR, or a ticket\'s', [heldGreenPushes({ tickets: {}, promotion: epic }, 'acme__w', undefined, undefined, 'acme/w')[0], heldGreenPushes({ tickets }, 'acme__w', isRepair, undefined, 'acme/w')[0]].map((p) => p.text.split('. Merge it with ')[1]).join(' | '),
+    'node ~/.claude/desk/bin/gate.mjs may-arm 70 --merge --repo acme/w && gh pr merge 70 --repo acme/w --merge --match-head-commit e1e1e1e1e1e1 | node ~/.claude/desk/bin/gate.mjs may-arm 41 --merge --repo acme/w && gh pr merge 41 --repo acme/w --match-head-commit a1b2c3d4e5f60718');
+  t('and so does the line on a promotion PR under its children\'s holds', decideReportLines(after({ tickets: { H: { key: 'H', state: 'done', result: { pr: 9 }, merged_at: '2026-11-18T10:00:00Z', promotion_hold: 'x' } }, base: 'feat/x', repo: 'o/r', promotion: { pr: 40 } }))[0].line.includes('; merge it pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 40 --merge --repo o/r && gh pr merge 40 '), true);
   t('DS-1157 AC4 a kept push is not shown as pushed', j(decideVerdictLines({ push: [...red, pushes[0]], out: [], footer: [], idle: false, queue: { tickets: {} } })
     .filter((a) => a.type === 'line' && String(a.line).startsWith('PUSH: ')).length), '1');
   const vp = verdictPushes([...red, pushes[0]]);

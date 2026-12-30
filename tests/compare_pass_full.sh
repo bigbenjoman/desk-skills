@@ -2,7 +2,8 @@
 # DS-763 AC4, one part of it: the real pass shell suites replayed against the same tree list nothing,
 # as whatever differs between two runs of one tree is noise. tests/test_compare_pass_full_<k>.sh runs
 # part k of the n parts here: the whole replay takes over 6000 CPU seconds on main's 4-CPU runners,
-# past one shard's 40 minutes, so each part has a shard of its own (tests.yml --alone).
+# past one shard's 40 minutes, so each part has a shard of its own (tests.yml --alone). Alone there, a part
+# has no other suite for run.sh to judge the runner's speed by, so its main budget holds a slow runner's CPU.
 #   bash tests/compare_pass_full.sh <k> <n>
 # The suites are split by size, largest first, each into the part with the least so far, so the parts
 # take about as long as each other and every suite is in exactly one, which every run checks.

@@ -332,6 +332,9 @@ t('briefing AC5 its prompt is the resume text', resumed.prompt, RESUME);
 t('effort AC3 the log records each start, model and effort', startsOf('eff-a').slice(0, 2).map((s) => `${s.stage} ${s.model} ${s.effort}`), ['0 opus low', '4b opus high']);
 t('effort AC3 a task and a resume are recorded as those starts', startsOf('eff-a').map((s) => s.stage), ['0', '4b', '5', '0', 'task', 'resume', 'task', 'resume']);
 
+t('DS-2083 a start\'s own effort stands in place of the row\'s, `default` as no --effort at all', ['xhigh', 'default'].map((e) => flagOf(launch('eff-d', `eown-${e}`, { ...on, AUTOPILOT_EFFORT: e }))), ['xhigh', 'none']);
+t('DS-2083 and the log records it', startsOf('eff-d').map((s) => s.effort), ['xhigh', 'default']);
+
 const badCfg = { DESK_CONFIG: effortCfg('0=low 7=turbo') };
 const bad = launch('eff-b', 'ebad', badCfg);
 t('effort AC4 an unknown value refuses the spawn, naming it', [bad.status, /^FAIL: .*Worker effort.*unknown effort `turbo`/m.test(bad.stderr), bad.argv.length], [1, true, 0]);

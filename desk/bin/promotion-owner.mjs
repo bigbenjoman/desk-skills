@@ -59,7 +59,7 @@ import { lock, unlock } from './dir-lock.mjs';
 import { execGit } from './remote-git.mjs';
 import { promotionReadiness, unreadyWhy, promotionHolds } from './batch-state.mjs';
 import { lastPromotionRecorded, orchestratorHolder } from './batches.mjs';
-import { normaliseRollup, parseStateChecks } from './gate.mjs';
+import { mergeCommand, normaliseRollup, parseStateChecks } from './gate.mjs';
 import { CONFIRM_ENV } from './gh-confirm.mjs';
 import { DEGRADED_ENV, prRead } from './mirror/reads.mjs';
 import { readSettled } from './moved-out.mjs';
@@ -537,7 +537,7 @@ export function approve(prArg, headArg, targetArg, { out = console.log, err = co
   const on = mergeOn(E.configValue(MERGE_ROW));
   out(`recorded your approval of promotion PR #${pr} at ${rec.head.slice(0, 12)} into ${rec.target}: ${on
     ? 'the merge driver merges it once green, pinned to that head, and only while its head and target still match; a push or a new target voids it'
-    : `but §3b Promotion merge is not yes, so the merge driver does not merge it: merge it yourself (gh pr merge ${pr} --repo ${repo} --merge --match-head-commit ${rec.head})`}`);
+    : `but §3b Promotion merge is not yes, so the merge driver does not merge it: merge it yourself (${mergeCommand(pr, repo, { head: rec.head, method: 'merge' })})`}`);
   return 0;
 }
 

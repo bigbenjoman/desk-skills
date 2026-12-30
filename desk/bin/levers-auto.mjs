@@ -93,7 +93,7 @@ import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname } from 'node:path';
 import { isMain } from './is-main.mjs';
-import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, subscriptionsPath, thisRepoSubscription, SAFE_ID } from './desk-env.mjs';
+import { leverStates, leversFrozen, queueFile, repoConfigValues, repoSlug, rowStates, stateDir, subscriptionsPath, thisRepoSubscription, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
 import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, stopsArms, trialArms, trialValues, LIGHT_VALUE } from './lever-registry.mjs';
 import { workerModelMoved } from './launched-model.mjs';
@@ -171,11 +171,11 @@ export function leverStatesIn(events, registry = REGISTRY) {
   return out;
 }
 
-// What a lever no ticket draws was set to by hand in this repo: { slug, value, id }, `id` the event that set
-// it, or null at its baseline. Throws where the lever log cannot be read whole.
-export function setByHand(lever) {
-  if (leverStates({}).states[lever] !== 'auto') return null;
-  const slug = repoSlug();
+// What a lever no ticket draws was set to by hand in this repo, or in repo `of`: { slug, value, id }, `id` the
+// event that set it, or null at its baseline. Throws where the lever log cannot be read whole.
+export function setByHand(lever, of = null) {
+  if ((of ? rowStates(repoConfigValues(of, 'levers')) : leverStates({}).states)[lever] !== 'auto') return null;
+  const slug = of ?? repoSlug();
   const log = read(slug);
   if (log.bad.length) throw new Error(`line ${log.bad[0].line} of its lever log does not parse`);
   const s = leverStatesIn(log.events)[lever];
@@ -1050,7 +1050,7 @@ function evaluateCommand(args) {
   // Not awaited: levers-evaluate.mjs imports this module, which must finish evaluating first.
   import('./levers-evaluate.mjs').then(({ evaluateDue }) => {
     const r = evaluateDue();
-    console.log(r.line ?? { none: 'levers evaluate: no repo on this computer has `auto` in its levers row', busy: 'levers evaluate: another pass is evaluating now', not_due: 'levers evaluate: today\'s evaluation has run' }[r.status]);
+    console.log(r.line ?? { none: 'levers evaluate: no repo on this computer has `auto` in its levers row', busy: 'levers evaluate: an evaluation is running now', not_due: 'levers evaluate: today\'s evaluation has run' }[r.status]);
     for (const l of r.detail ?? []) console.log(l);
   }).catch((e) => {
     console.error(`levers-auto: ${e.message ?? e}`);

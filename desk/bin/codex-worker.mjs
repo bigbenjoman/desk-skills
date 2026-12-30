@@ -26,9 +26,12 @@
 // The run ends in one of three ways, each written to the worker log it is appended to: a patch waits
 // for the supervisor (AUTOPILOT_PARK, with the park file naming it); the subscription is at its limit,
 // held after slow starts or signed out, and the ticket waits for it, never moved to another (AUTOPILOT_PARK); or codex failed,
-// said on a `[codex-worker] FAILED` line, exit 1. Codex's final message is kept beside the log, as
+// said on a `[codex-worker] FAILED` line, exit 1. One whose start set AUTOPILOT_BUDGET_USD (an approved lane C
+// ticket's) is also ended once it has spent that, its changes left in the worktree (AUTOPILOT_PARK), and
+// one whose final message ends on an `AUTOPILOT_PARK: <question>` line waits on that question the same way. Codex's final message is kept beside the log, as
 // `<KEY>.codex-final.md`. However it ends, the tokens and dollars it used go to the log first, as a
-// desk_codex_usage event (runUsage), for the usage ledger.
+// desk_codex_usage event (runUsage), for the usage ledger. While it runs, the log is also told which model Codex's own
+// session log names (modelWatch), for the model router's start check.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -37,7 +40,7 @@ import { spawnAsync } from './build-memo.mjs';
 import { readRegistry, readRegistryAsync } from './claude-logins.mjs';
 import { HOLD, routeGuard, nativeModel } from './worker-policy.mjs';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
-import { slowWhy } from './codex-holds.mjs';
+import { START_LIMIT_MS, slowWhy } from './codex-holds.mjs';
 import { codexReading } from './codex-usage.mjs';
 import { notListed, readCatalog } from './codex-catalog.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
@@ -45,8 +48,9 @@ import { checkLogin, numbered, planOf, readSubscriptions, signInCommand, subTitl
 import { WORKER_ENV_KEEP, criteriaFrom, setupFiles, titleFrom } from './codex-publish.mjs';
 import { psArgs, psRows } from './ps-rows.mjs';
 import { deskJira, ticketText } from './ticket-text.mjs';
-import { codexRanAt, codexTokens, runSessionLog, sessionLog } from './codex-usage.mjs';
-import { codexUsageEvent } from './worker-cost.mjs';
+import { codexModels, codexRanAt, codexTokens, runSessionLog, sessionLog } from './codex-usage.mjs';
+import { codexModelEvent, codexUsageEvent } from './worker-cost.mjs';
+import { markersIn } from './harvest.mjs';
 import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
 
 export const CODEX_EFFORT = 'medium';
@@ -54,6 +58,8 @@ export const CODEX_EFFORT = 'medium';
 export const RUN_TIMEOUT_S = 3 * 60 * 60;
 export const PREFLIGHT_TIMEOUT_S = 300;
 const PROGRESS_MS = 60_000;
+// How often a run with a spend cap reads what it has spent, and any run which model its session log names.
+const SPEND_MS = 10_000;
 // The environment codex runs in: the allow-list (codex-publish.mjs WORKER_ENV_KEEP: none holds a key,
 // and a test run still finds its tools), on the subscription's folder, as a worker.
 export function workerEnv(env, codexHome) {
@@ -157,7 +163,10 @@ async function preflight(o, say = (l) => console.log(l)) {
   const model = nativeModel(sub.dir, o.wt);
   say(`[preflight] ${o.ticket}`);
   say(`[preflight] runner=codex on ${label}, ${model} at ${CODEX_EFFORT}`);
-  const fail = (line) => { say('[preflight] cost=unknown turns=unknown'); say(line); console.error(`[preflight] FAILED — refusing to spawn ${o.ticket}`); return 1; };
+  // What its call cost: nothing until one is made.
+  let cost = 0;
+  const costLine = () => say(`[preflight] cost=${cost ?? 'unknown'} turns=unknown`);
+  const fail = (line) => { costLine(); say(line); console.error(`[preflight] FAILED — refusing to spawn ${o.ticket}`); return 1; };
   if (!model) return fail(`  MODEL  FAIL (${HOLD})`);
   const cat = readCatalog({ CODEX_HOME: sub.dir });
   const unlisted = cat.unreadable ? 'cannot verify the worker model catalogue' : notListed(cat, model, 'the Codex coding model (codex-exec.mjs model)');
@@ -169,8 +178,10 @@ async function preflight(o, say = (l) => console.log(l)) {
   tidy();
   mkdirSync(plan.dir, { recursive: true });
   const last = join(plan.dir, 'last-message.txt');
+  const since = Date.now();
   try {
     const r = await codexExec({ args: workerArgs({ wt: o.wt, last, model, prompt: preflightPrompt(plan) }), last, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: PREFLIGHT_TIMEOUT_S });
+    if (ranAtAll(r)) cost = (await runUsage(sub.dir, o.wt, since)).usd;
     const end = r.code === 0 && !r.timedOut && !r.error ? null : outcome({ ...r, message: r.message || 'x' }, { label, signIn: signInCommand(sub), timeout: PREFLIGHT_TIMEOUT_S,
       state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
     if (end?.kind === 'limit') { say(`[preflight] usage-limit: ${end.why}`); return fail(`  LIMIT  FAIL (${end.why}; it never moves to another subscription)`); }
@@ -178,7 +189,7 @@ async function preflight(o, say = (l) => console.log(l)) {
     if (end?.kind === 'signed-out') { say(`[preflight] signed-out: ${end.why}`); return fail(`  SIGNIN FAIL (${end.why}; it never moves to another subscription)`); }
     if (end) return fail(`  CODEX  FAIL (${end.why})`);
     const rows = preflightVerdict(plan);
-    say('[preflight] cost=unknown turns=unknown');
+    costLine();
     for (const l of verdictLines(rows)) say(l);
     for (const l of o.note ?? []) say(l);
     if (rows.every((r) => r.ok)) { say('[preflight] pass'); return 0; }
@@ -260,12 +271,24 @@ export function workerPrompt({ key, wt, branch, base, ticket, brief, fixPr = nul
 // The park question each way the run can end in a wait.
 export function parkQuestion(key, end, { wt, final }) {
   if (end.kind === 'patch') return `codex patch: ${key}'s changes are left uncommitted in ${wt}, with codex's final message in ${final}; it waits for the supervisor to check and publish them. Not reached: the check, commit, push, PR, review and Jira steps`;
+  if (end.kind === 'question') return `${end.why} (${key}'s changes so far are uncommitted in ${wt}, with codex's final message in ${final})`;
+  if (end.kind === 'budget') return `${key} stopped at its spend cap: ${end.why}. Its changes so far are uncommitted in ${wt}. Requeue it for another session with the same cap, or finish it by hand? Not reached: the rest of the build, its check, commit, push, PR, review and Jira steps`;
   return `${key} waits: ${end.why}; it never moves to another subscription. Not reached: the build, its check, commit, push, PR, review and Jira steps`;
 }
 
+// The question codex's final message ends on, as `AUTOPILOT_PARK: <question>` on its last line, or null. Read as
+// every worker's markers are (harvest.mjs markersIn), so in backticks, bold, a bullet or a code fence it is still one.
+export function askedIn(message) {
+  const last = String(message ?? '').split('\n').filter((l) => /[^\s`~]/.test(l)).at(-1) ?? '';
+  const [[name, said] = []] = markersIn([last]);
+  return name === 'AUTOPILOT_PARK' ? said.replace(/[\s`*]+$/, '') || null : null;
+}
+
 // How a run ended, for its exit record: `timeout` when codex ran past its ceiling and codexExec ended its
-// process group, else the outcome's kind (patch, limit, held, signed-out, failed).
+// process group, else the outcome's kind (patch, question, budget, limit, held, signed-out, failed).
 export const exitReason = (r, end) => (r.timedOut ? 'timeout' : end.kind);
+// Whether codex was started at all: not where a hold, a blocked login, desk's policy or a missing program kept it from it.
+const ranAtAll = (r) => r.started !== false && r.code !== 127;
 
 // A build that failed, said, and closed with a result event (is_error, subtype codex_failed): the pass
 // reads a log with no result event as a worker killed mid-run (harvest.mjs endedNormally,
@@ -295,8 +318,31 @@ export async function runUsage(dir, wt, since, until) {
   } catch (e) { return unknownUse(`the run's Codex session log could not be read: ${String(e.message).split('\n')[0]}`); }
 }
 
+// Why a run that has used `use` (runUsage) stops at its cap of `cap` dollars, or null. One whose use has no
+// price stops too: nothing could hold it to the cap.
+export const overCap = (use, cap) => (!(cap > 0) || !use.tokens ? null
+  : use.usd == null ? `what it has spent cannot be priced against its $${cap} cap (${use.why})`
+    : use.usd >= cap ? `it has spent $${use.usd.toFixed(2)} of $${cap}` : null);
+
+// Says in the worker log each model the session log of the run started in `wt` at `since` names, as it first names it,
+// or once, null, that it named none for START_LIMIT_MS after the first look, which is made once codex has started: the
+// pass checks the start by these (model-router-pilot.mjs sessionRun). `until` is when a later run of the ticket started.
+//   -> { look(until), named: () => whether it has named one }
+function modelWatch(dir, wt, since) {
+  const said = [];
+  let from = null;
+  const say = (m) => { said.push(m); console.log(codexModelEvent(m)); };
+  return { named: () => said.some((m) => m !== null), look(until) {
+    from ??= Date.now();
+    let models = [];
+    try { const log = runSessionLog(dir, wt, since, until); if (log) models = codexModels(readFileSync(log, 'utf8')); } catch { /* unread: looked at again */ }
+    models.filter((m) => !said.includes(m)).forEach(say);
+    if (!said.length && Date.now() - from >= START_LIMIT_MS) say(null);
+  } };
+}
+
 // A build that failed before codex started.
-const neverStarted = (why) => { console.log(codexUsageEvent(unknownUse('the run failed before Codex started'))); return failed(why); };
+const neverStarted = (why) => { console.log(codexUsageEvent({ ...unknownUse('the run failed before Codex started'), started: false, end: 'failed' })); return failed(why); };
 
 async function run(o) {
   const sub = codexSubscription(o['codex-home']);
@@ -322,20 +368,40 @@ async function run(o) {
   // Codex writes nothing to the log while it runs, so a progress event each minute keeps the pass's
   // quiet-pass watchdog (pass/advance.mjs) from reading a healthy build as wedged; RUN_TIMEOUT_S ends a hung one.
   const started = Date.now();
-  const beat = setInterval(() => console.log(JSON.stringify({ type: 'system', subtype: 'codex_progress', elapsed_seconds: Math.round((Date.now() - started) / 1000) })), PROGRESS_MS);
+  const watch = modelWatch(sub.dir, o.wt, started);
+  const beat = setInterval(() => {
+    console.log(JSON.stringify({ type: 'system', subtype: 'codex_progress', elapsed_seconds: Math.round((Date.now() - started) / 1000) }));
+    watch.look();
+  }, PROGRESS_MS);
+  // Often until it names one, then with each progress event.
+  const check = setInterval(() => { if (watch.named()) clearInterval(check); else watch.look(); }, SPEND_MS);
+  const cap = Number(process.env.AUTOPILOT_BUDGET_USD);
+  const stop = new AbortController();
+  let capped = null;
+  const meter = cap > 0 ? setInterval(async () => {
+    const why = overCap(await runUsage(sub.dir, o.wt, started), cap);
+    if (why && !capped) { capped = why; stop.abort(); }
+  }, SPEND_MS) : null;
   const fixPr = /^\d+$/.test(o['fix-pr'] ?? '') ? Number(o['fix-pr']) : null;
   const r = await codexExec({ args: workerArgs({ wt: o.wt, last: final, model, prompt: workerPrompt({ key: o.ticket, wt: o.wt, branch: o.branch, base: process.env.DESK_DEFAULT_BRANCH, ticket, brief, fixPr }) }),
-    last: final, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: RUN_TIMEOUT_S }).finally(() => clearInterval(beat));
+    last: final, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: RUN_TIMEOUT_S, signal: stop.signal }).finally(() => { clearInterval(beat); clearInterval(check); clearInterval(meter); });
   const after = head();
   const end = outcome(r, { label, signIn: signInCommand(sub), timeout: RUN_TIMEOUT_S, moved: before !== after ? `${before} -> ${after}` : null,
     state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
+  // Ended at its cap, not by codex. A build that finished first keeps its patch, and one that moved the git state still fails.
+  if (capped && !r.error && r.code !== 0 && before === after) Object.assign(end, { kind: 'budget', why: capped });
+  // One that stopped to ask, as an approved lane C ticket's briefing has it do, waits on its question, with nothing published.
+  const asked = end.kind === 'patch' ? askedIn(r.message) : null;
+  if (asked) Object.assign(end, { kind: 'question', why: asked });
   // The attempt's exit evidence, against the attempt and subscription its start recorded. A run whose
   // start a later one superseded is a stale attempt: the newer one owns the worktree, so it writes
   // neither evidence nor a park, and its patch is never published.
   const exitFile = join(o.state, 'workers', `${o.ticket}.exit.json`);
   const sid = o['session-id'];
   const newer = sid ? supersededBy(runsFile(exitFile), sid) : null;
-  console.log(codexUsageEvent(await runUsage(sub.dir, o.wt, started, newer ? Date.parse(newer.at) : undefined)));
+  const until = newer ? Date.parse(newer.at) : undefined;
+  if (ranAtAll(r)) watch.look(until);
+  console.log(codexUsageEvent({ ...await runUsage(sub.dir, o.wt, started, until), started: ranAtAll(r), end: exitReason(r, end) }));
   if (newer) {
     console.log(`[codex-worker] stale: session ${sid} was superseded by ${o.ticket}'s later start ${newer.session}; it writes no park or exit evidence`);
     return 0;
@@ -360,7 +426,7 @@ async function run(o) {
   // commit the supervisor made from this attempt's patch is ever taken for one, never an earlier attempt's.
   const start = before?.split(' ')[0] || null;
   const patch = { worktree: o.wt, final_message: final, subscription: label, n: sub.n ?? null, plan: planOf(sub) ?? null, title: titleFrom(o.ticket, ticket), criteria: criteriaFrom(ticket), ...(start ? { start } : {}), setup, ...(fixPr ? { fix_pr: fixPr } : {}) };
-  const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : { codex_wait: { kind: end.kind, subscription: label } }) };
+  const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : ['budget', 'question'].includes(end.kind) ? {} : { codex_wait: { kind: end.kind, subscription: label } }) };
   mkdirSync(join(o.state, 'parks'), { recursive: true });
   writeFileSync(join(o.state, 'parks', `${o.ticket}.json`), `${JSON.stringify(park, null, 2)}\n`);
   // A hold lifts by itself, so a pass starts the build again then; nobody has to answer.

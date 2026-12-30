@@ -34,12 +34,39 @@ const KEEP_MS = 24 * 60 * 60 * 1000;
 
 const jobPath = (dir, stem, ext) => join(dir, 'jobs', `${stem}.${ext}`);
 const stemOf = (r) => requestStem(r.key, r.head, r.handler);
-const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+export const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 export const spanText = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
 
 // Ends the process group job `rec` leads. Only for one known to be its own: `left`, or its pid still held.
-function endGroup(rec) {
+export function endGroup(rec) {
   try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* it ended meanwhile */ }
+}
+
+// Whether the job of record `rec` ({ started, pid, spawned }) runs, and what file `result` holds, else null.
+export function readRun(rec, result, now) {
+  // Read before the result, so a job that ends between the two reads is not taken for a stopped one.
+  const live = rec.pid ? holds(rec.pid, rec.spawned) : now - Date.parse(rec.started) < STARTING_MS;
+  return { live, result: readJson(result) };
+}
+
+// Runs `script run <args>` as a detached process that prints to `log`, its record `rec` in `file`, and
+// removes the last run's `result`.
+export function launch({ script, args, cwd, file, result, log, rec }) {
+  rmSync(result, { force: true });
+  writeJsonAtomic(file, rec);
+  const fd = openSync(log, 'w');
+  try {
+    const child = spawn(process.execPath, [script, 'run', ...args], { cwd, detached: true, stdio: ['ignore', fd, fd], env: process.env });
+    child.on('error', () => { /* no pid was recorded, so a later pass finds it stopped */ });
+    child.unref();
+    if (child.pid) writeJsonAtomic(file, { ...rec, pid: child.pid, spawned: Date.now() });
+  } finally { closeSync(fd); }
+}
+
+// A job's own first step. `launch` writes this too; it is here for a pass stopped between starting the job
+// and writing it.
+export function recordSelf(file, rec) {
+  if (!rec.pid) writeJsonAtomic(file, { ...rec, pid: process.pid, spawned: Date.now() });
 }
 
 // The job of request { key, head, handler }, or null when none was started: { state: 'running' | 'done' |
@@ -50,9 +77,7 @@ export function readJob(dir, req, { bootMs = 0, now = Date.now() } = {}) {
   const stem = stemOf(req);
   const rec = readJson(jobPath(dir, stem, 'job.json'));
   if (!rec) return null;
-  // Read before the result, so a job that ends between the two reads is not taken for a stopped one.
-  const live = rec.pid ? holds(rec.pid, rec.spawned) : now - Date.parse(rec.started) < STARTING_MS;
-  const result = readJson(jobPath(dir, stem, 'result.json'));
+  const { live, result } = readRun(rec, jobPath(dir, stem, 'result.json'), now);
   if (result?.attempt === rec.attempt && (result.ok || result.busy || existsSync(rec.code))) return { state: 'done', rec, result };
   if (live) return { state: 'running', rec };
   try {
@@ -66,15 +91,7 @@ function startJob(dir, rec) {
   const file = jobPath(dir, stem, 'job.json');
   mkdirSync(join(dir, 'jobs'), { recursive: true });
   rmSync(runFolder(dir, rec.key, rec.head, rec.handler), { recursive: true, force: true });
-  rmSync(jobPath(dir, stem, 'result.json'), { force: true });
-  writeJsonAtomic(file, rec);
-  const fd = openSync(jobPath(dir, stem, 'log'), 'w');
-  try {
-    const child = spawn(process.execPath, [SELF, 'run', file, String(rec.attempt)], { cwd: dir, detached: true, stdio: ['ignore', fd, fd], env: process.env });
-    child.on('error', () => { /* no pid was recorded, so a later pass finds it stopped */ });
-    child.unref();
-    if (child.pid) writeJsonAtomic(file, { ...rec, pid: child.pid, spawned: Date.now() });
-  } finally { closeSync(fd); }
+  launch({ script: SELF, args: [file, String(rec.attempt)], cwd: dir, file, result: jobPath(dir, stem, 'result.json'), log: jobPath(dir, stem, 'log'), rec });
 }
 
 // One pass's step for request { key, head, handler, params }: starts its job, waits on it, or collects it.
@@ -137,8 +154,7 @@ export function sweepJobs(dir, { state, waiting, bootMs = 0, now = Date.now() })
 function run([file, attempt]) {
   const rec = readJson(file);
   if (!rec || String(rec.attempt) !== attempt) return;
-  // The pass writes this too; it is here for one stopped between starting the job and writing it.
-  if (!rec.pid) writeJsonAtomic(file, { ...rec, pid: process.pid, spawned: Date.now() });
+  recordSelf(file, rec);
   const dir = join(file, '..', '..');
   let r;
   try { r = handleRequest(rec, { ...rec.opts, dir, lockWait: rec.lockWait }); } catch (e) { r = { ok: false, handler: rec.handler, error: e.message }; }

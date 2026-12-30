@@ -2,7 +2,7 @@
 
 For a session with no desk install (a cloud session, a teammate's machine), `desk-review` also
 builds as the `desk` plugin: the skill, the finder agents it names, and the desk scripts they
-import, copied into one directory. `install.sh` and local use do not change.
+import with the JSON files those read, copied into one directory. `install.sh` and local use do not change.
 
 ```bash
 node desk/bin/plugin-build.mjs <out>     # writes the desk-skills marketplace to <out>

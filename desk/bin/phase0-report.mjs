@@ -10,7 +10,7 @@
 //       admitted earlier; these cover queue tickets, excluding spend with no queue row or before current admission, and
 //       `rework` is the rows' cost-weighted rework share by cause (rework.mjs)
 //   node phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>]
-//       [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]
+//       [--router-trial <pilot|control|live>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]
 //       one JSON line for spawn-worker.sh to append to $DESK_STATE/workers/<KEY>.runs.jsonl, and with
 //       --log the desk_spawn line worker-cost.mjs reads appended to that log
 //
@@ -61,7 +61,7 @@ export const claudeVersion = (run) => cliVersion('claude', run);
 // the levers on, the claude version, a hash of each lever's installed code (and any listed file that
 // was missing), and the bytes of the system prompt, first message and --agents file it was handed.
 // `host` is the host's worker policy and CLI eligibility (host-eligibility.mjs hostEvidence), where read.
-export function spawnLine({ ticket, session, attempt = null, runner = null, subscription = null, stage = null, model = null, effort = null, endpoint = null, endpointUrl = null, modelFallback = null, modelFallbackWhy = null, finderFallback = null, escalate = null, textStep = null, systemBytes = null, promptBytes = null, agentsBytes = null, now = new Date(),
+export function spawnLine({ ticket, session, attempt = null, runner = null, subscription = null, stage = null, model = null, effort = null, endpoint = null, endpointUrl = null, modelFallback = null, modelFallbackWhy = null, finderFallback = null, routerTrial = null, escalate = null, textStep = null, systemBytes = null, promptBytes = null, agentsBytes = null, now = new Date(),
   installed = readInstalled(), levers = E.levers(), claude = claudeVersion(), fingerprints = leverFingerprints(), host = null }) {
   const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   return JSON.stringify({
@@ -79,6 +79,8 @@ export function spawnLine({ ticket, session, attempt = null, runner = null, subs
     ...(modelFallback ? { model_fallback: modelFallback } : {}),
     ...(modelFallback && modelFallbackWhy ? { model_fallback_why: modelFallbackWhy } : {}),
     ...(finderFallback ? { finder_fallback: finderFallback } : {}),
+    // Which side of the router trial it is, or `live` for live routing (pass/router-live-run.mjs), whose model that chose.
+    ...(routerTrial ? { router_trial: routerTrial } : {}),
     // The escalation step a fix try started as (fix-tries.mjs escalationStep), from pass.mjs's
     // AUTOPILOT_ESCALATE, for the usage ledger's escalated flag (usage-ledger.mjs).
     ...(escalate ? { escalate } : {}),
@@ -278,6 +280,7 @@ const startRecords = (x, pin = null) => {
     ...(s?.model != null ? { model: s.model } : {}), ...(s?.effort != null ? { effort: s.effort } : {}), ...(s?.escalate ? { escalate: s.escalate } : {}),
     ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
     ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
+    ...(s?.router_trial ? { router_trial: s.router_trial } : {}),
     // The host it started on and the worker policy installed there.
     ...(s?.host ? { host: s.host.name ?? null, policy_revision: s.host.policy_revision ?? null } : {}),
     ...models[i],
@@ -489,7 +492,7 @@ export function ticketSig(state, t, more = null) {
 // of these rules is never set beside rows read by another. A module that starts to do either is added here.
 const ROW_READERS = ['phase0-report', 'worker-cost', 'rework', 'harvest', 'marked-lines', 'log-tool-calls', 'jsonl-rows', 'failure-class', 'fix-tries', 'usage-limit', 'launched-model', 'lever-pin'];
 let rowCode = null;
-const rowReaders = () => (rowCode ??= ROW_READERS.reduce((h, m) => h.update(readFileSync(new URL(`./${m}.mjs`, import.meta.url))), createHash('sha256')).digest('hex').slice(0, 16));
+export const rowReaders = () => (rowCode ??= ROW_READERS.reduce((h, m) => h.update(readFileSync(new URL(`./${m}.mjs`, import.meta.url))), createHash('sha256')).digest('hex').slice(0, 16));
 // The ticketRow of `x` ({ q, state, slug, batch, t, records }), its logs read only where `memo`
 // (log-fingerprints.mjs logMemo) keeps no row read from the same logs, queue entry and records. `part` names
 // which of a ticket's rows it is, where it has several (shipments.mjs).
@@ -860,7 +863,7 @@ export const SUBCOMMANDS = {
     'spawn-line'(args, opt) {
       const ticket = opt('--ticket');
       const session = opt('--session');
-      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex> [--codex-home <login folder>]] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
+      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex> [--codex-home <login folder>]] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--router-trial <pilot|control|live>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
       const start = { session, stage: opt('--stage'), model: opt('--model'), effort: opt('--effort') };
       if (opt('--log')) { try { appendFileSync(opt('--log'), spawnEvent(start)); } catch { /* a record that cannot be written never stops a spawn */ } }
       // A Codex start's sign-in is its own login folder's, never the default ~/.codex.
@@ -869,7 +872,7 @@ export const SUBCOMMANDS = {
       try { host = hostEvidence({ runner: codex ? 'codex' : 'claude', model: start.model, env: codex ? { ...process.env, AUTOPILOT_CODEX_HOME: opt('--codex-home') ?? '' } : process.env }); if (codex) codexCliFault(); } catch { /* recorded as not read */ }
       const claude = host?.cli === 'claude' ? host.cli_version : claudeVersion();
       console.log(spawnLine({ ticket, ...start, claude, host, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
-        finderFallback: opt('--finder-fallback'), escalate: opt('--escalate'), textStep: opt('--text-step'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));
+        finderFallback: opt('--finder-fallback'), routerTrial: opt('--router-trial'), escalate: opt('--escalate'), textStep: opt('--text-step'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));
     },
     ''(args, opt) {
       if (!args.includes('--per-ticket')) return reportDays(args, opt);

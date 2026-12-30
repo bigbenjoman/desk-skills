@@ -4,9 +4,9 @@
 // A store is one JSON file written whole through a rename: { v, <section>: { <id>: { sig, ...read } } }.
 // A store that cannot be read is empty, so every log is read as though none had been, and nothing is lost.
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
-import { writeJsonAtomic } from './dir-lock.mjs';
+import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 
 const V = 1;
 export const fingerprintPath = (stateDir) => join(stateDir, 'log-fingerprints.json');
@@ -60,5 +60,41 @@ export function logMemo(path, section, { saveEveryMs = Infinity } = {}) {
       return read;
     },
     save: () => write(now),
+  };
+}
+
+// logMemo's `get`, `put` and `save` over a file of its own, one read a line ({ id, sig, read }), each added
+// as it is made: a run stopped at any point loses none but the one it was making. A later line of an id
+// stands for it, a line cut short is no read, and `save()` leaves only what this run read or used.
+export function journalMemo(path) {
+  let text = '';
+  try { text = readFileSync(path, 'utf8'); } catch { /* none kept */ }
+  const was = new Map();
+  for (const line of text.split('\n')) {
+    try { const { id, sig, read } = JSON.parse(line); if (id && read) was.set(id, { sig, read }); } catch { /* blank or cut short */ }
+  }
+  let cut = text !== '' && !text.endsWith('\n');
+  const now = new Map();
+  const lineOf = (id, m) => `${JSON.stringify({ id, ...m })}\n`;
+  return {
+    get(id, sig) {
+      const m = was.get(id);
+      if (m?.sig !== sig) return null;
+      now.set(id, m);
+      return m.read;
+    },
+    put(id, sig, read) {
+      now.set(id, { sig, read });
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        appendFileSync(path, `${cut ? '\n' : ''}${lineOf(id, { sig, read })}`);
+        cut = false;
+      } catch { /* read again next time */ }
+      return read;
+    },
+    save() {
+      if (!was.size && !now.size) return;
+      try { writeTextAtomic(path, [...now].map(([id, m]) => lineOf(id, m)).join('')); } catch { /* the lines added stand */ }
+    },
   };
 }

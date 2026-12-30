@@ -34,6 +34,7 @@ import { parsedFile } from './parse-cache.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { OWNERS, columns, isRealDay, localDay, splitRow, unquote, vendorKind } from './machine.mjs';
 import { ENDPOINTS, OPENCODE_GO, endpointRow, isEndpointKind, servesModel } from './endpoint-subscriptions.mjs';
+import { tokenCount } from './model-windows.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 
 export const TOOLS = Object.freeze(['claude', 'codex']);
@@ -1489,7 +1490,8 @@ export function setOwner(subs, s, owner) {
 
 // OpenCode's model list (GET <GO_MODELS_URL>, public: {"object": "list", "data": [{"id", "type", …}]}):
 // its chat models, `model` as desk names each, opencode-go/<id>, `name` as OpenCode shows it, null where it gives
-// none, and the efforts it takes. Throws on any other shape.   -> [{ model, id, name, efforts }]
+// none, the efforts it takes, and `context`, its window in tokens (`limit.context`), null where it gives none.
+// Throws on any other shape.   -> [{ model, id, name, efforts, context }]
 const GO_MODELS_URL = 'https://opencode.ai/inference/go/v1/models';
 function goModels(body) {
   const data = body?.data;
@@ -1497,7 +1499,7 @@ function goModels(body) {
   const text = (v) => typeof v === 'string' && !!v;
   return data.filter((m) => m.type === undefined || m.type === 'chat').map((m) => {
     const efforts = m.capabilities?.reasoning?.effort;
-    return { model: `${GO}/${m.id}`, id: m.id, name: text(m.name) ? m.name : null, efforts: Array.isArray(efforts) ? efforts.filter(text) : [] };
+    return { model: `${GO}/${m.id}`, id: m.id, name: text(m.name) ? m.name : null, efforts: Array.isArray(efforts) ? efforts.filter(text) : [], context: tokenCount(m.limit?.context) };
   });
 }
 // OpenCode's model list as it answers now, or as the file DESK_OPENCODE_MODELS_URL names holds it (a test's).

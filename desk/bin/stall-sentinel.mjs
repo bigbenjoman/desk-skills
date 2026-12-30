@@ -72,7 +72,7 @@ export const rowOf = (reason) => {
 };
 
 // Each held ticket's reason: held_by's, but `test-lock` for one the test-lock queue held.
-const reasonsOf = (line) => {
+export const reasonsOf = (line) => {
   const lock = new Set(Array.isArray(line?.test_lock) ? line.test_lock : []);
   return Object.entries(line?.held_by ?? {}).map(([key, reason]) => [key, reason === 'slots' && lock.has(key) ? 'test-lock' : reason]);
 };

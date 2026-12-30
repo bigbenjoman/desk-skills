@@ -385,7 +385,7 @@ check "DS-1861 AC1 a pass records who opened the epic PR and its reviews" \
   '[ "$(jq -c "[.promotion.review | .pr, .author, .approvals, .answers[0].by, .answers[0].state]" "$DESK_QUEUE")" = "[300,\"tester\",[],\"mousedown\",\"OUTDATED\"]" ]'
 check "DS-1861 AC1 its line under the merge driver's hold says whose approval it needs" '[[ "$out" == *"EPIC PR: #300 is out of draft, but the merge driver holds it: merge hold: $OWNHOLD. $ASKS"* ]]'
 node "$B/queue.mjs" set-batch promotion.merge_blocked=null >/dev/null; node "$B/queue.mjs" set T-1 "promotion_hold=$OWNHOLD" >/dev/null; ownpass
-check "DS-1861 AC1 so does its line under the hold a child carried in" '[[ "$out" == *"promotion PR #300: only a person merges it, after the §4 Merge holds its children carry — T-1 (#801): $OWNHOLD. $ASKS"* ]]'
+check "DS-1861 AC1 so does its line under the hold a child carried in" '[[ "$out" == *"promotion PR #300: only a person merges it, after the §4 Merge holds its children carry — T-1 (#801): $OWNHOLD; merge it pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 300 --merge --repo "*"<sha>). $ASKS"* ]]'
 rm -rf "$HOME/.config/desk/repos/acme__widgets"
 
 # A gate passed at the base's head covers T-1, so no gate starts. promo <isDraft> <tests' conclusion>.

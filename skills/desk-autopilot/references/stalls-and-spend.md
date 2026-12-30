@@ -36,6 +36,10 @@ finish its stage. It waits like any spawn while the
 batch budget is spent, and the report says so. A second stop in that session parks it, naming the
 budget and whether its worktree holds uncommitted work.
 
+An approved lane C ticket's worker (`intake.mjs admit --approved-lane-c`) has a budget of its own, $40
+a session, in place of the per-worker one. On Codex, which has no cap of its own, `codex-worker.mjs`
+prices the run as it goes and ends it there, parked with its changes left in the worktree.
+
 **Every park, hold and stall is timed by its cause** (`stuck-time.mjs`). Each pass records in the
 repo's `stuck-intervals.jsonl`, and in the ticket ledger where that lever is on, when a ticket was
 parked (its park kind and failure class) or kept waiting by a hold (usage, by which: the login's own
@@ -286,9 +290,9 @@ refused, with why on the ticket's assign event and on the Levers page, until eac
   `rereview-seats`).
 
 Each review round then checks again (`desk-env light-seats`): a reviewer moves only while its
-instructions, its effort and the round's refuter are the ones it was replayed with. The replay's refuter
-is Claude, so a round whose findings Codex refutes moves neither reviewer. One round in five runs each on
-both models. A P0 or P1 only the Opus run confirms blocks the PR as any finding does, the pass reverts
+instructions, its effort and the round's refuter are the ones it was replayed with. A replay that Claude
+refuted moves no reviewer in a round Codex refutes: replay with `--refuter-model codex` for those. One
+round in five runs each on both models. A P0 or P1 only the Opus run confirms blocks the PR as any finding does, the pass reverts
 the lever, and every later round, of tickets already on it too, runs on the usual models until Ben
 approves again.
 
@@ -353,7 +357,7 @@ init confirmed one.
 Each recorded route also carries its plan's `allowance_price` (`desk/bin/allowance-price.mjs`): the share
 of the API price its allowance is worth, 0 while it would otherwise expire unused and 1 from its reserve
 line, with the window that sets it, or null with the reason where no recent reading gives one. An
-endpoint plan's is always null. The optional `allowance` block in `model-router.json`'s `router` sets the
+endpoint plan's is read from the daily quota snapshot, so it is null once that is too old. The optional `allowance` block in `model-router.json`'s `router` sets the
 reserve lines, the band and the oldest usable reading. No start or usage hold reads it, and of the
 recommendations only the economic one below does.
 Each observed start, and each ticket of a pass with a build ahead of it, also has an `economic` pick
@@ -413,7 +417,7 @@ usage figure, refusal and attempt goes to the trial's own `paid/ledger.jsonl`, a
 keeps its reservation. The worker and scorer run only inside containment adapters that pass
 denied-operation probes. None of desk's own adapters passes them yet, so on this computer a paid run
 is refused as `containment_unverified`.
-`desk/bin/model-router-pilot.mjs` is the gate of a live pilot, and is off: desk has nothing that starts one.
+`desk/bin/model-router-pilot.mjs` is the gate of a live pilot, and is off until a person signs an approval of one.
 A pilot is one frozen plan (one repo, one activity, one route, its matched tickets and commits, a spend limit
 and its thresholds) and an approval of it signed by a person whose public key is on this computer; the
 formats are at the top of the file. `simulate <TICKET> --activity <activity>` prints the one route that
@@ -421,15 +425,50 @@ fits, with why each other one does not, or a typed refusal, and writes nothing. 
 the pilot owns. An expired or revoked approval, a ticket that left its commit, or an attempt on another
 model or over its limit stops every new start until a person signs a new approval. Too many failures end the
 plan: only a new plan, approved in its turn, starts again. An attempt already running on the approved
-model finishes, an unknown cost keeps its whole reservation, and all of its work stays held. A ticket with
-`pilot` set in the queue is parked by the pass with the gate's answer, never started on another route.
+model finishes, an unknown cost keeps its whole reservation, and all of its work stays held.
+The pass starts a pilot of review repairs alone: a plan with `"activity": "repairs"`, on a Claude or Codex route that the
+router policy's `activities.repairs` names, approved with the adapter `desk-worker`. That name contains nothing.
+Signing it accepts that an attempt runs with desk's ordinary worker permissions, since a repair pushes to its pull
+request. A named repair then starts on the plan's model and effort, given nine tenths of the plan's per-attempt
+limit, and its matched control on the configured model, at the effort of the plan's `control_route`. With no
+approval in force, a stop, or the limit reached, both start as usual, and the pass's line says why. An attempt's session is never resumed: one cut short ends there,
+and its repair starts again. Its pull request goes through the same reviews, checks and merge gate as any other.
+An approval names the desk commit it was signed for, so installing another release holds new attempts until a
+person signs again. Routing shows the pairs finished, the pairs needed and what attempts have cost.
+A plan that names a Codex route is refused (`claude_report_missing`) until a trial with Claude on both sides has a
+finished report, whatever its verdict. The pass keeps each finished trial's report in the pilot's folder, as
+`reports/<plan digest>.json`. A Codex attempt needs config §3 `codex-review` at `yes`, a Codex subscription that codes with
+the plan's model, and the route at `medium` effort, the one a Codex worker runs at. It runs as a review fix-up: Codex
+edits the worktree, and the pass checks, commits and pushes its patch. One whose session log names another model, or none
+a minute after it starts, is stopped, and no new attempt starts until a person signs again. Its controls stay on Claude.
 `report [--json]` sets the pilot beside its matched controls and changes nothing: accepted heads per worker
 hour and per pound with every run and retry counted, rework, escaped defects, p95 lead time, utilisation and how
-much of the evidence is there. Costs and times come from each ticket's worker logs. How each ticket went comes
-from `outcomes.jsonl` in the pilot's folder, which nothing in desk writes yet. A safety stop (a revoked
+much of the evidence is there. Costs and times come from each ticket's worker logs, from its trial start on. How
+each ticket went is recorded by the pass as it merges or closes, escaped defects from the outside reviewer's
+findings where the repo has one. A line a person writes in `outcomes.jsonl`, in the pilot's folder, stands in place
+of the pass's, which is how escapes are given where nothing records them. A safety stop (a revoked
 approval included), a pilot ticket that failed its gate, a missed threshold, too small a sample, a reservation
 not settled or anything not known makes the verdict `blocked`, with the way back from each. Its best verdict
 is `ready_for_decision`: widening a pilot is a person's decision.
+
+**Live routing lets the router choose the model of one repo's review repairs**, and is off until the person turns
+it on. They run `levers route <repo> repairs --cap-usd <n>` themselves, in a terminal in that repo's checkout. It
+is refused, saying why, unless the pilot report's verdict is `ready_for_decision`, and to any worker or Claude
+session. The approval is `model-router-live/approval.json`, beside the pilot's folder: one repo and one kind of
+work at a time. It approves only the two routes the pilot measured, the one that passed first. No lever turns it on.
+A Codex route is passed over unless the report kept for that plan is of a trial of it and passes.
+While it is on, a review repair starts on the first approved route that passes the router's checks and its own
+preflight, and waits where none does (`its route is held: live routing …`). Two repairs are outside it: one
+whose files may be sensitive starts as before, unless the router's settings let an approved route take it, and
+one sent to its pull request's running cloud session starts no session at all, which the pass says.
+A session that names another model is stopped, and that route is not chosen again under the approval. Every start
+is one `start` line in `model-router-live/paid/ledger.jsonl`; a start it chose is no evidence for a lever. A session
+cut short is not resumed: its repair starts again.
+It turns itself off, and says so in the pass's report, once the plan's abort count of failed starts or of unknown
+costs is reached, `<n>` dollars are spent (each preflight's cost included, whether or not its session started), or
+the pilot it rests on is stopped for safety. `levers route <repo> off`
+does the same by hand. From the next pass new repairs start on the configured model, and running workers finish.
+`levers route <repo> status` says how it stands.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is
@@ -620,7 +659,9 @@ Costs view (and `--json costs`) lists each queued cloud ticket the same way, wit
 A ticket's per-ticket row (`phase0-report.mjs --per-ticket`) says where it ran (`location`) and holds
 its tokens by kind (fresh input, output, cache reads, cache writes) with the model that ran most of
 them; a cloud ticket's are null with the reason beside them, never 0, and the pass records the same
-on each cloud session it ends. `desk-q cloud-vs-local [--days <n>]` compares the two per repo over
+on each cloud session it ends. Where the remote refused a session's usage push, that reason names the
+refusal, in the usage ledger too: the session posts it on its PR as a `desk:usage-refused` comment.
+`desk-q cloud-vs-local [--days <n>]` compares the two per repo over
 the tickets admitted in the window (7 days) that a session or worker ran for: tickets merged, tokens
 per merged ticket, median hours from admission to merge, fix tries per ticket and park rate. A cloud
 ticket leaves no worker log, so without the ticket ledger its park rate counts only the tickets

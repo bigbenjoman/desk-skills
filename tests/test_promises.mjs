@@ -344,6 +344,26 @@ t('DS-1666 AC1 the record check finds a passing main push run behind newer faile
 const noRecord = check([flow('ci-record')], { ...ctx, gh: runsGh(mainRuns.slice(0, 40)) })[0];
 t('DS-1666 AC1 with no passing main push run, the check is never and names the repo it searched',
   [noRecord.state, noRecord.why], ['never', 'no workflow evidence: a success push run of tests.yml on main in o/home']);
+// A GitHub whose --status read answers with `filtered` and whose unfiltered read answers with `recent`.
+const twoReads = (filtered, recent) => {
+  const asked = [];
+  const r = check([flow('ci-record')], { ...ctx, gh: (args) => { asked.push(args); return args.includes('--status') ? filtered : recent; } })[0];
+  return { r, asked, finding: findingsFor([r], FLOWS)[0] };
+};
+const ranOk = (iso) => ({ createdAt: iso, conclusion: 'success' }), ranRed = (iso) => ({ createdAt: iso, conclusion: 'failure' });
+const stale = twoReads([ranOk('2026-12-05T17:11:16Z')], [ranRed('2026-12-09T11:00:00Z'), ranOk('2026-12-09T10:37:00Z')]);
+t('DS-2125 AC1 AC3 an out-of-date --status read is no stopped flow where the newest runs hold a success',
+  [stale.r.state, stale.r.why, stale.r.last, stale.finding], ['ok', null, '2026-12-09T10:37:00.000Z', undefined]);
+t('DS-2125 AC1 the second read is of the same runs, without the filter', stale.asked[1].join(' '), 'run list --repo o/home --workflow tests.yml --branch main --event push --limit 100 --json createdAt,conclusion');
+t('DS-2125 the report says what each read found', reportLines([stale.r])[1].includes('read: 2026-12-05T17:11:16.000Z; by the read of the newest 100 runs without it: 2026-12-09T10:37:00.000Z'), true);
+const stopped = twoReads([ranOk('2026-12-05T17:11:16Z')], [ranRed('2026-12-09T11:00:00Z'), ranOk('2026-12-06T10:00:00Z')]);
+t('DS-2125 AC2 with no success inside the window by either read, the flow is late from the newer one and the finding names both',
+  [stopped.r.state, stopped.r.last, stopped.finding.evidence.at(-1)],
+  ['late', '2026-12-06T10:00:00.000Z', 'newest success run by the --status success read: 2026-12-05T17:11:16.000Z; by the read of the newest 100 runs without it: 2026-12-06T10:00:00.000Z']);
+t('DS-2125 AC2 and with none by either, it is never and the finding says so', [twoReads([], []).r.state, twoReads([], []).finding.evidence.at(-1)],
+  ['never', 'newest success run by the --status success read: none; by the read of the newest 100 runs without it: none']);
+t('DS-2125 a second read GitHub does not answer is unread, not broken', twoReads([], null).r.state, 'unread');
+t('DS-2125 a success inside the window is read once', twoReads([ranOk('2026-12-09T10:37:00Z')], null).asked.length, 1);
 
 // The loop re-arm and the install reload over scratch evidence.
 const L = join(dirs.state, 'loop-tick.json');
@@ -543,6 +563,37 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t(`AC3 ${id}: an ask raised while its PR was open clears once it merges`, [raised.length, cleared, Object.keys(readWatch(W).open)], [1, [1], []]);
 }
 
+// A check build is owed only while its PR is open at the head it was started at.
+{
+  const O = join(S, 'check-build');
+  mkdirSync(O, { recursive: true });
+  const bflows = [{ ...flow('check-build'), when: undefined }];
+  const OLD = `abc123456${'0'.repeat(31)}`, NEW = `def654321${'0'.repeat(31)}`;
+  const header = (iso) => `== ${iso} pass: exit 0\n`;
+  // As startCheckBuild (pass/undraft-run.mjs) writes it, `why` as buildCall (undraft.mjs) words it.
+  const start = (pr, head, says = `undraft: PR #${pr} (DS-1) stays draft`) => `${says}: "build" red at ${head.slice(0, 9)}, which §4 Check builds clears: \`make x\` runs at the head, then the check is re-run (started from the pass's clean checkout of origin/main at 999999999, /x, with DESK_CHECK_TREE /y; pid 42)\n`;
+  const log = (s) => writeFileSync(join(O, 'supervisor.log'), s);
+  const asked = [];
+  const on = (prs) => check(bflows, { ...ctx, dirs: { ...dirs, state: O }, gh: (args) => { asked.push(args.join(' ')); return prs[args[2]] ?? null; } })[0];
+  const open = (headRefOid) => ({ state: 'OPEN', headRefOid });
+  const settled = ['n/a', 'each PR it was called for merged, closed or moved to another head since'];
+
+  log(`${header('2026-12-07T07:00:00Z')}${start(12, OLD)}`);
+  t('DS-2100 AC1 a check build whose PR merged or closed is not reported', [{ state: 'MERGED', headRefOid: OLD }, { state: 'CLOSED', headRefOid: OLD }].map((p) => on({ 12: p })).map((r) => [r.state, r.why]), [settled, settled]);
+  t('DS-2100 AC2 nor is one whose PR moved to another head', [on({ 12: open(NEW) })].map((r) => [r.state, r.why])[0], settled);
+  t('DS-2100 the PR is read with its head', asked[0], 'pr view 12 --repo o/r --json state,headRefOid');
+  const stopped = on({ 12: open(OLD) });
+  t('DS-2100 AC3 one whose PR is open at the same head past the window is reported, naming the PR', [stopped.state, stopped.why.startsWith('called for 2d ago for PR #12 ('), stopped.calls], ['never', true, [{ pr: 12, at: '2026-12-07T07:00:00.000Z' }]]);
+  t('DS-2100 AC3 its needs-you item names the PR', watchPlan([stopped], bflows, { open: {} }, '2026-12-09T12:00:00Z').raise[0].text.includes('called for 2d ago for PR #12 ('), true);
+  t('DS-2100 GitHub not answering is unread', on({}).state, 'unread');
+
+  log(`${header('2026-12-07T07:00:00Z')}${start(12, OLD)}${header('2026-12-07T09:00:00Z')}${start(12, NEW)}`);
+  t('DS-2100 AC2 the build at the new head is the one owed, timed by its own start', on({ 12: open(NEW) }).calls, [{ pr: 12, at: '2026-12-07T09:00:00.000Z' }]);
+
+  log(`${header('2026-12-07T07:00:00Z')}${start(13, OLD, 'fix tries: PR #13 (DS-2) is out of draft')}`);
+  t('DS-2100 a ready PR\'s build is read the same way', [open(OLD), open(NEW)].map((p) => on({ 13: p }).state), ['never', 'n/a']);
+}
+
 // A check build the pass logged as failed, or as built with its re-run refused, is not owed. Its
 // lines are worded by buildCall (undraft.mjs), and a ready PR's by builtStuck and syncFix (fix-tries.mjs).
 {
@@ -569,7 +620,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     return check(bflows, { ...ctx, now, dirs: { ...dirs, state: O }, gh })[0];
   };
   const settledBy = (line) => { const r = on(`${began}${start(12)}${later}${line}`); return [r.state, r.why]; };
-  const settled = ['n/a', 'each build it was called for failed, stopped or had its checks\' re-run refused, or its PR merged or closed'];
+  const settled = ['n/a', 'each build it was called for failed, stopped or had its checks\' re-run refused, or its PR merged, closed or moved to another head'];
 
   t('DS-2106 a build with no later line is owed', on(`${began}${start(12)}`).state, 'never');
   t('DS-2106 AC1 a build logged as failed or stopped is not owed: a draft\'s, one behind its base, one sent to a sync try, one whose sync try was not requeued, a ready PR\'s, one beside another stuck check',
@@ -596,6 +647,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-2106 nor is the flow reported stopped on a PR GitHub did not answer for alone', [silent.state, silent.why], ['unread', `GitHub did not answer for PR #13 in ${ctx.ghRepo}`]);
   t('DS-2106 a build started again after the failure is owed, timed by its own start',
     on(`${began}${start(12)}${draft(12, call(12, FAILED))}${later}${start(12)}`).calls, [{ pr: 12, at: '2026-12-07T09:00:00.000Z' }]);
+  const moved = on(`${began}${start(12)}${start(13)}${later}${draft(12, call(12, FAILED))}`, ctx.now, () => ({ state: 'OPEN', headRefOid: `def654321${'0'.repeat(31)}` }));
+  t('DS-2100 AC2 one build failed and another PR moved to a new head: neither is owed', [moved.state, moved.why], settled);
 }
 
 // DS-1753: merge-on-green is owed only for an undrafted PR that is still open and green. One merged or

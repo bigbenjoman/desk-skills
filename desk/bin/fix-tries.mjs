@@ -1129,8 +1129,11 @@ export const conflictTriesMade = (done, now) => {
 // The conflict tries of `done` with a base read still missing, which the pass fills from the try's own
 // head and the time it was made: [{ i (its index in done), head, at }].
 export const conflictReadsMissing = (done) => (done ?? []).flatMap((x, i) => (x?.kind === 'conflict' && !readsBase(x) && x.head && x.at ? [{ i, head: x.head, at: x.at }] : []));
+// A ticket's `conflict_now` (pass/fix-tries.mjs decideConflictNow) where it was read at PR status ps's own
+// head, else null: a new head may have repaired a file it names.
+export const conflictNowAt = (c, ps) => (c?.pr === ps?.pr && (c?.head ?? null) === (ps?.head ?? null) ? c ?? null : null);
 const repairsCapped = (done) => conflictTries(done).length >= CONFLICT_REPAIRS_MAX;
-// Exported for desk-q audit, which picks spent PRs by the pass's own test.
+// Exported for desk-q's rows and its audit (desk-q-conflict.mjs conflictShown), which pick spent PRs by the pass's own test.
 export const conflictSpent = (done, head, now) => repairsCapped(done) || conflictTriesMade(done, now) >= FIX_TRIES_MAX || conflictTries(done).some((x) => x.head === head);
 const nextConflictTry = (done, pr, head, fix, now) => ({ call: 'requeue', fix: { try: conflictTriesMade(done, now) + 1, of: FIX_TRIES_MAX, pr, head, ...fix } });
 // A try a worker finished, not one the pass ended before any worker ran it (pass.mjs fixTryStale,
@@ -1141,7 +1144,7 @@ export const lastTrySaid = (t, kind = 'conflict') => (t?.fix?.kind === kind && w
 const lastSaid = (t, kind = 'conflict') => (lastTrySaid(t, kind) ? `; the last try said: ${lastTrySaid(t, kind)}` : '');
 // At the overall limit the reason always names the files (`capFiles`), which the person resolves by hand.
 // A merged-tree failure (`check`) names the check and its last line instead.
-const stillInConflict = (t, done, base, files, now, capFiles = files, check = null) => {
+export const stillInConflict = (t, done, base, files, now, capFiles = files, check = null) => {
   const capped = repairsCapped(done), named = capped ? capFiles : files;
   const after = capped ? `${CONFLICT_REPAIRS_MAX} repairs, the most one PR gets` : tries(conflictTriesMade(done, now));
   if (check) return `merged into ${base}, still failing §4 Merged-tree check \`${check.command}\` after ${after}: ${lastLine(check.output)}${lastSaid(t)}`;
@@ -2929,6 +2932,17 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
 // so it goes to a head that has a verdict already, which no other review try does (reviewOnlyRefusal).
 export const freshReviewFix = ({ pr, head, ready, why }) => ({ try: 1, of: 1, pr, head, kind: 'rereview', fresh: true, what: `review its head: ${why}`, ...(ready ? { ready: true } : {}) });
 
+// The try for a head whose clean review ran with no Codex seat (undraft.mjs verdictAtHead `seat`): the head is
+// reviewed again, `fresh` as it has a verdict, REVIEW_TRIES_PER_HEAD times at most and then it is the person's.
+// `wait`: why a review now would end the same way (codex-login.mjs seatWait), which spends no try.
+export function seatTry(t, { pr, head, why, ready = false, wait = null }) {
+  if (!head) return null;
+  if (wait) return { call: 'wait', why: `${why}: ${wait}` };
+  const made = reviewTriesAt(t.fix_tries, head).filter((x) => x.seat).length;
+  if (made >= REVIEW_TRIES_PER_HEAD) return { call: 'stuck', act: 'review', why: `${why}, still after ${reviewTries(made)} for it at that head${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
+  return { call: 'requeue', fix: { ...freshReviewFix({ pr, head, ready, why }), try: made + 1, of: REVIEW_TRIES_PER_HEAD, seat: true } };
+}
+
 // A review round with nothing new to act on (config §3b review-round-change): the PR's last try is a
 // finished review try at this head, and its head, reviews and check states are as the first read of the
 // PR after that try ended found them (fix.seen). A head moved, a review posted or a check that changed
@@ -3317,13 +3331,15 @@ function carriedAnswered(r, ctx) {
 // The try a ready PR's head needs where the merge driver would hold it for want of a clean verdict,
 // on what ctx.atHead() reads (verdictTry): a review worker, out of draft and `held`, for none or a stale
 // one, and the person for a review at the head that no fix worker took. null where the head's verdict is
-// clean or nothing waits on one. ctx: { atHead, base, baseMerge, mergeOnly() (reviewTry's mergeOnly, read only for a try) }.
+// clean or nothing waits on one. One clean but for its Codex seat gets seatTry's try. ctx: { atHead, base,
+// baseMerge, mergeOnly() (reviewTry's mergeOnly, read only for a try), seatWait() (seatTry's `wait`) }.
 export function driverReviewTry(t, s, ctx) {
   // A §4 State check of kind external passed at the head: that reviewer's review is the head's review,
   // and the merge driver takes it as one (merge-driver.sh), so no desk review is owed there.
   if (externalPassed(s.checks, ctx.stateChecks)) return null;
   const at = ctx.atHead?.();
   if (!at || at.clean) return null;
+  if (at.seat) return seatTry(t, { pr: s.pr, head: s.head, why: at.why, ready: true, wait: ctx.seatWait?.() ?? null });
   if (at.settle || at.person) return { call: 'stuck', act: 'settle', why: at.why };
   const c = reviewTry(t, { pr: s.pr, head: s.head, why: at.why, base: ctx.base, baseMerge: ctx.baseMerge, targeted: at.targeted, mergeOnly: !!ctx.mergeOnly?.() });
   // A head a ready review fix or diagnosis try pushed CI-first (ciReviewOwed) is reviewed whether or not a
@@ -3856,11 +3872,11 @@ export function fixBrief(t, review = null, { sharedCause = false } = {}) {
         : f.ready
         ? `Your PR #${f.pr} is open and out of draft on this branch, and the merge driver will not rerun the check that reads its review at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`
         : `Your PR #${f.pr} is a draft on this branch, and the pass reads no review verdict at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`,
-      `${ownReview(review) ? cap(reviewStep(review, 'that head')) : 'Review that head with desk-review and post the review on the PR (desk-review Phase 7)'}, so its verdict marker is on the head. Change no code in this try: ${f.fresh ? 'with its review tries spent, what the review still finds goes to the person' : 'a P0, a P1, a listed P2 or a gap the review finds goes to a fix worker at the next pass'}.`, '',
+      `${ownReview(review) ? cap(reviewStep(review, 'that head')) : 'Review that head with desk-review and post the review on the PR (desk-review Phase 7)'}, so its verdict marker is on the head. Change no code in this try: ${f.fresh && !f.seat ? 'with its review tries spent, what the review still finds goes to the person' : 'a P0, a P1, a listed P2 or a gap the review finds goes to a fix worker at the next pass'}.`, '',
       ...targetedBrief(ownReview(review) ? null : f.targeted),
       ...adoptedFirstBrief(f, ownReview(review)),
       ...savedChecksBrief(f.target, ownReview(review)),
-      `This is review try ${f.try} of ${f.of} at this head, and not one of the fix tries. ${f.try < f.of ? 'A PR with no verdict readable at its head after it gets one more review try there.' : 'A PR with no verdict readable at its head after it goes to the person, with what you said in your AUTOPILOT_DONE line: if the review could not be posted, say why there.'}`, ''].join('\n');
+      `This is review try ${f.try} of ${f.of} at this head, and not one of the fix tries. A PR ${f.seat ? 'Codex has not read' : 'with no verdict readable'} at its head after it ${f.try < f.of ? 'gets one more review try there.' : 'goes to the person, with what you said in your AUTOPILOT_DONE line: if the review could not be posted, say why there.'}`, ''].join('\n');
   }
   const lines = [f.person ? `## Fix try the person sent: PR #${f.pr}` : syncInPlace(f) ? `## Fix try (a sync try): PR #${f.pr}` : f.extra ? `## Extra fix try, for what the failing log names: PR #${f.pr}` : `## Fix try ${f.try} of ${f.of}: PR #${f.pr}`, ''];
   if (f.kind === 'conflict' && f.check) {

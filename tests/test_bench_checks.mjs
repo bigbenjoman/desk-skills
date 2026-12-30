@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { helpersIn, changedAt, suiteLabel, findChecks, suiteSections, suiteCounts, tallyChecks } from '../desk/bin/bench-checks.mjs';
-import { addedChecks } from '../desk/bin/bench-build.mjs';
+import { testChanges } from '../desk/bin/bench-build.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -45,7 +45,7 @@ const hidden = join(dir, 'hidden');
 for (const [f, body] of [['tests/test_w.mjs', JS_MERGE], ['tests/test_s.sh', git('show', `${merge}:tests/test_s.sh`)]]) {
   mkdirSync(dirname(join(hidden, f)), { recursive: true }); writeFileSync(join(hidden, f), body);
 }
-const found = addedChecks(repo, base, merge, ['tests/test_s.sh', 'tests/test_w.mjs'], hidden);
+const found = findChecks(testChanges(repo, base, merge, ['tests/test_s.sh', 'tests/test_w.mjs'], hidden));
 const names = found.checks.map((c) => `${c.suite}/${c.name}`).sort();
 t('AC1 the task records the checks the PR added or changed', JSON.stringify(names), JSON.stringify(['test_s.sh/AC1 the … is there', 'test_s.sh/continued in bash', 'widgets/added one', 'widgets/added … two', 'widgets/changed', 'widgets/changed below']));
 t('AC1 a check the PR left alone is not one', names.some((n) => /\/kept/.test(n)), false);

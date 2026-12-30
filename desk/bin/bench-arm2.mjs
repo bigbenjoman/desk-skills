@@ -37,7 +37,7 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { armEnv, armOrder, both, deskEnv, loadBenchTasks, makeCheckout, parseArgs as benchArgs, printBench, readRepo, runClaude, spendGuard, writeSettings } from './bench.mjs';
+import { armEnv, armOrder, both, deskEnv, loadBenchTasks, makeCheckout, parseArgs as benchArgs, printBench, readRepo, runClaude, spendGuard, withPrompt, writeSettings } from './bench.mjs';
 import { noMerge } from './bench-arm1.mjs';
 import { runCodex } from './bench-arm3.mjs';
 import { haveCommit } from './bench-build.mjs';
@@ -348,7 +348,7 @@ function runSeat(repo, task, seat, rec, parts, opts, dir, secrets, env) {
     const brief = seatBrief({ bar: reviewBar(repo, wt, parts), asks: optional(repo, 'get', 'review-asks').trim(), files, instructions: optional(repo, 'get', 'repo-instructions').trim(), intent: task.prompt, parts });
     writeFileSync(join(wt, BRIEF_FILE), brief);
     writeFileSync(join(dir, 'brief.txt'), brief);
-    const seated = { ...task, prompt: SEAT_PROMPT };
+    const seated = withPrompt(task, SEAT_PROMPT);
     let run, answer;
     if (seat.name === CODEX) {
       run = runCodex(seated, seat, wt, null, opts, dir, { env });

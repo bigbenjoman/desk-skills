@@ -384,8 +384,39 @@ stopshort; q set D-1 session_id=old-D-1b
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1641 AC1 a worker sent back that stops short at the same stage again is parked with the reason, not sent back twice" \
   '[ "$(field D-1 state)" = "\"parked\"" ] && field D-1 park.question | grep -qF "not sent back again, as the worker sent back to Stage 4 stopped short there too" && [ "$(spawned_for D-1 | wc -l | tr -d " ")" = 1 ]'
+# What needs-you lists for this queue, its repo found under a scratch config root.
+listed(){ local r="$T/desk/repos/acme__widgets" s="$HOME/.desk-autopilot/acme__widgets/orchestrators"; mkdir -p "$r" "$s" "$T/cfg/repos/acme__widgets"
+  cp "$DESK_QUEUE" "$r/queue.json"; cp "$DESK_CONFIG" "$T/cfg/repos/acme__widgets/config.md"
+  printf '{"queue":"%s","batch":"h","pid":1,"at":"%s"}\n' "$r/queue.json" "$(ago 0)" > "$s/q.json"
+  env -u DESK_CONFIG -u DESK_QUEUE -u DESK_AUTOPILOT_STATE DESK_CONFIG_ROOT="$T/cfg" node "$B/needs-you.mjs" list 2>&1; }
+check "DS-2118 needs-you lists a ticket parked as stopped short" 'listed | grep -q "D-1.*STOPPED SHORT"'
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
 q set D-1 state=done
+
+# ---- the same DONE with its PR's verdict clean at its head is finished: no session goes back ---
+# D-2 started from its Stage 4 handoff, and its worker printed DONE naming PR #3240, which an earlier
+# session's review found clean at the head its worktree is at, leaving that review's scratch file. D-3 is
+# the same on PR #3241, which conflicts with main; neither ticket has a PR recorded.
+DC=$DESK_CONFIG; config_r; fr_gh
+node -e 'const [f, to] = process.argv.slice(1), fs = require("fs"); fs.writeFileSync(to, fs.readFileSync(f, "utf8").replace("| `pr-ready`", "| `pr-conflict-unreviewed` | Resolve an unreviewed conflict | `yes` | `yes` |\n| `pr-ready`"))' "$T/config-r.md" "$T/config-d.md"
+export DESK_CONFIG="$T/config-d.md"
+for k in 2 3; do
+  handing "D-$k"; hfile "D-$k" 4 "typecheck: pass"; q set "D-$k" handoff_stage=4
+  dh=$(git -C "$T/wt/D-$k" rev-parse HEAD); frx "$((3238 + k))" "$dh" "$dh" "p0=0 p1=0 p2=0"
+  hlog "D-$k" "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_DONE: pr=%s jira=In Progress' "$((3238 + k))")"
+done
+echo '{}' > "$T/wt/D-2/desk-review-results-1111111-a1.json"
+jq -c '.mergeable = "CONFLICTING" | .mergeStateStatus = "DIRTY"' "$T/fr/3241.json" > "$T/fr/3241.new" && mv "$T/fr/3241.new" "$T/fr/3241.json"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-2118 AC1 a DONE at Stage 4 on a PR clean at its head is recorded done at the PR stage, its handoff cleared, and no session starts" \
+  '[ "$(field D-2 state)" = "\"done\"" ] && [ "$(field D-2 stage)" = "\"7/9\"" ] && [ "$(field D-2 handoff)" = null ] && [ "$(field D-2 handoff_stage)" = null ] && [ "$(field D-2 result.pr)" = 3240 ] && ! spawned_for D-2'
+check "DS-2118 AC4 its stop row, class done from AUTOPILOT_DONE, says record-done, not start-stage-4" \
+  'jq -e ".session == \"old-D-2\" and .stop.class == \"done\" and .stop.marker == \"AUTOPILOT_DONE\" and .stop.host_action == \"record-done\"" "$T/state-h/workers/D-2.exit.json" >/dev/null'
+check "DS-2118 AC2 the pass and needs-you raise no stopped-short item for it" '! grep -q "STOPPED SHORT" <<< "$out" && l=$(listed) && [ -n "$l" ] && ! grep -q "STOPPED SHORT" <<< "$l"'
+check "DS-2118 one in conflict with its base goes to a conflict fix try on the PR it named, though the ticket had none recorded" \
+  '[ "$(field D-3 fix.kind)" = "\"conflict\"" ] && [ "$(field D-3 fix.pr)" = 3241 ] && [ "$(field D-3 park)" = null ] && [ "$(field D-3 fix_tries | jq length)" = 1 ]'
+q set D-2 state=done; q set D-3 state=done
+export DESK_CONFIG="$DC"; printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
 
 # ---- #1465: a requeue after the ticket file's Decisions change restarts at Stage 3 ---------------
 # Each ticket has a PR, opened 2026-11-01 with no desk review, and a ticket file. Q-1 and Q-2 handed off

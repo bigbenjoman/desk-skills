@@ -27,7 +27,7 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { armEnv, armOrder, cmdItems, loadBenchTasks, makeCheckout, parseArgs as benchArgs, printBench, readRepo, runClaude, shq, spendGuard } from './bench.mjs';
+import { armEnv, armOrder, cmdItems, loadBenchTasks, makeCheckout, parseArgs as benchArgs, printBench, readRepo, runClaude, shq, spendGuard, withPrompt } from './bench.mjs';
 import { mergedDiff, noMerge } from './bench-arm1.mjs';
 import { testFiles } from './bench-build.mjs';
 import { allInput, loadRun, meanScore, num, parseArgs as reportArgs, readJoined, NOT_SCORED } from './bench-report.mjs';
@@ -155,7 +155,7 @@ function runModel(task, side, prompt, opts, dir, env) {
     mkdirSync(cwd);
     const settings = join(parent, 'settings.json');
     writeFileSync(settings, JSON.stringify({ permissions: { allow: [], deny: NO_TOOLS }, autoMemoryEnabled: false }));
-    return runClaude({ ...task, prompt }, side, cwd, settings, opts, dir, { env });
+    return runClaude(withPrompt(task, prompt), side, cwd, settings, opts, dir, { env });
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
