@@ -10,6 +10,7 @@ import { deployStep, followKind, followWho, followDelayMs, followDueAt, followDu
 import { parseLiveReads } from '../desk/bin/config-schema.mjs';
 import { noteRefused, refusedSince } from '../desk/bin/health.mjs';
 import { forgetParsed } from '../desk/bin/parse-cache.mjs';
+import { gatesHeld } from '../desk/bin/pass/follow-read.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
 import { decideFollowSessions, followSessions, sessionWanted } from '../desk/bin/pass/follow-session.mjs';
 import { checkWait, decideFollowWaits, mergeReleased, waitsOnPass } from '../desk/bin/pass/follow-waits.mjs';
@@ -842,8 +843,19 @@ const FIXTURE = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.met
   t('DS-2027 AC7 one waiting for a release runs once that gate holds, marked where production was not read',
     j([acts([tk({ follow_on: [PROD] })], { held: ['A:merge'] }), acts([tk({ follow_on: [PROD] })], { held: ['A:production'], unlive: ['A'] })].map((a) => a.map((x) => [x.type, x.unlive]))), '[[],[["read",true]]]');
 
+  {
+    const asked = [];
+    const gate = (gates) => (t, x) => { asked.push(x.after ?? 'merge'); return gates[x.after ?? 'merge']; };
+    const sets = (follow_on, gates) => (({ held, unlive }) => [[...held], [...unlive]])(gatesHeld([tk({ follow_on })], gate(gates)));
+    t('DS-2027 AC7 the pass asks for production\'s gate for a live read, and knows when production was not read',
+      j([sets([STEP, PROD], { merge: { held: true }, production: { held: true, note: 'config §4 "Promotion ref" is none' } }), sets([PROD], { production: { held: true, on: 'production' } }), sets([PROD], { production: { held: false } })]),
+      j([[['A:merge', 'A:production'], ['A']], [['A:production'], []], [[], []]]));
+    asked.length = 0;
+    t('DS-2027 and for no other step', j([sets([{ ...PAGE, after: 'production' }], { production: { held: true } }), asked]), '[[[],[]],[]]');
+  }
+
   const AT = '2026-11-20T11:30:00.000Z';
-  const live = (more = {}) => ({ name: 'nightly-log', at: AT, ...more });
+  const live =(more = {}) => ({ name: 'nightly-log', at: AT, ...more });
   const readRun = (more = {}) => ({ id: 'A-2026-11-20-nightly-log', pid: 4242, started: AT, out: '/s/live-reads/A-2026-11-20-nightly-log.out', steps: [{ step: STEP.step }], report: 'live read nightly-log', live_read: live(), ...more });
   t('DS-2027 AC1 once it has ended a checker starts on what it printed', j([acts([tk({ follow_run: readRun() })], { alive: ['A'] }), acts([tk({ follow_run: readRun() })]).map((a) => a.type)]), '[[],["report-ended"]]');
   const prompt = followPrompt({ slug: 's', repo: 'a/b', t: { key: 'A', result: { pr: 7 } }, steps: [STEP], bin: '/b', dirs: ['/s'], ran: readRun() });
