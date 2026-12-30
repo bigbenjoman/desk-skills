@@ -444,7 +444,6 @@ import {
   saveFollowGit,
 } from './follow-git.mjs';
 import {
-  NO_READS,
   readFault,
   readNote,
 } from './follow-reads.mjs';
@@ -459,10 +458,10 @@ import {
   followDueAt,
   followKind,
   followRunning,
-  followWaited,
   followWho,
   needsLive,
   settled,
+  stepWaited,
 } from './follow-steps.mjs';
 import * as FW from './follow-waits.mjs';
 import {
@@ -498,7 +497,7 @@ import {
 import {
   MAX_BYTES,
   NAMED_MAX_BYTES,
-  parseLiveReads,
+  readsRow,
   saveNamedFixtures,
 } from './live-read.mjs';
 import { claudeAccount } from './logins.mjs';
@@ -1755,20 +1754,18 @@ function gateHeld(r, t, s, reads = null) {
 // The gate of step `s` of ticket `t` in queue `q` of repo `slug`, for the pass's follow-step
 // checker (pass/follow-steps.mjs), which runs a step only once needs-you would list it.
 export const followGate = (slug, q, t, s) => gateHeld({ slug, q }, t, s);
-// Repo `slug`'s §4 Live reads row; one that cannot be read has no entry.
-const readsRow = (slug) => { try { return parseLiveReads(repoConfigValues(slug, 'live-reads')); } catch { return NO_READS; } };
 // A ticket's steps split by their gates: `ready` listed now (each with its note, `checked` where it is a
 // checker's to run, and `failed`, the checker's record, where one failed it), `waiting` not yet, and `later`
 // ({ s, due, on }) one its delay (follow-steps.mjs followDelayMs) or condition (follow-waits.mjs) holds back. A step
 // a checker passed is none, nor a runnable one not yet passed or failed while its checker or its report runs
-// (followRunning) or, until it has waited too long for one (followWaited), is still to.
+// (followRunning) or, until it has waited too long for one (stepWaited), is still to.
 function followSplit(r, t, now = Date.now(), reads = null) {
   const ready = [], waiting = [], later = [];
   const labels = personStepLabels(r.slug);
   const out = timeOf(outAt(r.q, t)) ?? now;
   const running = followRunning(t, now);
   const sessions = t.follow_on.some((s) => s.session) && sessionsOn(repoPermission(r.slug, 'autopilot-workers'));
-  const row = t.follow_on.some((s) => s.live_read) ? readsRow(r.slug) : NO_READS;
+  const row = readsRow(r.slug, t.follow_on);
   for (const s of t.follow_on) {
     // An upload step for a PR the ticket has since moved off never falls due (harvest.mjs staleUpload).
     if (staleUpload(s, t.result?.pr)) continue;
@@ -1780,10 +1777,7 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     const kind = followKind(s, labels, { sessions, reads: row });
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
-    // Production's gate can open with no date for it (gateHeld): a read of it not made yet is then the next
-    // pass's to make, while a batch that runs passes is live, and not late from the merge.
-    const undated = kind === 'read' && !c && g.on === 'production' && !Number.isFinite(g.at);
-    const waited = undated ? !r.live : followWaited(t, s, out, now, kind, g.at);
+    const waited = stepWaited(t, s, out, now, kind, g, r.live);
     // A step a checker ran stays its own, whatever the labels read now.
     const checked = found || (!hold && DESKS.includes(kind));
     const runnable = checked && !found;

@@ -22,14 +22,25 @@ import { cutText } from './cut-text.mjs';
 import { join, dirname, resolve, relative, isAbsolute, basename, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { repoStateOf } from './desk-env.mjs';
+import { parseLiveReads } from './config-schema.mjs';
+import {
+  repoConfigValues,
+  repoStateOf,
+} from './desk-env.mjs';
 import { startDetached, detachedRecord, anyRunning, hooklessGit, gitError, dirtyPaths } from './check-build.mjs';
+import { NO_READS } from './follow-reads.mjs';
 import { parkOnlyNames } from './undraft.mjs';
 import { hostFixtureHead } from './host-actions.mjs';
 import { excludeFromGit } from './git-exclude.mjs';
 
 // The row's grammar is the config schema's: the items as { reads: [{ name, command, caps }], errors: [item] }.
-export { parseLiveReads } from './config-schema.mjs';
+export { parseLiveReads };
+// Repo `slug`'s row for a ticket's follow steps, read only where one of `steps` names a live read; one that
+// cannot be read has no entry.
+export const readsRow = (slug, steps) => {
+  if (!steps.some((s) => s.live_read)) return NO_READS;
+  try { return parseLiveReads(repoConfigValues(slug, 'live-reads')); } catch { return NO_READS; }
+};
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // A name stands alone: a dot ends it only where no name character follows, so `gateway` is not named

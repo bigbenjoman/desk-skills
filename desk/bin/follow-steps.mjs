@@ -434,6 +434,13 @@ export const followWaited = (t, s, out, now = Date.now(), kind = 'runnable', ope
   const c = checkOf(t, s);
   return now - Math.max(fellDue(t, s, out, opened), unchecked(c) ? Date.parse(c.at) || 0 : 0) >= waitOf(c, kind === 'session');
 };
+// followWaited for needs-you, from the step's gate `g` ({ on, at }: needs-you.mjs gateHeld) and whether its
+// batch is `live`. Production's gate can open with no date for it: a read of it not made yet is then the next
+// pass's to make, while a batch that runs passes is live, and not late from the merge.
+export const stepWaited = (t, s, out, now, kind, g, live) => {
+  const undated = kind === 'read' && !checkOf(t, s) && g.on === 'production' && !Number.isFinite(g.at);
+  return undated ? !live : followWaited(t, s, out, now, kind, g.at);
+};
 
 // ---- a desk report a step names -------------------------------------------------------------------
 // A report can take longer than a command may run in a checker's session, so desk runs it itself,
