@@ -3,7 +3,7 @@
 import { jiraProjects } from '../design-refs.mjs';
 import { scrub } from '../investigator.mjs';
 import { jiraSearch } from '../jira-search.mjs';
-import { followBug, namingJql, namingTicket } from './follow-fixes.mjs';
+import { decideFollowFixes, followBug, namingJql, namingTicket } from './follow-fixes.mjs';
 import { createBug } from './undraft-run.mjs';
 import { join } from 'node:path';
 
@@ -11,6 +11,14 @@ const SEARCH_MAX = 50;
 
 // Whether this pass may file a Bug for a failed step.
 export const mayFileFixes = (ctx) => ctx.onJira && ctx.E.permission('jira-create') === 'yes';
+
+// The step as runSteps takes it. `out(qx)` is the snapshot's `out` for queue `qx`; `handlers` are the pass's
+// shared ones. The record is written at once, so a pass stopped after filing does not file again.
+export const followFixesStep = (ctx, { out, handlers }) => ({
+  name: 'follow fixes', decide: decideFollowFixes, report: ctx.report,
+  snapshot: () => { const qx = ctx.queue(); return { tickets: qx.tickets, out: out(qx), files: mayFileFixes(ctx), now: Date.now(), dry: ctx.dry }; },
+  handlers: { ...handlers, find: (a) => findFix(ctx, a), file: (a) => fileFix(ctx, a), set: (a) => { handlers.set(a); ctx.flushQueue(); } },
+});
 
 // The open ticket naming step `a.step`'s failing check: { key }, null where none does, or { why } where
 // that could not be read.

@@ -1,5 +1,5 @@
-// The "follow fixes" step of a pass, as a decision: each merged ticket's follow steps a checker found
-// failing (follow-steps.mjs) go to a ticket for a worker instead of the person. A step waits on an open
+// The "follow fixes" step of a pass, as a decision: each merged ticket's follow steps a checker, or a
+// desk session, found failing (follow-steps.mjs) go to a ticket for a worker instead of the person. A step waits on an open
 // ticket that already names its failing check where there is one; the rest of the ticket's failed steps
 // get one Bug between them. Either way the step's record moves from follow_checks to follow_fixes, so it
 // waits as any step waiting on a ticket does (follow-waits.mjs waitCond) and is checked again once that
@@ -122,7 +122,7 @@ export function followBug(t, steps, { repo, base, today }) {
   const summary = `${many ? `${n} checks` : 'Check'} after PR #${pr} merged ${many ? 'fail' : 'fails'}: ${clipText(one(steps[0].step), 120)}`;
   const body = [
     '## Problem',
-    `PR #${pr} (${t.key}) left ${many ? `${n} checks` : 'a check'} to make after it merged. desk's follow-step checker made ${many ? 'them' : 'it'} and found ${many ? 'each one' : 'it'} failing.`,
+    `PR #${pr} (${t.key}) left ${many ? `${n} checks` : 'a check'} to make after it merged. desk made ${many ? 'them' : 'it'} and found ${many ? 'each one' : 'it'} failing.`,
     '',
     '## Where seen',
     `${repo} · merged PR ${url} · seen ${today}`,
@@ -130,11 +130,11 @@ export function followBug(t, steps, { repo, base, today }) {
     '## Steps to reproduce',
     ...checks.flatMap((c, i) => [
       `${i + 1}. Make check ${i + 1}, as ${t.key} left it:`, '', ...block(c.step), '',
-      'The checker found:', '', ...block(c.found), '',
+      'What desk found:', '', ...block(c.found), '',
       `Its evidence: ${/^https?:\/\/\S+$/.test(one(c.evidence)) ? one(c.evidence) : `\`${one(c.evidence).replace(/`/g, "'")}\``}`, '',
     ]),
     `**Expected:** ${many ? 'each check holds' : 'the check holds'}.`,
-    `**Actual:** ${many ? 'each fails' : 'it fails'} as the checker found.`,
+    `**Actual:** ${many ? 'each fails' : 'it fails'} as found above.`,
     '',
     '## Diagnosis',
     'Not diagnosed.',

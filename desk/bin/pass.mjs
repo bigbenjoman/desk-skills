@@ -819,10 +819,8 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
-import { decideFollowFixes } from './pass/follow-fixes.mjs';
 import {
-  fileFix,
-  findFix,
+  followFixesStep,
   mayFileFixes,
 } from './pass/follow-fixes-run.mjs';
 import {
@@ -8667,13 +8665,7 @@ const followActs = runPhase({
   snapshot: () => ({ ...followSnapshot(), alive: new Set(Object.values(queue().tickets).filter((t) => followAlive(t.follow_run)).map((t) => t.key)) }),
   decide: decideFollowSteps, handlers: FOLLOW_HANDLERS, report,
 });
-// Then the steps a checker has failed (pass/follow-fixes.mjs): each waits on a ticket that fixes it. The
-// record is written at once, so a pass stopped after filing does not file again.
-runSteps({
-  name: 'follow fixes', decide: decideFollowFixes, report,
-  snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), files: mayFileFixes(CTX), now: Date.now(), dry: DRY }; },
-  handlers: { ...OUT_HANDLERS, find: (a) => findFix(CTX, a), file: (a) => fileFix(CTX, a), set: (a) => { PHASE_HANDLERS.set(a); flushQueue(); } },
-});
+runSteps(followFixesStep(CTX, { out: followOut, handlers: OUT_HANDLERS })); // each step found failing waits on a ticket that fixes it
 // A checker running, owed and not yet started, or due again for a step it found pending, keeps the
 // batch from idling, so a pass reads it.
 const followPending = followActs.some((a) => a.type === 'start') || followAwaits(followSnapshot());
