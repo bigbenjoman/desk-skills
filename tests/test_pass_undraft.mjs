@@ -29,6 +29,8 @@ const types = (as) => as.map((a) => a.type);
 const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) => a.line);
 const waits = (as) => as.filter((a) => a.type === 'report' && a.list === 'waiting').map((a) => a.line);
 const sets = (as) => as.filter((a) => a.type === 'set').flatMap((a) => a.fields);
+// The undraft record the pass sets, or {} where it sets none.
+const rec = (as) => JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
 // What acts on a draft: undraft it, re-run, cancel or build its checks, start a run, or send a worker.
 const ACTS = new Set(['ready', 'comment', 'rerun-draft', 'cancel', 'build', 'rebuilt', 'evidence', 'apply-fix', 'upload', 'update-branch']);
 const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
@@ -37,7 +39,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 {
   const { actions } = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO))]) });
   t('a clean green draft is undrafted and commented on', j(acts(actions)), '["ready","comment"]');
-  t('and its record reads ready', JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'ready');
+  t('and its record reads ready', rec(actions).call, 'ready');
 }
 
 // DS-1514: a draft red on its checks keeps the gate's code-red checks on its record, by name, which
@@ -45,7 +47,6 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 {
   const rollup = [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }, { name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }];
   const run = (undraft) => drive(decideUndraft, undraftSnap([{ t: ticket('A', undraft ? { undraft } : {}), s: status() }], { fixRowErrors: ['x'] }), { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: rollup }) }).actions;
-  const rec = (as) => JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
   const first = rec(run());
   t('DS-1514 AC1 a checks call keeps its red checks on the record, once each by name', `${first.call} ${j(first.failing)}`, `checks ${j([{ name: 'lint' }])}`);
   const { at: _at, ...kept } = first;
@@ -69,8 +70,8 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
     Object.assign(snap.reads, { runnerWait: () => ({ labels: 'self-hosted, vera', since: AT, offline: true, registered: true, ran: false }), driver: () => ({ reruns: () => spent, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }) });
     return drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: rollup }) }).actions;
   };
-  const as = run(2), rec = JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
-  t('DS-2012 AC5 the draft waits under the runner, asking nobody anything', j([rec.call, rec.offline?.map((o) => [o.name, o.labels, o.status]), acts(as), waits(as)]), j(['wait', [['VERA', 'self-hosted, vera', 'cancelled']], [], []]));
+  const as = run(2), held = rec(as);
+  t('DS-2012 AC5 the draft waits under the runner, asking nobody anything', j([held.call, held.offline?.map((o) => [o.name, o.labels, o.status]), acts(as), waits(as)]), j(['wait', [['VERA', 'self-hosted, vera', 'cancelled']], [], []]));
   t('DS-2012 the tries spent while it was offline are dropped', j(as.filter((a) => a.type === 'forget-tries').map((a) => [a.pr, a.checks])), j([[701, ['VERA']]]));
   t('DS-2012 none spent, or a dry run, drops nothing', [run(0), run(2, true)].some((x) => types(x).includes('forget-tries')), false);
 }
@@ -133,7 +134,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('#1982 AC2 under pr-ready ask, a note already in the body is not said again', `${acts(asked).includes('ready')} ${asked.some((a) => a.type === 'body-note')} ${lines(asked).some((l) => /queued/.test(l))}`, 'false true false');
   const failed = run(snap(), { 'body-note': { ok: false, out: 'HTTP 502' } });
   t('#1982 AC2 a note that could not be written keeps the PR draft, for the next pass to write it', `${acts(failed).includes('ready')} ${lines(failed).some((l) => l === 'undraft: PR #701 (A) stays draft for now: its body could not be given the names of the screenshots queued (HTTP 502); the next pass tries again')}`, 'false true');
-  t('#1982 AC2 and its record waits', JSON.parse(sets(failed).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'wait');
+  t('#1982 AC2 and its record waits', rec(failed).call, 'wait');
   const denied = run(snap(), { 'body-note': { ok: false, denied: true, out: 'config §3 pr-edit is "no"' } });
   t('#1982 AC2 a note §3 pr-edit refuses holds no draft, as no pass could write it', `${acts(denied).includes('ready')} ${lines(denied).some((l) => l.endsWith('its body could not be given the names of the screenshots queued (config §3 pr-edit is "no")'))}`, 'true true');
 }
@@ -312,14 +313,14 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const { actions } = drive(decideUndraft, undraftSnap([{ t: held, s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO))]) });
   t('AC3 a draft a person put back gets no act', j(acts(actions)), '[]');
   // DS-1490: its events are read even so, for a reason posted with the redraft; with none, the record's hold stands.
-  t('AC3 its events are read for a reason posted with the redraft, and with none the record\'s hold stands', types(actions).includes('events') && JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call === 'held', true);
+  t('AC3 its events are read for a reason posted with the redraft, and with none the record\'s hold stands', types(actions).includes('events') && rec(actions).call === 'held', true);
   t('AC3 and a HELD line', /^A: HELD — PR #701 stays draft: it was put back to draft after the pass undrafted it\. Undraft #701 to release it/.test(waits(actions)[0] ?? ''), true);
   const byEvent = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), {
     'pr-view': view([review(marker(ALL_ZERO.replace('p1=0', 'p1=1')))]),
     events: { hold: { why: 'it was put back to draft by sam at 2026-11-18', action: 'undraft #701 to release it' } },
   }).actions;
   t('AC3 one its events say was put back gets no fix try either', j(acts(byEvent)), '[]');
-  t('AC3 and is recorded held', JSON.parse(sets(byEvent).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'held');
+  t('AC3 and is recorded held', rec(byEvent).call, 'held');
 }
 
 // DS-2019: a draft the person put back and holds until another PR merges (draft-hold.mjs).
@@ -333,7 +334,6 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
     return drive(decideUndraft, s, { 'pr-view': view([review(marker(ALL_ZERO))], { ...v, ...(comments ? { comments } : {}) }), 'first-pr': first,
       events: () => ({ hold: personHold(tk, 701, redrafts), redrafts, marked: '2026-01-01T00:00:00Z' }) }).actions;
   };
-  const recOf = (as) => JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
   const seenOf = (as) => JSON.parse(sets(as).find((f) => f.startsWith('draft_hold.seen='))?.slice(16) ?? 'null');
 
   const open = run(back(), { state: 'OPEN' });
@@ -351,7 +351,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const later = run(back(freed, { undraft: { call: 'wait', why: 'checks still running (tests)', pr: 701 } }), { state: 'MERGED' });
   t('DS-2019 AC2 released while its checks ran, a later pass undrafts it and does not hold it on the same redraft', `${acts(later).includes('ready')} ${types(later).includes('first-pr')}`, 'true false');
   const again = run(back(freed, { undraft: { call: 'wait', why: 'x', pr: 701 } }), { state: 'MERGED' }, { redrafts: [{ at: REDRAFT, by: 'sam' }, { at: '2026-11-19T08:00:00Z', by: 'sam' }] });
-  t('DS-2019 AC7 put back to draft again after the release, it is the person\'s hold once more', j([acts(again), recOf(again).call]), '[[],"held"]');
+  t('DS-2019 AC7 put back to draft again after the release, it is the person\'s hold once more', j([acts(again), rec(again).call]), '[[],"held"]');
   t('DS-2019 and one put back after desk undrafted it is held before its event is read', personHold(back(freed, { undraft: { call: 'ready', pr: 701 } }), 701)?.action, 'undraft #701 to release it; the merge driver then merges it once it is green');
   const newer = run(back(), { state: 'MERGED' }, { redrafts: [{ at: '2026-11-19T08:00:00Z', by: 'sam' }] });
   t('DS-2019 AC7 a redraft newer than the recorded hold is not released by it', j([acts(newer), types(newer).includes('first-pr')]), '[[],false]');
@@ -364,7 +364,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-2019 AC3 with §3 standing-undraft not yes it stays draft, and the line says the hold is over', `${j(acts(ask))} ${waits(ask)[0]}`,
     '[] A: HELD — PR #701 stays draft, and its hold is over: acme/web#9 merged. Undraft #701 to release it (gh pr ready 701 --repo o/r)');
   const closed = run(back(), { state: 'CLOSED' });
-  t('DS-2013 only a hold whose PR has merged is recorded as kept by that row', j([ask, open, closed].map((x) => recOf(x).held_by ?? null)), '["undraft",null,null]');
+  t('DS-2013 only a hold whose PR has merged is recorded as kept by that row', j([ask, open, closed].map((x) => rec(x).held_by ?? null)), '["undraft",null,null]');
   t('DS-2019 AC4 closed without merging, it comes back to the person saying so', `${j(acts(closed))} ${/its hold is over: acme\/web#9 closed without merging/.test(waits(closed)[0])} ${seenOf(closed)?.state}`, '[] true CLOSED');
   const unread = run(back(), { error: 'gh pr view 9\nHTTP 502: Bad Gateway' });
   t('DS-2019 AC5 not readable, it stays held and the line says why', j([acts(unread), waits(unread), lines(unread).at(-1)]), j([[], [], 'A: HELD — PR #701 stays draft until acme/web#9 merges, which could not be read (HTTP 502: Bad Gateway)']));
@@ -376,9 +376,9 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 
   const BODY = { body: 'Intro.\n\n**Do not merge before the web change, acme/web 9, merges.** Until then it breaks.' };
   const plain = run(back(null), null, { v: BODY });
-  t('DS-2019 AC6 a held draft whose body names a PR to merge first keeps it on its record', j([recOf(plain).call, recOf(plain).first, waits(plain).length]), '["held","acme/web#9",1]');
+  t('DS-2019 AC6 a held draft whose body names a PR to merge first keeps it on its record', j([rec(plain).call, rec(plain).first, waits(plain).length]), '["held","acme/web#9",1]');
   t('DS-2019 AC7 its body alone releases nothing, though that PR has merged', j([acts(plain), types(plain).includes('first-pr')]), '[[],false]');
-  t('DS-2019 AC7 one whose body names none stays the person\'s', `${recOf(run(back(null), null, { v: { mergeable: 'MERGEABLE' } })).first} ${j(acts(run(back(null), null)))}`, 'undefined []');
+  t('DS-2019 AC7 one whose body names none stays the person\'s', `${rec(run(back(null), null, { v: { mergeable: 'MERGEABLE' } })).first} ${j(acts(run(back(null), null)))}`, 'undefined []');
 
   const said = (body, repos = ['o/r', 'acme/web', 'other/api', 'more/api']) => { const f = mergeFirstIn(body, { here: 'o/r', own: 701, repos }); return f ? `${f.repo}#${f.n}` : null; };
   t('DS-2019 AC6 the ways a body names that PR', j(['Do not merge before acme/web#9.', 'Don\'t merge until https://github.com/acme/web/pull/9 lands', 'This must not be merged before web PR #9', 'Do not merge this before #12 merges', 'Never merge before PR 12', 'Merge only after acme/web#9', '- must not merge before the\nweb PR 9 merges'].map((b) => said(b))),
@@ -397,7 +397,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 // AC5: the last undraft was refused: the next snapshot's decision records it failed and says so.
 {
   const { actions } = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO))]), ready: { ok: false, out: 'GraphQL: not allowed' } });
-  t('AC5 a refused undraft records the PR failed', JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'failed');
+  t('AC5 a refused undraft records the PR failed', rec(actions).call, 'failed');
   t('AC5 and the "could not leave draft" line', lines(actions).at(-1), 'undraft: PR #701 (A) could not leave draft (GraphQL: not allowed); the next pass tries again');
   t('AC5 and it goes on the pass record', lines(actions, 'undraft-error')[0], 'A: gh pr ready 701 failed: GraphQL: not allowed');
   t('AC5 with no comment posted', acts(actions).includes('comment'), false);
@@ -407,7 +407,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 {
   const why = 'skipped after its live read: its head moved to 222222222222';
   const { actions } = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO))]), ready: { ok: false, skipped: true, out: why } });
-  t('DS-1267 AC3 a skipped undraft waits, with no comment and nothing on the pass record', j([JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, lines(actions).at(-1), lines(actions, 'undraft-error').length, acts(actions).includes('comment')]), j(['wait', `undraft: PR #701 (A) stays draft for now: marking it ready was ${why}; the next pass tries again`, 0, false]));
+  t('DS-1267 AC3 a skipped undraft waits, with no comment and nothing on the pass record', j([rec(actions).call, lines(actions).at(-1), lines(actions, 'undraft-error').length, acts(actions).includes('comment')]), j(['wait', `undraft: PR #701 (A) stays draft for now: marking it ready was ${why}; the next pass tries again`, 0, false]));
 }
 
 // The rerun a draft's red checks get when their failed logs name no file it changes: while that rerun
@@ -416,7 +416,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 {
   const outside = { call: 'rerun', why: 'its "tests" check\'s failed log names no file this PR changes, so its run is re-run once at this head, every job, before any fix worker', action: null, sha: HEAD, carried_from: null, pr: 701 };
   const pending = { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: [{ name: 'tests', status: 'IN_PROGRESS', conclusion: null }] }) };
-  const recOf = (undraft) => JSON.parse(sets(drive(decideUndraft, undraftSnap([{ t: ticket('A', { undraft }), s: status() }]), pending).actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
+  const recOf = (undraft) => rec(drive(decideUndraft, undraftSnap([{ t: ticket('A', { undraft }), s: status() }]), pending).actions);
   const during = recOf(outside);
   t('#1640 AC4 while that rerun runs, the wait on its checks still names the rerun', `${during.call} | ${during.why}`, 'wait | checks still running (tests) in the rerun of checks whose failed logs name no file this PR changes');
   const next = drive(decideUndraft, undraftSnap([{ t: ticket('A', { undraft: { ...during, at: AT } }), s: status() }]), pending).actions;
@@ -452,7 +452,6 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const t0 = ticket('A', { undraft: { call: 'wait', why: 'GitHub has not yet worked out whether it conflicts with its base (UNKNOWN)', action: null, sha: HEAD, carried_from: null, pr: 701, unknown_since: since } });
   const snap = (updateBranch) => undraftSnap([{ t: t0, s: status() }], { cfg: { ...undraftSnap([]).cfg, updateBranch } });
   const unknown = { 'pr-view': view([review(marker(ALL_ZERO))], { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }) };
-  const rec = (as) => JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
   const ok = drive(decideUndraft, snap('yes'), unknown).actions;
   const upd = ok.find((a) => a.type === 'update-branch');
   t('DS-856 AC1 past the limit the pass updates the branch of that PR once', `${upd?.pr} ${upd?.branch}`, '701 task/A');
@@ -600,7 +599,6 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
     snap.reads.draftSkips = (head, names) => { asked.push(`${names.join()}@${head.slice(0, 3)}`); return names; };
     return drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: rollup }) }).actions;
   };
-  const rec = (as) => JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
   const live = (as) => as.find((a) => a.type === 'pr-view')?.live === true;
   const first = pass([]);
   t('DS-2114 AC1 a head whose checks are not listed yet is a wait, with nothing asked of the person', j([rec(first).call, rec(first).unlisted_since, waits(first), acts(first)]), j(['wait', AT, [], []]));
