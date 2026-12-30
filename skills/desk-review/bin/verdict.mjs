@@ -479,7 +479,13 @@ export function tally(r) {
     seats.set(s.role, s)
   })
   if (r.codex != null) {
-    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription', 'ran', 'fault'], 'codex')
+    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription', 'ran', 'fault', 'fallback'], 'codex')
+    // The configured models the login did not serve, each with the one its calls ran at instead.
+    if ('fallback' in r.codex) {
+      const f = r.codex.fallback
+      const swaps = f && typeof f === 'object' && !Array.isArray(f) ? Object.entries(f) : []
+      if (!swaps.length || !swaps.every(([from, to]) => CODEX_MODEL.test(from) && CODEX_MODEL.test(String(to)) && from !== to)) no('codex.fallback is each configured model and the one its calls ran at instead, as the "model fallback:" line gives it: {"<configured>": "<ran>"}')
+    }
     // A configured model the reviews subscription would not serve (desk-codex exit 78, DS-1474): the
     // fault line desk-codex printed, so a verdict that ran same-vendor for it says why.
     if ('fault' in r.codex && !(ONE_LINE(r.codex.fault) && r.codex.fault.length <= CODEX_FAULT_MAX)) no(`codex.fault is the configuration fault desk-codex printed, on one line, within ${CODEX_FAULT_MAX} characters`)
@@ -851,7 +857,9 @@ const codexRuns = (t) => {
     + (t.codex?.subscription ? ` · reviewed by subscription ${t.codex.subscription}` : '')
     + (Object.values(t.codex?.ran ?? {}).some((m) => m != null) ? ` · ran ${[...new Set(Object.values(t.codex.ran).filter((m) => m != null))].join(', ')}` : '')
   const fault = t.codex?.fault ? ` · codex not run: ${t.codex.fault.trim().replace(/^(?:desk-codex: )?config fault: /, 'config fault: ').replace(/`/g, "'")}` : ''
-  return `${runs.length ? ` · codex ${runs.join(', ')}${on}` : on}${fault}`
+  const swaps = Object.entries(t.codex?.fallback ?? {}).map(([from, to]) => `${to} in place of ${from}, which its login does not serve`)
+  const fallback = swaps.length ? ` · codex model fallback: ${swaps.join('; ')}` : ''
+  return `${runs.length ? ` · codex ${runs.join(', ')}${on}` : on}${fallback}${fault}`
 }
 
 // The PR body's line on how the review ran: its rounds, its vendor and its fallback seats.

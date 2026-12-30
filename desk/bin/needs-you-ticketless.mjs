@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { deskHome, mergeGrant, repoConfigValue, repoPermissionOrUnset, repoStandingAnswer, repoStateOf, wakeMergeDriver } from './desk-env.mjs';
 import { andList, ghRepoOf, timeOf } from './desk-q-model.mjs';
 import { batchSkip, lightLoopRuns, sweptRecords } from './driver-sweep.mjs';
+import { pinnedMerge } from './gate.mjs';
 import { approve, covers, housekeepingKind, readApprovals, refsRelease } from './housekeeping.mjs';
 import { baseOf, defaultOf } from './needs-you-reads.mjs';
 import { finite, one, readable, standingDir } from './needs-you-shared.mjs';
@@ -49,25 +50,26 @@ function unsweptWhy(r, p) {
 // full, and `why` in words every batch that records the PR shares, which its put-off is keyed on.
 function ticketlessHold(r, p) {
   const opened = p.fence === false ? 'is under your handle with no desk fence' : 'was opened by a desk session';
+  const settle = `review it, then merge it yourself, ${pinnedMerge(p.pr, ghRepoOf(r))}, or close it`;
   // A batch's Stage 3 approval covers its own PRs only: the driver merges this one only under §3's own grant.
   if (grantOf(r) !== 'config') {
     let row = 'config §3 autopilot-merge and pr-merge-green are not both yes';
     try { const a = repoStandingAnswer(r.slug, 'merge'); if (a.by === 'row') row = a.why; } catch { /* the rows it reads when unset */ }
-    return { why: 'config §3 does not grant its merge', need: `${opened}, and no ticket owns it, but ${row}, so desk does not merge it: review it, then merge or close it yourself` };
+    return { why: 'config §3 does not grant its merge', need: `${opened}, and no ticket owns it, but ${row}, so desk does not merge it: ${settle}` };
   }
   const prod = prodRow(r);
   if (prod) {
-    return { why: 'its merge deploys production', need: `${opened}, and no ticket owns it, but merging it into ${baseOf(r)} deploys production (§4 Main deploys production is ${prod}), so desk does not merge it: review it, then merge or close it yourself${prod !== 'unset' ? '' : `; if a merge into ${baseOf(r)} deploys nothing, set the row to no with /desk-setup`}` };
+    return { why: 'its merge deploys production', need: `${opened}, and no ticket owns it, but merging it into ${baseOf(r)} deploys production (§4 Main deploys production is ${prod}), so desk does not merge it: ${settle}${prod !== 'unset' ? '' : `; if a merge into ${baseOf(r)} deploys nothing, set the row to no with /desk-setup`}` };
   }
   // With no §4 Local review command, no review can be read at its head and no worker is sent to it, so
   // the driver holds it for a person (merge-driver.sh REVIEW_HOLD): the review is the person's.
   const review = String(repoConfigValue(r.slug, 'local-review') ?? '').trim().toLowerCase().split(/\s+/)[0];
   if (!review || review === 'todo' || review === 'none') {
-    return { why: 'no review can be read at its head', need: `${opened}, and no ticket owns it, but no review can be read at its head (§4 Local review command is ${review || 'unset'}) and no worker reviews a PR no ticket owns, so desk does not merge it: review it, then merge or close it yourself` };
+    return { why: 'no review can be read at its head', need: `${opened}, and no ticket owns it, but no review can be read at its head (§4 Local review command is ${review || 'unset'}) and no worker reviews a PR no ticket owns, so desk does not merge it: ${settle}` };
   }
   // Last, as the holds above stand whichever batch records it.
   const unswept = unsweptWhy(r, p);
-  return unswept && { why: 'no batch the merge driver sweeps records it', need: `${opened}, and no ticket owns it, but ${unswept}, so no batch's loop merges it: review it, then merge or close it yourself` };
+  return unswept && { why: 'no batch the merge driver sweeps records it', need: `${opened}, and no ticket owns it, but ${unswept}, so no batch's loop merges it: ${settle}` };
 }
 // Each recorded PR once for its repo, on a batch the driver sweeps where one records it, else on one it
 // skips, so a PR a swept batch also records is not held for one it skips: [{ r, p }]. Among either, the
@@ -147,7 +149,7 @@ const isRed = (e) => e.p.checks?.state === 'red';
 const asked = (e) => !e.approved || isRed(e) || !!e.hand;
 const checksText = ({ p }) => (!p.checks ? 'its checks not read yet' : p.checks.state === 'green' ? 'green'
   : `${p.checks.state === 'red' ? 'red' : 'waiting on its checks'}: ${p.checks.why.map(one).join(', ')}`);
-const prText = (e) => `#${e.p.pr} (${WHAT[e.kind]}) at ${short(e.p.head) || 'a commit not read yet'}, ${checksText(e)}${e.hand ? `; merge this one yourself: ${e.hand}` : e.approved ? '; approved, and merged once green at that commit' : ''}`;
+const prText = (e) => `#${e.p.pr} (${WHAT[e.kind]}) at ${short(e.p.head) || 'a commit not read yet'}, ${checksText(e)}${e.hand ? `; merge this one yourself: ${e.hand}; ${pinnedMerge(e.p.pr, ghRepoOf(e.r))}` : e.approved ? '; approved, and merged once green at that commit' : ''}`;
 
 // The release sentence for the design-folder PRs, given refsRelease's answer.
 function releaseText({ release, here }) {
