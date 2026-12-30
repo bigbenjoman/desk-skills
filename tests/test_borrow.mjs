@@ -691,6 +691,26 @@ t('pass AC3: none of A\'s 4 workers is stopped', ['R-1', 'R-2', 'R-3', 'R-4'].ev
 t('pass AC3: and it starts nothing new', ['Y-1', 'Y-2'].every((k) => aq[k].state === 'triaged'), true);
 t('pass AC3: its report says A is 2 above its own number and starting nothing new', /^borrowing: 2 above the batch's own number of 2, starting nothing new: no free machine slot/m.test(out), true);
 
+// DS-2115: the machine of 2 full with one worker of each repo, A with a slot of its own free and 2 ready:
+// A's pass records the full machine, and B's worker once its progress wait is escalated.
+W = passWorld(2);
+repo('acme__b', { conc: '2 / 2', share: 2, running: 1 });
+const pass2115 = passRepo(W, 'acme__a', { conc: '2 / 2', running: 1, ready: 2, borrow: null, floor: 45420 });
+const lastLine = () => JSON.parse(readFileSync(join(env.HOME, '.desk-autopilot', 'acme__a', 'passes.jsonl'), 'utf8').trim().split('\n').at(-1));
+await pass2115();
+t('DS-2115 pass AC3: its tickets wait on slots, the machine full with progressing workers', JSON.stringify([lastLine().running, lastLine().held_by, lastLine().slots_full]),
+  '[1,{"Y-1":"slots","Y-2":"slots"},{"scope":"machine","stuck":[],"waits":["Y-1","Y-2"]}]');
+const bq = JSON.parse(readFileSync(queuePath('acme__b'), 'utf8'));
+const bKey = Object.values(bq.tickets).find((x) => x.state === 'running').key;
+bq.tickets[bKey].waits = { progress: { since: new Date(Date.now() - 50 * 60000).toISOString(), escalated: new Date().toISOString() } };
+writeFileSync(queuePath('acme__b'), JSON.stringify(bq));
+await pass2115();
+t('DS-2115 pass AC2: a holder flagged as not progressing is recorded, with its repo', JSON.stringify(lastLine().slots_full), JSON.stringify({ scope: 'machine', stuck: [{ key: bKey, repo: 'acme__b' }], waits: ['Y-1', 'Y-2'] }));
+// The batch's own number full, below the repo's cap, with machine slots free and borrowing off.
+W = passWorld(10);
+await passRepo(W, 'acme__a', { conc: '2 / 3', running: 2, ready: 1, borrow: null, floor: 45430 })();
+t('DS-2115 pass AC2: a full batch number is recorded', JSON.stringify([lastLine().held_by, lastLine().slots_full]), '[{"Y-1":"slots"},{"scope":"batch","stuck":[],"waits":["Y-1"]}]');
+
 // issue-1938 AC1 and AC4: a handoff's next session above the batch's own number is a borrowed worker,
 // so it waits while another batch's claim is open. A at 1 / 3 runs 1 and has a ticket handed off at
 // Stage 4; B, live at 2, has 2 ready and nothing running; the machine of 4 has 3 free.
