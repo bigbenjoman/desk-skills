@@ -33,13 +33,16 @@ export function stepReleased(qx, key, cond, repo, holds) {
   return merge.error ? merge : mergeReleased(merge, repo, holds);
 }
 // Whether production runs that merge, for checkWait's read.produced, as `gateOf(qx, t, s)` (needs-you.mjs
-// followGate) judges a step's own production gate.
+// followGate) judges a step's own production gate. That gate is also taken as held where production could not
+// be checked: this one is then too only where the step's own is, as its read is judged as unlive there
+// (follow-reads.mjs readResult), and is an error, which lists the step, where only the fix's could not be.
 export function fixInProduction(qx, key, cond, gateOf, lastMerge = lastMergeOf) {
   const merge = heldMerge(qx, key, cond, lastMerge);
   if (merge.error) return merge;
-  const fix = qx.tickets[cond.fix];
-  const t = merge.sha ? { ...fix, pr_status: { ...fix?.pr_status, merge_commit: merge.sha } } : qx.tickets[key];
-  return gateOf(qx, t, { after: 'production' }).held ? { holds: true } : { holds: false, note: 'done, its code not in production yet' };
+  const own = qx.tickets[key], fix = qx.tickets[cond.fix], gate = (t) => gateOf(qx, t, { after: 'production' });
+  const g = gate(merge.sha ? { ...fix, pr_status: { ...fix?.pr_status, merge_commit: merge.sha } } : own);
+  if (!g.held) return { holds: false, note: 'done, its code not in production yet' };
+  return g.on === 'production' || gate(own).on !== 'production' ? { holds: true } : { error: g.note };
 }
 
 // The step as runSteps takes it. `out(qx)` is the snapshot's `out` for queue `qx`; `handlers` are the pass's

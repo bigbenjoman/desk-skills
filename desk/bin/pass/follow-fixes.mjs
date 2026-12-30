@@ -21,6 +21,7 @@ import { checkOf, forPr, noVerdict, FOLLOW_BROKEN_RETRY_MS } from '../follow-ste
 import { fixOf, waitCond } from '../follow-waits.mjs';
 import { followOnPending, postMergeOwed, sameStep } from '../harvest.mjs';
 import { clipText } from '../cut-text.mjs';
+import { isEpic } from '../desk-q-eta.mjs';
 import { one } from '../needs-you-shared.mjs';
 import { docText } from '../shadow-review.mjs';
 import { followState } from './pr-status.mjs';
@@ -110,7 +111,7 @@ export function namingTicket(issues, x, { own, pr }) {
     : ` ${plain(text)} `.includes(` ${plain(x.step)} `) && (/bug/i.test(type) || new RegExp(`(?:/pull/|#)${Number(pr)}\\b`).test(text)));
   return issues.find((i) => {
     const type = i?.fields?.issuetype?.name ?? '';
-    return i?.key && i.key !== own && !/epic/i.test(type) && names(`${i.fields?.summary ?? ''}\n${docText(i.fields?.description)}`, type);
+    return i?.key && i.key !== own && !isEpic(i.fields?.issuetype) && names(`${i.fields?.summary ?? ''}\n${docText(i.fields?.description)}`, type);
   })?.key ?? null;
 }
 

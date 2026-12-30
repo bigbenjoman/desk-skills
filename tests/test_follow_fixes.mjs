@@ -116,7 +116,7 @@ t('a ticket whose steps are settled is left alone', pass(merged({ follow_on_done
   t('AC5 the search asks for open tickets naming it', namingJql('A', E2E), 'project = A AND statusCategory != Done AND text ~ "\\"booking.spec.ts\\"" ORDER BY created DESC');
   t('AC5 a ticket naming the test file is the one', namingTicket([issue('A-4', 'fix the booking page'), issue('A-5', 'e2e/journeys/booking.spec.ts times out')], E2E, own), 'A-5');
   t('a longer file name is another check', namingTicket([issue('A-5', 'rebooking.spec.ts and booking.spec.tsx')], E2E, own), null);
-  t('neither the ticket that left the step nor an epic is one', namingTicket([issue('A-1', 'booking.spec.ts'), issue('A-2', 'booking.spec.ts', { issuetype: { name: 'Epic' } })], E2E, own), null);
+  t('neither the ticket that left the step nor an epic is one', namingTicket([issue('A-1', 'booking.spec.ts'), issue('A-2', 'booking.spec.ts', { issuetype: { name: 'Epic' } }), issue('A-3', 'booking.spec.ts', { issuetype: { name: 'Initiative', hierarchyLevel: 1 } })], E2E, own), null);
   const story = { issuetype: { name: 'Story' } };
   t('AC5 a step naming no test is matched by its words, on a Bug or beside its PR',
     [issue('A-6', 'The CI run on main is green, PR #8'), issue('A-7', 'The CI run on main is green, PR #7', story), issue('A-8', 'The CI run on main is green, PR #8', story), issue('A-9', 'The CI run is red')].map((i) => namingTicket([i], CI, own)).join(), 'A-6,A-7,,');
@@ -191,12 +191,15 @@ t('a ticket whose steps are settled is left alone', pass(merged({ follow_on_done
   t('it is due only once the ticket is done and production runs its code',
     j([checkWait(cond, reads(false, { holds: true })).holds, checkWait(cond, reads(true, { holds: false })).holds, checkWait(cond, reads(true, { holds: true })).holds]), '[false,false,true]');
   const sha = 'b'.repeat(40), judged = [];
-  const gate = (held) => (qx, tk, s) => { judged.push([tk.pr_status?.merge_commit?.slice(0, 1) ?? tk.key, s.after]); return { held }; };
+  const gate = (held) => (qx, tk, s) => { judged.push([tk.pr_status?.merge_commit?.slice(0, 1) ?? tk.key, s.after]); return held ? { held, note: null, on: 'production' } : { held, note: null }; };
   const qx = (more) => ({ tickets: { 'A-1': after, ...more } });
   t('production is asked for the fix\'s merge, read from GitHub where this queue has not recorded it, or the step\'s own where the fix had none',
     j([fixInProduction(qx({ 'A-9': { key: 'A-9', pr_status: { merge_commit: sha } } }), 'A-1', cond, gate(true), () => 'c').holds, fixInProduction(qx(), 'A-1', cond, gate(false), () => 'c').holds, fixInProduction(qx(), 'A-1', cond, gate(true), () => null).holds, judged]),
     j([true, false, true, [['b', 'production'], ['c', 'production'], ['A-1', 'production']]]));
-  t('a merge that cannot be read never passes for production', fixInProduction(qx(), 'A-1', cond, gate(true), () => undefined).error, 'the merge commit of A-9, which fixes it, could not be read');
+  const unchecked = { held: true, note: 'production could not be checked' }, live = { held: true, note: null, on: 'production' };
+  const fixGate = (ownGate) => fixInProduction(qx(), 'A-1', cond, (q, tk) => (tk.key === 'A-1' ? ownGate : unchecked), () => 'c');
+  t('where production cannot be checked for the fix alone it is an error, and where it cannot for the step either the read is made', j([fixGate(live), fixGate(unchecked)]), j([{ error: unchecked.note }, { holds: true }]));
+  t('a merge that cannot be read never passes for production',fixInProduction(qx(), 'A-1', cond, gate(true), () => undefined).error, 'the merge commit of A-9, which fixes it, could not be read');
 }
 t('the PR comment says a failed step waits on a ticket only where desk files one', [true, false].map((files) => /\n(A failed step waits|Each failed step is listed)/.exec(followComment('A-1', [failed(CI)], { files }))?.[1]).join(), 'A failed step waits,Each failed step is listed');
 t('and so does the pass report', foundText([failed(CI)], { files: true }), 'passed 0 and failed 1, each waiting on a ticket that fixes it, or listed in needs-you');
