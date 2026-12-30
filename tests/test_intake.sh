@@ -1401,6 +1401,10 @@ check "DS-947 AC2 before the base syncs main the blocker has not landed on it" '
 git -C "$T/repo" push -q origin "$SQSHA:refs/heads/feat/b"
 check "DS-947 AC2 once the base holds the promotion it has" '[ "$(landedvia L-3)" = true ]'
 git -C "$T/repo" push -q origin --delete feat/b
+# DS-2029: the commit a ticket's last merged PR reached main as: L-3's squash promotion, L-5's own merge
+# commit, none for L-9, which no PR names, and unknown for L-1, whose branch no promotion here took on.
+last_merge(){ (cd "$T/repo" && node -e 'const a = process.argv.slice(1); import(a.pop()).then((m) => console.log(a.map((k) => String(m.lastMergeOf(k))).join()))' "$@" "$T/bin/intake.mjs"); }
+check "DS-2029 the commit that put a ticket's fix on main is its promotion's where its own never got there" '[ "$(last_merge L-3 L-5 L-9 L-1)" = "$SQSHA,$L5SHA,null,undefined" ]'
 # DS-1107: blockers read by git against a feature base, feat/x, cut from main. H-1's PR merged into
 # feat/x; H-2's merged into main after feat/x was cut; H-3 has no PR; H-4's merged into epic/H4, and
 # its change was squashed onto feat/x by hand, so feat/x holds it with no ancestry; H-5's PR is open.
