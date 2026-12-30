@@ -50,7 +50,8 @@
 //   pr-conflict {key, pr}         -> { base } where PR #pr is open and in conflict with that base, { unread: true }
 //                                    where the GitHub mirror's copy is unread, else null (a failed read too)
 //   done {key, pr, summary, line, sets}   record the ticket done
-//   clean-at-head {key, pr}        -> whether PR #pr has a review verdict clean at its head (false unread)
+//   clean-at-head {key, pr}        -> whether PR #pr has a review verdict clean at its head that covers all
+//                                    the ticket's work (done-verdict.mjs verdictClean; false unread)
 //   pr-owner {key, pr}             -> { pr, branch, author, state } of PR #pr, or null unread
 //   send-back {key, stage, line}   -> whether the parked ticket was requeued to resume its round at `stage`
 //   then-stage {key, pr, stage, line}     finish its fix try on PR #pr and queue `stage` for a fresh session
@@ -673,8 +674,9 @@ export function* decideAdvance(s) {
     // A DONE short of Stage 7 on its open PR is not done (stoppedShort). Whether the PR is open is read
     // with whose it is. Unread, it stops short too: only a PR read merged or closed lets the DONE stand,
     // and waiting on a read that never succeeds (a PR number not in the repo) would hold the ticket running.
-    // A verdict clean at the PR's head is what the stages between lead to, posted by an earlier session: the
-    // ticket is at the PR stages, whatever stage this session named last, and no handoff is left to start.
+    // A clean verdict at the PR's head, covering all the ticket's work, is what the stages between lead to,
+    // posted by an earlier session: the ticket is at the PR stages, whatever stage this session named last,
+    // and no handoff is left to start.
     let reached = stage ?? t.stage, moved = [];
     if (pr && stopsShort(t, stage, s) && (!owner || owner.state === 'OPEN')) {
       if (!(yield { type: 'clean-at-head', key: t.key, pr })) {
@@ -708,7 +710,9 @@ export function* decideAdvance(s) {
         const question = `${STAGE7_CONFLICT} PR #${pr} conflicts with ${conflict.base}, and its Stage 7 session finished without bringing ${conflict.base} in (it said: ${done.trim()}): not recorded done. It goes to a conflict fix try, which merges ${conflict.base} in, resolves the conflict, runs the targeted suites and pushes`;
         yield { type: 'decisions', key: t.key, pr: null };
         yield { type: 'park', key: t.key, act: 'conflict', question };
-        yield set(t.key, `last_round=${JSON.stringify({ stage: reached ?? null, question, at: new Date(log.mtimeMs).toISOString() })}`, ...moved);
+        yield set(t.key, `last_round=${JSON.stringify({ stage: reached ?? null, question, at: new Date(log.mtimeMs).toISOString() })}`,
+          // The conflict step reads the PR from the ticket, where no Stage 7 round has recorded it.
+          ...(moved.length ? [...moved, `draft_pr=${pr}`] : []));
         yield say(t.key, 'parked', `${t.key}: ${question}`);
         return;
       }
