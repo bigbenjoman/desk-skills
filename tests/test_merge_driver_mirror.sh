@@ -126,6 +126,18 @@ rvloop
 check "DS-1248 AC4: a PR the live read shows a draft, at the gate's head, is not merged on the copy's verdict" \
   '[ -z "$(merged)" ] && echo "$out" | grep -q "#306 at e30666666: GitHub'\''s live read says it is a draft since the copy its gate read — not merging; gated again next loop" && ! echo "$out" | grep -q "claim was not closed"'
 
+# ---- DS-2111 AC7: a required check queued again since the mirror's copy: not merged that loop, naming it --------
+SHA334=e334444444444444444444444444444444444444
+tl_prs ac7r "334|$SHA334|SUCCESS"
+rvloop
+jq '.["334"].checks = [["test", "QUEUED"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rvloop
+check "DS-2111 AC7: a required check passed in the mirror's copy and queued again on GitHub: not merged, and the log names it" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#334 at e33444444: GitHub'\''s live read says test is queued or running again since the copy its gate read — not merging; gated again next loop"'
+jq '.["334"].checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rvloop; rvloop
+check "DS-2111 AC7: passed again, it merges" 'grep -qx "334 main $SHA334" "$T/merges.log"'
+
 # ---- AC4: with reads on, a live read that fails before the merge holds it: the copy alone is never merged on --
 tl_prs ac4u "307|$SHA307|SUCCESS"
 rvloop
