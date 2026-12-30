@@ -1,6 +1,7 @@
 // A review's Codex call that one of desk's own policy files refused before codex started, in the words the
 // review posts (its results file's `codex.fault`) and needs-you lists. The repo's last one is kept in its
-// state directory until a review's call there passes the policy.
+// state directory until a review's call there passes the policy. Beside it, the models its reviews run in
+// place of ones the login does not serve, until a call needs none.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { clipText } from './cut-text.mjs';
@@ -25,25 +26,39 @@ const line = (s, n) => clipText(s.replace(/\s+/g, ' ').trim(), n);
 export const refusal = ({ policy, why, fix = null, blocked = false }, args) => ({ policy, why, fix, blocked,
   text: `${policy} refused the Codex call: ${line(why, 150)}; arguments: ${line(shownArgs(args), 150)}` });
 
-const refusalPath = (state) => join(state, 'codex-policy-refusal.json');
-
-// Records a review call's `refused` for its repo, `at` when this cause was first met, or, where the policy
-// let the call through, removes the record.
-export function noteReviewCall(refused) {
+// The record `file` in state directory `state`, or null where it is missing or not `whole`.
+function readRecord(state, file, whole) {
   try {
-    const state = E.repoStateOf(E.stateDir());
-    if (!refused || refused.blocked) { rmSync(refusalPath(state), { force: true }); return; }
-    const was = readRefusal(state);
-    const same = was?.policy === refused.policy && was.why === refused.why;
+    const r = JSON.parse(readFileSync(join(state, file), 'utf8'));
+    return whole(r) ? r : null;
+  } catch { return null; }
+}
+// Writes `fields` as this repo's record `file`, `at` when their cause was first met: the time of the record
+// `read` gives where `same` says it has that cause. With no fields, removes the record.
+function noteRecord(file, fields, read, same) {
+  try {
+    const state = E.repoStateOf(E.stateDir()), path = join(state, file);
+    if (!fields) { rmSync(path, { force: true }); return; }
+    const was = read(state);
     mkdirSync(state, { recursive: true });
-    writeFileSync(refusalPath(state), `${JSON.stringify({ at: same ? was.at : new Date().toISOString(), policy: refused.policy, why: refused.why, fix: refused.fix, text: refused.text })}\n`);
-  } catch { /* unrecorded: the review's own text still says it */ }
+    writeFileSync(path, `${JSON.stringify({ at: was && same(was) ? was.at : new Date().toISOString(), ...fields })}\n`);
+  } catch { /* unrecorded: the call's own words still say it */ }
 }
 
+const REFUSAL = 'codex-policy-refusal.json', FALLBACK = 'codex-model-fallback.json';
+
 // The repo's recorded refusal, read from its state directory.   -> { at, policy, why, fix, text } | null
-export function readRefusal(state) {
-  try {
-    const r = JSON.parse(readFileSync(refusalPath(state), 'utf8'));
-    return r?.policy && r.why && r.text ? r : null;
-  } catch { return null; }
+export const readRefusal = (state) => readRecord(state, REFUSAL, (r) => r?.policy && r.why && r.text);
+// The repo's recorded fallback, read from its state directory.   -> { at, subs, models } | null
+export const readFallback = (state) => readRecord(state, FALLBACK, (r) => Object.keys(r?.subs ?? {}).length && Array.isArray(r.models));
+
+// Records a review call's `refused` for its repo, or, where the policy let the call through, removes the record.
+export function noteReviewCall(refused) {
+  const { policy, why, fix, text } = refused ?? {};
+  noteRecord(REFUSAL, refused && !refused.blocked ? { policy, why, fix, text } : null, readRefusal, (was) => was.policy === policy && was.why === why);
+}
+// Records the models the repo's review calls ran in place of the ones config §3b Codex review names, `subs` as
+// { <configured>: <ran> }, and the `models` the login's catalog lists, or, with none, removes the record.
+export function noteFallback(subs, models = []) {
+  noteRecord(FALLBACK, Object.keys(subs ?? {}).length ? { subs, models } : null, readFallback, (was) => JSON.stringify(was.subs) === JSON.stringify(subs));
 }

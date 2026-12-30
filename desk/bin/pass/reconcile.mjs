@@ -155,7 +155,7 @@ function* doneMerged(t, s) {
 
 // Done in Jira, its PR #n still open: one item for the person each pass at on, said once at shadow.
 function* openPrDone(t, n, s) {
-  const line = openPrLine(t.key, n);
+  const line = openPrLine(t.key, n, s.repo);
   if (s.modes['reconcile-done-merged'] === 'on') yield stepWait(t.key, line);
   else yield* noteOnce(s, 'reconcile-done-merged', `${t.key}|open|${n}`, t.key, `would ask about it: ${line}`);
 }
