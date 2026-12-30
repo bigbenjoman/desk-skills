@@ -74,7 +74,7 @@ function fixFields(t, rows, at) {
   const fixed = rows.filter((r) => r.key);
   const follow_fixes = [...others(t.follow_fixes, rows), ...rows];
   if (!fixed.length) return [`follow_fixes=${JSON.stringify(follow_fixes)}`];
-  const waits = fixed.map((r) => ({ step: r.step, ...(r.after ? { after: r.after } : {}), pr: r.pr, cond: waitCond({ ...t, follow_fixes }, r), result: 'waiting', at }));
+  const waits = fixed.map((r) => ({ step: r.step, ...(r.after ? { after: r.after } : {}), pr: r.pr, cond: waitCond({ ...t, follow_fixes }, t.follow_on.find((s) => sameStep(s, r))), result: 'waiting', at }));
   return [`follow_fixes=${JSON.stringify(follow_fixes)}`, `follow_checks=${JSON.stringify(others(t.follow_checks, fixed))}`,
     `follow_waits=${JSON.stringify([...others(t.follow_waits, fixed), ...waits])}`];
 }
