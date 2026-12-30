@@ -445,6 +445,7 @@ import {
   followGit,
   saveFollowGit,
 } from './follow-git.mjs';
+import { sessionsOn } from './follow-session.mjs';
 import {
   FOLLOW_BROKEN_RETRY_MS,
   broken,
@@ -456,6 +457,7 @@ import {
   followRunning,
   followWaited,
   followWho,
+  needsLive,
   settled,
 } from './follow-steps.mjs';
 import * as FW from './follow-waits.mjs';
@@ -1668,7 +1670,8 @@ function planFirstItems(r) {
 // Once the PR has merged, its steps are one item, `follow:<KEY>`, each with the §3 row it names and
 // that row's value. A step that only reads CI, desk's logs or desk's state is a follow-step checker's
 // (follow-steps.mjs), which the pass starts: it is held off the list while one runs or is still to,
-// gone once one passed it, and listed with what it found once one failed it. Every other step is the
+// gone once one passed it, and listed with what it found once one failed it. So is one marked as needing a
+// desk session (follow-session.mjs), where one may run here. Every other step is the
 // person's. Done records them settled (follow_on_done) and the item leaves the list.
 const FOLLOW = 'follow:';
 export { outAt };
@@ -1750,6 +1753,7 @@ function followSplit(r, t, now = Date.now(), reads = null) {
   const labels = personStepLabels(r.slug);
   const out = timeOf(outAt(r.q, t)) ?? now;
   const running = followRunning(t, now);
+  const sessions = t.follow_on.some((s) => s.session) && sessionsOn(repoPermission(r.slug, 'autopilot-workers'));
   for (const s of t.follow_on) {
     // An upload step for a PR the ticket has since moved off never falls due (harvest.mjs staleUpload).
     if (staleUpload(s, t.result?.pr)) continue;
@@ -1758,14 +1762,15 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
     const found = settled(c) || broken(c), hold = found ? null : FW.followHold(t, s, out, now), due = followDue(s, out, now);
     if (!found && (!due || hold?.waiting)) { later.push({ s, due: due ? null : followDueAt(s, out), on: hold?.on }); continue; }
-    const waited = followWaited(t, s, out, now);
+    const kind = followKind(s, labels, { sessions });
+    const waited = followWaited(t, s, out, now, kind);
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
     // A step a checker ran stays its own, whatever the labels read now.
-    const checked = found || (!hold && followKind(s, labels) === 'runnable');
+    const checked = found || (!hold && ['runnable', 'session'].includes(kind));
     const runnable = checked && !found;
     if (runnable && (running || !waited)) continue;
-    const note = [g.note, hold?.note, runnable && 'no follow-step checker has passed or failed it yet'].filter(Boolean).join('; ') || null;
+    const note = [g.note, hold?.note, runnable && `no ${kind === 'session' ? 'desk session' : 'follow-step checker'} has passed or failed it yet`].filter(Boolean).join('; ') || null;
     ready.push({ s, note, on: g.on, at: g.at, checked, ...(found ? { failed: c } : {}) });
   }
   return { ready, waiting, later };
@@ -1848,9 +1853,11 @@ function followItem(r, t, { gate, ready, waiting }) {
   };
   const checks = ready.map(({ s, failed }) => {
     const said = `${criterion(s)}${reviewStep(one(s.step)).trim().replace(/([^\s.])\.$/, '$1')}${rowSaid(s.row)}`;
+    const by = failed?.session ? 'A desk session' : 'A follow-step checker';
     const ran = !failed ? '' : broken(failed) ? brokenWords(r, failed)
-      : failed.result === 'unchecked' ? ` A follow-step checker could not check it, twice: ${one(failed.found).replace(/\.$/, '')} (tried: ${one(failed.tried ?? '').replace(/\.$/, '')}; evidence: ${one(failed.evidence)}).`
-      : ` A follow-step checker ran it and it failed: ${one(failed.found).replace(/\.$/, '')} (evidence: ${one(failed.evidence)}).`;
+      : needsLive(failed) ? ` ${by} read it and changed nothing: checking it would touch ${one(failed.touches).replace(/\.$/, '')} (${one(failed.found).replace(/\.$/, '')}).`
+      : failed.result === 'unchecked' ? ` ${by} could not check it, twice: ${one(failed.found).replace(/\.$/, '')} (tried: ${one(failed.tried ?? '').replace(/\.$/, '')}; evidence: ${one(failed.evidence)}).`
+      : ` ${by} ran it and it failed: ${one(failed.found).replace(/\.$/, '')} (evidence: ${one(failed.evidence)}).`;
     return ` Check: ${stop(said)}${ran}`;
   }).join('');
   const notes = [...new Set(ready.map((x) => x.note).filter(Boolean))].map((x) => ` ${capital(x)}.`).join('');
@@ -1862,7 +1869,7 @@ function followItem(r, t, { gate, ready, waiting }) {
   const at = onProd ? Math.min(...ready.map((x) => x.at ?? Infinity)) : timeOf(outAt(r.q, t));
   const day = Number.isFinite(at) ? ` since ${new Date(at).toISOString().slice(0, 10)}` : '';
   const where = onProd ? 'production' : defaultOf(r);
-  const who = followWho(ready.map((x) => x.s), personStepLabels(r.slug));
+  const who = ready.some((x) => needsLive(x.failed)) ? 'person' : followWho(ready.map((x) => x.s), personStepLabels(r.slug));
   return { kind: 'follow', ticket: t.key, steps: ready.map((x) => x.s), who,
     need: `${t.key} is on ${where}${day}.${notes}${checks}${later} Then say done.`,
     actions: [['done', `once ${n === 1 ? 'it has' : 'each has'} run, or ${t.result?.pr != null ? `PR #${t.result.pr}'s` : "the PR's"} own checks already cover ${n === 1 ? 'it' : 'them'}; done takes ${t.follow_on.length > n ? 'these steps' : 'the item'} off ${who === 'agent' ? 'the list' : 'your list'}`], ['not-now']],
