@@ -89,7 +89,10 @@ const COPY_ONLY = "Desk can't record this one yet. Copy the needs-you command an
 // A PR only a person merges: the answer is to merge it on GitHub, then say done. Not one with a step
 // before its merge, which needs-you recommends (fix its feedback, resume its red checks).
 const MERGE_HOLD = /merge it on GitHub|only a person merges/i;
-const mergeHold = (item) => item.kind === 'pr' && item.pr != null && item.actions.some((a) => a.action === 'done')
+// Nor one whose clean review Codex never read, which GitHub's merge button does not hold: its question gives
+// the command that does.
+const NO_CODEX = /ran with no Codex seat|once Codex has read its head/i;
+const mergeHold = (item) => item.kind === 'pr' && !NO_CODEX.test(item.question) && item.pr != null && item.actions.some((a) => a.action === 'done')
   && !item.actions.some((a) => a.recommended && a.action !== 'done') && MERGE_HOLD.test(item.question);
 const ANSWERS = new Set(['answer', 'resume']);
 // needs-you record's words for an answer it took as an instruction to run elsewhere, recording nothing:

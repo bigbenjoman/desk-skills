@@ -2,11 +2,12 @@
 // layer: L1
 // covers: desk/bin/counted-gate.mjs
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideConflictReads, decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { decideConflictNow, decideConflictReads, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
 import * as FIX_TRIES_MOD from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { driveFixTries, fixReads, fixSnap } from './pass_steps_setup.mjs';
 import { actCodes, coded } from './act_codes.mjs';
 
 const {
@@ -47,28 +48,14 @@ const tk = (o = {}) => ({ key: 'T-1', branch: 'task/T-1', ...o });
 const { checks: operator } = parseOperatorChecks(['Flows image missing: build it: ensure-flows-image.sh']);
 const GATE = { required: ['tests'], advisory: [] };
 const yes = { perm: 'yes', key: 'Resolve a ready PR\'s conflict' };
-const snap = (undrafted, fields = {}) => ({
-  undrafted: undrafted.map(([tt, s]) => ({ t: tt, s })), rowErrors: [], dry: false, base: 'main', reviewer: null, gate: GATE, stateChecks: [],
-  conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': yes }, feedbackFirst: true, judgement: 'yes', ...fields,
-});
+const snap = (undrafted, fields = {}) => fixSnap(undrafted, { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': yes }, ...fields });
 // The ctx fixCall reads, as the pass's `reads` handler builds it: every check rerun twice, the last
 // rerun's gap over.
 const ctx = (o = {}) => ({ repo: 'acme/widgets', base: 'main', ...GATE, operator, builds: [], premerge: [], stateChecks: [], reruns: () => 2, cooledDown: true, waived: () => false, conflictFiles: () => ['src/a.ts'], ...o });
-const reads = (o = {}) => ({ ctx: ctx(o.ctx), baseMerge: () => false, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false }), comments: () => [], atHead: () => null, posted: () => true, ...o.reads });
-
-// The runner with stub handlers: each read answers from `answers` (a value, or a function of the
-// action), else from what a quiet pass reads.
-const READS = { 'conflict-files': ['src/a.ts'], 'note-conflict': null, 'human-seen': false, reads: () => reads(), feedback: null, 'settle-worked': [], 'fix-commits': [], 'answer-addressed': [], 'check-build': null,
-  'pr-body': null, 'sweep-redo': null };
-const WRITES = ['set', 'report', 'out', 'gate-hold', 'apply', 'external-seen', 'external-wait', 'judge'];
+const reads = (o = {}) => fixReads(ctx(o.ctx), o.reads);
 function drive(s, answers = {}) {
-  const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
-    const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
-    return typeof v === 'function' ? v(a) : v;
-  }]));
-  const report = { failed: [] };
-  const actions = runSteps({ name: 'fix tries', snapshot: () => s, decide: decideFixTries, handlers, report });
-  if (report.failed.length) { fails++; console.log(`FAIL a handler was missing: ${j(report.failed)}`); }
+  const { actions, failed } = driveFixTries(s, { 'conflict-files': ['src/a.ts'], reads: () => reads(), ...answers });
+  if (failed.length) { fails++; console.log(`FAIL a handler was missing: ${j(failed)}`); }
   return actions;
 }
 const types = (as) => as.map((a) => a.type);
@@ -419,6 +406,14 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   t('a build that started applies nothing', j([types(as).includes('check-build'), applied(as).length]), j([true, 0]));
   const failed = drive(snap([[tk(), redPr()]]), { reads: () => reads({ ctx: { builds: [{ name: 'Backend tests' }, { name: 'Lint' }], build: () => build } }), 'check-build': { call: 'person', lead: 'its check build could not start', action: 'run it' } });
   t('one that could not start is stuck, with what to run', j([applied(failed)[0]?.call.call, applied(failed)[0]?.call.checks?.[0]]), j(['stuck', { name: 'Image', command: 'run it' }]));
+  // No try left on Lint, and the build of the other red check failed: the stuck reason names neither build nor failure.
+  const lead = 'its check build `make it` exited 1', broke = { call: 'person', why: `${lead} at abc`, lead, each: { build: 'make it', error: 'boom' } };
+  const spent = tk({ fix_tries: ['b', 'c'].map((h, i) => ({ try: i + 1, head: h.repeat(40), kind: 'checks', what: 'red: Lint' })) });
+  const beside = (o = {}) => drive(snap([[{ ...spent, ...o }, redPr()]]), { reads: () => reads({ ctx: { builds: [{ name: 'Backend tests' }], build: () => broke } }) });
+  const first = beside(), why = applied(first)[0]?.call.why;
+  const said = (as) => lines(as).filter((l) => l.includes('its check build'));
+  t('DS-2106 a build that failed beside another stuck check is said on its own line', j([why, said(first)]), j(['still red after 2 fix tries: Backend tests says "boom", Lint', [`fix tries: PR #${redPr().pr} (T-1) is out of draft: ${lead}`]]));
+  t('DS-2106 once: a later pass with the same stuck record says nothing more', j(said(beside({ stuck: { why, head: HEAD } }))), '[]');
 }
 
 // How the report names a try.
@@ -797,6 +792,28 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-1354 AC2 so does a base tip that does not read', j(types(fDrive({ tickets: [T], dry: false }, { 'base-tip': '' }))), j(['merge-base', 'base-tip']));
   t('DS-1354 AC2 a dry run writes nothing and says it would', j([types(fDrive({ tickets: [T], dry: true })).includes('fill'), /would fill them \(dry run\)$/.test(lines(fDrive({ tickets: [T], dry: true }), 'report')[0])]), '[false,true]');
   t('DS-1354 AC2 a ticket whose tries all have reads reads nothing', j(types(fDrive({ tickets: [tk({ fix_tries: [read] }), tk()], dry: false }))), '[]');
+}
+
+// Each pass keeps the files a done ticket's PR conflicts on now, once it has had a conflict try.
+{
+  const tries = [{ try: 1, head: 'b'.repeat(40), kind: 'conflict' }];
+  const inConflict = (o = {}, ps = {}) => tk({ state: 'done', result: { pr: 697 }, fix_tries: tries, pr_status: pr([], { mergeable: 'CONFLICTING', mergeState: 'DIRTY', branch: 'feat/x', ...ps }), ...o });
+  const nDrive = (ticket, files, dry = false) => {
+    const report = { failed: [] };
+    const actions = runSteps({ name: 'conflicting files', snapshot: () => ({ tickets: [ticket], dry }), decide: decideConflictNow, handlers: { 'conflict-files': () => files, set: () => null }, report });
+    return j([...report.failed, ...actions.map((x) => (x.type === 'set' ? x.fields[0] : `${x.type} ${x.branch}`))]);
+  };
+  const at = (head, files) => ({ pr: 697, head, files });
+  const kept = (c) => `conflict_now=${j(c)}`;
+  const A = ['src/a.ts'], B = ['src/b.ts'], OLD = 'b'.repeat(40);
+  t('DS-2087 the files are read by the PR\'s branch and kept with its head', nDrive(inConflict(), A), j(['conflict-files feat/x', kept(at(HEAD, A))]));
+  t('DS-2087 read again each pass: a file no longer in conflict is dropped', nDrive(inConflict({ conflict_now: at(HEAD, A) }), B), j(['conflict-files feat/x', kept(at(HEAD, B))]));
+  t('DS-2087 the same files at the same head write nothing', nDrive(inConflict({ conflict_now: at(HEAD, A) }), A), j(['conflict-files feat/x']));
+  t('DS-2087 a failed read keeps the files read at this head', nDrive(inConflict({ conflict_now: at(HEAD, A) }), null), j(['conflict-files feat/x']));
+  t('DS-2087 a failed read drops an older head\'s files, which it may have repaired', nDrive(inConflict({ conflict_now: at(OLD, A) }), null), j(['conflict-files feat/x', kept(null)]));
+  t('DS-2087 a PR no longer in conflict drops them, nothing read', nDrive(inConflict({ conflict_now: at(HEAD, A) }, { mergeable: 'MERGEABLE', mergeState: 'CLEAN' }), A), j([kept(null)]));
+  const leftAlone = { 'no conflict try': inConflict({ fix_tries: [{ try: 1, head: OLD, kind: 'rereview' }] }), 'no conflict': inConflict({}, { mergeable: 'MERGEABLE', mergeState: 'CLEAN' }), 'not done': inConflict({ state: 'triaged' }) };
+  t('DS-2087 any other ticket, and a dry run, read and write nothing', j([...Object.values(leftAlone).map((x) => nDrive(x, A)), nDrive(inConflict(), A, true)]), j(['[]', '[]', '[]', '[]']));
 }
 
 // A ready PR whose head merges from main alone moved since its last clean verdict gets a
@@ -1222,6 +1239,8 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const own = callOf(run([GAPS], [], { fb: { verdict: null, review: { id: 'R', verdict: { p0: '0', p1: '0', p2: '0', gaps: '2' }, body: TWO_GAPS.join('\n') } } }));
   t('DS-2011 AC2 its gaps go to the fix worker desk\'s own review\'s gaps go to', j([g?.fix?.kind, g?.fix?.gaps]), j([own?.fix?.kind, own?.fix?.gaps]));
   t('DS-2011 AC2 both of them', g?.fix?.gaps?.length, 2);
+  const besideP2 = callOf(run([FINDING], [mine, review(BOT, { p2: 1, gaps: 1 }, P2, { at: 2 })], { more: { gapPlaces: true } }));
+  t('DS-2056 AC3 a gap its verdict counts and does not list, beside a finding, is to be read in that account\'s review', j(besideP2?.fix?.gap_lists), j([{ unread: true, from: `${BOT}'s newest review` }]));
   const persons = review(BOT, { gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 });
   t('DS-2011 AC2 a gap only the person can settle is put to them', callOf(run(['1 open requirement gap(s).'], [mine, persons]))?.why.startsWith('review gaps only you can settle: '), true);
   const accepting = ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — takes 90s on the largest tenant. Recommended: accept AC2 as built"];
@@ -1374,7 +1393,17 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
     reads: () => reads({ ctx: { ...cfg.gate, stateChecks: [{ name: GATE, kind: 'verdict' }] } }) }));
   t('DS-2073 without autopilot-judgement, gaps alone in desk\'s own verdict stay the person\'s on a verdict gate', j([ungranted?.call, ungranted?.fix ?? null]), j(['stuck', null]));
   const besideGap = deferredIn(review(BOT, { gaps: 1 }, ['Deferred: the retry cap is left for a later change', '', '### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — only the person can settle it"], { at: 2 }));
-  t('DS-2073 AC5 a deferral beside a gap only the person settles still gets its try', j([callOf(run(['1 open requirement gap(s).'], [mine, besideGap])), verdictCall([besideGap])].map((c) => holds(c, 'the retry cap is left'))), j(Array(2).fill(['requeue', 'feedback', true, false])));
+  for (const gapPlaces of [undefined, true]) {
+    const tries = [callOf(run(['1 open requirement gap(s).'], [mine, besideGap], { more: { gapPlaces } })), verdictCall([besideGap], { more: { gapPlaces } })];
+    const row = gapPlaces ? 'on' : 'unset';
+    t(`DS-2073 AC5 a deferral beside a gap only the person settles still gets its try, the gap places row ${row}`, j(tries.map((c) => holds(c, 'the retry cap is left'))), j(Array(2).fill(['requeue', 'feedback', true, false])));
+    t(`DS-2056 that try asks for no work on the gap, the row ${row}`, j(tries.map((c) => ['gap_lists' in (c?.fix ?? {}), /list them, then work|- Gap:/.test(briefOf(c)), briefOf(c).includes('change nothing for it and do not park on it')])), j(Array(2).fill([false, false, !!gapPlaces])));
+  }
+  // The outside reviewer an external check reads: its gaps go with their places only under autopilot-judgement.
+  const outside = (reviews, judgement) => verdictCall(reviews, { stateChecks: [{ name: GATE, kind: 'external', login: BOT }], more: { gapPlaces: true, judgement } });
+  t('DS-2056 without autopilot-judgement an outside reviewer\'s gaps are not asked for place by place',
+    j(['yes', 'no'].map((judgement) => outside([gapReview], judgement)).map((c) => [c?.fix?.kind, c?.fix?.gap_lists?.length ?? 0])), j([['feedback', 2], ['feedback', 0]]));
+  t('DS-2056 nor are they on a verdict gate', j(['yes', 'no'].map((judgement) => verdictCall([deferredIn(review(BOT, { gaps: 2 }, ['Deferred: the retry cap is left for a later change', '', ...TWO_GAPS], { at: 2 }))], { more: { gapPlaces: true, judgement } })).map((c) => !!c?.fix && /list them, then work/.test(briefOf(c)))), j([true, false]));
   // A gap the brief lists is worked, or left, as it says there, whatever tag the quoted body gives it.
   const ABOVE = 'A gap listed above is handled as said there, whether or not that review tags it PERSON\'S CALL';
   const takeable = verdictCall([review(BOT, { gaps: 1 }, ['### Requirement gaps', "- PERSON'S CALL · AC2: \"x\" — src/a.ts:1 lacks it. Recommended: log the skipped row"], { at: 2 })]);

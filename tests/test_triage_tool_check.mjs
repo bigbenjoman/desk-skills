@@ -50,6 +50,11 @@ const PROMPTS = ['git ls-tree -r --name-only main -- src', 'git show main:src/a.
   'git show --stat HEAD', 'git rev-parse --verify HEAD', 'git merge-base main HEAD', 'git grep -rniE -A 2 "hel+o" HEAD~1', 'git log -p -n 1 main', "git grep -n '<Button' main", 'git grep -e hello --and -e Button main',
   'git show main:pkg/b/c.js', 'git show HEAD^:src/a.js', 'git log --oneline HEAD~1..main', 'git show v1', 'git show v1~1', 'git ls-tree -r --name-only main', 'git log --oneline -5', 'git diff HEAD~1 HEAD -- src', "git log --format='%h %s' main -- src/a.js", 'git for-each-ref --contains=HEAD', "git for-each-ref 'refs/heads/*'"];
 for (const c of PROMPTS) t(`taken, and runs: ${c}`, run(c).startsWith('exit '), false);
+// The branch list triage.sh's prompt asks for, in its two forms: git knows --exclude from 2.42 on.
+git('update-ref', 'refs/remotes/origin/fix/DS-9-x', 'main'); git('update-ref', 'refs/remotes/origin/desk-usage/0123456789abcdef/fix/DS-9-x/20261209101112345', 'main');
+const listed = "git for-each-ref --exclude=refs/remotes/origin/desk-usage --sort=-committerdate --count=40 --format='%(refname:short)' refs/heads refs/remotes";
+const knows = spawnSync('git', ['-C', root, 'for-each-ref', '--count=1', '--exclude=refs/x'], { env }).status === 0;
+t('DS-2098 AC6 a cloud session\'s usage branch is not among the branches triage lists', knows ? run(listed).split('\n').sort() : ['main', 'origin/fix/DS-9-x', 'side'], ['main', 'origin/fix/DS-9-x', 'side']);
 t('a search finds what it names', run("git grep -n '<Button' main -- src"), "main:src/a.js:1:const hello = '<Button a>';");
 t('the same in zsh, where there is one', spawnSync('zsh', ['-c', 'true']).status === 0 ? run("git grep -n '<Button' main -- src", 'zsh') : "main:src/a.js:1:const hello = '<Button a>';", "main:src/a.js:1:const hello = '<Button a>';");
 t('a quote in a pattern stays text', taken('git grep "it\'s"').includes("-e 'it'\\''s' -- "), true);

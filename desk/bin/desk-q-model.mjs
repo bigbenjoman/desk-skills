@@ -216,6 +216,12 @@ import {
   recordedCap,
   setRepoCaps,
 } from './desk-q-cap.mjs';
+import {
+  conflictRecord,
+  conflictShown,
+  draftConflictGone,
+  withConflict,
+} from './desk-q-conflict.mjs';
 import * as EP from './desk-q-endpoints.mjs';
 import {
   DAY,
@@ -257,10 +263,12 @@ import {
   heldChecks,
   holdText,
   mergeNote,
+  mergeTail,
   nowNeedsText,
   ownHolds,
   parseHoldNote,
   personMerge,
+  seatOwed,
 } from './desk-q-merge-holds.mjs';
 import {
   NO_DRIVER,
@@ -333,7 +341,6 @@ import {
   repoGate,
   repoLevers,
   stuckLeft,
-  treeConflicting,
   triesMade,
 } from './fix-tries.mjs';
 import * as Full from './full-use.mjs';
@@ -492,7 +499,7 @@ import { printable } from './printable.mjs';
 import {
   FINISHED,
   blockersOf,
-  repairWaitLine,
+  redBaseLine,
 } from './queue-states.mjs';
 import {
   attachArchive,
@@ -801,8 +808,8 @@ export function holdContext(r) {
   const gate = repoGate(r.slug);
   const list = (id) => { try { const v = repoConfigValues(r.slug, id); return v && !isNone(v) ? v : []; } catch { return []; } };
   // The merge driver reruns a red check only where §3 ci-rerun is yes, and a fix try waits for those reruns.
-  let reruns = false;
-  try { reruns = repoClassPerm(r.slug, 'ci-rerun') === 'yes'; } catch { /* a row that cannot be read is no */ }
+  let reruns = false, undrafts = false;
+  try { reruns = repoClassPerm(r.slug, 'ci-rerun') === 'yes'; undrafts = r.live && repoClassPerm(r.slug, 'undraft') === 'yes'; } catch { /* a row that cannot be read is no */ }
   // The pass syncs a batch base behind the default branch only where §3 batch-base-push is yes (or
   // standing-base-push, where set).
   let basePush = 'no';
@@ -837,7 +844,7 @@ export function holdContext(r) {
   // What holds PR `pr` for the repo's shadow review (shadow-review.mjs holdOf), the file read once.
   let shadow;
   const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
-  return { levers: gate.levers, afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, outageHold: reruns ? null : OH.outageHoldOf(r), rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t) => (r.ctx ? OW.needsOwner(r, t) : null), mergeOwner: (t) => SO.mergeTaker(r.slug, t, triageOf(r, t.key)), answeredStep: (t, w) => SO.answeredStep(r.slug, t, triageOf(r, t.key), w), besideStep: (t, w) => SO.besideStep(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: gate.required, advisory: gate.advisory, uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: gate.levers, afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, undrafts, outageHold: reruns ? null : OH.outageHoldOf(r), rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t) => (r.ctx ? OW.needsOwner(r, t) : null), mergeOwner: (t) => SO.mergeTaker(r.slug, t, triageOf(r, t.key)), answeredStep: (t, w) => SO.answeredStep(r.slug, t, triageOf(r, t.key), w), besideStep: (t, w) => SO.besideStep(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: gate.required, advisory: gate.advisory, uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -951,7 +958,7 @@ function rootWords(b, key) {
   if (bt.state === 'done' && bt.result?.pr != null) {
     const m = prNeed(b.q, bt, b.ctx ?? NOBODY, null);
     // A held head that is not green is not yet the person's merge (DS-1503).
-    const merge = ['green', 'running'].includes(m.why?.code) || (m.why?.code === 'hold' && m.why.checks?.state === 'green');
+    const merge = !m.why?.seat && (['green', 'running'].includes(m.why?.code) || (m.why?.code === 'hold' && m.why.checks?.state === 'green'));
     const who = m.k === 'needs' ? b.ctx?.ownerOf?.(bt) : null, what = m.k !== 'needs' ? m.k : merge && !who && !b.ctx?.answeredStep?.(bt, m.why) ? 'your merge' : `needs ${who ?? 'you'}`;
     return ` (PR #${bt.result.pr}, ${what}${noDriver(b.ctx, groupOf(m.k)) ? `, ${NO_DRIVER}` : ''})`;
   }
@@ -996,8 +1003,10 @@ export const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD
 // names, which needs-you words for the person (prWhy). A `merging` that is not on its way to a merge but
 // behind something else carries `on`, what that is, for the unblock map (unblock-asks.mjs prWaits):
 // `reviewer`, `outage`, `outage-hold` and `base-push`, each one needs-you item for the repo or batch rather than the
-// PR's own, and `feedback` and `shadow`, which desk clears.
-export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
+// PR's own, and `feedback`, `shadow` and `seat`, which desk clears.
+// One in conflict with no conflict try left is the person's whatever else holds it (withConflict).
+export const prNeed = (q, t, ctx = NOBODY, now = Date.now()) => withConflict(t, prNeedOf(q, t, ctx, now), ctx.base);
+function prNeedOf(q, t, ctx, now) {
   const ps = prStatusOf(t);
   // Where a reviewer's answer left the step on the person's own PR theirs, it is said in place of why the PR waits; another's step beside theirs is said last.
   const needs = (why, ...segs) => { const next = ctx.answeredStep?.(t, why), beside = next ? null : ctx.besideStep?.(t, why), mine = next ? [[next, WARN]] : beside && why.code === 'red' ? [segs[0]] : segs; return { k: 'needs', why, segs: beside ? [...mine, [` · ${beside}`, null]] : mine, ...(beside ? { mine, beside } : {}) }; }, merging = (...segs) => ({ k: 'merging', segs });
@@ -1034,13 +1043,13 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // A hold stops only the merge (DS-1503): a held head red on a check a worker still repairs goes the way
   // a red PR with no hold goes (below), and is not put to the person as a merge step until it is green.
   // Otherwise the item names the head's check state (heldChecks), and offers the merge only while green.
-  const note = mergeNote(t), hold = parseHoldNote(note);
-  const held = hold && { ...hold, checks: heldChecks(gate) };
+  const note = mergeNote(t), hold = parseHoldNote(note), seat = seatOwed(t);
+  const held = hold && { ...hold, checks: heldChecks(gate), ...(seat ? { seat } : {}) };
   if (held && !(held.checks.state === 'failing' && triesLeft)) {
     const tail = held.checks.state === 'green' ? null : [`, checks ${heldCheckWords(held.checks)}`, held.checks.state === 'running' ? WARN : FAIL];
-    if (hold.failed) return needs({ code: 'hold', ...held }, [`merge hold check failed: ${hold.failed.step}`, WARN], ...(tail ? [tail] : []), [tail ? ' · settle it; merge it once its checks are green' : ' · settle it, then merge it', null]);
+    if (hold.failed) return needs({ code: 'hold', ...held }, [`merge hold check failed: ${hold.failed.step}`, WARN], ...(tail ? [tail] : []), [` · settle it${mergeTail(!tail, seat)}`, null]);
     if (holdConfigGap(hold)) return needs({ code: 'hold', ...held }, [`merge hold with no check desk runs: ${hold.why}`, WARN], ...(tail ? [tail] : []), [' · give the hold a check (/desk-update)', null]);
-    return needs({ code: 'hold', ...held }, [`${PERSON_MERGES}: ${hold.why}`, WARN], ...(tail ? [tail] : []), [tail ? ' · take that step; merge it once its checks are green' : ' · take that step, then merge it', null]);
+    return needs({ code: 'hold', ...held }, [`${PERSON_MERGES}: ${hold.why}`, WARN], ...(tail ? [tail] : []), [` · take that step${mergeTail(!tail, seat)}`, null]);
   }
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
   // first: the pass sends that to a fix worker (feedbackFix) while a try is left.
@@ -1057,9 +1066,8 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   if (ref) return needs({ code: 'merge-ref', text: ref[1] }, [ref[1], WARN], [' · push a new commit', null]);
   if (prInConflict(ps)) {
     // A conflict has its own tries (fix-tries.mjs conflictTriesMade), whatever other kinds have used.
-    const made = conflictTriesMade(t.fix_tries);
-    if (made >= FIX_TRIES_MAX) return needs({ code: 'conflict', base: ctx.base }, [`still in conflict with ${ctx.base} after ${FIX_TRIES_MAX} fix tries`, FAIL]);
-    return merging([`merge conflict with ${ctx.base}`, FAIL], [` · the next pass sends it to a worker, try ${made + 1} of ${FIX_TRIES_MAX}`, null]);
+    // With none left, withConflict makes it the person's.
+    return merging([`merge conflict with ${ctx.base}`, FAIL], [` · the next pass sends it to a worker, try ${conflictTriesMade(t.fix_tries) + 1} of ${FIX_TRIES_MAX}`, null]);
   }
   if (red.length) {
     // Red only on an outside reviewer's gate while that reviewer is down: nothing failed and nothing is
@@ -1129,8 +1137,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // Held by the merge driver for the batch's merge order (merge_order) until each named ticket's PR merges.
   const firsts = keysOf(t.merge_order);
   if (firsts.length) return merging([`merges after the PR of ${firsts.join(', ')}`, WARN], [' · the merge order holds it until then', null]);
-  const advisory = checks.filter(checkFailed).length;
-  const done = checks.filter((c) => c.status === 'completed').length;
+  const advisory = checks.filter(checkFailed).length, done = checks.filter((c) => c.status === 'completed').length;
   if (checks.length && done === checks.length) {
     // A skipped or neutral check did not pass, so the row counts each apart from the passes.
     const passed = checks.filter((c) => c.conclusion === 'success').length;
@@ -1139,21 +1146,20 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
       : passed === checks.length ? (passed === 1 ? '1 check passed' : `all ${passed} checks passed`)
         : `${passed} check${passed === 1 ? '' : 's'} passed`;
     const all = [[lead, ...others].join(', '), advisory ? WARN : GOOD];
-    // Held by the repo's shadow review (shadow-review.mjs heldBy): the merge driver waits on it, so the
-    // row says what holds it and for how long rather than promising the next pass.
+    // Held by the repo's shadow review (shadow-review.mjs heldBy): the row says what holds it and for how long.
     const shadow = ctx.shadowHold?.(ps.pr ?? t.result?.pr);
     if (shadow) {
       const waited = Number.isFinite(Date.parse(shadow.since ?? '')) ? ` ${span(Math.max(0, (now ?? Date.now()) - Date.parse(shadow.since)))}` : '';
       return { ...merging(all, [` · held${waited} for ${shadow.kind === 'review' ? 'shadow review' : 'a shadow-review P0/P1'}`, WARN]), on: 'shadow' };
     }
-    // Its files under §4 Merge holds (ownHolds): the driver leaves the merge to a person, which the row's
-    // tail names (prSegs), so it promises no merge by itself.
+    // With no Codex seat the pass has its head reviewed again where a driver may merge. Under §4 Merge holds (ownHolds) the merge is a person's (prSegs).
+    if (seat) return ctx.merges || ctx.batchMerges ? { ...merging(all, [' · held until Codex has read its head', WARN]), on: 'seat' } : needs({ code: 'seat', seat }, all, [' · review its head with Codex, then merge it', null]);
     if (ownHolds(t).length && (ctx.merges || ctx.batchMerges)) return { ...merging(all, [' · waits for a person to merge it', null]), green: true };
     if (ctx.merges) return { ...merging(all, [' · merges at the next pass', null]), green: true };
     return ctx.batchMerges ? { ...merging(all, [` · ${batchMergesText(ctx)}`, null]), byBatch: true, green: true } : { ...needs({ code: 'green', checks: checks.length, advisory }, all, [' · merge it', null]), green: true };
   }
   const progress = checks.length ? [runningCheck(checks, now), [` · ${done} of ${checks.length} done`, null]] : [['no checks reported yet', GREY]];
-  return ctx.merges || ctx.batchMerges ? merging(...progress) : needs({ code: 'running', done, checks: checks.length }, ...progress, [' · merge it once green', null]);
+  return ctx.merges || ctx.batchMerges ? merging(...progress) : needs({ code: 'running', done, checks: checks.length, ...(seat ? { seat } : {}) }, ...progress, [` · merge it once green${seat ? ' and Codex has read its head' : ''}`, null]);
 }
 
 // Where the merge driver is with a red PR's reruns, from what the pass read of its files (pr_status
@@ -1182,25 +1188,6 @@ function pendingPast(checks, now) {
   const ages = (checks ?? []).filter((c) => c.status !== 'completed' && startedMs(c) != null).map((c) => ({ name: c.name, age: now - startedMs(c) }));
   const c = ages.sort((a, b) => b.age - a.age)[0];
   return c && c.age >= PENDING_LIMIT_MS ? c : null;
-}
-
-// A draft's undraft record that says it has a merge conflict with its base (undraft.mjs undraftCall).
-export const conflictRecord = (u) => /merge conflict with its base/.test(String(u?.why ?? ''));
-// Whether PR status ps shows its head free of conflict with its base: GitHub reads it MERGEABLE, or
-// merge-tree (fix-tries.mjs confirmMergeable) found no conflict at that head; never where merge-tree
-// found one there.
-export function conflictGoneAt(ps) {
-  if (!ps?.head || prInConflict(ps) || treeConflicting(ps, ps.head)) return false;
-  return ps.mergeable === 'MERGEABLE' || (ps.tree_merge?.head === ps.head && ps.tree_merge.base_head === ps.base_head && Array.isArray(ps.tree_merge.files));
-}
-// A draft recorded in conflict whose conflict is gone: the person said done once GitHub read it
-// mergeable (needs-you.mjs prDone, call `resolved`), or its head has moved off the one the conflict was
-// recorded at and reads free of conflict.
-export function draftConflictGone(t) {
-  const u = t?.undraft, ps = prStatusOf(t);
-  if (!conflictRecord(u)) return false;
-  if (u.call === 'resolved') return u.sha && u.sha === ps?.head ? !prInConflict(ps) : conflictGoneAt(ps);
-  return !!u.sha && !!ps?.head && u.sha !== ps.head && conflictGoneAt(ps);
 }
 
 // A draft PR: merging while the pass takes it out of draft (checks still running, or out of draft at
@@ -1238,14 +1225,14 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   // A check pending past the limit says how long, rather than reading as checks running.
   const old = u?.call === 'wait' && /^checks/.test(u.why ?? '') ? pendingPast(prStatusOf(t)?.checks, now) : null;
   if (old) return merging([`${old.name} pending ${since(old.age)}`, WARN], [' · stuck: the next pass re-runs it', null]);
-  if (u?.call === 'wait') return merging(['draft', null], [` · ${/^checks/.test(u.why ?? '') ? 'checks running' : 'GitHub is still checking for conflicts'}, out of draft once green`, null]);
+  if (u?.call === 'wait') return merging(['draft', null], [` · ${/^checks not listed/.test(u.why ?? '') ? 'GitHub has not listed its checks yet' : /^checks/.test(u.why ?? '') ? 'checks running' : 'GitHub is still checking for conflicts'}, out of draft once green`, null]);
   if (u?.call === 'ready' || u?.call === 'failed') return merging(['draft', null], [' · out of draft at the next pass', null]);
   // `filled`: the person said done on its screenshots and GitHub showed no cell left (needs-you.mjs);
   // whether the pass then undrafts it is §3 pr-ready's, which the next pass reads.
   if (u?.call === 'filled') return merging(['draft', null], [' · screenshots in, the next pass takes it on', null]);
   if (t.key === q?.spine) return needs({ code: 'spine' }, ['draft', null], [' · feature spine: approve its specs', null]);
-  // A pass from before skippedOnly recorded skipped checks as not green: its checks say otherwise.
-  if (u?.call === 'person' && /^its checks are not green/.test(u.why ?? '') && skippedOnly(prStatusOf(t)?.checks)) return needs({ code: 'skipped' }, ['draft', null], [` · ${SKIPPED_ON_DRAFT}: undraft #${t.result.pr}`, null]);
+  // Recorded as not green while its checks read skipped: the pass undrafts it where the undraft class is yes, else the person does.
+  if (['person', 'checks'].includes(u?.call) && /^its checks are not green/.test(u.why ?? '') && skippedOnly(prStatusOf(t)?.checks)) return ctx.undrafts ? merging(['draft', null], [' · out of draft at the next pass', null]) : needs({ code: 'skipped' }, ['draft', null], [` · ${SKIPPED_ON_DRAFT}: undraft #${t.result.pr}`, null]);
   // A draft recorded in conflict (undraft.mjs undraftCall): gone once a try or the person resolved it,
   // its next step a review try at the new head, which the pass gives on its own; and while
   // §3 lets a conflict try go (call `conflict`) and one is left, the pass sends it to that worker.
@@ -4589,10 +4576,10 @@ export function baseFailingText(f, when = null, credit = null) {
   return `${f.base} has not synced with ${f.source ?? 'the default branch'}${when ? ` since ${when}` : ''}: ` +
     `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${credit ? `waits: ${credit.what}` : `${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`}`;
 }
-// A red base's repair that has waited past the pass interval to start, in red: the merge driver merges
-// nothing into the base until it lands (queue-states.mjs repairWaitLine).
+// A red base's repair that waits on another desk's PR, or past the pass interval to start, in red: the
+// merge driver merges nothing into the base until it lands (queue-states.mjs redBaseLine).
 export function repairWaitNotes(r, now = Date.now()) {
-  const line = repairWaitLine(r.q?.base_red, now);
+  const line = redBaseLine(r.q?.base_red, now);
   return line ? [{ tag: `▲ ${r.repo}`, sgr: FAIL, text: [[`${r.batch != null ? `${batchName(r)}: ` : ''}${line}`, null]] }] : [];
 }
 
@@ -5953,7 +5940,7 @@ function moveOf(r, row, k, t, h, now) {
   if (k === 'finishing') return { text: `Moves without you: ${f ? segText(fixSegs(f, false, null, { done: true })) : FINISHING_TEXT}.` };
   const theirs = OW.takerOf(r, row);
   if (theirs) return { text: `Not yours: ${theirs.need}` };
-  if (heldDraft(t)) {
+  if (heldDraft(t) && !conflictShown(t)) {
     const d = draftHoldNow(t);
     if (d && !d.over) return { text: `${r.live ? 'Moves without you' : 'Will not move until passes resume'}: you held its PR #${t.result.pr} in draft until ${refOf(d.hold)} merges${unreadWords(d.unread)}. Your reason: ${d.hold.reason}.` };
     return { text: `Needs you. Held by you: you put its PR #${t.result.pr} back to draft, so no pass undrafts it and nothing merges it.${d ? ` Your hold on it is over: ${overWords(d)}.` : ''}`,

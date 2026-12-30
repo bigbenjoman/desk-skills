@@ -130,6 +130,7 @@ import {
 } from './fallback-chain.mjs';
 import {
   evaluateGate,
+  pinnedMerge,
   requiredPasses,
 } from './gate.mjs';
 import { failingChecks } from './health.mjs';
@@ -515,16 +516,20 @@ export function prVerdictJson(r, key, ps, { now = Date.now() } = {}) {
   const pr = prNumberOf(t0);
   const t = { ...t0, state: 'done', result: { ...t0.result, pr }, pr_status: { ...ps, pr } };
   const need = prNeed(r.q, t, ctx, now), who = need.k === 'needs' ? ctx.ownerOf?.(t) ?? null : null;
+  // `ps` can be at a head no pass has read, so with no record of whether Codex has: an ask to merge it gives the
+  // command that reads that when it is run.
+  const pinned = pinnedMerge(pr, prRepoOf(r, ps), { head: ps.head ?? undefined });
   if (!need.green) {
     const tone = need.k === 'needs' && !who ? 'person' : !who && need.segs.some(([, c]) => c === FAIL || c === WARN) ? 'warn' : 'info';
     const text = sentence(segText(need.segs).replaceAll(' · ', ', '));
-    return { tone, text: who ? `${capital(waitingOn(who))}: ${text}` : text };
+    const merge = need.k === 'needs' && /\bmerge it\b/.test(text) ? ` ${who ? `${who} merges it` : 'Merge it'} ${pinned}.` : '';
+    return { tone, text: `${who ? `${capital(waitingOn(who))}: ${text}` : text}${merge}` };
   }
   const req = ctx.required ?? [];
   const n = (ps.checks ?? []).filter((c) => (!req.length || req.includes(c.name)) && requiredPasses(c)).length;
   const which = `${n === 1 ? 'the 1' : `all ${n}`} ${req.length ? 'required ' : ''}check${n === 1 ? '' : 's'} green`;
   if (['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(ps.reviewDecision)) return { tone: 'warn', text: `Waiting for review: ${which}, and it needs an approving review.` };
-  const when = need.k === 'needs' ? ` It waits for ${who ?? 'you'} to merge it.` : need.byBatch ? ` It ${batchMergesText(ctx)}.`
+  const when = need.k === 'needs' ? ` It waits for ${who ?? 'you'} to merge it, ${pinned}.` : need.byBatch ? ` It ${batchMergesText(ctx)}.`
     : r.live && r.next != null ? ` The merge driver merges it at the next pass (${clock(r.next)}).` : ' The merge driver merges it once passes resume.';
   return { tone: 'ok', text: `Ready to merge: ${which}${ps.reviewDecision === 'APPROVED' ? ' and approved' : ''}.${when}` };
 }

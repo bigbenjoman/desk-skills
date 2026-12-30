@@ -56,7 +56,7 @@ find .githooks scripts/desk .github/workflows/desk-gate.yml -maxdepth 1 -type f 
 find . -maxdepth 3 -name node_modules -prune -o -name '.env*' -type f -print | sort
 node ~/.claude/desk/bin/cloud-env.mjs names $(find . -maxdepth 3 -name node_modules -prune -o -name '.env*' -type f -print) 2>/dev/null | grep -E '^[A-Z0-9_]*(DATABASE|DB|POSTGRES|PG)[A-Z0-9_]*$'   # variable names only
 # §4 other work ids and merge holds
-git branch -r --sort=-committerdate --format='%(refname:short)' | head -50
+git branch -r --sort=-committerdate --format='%(refname:short)' | grep -v '/desk-usage/' | head -50
 find . -maxdepth 2 -type d \( -name .belmont -o -name .planning -o -name .plans \) -print   # planning tools that mint their own ids
 grep -niE 'before merg|merge.*only after|do not merge|must (run|build).*(merg|deploy)' CLAUDE.md AGENTS.md claude.md agents.md 2>/dev/null
 find .github .githooks scripts/desk -maxdepth 0 -print 2>/dev/null                   # CI and hook holds
@@ -86,7 +86,7 @@ gh api repos/{owner}/{repo}/collaborators --jq '.[].login' 2>/dev/null
 cat .github/CODEOWNERS CODEOWNERS 2>/dev/null | head -20
 # §5 conventions
 git log -n 40 --format='%s%n%b' | grep -ciE 'co-authored-by: *claude|generated with \[?claude code'   # attribution already in use?
-git branch -r --sort=-committerdate | head -30
+git branch -r --sort=-committerdate | grep -v '/desk-usage/' | head -30
 # §2 and §5 design: where canvases live, the widths the code already uses, the design system's files
 git ls-files | grep -iE '(^|/)(docs/)?design/' | head -20                          # canvases already committed?
 git check-ignore -v --no-index docs/design/.desk-check                              # .gitignore covers it? (the proposed dir)
@@ -278,7 +278,11 @@ How to turn what you find into rows:
   Say that a worker parks with its estimate beside the name (`gateway-chat (est £0.03)`), that the
   pass runs the call only within both caps and logs each one to the repo's spend log, and that a
   park with no estimate, or over either cap, comes to the user naming the estimate or the day's
-  spend.
+  spend. Ask too for each log or bucket the user reads after a merge (a nightly job's log, a bucket's
+  file list), as a script in the repo that only reads: a merged ticket's follow step may name such an
+  entry, and the pass then runs it once a day, for up to 14 days, and has a checker judge what it
+  printed. Say that adding the entry is the permission: no run asks again, and a paid entry is never
+  run for a follow step.
 - **Pre-merge steps.** Search the repo instructions and the workflows for a step a person must take
   before a PR can go green, that a check or a step in one tests ("apply the migration to staging
   before merging": a schema check run against the real staging database). Propose each for §4

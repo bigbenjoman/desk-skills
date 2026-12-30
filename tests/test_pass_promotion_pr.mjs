@@ -11,7 +11,7 @@ const j = (x) => JSON.stringify(x);
 const NOW = Date.parse('2026-11-18T12:00:00.000Z');
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the action).
 const TYPES = ['set', 'report', 'set-batch', 'base-line', 'out', 'open-draft-promotion', 'promotion-merge', 'feedback', 'verdict', 'ready', 'unready',
-  'start-try', 'merger', 'driver-running', 'write-ledger', 'read-epics', 'epic-line', 'acceptance'];
+  'start-try', 'merger', 'driver-running', 'write-ledger', 'read-epics', 'epic-line', 'acceptance', 'seat-wait'];
 function drive(decide, s, answers = {}) {
   const handlers = Object.fromEntries(TYPES.map((type) => [type, (a) => { const v = answers[type]; return typeof v === 'function' ? v(a) : v; }]));
   const report = { failed: [] };
@@ -129,7 +129,7 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('AC3 it is marked ready once, and the pass records that it did', j(clean({}).filter((a) => a.type === 'set-batch')), j([{ type: 'set-batch', fields: ['promotion.ready_by_pass=true'] }]));
   const step = (answers, fields = {}) => clean(fields, answers).filter((a) => a.type !== 'feedback' && a.type !== 'verdict' && a.type !== 'merger');
   t('AC1 a person step with every child merged and a clean review leaves it a draft: no ready', j(step({ merger: { driver: false, rows: '§3 pr-merge-green is "no"' } }).map((a) => a.type === 'ready' ? 'READY' : a.line)),
-    j(['EPIC PR: #7 stays draft: no merge driver merges it (§3 pr-merge-green is "no"), so the merge is yours. Marking it ready starts its one full CI run, so mark it ready once the step is done. https://x/7']));
+    j(['EPIC PR: #7 stays draft: no merge driver merges it (§3 pr-merge-green is "no"), so the merge is yours, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 7 --merge --repo o/r && gh pr merge 7 --repo o/r --match-head-commit <sha>). Marking it ready starts its one full CI run, so mark it ready once the step is done. https://x/7']));
   t('a note the merge driver wrote does not keep it a draft: the driver clears it only out of draft', j(step({}, { promotion: { pr: 7, url: 'https://x/7', merge_blocked: 'a merge hold' } }).map((a) => a.type)), '["ready","set-batch","out"]');
   t('AC1 holds carried by children keep it a draft', j(lines(step({}, { tickets: { A: kid('A', { merged_at: '2026-11-18T10:00:00Z', promotion_hold: 'sign-off' }) } }))),
     j(['epic PR #7: stays draft, its children carried holds into it']));
@@ -202,21 +202,62 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('DS-1668 AC1 so does an unclean verdict the kept read did not hold', types(live({ head: 'abc', review: { id: 'R9' }, payload: {} })).includes('start-try'), false);
   t('DS-1668 AC1 a live read that fails sends no review try', j(lines(live(null))), j(['epic PR #7: no review try this pass: its reviews could not be read live; the next pass reads it']));
   t('DS-1668 AC1 a head that moved since the kept read sends no review try', types(live({ head: 'def', payload: {} })).includes('start-try'), false);
+
+  // A clean review at its head that ran with no Codex seat keeps it a draft and is run again.
+  const noSeat = { clean: false, seat: true, why: 'its clean review at abc ran with no Codex seat' }, posted = { ...fb, verdict: 'abc' };
+  const seatRec = (due) => ({ promotion: { pr: 7, url: 'https://x/7', seat_try: { pr: 7, head: 'abc', due, why: noSeat.why } } });
+  const seatRun = (fields = {}, answers = {}) => drive(decideEpicPr, epicSnap({ at: AT, bf: { running: null, tries: spent }, ...fields }), { feedback: posted, verdict: noSeat, acceptance: null, 'seat-wait': null, ...answers }).actions;
+  const seen = (as) => j([types(as).includes('start-try'), sets(as), as.some((a) => a.list === 'waiting')]);
+  const recorded = (due) => `promotion.seat_try=${j({ pr: 7, head: 'abc', due, why: noSeat.why })}`;
+  t('DS-2107 AC2 first read, its try is recorded due, for the next pass to claim a slot', seen(seatRun()), j([false, [recorded(true)], false]));
+  t('DS-2107 AC2 and starts there though its review tries are spent and that verdict stands', j(seatRun(seatRec(true)).at(-1)), j({ type: 'start-try', fix: { kind: 'review', try: 1, of: 2, head: 'abc', pr: 7, seat: noSeat.why } }));
+  const waits = seatRun(seatRec(true), { 'seat-wait': 'the login is signed out' });
+  t('DS-2107 AC2 while no review could run it waits, no longer due', seen(waits), j([false, [recorded(false)], false]));
+  t('DS-2107 AC2 and says why', lines(waits).at(-1), `epic PR #7: stays draft: ${noSeat.why}; no review try yet: the login is signed out`);
+  t('DS-2107 AC2 a verdict with a Codex seat, read live, stops it', types(seatRun(seatRec(true), { verdict: (a) => (a.fb.live ? { clean: true } : noSeat), feedback: (a) => (a.fresh ? { ...posted, live: true } : posted) })).includes('start-try'), false);
+  const seatSpent = seatRun({ ...seatRec(true), bf: { running: null, tries: [...spent, ...[1, 2].map((n) => ({ kind: 'review', try: n, pr: 7, head: 'abc', seat: true }))] } });
+  t('DS-2107 AC2 after two at that head it is the person\'s, saying why', j([types(seatSpent).includes('start-try'), sets(seatSpent)[0].includes(`"why":"${noSeat.why}, still after 2 review tries`), seatSpent.some((a) => a.list === 'waiting')]), j([false, true, true]));
+  t('DS-2107 the record goes with that verdict', sets(clean(seatRec(true)))[0], 'promotion.seat_try=null');
+
+  // Out of draft on such a review, it gets the same tries, and nobody is asked to merge it meanwhile.
+  const READY = { pr: 7, state: 'OPEN', isDraft: false, head: 'abc', unseated: noSeat.why };
+  const ready = (fields = {}, answers = {}) => seatRun({ epicPr: READY, ...fields }, { merger: { driver: true }, 'driver-running': true, ...answers });
+  const asksMerge = (as) => lines(as).some((l) => /merge it yourself|merges it once it is green/.test(l));
+  t('an epic PR out of draft with no Codex seat has its try recorded due, and nothing says it merges', j([seen(ready()), asksMerge(ready())]), j([seen(seatRun()), false]));
+  t('and the next pass starts it', j(ready(seatRec(true)).at(-1)), j(seatRun(seatRec(true)).at(-1)));
+  t('while no review could run it waits, saying why', lines(ready(seatRec(true), { 'seat-wait': 'the login is signed out' })).at(-1), `epic PR #7: is not merged yet: ${noSeat.why}; no review try yet: the login is signed out`);
+  const noDriver = { merger: { driver: false, rows: '§3 pr-merge-green is "no"' } };
+  t('one a person merges gets them too, and is not put to them to merge', j([types(ready(seatRec(true), noDriver)).at(-1), asksMerge(ready(seatRec(true), noDriver))]), j(['start-try', false]));
+  const readySpent = ready({ ...seatRec(true), bf: { running: null, tries: [1, 2].map((n) => ({ kind: 'review', try: n, pr: 7, head: 'abc', seat: true })) } });
+  t('after two at that head it is the person\'s, recorded as out of draft', j([types(readySpent).includes('start-try'), sets(readySpent).length, sets(readySpent)[0].includes('"ready":true'), lines(readySpent)[0].startsWith(`EPIC PR: #7 is out of draft, but not to be merged yet: ${noSeat.why}, still after 2 review tries`)]), j([false, 1, true, true]));
+  const p1 = { clean: false, why: 'its review verdict at abc is not clean (p1=1)' }, tried = { running: null, tries: [{ kind: 'review', try: 1, pr: 7, head: 'abc', seat: true }] };
+  const unread = { epicPr: { ...READY, unseated: null } }, left = ready({ ...seatRec(true), ...unread, bf: tried }, { verdict: p1 });
+  t('a try that leaves its review unclean puts why to the person, and claims no slot again', j([types(left).includes('start-try'), sets(left)[0], left.filter((a) => a.list === 'waiting').length]),
+    j([false, `promotion.seat_try=${j({ pr: 7, head: 'abc', unclean: true, why: p1.why })}`, 1]));
+  t('a try still at it is waited on', lines(ready({ ...seatRec(true), ...unread, baseFixLive: true, bf: { ...tried, running: 's1' } }, { verdict: p1 }))[0], 'epic PR #7: review try 1 of 2 is at it (session s1)');
+  const seated = ready({ ...seatRec(true), ...unread }, { verdict: { clean: true } });
+  t('once Codex has read its head, the record goes and it merges as any does', j([sets(seated)[0], lines(seated).at(-1)]), j(['promotion.seat_try=null', 'epic PR #7: out of draft; the merge driver merges it once it is green']));
+  t('a review that could not be read asks for no merge', j([asksMerge(ready({}, { feedback: null })), lines(ready({}, { feedback: null }))]), j([false, ['epic PR #7: its review could not be read; the next pass tries again']]));
+  const held = ready({ promotion: { ...seatRec(false).promotion, merge_blocked: 'approval: x' } }, { 'seat-wait': 'signed out' });
+  t('another hold on it is said beside it', j([lines(held).length, lines(held).at(-1).includes('the merge driver holds it: approval: x')]), j([2, true]));
+  t('one whose review Codex read has no review read made for it', types(ready({ epicPr: { ...READY, unseated: null } })).includes('feedback'), false);
 }
 {
   const out = (fields, answers) => lines(drive(decideEpicPr, epicSnap({ epicPr: { pr: 7, state: 'OPEN', isDraft: false, head: 'abc' }, ...fields }), answers).actions);
+  // The person's merge asks for the Codex seat first.
+  const MERGE_7 = 'node ~/.claude/desk/bin/gate.mjs may-arm 7 --merge --repo o/r && gh pr merge 7 --repo o/r --match-head-commit <sha>';
   t('out of draft with no merge driver to merge it, it is the person\'s', j(out({}, { merger: { driver: false, rows: '§3 pr-merge-green is "no"' } })),
-    j(['EPIC PR: #7 is out of draft, but no merge driver merges it (§3 pr-merge-green is "no"): merge it yourself once it is green, pinned to its head (gh pr merge 7 --repo o/r --match-head-commit <sha>). https://x/7']));
+    j([`EPIC PR: #7 is out of draft, but no merge driver merges it (§3 pr-merge-green is "no"): merge it yourself once it is green, pinned to its head (${MERGE_7}). https://x/7`]));
   t('out of draft and green-to-merge, the merge driver merges it', j(out({}, { merger: { driver: true }, 'driver-running': true })), j(['epic PR #7: out of draft; the merge driver merges it once it is green']));
   t('out of draft with no merge driver running, it is said', j(out({}, { merger: { driver: true }, 'driver-running': false })),
-    j(['EPIC PR: #7 is out of draft, and no merge driver is running to merge it: start one, or merge it yourself once it is green. https://x/7']));
+    j([`EPIC PR: #7 is out of draft, and no merge driver is running to merge it: start one, or merge it yourself once it is green, pinned to its head (${MERGE_7}). https://x/7`]));
   const back = (fields, answers) => drive(decideEpicPr, epicSnap({ epicPr: { pr: 7, state: 'OPEN', isDraft: false, head: 'abc' }, promotion: { pr: 7, url: 'https://x/7', ready_by_pass: true }, ...fields }), { unready: { ok: true, out: '' }, ...answers }).actions;
   const noDriver = { merger: { driver: false, rows: '§3 pr-merge-green is "no"' } };
   t('AC2 a ready epic PR the pass readied goes back to draft when a person step appears, and says so', j(back({}, noDriver).map((a) => a.type === 'waiting' || a.line ? a.line : a.type)),
-    j(['merger', 'unready', 'set-batch', 'EPIC PR: #7 is back in draft: no merge driver merges it (§3 pr-merge-green is "no"), so the merge is yours. Marking it ready starts its one full CI run, so mark it ready once the step is done. https://x/7']));
+    j(['merger', 'unready', 'set-batch', `EPIC PR: #7 is back in draft: no merge driver merges it (§3 pr-merge-green is "no"), so the merge is yours, pinned to its head (${MERGE_7}). Marking it ready starts its one full CI run, so mark it ready once the step is done. https://x/7`]));
   t('AC2 the record that the pass readied it is cleared', j(back({}, noDriver).filter((a) => a.type === 'set-batch')), j([{ type: 'set-batch', fields: ['promotion.ready_by_pass=null'] }]));
   t('a ready epic PR the person readied is left alone', j(lines(back({ promotion: { pr: 7, url: 'https://x/7' } }, noDriver))),
-    j(['EPIC PR: #7 is out of draft, but no merge driver merges it (§3 pr-merge-green is "no"): merge it yourself once it is green, pinned to its head (gh pr merge 7 --repo o/r --match-head-commit <sha>). https://x/7']));
+    j([`EPIC PR: #7 is out of draft, but no merge driver merges it (§3 pr-merge-green is "no"): merge it yourself once it is green, pinned to its head (${MERGE_7}). https://x/7`]));
   t('without §3 pr-ready it is not put back', j(types(back({ readyPerm: 'ask' }, noDriver))), '["merger","report"]');
   t('a merge the driver holds does not put it back: only a PR out of draft gets its note cleared', j(types(back({ promotion: { pr: 7, url: 'https://x/7', ready_by_pass: true, merge_blocked: 'a merge hold' } }, { merger: { driver: true } }))), '["merger","report"]');
   t('a failed undo is said and tried again', j(lines(back({}, { ...noDriver, unready: { ok: false, out: 'HTTP 500' } }))), j(['epic PR #7: gh pr ready --undo failed (HTTP 500); the next pass tries again']));
@@ -238,6 +279,7 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('an epic PR in draft waits for a clean review', st(q), 'epic PR #7, in draft until a clean review stands at its head');
   t('another batch\'s epic PR is named as that batch\'s', st(q, { own: false }), 'epic PR #7, which batch DS-1 lands');
   t('an epic PR opened this pass', st(q, { epicPr: null }), 'epic PR #7, opened as a draft this pass');
+  t('an epic PR out of draft whose review Codex has not read is not said to merge', st({ ...q, promotion: { pr: 7, seat_try: { pr: 7, head: 'abc', due: true, why: 'no Codex seat' } } }, { epicPr: { pr: 7, state: 'OPEN', isDraft: false, head: 'abc' } }), 'epic PR #7, out of draft, but not merged yet: no Codex seat');
   t('children still to merge', st({ ...q, tickets: { A: { key: 'A', state: 'running' } } }), 'no epic PR until A merges into feat/x');
   t('a merged epic PR', st({ ...q, tickets: { A: { key: 'A', state: 'running' } }, promotion: { pr: 7, merged_at: 'x' } }), 'epic PR #7 merged into main');
 }

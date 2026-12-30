@@ -8,11 +8,11 @@ import { creditKind, resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
 import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
 
-export { UPLOAD_STEP, uploadPr, staleUpload };
+export { UPLOAD_STEP, gateListsOf, uploadPr, staleUpload };
 import { FINISHED } from '../queue-states.mjs';
 import { ownedIds } from '../spine-check.mjs';
-import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
-import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY } from '../config-schema.mjs';
+import { evaluateGate, pinnedMerge, stateFailing, loginIn, FAILED } from '../gate.mjs';
+import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY, gateListsOf } from '../config-schema.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { openFindings, otherTries } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
@@ -168,7 +168,28 @@ export const foreignParkPr = (question) => Number(FOREIGN_LEAD.exec(String(quest
 export const foreignQuestion = (n, why) => `${foreignLead(n)}${why}. desk takes as a ticket's result only a PR on the branch its worker made, opened by desk's account, so nothing is done to #${n}: no fix or review try, undraft, reopen or merge. If #${n} already holds this ticket's work, take the ticket out of the batch; otherwise requeue it so a worker makes it on its own branch`;
 // The one item for ticket `key`, Done in Jira while its PR #n is still open: nothing waiting on it closes.
 // The clears step and the reconcile step both say it in these words, so the pass says it once.
-export const openPrLine = (key, n) => `${key} is Done in Jira, but its PR #${n} is still open, so nothing about it is closed: merge or close #${n}, or move ${key} out of Done`;
+export const openPrLine = (key, n, repo) => `${key} is Done in Jira, but its PR #${n} is still open, so nothing about it is closed: merge #${n}, ${pinnedMerge(n, repo)}, close it, or move ${key} out of Done`;
+// The waiting line for ticket `key`'s PR `s`, out of draft and green, where no merge driver merges it (`rows`
+// says why) and nothing else holds it. `whose` is whoseStep's answer; `sent` is the try this pass sent it, or
+// 'stuck' where its owed review could not be posted; `owed` is whether its head still owes a review.
+export function greenPrWait(key, s, { whose, sent = null, owed = false, feedbackFirst = true, rows, repo }) {
+  const taker = whose.who ?? 'you', merges = whose.who ? `${whose.who} merges it` : 'merge it yourself', pinned = pinnedMerge(s.pr, repo);
+  const held = `${key}: MERGE HELD — PR #${s.pr} is out of draft and green, but`;
+  // Changes requested are put to the person first, a try sent or not, and the line keeps whichever hold
+  // applies: they are told to merge only where no try was sent and no review is owed. A stuck owed review
+  // is said as its own hold.
+  if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED' && sent !== 'stuck') {
+    const then = sent ? `, and this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to ${taker} to merge`
+      : owed ? ', and a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head'
+        : `, and no merge driver merges it (${rows}): work the feedback first, then ${merges}, ${pinned}`;
+    return waitOn(key, whose, `${key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it${then}`);
+  }
+  // A stuck owed review is the person's step; a try this pass sent moves on its own once it is done.
+  if (sent === 'stuck') return waitOn(key, whose, `${held} a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
+  if (sent) return waitOn(key, 'handoff', `${held} this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to ${taker} to merge`);
+  if (owed) return waitOn(key, 'rerun', `${held} a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head`);
+  return waitOn(key, whose, `${key}: READY TO MERGE — PR #${s.pr} is out of draft and green, and no merge driver merges it (${rows}): ${merges}${feedbackFirst ? ' once no review thread is left unresolved' : ''}, ${pinned}`);
+}
 // A merged PR's merge commit as gh reads it (`mergeCommit`), or null where GitHub names none.
 export const mergeOid = (v) => (/^[0-9a-f]{40}$/.test(String(v?.mergeCommit?.oid ?? '')) ? v.mergeCommit.oid : null);
 
@@ -213,11 +234,6 @@ export const deskSteps = (steps, pr = null) => (Array.isArray(steps) ? steps : [
 // A park's own words, kept as the one follow-on step a merge-only park leaves for after its merge, after
 // any steps desk made in an earlier round (`had`, the ticket's follow_on).
 export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...deskSteps(had), { step: cutText(park.trim(), FOLLOW_ON_MAX), row: null }])}`;
-// What green means here, from config §4 Required and Advisory checks' values: unset or `none` is none.
-export function gateListsOf({ required, advisory }) {
-  const list = (v) => (v && !isNone(v) ? v : []);
-  return { required: list(required), advisory: list(advisory) };
-}
 // Config §4 Merge extra checks: unset or `none` is none. Not in gateListsOf, which undrafting reads as green.
 export function mergeExtra() {
   const row = configValues('merge-extra-checks');
@@ -255,7 +271,10 @@ export function conflictFilesIn(o) {
 // (fix-tries.mjs budgetSpent), and an escalation try its step (`escalate`), so a step is made once
 // (fix-tries.mjs escalationStep).
 export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}), ...(f.escalate ? { escalate: f.escalate } : {}) });
-const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
+// The gaps a review try is recorded as sent for: less those the person's `fix` took along with tries of
+// their own left (fix-tries.mjs gapsBeside), which it does not spend.
+const gapsTried = (f) => (f.gaps ?? []).filter((g) => !f.gaps_untried?.includes(g));
+const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(gapsTried(f).length ? { gaps: gapsTried(f) } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' ? { pr: f.pr, base: f.base, ...(f.check ? { check: true } : {}), ...(f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base } : {}) }
       : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length || c.own_steps?.length) ? { own: f.checks.filter((c) => c.own_tests?.length || c.own_steps?.length).map((c) => c.name) } : {}), ...(f.seen ? { seen: f.seen } : {}), ...(f.base_sha ? { base_sha: f.base_sha } : {}) }
@@ -623,7 +642,7 @@ export function neverStarted(t, { wrote, live, procs, locked, now }) {
   return Number.isNaN(at) || now - at >= FRESH_LOG_MS;
 }
 // A killed worker waiting to resume, and a session handed off to its next stage (both run here).
-export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget'].includes(r.resume);
+export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget', 'repair-pr'].includes(r.resume);
 export const toHandoff = (r) => r.handoff === 'pending';
 // Whether ticket `t`'s next session waits for its endpoint subscription's used-up credit, as its row records
 // (credit-waits.mjs): its own pass still asks for the credit, and clears the row on the first pass that can

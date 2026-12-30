@@ -85,7 +85,7 @@ const lines = (as, type = 'report') => as.filter((a) => a.type === type).map((a)
 const SETTLES = new Set(['set', 'write', 'requeue', 'lift-put-off', 'tail-after-merge', 'park', 'front']);
 const settles = (as) => as.filter((a) => SETTLES.has(a.type));
 
-const clearsSnap = (tickets, more = {}) => ({ tickets, onBase: false, dry: false, putOff: new Set(), ...more });
+const clearsSnap = (tickets, more = {}) => ({ tickets, onBase: false, dry: false, repo: 'o/r', putOff: new Set(), ...more });
 const clears = (s, answers) => drive(decideClears, s, answers);
 const PR_MERGED = { kind: 'pr-merged', pr: 41 };
 const BASE_CONTAINS = 'base-contains';
@@ -151,6 +151,7 @@ const BASE_CONTAINS = 'base-contains';
   const w = open.filter((a) => a.type === 'wait');
   t('DS-1109 AC4 a park on a ticket Done in Jira with its PR open settles nothing', j(settles(open)), '[]');
   t('DS-1109 AC4 one item names the open PR, on that ticket', j(w.map((a) => [a.key, a.cause, a.line.includes('AB-9 is Done in Jira, but its PR #57 is still open')])), j([['AB-9', 'step', true]]));
+  t('and gives the merge that refuses until Codex has read its head', w[0]?.line.includes('merge #57, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 57 --merge --repo o/r && gh pr merge 57 --repo o/r --match-head-commit <sha>), close it, or move AB-9 out of Done'), true);
   t('DS-1861 AC2 that item is the step of whoever has AB-9', j(w.map((a) => a.whose)), '[true]');
   t('DS-1109 AC4 and the park is said left', j(lines(open)), j(['A: "AB-9 done" holds in Jira, but AB-9\'s PR #57 is still open: left parked']));
   const unread = clears(s, { check: { holds: true }, landed: { landed: null, onBase: null, open: [] } });

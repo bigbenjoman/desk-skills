@@ -185,6 +185,10 @@ t('DS-855 AC2 batch-notes-header names lint with suites and typechecks on the on
   notes.includes('serialises suites, typechecks *and* lints on one lock') && notes.includes('run every §4 Lint item through `with-lock.sh tsc`**, at the root as well as in a directory, and a targeted run'), true);
 t('DS-587 AC5 batch-notes-header keeps its refused with-lock.sh rule', notes.includes('**If `with-lock.sh` is itself refused, say so explicitly** ("ran unlocked") and drop to the lower cap.'), true);
 
+t('DS-2099 AC5 the Stage 4 file says a turbo run takes no cap flag, and what caps Jest and Vitest there',
+  stage4.includes('**A turbo run takes no cap flag** (`desk-env test-scope` names each): `with-lock.sh` passes the cap on where every task starts Jest or Vitest as one simple command. Elsewhere turbo\'s `--concurrency` and the repo\'s own config are the limits; a Jest config can read `JEST_WORKER_CAP`.'), true);
+t('DS-2099 AC5 batch-notes-header says the same', notes.includes('nor to a turbo run, which refuses it too: `with-lock.sh` passes the cap to its tasks where it can'), true);
+
 // DS-839: a park is the park file and the marker, with no step that messages the orchestrator, and a
 // gated write's exact text goes in the park file's approve.
 {

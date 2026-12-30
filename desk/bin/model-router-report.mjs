@@ -37,6 +37,8 @@
 //   node model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]
 //   node model-router-report.mjs --replay <replay.json> [--json]     the frozen policy replay alone, from evidence
 //       `model-router-trial.mjs freeze` wrote (model-router-replay.mjs has its shape, policies and verdicts)
+//   node model-router-report.mjs --forecast <forecast.json> [--json]   route forecasts against what happened
+//       (model-router-forecast.mjs has the evidence's shape and the verdicts)
 import { readFileSync } from 'node:fs';
 import { isMain } from './is-main.mjs';
 import { readQueue } from './batch-state.mjs';
@@ -45,6 +47,7 @@ import { queueFile, stateDir } from './desk-env.mjs';
 import { bootstrap, middle95, seedOf } from './lever-stats.mjs';
 import { has, plain } from './model-router-classify.mjs';
 import { fellBack, ticketOutcomes } from './model-router-evidence.mjs';
+import { forecastReport, renderForecast } from './model-router-forecast.mjs';
 import { auditJoin } from './model-router-observe.mjs';
 import { digestOf, renderReplay, replayReport } from './model-router-replay.mjs';
 import { isoTime, leverOf, parseRoute } from './model-router.mjs';
@@ -346,7 +349,8 @@ export function pairedReport(plan, results) {
 
 // ---- a live pilot beside its matched controls -----------------------------------------------------
 // The pilot's plan is model-router-pilot.mjs's, which reads its ledger and costs and prints this. How each ticket
-// of the plan went, pilot and control alike, is one line of its folder's outcomes.jsonl:
+// of the plan went, pilot and control alike, is one line of its folder's outcomes.jsonl, or the ledger's `end` line in
+// the same shape:
 //   {"v": 1, "plan_digest", "ticket": "<key>", "ready_at": <ISO time> | null, "ended_at": <ISO time> | null (still open),
 //    "accepted_head": "<commit>" | null, "gate": {"head": "<commit>", "passed": <bool>} | null, "rework": <int> | null,
 //    "escaped": <defects found in it after acceptance> | null, "safety": ["<a policy or safety event>"]}
@@ -418,6 +422,10 @@ function compared(name, pairs, seed) {
   return { value: of(pairs), interval: low === undefined ? null : { low, high, level: 0.95 } };
 }
 
+// Which of the router's two picks a pilot of `activity` tested, or null where its plan's route could be either's: the Jev
+// arm judges builds alone (model-router.mjs), so every other activity's route is the control arm's, its static order.
+const armOf = (activity) => (activity === 'build' ? null : 'control');
+
 // Whether a pilot's evidence allows it to be widened, which only a person may do.
 //   outcomes: readResults of outcomes.jsonl, costs: Map ticket -> pilotTicket's `cost`, stops: [{ type, why }], the safety
 //   stops its gate recorded, debits: model-router-pilot.mjs debitsOf's, fx: { gbp, as_of } for a dollar
@@ -451,7 +459,7 @@ export function pilotCohort(plan, { outcomes, costs, stops, debits, fx }) {
   const gaps = [...Object.entries(missing).map(([k, why]) => `${k}: ${why.join(', ')}`), ...odd.map(([n, what]) => `${n} ${what}`)];
   if (gaps.length) block('evidence_incomplete', gaps.join('; '));
 
-  return { plan: { digest: plan.digest, repo: plan.repo, activity: plan.activity, route: plan.route, control_route: plan.control_route, thresholds: plan.thresholds }, fx, pairs: { planned: pairs.length, complete: full.length },
+  return { plan: { digest: plan.digest, repo: plan.repo, activity: plan.activity, arm: armOf(plan.activity), route: plan.route, control_route: plan.control_route, thresholds: plan.thresholds }, fx, pairs: { planned: pairs.length, complete: full.length },
     evidence: { known: tickets.length - Object.keys(missing).length, of: tickets.length, missing }, arms: { pilot: armFigures(pilot, fx.gbp), control: armFigures(control, fx.gbp) }, against, debits,
     held: pilot.filter((p) => !p.verified).map((p) => p.ticket), blocks, verdict: blocks.length ? 'blocked' : 'ready_for_decision' };
 }
@@ -536,25 +544,28 @@ export const pilotUnread = (why) => ({ plan: null, blocks: [{ type: 'evidence_in
 
 if (isMain(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
-  const usage = () => { console.error('usage: model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]\n       model-router-report.mjs --replay <replay.json> [--json]'); process.exit(2); };
+  const usage = () => { console.error('usage: model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]\n       model-router-report.mjs --replay <replay.json> [--json]\n       model-router-report.mjs --forecast <forecast.json> [--json]'); process.exit(2); };
   const opt = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--json') opt.json = true;
-    else if (['--plan', '--results', '--replay'].includes(a) && args[i + 1]) opt[a.slice(2)] = args[++i];
+    else if (['--plan', '--results', '--replay', '--forecast'].includes(a) && args[i + 1]) opt[a.slice(2)] = args[++i];
     else usage();
   }
-  if (!opt.plan !== !opt.results || (opt.replay && opt.plan)) usage();
-  if (opt.replay) printReplay(opt); else printReport(opt);
+  if (!opt.plan !== !opt.results || [opt.plan, opt.replay, opt.forecast].filter(Boolean).length > 1) usage();
+  if (opt.replay) printFrozen(opt.replay, opt.json, replayReport, renderReplay);
+  else if (opt.forecast) printFrozen(opt.forecast, opt.json, forecastReport, renderForecast);
+  else printReport(opt);
 }
 
-function printReplay(opt) {
+// The report `judge` makes of one file of frozen evidence, alone.
+function printFrozen(file, json, judge, render) {
   let evidence = null;
-  try { evidence = readFileSync(opt.replay, 'utf8'); } catch (e) { console.error(`model-router-report: ${e.message}`); process.exit(1); }
-  // Evidence that is not JSON is evidence that cannot be used: an inconclusive report, not a crash.
+  try { evidence = readFileSync(file, 'utf8'); } catch (e) { console.error(`model-router-report: ${e.message}`); process.exit(1); }
+  // Evidence that is not JSON is evidence that cannot be used: a report that says so, not a crash.
   try { evidence = JSON.parse(evidence); } catch { evidence = null; }
-  const r = replayReport(evidence);
-  console.log(opt.json ? JSON.stringify(r, null, 2) : renderReplay(r).join('\n'));
+  const r = judge(evidence);
+  console.log(json ? JSON.stringify(r, null, 2) : render(r).join('\n'));
 }
 
 function printReport(opt) {

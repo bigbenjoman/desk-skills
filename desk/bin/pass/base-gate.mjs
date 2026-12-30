@@ -42,7 +42,7 @@ import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
 import { repairWaitLine } from '../queue-states.mjs';
 import { spellRepairs, stampRepairs, stampHolds, stampPauses, spellLine, spellWords, recordSpell, spellsPath } from '../base-red-spells.mjs';
 export { recordSpell, spellGreenAfter, spellsPath } from '../base-red-spells.mjs';
-import { evaluateGate, latestPerCheck } from '../gate.mjs';
+import { evaluateGate, latestPerCheck, mergeCommand, pinnedMerge } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
 import { waitOn } from './shared.mjs';
 
@@ -140,7 +140,7 @@ function* gate(s) {
       if (open.length) {
         const list = open.map((t) => `${t.key} (PR #${t.result.pr})`).join(', ');
         lastLines.push(() => s.driverLive ? out(`BASE GATE: waits on ${list} merging into ${BASE}`)
-          : waiting('step', `BASE GATE: waits on ${list} merging into ${BASE}, and no merge driver is running: merge them`));
+          : waiting('step', `BASE GATE: waits on ${list} merging into ${BASE}, and no merge driver is running: merge them, each ${pinnedMerge('<n>', GH_REPO)}`));
       }
       complete = !never.length && !open.length;
       waits = open.length > 0 && !never.length;
@@ -210,7 +210,7 @@ function* gate(s) {
     if (g.pr == null) {
       yield waiting('step', `BASE GATE: passed on ${at}, but the batch has no promotion PR to mark ready (${qx.promotion?.why ?? 'none was recorded'}): open one from ${BASE} to ${SOURCE}`);
     } else if (g.ready && !undoFailed) {
-      yield out(`BASE GATE: passed on ${at}: every acceptance spec, Typecheck, Lint and Unit tests. Promotion PR #${g.pr} is ready for review: ${link} (merging it is yours)`);
+      yield out(`BASE GATE: passed on ${at}: every acceptance spec, Typecheck, Lint and Unit tests. Promotion PR #${g.pr} is ready for review: ${link} (merging it is yours, pinned to its head: ${mergeCommand(g.pr, GH_REPO)})`);
     } else if (g.redrafted) {
       yield out(`BASE GATE: passed on ${at}, and ${uncovered.length} child(ren) no gate has covered merged into ${BASE} since, so promotion PR #${g.pr} is in draft until the next slice's gate passes: ${link}`);
     } else if (!undoFailed) {
@@ -241,7 +241,7 @@ function* gate(s) {
 // ---- the red base ----------------------------------------------------------
 // A red base (base-red.mjs: the merge driver's record of its base failing a §4 Required check) is a
 // condition of the batch, kept as the queue's `base_red` { branch, check, since, deadline, merges,
-// repair?, escalated?, repair_wait?, repairs_seen?, holds?, pauses? } for as long as the spell lasts, and not copied onto the PRs it holds: its line names them,
+// repair?, escalated?, repair_wait?, waits_on?, repairs_seen?, holds?, pauses? } for as long as the spell lasts, and not copied onto the PRs it holds: its line names them,
 // and each keeps only its own hold, the checks red at its merge base (fix-tries.mjs againstBase). Its one line is
 // said on the pass that first records the spell, and again only when the repair it is on changes; past its deadline it is escalated once
 // (pass/deadlines.mjs baseRedWait). It is cleared once the driver reads the base green, and left as it
@@ -256,6 +256,8 @@ function* gate(s) {
 //   liveRepair whether a live repair holds the spell (pass.mjs baseRedLive), which sets its deadline
 //   repairStart the live red's repair still waiting to start after the spawn loop, { key, since, why,
 //              every_ms }, or null (pass.mjs REPAIR_WAIT)
+//   waitsOn    the other desk's open PR its repair waits on (repair-yield.mjs yieldRepair), or null: kept as
+//              `waits_on` { pr, url, branch, author, since }, which desk-q shows on the red base's line
 //   repairWait the WAITING ON YOU line for a repair that needs the person (it could not be admitted or
 //              dropped, or it merged with the base still red), or null
 //   capAsks    [{ key, id }]: each needs-you ask a capped red put there, with the live repair row marked with
@@ -319,8 +321,9 @@ export function decideBaseRed(s) {
   const deadline = new Date(Date.parse(s.red.since) + (s.liveRepair ? BASE_RED_REPAIR_MS : BASE_RED_MS)).toISOString();
   // The live red's repair waiting to start, and why (pass.mjs REPAIR_WAIT), kept as `repair_wait` for
   // desk-q and needs-you, which draw a red line once it has waited past the pass interval.
-  const { repair_wait: _rw, ...prior } = was ?? {};
-  const wait = s.repairStart ? { repair_wait: s.repairStart } : {};
+  const { repair_wait: _rw, waits_on: _wo, ...prior } = was ?? {};
+  const on = s.waitsOn;
+  const wait = { ...(s.repairStart ? { repair_wait: s.repairStart } : {}), ...(on ? { waits_on: { pr: on.pr, url: on.url, branch: on.branch, author: on.author, since: on.since } } : {}) };
   // Its repairs' spawn, PR and merge times (base-red-spells.mjs), kept for the spell's line once it ends.
   // A red the driver has read since before a green only a pass read began at that green (`spell_from`).
   const from = same ? prior.spell_from : greenRead ?? undefined;

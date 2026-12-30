@@ -35,6 +35,7 @@
 import { say, waitOn } from './shared.mjs';
 import { doneByFields } from './parks.mjs';
 import { flakyWords, openRepairPr } from './repair-flaky.mjs';
+import { WAIT_CLEAR, waitsOnPr } from './repair-yield.mjs';
 import { untestedChecks, untestedWords } from '../base-red.mjs';
 import { shippedSet } from '../batch-state.mjs';
 
@@ -163,7 +164,7 @@ function* settleRepair(t, s) {
   const closedOwn = pr != null ? `; its PR #${pr} closed unmerged` : '';
   // A pending fix try is cleared too, so no worker is spawned on it.
   const fields = [...(by ? doneByFields(t, by.pr, { why: `it fixed the red ${s.base} this repair was for`, at: by.at }, `(it fixed the red ${s.base} this repair was for): ${how}${closedOwn}`)
-    : ['state=done', 'park=null', 'handoff=null', 'handoff_stage=null', 'resume=null', `result.summary=closed unmerged: ${how}${closedOwn}`]), 'fix=null', 'closed_superseded=yes', ...(t.flaky ? ['flaky=null'] : []),
+    : ['state=done', 'park=null', 'handoff=null', 'handoff_stage=null', 'resume=null', `result.summary=closed unmerged: ${how}${closedOwn}`]), 'fix=null', 'closed_superseded=yes', ...(t.flaky ? ['flaky=null'] : []), ...(waitsOnPr(t) ? WAIT_CLEAR : []),
     // When, and the base tip it was closed on, which holds its fix where its changes were on the base: a
     // red check failing on that tip or later shows the red outlived the fix (base-repair-stalled.mjs).
     `closed_at=${new Date(s.now ?? Date.now()).toISOString()}`,

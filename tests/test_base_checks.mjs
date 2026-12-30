@@ -39,12 +39,15 @@ const check = (extra = {}) => spawnSync(process.execPath, [join(R, 'tests/static
 const said = (r) => r.stdout.split('\n')[0];
 const failed = (r) => [...new Set(r.stdout.split('\n').slice(1).map((l) => /^([a-z-]+): /.exec(l)?.[1]).filter(Boolean))];
 
-// The real guards with what they import and the docs the promise rows quote, one script held to its count,
-// and two small baselines.
+// The real guards with what they import, the JSON those modules read and the docs the promise rows quote,
+// one script held to its count, and two small baselines.
 const P = 'desk/bin/held.mjs';
 const put = (path, text) => { mkdirSync(dirname(join(W, path)), { recursive: true }); writeFileSync(join(W, path), text); };
 const here = (path) => { try { return readFileSync(join(R, path), 'utf8'); } catch { return ''; } };
-for (const p of new Set([...BASE_CHECKS.flatMap((c) => importClosure(c.script, here)), ...FLOWS.map((f) => sourceParts(f.source).doc)])) put(p, here(p));
+const modules = BASE_CHECKS.flatMap((c) => importClosure(c.script, here));
+// A JSON file kept beside a module that names it, which the module may read as it loads (model-windows.mjs).
+const data = modules.flatMap((p) => [...here(p).matchAll(/'(?:\.\/)?([\w-]+\.json)'/g)].map((m) => join(dirname(p), m[1]))).filter(here);
+for (const p of new Set([...modules, ...data, ...FLOWS.map((f) => sourceParts(f.source).doc)])) put(p, here(p));
 const lines = (n, w = 'x') => Array.from({ length: n }, (_, i) => `// ${w} ${i}\n`).join('');
 const counts = (n) => put(COUNTS_PATH, JSON.stringify({ mode: 'fail', counts: { [P]: n } }));
 const prose = (...values) => put(PROSE, JSON.stringify(values.map((value) => ({ file: 'skills/a/SKILL.md', kind: 'subcommand', value, context: value }))));

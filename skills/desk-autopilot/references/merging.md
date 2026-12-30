@@ -85,8 +85,8 @@ update or unreadable title, which desk never merges.
 `yes`, or where the user approved merging this batch at Stage 3 (the queue's `approved.merge` is
 `true`; the §3 table under *Read the config first*).** Where neither holds, do everything below except the merge itself:
 undraft (if `pr-ready` allows), keep the checks green, and put each green PR in front of the user the
-moment it flips (the pass lists it as `READY TO MERGE`): the cost of holding PRs open is the same, so
-say so rather than letting them queue.
+moment it flips (the pass lists it as `READY TO MERGE`), with the merge command on that line, which
+refuses while Codex has still to read its head: the cost of holding PRs open is the same, so say so rather than letting them queue.
 
 **"Green" is the config's one definition** (desk-config "Green"), the same in the driver, in
 `desk-clearance`, in `desk-ticket` and here: on the **exact head commit** being merged, every §4
@@ -120,7 +120,7 @@ none, so a PR is never given a second line.
 `<glob>#<key>` hold, changes that key of the file) is merged by a person, never by
 the driver or by you, whatever §3 grants: the repo needs a manual step first (the hold says which).
 The driver skips it and logs `HELD`; you put it under `WAITING ON YOU` with the hold's reason, the
-PR link and its head SHA, and it stays there until the user says they have merged it. The one hold
+PR link, its head SHA and the merge command `desk-pr`'s `references/opening.md` gives for a held PR, and it stays there until the user says they have merged it. The one hold
 that is met with no person is one whose reason is a code-owner approval (it matches `code owner` in
 any spelling) where the base's CODEOWNERS gives every held file to §1's handle alone: nobody else's
 approval exists to give, so GitHub's own review decision and the gate decide that merge. Any other
@@ -473,6 +473,14 @@ forever) and **no preview build starts without its team's preview-build lease** 
   cost this stage exists to avoid paying seven more times. A conflict in a generated file (one whose
   header says it is generated) is resolved by taking `<default>`'s version and re-running only that
   generator.
+- **A clean review that ran with no Codex seat is no clean review** where §3 `codex-review` is `yes` and the
+  reviews subscription is a Codex one (`desk/bin/codex-seat.mjs`): its PR neither leaves draft nor merges. The
+  pass sends the head for review again, twice at most and only while a Codex model can run there, then puts it
+  to the person. A shadow review whose Codex seat read that head counts. A batch's epic PR, in draft or out of it, is held and reviewed
+  again the same way, and `gate.mjs may-arm <n>` (`--merge` before a merge) refuses a session's own, and the
+  person's, whose merge command desk prints behind it. It refuses too where it cannot read whether Codex reviews the
+  repo, and with `--repo` naming a repo whose checkout it is not run in. A PR only a person merges is held the same
+  way: desk-q, needs-you and the pass say its review has no Codex seat, or give that command, in place of asking for the merge.
 - **Undraft only once the PR is done and reviewed with no findings**, and only where config §3
   `pr-ready` is `yes`, or is `ask` and the user approved undrafting for this batch at Stage 3 (the
   queue's `approved.undraft` is `true`), then do whatever is needed to merge it immediately. Under
@@ -493,7 +501,8 @@ forever) and **no preview build starts without its team's preview-build lease** 
   ticket's draft PR (`undraft.mjs`, whoever runs the pass, the supervisor included), with its checks
   green too (a red §4 State check other than `desk-review verdict` does not hold it: its reviewer
   reads only ready PRs, and the driver holds the ready PR until it is green), then runs `gh pr ready` and writes that `batch-notes.md` line itself. One whose checks
-  are still running, or whose mergeability GitHub has not worked out yet, waits for a later pass. A wedged
+  are still running, or not yet listed at a new head by a workflow that skips drafts (for up to 30
+  minutes, read live), or whose mergeability GitHub has not worked out yet, waits for a later pass. A wedged
   merge ref leaves a PR with no mergeability answer for good, so a draft or ready PR with none for 30 minutes
   (`DESK_UNKNOWN_SECS`) has its branch updated once with `gh pr update-branch` where §3
   `pr-update-branch` is `yes`, and with still no answer 30 minutes after that, or with no update

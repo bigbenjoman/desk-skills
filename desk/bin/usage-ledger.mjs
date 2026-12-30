@@ -34,7 +34,9 @@
 //                  ran on them, arm_why why not: stage7-text-model, escalation or model-fallback
 //   location       cloud on a cloud session's line (cloud-worker.mjs cloudLedgerLine), written once its
 //                  usage hook's ref is collected (recordCloudUsage): it leaves no log here, so what it
-//                  does not report (cost, effort, stage, windows) is null; none on a local worker's
+//                  does not report (effort, stage, windows) is null, and its usd is its requests at API list
+//                  prices; none on a local worker's. One whose usage push the remote refused has null tokens
+//                  and usd, with the refusal in `why`
 //   attempt        the pass's launch attempt it started as (model-router-evidence.mjs), null where its start
 //                  names none
 //   actual_model   the model its init event named, null with none: `model` may be only the one asked for
@@ -112,7 +114,7 @@ import { initModel, modelStep } from './launched-model.mjs';
 import { fingerprintOf, fingerprintPath, logMemo } from './log-fingerprints.mjs';
 import { codexReviews, codexSeat, resultsIn } from './log-tool-calls.mjs';
 import { GO, lineAccount, onClaude } from './logins.mjs';
-import { spawnRecords } from './phase0-report.mjs';
+import { rowReaders, spawnRecords } from './phase0-report.mjs';
 import { ticketStarts, ticketTries } from './rework.mjs';
 import {
   STANDING,
@@ -284,9 +286,9 @@ export function launchOf(start, tries, startedAt) {
 // Whether a start on a ticket drawn on lever arms ran on them, or why not, for ticket `t` (its queue
 // entry) and its start record `rec`: { arms, applied, why }. A ticket with no arms is { arms: null,
 // applied: null, why: null }. A start not on the drawn arm: a model fallback (the drawn model could not
-// start), a Fable escalation (its own model and effort), or, on a ticket whose worker-model lever drew a
-// model, a Stage 7 start the text model ran (launched-model.mjs modelStep). A cloud session, the fourth,
-// gets no line here (the header).
+// start), a Fable escalation or a router trial's start (each its own model and effort), or, on a ticket whose
+// worker-model lever drew a model, a Stage 7 start the text model ran (launched-model.mjs modelStep). A cloud
+// session, the fifth, gets no line here (the header).
 export function armOf(t, rec, { startStage = null } = {}) {
   const arms = t?.levers?.arms && typeof t.levers.arms === 'object' && Object.keys(t.levers.arms).length ? { ...t.levers.arms } : null;
   if (!arms) return { arms: null, applied: null, why: null };
@@ -688,15 +690,29 @@ function latestRuns(entries) {
 // logs in batch state folders `stateDirs` give now. A log can grow after its line is written (a resume in
 // it, a refused start's preflight), and the line is written again only as that batch's pass ends
 // (recordSessions), so a reader before then finds the old figure. A run whose log is gone stands on its
-// line; a log that cannot be read is no match.
-export function matchesLogs(entries, stateDirs, key) {
+// line; a log that cannot be read is no match. With `memo` (log-fingerprints.mjs journalMemo), a log is read
+// again only once it, or the code that reads it, changes.
+export function matchesLogs(entries, stateDirs, key, { memo = null } = {}) {
   const byRun = latestRuns(entries);
   return stateDirs.flatMap((dir) => workerLogs(dir, key)).every((file) => {
     let f;
-    try { f = runFacts(readLogFile(file)); } catch { return false; }
-    const l = byRun.get(runId(f, file));
+    try { f = memo ? keptDollars(memo, file) : dollarsOf(file); } catch { return false; }
+    const l = byRun.get(f.run);
     return !l || ((l.usd ?? null) === f.usd && (l.preflight_usd ?? 0) === f.preflight_usd);
   });
+}
+// Worker log `file`'s run and what it gives as that run's dollars, by the readers runFacts takes them from.
+function dollarsOf(file) {
+  const log = readLogFile(file);
+  const start = runStart(log);
+  return { run: runId(start, file), usd: runDollars(start, codexUsage(log)), preflight_usd: preflightUsage(log).cost };
+}
+function keptDollars(memo, file) {
+  // Taken before the read, so a log written to between the two is read again next time.
+  const print = fingerprintOf(file);
+  if (!print) return dollarsOf(file);
+  const sig = `${print}|${rowReaders()}`;
+  return memo.get(`log|${file}`, sig) ?? memo.put(`log|${file}`, sig, dollarsOf(file));
 }
 
 // What a ticket cost, from every reading `entries` of its runs, oldest first: each run identity once,

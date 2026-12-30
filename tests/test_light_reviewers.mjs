@@ -66,6 +66,11 @@ t('AC1 a reviewer that is not routed does not run', moved({ panel: ['correctness
 t('AC1 one whose instructions changed keeps its usual model, and the other moves', moved({ live: { ...LIVE, instructions: { ...LIVE.instructions, tests: 'tests v2' } } }), [['simplicity'], ['tests: instructions here tests v2, tests v1 in its replay']]);
 t('AC1 another effort moves neither', moved({ live: { ...LIVE, effort: 'high' } })[0], []);
 t('AC1 a refuter of another vendor moves neither, and says so', moved({ live: { ...LIVE, refuter: 'codex' }, panel: ['tests'] }), [[], [`tests: refuter here codex, ${REFUTER} in its replay`]]);
+const CODEX_REFUTER = 'codex (gpt-6.1-sol at low)';
+const byCodex = [passed('simplicity', { refuter: CODEX_REFUTER }), passed('tests', { refuter: CODEX_REFUTER }), ev('approval')];
+t('DS-2085 AC3 a replay Codex refuted moves both in a round Codex refutes', moved({ events: byCodex, live: { ...LIVE, refuter: 'codex' } }), [['simplicity', 'tests'], []]);
+t('DS-2085 AC3 at the replayed instructions and effort alone', [{ effort: 'high' }, { instructions: {} }].map((o) => moved({ events: byCodex, live: { ...LIVE, refuter: 'codex', ...o } })[0]), [[], []]);
+t('DS-2085 it moves neither in a round Claude refutes, and says so', moved({ events: byCodex, panel: ['tests'] }), [[], [`tests: refuter here opus, ${CODEX_REFUTER} in its replay`]]);
 t('AC1 a setup that could not be read moves neither', moved({ live: { instructions: {}, effort: null, refuter: null } })[0], []);
 t('AC2 no other reviewer is ever moved or named', keys.slice(0, 200).every((key) => { const r = pick({ key }); return [...r.sonnet, ...r.both, ...r.usual.map((u) => u.role)].every((x) => ['simplicity', 'tests'].includes(x)); }), true);
 t('AC3 a reviewer whose replay did not pass stays, the other moves', moved({ events: [passed('simplicity'), passed('tests', { passed: false }), ev('approval')] }), [['simplicity'], ['tests: its last replay did not pass']]);
@@ -108,7 +113,7 @@ const seats = (ticket, { value = 'sonnet-light', refuter = 'claude', key = 'a'.r
 };
 const once = Array.from({ length: 30 }, (_, i) => i.toString(16).padStart(40, '0')).find((k) => lightRound({ events: LOG, panel: ['tests'], key: `${k}:1`, live: LIVE }).sonnet.length);
 t('AC1 desk-env light-seats moves the reviewer whose replay matches this worker', seats('K-1', { key: once }), ['value: sonnet-light', 'sonnet: tests', 'both: none', 'usual: simplicity (its last replay did not pass)', 'light: {"seats":["tests"],"both":false}']);
-t('AC1 not where Codex refutes', seats('K-1', { key: once, refuter: 'codex' }).slice(1, 3), ['sonnet: none', 'both: none']);
+t('AC1 DS-2085 AC4 not where Codex refutes', seats('K-1', { key: once, refuter: 'codex' }).slice(1, 3), ['sonnet: none', 'both: none']);
 t('AC2 a ticket on another value moves none by it', seats('K-1', { value: 'sonnet' }), ['value: sonnet (no reviewer moves by it here)']);
 const whole = ['--ticket', 'K-1', '--round', '1', '--panel', 'tests', '--key', 'a', '--refuter', 'claude'];
 t('a missing or unknown argument, a round that is no number, or an empty panel is refused',

@@ -42,6 +42,7 @@ import { digestDir, markPage } from './digest.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { envsNeeded } from './env-access.mjs';
 import { deployStep } from './follow-steps.mjs';
+import { mergeCommand } from './gate.mjs';
 import { READS, collect, forSession, heldBehind, itemId, needsText, run } from './needs-you.mjs';
 import { pushClaim } from './needs-you-holds.mjs';
 import { logRecordRun } from './needs-you-records.mjs';
@@ -166,7 +167,8 @@ const ownerAsks = (slugs, asks, items, unowned, claimed = () => false) => slugs.
 
 // The asks about the Dependabot PRs of each repo of `slugs`, `bumps(slug)` being [{ number, title, createdAt, act }].
 const bumpAsks = (slugs, bumps) => slugs.flatMap((slug) => bumps(slug).map((p) => loneAsk(`you ${p.act}`, { id: `dependabot:${slug}#${p.number}`, kind: 'dependabot', act: p.act, repos: [slug],
-  key: `PR #${p.number}`, pr: p.number, since: p.createdAt ?? null, what: `${p.act === 'bump' ? 'merge or close' : 'review'} Dependabot PR #${p.number}`, detail: one(p.title) })));
+  key: `PR #${p.number}`, pr: p.number, since: p.createdAt ?? null, what: `${p.act === 'bump' ? 'merge or close' : 'review'} Dependabot PR #${p.number}`,
+  detail: p.act === 'bump' ? `${one(p.title)} (to merge it, pinned to its head: ${mergeCommand(p.number, E.ghRepoOfSlug(slug))})` : one(p.title) })));
 // The members of `asks`, each once: one two repos wait on is asked about in both.
 function membersOf(asks) {
   const byId = new Map();
@@ -313,13 +315,15 @@ function priceText(m, c) {
 
 // What to do about several asks of one code, the answer that records it, and the words that answer takes.
 const SAW = '<what you saw>';
+// The merge itself, as GitHub's own button never asks whether Codex has read the head.
+const ITS_COMMAND = 'with the command given for each, which refuses while Codex has still to read its head';
 const RECOMMENDED = {
   phone: { what: 'do them in one phone session', verb: 'done', words: SAW },
   staging: { what: 'check them in one session on staging', verb: 'done', words: SAW },
   production: { what: 'look at production once for all of them' },
   approve: { what: 'approve them on GitHub in one go', verb: 'waiting', words: '<who approves>' },
   chase: { what: 'ask for each review, which must be of the PR\'s latest commit', verb: 'waiting', words: '<whom you asked>' },
-  merge: { what: 'merge them on GitHub in one go' },
+  merge: { what: `merge them in one go, ${ITS_COMMAND}` },
   signin: { what: 'sign in to each in one sitting' },
   release: { what: 'let them all start', verb: 'start' },
   requeue: { what: 'send them all back to a worker', verb: 'requeue' },
@@ -328,7 +332,7 @@ const RECOMMENDED = {
   design: { what: 'open one interactive session for all of them' },
   session: { what: 'take each in an interactive session with /desk-ticket', verb: null },
   deploy: { what: 'run them all in one deploy window, as desk runs none of them', verb: 'done', words: SAW },
-  bump: { what: 'read what each one changes, then merge or close it on GitHub', verb: null },
+  bump: { what: `read what each one changes, then close it, or merge it ${ITS_COMMAND}`, verb: null },
   'bump-review': { what: 'run /desk-review on each, and the merge driver merges it once that is clean and its checks are green', verb: null },
   'prod-owner': { what: 'answer "me", or the name of who does, which desk keeps as §4 Production owner', verb: null },
 };

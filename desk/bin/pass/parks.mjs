@@ -257,7 +257,7 @@ function* settleClear(t, s) {
   if (c.kind === 'ticket-done') {
     const truth = yield { type: 'landed', key: c.ticket };
     if (truth?.open?.length) {
-      yield stepWait(c.ticket, openPrLine(c.ticket, truth.open[0]));
+      yield stepWait(c.ticket, openPrLine(c.ticket, truth.open[0], s.repo));
       yield say(t.key, 'clears', `${t.key}: "${cond}" holds in Jira, but ${c.ticket}'s PR #${truth.open[0]} is still open: left parked`);
       return;
     }

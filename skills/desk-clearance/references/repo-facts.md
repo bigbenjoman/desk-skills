@@ -92,8 +92,8 @@ method restriction. Check `rules/branches/<that branch>` before assuming otherwi
 
 | PR | Command |
 |---|---|
-| Unstacked | `gh pr merge <n> --<method> --match-head-commit <sha>`, or the same with `--auto` to land on green (only where §4 Repo merge settings allows auto-merge, and never while §4 Merge extra checks names a check: auto-merge waits only for required checks, so run it as `node ~/.claude/desk/bin/gate.mjs may-arm <n> && gh pr merge <n> --auto …`, which refuses then, and on a batch's promotion or epic PR whose children are not all through). Never for a PR under a §4 Merge holds glob |
-| Stacked (`gh api repos/<repo>/pulls/<n> --jq .stack` is non-null) | `gh api -X PUT repos/<repo>/pulls/<n>/merge-async -f merge_method=<method>` |
+| Unstacked | `node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && gh pr merge <n> --<method> --match-head-commit <sha>` (refused while its clean review ran with no Codex seat), or the merge with `--auto` to land on green (only where §4 Repo merge settings allows auto-merge, and never while §4 Merge extra checks names a check: auto-merge waits only for required checks, so run it as `node ~/.claude/desk/bin/gate.mjs may-arm <n> && gh pr merge <n> --auto …`, which refuses then, and on a batch's promotion or epic PR whose children are not all through). Never for a PR under a §4 Merge holds glob |
+| Stacked (`gh api repos/<repo>/pulls/<n> --jq .stack` is non-null) | `node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && gh api -X PUT repos/<repo>/pulls/<n>/merge-async -f merge_method=<method>` |
 
 Stacked PRs refuse `gh pr merge` ("must be merged using the asynchronous merge REST API"), `--auto`
 ("not supported for stacked pull requests") and `PUT /merge` (403). `merge-async` returns
@@ -259,7 +259,7 @@ the same check or a dead build reads as ready.
 
 ```bash
 gh pr update-branch --rebase <n>        # server-side; refuses on .github/workflows/** without `workflow` scope
-gh pr merge <n> --<method> --match-head-commit <sha>   # unstacked only; <method> is §4 Merge method, <sha> the head you checked
+node ~/.claude/desk/bin/gate.mjs may-arm <n> --merge && gh pr merge <n> --<method> --match-head-commit <sha>   # unstacked only; <method> is §4 Merge method, <sha> the head you checked
 git merge-tree --write-tree --name-only origin/<base> origin/<branch>   # conflict probe, no worktree
 git rev-list --count origin/<branch>..origin/<base>                     # behind-ness
 gh pr view <n> --json autoMergeRequest,mergeStateStatus,mergeable       # will going green merge it?

@@ -1509,7 +1509,7 @@ waivable(){
     unlisted) return 1 ;;   # a red check nobody has written a waiver for: red, as ever
     required)
       log "#$1 $short is in §4 Known flaky checks but is a §4 Required check: branch protection enforces it, so it is never waived (a bypass is never used) — report it"
-      queue_note "$4" "red on required check $short, listed as flaky: never waived; a person merges it once it passes"
+      queue_note "$4" "red on required check $short, listed as flaky: never waived, so nothing merges it until it passes"
       return 1 ;;
     paths) log "#$1 the waiver for $short does not apply: the diff touches $(printf '%s' "$w" | jq -r '[.hits[] | "\(.files[0]) (\(.glob), for \"\(.check)\")"] | join("; ")')"; return 1 ;;
     files) log "#$1 the waiver for $short does not apply: the PR's file list could not be read"; return 1 ;;
@@ -2940,12 +2940,13 @@ EOF_RESOLVE
   # the call log marks `confirm`. Already merged on GitHub since the gate read it: someone else merged it,
   # so the merge log names them as GitHub does (`github <login>`, `unknown` where it names none) at the
   # head GitHub merged, and nothing is merged here. Open at another head than the gate read, or at it but
-  # a draft, closed, its review decision changed or a check failed since the state this loop read
-  # (pr_state): not merged on that verdict. GitHub pins a merge to its head, never to its target, so the
-  # read also checks the PR still targets the branch its gate read (--base): one retargeted since is not
-  # merged into. Unread: a verdict that rests on the mirror's copy (the gate's `read`, or mirror reads
-  # on), or a promotion or epic PR whose target went unread, is never merged on alone, so it waits;
-  # otherwise it merges as before, pinned to the head the gate read.
+  # a draft, closed, its review decision changed, a check failed, or a required one the gate judged passed
+  # queued or running again, since the state this loop read (pr_state): not merged on that verdict. GitHub
+  # pins a merge to its head, never to its target, so the read also checks the PR still targets the branch
+  # its gate read (--base): one retargeted since is not merged into. Unread: a verdict that rests on the
+  # mirror's copy (the gate's `read`, or mirror reads on), or a promotion or epic PR whose target went
+  # unread, is never merged on alone, so it waits; otherwise it merges as before, pinned to the head the
+  # gate read.
   # A merge it gives up here closes its claim (a `failed` event), so the claim neither holds off another
   # merger nor credits this driver with a merge someone else makes meanwhile.
   # The checks already failed are the ones the gate judged (its checksFailed), not the loop's list, which
@@ -2954,7 +2955,7 @@ EOF_RESOLVE
   # goes in on stdin, as it can outgrow an argument (a PR's whole file list); no state built, no merge.
   local cst
   cst=$(printf '%s' "$g" | jq -c --arg p "$pst" '(if $p == "" then {review: (.reviewDecision // "")} else ($p | fromjson) end)
-    + (if (.checksFailed | type) == "array" then {failed: .checksFailed} else {} end)' 2>/dev/null)
+    + (if (.checksFailed | type) == "array" then {failed: .checksFailed} else {} end) + {passed: (.checksPassed // [])}' 2>/dev/null)
   if [ -z "$cst" ]; then
     lease_free "$n"; unit_done 0; merge_unclaim "$n" "$sha" "$key" "the state to confirm the merge against could not be built"
     log "#$n at ${sha:0:9}: the state its confirming read compares with could not be built — not merging it this loop"; next_release "$n"; return 1
@@ -3217,15 +3218,15 @@ while true; do
   idle_reset; outcome 11
 
   # A missing self-hosted runner a §4 Required check needs, as any batch's health check recorded it in the
-  # repo's runner.json (run-lists.mjs runnerFile), pauses every merge here (one no required check needs
-  # holds only the PRs with a check queued on it, in try_pr) until a later check finds one online, or its last good read is
+  # repo's runner.json (run-lists.mjs runnerFile), pauses every merge here (one no required check needs,
+  # which that record marks `pauses: false` where it fails, holds only the PRs with a check queued on it, in try_pr) until a later check finds one online, or its last good read is
   # 30 minutes old (RUNNER_HOLD_MS).
   # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so
   # this reads the file health.mjs writes whatever the state folder's path holds. desk_load_paths always
   # sets DESK_EXITS_DIR. A pause here reads no PR, so it keeps the offline-runner record as it stands.
   # It comes before a held base's pause, which backs off: every batch reads the same runner.json, so
   # while a runner is missing no batch's held base stretches the sweep's pause past 120s.
-  runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$(dirname "$DESK_EXITS_DIR")/runner.json" 2>/dev/null)
+  runner_out=$(jq -r 'select(.ok == false and .pauses != false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$(dirname "$DESK_EXITS_DIR")/runner.json" 2>/dev/null)
   if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; untried "merges are paused: $runner_out" "$ready"; offline_record --keep; pause 120; continue; fi
   # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
   # record live as it stands too, so its needs-you item does not lapse while those PRs go unread. It

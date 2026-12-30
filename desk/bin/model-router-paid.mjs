@@ -81,6 +81,7 @@ export const REFUSALS = Object.freeze([
   // The pilot's own (model-router-pilot.mjs).
   'approver_unknown', 'signature_invalid', 'approval_expired', 'plan_invalid', 'scope_mismatch', 'head_unknown', 'head_moved', 'route_unqualified',
   'attempt_open', 'attempts_spent', 'identity_mismatch', 'identity_unproven', 'attempt_over_limit', 'abort_threshold', 'pilot_unreadable',
+  'claude_report_missing',
 ]);
 const EPS = 1e-9;
 // Whether `usd` more fits under `cap` with `committed` already taken.
@@ -230,13 +231,14 @@ export function twinAccount(provider, accounts, { keyFile, key }) {
   return null;
 }
 
-// The next attempt of a case's arm, or done where it completed, was refused or has no retry left.
+// The next attempt of a case's arm, or done where it completed, was refused or has no retry left. One recorded
+// `not_run`, whose session never started, keeps its number and uses up no retry.
 //   -> { done: true } | { done: false, attempt }
 export function nextAttempt(st, plan, kase, arm) {
   const prior = [...st.attempts.values()].filter((a) => a.reserve?.case === kase && a.reserve?.arm === arm);
   if (prior.some((a) => a.record?.status === 'completed' || a.settle?.refused)) return { done: true };
-  const attempt = prior.length + 1;
-  return attempt > 1 + plan.limits.retries ? { done: true } : { done: false, attempt };
+  const ran = prior.filter((a) => a.record?.status !== 'not_run').length;
+  return ran > plan.limits.retries ? { done: true } : { done: false, attempt: prior.length + 1 };
 }
 
 // Takes the next attempt of a case's arm and its reservation, the plan's per-attempt limit, against the

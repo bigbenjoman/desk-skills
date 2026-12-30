@@ -73,6 +73,11 @@ mirror('fresh', [[value(1)], [value(2, { draft: false })]]);
   t('AC7 a parked ticket\'s condition read throws, so it is unread rather than false', [/unread this pass/.test(throws(() => F.parked(live).pr(1))), F.state(1), F.openOf('b1', 'number'), calls.length], [true, null, null, 0]);
   t('AC7 with a refresh asked', !!S.readRequest(SLUG, 1, root), true);
 }
+{
+  mirror('live-draft', [[value(1)]]);
+  const { F, calls } = facts({ headRefOid: 'now' });
+  t('DS-2114 a draft asked for live is read so, however fresh its copy or the tick\'s', [F.draft(1, new Map([[1, { headRefOid: 'head1' }]]), undefined, { live: true }).headRefOid, calls.map((c) => c[1])], ['now', ['confirm']]);
+}
 // A draft is read live, once, where its copy is past the mirror's own cadence, so it always undrafts.
 const DRAFT_FIELDS = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
 const cadence = (root, ms) => S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), cadence_ms: ms }, root);

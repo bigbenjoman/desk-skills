@@ -9,8 +9,7 @@
 // than assumed. A session writes one at its start and seldom another, so a reading is about as old
 // as the newest worker start; the probe call (usage-probe.mjs) fills the gaps.
 import {
-  archivedStates,
-  namedBatches,
+  stateFolders,
 } from './batches.mjs';
 import { remember } from './build-memo.mjs';
 import { logLoginDir } from './claude-logins.mjs';
@@ -102,7 +101,7 @@ export function windowEvents(text) {
 export function stateDirs({ self = E.stateDir(), root = join(E.HOME, '.desk-autopilot'), archived = false } = {}) {
   const dirs = [self];
   for (const d of existsSync(root) ? readdirSync(root) : []) {
-    dirs.push(join(root, d), ...namedBatches(join(root, d)).map((b) => join(root, d, E.BATCHES_DIR, b)), ...(archived ? archivedStates(join(root, d)) : []));
+    dirs.push(...stateFolders(join(root, d), { archived }));
   }
   return [...new Set(dirs.map((d) => resolve(d)))];
 }

@@ -56,7 +56,8 @@
 //   settle-links {key}             -> the issue links the worker asked for that were not made
 //   park-links {key, needs, pr}    park a done ticket on the links not made
 //   live-read {key, question}      -> {reads, head} where the park asks only for §4 Live reads, or null
-//   host-action {key, question}    -> {handler, params, head} where the park asks only for a §4 Host actions request that checks out, or null
+//   host-action {key, question}    -> {handler, params, head} where the park asks only for a host action that checks out, with the
+//                                     park.gate as `gate` of one only the person's yes runs, or null
 //   clears-when {key}              -> the park's clears-when
 //   register {key, question, cond} -> the park against the "not now" register: {inputs, status, entry, line}
 //   recommends {key, question}     -> the call the park recommends, or null
@@ -71,6 +72,7 @@
 //   outage {key, said, stage}      -> whether a start failing with `said` is an environment outage (pass.mjs envOutage), held if so
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
+import { APPROVED_LANE_C_USD } from '../approved-lane-c.mjs';
 import {
   HOST_ACTION,
   LIVE_READ,
@@ -594,14 +596,16 @@ export function* decideAdvance(s) {
     // So does one asking only for a §4 Host actions handler, with parameters its schema accepts.
     const read = wedged ? null : yield { type: 'live-read', key: t.key, question };
     const host = wedged || read ? null : yield { type: 'host-action', key: t.key, question };
-    const cleared = read ? { kind: LIVE_READ, ...read } : host ? { kind: HOST_ACTION, ...host }
+    // One only the person's yes runs (dep-install.mjs) comes with its gate, and is asked as any park is.
+    const { gate: hostGate = null, ...request } = host ?? {};
+    const cleared = read ? { kind: LIVE_READ, ...read } : host ? { kind: HOST_ACTION, ...request }
       : yield { type: 'clears-when', key: t.key, question };
     const reg = yield { type: 'register', key: t.key, question, cond: cleared };
     const recommends = yield { type: 'recommends', key: t.key, question };
     // The ask gate reads the park beside its text classification, and logs both (ask-gate.mjs). Its
     // route, where it has one, is kept on the park as it was read now: the pass and the decider ask
     // the person on it.
-    const gate = wedged ? null : yield { type: 'ask-gate', key: t.key, question, recommends };
+    const gate = wedged ? null : hostGate ?? (yield { type: 'ask-gate', key: t.key, question, recommends });
     // The write it waits for the person to approve, verbatim from its park file, or what that file lacks.
     // The report carries the whole text, so Stage 6c relays it from there rather than the log.
     const approval = yield { type: 'approval', key: t.key, question };
@@ -628,7 +632,7 @@ export function* decideAdvance(s) {
     if (!wedged && !read && !host && !needsSession({ ...t, park: { question } }) && unnamedForcePush({ question, inputs: reg.inputs }, t.branch)
       && (yield { type: 'refuse-lease', key: t.key, question })) return;
     if (read) yield say(t.key, 'clears', `${t.key}: parked only on §4 Live reads ${read.reads.join(', ')} at ${read.head.slice(0, 9)}: each runs from the pass's clean checkout of origin/${s.read.branch} (${s.read.checkout}), never the ticket's worktree; requeued once they finish. The park: ${question}`);
-    else if (host) yield say(t.key, 'clears', `${t.key}: parked only on §4 Host actions ${host.handler} at ${host.head.slice(0, 9)}: desk's installed handler runs on this computer, never in the ticket's worktree; requeued once it finishes. The park: ${question}`);
+    else if (host && !hostGate) yield say(t.key, 'clears', `${t.key}: parked only on §4 Host actions ${host.handler} at ${host.head.slice(0, 9)}: desk's installed handler runs on this computer, never in the ticket's worktree; requeued once it finishes. The park: ${question}`);
     else if (reg.status === 'put_off') yield say(t.key, 'putOff', `${t.key}: ${question} (put off on ${reg.entry.at.slice(0, 10)})${awaiting}`);
     else if (reviewWait && merging?.call !== 'ask') yield say(t.key, 'parked', `${t.key}: ${reviewWaitText(reviewWait, { pr: t.fix?.pr ?? t.result?.pr ?? null })}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
     else yield say(t.key, 'parked', `${t.key}: ${asked}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
@@ -759,7 +763,7 @@ export function* decideAdvance(s) {
     // to commit, push and finish its stage. A second stop in that session parks, naming the budget and
     // what the worktree holds.
     if (!wedged && t.session_id && budgetStop(log.text, s.budget)) {
-      const ceiling = `the per-worker budget (${s.budget?.usd ? `$${s.budget.usd}, ` : ''}${WORKER_BUDGET_ROW})`;
+      const ceiling = t.approved_lane_c ? `its approved debugging budget ($${APPROVED_LANE_C_USD})` : `the per-worker budget (${s.budget?.usd ? `$${s.budget.usd}, ` : ''}${WORKER_BUDGET_ROW})`;
       if (t.budget_resumed !== t.session_id) {
         yield* setAndSay(t.key, ['state=triaged', 'resume=budget', `resume_why=stopped at ${ceiling}`, `budget_resumed=${t.session_id}`],
           'advanced', `${t.key} stopped at ${ceiling}: queued to resume once in its own session with $${BUDGET_RESUME_USD} more, to commit, push and finish its stage`);
@@ -770,7 +774,7 @@ export function* decideAdvance(s) {
       const left = dirty == null ? `its worktree ${where} may hold uncommitted work (git status could not be read)`
         : dirty > 0 ? `its worktree ${where} holds uncommitted work (${dirty} changed file(s))`
           : `its worktree ${where} holds no uncommitted work, but may hold unpushed commits on ${t.branch}`;
-      const why = `stopped at ${ceiling} again after its one resume with $${BUDGET_RESUME_USD} more, and ${left}. Commit and push it by hand, or raise the budget and requeue it with queue.mjs requeue ${t.key}`;
+      const why = `stopped at ${ceiling} again after its one resume with $${BUDGET_RESUME_USD} more, and ${left}. Commit and push it by hand, or ${t.approved_lane_c ? '' : 'raise the budget and '}requeue it with queue.mjs requeue ${t.key}`;
       yield { type: 'decisions', key: t.key, pr: null };
       yield { type: 'park', key: t.key, act: 'requeue', question: why };
       yield say(t.key, 'parked', `${t.key}: ${why}`);

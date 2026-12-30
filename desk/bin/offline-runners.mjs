@@ -21,6 +21,21 @@ export function runnerWait(job, runners) {
   return { labels: labels.join(', '), since: job.created_at ?? null, offline: !runnerOnline(runners, labels), registered: runners.some((r) => runnerFits(r, labels)), ran: !!job.runner_name };
 }
 
+// How long a job sits queued before it says its runner is offline, where GitHub refuses the runner list.
+export const UNLISTED_WAIT_MS = 30 * 60 * 1000;
+// Whether one of the self-hosted jobs in progress (`running`, their labels) shows a runner carrying every
+// label in `labels` at work: with no list to read, a job queued behind it only waits its turn.
+export const runnerBusy = (running, labels) => (running ?? []).some((on) => labels.every((l) => on.includes(l)));
+
+// runnerWait's answer where the runners cannot be read, from the missing runners health.mjs last found
+// (missingRunners): null unless the job asks for one of them. It counts as registered, since that record
+// is of jobs no runner took, so a rerun would only queue again.
+export function recordedWait(job, missing) {
+  const labels = lowered(job?.labels);
+  if (!selfHosted(labels) || !missing.some((m) => m.labels.split(', ').every((l) => labels.includes(l)))) return null;
+  return { labels: labels.join(', '), since: job.created_at ?? null, offline: true, registered: true, ran: !!job.runner_name };
+}
+
 // Whether the check `check` is one a job named `name` in its workflow file reports: the name, a matrix leg
 // of it or a job of the workflow it calls. One with an expression matches on the text before it, so a
 // name that is all expression matches every check.
