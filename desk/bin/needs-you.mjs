@@ -1764,7 +1764,10 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     const kind = followKind(s, labels, { sessions, reads: row });
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
-    const waited = followWaited(t, s, out, now, kind, g.at);
+    // Production's gate can open with no date for it (gateHeld): a read of it not made yet is then the next
+    // pass's to make, while a batch that runs passes is live, and not late from the merge.
+    const undated = kind === 'read' && !c && g.on === 'production' && !Number.isFinite(g.at);
+    const waited = undated ? !r.live : followWaited(t, s, out, now, kind, g.at);
     // A step a checker ran stays its own, whatever the labels read now.
     const checked = found || (!hold && DESKS.includes(kind));
     const runnable = checked && !found;

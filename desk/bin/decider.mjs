@@ -908,8 +908,8 @@ export function startDecider({ state, slug, bin, report, items, rules, webRead =
 // login }, or { wait }, starting nothing, when no login can take it now, the pass's last health check
 // found the API refusing its login (health.mjs refusedLogin), or a session on it was refused and no
 // health check of it has passed since (refusedSince).
-export function startHeadless({ state, kind, id, settings, prompt, addDirs, effort, cwd, env: callerEnv = process.env, claude = 'claude', now = new Date() }) {
-  const call = headlessCall({ state, kind, id, settings, prompt, addDirs, effort, env: callerEnv, now });
+export function startHeadless({ state, kind, id, dir, settings, prompt, addDirs, effort, cwd, env: callerEnv = process.env, claude = 'claude', now = new Date() }) {
+  const call = headlessCall({ state, kind, id, dir, settings, prompt, addDirs, effort, env: callerEnv, now });
   if (call.wait) return call;
   const fd = openSync(call.out, 'w');
   const child = spawn(claude, call.args, { cwd, env: call.env, detached: true, stdio: ['ignore', fd, fd] });
@@ -919,10 +919,11 @@ export function startHeadless({ state, kind, id, settings, prompt, addDirs, effo
   return { id, pid: child.pid ?? null, started: now.toISOString(), out: call.out, login: call.login };
 }
 
-// What one short headless session runs with, its settings and prompt written to <state>/<kind>/<id>.*:
+// What one short headless session runs with, its settings and prompt written to <state>/<kind>/<id>.* (`dir`
+// in place of <state>/<kind> where given):
 // { args (claude's), env, out (where its `--output-format json` result goes), login }, or { wait } as
 // startHeadless gives it. The caller starts it, detached or not.
-export function headlessCall({ state, kind, id, settings, prompt, addDirs, effort, env: callerEnv = process.env, now = new Date() }) {
+export function headlessCall({ state, kind, id, dir = join(state, kind), settings, prompt, addDirs, effort, env: callerEnv = process.env, now = new Date() }) {
   const { login, env, wait } = callLogin({ env: callerEnv, now: now.getTime(), fixed: true });
   if (wait) return { wait };
   const own = loginOf(callerEnv.CLAUDE_CONFIG_DIR);
@@ -930,7 +931,6 @@ export function headlessCall({ state, kind, id, settings, prompt, addDirs, effor
   if (refused) return { wait: `its login${login ? ` ${login.name}` : ''} failed its health check, ${refused}` };
   const since = refusedSince(state, login, own);
   if (since) return { wait: `its login${login ? ` ${login.name}` : ''} was refused at ${since.at} and has passed no health check since: ${since.why}` };
-  const dir = join(state, kind);
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${id}.settings.json`);
   writeFileSync(join(dir, `${id}.prompt.md`), prompt);

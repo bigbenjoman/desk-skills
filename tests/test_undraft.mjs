@@ -681,9 +681,11 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
       return `${r.status} ${(r.stdout + r.stderr).trim()}`;
     };
     const LOG = "the pipeline's log shows the first run after the merge";
-    const says = (x) => /names no live read, so it is listed for the person\. Config §4 Live reads: it has `nightly-log`, `buckets`, `chat` \(a paid call/.test(x) && x.startsWith('0 ');
+    const says = (x) => /names no live read, so desk makes no read for it\. Config §4 Live reads: it has `nightly-log`, `buckets`, `chat` \(a paid call/.test(x) && x.startsWith('0 ');
     t('DS-2027 AC9 a step reading a log or a bucket and naming no entry is reported with the entries there are, and passes',
       [LOG, 'list the exports bucket and check last night\'s file is there', 'check s3://acme-exports has a file for each day'].map((s) => says(done(s))).join(), 'true,true,true');
+    t('DS-2027 AC9 so is one with a §3 row or marked for a desk session, told to leave that out',
+      [[{ row: 'read-vercel' }, /and leave out its "row"$/m], [{ session: true }, /and leave out its "session"$/m]].map(([more, re]) => ((x) => says(x) && re.test(x))(done(LOG, more))).join(), 'true,true');
     t('DS-2027 AC9 one naming an entry, one that reads no log, and a CI step are not',
       [done(LOG, { live_read: 'nightly-log' }), done('log in to the portal and open the menu'), done('the CI run on main is green and its log reads 0 failed')].join(' | '), Array(3).fill('0 reads as 1 follow-on step(s)').join(' | '));
     t('DS-2027 AC9 one naming an entry the row lacks, a paid one, or with a §3 row is refused',

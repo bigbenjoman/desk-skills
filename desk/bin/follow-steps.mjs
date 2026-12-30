@@ -39,6 +39,7 @@ import {
   readLine,
   readPrompt,
   readResult,
+  readWords,
 } from './follow-reads.mjs';
 import {
   claudeTools,
@@ -451,7 +452,8 @@ export function reportFault(run) {
   const code = detachedRecord(dirname(run.out), run.id)?.code ?? null;
   if (code === 0) return null;
   let said = '';
-  try { said = line(readFileSync(run.out.replace(/\.out$/, '.err'), 'utf8').trim().split('\n').pop()); } catch { /* it printed nothing */ }
+  if (run.live_read) said = `its errors are in ${run.out.replace(/\.out$/, '.err')}`;
+  else try { said = line(readFileSync(run.out.replace(/\.out$/, '.err'), 'utf8').trim().split('\n').pop()); } catch { /* it printed nothing */ }
   return `${run.report} ${code === null ? 'stopped before it finished' : `exited ${code}`}${said ? ` (${said})` : ''}`;
 }
 // Stops a report's process and every one it started.
@@ -485,11 +487,13 @@ const reportRules = (bin) => FOLLOW_REPORTS.flatMap((r) => {
 });
 export const followRead = (bin) => `node ${join(bin, 'follow-read.mjs')}`;
 export const searchDirs = (dirs, repo) => [...new Set([...(repo ? [repo] : []), ...dirs])];
-export function followSettings({ bin, dirs, creds = null, repo = null, grant = ['Read', 'Bash'] }) {
+// With `live`, the steps are judged on a live read's output, which is untrusted: it may read `dirs` and do no
+// more, so nothing that output says can have it send any of it anywhere.
+export function followSettings({ bin, dirs, creds = null, repo = null, grant = ['Read', 'Bash'], live = false }) {
   return {
     permissions: {
       allow: [
-        'Bash(gh run list:*)',
+        ...(live ? [] : ['Bash(gh run list:*)',
         'Bash(gh run view:*)',
         'Bash(gh pr view:*)',
         'Bash(gh pr checks:*)',
@@ -497,7 +501,7 @@ export function followSettings({ bin, dirs, creds = null, repo = null, grant = [
         'Bash(gh issue view:*)',
         `Bash(node ${join(bin, 'desk-gh.mjs')} read:*)`,
         ...reportRules(bin),
-        `Bash(node ${join(bin, 'desk-q.mjs')} --json:*)`,
+        `Bash(node ${join(bin, 'desk-q.mjs')} --json:*)`]),
         `Bash(${followRead(bin)}:*)`,
         ...(grant.includes('Read') ? dirs.map((d) => `Read(/${d}/**)`) : []),
       ],
@@ -514,11 +518,11 @@ export function followPrompt({ slug, repo, t, steps, bin, dirs, cwd = null, gran
     `${FOLLOW_OPENING}${slug}. ${t.key}'s PR #${pr ?? '?'} in ${repo} has merged${merged ? ` (${merged})` : ''}. Its worker left the steps below to check after the merge. Each reads only ${ran?.live_read ? 'what a command from this repo\'s config printed' : "GitHub CI results, desk's logs, desk's state files or desk's reports"}. Check each one now, and change nothing.`,
     '',
     'What you may use:',
-    `- \`gh run list\`, \`gh run view\` (\`--log\` for a step's own output), \`gh pr view\`, \`gh pr checks\`, \`gh issue list\` and \`gh issue view\`, with \`--repo ${repo}\``,
+    ...(ran?.live_read ? [] : [`- \`gh run list\`, \`gh run view\` (\`--log\` for a step's own output), \`gh pr view\`, \`gh pr checks\`, \`gh issue list\` and \`gh issue view\`, with \`--repo ${repo}\``,
     `- \`node ${join(bin, 'desk-gh.mjs')} read <endpoint>\` for a GitHub read those do not cover (GET only)`,
     `- desk's reports, each as \`node <path> [--flags]\` with the flags a step names: ${FOLLOW_REPORTS.map((r) => `\`${join(bin, `${r}.mjs`)}\``).join(', ')}`,
-    `- \`node ${join(bin, 'desk-q.mjs')} --json …\` for the queue as desk reads it`,
-    ...(grant.includes('Read') ? [`- Read, for ${FOLLOW_STATE}${dirs.join(', ')}`] : []),
+    `- \`node ${join(bin, 'desk-q.mjs')} --json …\` for the queue as desk reads it`]),
+    ...(grant.includes('Read') ? [`- Read, for ${ran?.live_read ? 'files under ' : FOLLOW_STATE}${dirs.join(', ')}`] : []),
     `- To search or read files, \`${followRead(bin)} <cmd> <args>\` in Bash, one command a call, where <cmd> is ${READ_COMMANDS.map((c) => `\`${c}\``).join(', ')}, on paths under ${searchDirs(dirs, cwd).join(', ')}, e.g. \`${followRead(bin)} grep -n '"result"' ${dirs[0] ?? '<dir>'}/passes.jsonl\`. It runs the command without a shell and refuses a flag it does not list (write each long flag whole), a path outside those directories (after symlinks and \`..\`) and anything that writes or reaches the network: when it says \`follow-read: refused\`, put that in \`tried\`. No other command reads a file, and Glob and Grep are not granted.`,
     '',
     ...(ran ? [`desk has already run ${ran.report} for these steps, started ${ran.started}. All it printed is in ${ran.out}: judge the steps on that, and do not run that report again, as it can take longer than a command may run here.`, '', ...(ran.live_read ? [readPrompt(ran.live_read), ''] : [])] : []),
@@ -571,11 +575,15 @@ export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = nu
         finding: { what: n.what, evidence: [`claude --version: ${version ?? 'unknown'}`, `tools: ${fallback ? 'none reported' : have.join(', ')}`, 'desk/bin/follow-tools.mjs'], fix: n.fix } })), state).map((e) => e.what);
     } catch { /* still in the run record and the pass report */ }
   }
-  const read = [...new Set([...dirs, ghLogDir(env)])];
+  // A live read's checker sees that read's folder alone, and writes its own words there too: outside what any
+  // other checker may read (live-read.mjs followReadDir).
+  const own = ran?.live_read ? dirname(ran.out) : null;
+  const read = own ? [own] : [...new Set([...dirs, ghLogDir(env)])];
+  if (own) cwd = own;
   const runEnv = { ...env, [ROOTS_ENV]: JSON.stringify({ roots: searchDirs(read, cwd), creds }) };
   delete runEnv.RIPGREP_CONFIG_PATH;
-  const run = startHeadless({ state, kind: 'follow', id: `${t.key}-${now.getTime()}`, effort: FOLLOW_EFFORT, addDirs: read, cwd, env: runEnv, claude, now,
-    settings: followSettings({ bin, dirs: read, creds, repo: cwd, grant }), prompt: followPrompt({ slug, repo, t, steps, bin, dirs: read, cwd, grant, ran }) });
+  const run = startHeadless({ state, kind: 'follow', id: `${t.key}-${now.getTime()}`, effort: FOLLOW_EFFORT, addDirs: read, cwd, env: runEnv, claude, now, ...(own ? { dir: join(own, 'checkers') } : {}),
+    settings: followSettings({ bin, dirs: read, creds, repo: cwd, grant, live: !!own }), prompt: followPrompt({ slug, repo, t, steps, bin, dirs: read, cwd, grant, ran }) });
   if (run.wait) return run;
   return { ...run, login_dir: (login.login ?? loginOf(env.CLAUDE_CONFIG_DIR)).dir, steps: runSteps(steps), ...(ran?.live_read ? { live_read: ran.live_read } : {}), ...(findings.length ? { findings } : {}) };
 }
@@ -648,14 +656,15 @@ export function readFollow(out, steps, { session = false, read = null } = {}) {
   const said = { pass: 'it holds', fail: 'it does not hold', pending: 'it has not finished yet', broken: 'what it needs ran and produced nothing to judge', unchecked: 'it could not read what the step needs', live: 'it cannot be checked on throwaway copies' };
   const results = steps.map((s, i) => {
     const x = got.get(i);
-    const total = session || read ? null : bySuiteTotal(x);
+    const total = session || read ? null : bySuiteTotal(x); // a read's checker reads no run's log
     const short = session ? null : runsShort(x);
     const load = session || short || total ? null : tooBusy(x);
     const given = short || load ? 'pending' : total?.result ?? ((session ? SESSION_RESULTS : RESULTS).includes(x?.result) ? x.result : 'unchecked');
     const result = read ? readResult(given, s, read) : given;
+    if (read) return { ...s, ...readKept(read), result, ...readWords(result, read, out) };
     const issue = Number.isInteger(x?.issue) && x.issue > 0 ? x.issue : null;
     const found = total?.found ?? (line(x?.found) || (x ? said[result] : `the ${session ? 'session' : 'checker'} gave no result for it`));
-    return { ...s, ...(session ? { session } : {}), ...readKept(read), ...(needsLive({ result }) ? { touches: line(x.touches) || 'it did not say what' } : {}), result, found: short ? line(`${short.read} of the ${short.asked} finished runs it asks for: ${found}`) : load ? line(`its time limit was missed at a load average of ${load.average} on ${load.cores} cores, too busy to judge by: ${found}`) : found, evidence: line(x?.evidence) || out,
+    return { ...s, ...(session ? { session } : {}), ...(needsLive({ result }) ? { touches: line(x.touches) || 'it did not say what' } : {}), result, found: short ? line(`${short.read} of the ${short.asked} finished runs it asks for: ${found}`) : load ? line(`its time limit was missed at a load average of ${load.average} on ${load.cores} cores, too busy to judge by: ${found}`) : found, evidence: line(x?.evidence) || out,
       ...(short ? { runs: short } : {}), ...(load ? { load } : {}),
       ...(result === 'broken' ? { source: line(x?.source, 120) || 'the step that makes its evidence', issue } : {}),
       ...(result === 'unchecked' ? { tried: line(x?.tried, TRIED_MAX) || 'it did not say' } : {}) };
@@ -672,9 +681,9 @@ export const harvestFollow = (run, { t, queue }) => ({
 });
 
 // Every step of a run as not checked, saying why: the checker stopped, or left no verdict to read. `said`
-// is its last words, where it left any.
-export const uncheckedRun = (run, why, said = '') => run.steps.map((s) => ({ ...s, ...(run.session ? { session: true } : {}), ...readKept(run.live_read), result: 'unchecked', found: `the ${runName(run)} ${why}`, evidence: run.out,
-  tried: `a ${run.session ? 'session' : 'checker'} started ${run.started}, which ${said ? `ended saying "${said}"` : 'left no reply'}` }));
+// is its last words, where it left any. A live read's checker's are left in its own output (readWords).
+export const uncheckedRun = (run, why, said = '') => (run.live_read ? run.steps.map((s) => ({ ...s, ...readKept(run.live_read), result: 'unchecked', ...readWords('unchecked', run.live_read, run.out) })) : run.steps.map((s) => ({ ...s, ...(run.session ? { session: true } : {}), result: 'unchecked', found: `the ${runName(run)} ${why}`, evidence: run.out,
+  tried: `a ${run.session ? 'session' : 'checker'} started ${run.started}, which ${said ? `ended saying "${said}"` : 'left no reply'}` })));
 
 // What a run found (`results`) as ticket `t` records it (follow_checks), at `at` for its current PR, the
 // record already there kept where it stands over (standsOver). A step not checked a second time, in a row
@@ -722,7 +731,8 @@ export function foundText(found) {
 // or an earlier one failed or found broken, one still pending, or a person's); by default, whether any
 // posted one failed or broke. A step reading a LEDGER_REPORTS report, or the app's own Usage & costs
 // (APP_CHECK's --figures, which it prints with no flag too), says how it went and no more: what was found
-// in it is on the ticket's record, which needs-you lists. So does one judged on a live read (readLine).
+// in it is on the ticket's record, which needs-you lists. So does one judged on a live read (readLine), whose
+// record says only where that is.
 const ON_THIS_COMPUTER = 'in a report whose figures stay on this computer';
 const APP_FIGURES = new RegExp(`\\b${APP_CHECK}(?: --\\w+)* --figures\\b|\\b${APP_CHECK}(?! --)`);
 const staysHere = (step) => namesReport(step, LEDGER_REPORTS) || APP_FIGURES.test(reportOf({ step }) ?? '');

@@ -3,8 +3,8 @@
 import { readFileSync, writeFileSync, existsSync, rmSync, statSync, mkdirSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { parseLiveReads, liveReadPark, readRecord, startRead, saveFixture, prepareCheckout, copyFixtures, saveNamedFixtures, WORKTREE_FIXTURES, estimateOf, capRefusal, spentOn, logSpend, spendFile } from '../desk/bin/live-read.mjs';
-import { endedFault, startFollowRead } from '../desk/bin/pass/follow-read.mjs';
+import { bringCheckout, checkoutBusy, parseLiveReads, liveReadPark, readRecord, startRead, saveFixture, prepareCheckout, copyFixtures, saveNamedFixtures, WORKTREE_FIXTURES, estimateOf, capRefusal, spentOn, logSpend, spendFile } from '../desk/bin/live-read.mjs';
+import { endedFault, followRead, startFollowRead } from '../desk/bin/pass/follow-read.mjs';
 import { repoStateOf } from '../desk/bin/desk-env.mjs';
 import { waitingOnRead, batchSettled } from '../desk/bin/batch-state.mjs';
 import { shownState } from '../desk/bin/desk-q.mjs';
@@ -136,11 +136,36 @@ t('the origin given is fetched, not the one the clone recorded', prepareCheckout
   t('DS-2027 a second read that day is not ended by the first one\'s exit code', readRecord(reads, 'L-9', '2026-12-28', 'nightly-log')?.state, 'running');
   prepared = 0;
   t('DS-2027 one still running is taken up, not started twice', `${start('echo twice').pid === again.pid} ${prepared}`, 'true 0');
-  t('DS-2027 one that failed says so', await ended(again), 'live read nightly-log exited 3');
-  t('DS-2027 with no checkout to run in nothing starts', JSON.stringify([start('echo no', { prepare: () => ({ wait: 'busy' }) }), readFileSync(again.out, 'utf8')]), '[{"wait":"busy"},"later\\n"]');
+  t('DS-2027 AC8 one that failed says so and where its errors are, quoting none of what it printed', await ended(again), `live read nightly-log exited 3 (its errors are in ${again.out.replace(/out$/, 'err')})`);
+  t('DS-2027 with no checkout to run in nothing starts', JSON.stringify([start('echo no', { prepare: () => ({ busy: true }) }), readFileSync(again.out, 'utf8')]), '[{"busy":true},"later\\n"]');
   const big = start(`node -e 'process.stdout.write("x".repeat(1024 * 1024 + 1))'`, { now: new Date('2026-12-29T10:00:00.000Z'), unlive: true });
   t('DS-2027 one that printed more than a read may is not judged', await ended(big), 'live read nightly-log printed 1048577 bytes, over the 1048576-byte (1 MiB) cap');
   t('DS-2027 AC7 a run in a repo naming no ref for what is live says so', `${big.live_read.unlive} ${run.live_read.unlive}`, 'true undefined');
+
+  // The pass's `read` action, on a stub of its context whose checkout is `at`.
+  const pass = (state, at) => {
+    const did = { set: [], recorded: [], out: [] };
+    const ctx = { state, READ_DIR: join(state, 'live-reads'), BUILD_DIR: join(state, 'check-builds'), READ_CHECKOUT: at, READ_BRANCH: 'main', originUrl: () => origin, out: did.out,
+      queue: () => ({ tickets: { 'L-9': { key: 'L-9' } } }), q: (...a) => did.set.push(a) };
+    followRead(ctx, { key: 'L-9', steps: [STEP], entry: { name: 'nightly-log', command: 'sleep 20' }, unlive: false }, (a, results) => did.recorded.push([a, ...results]));
+    return did;
+  };
+  const dirty = join(dir, 'dirty');
+  mkdirSync(dirty); writeFileSync(join(dirty, 'left-behind'), 'x');
+  const stuck = pass(join(dir, 'acme__stuck'), dirty);
+  t('DS-2027 a checkout that cannot be brought up leaves the steps not checked, saying why, rather than waiting on it unsaid',
+    JSON.stringify([stuck.set.length, stuck.recorded.map(([a, r]) => [a.key, r.step, r.result, r.read.name, /^live read nightly-log did not run: the pass's checkout could not be brought to origin's main: .*is not a git checkout/.test(r.found)])]),
+    JSON.stringify([0, [['L-9', STEP.step, 'unchecked', 'nightly-log', true]]]));
+  const state = join(dir, 'acme__busy', 'batches', 'b1');
+  const going = pass(state, join(dir, 'busy-checkout'));
+  const kept = JSON.parse(going.set[0][2].replace(/^follow_run=/, ''));
+  t('DS-2027 AC8 its output is outside the repo\'s state directory, which every follow-step checker may read',
+    kept.out, join(dir, 'follow-reads', 'acme__busy', 'batches', 'b1', `${kept.id}.out`));
+  const second = pass(state, join(dir, 'busy-checkout'));
+  t('DS-2027 the one running is taken up by a pass that finds it unrecorded', JSON.parse(second.set[0][2].replace(/^follow_run=/, '')).pid, kept.pid);
+  t('DS-2027 while it runs the checkout is not moved, for a parked read or a check build either',
+    JSON.stringify([bringCheckout({ state, READ_DIR: join(state, 'live-reads'), BUILD_DIR: join(state, 'check-builds') }), checkoutBusy({ state, readCheckout: { ok: true } })]), '[{"busy":true},false]');
+  process.kill(-kept.pid);
 }
 
 // A ticket's fixtures, copied into its worktree (copyFixtures): from a named batch's state and the

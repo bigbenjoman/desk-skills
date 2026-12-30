@@ -218,7 +218,6 @@ import {
   slotRoute,
 } from './candidates.mjs';
 import {
-  anyRunning,
   buildRecord,
   pruneTrees,
 } from './check-build.mjs';
@@ -612,15 +611,14 @@ import {
 } from './link-requests.mjs';
 import {
   MAX_BYTES,
+  bringCheckout,
   capRefusal,
   estimateOf,
   liveReadPark,
   logSpend,
   parseLiveReads,
   pounds,
-  prepareCheckout,
   readRecord,
-  readsRunning,
   saveFixture,
   spendFile,
   spentOn,
@@ -3126,12 +3124,12 @@ for (const t of Object.values(queue().tickets)) {
     // A row that does not parse runs nothing (its waiting line says so), as an entry it kept may not be
     // the one the person meant, with its caps.
     if (readRow.errors.length) { report.clears.push(`${t.key}: live read ${names} waits for config §4 Live reads to parse: left parked`); continue; }
-    if (!readCheckout && (readsRunning(READ_DIR) || anyRunning(BUILD_DIR))) {
+    const from = bringCheckout(CTX);
+    if (from.busy) {
       report.clears.push(`${t.key}: live read ${names} waits for the pass's checkout, where another read or a check build still runs: left parked`);
       continue;
     }
-    readCheckout ??= prepareCheckout(READ_CHECKOUT, { origin: originUrl(), branch: READ_BRANCH });
-    if (!readCheckout.ok) { toPerson(`live read ${names} did not run: the pass's checkout could not be brought to origin's ${READ_BRANCH}: ${readCheckout.why}`); continue; }
+    if (!from.sha) { toPerson(`live read ${names} did not run: ${from.why}`); continue; }
     const entries = todo.map((name) => readRow.reads.find((r) => r.name === name) ?? { name });
     const gone = entries.filter((r) => !r.command);
     if (!entries.length || gone.length) { toPerson(gone.length ? `live read ${gone.map((r) => r.name).join(', ')} is no longer in config §4 Live reads` : 'its live reads name no entry'); continue; }
@@ -3155,10 +3153,10 @@ for (const t of Object.values(queue().tickets)) {
       continue;
     }
     if (overCap.length) { toPerson(overCap.join('; ')); continue; }
-    for (const r of entries) startRead(READ_DIR, { key: t.key, head: c.head, name: r.name, command: r.command, cwd: READ_CHECKOUT, base: readCheckout.sha });
-    q('set', t.key, `park.clears_when=${JSON.stringify({ ...c, base: readCheckout.sha })}`);
+    for (const r of entries) startRead(READ_DIR, { key: t.key, head: c.head, name: r.name, command: r.command, cwd: from.cwd, base: from.sha });
+    q('set', t.key, `park.clears_when=${JSON.stringify({ ...c, base: from.sha })}`);
     const spent = paid.map((r) => `${r.name} estimated at ${pounds(est(r))}, ${pounds(spentOn(SPEND, r.name, day))} of its ${pounds(r.caps.day)}/day cap spent today, logged in ${SPEND}`);
-    report.clears.push(`${t.key}: live read ${names} started from the pass's clean checkout of origin/${READ_BRANCH} at ${readCheckout.sha.slice(0, 9)}${spent.length ? ` (${spent.join('; ')})` : ''}: left parked`);
+    report.clears.push(`${t.key}: live read ${names} started from the pass's clean checkout of origin/${READ_BRANCH} at ${from.sha.slice(0, 9)}${spent.length ? ` (${spent.join('; ')})` : ''}: left parked`);
     continue;
   }
   const at = `origin/${READ_BRANCH} ${String(c.base).slice(0, 9)}`;
@@ -8606,7 +8604,7 @@ const FOLLOW_HANDLERS = {
     q('set', a.key, `follow_run=${JSON.stringify(run)}`);
     out.push(`${a.key} follow steps: ${a.report} started (pid ${run.pid}) for ${a.steps.length} step(s), and a follow-step checker starts once it has ended; its output is ${run.out}`);
   },
-  read: (a) => FR.followRead(CTX, a),
+  read: (a) => FR.followRead(CTX, a, recordFollow),
   'report-ended': (a) => {
     const why = FR.endedFault(a.run);
     if (!why) FOLLOW_HANDLERS.start({ ...a, steps: a.run.steps, ran: a.run });

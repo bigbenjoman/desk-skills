@@ -3,6 +3,7 @@
 // what it printed. The row is the person's permission, set once per read, so an entry the row does not have
 // or one that costs money runs nothing and the step is the person's (readFault). This module is the
 // decisions alone, and reads nothing itself. `row` below is config-schema.mjs parseLiveReads's answer.
+import { utc } from './utc.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // A step whose read does not show what it waits for yet is read again this long after, as what it waits for
@@ -35,17 +36,20 @@ export function readCheck(s, kind, row) {
     if (why) return { fault: `${why.replace(/, so nothing was run$/, '')}; ${listed(row)}. Name one that covers it, or leave "live_read" out and the step is listed for the person` };
     return kind === 'read' ? null : { fault: 'has a "live_read", but desk reads for no step with a "row" or that deploys: leave "live_read" out and it is listed for the person' };
   }
-  if (s.row || kind === 'runnable' || kind === 'session' || !LOG_OR_BUCKET.test(s.step)) return null;
-  return { note: `reads a log or a bucket and names no live read, so it is listed for the person. Config §4 Live reads: ${listed(row)}. Where one covers it, add "live_read": "<name>" to the step` };
+  if (kind === 'runnable' || !LOG_OR_BUCKET.test(s.step)) return null;
+  const drop = [s.row && '"row"', s.session && '"session"'].filter(Boolean).join(' and ');
+  return { note: `reads a log or a bucket and names no live read, so desk makes no read for it. Config §4 Live reads: ${listed(row)}. Where one covers it, add "live_read": "<name>" to the step${drop ? ` and leave out its ${drop}` : ''}` };
 }
 
-// When a read ran, to the minute, as it is said to people.
-const readTime =(at) => `${String(at).slice(0, 16).replace('T', ' ')} UTC`; // cut-ok: a time
 // The note on a listed step whose read has not shown what it waits for, from its record `c`.
-export const readNote = (c) => `live read \`${c.read.name}\` was last read ${readTime(c.read.at)} and does not show it yet (${String(c.found).replace(/\.$/, '')})`;
+export const readNote = (c) => `live read \`${c.read.name}\` was last read ${utc(c.read.at)} and does not show it yet (what it printed is in ${c.evidence})`;
 // A step's result as desk says it on a PR: the verdict, the entry and the time, and nothing of what it
-// printed, which a checker's own words may quote.
-export const readLine = (c, step) => `- ${c.result === 'pass' ? 'passed' : c.result === 'fail' ? '**failed**' : "**couldn't check**"}: ${step}. Judged on live read \`${c.read.name}\`, read ${readTime(c.read.at)}. What it printed stays on this computer`;
+// printed.
+export const readLine = (c, step) => `- ${c.result === 'pass' ? 'passed' : c.result === 'fail' ? '**failed**' : "**couldn't check**"}: ${step}. ${c.result === 'unchecked' ? `Live read \`${c.read.name}\`, tried ${utc(c.read.at)}, gave no verdict` : `Judged on live read \`${c.read.name}\`, read ${utc(c.read.at)}`}. What it printed stays on this computer`;
+// What the ticket keeps of a checker's words on a read, whose output is at `read.out` and the checker's own
+// at `out`: where they are and no more, as every other follow-step checker may read the ticket's record.
+const SAYS = { pass: 'it holds', fail: 'it does not hold', pending: 'it does not show it yet', unchecked: 'the checker could not judge it' };
+export const readWords = (result, read, out) => ({ found: `${SAYS[result]}: the checker's words are in ${out}`, evidence: read.out, ...(result === 'unchecked' ? { tried: `live read ${read.name}, read ${read.at}` } : {}) });
 
 // What the checker of a read is told, beside where its output is.
 export const readPrompt = (read) => [
@@ -53,7 +57,7 @@ export const readPrompt = (read) => [
   'A step passes only when the output shows that what it waits for has happened and holds. When the output does not show it yet (no line, no file, no run since the merge), the step is `pending`, never failed or broken: it is read again tomorrow. It fails only when the output shows that it happened and does not hold. Do not give `absent` or `source`. When a step also asks for something to be changed, it is `unchecked`: say so in `tried`.',
 ].join('\n');
 
-// A checker's result for a step judged on `read` ({ name, at, unlive }), as desk takes it. Output with
+// A checker's result for a step judged on `read` ({ name, at, out, unlive }), as desk takes it. Output with
 // nothing to judge is an event still awaited. `unlive` is a repo that names no ref for what is live: the
 // release of a step that waits for one may not be out, so what does not hold yet is pending there too.
 export function readResult(result, step, read) {

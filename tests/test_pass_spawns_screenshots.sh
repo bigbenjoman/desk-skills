@@ -476,6 +476,8 @@ check "DS-2027 AC1 then a checker starts on what it printed" \
 reads_pass
 check "DS-2027 AC2 AC8 its verdict settles the step, and the PR is told the entry and the time, never what was found" \
   '[ "$(field FS-13 follow_on_done)" != null ] && [ "$(field FS-13 follow_checks | jq -c "[.[] | [.result, .read.name]]")" = "[[\"pass\",\"nightly-log\"]]" ] && grep -q "^pr comment 813 " "$T/gh-calls" && grep -qE "Judged on live read .nightly-log., read [0-9-]+ [0-9:]+ UTC" "$T/gh-calls" && ! grep -qE "run 9 is green|jo@example" "$T/gh-calls"'
+check "DS-2027 AC8 nor is it in the queue or anywhere under the state directory, which other checkers may read" \
+  '! field FS-13 follow_checks | grep -q "run 9 is green" && ! grep -rqF "row for jo@example.com exported" "$DESK_AUTOPILOT_STATE"'
 git -C "$T/repo" remote remove origin
 rm -f "$T/desk/bin/phase0-report.mjs"; link_bin "$B" "$T/desk/bin"
 cp "$T/claude-before-fs" "$T/stub/claude"

@@ -3,44 +3,44 @@
 // branch, as a parked ticket's live read is (live-read.mjs). Its record is keyed by the ticket and the day.
 import { rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { anyRunning } from '../check-build.mjs';
-import { reportFault, runSteps } from '../follow-steps.mjs';
-import { MAX_BYTES, prepareCheckout, readRecord, readsRunning, startRead } from '../live-read.mjs';
+import { reportFault, runSteps, uncheckedReport } from '../follow-steps.mjs';
+import { MAX_BYTES, bringCheckout, followReadDir, readRecord, startRead } from '../live-read.mjs';
 
 // `entry` is the row's { name, command }, `unlive` whether the repo names no ref for what is live, and
-// `prepare()` brings the checkout there: { cwd, sha }, or { wait } where it cannot now.
+// `prepare()` brings the checkout there (live-read.mjs bringCheckout).
 // -> the run to keep on the ticket (follow_run), as follow-steps.mjs startReport's, with `live_read`; or
-// { wait }, starting nothing. One an earlier pass started and could not record is taken up, not run again.
+// `prepare`'s { busy } or { why }, starting nothing. One an earlier pass started and could not record is
+// taken up, not run again.
 export function startFollowRead({ dir, t, steps, entry, unlive = false, prepare, now = new Date() }) {
   const day = now.toISOString().slice(0, 10); // cut-ok: a date
   const id = `${t.key}-${day}-${entry.name}`;
   if (readRecord(dir, t.key, day, entry.name)?.state !== 'running') {
     const at = prepare();
-    if (at.wait) return at;
+    if (!at.sha) return at;
     // An exit code left by an earlier read of the day would end this one as it starts.
     for (const ext of ['code', 'json']) rmSync(join(dir, `${id}.${ext}`), { force: true });
     startRead(dir, { key: t.key, head: day, name: entry.name, command: entry.command, cwd: at.cwd, base: at.sha });
   }
   const { pid, started } = readRecord(dir, t.key, day, entry.name);
-  return { id, pid, started, out: join(dir, `${id}.out`), steps: runSteps(steps), report: `live read ${entry.name}`,
-    live_read: { name: entry.name, at: started, ...(unlive ? { unlive } : {}) } };
+  const out = join(dir, `${id}.out`);
+  return { id, pid, started, out, steps: runSteps(steps), report: `live read ${entry.name}`,
+    live_read: { name: entry.name, at: started, out, ...(unlive ? { unlive } : {}) } };
 }
 
-// The pass's clean checkout of the default branch, brought there once a pass, as for a park's read:
-// { cwd, sha }, or { wait } while something runs in it or it cannot be.
-function readTree(ctx) {
-  if (!ctx.readCheckout && (readsRunning(ctx.READ_DIR) || anyRunning(ctx.BUILD_DIR))) return { wait: `another read or a check build still runs in the pass's checkout ${ctx.READ_CHECKOUT}` };
-  ctx.readCheckout ??= prepareCheckout(ctx.READ_CHECKOUT, { origin: ctx.originUrl(), branch: ctx.READ_BRANCH });
-  const { ok, sha, why } = ctx.readCheckout;
-  return ok ? { cwd: ctx.READ_CHECKOUT, sha } : { wait: `the pass's checkout could not be brought to origin's ${ctx.READ_BRANCH}: ${why}` };
-}
-
-// The pass's `read` action (pass/follow-steps.mjs): starts it, and keeps its run on the ticket.
-export function followRead(ctx, { key, steps, entry, unlive }) {
+// The pass's `read` action (pass/follow-steps.mjs): starts it, and keeps its run on the ticket. Where the
+// checkout it runs in cannot be brought up, its steps are not checked, for that reason (`record(a, results)`),
+// as one whose command failed: no later pass clears that by itself, so a second time the person is told.
+export function followRead(ctx, { key, steps, entry, unlive }, record) {
   const what = `live read ${entry.name}`;
   if (ctx.dry) { ctx.out.push(`${key} follow steps (dry run): would run ${what}, which ${steps.length} step(s) name`); return; }
-  const run = startFollowRead({ dir: ctx.READ_DIR, t: ctx.queue().tickets[key], steps, entry, unlive, prepare: () => readTree(ctx) });
-  if (run.wait) { ctx.out.push(`${key} follow steps: ${what} not started yet, ${run.wait}; the next pass tries again`); return; }
+  const run = startFollowRead({ dir: followReadDir(ctx.state), t: ctx.queue().tickets[key], steps, entry, unlive, prepare: () => bringCheckout(ctx) });
+  if (run.busy) { ctx.out.push(`${key} follow steps: ${what} not started yet, as another read or a check build still runs in the pass's checkout ${ctx.READ_CHECKOUT}; the next pass tries again`); return; }
+  if (run.why) {
+    const at = new Date().toISOString();
+    const none = { report: what, started: at, out: ctx.READ_CHECKOUT, steps: runSteps(steps), live_read: { name: entry.name, at } };
+    record({ key, run: none }, uncheckedReport(none, `${what} did not run: ${run.why}`));
+    return;
+  }
   ctx.q('set', key, `follow_run=${JSON.stringify(run)}`);
   ctx.out.push(`${key} follow steps: ${what} started (pid ${run.pid}) for ${steps.length} step(s), and a follow-step checker starts once it has ended; its output is ${run.out}`);
 }

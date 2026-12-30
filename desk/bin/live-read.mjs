@@ -120,9 +120,6 @@ export function readRecord(dir, key, head, name) {
   return { state: 'done', command, base, pid, started, code: r.code, error, out, bytes };
 }
 
-// Whether any read recorded in dir is still running: the checkout it runs in is not to be moved.
-export const readsRunning = (dir) => anyRunning(dir);
-
 // Starts `command` with sh in cwd (the checkout prepareCheckout made, at commit `base`), detached
 // (check-build.mjs startDetached): stdout and stderr to their files, its exit code to the code file.
 // Returns the pid.
@@ -156,6 +153,26 @@ export function prepareCheckout(dir, { origin, branch }) {
   const want = git('-C', dir, 'rev-parse', ref).stdout.trim();
   if (!/^[0-9a-f]{40}$/.test(head) || head !== want) return { ok: false, why: `${dir} is at ${head.slice(0, 9) || 'no commit'}, not origin's ${branch} ${want.slice(0, 9)}` }; // cut-ok: a sha
   return { ok: true, sha: head };
+}
+
+// Where the reads merged tickets' follow steps name (pass/follow-read.mjs) keep their output, and their
+// checkers theirs: beside the repo's state directory, never under it, as every other follow-step checker
+// may read that and quote it on a PR.
+export function followReadDir(state) {
+  const repoState = repoStateOf(state);
+  return join(dirname(repoState), 'follow-reads', basename(repoState), relative(repoState, state));
+}
+
+// Whether something runs in the pass's one checkout for live reads and check builds, so it may not be moved:
+// never once this pass has brought it up, as what runs there then started from it. `ctx` is pass.mjs's CTX.
+export const checkoutBusy = (ctx) => !ctx.readCheckout && [ctx.READ_DIR, followReadDir(ctx.state), ctx.BUILD_DIR].some((dir) => anyRunning(dir));
+// Brings that checkout to origin's default branch, once a pass: { cwd, sha }, { busy: true } while it may not
+// be moved, or { why } where it cannot be brought there, which no later pass clears by itself.
+export function bringCheckout(ctx) {
+  if (checkoutBusy(ctx)) return { busy: true };
+  ctx.readCheckout ??= prepareCheckout(ctx.READ_CHECKOUT, { origin: ctx.originUrl(), branch: ctx.READ_BRANCH });
+  const { ok, sha, why } = ctx.readCheckout;
+  return ok ? { cwd: ctx.READ_CHECKOUT, sha } : { why: `the pass's checkout could not be brought to origin's ${ctx.READ_BRANCH}: ${why}` };
 }
 
 // Saves a finished read's stdout as the ticket's fixture, <fixtures>/<key>/<name>.json, mode 0644.
