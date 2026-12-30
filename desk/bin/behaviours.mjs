@@ -118,7 +118,7 @@ export const BEHAVIOURS = Object.freeze([
   { name: 'github-budget-hold', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: true,
     label: 'Pause new workers when GitHub runs low', short: 'Starts none while the budget is under the reserve.', group: 'GitHub',
     what: 'a pass starts no worker on this computer while the GitHub core or GraphQL budget is below the reserve (used up, with github-reserve off) and resets over 10 minutes from now, and tickets parked on the limit wait its reset plus up to 2 minutes' },
-  { name: 'desk-ui-cache', where: 'machine', shipped: '2026-12-21', default: 'off', isNew: true,
+  { name: 'desk-ui-cache', where: 'machine', shipped: '2026-12-21', default: 'on', isNew: false,
     label: 'Preload the next screen', short: 'Reads local state and the GitHub mirror only, never GitHub itself.', group: 'Desk app',
     what: 'the Desk app preloads the screen you are about to open (the Inbox items either side, a Queue\'s rows on screen, a hovered row, a ticket\'s PR checks and failing log, a notification\'s item) from local state and the GitHub mirror only, never a live gh, at the lowest OS priority within 5% of one core an hour' },
 ].map((r) => Object.freeze(r)));
