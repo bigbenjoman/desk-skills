@@ -239,19 +239,19 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   printing the line, check it with `~/.claude/desk/bin/harvest.mjs --check-done '<the whole DONE
   line>'`, run bare (a `node` command holding `..` is refused), which exits 1 naming the fault on
   anything else; fix it and check again. With no follow-on steps, leave `follow_on=` out. Add `"after"` to a step that needs
-  more than the merge: `"main"` once the merge is on the default branch (a staging or deployed check),
+  more than the merge: `"main"` once it is on the default branch (a staging check, say),
   `"production"` once production runs it (config §4 Promotion ref, `desk-env get promotion-ref`, has
   the merge commit). Leave it out
   for the merge; any other value keeps no steps. Add `"wait_days": <n>` to a step that
   can only be checked a set time after the merge (two weeks: `14`): it waits until
-  then. On a ticket or PR: `clears_when`, Stage 8. Needs a desk session: `session`, Stage 8. Add `"gap": "AC7"` to a step covering a criterion your
+  then. Stage 8 has `clears_when` (a ticket or PR), `session` (a desk session) and `live_read` (a log or bucket). Add `"gap": "AC7"` to a step covering a criterion your
   review left for after the merge, by the review's name for it, so it is listed once. No two
   steps with the same gate may share their text: desk refuses the list. Put the same steps in your Stage 8
   ticket comment, one line each, under "Once this merges:". Once a step's gate
   holds, needs-you lists it for the person with its row's value. A step that only reads GitHub CI
   results (a run, a check, a shard's time), desk's logs (`passes.jsonl` and the like), desk's state
   files or desk's reports (`FOLLOW_REPORTS` in `follow-steps.mjs`), with no `row`, goes to a desk follow-step checker instead, which says what it
-  found on your PR; the person sees it only if it fails or no checker could finish it. So word such a
+  found on your PR; the person sees it once it fails twice or no checker finishes it. So word such a
   step by the run or file it reads, which `--check-done` checks. Name a line that run's log prints: where CI logs
   only each suite's total, name that suite's total line and its 0 failed (`52 checks passed, 0 failed`
   in shard 1/6 of main's tests run), never a per-check line inside it (`ok DS-763 AC4`), which that log

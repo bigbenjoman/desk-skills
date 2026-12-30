@@ -14,19 +14,26 @@
 //
 // No attempt's session is ever resumed: a resume's spending limit starts afresh, so the plan's would not hold. One cut
 // short ends there, and its repair starts again as a new session, on the trial where the plan has a retry left for it.
+//
+// An attempt on a Codex route runs as a review fix-up on this computer's Codex subscription (start-login.mjs
+// routerCodexPick), and leaves a patch that the pass checks and pushes to the pull request (pass.mjs publishCodexPatch): it
+// is open until that is done, and has failed where the patch was not published.
+import { codexPatchOf } from '../batch-state.mjs';
+import { codexAttemptOf, codexFixUp } from '../codex-attempt.mjs';
 import { parseRoute, leverOf } from '../model-router.mjs';
 import { ticketOutcomes } from '../model-router-evidence.mjs';
 import { factsNow } from '../model-router-observe.mjs';
 import { append, ledgerFile, readLedger, withLedgerLock } from '../model-router-paid.mjs';
-import { LIVE_ACTIVITY, LIVE_ADAPTER, controlStart, endsOf, liveStarts, pilotDir, pilotHolds, pilotStart, planIn, replayPilot, sessionRun, startsOf } from '../model-router-pilot.mjs';
-import { EFFORTS, recordStop, repoSlug } from '../desk-env.mjs';
+import { LIVE_ACTIVITY, LIVE_ADAPTER, controlStart, endsOf, launchFault, liveStarts, pilotDir, pilotHolds, pilotStart, planIn, replayPilot, saveReport, sessionRun, startsOf } from '../model-router-pilot.mjs';
+import { readReport } from '../router-codex.mjs';
+import { recordStop, repoSlug } from '../desk-env.mjs';
 import { triesMade, workerFinished } from '../fix-tries.mjs';
 import { deskMerged, readLog } from '../merge-log.mjs';
 import { everyTicket } from '../queue-store.mjs';
 import { limitModel } from '../usage-limit.mjs';
 import { endProcs, processRows, targetPids, workerProcs } from '../worker-stop.mjs';
 import { toResume } from './shared.mjs';
-import { preflightCost } from './start-login.mjs';
+import { preflightCost, routerCodexPick, sumCosts } from './start-login.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
@@ -35,9 +42,9 @@ import { existsSync } from 'node:fs';
 const HEADROOM = 0.9;
 const COMMIT = /^[0-9a-f]{40}$/;
 
-const outOf = (ctx) => ctx.pilotOut ?? pilotDir();
-const slugOf = (ctx) => ctx.pilotOpts?.repo ?? repoSlug();
-const ticketsOf = (ctx) => everyTicket(ctx.queue());
+export const outOf = (ctx) => ctx.pilotOut ?? pilotDir();
+export const slugOf = (ctx) => ctx.pilotOpts?.repo ?? repoSlug();
+export const ticketsOf = (ctx) => everyTicket(ctx.queue());
 // Ticket `t` with no pull request status where its worktree already holds the commit that status names: an attempt cut
 // short after it committed leaves one read before it, and its work is at the worktree's own commit. A status naming a
 // commit the worktree lacks, someone else's push, is kept.
@@ -48,7 +55,7 @@ function atItsWork(t) {
 }
 // What every question to the gate is asked with; ctx.pilotOpts stands in for this computer's in a test.
 const asking = (ctx) => ({ out: outOf(ctx), adapter: LIVE_ADAPTER, facts: (key) => { const t = ticketsOf(ctx)[key]; return t ? factsNow(ctx.state, atItsWork(t)) : { head: null }; }, ...ctx.pilotOpts });
-const inRepair = (t) => t.fix?.kind === 'review' && !t.fix.finished;
+export const inRepair = (t) => t.fix?.kind === 'review' && !t.fix.finished;
 
 // -> { arm: 'pilot' | 'control', plan, kase } | null
 export function trialNamed(ctx, t) {
@@ -59,12 +66,16 @@ export function trialNamed(ctx, t) {
   return kase ? { arm: kase.ticket === t.key ? 'pilot' : 'control', plan, kase } : null;
 }
 
-// Why the pass cannot launch the plan's route itself, or null.
-function routeFault(r) {
-  if (r.provider !== 'claude' || r.harness !== 'claude-code') return 'desk starts a live attempt on Claude alone';
-  return r.effort === 'default' || EFFORTS.includes(r.effort) ? null : `${r.effort} is no effort a worker can be started at`;
+// How review repair `t` starts on parsed route `r` for the router's `side`: its spawn variables, and on Codex the pick that
+// stands in for the start's own.  -> { env, pick: null | <pick> } | { why } it cannot
+export function routeStart(ctx, t, r, side) {
+  const env = { AUTOPILOT_ROUTER_TRIAL: side, AUTOPILOT_MODEL: leverOf(r), AUTOPILOT_EFFORT: r.effort };
+  if (r.provider !== 'codex') return { env, pick: null };
+  // As for a pull request Codex built.
+  if (!codexFixUp({ ...t, codex_built: true }) || !Number.isInteger(Number(t.fix.pr ?? NaN))) return { why: 'a Codex worker only edits the pull request\'s own branch, which this repair does not' };
+  const { pick, why } = routerCodexPick(ctx, leverOf(r));
+  return pick ? { env: { ...env, AUTOPILOT_CODEX_FIX: String(t.fix.pr) }, pick } : { why };
 }
-
 // -> { arm, env (its spawn variables; a control's model is the start's own, trialPreflight), ... } to start it on the
 //    trial, { arm: null, why } to start it as usual, or null where it has nothing to say of it. Each side runs at the
 //    effort its route in the plan names, whatever this repo's row or a lever gives the start, as it is evidence for that.
@@ -78,49 +89,59 @@ export function trialOffer(ctx, t) {
     if (begun && begun.ready_at !== (t.fix.at ?? null)) return null;
     const ask = controlStart({ ticket: t.key, activity: LIVE_ACTIVITY }, asking(ctx));
     if (!ask.admitted) return usual(ask.refusal.why);
-    const own = parseRoute(ask.control_route), bad = routeFault(own);
+    const own = parseRoute(ask.control_route), bad = own.provider === 'claude' ? launchFault(own) : 'desk starts a control on Claude alone';
     return bad ? usual(bad) : { arm, pair: kase.ticket, plan_digest: ask.plan_digest, env: { AUTOPILOT_ROUTER_TRIAL: arm, AUTOPILOT_EFFORT: own.effort } };
   }
-  const route = parseRoute(plan.route), fault = routeFault(route);
+  const route = parseRoute(plan.route), fault = launchFault(route);
   if (fault) return usual(fault);
   const ask = pilotStart({ ticket: t.key, activity: LIVE_ACTIVITY, plan_digest: plan.digest }, asking(ctx));
   if (!ask.admitted) return usual(ask.refusal.why);
-  return { arm, route: plan.route, plan_digest: plan.digest, attempt_usd: ask.attempt_usd, model: leverOf(route),
-    env: { AUTOPILOT_ROUTER_TRIAL: arm, AUTOPILOT_MODEL: leverOf(route), AUTOPILOT_EFFORT: route.effort } };
+  const { env, pick, why } = routeStart(ctx, t, route, arm);
+  return why ? usual(why) : { arm, route: plan.route, plan_digest: plan.digest, attempt_usd: ask.attempt_usd, model: leverOf(route), env, pick };
 }
 
-const add = (a, b) => (a == null || b == null ? null : a + b);
+// What a preflight is charged at: nothing where no call was made, null where its cost is not known.
+export const chargeOf = (cost) => (cost.skipped ? 0 : cost.usd ?? null);
+// That of one whose run threw `e`. A start ahead of it stopped the loop (start-lane.mjs Dropped): `got` is what its
+// preflight gave, null where none was made. Any other throw leaves its cost unknown.
+export const chargeOfThrow = (e) => chargeOf(e.got ? preflightCost(e.got.out) : { usd: null, skipped: e.got === null });
 // The preflight of ticket `t`'s start with offer `trial`, for its session `sid`: `run(vars, env)` runs one on login
 // variables `vars` with `env` laid over them, and `settled()` is the start's variables as the last one left them, where
 // an attempt's budget is set: its limit less what its preflight cost, as the ledger charges both. An attempt is reserved
 // before anything is paid for it, on a second reading of its approval, and what its preflight cost is recorded at once.
 // One whose reservation is refused, whose model cannot start or is at a limit of its own, that would start on another, or
 // whose preflight leaves no known budget, is no attempt: it is given up at that cost, the start is preflighted again as an
-// ordinary one, and `trial` says why. `base` is the model this repo configures, a control's whatever its own levers drew.
-export const trialPreflight = (ctx, t, trial, { sid, base }, run, settled) => async (vars) => {
+// ordinary one, and `trial` says why. On Codex every limit is the model's own, as the ordinary start is on Claude. `base` is the model this repo configures, a control's whatever its own levers drew.
+// `next(vars, spent)`, asked before that ordinary preflight with what the attempt's own cost (null for none made), gives the
+// start's preflight where something else decides it, or null.
+export const trialPreflight = (ctx, t, trial, { sid, base }, run, settled, next = () => null) => async (vars) => {
   if (!trial?.arm) return run(vars, {});
   const drop = (why) => { trialVoid(ctx, trial); Object.assign(trial, { arm: null, why }); };
-  if (vars.AUTOPILOT_CODEX_HOME || vars.AUTOPILOT_GO_KEY) { drop('its session starts on no Claude login'); return run(vars, {}); }
+  const usual = async (spent = null) => {
+    const decided = await next(vars, spent);
+    if (decided) return decided;
+    const again = await run(vars, {});
+    return spent ? { ...again, cost: sumCosts(spent, again.cost) } : again;
+  };
+  if (vars.AUTOPILOT_CODEX_HOME || vars.AUTOPILOT_GO_KEY) { drop('its session starts on no Claude login'); return usual(); }
   if (trial.arm === 'control') return run(vars, { ...trial.env, AUTOPILOT_MODEL: base });
   const held = pilotStart({ ticket: t.key, activity: LIVE_ACTIVITY, plan_digest: trial.plan_digest }, { ...asking(ctx), launcher: liveLauncher(ctx, { session: sid, ready_at: t.fix.at ?? null, now: ctx.pilotOpts?.now }) });
-  if (!held.started) { drop(held.refusal?.why ?? held.why); return run(vars, {}); }
+  if (!held.started) { drop(held.refusal?.why ?? held.why); return usual(); }
   trial.attempt_id = held.attempt_id;
-  const charge = (cost) => {
-    const usd = cost.skipped ? 0 : cost.usd ?? null;
+  const charge = (usd) => {
     append(outOf(ctx), { kind: 'preflight', attempt_id: trial.attempt_id, usd });
     return usd;
   };
   let pre;
-  try { pre = await run(vars, trial.env); } catch (e) {
-    // A start ahead of it stopped the loop (start-lane.mjs Dropped): `got` is what its preflight gave, null where none was
-    // made. It is settled now, as the loop may give the ticket again this pass. Any other throw leaves its cost unknown.
-    charge(e.got ? preflightCost(e.got.out) : { usd: null, skipped: e.got === null });
+  try { pre = await run(trial.pick?.vars ?? vars, trial.env); } catch (e) {
+    // Settled now, as the loop may give the ticket again this pass.
+    charge(chargeOfThrow(e));
     trialVoid(ctx, trial);
     replayPilot({ ...asking(ctx), launcher: liveLauncher(ctx) });
     throw e;
   }
-  const spent = charge(pre.cost);
-  const own = pre.limit && limitModel(pre.limitDetails?.type);
+  const spent = charge(chargeOf(pre.cost));
+  const own = pre.limit && (!!trial.pick || limitModel(pre.limitDetails?.type));
   if (pre.limit && !own) { trialVoid(ctx, trial); return pre; }
   if (own || (!pre.failure && settled().AUTOPILOT_MODEL !== trial.model)) drop(`${trial.model} is at its own limit`);
   else if (pre.failure) drop(`${trial.model} did not pass its preflight`);
@@ -132,9 +153,14 @@ export const trialPreflight = (ctx, t, trial, { sid, base }, run, settled) => as
     }
     drop(spent === null ? 'its preflight did not say what it cost' : 'its preflight left nothing of its limit');
   }
-  const again = await run(vars, {});
-  return { ...again, cost: pre.cost.skipped ? again.cost : again.cost.skipped ? pre.cost : { usd: add(pre.cost.usd, again.cost.usd), turns: add(pre.cost.turns, again.cost.turns), skipped: false } };
+  return usual(pre.cost);
 };
+
+// Whether parked ticket `t`'s Codex session, with log `run` (sessionRun's), was ended from outside, as by a restart: it says how
+// it ended where it ends by itself.
+const interrupted = (t, run) => t.state === 'parked' && !!codexAttemptOf(t) && !!run && !run.end;
+// Whether something other than its own work ended a session, with log `run`; `own` where it is still ticket `t`'s, which is not running.
+export const cutShort = (t, run, own) => !!run?.cut || (own && (interrupted(t, run) || (toResume(t) && t.resume !== 'budget')));
 
 // The launcher the gate starts, watches and stops an attempt through. Its start only records the session: the worker
 // itself is the spawn loop's to start, once the reservation is held.
@@ -157,19 +183,30 @@ export function liveLauncher(ctx, { session = null, ready_at = null, now = Date.
       // One that never ran still cost its preflight.
       if (voided) return { live: false, ran: false, usd };
       const t = ticketsOf(ctx)[row.ticket], run = sessionRun(ctx.state, row.ticket, row.session), own = t?.session_id === row.session;
-      if (own && t.state === 'running') return { live: true, launched: run?.launched ?? null };
-      return run && { live: false, ...run, ...(run.ran ? {} : { usd }), cut: own && toResume(t) && t.resume !== 'budget' };
+      if (own && t.state === 'running') return { live: true, launched: run?.launched ?? null, silent: !!run?.silent };
+      const patched = run?.end === 'patch';
+      if (patched && own && t.state === 'parked' && codexPatchOf(ctx.state, t.key, t.park?.question)) return null;
+      return run && { live: false, ...run, ...(run.ran ? {} : { usd }), ...(patched ? { ok: own && t.state === 'done' } : {}), cut: cutShort(t, run, own) };
     },
     stop(id) {
-      const { row } = launchOf(id), rows = ctx.processRows ?? processRows, target = workerProcs(row.session, rows());
-      recordStop(ctx.state, { key: row.ticket, at: now(), pids: targetPids(target, rows()) });
-      const { left } = (ctx.endProcs ?? endProcs)(target, { graceMs: 5000 });
-      if (left.length) throw new Error(`pid ${left.join(', ')} outlived its stop`);
-      if (ticketsOf(ctx)[row.ticket]?.session_id !== row.session) return;
-      ctx.q('set', row.ticket, 'state=triaged', 'session_id=null', 'resume=null', 'usage_paused=null');
-      ctx.report.recovered.push(`${row.ticket}: router trial attempt ${id} ran on another model than the approved one, so it was stopped; its repair starts again on the configured model`);
+      const { row } = launchOf(id), silent = sessionRun(ctx.state, row.ticket, row.session)?.silent;
+      if (stopSession(ctx, row, now())) ctx.report.recovered.push(`${row.ticket}: router trial attempt ${id} ${silent ? 'named no model by the end of its start check\'s wait' : 'ran on another model than the approved one'}, so it was stopped; its repair starts again on the configured model`);
     },
   };
+}
+// Ends session `session` of ticket `ticket`, which ran on a model it was not started for, and puts the ticket back to start
+// again, the commit its worktree is at recorded as its own, so that work holds up no later start (pass.mjs busyWorktree).
+// Throws where the session outlives it.  -> whether the ticket was still that session's
+export function stopSession(ctx, { ticket, session }, at) {
+  const rows = ctx.processRows ?? processRows, target = workerProcs(session, rows());
+  recordStop(ctx.state, { key: ticket, at, pids: targetPids(target, rows()) });
+  const { left } = (ctx.endProcs ?? endProcs)(target, { graceMs: 5000 });
+  if (left.length) throw new Error(`pid ${left.join(', ')} outlived its stop`);
+  const t = ticketsOf(ctx)[ticket];
+  if (t?.session_id !== session) return false;
+  ctx.recordWorkerHead?.(t);
+  ctx.q('set', ticket, 'state=triaged', 'session_id=null', 'resume=null', 'usage_paused=null');
+  return true;
 }
 
 // A last reading, as an attempt is recorded running, of the approval it was reserved under and the stops, either of
@@ -237,13 +274,29 @@ export function settleTrial(ctx) {
           if (outcome) append(out, { kind: 'end', plan_digest: plan.digest, ticket: key, pr: t.merge?.pr ?? t.result?.pr ?? null, outcome });
         }
       });
+      // Only where this batch holds every ticket of the plan, as its costs are read from this batch's logs.
+      const first = !readReport(out, plan.digest), report = plan.cases.every((c) => tickets[c.ticket] && tickets[c.control]) ? saveReport(asking(ctx)) : null;
+      if (report && first) ctx.report.advanced.push(`router trial: every repair it started has ended, and its report is kept (${report.verdict}): model-router-pilot.mjs report prints it`);
     }
   } catch (e) { ctx.report.failed.push(`router trial: its attempts were not settled this pass (${e.message}); the next pass tries again`); }
   // Whatever was settled above, so that no attempt's session is resumed past its limit.
-  const mine = new Set(startsOf(readLedger(out), ['launch']).map((r) => r.session));
+  startAfresh(ctx, new Set(startsOf(readLedger(out), ['launch']).map((r) => r.session)), 'its router trial session ended before its repair was done, so the repair starts again as a new session');
+}
+// Has each ticket whose session is one of `sessions` and was to be resumed start again as a new one, saying `line`. One
+// stopped for a planned reboot is left until that is over, as its wait is read from the resume. So does a Codex one that
+// waits for its subscription, was interrupted or stopped at its budget: its repair need not wait for that, as this repo codes on Claude.
+export function startAfresh(ctx, sessions, line) {
   for (const t of Object.values(ctx.queue().tickets)) {
-    if (!toResume(t) || !mine.has(t.session_id)) continue;
+    if (t.state === 'parked' && sessions.has(t.session_id)) {
+      const run = sessionRun(ctx.state, t.key, t.session_id);
+      if (!run?.cut && run?.end !== 'budget' && !interrupted(t, run)) continue;
+      const { ok, out } = ctx.qRun(['requeue', t.key]);
+      if (ok) ctx.report.advanced.push(`${t.key}: ${line}`);
+      else ctx.report.failed.push(`${t.key}: ${line}, but it could not be requeued (${String(out).trim().split('\n').at(-1)})`);
+      continue;
+    }
+    if (!toResume(t) || !sessions.has(t.session_id) || (t.resume === 'reboot' && ctx.rebootReady(t).wait)) continue;
     ctx.q('set', t.key, 'resume=null', 'resume_why=null', 'usage_paused=null', 'budget_resumed=null');
-    ctx.report.advanced.push(`${t.key}: its router trial session ended before its repair was done, so the repair starts again as a new session`);
+    ctx.report.advanced.push(`${t.key}: ${line}`);
   }
 }

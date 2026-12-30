@@ -29,7 +29,12 @@ import {
 } from '../batch-state.mjs';
 import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
+import {
+  promotionSeat,
+  seatOwed,
+} from '../desk-q-merge-holds.mjs';
 import { urgentParks } from '../digest.mjs';
+import { mergeCommand, pinnedMerge } from '../gate.mjs';
 import { handCapHold } from '../hand-cap.mjs';
 import {
   inputsHash,
@@ -119,7 +124,8 @@ export const blockedOf = (rows) => rows.filter((r) => r.state === 'triaged' && (
 
 // The promotion PR's §4 Merge hold line: a child into the base merged past a hold, so the base's own
 // merge into the default branch is the person's, after the hold's step. Said on every pass until the
-// promotion PR that carries it merges.
+// promotion PR that carries it merges, with the command (gate.mjs mergeCommand) that refuses while Codex has not
+// read its head.
 function promotionHoldLine(s) {
   const p = s.promotion;
   if (!s.base || !s.source || s.base === s.source) return null;
@@ -128,7 +134,7 @@ function promotionHoldLine(s) {
   if (p?.merged_at) return null;
   const held = promotionHolds(Object.values(s.tickets ?? {}), p?.since ?? null);
   if (!held.length) return null;
-  return `${p?.pr != null ? `promotion PR #${p.pr}` : `${s.base} into ${s.source}`}: only a person merges it, after the §4 Merge holds its children carry — ${held.join('; ')}`;
+  return `${p?.pr != null ? `promotion PR #${p.pr}` : `${s.base} into ${s.source}`}: only a person merges it, after the §4 Merge holds its children carry — ${held.join('; ')}${p?.pr != null && s.repo ? `; merge it ${pinnedMerge(p.pr, s.repo)}` : ''}`;
 }
 
 // ---- put-off parks asked again -------------------------------------------------
@@ -150,6 +156,7 @@ export function* decidePutOffRefresh(s) {
 //   report, drift           the report lists (`waiting` the person's, `waits` nobody's), and the drift lines
 //   answerBin               answer.mjs, as the person runs it
 //   base, source, promotion the batch base, the default branch, and the queue's `promotion`
+//   repo                    §0 GitHub repo, for that PR's merge command
 //   approval                whose step that PR's approval is, where the person cannot give it
 //                           (step-owner.mjs batchPrStep), or null
 //   overrides, overridesSeen  the digest's overridden calls (digest.mjs readDecisions), and the ids
@@ -368,17 +375,20 @@ const ticketPrDone = (t, n) => Number(t.merge?.pr) === n || mergedPrs(t).some((x
 // `waitOf({ hold, t }, { hold, ticketless } or { hold, batch: queue })` is step-owner.mjs heldWait: a PR that is
 // someone else's step is not pushed, and one wanting an approval its opener cannot give is pushed as asking for
 // that. A Dependabot PR's author is never the person, so it is not asked about.
-export function heldGreenPushes(queue, slug, isRepair = () => false, waitOf = () => null) {
+// One whose clean review Codex has not read (seatOwed, promotionSeat) may not merge yet, so it is `keep` too, and
+// pushed once Codex has. No status is recorded of a PR no ticket owns, nor of a feature batch's promotion PR,
+// so every push gives the merge command that refuses while Codex has not read it, for `repo`.
+export function heldGreenPushes(queue, slug, isRepair = () => false, waitOf = () => null, repo = null) {
   const held = (g, hold) => !!g?.head && String(hold ?? '').startsWith('merge hold: ');
   const recs = Object.values(queue?.tickets ?? {})
     .filter((t) => held(t?.hold_green, t?.merge_blocked) && !ticketPrDone(t, Number(t.hold_green.pr)))
-    .map((t) => ({ id: t.key, g: t.hold_green, hold: t.merge_blocked, wait: waitOf({ hold: t.merge_blocked, t }) }));
+    .map((t) => ({ id: t.key, g: t.hold_green, hold: t.merge_blocked, unread: seatOwed(t), wait: waitOf({ hold: t.merge_blocked, t }) }));
   // The epic PR's hold is its own note, or the one its children carried, which only hold_green names. An
   // epic PR's merge is `merged_at`; a feature batch's promotion PR's, an entry in `merged`.
   const p = queue?.promotion;
   const epicHold = String(p?.merge_blocked ?? '').startsWith('merge hold: ') ? p.merge_blocked : p?.hold_green?.hold;
   if (held(p?.hold_green, epicHold) && p.pr === p.hold_green.pr && !p.merged_at && !(p.merged ?? []).some((m) => m.pr === p.pr)) {
-    recs.push({ id: 'epic', g: p.hold_green, hold: epicHold, wait: waitOf({ hold: epicHold, batch: queue }) });
+    recs.push({ id: 'epic', g: p.hold_green, hold: epicHold, unread: promotionSeat(p, p.hold_green.head),wait: waitOf({ hold: epicHold, batch: queue }) });
   }
   const open = new Map((queue?.ticketless_prs ?? []).map((x) => [Number(x.pr), x]));
   for (const g of Object.values(queue?.ticketless_hold_green ?? {})) {
@@ -388,12 +398,12 @@ export function heldGreenPushes(queue, slug, isRepair = () => false, waitOf = ()
   for (const g of Object.values(queue?.dependabot_hold_green ?? {})) {
     if (held(g, g?.hold)) recs.push({ id: `dependabot-${g.pr}`, g, hold: g.hold, who: 'A Dependabot PR' });
   }
-  return recs.filter((r) => !r.wait?.theirs).map(({ id, g, hold, who, wait }) => {
+  return recs.filter((r) => !r.wait?.theirs).map(({ id, g, hold, who, wait, unread }) => {
     const urgent = id !== 'epic' && isRepair(id), waits = wait?.ask ? `waits on ${wait.ask}, then merge it,` : 'waits on you to merge it,';
     return {
       key: `${urgent ? 'urgent-hold' : 'hold'}:${slug}:${id}:${g.head}`,
-      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and ${waits} under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}`,
-      ...(g.green === false ? { keep: true } : {}),
+      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and ${waits} under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}${repo ? `. Merge it with ${mergeCommand(g.pr, repo, { head: g.head, method: id === 'epic' ? 'merge' : null })}` : ''}`,
+      ...(g.green === false || unread ? { keep: true } : {}),
     };
   });
 }
@@ -425,7 +435,7 @@ export function decideVerdict(s) {
   // An expedited ticket's park is pushed only once it is the person's: one a pass settles on its own (a
   // blocker's PR, a CI run) waits, and is pushed by a later pass if it becomes theirs.
   for (const p of urgentParks(ownParks(s).map((o) => ({ ...o.p, expedited: !!o.t.expedited && personsPark(o) && !isTheirs(s, o.t) })), s.slug)) acts.push({ type: 'push', push: p });
-  for (const p of heldGreenPushes(s.queue, s.slug, s.isRepair, s.heldWait)) acts.push({ type: 'push', push: p });
+  for (const p of heldGreenPushes(s.queue, s.slug, s.isRepair, s.heldWait, s.repo)) acts.push({ type: 'push', push: p });
   return acts;
 }
 

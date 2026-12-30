@@ -101,15 +101,18 @@ export function prFacts({ repo, run }) {
     // The mirror's copy may be as old as its own cadence leaves it (reads.mjs draftWindowMs). One past that, one
     // a newer copy was asked for since, or one past FRESH_MS at another head than the tick's is read live, as
     // a confirming read, so a draft never waits on the mirror. `unread(why)` is called where it gives null.
-    draft(n, tick, unread = () => {}) {
+    // `live` reads it so whatever copy there is.
+    draft(n, tick, unread = () => {}, { live = false } = {}) {
       const read = (fields, opts) => viewed(n, fields, opts, unread);
+      const confirming = () => read(UNDRAFT_FIELDS, { env: { ...process.env, ...CONFIRM_ENV }, fresh: true });
+      if (live) return confirming();
       const m = prRead(repo(), n, { maxAgeMs: draftWindowMs(repo()) });
       if (m.source === 'gone') { unread(m.why); return null; }
       if (m.source === 'live' && m.mode === 'off') tick?.topUp?.([n]);
       if (m.source === 'live') return (m.mode === 'off' ? tickView(tick, n, UNDRAFT_FIELDS) : null) ?? read(UNDRAFT_FIELDS, degradedRun(m.mode));
       const ticked = tick?.get?.(Number(n))?.headRefOid;
       const moved = m.source === 'mirror' && ticked && ticked !== m.view.headRefOid && !(Date.now() - Date.parse(m.fetched_at) <= FRESH_MS);
-      if (m.source === 'unread' || moved) return read(UNDRAFT_FIELDS, { env: { ...process.env, ...CONFIRM_ENV }, fresh: true });
+      if (m.source === 'unread' || moved) return confirming();
       const text = read('body,comments');
       return text ? { ...m.view, ...text, mirrored: true } : null;
     },

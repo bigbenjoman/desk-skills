@@ -326,7 +326,7 @@ re-running a ticket from scratch.
 - **A PR the merge driver never touches** is usually on a branch other than the ticket's recorded
   `branch`, or based on something other than `<default>`. Check `gh pr view <n> --json
   headRefName,baseRefName` against `queue.mjs render`; a PR under a §4 Merge holds glob is skipped by
-  design and is the user's to merge.
+  design and is the user's to merge, with the command its needs-you item gives.
 
 ## Waiting on a process
 

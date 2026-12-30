@@ -215,7 +215,7 @@ export const localReviewSet = rowSet;
 // `person` a row only the person can set; with neither, a review worker has what it needs: there is
 // no verdict, a stale one, or one the gate cannot read, and `targeted` what that review need read only
 // (scope(sha, body), as reviewScope says), when a clean review for an older head narrows it, and
-// `cleanAt` that older head.
+// `cleanAt` that older head. `seat`: the review is clean but ran with no Codex seat (verdictAtHead).
 // `location` is where the desk-format verdict at the head was reviewed (undraft.mjs verdictReadAt:
 // `cloud` or `local`; one carried from an older head, where it was reviewed there), null where none is
 // at the head.
@@ -231,7 +231,7 @@ export function readVerdict(payload, { handle, clean, carry, scope, cloudHead = 
   if (v.clean) return { head, clean: true, carried, range, said: range ? carryComment(carried, head, range) : null, why: null, settle: false, person: false, location };
   // An unclean verdict carried from an older head is not at this one: reviewing the head posts it there.
   // `cleanAt`: the older head whose clean verdict does not hold here (verdictAtHead).
-  return { head, clean: false, carried: null, why: v.why, settle: !!v.settle && !carried, person: false, location, ...(targeted ? { targeted } : {}), ...(cleanAt ? { cleanAt } : {}) };
+  return { head, clean: false, carried: null, why: v.why, settle: !!v.settle && !carried, person: false, location, ...(v.seat ? { seat: true } : {}), ...(targeted ? { targeted } : {}), ...(cleanAt ? { cleanAt } : {}) };
 }
 
 // When the PR last had an approval at its head: the newest of an APPROVED review of the head and a clean
@@ -249,7 +249,8 @@ export function approvedAt(payload, { clean }) {
   const verdicts = [];
   if (rowSet(clean)) {
     for (const login of new Set(reviews.map((r) => r.author?.login).filter(Boolean))) {
-      const { plain, v, review } = verdictAtHead(reviews, login, head, String(clean).trim());
+      // A verdict check reads no Codex seat, so one that ran without it still answers the check.
+      const { plain, v, review } = verdictAtHead(reviews, login, head, String(clean).trim(), undefined, null, () => null);
       // The review the verdict was read from: under a plain-text row the one plainVerdictAt judged, else
       // the latest carrying a verdict marker.
       const id = plain ? v.review?.id : review?.id;

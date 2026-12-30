@@ -17,3 +17,5 @@ export const CODEX_PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
 // session's record. Triage's prompt names its ticket alone (control-plane-records.mjs codexTriageRecord).
 export const DECIDER_STATE = 'files in the batch state directory';
 export const FOLLOW_STATE = 'desk\'s state and logs under ';
+// Its counterpart for a follow-step checker of a live read, which names that read's own folder alone.
+export const FOLLOW_READS = 'this live read\'s files under ';

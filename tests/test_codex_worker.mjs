@@ -13,7 +13,8 @@ import { spawnLine } from '../desk/bin/phase0-report.mjs';
 import { endProcs, processRows, recordExit, startsSession, stopsFile, supersededBy, workerProcs, writeStopRow } from '../desk/bin/worker-stop.mjs';
 import { CODEX_EFFORT, askedIn, exitReason, outcome, overCap, parkQuestion, preflightPlan, preflightVerdict, runUsage, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
 import { runFacts, sessionLine } from '../desk/bin/usage-ledger.mjs';
-import { codexUsageEvent, spawnEvent } from '../desk/bin/worker-cost.mjs';
+import { codexSession, codexUsageEvent, spawnEvent } from '../desk/bin/worker-cost.mjs';
+import { jsonEvents } from '../desk/bin/jsonl-rows.mjs';
 import { endedNormally, errorSubtype, workerMarkers } from '../desk/bin/harvest.mjs';
 import { repoSubscription } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -365,6 +366,20 @@ const waitFor = async (pred, ms = 10_000) => { for (const until = Date.now() + m
   t('DS-1912 AC3 no session log is unknown with the reason, never zero, for a patch and a failure', j([{}, { STUB_FAIL: 'panic' }].map((ctl, i) => used(build(`u-5${i}`, ctl).line))),
     j(Array(2).fill(j([null, null, 'Codex left no session log for the run']))));
   t('DS-1912 AC3 and so is one with no totals', used(build('u-6', { ...ran, STUB_TOKENS: [null] }).line), j([null, null, 'the run\'s Codex session log holds no token totals']));
+
+  // DS-2092: what the model router's start check reads, and what a trial attempt's preflight is charged.
+  const session = (out) => { const { models, started, end } = codexSession(jsonEvents(out)); return [models, started, end]; };
+  t('DS-2092 AC3 the log names the model Codex\'s own session log names, and how the run ended', j([session(a.r.stdout), session(f.r.stdout)]), j([[[CODEX_MODEL], true, 'patch'], [[CODEX_MODEL], true, 'failed']]));
+  t('DS-2092 AC3 another model it names is said too', j(session(build('u-9', { STUB_ROLLOUT: { model: 'gpt-9-nova' } }).r.stdout).slice(0, 2)), j([['gpt-9-nova'], true]));
+  const costOf = (r) => /^\[preflight\] cost=(\S+)/m.exec(r.stdout)?.[1];
+  writeFileSync(join(codexHome, '.desk-model-mismatch'), 'blocked');
+  t('DS-2092 on a blocked login codex never ran either, and its preflight cost nothing', j([session(worker('run').stdout), costOf(worker('preflight', {}, ['--probe', 'true']))]), j([[[], false, 'failed'], '0']));
+  rmSync(join(codexHome, '.desk-model-mismatch'), { force: true });
+  writeFileSync(join(codexHome, '.desk-slow-starts'), j({ count: 3, at: Date.now(), until: Date.now() + 600_000, slug: null }));
+  t('DS-2092 a run its login\'s hold kept from starting says codex never ran', j(session(worker('run').stdout)), j([[], false, 'held']));
+  t('DS-2092 a preflight that made no call cost nothing', costOf(worker('preflight', {}, ['--probe', 'true'])), '0');
+  rmSync(join(codexHome, '.desk-slow-starts'));
+  t('DS-2092 AC2 one that did says what its call cost, passed or not, and unknown where no log says', j([worker('preflight', some, ['--probe', 'true']), worker('preflight', { ...some, STUB_BREAK: 'EDIT' }, ['--probe', 'true']), worker('preflight', {}, ['--probe', 'true'])].map(costOf)), j(['0.006', '0.006', 'unknown']));
 
   // DS-2104 AC3: a start with a spend cap ends codex once the run has spent it, and waits on the person.
   const costly = { ...ran, STUB_TOKENS: [count(400000, 240000, 3000, 300000)], STUB_SLEEP: 60 };

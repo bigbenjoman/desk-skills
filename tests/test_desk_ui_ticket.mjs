@@ -129,7 +129,8 @@ t('the ticket carries its PR as the last pass recorded it', [tk.key, tk.pr.numbe
 // ---- AC5: all 14 required checks green and approved
 answer = () => ({ exit: 0, stdout: JSON.stringify(prView(651, REQUIRED.map((n) => node(n)))), stderr: '' });
 const ready = (await get(api('DS-563', '/pr'))).body;
-t('AC5 with no merge grant the verdict reads ready to merge, then that it waits for you', ready.verdict.text, 'Ready to merge: all 14 required checks green and approved. It waits for you to merge it.');
+t('AC5 with no merge grant the verdict reads ready to merge, then that it waits for you', ready.verdict.text,
+  `Ready to merge: all 14 required checks green and approved. It waits for you to merge it, pinned to its head (node ~/.claude/desk/bin/gate.mjs may-arm 651 --merge --repo ${GH} && gh pr merge 651 --repo ${GH} --match-head-commit ${HEAD}).`);
 t('AC5 it is read from GitHub now', [ready.source, ready.as_of, ready.checks.length], ['github', new Date(now).toISOString(), 14]);
 t('AC5 gh ran once, read only, for that PR in its repo', calls.map((a) => a.slice(0, 5)), [['pr', 'view', '651', '--repo', GH]]);
 // Merges granted and passes live: the merge driver merges it at the next pass.

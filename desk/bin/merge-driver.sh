@@ -1509,7 +1509,7 @@ waivable(){
     unlisted) return 1 ;;   # a red check nobody has written a waiver for: red, as ever
     required)
       log "#$1 $short is in §4 Known flaky checks but is a §4 Required check: branch protection enforces it, so it is never waived (a bypass is never used) — report it"
-      queue_note "$4" "red on required check $short, listed as flaky: never waived; a person merges it once it passes"
+      queue_note "$4" "red on required check $short, listed as flaky: never waived, so nothing merges it until it passes"
       return 1 ;;
     paths) log "#$1 the waiver for $short does not apply: the diff touches $(printf '%s' "$w" | jq -r '[.hits[] | "\(.files[0]) (\(.glob), for \"\(.check)\")"] | join("; ")')"; return 1 ;;
     files) log "#$1 the waiver for $short does not apply: the PR's file list could not be read"; return 1 ;;
@@ -3218,15 +3218,15 @@ while true; do
   idle_reset; outcome 11
 
   # A missing self-hosted runner a §4 Required check needs, as any batch's health check recorded it in the
-  # repo's runner.json (run-lists.mjs runnerFile), pauses every merge here (one no required check needs
-  # holds only the PRs with a check queued on it, in try_pr) until a later check finds one online, or its last good read is
+  # repo's runner.json (run-lists.mjs runnerFile), pauses every merge here (one no required check needs,
+  # which that record marks `pauses: false` where it fails, holds only the PRs with a check queued on it, in try_pr) until a later check finds one online, or its last good read is
   # 30 minutes old (RUNNER_HOLD_MS).
   # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so
   # this reads the file health.mjs writes whatever the state folder's path holds. desk_load_paths always
   # sets DESK_EXITS_DIR. A pause here reads no PR, so it keeps the offline-runner record as it stands.
   # It comes before a held base's pause, which backs off: every batch reads the same runner.json, so
   # while a runner is missing no batch's held base stretches the sweep's pause past 120s.
-  runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$(dirname "$DESK_EXITS_DIR")/runner.json" 2>/dev/null)
+  runner_out=$(jq -r 'select(.ok == false and .pauses != false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$(dirname "$DESK_EXITS_DIR")/runner.json" 2>/dev/null)
   if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; untried "merges are paused: $runner_out" "$ready"; offline_record --keep; pause 120; continue; fi
   # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
   # record live as it stands too, so its needs-you item does not lapse while those PRs go unread. It

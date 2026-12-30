@@ -61,12 +61,13 @@ try {
   t('Codex walks each folder once in a build', counted(() => { codexRead(); return codexRead(); }), [20, 201, 4]);
   t('Codex skips unchanged listings and old file stats', counted(codexRead), [20, 1, 0]);
   fs.appendFileSync(active, `\n${rollout(70)}`);
-  fs.utimesSync(active, now / 1000, now / 1000);
+  const wholeSecond = Math.floor(now / 1000);
+  fs.utimesSync(active, wholeSecond, wholeSecond);
   t('Codex sees a write to an existing session', counted(codexRead), [70, 1, 0]);
   const before = stat(active), replacement = join(T, 'replacement');
   put(replacement, `${rollout(20)}\n${rollout(90)}`);
-  fs.utimesSync(replacement, before.atimeMs / 1000, before.mtimeMs / 1000);
-  t('the replacement changes only the inode', [stat(replacement).size === before.size, stat(replacement).mtimeMs === before.mtimeMs, stat(replacement).ino !== before.ino], [true, true, true]);
+  fs.utimesSync(replacement, wholeSecond, wholeSecond);
+  t('the replacement changes only the inode', [stat(replacement).size === before.size, before.mtimeMs, stat(replacement).mtimeMs, stat(replacement).ino !== before.ino], [true, wholeSecond * 1000, wholeSecond * 1000, true]);
   fs.renameSync(replacement, active);
   t('Codex rereads an atomic replacement with the same size and time', counted(codexRead), [90, 201, 1]);
   put(join(codex, 'sessions', '2026', '12', '19', 'rollout-new.jsonl'), rollout(80), -hour);
