@@ -5,11 +5,11 @@
 // names what it found and offers a worker to fix it, never another review; still off the head, it names
 // both commits.
 import { onUnlessOff } from './config-schema.mjs';
-import { reviewerVerdicts } from './counted-gate.mjs';
+import { openVerdicts, placesOn } from './counted-gate.mjs';
 import { repoConfigValue, repoConfigValues, repoDirs, repoGateReviewers, repoPermission, repoVerdictLogins } from './desk-env.mjs';
 import { ghRepoOf } from './desk-q-model.mjs';
 import { draftHoldNow, holdCmd, overWords, refOf } from './draft-hold.mjs';
-import { UNFETCHED, acceptedGaps, externalOpens, personReviewFix, quoteVerdicts, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { UNFETCHED, acceptedGaps, personReviewFix, quoteVerdicts, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
 import { gapPlacesAt, gateRows, ticketCarryIn } from './gap-places.mjs';
 import { evaluateGate, stateFailing } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
@@ -49,12 +49,14 @@ export function draftReviewOf(r, t, reads) {
 
 // The places a fix on ticket t's PR takes its gap lists from (gap-places.mjs gapPlacesAt), from `v`, the PR
 // as GitHub has it now with its base and reviews (null unread), and `accepted`, the gaps the person
-// accepted there, where `v` holds its comments, and `workerMay` the repo's §3 grants. null where config §3b "Review: gap place lists" is off.
+// accepted there, where `v` holds its comments, `workerMay` the repo's §3 grants, and `personGaps`, whether every gap
+// is the person's, §3 autopilot-judgement not being yes. null where config §3b "Review: gap place lists" is off.
 export function gapPlacesOf(r, t, v) {
   if (!onUnlessOff(repoConfigValue(r.slug, 'gap-places'))) return null;
   const logins = repoVerdictLogins(r.slug);
-  return { ...gapPlacesAt(t, v, { logins, carry: carryOf(r, t, v), gates: gatesOf(r) }), accepted: acceptedGaps(t, v, { logins }), workerMay: workerMayIn(r) };
+  return { ...gapPlacesAt(t, v, { logins, carry: carryOf(r, t, v), gates: gatesOf(r) }), accepted: acceptedGaps(t, v, { logins }), workerMay: workerMayIn(r), personGaps: judgementOf(r) !== 'yes' };
 }
+const judgementOf = (r) => repoPermission(r.slug, 'autopilot-judgement');
 const carryOf = (r, t, v) => ticketCarryIn(repoDirs(r.slug).root, t, v, () => repoLevers(r.slug));
 const gatesOf = (r) => gateRows((id) => repoConfigValues(r.slug, id), () => repoGateReviewers(r.slug));
 const workerMayIn = (r) => (row) => repoPermission(r.slug, row) === 'yes';
@@ -76,9 +78,8 @@ export function quoteOpenVerdicts(r, t, fix, read) {
   const old = from ? verdictReviewAt(v.reviews, handle, from) : null;
   const carried = old ? { id: old.id, login: old.author?.login, at: null, verdict: parseVerdict(old.body), body: old.body } : null;
   const payload = { data: { repository: { pullRequest: { headRefOid: head, reviews: { nodes: v.reviews } } } } };
-  const opens = [...reviewerVerdicts(s, gates, { head, reviews: v.reviews, handle, reviewers: gates.reviewers, carried }).opens,
-    ...externalOpens({ ...s, head }, { ...gates, clean: repoConfigValue(r.slug, 'clean-verdict'), external: (login) => externalReview(payload, login) })];
-  const places = onUnlessOff(repoConfigValue(r.slug, 'gap-places')) && repoPermission(r.slug, 'autopilot-judgement') === 'yes' ? { workerMay: workerMayIn(r) } : false;
+  const opens = openVerdicts({ ...s, head }, gates, { head, reviews: v.reviews, handle, reviewers: gates.reviewers, carried }, { clean: repoConfigValue(r.slug, 'clean-verdict'), external: (login) => externalReview(payload, login) });
+  const places = placesOn({ gapPlaces: onUnlessOff(repoConfigValue(r.slug, 'gap-places')), judgement: judgementOf(r), workerMay: workerMayIn(r) });
   // A review gate blocks on P2s too, so none is said to be left out.
   const whole = fix.kind === 'review' ? { ...fix, all_p2: true } : fix;
   return { fix: quoteVerdicts({ call: 'requeue', fix: whole }, opens, () => acceptedGaps(t, v, { logins }), places).fix };

@@ -70,8 +70,8 @@
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
 import { prStatusOf } from '../batch-state.mjs';
-import { prInConflict, resumeConflict, conflictReadsMissing, conflictTries, conflictNowAt, baseHeldAt, besideReview, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalOpens, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
-import { countedGate, countedReview, countedStuck, otherAccount, outsideGaps, reviewerVerdicts, staleGate } from '../counted-gate.mjs';
+import { prInConflict, resumeConflict, conflictReadsMissing, conflictTries, conflictNowAt, baseHeldAt, besideReview, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, unreadableCall, unfetchedCall, withUnread, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, QUOTES_VERDICT, externalTry, reviewerFeedback, quoteVerdicts, workableWords, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
+import { countedGate, countedReview, countedStuck, openVerdicts, otherAccount, outsideGaps, placesOn, reviewerVerdicts, staleGate } from '../counted-gate.mjs';
 import { reviewerGated, set, say, waitOn, stepOn, judgeDisputes, verdictHandle } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
@@ -519,7 +519,7 @@ function* fixTry(t, p, s) {
 // fix-tries.mjs besideReview, or null): `left` on the call, which the pass tells them (applyFix), and the checks
 // its worker leaves red on the try (`not_mine`). Any other call is returned as it is.
 export function withBeside(c, beside) {
-  if (!beside || c?.call !== 'requeue' || !['review', 'feedback', 'diagnosis', 'instruction'].includes(c.fix?.kind)) return c;
+  if (!beside || c?.call !== 'requeue' || !QUOTES_VERDICT.has(c.fix?.kind)) return c;
   const { not_mine, ...left } = beside;
   return { ...c, ...('base_red' in left ? { base_red: left.base_red } : {}), left, fix: { ...c.fix, not_mine } };
 }
@@ -773,10 +773,6 @@ function* gateReviewCall(t, p, s, fb, reads, of, gate, review) {
   const call = fix ?? (said?.call === 'requeue' ? said : left ?? said);
   return quoteVerdicts(outside ? outsideGaps(call, gate, review) : call, [{ name: gate.name, review, own: !outside }], reads.accepted, placesOn(s));
 }
-// Whether a verdict quoted beside a try (quoteVerdicts), or as one (bodyFix, externalTry), goes with its gaps'
-// places: only under §3 autopilot-judgement are those gaps the worker's to close.
-// -> { workerMay }, the §3 grants that say which of them still are not, or null.
-export const placesOn = (s) => (s.gapPlaces && s.judgement === 'yes' ? { workerMay: s.workerMay } : null);
 // Whether a review's verdict leaves more than requirement gaps: a finding or a deferral.
 const leavesWork = ({ verdict: v }) => ['p0', 'p1', 'p2', 'deferred'].some((k) => Number(v?.[k]) > 0);
 // The try for what `review` leaves that reviewFix read nothing to send for (a deferral, or a finding or gap in
@@ -814,10 +810,8 @@ function* gateVerdictCall(t, p, s, fb, reads, skip = []) {
   }
   return { call: quoteVerdicts(call, quotable(t, p, s, fb), reads.accepted, placesOn(s)), passed, reviews: opens.map((x) => x.review) };
 }
-// The verdicts the red review gates of PR `p` read at the head that leave something open, for a try to quote:
-// reviewerVerdicts' `opens`, then those of the checks an outside reviewer's review clears (externalOpens).
-export const quotable = (t, p, s, fb) => [...reviewerVerdicts(p, { ...s.gate, stateChecks: s.stateChecks }, reviewsOf(t, p, s, fb)).opens,
-  ...externalOpens(p, { ...s.gate, stateChecks: s.stateChecks, clean: s.clean ?? null, external: (login) => externalReview(fb.payload, login) })];
+// counted-gate.mjs openVerdicts of PR `p`, read off `fb`.
+export const quotable = (t, p, s, fb) => openVerdicts(p, { ...s.gate, stateChecks: s.stateChecks }, reviewsOf(t, p, s, fb), { clean: s.clean ?? null, external: (login) => externalReview(fb.payload, login) });
 
 // A ready PR's review, read as the merge driver reads it (review-threads.mjs): a desk-review at its
 // head that is not clean goes to a review fix (reviewFix), and, where §3 merge-feedback-first holds

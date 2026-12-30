@@ -624,7 +624,7 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   t('DS-2114 AC3 no run yet, then one that failed, then one that passed', j([gate(), gate(node('tests', 52598069612, 'FAILURE', '2026-12-29T19:36:36Z')), gate(node('tests', 52598069612, 'SUCCESS', '2026-12-29T19:36:36Z'))]), j(['pending', 'fail', 'pass']));
 }
 
-// DS-2076 AC3: a draft's red review gate. The latest verdict from an account it reads that leaves something open
+// A draft's red review gate. The latest verdict from an account it reads that leaves something open
 // gets a fix try quoting it whole, whoever posted it, as a ready PR's does.
 {
   const GATE = 'Review gate', BOT = 'agent-pullbot', OLD = 'b'.repeat(40);
@@ -666,6 +666,9 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   const moves = () => ({ carry: (sha) => sha === OLD, scope: () => null, baseMerge: () => false, behind: () => null });
   const older = post('ben', { p1: 1, p2: 1 }, [P1, P2], { sha: OLD }), carriedSnap = { reads: { ...undraftSnap([]).reads, baseMoves: moves } };
   t('DS-2076 AC3 findings that hold from an older head are quoted whole too', j(holds(fixOf(go([older], { snap: carriedSnap })), 'drops the row', 'names the wrong row')), j(WHOLE('review')));
+  const noReview = { cfg: { localReview: 'none' } };
+  t('DS-2076 AC3 a repo with no local review command sends it too', j(holds(fixOf(go([botDeferral], noReview)), 'the retry cap is left')), j(WHOLE('feedback')));
+  t('DS-2076 AC3 and with nothing open there the review is the person\'s as before', j([acts(go([post(BOT, {})], noReview)).includes('apply-fix'), rec(go([post(BOT, {})], noReview)).act]), '[false,"review"]');
   // What sends none.
   t('DS-2076 AC3 an account the gate does not read sends no try', j(acts(go([clean, botP2], { cfg: { gateReviewers: ['ben'] } })).includes('apply-fix')), 'false');
   t('DS-2076 AC3 a clean verdict from it sends none', j(acts(go([clean, post(BOT, {})])).includes('apply-fix')), 'false');

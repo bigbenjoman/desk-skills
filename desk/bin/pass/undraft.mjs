@@ -55,7 +55,8 @@ import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
 import { set, say, waitOn, cloudHead, verdictHandle, sessionLogin, UPLOAD_STEP, uploadPr, staleUpload, judgeDisputes } from './shared.mjs';
-import { draftVerdictCall, placesOn, quotable, withBeside } from './fix-tries.mjs';
+import { placesOn } from '../counted-gate.mjs';
+import { draftVerdictCall, quotable, withBeside } from './fix-tries.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const waiting = (cause, line) => waitOn(null, cause, line);
@@ -70,7 +71,7 @@ const UNDRAFT_ACTS =['ready', 'findings', 'checks', 'review', 'conflict', 'sync'
 // work is not ready for any of them (a `findings` or `checks` call's own fix goes first). A person's call is one
 // of them but for these acts, which no change to the code settles.
 const AFTER_VERDICT = ['ready', 'review', 'capture', 'upload', 'evidence', 'evidence-failed', 'person'];
-const NO_FIX_ACTS = ['review', 'setup', 'conflict', 'push', 'trigger'];
+const NO_FIX_ACTS = ['setup', 'conflict', 'push', 'trigger'];
 
 // What the verdicts that draft `s`'s red review gates read at its head give it, off its view `v`, as a ready PR's
 // do (pass/fix-tries.mjs): { opens, quote, call }. `opens`: each that leaves something open, [] where undraftCall's

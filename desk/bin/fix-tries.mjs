@@ -1376,20 +1376,25 @@ export function fixCall(t, s, ctx) {
 }
 // What the checks of a ready PR other than its red review gates (§4 State checks with a kind) leave the person,
 // where one of those gates is red: fixCall's answer with the gates set aside, as { why, act, checks, base_red,
-// not_mine }, `not_mine` being those checks as a try for the gates' verdict is told to leave them. null with no
-// such gate red, a check still pending, or nothing there that only a person clears.
+// waiver, not_mine }, `not_mine` being those checks as a try for the gates' verdict is told to leave them. A gate
+// whose line also wants a ticket key in the title leaves the person that key, so it is read as one of those checks.
+// null with no such gate red, a check still pending, or nothing there that only a person clears.
 export function besideReview(t, s, ctx) {
-  const gates = new Set((ctx.stateChecks ?? []).filter((x) => x.kind).map((x) => x.name));
   const gate = evaluateGate(s.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] });
-  if (gate.state !== 'fail' || gate.pending.length || !gate.failing.some((f) => gates.has(f.name))) return null;
+  const red = stateRead(gate.failing, ctx.stateChecks, s.checks).filter((x) => x.kind);
+  if (gate.state !== 'fail' || gate.pending.length || !red.length) return null;
+  const latest = latestPerCheck(s.checks ?? []);
+  const keyed = new Set(red.filter((x) => missingKeyClears(checkLines(latest.find((c) => c.name === x.name)), null, x.kind)).map((x) => x.name));
+  const gates = new Set((ctx.stateChecks ?? []).filter((x) => x.kind && !keyed.has(x.name)).map((x) => x.name));
   const others = (s.checks ?? []).filter((c) => !gates.has(c.name));
   const c = prInConflict(s) || treeHeld(t, s) ? null : fixCall(t, { ...s, checks: others }, { ...ctx, required: (ctx.required ?? []).filter((n) => !gates.has(n)) });
   const held = c?.call === 'held' && c.theirs?.length ? c.beside : null;
   if (!held && !(c?.call === 'stuck' && c.act === 'checks')) return null;
-  const checks = held?.checks ?? c.checks ?? stateRead(gate.failing, ctx.stateChecks, others).filter((f) => !f.kind).map((f) => ({ name: f.name, command: stateClears(null), state: true }));
+  const checks = held?.checks ?? c.checks ?? stateRead(gate.failing, ctx.stateChecks, others).filter((f) => !f.kind || keyed.has(f.name))
+    .map((f) => ({ name: f.name, command: keyed.has(f.name) ? 'it also wants a ticket key in the PR title, or a waiver label, which a person adds' : stateClears(null), state: true }));
   const onBase = held ? (c.base_red?.checks ?? []).map((name) => ({ name, command: `red on ${ctx.base ?? 'the base'} too`, state: true })) : [];
   const not_mine = [...checks.map((f) => ({ name: f.name, command: f.command ?? 'its fix tries are spent, so it is with the person', ...(f.state || !f.command ? { state: true } : {}) })), ...onBase];
-  return { call: 'stuck', act: 'checks', why: (held ?? c).why, ...(c.checks ? { checks: c.checks } : {}), ...('base_red' in c ? { base_red: c.base_red } : {}), not_mine };
+  return { call: 'stuck', act: 'checks', why: (held ?? c).why, ...(c.checks ? { checks: c.checks } : {}), ...('base_red' in c ? { base_red: c.base_red } : {}), ...(c.waiver ? { waiver: c.waiver } : {}), not_mine };
 }
 // A ready PR whose fix tries are spent waits, while its checks run or a rerun is due, for what comes
 // after them (the extra try, the diagnosis try, a hold): an explicit wait, not null, so the pass does not
@@ -1956,11 +1961,17 @@ const gapsUnworked = (items) => !items.length || (items.length > 1 && !!items.at
 // The same for the feedback try the person sends again (personFeedbackFix), quoting `items` of a review body:
 // from the review `places` gives, where a red check reads another account's, or desk's own where the last try
 // on the PR quoted that. Where that review was not read, the last try's own lists; with none, and the PR
-// unread, a word to read the gaps in the review of whoever posted that body.
+// unread, a word to read the gaps in the review of whoever posted that body. Where every gap is the person's
+// (`places.personGaps`, or the last try left them so), the brief says to leave them all instead.
 function feedbackAgain(t, { pr, items, external, places }) {
-  if (!places || gapsUnworked(items)) return {};
-  if (places.by) return feedbackLists(places.body, items, places.by, places.workerMay);
+  if (gapsUnworked(items)) return {};
   const last = t.fix?.kind === 'feedback' && Number(t.fix.pr) === Number(pr) ? t.fix : null;
+  if (places ? places.personGaps : last?.gaps_left) {
+    const { gaps_left, person_gaps } = places?.body == null ? { gaps_left: true, person_gaps: last?.person_gaps } : leftGaps(places.body);
+    return gaps_left ? { gaps_left, ...(person_gaps?.length ? { person_gaps } : {}) } : {};
+  }
+  if (!places) return {};
+  if (places.by) return feedbackLists(places.body, items, places.by, places.workerMay);
   const kept = last?.gap_lists?.length || last?.person_gaps?.length ? last : null;
   if (kept && !external?.login && places.body != null) return feedbackLists(places.body, items, null, places.workerMay);
   if (kept) return { ...listFields(kept.gap_lists ?? []), ...(kept.person_gaps?.length ? { person_gaps: kept.person_gaps } : {}) };
@@ -3106,15 +3117,14 @@ export function absentReviewGates(s, { required = [], advisory = [], stateChecks
 // A review body's counts written as text (`p0=0 p1=0 p2=0`, `P1: 0`): { p0, p1, … } as numbers.
 const textCounts = (body) => Object.fromEntries([...String(body ?? '').matchAll(/\b(p[0-3])\s*[=:]\s*(\d+)\b/gi)].map(([, k, n]) => [k.toLowerCase(), Number(n)]));
 // Deferrals or gaps such a body counts in text (`deferred=1`, `Gaps: 2`, `Requirement gaps (1)`).
-const LEFT_COUNT = /\b(?:deferred|gaps)\s*(?:[=:]\s*|\(\s*)0*[1-9]\d*\b/i;
+const COUNTED = (word) => new RegExp(`\\b${word}\\s*(?:[=:]\\s*|\\(\\s*)0*[1-9]\\d*\\b`, 'i');
+const GAPS_COUNT = COUNTED('gaps'), DEFERRED_COUNT = COUNTED('deferred'), LEFT_COUNT = COUNTED('(?:deferred|gaps)');
 // Whether a verdict marker (parseVerdict's, its counts numbers or strings) leaves a fix worker nothing: no
 // finding, deferral or gap. Its `unrefuted` and `partial` say how the review ran, not what to fix.
 const TO_WORK = ['p0', 'p1', 'p2', 'deferred', 'gaps'];
 export const nothingToWork = (v) => !!v && TO_WORK.every((k) => !(Number(v[k]) > 0));
 // Whether review `body` leaves requirement gaps and nothing else, no finding and no deferral: by its verdict
 // marker's counts, else by what it lists and the counts it writes out.
-const COUNTED = (word) => new RegExp(`\\b${word}\\s*(?:[=:]\\s*|\\(\\s*)0*[1-9]\\d*\\b`, 'i');
-const GAPS_COUNT = COUNTED('gaps'), DEFERRED_COUNT = COUNTED('deferred');
 export function gapsAlone(body) {
   const text = String(body ?? '').trim(), m = markerOf(text);
   if (m) return Number(m.gaps) > 0 && nothingToWork({ ...m, gaps: 0 });
@@ -3265,7 +3275,7 @@ export function workableWords(body) {
 // quoted body still lists go on the try as `accepted`. It is called only where a body quoted here lists a gap.
 // `places`, { workerMay }: the gaps are a worker's to close and §3b "Review: gap place lists" is on, so each verdict quoted
 // takes the places of the ones it leaves code (`gap_lists`), which the text quoted, its markers dropped, lacks.
-const QUOTES_VERDICT = new Set(['review', 'feedback', 'diagnosis', 'instruction']);
+export const QUOTES_VERDICT = new Set(['review', 'feedback', 'diagnosis', 'instruction']);
 export function quoteVerdicts(call, gates, said, places = false) {
   const f = call?.fix;
   if (call?.call !== 'requeue' || !QUOTES_VERDICT.has(f?.kind)) return call;
@@ -3321,7 +3331,7 @@ function verdictLines(f, where) {
 // `personGaps`: every gap is the person's, so the brief says to leave them (leftGaps).
 export function reviewerFeedback(t, { pr, head, check, review, own = false, places = false, personGaps = false }) {
   const items = bodyItems(review.body, review.login);
-  return feedbackFix(t, { pr, head, decision: null, threads: items, external: own ? null : { login: review.login, check }, lists: personGaps ? leftGaps(review.body) : places ?feedbackLists(review.body, items, own ? null : review.login, places.workerMay) : {} });
+  return feedbackFix(t, { pr, head, decision: null, threads: items, external: own ? null : { login: review.login, check }, lists: personGaps ? leftGaps(review.body) : places ? feedbackLists(review.body, items, own ? null : review.login, places.workerMay) : {} });
 }
 
 // A ready PR red on a §4 State check of kind external, which reads an outside reviewer's review: that

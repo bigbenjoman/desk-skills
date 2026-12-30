@@ -1460,7 +1460,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const UNKNOWN = 'The gate failed: see the log';
   t('DS-2011 AC6 a line desk does not recognise, over a clean verdict, sends nothing', applied(run([UNKNOWN], [mine, cleanOne])).length, 0);
 
-  // DS-2076 AC1: gaps alone are the person's without autopilot-judgement, on every kind of review gate.
+  // Gaps alone are the person's without autopilot-judgement, on every kind of review gate.
   const theirGaps = (c) => [c?.call, c?.fix ?? null, c?.why?.includes('leaves only requirement gaps, which are yours to settle') ?? false, c?.why?.includes('src/b.ts:2 lacks it') ?? false];
   const gapCalls = [callOf(run([GAPS], [mine, gapReview], no)), callOf(run([NAMED], [mine, gapReview], no)), callOf(run([UNKNOWN], [mine, gapReview], no)), verdictCall([mine, gapReview], no), outside([gapReview], 'no')];
   t('DS-2076 AC1 without autopilot-judgement gaps alone go to the person, named, on every kind of review gate', j(gapCalls.map(theirGaps)), j(Array(5).fill(['stuck', null, true, true])));
@@ -1470,7 +1470,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
     j(gapsBeside.map((c) => [c?.fix?.kind, c?.fix?.person_gaps?.length, ...[briefOf(c), cloudFixMsg({ pr: 697, branch: 'b', fix: c?.fix ?? {} })].map((b) => b.includes('every requirement gap the review lists, counts or states is only the person\'s to settle')), fixTask(tk({ fix: c?.fix ?? {} })).includes('change nothing for a requirement gap')])), j(Array(2).fill(['feedback', 2, true, true, true])));
   t('DS-2076 AC1 with it, they still go to a worker', j([outside([gapReview], 'yes'), verdictCall([mine, gapReview]), callOf(run([UNKNOWN], [mine, gapReview]))].map((c) => c?.call)), j(Array(3).fill('requeue')));
 
-  // DS-2076 AC2, AC5: an approval gate's open verdict gets its try whatever the line says or asks.
+  // An approval gate's open verdict gets its try whatever the line says or asks.
   const ASKS = [UNKNOWN, PROTECTED];
   t('DS-2076 AC2 an approval gate whose line is not recognised, or asks an approval, sends a finding, a deferral or a gap to a try quoting it',
     j(ASKS.flatMap((line) => [[theirs, 'names the wrong row'], [deferring, 'the retry cap is left'], [gapReview, 'src/b.ts:2 lacks it']].map(([r, said]) => holds(callOf(run([line], [mine, r], { t: judged })), said).slice(0, 4)))),
@@ -1478,7 +1478,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2076 AC2 one from an account that gate does not read sends none', applied(run([UNKNOWN], [mine, theirs], { more: { gateReviewers: 'other-bot' } })).length, 0);
   t('DS-2076 AC5 a line that only asks an approval, over a clean verdict, sends no worker', applied(run([PROTECTED], [mine, cleanOne], { t: judged })).length, 0);
 
-  // DS-2076 AC4: several red gates. An open verdict on one is worked whatever the others wait on.
+  // Several red gates. An open verdict on one is worked whatever the others wait on.
   const OUT = 'PullBot review', OTHER = 'other-bot', deferringOther = { ...deferring, id: 'R-other', author: { login: OTHER } };
   const several = (reviews, o = {}) => drive(snap([[o.t ?? tk(), pr([ok('tests'), { ...red(GATE, '9'), errors: [`No review from ${OTHER} at ${HEAD.slice(0, 9)} yet.`] }, red(OUT, '8')])]], { ...cfg, gate: { required: ['tests', GATE, OUT], advisory: [] }, stateChecks: [{ name: GATE, kind: 'approval' }, { name: OUT, kind: 'external', login: BOT }], ...o.more }), {
     feedback: { decision: null, head: HEAD, verdict: null, review: null, resolve: [], left: [], late: [], payload: { data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: reviews } } } } } },
@@ -1498,7 +1498,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const itemSpent = tk({ fix_tries: [...spentTries.fix_tries.slice(0, 2), spentTries.fix_tries.at(-1)] }), otherP2 = { ...theirs, id: 'R-p2', author: { login: OTHER }, submittedAt: '2026-12-27T01:30:00Z' };
   t('DS-2076 AC4 nor does a counted gate whose finding has had its tries', j(holds(pair([otherP2, theirP1], [P1_LINE, byName(OTHER)], { t: itemSpent }), 'names the wrong row')), j(['requeue', 'review', true, false]));
 
-  // DS-2076 AC6: a red check only a person clears beside the review gate holds back no try for its verdict.
+  // A red check only a person clears beside the review gate holds back no try for its verdict.
   const besideRun = (extra, reviews, { t: tt = tk(), line = FINDING, more = {}, kinds = [], ctx: over = {} } = {}) => {
     const stateChecks = [...cfg.stateChecks, ...kinds], required = ['tests', GATE, ...extra.map((x) => x.name)];
     return drive(snap([[tt, pr([ok('tests'), { ...red(GATE, '9'), errors: [line] }, ...extra])]], { ...cfg, gate: { required, advisory: [] }, stateChecks, ...more }), {
@@ -1515,6 +1515,13 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-2076 AC6 its briefings say to leave that check red', j([briefOf(operatorBeside), cloudFixMsg({ pr: 697, branch: 'b', fix: operatorBeside?.fix ?? {} })].map((b) => b.includes(`- ${IMAGE} is red too, and it is not yours to fix: `))), j([true, true]));
   const titleBeside = callOf(besideRun([red(TITLE, '6')], [mine, theirs], { kinds: [{ name: TITLE, kind: null }] }));
   t('DS-2076 AC6 the same beside a check that reads the PR\'s state', j([...besideOf(titleBeside), titleBeside?.left?.why?.includes(`red on "${TITLE}"`)]), j(['requeue', 'review', 'checks', [TITLE], true]));
+  // A gate whose line also wants a ticket key in the title leaves the person the key, and its verdict, or another gate's, a worker.
+  const KEY = "No Jira key found. Add one, or apply the 'no-jira' label", KEY_GATE = 'Title review';
+  const keyAlone = callOf(besideRun([], [mine, deferring], { line: KEY }));
+  t('DS-2076 AC2 so does an approval gate whose line wants a ticket key in the title, the key left to the person', j([...besideOf(keyAlone), keyAlone?.left?.waiver, holds(keyAlone, 'the retry cap is left', `- ${GATE} is red too, and it is not yours to fix: it also wants a ticket key`)[2]]), j(['requeue', 'feedback', 'checks', [GATE], [GATE], true]));
+  const keyBeside = callOf(besideRun([{ ...red(KEY_GATE, '5'), errors: [KEY] }], [mine, theirs], { kinds: [{ name: KEY_GATE, kind: 'external', login: 'other-bot' }] }));
+  t('DS-2076 AC4 and one beside it does not hold back the other gate\'s verdict', j([...besideOf(keyBeside), keyBeside?.left?.waiver]), j(['requeue', 'review', 'checks', [KEY_GATE], [KEY_GATE]]));
+  t('DS-2076 AC2 with a clean verdict that key is the person\'s, and no try goes', j([callOf(besideRun([], [mine, cleanOne], { line: KEY }))].map((c) => [c?.call, c?.act, c?.waiver])), j([['stuck', 'checks', [GATE]]]));
   t('DS-2076 AC6 with a clean verdict that check is the person\'s as before, and no try goes', j([callOf(besideRun([image], [mine, cleanOne], { line: UNKNOWN }))].map((c) => [c?.call, c?.act, c?.fix ?? null])), j([['stuck', 'checks', null]]));
   t('DS-2076 AC6 with gaps the person settles no try goes either', callOf(besideRun([image], [mine, gapReview], { more: { judgement: 'no' } }))?.call, 'stuck');
   t('DS-2076 AC6 a try with nothing else red carries none', j([callOf(run([FINDING], [mine, theirs]))].map((c) => [c?.left ?? null, c?.fix?.not_mine ?? null])), j([[null, null]]));

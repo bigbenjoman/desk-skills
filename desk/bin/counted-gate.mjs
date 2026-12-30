@@ -7,6 +7,7 @@
 import { acceptOnly } from './accept-gaps.mjs';
 import {
   errorLinesOf,
+  externalOpens,
   gapsAlone,
   gapsLeftSaid,
   headVerdict,
@@ -140,6 +141,14 @@ export function reviewerVerdicts(s, gate, { head, reviews, handle, reviewers = n
   const [{ name, review }] = gates;
   return { opens, passed: { call: 'stuck', act: 'checks', why: `its "${name}" check is red though ${review.login}'s latest verdict at its head ${short(head)} lists no finding, deferral or gap: re-run the check if its run started before that review` } };
 }
+// Every verdict the red review gates of `s` read at the head that leaves something open, for a try to quote:
+// reviewerVerdicts' `opens` (`of`: its reviews), then those of the checks an outside reviewer's review clears
+// (externalOpens, whose `clean` and `external(login)` these are).
+export const openVerdicts = (s, gate, of, { clean, external }) => [...reviewerVerdicts(s, gate, of).opens, ...externalOpens(s, { ...gate, clean, external })];
+// Whether a verdict quoted beside a try (quoteVerdicts), or as one, goes with its gaps' places: only under §3
+// autopilot-judgement are those gaps the worker's to close.
+// -> { workerMay }, the §3 grants that say which of them still are not, or null.
+export const placesOn = ({ gapPlaces, judgement, workerMay }) => (gapPlaces && judgement === 'yes' ? { workerMay } : null);
 // The stuck call for a gate (`gate`, countedGate's or staleGate's) that reads only another account's review
 // while desk's own verdict at the head is clean, or null. That account is the one the gate's line names, else
 // §4 Gate reviewers', else the one that posted `review`, the review it counts. Where that account has a

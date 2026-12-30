@@ -1452,7 +1452,7 @@ const f3 = queueOf('fb1521').tickets['F-3'];
 t('DS-1521 AC2 fix sends the open findings to a worker as the person\'s feedback try, read back from the queue', `${fixed.ok} ${f3.state} ${f3.fix?.kind} ${f3.fix?.person} ${f3.fix?.threads.map((x) => x.id).join('+')}`, 'true triaged feedback true TA+TB');
 const fixedAll = N.record({ word: 'fb1521', ticket: 'F-4', action: 'fix', reads: fbReads() });
 t('DS-1521 AC2 fix on a merge note, which names its first thread only, sends every thread open now', `${fixedAll.ok} ${queueOf('fb1521').tickets['F-4'].fix?.threads.map((x) => x.id).join('+')}`, 'true TA+TB');
-// DS-2076 AC7: beside a red review gate, the person's extra try quotes the latest verdict that gate reads in full,
+// Beside a red review gate, the person's extra try quotes the latest verdict that gate reads in full,
 // and says no P2 is left out.
 {
   const AT = 'e'.repeat(40), BOT = 'agent-pullbot', LEFT_OUT = 'P2 findings are not part of this try';
