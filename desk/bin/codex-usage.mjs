@@ -165,6 +165,11 @@ export function codexRanAt(text) {
   return { model, effort, why: !tc ? 'the session\'s log has no turn_context event' : missing.length ? `the session's log names no ${missing.join(' or ')}` : null };
 }
 
+// Every model a session's own log says a turn of it ran on or was set to, each once.
+export const codexModels = (text) => [...new Set(eventsOf(text)
+  .map((e) => (e?.type === 'turn_context' ? e.payload?.model : e?.payload?.type === 'thread_settings_applied' ? e.payload.thread_settings?.model : null))
+  .filter((m) => typeof m === 'string' && m))];
+
 // One Codex login's newest reading, by the reading's own time, from the session logs under its own
 // folder. Logs are read newest-written first, stopping at one last written before the newest reading so
 // far: it cannot hold a newer one. A window whose reset has passed is no reading (null, and not in

@@ -51,7 +51,7 @@ export const LEARN_MIN = 2;
 export const CLASSIFY_TRIES = 3;
 const CLASSIFY_TIMEOUT_MS = 120_000;
 const MARK = 'KINDS:';
-const logOf = (state) => join(state, 'review-misses.jsonl');
+export const missesFile =(state) => join(state, 'review-misses.jsonl');
 const learnedJson = (state) => join(state, 'review-bar.learned.json');
 export const learnedPath = (state) => join(state, 'review-bar.learned.md');
 const ms = (iso) => Date.parse(iso ?? '');
@@ -149,14 +149,14 @@ export function classify(findings, run = runModel) {
 }
 
 // Every recorded line, the latest per PR. A line that does not read is skipped.
-export const readMisses = (state) => readLatest(logOf(state));
-const recordMisses = (state, entry) => appendLine(logOf(state), entry);
+export const readMisses = (state) => readLatest(missesFile(state));
+const recordMisses = (state, entry) => appendLine(missesFile(state), entry);
 
 // Failed classify calls per PR over the whole log: { <pr>: n }. A PR GitHub could not read is not one,
 // nor a pass where no model call could be made.
 export function classifyFails(state) {
   let entries = [];
-  try { entries = readLog(logOf(state)); } catch { return {}; }
+  try { entries = readLog(missesFile(state)); } catch { return {}; }
   const n = {};
   for (const e of entries) if (e?.unclassified && e.pr != null) n[Number(e.pr)] = (n[Number(e.pr)] ?? 0) + 1;
   return n;

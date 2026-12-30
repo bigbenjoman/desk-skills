@@ -12,7 +12,7 @@
 // and, for the preflight, `shOut`, `bin`, `main` and `models` (§3b Worker models), and for a limit it
 // meets, `logPreflight`, `onRepoLogin`, `probeOnce`, `loginReading` (a login's newest usage reading),
 // `usageHold` and `usageStop`.
-import { nativeModel, routeMoved, startRefusal, HOLD } from '../worker-policy.mjs';
+import { nativeModel, routeMoved, startRefusal, vendorRoute, HOLD } from '../worker-policy.mjs';
 import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
 import { slowHold, slowWhy } from '../codex-holds.mjs';
@@ -124,13 +124,32 @@ function codexPick(ctx, raw = ctx.repoSub.codex, moved = null) {
     subscriptionWait(ctx, `new work waits: ${label} ${slowWhy(held)}; ${waitsOn(ctx, { moved })}`);
     return null;
   }
-  const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
-  // No Claude model: codex-worker.mjs sets Codex's own, so a drawn endpoint model never reaches it. Its
-  // subscription's stable name goes on the attempt's start record (AUTOPILOT_CODEX_SUB).
   const model = (ctx.nativeModel ?? nativeModel)(sub.dir);
   if (!model) { noLogin(ctx, `${slug}: ${HOLD}`); return null; }
+  return codexStart(ctx, sub, label, model);
+}
+// The pick that starts a session on Codex subscription `sub`, whose login codes with `model`. No Claude model:
+// codex-worker.mjs sets Codex's own, so a drawn endpoint model never reaches it. Its subscription's stable name goes on the
+// attempt's start record (AUTOPILOT_CODEX_SUB).
+function codexStart(ctx, sub, label, model) {
+  const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
   return { login: ctx.ownLogin, email: accountOf(sub), codex, vars: { AUTOPILOT_MODEL: model, AUTOPILOT_CODEX_HOME: sub.dir, AUTOPILOT_CODEX_SUB: sub.name },
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email: accountOf(sub), codex })}`, line: ` on ${label} (codex exec)` };
+}
+// The pick that starts a review repair on Codex for the model router (pass/router-trial-run.mjs), in a repo that codes on
+// Claude: this computer's Codex subscription, where config §3 allows it and its login codes with `model`. What keeps it from
+// a start is only said, as the repair then starts another way: it holds up no other work.   -> { pick } | { why }
+export function routerCodexPick(ctx, model) {
+  const sub = (ctx.vendorRoute ?? vendorRoute)('codex')?.codex;
+  if (!sub) return { why: 'no Codex subscription here may code for this repo (config §3 codex-review)' };
+  const label = subTitle(sub), own = (ctx.nativeModel ?? nativeModel)(sub.dir), pick = codexStart(ctx, sub, label, model);
+  if (own !== model) return { why: `${label} codes with ${own ?? 'no model desk can verify'}, not ${model}` };
+  if (ctx.checkLogin(sub)?.state === 'signed out') return { why: `${label} is signed out` };
+  const { until } = (ctx.codexReading ?? codexReading)(sub), held = slowHold(sub.dir);
+  if (until && until * 1000 > Date.now()) return { why: `${label} is at its usage limit until ${new Date(until * 1000).toISOString()}` };
+  if (held) return { why: `${label} ${slowWhy(held)}` };
+  const pool = poolWhy(ctx, pick);
+  return pool ? { why: pool } : { pick };
 }
 // New coding work while the repo's Claude subscription is at its usage limit and the fallback order
 // (pass/limit-chain.mjs) names a vendor usable now: always null, as an exhausted quota never supplies an

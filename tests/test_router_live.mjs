@@ -18,6 +18,7 @@ const { append, approvalPath, readLedger } = await import(join(BIN, 'model-route
 const { pilotCohort } = await import(join(BIN, 'model-router-report.mjs'));
 const { checkPolicy } = await import(join(BIN, 'model-router.mjs'));
 const { modelStep } = await import(join(BIN, 'launched-model.mjs'));
+const { writeReport } = await import(join(BIN, 'router-codex.mjs'));
 const { whyCode } = await import(join(BIN, 'pass-decisions.mjs'));
 const levers = await import(join(BIN, 'levers.mjs'));
 
@@ -230,6 +231,45 @@ const ENV = (model) => ({ AUTOPILOT_ROUTER_TRIAL: 'live', AUTOPILOT_MODEL: model
   p.settle();
   t('AC5 and it is settled as it finishes', p.ledger().at(-1).status, 'completed');
   t('off twice changes nothing', p.off(), null);
+}
+
+// ---- DS-2092 AC5: a Codex route, only behind its own trial's passing report ----------------------------------------------
+{
+  const GPT = 'gpt-6.1-sol', CODEX = `codex/${GPT}@codex:medium`, DIGEST = 'e'.repeat(16);
+  const policy = checkPolicy({ ...FX.policy, requirements: { ...FX.policy.requirements, harnesses: ['claude-code', 'codex'] }, activities: { repairs: { routes: [CODEX, OTHER] } },
+    candidates: [...FX.policy.candidates, { ...FX.policy.candidates[0], provider: 'codex', model: GPT, harness: 'codex', effort: 'medium' }] });
+  // Approved on a Codex trial's report; `kept` is the one the pilot's folder keeps under its digest.
+  const codex = (kept = {}, over = {}) => {
+    const report = passing({}, { digest: DIGEST, route: CODEX }), p = live({ report });
+    if (kept) writeReport(p.ctx.pilotOut, { ...report, ...kept, plan: { ...report.plan, ...kept.plan } }, { stamp: '', now: START });
+    p.ctx.pilotOpts.policy = policy;
+    p.stands[CODEX] = { allowance: 'ok', context_tokens: 400_000 };
+    p.ended.length = 0;
+    Object.assign(p.ctx, { ownLogin: { name: 'own', dir: '/own' }, vendorRoute: () => ({ codex: { tool: 'codex', name: 'cx', dir: '/cx', n: 4 } }), nativeModel: () => GPT, checkLogin: () => ({ state: 'signed in' }), codexReading: () => ({ until: null }), ...over });
+    return p;
+  };
+  const WHY = 'no report of a Codex trial that passes is kept';
+  for (const [name, kept] of [['none kept', null], ['one that did not pass', { verdict: 'blocked' }], ['one of a trial of another route', { plan: { route: ROUTE } }]]) {
+    const o = codex(kept).offer('A-1');
+    t(`DS-2092 AC5 with ${name}, live routing never chooses Codex, though its approval names it`, [o.route, o.routes, o.passed_over], [OTHER, [OTHER], [{ route: CODEX, why: WHY }]]);
+  }
+  const alone = codex(null);
+  alone.stands[OTHER] = { allowance: 'exhausted' };
+  t('DS-2092 AC5 not even where no other route is left: the repair is held', [alone.offer('A-1').route ?? null, alone.offer('A-1').hold.includes(WHY)], [null, true]);
+  t('DS-2092 AC5 an approval on a Claude-only report names no Codex route at all', liveStanding(live().out).approval.routes, [ROUTE, OTHER]);
+
+  const p = codex(), o = p.offer('A-1'), r = await p.preflight('A-1', o);
+  t('DS-2092 with one that passes, it may, on the Codex subscription and as a fix-up', [o.route, o.env, r.started.pick.codex.name], [CODEX, { AUTOPILOT_ROUTER_TRIAL: 'live', AUTOPILOT_MODEL: GPT, AUTOPILOT_EFFORT: 'medium', AUTOPILOT_CODEX_FIX: '7' }, 'cx']);
+  const q = codex(), next = q.offer('A-1'), again = await q.preflight('A-1', next, { answers: [{ limit: true, failure: 'limit', limitWhy: 'at its usage limit' }] });
+  t('DS-2092 a Codex route refused at its limit gives way to the Claude one, on Claude\'s login', [again.asked, next.route, next.passed_over, again.started.pick], [[GPT, OPUS], OTHER, [{ route: CODEX, why: 'at its usage limit' }], {}]);
+  t('DS-2092 so does one whose login cannot start', codex({}, { checkLogin: () => ({ state: 'signed out' }) }).offer('A-1').route, OTHER);
+
+  const log = (x, key, models) => writeFileSync(join(x.state, 'logs', `${key}.log`), [{ type: 'desk_spawn', session: `s-${key}`, stage: 'task', effort: 'medium', at: iso(x.at.now) }, ...models.map((model) => ({ type: 'desk_codex_model', model }))].map((d) => JSON.stringify(d)).join('\n'));
+  const s = codex();
+  for (const k of ['A-1', 'A-2', 'A-3']) await s.start(k);
+  log(s, 'A-1', [GPT]); log(s, 'A-2', [null]); log(s, 'A-3', []);
+  s.settle();
+  t('DS-2092 AC3 a live Codex session that names no model by the end of its wait is stopped, its repair going to the next route; the others run on', [s.ended.length, ['A-1', 'A-2', 'A-3'].map((k) => s.tk(k).state), s.offer('A-2').route, s.offer('A-4').route], [1, ['running', 'triaged', 'running'], OTHER, CODEX]);
 }
 
 // ---- a session cut short, or that never was ---------------------------------------------------------------------------

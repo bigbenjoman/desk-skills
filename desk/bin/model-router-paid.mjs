@@ -81,6 +81,7 @@ export const REFUSALS = Object.freeze([
   // The pilot's own (model-router-pilot.mjs).
   'approver_unknown', 'signature_invalid', 'approval_expired', 'plan_invalid', 'scope_mismatch', 'head_unknown', 'head_moved', 'route_unqualified',
   'attempt_open', 'attempts_spent', 'identity_mismatch', 'identity_unproven', 'attempt_over_limit', 'abort_threshold', 'pilot_unreadable',
+  'claude_report_missing',
 ]);
 const EPS = 1e-9;
 // Whether `usd` more fits under `cap` with `committed` already taken.

@@ -5,9 +5,11 @@
 //
 //   routerNamed     whether either may have a say in a ticket: 'live', 'trial' or null; file reads, no more
 //   routerOffer     how the ticket would start, as the spawn loop reaches it: the trial's offer, or live routing's
-//                     { arm: 'live', route, model, env, routes, passed_over }, or that with `hold`, why it waits
+//                     { arm: 'live', route, model, env, routes, starts, passed_over }, or that with `hold`, why it waits;
+//                     `starts` is how each route starts (router-trial-run.mjs routeStart)
 //   routerPreflight its preflight; live routing's goes on to the next approved route where one is refused
-//   routerHeld      what limitPreflight said, or the hold where no approved route passed
+//   routerHeld      what limitPreflight said, on Codex's own pick where the route that passed is Codex's, or the hold where
+//                     no approved route passed
 //   routerBegin     its start on the record as it is recorded running, on a last reading of the approval; routerVoid where
 //                     no session came of it, and routerStarted once its worker runs
 //   settleRouter    each pass, before the spawn loop: ended live starts recorded, one on another model stopped, and live
@@ -19,7 +21,7 @@ import { launchIdentity } from '../launched-model.mjs';
 import { chooseRoutes, limitCrossed, liveDir, liveStanding } from '../model-router-live.mjs';
 import { sensitivityNow } from '../model-router-observe.mjs';
 import { append, ledgerFile, readLedger, withLedgerLock } from '../model-router-paid.mjs';
-import { sessionRun } from '../model-router-pilot.mjs';
+import { cliOf, sessionRun } from '../model-router-pilot.mjs';
 import { leverOf, loadPolicy, parseRoute } from '../model-router.mjs';
 import { limitModel } from '../usage-limit.mjs';
 import { startRefusal } from '../worker-policy.mjs';
@@ -32,7 +34,6 @@ import { existsSync } from 'node:fs';
 const outOf = (ctx) => ctx.liveOut ?? liveDir();
 const clock = (ctx) => (ctx.pilotOpts?.now ?? Date.now)();
 const modelOf = (route) => leverOf(parseRoute(route));
-const envOf = (route) => ({ AUTOPILOT_ROUTER_TRIAL: 'live', AUTOPILOT_MODEL: modelOf(route), AUTOPILOT_EFFORT: parseRoute(route).effort });
 const isLive = (offer) => offer?.arm === 'live';
 const over = (routes) => routes.map((r) => `${r.route}: ${r.why}`).join('; ');
 // Opens as a held route's reason does, which is how the pass's decision record reads it (pass-decisions.mjs WHY_CODES).
@@ -52,11 +53,13 @@ function liveOffer(ctx, t) {
   if (s.approval.arm !== 'control') return { arm: 'live', hold: heldWhy('the pilot report it was approved on names none of the router\'s picks') };
   const policy = ctx.pilotOpts?.policy ?? loadPolicy();
   if (policy.invalid) return { arm: 'live', hold: heldWhy(`the router's settings cannot be used: ${policy.invalid}`) };
-  const { routes, passed_over, outside } = chooseRoutes(s, { ticket: t.key, ready_at: t.fix.at ?? null }, { rows: readLedger(outOf(ctx)), policy, now: clock(ctx),
-    sensitivity: ctx.pilotOpts?.facts?.(t.key).sensitivity ?? sensitivityNow(ctx.state, t.key), standing: ctx.pilotOpts?.standing });
+  const { routes: chosen, passed_over, outside } = chooseRoutes(s, { ticket: t.key, ready_at: t.fix.at ?? null }, { rows: readLedger(outOf(ctx)), policy, now: clock(ctx),
+    sensitivity: ctx.pilotOpts?.facts?.(t.key).sensitivity ?? sensitivityNow(ctx.state, t.key), standing: ctx.pilotOpts?.standing, pilot: TR.outOf(ctx) });
+  const starts = new Map(chosen.map((route) => [route, TR.routeStart(ctx, t, parseRoute(route), 'live')])), routes = chosen.filter((route) => !starts.get(route).why);
+  passed_over.push(...chosen.filter((route) => !routes.includes(route)).map((route) => ({ route, why: starts.get(route).why })));
   if (outside) return { arm: null, live: true, why: 'its files are sensitive, or not known not to be, and no approved route may take such work' };
   if (!routes.length) return { arm: 'live', hold: heldWhy(over(passed_over)) };
-  return { arm: 'live', id: s.id, route: routes[0], model: modelOf(routes[0]), env: envOf(routes[0]), routes, passed_over };
+  return { arm: 'live', id: s.id, route: routes[0], model: modelOf(routes[0]), env: starts.get(routes[0]).env, routes, starts, passed_over };
 }
 //   cloud: its try writes to a cloud session's pull request, which no trial start does
 export function routerOffer(ctx, t, { cloud = false } = {}) {
@@ -64,8 +67,10 @@ export function routerOffer(ctx, t, { cloud = false } = {}) {
   return trial?.arm ? trial : liveOffer(ctx, t) ?? trial;
 }
 
-// Why a preflight that gave `pre` says its route's model cannot start, or null where that is not what it says.
-function refusedModel(pre, settledOn, model) {
+// Why a preflight that gave `pre` says its route's model cannot start, or null where that is not what it says. Any that Codex
+// fails is that route's alone, as no other approved one starts on its login.
+function refusedModel(pre, settledOn, model, codex) {
+  if (codex && pre.failure) return pre.limitWhy ?? pre.heldWhy ?? pre.signedOutWhy ?? startRefusal(pre.failure) ?? 'Codex did not pass its preflight';
   if (pre.limit ? limitModel(pre.limitDetails?.type) : !pre.failure && settledOn !== model) return 'its model is at its own limit';
   if (!pre.failure || pre.limit) return null;
   return startRefusal(pre.failure) ?? (/^\s*MODEL\s+FAIL/m.test(pre.failure) ? 'the CLI did not start on its model' : null);
@@ -79,12 +84,13 @@ export const routerPreflight = (ctx, t, offer, start, run, settled) => (!isLive(
   const claude = !vars.AUTOPILOT_CODEX_HOME && !vars.AUTOPILOT_GO_KEY;
   if (!claude) offer.passed_over = offer.routes.map((route) => ({ route, why: 'this repo codes on no Claude subscription now' }));
   for (const route of claude ? offer.routes : []) {
+    const { env, pick } = offer.starts.get(route);
     // eslint-disable-next-line no-await-in-loop
-    try { pre = await run(vars, envOf(route)); } catch (e) { charge(TR.chargeOfThrow(e)); throw e; }
+    try { pre = await run(pick?.vars ?? vars, env); } catch (e) { charge(TR.chargeOfThrow(e)); throw e; }
     charge(TR.chargeOf(pre.cost));
     cost = sumCosts(cost, pre.cost);
-    const why = refusedModel(pre, settled().AUTOPILOT_MODEL, modelOf(route));
-    if (!why) { Object.assign(offer, { route, model: modelOf(route), session: start.sid }); return { ...pre, cost }; }
+    const why = refusedModel(pre, settled().AUTOPILOT_MODEL, modelOf(route), !!pick);
+    if (!why) { Object.assign(offer, { route, model: modelOf(route), pick, session: start.sid }); return { ...pre, cost }; }
     offer.passed_over = [...offer.passed_over, { route, why }];
   }
   // A computer that can start no claude at all refuses every route alike: said as that, once.
@@ -95,7 +101,10 @@ export const routerPreflight = (ctx, t, offer, start, run, settled) => (!isLive(
   ctx.logPreflight?.(t.key, cost);
   return { ...pre, failure: null, limit: false, cost };
 });
-export const routerHeld = (offer, started) => (offer?.held && !started.wait ? { ...started, wait: offer.held, route: true } : started);
+export function routerHeld(offer, started) {
+  if (offer?.held && !started.wait) return { ...started, wait: offer.held, route: true };
+  return offer?.arm && offer.pick && !started.wait ? { ...started, pick: offer.pick } : started;
+}
 
 export function routerBegin(ctx, t, offer) {
   if (!isLive(offer)) return TR.trialBegin(ctx, t, offer);
@@ -122,10 +131,11 @@ export const routerLine = (offer) => (isLive(offer) ? ` (live routing chose ${of
 // ruled out for every repair; one that ended without naming its model rules its route out for that repair alone.
 function settleStart(ctx, s) {
   const out = outOf(ctx), at = new Date(clock(ctx)).toISOString();
-  const t = TR.ticketsOf(ctx)[s.ticket], own = t?.session_id === s.session, running = own && t.state === 'running', cut = own && !running && toResume(t) && t.resume !== 'budget';
-  const run = sessionRun(ctx.state, s.ticket, s.session), launched = run?.launched ?? null, identity = launchIdentity('claude', modelOf(s.route), launched);
-  if (running && identity !== 'mismatch') return;
-  if (running && TR.stopSession(ctx, s, clock(ctx))) ctx.report.recovered.push(`${s.ticket}: live routing started it on ${s.route} and its session ran ${launched}, so it was stopped; its repair starts again on the next approved route, or waits`);
+  const t = TR.ticketsOf(ctx)[s.ticket], own = t?.session_id === s.session, running = own && t.state === 'running';
+  const run = sessionRun(ctx.state, s.ticket, s.session), launched = run?.launched ?? null, identity = launchIdentity(cliOf(parseRoute(s.route)), modelOf(s.route), launched);
+  const cut = !!run?.cut || (own && TR.interrupted(t, run)) || (own && !running && toResume(t) && t.resume !== 'budget'), silent = identity === 'unproven' && !!run?.silent;
+  if (running && identity !== 'mismatch' && !silent) return;
+  if (running && TR.stopSession(ctx, s, clock(ctx))) ctx.report.recovered.push(`${s.ticket}: live routing started it on ${s.route} and its session ${silent ? 'named no model by the end of its start check\'s wait' : `ran ${launched}`}, so it was stopped; its repair starts again on the next approved route, or waits`);
   // A session that never came to run says nothing of its route: nor does one no log names that its ticket has given up,
   // as where the pass died before its worker started (advance.mjs).
   if (run ? !run.ran : !own) return append(out, { kind: 'void', approval: s.approval, session: s.session });
