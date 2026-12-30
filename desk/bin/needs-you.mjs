@@ -2718,8 +2718,8 @@ const stalledItems = (batches, now = Date.now()) => batches
 // ---- a batch stopped with nobody told (repo-stall.mjs): one item a cause -----------------------------
 // A health check holding every spawn for 10 minutes, a supervisor-run batch not ticked for 15 though its
 // timer is loaded, one its supervisor ticks and is kept from running a pass for 15 (a refused config row,
-// a held lock, a pass that fails), passes that started nothing for an hour with tickets ready and a
-// worker slot free, or the repo's tick lock held past three intervals while its standing batch goes
+// a held lock, a pass that fails), passes that started nothing for an hour with tickets ready that
+// did not only wait their turn for a worker slot, or the repo's tick lock held past three intervals while its standing batch goes
 // unticked: one item, `repo-stalled`
 // (`repo-stalled:<batch>` for a named batch), naming the cause, what desk tried and the one step that
 // fixes it. The supervisor of any repo pushes the same item (supervisor.mjs stalledRepos). Listed from

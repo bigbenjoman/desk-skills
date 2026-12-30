@@ -26,9 +26,11 @@
 //             fails). A stopped heartbeat alone never says the supervisor stopped: only a pass and an
 //             idle tick write one
 //   no-start  its passes have started nothing for NO_START_MS (60 minutes), each with work ready and a
-//             worker slot free (passes.jsonl; a merge is not a start, and a pass whose every slot was
-//             taken by a running worker had nothing it could start, so it ends the run as a start
-//             does), workers running or not, while passes still run (its heartbeat reads live, or its
+//             worker slot free (passes.jsonl; a merge is not a start, and a pass whose tickets only
+//             waited their turn, every slot of the repo's cap or the machine's taken by a worker that is
+//             progressing, had nothing it could start, so it ends the run as a start does: waitsItsTurn.
+//             Slots held by a worker flagged NOT PROGRESSING count as a stall, and the item names it),
+//             workers running or not, while passes still run (its heartbeat reads live, or its
 //             last pass is under LIVE_MS old): a batch whose passes have stopped is not this cause, as
 //             desk-q's no-progress note requires a live batch too
 //   stallOf({ slug, batch, state, queue, q, loaded, now }) -> null, or { key, cause, since, need, fix },
@@ -70,6 +72,7 @@ import { readHold } from './spawn-hold.mjs';
 import {
   diagnose,
   ready,
+  reasonsOf,
   lastRun,
 } from './stall-sentinel.mjs';
 import {
@@ -207,8 +210,25 @@ const slotsFull = (l) => {
   return n > 0 && Number.isFinite(cap) && n >= cap;
 };
 
-// A pass with work ready, a worker slot free and nothing started.
-const startsNothing = (l) => ready(l) && !slotsFull(l) && !(Number(l?.spawned) > 0);
+// The slot holders a pass recorded as NOT PROGRESSING (pass-metrics.mjs slotsFull) while it held a ticket
+// on slots: [{ key, repo }].
+const stuckHolders = (l) => {
+  const stuck = l?.slots_full?.stuck;
+  return Array.isArray(stuck) && reasonsOf(l).some(([, r]) => r === 'slots') ? stuck : [];
+};
+
+// A pass whose ready tickets only waited their turn, no slot holder flagged as not progressing: every slot
+// it ran under was taken by the batch's own workers, or the repo's cap or the machine's was full and every
+// ticket it held waited on that.
+const waitsItsTurn = (l) => {
+  if (stuckHolders(l).length) return false;
+  if (slotsFull(l)) return true;
+  const held = reasonsOf(l);
+  return !!l?.slots_full && held.length > 0 && held.every(([, r]) => r === 'slots');
+};
+
+// A pass with work ready that did not only wait its turn, and nothing started.
+const startsNothing = (l) => ready(l) && !waitsItsTurn(l) && !(Number(l?.spawned) > 0);
 
 // Its files are held while desk-q holds its reads (build-memo.mjs heldFile), so a screen reads them once a
 // refresh, and otherwise parsed once while each is unchanged (parse-cache.mjs).
@@ -284,10 +304,13 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
   if (run && running && Number.isFinite(since) && now - since >= NO_START_MS) {
     const d = diagnose(run, { now: new Date(now).toISOString() });
     const holds = d.holds.map((x) => `${x.key} ${x.reason}`).join('; ') || `${lines.at(-1).eligible ?? 0} eligible, no hold recorded`;
-    const fix = `see what holds them: desk-q ${slug}`;
+    const stuck = stuckHolders(lines.at(-1));
+    const by = stuck.map((h) => `${h.key} (${h.repo})`).join(', ');
+    const fix = stuck.length ? `see why ${by} ${stuck.length === 1 ? 'is' : 'are'} not progressing: ${[...new Set(stuck.map((h) => h.repo))].map((r) => `desk-q ${r}`).join(', ')}`
+      : `see what holds them: desk-q ${slug}`;
     return {
       key: `stalled:${tag}:no-start`, cause: 'no-start', since, fix,
-      need: `${where}: passes have started nothing since ${utc(since)} (${mins(now - since)}) with work ready on every one: ${holds}. Fix: ${fix}`,
+      need: `${where}: passes have started nothing since ${utc(since)} (${mins(now - since)}) with work ready on every one: ${holds}.${stuck.length ? ` Worker slots are held by ${by}, flagged NOT PROGRESSING.` : ''} Fix: ${fix}`,
     };
   }
   return null;
