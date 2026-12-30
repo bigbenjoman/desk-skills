@@ -96,7 +96,8 @@
 //                                             why, when it is on but its heartbeat says it has stalled
 //   node desk-env.mjs test-scope [--base <ref>]   what a worker tests before pushing: scope=related|full|full-ci|none,
 //                                             (full-ci: most suites, left to CI, the suite line naming the few to
-//                                             run here), reason=, changed=, workspace= per uncovered workspace, then
+//                                             run here), reason=, changed=, workspace= per uncovered workspace,
+//                                             turbo= per suite that is a turbo run and takes no --maxWorkers, then
 //                                             DIR<TAB>CMD<TAB>FILES per suite to run (a workspace-test line per
 //                                             uncovered one), then UNKNOWN<TAB>CMD<TAB>WHY per suite whose filter
 //                                             could not be read, then UNCOVERED<TAB>DIR<TAB>WHY per touched
@@ -479,6 +480,7 @@ import { VERCEL_TOKEN_PASS, endpointRow, isEndpointKind } from './endpoint-subsc
 import * as LS from './lint-scope.mjs';
 import * as M from './machine.mjs';
 import { withReach } from './row-filter.mjs';
+import { startsTurbo } from './run-bounds.mjs';
 import * as TS from './test-scope.mjs';
 import { treeStatus } from './untracked.mjs';
 import { benchedModels } from './usage-files.mjs';
@@ -1002,6 +1004,7 @@ try {
       console.log(`changed=${d.files.length}`);
       for (const w of loose.filter((x) => x.test)) console.log(`workspace=${label(w)} has a changed file no §4 Related or Unit tests item covers, so its suite line runs its package.json test script (${w.test}) there; workspace-test caps it, so add no --maxWorkers`);
       const ran = TS.runs(d, suites);
+      for (const r of ran.filter((x) => startsTurbo(x.cmd, join(top, x.dir)))) console.log(`turbo=${r.dir === '.' ? '' : `${r.dir}: `}${r.cmd} is a turbo run, which takes no worker cap flag: add no --maxWorkers, as with-lock.sh passes the cap to its tasks where it can`);
       for (const r of ran) console.log(`${r.dir}\t${r.cmd}\t${r.files.join(' ')}`);
       for (const w of loose.filter((x) => x.test)) console.log(`.\tdesk-env workspace-test ${w.dir}\t`);
       for (const l of TS.unknownCoverage(ran, d.scope === 'full' ? suites.fullItems : [...relatedItems, ...suites.fullItems], d.touched)) console.log(l);

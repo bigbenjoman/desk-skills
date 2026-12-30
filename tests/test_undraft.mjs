@@ -672,6 +672,11 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   t('#1599 AC2 and passes one naming a log desk writes', checkStep("read maintenance.log for main's tests check read red twice"), '0 reads as 1 follow-on step(s)');
   t('#1599 AC2 the same runnable step is refused with no row and accepted with one: a step with a row is the person\'s, not checked for files',
     [checkStep('read base-red.jsonl for main read red twice')[0], checkStep('read base-red.jsonl for main read red twice', 'staging-read')].join(' | '), '1 | 0 reads as 1 follow-on step(s)');
+  const session = (more) => check(`AUTOPILOT_DONE: pr=1 follow_on=${JSON.stringify([{ step: 'stop a worker and watch it come back', row: null, session: true, ...more }])}`);
+  t('DS-2030 the self-check passes a step marked "session", which is kept', `${session({})} ${JSON.stringify(followOnIn('pr=1 follow_on=[{"step": "x", "row": null, "session": true}, {"step": "y", "row": null, "session": false}]').steps)}`,
+    '0 reads as 1 follow-on step(s) [{"step":"x","row":null,"session":true},{"step":"y","row":null}]');
+  t('DS-2030 it refuses one no session can take, and a "session" that is not true or false',
+    [session({ row: 'staging-write' }), session({ after: 'production' }), session({ step: 'deploy the worker stack' })].map((x) => /^1 follow_on= step .* is marked "session", but/.test(x)).concat(/^1 an entry's "session" is not true or false/.test(session({ session: 'yes' }))).join(), 'true,true,true,true');
   t('issue-1549 AC4 follow_on=none is rejected, saying to leave it out',
     check('AUTOPILOT_DONE: pr=1 jira=none follow_on=none').startsWith('1 follow_on= "none" names no step, read as none; with no steps leave follow_on= out'), true);
   t('DS-785 AC1 a step whose "after" is production keeps that gate',

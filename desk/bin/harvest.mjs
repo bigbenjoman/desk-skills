@@ -309,7 +309,8 @@ export function prBodyIn(texts) {
 
 // The steps a DONE marker names as waiting on its PR's merge: `follow_on=` then a one-line JSON array of
 // {"step": "<one line>", "row": "<the §3 key it needs>", "after": "<gate>", "wait_days": <n>,
-// "clears_when": "<a park's condition>", "gap": "<AC7>"} (row null where none says; wait_days, the days
+// "clears_when": "<a park's condition>", "gap": "<AC7>", "session": true}
+// (session where the check needs a desk session but no person: follow-session.mjs; row null where none says; wait_days, the days
 // after the merge it falls due, and clears_when, what must hold first, only where it waits: one no pass can
 // check is kept as unreadable, so the step is listed at once, and `unread` says why each is; gap, the
 // review criterion it covers, only where it covers one: pass/pr-status.mjs joinCriteria),
@@ -369,10 +370,12 @@ export function followOnIn(done) {
   if (badWait !== undefined) return fail(`an entry's "wait_days" is not a positive number: ${JSON.stringify(badWait)}`, raw);
   const badGap = list.find((x) => x.gap != null && (typeof x.gap !== 'string' || !x.gap.trim() || /[\r\n]/.test(x.gap)));
   if (badGap !== undefined) return fail(`an entry's "gap" is not a criterion's name on one line: ${JSON.stringify(badGap)}`, raw);
+  const badSession = list.find((x) => x.session != null && typeof x.session !== 'boolean');
+  if (badSession !== undefined) return fail(`an entry's "session" is not true or false: ${JSON.stringify(badSession)}`, raw);
   const conds = list.map((x) => stepCond(x.clears_when));
   const read = checked(list.map((x, i) => ({ step: cutText(x.step.trim(), FOLLOW_ON_MAX), row: x.row?.trim() || null, ...gateOf(x.after),
     ...(x.wait_days != null ? { wait_days: x.wait_days } : {}), ...(conds[i].cond ? { clears_when: conds[i].cond } : {}),
-    ...(x.gap != null ? { gap: x.gap.trim() } : {}) })), raw);
+    ...(x.gap != null ? { gap: x.gap.trim() } : {}), ...(x.session ? { session: true } : {}) })), raw);
   const unread = conds.flatMap((c, i) => (c.why ? [`step ${JSON.stringify(list[i].step)} has a "clears_when" no pass can check: ${c.why}`] : []));
   return unread.length && !read.error ? { ...read, unread } : read;
 }
@@ -445,6 +448,12 @@ if (asCommand && process.argv[2] === '--check-done') {
   // compiling the code it loaded, leaving the process alive at no CPU (mostly on macOS pipes).
   import('./follow-steps.mjs').then(({ followKind, followFilesUnknown }) => {
     const missing = f.steps.map((x) => [x, followKind(x) === 'runnable' ? followFilesUnknown(x) : []]).filter(([, m]) => m.length);
+    const notSession = f.steps.filter((x) => x.session && followKind(x) !== 'session');
+    if (notSession.length) {
+      for (const x of notSession) console.error(`follow_on= step ${JSON.stringify(x.step)} is marked "session", but a desk session takes no step with a "row", gated "after" production, or that deploys: leave "session" out and it is listed for the person`);
+      process.exitCode = 1;
+      return;
+    }
     if (missing.length) {
       for (const [x, m] of missing) console.error(`follow_on= step ${JSON.stringify(x.step)} names ${m.join(', ')}, which no desk file is and desk does not write: a follow-step checker would find nothing to read. Reword it by the file, command or log desk writes that holds what it checks, or give it a row for the person`);
       process.exitCode = 1;
