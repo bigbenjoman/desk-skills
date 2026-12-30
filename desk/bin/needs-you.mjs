@@ -3922,8 +3922,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     return say(true, `posted on PR #${pr}, kept for its next worker and requeued; the next pass sends it to a worker on the PR.`);
   };
   const readPr = (pr, more = '') => ({ ...reads.pr(r, pr, more, { fresh: true }), repo: ghRepoOf(r) });
-  // The PR with what the person's extra try is built from, read once.
-  let tryRead;
+  let tryRead; // the PR with what the person's extra try is built from, read once
   const readForTry = () => (tryRead ??= readPr(x.t.result.pr, ',baseRefName,reviews,comments'));
   // The person's instruction on an open PR: kept in the briefing and as the fix its next worker starts
   // on, then requeued whoever runs the batch, as a gaps answer is. Read from GitHub first: a worker
@@ -4154,15 +4153,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     }
     // One more review fix try, as the pass sends one. Requeued whoever runs the batch, as a gaps answer is.
     case 'fix': {
-      const pr = x.t.result.pr;
       if (item.feedback) return feedbackDo();
-      const fix = personReviewFix(x.t, { pr, head: x.t.pr_status?.head, why: stuckOf(x.t, r.ctx)?.why, places: DR.gapPlacesOf(r, x.t, readForTry().v) });
-      if (!fix) return say(false, `PR #${pr}'s stuck reason quotes no review finding, so nothing was sent.`);
-      const quoted = DR.quoteOpenVerdicts(r, x.t, fix, readForTry);
-      if (quoted.error) return say(false, `PR #${pr}: ${quoted.error}.`);
-      const no = sendFix(quoted.fix);
+      const { fix, error } = DR.personTry(r, x.t, stuckOf(x.t, r.ctx)?.why, readForTry);
+      const no = error ?? sendFix(fix);
       if (no) return say(false, no);
-      return say(true, `sent back to a worker on PR #${pr} for one more try at its findings; the review of its new head says whether they are gone.`);
+      return say(true, `sent back to a worker on PR #${x.t.result.pr} for one more try at its findings; the review of its new head says whether they are gone.`);
     }
     case 'reply': case 'accept': case 'hand': return feedbackDo();
     // A repo pinned to a subscription that is off: desk-env makes the change, and its own line reads it back.

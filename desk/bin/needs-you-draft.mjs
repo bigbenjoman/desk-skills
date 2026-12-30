@@ -9,7 +9,7 @@ import { reviewerVerdicts } from './counted-gate.mjs';
 import { repoConfigValue, repoConfigValues, repoDirs, repoGateReviewers, repoPermission, repoVerdictLogins } from './desk-env.mjs';
 import { ghRepoOf } from './desk-q-model.mjs';
 import { draftHoldNow, holdCmd, overWords, refOf } from './draft-hold.mjs';
-import { UNFETCHED, acceptedGaps, externalOpens, quoteVerdicts, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
+import { UNFETCHED, acceptedGaps, externalOpens, personReviewFix, quoteVerdicts, relistFix, relistedAt, repoLevers, unlistedIn, unreadableIn, verdictReviewAt } from './fix-tries.mjs';
 import { gapPlacesAt, gateRows, ticketCarryIn } from './gap-places.mjs';
 import { evaluateGate, stateFailing } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
@@ -82,6 +82,16 @@ export function quoteOpenVerdicts(r, t, fix, read) {
   // A review gate blocks on P2s too, so none is said to be left out.
   const whole = fix.kind === 'review' ? { ...fix, all_p2: true } : fix;
   return { fix: quoteVerdicts({ call: 'requeue', fix: whole }, opens, () => acceptedGaps(t, v, { logins }), places).fix };
+}
+
+// The person's extra try at the review findings ticket t's stuck reason `why` quotes: { fix }, or { error }, why
+// nothing is sent. `read`: quoteOpenVerdicts'.
+export function personTry(r, t, why, read) {
+  const pr = t.result.pr;
+  const fix = personReviewFix(t, { pr, head: t.pr_status?.head, why, places: gapPlacesOf(r, t, read().v) });
+  if (!fix) return { error: `PR #${pr}'s stuck reason quotes no review finding, so nothing was sent.` };
+  const quoted = quoteOpenVerdicts(r, t, fix, read);
+  return quoted.error ? { error: `PR #${pr}: ${quoted.error}.` } : quoted;
 }
 
 // A review's own page on GitHub, which the mirror's copy of it holds, or its PR's where that could not be read.
