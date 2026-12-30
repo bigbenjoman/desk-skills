@@ -1368,6 +1368,21 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
     }
   }
   t('DS-2096 AC2 a draft is held by its red check alone exactly where listing that check frees it', `${wrong.slice(0, 5).join(' | ')} ${freed > 0}`, ' true');
+  // Where CI skipped the draft's checks the undraft is the person's unless §3 pr-ready is yes, whatever a review gate is doing.
+  const lost = [];
+  let asked = 0;
+  for (const g of gates) for (const name of ['Review gate', VERDICT_CHECK]) for (const rest of [[skip], [skip, advSkip], [skip, report], [...green, { ...skip, name: 'build' }]]) for (const required of [['tests'], ['tests', name], []]) {
+    const at = (more) => optPr([...rest, ...(g ? [{ ...g, name }] : [])], { stateChecks: [{ name, kind: 'external' }], required, advisory: ['test-report'], permKey: 'pr-ready', ...more });
+    const goes = at({ perm: 'yes' })?.call === 'ready', ran = rest.some((c) => c.conclusion === 'success');
+    for (const more of [{ perm: 'ask', approved: true }, { perm: 'ask' }, { perm: 'no' }]) {
+      const c = at(more), skippedSaid = /^CI does not run on a draft/.test(c?.why ?? '');
+      asked += skippedSaid;
+      if (goes && !ran ? !(c?.act === 'undraft' && skippedSaid) : (c?.call === 'ready' && !(goes && more.approved))) lost.push(`${name} ${g?.status} ${g?.conclusion} ${g?.runId}, ${rest.map((x) => x.conclusion)}, ${required}, ${more.perm} ${more.approved}: ${c?.call} ${c?.why}`);
+    }
+  }
+  t('DS-2096 where CI skipped its checks the undraft is the person\'s under pr-ready ask or no, approved or not, saying so, whatever the review gate is doing', `${lost.slice(0, 5).join(' | ')} ${asked > 0}`, ' true');
+  t('DS-2096 negative control: where a check ran and passed beside the red gate, the batch\'s approval undrafts it',
+    optPr([...green, gate], { stateChecks, perm: 'ask', approved: true, permKey: 'pr-ready' })?.call, 'ready');
   // A review gate pending as a status has no run to time out, so it holds a clean draft no more than a red one.
   const pend = { name: 'Review gate', status: 'in_progress', conclusion: null, runId: null };
   const cut = { ...report, conclusion: 'cancelled' };

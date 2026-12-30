@@ -1264,7 +1264,10 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
     : `; the cells desk's upload could not put in (its output is saved in ${shots.crashed.log}) are a follow-on step for after it merges`;
   // Skipped on a draft, the pass undrafts it only where §3 pr-ready is yes, and the person otherwise:
   // the undraft starts the run, and the merge driver waits for that run (gate.mjs evaluateGate's readyAt).
-  if (skipped && cfg.perm !== 'yes') return { ...person('undraft', `${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
+  // A review gate is not CI, so whatever one is doing, green included, never hides that CI was skipped.
+  const ciSkipped = skipped || (skippedBeside(stateNames)
+    && evaluateGate(checks.filter((c) => !stateNames.has(c.name)), { required: required.filter((c) => !stateNames.has(c)), advisory: cfg.advisory ?? [] }).state !== 'pass');
+  if (ciSkipped && cfg.perm !== 'yes') return { ...person('undraft', `${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
   const read = plain ? v.verdict : verdict;
   if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read, ...past });
   if (cfg.perm === 'ask' && cfg.approved) {
