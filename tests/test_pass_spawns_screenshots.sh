@@ -478,7 +478,7 @@ check "DS-2029 AC1 a step a checker failed has one Bug filed with the step, what
 ff_pass
 check "DS-2029 AC2 while it is open the step waits on it, with no checker and no second Bug" \
   '[ "$(field FS-2 follow_waits | jq -c "[.[0].cond.ticket, .[0].result]")" = "[\"T-90\",\"waiting\"]" ] && [ "$(field FS-2 follow_run)" = null ] && [ "$(wc -l < "$T/ff-created" | tr -d " ")" = 1 ]'
-echo done > "$T/ff-status"; ff_pass
+echo "done" > "$T/ff-status"; ff_pass
 check "DS-2029 AC3 once it is done the pass checks the step again" '[ "$(field FS-2 follow_run.steps | jq length)" = 1 ]'
 fs_ended FS-2; ff_pass
 check "DS-2029 AC4 failing again, the step is recorded failed for the person and no second Bug is filed" \
