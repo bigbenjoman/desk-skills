@@ -1097,6 +1097,10 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
   Object.assign(t, keepRequeuedPr(t), { prev_park: prevPark, ...(byOther ? { merged_at: null } : {}), state: pending.length ? 'parked' : 'triaged', open_questions: 0, park: pending.length ? heldPark(pending) : null, held_by: pending.join('|') || null, ...(t.held_outside ? { held_outside: outside.join('|') || null } : {}), session_id: null, pid: null, running_at: null, idle_passes: 0, log_bytes: 0, resume: null, resume_why: null, usage_paused: null, login_move: null, failed: null,
     handoff: fromStage ? 'pending' : null,
     ...(loginMove?.handoff ? { handoff_stage: loginMove.stage } : {}),
+    // The retry a handoff that already started a session needs to start another (handoff.mjs usedHandoff).
+    // A move's or a handback's briefing is a new one.
+    ...(loginMove?.handoff || handedBack ? { handoff_used: null, handoff_retry: null }
+      : fromStage && t.handoff_used ? { handoff_retry: { at: new Date().toISOString(), why: cutText(String(t.park?.question ?? t.failed?.why ?? 'requeued'), 200) } } : {}),
     // The move off a login at a usage limit this requeue made, or null for any other requeue.
     login_moved: loginMove,
     // Sent to start over (--fresh), kept until its worker runs: the pass records it on no open PR of its own (pass/stuck-prs.mjs).

@@ -10,7 +10,9 @@
 //
 //   class                done, parked, failed, handoff or killed. What the session's last end marker says
 //                        (logMarkers): done, parked, handoff (a stop for a planned reboot is one: its
-//                        work goes on in a resumed session)
+//                        work goes on in a resumed session). A DONE is not done where the pass read it as
+//                        stopped short of the PR stage (failed), nor where it queued a further stage to
+//                        follow it, as after a review try (handoff)
 //   end_marker_inferred  true when the session printed no end marker, so class was inferred: handoff
 //                        where it wrote its handoff briefing, else killed where it was ended or died,
 //                        else done where the pass found its PR, else failed. Never parked: a park the
@@ -28,12 +30,15 @@
 //                        (moved off its login), machine (it could not run commands) or outage (its start was
 //                        refused or never came up), as its stopper named it, or died, for one whose handoff
 //                        briefing makes its class handoff
+//   retry                only on a session that stopped short of the PR stage and was sent back to do the
+//                        rest: stopped_short, so its host_action is a retry, not a stage left pending
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { settlesByScript, untilHeld } from './batch-state.mjs';
 import { handoffPath } from './handoff.mjs';
 import { workerMarkers } from './harvest.mjs';
 import { logMarkers } from './pass/advance.mjs';
+import { stoppedShortPark } from './pass/shared.mjs';
 import { writeStopRow, writtenSince } from './worker-stop.mjs';
 
 const MARKERS = { done: 'AUTOPILOT_DONE', park: 'AUTOPILOT_PARK', handoff: 'AUTOPILOT_HANDOFF', reboot: 'AUTOPILOT_REBOOT' };
@@ -64,15 +69,18 @@ export function stopRowOf({ actions, markers = {}, after, handoffWritten = false
   // Killed: ended by its stopper, or died (a reboot, a process gone) and resumed, or refused a resume.
   const killed = reaped || (after.state === 'triaged' && after.resume === 'pending') || actions.some((a) => a.killed === true);
   const end = ['done', 'park', 'handoff', 'reboot'].find((m) => markers[m] != null) ?? null;
-  const cls = end ? MARKED[end]
-    : handoffWritten ? 'handoff'
-      : killed ? 'killed'
-        : after.state === 'done' ? 'done' : 'failed';
+  const short = actions.some((a) => a.type === 'park' && stoppedShortPark(a.question));
+  const cls = end === 'done' && short ? 'failed'
+    : end === 'done' && host.startsWith('start-stage-') ? 'handoff'
+      : end ? MARKED[end]
+        : handoffWritten ? 'handoff'
+          : killed ? 'killed'
+            : after.state === 'done' ? 'done' : 'failed';
   const owner = after.state === 'failed' || (after.state === 'parked' && !settlesByScript(after) && !untilHeld(after)) ? 'person' : 'desk';
   const clears = after.state === 'parked' ? (after.park?.clears_when ?? null) : null;
   const died = cls === 'handoff' && !end && killed && !reaped;
   const cause = actions.find((a) => a.cause)?.cause ?? (died ? 'died' : null);
-  return { class: cls, end_marker_inferred: !end, marker: end ? MARKERS[end] : null, reaped, left_running: live && !reaped, host_action: host, owner, clears_when: clears, ...(cause ? { cause } : {}), at };
+  return { class: cls, end_marker_inferred: !end, marker: end ? MARKERS[end] : null, reaped, left_running: live && !reaped, host_action: host, owner, clears_when: clears, ...(cause ? { cause } : {}), ...(short && after.state === 'triaged' ? { retry: 'stopped_short' } : {}), at };
 }
 
 // logMarkers' reading of a worker log's whole text `logText`, for ticket `t`: its markers as
