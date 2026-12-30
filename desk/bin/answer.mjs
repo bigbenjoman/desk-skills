@@ -54,6 +54,12 @@ import {
   ticketKind,
 } from './desk-env.mjs';
 import { gapsOnOpenPr } from './fix-tries.mjs';
+import {
+  installAnswer,
+  installSaidText,
+  installStage,
+  installUnchanged,
+} from './install-answer.mjs';
 import { readSettled } from './moved-out.mjs';
 import {
   DEFAULT_DAYS,
@@ -249,11 +255,13 @@ if (questionNo !== null) {
   }
 }
 
+const stamp = new Date().toISOString();
+const putOffAnswer = NOT_NOW.test(text);
+if (putOffAnswer) takeBackInstall(ticket);
+
 mkdirSync(join(STATE, 'answers'), { recursive: true });
 mkdirSync(join(STATE, 'briefings'), { recursive: true });
 
-const stamp = new Date().toISOString();
-const putOffAnswer = NOT_NOW.test(text);
 // Is a worker actually live for this ticket right now? Only then does the mailbox make sense.
 let waiting = false;
 let sessionId = null;
@@ -485,6 +493,32 @@ function keepIssueRead(ticket, file, before) {
   }
 }
 
+// A "not now" takes back an earlier answer on the packages a park asks for, so no pass adds them and the
+// person is asked again. Done before anything is recorded, and before the put-off, which records the
+// actions the asked park offers. Where it cannot be taken back (they are being added now, or already are,
+// or the queue refused the write), nothing is recorded and the person is told so, never that nothing is installed.
+function takeBackInstall(ticket) {
+  const read = () => (existsSync(queueFile()) ? readQueue(queueFile()).tickets?.[ticket] : null);
+  let t = null;
+  try { t = read(); } catch { /* no queue */ }
+  if (!t?.park?.install) return;
+  let why = installStage(t) ? installSaidText(t) : null;
+  if (!why) {
+    try {
+      execFileSync('node', [QUEUE, 'set', ticket, 'park.install=null', 'park.gate.asked=true', ...installUnchanged(t)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      console.log(`${ticket}: its earlier answer on the packages it asks for is withdrawn: nothing is installed until you say yes again.`);
+      return;
+    } catch (e) {
+      let after = null;
+      try { after = read(); } catch { /* said below */ }
+      why = installStage(after) ? installSaidText(after)
+        : `its earlier answer on the packages it asks for could not be taken back, so a pass may still add them (${String(e.stderr || e.message).trim()}). Say "not now" again.`;
+    }
+  }
+  console.error(`${ticket}: ${why} Nothing recorded`);
+  process.exit(EXIT.SHOW_PERSON);
+}
+
 // What an answer does to the ticket's park, where it holds one: an answer given now, or one given before
 // the pass recorded the park, replayed onto it (--replay). Each part reads the queue as it stands.
 async function parkEffects(ticket, STATE, { text, approve, by, session, stamp }) {
@@ -557,6 +591,25 @@ async function parkEffects(ticket, STATE, { text, approve, by, session, stamp })
     }
   } catch (e) {
     console.error(`${ticket}: answer recorded in the briefing, but its grant was not: ${e.message}`);
+  }
+
+  // The person's answer to a park asking desk to add packages, kept on it for the next pass, which adds
+  // them on a yes and otherwise sends the ticket back with the answer (pass/host-actions-run.mjs). One
+  // given once they are being added, or have been, changes nothing there, and says so.
+  try {
+    const t = now();
+    let who = null;
+    try { who = configValue('name') ?? null; } catch { /* outside a repo */ }
+    const said = putOffAnswer || isHeld(t) ? null : installAnswer({ t, text, approve, by, who, at: stamp });
+    if (said) {
+      if (!installStage(t)) {
+        try { execFileSync('node', [QUEUE, 'set', ticket, `park.install=${JSON.stringify(said)}`, 'park.gate.asked=false', ...installUnchanged(t)], { stdio: 'ignore' }); }
+        catch (e) { if (!installStage(now())) throw e; }
+      }
+      console.log(`${ticket}: ${installSaidText(now())}`);
+    }
+  } catch (e) {
+    console.error(`${ticket}: answer recorded in the briefing, but not as its answer on the packages it asks for: ${e.message}`);
   }
 
   // An answer approving a step its park says no worker can run makes the ticket a session item naming

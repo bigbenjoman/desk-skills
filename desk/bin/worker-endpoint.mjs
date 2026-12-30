@@ -27,7 +27,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { both, keyPaths, secretDenies } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, providersPath, proxyCommand, readAllowance } from './bench-endpoint.mjs';
@@ -35,11 +35,10 @@ import { allowanceWhy, benchStanding, isEndpointModel, readResults, standingLimi
 import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField, readGoMeter, readLedger, record } from './bench-quota.mjs';
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
-import { HOME, configValues, deskConfigRoot, endpointModelWhy, isNone, parseConfig, readSubs } from './desk-env.mjs';
-import { envFileRels } from './desk-lines.mjs';
-import { CLOUD_FILES, ENV_FILE_NAMES } from './env-secrets.mjs';
+import { credentialPaths, envFileRows } from './credential-paths.mjs';
+import { endpointModelWhy, parseConfig } from './desk-env.mjs';
+import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { checkGoKey, endpointSubscriptions, goReading, goStanding, readGoForStart, readGoHold, subscriptionLimit } from './go-usage.mjs';
-import * as logins from './logins.mjs';
 import { KIND_LABEL, aKind, subTitle } from './logins.mjs';
 import { ENDPOINT_KINDS, VERCEL_TOKEN_PASS, endpointRow, isEndpointKind, servesModel, splitModel } from './endpoint-subscriptions.mjs';
 import { checkTokenPassKey, creditSpentWhy, tokenPassGate } from './token-pass-usage.mjs';
@@ -165,24 +164,12 @@ const real = (p) => (existsSync(p) ? both(p) : [p]);
 export const keyDenies = (keyFile) => secretDenies(keyPaths(keyFile).flatMap(real));
 
 // The deny rules a claude with read-only tools runs under, so no prompt in what it reads can have a
-// credential quoted back: the credentials file of every Claude and Codex login (the default, each folder
-// under the logins folder, each row of subscriptions.md, removed ones too, and this session's own), every
-// endpoint subscription's key, and `keyFiles`, each with its folder; desk's own config folder, where every
-// repo's tokens are; the user's cloud, git and package sign-ins; and the product's env files, in any
-// checkout. A login's other files stay readable: claude saves a session's long outputs under its own.
-const CREDENTIALS = Object.freeze({ claude: ['.credentials.json', 'CLAUDE_CONFIG_DIR'], codex: ['auth.json', 'CODEX_HOME'] });
-const SIGN_INS = Object.freeze([...CLOUD_FILES, '.ssh', '.git-credentials', '.npmrc']);
-const envFileRows = () => { try { const v = configValues('env-files'); return isNone(v) ? [] : envFileRels(v); } catch { return []; } };
+// credential quoted back: every sign-in credentialPaths lists; `keyFiles`, each with its folder; and the
+// product's env files, in any checkout. A login's other files stay readable: claude saves a session's long
+// outputs under its own.
 export function credentialDenies(keyFiles = []) {
-  const subs = readSubs(logins);
-  const listed = [...subs.logins, ...subs.go, ...subs.removed];
-  const files = Object.entries(CREDENTIALS).flatMap(([tool, [file, variable]]) => [
-    logins.defaultLogin(tool).dir, ...real(logins.loginsFolder(tool)).map((d) => join(d, '*')),
-    ...listed.filter((l) => l.tool === tool).map((l) => l.dir), ...(process.env[variable] ? [resolve(process.env[variable])] : [])].map((d) => join(d, file)));
-  const keys = [...ENDPOINT_KINDS.map(logins.keysFolder), ...listed.filter((l) => isEndpointKind(l.tool)).map((l) => l.dir)];
-  const own = [deskConfigRoot(), ...SIGN_INS.map((f) => join(HOME, f))];
   const envFiles = [...ENV_FILE_NAMES, ...envFileRows()].map((f) => `Read(//**/${f})`);
-  return [...new Set([...secretDenies([...files, ...keys, ...own].flatMap(real)), ...envFiles, ...keyFiles.flatMap(keyDenies)])];
+  return [...new Set([...secretDenies(credentialPaths(real).flatMap(real)), ...envFiles, ...keyFiles.flatMap(keyDenies)])];
 }
 
 export function addDenies(settingsPath, keyFile) {

@@ -36,7 +36,8 @@
 //                                  rather than kept from the copy before (mirror.mjs FULL_EVERY_MS); a
 //                                  value read whole holds comments { total, complete, list, dirty }, its
 //                                  conversation comments (commentOf), `dirty` the time a relay hint said
-//                                  they changed until they are read again
+//                                  they changed until they are read again; its checks hold `counts`, how many
+//                                  are in each state as GitHub counts them (mirror.mjs countsOf)
 //   <root>/<slug>/issues.json      { at, login, etag, list: [{ number, title, url, createdAt }] }: the
 //                                  repo's open ci-main-red issues assigned to `login`, confirmed at `at`
 //   <root>/<slug>/closed.json      { prs: { <n>: { value, fetched_at, source, fingerprint } } }: PRs fetched

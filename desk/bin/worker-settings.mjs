@@ -88,6 +88,7 @@ import { CLOUD_FILES, ENV_FILE_NAMES } from './env-secrets.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
 import { readSettled } from './moved-out.mjs';
 import { parseRecipe } from './preview-db.mjs';
+import { PM_COMMANDS } from './run-bounds.mjs';
 import { SUBCOMMANDS } from './worker-settings-commands.mjs';
 import { execFileSync } from 'node:child_process';
 import {
@@ -206,14 +207,13 @@ for (const id of TOOL_IDS) {
 }
 // `<pm> run <script>` and `<pm> <script>` are the same command for pnpm, yarn and bun (and for npm's
 // lifecycle scripts), so allow the twin of each configured form.
-const PM_BUILTINS = new Set(['install', 'i', 'add', 'remove', 'rm', 'exec', 'dlx', 'x', 'run', 'create', 'init', 'publish', 'link', 'unlink', 'update', 'up', 'upgrade', 'config', 'set', 'env', 'store', 'patch', 'pack']);
 function twins(cmd) {
   const w = cmd.split(/\s+/);
   if (w[0] !== PM || w.length < 2) return [cmd];
   const npmLife = new Set(['test', 'start', 'stop', 'restart']);
   if (w[1] === 'run' && w[2] && !w[2].startsWith('-')) {
     if (PM !== 'npm' || npmLife.has(w[2])) return [cmd, [w[0], ...w.slice(2)].join(' ')];
-  } else if (!w[1].startsWith('-') && !PM_BUILTINS.has(w[1]) && (PM !== 'npm' || npmLife.has(w[1])) && ['pnpm', 'yarn', 'bun', 'npm'].includes(PM)) {
+  } else if (!w[1].startsWith('-') && !PM_COMMANDS.has(w[1]) && (PM !== 'npm' || npmLife.has(w[1])) && ['pnpm', 'yarn', 'bun', 'npm'].includes(PM)) {
     return [cmd, [w[0], 'run', ...w.slice(1)].join(' ')];
   }
   return [cmd];
