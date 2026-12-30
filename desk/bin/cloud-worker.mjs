@@ -65,6 +65,7 @@ export const NO_OWN_ENV = 'the repo has no cloud environment of its own: config 
 export const CLOUD_NO_ENV_FLAG = 'the installed Claude Code CLI cannot name an environment: `claude --help` lists no --environment';
 export function placement(rec, location, { feature = null, effort = false, env = null, cli = null, designFetch = 'unknown', share = 0, key = null } = {}) {
   if (location !== 'cloud') return { where: 'local', why: null };
+  if (rec?.approved_lane_c) return { where: 'local', why: 'an approved lane C worker runs on a spend cap, which no cloud session takes' };
   const why = [];
   const need = ticketNeeds(rec);
   const lacks = (what) => `cloud environment ${env.name} provides no ${what} (config §3b "Cloud environment")`;
