@@ -2,7 +2,7 @@
 // layer: L1
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates, phaseClock, slowestPhases, phasesLines, callName, keepProgress, killedLine, latestLine, recentTimes, RECENT_PASSES } from '../desk/bin/pass-metrics.mjs';
+import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates, phaseClock, slowestPhases, phasesLines, callName, keepProgress, killedLine, latestLine, recentTimes, RECENT_PASSES, slotsFull } from '../desk/bin/pass-metrics.mjs';
 import { checkin } from '../desk/bin/digest.mjs';
 import { archivePath } from '../desk/bin/queue-store.mjs';
 import { scratch } from './scratch.mjs';
@@ -52,6 +52,25 @@ t('DS-1181 AC4 a priority hold outranks the pass\'s memory hold, and a collision
   JSON.stringify(heldBy({ unspawned: ['LO', 'M-1', 'C-1', 'A-1'], priority: ['LO', 'C-1', 'A-1'], collisions: ['C-1'], archive: ['A-1'], why: 'memory' })),
   '{"LO":"priority","M-1":"memory","C-1":"collision","A-1":"archive"}');
 t('DS-1181 AC4 a `why` of priority is no reason for the others', JSON.stringify(heldBy({ unspawned: ['S-1'], why: 'priority' })), '{"S-1":"slots"}');
+
+// DS-2115: which cap's slots are all held by running workers, and which holders are not progressing.
+{
+  const flagged = { waits: { progress: { escalated: '2026-11-16T09:00:00.000Z' } } };
+  const queue = (slug, tickets, more = {}) => ({ slug, q: { tickets: Object.fromEntries(Object.entries(tickets).map(([key, v]) => [key, { key, state: 'running', ...v }])) }, ...more });
+  const full = (queues, more = {}) => JSON.stringify(slotsFull({ queues, slug: 'acme__a', cap: 2, machineAll: 2, machineCap: 2,
+    countOf: (o) => Object.values(o.q.tickets).filter((x) => x.state === 'running').length, here: (x) => x.state === 'running', waits: ['R-1'], ...more }));
+  const a = queue('acme__a', { 'A-1': {} }), stuck = queue('acme__b', { 'B-1': flagged, 'B-2': { ...flagged, state: 'done' } });
+  t('DS-2115 the machine full with progressing workers', full([a, queue('acme__b', { 'B-1': {} })]), '{"slots_full":{"scope":"machine","stuck":[],"waits":["R-1"]}}');
+  t('DS-2115 its flagged holder is named with its repo, a ticket no longer running is not', full([a, stuck]), '{"slots_full":{"scope":"machine","stuck":[{"key":"B-1","repo":"acme__b"}],"waits":["R-1"]}}');
+  t('DS-2115 a full repo cap reads only the repo\'s own holders', full([queue('acme__a', { 'A-1': {}, 'A-2': {} }), stuck]), '{"slots_full":{"scope":"repo","stuck":[],"waits":["R-1"]}}');
+  t('DS-2115 a sibling batch\'s worker fills the repo cap too', full([a, queue('acme__a', { 'A-9': flagged })], { machineCap: null }), '{"slots_full":{"scope":"repo","stuck":[{"key":"A-9","repo":"acme__a"}],"waits":["R-1"]}}');
+  t('DS-2115 the batch\'s own number full under the repo cap, its flagged holder named', full([queue('acme__a', { 'A-1': {}, 'A-2': flagged }), stuck], { cap: 3, number: 2, machineCap: 9 }), '{"slots_full":{"scope":"batch","stuck":[{"key":"A-2","repo":"acme__a"}],"waits":["R-1"]}}');
+  t('DS-2115 a slot free: nothing recorded', full([a, stuck], { machineAll: 1 }), '{}');
+  t('DS-2115 no machine cap: nothing recorded', full([a, stuck], { machineAll: null, machineCap: null }), '{}');
+  t('DS-2115 caps of 0 with no worker running: nobody holds a slot', full([queue('acme__a', {})], { cap: 0, machineAll: 0, machineCap: 0 }), '{}');
+  t('DS-2115 a queue that cannot be read: who holds the slots is not known', full([a, { slug: 'acme__b', error: 'torn' }]), '{}');
+  t('DS-2115 a worker that never started holds no slot', full([a, { ...stuck, unstarted: new Set(['B-1']) }]), '{"slots_full":{"scope":"machine","stuck":[],"waits":["R-1"]}}');
+}
 
 // The digest lists the warning a line carries, in its window, under its batch.
 const root = scratch('desk-metrics-');
