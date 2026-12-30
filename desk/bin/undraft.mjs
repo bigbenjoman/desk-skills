@@ -1165,34 +1165,28 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
   const red = gate.state !== 'pass' && !skipped && !reviewOwed;
   const codeRed = gate.failing.filter((f) => !stateNames.has(f.name));
   const stateRed = gate.failing.filter((f) => stateNames.has(f.name)).map((f) => f.name);
-  // The gate with `names` set aside: `pass`, or where all it lacks is one success, `skipped` when CI skipped
-  // the other checks on the draft, which marking it ready runs, and `bare` when there are none; else null.
-  const without = (names) => {
+  // Whether nothing but `names` keeps the gate from passing, or from a pass once marking it ready runs the
+  // checks CI skipped on the draft.
+  const onlyLacks = (names) => {
     const g = gateOf({ required: required.filter((c) => !names.has(c)), waived: [...names] });
-    if (g.state === 'pass') return 'pass';
-    return g.succeeded || g.reasons.length !== 1 ? null : skippedBeside(names) ? 'skipped' : 'bare';
+    return g.state === 'pass' || (!g.succeeded && g.reasons.length === 1 && skippedBeside(names));
   };
-  // The required review gates that never reported, and the checks only a change to a workflow's trigger, a
-  // base sync or a reopen starts; workflows that cannot be read name none.
-  const gatesAbsent = required.filter((c) => parkable.has(c) && !checks.some((x) => x.name === c));
-  const startsElsewhere = () => {
-    if (!pr.base) return [];
-    try {
-      const s = cfg.stale?.(pr.base, pr.head, pr.branch ?? null, pr.baseHead ?? null) ?? {};
-      return Object.keys({ ...cfg.untriggered?.(pr.base, pr.head, pr.branch ?? null), ...s.behind, ...s.reopen });
-    } catch { return []; }
-  };
-  // Whether the red code checks are all that holds it: its verdict is clean, no screenshot cell is left, and
-  // the gate lacks nothing without them and the review gates, which a clean draft leaves draft without
-  // (below), but a success one of them would be. A review gate that never reported because no run can come
-  // for it yet is not left out: with those checks cleared, the draft would still wait on its trigger, base
-  // sync or reopen. -> what the call says of it: `alone`, and `bare` where no other check would let the
-  // draft through; else null.
+  // Whether the red code checks are all that holds it: this same call, made with them listed as advisory and
+  // out of the required row, lets the draft go. So the way on the pass offers is always one that frees it,
+  // whatever its review gates, other checks and screenshot cells are doing. -> what the call says of it:
+  // `alone`, and `bare` where it takes another check passing too; else null. Workflows that cannot be read
+  // name no trigger.
   const heldAlone = () => {
-    if (!codeRed.length || !v.clean || off.size || stateRed.includes(VERDICT_CHECK) || (cellCall(t, pr, cfg)?.call ?? 'past') !== 'past') return null;
-    if (gatesAbsent.length && startsElsewhere().some((c) => gatesAbsent.includes(c))) return null;
-    const rest = without(new Set([...codeRed.map((f) => f.name), ...parkable]));
-    return rest && { alone: true, ...(rest === 'bare' ? { bare: true } : {}) };
+    if (!codeRed.length || !v.clean || off.size) return null;
+    const names = new Set(codeRed.map((f) => f.name));
+    const read = (f) => f && ((...a) => { try { return f(...a); } catch { return {}; } });
+    const listed = { ...cfg, required: (cfg.required ?? []).filter((c) => !names.has(c)), advisory: [...(cfg.advisory ?? []), ...names], untriggered: read(cfg.untriggered), stale: read(cfg.stale) };
+    const goes = (more = []) => {
+      const c = draftCall(t, { ...pr, checks: [...(pr.checks ?? []), ...more] }, listed, { off, idle, aside });
+      return c?.call === 'ready' || c?.act === 'undraft';
+    };
+    if (goes()) return { alone: true };
+    return goes([{ name: 'another check', status: 'completed', conclusion: 'success', runId: null }]) ? { alone: true, bare: true } : null;
   };
   // A §4 Check builds answer for a draft they alone hold, `own` as its action is what clears the check.
   const ownAlone = (c) => {
@@ -1222,10 +1216,9 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
   const waived = red && codeRed.length > 0 && !stateRed.length && !codeRed.some((f) => required.includes(f.name))
     && !!cfg.waived?.([...new Set(codeRed.map((f) => f.name))]);
   if (waived && off.size) return runnerWait;
-  // So is a clean one lacking only required review gates that never reported: a reviewer that skips drafts
-  // may post nothing at all until the PR is ready.
-  const stateOnly = (stateRed.length > 0 && ['pass', 'skipped'].includes(without(stateNames)))
-    || (v.clean && !gate.failing.length && gatesAbsent.length > 0 && without(parkable) === 'pass');
+  // So is a clean one lacking only its review gates, whatever each one lacks: red, never reported, or
+  // completed neutral. A reviewer that skips drafts may not pass one until the PR is ready.
+  const stateOnly = (stateRed.length > 0 && onlyLacks(stateNames)) || (v.clean && onlyLacks(parkable));
   // No run exists to re-run: the workflow's trigger has to take the base, a change to the repo.
   if (red && gate.untriggered?.length && !codeRed.length) {
     return person('trigger', `its checks are not green: ${gate.reasons.join('; ')}`,
@@ -1251,7 +1244,7 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
   }
   if (!v.clean && !v.settle) return { ...person('review', v.why, `review #${n} at its head`), call: 'review', ...(targeted ? { targeted } : {}) };
   if (!v.clean) return person('settle', v.why, `settle the findings or gaps on #${n}`);
-  // Held by any other state check alone, red or never reported, a clean draft leaves draft as a green one
+  // Held by any other state check alone, red, neutral or never reported, a clean draft leaves draft as a green one
   // does: the reviewer that turns it green reads only ready PRs, and the merge driver holds a ready PR until it is green.
   if (red && stateRed.includes(VERDICT_CHECK)) {
     const why = `its ${VERDICT_CHECK} check reads only a verdict posted on the head${carried ? `, and its verdict is carried from ${carried.slice(0, 9)}` : ''}`;
@@ -1277,8 +1270,11 @@ function draftCall(t, pr, cfg, { off, idle, aside }) {
   if (cfg.perm === 'ask' && cfg.approved) {
     return withCarried({ call: 'ready', why: null, verdict: read, note: `- [${t.key}] undrafted #${n} at ${pr.head}: §3 ${cfg.permKey} is ask, batch approval given at Stage 3`, ...past });
   }
+  // The review gates it leaves draft without: pending with no run, required and never reported, or neutral.
+  const open = [...unread, ...required.filter((c) => parkable.has(c) && !checks.some((x) => x.name === c)),
+    ...(red ? new Set(checks.filter((c) => parkable.has(c.name) && !requiredPasses(c)).map((c) => c.name)) : [])];
   const state = waived ? `clean, red only on §4 Known flaky checks the merge driver waives (${[...new Set(codeRed.map((f) => f.name))].join(', ')})`
     : stateRed.length ? `clean, red only on §4 State checks (${stateRed.join(', ')})`
-      : unread.length || gatesAbsent.length ? `clean, waiting only on §4 State checks (${[...unread, ...gatesAbsent].join(', ')})` : 'clean and green';
+      : open.length ? `clean, waiting only on §4 State checks (${open.join(', ')})` : 'clean and green';
   return withCarried({ ...person('undraft', `it is ${state}, and config §3 ${cfg.permKey} is "${cfg.perm}"${cfg.perm === 'ask' ? ' with no batch approval' : ''}${cells}`, `undraft #${n}`), ...past });
 }

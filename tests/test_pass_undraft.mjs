@@ -668,6 +668,7 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   // the line, both ways on and the record do not change with either.
   const skippedRest = { ...green, conclusion: 'SKIPPED' };
   const pendingGate = { __typename: 'StatusContext', context: 'Review gate', state: 'PENDING', targetUrl: 'https://reviewer.example/1' };
+  const neutralGate = { ...red('Review gate', 7), conclusion: 'NEUTRAL' };
   const reds = [['red', {}], ['cancelled, its re-runs spent', { conclusion: 'CANCELLED', reads: { driver: () => ({ reruns: () => 2, rerunsOk: () => 2, cancels: () => 0, cooledDown: true }) } }],
     ['cancelled, with no re-run granted', { conclusion: 'CANCELLED', cfg: { rerun: 'no' } }], ['timed out, with no re-run granted', { conclusion: 'TIMED_OUT', cfg: { rerun: 'no' } }],
     ['ended by its runner, with no re-run granted', { cfg: { rerun: 'no' }, reads: lost }], ['ended by its runner again after its re-run', { reads: rerunRan }], ...routes];
@@ -675,7 +676,12 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
     ['a review gate pending with no run', [green, pendingGate]], ['the rest skipped beside a pending review gate', [skippedRest, pendingGate]],
     ['a required review gate that never reported', [green], { required: ['tests', 'Review gate'] }],
     ['a required review gate that never reported beside one pending', [green, pendingGate], { required: ['tests', 'Approval'], stateChecks: [...STATE.stateChecks, { name: 'Approval', kind: 'approval' }] }],
-    ['only an advisory check skipped', [{ ...skippedRest, name: 'lint' }], { required: [], advisory: ['lint'] }]];
+    ['a required review gate that completed neutral', [green, neutralGate], { required: ['tests', 'Review gate'] }],
+    ['a review gate that completed neutral, not required', [green, neutralGate]],
+    ['the rest skipped beside a neutral review gate', [skippedRest, neutralGate]],
+    ['the rest skipped beside a required neutral review gate', [skippedRest, neutralGate], { required: ['tests', 'Review gate'] }],
+    ['a neutral review gate beside a red one and one that never reported', [green, neutralGate, red('Approval', 7)], { required: ['tests', 'Review gate', 'Approval', 'Owners'], stateChecks: ['Review gate', 'Approval', 'Owners'].map((name) => ({ name, kind: 'approval' })) }],
+    ['only an advisory check skipped',[{ ...skippedRest, name: 'lint' }], { required: [], advisory: ['lint'] }]];
   const alikeIn = (row) => (o, rest, rules, more = {}) => {
     const { conclusion = 'FAILURE', ...opts } = o;
     return run(rules, { ...opts, rollup: [...rest, { ...red('Deploy preview', 9), conclusion }], cfg: { ...opts.cfg, ...STATE, ...row, ...more } });
@@ -698,7 +704,7 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   t('DS-2096 AC2 listed as advisory while §4 Required checks still names it, it stays draft and the line says to take it out of that row',
     j([listed.as.some((a) => a.type === 'ready'), waits(listed.as)[0]?.includes('taking "Deploy preview" out of §4 Required checks')]), '[false,true]');
   t('DS-2096 AC2 with no other check on the head, advisory is offered for once another check passes',
-    alike({}, [], { names: [] }, { required: [] }).rec.action?.startsWith('list "Deploy preview" under §4 Advisory checks (/desk-setup) to let #701 through without it once another check passes on it, as none has run there yet, or take #701 out of draft anyway'), true);
+    alike({}, [], { names: [] }, { required: [] }).rec.action?.startsWith('list "Deploy preview" under §4 Advisory checks (/desk-setup) to let #701 through without it once another check passes on it, as none has there yet, or take #701 out of draft anyway'), true);
 
   t('DS-2096 a stuck record an earlier pass left on such a check goes', sets(run({ names: ['tests'] }, { ...routes[0][1], tk: { stuck: { pr: 701, why: 'x' } } }).as).includes('stuck=null'), true);
   const sync = run({ names: ['tests'] }, built({ code: 3, tail: 'no Docker' }, moves(() => 'main')));

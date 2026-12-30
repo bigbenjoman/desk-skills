@@ -1346,6 +1346,28 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
     { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', ...never, ...more });
   t('DS-2096 AC2 it is not held alone beside a gate no workflow runs on its base, or a base sync or reopen starts, or desk\'s own verdict check never reported',
     [onBase({}), onBase({ untriggered: () => { throw new Error('HTTP 502'); } }), onBase({ untriggered: () => ({ 'Review gate': 'x' }) }), onBase({ stale: () => ({ behind: { 'Review gate': 'x' } }) }), onBase({ stale: () => ({ reopen: { 'Review gate': 'x' } }) }), onBase({ required: ['tests', VERDICT_CHECK] })].map((c) => c?.alone).join(), 'true,true,,,,');
+  // A review gate that completed neutral is not a pass, and no re-run or fix turns it green on a draft.
+  const neutral = { ...gate, conclusion: 'neutral' };
+  t('DS-2096 AC2 a clean draft leaves draft beside a neutral review gate, required or not, the rest green or skipped',
+    [optPr([...green, neutral], never), optPr([skip, neutral], { stateChecks }), optPr([skip, neutral], never)].map((c) => c?.call).join(), 'ready,ready,ready');
+  t('DS-2096 AC2 or is the person\'s to undraft, naming the gate', optPr([...green, neutral], { ...never, perm: 'no', permKey: 'pr-ready' })?.why, 'it is clean, waiting only on §4 State checks (Review gate), and config §3 pr-ready is "no"');
+  t('DS-2096 negative control: a neutral required code check, desk\'s own verdict check neutral, or no clean verdict still holds it',
+    [optPr([{ ...green[0], conclusion: 'neutral' }, lint], { advisory: ['lint'] }), optPr([...green, { ...neutral, name: VERDICT_CHECK }], { required: ['tests', VERDICT_CHECK] }), optPr([...green, neutral], { ...never, handle: 'someone-else' })].map((c) => c?.call).join(), 'checks,checks,checks');
+  // Held alone means listing the red check frees the draft: the two answers agree in every state of the rest.
+  const gates = [null, gate, neutral, { ...gate, conclusion: 'success' }, { ...gate, conclusion: 'skipped' }, { ...gate, conclusion: null }, { ...gate, status: 'in_progress', conclusion: null }, { ...gate, status: 'in_progress', conclusion: null, runId: null }];
+  const wrong = [];
+  let freed = 0;
+  for (const g of gates) for (const rest of [[...green], [skip], [], [{ ...green[0], conclusion: 'neutral' }], [...green, { ...skip, name: 'build' }]]) for (const required of [['tests'], ['tests', 'Review gate'], []]) for (const perm of ['yes', 'no']) {
+    for (const where of [{}, { untriggered: () => ({ 'Review gate': 'x' }) }, { stale: () => ({ behind: { 'Review gate': 'x' } }) }]) {
+      const at = (cks, more = {}) => undraftCall(tk, { number: 806, head: HEAD, base: 'feat/x', mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews: [review(marker(ALL_ZERO))], checks: cks },
+        { perm, permKey: 'pr-ready', localReview: '/code-review', clean: 'no findings', handle: 'ben', required, stateChecks, ...where, ...more });
+      const checks = [...rest, ...(g ? [g] : []), report], held = at(checks), after = at(checks, { advisory: ['test-report'] });
+      const free = after?.call === 'ready' || after?.act === 'undraft';
+      freed += free;
+      if (held?.call !== 'wait' && (!!held?.alone && !held.bare) !== free) wrong.push(`${g?.status} ${g?.conclusion} ${g?.runId}, ${rest.map((c) => c.conclusion)}, ${required}, ${perm}, ${Object.keys(where)}: ${held?.call} ${held?.alone} then ${after?.call}`);
+    }
+  }
+  t('DS-2096 AC2 a draft is held by its red check alone exactly where listing that check frees it', `${wrong.slice(0, 5).join(' | ')} ${freed > 0}`, ' true');
   // A review gate pending as a status has no run to time out, so it holds a clean draft no more than a red one.
   const pend = { name: 'Review gate', status: 'in_progress', conclusion: null, runId: null };
   const cut = { ...report, conclusion: 'cancelled' };

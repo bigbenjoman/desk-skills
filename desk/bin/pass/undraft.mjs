@@ -488,13 +488,13 @@ function* optionalHold(t, { n, head, v, c, own = null }, checksCtx, snap) {
 // skips drafts never comes, so the person is given the two ways on, and then what clears the checks where
 // the pass knows it (`own`). `outage` is the outage step's held checks; `rows`, the config's own rows that
 // hold a merge on a check, may name one, which advisory alone does not free.
-// `bare`: no other check ran on its head, so advisory frees it only once one passes there.
+// `bare`: no other check passed on its head, so advisory frees it only once one passes there.
 function optionalOutage({ n, base, repo, names, outage, bare, rows, own }) {
   const one = names.length === 1, it = one ? 'it' : 'them';
   const out = rowsNaming(names, rows).map((r) => `${quoted(r.names)} out of ${r.row}`).join(' and ');
   return {
     why: `its ${one ? 'check' : 'checks'} ${names.map((x) => `"${x}"${outage.get(x)?.text ? ` ("${outage.get(x).text}")` : ''}`).join(', ')} ${one ? 'is' : 'are'} red in a platform outage, and GitHub's rules for ${base} do not require ${it}. A reviewer that skips drafts will not review it, so nothing will move until ${one ? 'it passes' : 'they pass'} or you choose${own?.why ? `. Beside that, ${own.why}` : ''}`,
-    action: `list ${quoted(names)} under §4 Advisory checks (/desk-setup)${out ? `, taking ${out},` : ''} to let #${n} through without ${it}${bare ? ' once another check passes on it, as none has run there yet' : ''}, or take #${n} out of draft anyway (gh pr ready ${n} --repo ${repo}): its review can then start, but it merges only once ${one ? 'it passes' : 'they pass'}${own ? `. To clear ${it} instead: ${own.action}` : ''}`,
+    action: `list ${quoted(names)} under §4 Advisory checks (/desk-setup)${out ? `, taking ${out},` : ''} to let #${n} through without ${it}${bare ? ' once another check passes on it, as none has there yet' : ''}, or take #${n} out of draft anyway (gh pr ready ${n} --repo ${repo}): its review can then start, but it merges only once ${one ? 'it passes' : 'they pass'}${own ? `. To clear ${it} instead: ${own.action}` : ''}`,
     not_required: names,
   };
 }
