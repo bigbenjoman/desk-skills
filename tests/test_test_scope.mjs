@@ -123,6 +123,17 @@ t('cli: committed and untracked leaf files run related', scopeCli(withRelated),
 t('cli: Related tests none runs Unit tests', scopeCli(noRelated), 'scope=full | reason=§4 Related tests is none or unset | changed=2 | .\tpnpm test\t');
 writeFileSync(join(repo, 'package.json'), '{"name":"r","type":"module"}\n');
 t('cli: an uncommitted root config change runs the full suites', scopeCli(withRelated), 'scope=full | reason=package.json is root config | changed=3 | .\tpnpm test\t');
+// A turbo row, plain, behind a package manager or through a package script, is said to take no cap flag.
+const NO_CAP = (cmd) => `turbo=${cmd} is a turbo run, which takes no worker cap flag: add no --maxWorkers, as with-lock.sh passes the cap to its tasks where it can`;
+writeFileSync(join(repo, 'package.json'), '{"name":"r","scripts":{"test":"turbo run test","unit":"vitest run","built":"turbo run build && vitest run","all":"pnpm run test","web":"cd ../web && pnpm test"}}\n');
+// Two packages beside the repo, reached by a directory flag or a cd: one's test is a turbo run, one's Vitest.
+for (const [d, test] of [['front', 'turbo run test'], ['web', 'vitest run']]) { mkdirSync(join(T, d)); writeFileSync(join(T, d, 'package.json'), JSON.stringify({ scripts: { test } })); }
+for (const cmd of ['pnpm cross-env CI=1 turbo test', 'npx cross-env CI=1 turbo test', 'pnpm -C ../front test', 'npm --prefix ../front test', 'turbo run test', 'pnpm turbo run test', 'pnpm test', 'turbo --cwd apps/web run test', 'dotenv -- turbo run test', 'dotenv -- pnpm turbo test', 'dotenv -- pnpm test', 'dotenv turbo test', 'pnpm run all']) {
+  t(`DS-2099 AC3 cli: \`${cmd}\` is printed with the line`, scopeCli(cfg(`| Unit tests | \`${cmd}\` |\n| Related tests | \`none\` |\n`)),
+    `scope=full | reason=§4 Related tests is none or unset | changed=3 | ${NO_CAP(cmd)} | .\t${cmd}\t`);
+}
+t('DS-2099 AC3 cli: a Jest or Vitest row is printed without it, one that builds with turbo first included', scopeCli(cfg('| Unit tests | `pnpm jest` `pnpm vitest run` `pnpm run unit` `pnpm run built` `yarn workspace @acme/turbo run test` `pnpm run web` `pnpm -C ../web test` `npm run test --workspace=web` `docker compose exec web pnpm test` |\n| Related tests | `none` |\n')),
+  'scope=full | reason=§4 Related tests is none or unset | changed=3 | .\tpnpm jest\t | .\tpnpm vitest run\t | .\tpnpm run unit\t | .\tpnpm run built\t | .\tyarn workspace @acme/turbo run test\t | .\tpnpm run web\t | .\tpnpm -C ../web test\t | .\tnpm run test --workspace=web\t | .\tdocker compose exec web pnpm test\t');
 
 // §4 Large related runs `ci`, with a Related tests command that plans its own runs (--plan): a change
 // reaching more than half the suites is full-ci, whatever this module's own scope, naming the plan's
@@ -221,6 +232,7 @@ for (const [cmd, want, scripts] of [
   ['turbo run test --filter=admin', 'unread admin'],
   ['pnpm turbo run test --filter=web --filter=@acme/ui', 'apps/web packages/ui'],
   ['npx turbo run test --filter "!@acme/*"', 'apps/web'],
+  ['pnpm --filter web exec turbo run test', 'apps/web'],
   ['turbo run test --filter=!./apps/admin --filter=./apps/*', 'apps/web'],
   ['pnpm --filter !web --filter ./apps/* test', 'unread !web ./apps/*'],
   ['pnpm --filter root test', '.'],
@@ -271,7 +283,7 @@ const fcli = (cmd, rows, touch, ...flags) => {
   fg('reset', '-q', '--hard'); fg('clean', '-qfd');
   touch();
   return spawnSync('node', [BIN, cmd, ...flags], { cwd: filt, encoding: 'utf8', env: { ...process.env, DESK_CONFIG: cfg(rows), DESK_MACHINE: join(T, 'none.md'), HOME: T, DESK_DEFAULT_BRANCH: '' } })
-    .stdout.replace(/\n+$/, '').split('\n').filter((l) => !/^(reason|changed|workspace)=/.test(l)).join(' | ');
+    .stdout.replace(/\n+$/, '').split('\n').filter((l) => !/^(reason|changed|workspace|turbo)=/.test(l)).join(' | ');
 };
 const edit = (...dirs) => () => { for (const d of dirs) fput(`${d}/src/a.ts`, '2\n'); };
 const ROOT = 'bun run --filter web test';

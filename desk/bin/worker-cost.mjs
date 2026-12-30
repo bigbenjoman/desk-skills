@@ -631,20 +631,22 @@ function runTime(events) {
 // What a ticket took in all: the dollars and the time of every run, with failed runs, retries and each
 // preflight in them. Either is null where any part was not recorded, `why` saying what, never the sum of the
 // rest. `model` is the one that ran most of its tokens.
+// With `from`, an ISO time, only the runs started from then on.
 //   -> { runs, usd, ms, model, why: [<reason>] }
-export function taskCost(stateDir, ticket) {
+export function taskCost(stateDir, ticket, { from = null } = {}) {
   if (ranInCloud(ticket) && ticket.cloud) return { runs: 1, usd: null, ms: null, model: null, why: ['cloud_run'] };
   const why = new Set(), readings = [];
   let usd = 0, ms = 0;
   for (const f of workerLogs(stateDir, ticket.key, ticket.added_at, ticket.counted_until)) {
     let text;
     try { text = readLogFile(f); } catch { why.add('log_unreadable'); readings.push(null); continue; }
+    const run = runStart(text), codex = codexUsage(text);
+    if (from && !(Date.parse(run.started) >= Date.parse(from))) continue;
     const p = preflightUsage(text);
     usd += p.cost;
     if (p.unknown) why.add('preflight_cost_unknown');
     if (p.n && !workerWrote(text)) continue;
     readings.push(logTokenUse(text));
-    const run = runStart(text), codex = codexUsage(text);
     // A Codex run logs no turn times, and only its last start's use.
     const spent = codex && spawnStarts(text).length > 1 ? null : runDollars(run, codex);
     const took = codex ? Date.parse(codex.at) - Date.parse(run.spawn?.at) : runTime(run.events);

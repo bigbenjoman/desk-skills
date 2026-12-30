@@ -64,7 +64,7 @@ function github(prs) {
     const query = args.find((a) => a.startsWith('query='))?.slice(6) ?? '';
     const named = [...query.matchAll(/pr\d+: pullRequest\(number: (\d+)\)/g)].map((m) => Number(m[1]));
     if (named.length) {
-      const kind = query.includes('statusCheckRollup') ? (query.includes('reviewThreads') ? 'whole' : query.includes('contexts(') ? 'checks' : 'merge') : query.includes('reviewThreads') ? 'reviews' : 'comments';
+      const kind = query.includes('statusCheckRollup') ? (query.includes('reviewThreads') ? 'whole' : query.includes('totalCount') ? 'checks' : 'merge') : query.includes('reviewThreads') ? 'reviews' : 'comments';
       w.calls.push({ kind, numbers: named });
       if (w.fail || w.failKinds.has(kind)) return { status: 1, stdout: 'HTTP/2.0 502 Bad Gateway\r\n\r\n', stderr: 'HTTP 502' };
       const repository = Object.fromEntries(named.map((n) => [`pr${n}`, only(w.prs.find((p) => p.number === n), kind) ?? null]));
@@ -281,7 +281,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   turn(at(2.9), { ...ok(), began: at(2.8) });
   turn(at(3), null, true);
   const next = S.readPrs(REPO.slug, root).prs;
-  t('DS-1788 AC2 one GitHub answers UNKNOWN for does not count current', [next[1].fetched_at, next[2].fetched_at], [iso(at(2.3)), iso(at(1.3))]);
+  t('DS-1788 AC2 one GitHub answers UNKNOWN for does not count current', [next[1].fetched_at, next[2].fetched_at], [iso(at(2.3)), iso(at(2))]);
 }
 
 // ---- what GitHub changes with no hint is read again within a minute -------------------------------
@@ -306,7 +306,7 @@ const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: {
   turn(at(2.9), { ...ok(), began: at(2.8) });
   turn(at(3), null, true);
   const prs = S.readPrs(REPO.slug, root).prs;
-  t('DS-2072 AC1 a PR whose checks moved, or failed, and could not be read does not count current', [prs[1].fetched_at, prs[2].fetched_at], [iso(at(1.3)), iso(at(1.3))]);
+  t('DS-2072 AC1 a PR whose checks moved, or failed, and could not be read does not count current', [prs[1].fetched_at, prs[2].fetched_at], [iso(at(2)), iso(at(2))]);
   w.failKinds.delete('checks');
   turn(at(4), null, true);
   t('DS-2072 AC1 a passed check started again is read at the next cycle', S.readPrs(REPO.slug, root).prs[2].value.checks.contexts.map((c) => c.status), ['QUEUED']);
@@ -388,6 +388,103 @@ const withRuns = (p, state, ...nodes) => ({ ...p, commits: { nodes: [{ commit: {
   for (const n of [1, 9]) S.writeRequest(REPO.slug, n, { at: iso(sec(5)), why: 'old', aged: true }, root);
   M.serve({ repos: [REPO], root, now: sec(6), run: w.run, log, rand: () => 0.5, repoPoints: 1 });
   t('DS-2072 AC4 the budget spent holds an old copy\'s request for an open PR alone', [w.calls, S.readRequests(root).map((q) => q.number)], [[{ kind: 'whole', numbers: [9] }], [1]]);
+}
+
+// ---- DS-2111 AC8, AC9: every copy stays fresh in a repo of many PRs with failed checks --------------------
+// GitHub's counts of a head's check runs by state, beside its contexts.
+const counted = (p) => {
+  const c = p.commits.nodes[0].commit.statusCheckRollup.contexts, by = {};
+  for (const n of c.nodes) { const s = n.status === 'COMPLETED' ? n.conclusion : n.status; by[s] = (by[s] ?? 0) + 1; }
+  c.checkRunCountsByState = ['SUCCESS', 'FAILURE', 'QUEUED', 'IN_PROGRESS'].map((state) => ({ state, count: by[state] ?? 0 }));
+  c.statusContextCountsByState = [{ state: 'SUCCESS', count: 0 }];
+  return p;
+};
+{
+  const failed = [run2('shard 1', 'COMPLETED', 'FAILURE'), run2('lint', 'COMPLETED', 'FAILURE')];
+  const { root, w, turn } = setup('ds2111-counts', [counted(withRuns(node(1), 'FAILURE', ...failed)), counted(node(2, { head: 'shaB' }))]);
+  turn(at(0.5), ok(beat(at(0.5))));
+  turn(at(1), null, true);
+  w.calls.length = 0;
+  turn(at(1.9), { ...ok(), began: at(1.8) });
+  turn(at(2), null, true);
+  t('DS-2111 AC8 a PR with a failed check whose counts are unchanged has its checks read no more', w.calls, [{ kind: 'merge', numbers: [1, 2] }]);
+  t('DS-2111 AC8 and counts current', S.readPrs(REPO.slug, root).prs[1].fetched_at, iso(at(1.3)));
+  w.prs[0] = counted(withRuns(node(1), 'FAILURE', run2('shard 1', 'QUEUED', null), failed[1]));
+  w.calls.length = 0;
+  turn(at(3), null, true);
+  t('DS-2111 AC8 one of them run again, the rollup state unmoved, moves the counts, so its checks are read',
+    [w.calls, S.readPrs(REPO.slug, root).prs[1].value.checks.contexts.map((c) => c.status)], [[{ kind: 'merge', numbers: [1, 2] }, { kind: 'checks', numbers: [1] }], ['QUEUED', 'COMPLETED']]);
+}
+{
+  // Between cycles, a queue read that answers marks the copies current again, never past the last recheck,
+  // and never one it left.
+  const { root, w, ev, turn } = setup('ds2111-remark', [node(1), node(2, { head: 'shaB' })]);
+  const fetched = () => Object.values(S.readPrs(REPO.slug, root).prs).map((p) => p.fetched_at);
+  turn(at(0.5), ok(beat(at(0.5))));
+  turn(at(1), null, true);
+  turn(sec(110), { ...ok(), began: sec(90) });
+  w.prs[1] = { ...w.prs[1], mergeStateStatus: 'UNKNOWN' };
+  turn(at(2), null, true);
+  t('DS-2111 AC8 a cycle marks the copies current as of 30s before the last queue read began', fetched(), [iso(sec(60)), iso(sec(60))]);
+  turn(sec(130), { ...ok(), began: sec(110) });
+  t('DS-2111 AC8 the next queue read moves that on, bar a PR the recheck left', fetched(), [iso(sec(80)), iso(sec(60))]);
+  turn(sec(170), { ...ok(), began: sec(165) });
+  t('DS-2111 AC8 and never past the recheck', fetched(), [iso(at(2)), iso(sec(60))]);
+  turn(sec(175), { ok: false, error: 'no answer' });
+  t('DS-2111 AC8 a failed queue read ends it until the next recheck', [ev.rechecked, fetched()], [null, [iso(at(2)), iso(sec(60))]]);
+}
+{
+  // The daemon for 75 minutes on a large repo: 169 open PRs, 161 with a failed check, 6 with one queued, most
+  // BLOCKED, and nothing changing. GitHub answers a query for the checks of more than 25 of them 504 after 10
+  // seconds; any other read takes a second, or three where it reads checks. The queue answers empty after 20
+  // seconds, or at once with the heartbeat it is sent every 5 minutes.
+  const root = join(T, 'ds2111-large');
+  const prs = Array.from({ length: 169 }, (_, i) => counted(withRuns({ ...node(i + 1), mergeStateStatus: i < 115 ? 'BLOCKED' : i < 153 ? 'DIRTY' : 'CLEAN' }, i < 161 ? 'FAILURE' : 'SUCCESS',
+    run2('a', 'COMPLETED', 'SUCCESS'), run2('b', 'COMPLETED', i < 161 ? 'FAILURE' : 'SUCCESS'), ...(i < 6 ? [run2('c', 'QUEUED', null)] : []))));
+  const SLOW = 25, START = T0;
+  let now = START, oldest = 0, spent = [], refused = 0;
+  const sample = () => {
+    if (now < START + 10 * 60000) return;
+    for (const p of Object.values(S.readPrs(REPO.slug, root)?.prs ?? {})) oldest = Math.max(oldest, now - Date.parse(p.fetched_at));
+  };
+  const answer = (body, cost) => {
+    spent.push([now, cost]);
+    return { status: 0, stdout: `HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 5400\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: graphql\r\n\r\n${JSON.stringify({ data: { rateLimit: { cost }, ...body } })}`, stderr: '' };
+  };
+  const run = (args) => {
+    const query = args.find((a) => a.startsWith('query='))?.slice(6);
+    if (!query) { now += 1000; return { status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: "v1"\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: core\r\n\r\n169`, stderr: '' }; }
+    const named = [...query.matchAll(/pr(\d+): pullRequest/g)].map((m) => Number(m[1]));
+    const size = named.length || Number(/pullRequests\([^)]*first: (\d+)/.exec(query)[1]);
+    const heavy = query.includes('totalCount'), connections = query.includes('reviewThreads') ? 5 : query.includes('contexts(') ? 2 : 1;
+    now += heavy && size > SLOW ? 10000 : heavy ? 3000 : 1000;
+    sample();
+    if (heavy && size > SLOW) { refused++; return { status: 1, stdout: 'HTTP/2.0 504 Gateway Timeout\r\n\r\n<html>', stderr: 'HTTP 504' }; }
+    const cost = Math.max(1, Math.ceil((connections * size) / 100));
+    if (named.length) return answer({ repository: Object.fromEntries(named.map((n) => [`pr${n}`, prs[n - 1]])) }, cost);
+    const from = Number(args.find((a) => a.startsWith('after='))?.slice(7) ?? 0), more = from + size < prs.length;
+    return answer({ repository: { pullRequests: { pageInfo: { hasNextPage: more, endCursor: more ? `c${from + size}` : null }, nodes: prs.slice(from, from + size) } } }, cost);
+  };
+  let ends = null, reply = null, nextBeat = START;
+  const queue = () => new Promise((resolve) => { ends = Math.min(now + 20000, Math.max(now, nextBeat)); reply = resolve; });
+  const sleep = async (ms, _since, also) => {
+    const wake = now + ms;
+    if (ends != null && ends <= wake) {
+      now = Math.max(now, ends); ends = null;
+      const due = now >= nextBeat;
+      if (due) nextBeat += 5 * 60000;
+      reply(due ? ok(beat(now)) : ok());
+      await also;
+    } else now = wake;
+    sample();
+  };
+  await M.daemon({ root, log: () => {}, run, rand: () => 0.5, clock: () => now, sleep, on: () => true, reserve: () => 0, repoPoints: () => null, assignee: () => null,
+    relay: () => V.relayOf('https://sqs.eu-west-2.amazonaws.com/123456789012/q'), queue, defaultBranch: () => 'main', repos: () => [REPO], commit: () => (now < START + 75 * 60000 ? 'c1' : 'c2') });
+  t('DS-2111 AC8 after ten minutes on relay events, no copy is ever over 120 seconds old', [oldest > 0, oldest <= 120000], [true, true]);
+  const hour = spent.filter(([ms]) => ms >= START + 10 * 60000 && ms < START + 70 * 60000).reduce((s, [, c]) => s + c, 0);
+  t('DS-2111 AC9 an hour of those reads stays inside the repo\'s hourly budget', [hour > 0, hour <= Math.floor(5400 * M.REPO_POINTS_SHARE)], [true, true]);
+  t('DS-2111 AC8 a query GitHub times out is asked again smaller, not every cycle', [refused > 0, refused < 20], [true, true]);
+  console.log(`     (the oldest copy was ${Math.round(oldest / 1000)}s, the hour cost ${hour} points, ${refused} queries timed out)`);
 }
 
 // ---- AC6: the queue back after a gap reconciles every repo before its hints are handled ---------------------

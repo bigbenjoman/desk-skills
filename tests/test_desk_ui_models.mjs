@@ -303,6 +303,7 @@ t('DS-1888 AC3 an answer says which owner it was asked for', [(await read('/api/
 t('DS-1888 AC3 and nothing of it, nor any login or account, is in an answer', ['EMP-', 'employer', 'secret', 'a@x.io', 'login'].filter((s) => JSON.stringify([perf, few]).includes(s)), []);
 const pol = await read('/api/policy');
 t('the policy is the shadow router\'s, with lapsed evidence said', [pol.state, pol.mode, pol.items.map((c) => [c.id, c.evidence.expired]), pol.threshold, pol.prohibited], ['current', 'shadow', [['claude/claude-opus-5-5@claude-code:high', true]], 0.6, ['fable']]);
+t('DS-2083 AC9 with no live trial of it, it says there is none', pol.trial, null);
 t('and says when its file was written, not when it was read', pol.asOf, statSync(join(USAGE, 'model-router.json')).mtime.toISOString());
 
 // ---- DS-1890: the sources, before any feed was read. The refreshes that go wrong are at the end.
@@ -338,7 +339,7 @@ t('AC3 a second later it is answered again, with the policy as it was', [(await 
 // ---- nothing else reached a reader, a file or a model
 const every = (await Promise.all([...EVERY, '/api/models?order=cost', '/api/models?view=local'].map(async (p) => (await get(p)).text))).join('');
 t('no answer holds another owner\'s facts, a session, an approval, a dollar figure of the ledger or a path here', ['secret', '7391', HOME, T, 'a@x.io'].filter((s) => every.includes(s)), []);
-t('no read wrote a file or started a model', [files().length === before.length && JSON.stringify(files()) === JSON.stringify(before), existsSync(CALLS)], [true, false]);
+t('no read wrote a file or started a model', [files().length === before.length && JSON.stringify(files()) === JSON.stringify(before), existsSync(CALLS) && readFileSync(CALLS, 'utf8')], [true, false]);
 
 // ---- DS-1887: models side by side, each at one effort
 const at = (m, effort) => `${id(m)}:${effort}`;
