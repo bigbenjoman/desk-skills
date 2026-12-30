@@ -14,7 +14,8 @@
 //                                          repo it is on for and has recorded nothing of for a day while workers started,
 //                                          with the last error (model-router-observer-run.mjs silentRepos)
 //   GET /api/performance?month=&activity=&host=&repo=&size=&harness=&effort=   what the owner's attempts came to, a route an item
-//   GET /api/policy                        the shadow router's candidates, in its order, and its rules
+//   GET /api/policy                        the shadow router's candidates, in its order, its rules, and how far a live
+//                                          trial of it has got (model-router-pilot.mjs trialProgress), null with none
 //   GET /api/sources                       where all of it comes from: each source's last good reading and what is wrong with it
 //
 // Each answers { v, rev, asOf, stale, state, items, next, total }, with more beside them where a read
@@ -615,11 +616,14 @@ async function performance(s, cw, params, now) {
 }
 
 async function policy(now) {
-  const [{ loadPolicy }, { settingsPath }] = await Promise.all([import('./model-router.mjs'), import('./model-router-classify.mjs')]);
+  const [{ loadPolicy }, { settingsPath }, { trialProgress }] = await Promise.all([import('./model-router.mjs'), import('./model-router-classify.mjs'), import('./model-router-pilot.mjs')]);
+  // A trial that cannot be read costs the screen its one line, never the policy.
+  let trial = null;
+  try { trial = trialProgress({ now: () => now }); } catch (e) { console.error(`desk-ui: router trial: ${e.message}`); }
   const { policy: p, digest, invalid } = loadPolicy(usageDir());
   const items = (p?.candidates ?? []).map((c) => ({ id: c.route, provider: c.provider, model: c.model, harness: c.harness, effort: c.effort, tools: c.tools, data_handling: c.data_handling,
     evidence: c.evidence ? { verified_at: c.evidence.verified_at, expires_at: c.evidence.expires_at, expired: Date.parse(c.evidence.expires_at) <= now } : null }));
-  return { items, more: { mode: 'shadow', requirements: p?.requirements ?? null, rules: p?.rules ?? [], threshold: p?.threshold ?? null, prohibited: ['fable'] },
+  return { items, more: { mode: 'shadow', requirements: p?.requirements ?? null, rules: p?.rules ?? [], threshold: p?.threshold ?? null, prohibited: ['fable'], trial },
     from: { rev: digest ?? null, asOf: statSync(settingsPath(usageDir()), { throwIfNoEntry: false })?.mtime.toISOString() ?? null, state: p ? 'current' : invalid === 'policy_absent' ? 'absent' : 'unreadable', stale: !p } };
 }
 
