@@ -15,7 +15,8 @@
 //             starts with (`== <time>`, `[<time>]`), else that of the nearest such line above it (a
 //             supervisor report's header), else the file's mtime
 //   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion`, on `branch`
-//             and from `event` where each is given, however many newer runs ended otherwise
+//             and from `event` where each is given, however many newer runs ended otherwise. With a
+//             `conclusion`, none inside the window is read again without GitHub's filter before it counts
 //   live      what holds right now, read by the context's `live[check]()`: { gaps: [{ name, why, since }] },
 //             each a place the promise is not kept, `since` when it stopped being kept (ms, or null when
 //             unknown). No gap is ok; a gap older than the window, or of unknown age, is broken, its row
@@ -871,7 +872,9 @@ export function ghJson(args, spawn = spawnSync) {
 
 // When the flow's evidence last appeared, as { at } (ms, or null for never), or { error } when it
 // could not be read at all (GitHub unreachable): a read that failed is not a flow that stopped.
-function evidenceTime(f, ctx) {
+// `reads` says what each of a workflow's two reads found, where the first found no run inside the window.
+const RECENT_RUNS = 100;
+function evidenceTime(f, ctx, now) {
   const ev = f.evidence, gh = ctx.gh ?? ghJson;
   const repo = (r) => (r == null || r === '<gh-repo>' ? ctx.ghRepo : r === '<home-repo>' ? ctx.homeRepo : r);
   if (ev.kind === 'workflow' && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
@@ -889,11 +892,20 @@ function evidenceTime(f, ctx) {
     }
     case 'workflow': {
       // GitHub filters by conclusion, so a stretch of failed, cancelled or queued runs cannot hide an older one that passed.
-      const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : []), ...(ev.conclusion ? ['--status', ev.conclusion] : [])];
-      const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', '1', '--json', 'createdAt,conclusion']);
+      const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : [])];
+      const list = (status, limit) => gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, ...status, '--limit', String(limit), '--json', 'createdAt,conclusion']);
+      const newestOf = (runs) => newest(runs.filter((r) => !ev.conclusion || r.conclusion === ev.conclusion).map((r) => Date.parse(r.createdAt)));
+      const found = (at, reads) => ({ at, ...(reads ? { reads } : {}), ...(at == null ? { searched: evidenceWords({ evidence: { ...ev, repo: repo(ev.repo) } }) } : {}) });
+      const runs = list(ev.conclusion ? ['--status', ev.conclusion] : [], 1);
       if (!Array.isArray(runs)) return { error: `GitHub did not answer for ${ev.workflow} in ${repo(ev.repo)}` };
-      const run = runs.find((r) => !ev.conclusion || r.conclusion === ev.conclusion);
-      return run ? { at: Date.parse(run.createdAt) } : { at: null, searched: evidenceWords({ evidence: { ...ev, repo: repo(ev.repo) } }) };
+      const at = newestOf(runs);
+      if (!ev.conclusion || (at != null && now - at <= parseSpan(f.window))) return found(at);
+      // The filtered read can be out of date, so a flow is stopped only where the newest runs, read unfiltered, agree.
+      const recent = list([], RECENT_RUNS);
+      if (!Array.isArray(recent)) return { error: `GitHub did not answer the unfiltered read of ${ev.workflow} in ${repo(ev.repo)} that checks its --status ${ev.conclusion} read` };
+      const again = newestOf(recent);
+      const said = (ms) => (ms == null ? 'none' : new Date(ms).toISOString());
+      return found(newest([at, again]), `newest ${ev.conclusion} run by the --status ${ev.conclusion} read: ${said(at)}; by the read of the newest ${RECENT_RUNS} runs without it: ${said(again)}`);
     }
     default: return { error: `unknown evidence kind ${ev.kind}` };
   }
@@ -966,14 +978,14 @@ function rowsOf(flows, ctx, now) {
     if (bad.length) return { ...base, state: 'unread', why: `malformed row: ${bad.join('; ')}` };
     const not = notOwed(f, ctx);
     if (not && !not.passing) return { ...base, state: 'n/a', why: not.why };
-    const e = evidenceTime(f, ctx);
-    const seen = e.at == null ? {} : { last: new Date(e.at).toISOString(), age: Math.max(0, now - e.at) };
+    const e = evidenceTime(f, ctx, now);
+    const seen = { ...(e.at == null ? {} : { last: new Date(e.at).toISOString(), age: Math.max(0, now - e.at) }), ...(e.reads ? { reads: e.reads } : {}) };
     if (not) return { ...base, ...seen, state: 'n/a', why: not.why, passing: true };
     if (e.error) return { ...base, state: 'unread', why: e.error };
     if (f.evidence.kind === 'live') return liveRow(f, base, e.gaps, now);
     if (f.trigger) {
       // Owed only once called for, and then only evidence from that call on counts.
-      let called = evidenceTime({ evidence: f.trigger }, ctx).at;
+      let called = evidenceTime({ evidence: f.trigger }, ctx, now).at;
       if (called == null) return { ...base, state: 'n/a', why: `nothing has called for it here: no ${evidenceWords({ evidence: f.trigger })}` };
       if (e.at != null && e.at >= called) return { ...base, ...seen, state: 'ok', why: null };
       if (f.trigger.repeats) {
@@ -1055,7 +1067,7 @@ function rowsOf(flows, ctx, now) {
       const owedBy = shotCalls?.length ? `: ${shotCalls.map((c) => `${c.key}'s ${c.pr != null ? `for PR #${c.pr}` : 'with no PR'} (${c.why})`).join('; ')}` : '';
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}${owedBy}`, calls };
     }
-    if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
+    if (e.at == null) return { ...base, ...seen, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
     const late = seen.age > parseSpan(f.window);
     return { ...base, ...seen, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(seen.age)} ago, window ${f.window}` : null, ...(late ? { due: owedWords(f) } : {}) };
   });
@@ -1118,7 +1130,7 @@ export function reportLines(rows) {
     const last = r.last ? `${r.last.slice(0, 16).replace('T', ' ')}Z (${spanWords(r.age)} ago)` : r.state === 'n/a' || r.state === 'unread' ? '-' : 'never'; // cut-ok: a date
     const cover = broken(r) && r.ticket ? ` (open: ${r.ticket})` : broken(r) && r.ticket_done ? ` (${r.ticket_done} is done)` : '';
     const why = r.state === 'n/a' && r.held && r.why?.startsWith(r.held) ? `held on purpose (named once below)${r.why.slice(r.held.length)}` : r.why;
-    out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${why ? `: ${why}` : ''}`);
+    out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${why ? `: ${why}` : ''}${r.reads ? ` (${r.reads})` : ''}`);
   }
   const n = (s) => rows.filter((r) => (s === 'broken' ? broken(r) : r.state === s)).length;
   out.push(`${n('ok')} working, ${n('broken')} broken (${rows.filter((r) => broken(r) && r.ticket).length} with an open ticket), ${n('n/a')} not owed here, ${n('unread')} unread`);
@@ -1133,6 +1145,7 @@ function raisedWords(r) {
   const x = r.raised_in;
   const where = x?.home === true ? 'desk\'s home repo' : x?.home === false ? 'another repo than desk\'s home repo' : 'a repo not known to be desk\'s home repo or another';
   if (x) out.push(`raised in ${where}${x.repo ? `, ${x.repo}` : ''}${x.state ? `, whose <state> is ${x.state}` : ''}`);
+  if (r.reads) out.push(r.reads);
   if (r.calls?.length) out.push(`calls left unanswered: ${r.calls.map((c) => `${c.key ? `${c.key} ` : ''}${c.pr != null ? `PR #${c.pr} at ${c.at}${c.unread ? ' (GitHub did not answer for it)' : ''}` : c.at}${c.why ? ` (${c.why})` : ''}`).join(', ')}`);
   return out;
 }
