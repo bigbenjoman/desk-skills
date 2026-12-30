@@ -2107,7 +2107,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // call, as this pass declares most later, and those of their functions other modules call by the context.
 // `cleanNow` the fix tries step sets, and `archiving` its merge stages step.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  PR_TICK, HOST_FULL_FILE, POSTS_MARKED_SINCE, SOFT, judgeDispute, jobAnnotations, rebuildSweep, execFileSync,
+  PR_TICK, HOST_FULL_FILE, POSTS_MARKED_SINCE, SOFT, judgeDispute, jobAnnotations, rebuildSweep, execFileSync, declaredValue: E.declaredValue,
   cleanNow: null,
   get archiving() { return archiving; },
   set archiving(v) { archiving = v; },

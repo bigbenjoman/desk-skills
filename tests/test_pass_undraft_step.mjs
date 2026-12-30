@@ -52,7 +52,7 @@ const fakeCtx = ({ drafts = [], undrafted = [], sh = () => null, views = {}, per
     drafts, undrafted, out, report, q, queue: () => ({ tickets: {}, ...queue }), qNow: { tickets: {}, spine: null },
     OUT_HANDLERS: { out: (a) => out.push(a.line), set: (a) => q('set', a.key, ...a.fields), report: reportAction(report), wait: (a) => report.say(a.cause, a.line) },
     E: {
-      permission: perm, permissionOrUnset: perm, classPerm: perm, classKey: (k) => k, permissionKey: (k) => k, standingAnswer: () => 'yes', configValue: () => null, configValues: () => [],
+      permission: perm, permissionOrUnset: perm, classPerm: perm, classKey: (k) => k, permissionKey: (k) => k, standingAnswer: () => 'yes', configValue: (id) => ({ 'local-review': '/desk-review', 'clean-verdict': 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0' }[id] ?? null), configValues: () => [],
       repoStateOf: () => state, configuredRepos: () => [], adoptedTicketless: () => false, repoSlug: () => 'o__r',
     },
     health: { reviewer: null }, gateLists: () => ({ required: ['tests', 'Deploy preview'], advisory: [] }), gateHandle: () => [], conflictHandle: 'ben', uploadPerm: 'no', acceptAgent: true,
@@ -61,7 +61,7 @@ const fakeCtx = ({ drafts = [], undrafted = [], sh = () => null, views = {}, per
     shOut: (cmd, args) => { log.sh.push([cmd, ...args]); return sh(cmd, args) ?? { ok: true, out: '' }; },
     jobAnnotations: () => [],
     facts: { draft: (n) => views[n] ?? null, liveReviews: (n) => views[n] ?? null, wrote: () => {}, confirm: () => null },
-    baseReader: { forHead: () => ({}), baseAtOf: () => null, callers: {} },
+    baseReader: { forHead: () => ({ atMergeBase: () => null, mergeBase: () => null, latestOnBase: () => null }),baseAtOf: () => null, callers: {} },
     driverReruns: () => ({ reruns: () => 0, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }),
     untriggeredOf: () => ({}), triggersOf: () => ({ behind: null, reopen: {} }), workflowsAt: () => [], waivedAt: () => false, viewRun: () => null, settledOf: () => [], prFiles: () => [],
     readyPr: (a) => { log.ready.push(a.pr); return { ok: true, out: '' }; }, judgeDispute: () => null, recordVerdict: () => {}, enrollShadow: () => {}, prBody: () => ({ body: '' }),
@@ -98,7 +98,7 @@ const view = (conclusion) => ({
 // The outage's hold: dropped from disk once no check is held, and not kept on a dry run.
 {
   const { ctx, log } = fakeCtx({ queue: { platform_outage: { check: '"Deploy preview"', since: AT } } });
-  writeFileSync(OUTAGE_FILE(ctx), j({ 'Deploy preview': { text: LINE, since: AT, seen: [], reruns: [] } }));
+  writeFileSync(OUTAGE_FILE(ctx), j({ 'Deploy preview': { line: LINE.toLowerCase(), text: LINE, prs: [701, 702], since: AT, reruns: [] } }));
   readOutage(ctx);
   t('an outage no open PR is red on is dropped: no file, no record, nothing held', j([existsSync(OUTAGE_FILE(ctx)), log.q, ctx.outageHeld]), j([false, [['set-batch', 'platform_outage=null']], null]));
   const dry = fakeCtx({ dry: true, drafts: [outageDraft('A', 701), outageDraft('B', 702)] });
@@ -123,6 +123,9 @@ const view = (conclusion) => ({
   const { ctx, log } = fakeCtx({ drafts: [{ t: tk, s: status(704, []) }] });
   releaseBaseRed(ctx);
   t('a base red hold nothing has passed for is left as it is', j([log.q, tk.base_red.checks]), j([[], ['tests']]));
+  ctx.baseReader = { forHead: () => ({ atMergeBase: () => 'fail', mergeBase: () => null, latestOnBase: () => 'pass' }) };
+  releaseBaseRed(ctx);
+  t('one whose check passes on the base now is released, in the queue and for the steps after', j([log.q.length, JSON.parse(fieldOf(log, 'D', 'base_red')).cleared, tk.base_red.cleared]), j([1, ['tests'], ['tests']]));
 }
 
 // A person's own undraft releases their hold.
@@ -158,8 +161,8 @@ const view = (conclusion) => ({
   t('a head reads it, refreshed where §3 allows', j([baseReads(ctx, HEAD).refreshBase, baseReads(ctx, HEAD).formatBase]), j([true, false]));
   t('no reviewer fault holds no PR', !!gatedByReviewer(ctx, status(701, [])), false);
   t('a row that does not parse is named', j(fixRowErrors({ ...ctx, preMergeRow: { checks: [], errors: ['x'] } })), j(['§4 Pre-merge steps does not parse: x (want `<check>: <what fixes it>`)']));
-  takenRerun(ctx, 'reran run 5');
-  t('a log that takes no rerun undoes nothing', true, true);
+  const unread = { ...ctx, E: { standingAnswer: () => { throw new Error('no config'); } } };
+  t('a rerun whose log cannot be written stands', (() => { try { takenRerun(unread, 'reran run 5'); return 'stands'; } catch { return 'threw'; } })(), 'stands');
 }
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
