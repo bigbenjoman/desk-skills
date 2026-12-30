@@ -1463,7 +1463,7 @@ t('DS-1521 AC2 fix on a merge note, which names its first thread only, sends eve
   const why = `review not clean after 2 fix tries (2 review): 1 P1 — P1: ${P1}`, threadsWhy = 'review feedback still open after 2 fix tries: 1 unresolved thread — src/a.ts:1 "P1 one"';
   const clean = verdict('me', {}, [], 1);
   // key: [PR, the check red on it, its stuck reason, its reviews on GitHub (null: they cannot be read)]
-  const on = { 'GQ7-1': [341, 'gate-v', why, [mixed('me')]], 'GQ7-2': [342, 'gate-a', why, [mixed(BOT), clean]], 'GQ7-3': [343, 'gate-e', why, [mixed(BOT), clean]],
+  const on = { 'GQ7-1': [341, 'gate-v', why, [mixed('me')]], 'GQ7-2': [342, 'gate-a', why, [clean, mixed(BOT)]], 'GQ7-3': [343, 'gate-e', why, [clean, mixed(BOT)]],
     'GQ7-4': [344, 'gate-v', threadsWhy, [mixed('me')]], 'GQ7-5': [345, 'gate-v', why, null], 'GQ7-6': [346, null, why, [mixed('me')]], 'GQ7-7': [347, 'gate-v', threadsWhy, null] };
   const GATES = ['gate-v', 'gate-a', 'gate-e'];
   put('gq7', { handle: 'me', port: 4212, beat: 1, supervised: true, tickets: Object.fromEntries(Object.entries(on).map(([k, [pr, red, stuck]]) => [k, { ...greenPr(pr, { fix_tries: spentTries, stuck: { pr, head: AT, at: minsAgo(30), why: stuck } }),
