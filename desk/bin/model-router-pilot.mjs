@@ -17,6 +17,7 @@
 //      "limits": {"attempt_usd": <n>, "total_usd": <n>, "retries": <int>},
 //      "thresholds": {"min_pairs": <int>, "quality_min_diff": <-1..1>, "throughput_min_ratio": <n>, "cost_max_ratio": <n>,
 //                     "abort": {"failed_attempts": <int>, "unknown_costs": <int>}}}
+//     A plan with a Codex route on either side is refused until a trial with Claude on both has a finished report (below).
 //     The differences and ratios are the pilot's over its matched controls'. This gate enforces only `abort`,
 //     as counts that stop new starts once reached; `report` judges the rest (model-router-report.mjs pilotCohort).
 //   approval.json  the person's, signed after the plan was frozen:
@@ -38,6 +39,8 @@
 //   outcomes.jsonl how a ticket or control went as a person records it, which stands in place of its `end` line; its
 //                  shape is in model-router-report.mjs. Desk never writes it. What a ticket cost is in neither: that is
 //                  read from its worker logs, every run, from its trial start on where the ledger has one.
+//   reports/<plan digest>.json  the report of each finished trial of review repairs, whatever its verdict, which the pass
+//                  keeps (saveReport) so it outlives its plan (router-codex.mjs). One plan is in the folder at a time.
 //
 // Costs are in dollars at API prices, a plan's allowance included, so the ceiling holds where nothing is
 // charged. A route paid per use never qualifies, and neither does one whose allowance was not read. An OpenCode
@@ -54,14 +57,15 @@
 // work of every attempt is `held`: nothing here verifies or accepts it, and a live one's goes to the same reviews,
 // checks and merge gate as any other.
 import { createPublicKey, verify } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readQueue } from './batch-state.mjs';
 import { UNAPPROVED_MODEL } from './claude-policy.mjs';
 import { providersPath } from './bench-endpoint.mjs';
 import { resultsPath } from './bench-report.mjs';
+import { CODEX_EFFORT } from './codex-worker.mjs';
 import { stable } from './desk-ci.mjs';
-import { SAFE_ID, queueFile, repoSlug, repoStateOf, stateDir } from './desk-env.mjs';
+import { EFFORTS, SAFE_ID, queueFile, repoSlug, repoStateOf, stateDir } from './desk-env.mjs';
 import { isEndpointKind } from './endpoint-subscriptions.mjs';
 import { runningVersion } from './installed.mjs';
 import { isMain } from './is-main.mjs';
@@ -75,24 +79,30 @@ import { pilotCohort, pilotUnread, planDigest, readResults, renderPilot } from '
 import { planPath } from './model-router-trial.mjs';
 import { ACTIVITIES, isoTime, leverOf, loadPolicy, parseRoute, takeSnapshot } from './model-router.mjs';
 import { FX } from './models-common.mjs';
-import { readMisses } from './review-misses.mjs';
-import { usageDir } from './usage-pace.mjs';
-import { batchTickets, codexUsage, preflightUsage, runDollars, runStart, spawnStarts, taskCost, workerLogs } from './worker-cost.mjs';
+import { missesFile, readMisses } from './review-misses.mjs';
+import { claudeReported, onCodex, pilotDir, readReport, writeReport } from './router-codex.mjs';
+import { batchTickets, codexSession, codexUsage, preflightUsage, runDollars, runStart, spawnStarts, taskCost, workerLogs } from './worker-cost.mjs';
 
 const VERSION = 1;
 const ARM = 'pilot';
 export const LIVE_ADAPTER = 'desk-worker';
 export const LIVE_ACTIVITY = 'repairs';
-export const pilotDir = () => join(usageDir(), 'model-router-pilot');
+export { pilotDir };
 const COMMIT = /^[0-9a-f]{40}$/;
 const positive = (n) => Number.isFinite(n) && n > 0;
 const count = (n, least) => Number.isInteger(n) && n >= least;
 
-const cliOf = (route) => (route.provider === 'codex' ? 'codex' : 'claude');
+export const cliOf = (route) => (route.provider === 'codex' ? 'codex' : 'claude');
 // Whether a route names one release of a model the worker policy fixes, which no Fable is.
-function pinned(id) {
+export function pinned(id) {
   const r = parseRoute(id);
   return !!r && namesRelease(cliOf(r), leverOf(r));
+}
+// Why the pass cannot launch parsed route `r` itself, or null. A Codex worker runs at one effort.
+export function launchFault(r) {
+  if (cliOf(r) === 'codex') return r.harness === 'codex' && r.effort === CODEX_EFFORT ? null : `desk starts Codex in its own harness at ${CODEX_EFFORT} effort alone`;
+  if (r.provider !== 'claude' || r.harness !== 'claude-code') return 'desk starts a live attempt on Claude or Codex alone';
+  return r.effort === 'default' || EFFORTS.includes(r.effort) ? null : `${r.effort} is no effort a worker can be started at`;
 }
 
 // ---- the plan and its approval --------------------------------------------------------------------
@@ -153,6 +163,10 @@ function approvalProblem(a, plan, { out, repo, revision, now }) {
   return null;
 }
 
+// Why `plan` may not try a Codex route yet, or null: Claude is tried against Claude first.
+const codexTooSoon = (plan, out) => ([plan.route, plan.control_route].some(onCodex) && !claudeReported(out)
+  ? refusal('claude_report_missing', `the plan tries a Codex route (${[plan.route, plan.control_route].find(onCodex)}), and no finished report of a trial with Claude on both sides is kept in ${join(out, 'reports')}`) : null);
+
 // The digest of what a person signed, the same however the file is laid out and whether or not it is revoked.
 const consentOf = (a) => (plain(a) ? planDigest({ ...a, signature: null, revoked_at: null }) : null);
 
@@ -167,7 +181,7 @@ function gate(c) {
   if (ap.refusal) return { ...none, refusal: ap.refusal };
   const { plan, why } = planIn(c.out);
   if (why) return { ...none, refusal: refusal('plan_invalid', why) };
-  return { plan, approval: ap.approval, digest: ap.digest, ...signed, refusal: approvalProblem(ap.approval, plan, c) };
+  return { plan, approval: ap.approval, digest: ap.digest, ...signed, refusal: approvalProblem(ap.approval, plan, c) ?? codexTooSoon(plan, c.out) };
 }
 
 // ---- this computer, unless a caller says otherwise -------------------------------------------------
@@ -312,8 +326,9 @@ export function controlStart({ ticket, activity }, opts = {}) {
 
 // ---- what the pilot owns ---------------------------------------------------------------------------
 // Reads every attempt the pilot owns against the plan, the approval and `launcher.observe(attempt_id)`:
-// { live: <bool> | null, launched: <the model its session named> | null, ok, usd } or null where it cannot be seen. One
-// that ended is settled at its cost, and `launcher.stop(attempt_id)` is called on one proven on another model. With
+// { live: <bool> | null, launched: <the model its session named> | null, silent, ok, usd } or null where it cannot be seen. One
+// that ended is settled at its cost, and `launcher.stop(attempt_id)` is called on one proven on another model, or that is
+// `silent`: its start check's wait is over and it has named none. With
 // `ran` false its session never started, so it cost `usd` (null where not known; nothing where not given), and says
 // nothing of the model; with `cut` something other than its own work ended it (a usage limit, a restart), which is no failure of the route.
 //   -> { starts: 'open' | 'stopped', stops: [{ type, why }],
@@ -408,8 +423,10 @@ function openAttempt(c, id, r, { stop, write }) {
   const route = parseRoute(r.route);
   const identity = launchIdentity(cliOf(route), leverOf(route), o?.launched);
   if (identity === 'mismatch') stop(refusal('identity_mismatch', `${id} was approved for ${r.route} and ran ${o.launched}`));
+  const silent = identity === 'unproven' && o?.live === true && o.silent === true;
+  if (silent) stop(refusal('identity_unproven', `${id} named no model by the end of its start check's wait`));
   if (o?.live !== false) {
-    if (identity !== 'mismatch') return { action: o?.live ? 'run' : 'reconcile', identity };
+    if (identity !== 'mismatch' && !silent) return { action: o?.live ? 'run' : 'reconcile', identity };
     try { c.launcher.stop(id); } catch { return { action: 'reconcile', identity }; }
     return { action: 'stop', identity };
   }
@@ -422,22 +439,28 @@ function openAttempt(c, id, r, { stop, write }) {
 }
 
 // ---- a live attempt's session ------------------------------------------------------------------------
+// The ends of a Codex run that wait for its subscription (codex-worker.mjs outcome).
+const CODEX_WAITS = ['limit', 'held', 'signed-out'];
 // What a session's starts were, as one value: theirs where they agree, else each in turn, which is no route's, and null
 // where none was given.
 const eachOf = (values) => [...new Set(values.filter((v) => v != null))].join(' then ') || null;
 // What session `session` of ticket `key` left in its worker log: whether it ran at all (one ended for naming a model of
 // another family did, though its log holds no more than that line), the model it named and the effort it was started at
-// (`default` where none was passed), over every resume of it, whether it said it was done, and its cost with its
-// preflight's, null where either is not known.  -> { ran, launched, effort, ok, usd } | null
+// (`default` where none was passed), over every resume of it, whether it said it was done or parked, and its cost with its
+// preflight's, null where either is not known. A Codex one names its model, or that it has named none by the end of its start
+// check's wait (`silent`), as its worker reads it from Codex's own log (codex-worker.mjs modelWatch). `end` is how a Codex
+// run ended, null for any other, and `cut` whether that was its subscription's doing: it waits for that.
+//   -> { ran, launched, effort, ok, parked, silent, end, cut, usd } | null
 export function sessionRun(state, key, session) {
   for (const f of workerLogs(state, key)) {
     let text;
     try { text = readLogFile(f); } catch { continue; }
     const run = runStart(text);
     if (run.session !== session) continue;
-    const p = preflightUsage(text), spent = runDollars(run, codexUsage(text));
-    return { ran: !!run.init || run.events.some((d) => d.type === 'assistant' || d.type === 'result') || text.includes(UNAPPROVED_MODEL),
-      launched: eachOf(run.events.filter((d) => d.type === 'system' && d.subtype === 'init').map(initModel)), effort: eachOf(spawnStarts(text).map((s) => s.effort)), ok: lastEnding(text)?.[0] === 'AUTOPILOT_DONE', usd: Number.isFinite(spent) && !p.unknown ? spent + p.cost : null };
+    const p = preflightUsage(text), spent = runDollars(run, codexUsage(text)), { models, silent, started, end } = codexSession(run.events);
+    return { ran: started ?? (!!run.init || models.length > 0 || silent || run.events.some((d) => d.type === 'assistant' || d.type === 'result') || text.includes(UNAPPROVED_MODEL)),
+      launched: eachOf([...run.events.filter((d) => d.type === 'system' && d.subtype === 'init').map(initModel), ...models]), effort: eachOf(spawnStarts(text).map((s) => s.effort)), ok: lastEnding(text)?.[0] === 'AUTOPILOT_DONE', parked: lastEnding(text)?.[0] === 'AUTOPILOT_PARK',
+      silent, end, cut: CODEX_WAITS.includes(end), usd: Number.isFinite(spent) && !p.unknown ? spent + p.cost : null };
   }
   return null;
 }
@@ -526,6 +549,29 @@ export function pilotReport(opts = {}) {
     stops: [...new Map(stops.map((r) => [`${r.type} ${r.why}`, r])).values()] });
 }
 
+// The tickets and controls of plan `digest` that have ended, by the ledger's `rows` and a person's lines.
+const endedOf = (c, rows, digest) => new Set(outcomesOf(c, rows, digest, () => null).records.filter((o) => o?.plan_digest === digest && o.ended_at).map((o) => o.ticket));
+// Whether `plan`'s trial is over: nothing it started is open, and every ticket and control of it has ended, or, where its
+// abort count ended it, every one it started.
+function trialOver(c, plan, rows) {
+  const aborted = rows.some((r) => r.kind === 'stop' && r.reason === 'abort_threshold' && r.plan_digest === plan.digest);
+  const keys = aborted ? [...liveStarts(rows, plan.digest).keys()] : plan.cases.flatMap((x) => [x.ticket, x.control]), ended = endedOf(c, rows, plan.digest);
+  return keys.length > 0 && keys.every((k) => ended.has(k)) && reserved(rows, plan.digest).every(([, a]) => a.settle);
+}
+// Keeps the report of the plan there now once its trial is over (router-codex.mjs writeReport), and again wherever what it is
+// worked out from has changed since: the ledger, a person's outcomes or the outside reviewer's findings.
+//   opts: pilotReport's  -> the report kept now, or null where none was
+export function saveReport(opts = {}) {
+  const c = context(opts), { plan } = planIn(c.out);
+  if (plan?.activity !== LIVE_ACTIVITY || plan.repo !== c.repo || !trialOver(c, plan, readLedger(c.out))) return null;
+  const seen = (file) => { try { const { size, mtimeMs } = statSync(file); return `${size}@${mtimeMs}`; } catch { return 'none'; } };
+  const stamp = [ledgerFile(c.out), outcomesPath(c.out), missesFile(repoStateOf(stateDir()))].map(seen).join(' ');
+  if (readReport(c.out, plan.digest)?.stamp === stamp) return null;
+  const report = pilotReport(opts);
+  writeReport(c.out, report, { stamp, now: c.now() });
+  return report;
+}
+
 // How far the live pilot has got, for the Routing screen, whichever repo is asked from, or null with no plan of review
 // repairs, or none of it approved or started. Only what its settled attempts cost is spent.
 //   -> { state: 'running' | 'stopped', finished: <pairs>, needed: <pairs>, spent_usd, limit_usd: <n> | null } | null
@@ -534,7 +580,7 @@ export function trialProgress(opts = {}) {
   if (plan?.activity !== LIVE_ACTIVITY) return null;
   const c = context({ ...opts, repo: plan.repo }), g = gate(c), rows = readLedger(c.out);
   if (g.refusal && !liveStarts(rows, plan.digest).size) return null;
-  const ended = new Set(outcomesOf(c, rows, plan.digest, () => null).records.filter((o) => o?.plan_digest === plan.digest && o.ended_at).map((o) => o.ticket));
+  const ended = endedOf(c, rows, plan.digest);
   return { state: g.refusal || stopsOf(rows, g).length ? 'stopped' : 'running', finished: plan.cases.filter((x) => ended.has(x.ticket) && ended.has(x.control)).length, needed: plan.thresholds.min_pairs,
     spent_usd: debitsOf(reserved(rows, plan.digest)).spent_usd, limit_usd: g.approval ? ceilingOf(g) : null };
 }

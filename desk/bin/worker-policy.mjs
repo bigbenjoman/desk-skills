@@ -9,6 +9,7 @@ import { VERCEL_TOKEN_PASS, isEndpointKind, servesModel, splitModel } from './en
 import { readFallbackState } from './fallback-state.mjs';
 import * as L from './logins.mjs';
 import { vendorKind, vendorWord } from './machine.mjs';
+import { codexGranted } from './router-codex.mjs';
 import { existsSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -26,8 +27,8 @@ export const claudeHold = () => HOLD;
 
 // Resolve the configured coding subscription. An alternate route may never be
 // supplied by an environment override, a retry, an exhausted quota or a probe:
-// movedRoute, for a Token Pass pin alone, recordedRoute, for a ticket already under way, and approvedRoute,
-// on the owner's approval, are the exceptions.
+// movedRoute, for a Token Pass pin alone, recordedRoute, for a ticket already under way, and approvedRoute and
+// routerRoute, on the owner's approval, are the exceptions.
 export function configuredRoute() {
   try {
     const subs = L.readSubscriptions(E.subscriptionsPath());
@@ -170,6 +171,17 @@ export function approvedRoute(route, ticket) {
   } catch { return null; }
 }
 
+// Where a repo that codes on Claude may start a Codex worker for the model router: its trial, or live routing
+// (router-codex.mjs codexGranted), for `ticket` where one is given. The router's files name only the model: the login is
+// read from the subscriptions, config §3 must allow it, and that login must code with that model.   -> { codex } | null
+export function routerRoute(route, ticket = null, modelFor = nativeModel) {
+  try {
+    if (!route?.login) return null;
+    const models = codexGranted(E.repoSlug(), ticket), to = models.length ? vendorRoute('codex') : null;
+    return to && models.includes(modelFor(to.codex.dir)) ? to : null;
+  } catch { return null; }
+}
+
 export function qualifiedRoute(route, home) {
   // Native Codex is the only adapter with a qualified local launch guard today.
   // A different configured method waits for its own qualification.
@@ -236,14 +248,14 @@ export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null
 // Why the worker `env` describes may not start, or null: it must be on the repo's configured route, or, for
 // a Token Pass pin, on the one its new work moved to (movedRoute), or, for a later session of `ticket` in any
 // repo, on the one that ticket started on (recordedRoute); or, for a Codex repo's ticket with an approved checkpoint,
-// on the login approved (approvedRoute). A preflight does not say which start it is for, so any will do;
+// on the login approved (approvedRoute); or, for a ticket the model router starts on Codex, on that login (routerRoute). A preflight does not say which start it is for, so any will do;
 // the start itself is checked again.
 export function workerHold(env, route = configuredRoute(), modelOf = nativeModel, ticket = null) {
   const hold = routeHold(env, route, modelOf);
   if (!hold) return null;
   const later = ['RESUME', 'START_STAGE', 'TASK'].some((k) => env['AUTOPILOT_' + k]);
   const starts = !later || (!env.AUTOPILOT_RESUME && !env.AUTOPILOT_START_STAGE && onBase(ticket));
-  const others = [...(starts ? [movedRoute] : []), ...(later || env.AUTOPILOT_PREFLIGHT ? [recordedRoute, approvedRoute] : [])];
+  const others = [...(starts ? [movedRoute] : []), ...(later || env.AUTOPILOT_PREFLIGHT ? [recordedRoute, approvedRoute] : []), ...(ticket && env.AUTOPILOT_CODEX_HOME ? [(r, t) => routerRoute(r, t, modelOf)] : [])];
   return others.some((of) => { const r = of(route, ticket); return r && !routeHold(env, r, modelOf); }) ? null : hold;
 }
 // What the start workerHold refused asked for and what it could have had, as the words after HOLD.
@@ -349,7 +361,7 @@ export function fixedExec(args, env, cwd, review = false, profile = null) {
   const codingWorker = env.DESK_AUTOPILOT_WORKER === '1' && !review;
   if (codingWorker) {
     const route = configuredRoute();
-    if (!qualifiedRoute(route, env.CODEX_HOME) && !qualifiedRoute(movedRoute(route), env.CODEX_HOME)) return no("a coding worker's call is not on the repo's coding subscription");
+    if (![() => route, () => movedRoute(route), () => routerRoute(route)].some((of) => qualifiedRoute(of(), env.CODEX_HOME))) return no("a coding worker's call is not on the repo's coding subscription");
   }
   const badFlag = (flag) => no(`it passes ${flag} in a form the policy does not allow`);
   let model;
