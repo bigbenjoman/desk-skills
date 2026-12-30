@@ -242,7 +242,8 @@ Each task's prompt is the ticket, then how the work is tested: the test commands
 line saying any other form is refused, and every text, pattern and field name the hidden tests compare
 that the ticket does not give. Those are read from the checks the PR added or changed, with no model, and
 from the constants, functions and tables of the same file that those checks use. The list can hold a name
-that is only the test's own. A PR whose checks cannot be read gets no list, and the build says so. A
+that is only the test's own. Whatever else a changed check holds, a sentence, a word or a field, is listed
+apart, as something either compared or only an input to a test. A PR whose checks cannot be read gets no list, and the build says so. A
 command for one directory goes through `with-lock.sh`, except on a Codex arm, which cannot reach that
 script and is told the plain command and the directory.
 

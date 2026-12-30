@@ -168,7 +168,7 @@ t('a text around a quoted command is read to its end', sh('check "n" \'[ "$out" 
 t('a printf handed to a program is its input, and is still in the prompt', read('tests/test_x.sh', 'check "n" \'[ "$(printf "an in put" | node "$B/x.mjs")" = "a read text" ]\'').held?.join(), 'an in put');
 const WANTED_FILE = 'printf \'%s\\n\' "import {" "  B as z," > "$T/fixed.mjs"\ncat > "$T/want.txt" <<\'EOF\'\nthe wanted lines\nEOF\n';
 t('AC4 a file a check compares: what the test wrote to it', sh('check "n" \'diff "$T/fixed.mjs" "$T/out.mjs" >/dev/null && last | cmp -s - "${T}/want.txt" && [ "$(cat "$T/want.txt")" = "$out" ]\'', '', WANTED_FILE),
-  JSON.stringify([['…\n', 'import {', '  B as z,', 'the wanted lines\n'].slice(1), [], []]));
+  JSON.stringify([['the wanted lines\n', 'import {', '  B as z,'], [], []]));
 t('AC4 and through a function of the file that is handed its name', sh('check "n" \'same want\'', '', `${WANTED_FILE}same(){ cmp -s "$T/$1.txt" "$T/$1.out"; }\n`), '[["the wanted lines\\n"],[],[]]');
 const unchanged = read('tests/test_x.sh', 'check "n" \'cmp -s "$T/in.md" "$T/out.md"\'', '', 'printf "an in put" > "$T/in.md"\nnode "$B/x.mjs" "$T/in.md" > "$T/out.md"\n');
 t('AC4 a file that is also an input is in the prompt as one', JSON.stringify([unchanged.texts, unchanged.held]), '[[],["an in put"]]');
@@ -178,19 +178,50 @@ t('AC4 what sed looks for in a substitution, whatever its delimiter, and a line 
 t('a sed script that cannot be read is kept whole, and its check named', JSON.stringify(((r) => [r.held, r.why])(read('tests/test_x.sh', 'check "n" \'sed -n "s/an unread text/p" o | grep -q "a read text"\''))), JSON.stringify([['s/an unread text/p'], MAY('tests/test_x.sh', 1)]));
 t('AC4 a text put in by sed, and one in a form not known, are in the prompt too', JSON.stringify([read('tests/test_x.sh', 'check "n" \'sed "s/x/a put in text/" o | grep -q "a read text"\'').held, read('tests/test_x.mjs', "t('n', [out.within('an unread text'), f()], [true, 'read']);").held]), '[["a put in text"],["an unread text"]]');
 
+t('AC4 a file a check reads with cat, head or $(<…), each its own', sh('check "n" \'[ "$(cat "$T/a")" = "$out" ] && [ "$(head -n 1 "$T/b")" = "$out" ] && [ "$(< "$T/c")" = "$out" ]\'', '', 'printf "the first text" > "$T/a"\nprintf "a second text" > "$T/b"\nprintf "a third text" > "$T/c"\n'),
+  '[["the first text","a second text","a third text"],[],[]]');
+
+// Every other word a check holds is in the prompt, so no form of check has to be known for it to get there.
+const wordsIn = (file) => (body, kept, ticket) => (read(file, body, ticket, kept).words ?? []).sort().join();
+const shWords = wordsIn('tests/test_x.sh'), jsWords = wordsIn('tests/test_x.mjs');
+t('AC4 a field or a word a shell check hands a function, whether or not this file defines it',
+  shWords('check "n" \'[ "$(field D-2 state)" = "running" ] && [ "$(oq K-1 park.claim.session | wc -l)" = 1 ] && ! allows WebSearch && denied_line worker-web-read unset && lc_ok A\'', 'lc_ok(){ [ "$(lc .lane)" = "$1" ]; }\n'),
+  '.lane,A,D-2,K-1,WebSearch,park.claim.session,state,unset,worker-web-read');
+t('AC4 one in quotes, one in a variable, one a loop gives, and what a function is handed inside another check',
+  shWords('for k in held waiting; do check "n" \'has "ready" && kept "$x" "$k"\'; done\nsays "m" "$(field D-2 state)" running', 'x=parked\nsays(){ check "$1" "[ \\"\\$2\\" = \\"\\$3\\" ]"; }\n'),
+  'D-2,held,parked,ready,running,state,waiting');
+t('AC4 the one a function falls back on', shWords('check "n" \'at D-2 >/dev/null\'', 'at(){ jq -r ".rows | get(\\"${2:-state}\\")" f; }\n'), 'D-2,f,state');
+t('AC4 a field in a quoted program that nothing marks as one', shWords('check "n" \'jq -e "{state, by: \\$k} | has_all" f.json\''), 'by,f.json,state');
+t('AC4 a text that is no sentence stands with those', read('tests/test_x.sh', 'check "n" \'has "$M/out" "* one"\'').held?.join(), '* one');
+t('a command, its options, a redirect, a check\'s name and a word the ticket gives are none', shWords('check "name" \'! grep -q "x y" o 2>/dev/null && FLAG=1 my_run --json state >out\'', 'my_run(){ :; }\n', 'its state'), '--json,o');
+t('AC4 the fields a JavaScript check takes out of a record by a pattern, or hands a helper',
+  jsWords("import { near } from './helpers.mjs';\nconst { state, task: { by: who } } = run(x);\nfor (const { lane } of r.rows) t('n', [state, who, lane], [1, 2, 3]);\nt('m', near(r, 'held', { kind: 'x1' }) && r.rows.every(({ size }) => size > 1), true);\nt('o', r.env.MY_FLAG, 1);"),
+  'MY_FLAG,by,env,held,kind,lane,size,state,task,x1');
+t('what the code under test is given is none', jsWords("import { decide } from '../desk/bin/decide.mjs';\nt('n', decide({ kind: 'fast' }, 'slow'), 3);"), '');
+
 // Every suite here, against a second, rough reading of its lines: each text a comparison on them plainly holds.
 const FAILS = readdirSync(new URL('.', import.meta.url)).filter((f) => /\.(?:mjs|sh)$/.test(f)).map((f) => [f, readFileSync(new URL(f, import.meta.url), 'utf8')]);
 const allDefs = FAILS.flatMap(([, text]) => text.split('\n').filter((l) => /FAIL/.test(l))).join('\n');
 const ROUGH = { mjs: [/\.(?:includes|startsWith|endsWith|indexOf|split)\('([^'\\]+)'/g, /[!=]== '([^'\\]+)'/g], sh: [/\bgrep(?: -\w+)* (?:-- )?'([^'\\]+)'/g, /\bgrep(?: -\w+)* (?:-- )?"([^"$\\]+)"/g, /\*"([^"$\\]+)"\*/g, / = "([^"$\\]+)" \]/g, /\bgrep [^|]*-e "([^"$\\]+)"/g, /\b(?:contains|startswith|endswith|test|index)\(\\?"([^"$\\]+)\\?"/g, /[=!]= *\\"([^"$\\]+)\\"/g, /"\$\((?:printf|echo) "([^"$\\%]+)/g, /\\n([^"$\\%]+)"[^|]*\)" \]/g, /\bsed -nE? ["']s\/[.*^]*([^"'$\\/[(.*]+)/g] };
 const CHECK = /^\s*(?:t\(|check ")|\b(?:ok|bad) "/;
 const lost = [], texts = {};
-let unsure = 0, checks = 0, saidChars = 0, heldChars = 0;
+// The words a check's line hands a function: `$(field D-2 state)`, `&& lc_ok A`.
+const HANDED = [/\$\(([a-z]\w*)((?: [\w.-]+)+)(?= *[|)])/g, /(?:&& |! )([a-z]\w*)((?: [\w.-]+)+)(?= (?:&&|\|\|)|'$)/g];
+const COMMAND = /^(?:\[|test|jq|e?grep|sed|awk|cat|wc|ls|cd|head|tail|sort|tr|cut|git|echo|printf|node|bash|sh|date|basename|dirname|find|stat|env|local|export|set|unset|return|exit|for|case|sleep|kill|wait|rm|mkdir|touch|command|time|if|while|until|true|false|seq|diff|cmp|timeout)$/;
+const lostWords = [];
+let unsure = 0, checks = 0, saidChars = 0, heldChars = 0, wordChars = 0, handed = 0;
 for (const [f, text] of FAILS.filter(([f]) => f.startsWith('test_'))) {
   const got = comparedTexts({ diff: `+++ b/${f}\n@@ -0,0 +1,${text.split('\n').length} @@\n`, defs: allDefs, texts: { [f]: text } }, '');
   const all = [...got.texts, ...got.patterns].join('\n');
   text.split('\n').forEach((l, i) => {
     if (CHECK.test(l)) for (const re of ROUGH[f.split('.').pop()]) for (const [, x] of l.matchAll(re)) if (/\p{L}\s+\S*\p{L}/u.test(x.replace(/\b(?:true|false|null|undefined)\b/g, '')) && !all.includes(x)) lost.push(`${f}:${i + 1} ${x}`);
   });
+  const every = new Set([...got.texts, ...got.patterns, ...got.names, ...(got.held ?? []), ...(got.words ?? [])]);
+  if (f.endsWith('.sh')) text.split('\n').forEach((l, i, all) => {
+    // A check's command often stands on the line after its name.
+    if (CHECK.test(l) || (/\\$/.test(all[i - 1] ?? '') && CHECK.test(all[i - 1]))) for (const re of HANDED) for (const [, fn, args] of l.matchAll(re)) if (!COMMAND.test(fn)) for (const x of args.trim().split(' ')) if (/\p{L}/u.test(x) && !/^(?:true|false|null)$/.test(x)) { handed++; if (!every.has(x)) lostWords.push(`${f}:${i + 1} ${x}`); }
+  });
+  wordChars +=(got.words ?? []).join('').length;
   texts[f] = [...got.texts, ...got.patterns];
   saidChars += texts[f].join('').length;
   heldChars += (got.held ?? []).join('').length;
@@ -200,6 +231,9 @@ for (const [f, text] of FAILS.filter(([f]) => f.startsWith('test_'))) {
 }
 t('most checks of the real suites are not named', unsure < checks / 2 || `${unsure} of ${checks}`, true);
 t('and what they hold beside the texts read stays the shorter list', heldChars < saidChars || `${heldChars} characters held, ${saidChars} read`, true);
+t('so does the list of its other words', wordChars < saidChars || `${wordChars} characters of words, ${saidChars} read`, true);
+t('AC4 no check of a real shell suite loses a word it hands a function', `${lostWords.length} ${lostWords.slice(0, 20).join('\n')}`, '0 ');
+t('and that reading finds a great many', handed > 1000 || handed, true);
 t('AC4 no check of a real suite loses a text a comparison on its line holds', lost.slice(0, 20).join('\n'), '');
 const SAID = {
   'test_worker_policy.mjs': ['expected OpenCode Go plus', 'it asked for Claude c2', 'or Claude c1, where DS-1 started'],
@@ -261,9 +295,9 @@ t('another runner\'s expect(…) statements are read', show(jest), '[["Save chan
 t('and pytest\'s asserts', show(read('tests/test_x.py', "assert out['held_by'] == 'Nobody yet'  # a note")), '[["Nobody yet"],[],["held_by"]]');
 t('a file with no check it can read says so', /could be read/.test(read('tests/test_x.sh', 'grep -q new src.txt').why), true);
 
-const notes = testNotes({ test_commands: [{ dir: '.', cmd: 'bash tests/run.sh' }], compared: { texts: ['a `quoted` word', 'two\nlines'], patterns: ['^a+'], names: ['held_by'], held: ['an unplaced text'] } });
+const notes = testNotes({ test_commands: [{ dir: '.', cmd: 'bash tests/run.sh' }], compared: { texts: ['a `quoted` word', 'two\nlines'], patterns: ['^a+'], names: ['held_by'], held: ['an unplaced text'], words: ['state'] } });
 t('AC5 the notes give the command and refuse the rest', notes.includes('- `bash tests/run.sh`') && /Any other form is refused/.test(notes), true);
-t('AC4 the notes list every text, pattern and name', ['- ``a `quoted` word``', '- `"two\\nlines"`', '- `^a+`', '`held_by`', '- `an unplaced text`'].every((s) => notes.includes(s)), true);
+t('AC4 the notes list every text, pattern and name', ['- ``a `quoted` word``', '- `"two\\nlines"`', '- `^a+`', '`held_by`', '- `an unplaced text`', 'only an input to a test: `state`.'].every((s) => notes.includes(s)), true);
 t('a task that records neither has no notes', testNotes({}), '');
 
 if (fails) { console.log(`FAIL ${fails} check(s) failed`); process.exit(1); }

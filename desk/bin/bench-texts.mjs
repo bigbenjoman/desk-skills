@@ -17,7 +17,9 @@
 // A sentence that a check holds, in itself or in what it is followed into, and that is neither in those
 // lists nor given by the ticket goes in `held`, which the prompt lists too: whatever form a comparison
 // takes, its sentence reaches the prompt. `why` names that check, and one that compares something whose text
-// is not in its file.
+// is not in its file. Every other word such a check holds, bare or quoted, a field it is handed or takes out
+// of a record included, goes in `words` the same way, so that no form of check has to be known for its text
+// or its field name to reach the prompt. Those name no check: nearly every check holds one.
 // Of a check the PR left alone, only what stands on a line the PR changed counts: a row added to its table.
 // It would rather list one too many than miss one: a name may be the test's own. A part of a text that is
 // put in when the test runs is written `…`.
@@ -28,9 +30,8 @@ import {
   pipedOn,
   printedBy,
   sedScript,
-  shellCommands,
+  shellLex,
   shellOperand,
-  shellStrings,
   shellText,
   shellWords,
 } from './bench-lex.mjs';
@@ -70,11 +71,13 @@ const WORDED = /[\p{L}\p{N}]\S*\s+\S*\p{L}/u;
 const isSentence = (tok) => tok.k === 'str' && SENTENCE.test(tok.v);
 // Whether these hold a text or a pattern that says something: a number or a null is no text read.
 const saysAny = (items) => items.some((x) => (x.kind === 'text' || x.kind === 'pattern') && SAYS(x.v));
+// The same of a text as it is written, whose escapes and printf's `%s` say nothing.
+const says = (v) => SAYS(v.replace(/\\[a-zA-Z]|%[-\d.]*[a-zA-Z]/g, ''));
 
 // Reads one JavaScript (near enough Python) file's checks. `read(i)` below gives what the call or range at
 // token `i` compares, as [{ kind: 'text' | 'pattern' | 'name', v, line }]. A check's items add
-// `kind: 'unread'`, a comparison whose text is not in the file, and `kind: 'held'`, each sentence in the
-// check or in what it is followed into, compared or not.
+// `kind: 'unread'`, a comparison whose text is not in the file, and, of the check and what it is followed
+// into, `kind: 'held'`, each sentence, and `kind: 'word'`, each other text and field name, compared or not.
 function sourceReader(source, helpers, python) {
   const T = lexSource(source, python);
   const isP = (i, v) => T[i]?.k === 'p' && (v instanceof RegExp ? v.test(T[i].v) : T[i].v === v);
@@ -124,12 +127,24 @@ function sourceReader(source, helpers, python) {
   }
   // A function's parameters, from its bracket or its one bare name: [{ name, arg, pick, rest }].
   const paramsAt = (i) => (isId(i) ? [{ name: T[i].v, arg: 0, pick: null }] : parts(i).flatMap(([a], arg) => { const rest = isP(a, '...'); return binds(rest ? a + 1 : a).map((b) => ({ ...b, arg, rest })); }));
+  // The fields a pattern takes each name from, `state` in `{ state }` and in `{ state: now }`, those around it
+  // too: name -> [{ from, to, keys, value }], `value` what it is taken out of, where that is known.
+  const taken = new Map();
+  function take(open, from, to, value) {
+    for (let j = open + 1; j < T[open].close; j++) {
+      if (!isId(j) || isP(j + 1, ':')) continue;
+      const keys = isP(j - 1, ':') ? [j - 2] : isP(T[j].up, '{') ? [j] : [];
+      for (let p = T[j].up; p > open; p = T[p].up) if (isP(p - 1, ':')) keys.push(p - 2);
+      taken.set(T[j].v, [...(taken.get(T[j].v) ?? []), { from, to, keys, value }]);
+    }
+  }
   // The function whose parameters are at `i` and whose body starts at `body`.
   function fnAt(i, body) {
     const range = isP(body, '{') ? [body, T[body].close] : [body, exprEnd(body)];
     const params = paramsAt(i);
     for (const p of params) { p.decl = { from: i, to: range[1] }; declare(p.name, p.decl); }
-    return { params, body: range };
+    if (isOpen(i)) take(i, i, range[1]);
+    return { params, body: range, all: [i, range[1]] };
   }
   const fns = new Map(); // a function expression's first token -> its fn
   T.forEach((tok, i) => {
@@ -154,6 +169,7 @@ function sourceReader(source, helpers, python) {
         const value = [eq + 1, exprEnd(eq + 1)], fn = fns.get(isId(eq + 1, 'async') ? eq + 2 : eq + 1);
         if (isId(j)) declare(T[j].v, { from, to, at: j, ...(fn ? { fn } : { value }) });
         else if (isP(eq + 1, T[j].v)) for (const { name, pick } of binds(j)) declare(name, { from, to, at: j, value, pick });
+        if (isOpen(j)) take(j, from, to, value);
         [, end] = value;
       } else if (isId(j)) declare(T[j].v, { from, to, at: j });
       if (!isP(end, ',')) return;
@@ -170,6 +186,7 @@ function sourceReader(source, helpers, python) {
       if (!isId(of, 'of')) return;
       const end = T[i + 1].close, body = isP(end + 1, '{') ? T[end + 1].close : exprEnd(end + 1);
       for (const { name, pick } of binds(target)) declare(name, { from: i, to: body, at: i, row: { table: [of + 1, end], pick } });
+      if (isOpen(target)) take(target, i, body);
     }
   });
   // Where the value a method is called on starts, from its last token: `TABLE`, `[…]`, `Object.entries(…)`.
@@ -526,23 +543,37 @@ function sourceReader(source, helpers, python) {
       });
     });
   }
-  // The sentences written in a range, and every value given to a name it uses.
+  // Whether the name at `i` is a field: one read off a value, or the key of an object or a pattern. A method that
+  // is called and a constant of a module are none.
+  const isField = (i) => isId(i) && (isP(i - 1, /^\??\.$/)
+    ? !isP(i + 1, '(') && !/^(?:length|stdout|stderr|prototype|constructor)$/.test(T[i].v) && !isId(i - 2, /^(?:process|import)$/) && !(isId(i - 2) && modules.has(T[i - 2].v))
+    : isP(T[i].up, '{') && !T[T[i].up].part && isP(i - 1, /^[{,]$/) && isP(i + 1, /^[:,}=]$/));
+  // The sentences, the other texts and the fields written in a range, and every value given to a name it uses.
   const holds = new Map();
   function heldAt([from, to]) {
     const key = `${from} ${to}`;
     if (!holds.has(key)) {
       const near = [], next = new Set();
-      for (let i = from; i < to; i++) if (!aside[i] && (T[i].k === 'str' || T[i].k === 're') && SENTENCE.test(T[i].v)) near.push({ kind: 'held', v: T[i].v, line: T[i].line });
+      for (let i = from; i < to; i++) {
+        if (aside[i]) continue;
+        if (T[i].k === 'str' || T[i].k === 're') { if (says(T[i].v)) near.push({ kind: SENTENCE.test(T[i].v) ? 'held' : 'word', v: T[i].v, line: T[i].line }); } else if (isField(i)) near.push({ kind: 'word', v: T[i].v, line: T[i].line });
+      }
       for (const i of namesIn([from, to], { all: true })) {
-        const d = aside[i] ? null : resolve(i);
-        for (const x of !d ? [] : d.at === undefined ? [d] : decls.get(T[i].v).filter((o) => o.from === d.from)) next.add(x.row?.table ?? x.fn?.body ?? x.value);
+        if (aside[i]) continue;
+        for (const x of taken.get(T[i].v) ?? []) {
+          if (!inside(i, x.from, x.to)) continue;
+          for (const k of x.keys) near.push({ kind: 'word', v: T[k].v, line: T[k].line });
+          next.add(x.value);
+        }
+        const d = resolve(i);
+        for (const x of !d ? [] : d.at === undefined ? [d] : decls.get(T[i].v).filter((o) => o.from === d.from)) next.add(x.row?.table ?? x.fn?.all ?? x.value);
       }
       next.delete(undefined);
       holds.set(key, { near, next });
     }
     return holds.get(key);
   }
-  // The sentences of these ranges and of all they are followed into.
+  // Those of these ranges and of all they are followed into.
   function heldIn(ranges) {
     const seen = new Set(), out = [], left = [...ranges];
     while (left.length) {
@@ -567,7 +598,7 @@ function sourceReader(source, helpers, python) {
         if (!args.length) return;
         out.push({ from: tok.line, to: T[close]?.line ?? tok.line, items() {
           const items = fn ? [...follow(i, false, true), ...args.slice(named ? 1 : 0).flatMap((a) => read(a, false))] : readHelper(i);
-          const held = heldIn([[args[0][0], close], ...(fn ? [fn.body] : [])]);
+          const held = heldIn([[args[0][0], close], ...(fn ? [fn.all] : [])]);
           if (saysAny(items)) return [...items, ...held];
           // Nothing read, and a flag set in more than one place: what sets it is not known.
           const flag = !items.length && T.slice(args[0][1], close).some((x, n) => {
@@ -603,7 +634,7 @@ const GLOBBED = /\*(?=["'])/g;
 const ALSO = /(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*e\s+/y;
 // A command that compares files, a file's content put into a command, and a file that is written to.
 const FILES = /(?<=(?:^|[;&|({!\n]|\b(?:if|then|elif|else|do|while))\s*)(diff|cmp|comm)(?=\s)/g;
-const CONTENT = /\$\(\s*(?:cat\s+|<\s*(?!\())/g;
+const CONTENT = /\$\(\s*(?:(?:cat|head|tail|sort|uniq)\s+(?:-\w+\s+(?:\d+\s+)?)*|<\s*(?!\())/g;
 const WRITTEN = /(?<![<>&\d=-])>{1,2}\s*(?=["'$\w/.])/g;
 const JQ_PATH = /(?<![\w/$}*.~-])\.[A-Za-z_]\w*(?:(?:\[[^\]]*\])?\.[A-Za-z_]\w*)*(?![\w/])/g;
 const SNAKE = /(?<![\w$./{-])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![\w/(.-])/g;
@@ -628,6 +659,13 @@ const JQ_VALUE = /\s--(?:arg|argjson)\s+\S+\s+$/;
 const isProgram = ({ before }) => RUNS_PROGRAM.test(before) && !JQ_VALUE.test(before);
 // A command that runs a script by its path, `node "$B/queue.mjs" …`: what it is given is input.
 const TO_SCRIPT = /^\s*(?:!\s*)?(?:\w+=\S*\s+)*(?:node|bash|sh|python3?)\s+"?\$\{?(\w+)\}?\/[^\s"]*"?\s/;
+// What may stand before a command, the words of the shell's own and the common commands, whose name and options
+// are no text of the output, and those of them that are given names of variables.
+const LEADS = /^(?:!|\{|if|then|elif|else|do|while|until|time|command|exec|[A-Za-z_]\w*\+?=[^]*)$/;
+const SETS = /^(?:local|export|declare|typeset|readonly|read|unset|shift)$/;
+const TOOLS = /^(?:test|for|case|in|fi|done|esac|return|exit|break|continue|eval|source|trap|wait|kill|sleep|true|false|set|cd|pwd|jq|[ef]?grep|rg|sed|awk|perl|node|python3?|bash|sh|zsh|env|echo|printf|cat|head|tail|sort|uniq|cut|tr|tee|wc|rev|diff|cmp|comm|find|xargs|ls|cp|mv|rm|ln|mkdir|mktemp|touch|chmod|stat|date|basename|dirname|git|seq|paste|timeout)$/;
+// The words of jq, JavaScript and Python themselves, in a program quoted in a shell check.
+const PROGRAM_WORD = /^(?:and|or|not|null|true|false|if|then|elif|else|end|as|def|reduce|foreach|try|catch|length|keys|empty|const|let|var|function|return|new|typeof|undefined|require|process|console|JSON|import|from|for|in|of|print|BEGIN|END|NR|NF|next)$/;
 // A quoted argument that is sed's script, not a file it reads, and a program whose texts need no quotes.
 const TO_SED = /(?:^|[\s({!/])sed(?:(?:\s+(?:-[a-zA-Z.]+|''|""))*|\s(?:.*\s)?(?:-\w*e|--expression))[\s=]+$/s;
 const UNQUOTED = /(?:^|[\s({!/])(?:sed|perl)\s/;
@@ -665,6 +703,9 @@ function readProgram({ v: code, before }, line) {
 function shellChecks(source, defs) {
   const lines = source.split('\n');
   const lineAt = (at) => source.slice(0, at).split('\n').length; // cut-ok: only counted
+  // A function's body is read again for each check that calls it: each code once here.
+  const lexed = new Map(), wordsAt = new Map();
+  const lex = (code) => { if (!lexed.has(code)) lexed.set(code, shellLex(code)); return lexed.get(code); };
   // The file's own functions, each with its body and the line that starts on.
   const fns = new Map();
   for (const m of source.matchAll(SHELL_FN)) {
@@ -741,8 +782,8 @@ function shellChecks(source, defs) {
   // What stands before a check's name, and before the command it runs.
   const NAMED = new RegExp(`(?:^|[\\s;{(])(?:${['ok', ...helpers].join('|')})\\s+$`);
   const CHECKS = new RegExp(`(?:^|[\\s;{(])(?:${[...helpers].join('|') || '(?!)'})\\s+(?:"(?:\\\\.|[^"\\\\])*"|'[^']*')\\s+$`);
-  // The sentences a quoted string holds: itself, unless it is a program or a script's argument, and those
-  // quoted in it.
+  // The texts a quoted string holds: itself, unless it is a program or a script's argument, those quoted in
+  // it, and a program's own words.
   function heldString(s, line) {
     const script = TO_SCRIPT.exec(s.before);
     if (script && !ownDirs.has(script[1]) && !script[0].includes('/tests/')) return [];
@@ -751,20 +792,40 @@ function shellChecks(source, defs) {
     if (program && !sed) found.push(...[...s.v.matchAll(SLASHED)].map((m) => m[1]));
     // All of a program that could not be read and whose texts need no quotes, so that its check is named.
     if (!program || (!sed && !found.length && UNQUOTED.test(s.before))) found.push(s.v);
-    return found.filter(isShellSentence).map((v) => ({ kind: 'held', v, line }));
+    // The words of a program outside its quotes: its fields, whatever takes them.
+    if (program && !sed) for (const [v] of s.v.replace(IN_PROGRAM, '""').matchAll(/(?<![\w$…])[\p{L}_]\w+(?!\w|\s*\()/gu)) if (!PROGRAM_WORD.test(v) && !TOOLS.test(v)) found.push(v);
+    return found.filter(says).map((v) => ({ kind: isShellSentence(v) ? 'held' : 'word', v, line }));
   }
-  // The sentences in shell code, less the names its checks are given and what the commands `listed` print.
+  // The words of every command in shell code, `field D-2 state`, less the commands themselves, their options,
+  // the names of checks and what the quoted strings above already give.
+  function wordsIn(code, line) {
+    const key = `${line} ${code}`, out = wordsAt.get(key) ?? [];
+    if (wordsAt.has(key)) return out;
+    wordsAt.set(key, out);
+    for (const w of lex(code).words) {
+      const first = w.said.findIndex((x) => !LEADS.test(x)), given = first < 0 ? [] : w.said.slice(first), [tool] = given; // cut-ok: the words before it
+      let { v } = w;
+      if (tool === undefined) {
+        if (!/^[A-Za-z_]\w*\+?=/.test(v)) continue;
+        v = v.replace(/^\w+\+?=/, '');
+      } else if (given.length === 1 && (tool === 'ok' || helpers.has(tool))) continue;
+      else if (SETS.test(tool)) { if (!/=/.test(v)) continue; v = v.replace(/^\w+\+?=/, ''); } else if ((TOOLS.test(tool) || tool === '[' || tool === '[[') && (v.startsWith('-') || (tool === 'for' && given.length < 3) || (tool === 'jq' && v.startsWith('.')))) continue;
+      if (says(v) && !/\s/.test(v)) out.push({ kind: 'word', v, line: line + code.slice(0, w.at).split('\n').length - 1 }); // cut-ok: only counted
+    }
+    return out;
+  }
+  // The quoted texts in shell code, less the names its checks are given and what the commands `listed` print.
   const isListed = (s, listed) => listed.some((c) => s.at >= c.from && s.at < c.to) && printedBy(s.before);
-  const heldIn = (code, line, listed = []) => shellStrings(code).filter((s) => !NAMED.test(s.before) && !isListed(s, listed)).flatMap((s) => heldString(s, line + code.slice(0, s.at).split('\n').length - 1)); // cut-ok: only counted
+  const heldIn = (code, line, listed = []) => lex(code).strings.filter((s) => !NAMED.test(s.before) && !isListed(s, listed)).flatMap((s) => heldString(s, line + code.slice(0, s.at).split('\n').length - 1)); // cut-ok: only counted
   // The path at the start of `code`, written the one way.
   const oneWay = (s) => s.replace(/\$\{(\w+)\}/g, '$$$1');
-  const pathOf = (code) => oneWay(unquoted((shellWords(code)[0] ?? '').replace(/\)+"?$/, '')));
+  const pathOf = (code) => oneWay(unquoted(shellWords(code)[0] ?? ''));
   // What the test writes to each file: path -> [{ said, line }], `said` null where it is not written out.
   let writes = null;
   function writesTo(path) {
     if (writes) return writes.get(path) ?? [];
     writes = new Map();
-    for (const { from, to, body } of shellCommands(source)) {
+    for (const { from, to, body } of lex(source).cmds) {
       const code = source.slice(from, to);
       for (const m of code.matchAll(WRITTEN)) {
         const file = pathOf(code.slice(m.index + m[0].length));
@@ -774,7 +835,7 @@ function shellChecks(source, defs) {
     return writesTo(path);
   }
   // Whether a command other than one that compares, prints or writes a file is given it: it is an input.
-  const givenOn = (path) => lines.some((l) => oneWay(l).replace(/\b(?:diff|cmp|comm)\b[^;&|]*|\bcat\s+[^;&|)]+|>{1,2}\s*[^\s;&|]+/g, '').split(path).slice(1).some((after) => !/^[\w./-]/.test(after)));
+  const givenOn = (path) => lines.some((l) => oneWay(l).replace(/\b(?:diff|cmp|comm)\b[^;&|]*|(?:\b(?:cat|head|tail|sort|uniq)\s|\$\(\s*<)[^;&|)]+|>{1,2}\s*[^\s;&|]+/g, '').split(path).slice(1).some((after) => !/^[\w./-]/.test(after)));
   // The texts of the file at the start of `code`, `held` where it is an input too: null where the test does
   // not write them out, [] for a function's own parameter, which is read where the function is called.
   function contentOf(code) {
@@ -822,13 +883,13 @@ function shellChecks(source, defs) {
     for (const m of code.matchAll(CONTENT)) out.push(...(contentOf(code.slice(m.index + m[0].length)) ?? []));
     out.push(...filesCompared(code, line));
     // What a printf or an echo prints, where that is put into a command.
-    const printed = shellCommands(code).filter((c) => c.sub && !pipedOn(code, c) && printedBy(code.slice(c.from, c.to)));
+    const printed = lex(code).cmds.filter((c) => c.sub && !pipedOn(code, c) && printedBy(code.slice(c.from, c.to)));
     for (const c of printed) for (const v of printedBy(code.slice(c.from, c.to))) out.push(text(v, at({ index: c.from })));
-    for (const s of shellStrings(code)) {
+    for (const s of lex(code).strings) {
       out.push(...readProgram(s, at({ index: s.at })));
       if (CHECKS.test(s.before)) out.push(...readCode(s.v, at({ index: s.at }), seen));
     }
-    out.push(...heldIn(code, line, printed));
+    out.push(...heldIn(code, line, printed), ...wordsIn(code, line));
     for (const m of code.matchAll(/\$\{?([A-Za-z_]\w*)/g)) {
       if (seen.has(`=${m[1]}`)) continue;
       seen.add(`=${m[1]}`);
@@ -873,7 +934,7 @@ function shellChecks(source, defs) {
       last = { from: row + 1, to: to + 1 };
       out.push({ from: row + 1, to: to + 1, items: () => {
         if (around && !/\beval\b/.test(around.body)) {
-          return [...words.filter((raw) => /\p{L}\s+\S*\p{L}/u.test(raw)).flatMap((raw) => compare(raw, row + 1, text)), ...readCode(around.body, around.line)];
+          return [...words.filter((raw) => /\p{L}\s+\S*\p{L}/u.test(raw)).flatMap((raw) => compare(raw, row + 1, text)), ...readCode(`: ${words.join(' ')}`, row + 1), ...readCode(around.body, around.line)];
         }
         const wanted = words.length > 1 ? words.at(-1) : null;
         const run = wanted ? words.slice(0, -1) : words, stored = /^"?\$\{?([A-Za-z_]\w*)\}?"?$/.exec(run.length === 1 ? run[0] : '');
@@ -881,9 +942,11 @@ function shellChecks(source, defs) {
         const code = !words.length ? decidedBy(row, m.index)
           : [{ code: run.length > 1 ? run.join(' ') : unquoted(run[0]), line: row + 1 }, ...(stored ? valuesOf(stored[1]).map((v) => ({ code: unquoted(v.raw), line: v.line })) : [])];
         const items = [...(wanted ? compare(wanted, row + 1, text) : []), ...code.flatMap((c) => readCode(c.code, c.line, new Set(stored ? [`=${stored[1]}`] : [])))];
+        // Of several arguments the first may be what was got, not a command.
+        if (run.length > 1) items.push(...wordsIn(`: ${run[0]}`, row + 1).filter((x) => !TOOLS.test(x.v) && !fns.has(x.v)));
         if (saysAny(items)) return items;
         // A function of another file may do the comparing: the sentences it is handed.
-        return [...items, ...(words.length ? code : []).flatMap((c) => heldIn(c.code, c.line)).map((x) => text(x.v, x.line))];
+        return [...items, ...(words.length ? code : []).flatMap((c) => heldIn(c.code, c.line)).filter((x) => x.kind === 'held').map((x) => text(x.v, x.line))];
       } });
     }
   });
@@ -942,11 +1005,11 @@ function givenIn(ticket, part) {
 }
 
 // What the checks a PR added or changed compare, less what `ticket` already gives. `diff`, `defs` and
-// `texts` are findChecks'. -> { texts, patterns, names, held?, why? }: held the sentences those checks hold
-// in a form not known to compare them, why the checks they stand in, those that compare a text from outside
+// `texts` are findChecks'. -> { texts, patterns, names, held?, words?, why? }: held and words the sentences and
+// the other words those checks hold in a form not known to compare them, why the checks they stand in, those that compare a text from outside
 // their file, and each file where no such check could be read
 export function comparedTexts({ diff, defs, texts }, ticket) {
-  const found = { text: new Set(), pattern: new Set(), name: new Set() };
+  const found = { text: new Set(), pattern: new Set(), name: new Set(), word: new Set() };
   const helpers = helpersIn(defs);
   const files = [...changedAt(diff)].filter(([file]) => Object.hasOwn(texts, file)), unread = [], open = [];
   for (const [file, at] of files) {
@@ -973,7 +1036,9 @@ export function comparedTexts({ diff, defs, texts }, ticket) {
     if (kind === 'held' && !lost.has(v)) lost.set(v, unsaid(v) && !listed.includes(wordsOf(v)));
     if (kind === 'unread' || lost.get(v)) lines.set(file, (lines.get(file) ?? new Set()).add(line));
   }
-  const held = [...lost].flatMap(([v, is]) => (is ? [v] : []));
+  const words = [...found.word].filter((v) => unsaid(v) && !found.text.has(v) && !found.pattern.has(v) && !found.name.has(v));
+  // One with a space, `* one`, stands with the sentences.
+  const held = [...[...lost].flatMap(([v, is]) => (is ? [v] : [])), ...words.filter((v) => /\s/.test(v))], single = words.filter((v) => !/\s/.test(v));
   const unsure = [...lines].filter(([file]) => !unread.includes(file)).map(([file, at]) => `${file}:${[...at].join(',')}`);
   const why = [
     ...(files.length && !unread.length ? [] : [`no check the PR added or changed in ${unread.join(', ') || 'its hidden tests'} could be read for the texts it compares`]),
@@ -984,6 +1049,7 @@ export function comparedTexts({ diff, defs, texts }, ticket) {
     patterns: [...found.pattern].filter((p) => SAYS(p.replace(/\\[a-zA-Z]/g, '')) && !givenIn(given, p)),
     names: [...found.name].filter((n) => SAYS(n) && !givenIn(given, n)),
     ...(held.length ? { held } : {}),
+    ...(single.length ? { words: single } : {}),
     ...(why ? { why } : {}),
   };
 }
@@ -1000,7 +1066,7 @@ function code(text) {
 // tests compare. '' where the task records neither. A command for a directory goes through with-lock.sh,
 // the one form a Claude run's settings allow it in; `direct` is for a run that has no such script.
 export function testNotes({ test_commands: commands = [], compared = null }, { direct = false } = {}) {
-  const { texts = [], patterns = [], names = [], held = [] } = compared ?? {};
+  const { texts = [], patterns = [], names = [], held = [], words = [] } = compared ?? {};
   const list = (title, items) => (items.length ? [`${title}\n\n${items.map((x) => `- ${code(x)}`).join('\n')}`] : []);
   const command = ({ dir, cmd }) => (dir === '.' ? code(cmd) : direct ? `${code(cmd)}, run from ${code(dir)}` : code(`~/.claude/desk/bin/with-lock.sh test --cwd ${dir} -- ${cmd}`));
   const parts = [
@@ -1009,6 +1075,7 @@ export function testNotes({ test_commands: commands = [], compared = null }, { d
     ...list('They look for these regular expressions, some to be present and some absent:', patterns),
     ...list('They also hold these texts. Each is either compared with the output or only an input to a test:', held),
     ...(names.length ? [`They read these names, mostly fields of the output or of a record, a few the tests' own: ${names.map(code).join(', ')}.`] : []),
+    ...(words.length ? [`They also hold these words. Each is a field they read, a value they compare, or only an input to a test: ${words.map(code).join(', ')}.`] : []),
   ];
   return parts.length ? `## How this is tested\n\n${parts.join('\n\n')}` : '';
 }

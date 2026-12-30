@@ -111,30 +111,39 @@ const HEREDOC = /<<-?\s*(["']?)([A-Za-z_]\w*)\1/y;
 // What `$'…'`, a printf format and `echo -e` make of their escapes.
 const ansi = (s) => s.replace(/\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|([^]))/g, (_, hex, octal, c) => (c === undefined ? String.fromCodePoint(parseInt(hex ?? octal, hex ? 16 : 8)) : ESCAPES[c] ?? c));
 
-// Reads shell code from `i`: `commands` to its end, or `segment` one part of a word. `strings` and `cmds`
-// gather what shellStrings and shellCommands give.
+// Reads shell code from `i`: `commands` to its end, or `segment` one part of a word. `strings`, `words`
+// and `cmds` gather what shellLex gives.
 function shellLexer(src, i = 0) {
-  const strings = [], cmds = [], heredocs = [];
+  const strings = [], cmds = [], heredocs = [], words = [];
   // Reads commands up to the bracket `closer`, or to the end. `sub`: their output is put into another command.
   function commands(closer, sub = false) {
-    let start = i;
+    let start = i, said = [], word = null, sent = false, past = 0; // `past`: the end of a `${…}` being read
     const put = (v, at) => strings.push({ v, at, before: src.slice(start, at) });
-    const done = (body) => cmds.push({ from: start, to: i, sub, body });
+    const add = (v, from = i) => { word ??= { v: '', at: from }; word.v += v; };
+    const flush = () => { if (word && !sent) { words.push({ ...word, said }); said = [...said, word.v]; } if (word) sent = false; word = null; };
+    const done = (body) => { flush(); said = []; sent = false; cmds.push({ from: start, to: i, sub, body }); };
     while (i < src.length) {
       const ch = src[i], here = ch === '<' && src[i - 1] !== '<' && src[i + 2] !== '<' && at(HEREDOC, src, i);
       if (ch === closer) break;
-      if (ch === '\\') i += 2;
-      else if (ch === "'" || ch === '"' || src.startsWith("$'", i)) { const from = i; put(segment(), from); }
-      else if (ch === '(') { const into = /[$<>]/.test(src[i - 1] ?? ''); i++; commands(')', into); i++; }
+      if (ch === '\\') { if (src[i + 1] !== '\n') add(src[i + 1] ?? ''); i += 2; }
+      else if (ch === "'" || ch === '"' || src.startsWith("$'", i)) { const from = i, v = segment(); put(v, from); add(v, from); }
+      else if (ch === '(') { const into = /[$<>]/.test(src[i - 1] ?? ''); if (src[i - 1] === '$') add('…'); else { flush(); sent = false; } i++; commands(')', into); i++; }
       else if (ch === '#' && /\s/.test(src[i - 1] ?? ' ')) { while (i < src.length && src[i] !== '\n') i++; }
-      else if (here) { heredocs.push({ end: here[2], before: src.slice(start, i) }); i += here[0].length; }
+      else if (here) { flush(); heredocs.push({ end: here[2], before: src.slice(start, i) }); i += here[0].length; }
       else if (ch === '\n' && heredocs.length) {
         const { end, before } = heredocs.shift(), rest = src.slice(i + 1), stop = new RegExp(`^\\t*${end}$`, 'm').exec(rest), body = rest.slice(0, stop?.index);
         strings.push({ v: body, at: i + 1, before });
         done(body);
         i += stop ? stop.index + stop[0].length + 1 : rest.length + 1;
         start = i;
-      } else { if (/[;|&\n]/.test(ch)) { done(); start = i + 1; } i++; }
+      } else {
+        const inserted = ch === '$' && i >= past && at(INSERTED, src, i);
+        if (/[;|&\n]/.test(ch) && i >= past) { done(); start = i + 1; }
+        else if (inserted) { add('…'); past = i + inserted[0].length; }
+        else if (i >= past && /[\s<>)]/.test(ch)) { flush(); if (/[<>]/.test(ch)) sent = true; }
+        else if (i >= past && !src.startsWith('$(', i)) add(ch);
+        i++;
+      }
     }
     done();
   }
@@ -167,24 +176,22 @@ function shellLexer(src, i = 0) {
     i++;
     return ch;
   }
-  return { strings, cmds, commands, segment, at: () => i };
+  return { strings, cmds, words, commands, segment, at: () => i };
 }
 
-// Every quoted string in shell code, those inside `$(…)` too -> [{ v, at, before }]: its text with the
-// shell's quoting off and `…` for each part put in, where it starts, and its command up to there. A
-// heredoc's body is one.
-export function shellStrings(src) {
-  const lexer = shellLexer(src);
-  lexer.commands(null);
-  return lexer.strings;
-}
-
-// Every command in shell code -> [{ from, to, sub, body }]: where it stands, whether its output is put into
-// another command by `$(…)` or `<(…)`, and the heredoc it is given.
-export function shellCommands(src) {
-  const lexer = shellLexer(src);
-  lexer.commands(null);
-  return lexer.cmds;
+const DEFAULT = /\$\{\w+:?[-=+]([^}"'$`]+)\}/g;
+// What shell code holds, inside `$(…)` too -> { strings, words, cmds }:
+//   strings  every quoted string, a heredoc's body and a `${x:-default}` too, as { v, at, before }: its text with
+//            the shell's quoting off and `…` for each part put in, where it starts, and its command up to there
+//   words    every word of every command, bare or quoted, as { v, at, said }: its text, where it starts, and the
+//            words of its command before it. Where a command is sent, `>file`, is none
+//   cmds     every command, as { from, to, sub, body }: where it stands, whether its output is put into another
+//            command by `$(…)` or `<(…)`, and the heredoc it is given
+export function shellLex(src) {
+  const { strings, words, cmds, commands } = shellLexer(src);
+  commands(null);
+  for (const m of src.matchAll(DEFAULT)) strings.push({ v: m[1], at: m.index, before: '' });
+  return { strings, words, cmds };
 }
 
 // A raw shell word's text: its quoting off, and `…` for each part the shell puts in.
@@ -195,13 +202,16 @@ export function shellText(raw) {
   return v;
 }
 
-// The words of the shell command at the start of `src`, up to where it ends. -> [raw word]
+// The words of the shell command at the start of `src`, up to where it ends, at the bracket that closes the
+// `$(…)` around it too. -> [raw word]
 export function shellWords(src) {
   const words = [], lexer = shellLexer(src);
-  let cur = null;
+  let cur = null, depth = 0;
   for (let i = 0; i < src.length; i = lexer.at()) {
     const ch = src[i], goesOn = ch === '\\' && src[i + 1] === '\n';
-    if (/[\n;&|]/.test(ch) || (ch === '#' && cur === null)) break;
+    if (/[\n;&|]/.test(ch) || (ch === '#' && cur === null) || (ch === ')' && !depth)) break;
+    if (ch === '(') depth++;
+    if (ch === ')') depth--;
     lexer.segment();
     if (goesOn) continue;
     if (/\s/.test(ch)) { if (cur !== null) words.push(cur); cur = null; } else cur = (cur ?? '') + src.slice(i, lexer.at());
