@@ -2,9 +2,11 @@
 // already names a failing check, and the Bug. Each takes the pass context (pass/ctx.mjs) first.
 import { promotionPr } from '../batch-state.mjs';
 import { jiraProjects } from '../design-refs.mjs';
+import { lastMergeOf } from '../intake.mjs';
 import { scrub } from '../investigator.mjs';
 import { jiraSearch } from '../jira-search.mjs';
 import { decideFollowFixes, followBug, namingJql, namingTicket } from './follow-fixes.mjs';
+import { mergeReleased } from './follow-waits.mjs';
 import { createBug } from './undraft-run.mjs';
 import { join } from 'node:path';
 
@@ -13,13 +15,22 @@ const SEARCH_MAX = 50;
 // Whether this pass may file a Bug for a failed step.
 export const mayFileFixes = (ctx) => ctx.onJira && ctx.E.permission('jira-create') === 'yes';
 
-// The merge a step waiting for a release (`cond`, follow-waits.mjs waitCond) waits to see in one, as
-// pass/follow-waits.mjs mergeReleased takes it: that of the ticket that fixes it, where queue `qx` has it,
-// else its own ticket `key`'s.
-export function heldMerge(qx, key, cond) {
-  const fix = qx.tickets[cond.fix], fixed = fix?.pr_status?.merge_commit;
-  const [t, sha] = fixed ? [fix, fixed] : [qx.tickets[key], cond.sha];
-  return { sha, landed: promotionPr(qx, t)?.merge_commit, url: t.pr_status?.url };
+// The merge a step of ticket `key` waiting for a release (`cond`, follow-waits.mjs waitCond) waits to see in
+// one, as pass/follow-waits.mjs mergeReleased takes it: that of the ticket that fixes it, from queue `qx` or
+// else GitHub (`lastMerge`, intake.mjs lastMergeOf), or { error } where neither gives it. Its own ticket's
+// where nothing fixes it, or the fix was done with no PR.
+export function heldMerge(qx, key, cond, lastMerge = lastMergeOf) {
+  const of = (t, sha) => ({ sha, landed: t && promotionPr(qx, t)?.merge_commit, url: t?.pr_status?.url });
+  const own = () => of(qx.tickets[key], cond.sha);
+  if (!cond.fix) return own();
+  const fix = qx.tickets[cond.fix], sha = fix?.pr_status?.merge_commit ?? lastMerge(cond.fix);
+  if (sha === undefined) return { error: `the merge commit of ${cond.fix}, which fixes it, could not be read` };
+  return sha ? of(fix, sha) : own();
+}
+// Whether the installed release holds that merge, for pass/follow-waits.mjs checkWait's read.released.
+export function stepReleased(qx, key, cond, repo, holds) {
+  const merge = heldMerge(qx, key, cond);
+  return merge.error ? merge : mergeReleased(merge, repo, holds);
 }
 
 // The step as runSteps takes it. `out(qx)` is the snapshot's `out` for queue `qx`; `handlers` are the pass's

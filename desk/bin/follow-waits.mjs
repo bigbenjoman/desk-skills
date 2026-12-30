@@ -85,6 +85,10 @@ export function followHold(t, s, out, now = Date.now()) {
   }
 }
 
+// The tickets that ticket `t`'s failed steps are held back for until they fix them (fixOf), each once.
+export const fixesAwaited = (t, out, now = Date.now()) => [...new Set((t.follow_on ?? []).filter((s) => followHold(t, s, out, now)?.waiting)
+  .map((s) => fixOf(t, s)?.key).filter(Boolean))];
+
 // A step held back, as `needs-you.mjs list --json` gives it in waiting_steps: `due`, the day its delay
 // ends, and `on`, the condition or gate it waits on, each null where it waits on none.
 export const waitingRow = (batch, t, { s, due = null, on = null }) => ({ batch, key: t.key, pr: t.result?.pr ?? null, step: s.step,

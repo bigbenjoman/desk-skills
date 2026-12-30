@@ -3687,6 +3687,8 @@ if (PART === 1) {
   const need = (k) => json.items.filter((i) => i.key.startsWith(`follow:${k}`)).map((i) => i.question).join(' ');
   t('DS-2029 AC2 a step whose fix is filed is not listed, and its ticket is named among what is waiting',
     `${need('K-1')}|${JSON.stringify(json.waiting_steps.map((w) => [w.key, w.on]))}`, '|[["K-1","K-90 done"]]');
+  t('DS-2029 AC2 the printed list names that ticket too, and only for the step still waiting on it',
+    JSON.stringify(N.listText(N.collect({ word: 'fix2029' })).match(/Waiting on a fix: [^.]*\./g)), '["Waiting on a fix: K-1, whose check after merge failed, on K-90."]');
   t('DS-2029 AC3 nor is it while its second check is still to come', need('K-2'), '');
   t('DS-2029 AC4 one that failed again after its fix is listed with both results',
     /it failed: run 12 failed lint \(evidence: \S+runs\/12\)\. It failed once before K-90, the ticket to fix it: run 9 failed lint \(evidence: \S+runs\/9\)\./.test(need('K-3')), true);

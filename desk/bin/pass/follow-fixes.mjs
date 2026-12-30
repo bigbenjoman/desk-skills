@@ -21,6 +21,7 @@ import { checkOf, forPr, noVerdict, FOLLOW_BROKEN_RETRY_MS } from '../follow-ste
 import { fixOf, waitCond } from '../follow-waits.mjs';
 import { followOnPending, postMergeOwed, sameStep } from '../harvest.mjs';
 import { clipText } from '../cut-text.mjs';
+import { one } from '../needs-you-shared.mjs';
 import { docText } from '../shadow-review.mjs';
 import { followState } from './pr-status.mjs';
 
@@ -83,8 +84,12 @@ const TEST_FILE = /[\w.-]+\.(?:spec|test|cy)\.[a-z]+\b|\btest_[\w-]+\.[a-z]+\b|[
 // File names many tests share, which tell no check from another.
 const SHARED = /^(?:index|main|page|route|layout)\./i;
 const filesIn = (text) => [...new Set(String(text ?? '').match(TEST_FILE) ?? [])].filter((f) => !SHARED.test(f));
-// The test files that name step `x`'s failing check: those its text names, else those the checker did.
-export const checkFiles = (x) => { const own = filesIn(x.step); return own.length ? own : filesIn(x.found); };
+// The test files that name step `x`'s failing check: of those its text names, the ones the checker named too
+// where it named any, else all of them; where its text names none, those the checker named.
+export const checkFiles = (x) => {
+  const own = filesIn(x.step), found = filesIn(x.found), both = own.filter((f) => found.includes(f));
+  return [both, own, found].find((l) => l.length) ?? [];
+};
 const plain = (text) => String(text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 // The JQL for the open tickets in `project` that may name step `x`'s failing check, newest first.
@@ -95,20 +100,21 @@ export function namingJql(project, x) {
 }
 
 // The first of Jira's `issues` that names step `x`'s failing check: every test file that names it, or,
-// where none does, the step's own words and the merged PR `pr`, as desk's own Bug holds both. A step's
-// words alone ("the CI run on main is green") are the same on many tickets. Never ticket `own`, which left
-// the step, nor an epic, which stays open past its fix.   -> its key, or null
+// where none does, the step's own words, on a Bug or beside the merged PR `pr`. On any other ticket such
+// words ("the CI run on main is green") can be a check of its own rather than a report of this one failing.
+// Never ticket `own`, which left the step, nor an epic, which stays open past its fix.   -> its key, or null
 export function namingTicket(issues, x, { own, pr }) {
   const files = checkFiles(x);
-  const names = (text) => (files.length
+  const names = (text, type) => (files.length
     ? files.every((f) => new RegExp(`(?<![\\w.-])${f.replace(/[.]/g, '\\.')}(?![\\w-])`, 'i').test(text))
-    : ` ${plain(text)} `.includes(` ${plain(x.step)} `) && new RegExp(`(?:/pull/|#)${Number(pr)}\\b`).test(text));
-  return issues.find((i) => i?.key && i.key !== own && !/epic/i.test(i.fields?.issuetype?.name ?? '')
-    && names(`${i.fields?.summary ?? ''}\n${docText(i.fields?.description)}`))?.key ?? null;
+    : ` ${plain(text)} `.includes(` ${plain(x.step)} `) && (/bug/i.test(type) || new RegExp(`(?:/pull/|#)${Number(pr)}\\b`).test(text)));
+  return issues.find((i) => {
+    const type = i?.fields?.issuetype?.name ?? '';
+    return i?.key && i.key !== own && !/epic/i.test(type) && names(`${i.fields?.summary ?? ''}\n${docText(i.fields?.description)}`, type);
+  })?.key ?? null;
 }
 
 // ---- the Bug ---------------------------------------------------------------------------------------
-const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // Quoted in a code block: a step's or a checker's own words are not the ticket's, so its lint skips them.
 const block = (text) => ['```', one(text).replace(/`{3,}/g, "'''"), '```'];
 

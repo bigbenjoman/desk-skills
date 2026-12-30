@@ -453,6 +453,17 @@ export function blockerTruth(key, base, via = base, where = null) {
   return { landed, onBase, open };
 }
 
+// The commit the last merged PR naming ticket `key` landed as: null where no merged PR names it, undefined
+// where GitHub cannot be read or gives that PR no commit.
+export function lastMergeOf(key) {
+  let repo;
+  try { repo = E.ghRepo(); } catch { return undefined; }
+  const merged = prsNamingKey(repo, ['merged'], key);
+  if (!merged) return undefined;
+  const last = [...merged].sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt))[0];
+  return last ? last.mergeCommit?.oid : null;
+}
+
 // Whether commit `sha` is on origin/<base> in the checkout at `root`, by ancestry.
 const reaches = (root, base, sha) => !!sha && spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', sha, `origin/${base}`], { stdio: 'ignore' }).status === 0;
 

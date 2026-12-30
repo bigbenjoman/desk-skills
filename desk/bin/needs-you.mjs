@@ -3506,6 +3506,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const flaky = RF.flakyKept(inScope, [...moving, ...flakyItems]);
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
+  // Tickets with a check after merge that failed, waiting on the ticket that fixes it: shown, never the person's items.
+  const fixing = only ? [] : inScope.flatMap((r) => followsOf(r).map((t) => ({ r, key: t.key, on: FW.fixesAwaited(t, timeOf(outAt(r.q, t)) ?? now, now) })).filter((f) => f.on.length));
   // Parked tickets a session has claimed: never the person's items, but listed with the resume their
   // item would offer, so the session that finishes one hands it back rather than leaving it parked.
   const claimed = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'waiting').flatMap((x) => {
@@ -3515,7 +3517,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     try { resume = itemOf(r, x).actions.find(([a]) => a === 'resume') ?? null; } catch { /* no item: no resume offered */ }
     return [{ r, t: x.t, session: h.session, need: one(String(x.t.park?.question ?? '')), resume }];
   }));
-  return { repos, scope, items, named, putOff, off, offList, moving, flaky, checking, waiting, held, usage, claimed, only };
+  return { repos, scope, items, named, putOff, off, offList, moving, flaky, checking, waiting, held, fixing, usage, claimed, only };
 }
 
 // An item's actions with not-now last and never recommended: a reason an item gives it is kept as its

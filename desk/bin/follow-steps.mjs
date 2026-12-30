@@ -38,6 +38,7 @@ import {
 import {
   APP_CHECK,
   FOLLOW_WAIT_MS,
+  fixOf,
   followHold,
   metAt,
 } from './follow-waits.mjs';
@@ -333,15 +334,17 @@ export function followFilesUnknown(s, { exists = existsSync } = {}) {
 export const followDue = (s, out, now = Date.now()) => !followDelayMs(s) || (Number.isFinite(out) && now >= followDueAt(s, out));
 // Whether a merged ticket among `tickets` has a delayed step that fell due after `since` and by `now`
 // (ms), none checked yet, or a step found broken, short of runs or timed on a busy computer whose next check
-// (FOLLOW_BROKEN_RETRY_MS) fell due then: an idle batch runs no pass, so this wakes it for one. `outOf(t)` is when its code went out (ms),
+// (FOLLOW_BROKEN_RETRY_MS) fell due then, or one found failing whose refused ticket (follow-waits.mjs fixOf) is
+// due another try, on the same interval: an idle batch runs no pass, so this wakes it for one. `outOf(t)` is when its code went out (ms),
 // as the pass and needs-you take it (needs-you.mjs outAt); unknown, it is not due.
 export const followDueSince = (tickets, since, outOf, now = Date.now()) => Object.values(tickets ?? {}).some((t) => {
   if (!followOnPending(t)) return false;
   const out = outOf(t);
   if (!Number.isFinite(out)) return false;
   return t.follow_on.some((s) => {
-    const c = checkOf(t, s);
-    const due = broken(c) || (waitsLong(c) && followRetrying(t, s, out, now)) ? Date.parse(c.at) + FOLLOW_BROKEN_RETRY_MS : followDelayMs(s) && !c ? followDueAt(s, out) : NaN;
+    const c = checkOf(t, s), fix = c?.result === 'fail' ? fixOf(t, s) : null;
+    const again = broken(c) || (waitsLong(c) && followRetrying(t, s, out, now)) ? c : fix?.refused ? fix : null;
+    const due = again ? Date.parse(again.at) + FOLLOW_BROKEN_RETRY_MS : followDelayMs(s) && !c ? followDueAt(s, out) : NaN;
     return due > since && due <= now;
   });
 });

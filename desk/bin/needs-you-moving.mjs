@@ -15,4 +15,5 @@ export const movingLine = (c, now = Date.now()) => (c.moving ?? []).map((m) => `
   + (c.claimed ?? []).map((i) => ` Claimed by session ${i.session}: ${i.t.key}${c.named ? '' : ` (${i.r.name})`}, parked on "${i.need}"${i.resume
     ? `; once its step is done, record ${i.r.word} ${i.t.key} resume "<what was done>" hands it back to a worker and drops the claim` : ''}.`).join('')
   + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('')
+  + (c.fixing ?? []).map((f) => ` Waiting on a fix: ${f.key}${c.named ? '' : ` (${f.r.name})`}, whose check after merge failed, on ${f.on.join(' and ')}.`).join('')
   + (c.usage ?? []).map((u) => ` Lifts by itself${c.named ? '' : ` (${u.r.name})`}: ${u.text}.`).join('');

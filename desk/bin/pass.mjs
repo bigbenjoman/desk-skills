@@ -835,7 +835,6 @@ import {
 import {
   checkWait,
   decideFollowWaits,
-  mergeReleased,
 } from './pass/follow-waits.mjs';
 import {
   auditMergeCommit,
@@ -8647,7 +8646,7 @@ runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
   snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
   handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
-    released: () => mergeReleased(FF.heldMerge(queue(), a.key, a.cond), GH_REPO, releaseHolds),
+    released: () => FF.stepReleased(queue(), a.key, a.cond, GH_REPO, releaseHolds),
     landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
 });
 const followActs = runPhase({

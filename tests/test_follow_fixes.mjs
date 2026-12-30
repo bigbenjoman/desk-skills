@@ -3,7 +3,8 @@
 // covers: desk/bin/pass/follow-fixes.mjs desk/bin/pass/follow-fixes-run.mjs desk/bin/follow-waits.mjs
 // Pure functions, and the filing against a fake context.
 import { existsSync, readFileSync } from 'node:fs';
-import { checkOf, followComment, foundText } from '../desk/bin/follow-steps.mjs';
+import { createdJiraKey, jiraSized } from '../desk/bin/desk-env.mjs';
+import { checkOf, followComment, followDueSince, foundText } from '../desk/bin/follow-steps.mjs';
 import { describeWait, fixOf, followHold, waitCond } from '../desk/bin/follow-waits.mjs';
 import { decideFollowSteps } from '../desk/bin/pass/follow-steps.mjs';
 import { checkWait, decideFollowWaits } from '../desk/bin/pass/follow-waits.mjs';
@@ -95,6 +96,8 @@ t('AC6 with filing not allowed nothing is done', pass(merged(), { files: false }
   t('AC9 a refused filing keeps the step failed, with the reason', `${checkOf(after, CI).result} ${fixOf(after, CI).refused} ${waitCond(after, CI)}`, 'fail desk-jira create was refused (400 Size) null');
   t('AC9 and the pass says so', acts.some((a) => a.type === 'out' && a.line.includes('listed in needs-you: desk-jira create was refused (400 Size)')), true);
   t('AC9 it is not tried again at once, and is later', `${pass(after, { now: NOW + 60000 }).types}|${pass(after, { now: NOW + FIX_RETRY_MS }).types}`, '|find,file,out,set');
+  const woken = (x, now) => followDueSince({ 'A-1': x }, NOW + 1, () => OUT_AT, now);
+  t('AC9 an idle batch is woken for that try, and not for a step whose ticket was filed', [woken(after, NOW + FIX_RETRY_MS - 1), woken(after, NOW + FIX_RETRY_MS), woken(pass(merged()).after, NOW + FIX_RETRY_MS)].join(), 'false,true,false');
   const unread = pass(merged(), { found: { why: 'timed out' } });
   t('AC9 with the search unread none is filed, as one may be there', `${unread.types} ${fixOf(unread.after, CI).refused}`, 'find,out,set whether an open ticket already names it could not be read (timed out)');
 }
@@ -114,7 +117,12 @@ t('a ticket whose steps are settled is left alone', pass(merged({ follow_on_done
   t('AC5 a ticket naming the test file is the one', namingTicket([issue('A-4', 'fix the booking page'), issue('A-5', 'e2e/journeys/booking.spec.ts times out')], E2E, own), 'A-5');
   t('a longer file name is another check', namingTicket([issue('A-5', 'rebooking.spec.ts and booking.spec.tsx')], E2E, own), null);
   t('neither the ticket that left the step nor an epic is one', namingTicket([issue('A-1', 'booking.spec.ts'), issue('A-2', 'booking.spec.ts', { issuetype: { name: 'Epic' } })], E2E, own), null);
-  t('a step naming no test is matched by its words and its PR together', [issue('A-6', 'The CI run on main is green, PR #8'), issue('A-7', 'The CI run on main is green, PR #7')].map((i) => namingTicket([i], CI, own)).join(), ',A-7');
+  const story = { issuetype: { name: 'Story' } };
+  t('AC5 a step naming no test is matched by its words, on a Bug or beside its PR',
+    [issue('A-6', 'The CI run on main is green, PR #8'), issue('A-7', 'The CI run on main is green, PR #7', story), issue('A-8', 'The CI run on main is green, PR #8', story), issue('A-9', 'The CI run is red')].map((i) => namingTicket([i], CI, own)).join(), 'A-6,A-7,,');
+  const two = { step: 'the E2E run passes a.spec.ts and b.spec.ts', row: null };
+  t('AC5 of several test files a step names, the one the checker found failing is the check',
+    [{ found: 'a.spec.ts timed out' }, { found: 'the run failed' }].map((f) => namingTicket([issue('A-5', 'a.spec.ts fails on main')], { ...two, ...f }, own)).join(), 'A-5,');
   const { body } = followBug(merged(), [failed(CI)], { repo: 'acme/x', base: 'main', today: '2026-11-20' });
   t('so the Bug desk filed for it is found again', namingTicket([issue('A-9', { type: 'doc', content: body.split('\n').map((text) => ({ type: 'paragraph', content: [{ type: 'text', text }] })) })], CI, own), 'A-9');
 }
@@ -135,7 +143,7 @@ t('a ticket whose steps are settled is left alone', pass(merged({ follow_on_done
   const calls = [];
   const ctx = (out, { ok = true, perm = 'yes', onJira = true, project = ['A'] } = {}) => ({
     state: T, onJira, GH_REPO: 'acme/x', REPO_DEFAULT: 'main', PASS_AT: '2026-11-20T12:00:00.000Z', queue: () => ({ tickets: { 'A-1': merged() } }),
-    E: { permission: () => perm, configValues: () => project, jiraSized: (body, size) => ({ body, args: [`Size=${size}`] }), createdJiraKey: (o) => /^created (\S+)/m.exec(o)?.[1] ?? null },
+    E: { permission: () => perm, configValues: () => project, jiraSized: (body, size) => jiraSized(body, size, 'Size'), createdJiraKey },
     shOut: (cmd, args) => { calls.push({ cmd, args, body: readFileSync(args[3], 'utf8') }); return { ok, out }; },
   });
   const act = { key: 'A-1', steps: [failed(CI, { found: 'sent to jo@example.test' })] };
@@ -157,8 +165,11 @@ t('a ticket whose steps are settled is left alone', pass(merged({ follow_on_done
   const x = { ...merged({ follow_on: [app], follow_checks: [failed(app)], pr_status: { merge_commit: 'a'.repeat(40) } }) };
   t('an app step waits on its fix and on the release that holds it', j(waitCond(pass(x).after, app)), j({ kind: 'release-holds', sha: 'a'.repeat(40), also: { kind: 'ticket-done', ticket: 'A-9' }, fix: 'A-9' }));
   const cond = waitCond(pass(x).after, app), fix = { key: 'A-9', pr_status: { merge_commit: 'b'.repeat(40), url: 'u9' } };
-  t('that release is the one holding the fix\'s merge, or its own where this queue has no fix merged',
-    [{ 'A-1': x, 'A-9': fix }, { 'A-1': x, 'A-9': { key: 'A-9' } }, { 'A-1': x }].map((tickets) => heldMerge({ tickets }, 'A-1', cond).sha.slice(0, 1)).join(), 'b,a,a');
+  const held = (tickets, lastMerge, c = cond) => { const m = heldMerge({ tickets: { 'A-1': x, ...tickets } }, 'A-1', c, lastMerge); return m.error ?? m.sha.slice(0, 1); };
+  t('that release is the one holding the fix\'s merge, read from GitHub where this queue has not recorded it',
+    [held({ 'A-9': fix }, () => 'c'), held({ 'A-9': { key: 'A-9' } }, () => 'c'), held({}, () => 'c')].join(), 'b,c,c');
+  t('one whose merge cannot be read never passes for installed', held({}, () => undefined), 'the merge commit of A-9, which fixes it, could not be read');
+  t('its own merge stands where the fix had no PR, or nothing fixes it', [held({}, () => null), held({}, () => 'c', { ...cond, fix: undefined })].join(), 'a,a');
 }
 t('the PR comment says a failed step waits on a ticket only where desk files one', [true, false].map((files) => /\n(A failed step waits|Each failed step is listed)/.exec(followComment('A-1', [failed(CI)], { files }))?.[1]).join(), 'A failed step waits,Each failed step is listed');
 t('and so does the pass report', foundText([failed(CI)], { files: true }), 'passed 0 and failed 1, each waiting on a ticket that fixes it, or listed in needs-you');
