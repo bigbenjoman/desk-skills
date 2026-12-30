@@ -42,8 +42,7 @@
 // step it was in, and the phases so far. It says nothing of the batch, so what reads the last pass's
 // state (latestLine) and the stall sentinel pass over it.
 import {
-  archivedStates,
-  namedBatches,
+  stateFolders,
 } from './batches.mjs';
 import { clipText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
@@ -300,12 +299,7 @@ export function repoStates(root = join(E.HOME, '.desk-autopilot')) {
   let slugs = [];
   try { slugs = readdirSync(root).sort(); } catch { /* no autopilot state yet */ }
   return slugs
-    .map((slug) => {
-      const dir = join(root, slug);
-      const named = namedBatches(dir).map((b) => join(dir, E.BATCHES_DIR, b));
-      const states = [dir, ...named, ...archivedStates(dir)].filter((d) => existsSync(metricsPath(d)));
-      return { slug, states };
-    })
+    .map((slug) => ({ slug, states: stateFolders(join(root, slug)).filter((d) => existsSync(metricsPath(d))) }))
     .filter((r) => r.states.length);
 }
 

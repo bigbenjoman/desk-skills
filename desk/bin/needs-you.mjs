@@ -442,6 +442,7 @@ import {
   followGit,
   saveFollowGit,
 } from './follow-git.mjs';
+import { sessionsOn } from './follow-session.mjs';
 import {
   FOLLOW_BROKEN_RETRY_MS,
   broken,
@@ -453,6 +454,7 @@ import {
   followRunning,
   followWaited,
   followWho,
+  needsLive,
   settled,
 } from './follow-steps.mjs';
 import * as FW from './follow-waits.mjs';
@@ -474,6 +476,7 @@ import {
   staleUpload,
 } from './harvest.mjs';
 import { reviewerRecord } from './health.mjs';
+import * as IA from './install-answer.mjs';
 import { isMain } from './is-main.mjs';
 import * as KA from './key-alerts.mjs';
 import {
@@ -1655,7 +1658,8 @@ function planFirstItems(r) {
 // Once the PR has merged, its steps are one item, `follow:<KEY>`, each with the §3 row it names and
 // that row's value. A step that only reads CI, desk's logs or desk's state is a follow-step checker's
 // (follow-steps.mjs), which the pass starts: it is held off the list while one runs or is still to,
-// gone once one passed it, and listed with what it found once one failed it. Every other step is the
+// gone once one passed it, and listed with what it found once one failed it. So is one marked as needing a
+// desk session (follow-session.mjs), where one may run here. Every other step is the
 // person's. Done records them settled (follow_on_done) and the item leaves the list.
 const FOLLOW = 'follow:';
 export { outAt };
@@ -1737,6 +1741,7 @@ function followSplit(r, t, now = Date.now(), reads = null) {
   const labels = personStepLabels(r.slug);
   const out = timeOf(outAt(r.q, t)) ?? now;
   const running = followRunning(t, now);
+  const sessions = t.follow_on.some((s) => s.session) && sessionsOn(repoPermission(r.slug, 'autopilot-workers'));
   for (const s of t.follow_on) {
     // An upload step for a PR the ticket has since moved off never falls due (harvest.mjs staleUpload).
     if (staleUpload(s, t.result?.pr)) continue;
@@ -1745,14 +1750,15 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     // A source found broken is listed at once, waiting on its fix, whether or not a checker runs it again.
     const found = settled(c) || broken(c), hold = found ? null : FW.followHold(t, s, out, now), due = followDue(s, out, now);
     if (!found && (!due || hold?.waiting)) { later.push({ s, due: due ? null : followDueAt(s, out), on: hold?.on }); continue; }
-    const waited = followWaited(t, s, out, now);
+    const kind = followKind(s, labels, { sessions });
+    const waited = followWaited(t, s, out, now, kind);
     const g = gateHeld(r, t, s, reads);
     if (!g.held) { waiting.push(s); continue; }
     // A step a checker ran stays its own, whatever the labels read now.
-    const checked = found || (!hold && followKind(s, labels) === 'runnable');
+    const checked = found || (!hold && ['runnable', 'session'].includes(kind));
     const runnable = checked && !found;
     if (runnable && (running || !waited)) continue;
-    const note = [g.note, hold?.note, runnable && 'no follow-step checker has passed or failed it yet'].filter(Boolean).join('; ') || null;
+    const note = [g.note, hold?.note, runnable && `no ${kind === 'session' ? 'desk session' : 'follow-step checker'} has passed or failed it yet`].filter(Boolean).join('; ') || null;
     ready.push({ s, note, on: g.on, at: g.at, checked, ...(found ? { failed: c } : {}) });
   }
   return { ready, waiting, later };
@@ -1835,9 +1841,11 @@ function followItem(r, t, { gate, ready, waiting }) {
   };
   const checks = ready.map(({ s, failed }) => {
     const said = `${criterion(s)}${reviewStep(one(s.step)).trim().replace(/([^\s.])\.$/, '$1')}${rowSaid(s.row)}`;
+    const by = failed?.session ? 'A desk session' : 'A follow-step checker';
     const ran = !failed ? '' : broken(failed) ? brokenWords(r, failed)
-      : failed.result === 'unchecked' ? ` A follow-step checker could not check it, twice: ${one(failed.found).replace(/\.$/, '')} (tried: ${one(failed.tried ?? '').replace(/\.$/, '')}; evidence: ${one(failed.evidence)}).`
-      : ` A follow-step checker ran it and it failed: ${one(failed.found).replace(/\.$/, '')} (evidence: ${one(failed.evidence)}).`;
+      : needsLive(failed) ? ` ${by} read it and changed nothing: checking it would touch ${one(failed.touches).replace(/\.$/, '')} (${one(failed.found).replace(/\.$/, '')}).`
+      : failed.result === 'unchecked' ? ` ${by} could not check it, twice: ${one(failed.found).replace(/\.$/, '')} (tried: ${one(failed.tried ?? '').replace(/\.$/, '')}; evidence: ${one(failed.evidence)}).`
+      : ` ${by} ran it and it failed: ${one(failed.found).replace(/\.$/, '')} (evidence: ${one(failed.evidence)}).`;
     return ` Check: ${stop(said)}${ran}`;
   }).join('');
   const notes = [...new Set(ready.map((x) => x.note).filter(Boolean))].map((x) => ` ${capital(x)}.`).join('');
@@ -1849,7 +1857,7 @@ function followItem(r, t, { gate, ready, waiting }) {
   const at = onProd ? Math.min(...ready.map((x) => x.at ?? Infinity)) : timeOf(outAt(r.q, t));
   const day = Number.isFinite(at) ? ` since ${new Date(at).toISOString().slice(0, 10)}` : '';
   const where = onProd ? 'production' : defaultOf(r);
-  const who = followWho(ready.map((x) => x.s), personStepLabels(r.slug));
+  const who = ready.some((x) => needsLive(x.failed)) ? 'person' : followWho(ready.map((x) => x.s), personStepLabels(r.slug));
   return { kind: 'follow', ticket: t.key, steps: ready.map((x) => x.s), who,
     need: `${t.key} is on ${where}${day}.${notes}${checks}${later} Then say done.`,
     actions: [['done', `once ${n === 1 ? 'it has' : 'each has'} run, or ${t.result?.pr != null ? `PR #${t.result.pr}'s` : "the PR's"} own checks already cover ${n === 1 ? 'it' : 'them'}; done takes ${t.follow_on.length > n ? 'these steps' : 'the item'} off ${who === 'agent' ? 'the list' : 'your list'}`], ['not-now']],
@@ -3057,7 +3065,7 @@ function itemFor(r, x, reads, finds) {
     if (step) return { kind: 'parked', personOnly: step, need: `a step only a person or another account takes: ${plainTerms(step)}${one(parkText(r, t)) === step ? '' : ` (${need})`}`, note: resumeNote,
       actions: [['resume', null, PERSON_RESUME_NOTE], ['drop', null, DROP_NOTE], ['not-now'], ...moveAction(r), ...offer] };
     // No bare answer: it would leave the ticket parked, and desk-q still counting it.
-    return { kind: 'parked', need, note: resumeNote, actions: [...withDrop(r, t, [['resume', 'a worker finishes it once it has your answer'], ['not-now']]), ...moveAction(r), ...offer] };
+    return { kind: 'parked', need, note: resumeNote, actions: [...withDrop(r, t, [['resume', IA.installWhy(t) ?? 'a worker finishes it once it has your answer'], ['not-now']]), ...moveAction(r), ...offer] };
   }
   // Queued since before the last pass: no pass starts it and no answer admits it (desk-q-model admitCmds).
   if (x.k === 'unadmitted') {
@@ -3702,17 +3710,36 @@ function answerClearsPark(r, t, text, now) {
   return requeueAnswered(r, ticket, w, say, now, cond);
 }
 
+// The person's answer on the packages `ticket` asks for, taken back by a "not now" (answer.mjs
+// takeBackInstall), which asks them again and puts that off. `text` is what they said; `verbText`, for the
+// not-now verb, is its own text: how long to put it off, and who owns it.
+function takeBackInstall(r, ticket, verbText, text, now) {
+  const say = (ok, line) => ({ ok, line: `${r.name} ${ticket}: ${line}`, message: null });
+  const off = verbText == null ? null : putOffFor(verbText);
+  const words = !off ? text : off.days === DEFAULT_DAYS ? 'not now' : `not now ${off.days}d`;
+  const a = answer({ slug: r.slug, ticket, text: words, list: digestList(r), via: 'needs-you', now: new Date(now) });
+  if (!a.ok) return say(false, a.why);
+  const owner = off ? ownerOf(off.rest) : null;
+  if (owner) {
+    // Asked again, it has a row now, whose put-off is the named owner's.
+    const b = loadRepos(now, r.word).find((y) => y.q && y.queuePath === r.queuePath);
+    const x = b && needsRows(b).find((y) => y.t.key === ticket);
+    if (x) stampItem(b, x, itemOf(b, x, null, READS), owner);
+  }
+  return say(true, 'your earlier answer on the packages it asks for is withdrawn, and the question is put off (not-now register): nothing is installed until you say yes again.');
+}
+
 // A parked ticket's answer, recorded through answer.mjs, sent on to a worker: requeued, unless it
 // approved a step no worker can run (park.session_step, which answer.mjs sets, so read again) or a live
 // session runs the batch, which is asked to requeue it. `cond` describes the clears-when of a park a
 // pass settles (answerClearsPark), null for any other: a pass requeues one of those it finds answered
 // (pass.mjs answeredPark), so only there does a refused requeue get tried again.
 function requeueAnswered(r, ticket, w, say, now, cond = null) {
-  const park = readQueue(r.queuePath).tickets?.[ticket]?.park;
+  const t = readQueue(r.queuePath).tickets?.[ticket], park = t?.park, installs = IA.installSaidText(t);
   const step = park?.session_step;
-  // A park the ask gate asked on that waits on a live read or host action a pass runs: a requeued
-  // worker cannot run that step, so it would park on it again, asked again. The yes releases the gate
-  // instead (queue.mjs gate-yes), leaving the park for the pass to run the step and requeue it.
+  if (installs) return say(true, installs);
+  // An asked park on a live read or host action a pass runs: a requeued worker would only park on it
+  // again. The yes releases the gate instead (queue.mjs gate-yes), so the pass runs it and requeues it.
   if (!step && park?.gate?.asked && passRuns(park.clears_when?.kind)) {
     const g = queueCmd(r, ['gate-yes', ticket]);
     return g.ok
@@ -3780,6 +3807,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // A drop or done the ticket's own row does not take may name a put-off item by the ticket key desk-q shows.
   const offDrop = () => (verb === 'drop' ? dropPutOff(collect({ word, now, repos, reads: null }), ticket, now)
     : verb === 'done' ? donePutOff(collect({ word, now, repos, reads: null }), ticket, { word, now, repos, reads }) : null);
+  // A "not now" on packages the person has already answered for, by any verb, takes that answer back
+  // before a pass acts on it. While passes run such a park is the pass's, with no row here.
+  if (IA.installSaid(queued) && (verb === 'not-now' || (['answer', 'resume'].includes(verb) && NOT_NOW.test(text)))) {
+    return takeBackInstall(r, ticket, verb === 'not-now' ? text : null, text, now);
+  }
   if (!x && ['answer', 'resume'].includes(verb) && settlesByScript(queued) && text.trim()) {
     // A not-now answers nothing, and a park a pass settles has no ask to put off: it stays on its check.
     if (NOT_NOW.test(text)) return { ok: false, line: `${r.name} ${ticket}: it stays parked on ${describeCond(queued.park.clears_when)}, which a pass checks without you, so there is nothing to put off and nothing was recorded.` };
