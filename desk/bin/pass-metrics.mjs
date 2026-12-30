@@ -143,8 +143,9 @@ export function effectiveCap({ config, machineCap = null, memRoom = Infinity, ru
 export function slotsFull({ queues, slug, cap, side = 0, machineAll = null, machineCap = null, countOf, here }) {
   if (queues.some((o) => o.error)) return {};
   const own = queues.filter((o) => o.slug === slug);
-  const scope = own.reduce((n, o) => n + countOf(o), side) >= cap ? 'repo'
-    : machineAll != null && machineCap != null && machineAll >= machineCap ? 'machine' : null;
+  // A cap of 0 is a pause: with no worker running, nobody holds a slot.
+  const full = (n, of) => n > 0 && of != null && n >= of;
+  const scope = full(own.reduce((n, o) => n + countOf(o), side), cap) ? 'repo' : full(machineAll, machineCap) ? 'machine' : null;
   if (!scope) return {};
   const stuck = (scope === 'repo' ? own : queues).flatMap((o) => Object.values(o.q?.tickets ?? {})
     .filter((t) => here(t) && !o.unstarted?.has(t.key) && t.waits?.progress?.escalated).map((t) => ({ key: t.key, repo: o.slug })));

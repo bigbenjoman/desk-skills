@@ -66,6 +66,7 @@ t('DS-1181 AC4 a `why` of priority is no reason for the others', JSON.stringify(
   t('DS-2115 a sibling batch\'s worker fills the repo cap too', full([a, queue('acme__a', { 'A-9': flagged })], { machineCap: null }), '{"slots_full":{"scope":"repo","stuck":[{"key":"A-9","repo":"acme__a"}]}}');
   t('DS-2115 a slot free: nothing recorded', full([a, stuck], { machineAll: 1 }), '{}');
   t('DS-2115 no machine cap: nothing recorded', full([a, stuck], { machineAll: null, machineCap: null }), '{}');
+  t('DS-2115 caps of 0 with no worker running: nobody holds a slot', full([queue('acme__a', {})], { cap: 0, machineAll: 0, machineCap: 0 }), '{}');
   t('DS-2115 a queue that cannot be read: who holds the slots is not known', full([a, { slug: 'acme__b', error: 'torn' }]), '{}');
   t('DS-2115 a worker that never started holds no slot', full([a, { ...stuck, unstarted: new Set(['B-1']) }]), '{"slots_full":{"scope":"machine","stuck":[]}}');
 }
