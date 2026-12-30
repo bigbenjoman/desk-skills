@@ -47,7 +47,11 @@ import {
   archivedBatches,
   namedBatches,
 } from './batches.mjs';
-import { lastBeat, liveBeat, takeBorrowLock } from './borrow.mjs';
+import {
+  lastBeat,
+  liveBeat,
+  takeBorrowLock,
+} from './borrow.mjs';
 import {
   DEFAULT_TIMES,
   checkinTimes,
