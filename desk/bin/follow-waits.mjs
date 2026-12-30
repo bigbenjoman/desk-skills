@@ -41,14 +41,22 @@ const NAMES_APP = new RegExp(`\\b${APP_CHECK}\\b`, 'i');
 // The condition as it is said.
 export const describeWait = (c) => (c?.kind === RELEASE_KIND ? `an installed desk release that holds its merge${c.also ? `, and ${describeCond(c.also)}` : ''}` : describeCond(c));
 
-// The condition step `s` of ticket `t` waits on, or null. One on the ticket itself or its own PR, which
-// has merged, is none.
+// What a pass did about step `s` of ticket `t` once a checker found it failing on its current PR
+// (pass/follow-fixes.mjs), or null: { key, first } the ticket that fixes it and what was found, or
+// { refused } why none could be filed. follow_fixes holds one { step, after, pr, at, … } per step.
+export const fixOf = (t, s) => (Array.isArray(t?.follow_fixes)
+  ? t.follow_fixes.find((f) => sameStep(f, s) && String(f.pr ?? '') === String(t.result?.pr ?? '')) ?? null : null);
+
+// The condition step `s` of ticket `t` waits on, or null: the ticket that fixes it (fixOf), once it has
+// one, in place of its own, which held before it was checked. One on the ticket itself or its own PR,
+// which has merged, is none.
 export function waitCond(t, s) {
-  const c = s?.clears_when ?? textCond(String(s?.step ?? ''));
+  const fix = fixOf(t, s)?.key;
+  const c = fix ? { kind: 'ticket-done', ticket: fix } : s?.clears_when ?? textCond(String(s?.step ?? ''));
   const own = (c?.kind === 'ticket-done' && c.ticket === t?.key) || (c?.kind === 'pr-merged' && !c.repo && c.pr === Number(t?.result?.pr));
   const cond = own ? null : c;
   if (!NAMES_APP.test(String(s?.step ?? '')) || cond?.kind === UNREADABLE) return cond;
-  return { kind: RELEASE_KIND, sha: t?.pr_status?.merge_commit ?? null, ...(cond ? { also: cond } : {}) };
+  return { kind: RELEASE_KIND, sha: t?.pr_status?.merge_commit ?? null, ...(cond ? { also: cond } : {}), ...(fix ? { fix } : {}) };
 }
 // What a pass recorded of that condition for the ticket's current PR, or null.
 export function waitRecord(t, s, cond = waitCond(t, s)) {

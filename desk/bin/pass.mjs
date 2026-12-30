@@ -819,6 +819,12 @@ import {
   decideResumeConflicts,
   tryLabel,
 } from './pass/fix-tries.mjs';
+import { decideFollowFixes } from './pass/follow-fixes.mjs';
+import {
+  fileFix,
+  findFix,
+  mayFileFixes,
+} from './pass/follow-fixes-run.mjs';
 import {
   harvestRun,
   recordFollow as recordRun,
@@ -8566,7 +8572,8 @@ PASS_CLOCK.mark('follow steps'); // --------------------------------------------
 // desk's logs or desk's state go to a follow-step checker (follow-steps.mjs), and what it found is
 // recorded on the ticket (follow_checks), for its PR. A step it passed is settled as needs-you's done
 // settles one, in the same write, and the PR is told under §3 pr-self-review-comment; one it failed
-// stays, and needs-you lists it with what it found; one still pending is checked again later; one it
+// stays, waiting on a ticket that fixes it (pass/follow-fixes.mjs), or with none, or failed again after
+// it, listed by needs-you with what it found; one still pending is checked again later; one it
 // could not read the evidence of (unchecked) is run again on the next pass, once, and only a second
 // unchecked (retried) reaches needs-you, as does one whose checker gave no verdict. A step naming a desk
 // report has it run first, on its own, and its checker started on what it printed. A run is still the
@@ -8628,6 +8635,7 @@ const recordFollow = (a, results, cost = null) => recordRun(a, results, {
   t: queue().tickets[a.key], cost, apply: (args, when) => QW.apply(args, { when }), flush: flushQueue, report, out,
   mayComment: E.permission('pr-self-review-comment') === 'yes', row: E.permissionKey('pr-self-review-comment'),
   comment: (n, body) => shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', body]),
+  files: mayFileFixes(CTX),
 });
 // The keys of queue `qx`'s tickets whose code is out, to when it went out, in ms.
 function followOut(qx) { return new Map(Object.values(qx.tickets).map((t) => [t.key, Date.parse(outAt(qx, t) ?? '')]).filter(([, at]) => Number.isFinite(at))); }
@@ -8646,8 +8654,10 @@ runSteps({
   name: 'follow waits', decide: decideFollowWaits, report,
   snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), now: Date.now(), dry: DRY }; },
   handlers: { ...OUT_HANDLERS, check: (a) => checkWait(a.cond, { ...clearsRead, ...FACTS.parked(clearsRead), file: (f) => existsSync(condPath(f, { worktree: null, state: STATE })),
-    released: (sha) => {
-      const qx = queue(), x = qx.tickets[a.key];
+    // A step a ticket fixes waits for the release holding that ticket's merge, where this queue has it.
+    released: (own) => {
+      const qx = queue(), fix = qx.tickets[a.cond.fix], fixed = fix?.pr_status?.merge_commit;
+      const [x, sha] = fixed ? [fix, fixed] : [qx.tickets[a.key], own];
       return mergeReleased({ sha, landed: promotionPr(qx, x)?.merge_commit, url: x.pr_status?.url }, GH_REPO, releaseHolds);
     },
     landed: (key) => cached(`landed:${key}`, () => blockerTruth(key, REPO_DEFAULT)) }) },
@@ -8656,6 +8666,13 @@ const followActs = runPhase({
   name: 'follow steps',
   snapshot: () => ({ ...followSnapshot(), alive: new Set(Object.values(queue().tickets).filter((t) => followAlive(t.follow_run)).map((t) => t.key)) }),
   decide: decideFollowSteps, handlers: FOLLOW_HANDLERS, report,
+});
+// Then the steps a checker has failed (pass/follow-fixes.mjs): each waits on a ticket that fixes it. The
+// record is written at once, so a pass stopped after filing does not file again.
+runSteps({
+  name: 'follow fixes', decide: decideFollowFixes, report,
+  snapshot: () => { const qx = queue(); return { tickets: qx.tickets, out: followOut(qx), files: mayFileFixes(CTX), now: Date.now(), dry: DRY }; },
+  handlers: { ...OUT_HANDLERS, find: (a) => findFix(CTX, a), file: (a) => fileFix(CTX, a), set: (a) => { PHASE_HANDLERS.set(a); flushQueue(); } },
 });
 // A checker running, owed and not yet started, or due again for a step it found pending, keeps the
 // batch from idling, so a pass reads it.

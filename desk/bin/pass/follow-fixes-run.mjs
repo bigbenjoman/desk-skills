@@ -1,0 +1,33 @@
+// What the "follow fixes" step does once pass/follow-fixes.mjs has decided: the search for a ticket that
+// already names a failing check, and the Bug. Each takes the pass context (pass/ctx.mjs) first.
+import { jiraProjects } from '../design-refs.mjs';
+import { scrub } from '../investigator.mjs';
+import { jiraSearch } from '../jira-search.mjs';
+import { followBug, namingJql, namingTicket } from './follow-fixes.mjs';
+import { createBug } from './undraft-run.mjs';
+import { join } from 'node:path';
+
+const SEARCH_MAX = 50;
+
+// Whether this pass may file a Bug for a failed step.
+export const mayFileFixes = (ctx) => ctx.onJira && ctx.E.permission('jira-create') === 'yes';
+
+// The open ticket naming step `a.step`'s failing check: { key }, null where none does, or { why } where
+// that could not be read.
+export function findFix(ctx, a, search = jiraSearch) {
+  const [project] = jiraProjects(ctx.E.configValues('jira-project'));
+  if (!project) return { why: 'config §4 Jira project is unset' };
+  const t = ctx.queue().tickets[a.key];
+  const r = search({ partial: true }, namingJql(project, a.step), SEARCH_MAX, ['description', 'issuetype']);
+  if (!r.ok) return { why: r.why };
+  const key = namingTicket(r.issues, a.step, { own: a.key, pr: t.result?.pr });
+  return key || !r.more ? { key } : { why: `more than ${SEARCH_MAX} open tickets match, and none of the newest names it` };
+}
+
+// Files the one Bug for ticket `a.key`'s failed steps, with no personal data or secret in it: { key } or { why }.
+export function fileFix(ctx, a) {
+  const { summary, body } = followBug(ctx.queue().tickets[a.key], a.steps, { repo: ctx.GH_REPO, base: ctx.REPO_DEFAULT, today: ctx.PASS_AT.slice(0, 10) }); // cut-ok: a date
+  const made = createBug(ctx, { summary: scrub(summary), body: scrub(body), dir: join(ctx.state, 'follow-fixes'), id: `${a.key}\n${a.steps.map((s) => s.step).join('\n')}` });
+  // One it made and then failed on is filed all the same.
+  return made.key ? { key: made.key } : { why: made.why };
+}

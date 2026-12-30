@@ -1759,7 +1759,7 @@ function followSplit(r, t, now = Date.now(), reads = null) {
     const runnable = checked && !found;
     if (runnable && (running || !waited)) continue;
     const note = [g.note, hold?.note, runnable && `no ${kind === 'session' ? 'desk session' : 'follow-step checker'} has passed or failed it yet`].filter(Boolean).join('; ') || null;
-    ready.push({ s, note, on: g.on, at: g.at, checked, ...(found ? { failed: c } : {}) });
+    ready.push({ s, note, on: g.on, at: g.at, checked, fix: FW.fixOf(t, s), ...(found ? { failed: c } : {}) });
   }
   return { ready, waiting, later };
 }
@@ -1823,6 +1823,10 @@ const brokenWords = (r, c) => {
     : `No open issue tracks that: file one, "${src} produces nothing to judge on ${defaultOf(r)}", quoting "${what}" and the run (${one(c.evidence)}), and it waits on that`;
   return ` A follow-step checker found its evidence source broken, so it could not be checked: ${src} ran and produced nothing to judge (${what}; evidence: ${one(c.evidence)}). ${fix}; a follow-step checker runs it again every ${FOLLOW_BROKEN_RETRY_MS / 3600000} hours, and it leaves this list once the source works.`;
 };
+// What became of a listed step's ticket (follow-waits.mjs fixOf): why none was filed, or what was found
+// before the one that was to fix it.
+const fixWords = (fix) => (fix?.key ? ` It failed once before ${fix.key}, the ticket to fix it: ${one(fix.first.found).replace(/\.$/, '')} (evidence: ${one(fix.first.evidence)}).`
+  : fix?.refused ? ` desk filed no ticket for it: ${one(fix.refused).replace(/\.$/, '')}.` : '');
 // "<KEY> is on <where> since <date>.", then any gate left unchecked, then one "Check: <step>." per step,
 // a step's §3 row and its value named only where it has one.
 function followItem(r, t, { gate, ready, waiting }) {
@@ -1839,14 +1843,14 @@ function followItem(r, t, { gate, ready, waiting }) {
     const pr = s.pr ?? t.result?.pr;
     return s.gap ? `${one(s.gap)}${pr != null ? ` of PR #${pr}` : ''}: ` : '';
   };
-  const checks = ready.map(({ s, failed }) => {
+  const checks = ready.map(({ s, failed, fix }) => {
     const said = `${criterion(s)}${reviewStep(one(s.step)).trim().replace(/([^\s.])\.$/, '$1')}${rowSaid(s.row)}`;
     const by = failed?.session ? 'A desk session' : 'A follow-step checker';
     const ran = !failed ? '' : broken(failed) ? brokenWords(r, failed)
       : needsLive(failed) ? ` ${by} read it and changed nothing: checking it would touch ${one(failed.touches).replace(/\.$/, '')} (${one(failed.found).replace(/\.$/, '')}).`
       : failed.result === 'unchecked' ? ` ${by} could not check it, twice: ${one(failed.found).replace(/\.$/, '')} (tried: ${one(failed.tried ?? '').replace(/\.$/, '')}; evidence: ${one(failed.evidence)}).`
       : ` ${by} ran it and it failed: ${one(failed.found).replace(/\.$/, '')} (evidence: ${one(failed.evidence)}).`;
-    return ` Check: ${stop(said)}${ran}`;
+    return ` Check: ${stop(said)}${ran}${fixWords(fix)}`;
   }).join('');
   const notes = [...new Set(ready.map((x) => x.note).filter(Boolean))].map((x) => ` ${capital(x)}.`).join('');
   const n = ready.length;
