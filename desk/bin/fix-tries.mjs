@@ -3982,9 +3982,9 @@ export function fixBrief(t, review = null, { sharedCause = false } = {}) {
       'Do not run the check build yourself: once you push, the pass runs it at your new head and re-runs the check.');
   } else if (f.kind === 'feedback') {
     lines.push(f.external
-      ? `Your PR #${f.pr} is open and out of draft on this branch, and its "${f.external.check}" check, which reads ${f.external.login}'s review, is red: ${f.external.login} reviewed its head ${String(f.head).slice(0, 12)}${f.decision === 'CHANGES_REQUESTED' ? ' and requested changes' : ''}. Post no desk review on this PR: ${f.external.login}'s next review of the head you push is what the check reads. ` +
+      ? `Your PR #${f.pr} is ${f.draft ? 'a draft' : 'open and out of draft'} on this branch, and its "${f.external.check}" check, which reads ${f.external.login}'s review, is red: ${f.external.login} reviewed its head ${String(f.head).slice(0, 12)}${f.decision === 'CHANGES_REQUESTED' ? ' and requested changes' : ''}. Post no desk review on this PR: ${f.external.login}'s next review of the head you push is what the check reads. ` +
         `That check stays red while that review still lists a finding it blocks on, so carrying a finding, or leaving one for later, does not clear it: fix each finding quoted below, whatever its severity, or park (AUTOPILOT_PARK) naming the one you cannot fix and why. Ending with nothing pushed leaves the check red and spends this try.`
-      : `Your PR #${f.pr} is open and out of draft on this branch, and the merge driver will not merge it while its review feedback is open (§3 merge-feedback-first)${f.decision === 'CHANGES_REQUESTED' ? ': a reviewer has requested changes' : ''}.`);
+      : `Your PR #${f.pr} is ${f.draft ? 'a draft on this branch, and it cannot leave draft while its review feedback is open' : 'open and out of draft on this branch, and the merge driver will not merge it while its review feedback is open (§3 merge-feedback-first)'}${f.decision === 'CHANGES_REQUESTED' ? ': a reviewer has requested changes' : ''}.`);
     const { threads, listed, whole, cut } = fixItems(f);
     if (threads.length) {
       lines.push('Its unresolved review threads:', '');
@@ -4053,7 +4053,7 @@ export function fixBrief(t, review = null, { sharedCause = false } = {}) {
       for (const g of f.person_gaps) lines.push(`- ${g}`);
       lines.push('');
     }
-    if (!f.all_p2 && !f.findings?.some((x) => x.sev === 'P2')) lines.push('Its P2 findings are not part of this try.');
+    if (!f.all_p2 && !f.gate_verdicts?.length && !f.findings?.some((x) => x.sev === 'P2')) lines.push('Its P2 findings are not part of this try.');
   } else {
     lines.push(f.draft
       ? `Your PR #${f.pr} is a draft on this branch, and these checks are red at ${String(f.head).slice(0, 12)}, so it cannot leave draft:`
@@ -4294,8 +4294,8 @@ function fixTaskText(t, review = null) {
   // A draft's red checks or conflict are fixed in draft and reviewed again, as a review fix is, and so
   // is a ready PR's review feedback or review, and whatever the person sent back.
   // An outside reviewer's feedback is reviewed again by that reviewer, never by desk.
-  const reviewed = f.kind === 'review' || (f.kind === 'feedback' && !f.external) || personCall(f) || f.draft === true;
-  const inDraft = reviewed && !f.ready && f.kind !== 'feedback';
+  const reviewed = f.kind === 'review' || (f.kind === 'feedback' && !f.external) || personCall(f) || (f.draft === true && f.kind !== 'feedback');
+  const inDraft = f.draft === true || (reviewed && !f.ready && f.kind !== 'feedback');
   const how = f.kind === 'conflict' && f.check
     ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push) and change your branch's own side, renumbering its migration after ${f.base}'s head, until every item \`desk-env cmds merged-tree-check-cmd\` prints passes on the merged tree, ${MERGE_FIXES}: this task is your authority to change it`
     : f.kind === 'conflict'

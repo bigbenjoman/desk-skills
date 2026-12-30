@@ -114,9 +114,10 @@ const readBy = (gate, reviewers) => { const named = reviewFrom(gate.line); retur
 // `passed`: the stuck call where every verdict check's review, and that of every approval check whose line says
 // the verdict is missing, not clean, or counts what it leaves (`counted`), is another account's and clean, so
 // their runs ended before those reviews and no review try is owed, else null.
-// gate: { required, advisory, stateChecks }.
-export function reviewerVerdicts(s, gate, { head, reviews, handle, reviewers = null }) {
-  const at = verdictsAt(reviews, head), lines = redLines(s, gate);
+// gate: { required, advisory, stateChecks }. `carried`: desk's verdict on an older head that still holds at this
+// one ({ id, login, at, verdict, body }), read as the oldest there, or null.
+export function reviewerVerdicts(s, gate, { head, reviews, handle, reviewers = null, carried = null }) {
+  const at = [...(carried ? [carried] : []), ...verdictsAt(reviews, head)], lines = redLines(s, gate);
   const reads = (x) => {
     const read = readBy(x, reviewers), counts = countedIn(x.line);
     const review = at.findLast((r) => !read.length || loginIn(r.login, read))
