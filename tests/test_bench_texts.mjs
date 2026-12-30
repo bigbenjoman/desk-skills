@@ -159,13 +159,32 @@ t('AC4 what a quoted JavaScript program compares', sh('check "n" \'node -e "proc
 t('AC4 the lines sed and awk take', sh('check "n" \'sed -n "/^WAITING ON YOU:/,\\$p" o | awk "/^It is parked/,0" | grep -q "a text"\''), '[["a text"],["^WAITING ON YOU:","^It is parked"],[]]');
 t('AC4 a text a document is split at', js("const part = doc.split('**The heading.**')[1]?.split(' ## ')[0] ?? '';\nt('n', part.includes('a said text'), true);"), '[["**The heading.**","a said text"],[],[]]');
 
+// A wanted text written by a command, or in a file, and what sed looks for.
+t('AC4 a text a printf writes, its format and what it is given', sh('check "n" \'[ "$out" = "$(printf "1:Size: M\\n4:%s\\n" "Status: Done")" ] && [ "$x" = "$(echo "all is well")" ]\''),
+  JSON.stringify([['1:Size: M\n4:…\n', 'Status: Done', 'all is well'], [], []]));
+t('AC4 one in a glob, a grep, a variable, or a string of its own kind', sh("want=$(printf 'the first text')\ncheck \"n\" '[ \"$out\" = \"$want\" ] && [[ \"$out\" == *\"$(printf \"a second text\")\"* ]] && grep -qF \"$(printf \"a third text\")\" o'\ncheck \"m\" \"$(run it)\" $'two\\nlines of it'"),
+  JSON.stringify([['the first text', 'a second text', 'a third text', 'two\nlines of it'], [], []]));
+t('a text around a quoted command is read to its end', sh('check "n" \'[ "$out" = "$(cd "$SD" && pwd -P)/kept in it" ]\''), '[["…/kept in it"],[],[]]');
+t('a printf handed to a program is its input, and is still in the prompt', read('tests/test_x.sh', 'check "n" \'[ "$(printf "an in put" | node "$B/x.mjs")" = "a read text" ]\'').held?.join(), 'an in put');
+const WANTED_FILE = 'printf \'%s\\n\' "import {" "  B as z," > "$T/fixed.mjs"\ncat > "$T/want.txt" <<\'EOF\'\nthe wanted lines\nEOF\n';
+t('AC4 a file a check compares: what the test wrote to it', sh('check "n" \'diff "$T/fixed.mjs" "$T/out.mjs" >/dev/null && last | cmp -s - "${T}/want.txt" && [ "$(cat "$T/want.txt")" = "$out" ]\'', '', WANTED_FILE),
+  JSON.stringify([['…\n', 'import {', '  B as z,', 'the wanted lines\n'].slice(1), [], []]));
+t('AC4 and through a function of the file that is handed its name', sh('check "n" \'same want\'', '', `${WANTED_FILE}same(){ cmp -s "$T/$1.txt" "$T/$1.out"; }\n`), '[["the wanted lines\\n"],[],[]]');
+const unchanged = read('tests/test_x.sh', 'check "n" \'cmp -s "$T/in.md" "$T/out.md"\'', '', 'printf "an in put" > "$T/in.md"\nnode "$B/x.mjs" "$T/in.md" > "$T/out.md"\n');
+t('AC4 a file that is also an input is in the prompt as one', JSON.stringify([unchanged.texts, unchanged.held]), '[[],["an in put"]]');
+t('AC4 a file the test does not write out names its check', shNamed('check "n" \'cmp -s "$T/a" "$T/b" && grep -q "a read text" o\''), MAY('tests/test_x.sh', 1));
+t('AC4 what sed looks for in a substitution, whatever its delimiter, and a line it takes', sh("f=$(sed -n \"s/.*All of it is in \\(.*\\): judge.*/\\1/p\" o)\ncheck \"n\" 'sed -n -e \"s|^a/b \\(.*\\) kept|\\1|p\" -e \"\\\\,the next text,p\" o | grep -q x && [ -f \"$f\" ]'"),
+  JSON.stringify([['x', 'the next text'], ['.*All of it is in \\(.*\\): judge.*', '^a/b \\(.*\\) kept'], []]));
+t('a sed script that cannot be read is kept whole, and its check named', JSON.stringify(((r) => [r.held, r.why])(read('tests/test_x.sh', 'check "n" \'sed -n "s/an unread text/p" o | grep -q "a read text"\''))), JSON.stringify([['s/an unread text/p'], MAY('tests/test_x.sh', 1)]));
+t('AC4 a text put in by sed, and one in a form not known, are in the prompt too', JSON.stringify([read('tests/test_x.sh', 'check "n" \'sed "s/x/a put in text/" o | grep -q "a read text"\'').held, read('tests/test_x.mjs', "t('n', [out.within('an unread text'), f()], [true, 'read']);").held]), '[["a put in text"],["an unread text"]]');
+
 // Every suite here, against a second, rough reading of its lines: each text a comparison on them plainly holds.
 const FAILS = readdirSync(new URL('.', import.meta.url)).filter((f) => /\.(?:mjs|sh)$/.test(f)).map((f) => [f, readFileSync(new URL(f, import.meta.url), 'utf8')]);
 const allDefs = FAILS.flatMap(([, text]) => text.split('\n').filter((l) => /FAIL/.test(l))).join('\n');
-const ROUGH = { mjs: [/\.(?:includes|startsWith|endsWith|indexOf|split)\('([^'\\]+)'/g, /[!=]== '([^'\\]+)'/g], sh: [/\bgrep(?: -\w+)* (?:-- )?'([^'\\]+)'/g, /\bgrep(?: -\w+)* (?:-- )?"([^"$\\]+)"/g, /\*"([^"$\\]+)"\*/g, / = "([^"$\\]+)" \]/g, /\bgrep [^|]*-e "([^"$\\]+)"/g, /\b(?:contains|startswith|endswith|test|index)\(\\?"([^"$\\]+)\\?"/g, /[=!]= *\\"([^"$\\]+)\\"/g] };
+const ROUGH = { mjs: [/\.(?:includes|startsWith|endsWith|indexOf|split)\('([^'\\]+)'/g, /[!=]== '([^'\\]+)'/g], sh: [/\bgrep(?: -\w+)* (?:-- )?'([^'\\]+)'/g, /\bgrep(?: -\w+)* (?:-- )?"([^"$\\]+)"/g, /\*"([^"$\\]+)"\*/g, / = "([^"$\\]+)" \]/g, /\bgrep [^|]*-e "([^"$\\]+)"/g, /\b(?:contains|startswith|endswith|test|index)\(\\?"([^"$\\]+)\\?"/g, /[=!]= *\\"([^"$\\]+)\\"/g, /"\$\((?:printf|echo) "([^"$\\%]+)/g, /\\n([^"$\\%]+)"[^|]*\)" \]/g, /\bsed -nE? ["']s\/[.*^]*([^"'$\\/[(.*]+)/g] };
 const CHECK = /^\s*(?:t\(|check ")|\b(?:ok|bad) "/;
 const lost = [], texts = {};
-let unsure = 0, checks = 0;
+let unsure = 0, checks = 0, saidChars = 0, heldChars = 0;
 for (const [f, text] of FAILS.filter(([f]) => f.startsWith('test_'))) {
   const got = comparedTexts({ diff: `+++ b/${f}\n@@ -0,0 +1,${text.split('\n').length} @@\n`, defs: allDefs, texts: { [f]: text } }, '');
   const all = [...got.texts, ...got.patterns].join('\n');
@@ -173,30 +192,51 @@ for (const [f, text] of FAILS.filter(([f]) => f.startsWith('test_'))) {
     if (CHECK.test(l)) for (const re of ROUGH[f.split('.').pop()]) for (const [, x] of l.matchAll(re)) if (/\p{L}\s+\S*\p{L}/u.test(x.replace(/\b(?:true|false|null|undefined)\b/g, '')) && !all.includes(x)) lost.push(`${f}:${i + 1} ${x}`);
   });
   texts[f] = [...got.texts, ...got.patterns];
+  saidChars += texts[f].join('').length;
+  heldChars += (got.held ?? []).join('').length;
   const m = /could not be read: (\S+)/.exec(got.why ?? '');
   if (m) unsure += m[1].split(',').length;
   checks += text.split('\n').filter((l) => CHECK.test(l)).length;
 }
 t('most checks of the real suites are not named', unsure < checks / 2 || `${unsure} of ${checks}`, true);
+t('and what they hold beside the texts read stays the shorter list', heldChars < saidChars || `${heldChars} characters held, ${saidChars} read`, true);
 t('AC4 no check of a real suite loses a text a comparison on its line holds', lost.slice(0, 20).join('\n'), '');
 const SAID = {
   'test_worker_policy.mjs': ['expected OpenCode Go plus', 'it asked for Claude c2', 'or Claude c1, where DS-1 started'],
   'test_pass_fix_tries.mjs': ['the pager drops its last row', 'change nothing for them and do not park on them', 'the retry cap is left', 'only the person can settle it'],
   'test_desk_setup_subscription.mjs': ['Saves one row to `<CONFIG>`', '2. `Pin to <email>`, one per subscription'],
-  'test_lint.sh': ['…/test_nolayer.sh: declares no layer', '…/bare.sh:1: mktemp -d with no template', '…/near_marked.sh:1: mktemp -d with no template'],
+  'test_lint.sh': ['…/test_nolayer.sh: declares no layer', '…/bare.sh:1: mktemp -d with no template', '…/near_marked.sh:1: mktemp -d with no template', "} from '../a.mjs';", '  B as z,'],
   'test_self_review_growth.mjs': ['naming that row', '**Split** otherwise: file one follow-up ticket'],
   // Programs quoted in shell checks, and texts a document is split at.
   'test_pass_spawns.sh': ['deferred: past soft deadline — starting workers'],
   'test_pass_fixes.sh': ['To reverse it, override it here with merge: the session that asked reads the override', 'still red on "Lint"', 'main is still red on ', '^WAITING ON YOU:'],
   'test_pass_fixes_drafts.sh': ['accept AC3 as built, as the review recommends'],
-  'test_pass_spawns_screenshots.sh': ['To reverse it, override it here with one column', 'two columns'],
-  'test_pass_spawns_settlements.sh': ['^10 passes in a row .*MX-2 \\(behind MX-1 on src/a.ts\\)'],
-  'test_pass_spawns_cloud.sh': ['no tokens'],
-  'test_pass_tracker.sh': ['Approval required', 'Review gate'],
+  'test_pass_spawns_screenshots.sh': ['To reverse it, override it here with one column', 'two columns', '.*All it printed is in \\(.*\\): judge.*'],
+  'test_pass_spawns_settlements.sh': ['^10 passes in a row .*MX-2 \\(behind MX-1 on src/a.ts\\)', '## Summary\nMakes p.'],
+  'test_pass_spawns_cloud.sh': ['no tokens', 'Done.\n\nPreview: https://preview.example/63', 'Done.\n\n<!-- desk-commit: none -->\n\nCloses #901'],
+  'test_pass_tracker.sh': ['Approval required', 'Review gate', 'search key in (J-1, J-2) 2 --fields=issuelinks,parent --json\nsearch key in (X-9, J-2) 2 --fields=resolution,resolutiondate,updated --json'],
   'test_pass_tracker_merge.sh': ['desk-jira transition DD-8', 'already fixed by PR #3011, but PR #3011 is open, not merged', 'is not on main', 'FX-5 was already fixed by PR #3010', 'jira-close is'],
   'test_cross_repo_children.sh': ['admit it there with cd …/studia-web'],
-  'test_merge_driver_approval.sh': ['T-36 (an adopted PR', 'is still To Do', 'desk-jira transition T-36'],
-  'test_intake.sh': ['start without OUT-23', 'start /desk-autopilot H-31 in a session', 'start /desk-autopilot H-31', 'settle why V-4 could not join batch V-1, then /desk-admit V-4: lane C: needs a plan', 'CV-1 is already covered', 'CV-4 is already covered'],
+  'test_merge_driver_approval.sh': ['T-36 (an adopted PR', 'is still To Do', 'desk-jira transition T-36', 'none\tconfig §3 autopilot-merge is "no"'],
+  // Texts a printf writes, in the other suites that want one.
+  'test_batch_e2e_spine.sh': ['preflight …\nworker …'],
+  'test_desk_config_file.sh': ['Lint\nUnit tests'],
+  'test_desk_lines.sh': ['two\nthree'],
+  'test_install_skips.sh': ['local my-vm\nOCI ghcr.io/cirruslabs/macos-sonoma-base:latest', ".*claude mcp add-json --scope user playwright '\\(.*\\)'$"],
+  'test_jira.sh': ['1:Size: M\n4:Status: Done', '^wrote \\(.*\\): the Task sections of ticket-template.md$'],
+  'test_merge_driver_holds.sh': ['…/hold-check-191-…-plan-read'],
+  'test_merge_driver_second_rerun.sh': ['20610\tbuild'],
+  'test_pass_other_repo.sh': ['…,…/studia-web,admit SV-3986 --by pass --json --assign no,null,null'],
+  'test_setup_worktree_branch.sh': ['?? .claude/CLAUDE.md\n?? AGENTS.md\n?? CLAUDE.md\n?? apps/api/CLAUDE.md\n?? vendor/skill/AGENTS.md'],
+  'test_setup_worktree_install.sh': ['pnpm install\nuv install'],
+  'test_triage.sh': ['fix-thing\t1\tA'],
+  'test_worktree_db_apps.sh': ['migrate …\nseed …\nmigrate …\nseed …', 'migrate widgets_t_2\nseed widgets_t_2\nmigrate widgets_t_2_apps_portal', 'migrate widgets_t_3\nseed widgets_t_3', 'migrate widgets_t_2_apps_portal\nseed widgets_t_2_apps_portal', 'migrate …\nseed …', './apps/portal/packages/db\tm1'],
+  'test_intake.sh': ['h2. Design\nNo UI.', 'discard null\ndiscard moved to standing\ndiscard not needed now\ndiscard moved to standing\nedit null\nedit null\ndiscard null\nedit null',
+    'it changes the spine, which is already filed as E-11: edit E-11 in Jira, then answer start\nE-7', '_Context: under E-30_\n\n## Outcome\nThe specs land first.',
+    "admitted OB by ben into batch b1 (lane A, size S)\nadmitted OC by ben into batch b1 (lane A, size S)\nadmitted OA by ben into batch b1 (lane A, size S), held behind OC\nthe supervisor's next tick picks them up",
+    "R is already in batch b1 (running)\nadmitted OD by ben into batch b1 (lane A, size S)\nnot admitted OE: triage failed: triage: claude exited 1: fix it and run /desk-admit OE again\nthe supervisor's next tick picks it up",
+    'triage: SL-4 made 0 model calls', 'admitted SL-3 by ben into batch b1 (lane A, size S), held behind SL-2', 'started feature batch SC-1 on feat/SC-1-lines, beside the standing batch',
+    'start without OUT-23', 'start /desk-autopilot H-31 in a session', 'start /desk-autopilot H-31', 'settle why V-4 could not join batch V-1, then /desk-admit V-4: lane C: needs a plan', 'CV-1 is already covered', 'CV-4 is already covered'],
   'test_base_sync_push.sh': ['base sync', 'BASE GATE'],
   'test_base_lint_pass.sh': ['acme/widgets baseline lint on feat/x'],
   'test_supervisor.sh': ['spawn loop', 'PRODUCTION BROKEN'],
@@ -204,7 +244,7 @@ const SAID = {
   'test_health.sh': ['health.mjs startEngine', 'docker did not answer'],
   'test_launch_guard.sh': ['health.mjs startEngine', 'docker did not answer', 'installed release', '/win/Docker Desktop.exe'],
   'test_harness.sh': ['Bash(gh pr merge *--auto*)', 'Bash(gh pr merge *--match-head-commit=*)', 'Bash(gh pr merge *--repo*--repo*)'],
-  'test_triage_claude.sh': ['Bash(git commit:*)', '^Read.*[.]env'],
+  'test_triage_claude.sh': ['work 1 nokey\nwork 1 nokey','Bash(git commit:*)', '^Read.*[.]env'],
   'test_worker_contract.mjs': ['**Some refusals no setting unlocks.**', 'When the call parks, or `desk-ticket` says stop and wait for anything else:', '**A park asking for a file**'],
   'test_sentry_config.mjs': ['### Sentry'],
   'test_clerk_capture.mjs': ['\n## Signed in with a sign-in token (Clerk)\n'],
@@ -221,9 +261,9 @@ t('another runner\'s expect(…) statements are read', show(jest), '[["Save chan
 t('and pytest\'s asserts', show(read('tests/test_x.py', "assert out['held_by'] == 'Nobody yet'  # a note")), '[["Nobody yet"],[],["held_by"]]');
 t('a file with no check it can read says so', /could be read/.test(read('tests/test_x.sh', 'grep -q new src.txt').why), true);
 
-const notes = testNotes({ test_commands: [{ dir: '.', cmd: 'bash tests/run.sh' }], compared: { texts: ['a `quoted` word', 'two\nlines'], patterns: ['^a+'], names: ['held_by'] } });
+const notes = testNotes({ test_commands: [{ dir: '.', cmd: 'bash tests/run.sh' }], compared: { texts: ['a `quoted` word', 'two\nlines'], patterns: ['^a+'], names: ['held_by'], held: ['an unplaced text'] } });
 t('AC5 the notes give the command and refuse the rest', notes.includes('- `bash tests/run.sh`') && /Any other form is refused/.test(notes), true);
-t('AC4 the notes list every text, pattern and name', ['- ``a `quoted` word``', '- `"two\\nlines"`', '- `^a+`', '`held_by`'].every((s) => notes.includes(s)), true);
+t('AC4 the notes list every text, pattern and name', ['- ``a `quoted` word``', '- `"two\\nlines"`', '- `^a+`', '`held_by`', '- `an unplaced text`'].every((s) => notes.includes(s)), true);
 t('a task that records neither has no notes', testNotes({}), '');
 
 if (fails) { console.log(`FAIL ${fails} check(s) failed`); process.exit(1); }

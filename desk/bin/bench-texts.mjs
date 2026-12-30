@@ -12,16 +12,28 @@
 // A call to a function around `assert` is a check too. A function's parameter counts where the function
 // compares it, an item a loop or a callback takes from it, or a constant set from it. A shell helper given
 // only a name is read with what decides whether it runs: the condition before it, or its `if` or `case`.
-// A program quoted in a shell check (jq, `node -e`, sed, awk) is read for what it compares.
-// A check that compares something whose text is not in its file is named in `why`, and so is one that
-// holds, in itself or in what it is followed into, a sentence neither listed here nor given by the ticket:
-// whatever form a comparison takes, its text is listed or its check is named.
+// A program quoted in a shell check (jq, `node -e`, sed, awk) is read for what it compares, and so are what
+// a printf or an echo puts into a command and what the test wrote to a file it compares.
+// A sentence that a check holds, in itself or in what it is followed into, and that is neither in those
+// lists nor given by the ticket goes in `held`, which the prompt lists too: whatever form a comparison
+// takes, its sentence reaches the prompt. `why` names that check, and one that compares something whose text
+// is not in its file.
 // Of a check the PR left alone, only what stands on a line the PR changed counts: a row added to its table.
 // It would rather list one too many than miss one: a name may be the test's own. A part of a text that is
 // put in when the test runs is written `…`.
 import { extname } from 'node:path';
 import { changedAt, helpersIn } from './bench-checks.mjs';
-import { lexSource, shellStrings } from './bench-lex.mjs';
+import {
+  lexSource,
+  pipedOn,
+  printedBy,
+  sedScript,
+  shellCommands,
+  shellOperand,
+  shellStrings,
+  shellText,
+  shellWords,
+} from './bench-lex.mjs';
 
 // The calls whose string or pattern argument is what the output is compared with: string methods, and
 // the page queries of testing-library.
@@ -53,6 +65,8 @@ const patternItem = (source, line) => { const plain = plainOf(source); return pl
 const keyItem = (v, line) => ({ kind: /\s/.test(v) ? 'text' : 'name', v, line });
 
 const SENTENCE = /\p{L}\s+\S*\p{L}/u;
+// Any two words, `held: 2 rows` too.
+const WORDED = /[\p{L}\p{N}]\S*\s+\S*\p{L}/u;
 const isSentence = (tok) => tok.k === 'str' && SENTENCE.test(tok.v);
 // Whether these hold a text or a pattern that says something: a number or a null is no text read.
 const saysAny = (items) => items.some((x) => (x.kind === 'text' || x.kind === 'pattern') && SAYS(x.v));
@@ -578,41 +592,19 @@ function sourceReader(source, helpers, python) {
   };
 }
 
-// The words of the shell command at the start of `src`, up to where it ends. -> [raw word]
-function shellWords(src) {
-  const words = [];
-  let cur = null, quote = null;
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (quote) {
-      cur += ch;
-      if (ch === '\\' && quote === '"') cur += src[++i] ?? '';
-      else if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '\\' && src[i + 1] === '\n') { i++; continue; }
-    if (ch === '\n' || ch === ';' || ch === '&' || ch === '|') break;
-    if (/\s/.test(ch)) { if (cur !== null) words.push(cur); cur = null; continue; }
-    if (ch === '#' && cur === null) break;
-    if (ch === '"' || ch === "'") quote = ch;
-    cur = (cur ?? '') + ch;
-    if (ch === '\\') cur += src[++i] ?? '';
-  }
-  if (cur !== null) words.push(cur);
-  return words;
-}
-const VARIABLE = /\$\([^()]*\)|\$\{[^}]*\}|\$\w+|\$[@*#?]/g;
-// A shell word with its quotes off.
-const unquoted = (raw) => raw.replace(/'([^']*)'|"((?:\\[^]|[^"\\])*)"|\\(["\\$`])/g, (_, single, double, escaped) => single ?? double?.replace(/\\(["\\$`])/g, '$1') ?? escaped);
-// Its text: what the shell puts in is `…`.
-const shellText = (raw) => unquoted(/^'[^']*'$/.test(raw) ? raw : raw.replace(VARIABLE, '…'));
+// A shell word with its quotes off, and what the shell puts in left as it is written.
+const unquoted = (raw) => raw.replace(/'([^']*)'|"((?:\\[^]|[^"\\])*)"|\\(["'\\$`])/g, (_, single, double, escaped) => single ?? double?.replace(/\\(["\\$`])/g, '$1') ?? escaped);
 
-const WORD = String.raw`("(?:\\.|[^"\\])*"|'[^']*'|(?!\\")[^\s"'|;&()]+)`;
-const GREP = new RegExp(String.raw`\b[ef]?grep((?:\s+-{1,2}[A-Za-z][\w-]*(?:=\S+|\s+\d+(?=\s))?)*)(?:\s+--)?\s+(?!-\w)${WORD}`, 'g');
-const EQUAL = new RegExp(String.raw`\s(?:===?|=|!==?)\s+${WORD}|(?:===?|!==?|=~)\s*${WORD}`, 'g');
-const GLOBBED = /\*("(?:\\.|[^"\\])*"|'[^']*')(?=\*)/g;
-// Another pattern of the grep before it.
-const ALSO = new RegExp(String.raw`(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*e\s+${WORD}`, 'y');
+// What stands right before a word that is compared, which shellOperand reads: the pattern of a grep, one side
+// of an equals sign, a quoted part of a glob, and another pattern of the grep before it.
+const GREP = /\b[ef]?grep((?:\s+-{1,2}[A-Za-z][\w-]*(?:=\S+|\s+\d+(?=\s))?)*)(?:\s+--\s+|\s+(?!-\w))/g;
+const EQUAL = /\s(?:===?|=|!==?)\s+|(?:===?|!==?|=~)\s*/g;
+const GLOBBED = /\*(?=["'])/g;
+const ALSO = /(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*e\s+/y;
+// A command that compares files, a file's content put into a command, and a file that is written to.
+const FILES = /(?<=(?:^|[;&|({!\n]|\b(?:if|then|elif|else|do|while))\s*)(diff|cmp|comm)(?=\s)/g;
+const CONTENT = /\$\(\s*(?:cat\s+|<\s*(?!\())/g;
+const WRITTEN = /(?<![<>&\d=-])>{1,2}\s*(?=["'$\w/.])/g;
 const JQ_PATH = /(?<![\w/$}*.~-])\.[A-Za-z_]\w*(?:(?:\[[^\]]*\])?\.[A-Za-z_]\w*)*(?![\w/])/g;
 const SNAKE = /(?<![\w$./{-])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![\w/(.-])/g;
 // The keywords of an `if` or a `case` where a command starts, and the pattern of one of a case's arms.
@@ -627,16 +619,21 @@ const IN_PROGRAM = new RegExp(QUOTED, 'g');
 const EQUATED = new RegExp(String.raw`[=!]==?\s*(${QUOTED})|(${QUOTED})\s*[=!]=`, 'g');
 const SEEKS = /(?<![\w$])(?:(contains|inside|startswith|endswith|r?index|indices|[lr]trimstr|split|IN|includes|startsWith|endsWith|indexOf|lastIndexOf)|(test|match|capture|scan|splits)|has|hasOwn)\(/g;
 const BY_KEY = new RegExp(String.raw`(?<=[\w.)\]?])\[\s*(${QUOTED})\s*\]`, 'g');
-const SLASHED = /(?<=^|[\s(!,;&|{}=:])\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+)\//g;
+const SLASHED = /(?<=^|[\s(!,;&|{}=:~>?[])\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+)\//g;
 const TESTS = /^[a-z]*\.(?:test|exec)\(/;
-const TAKES = /\.(?:match|matchAll|search|split)\(\s*$/;
+const TAKES = /\.(?:match|matchAll|search|split|replace|replaceAll)\(\s*$/;
 // The commands whose quoted argument is a program, and those that take one only after an option.
 const RUNS_PROGRAM = /(?:^|[\s({!/])(?:(?:jq|sed|awk|perl|eval)\s|(?:node|python3?|bash|sh|zsh)\s(?:.*\s)?-\w*[ecp]\s+$)/s;
 const JQ_VALUE = /\s--(?:arg|argjson)\s+\S+\s+$/;
 const isProgram = ({ before }) => RUNS_PROGRAM.test(before) && !JQ_VALUE.test(before);
 // A command that runs a script by its path, `node "$B/queue.mjs" …`: what it is given is input.
 const TO_SCRIPT = /^\s*(?:!\s*)?(?:\w+=\S*\s+)*(?:node|bash|sh|python3?)\s+"?\$\{?(\w+)\}?\/[^\s"]*"?\s/;
-const isShellSentence = (s) => SENTENCE.test(s.replace(/%[-\d.]*[a-zA-Z]/g, ''));
+// A quoted argument that is sed's script, not a file it reads, and a program whose texts need no quotes.
+const TO_SED = /(?:^|[\s({!/])sed(?:(?:\s+(?:-[a-zA-Z.]+|''|""))*|\s(?:.*\s)?(?:-\w*e|--expression))[\s=]+$/s;
+const UNQUOTED = /(?:^|[\s({!/])(?:sed|perl)\s/;
+const isShellSentence = (s) => WORDED.test(s.replace(/%[-\d.]*[a-zA-Z]/g, ''));
+// A basic regular expression, where `\(` is special and `|` and `+` are plain, is not read as another kind.
+const basicItem = (v, line) => (/\\[|(+?]/.test(v) ? { kind: 'pattern', v, line } : patternItem(v, line));
 // What a quoted text in a program says: `…` for a part put in, an escape as the character it stands for.
 const programText = (raw) => raw.slice(1, -1).replace(/\\\([^()]*\)|\\([^])/g, (_, c) => (c === undefined ? '…' : c === 'n' || c === 't' ? ' ' : c));
 
@@ -658,7 +655,8 @@ function readProgram({ v: code, before }, line) {
     for (const [, v] of wanted.replace(IN_PROGRAM, '""').matchAll(/([A-Za-z_]\w*)\s*:/g)) out.push({ kind: 'name', v, line: at(m) });
   }
   for (const m of code.matchAll(BY_KEY)) out.push(keyItem(programText(m[1]), at(m)));
-  const byLine = /(?:^|[\s({!/])(?:sed|awk)\s/.test(before);
+  if (TO_SED.test(before)) for (const { v, at: index } of sedScript(code)?.patterns ?? []) out.push(basicItem(v, at({ index })));
+  const byLine = /(?:^|[\s({!/])(?:awk|perl)\s/.test(before);
   for (const m of code.matchAll(SLASHED)) if (byLine || TESTS.test(code.slice(m.index + m[0].length)) || TAKES.test(code.slice(0, m.index))) out.push(patternItem(m[1], at(m))); // cut-ok: only tested
   return out;
 }
@@ -683,7 +681,7 @@ function shellChecks(source, defs) {
   const values = new Map();
   const valuesOf = (name) => { if (!values.has(name)) values.set(name, readValues(name)); return values.get(name); };
   const readValues = (name) => [
-    ...[...source.matchAll(new RegExp(`(?:^|[\\s;])${name}=("(?:\\\\.|[^"\\\\])*"|'[^']*')`, 'g'))].map((m) => ({ raw: m[1], line: lineAt(m.index + 1) })),
+    ...[...source.matchAll(new RegExp(`(?:^|[\\s;])${name}=(?=["'\\w/.-]|\\$')`, 'g'))].map((m) => ({ raw: shellOperand(source, m.index + m[0].length), line: lineAt(m.index + 1) })).filter((v) => v.raw !== null),
     ...[...source.matchAll(new RegExp(`(?:^|[\\s;])for\\s+${name}\\s+in\\s([^]*?)(?:;|\\n)\\s*do\\b`, 'g'))].flatMap((m) => shellWords(m[1].replace(/\\\n/g, '  ')).map((raw) => ({ raw, line: lineAt(m.index + 1 + m[0].indexOf(raw)) }))),
   ];
   // What is compared at `line`, by each word: its text, or, for a variable alone, the values it is given.
@@ -748,13 +746,50 @@ function shellChecks(source, defs) {
   function heldString(s, line) {
     const script = TO_SCRIPT.exec(s.before);
     if (script && !ownDirs.has(script[1]) && !script[0].includes('/tests/')) return [];
-    const program = isProgram(s) || CHECKS.test(s.before), found = [...s.v.matchAll(IN_PROGRAM)].map((m) => programText(m[0]));
-    if (program) found.push(...[...s.v.matchAll(SLASHED)].map((m) => m[1]));
-    else found.push(s.v);
+    const program = isProgram(s) || CHECKS.test(s.before), sed = TO_SED.test(s.before) ? sedScript(s.v) : null;
+    const found = sed ? [...sed.patterns, ...sed.puts].map((x) => x.v) : [...s.v.matchAll(IN_PROGRAM)].map((m) => programText(m[0]));
+    if (program && !sed) found.push(...[...s.v.matchAll(SLASHED)].map((m) => m[1]));
+    // All of a program that could not be read and whose texts need no quotes, so that its check is named.
+    if (!program || (!sed && !found.length && UNQUOTED.test(s.before))) found.push(s.v);
     return found.filter(isShellSentence).map((v) => ({ kind: 'held', v, line }));
   }
-  // The sentences in shell code, less the names its checks are given.
-  const heldIn = (code, line) => shellStrings(code).filter((s) => !NAMED.test(s.before)).flatMap((s) => heldString(s, line + code.slice(0, s.at).split('\n').length - 1)); // cut-ok: only counted
+  // The sentences in shell code, less the names its checks are given and what the commands `listed` print.
+  const isListed = (s, listed) => listed.some((c) => s.at >= c.from && s.at < c.to) && printedBy(s.before);
+  const heldIn = (code, line, listed = []) => shellStrings(code).filter((s) => !NAMED.test(s.before) && !isListed(s, listed)).flatMap((s) => heldString(s, line + code.slice(0, s.at).split('\n').length - 1)); // cut-ok: only counted
+  // The path at the start of `code`, written the one way.
+  const oneWay = (s) => s.replace(/\$\{(\w+)\}/g, '$$$1');
+  const pathOf = (code) => oneWay(unquoted((shellWords(code)[0] ?? '').replace(/\)+"?$/, '')));
+  // What the test writes to each file: path -> [{ said, line }], `said` null where it is not written out.
+  let writes = null;
+  function writesTo(path) {
+    if (writes) return writes.get(path) ?? [];
+    writes = new Map();
+    for (const { from, to, body } of shellCommands(source)) {
+      const code = source.slice(from, to);
+      for (const m of code.matchAll(WRITTEN)) {
+        const file = pathOf(code.slice(m.index + m[0].length));
+        writes.set(file, [...(writes.get(file) ?? []), { said: printedBy(code) ?? (body !== undefined && /^[\s{]*cat\b/.test(code) ? [body] : null), line: lineAt(from) }]);
+      }
+    }
+    return writesTo(path);
+  }
+  // Whether a command other than one that compares, prints or writes a file is given it: it is an input.
+  const givenOn = (path) => lines.some((l) => oneWay(l).replace(/\b(?:diff|cmp|comm)\b[^;&|]*|\bcat\s+[^;&|)]+|>{1,2}\s*[^\s;&|]+/g, '').split(path).slice(1).some((after) => !/^[\w./-]/.test(after)));
+  // The texts of the file at the start of `code`, `held` where it is an input too: null where the test does
+  // not write them out, [] for a function's own parameter, which is read where the function is called.
+  function contentOf(code) {
+    const path = pathOf(code), written = writesTo(path);
+    if (/\$[1-9@*]/.test(path)) return [];
+    if (!written.length || written.some((w) => !w.said)) return null;
+    const kind = givenOn(path) ? 'held' : 'text';
+    return written.flatMap((w) => w.said.map((v) => ({ kind, v, line: w.line })));
+  }
+  // The texts of the files that diff, cmp and comm compare in shell code, `unread` where neither has any.
+  const filesCompared = (code, line) => [...code.matchAll(FILES)].filter((m) => !fns.has(m[1])).flatMap((m) => {
+    const operands = shellWords(code.slice(m.index + m[0].length)).filter((w) => !/^(?:-|\d?>|<(?!\())/.test(w)).slice(0, 2); // cut-ok: its two operands
+    const read = operands.map((w) => (w.startsWith('<(') ? null : contentOf(w)));
+    return !operands.length || read.some(Boolean) ? read.flatMap((x) => x ?? []) : [{ kind: 'unread', v: '', line: line + code.slice(0, m.index).split('\n').length - 1 }]; // cut-ok: only counted
+  });
   // The comparisons in shell code whose first line is `line`, in the commands that set the variables it
   // reads, and in the functions of the file it calls.
   function readCode(code, line, seen = new Set()) {
@@ -767,34 +802,55 @@ function shellChecks(source, defs) {
     if (/\bcase\s/.test(code)) for (const m of code.matchAll(CASE_ARM)) for (const [, quoted, plain] of m[1].matchAll(/("(?:\\.|[^"\\])*"|'[^']*')|([^"'*|]+)/g)) out.push(text(shellText(quoted ?? plain), line));
     const at = (m) => line + code.slice(0, m.index).split('\n').length - 1; // cut-ok: only counted
     for (const m of code.matchAll(GREP)) {
-      const item = /\s-\w*F|--fixed-strings/.test(m[1]) ? text
-        : (v, l) => (/\\[|(+?]/.test(v) ? { kind: 'pattern', v, line: l } : patternItem(v, l)); // special to a basic grep, plain to egrep
-      out.push(...compare(m[2], at(m), item));
-      ALSO.lastIndex = m.index + m[0].length;
-      for (let more = ALSO.exec(code); more; more = ALSO.exec(code)) out.push(...compare(more[1], at(m), item));
+      const item = /\s-\w*F|--fixed-strings/.test(m[1]) ? text : basicItem;
+      let from = m.index + m[0].length;
+      for (let raw = shellOperand(code, from); raw !== null;) {
+        out.push(...compare(raw, at(m), item));
+        ALSO.lastIndex = from + raw.length;
+        const more = ALSO.test(code);
+        from = ALSO.lastIndex;
+        raw = more ? shellOperand(code, from) : null;
+      }
     }
-    for (const m of code.matchAll(EQUAL)) if (!/^[[{]./.test(m[1] ?? m[2])) out.push(...compare(m[1] ?? m[2], at(m), text));
+    for (const m of code.matchAll(EQUAL)) {
+      const raw = shellOperand(code, m.index + m[0].length);
+      if (raw === null || /^[[{]./.test(raw)) continue;
+      out.push(...compare(raw, at(m), text));
+      const file = /^"?\$\(\s*(?:cat\s+|<\s*(?!\())/.exec(raw);
+      if (file && !contentOf(raw.slice(file[0].length))) out.push({ kind: 'unread', v: '', line: at(m) });
+    }
+    for (const m of code.matchAll(CONTENT)) out.push(...(contentOf(code.slice(m.index + m[0].length)) ?? []));
+    out.push(...filesCompared(code, line));
+    // What a printf or an echo prints, where that is put into a command.
+    const printed = shellCommands(code).filter((c) => c.sub && !pipedOn(code, c) && printedBy(code.slice(c.from, c.to)));
+    for (const c of printed) for (const v of printedBy(code.slice(c.from, c.to))) out.push(text(v, at({ index: c.from })));
     for (const s of shellStrings(code)) {
       out.push(...readProgram(s, at({ index: s.at })));
       if (CHECKS.test(s.before)) out.push(...readCode(s.v, at({ index: s.at }), seen));
     }
-    out.push(...heldIn(code, line));
+    out.push(...heldIn(code, line, printed));
     for (const m of code.matchAll(/\$\{?([A-Za-z_]\w*)/g)) {
       if (seen.has(`=${m[1]}`)) continue;
       seen.add(`=${m[1]}`);
       for (const v of valuesOf(m[1])) if (!v.raw.includes('$(')) out.push(...heldString({ v: shellText(v.raw), before: '' }, v.line));
     }
-    for (const m of code.matchAll(GLOBBED)) out.push(...compare(m[1], at(m), text));
+    for (const m of code.matchAll(GLOBBED)) {
+      const raw = shellOperand(code, m.index + 1);
+      if (raw !== null && code[m.index + 1 + raw.length] === '*') out.push(...compare(raw, at(m), text));
+    }
     for (const m of code.matchAll(JQ_PATH)) for (const [n] of m[0].replace(/\[[^\]]*\]/g, '').matchAll(/\w+/g)) out.push({ kind: 'name', v: n, line: at(m) });
     // Not the file's own functions and variables.
     for (const m of code.matchAll(SNAKE)) if (!fns.has(m[0]) && !variables.has(m[0])) out.push({ kind: 'name', v: m[0], line: at(m) });
     for (const m of code.matchAll(/(?:^|[\s;|&(!])([A-Za-z_]\w*)(?=[\s;)]|$)/gm)) {
       const fn = fns.get(m[1]);
       if (!fn || defs.has(m[1])) continue;
+      const args = shellWords(code.slice(m.index + m[0].length));
       // A function that compares one of its arguments: the sentences it is handed.
       if (/(?:grep|=)[^\n]*\$\{?[1-9@*]/.test(fn.body)) {
-        for (const raw of shellWords(code.slice(m.index + m[0].length))) if (/\p{L}\s+\S*\p{L}/u.test(raw)) out.push(...compare(raw, at(m), text));
+        for (const raw of args) if (/\p{L}\s+\S*\p{L}/u.test(raw)) out.push(...compare(raw, at(m), text));
       }
+      // One that compares files: those it is handed.
+      if (/\$\{?[1-9]/.test(fn.body)) out.push(...filesCompared(fn.body.replace(/\$\{?([1-9])\}?/g, (whole, n) => (args[n - 1] ? unquoted(args[n - 1]) : whole)), fn.line));
       if (!seen.has(m[1])) { seen.add(m[1]); out.push(...readCode(fn.body, fn.line, seen)); }
     }
     return out;
@@ -886,8 +942,9 @@ function givenIn(ticket, part) {
 }
 
 // What the checks a PR added or changed compare, less what `ticket` already gives. `diff`, `defs` and
-// `texts` are findChecks'. -> { texts, patterns, names, why? }, why naming each file where no such check
-// could be read
+// `texts` are findChecks'. -> { texts, patterns, names, held?, why? }: held the sentences those checks hold
+// in a form not known to compare them, why the checks they stand in, those that compare a text from outside
+// their file, and each file where no such check could be read
 export function comparedTexts({ diff, defs, texts }, ticket) {
   const found = { text: new Set(), pattern: new Set(), name: new Set() };
   const helpers = helpersIn(defs);
@@ -916,6 +973,7 @@ export function comparedTexts({ diff, defs, texts }, ticket) {
     if (kind === 'held' && !lost.has(v)) lost.set(v, unsaid(v) && !listed.includes(wordsOf(v)));
     if (kind === 'unread' || lost.get(v)) lines.set(file, (lines.get(file) ?? new Set()).add(line));
   }
+  const held = [...lost].flatMap(([v, is]) => (is ? [v] : []));
   const unsure = [...lines].filter(([file]) => !unread.includes(file)).map(([file, at]) => `${file}:${[...at].join(',')}`);
   const why = [
     ...(files.length && !unread.length ? [] : [`no check the PR added or changed in ${unread.join(', ') || 'its hidden tests'} could be read for the texts it compares`]),
@@ -925,6 +983,7 @@ export function comparedTexts({ diff, defs, texts }, ticket) {
     texts: [...found.text].filter(unsaid),
     patterns: [...found.pattern].filter((p) => SAYS(p.replace(/\\[a-zA-Z]/g, '')) && !givenIn(given, p)),
     names: [...found.name].filter((n) => SAYS(n) && !givenIn(given, n)),
+    ...(held.length ? { held } : {}),
     ...(why ? { why } : {}),
   };
 }
@@ -941,13 +1000,14 @@ function code(text) {
 // tests compare. '' where the task records neither. A command for a directory goes through with-lock.sh,
 // the one form a Claude run's settings allow it in; `direct` is for a run that has no such script.
 export function testNotes({ test_commands: commands = [], compared = null }, { direct = false } = {}) {
-  const { texts = [], patterns = [], names = [] } = compared ?? {};
+  const { texts = [], patterns = [], names = [], held = [] } = compared ?? {};
   const list = (title, items) => (items.length ? [`${title}\n\n${items.map((x) => `- ${code(x)}`).join('\n')}`] : []);
   const command = ({ dir, cmd }) => (dir === '.' ? code(cmd) : direct ? `${code(cmd)}, run from ${code(dir)}` : code(`~/.claude/desk/bin/with-lock.sh test --cwd ${dir} -- ${cmd}`));
   const parts = [
     ...(commands.length ? [`Run tests only like this, with the test files to run after it:\n\n${commands.map((c) => `- ${command(c)}`).join('\n')}\n\nAny other form is refused, such as running a test file with \`node\` or \`bash\` yourself.`] : []),
     ...list('The work is checked by tests you cannot see. They compare with these exact texts, which the ticket does not give. `…` stands for a part that varies, and one text may join several values:', texts),
     ...list('They look for these regular expressions, some to be present and some absent:', patterns),
+    ...list('They also hold these texts. Each is either compared with the output or only an input to a test:', held),
     ...(names.length ? [`They read these names, mostly fields of the output or of a record, a few the tests' own: ${names.map(code).join(', ')}.`] : []),
   ];
   return parts.length ? `## How this is tested\n\n${parts.join('\n\n')}` : '';

@@ -107,35 +107,36 @@ export function lexSource(src, python = false) {
 }
 
 const INSERTED = /\$\{[^}]*\}|\$\w+|\$[@*#?]/y;
-const HEREDOC = /<<-?\s*(["']?)(\w+)\1/y;
+const HEREDOC = /<<-?\s*(["']?)([A-Za-z_]\w*)\1/y;
+// What `$'…'`, a printf format and `echo -e` make of their escapes.
+const ansi = (s) => s.replace(/\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|([^]))/g, (_, hex, octal, c) => (c === undefined ? String.fromCodePoint(parseInt(hex ?? octal, hex ? 16 : 8)) : ESCAPES[c] ?? c));
 
-// Every quoted string in shell code, those inside `$(…)` too -> [{ v, at, before }]: its text with the
-// shell's quoting off and `…` for each part put in, where it starts, and its command up to there. A
-// heredoc's body is one.
-export function shellStrings(src) {
-  const out = [];
-  const heredocs = [];
-  let i = 0;
-  // Reads commands up to the bracket `closer`, or to the end.
-  function commands(closer) {
+// Reads shell code from `i`: `commands` to its end, or `segment` one part of a word. `strings` and `cmds`
+// gather what shellStrings and shellCommands give.
+function shellLexer(src, i = 0) {
+  const strings = [], cmds = [], heredocs = [];
+  // Reads commands up to the bracket `closer`, or to the end. `sub`: their output is put into another command.
+  function commands(closer, sub = false) {
     let start = i;
-    const put = (v, at) => out.push({ v, at, before: src.slice(start, at) });
+    const put = (v, at) => strings.push({ v, at, before: src.slice(start, at) });
+    const done = (body) => cmds.push({ from: start, to: i, sub, body });
     while (i < src.length) {
       const ch = src[i], here = ch === '<' && src[i - 1] !== '<' && src[i + 2] !== '<' && at(HEREDOC, src, i);
-      if (ch === closer) return;
+      if (ch === closer) break;
       if (ch === '\\') i += 2;
-      else if (ch === "'") { const from = i, e = src.indexOf("'", i + 1); i = e < 0 ? src.length : e + 1; put(src.slice(from + 1, e < 0 ? src.length : e), from); }
-      else if (ch === '"') { const from = i; put(doubled(), from); }
-      else if (ch === '(') { i++; commands(')'); i++; }
+      else if (ch === "'" || ch === '"' || src.startsWith("$'", i)) { const from = i; put(segment(), from); }
+      else if (ch === '(') { const into = /[$<>]/.test(src[i - 1] ?? ''); i++; commands(')', into); i++; }
       else if (ch === '#' && /\s/.test(src[i - 1] ?? ' ')) { while (i < src.length && src[i] !== '\n') i++; }
       else if (here) { heredocs.push({ end: here[2], before: src.slice(start, i) }); i += here[0].length; }
       else if (ch === '\n' && heredocs.length) {
-        const { end, before } = heredocs.shift(), rest = src.slice(i + 1), stop = new RegExp(`^\\t*${end}$`, 'm').exec(rest);
-        out.push({ v: rest.slice(0, stop?.index), at: i + 1, before });
+        const { end, before } = heredocs.shift(), rest = src.slice(i + 1), stop = new RegExp(`^\\t*${end}$`, 'm').exec(rest), body = rest.slice(0, stop?.index);
+        strings.push({ v: body, at: i + 1, before });
+        done(body);
         i += stop ? stop.index + stop[0].length + 1 : rest.length + 1;
         start = i;
-      } else { i++; if (/[;|&\n]/.test(ch)) start = i; }
+      } else { if (/[;|&\n]/.test(ch)) { done(); start = i + 1; } i++; }
     }
+    done();
   }
   // Reads a double-quoted string from its opening quote. -> its text
   function doubled() {
@@ -143,13 +144,147 @@ export function shellStrings(src) {
     for (i++; i < src.length && src[i] !== '"';) {
       const put = src[i] === '$' && at(INSERTED, src, i);
       if (src[i] === '\\') { const next = src[i + 1] ?? ''; v += /["\\$`]/.test(next) ? next : next === '\n' ? '' : `\\${next}`; i += 2; }
-      else if (src.startsWith('$(', i)) { i += 2; commands(')'); i++; v += '…'; }
+      else if (src.startsWith('$(', i)) { i += 2; commands(')', true); i++; v += '…'; }
       else if (put) { i += put[0].length; v += '…'; }
       else v += src[i++];
     }
     i++;
     return v;
   }
-  commands(null);
-  return out;
+  // Reads one part of a word: a quoted string, `$'…'`, what the shell puts in, or a character. -> its text
+  function segment() {
+    const ch = src[i], put = ch === '$' && at(INSERTED, src, i);
+    if (ch === '"') return doubled();
+    if (ch === "'") { const from = i + 1, e = src.indexOf("'", from); i = e < 0 ? src.length + 1 : e + 1; return src.slice(from, e < 0 ? src.length : e); }
+    if (src.startsWith("$'", i)) {
+      const from = i += 2;
+      while (i < src.length && src[i] !== "'") i += src[i] === '\\' ? 2 : 1;
+      return ansi(src.slice(from, i++));
+    }
+    if (/^[$<>]\(/.test(src.slice(i, i + 2))) { i += 2; commands(')', true); i++; return '…'; } // cut-ok: only tested
+    if (put) { i += put[0].length; return '…'; }
+    if (ch === '\\') { i += 2; return src[i - 1] === '\n' ? '' : src[i - 1] ?? ''; }
+    i++;
+    return ch;
+  }
+  return { strings, cmds, commands, segment, at: () => i };
+}
+
+// Every quoted string in shell code, those inside `$(…)` too -> [{ v, at, before }]: its text with the
+// shell's quoting off and `…` for each part put in, where it starts, and its command up to there. A
+// heredoc's body is one.
+export function shellStrings(src) {
+  const lexer = shellLexer(src);
+  lexer.commands(null);
+  return lexer.strings;
+}
+
+// Every command in shell code -> [{ from, to, sub, body }]: where it stands, whether its output is put into
+// another command by `$(…)` or `<(…)`, and the heredoc it is given.
+export function shellCommands(src) {
+  const lexer = shellLexer(src);
+  lexer.commands(null);
+  return lexer.cmds;
+}
+
+// A raw shell word's text: its quoting off, and `…` for each part the shell puts in.
+export function shellText(raw) {
+  const lexer = shellLexer(raw);
+  let v = '';
+  while (lexer.at() < raw.length) v += lexer.segment();
+  return v;
+}
+
+// The words of the shell command at the start of `src`, up to where it ends. -> [raw word]
+export function shellWords(src) {
+  const words = [], lexer = shellLexer(src);
+  let cur = null;
+  for (let i = 0; i < src.length; i = lexer.at()) {
+    const ch = src[i], goesOn = ch === '\\' && src[i + 1] === '\n';
+    if (/[\n;&|]/.test(ch) || (ch === '#' && cur === null)) break;
+    lexer.segment();
+    if (goesOn) continue;
+    if (/\s/.test(ch)) { if (cur !== null) words.push(cur); cur = null; } else cur = (cur ?? '') + src.slice(i, lexer.at());
+  }
+  if (cur !== null) words.push(cur);
+  return words;
+}
+
+// The raw word a comparison is given at `i`: a quoted string, past any `$(…)` in it and joined to a `$'…'`
+// after it, a `$(…)`, or plain characters up to a space, a quote or a bracket. null for none, or for a quote
+// that is never closed or belongs to a string around this code.
+export function shellOperand(src, i) {
+  if (!/["']/.test(src[i]) && !/^\$['(]/.test(src.slice(i, i + 2))) return at(PLAIN, src, i)?.[0] ?? null; // cut-ok: only tested
+  const lexer = shellLexer(src, i);
+  let joins = true;
+  while (joins) {
+    const coded = src.startsWith("$'", lexer.at());
+    lexer.segment();
+    joins = src.startsWith("$'", lexer.at()) || (coded && /["']/.test(src[lexer.at()] ?? ''));
+  }
+  return lexer.at() > src.length ? null : src.slice(i, lexer.at());
+}
+const PLAIN = /(?!\\["'])[^\s"'|;&()]+/y;
+
+const PRINTS = /^[\s{!]*(?:(?:if|then|elif|else|do|while|until|time|command)\s+|[^\s()"'$]+\)\s*)*(printf|echo)(?=\s)/;
+// The commands that only pick or reorder what they are piped, so that it is still what was printed.
+const FILTERS = /^\|\s*(?:sort|uniq|tr|cut|head|tail|sed|awk|cat|tee|rev|tac|paste|fold|column)\b/;
+// What the printf or echo at the start of a command prints -> [text], or null where it is neither.
+export function printedBy(code) {
+  const m = PRINTS.exec(code);
+  if (!m) return null;
+  // Less where it is sent: `>file`, or `>` and the word after it.
+  const args = shellWords(code.slice(m[0].length)).filter((w, i, all) => !/^\d?[<>](?!\()/.test(w) && !/^\d?[<>]+$/.test(all[i - 1] ?? '')).map(shellText);
+  if (m[1] === 'printf') {
+    if (args[0] === '--') args.shift();
+    const [format = '', ...rest] = args;
+    return [ansi(format).replace(/%(?:(%)|[-+ #0-9.*]*[a-zA-Z])/g, (_, percent) => percent ?? '…'), ...rest];
+  }
+  let decode = false;
+  while (/^-[neE]+$/.test(args[0] ?? '')) decode = /e/.test(args.shift()) || decode;
+  const said = args.join(' ');
+  return [decode ? ansi(said) : said];
+}
+// Whether what the command that ends at `to` prints is handed to one that makes something else of it.
+export const pipedOn = (src, { to }) => src[to] === '|' && src[to + 1] !== '|' && !FILTERS.test(src.slice(to));
+
+// What a sed script takes lines by or looks for in a substitution, whatever its delimiter, and the texts it
+// puts in -> { patterns, puts } of [{ v, at }]. null for a script that cannot be read to its end.
+export function sedScript(code) {
+  const patterns = [], puts = [];
+  let i = 0;
+  // Reads to the next `d`. In a pattern, one in `[…]` does not end it, nor does one after a backslash.
+  function until(d, pattern) {
+    const from = i;
+    let v = '', set = false;
+    for (; i < code.length && (set || code[i] !== d); i++) {
+      if (code[i] === '\\' && !set) { i++; v += code[i] === d ? d : `\\${code[i] ?? ''}`; continue; }
+      if (pattern && !set && code[i] === '[') {
+        const open = /^\[\^?\]?/.exec(code.slice(i))[0]; // cut-ok: only its first characters
+        set = code.indexOf(']', i + open.length) > 0;
+        v += open;
+        i += open.length - 1;
+        continue;
+      }
+      if (code[i] === ']') set = false;
+      v += code[i];
+    }
+    if (i >= code.length) return false;
+    i++;
+    (pattern ? patterns : puts).push({ v, at: from });
+    return true;
+  }
+  const toEnd = (stop) => { const from = i; while (i < code.length && !stop.test(code[i])) i += code[i] === '\\' ? 2 : 1; return code.slice(from, i); };
+  while (i < code.length) {
+    const ch = code[i++];
+    if (ch === '/') { if (!until('/', true)) return null; } else if (ch === '\\' && /\S/.test(code[i] ?? '')) { if (!until(code[i++], true)) return null; } else if (ch === 's' || ch === 'y') {
+      const d = code[i++];
+      if (!d || /[\w\s\\]/.test(d) || !until(d, ch === 's') || !until(d, false)) return null;
+      while (/[gpIiMmEe\d]/.test(code[i] ?? '')) i++;
+    } else if (/[aic]/.test(ch)) puts.push({ at: i, v: toEnd(/\n/).replace(/^\s*\\?\s*/, '') });
+    else if (ch === '#') toEnd(/\n/);
+    else if (/[rwbt:]/.test(ch)) toEnd(/[\n;}]/);
+    else if (!/[\s;{}!,$~+\d…pdDgGhHnNPqQxlz=IM]/.test(ch)) return null;
+  }
+  return { patterns, puts };
 }
